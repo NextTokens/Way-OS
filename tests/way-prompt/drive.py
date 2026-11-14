@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Only QMP virtual hardware events; never a connection to the host desktop."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('desktop_qmp', ROOT / 'tests/way-desktop/drive.py')
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
+payload = Path(sys.argv[1])
+token = uuid.uuid4().hex
+(payload / 'run-id').write_text(token + '\n')
+env = os.environ.copy()
+env.update(WL_INSTANCE_BASE='way-prompt', WL_INSTANCE_DISPLAY='1', WL_VM_MEMORY='2048', WL_VM_SECONDS='180')
+env.setdefault('WL_KERNEL_OUT', str(ROOT / 'local/build/kernel-way-w1'))
+process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)], env=env,
+    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+run = qmp = None
+complete = False
+for line in process.stdout:
+    print(line, end='', flush=True)
+    if f'WAY-PROMPT RUN {token}' in line:
+        for path in (ROOT / 'local/tmp/way-instance').glob('run-*/serial.log'):
+            if token in path.read_text(errors='replace'):
+                run = path.parent
+                break
+        assert run
+        qmp = desktop.QMP(run / 'qmp.sock')
+    if 'WAY-PROMPT STEP ' not in line:
+        continue
+    step = line.strip().split()[-1]
+    if step == 'desktop':
+        qmp.shot(run, '01-desktop')
+    elif step == 'deny':
+        qmp.shot(run, '02-prompt-deny')
+        qmp.text('restart')
+        qmp.keys('ret')
+    elif step == 'restored':
+        qmp.shot(run, '03-restored')
+    elif step == 'approve':
+        time.sleep(.7)
+        qmp.shot(run, '04-isolated')
+        qmp.text('restart')
+        qmp.shot(run, '05-armed')
+        qmp.click(850, 580)
+    elif step == 'lookalike':
+        qmp.shot(run, '06-lookalike-no-token')
+    elif step == 'done':
+        qmp.shot(run, '07-fallback')
+        complete = True
+rc = process.wait()
+if qmp:
+    qmp.file.close(); qmp.sock.close()
+if rc or not complete:
+    raise SystemExit(f'prompt outside judge: FAIL (instance={rc}, completed={complete}, run={run})')
+print(f'prompt outside judge: PASS ({run})')

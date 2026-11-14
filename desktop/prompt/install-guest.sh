@@ -1,0 +1,73 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Provision only inside the project instance. Argument: desktop session ID.
+set -eu
+[ "$PWD" = /way/payload ] && [ -c /dev/way-consent ] && grep -q 'way.payload' /proc/cmdline || exit 2
+session=$1
+uid=$(loginctl show-session "$session" -p User --value)
+name=$(getent passwd "$uid" | cut -d: -f1)
+[ -n "$name" ] && [ "$uid" -ge 1000 ]
+getent passwd way-prompt >/dev/null || useradd --system --uid 61200 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin way-prompt
+getent group way-requesters >/dev/null || groupadd --gid 61111 way-requesters
+getent group way-prompt-desktop >/dev/null || groupadd --system way-prompt-desktop
+usermod -a -G way-prompt-desktop "$name"
+mkdir -p /etc/way-prompt /usr/lib/way-prompt /run/way-prompt /run/way-w1
+chown root:way-prompt /run/way-prompt
+chmod 0710 /run/way-prompt
+printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
+chmod 600 /etc/way-prompt/desktop
+cp /way/payload/prompt/card.js /way/payload/prompt/session-control /usr/lib/way-prompt/
+cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /usr/lib/way-prompt/
+chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/way-prompt*
+cp /way/payload/prompt/way-prompt-kiosk.service /run/systemd/system/
+mkdir -p /run/systemd/system/way-prompt-kiosk.service.d
+printf '[Service]\nSupplementaryGroups=way-requesters\n' > /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
+cat > /etc/pam.d/way-prompt <<'PAM'
+auth required pam_permit.so
+account required pam_permit.so
+session required pam_unix.so
+session required pam_systemd.so
+PAM
+cat > /run/systemd/system/way-prompt.service <<'UNIT'
+[Unit]
+After=way-w1-plane.service
+[Service]
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+ExecStart=/usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- /usr/lib/way-prompt/way-prompt
+ExecStopPost=/usr/lib/way-w1/way-launch ordinary /usr/lib/way-prompt/session-control leave
+StandardOutput=append:/run/way-prompt/presenter.log
+StandardError=append:/run/way-prompt/presenter.log
+NoNewPrivileges=yes
+MemoryMax=64M
+TasksMax=32
+TimeoutStopSec=5
+UNIT
+cat > /run/systemd/system/way-prompt-failure.service <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/way-w1/way-launch monitor /usr/lib/way-prompt/way-prompt-failure
+NoNewPrivileges=yes
+UNIT
+# Distribution processes inherit Way rights until explicitly dropped. DAC closes
+# both devices to desktop users, including unconfined processes and old FDs must
+# be excluded by provisioning before login in production.
+cat > /etc/udev/rules.d/99-way-prompt.rules <<'RULE'
+KERNEL=="way", OWNER="root", GROUP="way-requesters", MODE="0660"
+KERNEL=="way-consent", OWNER="root", GROUP="way-requesters", MODE="0660"
+KERNEL=="uinput", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"
+RULE
+chown root:way-requesters /dev/way /dev/way-consent
+chmod 660 /dev/way /dev/way-consent
+# Prevent direct logind reactivation from an unconfined desktop process outside
+# its frozen slice, too. D-Bus resolves supplementary groups through NSS.
+{
+    echo '<busconfig><policy group="way-prompt-desktop">'
+    for method in ActivateSession ActivateSessionOnSeat Activate SwitchTo SwitchToNext SwitchToPrevious; do
+        printf '<deny send_destination="org.freedesktop.login1" send_interface="*" send_member="%s"/>\n' "$method"
+    done
+    echo '</policy></busconfig>'
+} > /etc/dbus-1/system.d/way-prompt.conf
+# Ensure no driver-backed injection node is accessible, if the kernel has one.
+if [ -e /dev/uinput ]; then chown root:root /dev/uinput; chmod 600 /dev/uinput; fi
+systemctl reload dbus
+systemctl daemon-reload

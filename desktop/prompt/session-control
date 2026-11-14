@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Root helper, called only by the root nominee or its systemd cleanup action.
+set -eu
+[ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
+state=/run/way-prompt
+activate() {
+    busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"
+}
+case "$1" in
+start)
+    # Configuration is provisioned by the trusted supervisor, never the requester.
+    read -r desktop uid < /etc/way-prompt/desktop
+    [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
+    [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
+    printf '%s %s\n' "$desktop" "$uid" > "$state/return"
+    systemctl start way-prompt-kiosk.service
+    n=0
+    while :; do
+        session=$(loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }')
+        [ -z "$session" ] || break
+        n=$((n+1)); [ "$n" -lt 60 ] || exit 1
+        sleep .05
+    done
+    printf '%s\n' "$session" > "$state/session"
+    activate "$session"
+    n=0
+    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
+        [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]; do
+        n=$((n+1)); [ "$n" -lt 60 ] || exit 1; sleep .05
+    done
+    # Wait for logind's device pause before freezing the entire desktop subtree.
+    systemctl freeze "user-$uid.slice"
+    echo "prompt active session=$session desktop=$desktop frozen=yes"
+    ;;
+check)
+    read -r session < "$state/session"
+    read -r desktop uid < "$state/return"
+    [ "$(loginctl show-session "$session" -p Active --value)" = yes ]
+    [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]
+    [ "$(systemctl show "user-$uid.slice" -p FreezerState --value)" = frozen ]
+    ;;
+leave)
+    if [ -f "$state/return" ]; then
+        read -r desktop uid < "$state/return"
+        systemctl thaw "user-$uid.slice"
+        activate "$desktop"
+    fi
+    systemctl stop way-prompt-kiosk.service
+    rm -f "$state/return" "$state/session"
+    ;;
+failure) systemctl start way-prompt-failure.service ;;
+*) exit 2 ;;
+esac

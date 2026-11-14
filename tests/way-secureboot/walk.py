@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -36,16 +37,57 @@ class Boot(walk.Boot):
         self.wait_path(run / 'qmp.sock')
         self.qmp = walk.desktop.QMP(run / 'qmp.sock')
 
+    def setup(self, password, ai, agents):
+        self.wait('Choose a password for wayuser')
+        self.send(password)
+        self.wait('Repeat password:')
+        self.send(password)
+        self.wait(re.escape('Enable local AI features? [yes/no]:'))
+        self.send(ai)
+        self.wait(re.escape('Enable agent automation? [yes/no]:'))
+        self.send(agents)
+        # The getty TTY reset can truncate the wizard's final printed line.
+        # Login is ordered after successful setup; verify its durable record
+        # after authentication instead of depending on that last console write.
+        self.wait('login:')
+        self.cursor -= len('login:')
+        self.choices = (ai, agents)
+        print(f'first boot: account created, AI={ai}, agents={agents}', flush=True)
+
     def login(self, password):
         super().login(password)
+        if hasattr(self, 'choices'):
+            ai, agents = ('enabled' if value == 'yes' else 'disabled' for value in self.choices)
+            setup = self.command('cat /etc/way/setup')
+            assert f'recorded=1\nai={ai}\nagents={agents}' in setup
         mode = os.environ.get('WAY_SECUREBOOT_MODE', 'secure')
         if mode != 'bios':
             self.command('test -d /sys/firmware/efi')
+        else:
+            self.command('test ! -d /sys/firmware/efi')
         kernel = self.command('journalctl -b -k --no-pager')
         assert 'Kernel is locked down from Kernel configuration' in kernel
         if mode == 'secure':
             assert 'Secure boot enabled' in kernel or 'UEFI Secure Boot is enabled' in self.text()
+        elif mode == 'uefi':
+            assert 'Secure boot disabled' in kernel
         print(f'{mode}: firmware path and enforced lockdown observed', flush=True)
+
+    def shot(self, name):
+        # Under concurrent VM load the presenter can render late. Observe the
+        # armed button before the unchanged walk clicks, rather than clicking
+        # inside the product's deliberate 600 ms refusal interval.
+        deadline = time.monotonic() + 8
+        while True:
+            path = super().shot(name)
+            if name != '06-armed':
+                return path
+            r, g, b = walk.desktop.Image.open(path).convert('RGB').getpixel((670, 535))
+            if g > r + 20 and g > b + 15:
+                return path
+            if time.monotonic() >= deadline:
+                raise AssertionError('consent button never became visibly armed')
+            time.sleep(.2)
 
 
 def main():

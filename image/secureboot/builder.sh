@@ -17,11 +17,16 @@ esp=$(lsblk -nrpo NAME,PARTTYPE /dev/vda | awk 'tolower($2)=="c12a7328-f81f-11d2
 mkdir -p /boot/efi
 mountpoint -q /boot/efi || mount "$esp" /boot/efi
 mkdir -p /boot/efi/EFI/BOOT /boot/efi/EFI/ubuntu /boot/efi/EFI/Linux
+# The cloud ESP carries fallback.efi, which enrolls its vendor Boot#### entry
+# and resets on a blank variable store. Use the explicit removable-media chain.
+rm -f /boot/efi/EFI/BOOT/fbx64.efi /boot/efi/EFI/ubuntu/BOOTX64.CSV
 cp /usr/lib/shim/shimx64.efi.signed /boot/efi/EFI/BOOT/BOOTX64.EFI
 cp /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed /boot/efi/EFI/BOOT/grubx64.efi
 cp /usr/lib/shim/mmx64.efi /boot/efi/EFI/BOOT/mmx64.efi
 uuid=$(blkid -s UUID -o value /dev/vda1)
-printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n' "$uuid" > /boot/efi/EFI/ubuntu/grub.cfg
+boot_uuid=$(grub-probe --target=fs_uuid /boot/grub)
+boot_path=$(grub-mkrelpath /boot/grub)
+printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)%s\nconfigfile $prefix/grub.cfg\n' "$boot_uuid" "$boot_path" > /boot/efi/EFI/ubuntu/grub.cfg
 cp /boot/efi/EFI/ubuntu/grub.cfg /boot/efi/EFI/BOOT/grub.cfg
 printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 quiet\n' "$uuid" > /var/tmp/way-cmdline
 /usr/lib/systemd/ukify build --linux="/boot/vmlinuz-$release" \

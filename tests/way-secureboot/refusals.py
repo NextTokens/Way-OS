@@ -124,7 +124,7 @@ def run():
         disk = disk_with(uki, name)
         boot = Boot(disk, run / name)
         try:
-            boot.wait(r'(?i)(bad shim signature|security violation|verification failed|prohibited by secure boot policy)', timeout=60)
+            boot.wait(r'(?i)(bad shim(?: lock)? signature|security violation|verification failed|prohibited by secure boot policy)', timeout=60)
             time.sleep(2)
             assert not re.search(r'WAY-BOOT|Linux version|Choose a password|Way setup complete', boot.text())
             results[name] = 'REFUSED'

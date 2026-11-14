@@ -6,7 +6,9 @@ cd /way
 [ -d /sys/firmware/efi ]
 mkdir -p /sys/firmware/efi/efivars
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
-state=$(od -An -tu1 -j4 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d ' \n')
+# Read the complete efivar value: seeking with BusyBox od on efivarfs does not
+# skip the four attribute bytes on this kernel.
+state=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | awk 'NF == 5 {print $5}')
 [ "$state" = 1 ]
 grep -q '\[integrity\]' /sys/kernel/security/lockdown
 echo "WAY-SECUREBOOT SecureBoot=$state lockdown=$(cat /sys/kernel/security/lockdown)"

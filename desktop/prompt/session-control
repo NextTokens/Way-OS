@@ -11,7 +11,16 @@ activate() {
     busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"
 }
 prompt_session() {
-    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }'
+    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { session = $1 } END { print session }'
+}
+seat_active_session() {
+    loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1 }' |
+        while read -r candidate; do
+            if [ "$(loginctl show-session "$candidate" -p Active --value 2>/dev/null)" = yes ]; then
+                printf '%s\n' "$candidate"
+                break
+            fi
+        done
 }
 wait_prompt_session() {
     n=0
@@ -44,20 +53,56 @@ start)
     echo "prompt active session=$session desktop=$desktop frozen=yes"
     ;;
 attention)
+    stale=0
     if [ -f "$state/session" ]; then
-        read -r session < "$state/session"
-        [ "$(loginctl show-session "$session" -p User --value)" = 61200 ]
-        activate "$session"
-        exit 0
+        session=
+        read -r session < "$state/session" || :
+        if [ -n "$session" ] &&
+            [ "$(loginctl show-session "$session" -p User --value 2>/dev/null)" = 61200 ] &&
+            [ "$(loginctl show-session "$session" -p Seat --value 2>/dev/null)" = seat0 ] &&
+            [ "$(prompt_session)" = "$session" ] &&
+            systemctl is-active --quiet way-prompt.service &&
+            systemctl is-active --quiet way-prompt-kiosk.service &&
+            activate "$session"; then
+            exit 0
+        fi
+        stale=1
     fi
-    read -r desktop uid < /etc/way-prompt/desktop
-    [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
-    [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
-    [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
+    if systemctl is-active --quiet way-prompt-kiosk.service; then stale=1; fi
+    if [ "$stale" = 1 ]; then
+        systemctl stop way-prompt-kiosk.service || :
+        if [ -f "$state/return" ]; then
+            read -r old_desktop old_uid < "$state/return" || :
+            case "$old_uid" in ''|*[!0-9]*) ;; *) systemctl thaw "user-$old_uid.slice" || : ;; esac
+        fi
+        rm -f "$state/session" "$state/return"
+    fi
+    return_session=$(seat_active_session)
+    if [ -n "$return_session" ] &&
+        [ "$(loginctl show-session "$return_session" -p User --value 2>/dev/null)" = 61200 ]; then
+        return_session=
+    fi
+    desktop= uid= freeze_uid=
+    if [ -r /etc/way-prompt/desktop ]; then read -r desktop uid < /etc/way-prompt/desktop || :; fi
+    if [ -n "$return_session" ] && [ "$return_session" = "$desktop" ] &&
+        [ "$(loginctl show-session "$desktop" -p User --value 2>/dev/null)" = "$uid" ] &&
+        [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
+        freeze_uid=$uid
+    fi
+    rm -f "$state/attention-error"
+    if [ "$stale" = 1 ]; then
+        printf 'Consent card unavailable\n' > "$state/attention-error"
+        chown root:way-prompt "$state/attention-error"
+        chmod 640 "$state/attention-error"
+    fi
     attention_cleanup() {
-        systemctl thaw "user-$uid.slice" || :
-        activate "$desktop" || :
+        if [ -n "$freeze_uid" ]; then systemctl thaw "user-$freeze_uid.slice" || :; fi
+        if [ -n "$return_session" ] &&
+            [ "$(loginctl show-session "$return_session" -p Seat --value 2>/dev/null)" = seat0 ]; then
+            activate "$return_session" || :
+        fi
         systemctl stop way-sak-kiosk.service || :
+        rm -f "$state/attention-error"
     }
     trap attention_cleanup EXIT
     trap 'exit 1' INT TERM
@@ -65,11 +110,10 @@ attention)
     wait_prompt_session
     activate "$session"
     n=0
-    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
-        [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]; do
+    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do
         n=$((n+1)); [ "$n" -lt 60 ] || exit 1; sleep .05
     done
-    systemctl freeze "user-$uid.slice"
+    if [ -n "$freeze_uid" ]; then systemctl freeze "user-$freeze_uid.slice"; fi
     sleep 5
     ;;
 check)

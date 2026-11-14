@@ -82,6 +82,10 @@ differ between boots; it is not a secret.
 | 0x0045 | `CONSENT_WITHDRAWN` | requester | same |
 | 0x0046 | `CONSENT_REDEEM_REFUSED` | executor | same; result is the refusal errno |
 | 0x0047 to 0x005f | consent | | reserved |
+| 0x0060 | `DECISION` | caller | `way_decide_record` (64 bytes): schema, safe mask, rule/model/final choices, confidence, authority and binding id; see `way-decide.md` |
+| 0x0061 | `DECIDE_BIND` | administrator | eight little-endian u32: version (1), schema, schema version, authority, threshold, model CRC, parameter count, present; record sequence identifies the binding |
+| 0x0062 | `DECIDE_REFUSED` | caller | schema id (u32 little endian); result `-EPERM` for a missing DECIDE or MODEL_ADMIN right |
+| 0x0063 to 0x006f | decision core | | reserved |
 | 0x0100 | `USER` | the writer | whatever the writer passed, opaque to the kernel |
 
 Refusal records have `result` `-EPERM`. A refused look that asks not to be reported

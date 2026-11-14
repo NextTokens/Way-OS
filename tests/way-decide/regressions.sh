@@ -1,0 +1,37 @@
+#!/bin/sh
+# Run unchanged suite payloads with private copies of their path-only harnesses.
+# Avoid overwriting another unit's headers, payload, initramfs or guest logs.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export WL_PROJECT_ROOT="$WL"
+export TMPDIR="$WL/local/tmp/way-decide"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-decide}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-decide}
+mkdir -p "$TMPDIR/regressions"
+python3 - <<'PY'
+import os
+from pathlib import Path
+root=Path(os.environ['WL_PROJECT_ROOT'])
+for unit in ['way-lsm','way-audit','way-consent']:
+    dest=root/'local/tmp/way-decide/regressions'/unit
+    dest.mkdir(parents=True,exist_ok=True)
+    for script in ['build.sh','run.sh']:
+        text=(root/'tests'/unit/script).read_text()
+        lines=text.splitlines()
+        lines=['WL="$WL_PROJECT_ROOT"' if line.startswith('WL=$(cd ') else line for line in lines]
+        text='\n'.join(lines)+'\n'
+        text=text.replace(f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-decide/regressions/{unit}')
+        if script=='run.sh':
+            text=text.replace(f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-decide/regressions/{unit}/build.sh')
+            if unit=='way-consent':
+                text=text.replace('"way-consent-$MODE"','"way-decide-consent-$MODE"')
+            else:
+                text=text.replace('export WL_KERNEL_OUT','NAME="way-decide-$NAME"\nexport WL_KERNEL_OUT')
+        (dest/script).write_text(text)
+PY
+for entry in way-lsm:normal way-audit:notpm way-consent:normal; do
+    unit=${entry%:*}
+    mode=${entry#*:}
+    sh "$TMPDIR/regressions/$unit/run.sh" "$mode"
+done

@@ -73,6 +73,24 @@ wait_for 'Wait for the approval to arm' /run/way-prompt/presenter.log
 sleep 1
 echo 'WAY-PROMPT STEP restored'
 sleep 1
+# Leave a kiosk running while the configured desktop remains active. The old
+# desktop-active check passes here; only the kiosk guard can refuse start.
+systemctl start way-sak-kiosk.service
+n=0
+until systemctl is-active --quiet way-sak-kiosk.service; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'stranded kiosk did not start'; sleep .05
+done
+[ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'stranded kiosk changed desktop session'
+stranded_invocation=$(systemctl show way-sak-kiosk.service -p InvocationID --value)
+[ -n "$stranded_invocation" ] && [ ! -e /run/way-prompt/return ] || fail 'stranded kiosk fixture'
+if /usr/lib/way-prompt/session-control start > "$WAY_RESULTS/second-start.log" 2>&1; then
+    fail 'started a card over a stranded kiosk'
+fi
+systemctl is-active --quiet way-sak-kiosk.service || fail 'second start stopped stranded kiosk'
+[ "$(systemctl show way-sak-kiosk.service -p InvocationID --value)" = "$stranded_invocation" ] || fail 'second start replaced stranded kiosk'
+[ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
+    [ ! -e /run/way-prompt/return ] || fail 'second start changed desktop return state'
+systemctl stop way-sak-kiosk.service
 "$agent" way-prompt-approved "$cli" ask --budget 2 --repoll 2 service.restart way-w1-harmless > "$WAY_RESULTS/approved.log" 2>&1 &
 request=$!
 n=0
@@ -83,13 +101,6 @@ loginctl show-session "$session" > "$WAY_RESULTS/desktop-session.txt"
 systemctl show user-1000.slice -p FreezerState > "$WAY_RESULTS/freeze.txt"
 [ "$(loginctl show-session "$prompt_session" -p VTNr --value)" = 8 ] || fail 'prompt VT'
 [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'desktop active'
-return_before=$(cat /run/way-prompt/return)
-if /usr/lib/way-prompt/session-control start > "$WAY_RESULTS/second-start.log" 2>&1; then
-    fail 'started a card over an active kiosk'
-fi
-[ "$(cat /run/way-prompt/return)" = "$return_before" ] || fail 'second start replaced return record'
-[ "$(cat /run/way-prompt/session)" = "$prompt_session" ] || fail 'second start replaced kiosk session'
-[ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ] || fail 'second start thawed desktop'
 probe=/usr/lib/way-w1/prompt-probe
 # A live prompt Wayland socket is required before negative attempts.
 wayland=$(find /run/user/61200 -maxdepth 1 -type s -name 'wayland-*' | head -1)

@@ -12,7 +12,23 @@ attention) file=$state/attention-return ;;
 esac
 mkdir -p "$state"
 exec 9>"$state/switch.lock"
-flock -x -w 45 9
+thaw_on_lock_timeout() {
+    [ -r "$file" ] || return 0
+    if [ "$1" = card ]; then
+        read -r return_session thaw_uid record_invocation < "$file" || return 0
+    else
+        read -r return_session return_uid record_invocation thaw_uid < "$file" || return 0
+    fi
+    [ -n "$record_invocation" ] && [ "$record_invocation" = "${INVOCATION_ID:-}" ] || return 0
+    case "$thaw_uid" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$thaw_uid" -ge 1000 ] || return 0
+    # The kiosk is stopping. Resume its desktop even if another helper is stuck.
+    timeout 10 systemctl thaw "user-$thaw_uid.slice" || :
+}
+if ! flock -x -w 45 9; then
+    thaw_on_lock_timeout "$1"
+    exit 1
+fi
 [ -r "$file" ] || exit 0
 record=$(cat "$file")
 if [ "$1" = card ]; then

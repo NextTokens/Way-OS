@@ -87,4 +87,22 @@ wait "$hook"
 [ "$(cat /run/way-prompt/return)" = 'desktop 1000 newer-invocation' ] || exit 1
 [ "$(cat /run/way-prompt/session)" = c11 ] || exit 1
 rm -f /run/way-prompt/session /run/way-prompt/return
+cat > "$mock/bin/flock" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod 755 "$mock/bin/flock"
+printf 'desktop 1000 lock-timeout\n' > /run/way-prompt/return
+: > "$mock/systemctl.log"
+if INVOCATION_ID=lock-timeout PATH="$mock/bin:$PATH" /usr/lib/way-prompt/restore-session card; then
+    echo 'stop hook accepted a lock timeout' >&2; exit 1
+fi
+grep -qx 'thaw user-1000.slice' "$mock/systemctl.log"
+[ -f /run/way-prompt/return ] || exit 1
+: > "$mock/systemctl.log"
+if INVOCATION_ID=older-invocation PATH="$mock/bin:$PATH" /usr/lib/way-prompt/restore-session card; then
+    echo 'stale stop hook accepted a lock timeout' >&2; exit 1
+fi
+[ ! -s "$mock/systemctl.log" ] || exit 1
+rm -f /run/way-prompt/return
 echo 'WAY-SAK session-control retry and newest-session choice: PASS'

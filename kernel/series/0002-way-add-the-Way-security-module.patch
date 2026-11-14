@@ -1,0 +1,1352 @@
+From bb5ad3978092c12fa68a6fa832b84c4cffb57593 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 04:46:05 +0000
+Subject: [PATCH 2/4] way: add the Way security module
+
+A built-in security module named "way" (CONFIG_SECURITY_WAY, LSM_ID_WAY 200).
+Every credential carries a principal: an id (0 for none, otherwise from a
+counter that never repeats), the user an agent acts for, a set of rights and
+an agent flag. It is inherited across fork and exec; rights are only ever
+removed and the agent flag is never cleared. The first task holds every
+right.
+
+- include/uapi/linux/way.h: the rights, the structures and the ioctl.
+- lsm_get_self_attr(LSM_ATTR_CURRENT) returns the caller's principal;
+  lsm_set_self_attr() takes two operations: DROP (intersect the rights,
+  always allowed) and MINT_AGENT (needs the mint right and a process with a
+  single thread; gives a fresh id, the agent flag, the caller's real uid as
+  the user acted for, and the intersected rights less the mint right).
+- /dev/way: one ioctl that takes a process descriptor and returns that
+  process's principal, so a service need not trust what a peer says.
+- include/linux/way.h: copy the principal of a credential or task, test a
+  right, and name a principal in the fixed form used by audit records.
+- An agent may not load a module or make the kernel request one, may not use
+  the bpf system call, and may not trace or signal a task of another
+  principal, including through a file's I/O signal owner.
+- A KUnit suite for the rules, built only with
+  CONFIG_SECURITY_WAY_KUNIT_TEST.
+
+Existing files changed: the LSM id list, the LSM count, and one line each in
+security/Kconfig and security/Makefile.
+
+Tested: builds without warnings with the development configuration plus
+CONFIG_SECURITY_WAY=y. Not yet run in a guest.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ include/linux/lsm_count.h |   9 +-
+ include/linux/way.h       | 131 +++++++++++++++++++
+ include/uapi/linux/lsm.h  |   3 +
+ include/uapi/linux/way.h  | 125 ++++++++++++++++++
+ security/Kconfig          |   1 +
+ security/Makefile         |   1 +
+ security/way/Kconfig      |  33 +++++
+ security/way/Makefile     |   6 +
+ security/way/attr.c       | 107 +++++++++++++++
+ security/way/cred.c       |  91 +++++++++++++
+ security/way/dev.c        |  73 +++++++++++
+ security/way/enforce.c    | 169 ++++++++++++++++++++++++
+ security/way/principal.h  | 103 +++++++++++++++
+ security/way/setup.c      |  49 +++++++
+ security/way/way_test.c   | 267 ++++++++++++++++++++++++++++++++++++++
+ 15 files changed, 1167 insertions(+), 1 deletion(-)
+ create mode 100644 include/linux/way.h
+ create mode 100644 include/uapi/linux/way.h
+ create mode 100644 security/way/Kconfig
+ create mode 100644 security/way/Makefile
+ create mode 100644 security/way/attr.c
+ create mode 100644 security/way/cred.c
+ create mode 100644 security/way/dev.c
+ create mode 100644 security/way/enforce.c
+ create mode 100644 security/way/principal.h
+ create mode 100644 security/way/setup.c
+ create mode 100644 security/way/way_test.c
+
+diff --git a/include/linux/lsm_count.h b/include/linux/lsm_count.h
+index 16eb49761..461852866 100644
+--- a/include/linux/lsm_count.h
++++ b/include/linux/lsm_count.h
+@@ -102,6 +102,12 @@
+ #define IPE_ENABLED
+ #endif
+ 
++#if IS_ENABLED(CONFIG_SECURITY_WAY)
++#define WAY_ENABLED 1,
++#else
++#define WAY_ENABLED
++#endif
++
+ /*
+  *  There is a trailing comma that we need to be accounted for. This is done by
+  *  using a skipped argument in __COUNT_LSMS
+@@ -124,7 +130,8 @@
+ 		LANDLOCK_ENABLED	\
+ 		IMA_ENABLED		\
+ 		EVM_ENABLED		\
+-		IPE_ENABLED)
++		IPE_ENABLED		\
++		WAY_ENABLED)
+ 
+ #else
+ 
+diff --git a/include/linux/way.h b/include/linux/way.h
+new file mode 100644
+index 000000000..32c05682b
+--- /dev/null
++++ b/include/linux/way.h
+@@ -0,0 +1,131 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Way security module - what the rest of the kernel may ask about principals
++ *
++ * Callers never see the credential blob. They get a copy of the principal,
++ * test rights against a credential, and turn a principal into the fixed form
++ * used in audit records or into the form shown to user space.
++ */
++
++#ifndef _LINUX_WAY_H
++#define _LINUX_WAY_H
++
++#include <linux/build_bug.h>
++#include <linux/byteorder/generic.h>
++#include <linux/cred.h>
++#include <linux/sched.h>
++#include <linux/types.h>
++#include <linux/uidgid.h>
++#include <uapi/linux/way.h>
++
++/* The user space structures are an interface: their sizes are fixed. */
++static_assert(sizeof(struct way_principal) == 24);
++static_assert(sizeof(struct way_op) == 16);
++static_assert(sizeof(struct way_peer) == 32);
++static_assert(sizeof(struct way_principal_name) == 16);
++
++/**
++ * struct way_kprincipal - a principal as kernel code sees it
++ * @id: 0 when the credential has no principal of its own; otherwise a number
++ *      never handed out twice while the system runs
++ * @rights: WAY_RIGHT_* bits held
++ * @acts_for: the user behind the task: for a minted principal the user it
++ *            was minted for; for no principal the credential's own real uid
++ * @flags: WAY_PRINCIPAL_* bits
++ *
++ * A copy that holds no reference. Credentials do not change once committed,
++ * so a copy stays true for the credential it was taken from.
++ */
++struct way_kprincipal {
++	u64 id;
++	u64 rights;
++	kuid_t acts_for;
++	u32 flags;
++};
++
++#ifdef CONFIG_SECURITY_WAY
++
++bool way_enabled(void);
++void way_cred_principal(const struct cred *cred, struct way_kprincipal *p);
++void way_task_principal(struct task_struct *task, struct way_kprincipal *p);
++bool way_cred_has_right(const struct cred *cred, u64 rights);
++
++#else /* !CONFIG_SECURITY_WAY */
++
++static inline bool way_enabled(void)
++{
++	return false;
++}
++
++static inline void way_cred_principal(const struct cred *cred,
++				      struct way_kprincipal *p)
++{
++	*p = (struct way_kprincipal){ .acts_for = cred->uid };
++}
++
++static inline void way_task_principal(struct task_struct *task,
++				      struct way_kprincipal *p)
++{
++	*p = (struct way_kprincipal){ .acts_for = task_uid(task) };
++}
++
++static inline bool way_cred_has_right(const struct cred *cred, u64 rights)
++{
++	return false;
++}
++
++#endif /* CONFIG_SECURITY_WAY */
++
++/**
++ * way_current_principal - copy the principal the current task acts with
++ * @p: where to put it
++ */
++static inline void way_current_principal(struct way_kprincipal *p)
++{
++	way_cred_principal(current_cred(), p);
++}
++
++/**
++ * way_current_has_right - does the current task hold every right in @rights?
++ * @rights: WAY_RIGHT_* bits
++ */
++static inline bool way_current_has_right(u64 rights)
++{
++	return way_cred_has_right(current_cred(), rights);
++}
++
++static inline bool way_principal_is_agent(const struct way_kprincipal *p)
++{
++	return p->flags & WAY_PRINCIPAL_AGENT;
++}
++
++/**
++ * way_principal_name - name a principal the way audit records do
++ * @p: the principal
++ * @name: sixteen bytes that are the same for the same principal on any machine
++ */
++static inline void way_principal_name(const struct way_kprincipal *p,
++				      struct way_principal_name *name)
++{
++	name->id = cpu_to_le64(p->id);
++	name->acts_for = cpu_to_le32(from_kuid(&init_user_ns, p->acts_for));
++	name->flags = cpu_to_le32(p->flags);
++}
++
++/**
++ * way_principal_to_user - put a principal in the form shown to user space
++ * @p: the principal
++ * @ns: the user namespace of whoever will read it
++ * @up: the result; a uid that @ns cannot express becomes the overflow uid
++ */
++static inline void way_principal_to_user(const struct way_kprincipal *p,
++					 struct user_namespace *ns,
++					 struct way_principal *up)
++{
++	up->id = p->id;
++	up->rights = p->rights;
++	up->flags = p->flags;
++	up->acts_for = from_kuid_munged(ns, p->acts_for);
++}
++
++#endif /* _LINUX_WAY_H */
+diff --git a/include/uapi/linux/lsm.h b/include/uapi/linux/lsm.h
+index 938593dfd..f86293757 100644
+--- a/include/uapi/linux/lsm.h
++++ b/include/uapi/linux/lsm.h
+@@ -66,6 +66,9 @@ struct lsm_ctx {
+ #define LSM_ID_EVM		112
+ #define LSM_ID_IPE		113
+ 
++/* IDs private to this fork start at 200, clear of the upstream sequence. */
++#define LSM_ID_WAY		200
++
+ /*
+  * LSM_ATTR_XXX definitions identify different LSM attributes
+  * which are used in the kernel's LSM userspace API. Support
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+new file mode 100644
+index 000000000..f36a75b08
+--- /dev/null
++++ b/include/uapi/linux/way.h
+@@ -0,0 +1,125 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * Way security module - user space API
++ *
++ * A task carries a principal: who it acts for, whether it is an agent, and a
++ * set of rights. The principal is inherited across fork and exec. Rights are
++ * only ever removed and the agent flag is never cleared.
++ *
++ * Reading and changing the caller's own principal goes through the LSM
++ * attribute system calls with the LSM id LSM_ID_WAY and the attribute
++ * LSM_ATTR_CURRENT. Asking for another task's principal goes through the
++ * /dev/way device.
++ */
++
++#ifndef _UAPI_LINUX_WAY_H
++#define _UAPI_LINUX_WAY_H
++
++#include <linux/const.h>
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++/*
++ * Rights. The first task holds all of them; every other task holds what it
++ * inherited, less what was dropped on the way.
++ *
++ * WAY_RIGHT_MINT allows WAY_OP_MINT_AGENT. The others are named here once and
++ * get their exact meaning from the part of the kernel that tests them: the
++ * model store, the decision core, consent, the audit chain and policy.
++ */
++#define WAY_RIGHT_MINT			_BITULL(0)
++#define WAY_RIGHT_MODEL_ADMIN		_BITULL(1)
++#define WAY_RIGHT_MODEL_USE		_BITULL(2)
++#define WAY_RIGHT_DECIDE		_BITULL(3)
++#define WAY_RIGHT_CONSENT_ISSUE		_BITULL(4)
++#define WAY_RIGHT_CONSENT_PRESENT	_BITULL(5)
++#define WAY_RIGHT_CONSENT_REDEEM	_BITULL(6)
++#define WAY_RIGHT_AUDIT_READ		_BITULL(7)
++#define WAY_RIGHT_AUDIT_WRITE		_BITULL(8)
++#define WAY_RIGHT_POLICY_ADMIN		_BITULL(9)
++#define WAY_RIGHTS_ALL			(_BITULL(10) - 1)
++
++/* Principal flags. */
++#define WAY_PRINCIPAL_AGENT		(1U << 0) /* the task is an agent */
++
++/**
++ * struct way_principal - a principal as reported to user space
++ * @id: 0 when the task has no principal of its own; otherwise a number the
++ *      kernel never hands out twice
++ * @rights: WAY_RIGHT_* bits held
++ * @flags: WAY_PRINCIPAL_* bits
++ * @acts_for: uid, in the caller's user namespace, of the user behind the task:
++ *            for an agent the user it was minted for, fixed at minting;
++ *            for a task without a principal its own real uid
++ *
++ * This is the value of the struct lsm_ctx returned by lsm_get_self_attr() for
++ * LSM_ID_WAY, and the answer of WAY_IOC_PEER.
++ */
++struct way_principal {
++	__u64 id;
++	__u64 rights;
++	__u32 flags;
++	__u32 acts_for;
++};
++
++/*
++ * Operations of lsm_set_self_attr(). They act on the calling thread, as
++ * capset(2) does; tasks created afterwards inherit the result.
++ *
++ * WAY_OP_DROP: rights become the intersection with way_op.rights. Always
++ * allowed. Bits the kernel does not know are ignored.
++ *
++ * WAY_OP_MINT_AGENT: the caller becomes a new agent. Needs WAY_RIGHT_MINT and
++ * a caller that is not already an agent (EPERM), in a process with a single
++ * thread that shares its memory with no other process (EBUSY). The caller
++ * gets a fresh id, the agent flag, its real uid as the user it acts for, and
++ * its rights intersected with way_op.rights, less WAY_RIGHT_MINT.
++ */
++#define WAY_OP_DROP		1
++#define WAY_OP_MINT_AGENT	2
++
++/**
++ * struct way_op - the value of the struct lsm_ctx given to lsm_set_self_attr()
++ * @op: WAY_OP_*
++ * @reserved: must be zero
++ * @rights: WAY_RIGHT_* bits to keep
++ *
++ * The lsm_ctx must carry id LSM_ID_WAY, flags 0 and ctx_len sizeof(struct
++ * way_op).
++ */
++struct way_op {
++	__u32 op;
++	__u32 reserved;
++	__u64 rights;
++};
++
++/**
++ * struct way_peer - argument of WAY_IOC_PEER
++ * @pidfd: in: a process descriptor from pidfd_open(), clone3() or SO_PEERPIDFD
++ * @reserved: in: must be zero
++ * @principal: out: the principal of that process as it is now
++ */
++struct way_peer {
++	__s32 pidfd;
++	__u32 reserved;
++	struct way_principal principal;
++};
++
++#define WAY_IOC_MAGIC		0xE8
++#define WAY_IOC_PEER		_IOWR(WAY_IOC_MAGIC, 0x01, struct way_peer)
++
++/**
++ * struct way_principal_name - how a principal is named in an audit record
++ * @id: the principal id, 0 for a task without one
++ * @acts_for: uid of the user behind the task, in the initial user namespace
++ * @flags: WAY_PRINCIPAL_* bits
++ *
++ * Sixteen bytes, little endian, the same on every machine.
++ */
++struct way_principal_name {
++	__le64 id;
++	__le32 acts_for;
++	__le32 flags;
++};
++
++#endif /* _UAPI_LINUX_WAY_H */
+diff --git a/security/Kconfig b/security/Kconfig
+index f7bf6cdc6..947d504a4 100644
+--- a/security/Kconfig
++++ b/security/Kconfig
+@@ -228,6 +228,7 @@ source "security/safesetid/Kconfig"
+ source "security/lockdown/Kconfig"
+ source "security/landlock/Kconfig"
+ source "security/ipe/Kconfig"
++source "security/way/Kconfig"
+ 
+ source "security/integrity/Kconfig"
+ 
+diff --git a/security/Makefile b/security/Makefile
+index 4601230ba..f1c1a4529 100644
+--- a/security/Makefile
++++ b/security/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_CGROUPS)			+= device_cgroup.o
+ obj-$(CONFIG_BPF_LSM)			+= bpf/
+ obj-$(CONFIG_SECURITY_LANDLOCK)		+= landlock/
+ obj-$(CONFIG_SECURITY_IPE)		+= ipe/
++obj-$(CONFIG_SECURITY_WAY)		+= way/
+ 
+ # Object integrity file lists
+ obj-$(CONFIG_INTEGRITY)			+= integrity/
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+new file mode 100644
+index 000000000..d3e1295dc
+--- /dev/null
++++ b/security/way/Kconfig
+@@ -0,0 +1,33 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config SECURITY_WAY
++	bool "Way support"
++	depends on SECURITY
++	help
++	  Way gives every task a principal: who it acts for, whether it is
++	  an AI agent, and a set of rights that is inherited across fork and
++	  exec and can only shrink. A task with the right to do so turns
++	  itself into an agent; the kernel then refuses an agent a small set
++	  of operations (loading modules, the bpf system call, tracing or
++	  signalling tasks of another principal). A service can ask for the
++	  principal of a peer through /dev/way. The interface is in
++	  include/uapi/linux/way.h.
++
++	  File and network confinement of agents is left to Landlock, and
++	  resource limits to control groups.
++
++	  If you are unsure how to answer this question, answer N. Otherwise,
++	  you should also add "way" to the content of CONFIG_LSM to enable
++	  Way at boot time.
++
++config SECURITY_WAY_KUNIT_TEST
++	bool "KUnit tests for the Way rights rules" if !KUNIT_ALL_TESTS
++	depends on KUNIT=y
++	depends on SECURITY_WAY
++	default KUNIT_ALL_TESTS
++	help
++	  Build the KUnit tests for the rules that change a Way principal.
++	  They run at boot and report in the kernel log. Not for an image
++	  that is shipped.
++
++	  If you are unsure how to answer this question, answer N.
+diff --git a/security/way/Makefile b/security/way/Makefile
+new file mode 100644
+index 000000000..9aa5df845
+--- /dev/null
++++ b/security/way/Makefile
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_SECURITY_WAY) := way.o
++
++way-y := setup.o cred.o attr.o enforce.o dev.o
++
++obj-$(CONFIG_SECURITY_WAY_KUNIT_TEST) += way_test.o
+diff --git a/security/way/attr.c b/security/way/attr.c
+new file mode 100644
+index 000000000..c98fcb9b0
+--- /dev/null
++++ b/security/way/attr.c
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - reading and changing the caller's own principal
++ * through lsm_get_self_attr() and lsm_set_self_attr()
++ */
++
++#include <linux/atomic.h>
++#include <linux/cred.h>
++#include <linux/lsm_hooks.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/security.h>
++#include <linux/string.h>
++#include <linux/way.h>
++#include <uapi/linux/lsm.h>
++
++#include "principal.h"
++
++/* Ids start at 1. At a million mints a second the counter lasts 580000 years. */
++static atomic64_t way_last_id;
++
++static int way_getselfattr(unsigned int attr, struct lsm_ctx __user *uctx,
++			   u32 *size, u32 flags)
++{
++	struct way_kprincipal p;
++	struct way_principal up;
++	int rc;
++
++	if (attr != LSM_ATTR_CURRENT)
++		return -EOPNOTSUPP;
++
++	way_current_principal(&p);
++	way_principal_to_user(&p, current_user_ns(), &up);
++	rc = lsm_fill_user_ctx(uctx, size, &up, sizeof(up), LSM_ID_WAY, 0);
++	return rc ? rc : 1;
++}
++
++static int way_drop(u64 keep)
++{
++	struct cred *new;
++
++	/* Nothing to lose: spare the caller a new credential. */
++	if (!(way_cred(current_cred())->rights & ~keep))
++		return 0;
++
++	new = prepare_creds();
++	if (!new)
++		return -ENOMEM;
++	way_rule_drop(way_cred(new), keep);
++	return commit_creds(new);
++}
++
++static int way_mint_agent(u64 keep)
++{
++	struct cred *new;
++
++	if (!way_rule_may_mint(way_cred(current_cred())))
++		return -EPERM;
++	/*
++	 * Credentials are per thread. A process with one thread an agent and
++	 * another not would let the agent act through the memory they share.
++	 */
++	if (!current_is_single_threaded())
++		return -EBUSY;
++
++	new = prepare_creds();
++	if (!new)
++		return -ENOMEM;
++	way_rule_mint_agent(way_cred(new), atomic64_inc_return(&way_last_id),
++			    new->uid, keep);
++	return commit_creds(new);
++}
++
++static int way_setselfattr(unsigned int attr, struct lsm_ctx *ctx, u32 size,
++			   u32 flags)
++{
++	struct way_op op;
++
++	if (attr != LSM_ATTR_CURRENT)
++		return -EOPNOTSUPP;
++	if (ctx->flags || ctx->ctx_len != sizeof(op))
++		return -EINVAL;
++
++	memcpy(&op, ctx->ctx, sizeof(op));
++	if (op.reserved)
++		return -EINVAL;
++
++	switch (op.op) {
++	case WAY_OP_DROP:
++		return way_drop(op.rights);
++	case WAY_OP_MINT_AGENT:
++		return way_mint_agent(op.rights);
++	default:
++		return -EINVAL;
++	}
++}
++
++static struct security_hook_list way_attr_hooks[] __ro_after_init = {
++	LSM_HOOK_INIT(getselfattr, way_getselfattr),
++	LSM_HOOK_INIT(setselfattr, way_setselfattr),
++};
++
++void __init way_add_attr_hooks(void)
++{
++	security_add_hooks(way_attr_hooks, ARRAY_SIZE(way_attr_hooks),
++			   &way_lsmid);
++}
+diff --git a/security/way/cred.c b/security/way/cred.c
+new file mode 100644
+index 000000000..47bcda3df
+--- /dev/null
++++ b/security/way/cred.c
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - principals in credentials, and the kernel's view of
++ * them (include/linux/way.h)
++ */
++
++#include <linux/cred.h>
++#include <linux/lsm_hooks.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/way.h>
++
++#include "principal.h"
++
++/* Nothing in the blob is counted, so copying it is all inheritance takes. */
++static int way_cred_prepare(struct cred *new, const struct cred *old, gfp_t gfp)
++{
++	*way_cred(new) = *way_cred(old);
++	return 0;
++}
++
++static void way_cred_transfer(struct cred *new, const struct cred *old)
++{
++	*way_cred(new) = *way_cred(old);
++}
++
++static struct security_hook_list way_cred_hooks[] __ro_after_init = {
++	LSM_HOOK_INIT(cred_prepare, way_cred_prepare),
++	LSM_HOOK_INIT(cred_transfer, way_cred_transfer),
++};
++
++void __init way_add_cred_hooks(void)
++{
++	security_add_hooks(way_cred_hooks, ARRAY_SIZE(way_cred_hooks),
++			   &way_lsmid);
++}
++
++/**
++ * way_enabled - is the module in force on this boot?
++ *
++ * When it is not, no credential has a principal or any right.
++ */
++bool way_enabled(void)
++{
++	return way_initialized;
++}
++
++/**
++ * way_cred_principal - copy the principal of a credential
++ * @cred: the credential
++ * @p: where to put it
++ */
++void way_cred_principal(const struct cred *cred, struct way_kprincipal *p)
++{
++	const struct way_cred *wc;
++
++	*p = (struct way_kprincipal){ .acts_for = cred->uid };
++	if (!way_initialized)
++		return;
++
++	wc = way_cred(cred);
++	p->id = wc->id;
++	p->rights = wc->rights;
++	p->flags = wc->flags;
++	if (wc->id)
++		p->acts_for = wc->acts_for;
++}
++
++/**
++ * way_task_principal - copy the principal a task is known by
++ * @task: the task; the caller holds a reference or the RCU read lock
++ * @p: where to put it
++ *
++ * Uses the task's own credentials, not ones it has borrowed for a moment.
++ */
++void way_task_principal(struct task_struct *task, struct way_kprincipal *p)
++{
++	rcu_read_lock();
++	way_cred_principal(__task_cred(task), p);
++	rcu_read_unlock();
++}
++
++/**
++ * way_cred_has_right - does a credential hold every right in @rights?
++ * @cred: the credential
++ * @rights: WAY_RIGHT_* bits
++ */
++bool way_cred_has_right(const struct cred *cred, u64 rights)
++{
++	return way_initialized && (way_cred(cred)->rights & rights) == rights;
++}
+diff --git a/security/way/dev.c b/security/way/dev.c
+new file mode 100644
+index 000000000..43ee7c80b
+--- /dev/null
++++ b/security/way/dev.c
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - /dev/way: ask the kernel who a peer is
++ *
++ * A service that holds a process descriptor for a peer (from SO_PEERPIDFD,
++ * pidfd_open() or clone3()) gets the peer's principal from the kernel and
++ * need not believe anything the peer says about itself.
++ */
++
++#include <linux/cred.h>
++#include <linux/err.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/miscdevice.h>
++#include <linux/pid.h>
++#include <linux/sched/task.h>
++#include <linux/uaccess.h>
++#include <linux/way.h>
++
++#include "principal.h"
++
++static long way_ioc_peer(struct way_peer __user *uarg)
++{
++	struct way_kprincipal p;
++	struct task_struct *task;
++	struct way_peer peer;
++	unsigned int f_flags;
++
++	if (copy_from_user(&peer, uarg, sizeof(peer)))
++		return -EFAULT;
++	if (peer.reserved)
++		return -EINVAL;
++
++	task = pidfd_get_task(peer.pidfd, &f_flags);
++	if (IS_ERR(task))
++		return PTR_ERR(task);
++	way_task_principal(task, &p);
++	put_task_struct(task);
++
++	way_principal_to_user(&p, current_user_ns(), &peer.principal);
++	if (copy_to_user(uarg, &peer, sizeof(peer)))
++		return -EFAULT;
++	return 0;
++}
++
++static long way_dev_ioctl(struct file *file, unsigned int cmd,
++			  unsigned long arg)
++{
++	switch (cmd) {
++	case WAY_IOC_PEER:
++		return way_ioc_peer((struct way_peer __user *)arg);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations way_dev_fops = {
++	.unlocked_ioctl = way_dev_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++/* Open to all: the answer is about a process the caller already holds. */
++static struct miscdevice way_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "way",
++	.fops = &way_dev_fops,
++	.mode = 0666,
++};
++
++int __init way_dev_init(void)
++{
++	return misc_register(&way_dev);
++}
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+new file mode 100644
+index 000000000..fea60b8d5
+--- /dev/null
++++ b/security/way/enforce.c
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - what an agent is refused
++ *
++ * An agent may not load kernel modules or make the kernel load one, may not
++ * use the bpf system call, and may not trace or signal a task of another
++ * principal. Files and the network are Landlock's business and resource
++ * limits are control groups', both set up by the agent's supervisor.
++ */
++
++#define pr_fmt(fmt) "way: " fmt
++
++#include <linux/bpf.h>
++#include <linux/cred.h>
++#include <linux/fs.h>
++#include <linux/kernel_read_file.h>
++#include <linux/lsm_hooks.h>
++#include <linux/printk.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/security.h>
++
++#include "principal.h"
++
++/* Every refusal leaves through here, so there is one place to record them. */
++static int way_refuse(u64 agent, const char *what)
++{
++	pr_notice_ratelimited("agent %llu refused: %s\n", agent, what);
++	return -EPERM;
++}
++
++static int way_refuse_agent(const char *what)
++{
++	const struct way_cred *p = way_cred(current_cred());
++
++	return way_is_agent(p) ? way_refuse(p->id, what) : 0;
++}
++
++static int way_kernel_read_file(struct file *file, enum kernel_read_file_id id,
++				bool contents)
++{
++	if (id != READING_MODULE && id != READING_MODULE_COMPRESSED)
++		return 0;
++	return way_refuse_agent("loading a module");
++}
++
++static int way_kernel_load_data(enum kernel_load_data_id id, bool contents)
++{
++	if (id != LOADING_MODULE)
++		return 0;
++	return way_refuse_agent("loading a module");
++}
++
++/*
++ * The module would be loaded by a helper the kernel starts with its own
++ * credentials, so the request is where the agent can still be seen.
++ */
++static int way_kernel_module_request(char *kmod_name)
++{
++	return way_refuse_agent("requesting a module");
++}
++
++#ifdef CONFIG_BPF_SYSCALL
++static int way_bpf(int cmd, union bpf_attr *attr, unsigned int size,
++		   bool kernel)
++{
++	/* The kernel's own use of bpf is not the task's system call. */
++	if (kernel)
++		return 0;
++	return way_refuse_agent("bpf");
++}
++#endif
++
++/*
++ * @subject is a copy or belongs to a credential the caller holds. A process
++ * cannot hold two principals (minting needs a single thread), so there is no
++ * need for the usual exception for threads of the same process.
++ */
++static int way_check_control(const struct way_cred *subject,
++			     struct task_struct *object, const char *what)
++{
++	bool allowed;
++
++	if (!way_is_agent(subject))
++		return 0;
++
++	rcu_read_lock();
++	allowed = way_rule_may_control(subject, way_cred(__task_cred(object)));
++	rcu_read_unlock();
++	return allowed ? 0 : way_refuse(subject->id, what);
++}
++
++/* Covers ptrace attach and everything else decided by ptrace_may_access(). */
++static int way_ptrace_access_check(struct task_struct *child,
++				   unsigned int mode)
++{
++	return way_check_control(way_cred(current_cred()), child,
++				 "tracing another principal");
++}
++
++/* The parent would become the tracer, so the parent is the subject. */
++static int way_ptrace_traceme(struct task_struct *parent)
++{
++	struct way_cred tracer;
++
++	rcu_read_lock();
++	tracer = *way_cred(__task_cred(parent));
++	rcu_read_unlock();
++	return way_check_control(&tracer, current,
++				 "tracing another principal");
++}
++
++static int way_task_kill(struct task_struct *p, struct kernel_siginfo *info,
++			 int sig, const struct cred *cred)
++{
++	/* @cred is set when a signal is sent later for whoever asked for it. */
++	if (!cred)
++		cred = current_cred();
++	return way_check_control(way_cred(cred), p,
++				 "signalling another principal");
++}
++
++/*
++ * A file's owner gets a signal when the file has I/O, sent by the kernel and
++ * so not seen by way_task_kill(). Remember which agent chose the owner.
++ * Called with the owner lock held for writing.
++ */
++static void way_file_set_fowner(struct file *file)
++{
++	const struct way_cred *p = way_cred(current_cred());
++
++	way_file(file)->fown_agent = way_is_agent(p) ? p->id : 0;
++}
++
++/* Called with the owner lock held for reading. */
++static int way_file_send_sigiotask(struct task_struct *tsk,
++				   struct fown_struct *fown, int signum)
++{
++	u64 agent = way_file(fown->file)->fown_agent;
++	bool allowed;
++
++	if (!agent)
++		return 0;
++
++	rcu_read_lock();
++	allowed = way_cred(__task_cred(tsk))->id == agent;
++	rcu_read_unlock();
++	return allowed ? 0 : way_refuse(agent, "signalling another principal");
++}
++
++static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
++	LSM_HOOK_INIT(kernel_read_file, way_kernel_read_file),
++	LSM_HOOK_INIT(kernel_load_data, way_kernel_load_data),
++	LSM_HOOK_INIT(kernel_module_request, way_kernel_module_request),
++#ifdef CONFIG_BPF_SYSCALL
++	LSM_HOOK_INIT(bpf, way_bpf),
++#endif
++	LSM_HOOK_INIT(ptrace_access_check, way_ptrace_access_check),
++	LSM_HOOK_INIT(ptrace_traceme, way_ptrace_traceme),
++	LSM_HOOK_INIT(task_kill, way_task_kill),
++	LSM_HOOK_INIT(file_set_fowner, way_file_set_fowner),
++	LSM_HOOK_INIT(file_send_sigiotask, way_file_send_sigiotask),
++};
++
++void __init way_add_enforce_hooks(void)
++{
++	security_add_hooks(way_enforce_hooks, ARRAY_SIZE(way_enforce_hooks),
++			   &way_lsmid);
++}
+diff --git a/security/way/principal.h b/security/way/principal.h
+new file mode 100644
+index 000000000..f3c95ef1a
+--- /dev/null
++++ b/security/way/principal.h
+@@ -0,0 +1,103 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Way security module - the principal kept in a credential, and the rules
++ * that change it
++ *
++ * The rules are small functions on a plain structure, so that the KUnit suite
++ * can test them without a task.
++ */
++
++#ifndef _SECURITY_WAY_PRINCIPAL_H
++#define _SECURITY_WAY_PRINCIPAL_H
++
++#include <linux/cred.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/lsm_hooks.h>
++#include <linux/types.h>
++#include <linux/uidgid.h>
++#include <uapi/linux/way.h>
++
++/**
++ * struct way_cred - the principal in a credential's security blob
++ * @id: 0 for no principal, otherwise a number never used twice
++ * @rights: WAY_RIGHT_* bits; bits are only ever cleared
++ * @acts_for: the user an agent acts for; meaningless while @id is 0
++ * @flags: WAY_PRINCIPAL_* bits; bits are only ever set
++ *
++ * A zeroed blob is valid: no principal and no rights.
++ */
++struct way_cred {
++	u64 id;
++	u64 rights;
++	kuid_t acts_for;
++	u32 flags;
++};
++
++/**
++ * struct way_file - what Way remembers about an open file
++ * @fown_agent: id of the agent that last made a task the owner of the file's
++ *              I/O signals, 0 if that was not an agent
++ */
++struct way_file {
++	u64 fown_agent;
++};
++
++extern const struct lsm_id way_lsmid;
++extern struct lsm_blob_sizes way_blob_sizes;
++/* False when the module is built in but left out of the boot-time LSM list. */
++extern bool way_initialized;
++
++static inline struct way_cred *way_cred(const struct cred *cred)
++{
++	return cred->security + way_blob_sizes.lbs_cred;
++}
++
++static inline struct way_file *way_file(const struct file *file)
++{
++	return file->f_security + way_blob_sizes.lbs_file;
++}
++
++static inline bool way_is_agent(const struct way_cred *p)
++{
++	return p->flags & WAY_PRINCIPAL_AGENT;
++}
++
++/* Dropping is always allowed: the result is never more than what was held. */
++static inline void way_rule_drop(struct way_cred *p, u64 keep)
++{
++	p->rights &= keep;
++}
++
++/* An agent is refused even if it somehow held the right: agents do not mint. */
++static inline bool way_rule_may_mint(const struct way_cred *p)
++{
++	return (p->rights & WAY_RIGHT_MINT) && !way_is_agent(p);
++}
++
++/* The caller has checked way_rule_may_mint() and supplies a fresh @id. */
++static inline void way_rule_mint_agent(struct way_cred *p, u64 id,
++				       kuid_t acts_for, u64 keep)
++{
++	p->id = id;
++	p->acts_for = acts_for;
++	p->flags |= WAY_PRINCIPAL_AGENT;
++	p->rights &= keep & ~WAY_RIGHT_MINT;
++}
++
++/*
++ * May @subject trace or signal a task whose principal is @object? Only an
++ * agent is held back, and only from tasks of another principal.
++ */
++static inline bool way_rule_may_control(const struct way_cred *subject,
++					const struct way_cred *object)
++{
++	return !way_is_agent(subject) || subject->id == object->id;
++}
++
++void __init way_add_cred_hooks(void);
++void __init way_add_attr_hooks(void);
++void __init way_add_enforce_hooks(void);
++int __init way_dev_init(void);
++
++#endif /* _SECURITY_WAY_PRINCIPAL_H */
+diff --git a/security/way/setup.c b/security/way/setup.c
+new file mode 100644
+index 000000000..28be21995
+--- /dev/null
++++ b/security/way/setup.c
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - registration with the security framework
++ */
++
++#define pr_fmt(fmt) "way: " fmt
++
++#include <linux/cred.h>
++#include <linux/init.h>
++#include <linux/lsm_hooks.h>
++#include <linux/printk.h>
++#include <uapi/linux/lsm.h>
++
++#include "principal.h"
++
++const struct lsm_id way_lsmid = {
++	.name = "way",
++	.id = LSM_ID_WAY,
++};
++
++struct lsm_blob_sizes way_blob_sizes __ro_after_init = {
++	.lbs_cred = sizeof(struct way_cred),
++	.lbs_file = sizeof(struct way_file),
++};
++
++bool way_initialized __ro_after_init;
++
++static int __init way_init(void)
++{
++	/*
++	 * Only the first task exists yet. It holds every right, and every
++	 * other task gets its principal by inheritance from this one.
++	 */
++	way_cred(current_cred())->rights = WAY_RIGHTS_ALL;
++
++	way_add_cred_hooks();
++	way_add_attr_hooks();
++	way_add_enforce_hooks();
++	way_initialized = true;
++	pr_info("principals and rights are in force\n");
++	return 0;
++}
++
++DEFINE_LSM(way) = {
++	.id = &way_lsmid,
++	.init = way_init,
++	.blobs = &way_blob_sizes,
++	.initcall_device = way_dev_init,
++};
+diff --git a/security/way/way_test.c b/security/way/way_test.c
+new file mode 100644
+index 000000000..540e43036
+--- /dev/null
++++ b/security/way/way_test.c
+@@ -0,0 +1,267 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - KUnit tests for the rules that change a principal
++ *
++ * Built only with CONFIG_SECURITY_WAY_KUNIT_TEST. The rules work on a plain
++ * structure, so most cases need no task; the last ones ask the kernel's own
++ * view of the thread the suite runs in.
++ */
++
++#include <kunit/test.h>
++#include <linux/bitops.h>
++#include <linux/cred.h>
++#include <linux/string.h>
++#include <linux/uidgid.h>
++#include <linux/way.h>
++
++#include "principal.h"
++
++#define USER_A KUIDT_INIT(1000)
++#define USER_B KUIDT_INIT(1001)
++
++static const u64 every_right[] = {
++	WAY_RIGHT_MINT,		   WAY_RIGHT_MODEL_ADMIN,
++	WAY_RIGHT_MODEL_USE,	   WAY_RIGHT_DECIDE,
++	WAY_RIGHT_CONSENT_ISSUE,   WAY_RIGHT_CONSENT_PRESENT,
++	WAY_RIGHT_CONSENT_REDEEM,  WAY_RIGHT_AUDIT_READ,
++	WAY_RIGHT_AUDIT_WRITE,	   WAY_RIGHT_POLICY_ADMIN,
++};
++
++/* The principal of the first task. */
++static struct way_cred first_task(void)
++{
++	return (struct way_cred){ .rights = WAY_RIGHTS_ALL };
++}
++
++static struct way_cred agent(u64 id, u64 rights)
++{
++	struct way_cred p = first_task();
++
++	way_rule_mint_agent(&p, id, USER_A, rights);
++	return p;
++}
++
++static void rights_are_ten_separate_bits(struct kunit *test)
++{
++	u64 seen = 0;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(every_right); i++) {
++		KUNIT_EXPECT_EQ(test, hweight64(every_right[i]), 1);
++		KUNIT_EXPECT_EQ(test, seen & every_right[i], 0);
++		seen |= every_right[i];
++	}
++	KUNIT_EXPECT_EQ(test, seen, WAY_RIGHTS_ALL);
++}
++
++static void drop_keeps_the_intersection(struct kunit *test)
++{
++	struct way_cred p = first_task();
++
++	way_rule_drop(&p, ~WAY_RIGHT_AUDIT_WRITE);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHTS_ALL & ~WAY_RIGHT_AUDIT_WRITE);
++
++	way_rule_drop(&p, WAY_RIGHT_MODEL_USE | WAY_RIGHT_AUDIT_WRITE);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHT_MODEL_USE);
++
++	way_rule_drop(&p, 0);
++	KUNIT_EXPECT_EQ(test, p.rights, 0);
++}
++
++/* Every held set against every mask over the ten rights. */
++static void drop_never_adds_a_right(struct kunit *test)
++{
++	unsigned int wrong = 0;
++	u64 held, keep;
++
++	for (held = 0; held <= WAY_RIGHTS_ALL; held++) {
++		for (keep = 0; keep <= WAY_RIGHTS_ALL; keep++) {
++			struct way_cred p = { .rights = held };
++
++			way_rule_drop(&p, keep);
++			if ((p.rights & ~held) || p.rights != (held & keep))
++				wrong++;
++		}
++	}
++	KUNIT_EXPECT_EQ(test, wrong, 0);
++}
++
++static void drop_cannot_be_undone(struct kunit *test)
++{
++	struct way_cred p = first_task();
++
++	way_rule_drop(&p, ~WAY_RIGHT_DECIDE);
++	way_rule_drop(&p, WAY_RIGHTS_ALL);
++	KUNIT_EXPECT_FALSE(test, p.rights & WAY_RIGHT_DECIDE);
++	way_rule_drop(&p, ~0ULL);
++	KUNIT_EXPECT_FALSE(test, p.rights & WAY_RIGHT_DECIDE);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHTS_ALL & ~WAY_RIGHT_DECIDE);
++}
++
++static void drop_leaves_identity_alone(struct kunit *test)
++{
++	struct way_cred p = agent(7, WAY_RIGHTS_ALL);
++
++	way_rule_drop(&p, 0);
++	KUNIT_EXPECT_EQ(test, p.id, 7);
++	KUNIT_EXPECT_TRUE(test, way_is_agent(&p));
++	KUNIT_EXPECT_TRUE(test, uid_eq(p.acts_for, USER_A));
++}
++
++static void mint_needs_the_right(struct kunit *test)
++{
++	struct way_cred p = first_task();
++
++	KUNIT_EXPECT_TRUE(test, way_rule_may_mint(&p));
++	way_rule_drop(&p, ~WAY_RIGHT_MINT);
++	KUNIT_EXPECT_FALSE(test, way_rule_may_mint(&p));
++
++	p = (struct way_cred){};
++	KUNIT_EXPECT_FALSE(test, way_rule_may_mint(&p));
++}
++
++static void mint_makes_an_agent(struct kunit *test)
++{
++	struct way_cred p = first_task();
++
++	way_rule_mint_agent(&p, 42, USER_B,
++			    WAY_RIGHT_MODEL_USE | WAY_RIGHT_CONSENT_REDEEM);
++	KUNIT_EXPECT_EQ(test, p.id, 42);
++	KUNIT_EXPECT_TRUE(test, way_is_agent(&p));
++	KUNIT_EXPECT_TRUE(test, uid_eq(p.acts_for, USER_B));
++	KUNIT_EXPECT_EQ(test, p.rights,
++			WAY_RIGHT_MODEL_USE | WAY_RIGHT_CONSENT_REDEEM);
++}
++
++/* Every held set against every mask: never more, and never the mint right. */
++static void mint_never_adds_a_right(struct kunit *test)
++{
++	unsigned int wrong = 0;
++	u64 held, keep;
++
++	for (held = 0; held <= WAY_RIGHTS_ALL; held++) {
++		for (keep = 0; keep <= WAY_RIGHTS_ALL; keep++) {
++			struct way_cred p = { .rights = held };
++
++			way_rule_mint_agent(&p, 1, USER_A, keep);
++			if ((p.rights & ~held) || (p.rights & ~keep) ||
++			    (p.rights & WAY_RIGHT_MINT))
++				wrong++;
++		}
++	}
++	KUNIT_EXPECT_EQ(test, wrong, 0);
++}
++
++static void an_agent_cannot_mint(struct kunit *test)
++{
++	struct way_cred p = agent(3, ~0ULL);
++
++	KUNIT_EXPECT_FALSE(test, p.rights & WAY_RIGHT_MINT);
++	KUNIT_EXPECT_FALSE(test, way_rule_may_mint(&p));
++
++	/* Not even if the bit were there. */
++	p.rights |= WAY_RIGHT_MINT;
++	KUNIT_EXPECT_FALSE(test, way_rule_may_mint(&p));
++}
++
++static void control_stays_inside_the_principal(struct kunit *test)
++{
++	const struct way_cred nobody = first_task();
++	const struct way_cred a = agent(5, WAY_RIGHTS_ALL);
++	const struct way_cred a_too = agent(5, 0);
++	const struct way_cred b = agent(6, WAY_RIGHTS_ALL);
++
++	/* Not an agent: Way does not hold it back. */
++	KUNIT_EXPECT_TRUE(test, way_rule_may_control(&nobody, &nobody));
++	KUNIT_EXPECT_TRUE(test, way_rule_may_control(&nobody, &a));
++
++	/* An agent: its own principal only, whatever rights either holds. */
++	KUNIT_EXPECT_TRUE(test, way_rule_may_control(&a, &a));
++	KUNIT_EXPECT_TRUE(test, way_rule_may_control(&a, &a_too));
++	KUNIT_EXPECT_TRUE(test, way_rule_may_control(&a_too, &a));
++	KUNIT_EXPECT_FALSE(test, way_rule_may_control(&a, &b));
++	KUNIT_EXPECT_FALSE(test, way_rule_may_control(&b, &a));
++	KUNIT_EXPECT_FALSE(test, way_rule_may_control(&a, &nobody));
++}
++
++static void audit_name_is_fixed(struct kunit *test)
++{
++	static const u8 expected[16] = {
++		0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
++		0xe8, 0x03, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
++	};
++	const struct way_kprincipal p = {
++		.id = 0x0102030405060708ULL,
++		.rights = WAY_RIGHT_MODEL_USE,
++		.acts_for = USER_A,
++		.flags = WAY_PRINCIPAL_AGENT,
++	};
++	struct way_principal_name name;
++
++	way_principal_name(&p, &name);
++	KUNIT_EXPECT_EQ(test, sizeof(name), sizeof(expected));
++	KUNIT_EXPECT_MEMEQ(test, &name, expected, sizeof(expected));
++}
++
++static void user_form_carries_every_field(struct kunit *test)
++{
++	const struct way_kprincipal p = {
++		.id = 9,
++		.rights = WAY_RIGHT_DECIDE | WAY_RIGHT_AUDIT_READ,
++		.acts_for = USER_B,
++		.flags = WAY_PRINCIPAL_AGENT,
++	};
++	struct way_principal up;
++
++	way_principal_to_user(&p, &init_user_ns, &up);
++	KUNIT_EXPECT_EQ(test, up.id, 9);
++	KUNIT_EXPECT_EQ(test, up.rights, WAY_RIGHT_DECIDE | WAY_RIGHT_AUDIT_READ);
++	KUNIT_EXPECT_EQ(test, up.flags, WAY_PRINCIPAL_AGENT);
++	KUNIT_EXPECT_EQ(test, up.acts_for, 1000 + 1);
++}
++
++/* The suite runs in a kernel thread, which descends from the first task. */
++static void kernel_thread_holds_every_right(struct kunit *test)
++{
++	struct way_kprincipal p;
++	int i;
++
++	if (!way_enabled())
++		kunit_skip(test, "way is not in the boot-time LSM list");
++
++	way_current_principal(&p);
++	KUNIT_EXPECT_EQ(test, p.id, 0);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHTS_ALL);
++	KUNIT_EXPECT_FALSE(test, way_principal_is_agent(&p));
++	KUNIT_EXPECT_TRUE(test, uid_eq(p.acts_for, current_uid()));
++
++	for (i = 0; i < ARRAY_SIZE(every_right); i++)
++		KUNIT_EXPECT_TRUE(test, way_current_has_right(every_right[i]));
++	KUNIT_EXPECT_TRUE(test, way_current_has_right(WAY_RIGHTS_ALL));
++	/* A bit that is no right is held by no one. */
++	KUNIT_EXPECT_FALSE(test, way_current_has_right(WAY_RIGHTS_ALL + 1));
++}
++
++static struct kunit_case way_test_cases[] = {
++	KUNIT_CASE(rights_are_ten_separate_bits),
++	KUNIT_CASE(drop_keeps_the_intersection),
++	KUNIT_CASE(drop_never_adds_a_right),
++	KUNIT_CASE(drop_cannot_be_undone),
++	KUNIT_CASE(drop_leaves_identity_alone),
++	KUNIT_CASE(mint_needs_the_right),
++	KUNIT_CASE(mint_makes_an_agent),
++	KUNIT_CASE(mint_never_adds_a_right),
++	KUNIT_CASE(an_agent_cannot_mint),
++	KUNIT_CASE(control_stays_inside_the_principal),
++	KUNIT_CASE(audit_name_is_fixed),
++	KUNIT_CASE(user_form_carries_every_field),
++	KUNIT_CASE(kernel_thread_holds_every_right),
++	{}
++};
++
++static struct kunit_suite way_test_suite = {
++	.name = "way",
++	.test_cases = way_test_cases,
++};
++
++kunit_test_suite(way_test_suite);
+-- 
+2.53.0
+

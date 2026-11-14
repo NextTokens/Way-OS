@@ -7,7 +7,7 @@ Short and current. The plan is `PLAN.md`; this file says where the work stands.
 | Id | State | Evidence or next step |
 |---|---|---|
 | W0 Base | **Done** 2026-11-13 | Linux 7.3.4 with our configuration builds in about five minutes and boots in a guest in under a second; three Rust sample modules load; `sh tools/run-vm.sh` reports PASS |
-| W1 Governance core | Starting | Security module skeleton with principals and rights; ported consent plane and agent gate next to it |
+| W1 Governance core | In progress | Security module merged 2026-11-14: principals, rights that only shrink, agent restrictions, peer query on `/dev/way`; 19 guest tests and 13 KUnit cases pass (`sh tests/way-lsm/run.sh`). Next: consent tokens, the audit chain, the ported services |
 | W2 Memory | Waiting | Starts with a measurement that needs a second machine with shared-memory graphics |
 | W3 Small model in the kernel | Starting | Integer engine and the old scorers, tested on the host first |
 | W4 Loadable policy | Not started | |

@@ -1,0 +1,62 @@
+From b0b3f93e7b6eac72c665193eff19b52291a5c3db Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 04:55:11 +0000
+Subject: [PATCH 3/4] way: say what the predicates return
+
+kernel-doc -Wall asked for a Return section on way_enabled(),
+way_cred_has_right() and way_current_has_right(). Comments only.
+
+Tested on the commit before this one, which differs in comments only:
+- builds without warnings, also with W=1 on security/way; checkpatch
+  --strict and kernel-doc -Wall are quiet on the new files;
+- the guest tests pass on the normal image (18 tests) and on the test build,
+  where the KUnit suite "way" passes 13 of 13;
+- with the rules broken on purpose (drop keeps everything, anyone may mint,
+  nothing is refused) the KUnit suite fails 6 cases and the guest tests 9,
+  so the tests do notice.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ include/linux/way.h | 2 ++
+ security/way/cred.c | 5 +++++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/include/linux/way.h b/include/linux/way.h
+index 32c05682b..71622c71d 100644
+--- a/include/linux/way.h
++++ b/include/linux/way.h
+@@ -88,6 +88,8 @@ static inline void way_current_principal(struct way_kprincipal *p)
+ /**
+  * way_current_has_right - does the current task hold every right in @rights?
+  * @rights: WAY_RIGHT_* bits
++ *
++ * Return: as way_cred_has_right() for the credentials the task acts with.
+  */
+ static inline bool way_current_has_right(u64 rights)
+ {
+diff --git a/security/way/cred.c b/security/way/cred.c
+index 47bcda3df..e6921fe1f 100644
+--- a/security/way/cred.c
++++ b/security/way/cred.c
+@@ -39,6 +39,8 @@ void __init way_add_cred_hooks(void)
+  * way_enabled - is the module in force on this boot?
+  *
+  * When it is not, no credential has a principal or any right.
++ *
++ * Return: false when the module was left out of the boot-time LSM list.
+  */
+ bool way_enabled(void)
+ {
+@@ -84,6 +86,9 @@ void way_task_principal(struct task_struct *task, struct way_kprincipal *p)
+  * way_cred_has_right - does a credential hold every right in @rights?
+  * @cred: the credential
+  * @rights: WAY_RIGHT_* bits
++ *
++ * Return: true when every bit of @rights is held; false when one is missing
++ * or the module is not in force.
+  */
+ bool way_cred_has_right(const struct cred *cred, u64 rights)
+ {
+-- 
+2.53.0
+

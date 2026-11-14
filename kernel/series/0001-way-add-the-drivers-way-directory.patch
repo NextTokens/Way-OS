@@ -1,7 +1,7 @@
 From a4cc50a9e9e4ced16e825d7d936e9cbeb910bc79 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 04:24:57 +0000
-Subject: [PATCH] way: add the drivers/way directory
+Subject: [PATCH 1/4] way: add the drivers/way directory
 
 A home for this fork's kernel-side objects for governed AI workloads: the
 decision core, the small-model engine and the model store. Empty for now;

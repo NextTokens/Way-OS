@@ -1,0 +1,106 @@
+From a12f48842d4aacb0ffccc8ad29433bb18f75a978 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 04:59:31 +0000
+Subject: [PATCH 4/4] way: do not report routine looks at another principal
+
+Listing processes makes the kernel ask ptrace_may_access() for every process
+with PTRACE_MODE_NOAUDIT. An agent running ps was refused each time, which
+is right, but every refusal went to the kernel log, and would go to the
+audit chain once refusals are recorded there. Such a check is still refused
+but no longer reported; an attach or another real attempt is.
+
+Tested: builds without warnings; the guest tests pass on the normal image
+(19 tests), among them a new one that reads /proc/<pid>/stat as an agent and
+finds no line in the kernel log, then tries to attach and finds one. The
+same test fails on the image built before this change.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ security/way/enforce.c | 37 +++++++++++++++++++++++++------------
+ 1 file changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index fea60b8d5..5b94cbfc3 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -16,6 +16,7 @@
+ #include <linux/kernel_read_file.h>
+ #include <linux/lsm_hooks.h>
+ #include <linux/printk.h>
++#include <linux/ptrace.h>
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+ #include <linux/security.h>
+@@ -76,26 +77,35 @@ static int way_bpf(int cmd, union bpf_attr *attr, unsigned int size,
+  * cannot hold two principals (minting needs a single thread), so there is no
+  * need for the usual exception for threads of the same process.
+  */
+-static int way_check_control(const struct way_cred *subject,
+-			     struct task_struct *object, const char *what)
++static bool way_may_control(const struct way_cred *subject,
++			    struct task_struct *object)
+ {
+ 	bool allowed;
+ 
+ 	if (!way_is_agent(subject))
+-		return 0;
++		return true;
+ 
+ 	rcu_read_lock();
+ 	allowed = way_rule_may_control(subject, way_cred(__task_cred(object)));
+ 	rcu_read_unlock();
+-	return allowed ? 0 : way_refuse(subject->id, what);
++	return allowed;
+ }
+ 
+ /* Covers ptrace attach and everything else decided by ptrace_may_access(). */
+ static int way_ptrace_access_check(struct task_struct *child,
+ 				   unsigned int mode)
+ {
+-	return way_check_control(way_cred(current_cred()), child,
+-				 "tracing another principal");
++	const struct way_cred *subject = way_cred(current_cred());
++
++	if (way_may_control(subject, child))
++		return 0;
++	/*
++	 * Routine looks, such as listing processes, ask not to be reported:
++	 * they are refused all the same, but are no attempt worth a record.
++	 */
++	if (mode & PTRACE_MODE_NOAUDIT)
++		return -EPERM;
++	return way_refuse(subject->id, "tracing another principal");
+ }
+ 
+ /* The parent would become the tracer, so the parent is the subject. */
+@@ -106,18 +116,21 @@ static int way_ptrace_traceme(struct task_struct *parent)
+ 	rcu_read_lock();
+ 	tracer = *way_cred(__task_cred(parent));
+ 	rcu_read_unlock();
+-	return way_check_control(&tracer, current,
+-				 "tracing another principal");
++	if (way_may_control(&tracer, current))
++		return 0;
++	return way_refuse(tracer.id, "tracing another principal");
+ }
+ 
+ static int way_task_kill(struct task_struct *p, struct kernel_siginfo *info,
+ 			 int sig, const struct cred *cred)
+ {
++	const struct way_cred *subject;
++
+ 	/* @cred is set when a signal is sent later for whoever asked for it. */
+-	if (!cred)
+-		cred = current_cred();
+-	return way_check_control(way_cred(cred), p,
+-				 "signalling another principal");
++	subject = way_cred(cred ? cred : current_cred());
++	if (way_may_control(subject, p))
++		return 0;
++	return way_refuse(subject->id, "signalling another principal");
+ }
+ 
+ /*
+-- 
+2.53.0
+

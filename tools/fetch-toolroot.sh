@@ -21,6 +21,7 @@ pkgconf pkgconf-bin libpkgconf7
 bindgen
 clang-21 libclang-common-21-dev llvm-21 llvm-21-linker-tools
 systemd-ukify systemd-boot-efi
+gzip xz-utils zstd lz4 systemd-journal-remote libmicrohttpd12t64
 "
 
 mkdir -p "$DEBS" "$ROOT"

@@ -3,7 +3,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-reprobuild
+export TMPDIR=$WL/local/tmp/way-repro2
 mkdir -p "$TMPDIR"
 python3 tests/way-reprobuild/selftest.py
 kernel=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-reprobuild}

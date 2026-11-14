@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reject build-machine identifiers in deliverable binaries and disk contents."""
 import getpass
+import gzip
 import json
+import mmap
 import os
 from pathlib import Path
 import socket
@@ -140,6 +142,156 @@ def required(path):
     return path
 
 
+def embedded_config(vmlinux):
+    """Read the compressed IKCONFIG payload, which a byte scan cannot see."""
+    with vmlinux.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        start = data.find(b'IKCFG_ST\x1f\x8b')
+        if start < 0:
+            raise RuntimeError('uncompressed kernel has no embedded configuration')
+        end = data.find(b'IKCFG_ED', start + 8)
+        if end < 0:
+            raise RuntimeError('embedded kernel configuration is truncated')
+        return gzip.decompress(data[start + 8:end])
+
+
+def decompressor(path):
+    with path.open('rb') as stream:
+        magic = stream.read(6)
+    if magic.startswith(b'\x1f\x8b'):
+        return ['gzip', '-dc', str(path)]
+    if magic.startswith(b'\xfd7zXZ\x00'):
+        return ['xz', '-dc', str(path)]
+    if magic.startswith(b'\x28\xb5\x2f\xfd'):
+        return ['zstd', '-dc', str(path)]
+    if magic.startswith(b'\x04\x22\x4d\x18'):
+        return ['lz4', '-dc', str(path)]
+    raise RuntimeError(f'unknown compressed format: {path.name}')
+
+
+def decompress(path, output):
+    command = decompressor(path)
+    toolroot = ROOT / 'local/toolroot/usr/bin' / command[0]
+    if not toolroot.is_file():
+        raise RuntimeError(f'missing {command[0]} in tool root; run tools/fetch-toolroot.sh')
+    command[0] = str(toolroot)
+    with output.open('wb') as stream:
+        subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, check=True)
+
+
+MODULE_SUFFIXES = ('.ko.zst', '.ko.xz', '.ko.gz', '.ko.lz4')
+
+
+def cpio_modules(archive, work):
+    """Yield compressed modules inside a newc initramfs without extracting paths."""
+    with archive.open('rb') as stream:
+        while header := stream.read(110):
+            if len(header) != 110:
+                break
+            if header[:6] not in (b'070701', b'070702'):
+                # Concatenated archives can have zero padding between members.
+                stream.seek(-109, os.SEEK_CUR)
+                continue
+            size = int(header[54:62], 16)
+            name_size = int(header[94:102], 16)
+            if not 1 <= name_size <= 4096:
+                raise RuntimeError('invalid initramfs cpio name')
+            name = stream.read(name_size).rstrip(b'\0').decode('utf-8', 'replace')
+            stream.seek((-110 - name_size) % 4, os.SEEK_CUR)
+            if name.endswith(MODULE_SUFFIXES):
+                target = work / 'module.compressed'
+                with target.open('wb') as output:
+                    remaining = size
+                    while remaining:
+                        block = stream.read(min(1024 * 1024, remaining))
+                        if not block:
+                            raise RuntimeError('truncated initramfs cpio member')
+                        output.write(block)
+                        remaining -= len(block)
+                yield name, target
+            else:
+                stream.seek(size, os.SEEK_CUR)
+            stream.seek((-size) % 4, os.SEEK_CUR)
+
+
+def scan_expanded(path, label, patterns, work, failures, archive=False):
+    with tempfile.TemporaryDirectory(prefix='decompress-', dir=work) as temporary:
+        output = Path(temporary) / 'expanded'
+        decompress(path, output)
+        for found, offset in sorted(hits(file_chunks(output), patterns).items()):
+            failures.append(f'{label}: {found} at decompressed byte {offset}')
+        if archive:
+            for name, module in cpio_modules(output, Path(temporary)):
+                scan_expanded(module, f'{label} module {name}', patterns, work, failures)
+
+
+def ext4_partition(raw, start, size, output):
+    with raw.open('rb') as source, output.open('wb') as target:
+        source.seek(start)
+        remaining = size
+        while remaining:
+            block = source.read(min(4 * 1024 * 1024, remaining))
+            if not block:
+                raise RuntimeError('truncated image partition')
+            target.write(block)
+            remaining -= len(block)
+
+
+def debugfs_dump(partition, source, destination):
+    destination.mkdir()
+    result = subprocess.run(['debugfs', '-R', f'rdump {source} {destination}',
+                             str(partition)], capture_output=True, text=True)
+    if result.returncode or 'File not found' in result.stderr:
+        raise RuntimeError(f'cannot read {source} from image ext4 partition: {result.stderr.strip()}')
+
+
+def compressed_image_files(image, scratch):
+    """Copy only ext4 partitions to private files; debugfs never mounts the host."""
+    with tempfile.TemporaryDirectory(prefix='expanded-', dir=scratch) as temporary:
+        work = Path(temporary)
+        raw = work / 'disk.raw'
+        subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4096',
+                        str(image), str(raw)], check=True)
+        table = json.loads(subprocess.check_output(['sfdisk', '-J', str(raw)], text=True))
+        sector = table['partitiontable']['sectorsize']
+        count = 0
+        for index, entry in enumerate(table['partitiontable']['partitions']):
+            start, size = entry['start'] * sector, entry['size'] * sector
+            with raw.open('rb') as stream:
+                stream.seek(start + 1080)  # ext4 superblock magic
+                if stream.read(2) != b'\x53\xef':
+                    continue
+            partition = work / 'partition.ext4'
+            ext4_partition(raw, start, size, partition)
+            listing = subprocess.check_output(
+                ['debugfs', '-R', 'ls -p /', str(partition)], stderr=subprocess.DEVNULL,
+                text=True)
+            if '/etc/' in listing and '/usr/' in listing:
+                roots = ('/boot', '/usr/lib/modules', '/var/log/journal')
+            else:
+                roots = ('/',)
+            for number, root in enumerate(roots):
+                target = work / f'files-{index}-{number}'
+                debugfs_dump(partition, root, target)
+                for path in target.rglob('*'):
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if path.name.startswith('initrd.img-') or path.name.endswith(MODULE_SUFFIXES) or path.name.endswith(('.journal', '.journal~')):
+                        count += 1
+                        yield path, f'image {root}/{path.relative_to(target)}', work
+            partition.unlink()
+        if count == 0:
+            raise RuntimeError('image has no initramfs, compressed module or journal to inspect')
+
+
+def scan_journal(path, label, patterns, work, failures):
+    export = work / 'journal.export'
+    with export.open('wb') as stream:
+        subprocess.run(['journalctl', f'--file={path}', '--output=export',
+                        '--no-pager'], stdout=stream, stderr=subprocess.PIPE, check=True)
+    for found, offset in sorted(hits(file_chunks(export), patterns).items()):
+        failures.append(f'{label}: {found} at exported byte {offset}')
+
+
 def main():
     if len(sys.argv) != 4:
         raise RuntimeError('usage: check.py KERNEL_OUT STAGED_PAYLOAD QCOW2_IMAGE')
@@ -168,23 +320,34 @@ def main():
     for label, path in files:
         for found, offset in sorted(hits(file_chunks(path), patterns).items()):
             failures.append(f'{label}: {found} at byte {offset}')
+    for found, offset in sorted(hits([embedded_config(vmlinux)], patterns).items()):
+        failures.append(f'embedded kernel configuration: {found} at byte {offset}')
     required(image)
     info = json.loads(subprocess.check_output(
         ['qemu-img', 'info', '--output=json', str(image)], text=True))
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
         raise RuntimeError('image must be a standalone qcow2')
-    scratch = ROOT / 'local/tmp/way-reprobuild'
+    scratch = ROOT / 'local/tmp/way-repro2'
     scratch.mkdir(parents=True, exist_ok=True)
     # Scan every sector, including all partitions and filesystem data. Checking
     # free sectors too catches remnants from image assembly.
     for found, offset in sorted(hits(nbd_chunks(image, scratch), patterns).items()):
         failures.append(f'image disk: {found} at byte {offset}')
+    expanded_count = 0
+    for path, label, work in compressed_image_files(image, scratch):
+        if path.name.startswith('initrd.img-'):
+            scan_expanded(path, label, patterns, work, failures, archive=True)
+        elif path.name.endswith(MODULE_SUFFIXES):
+            scan_expanded(path, label, patterns, work, failures)
+        else:
+            scan_journal(path, label, patterns, work, failures)
+        expanded_count += 1
     for failure in failures:
         print(f'way-reprobuild: FAIL {failure}', file=sys.stderr)
     if failures:
         return 1
     print(f'way-reprobuild: PASS kernel_images=2 modules={len(module_names)} '
-          f'staged_elf={len(services)} image=1')
+          f'staged_elf={len(services)} image=1 expanded={expanded_count}')
     return 0
 
 

@@ -3,23 +3,25 @@
 """Exercise identifier detection and the non-Git kernel build fallback."""
 import datetime
 import getpass
+import gzip
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRATCH = ROOT / 'local/tmp/way-reprobuild'
+SCRATCH = ROOT / 'local/tmp/way-repro2'
 
 
 def scanner_test(work):
     linked_root = work / 'linked-root'
     linked_root.symlink_to(ROOT, target_is_directory=True)
     linked_kernel = work / 'linked-kernel'
-    linked_kernel.symlink_to(ROOT / 'linux',
+    linked_kernel.symlink_to(Path(os.environ.get('WL_KERNEL_SRC', ROOT / 'linux')).resolve(),
                              target_is_directory=True)
     spec = importlib.util.spec_from_file_location(
         'way_repro_check', linked_root / 'tests/way-reprobuild/check.py')
@@ -58,6 +60,103 @@ def scanner_test(work):
             if label not in check.hits(check.file_chunks(path), patterns):
                 raise AssertionError(f'scanner missed {case} ({encoding})')
     print('way-reprobuild: scanner self-test PASS (7 needle kinds, 2 encodings)')
+    return check
+
+
+def cpio_entry(name, payload):
+    encoded = name.encode() + b'\0'
+    fields = (1, 0o100644, 0, 0, 1, 0, len(payload), 0, 0, 0, 0, len(encoded), 0)
+    header = b'070701' + b''.join(f'{field:08x}'.encode() for field in fields)
+    name_padding = b'\0' * (-(len(header) + len(encoded)) % 4)
+    data_padding = b'\0' * (-len(payload) % 4)
+    return header + encoded + name_padding + payload + data_padding
+
+
+def compressed_test(check, work):
+    pattern = b'A' * 128
+    patterns = [('hidden', pattern, 'utf-8')]
+    failures = []
+    zstd = ROOT / 'local/toolroot/usr/bin/zstd'
+    if not zstd.is_file():
+        raise RuntimeError('missing zstd in tool root; run tools/fetch-toolroot.sh')
+    config = work / 'vmlinux'
+    config.write_bytes(b'ELF IKCFG_ST' + gzip.compress(b'CONFIG_NOTE=' + pattern + b'\n') + b'IKCFG_ED')
+    assert check.hits([check.embedded_config(config)], patterns).get('hidden') is not None
+    assert not check.hits(check.file_chunks(config), patterns)
+
+    compressed_module = work / 'fixture.ko.zst'
+    subprocess.run([str(zstd), '-q', '-f', '-o', str(compressed_module)],
+                   input=pattern + b'\n', check=True)
+    assert not check.hits(check.file_chunks(compressed_module), patterns)
+    check.scan_expanded(compressed_module, 'module', patterns, work, failures)
+    assert any(item.startswith('module: hidden') for item in failures)
+
+    archive = (cpio_entry('plain', pattern) +
+               cpio_entry('lib/modules/fixture.ko.zst', compressed_module.read_bytes()) +
+               cpio_entry('TRAILER!!!', b''))
+    initramfs = work / 'initrd.img-fixture'
+    subprocess.run([str(zstd), '-q', '-f', '-o', str(initramfs)], input=archive, check=True)
+    assert not check.hits(check.file_chunks(initramfs), patterns)
+    check.scan_expanded(initramfs, 'initramfs', patterns, work, failures, archive=True)
+    assert any(item.startswith('initramfs: hidden') for item in failures)
+    assert any(item.startswith('initramfs module lib/modules/fixture.ko.zst: hidden')
+               for item in failures)
+
+    remote = ROOT / 'local/toolroot/usr/lib/systemd/systemd-journal-remote'
+    if not remote.is_file():
+        raise RuntimeError('missing systemd-journal-remote in tool root; run tools/fetch-toolroot.sh')
+    export = work / 'fixture.export'
+    export.write_bytes(
+        b'__REALTIME_TIMESTAMP=1763100000000000\n'
+        b'__MONOTONIC_TIMESTAMP=1234567\n'
+        b'_BOOT_ID=00000000000000000000000000000001\n'
+        b'_MACHINE_ID=00000000000000000000000000000002\n'
+        b'MESSAGE=' + b'A' * 4000 + b'B' * 4000 + b'\n\n')
+    journal = work / 'fixture.journal'
+    env = dict(os.environ)
+    lib = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
+    env['LD_LIBRARY_PATH'] = str(lib) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    subprocess.run([str(remote), '--compress=yes', '-o', str(journal), str(export)],
+                   env=env, check=True, stdout=subprocess.DEVNULL)
+    assert not check.hits(check.file_chunks(journal), patterns)
+    check.scan_journal(journal, 'journal', patterns, work, failures)
+    assert any(item.startswith('journal: hidden') for item in failures)
+
+    # Put the three files in a private GPT/ext4 image and exercise the same
+    # offline extraction path used by the publishing check.
+    stage = work / 'image-files'
+    for folder in ('etc', 'boot', 'usr/lib/modules', 'var/log/journal'):
+        (stage / folder).mkdir(parents=True)
+    shutil.copy2(initramfs, stage / 'boot/initrd.img-fixture')
+    shutil.copy2(compressed_module, stage / 'usr/lib/modules/fixture.ko.zst')
+    shutil.copy2(journal, stage / 'var/log/journal/fixture.journal')
+    partition = work / 'partition.ext4'
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    disk = work / 'disk.raw'
+    with disk.open('wb') as stream:
+        stream.truncate(80 * 1024 * 1024)
+    subprocess.run(['sfdisk', '-q', '--label', 'gpt', str(disk)],
+                   input=b'start=2048,size=131072,type=linux\n', check=True,
+                   stdout=subprocess.DEVNULL)
+    with disk.open('r+b') as target, partition.open('rb') as source:
+        target.seek(2048 * 512)
+        shutil.copyfileobj(source, target)
+    image = work / 'fixture.qcow2'
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(disk), str(image)], check=True)
+    image_failures = []
+    for path, label, extracted_work in check.compressed_image_files(image, work):
+        if path.name.startswith('initrd.img-'):
+            check.scan_expanded(path, label, patterns, extracted_work, image_failures, archive=True)
+        elif path.name.endswith(check.MODULE_SUFFIXES):
+            check.scan_expanded(path, label, patterns, extracted_work, image_failures)
+        else:
+            check.scan_journal(path, label, patterns, extracted_work, image_failures)
+    assert any('initrd.img-fixture: hidden' in item for item in image_failures)
+    assert any('fixture.ko.zst: hidden' in item for item in image_failures)
+    assert any('fixture.journal: hidden' in item for item in image_failures)
+    print('way-reprobuild: compressed initramfs, module, journal and IKCONFIG self-test PASS')
 
 
 def kernel_fallback_test(work):
@@ -115,7 +214,7 @@ for fragment do cat "$fragment" >> "$out/.config"; done
         assert fields['timestamp'] == expected
         for flags in (fields['KCFLAGS'], fields['KRUSTFLAGS']):
             assert '-prefix-map=/=' not in flags
-            assert '-path-prefix=/=' not in flags
+            assert 'remap-path-prefix=/=' not in flags
 
     build()
     assert 'CONFIG_WAY_REPRO_EXTRA=y' in (output / '.config').read_text()
@@ -133,7 +232,8 @@ def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
-        scanner_test(work)
+        check = scanner_test(work)
+        compressed_test(check, work)
         kernel_fallback_test(work)
 
 

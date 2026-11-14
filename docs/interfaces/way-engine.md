@@ -36,8 +36,8 @@ value  = min(max(value, lo), hi)                   only if the layer has a clamp
 A hidden layer then saturates `value` to 32 bits. The last layer keeps all 64 bits.
 
 - **The sum cannot wrap.** A layer is at most 65,536 wide, so a row is at most 2^16 products of
-  a 16-bit weight and a 32-bit value: below 2^62. Nothing is saturated step by step; the width
-  limit is what makes the accumulation safe, and the validator enforces it.
+  a 16-bit weight and a 32-bit value: at most 2^62 in magnitude. Nothing is saturated step by
+  step; the width limit makes the accumulation safe, and the validator enforces it.
 - **The binary point is the model's business.** Nothing in the file says where it is. With
   weights in Q8.8 and plain integer inputs the accumulator is Q8.8; a shift of 8 gives integers
   back. A shift is the only rescale: there is no multiplier, so a layer's scale is a power of
@@ -164,9 +164,9 @@ With `output` 0 a run returns only the winner.
 | `EINTR` | A signal arrived during a run; the run stopped at the next reschedule point and returned nothing |
 | `ENOTTY` | Any other request |
 
-A refused load leaves the file without a model. A run that fails may already have written the
-outputs of earlier rows; the winner fields are written only on success. The engine writes
-nothing to the kernel log for any of these.
+A refused load preserves the current model, if any; a failed first load leaves the file empty.
+A run that fails may already have written the outputs of earlier rows; the winner fields are
+written only on success. The engine writes nothing to the kernel log for any of these.
 
 Runs through one file take turns. Unloading does not wait for a run: the run finishes on the
 model it started with, which is freed afterwards.
@@ -223,17 +223,18 @@ checksum pass of a load passes the same point every 16 KiB.
 
 The question for this unit was how large a model the engine can run without harming the
 system, where harm means that tasks are scheduled later than they would be. Measured with
-`sh tests/way-engine/run.sh measure` on 2026-11-14, on this branch, in a KVM guest with four
-processors and 2 GiB of memory; kernel 7.3.4 with a 1000 Hz tick and the lazy preemption model,
-which is this configuration's default. The guest was an ordinary process on the development
-machine, which was running other builds and guests at the time; on the host it was allowed the
+`WL_HARM_PASSES=5 WL_HARM_SECONDS=4 sh tests/way-engine/run.sh measure` on 2026-11-14,
+on this branch, in a KVM guest with four processors and 2 GiB of memory; kernel 7.3.4 with a
+1000 Hz tick and the lazy preemption model, which is this configuration's default. The guest
+was an ordinary process on the development machine, which was running other builds and guests at the time; on the host it was allowed the
 time of six processors for its four (`WL_VM_CPU_QUOTA`), so that it was not paused for using
 all four.
 
 ### Time per call
 
 One call of the run ioctl on one input row unless said otherwise, system call included, default
-slice. Microseconds.
+slice. Microseconds. Each sample is the average time per call in one timed batch; the median
+and 99th percentile describe 200 batch averages, not individual call latencies.
 
 | Model | Parameters | Rows | Pauses | Median | 99th pct | Fastest |
 |---|---:|---:|---:|---:|---:|---:|
@@ -264,67 +265,69 @@ in user space (an ordinary busy processor); or runs a model through the engine a
 can, each thread with its own open file and its own copy of the model. The tables give the
 median over the five passes of each pass's median and 99th percentile, the largest lateness of
 any pass, the five (for idle, ten) 99th percentiles themselves, and how many wake-ups in all
-were a whole period late. Microseconds.
+were a whole period late. Microseconds. The original load-throughput counts included warm-up
+calls, so those rates are omitted here. The harness now counts only calls completed during the
+timer measurement; the lateness samples and tables below are unaffected by that correction.
 
 Ordinary task (`SCHED_OTHER`), default slice of 4096:
 
-| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period | Runs per second |
-|---|---:|---:|---:|---:|---|---:|---:|
-| idle |  | 20.0 | 56.0 | 3327.0 | 57.2 53.8 72.7 63.9 924.6 42.7 55.6 56.3 27.0 28.1 | 36 |  |
-| user-space loop |  | 7.32 | 32.3 | 3446.7 | 28.4 32.3 1476.6 16.5 43.7 | 76 |  |
-| engine, sched-trained | 5 | 13.3 | 29.3 | 1110.6 | 29.3 37.4 35.0 14.7 12.1 | 1 | 31288700 |
-| engine, mlp-3840 | 4100 | 9.02 | 16.3 | 1010.6 | 24.7 16.3 14.7 24.5 11.4 | 1 | 1862724 |
-| engine, mlp-100k | 99460 | 8.32 | 14.8 | 449.2 | 41.2 15.2 13.4 14.8 8.30 | 0 | 149066 |
-| engine, mlp-1m-w8 | 1001732 | 8.84 | 13.1 | 358.8 | 30.0 14.5 13.1 9.77 9.18 | 0 | 13995 |
-| engine, mlp-1m | 1001732 | 8.59 | 13.6 | 3127.6 | 12.7 15.0 13.6 16.9 9.85 | 1 | 14317 |
-| engine, mlp-4m | 4050436 | 9.24 | 23.7 | 532.0 | 23.7 24.6 16.5 26.6 12.9 | 0 | 3815 |
-| engine, mlp-8m | 7984644 | 8.85 | 17.5 | 1058.8 | 17.5 25.1 19.7 13.1 12.3 | 1 | 1901 |
-| engine, mlp-16m-w8 | 15964548 | 8.83 | 18.4 | 468.6 | 20.2 17.9 18.4 9.49 41.4 | 0 | 918 |
+| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period |
+|---|---:|---:|---:|---:|---|---:|
+| idle |  | 20.0 | 56.0 | 3327.0 | 57.2 53.8 72.7 63.9 924.6 42.7 55.6 56.3 27.0 28.1 | 36 |
+| user-space loop |  | 7.32 | 32.3 | 3446.7 | 28.4 32.3 1476.6 16.5 43.7 | 76 |
+| engine, sched-trained | 5 | 13.3 | 29.3 | 1110.6 | 29.3 37.4 35.0 14.7 12.1 | 1 |
+| engine, mlp-3840 | 4100 | 9.02 | 16.3 | 1010.6 | 24.7 16.3 14.7 24.5 11.4 | 1 |
+| engine, mlp-100k | 99460 | 8.32 | 14.8 | 449.2 | 41.2 15.2 13.4 14.8 8.30 | 0 |
+| engine, mlp-1m-w8 | 1001732 | 8.84 | 13.1 | 358.8 | 30.0 14.5 13.1 9.77 9.18 | 0 |
+| engine, mlp-1m | 1001732 | 8.59 | 13.6 | 3127.6 | 12.7 15.0 13.6 16.9 9.85 | 1 |
+| engine, mlp-4m | 4050436 | 9.24 | 23.7 | 532.0 | 23.7 24.6 16.5 26.6 12.9 | 0 |
+| engine, mlp-8m | 7984644 | 8.85 | 17.5 | 1058.8 | 17.5 25.1 19.7 13.1 12.3 | 1 |
+| engine, mlp-16m-w8 | 15964548 | 8.83 | 18.4 | 468.6 | 20.2 17.9 18.4 9.49 41.4 | 0 |
 
 Real-time task (`SCHED_FIFO`, priority 50), default slice of 4096:
 
-| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period | Runs per second |
-|---|---:|---:|---:|---:|---|---:|---:|
-| idle |  | 14.2 | 41.8 | 3270.6 | 29.5 28.3 53.9 649.9 45.4 38.2 56.0 15.0 30.9 46.4 | 22 |  |
-| user-space loop |  | 6.71 | 11.3 | 2414.8 | 6.74 11.3 14.3 13.0 7.40 | 2 |  |
-| engine, sched-trained | 5 | 5.96 | 8.11 | 765.5 | 8.11 31.6 26.3 7.61 7.62 | 0 | 35940729 |
-| engine, mlp-3840 | 4100 | 6.27 | 8.26 | 498.9 | 8.26 12.5 10.8 7.43 7.89 | 0 | 2014120 |
-| engine, mlp-100k | 99460 | 6.05 | 8.49 | 616.9 | 7.06 12.5 22.1 5.80 8.49 | 0 | 152445 |
-| engine, mlp-1m-w8 | 1001732 | 6.49 | 9.03 | 2527.9 | 7.71 12.1 9.22 9.03 8.02 | 1 | 15650 |
-| engine, mlp-1m | 1001732 | 6.12 | 9.53 | 4005.3 | 8.04 39.3 9.60 6.18 9.53 | 13 | 15597 |
-| engine, mlp-4m | 4050436 | 7.36 | 16.0 | 1921.2 | 16.1 63.5 16.0 10.5 15.0 | 2 | 3771 |
-| engine, mlp-8m | 7984644 | 7.02 | 16.7 | 4871.4 | 16.7 63.5 20.1 8.64 11.2 | 25 | 2129 |
-| engine, mlp-16m-w8 | 15964548 | 6.45 | 15.6 | 237.7 | 16.7 34.1 14.6 15.6 8.43 | 0 | 1019 |
+| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period |
+|---|---:|---:|---:|---:|---|---:|
+| idle |  | 14.2 | 41.8 | 3270.6 | 29.5 28.3 53.9 649.9 45.4 38.2 56.0 15.0 30.9 46.4 | 22 |
+| user-space loop |  | 6.71 | 11.3 | 2414.8 | 6.74 11.3 14.3 13.0 7.40 | 2 |
+| engine, sched-trained | 5 | 5.96 | 8.11 | 765.5 | 8.11 31.6 26.3 7.61 7.62 | 0 |
+| engine, mlp-3840 | 4100 | 6.27 | 8.26 | 498.9 | 8.26 12.5 10.8 7.43 7.89 | 0 |
+| engine, mlp-100k | 99460 | 6.05 | 8.49 | 616.9 | 7.06 12.5 22.1 5.80 8.49 | 0 |
+| engine, mlp-1m-w8 | 1001732 | 6.49 | 9.03 | 2527.9 | 7.71 12.1 9.22 9.03 8.02 | 1 |
+| engine, mlp-1m | 1001732 | 6.12 | 9.53 | 4005.3 | 8.04 39.3 9.60 6.18 9.53 | 13 |
+| engine, mlp-4m | 4050436 | 7.36 | 16.0 | 1921.2 | 16.1 63.5 16.0 10.5 15.0 | 2 |
+| engine, mlp-8m | 7984644 | 7.02 | 16.7 | 4871.4 | 16.7 63.5 20.1 8.64 11.2 | 25 |
+| engine, mlp-16m-w8 | 15964548 | 6.45 | 15.6 | 237.7 | 16.7 34.1 14.6 15.6 8.43 | 0 |
 
 Ordinary task, reschedule points switched off (`slice=0`):
 
-| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period | Runs per second |
-|---|---:|---:|---:|---:|---|---:|---:|
-| idle |  | 11.5 | 35.2 | 4124.7 | 33.2 15.1 67.4 952.9 34.7 45.9 19.6 58.0 26.4 35.8 | 45 |  |
-| user-space loop |  | 7.33 | 20.5 | 6371.0 | 11.5 25.9 20.5 9.41 28.2 | 28 |  |
-| engine, sched-trained | 5 | 7.34 | 11.1 | 703.8 | 16.7 33.8 11.1 9.28 10.7 | 0 | 35181863 |
-| engine, mlp-3840 | 4100 | 8.41 | 17.6 | 518.9 | 17.6 29.3 12.1 12.8 24.1 | 0 | 2018660 |
-| engine, mlp-100k | 99460 | 19.8 | 36.4 | 4133.0 | 44.3 229.8 36.4 31.4 31.9 | 11 | 156115 |
-| engine, mlp-1m-w8 | 1001732 | 138.2 | 266.4 | 3003.6 | 284.0 630.6 266.4 182.8 211.2 | 9 | 16063 |
-| engine, mlp-1m | 1001732 | 133.5 | 349.3 | 11989.0 | 349.3 492.8 363.3 244.2 345.3 | 17 | 15096 |
-| engine, mlp-4m | 4050436 | 479.5 | 893.8 | 7150.7 | 736.1 893.8 166.5 961.3 992.4 | 32 | 3750 |
-| engine, mlp-8m | 7984644 | 705.6 | 978.0 | 4567.9 | 984.5 1003.7 720.8 689.1 978.0 | 52 | 2038 |
-| engine, mlp-16m-w8 | 15964548 | 958.0 | 983.4 | 2073.4 | 983.4 989.5 240.2 983.5 978.9 | 23 | 1105 |
+| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period |
+|---|---:|---:|---:|---:|---|---:|
+| idle |  | 11.5 | 35.2 | 4124.7 | 33.2 15.1 67.4 952.9 34.7 45.9 19.6 58.0 26.4 35.8 | 45 |
+| user-space loop |  | 7.33 | 20.5 | 6371.0 | 11.5 25.9 20.5 9.41 28.2 | 28 |
+| engine, sched-trained | 5 | 7.34 | 11.1 | 703.8 | 16.7 33.8 11.1 9.28 10.7 | 0 |
+| engine, mlp-3840 | 4100 | 8.41 | 17.6 | 518.9 | 17.6 29.3 12.1 12.8 24.1 | 0 |
+| engine, mlp-100k | 99460 | 19.8 | 36.4 | 4133.0 | 44.3 229.8 36.4 31.4 31.9 | 11 |
+| engine, mlp-1m-w8 | 1001732 | 138.2 | 266.4 | 3003.6 | 284.0 630.6 266.4 182.8 211.2 | 9 |
+| engine, mlp-1m | 1001732 | 133.5 | 349.3 | 11989.0 | 349.3 492.8 363.3 244.2 345.3 | 17 |
+| engine, mlp-4m | 4050436 | 479.5 | 893.8 | 7150.7 | 736.1 893.8 166.5 961.3 992.4 | 32 |
+| engine, mlp-8m | 7984644 | 705.6 | 978.0 | 4567.9 | 984.5 1003.7 720.8 689.1 978.0 | 52 |
+| engine, mlp-16m-w8 | 15964548 | 958.0 | 983.4 | 2073.4 | 983.4 989.5 240.2 983.5 978.9 | 23 |
 
 Real-time task, reschedule points switched off:
 
-| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period | Runs per second |
-|---|---:|---:|---:|---:|---|---:|---:|
-| idle |  | 17.3 | 52.5 | 3987.9 | 71.6 53.4 970.4 743.9 21.6 27.1 51.6 42.8 55.9 46.5 | 64 |  |
-| user-space loop |  | 5.72 | 9.57 | 2678.2 | 9.57 14.4 10.3 6.72 8.18 | 1 |  |
-| engine, sched-trained | 5 | 5.79 | 14.3 | 2441.4 | 18.5 119.1 8.88 7.89 14.3 | 4 | 35799200 |
-| engine, mlp-3840 | 4100 | 5.51 | 12.0 | 3424.9 | 15.3 14.4 9.50 7.55 12.0 | 3 | 2095701 |
-| engine, mlp-100k | 99460 | 5.57 | 12.1 | 5189.5 | 7.55 1419.4 17.1 8.73 12.1 | 44 | 158513 |
-| engine, mlp-1m-w8 | 1001732 | 6.14 | 12.9 | 2263.6 | 25.7 48.5 8.41 8.37 12.9 | 5 | 16870 |
-| engine, mlp-1m | 1001732 | 6.88 | 15.5 | 2715.2 | 15.5 38.0 9.80 6.58 19.2 | 7 | 15847 |
-| engine, mlp-4m | 4050436 | 7.55 | 19.3 | 3016.9 | 19.4 128.2 19.0 8.43 19.3 | 10 | 4064 |
-| engine, mlp-8m | 7984644 | 6.53 | 13.4 | 5461.6 | 16.2 190.5 13.4 7.22 10.2 | 8 | 2135 |
-| engine, mlp-16m-w8 | 15964548 | 6.62 | 14.6 | 6974.0 | 27.8 158.6 14.6 7.32 6.57 | 11 | 934 |
+| Load on every processor | Parameters | Median | 99th pct | Maximum | 99th pct per pass | Late by a period |
+|---|---:|---:|---:|---:|---|---:|
+| idle |  | 17.3 | 52.5 | 3987.9 | 71.6 53.4 970.4 743.9 21.6 27.1 51.6 42.8 55.9 46.5 | 64 |
+| user-space loop |  | 5.72 | 9.57 | 2678.2 | 9.57 14.4 10.3 6.72 8.18 | 1 |
+| engine, sched-trained | 5 | 5.79 | 14.3 | 2441.4 | 18.5 119.1 8.88 7.89 14.3 | 4 |
+| engine, mlp-3840 | 4100 | 5.51 | 12.0 | 3424.9 | 15.3 14.4 9.50 7.55 12.0 | 3 |
+| engine, mlp-100k | 99460 | 5.57 | 12.1 | 5189.5 | 7.55 1419.4 17.1 8.73 12.1 | 44 |
+| engine, mlp-1m-w8 | 1001732 | 6.14 | 12.9 | 2263.6 | 25.7 48.5 8.41 8.37 12.9 | 5 |
+| engine, mlp-1m | 1001732 | 6.88 | 15.5 | 2715.2 | 15.5 38.0 9.80 6.58 19.2 | 7 |
+| engine, mlp-4m | 4050436 | 7.55 | 19.3 | 3016.9 | 19.4 128.2 19.0 8.43 19.3 | 10 |
+| engine, mlp-8m | 7984644 | 6.53 | 13.4 | 5461.6 | 16.2 190.5 13.4 7.22 10.2 | 8 |
+| engine, mlp-16m-w8 | 15964548 | 6.62 | 14.6 | 6974.0 | 27.8 158.6 14.6 7.32 6.57 | 11 |
 
 The slice length against lateness and against the time of one run, for the 4-million-parameter
 model and an ordinary task; one measurement of each. Microseconds.
@@ -342,16 +345,16 @@ model and an ordinary task; one measurement of each. Microseconds.
 
 ### What the numbers say
 
-- **With its reschedule points the engine showed no harm at any size, up to the largest model
-  it accepts.** That model has 15,964,548 parameters with 8-bit weights (7,984,644 with 16-bit
-  ones): a file just under the 16 MiB limit. With four copies of it running flat out, one per
-  processor, an ordinary task woke 8.8 microseconds late at the median and 18.4 at the 99th
+- **With its reschedule points the engine showed no harm at any tested size.** The largest
+  tested model has 15,964,548 parameters with 8-bit weights (7,984,644 with 16-bit ones for the
+  largest tested 16-bit model): files about 95% of the 16 MiB limit. With four copies of the
+  8-bit model running flat out, one per processor, an ordinary task woke 8.8 microseconds late at the median and 18.4 at the 99th
   percentile; with a user-space loop on every processor the same task woke 7.3 and 32.3 late,
   and on the idle guest 20.0 and 56.0. A real-time task woke 6.5 and 15.6 late, against 6.7 and
   11.3 with the user-space loop and 14.2 and 41.8 idle. From 5 parameters to 16 million the
   medians have no order by size, and no size is worse than both references in median or in
   99th percentile.
-- **The limit that binds is therefore the file size, and time.** One inference of the largest
+- **No latency limit was found within the tested sizes.** One inference of the largest
   model takes 3.9 ms; of a million parameters a quarter of a millisecond; of the 3,840-weight
   network 1.9 microseconds; of an old scorer a tenth of a microsecond, nearly all of it the
   system call.
@@ -363,8 +366,8 @@ model and an ordinary task; one measurement of each. Microseconds.
   not a fault in it: an ordinary wake-up sets the lazy bit, and kernel code runs on until the
   tick. The 3,840-weight network and the scorers show nothing even then; they finish in
   microseconds.
-- **A real-time task is not affected either way.** Its wake-up preempts kernel code at once,
-  sliced or not.
+- **No consistent latency increase was observed for the real-time task.** Its wake-up preempts
+  kernel code at once, sliced or not; the limits of this measurement are below.
 - **The default slice of 4096 is on the flat part.** In the last table lateness is level up to
   a slice of a few thousand multiply-accumulates (about a microsecond of work) and rises from
   16,384 on; the reschedule points cost nothing that shows until the slice is as short as 256
@@ -386,6 +389,7 @@ What these numbers cannot say:
   is not shown.
 - Only wake-up lateness was measured. What four large models do to the memory bandwidth and
   the caches of other work, and so to its throughput, was not.
+- The tested networks do not cover every shape or every file size the format accepts.
 - A guest with four processors, one preemption model, one machine. The figures want repeating
   on real hardware before anyone relies on the microseconds.
 
@@ -465,6 +469,50 @@ How far each is the old computation:
 | Guest, measurements | `sh tests/way-engine/run.sh measure` | The tables above |
 
 `WL_KERNEL_SRC` selects the kernel tree for both, `WL_KERNEL_OUT` the build to boot.
+
+## Completion check, 2026-11-14
+
+Kernel tip `4971b157b` on `way-engine`. `git merge way` reported "Already up to date":
+`way` at `a12f48842`, including the Way security module, was already an ancestor. The current
+development configuration builds with `CONFIG_SECURITY_WAY=y` and both engine modules.
+
+From the outer repository root, the checks used:
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-engine
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-engine
+export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-engine.config
+export WL_JOBS=8
+sh hosttests/way-engine/run.sh
+sh tools/build-kernel.sh dev W=1 drivers/way/engine/
+sh tools/build-kernel.sh dev W=1 CLIPPY=1 drivers/way/engine/
+sh tools/build-kernel.sh dev
+sh tests/way-engine/run.sh test
+WL_HARM_PASSES=3 WL_HARM_SECONDS=2 sh tests/way-engine/run.sh measure
+```
+
+All 35 host tests and host Clippy passed with Rust 1.93.1. The kernel image and modules built;
+`W=1` and kernel Clippy produced no warnings. The guest functional test reported `run-vm: PASS`
+with 21 models, 2,108 golden cases and 47 malformed files at each of slices 4096, 0 and 1.
+There were no mismatches, kernel warnings or engine log messages. Signal interruption is
+intentionally skipped at slice 0, which disables the interruption hook too.
+
+The measurement recheck also reported `run-vm: PASS`. Its three passes of two seconds per
+case exercise every size, both priorities, both slice settings and the slice-length sweep.
+The guest result lines are saved in
+[`tests/way-engine/results/20261114-recheck.log`](../../tests/way-engine/results/20261114-recheck.log);
+`python3 tests/way-engine/summarize.py tests/way-engine/results/20261114-recheck.log` reproduces
+its tables. These new rates use the corrected throughput window. The earlier five-pass tables
+above retain their original latency samples.
+
+For the largest tested model with default slicing, this recheck gave ordinary-task median and
+99th-percentile lateness of 9.13 and 14.75 microseconds (idle: 18.15 and 44.50; user-space loop:
+7.15 and 25.37). The real-time values were 6.68 and 19.01 (idle: 18.37 and 44.06; user-space
+loop: 6.12 and 15.62). This is consistent with the earlier observation against idle; a small
+real-time tail cost relative to a user-space loop remains uncertain. It is not a latency
+bound or a result for untested network shapes.
 
 ## Not done
 

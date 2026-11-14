@@ -32,7 +32,7 @@ enrol_dir=/tmp/auditquote/enrol-test
 mkdir -m 700 "$enrol_dir"
 printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n' > /etc/passwd
 rc=0
-su nobody -s /bin/sh -c '/way/way-auditlog enrol-boot /tmp/auditquote/nonroot-enrolment' > "$enrol_dir/nonroot.log" 2>&1 || rc=$?
+su -s /bin/sh nobody -c '/way/way-auditlog enrol-boot /tmp/auditquote/nonroot-enrolment' > "$enrol_dir/nonroot.log" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] && grep -q 'requires root' "$enrol_dir/nonroot.log" || fail 'non-root enrolment accepted'
 enrol_file=$enrol_dir/boot.enrolment
 ./way-auditlog enrol-boot "$enrol_file" || fail 'explicit root enrolment'

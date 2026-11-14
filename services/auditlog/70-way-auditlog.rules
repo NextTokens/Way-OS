@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PCR_Read is carried over an O_RDWR descriptor; the service sends no Extend.
+KERNEL=="tpmrm[0-9]*", GROUP="way-auditlog", MODE="0660"

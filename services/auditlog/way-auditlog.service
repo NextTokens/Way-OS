@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Persistent Way audit collector
+After=local-fs.target systemd-udev-settle.service
+Before=way-w1-plane.service way-w1-gate.service way-w1-session.service wayllm-broker.service
+RequiresMountsFor=/var/lib/way-auditlog
+
+[Service]
+Type=simple
+User=way-auditlog
+Group=way-auditlog
+StateDirectory=way-auditlog
+StateDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/lib/way-auditlog/way-auditlog link /var/lib/way-auditlog/audit.wal
+ExecStart=/usr/lib/way-auditlog/way-auditlog collect /var/lib/way-auditlog/audit.wal
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

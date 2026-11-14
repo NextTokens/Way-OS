@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+u way-auditlog - "Way audit collector" /var/lib/way-auditlog /usr/sbin/nologin

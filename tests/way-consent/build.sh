@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build only; the resulting program must run in the project guest.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+MODE=${1:-normal}
+SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-consent}
+PAYLOAD="$WL/local/tmp/way-consent/payload-$MODE"
+HEADERS="$WL/local/tmp/way-consent/include"
+TMPDIR="$WL/local/tmp/way-consent"
+export TMPDIR
+mkdir -p "$PAYLOAD" "$HEADERS/linux"
+cp "$SRC/include/uapi/linux/way.h" "$SRC/include/uapi/linux/way_consent.h" \
+   "$SRC/include/uapi/linux/lsm.h" "$HEADERS/linux/"
+gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
+    -I "$HEADERS" -I "$WL/tests/way-lsm/guest" \
+    -o "$PAYLOAD/consent_guest" "$WL/tests/way-consent/guest/consent.c"
+cp "$WL/tests/way-consent/test.sh" "$PAYLOAD/"
+echo "$MODE" > "$PAYLOAD/mode"
+echo "$PAYLOAD"

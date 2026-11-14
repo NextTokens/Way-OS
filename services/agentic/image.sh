@@ -15,6 +15,7 @@ sh image/build.sh --stage-only
 sh services/agentic/build.sh kernel
 payload=$TMPDIR/builder
 mkdir -p "$payload/agentic/examples"
+cc -static -O2 -Wall -Wextra -Werror services/agentic/console-drain.c -o "$payload/agentic/console-drain"
 cp local/build/way-agentic/kernel/bin/way-agentic "$payload/agentic/"
 cp services/agentic/way-action services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"
@@ -29,7 +30,7 @@ cp /way/payload/agentic.manifest /etc/way/agentic-manifest
 sync
 echo 'WAY-AGENTIC image package installed'
 GUEST
-(cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/examples/*) >"$payload/agentic.manifest"
+(cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/console-drain agentic/examples/*) >"$payload/agentic.manifest"
 # Include the modified builder in the original image's exact binary manifest.
 sed -i '/  test.sh$/d' "$payload/manifest"
 (cd "$payload" && sha256sum test.sh agentic.manifest) >>"$payload/manifest"
@@ -37,7 +38,8 @@ name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
  sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
 grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
-qemu-img convert -O qcow2 "$WL/local/build/instance/$name.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
-qemu-img check "$WL_IMAGE_OUT/way-agentic.qcow2"
+qemu-img convert -O qcow2 "$WL/local/build/instance/$name.qcow2" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

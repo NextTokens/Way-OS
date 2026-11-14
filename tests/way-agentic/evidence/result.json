@@ -1,0 +1,44 @@
+{
+  "date": "2026-11-14",
+  "kernel_branch": "way-agentic",
+  "kernel_tip": "dc080d59b0c51e0e78331a1c64f09a4e57ecd172",
+  "kernel_source_changes": false,
+  "host_checks": {
+    "plain": 113,
+    "asan_ubsan": 113
+  },
+  "instance": {
+    "verdict": "PASS",
+    "tpm": "VERIFIED",
+    "root_runbook_consent": true,
+    "systemd_failure_trigger": true,
+    "unprivileged_event_refused": true,
+    "native_audit_burst_trigger": true
+  },
+  "existing_guests": {
+    "lsm": "19/19",
+    "audit_notpm": "16/16, UNANCHORED as expected",
+    "consent": "8/8",
+    "w1": "PASS, TPM VERIFIED"
+  },
+  "existing_hosts": {
+    "rust_suites_and_clippy": "PASS",
+    "service_units_and_13_scenarios": "PASS in both builds",
+    "ask_broker": "53/53 in both builds"
+  },
+  "image": {
+    "sha256": "4f893ea3e0dbe9d51d141b4b4f8df37aa4b74137b933b42f61a0cc79b471081e",
+    "existing_walk": "PASS, 79.0 seconds",
+    "ask_bar_action": "PASS, isolated card, exactly one restart, TPM VERIFIED"
+  },
+  "not_exercised": [
+    "sustained PSI memory-pressure threshold crossing"
+  ],
+  "explicitly_refused_legacy_verbs": [
+    "fs.write",
+    "fs.mkdir",
+    "proc.kill",
+    "audit.read",
+    "llm.chat"
+  ]
+}

@@ -9,4 +9,9 @@ install -m 755 "$base/way-agentic" "$base/way-action" /usr/lib/way-agentic/
 install -m 644 "$base"/*.service /etc/systemd/system/
 install -m 644 "$base/50-way-agentic.rules" /etc/polkit-1/rules.d/
 install -m 644 "$base/examples"/* /etc/way-agentic/
+if [ -f "$base/console-drain" ]; then
+    install -m 755 "$base/console-drain" /usr/lib/way-agentic/
+    install -d -m 755 /etc/systemd/system/way-firstboot.service.d
+    printf '[Service]\nExecStart=\nExecStart=/usr/lib/way-agentic/console-drain\n' > /etc/systemd/system/way-firstboot.service.d/agentic-console.conf
+fi
 systemctl daemon-reload

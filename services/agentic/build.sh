@@ -4,10 +4,13 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export TMPDIR=$WL/local/tmp/way-agentic
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
 mode=${1:-plain}
 out=$WL/local/build/way-agentic/$mode
 mkdir -p "$out/obj" "$out/bin" "$out/include/linux"
+exec 9>"$out/build.lock"
+flock 9
 flags='-O2 -g -std=gnu11 -Wall -Wextra -Werror'
 rustflags='-Dwarnings -C opt-level=2'
 case $mode in

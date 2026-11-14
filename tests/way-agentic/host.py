@@ -91,6 +91,9 @@ try:
     (conf/'bad.run').unlink()
     call([agent,'tool',conf,'telemetry'])
     (conf/'memory-pressure.trigger').write_text("name = memory-pressure\nevent = memory.pressure\naction = record-pressure\nrisk_budget = 0\nmax_invocations = 2\nwindow_seconds = 1\ncooldown_seconds = 2\n")
+    # Two matching triggers still report acceptance when one worker starts;
+    # the other's busy reservation must not turn an admitted effect into refusal.
+    (conf/'also-pressure.trigger').write_text((conf/'memory-pressure.trigger').read_text().replace('name = memory-pressure','name = also-pressure'))
     loop=start('loop',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'event endpoint')
     call([agent,'event','service.failed','way-w1-harmless'],ok=False)
     check('key=wayloop.event.refused' in text('audit.log'),'unauthorized event audited')
@@ -113,6 +116,13 @@ try:
         call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
         time.sleep(1.0)
     check(text('restarts').count('way-w1-harmless')==2,'rate tests caused no new effects')
+    # A later file edit cannot increase this trigger's admitted risk budget.
+    (conf/'record-pressure.run').write_text('name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-w1-harmless\n')
+    call([agent,'event','audit.refusal-burst','high'],{'WAY_STUB_RIGHTS':'session'})
+    completed+=1
+    wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==completed,'changed book refused')
+    check('book exceeds admitted trigger budget' in text('loop.log'),'admission budget retained')
+    check(text('prompt.log').count('prompt task=')==2,'changed file raised no card')
     a=text('audit.log')
     for key in ['wayloop.fire','wayloop.throttle','wayloop.step.begin','wayloop.step.end','wayagent.consent.execute']:
         check('key='+key in a,'audit '+key)

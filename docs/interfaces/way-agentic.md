@@ -143,7 +143,7 @@ WAYEVENT1 audit.refusal-burst high
 
 Reply: native signed i32 status, 0 accepted, -13 unauthorized, -22 malformed,
 -2 unmatched, -11 throttled, -16 worker busy. A request has no claimed sender
-field and accepts no descriptor attachments. A successful response means work
+field and accepts no descriptor attachments. A successful response means at least one matching run
 was admitted, not that a runbook completed or consent was granted.
 
 The receiver checks SO_PEERCRED uid 0 and queries the held SO_PEERPIDFD with
@@ -178,7 +178,8 @@ Only service events may bind SERVICE. Defaults are 3 invocations/60 seconds,
 60-second cooldown; zero/unlimited limits are refused. Maximums are 32
 invocations and 86400 seconds. At most 16 triggers and 128 directory entries
 are loaded. Every referenced book is validated at startup; its budget cannot
-exceed the trigger's.
+exceed the trigger's. The worker also checks the retained admission ceiling
+after loading its book, so a later file edit cannot increase it.
 
 The rolling window counts all reservations, including denied or failed runs.
 Exhaustion starts the cooldown; attempts during it do not extend it. Busy
@@ -229,11 +230,14 @@ TPM or package installation is used.
 The private image recipe stages the unchanged image builder, appends this
 unit's guest installation and manifests, boots through the project instance
 runner, and flattens the successful overlay under
-`local/build/way-agentic/image/way-agentic.qcow2`. The ordinary image recipe
+`local/build/way-agentic/image/way-agentic.qcow2`. A small first-boot wrapper calls `tcdrain` before releasing the console: an
+observed getty transition otherwise truncated the completion line mid-word.
+This fixes the output race without relaxing the existing outside assertions.
+The ordinary image recipe
 remains unchanged; use this recipe to include automation. The image retains
 all existing branding, boot, provider and isolated-prompt limitations.
 
-Validation includes 109 checks in each plain/sanitizer host build; real
+Validation includes 113 checks in each plain/sanitizer host build; real
 question/action separation, hostile requests, root consent, a systemd failure
 and rate-limited runbook, unprivileged injection refusal, native refusal-burst
 telemetry, and a complete TPM-verified chain in the instance. Existing LSM
@@ -253,3 +257,9 @@ high-pressure transition has not been induced/measured. Native refusal-burst
 and systemd event production are exercised. General service authorization,
 more users/seats, durable rate limits, model planning, target-pidfd consent and
 safe delegation of arbitrary filesystem access remain outside this interface.
+
+The path-neutral [validation record](../../tests/way-agentic/evidence/result.json)
+includes the tested image digest. The [actual isolated card](../../tests/way-agentic/evidence/consent.png)
+was captured by QMP after entering the exact request in the installed Ask Bar.
+The image's first-boot console drain is an additive package fix; the base image
+unit can adopt the same `tcdrain` before releasing its terminal.

@@ -96,16 +96,18 @@ def main(path):
           "the maximum is the largest of any pass.\n")
 
     if sweep:
-        print("### Slice length, largest model, ordinary task\n")
-        print("| Slice | Median | 99th pct | Maximum | Runs per second | Time per run |")
-        print("|---:|---:|---:|---:|---:|---:|")
+        print(f"### Slice length, {sweep[0]['model']}, ordinary task\n")
+        print("| Slice | Pauses per run | Median | 99th pct | Maximum | Fastest run | Median run |")
+        print("|---:|---:|---:|---:|---:|---:|---:|")
         times = {row["slice"]: row for row in bench if row["sweep"]}
         for row in sweep:
             timing = times.get(row["slice"])
-            per_run = us(timing["p50_ns"]) if timing else ""
-            print(f"| {row['slice']} | {us(row['p50_ns'])} | {us(row['p99_ns'])} | {us(row['max_ns'])} | "
-                  f"{row['load_calls_per_s']} | {per_run} |")
-        print()
+            pauses = timing["pauses"] if timing else ""
+            fastest = us(timing["min_ns"]) if timing else ""
+            median = us(timing["p50_ns"]) if timing else ""
+            print(f"| {row['slice']} | {pauses} | {us(row['p50_ns'])} | {us(row['p99_ns'])} | "
+                  f"{us(row['max_ns'])} | {fastest} | {median} |")
+        print("\nLateness and run times in microseconds; one measurement of each.\n")
 
 
 if __name__ == "__main__":

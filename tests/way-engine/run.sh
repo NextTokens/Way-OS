@@ -25,6 +25,16 @@ export WL_KERNEL_OUT
     exit 2
 }
 
+# Integer only, down to the instructions: the module must not touch a
+# floating-point or vector register. The kernel's compiler flags already
+# forbid it; this makes a change of flags or of toolchain show up here.
+if objdump -d --no-show-raw-insn "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" |
+    grep -E -q '%([xyz]mm[0-9]+|st(\([0-7]\))?)([,) ]|$)'; then
+    echo "run: way_engine.ko uses a floating-point or vector register" >&2
+    exit 1
+fi
+echo "run: way_engine.ko uses no floating-point or vector register"
+
 PAYLOAD=$(sh "$HERE/build.sh" "$MODE")
 WL_GUEST_MODULES="drivers/way/engine/*.ko" WL_GUEST_PAYLOAD="$PAYLOAD" \
     sh "$WL/tools/mk-initramfs.sh" "$NAME"

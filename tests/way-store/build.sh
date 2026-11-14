@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export TMPDIR="$WL/local/tmp/way-store"
+SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-store}
+OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-store}
+PAYLOAD="$TMPDIR/payload"
+FIXTURES="$TMPDIR/fixtures"
+mkdir -p "$PAYLOAD" "$FIXTURES" "$TMPDIR/include/linux"
+for h in way.h way_store.h way_engine.h way_decide.h lsm.h fsverity.h; do
+    cp "$SRC/include/uapi/linux/$h" "$TMPDIR/include/linux/"
+done
+cp "$WL"/models/small/*.waym "$WL"/models/small/*.wayv "$FIXTURES/"
+python3 - "$FIXTURES" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+for name in ['shared', 'rogue', 'altered', 'corrupt']:
+    (p / (name + '.bin')).write_bytes(bytes(range(256)) * (16384 if name == 'shared' else 64))
+(p / 'unsigned').write_bytes(b'no signature')
+PY
+python3 "$WL/tests/way-store/sign.py" "$TMPDIR"
+# This formats a private regular file; no host block device or mount is used.
+truncate -s 96M "$PAYLOAD/models.ext4"
+mkfs.ext4 -q -F -O verity -d "$FIXTURES" "$PAYLOAD/models.ext4"
+gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
+    -I "$TMPDIR/include" -I "$WL/tests/way-lsm/guest" \
+    -I "$WL/tests/way-engine/guest" -I "$WL/tests/way-audit/verify" \
+    -o "$PAYLOAD/store_guest" "$WL/tests/way-store/guest/store.c" \
+    "$WL/tests/way-audit/verify/wa_chain.c" "$WL/tests/way-audit/verify/sha256.c"
+cp "$OUT/drivers/way/engine/way_engine.ko" "$OUT/drivers/way/decide/way_decide.ko" "$PAYLOAD/"
+cp "$WL/tests/way-store/test.sh" "$PAYLOAD/"
+chmod 755 "$PAYLOAD/test.sh"
+echo "$PAYLOAD"

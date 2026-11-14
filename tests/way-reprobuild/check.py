@@ -7,6 +7,7 @@ import io
 import json
 import mmap
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import selectors
@@ -207,6 +208,15 @@ def decompressor(path, offset=0):
     if magic.startswith(b'\x04\x22\x4d\x18'):
         return ['lz4', '-dc']
     raise RuntimeError(f'unknown compressed format: {path.name}')
+
+
+@contextmanager
+def pause_reader(reader):
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        reader.deadline += time.monotonic() - start
 
 
 class ExpansionBudget:
@@ -546,9 +556,7 @@ def directory_entries(reader, inode):
         if size - offset < 8:
             raise RuntimeError(f'truncated ext4 directory entry in inode {inode}')
         number, record_size, name_size, file_type = struct.unpack_from('<IHBB', data, offset)
-        if reader.block_size == 65536:
-            record_size = (65536 if record_size == 65535 else
-                           (record_size & 0xfffc) | ((record_size & 3) << 16))
+        record_size = ext4_record_length(record_size, reader.block_size)
         if (record_size < 8 or record_size % 4 or name_size > 255 or
                 name_size > record_size - 8 or offset + record_size > size or
                 offset % reader.block_size + record_size > reader.block_size):
@@ -572,6 +580,12 @@ def directory_entries(reader, inode):
     if not entries:
         raise RuntimeError('empty or unreadable ext4 directory')
     return entries
+
+
+def ext4_record_length(raw, block_size):
+    if block_size == 65536:
+        return 65536 if raw in (0, 65535) else (raw & 0xfffc) | ((raw & 3) << 16)
+    return raw
 
 
 def directory_inode(reader, components):
@@ -607,6 +621,7 @@ def artifact_entries(reader, root, kind):
                     queued.add(number)
             elif stat.S_ISREG(mode) and (
                 (kind == 'initrd' and name.startswith('initrd.img-')) or
+                (kind == 'kernel' and (name == 'vmlinuz' or name.startswith('vmlinuz-'))) or
                 (kind == 'module' and name.endswith(MODULE_SUFFIXES)) or
                 (kind == 'journal' and name.endswith(('.journal', '.journal~')))
             ):
@@ -642,6 +657,7 @@ class VfatReader:
         self.deadline = time.monotonic() + SCAN_SECONDS
         self.entries = 0
         self.metadata = 0
+        self.claimed = set()
         with partition.open('rb') as stream:
             boot = stream.read(512)
         if len(boot) != 512 or boot[510:512] != b'\x55\xaa':
@@ -694,6 +710,10 @@ class VfatReader:
             if current in seen or len(seen) >= max_clusters:
                 raise RuntimeError('FAT cluster chain exceeds limit or loops')
             seen.add(current)
+            if current in self.claimed:
+                raise RuntimeError('cross-linked FAT cluster')
+            self.claimed.add(current)
+            self.charge(64)
             yield current
             following = struct.unpack_from('<I', self.fat, current * 4)[0] & 0x0fffffff
             if following >= 0x0ffffff8:
@@ -709,15 +729,29 @@ class VfatReader:
             raise RuntimeError('truncated FAT cluster')
         return data
 
-    def directory(self, first):
+    def directory(self, first, parent=None):
         long_parts = []
         names = set()
+        slot = 0
         with self.partition.open('rb') as stream:
             for number in self.chain(first, MAX_METADATA // self.cluster_size + 1):
                 data = self.cluster(stream, number)
                 self.charge(len(data))
                 for offset in range(0, len(data), 32):
                     entry = data[offset:offset + 32]
+                    if parent is not None and slot < 2:
+                        expected = (b'.          ', b'..         ')[slot]
+                        cluster = (struct.unpack_from('<H', entry, 20)[0] << 16 |
+                                   struct.unpack_from('<H', entry, 26)[0])
+                        expected_cluster = first if slot == 0 else parent
+                        if (entry[:11] != expected or not entry[11] & 0x10 or
+                                cluster not in ((0, expected_cluster) if
+                                                slot == 1 and parent == self.root else
+                                                (expected_cluster,))):
+                            raise RuntimeError('invalid FAT dot entry')
+                        slot += 1
+                        continue
+                    slot += 1
                     if entry[0] == 0:
                         return
                     if entry[0] == 0xe5:
@@ -753,8 +787,6 @@ class VfatReader:
                         ext = short[8:].decode('ascii', 'replace').rstrip()
                         name = base + ('.' + ext if ext else '')
                     long_parts = []
-                    if name in ('.', '..'):
-                        continue
                     if (not name or name.casefold() in names or name in ('.', '..') or
                             any(ord(char) < 32 or ord(char) == 127 or char in '/\\' for char in name)):
                         raise RuntimeError('invalid or duplicate FAT entry name')
@@ -773,20 +805,23 @@ class VfatReader:
                     yield cluster, size, is_dir, name
 
     def files(self):
-        stack = [(self.root, ())]
+        stack = [(self.root, (), None)]
         visited = set()
+        queued = {self.root}
         while stack:
-            cluster, parents = stack.pop()
+            cluster, parents, parent = stack.pop()
             if cluster in visited:
-                continue
+                raise RuntimeError('FAT directory cycle or cross-link')
             visited.add(cluster)
             if len(visited) > 20000:
                 raise RuntimeError('too many FAT directories')
-            for first, size, is_dir, name in self.directory(cluster):
+            for first, size, is_dir, name in self.directory(cluster, parent):
                 names = parents + (name,)
                 if is_dir:
-                    if first not in visited:
-                        stack.append((first, names))
+                    if first in queued:
+                        raise RuntimeError('FAT directory cycle or cross-link')
+                    stack.append((first, names, cluster))
+                    queued.add(first)
                 else:
                     yield first, size, names
 
@@ -796,29 +831,34 @@ class VfatReader:
         expected = (size + self.cluster_size - 1) // self.cluster_size
         created = False
         try:
-            with destination.open('xb') as target, self.partition.open('rb') as source:
+            with destination.open('xb') as target:
                 created = True
-                if not size:
-                    if first:
-                        raise RuntimeError('empty FAT file has a cluster chain')
-                    return
-                count = 0
-                for number in self.chain(first, expected + 1):
-                    count += 1
-                    if count > expected:
-                        raise RuntimeError('FAT file chain exceeds file size')
-                    block = self.cluster(source, number)[:min(self.cluster_size, size - target.tell())]
-                    if self.budget.used + len(block) > self.budget.run_limit:
-                        raise RuntimeError('FAT extraction exceeds run size limit')
-                    check_disk_space(self.budget.scratch)
-                    target.write(block)
-                    self.budget.used += len(block)
-                if count != expected:
-                    raise RuntimeError('FAT file chain is shorter than file size')
+                source = self.partition.open('rb')
+                with source:
+                    self._write_file(source, target, first, size, expected)
         except BaseException:
             if created:
                 destination.unlink(missing_ok=True)
             raise
+
+    def _write_file(self, source, target, first, size, expected):
+        if not size:
+            if first:
+                raise RuntimeError('empty FAT file has a cluster chain')
+            return
+        count = 0
+        for number in self.chain(first, expected + 1):
+            count += 1
+            if count > expected:
+                raise RuntimeError('FAT file chain exceeds file size')
+            block = self.cluster(source, number)[:min(self.cluster_size, size - target.tell())]
+            if self.budget.used + len(block) > self.budget.run_limit:
+                raise RuntimeError('FAT extraction exceeds run size limit')
+            check_disk_space(self.budget.scratch)
+            target.write(block)
+            self.budget.used += len(block)
+        if count != expected:
+            raise RuntimeError('FAT file chain is shorter than file size')
 
 
 def pe_sections(path):
@@ -860,9 +900,9 @@ def pe_sections(path):
     return sections
 
 
-def copy_pe_section(path, start, size, destination, budget):
+def copy_range(path, start, size, destination, budget):
     if size > budget.object_limit or budget.used + size > budget.run_limit:
-        raise RuntimeError('UKI section exceeds expansion limit')
+        raise RuntimeError('image range exceeds expansion limit')
     with path.open('rb') as source, destination.open('xb') as target:
         source.seek(start)
         remaining = size
@@ -876,7 +916,70 @@ def copy_pe_section(path, start, size, destination, budget):
             remaining -= len(block)
 
 
-def compressed_image_files(image, scratch, budget=None):
+def zstd_frame_length(path, start, limit):
+    """Find the first zstd frame without treating bzImage relocation data as a frame."""
+    with path.open('rb') as stream:
+        stream.seek(start)
+        if stream.read(4) != b'\x28\xb5\x2f\xfd':
+            raise RuntimeError('invalid zstd frame magic')
+        descriptor = stream.read(1)
+        if not descriptor or descriptor[0] & 0x08:
+            raise RuntimeError('invalid zstd frame header')
+        descriptor = descriptor[0]
+        single = bool(descriptor & 0x20)
+        header_size = ((0 if single else 1) + (0, 1, 2, 4)[descriptor & 3] +
+                       ((1 if single else 0), 2, 4, 8)[descriptor >> 6])
+        if stream.tell() - start + header_size > limit or len(stream.read(header_size)) != header_size:
+            raise RuntimeError('truncated zstd frame header')
+        while stream.tell() - start < limit:
+            block = stream.read(3)
+            if len(block) != 3:
+                raise RuntimeError('truncated zstd block header')
+            value = int.from_bytes(block, 'little')
+            kind = (value >> 1) & 3
+            if kind == 3:
+                raise RuntimeError('invalid zstd block type')
+            payload_size = 1 if kind == 1 else value >> 3
+            if stream.tell() - start + payload_size > limit:
+                raise RuntimeError('zstd block exceeds bzImage payload')
+            stream.seek(payload_size, os.SEEK_CUR)
+            if value & 1:
+                if descriptor & 4:
+                    stream.seek(4, os.SEEK_CUR)
+                length = stream.tell() - start
+                if length > limit:
+                    raise RuntimeError('zstd checksum exceeds bzImage payload')
+                return length
+    raise RuntimeError('unterminated zstd frame in bzImage')
+
+
+def scan_bzimage(path, label, patterns, work, failures, budget):
+    """Expand the kernel payload declared by the x86 boot header."""
+    with path.open('rb') as source:
+        header = source.read(0x250)
+    if (len(header) != 0x250 or header[0x202:0x206] != b'HdrS' or
+            header[0x1fe:0x200] != b'\x55\xaa'):
+        raise RuntimeError(f'invalid bzImage header: {label}')
+    setup = header[0x1f1] or 4
+    offset = (setup + 1) * 512 + struct.unpack_from('<I', header, 0x248)[0]
+    length = struct.unpack_from('<I', header, 0x24c)[0]
+    if not length or length > MAX_ARTIFACT_FILE or offset + length > path.stat().st_size:
+        raise RuntimeError(f'invalid bzImage payload range: {label}')
+    with path.open('rb') as source:
+        source.seek(offset)
+        magic = source.read(4)
+    if magic == b'\x28\xb5\x2f\xfd':
+        length = zstd_frame_length(path, offset, length)
+    with tempfile.TemporaryDirectory(prefix='kernel-', dir=work) as temporary:
+        payload = Path(temporary) / 'payload'
+        expanded = Path(temporary) / 'expanded'
+        copy_range(path, offset, length, payload, budget)
+        decompress(payload, expanded, budget)
+        for found, location in sorted(hits(file_chunks(expanded), patterns).items()):
+            failures.append(f'{label}: {found} at expanded kernel byte {location}')
+
+
+def compressed_image_files(image, scratch, budget=None, metrics=None):
     """Yield inode-selected compressed files; no guest name becomes a host path."""
     budget = budget or ExpansionBudget(scratch)
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
@@ -902,17 +1005,25 @@ def compressed_image_files(image, scratch, budget=None):
                     reader.copy_file(first, file_size, target)
                     label = 'image EFI ' + '/'.join(ascii(part) for part in names)
                     count += 1
-                    yield target, 'vfat', label, work
-                    if names[-1].lower().endswith('.efi'):
+                    with pause_reader(reader):
+                        yield target, 'vfat', label, work
+                    with target.open('rb') as stream:
+                        is_pe = stream.read(2) == b'MZ'
+                    if is_pe:
                         for section, (section_start, section_size) in pe_sections(target).items():
                             section_target = work / f'artifact-{count}'
-                            copy_pe_section(target, section_start, section_size,
-                                            section_target, budget)
+                            copy_range(target, section_start, section_size,
+                                       section_target, budget)
                             count += 1
-                            kind = 'initrd' if section == b'.initrd' else 'raw'
-                            yield section_target, kind, f'{label} {section.decode()}', work
+                            kind = ('initrd' if section == b'.initrd' else
+                                    'kernel' if section == b'.linux' else 'raw')
+                            with pause_reader(reader):
+                                yield section_target, kind, f'{label} {section.decode()}', work
                             section_target.unlink()
                     target.unlink()
+                if metrics is not None:
+                    metrics.setdefault('reader_margin_s', []).append(
+                        reader.deadline - time.monotonic())
                 partition.unlink()
                 continue
             if nbd_bytes(image, scratch, start + 1080, 2) != b'\x53\xef':
@@ -923,16 +1034,21 @@ def compressed_image_files(image, scratch, budget=None):
             reader = Ext4Reader(partition, budget)
             root_names = {name for _, mode, name, _ in directory_entries(reader, 2)
                           if stat.S_ISDIR(mode)}
-            roots = (('/boot', 'initrd'), ('/usr/lib/modules', 'module'),
+            roots = (('/boot', 'initrd'), ('/boot', 'kernel'),
+                     ('/usr/lib/modules', 'module'),
                      ('/var/log/journal', 'journal')) if {'etc', 'usr'} <= root_names else (
-                         ('/', 'initrd'),)
+                         ('/', 'initrd'), ('/', 'kernel'))
             for root, kind in roots:
                 for inode, _, label, expected_size in artifact_entries(reader, root, kind):
                     target = work / f'artifact-{count}'
                     dump_inode(reader, inode, target, expected_size)
                     count += 1
-                    yield target, kind, label, work
+                    with pause_reader(reader):
+                        yield target, kind, label, work
                     target.unlink()
+            if metrics is not None:
+                metrics.setdefault('reader_margin_s', []).append(
+                    reader.deadline - time.monotonic())
             partition.unlink()
         if not (ext4_count or fat_count) or not count:
             raise RuntimeError('image has no inspectable initramfs, compressed module or journal')
@@ -1011,9 +1127,12 @@ def main():
         failures.append(f'image disk: {found} at byte {offset}')
     expanded_count = 0
     budget = ExpansionBudget(scratch)
-    for path, kind, label, work in compressed_image_files(image, scratch, budget):
+    metrics = {}
+    for path, kind, label, work in compressed_image_files(image, scratch, budget, metrics):
         if kind == 'initrd':
             scan_expanded(path, label, patterns, work, failures, budget, archive=True)
+        elif kind == 'kernel':
+            scan_bzimage(path, label, patterns, work, failures, budget)
         elif kind == 'module':
             scan_expanded(path, label, patterns, work, failures, budget)
         elif kind == 'journal':
@@ -1026,8 +1145,10 @@ def main():
         print(f'way-reprobuild: FAIL {failure}', file=sys.stderr)
     if failures:
         return 1
+    margin = min(metrics['reader_margin_s'])
     print(f'way-reprobuild: PASS kernel_images=2 modules={len(module_names)} '
-          f'staged_elf={len(services)} image=1 expanded={expanded_count}')
+          f'staged_elf={len(services)} image=1 expanded={expanded_count} '
+          f'reader_min_margin_s={margin:.1f}')
     return 0
 
 

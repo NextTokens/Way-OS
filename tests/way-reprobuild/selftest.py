@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild')).resolve()
@@ -74,12 +75,12 @@ def cpio_entry(name, payload):
     return header + encoded + name_padding + payload + data_padding
 
 
-def fixture_disk(partition, work, name):
+def fixture_disk(partition, work, name, partition_type='linux'):
     disk = work / f'{name}.raw'
     with disk.open('wb') as stream:
         stream.truncate(80 * 1024 * 1024)
     subprocess.run(['sfdisk', '-q', '--label', 'gpt', str(disk)],
-                   input=b'start=2048,size=131072,type=linux\n', check=True,
+                   input=f'start=2048,size=131072,type={partition_type}\n'.encode(), check=True,
                    stdout=subprocess.DEVNULL)
     with disk.open('r+b') as target, partition.open('rb') as source:
         target.seek(2048 * 512)
@@ -87,6 +88,16 @@ def fixture_disk(partition, work, name):
     image = work / f'{name}.qcow2'
     subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(disk), str(image)], check=True)
     return image
+
+
+def fixture_bzimage(data):
+    payload = gzip.compress(data)
+    header = bytearray(5 * 512)
+    header[0x1f1] = 4
+    header[0x1fe:0x200] = b'\x55\xaa'
+    header[0x202:0x206] = b'HdrS'
+    struct.pack_into('<II', header, 0x248, 0, len(payload))
+    return bytes(header) + payload
 
 
 def change_boot_name(partition, old, new):
@@ -99,9 +110,17 @@ def change_boot_name(partition, old, new):
         block_size = 1024 << struct.unpack('<I', stream.read(4))[0]
         stream.seek(block * block_size)
         data = stream.read(block_size)
-        assert data.count(old.encode()) == 1
-        stream.seek(block * block_size)
-        stream.write(data.replace(old.encode(), new.encode(), 1))
+        matches = []
+        offset = 0
+        while offset < len(data):
+            _, record, length = struct.unpack_from('<IHB', data, offset)
+            assert 8 <= record <= block_size - offset
+            if data[offset + 8:offset + 8 + length] == old.encode():
+                matches.append(offset + 8)
+            offset += record
+        assert len(matches) == 1
+        stream.seek(block * block_size + matches[0])
+        stream.write(new.encode())
 
 
 def zero_boot_inode(partition, name):
@@ -272,7 +291,8 @@ def crafted_fat_test(check, work):
     archive = cpio_entry('bomb', b'Z' * (1024 * 1024)) + cpio_entry('TRAILER!!!', b'')
     compressed = subprocess.check_output([str(zstd), '-q', '-c'], input=archive)
     sections = ((b'.osrel', b'ID=way\n'), (b'.cmdline', b'UKI_SECTION_NEEDLE'),
-                (b'.linux', b'kernel'), (b'.initrd', compressed + b'\0' * 165))
+                (b'.linux', fixture_bzimage(b'KERNEL_EXPANDED_NEEDLE')),
+                (b'.initrd', compressed + b'\0' * 165))
     pe = bytearray(512)
     pe[:2] = b'MZ'
     struct.pack_into('<I', pe, 60, 128)
@@ -296,7 +316,8 @@ def crafted_fat_test(check, work):
                     '::/EFI/Linux/WAY.EFI'], check=True, stdout=subprocess.DEVNULL)
     image = fixture_disk(partition, work, 'fat-uki')
     seen = []
-    patterns = [('hidden', b'UKI_SECTION_NEEDLE', 'utf-8')]
+    patterns = [('hidden', b'UKI_SECTION_NEEDLE', 'utf-8'),
+                ('kernel hidden', b'KERNEL_EXPANDED_NEEDLE', 'utf-8')]
     failures = []
     for path, kind, label, extracted_work in check.compressed_image_files(image, work):
         seen.append(kind)
@@ -309,9 +330,91 @@ def crafted_fat_test(check, work):
                 assert 'size limit' in str(error), str(error)
             else:
                 raise AssertionError('UKI initrd bomb was accepted')
+        elif kind == 'kernel':
+            check.scan_bzimage(path, label, patterns, extracted_work, failures,
+                               check.ExpansionBudget(work))
         else:
             assert check.hits(check.file_chunks(path), patterns) or kind != 'raw' or '.cmdline' not in label
-    assert seen.count('vfat') == 1 and seen.count('raw') == 3 and seen.count('initrd') == 1
+    assert any('kernel hidden' in failure for failure in failures)
+    assert seen.count('vfat') == 1 and seen.count('raw') == 2 and seen.count('initrd') == 1 and seen.count('kernel') == 1
+
+    zstd_kernel = subprocess.check_output([str(zstd), '-q', '-c'],
+                                          input=b'ZSTD_KERNEL_NEEDLE')
+    padded_header = bytearray(fixture_bzimage(b'x')[:5 * 512])
+    struct.pack_into('<I', padded_header, 0x24c, len(zstd_kernel) + 4)
+    padded = work / 'zstd-vmlinuz'
+    padded.write_bytes(padded_header + zstd_kernel + b'RELO')
+    found = []
+    check.scan_bzimage(padded, 'zstd kernel',
+                       [('hidden', b'ZSTD_KERNEL_NEEDLE', 'utf-8')], work, found,
+                       check.ExpansionBudget(work))
+    assert any('hidden' in item for item in found)
+
+    for label, field, value, reason in (
+        ('overlap', 20, struct.unpack_from('<I', pe, 152 + 20)[0], 'overlapping'),
+        ('outside', 20, len(pe) + 1, 'exceeds EFI file'),
+        ('virtual', 8, struct.unpack_from('<I', pe, 192 + 16)[0] + 1,
+         'invalid UKI section size'),
+    ):
+        broken = bytearray(pe)
+        struct.pack_into('<I', broken, 192 + field, value)
+        path = work / f'bad-pe-{label}'
+        path.write_bytes(broken)
+        try:
+            check.pe_sections(path)
+        except RuntimeError as error:
+            assert reason in str(error), str(error)
+        else:
+            raise AssertionError(f'bad PE {label} was accepted')
+
+    partition = volume('renamed-pe')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(uki),
+                    '::/BOOTDATA.BIN'], check=True, stdout=subprocess.DEVNULL)
+    kinds = [kind for _, kind, _, _ in
+             check.compressed_image_files(fixture_disk(partition, work, 'renamed-pe'), work)]
+    assert kinds.count('kernel') == 1 and kinds.count('initrd') == 1
+
+    wrong_efi = work / 'wrong-efi.fat'
+    with wrong_efi.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    image = fixture_disk(wrong_efi, work, 'wrong-efi',
+                         'c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
+    try:
+        list(check.compressed_image_files(image, work))
+    except RuntimeError as error:
+        assert 'EFI partition is not supported FAT32' in str(error), str(error)
+    else:
+        raise AssertionError('non-FAT32 EFI partition was accepted')
+
+    # The normal 256 MiB object cap, not a test override, stops this UKI initrd.
+    bomb = work / 'normal-limit-bomb.gz'
+    with gzip.open(bomb, 'wb') as stream:
+        for _ in range(257):
+            stream.write(b'Z' * (1024 * 1024))
+    initrd_header = 152 + 3 * 40
+    initrd_start = struct.unpack_from('<I', pe, initrd_header + 20)[0]
+    bomb_data = bomb.read_bytes()
+    bomb_pe = bytearray(pe[:initrd_start] + bomb_data)
+    struct.pack_into('<I', bomb_pe, initrd_header + 8, len(bomb_data))
+    struct.pack_into('<II', bomb_pe, initrd_header + 16, len(bomb_data), initrd_start)
+    bomb_uki = work / 'bomb.efi'
+    bomb_uki.write_bytes(bomb_pe)
+    partition = volume('normal-limit-bomb')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(bomb_uki),
+                    '::/BOMB.EFI'], check=True, stdout=subprocess.DEVNULL)
+    found_bomb = False
+    image = fixture_disk(partition, work, 'normal-limit-bomb')
+    for path, kind, label, extracted_work in check.compressed_image_files(image, work):
+        if kind == 'initrd':
+            found_bomb = True
+            try:
+                check.scan_expanded(path, label, patterns, extracted_work, [],
+                                    check.ExpansionBudget(work), archive=True)
+            except RuntimeError as error:
+                assert 'size limit' in str(error), str(error)
+            else:
+                raise AssertionError('UKI initrd exceeded the normal object limit')
+    assert found_bomb
 
     partition = volume('traversal')
     source = work / 'small'
@@ -355,10 +458,127 @@ def crafted_fat_test(check, work):
     else:
         raise AssertionError('oversized FAT cluster chain was accepted')
     assert not target.exists()
-    print('way-reprobuild: crafted FAT traversal, chain and UKI initrd bomb self-test PASS')
+    partition = volume('cyclic-chain')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    first, size, _ = next(reader.files())
+    with partition.open('r+b') as stream:
+        reserved = struct.unpack_from('<H', stream.read(512), 14)[0]
+        stream.seek(reserved * 512 + first * 4)
+        stream.write(struct.pack('<I', first))
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    try:
+        reader.copy_file(first, size, work / 'cyclic-target')
+    except RuntimeError as error:
+        assert 'loops' in str(error), str(error)
+    else:
+        raise AssertionError('cyclic FAT cluster chain was accepted')
+    assert not (work / 'cyclic-target').exists()
+
+    partition = volume('cross-link')
+    for name in ('FIRST.TXT', 'SECOND.TXT'):
+        subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                        f'::/{name}'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    files = {names[-1]: first for first, _, names in reader.files()}
+    root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
+    with partition.open('r+b') as stream:
+        stream.seek(root_offset)
+        data = stream.read(reader.cluster_size)
+        entry = data.index(b'SECOND  TXT')
+        stream.seek(root_offset + entry + 20)
+        stream.write(struct.pack('<H', files['FIRST.TXT'] >> 16))
+        stream.seek(root_offset + entry + 26)
+        stream.write(struct.pack('<H', files['FIRST.TXT'] & 0xffff))
+    image = fixture_disk(partition, work, 'cross-link')
+    try:
+        list(check.compressed_image_files(image, work))
+    except RuntimeError as error:
+        assert 'cross-linked FAT cluster' in str(error), str(error)
+    else:
+        raise AssertionError('cross-linked FAT files were accepted')
+
+    partition = volume('directory-cycle')
+    subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/DIR1'],
+                   check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
+    with partition.open('r+b') as stream:
+        stream.seek(root_offset)
+        data = stream.read(reader.cluster_size)
+        entry = data.index(b'DIR1       ')
+        stream.seek(root_offset + entry + 20)
+        stream.write(struct.pack('<H', reader.root >> 16))
+        stream.seek(root_offset + entry + 26)
+        stream.write(struct.pack('<H', reader.root & 0xffff))
+    try:
+        list(check.VfatReader(partition, check.ExpansionBudget(work)).files())
+    except RuntimeError as error:
+        assert 'directory cycle' in str(error), str(error)
+    else:
+        raise AssertionError('FAT directory cycle was accepted')
+
+    partition = volume('bad-long-name')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                    '::/long-fixture-name.txt'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
+    with partition.open('r+b') as stream:
+        stream.seek(root_offset)
+        data = stream.read(reader.cluster_size)
+        entry = next(offset for offset in range(0, len(data), 32)
+                     if data[offset + 11] == 0x0f)
+        stream.seek(root_offset + entry + 13)
+        stream.write(bytes([data[entry + 13] ^ 1]))
+    try:
+        list(check.VfatReader(partition, check.ExpansionBudget(work)).files())
+    except RuntimeError as error:
+        assert 'invalid FAT long name' in str(error), str(error)
+    else:
+        raise AssertionError('bad FAT long-name checksum was accepted')
+
+    partition = volume('stray-dot')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
+    with partition.open('r+b') as stream:
+        stream.seek(root_offset)
+        data = stream.read(reader.cluster_size)
+        entry = data.index(b'SMALL   TXT')
+        stream.seek(root_offset + entry)
+        stream.write(b'.          ')
+    try:
+        list(check.VfatReader(partition, check.ExpansionBudget(work)).files())
+    except RuntimeError as error:
+        assert 'invalid or duplicate FAT entry name' in str(error), str(error)
+    else:
+        raise AssertionError('stray FAT dot entry was accepted')
+
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    reader.partition = work / 'missing-partition.fat'
+    target = work / 'empty-target'
+    try:
+        reader.copy_file(0, 0, target)
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError('missing FAT source was accepted')
+    assert not target.exists()
+    print('way-reprobuild: FAT, PE, UKI and normal-limit bomb self-test PASS')
 
 
 def ext4_limits_test(check, work, initramfs):
+    assert check.ext4_record_length(0, 65536) == 65536
+    assert check.ext4_record_length(65535, 65536) == 65536
+    assert check.ext4_record_length(12, 4096) == 12
+    class ReaderClock:
+        deadline = 1.0
+    clock = ReaderClock()
+    with check.pause_reader(clock):
+        time.sleep(0.04)
+    assert clock.deadline >= 1.03
     partition = work / 'ext4-limits.ext4'
     stage = work / 'ext4-limits-stage'
     (stage / 'boot').mkdir(parents=True)
@@ -403,6 +623,34 @@ def ext4_limits_test(check, work, initramfs):
             assert message in str(error), str(error)
         else:
             raise AssertionError(f'ext4 {field} bound was not enforced')
+    (stage / 'boot/sub').mkdir()
+    loop_partition = work / 'ext4-loop.ext4'
+    with loop_partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(loop_partition)],
+                   check=True)
+    block = int(subprocess.check_output(
+        [str(DEBUGFS), '-R', 'bmap /boot 0', str(loop_partition)],
+        stderr=subprocess.DEVNULL, text=True).strip())
+    reader = check.Ext4Reader(loop_partition, check.ExpansionBudget(work))
+    boot_loop = check.directory_inode(reader, ['boot'])
+    with loop_partition.open('r+b') as stream:
+        stream.seek(block * reader.block_size)
+        data = stream.read(reader.block_size)
+        offset = 0
+        found = False
+        while offset < len(data):
+            _, record, length = struct.unpack_from('<IHB', data, offset)
+            assert 8 <= record <= reader.block_size - offset
+            if data[offset + 8:offset + 8 + length] == b'sub':
+                stream.seek(block * reader.block_size + offset)
+                stream.write(struct.pack('<I', boot_loop))
+                found = True
+                break
+            offset += record
+    assert found
+    found_files = list(check.artifact_entries(reader, '/boot', 'initrd'))
+    assert len(found_files) == 1 and 'initrd.img-small' in found_files[0][2]
     with partition.open('r+b') as stream:
         stream.seek(1024 + 96)
         incompat = struct.unpack('<I', stream.read(4))[0]
@@ -414,7 +662,7 @@ def ext4_limits_test(check, work, initramfs):
         assert 'needs recovery' in str(error), str(error)
     else:
         raise AssertionError('ext4 needs-recovery superblock was accepted')
-    print('way-reprobuild: ext4 flags, recovery and existing target self-test PASS')
+    print('way-reprobuild: ext4 flags, recovery, loop and limits self-test PASS')
 
 
 def compressed_test(check, work):
@@ -491,6 +739,7 @@ def compressed_test(check, work):
     for folder in ('etc', 'boot', 'usr/lib/modules', 'var/log/journal'):
         (stage / folder).mkdir(parents=True)
     shutil.copy2(initramfs, stage / 'boot/initrd.img-fixture')
+    (stage / 'boot/vmlinuz-fixture').write_bytes(fixture_bzimage(pattern))
     shutil.copy2(compressed_module, stage / 'usr/lib/modules/fixture.ko.zst')
     shutil.copy2(journal, stage / 'var/log/journal/fixture.journal')
     partition = work / 'partition.ext4'
@@ -502,11 +751,15 @@ def compressed_test(check, work):
     for path, kind, label, extracted_work in check.compressed_image_files(image, work):
         if kind == 'initrd':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures, archive=True)
+        elif kind == 'kernel':
+            check.scan_bzimage(path, label, patterns, extracted_work, image_failures,
+                               check.ExpansionBudget(work))
         elif kind == 'module':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures)
         else:
             check.scan_journal(path, label, patterns, extracted_work, image_failures)
     assert any('initrd.img-fixture' in item and 'hidden' in item for item in image_failures)
+    assert any('vmlinuz-fixture' in item and 'expanded kernel' in item for item in image_failures)
     assert any('fixture.ko.zst' in item and 'hidden' in item for item in image_failures)
     assert any('fixture.journal' in item and 'hidden' in item for item in image_failures)
     crafted_image_test(check, work, initramfs)

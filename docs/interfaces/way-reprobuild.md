@@ -53,16 +53,19 @@ first runs a private self-test that plants every identifier pattern in scratch
 files and exercises the non-Git timestamp and fragment-set fallback with a
 stub kernel tree. The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
-kernel configuration, then checks a private GPT/ext4 image containing the
-three guest files. Crafted ext4 fixtures include a traversal name, a
+kernel configuration, then checks a private GPT/ext4 image containing those
+guest files and a compressed `vmlinuz` with a hidden identifier. Crafted ext4
+fixtures include a traversal name, a
 symlink/regular-file collision and a newline name that forges a text listing
 row pointing to a huge sparse inode. A newline-only name and a real
 `initrd.img-*` entry pointing to a huge sparse inode are rejected too. The
 self-test checks unsafe directory flags, a needs-recovery superblock, metadata
-limits and preservation of an existing extraction target. A private FAT32
-fixture checks traversal names, an oversized cluster chain and an expansion
-bomb inside a UKI initrd. Compressed bombs stop writes and clean up after
-failure.
+limits, a crafted directory loop and preservation of an existing extraction
+target. Private FAT32 fixtures check traversal and dot names, cyclic and
+cross-linked clusters, a directory cycle, a bad long-name checksum and a
+non-FAT32 EFI partition. PE fixtures reject overlapping, out-of-file and
+oversized virtual sections. A UKI initrd bomb trips the normal 256 MiB limit.
+Compressed bombs stop writes and clean up after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -82,9 +85,11 @@ partitions into private sparse files. For ext4 it reads length-delimited
 directory entries by inode, checks each entry against its inode's type and
 size, then streams only selected regular files with the tool root's `debugfs`
 to checker-chosen numeric filenames. Directory traversal has a 100,000-entry
-cap, a 32 MiB metadata budget and a 180-second deadline. Inline-data,
+cap, a 32 MiB metadata budget and a 180-second reader deadline; time spent by
+the caller scanning a yielded file is excluded. Inline-data,
 encrypted and casefold directories, and filesystems needing recovery, fail
-closed. The file's inode size limits its extraction stream. Guest names are
+closed. The file's inode size limits its extraction stream. Both zero and
+65535 encode a full directory record in a 64 KiB block. Guest names are
 report data only; symlinks are never created on the host. Invalid, duplicate
 or control-character guest names fail the check. It scans the decompressed initrds,
 including an uncompressed early cpio followed by a compressed archive, any
@@ -98,12 +103,21 @@ tool root for the scanner and its private fixtures.
 
 The EFI FAT32 partition is traversed by numeric cluster chains. Each file is
 copied to a checker-chosen name using its directory-entry size, with the same
-object and run budgets; extra clusters, loops, duplicate or unsafe names fail.
-All FAT files are scanned. For EFI executables, a bounded PE parser finds the
+object and run budgets; extra clusters, loops, cross-links, misplaced dot
+entries, duplicate or unsafe names fail. Cluster tracking is charged to the
+metadata budget. All FAT files are scanned. For every file beginning with
+`MZ`, a bounded PE parser finds the
 UKI's `.linux`, `.initrd`, `.cmdline` and `.osrel` sections. It uses PE
 `VirtualSize` to exclude alignment padding, scans each section, then expands
 and scans the UKI initrd and its compressed modules. An EFI partition with an
 unsupported filesystem fails instead of being skipped.
+
+The checker also extracts each regular `vmlinuz` file from ext4 and the UKI's
+`.linux` section, then uses the x86 boot header's bounded payload range to
+decompress and scan the kernel inside the image. A bounded zstd frame walk
+excludes relocation bytes after a zstd frame; the whole disk's raw-byte scan
+still covers those bytes. The image's kernel is checked directly, so a saved
+kernel output from a different image build cannot substitute for it.
 
 Each selected guest file and compressed input is limited to 256 MiB. Extracted
 and expanded output share a 2 GiB per-check budget, with a 256 MiB per-object
@@ -152,10 +166,14 @@ installed-image enabled, returning and disabled walk also passed in 79.5 s.
 ## Expanded EFI scan, 2026-11-14
 
 The wave 6 standard image passed the complete path check with 17 modules,
-70 staged ELFs and 6,913 expanded files, including eight FAT files. The wave 6
-Secure Boot image passed with 16 modules, 70 staged ELFs and 6,919 expanded
-files, including nine FAT files, all four UKI sections and the UKI initrd's
-expanded archive. The checks used the saved wave 5 kernel outputs; the wave 6
-Secure Boot kernel output had already been removed. Both images and their
-staging trees were the current wave 6 artifacts. The checker still reports
-path hygiene, not bit-for-bit disk reproducibility.
+70 staged ELFs and 6,915 expanded files, including eight FAT files and two
+installed kernels scanned decompressed. Its minimum filesystem reader margin
+was 111.0 s. The wave 6 Secure Boot image passed with 16 modules, 70 staged
+ELFs and 6,921 expanded files, including nine FAT files, all four UKI
+sections, the UKI initrd and three decompressed in-image kernels (the UKI
+`.linux` section and two installed kernels). Its minimum reader margin was
+95.9 s. The checks used saved wave 5 kernel outputs for the separate output
+scan because the wave 6 Secure Boot output had been removed; both images and
+staging trees were current wave 6 artifacts. The checker scans each in-image
+kernel independently of those saved outputs. It still reports path hygiene,
+not bit-for-bit disk reproducibility.

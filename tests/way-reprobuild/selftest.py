@@ -103,6 +103,21 @@ def change_boot_name(partition, old, new):
         stream.write(data.replace(old.encode(), new.encode(), 1))
 
 
+def zero_boot_inode(partition, name):
+    block = int(subprocess.check_output(
+        ['debugfs', '-R', 'bmap /boot 0', str(partition)],
+        stderr=subprocess.DEVNULL, text=True).strip())
+    with partition.open('r+b') as stream:
+        stream.seek(1024 + 24)
+        block_size = 1024 << struct.unpack('<I', stream.read(4))[0]
+        stream.seek(block * block_size)
+        data = stream.read(block_size)
+        assert data.count(name.encode()) == 1
+        offset = data.index(name.encode()) - 8
+        stream.seek(block * block_size + offset)
+        stream.write(b'\0' * 4)
+
+
 def crafted_image_test(check, work, initramfs):
     """Guest names and symlinks must never become host extraction paths."""
     sentinel = work / 'escape-sentinel'
@@ -134,6 +149,22 @@ def crafted_image_test(check, work, initramfs):
             raise AssertionError(f'crafted {label} image was accepted')
         assert sentinel.read_text() == 'unchanged\n'
         assert not list(work.glob('expanded-*')), 'crafted extraction left temporary files'
+
+    partition = work / 'reused-slot.ext4'
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
+                    '-d', str(stage), str(partition)], check=True)
+    subprocess.run(['debugfs', '-w', '-R',
+                    f'write {initramfs} /boot/initrd.img-good', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    zero_boot_inode(partition, 'initrd.img-good')
+    change_boot_name(partition, 'initrd.img-good', 'initrd.img-evil')
+    reader = check.Ext4Reader(partition, check.ExpansionBudget(work))
+    boot_inode = check.directory_inode(reader, ['boot'])
+    assert all(not (name == 'initrd.img-evil' and check.stat.S_ISREG(mode))
+               for _, mode, name, _ in
+               check.directory_entries(reader, boot_inode))
 
     # The raw name would forge a second ls -p row for the sparse inode below.
     partition = work / 'attack-newline.ext4'

@@ -72,6 +72,8 @@ is mounted or passed to an installer.
    project signature. Shim authenticates the distribution's GRUB using its
    embedded vendor trust. This still trusts the distribution's shim/GRUB code and
    vendor-signed second stages; it is not an exclusively project-controlled loader.
+   In particular, a vendor-signed alternate kernel can be authorized by shim;
+   this test does not make Way governance mandatory on every allowed boot path.
 3. GRUB's UEFI menu chainloads `EFI/Linux/way.efi`. This signed UKI contains the
    systemd EFI stub, project kernel, initramfs, command line and OS metadata.
    Changing an authenticated section invalidates its PE signature. The signed
@@ -123,6 +125,14 @@ the root filesystem or model trust provisioning is safe. A remote verifier still
 needs a nonce-bound signed TPM quote, an enrolled attestation key, expected
 measurements and event logs; this unit supplies none of those protocols.
 
+The observed boot event log uses PCR 0 for firmware, 4 for EFI applications,
+7 for Secure Boot policy/authorities, 8 for GRUB commands, 9 for files GRUB and
+the EFI kernel stub read, 11 for UKI section names and contents, and 14 for
+shim's MOK variables. PCR 12 remains zero in the diagnostic boot (no external
+command-line override). PCR 13 has no boot-chain events and holds the Way audit
+extensions. The judge reproduces PCRs 0, 2, 4, 7, 8, 9, 11 and 12 from the
+firmware event log; the existing audit verifier separately verifies PCR 13.
+
 ## Keys for a release
 
 Keep the platform-owner PK private key offline, preferably in an offline hardware
@@ -144,7 +154,10 @@ template is initialized from blank firmware, not a maintained production dbx.
 
 The walk uses actual serial password login, QMP keyboard/pointer input and guest
 screenshots. It imports the existing image walk's assertions, with only the VM
-boot wrapper changed. No test service or diagnostic payload is installed in the
+boot wrapper and readiness handling changed. It waits for the visible armed
+consent button and verifies durable setup choices after login, because rendering
+can be delayed under load and a getty reset can truncate the wizard's last line.
+No test service or diagnostic payload is installed in the
 product image. A separate signed test UKI carries the module and full store tests;
 it uses the same normal kernel, with no Way test configuration switches.
 Negative boot tests mutate the product UKI's kernel, initramfs or command line,

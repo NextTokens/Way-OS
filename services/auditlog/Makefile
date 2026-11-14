@@ -17,7 +17,7 @@ endif
 endif
 override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(ROOT)=/waylinux -ffile-prefix-map=$(abspath $(OUT))=/build/auditlog
 override REPRO_RUSTFLAGS := $(REPRO_HOME_RUSTFLAGS) --remap-path-prefix=$(ROOT)=/waylinux --remap-path-prefix=$(abspath $(OUT))=/build/auditlog
-ifneq ($(findstring --remap-path-,$(RUSTFLAGS)),)
+ifneq ($(findstring remap-path-,$(RUSTFLAGS)),)
 $(error RUSTFLAGS must not override the build path remapping)
 endif
 all: $(OUT)/way-auditlog

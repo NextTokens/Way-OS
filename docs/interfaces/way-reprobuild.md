@@ -18,7 +18,11 @@ or the Unix epoch for its build timestamp.
 
 `image/build.sh` passes equivalent maps to every C and Rust service build that
 it stages, including the broker, consent services, audit collector, desktop
-presenters and first-boot program. The Secure Boot signing key stays in the
+presenters and first-boot program. Each service's output directory is remapped
+to a stable `/build/...` name too; without that, debug paths change the service
+ELFs and their build IDs when the image output folder changes. The service
+makefiles force these maps even if `REPRO_CFLAGS` is passed on the make command
+line. The Secure Boot signing key stays in the
 private kernel output directory and its configuration names it relatively, so
 copying the kernel configuration into the image does not disclose the key's
 build-machine location. None of these mappings changes the runtime paths the
@@ -29,24 +33,29 @@ Before publishing **each** image variant, run the check against the fresh
 kernel, staged payload and completed image:
 
 ```sh
-mkdir -p local/tmp/way-reprobuild
-export TMPDIR=$PWD/local/tmp/way-reprobuild
+mkdir -p local/tmp/way-repro2
+export TMPDIR=$PWD/local/tmp/way-repro2
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-reprobuild
-export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image
-export WL_IMAGE_OUT=$PWD/local/build/way-reprobuild
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-repro2-a
+export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-repro2/image-a
+export WL_IMAGE_OUT=$PWD/local/build/image-way-repro2-a
+sh tools/fetch-toolroot.sh
 WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config $PWD/kernel/configs/way-sak.config" sh tools/build-kernel.sh dev
 sh image/build.sh
 sh tests/way-reprobuild/run.sh
 ```
 
-With no overrides, `run.sh` checks this unit's kernel output, staged payload
+With these overrides, `run.sh` checks the kernel output, staged payload
 and image paths shown above, and prints all three paths before scanning. It
 first runs a private self-test that plants every identifier pattern in scratch
 files and exercises the non-Git timestamp and fragment-set fallback with a
-stub kernel tree.
+stub kernel tree. The self-test also plants hidden identifiers in a compressed
+initramfs, a compressed module, a real compressed journal and an embedded
+kernel configuration, then checks a private GPT/ext4 image containing the
+three guest files. All temporary files are removed even when an assertion
+fails.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -61,20 +70,45 @@ identity. A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 
-The whole-disk pass reads compressed bytes as stored; it does not decompress
-the installed initramfs, compressed installed modules or compressed journal
-files. It also reads the `bzImage` wrapper in compressed form, while separately
-scanning the uncompressed `vmlinux` and built `.ko` files. Thus PASS does not
-rule out an identifier present only inside one of those compressed guest files.
+The second pass expands each ext4 partition into private files and uses
+`debugfs` to copy installed initrds, module trees and journal directories,
+without mounting a host filesystem. It scans the decompressed initrds, any
+compressed modules inside them, and installed `.ko.gz`, `.ko.xz`, `.ko.zst`
+and `.ko.lz4` files. `journalctl --output=export` expands compressed journal
+fields. The gzip, xz, zstd, lz4 and journal tools come from the local tool root.
+The checker also expands `IKCONFIG` from `vmlinux` and scans the embedded
+configuration. The temporary raw disk, partition copies and extracted files
+are removed after the pass or on failure.
 
 For another variant, set `WL_KERNEL_OUT`, `WL_IMAGE_SCRATCH` and `WL_IMAGE_OUT`
 to that variant's build locations before invoking `run.sh`; set
 `WL_REPRO_IMAGE` when its image filename differs. The check is a
 publishing gate, not a claim that the image is otherwise ready for release.
 
-Bit-for-bit equality of two full kernel builds in different directories has
-not been measured. This check establishes that the inspected outputs contain
-none of the build-machine identifiers. Secure Boot builds also use temporary
-signing keys, and image assembly performs package transactions and filesystem
-updates; those artifacts are not expected to have identical hashes across
-independent runs without further controls.
+## Two-folder comparison, 2026-11-14
+
+Two clean output directories built the same kernel `main` commit with the
+instance, image and secure-attention configuration fragments. The two
+`bzImage` files, two `vmlinux` files and all 17 modules matched byte for byte.
+This variant has `CONFIG_MODULE_SIG=n`; signed modules with per-build keys were
+not compared. Their signatures would differ when the keys differ.
+
+Two image builds from the same kernel and outer commit produced 107 identical
+staged files, including every service ELF, the manifest and the kernel. The
+installed initrds also have the same SHA-256 after pinning their cpio member
+timestamps to the kernel commit time with `SOURCE_DATE_EPOCH`. Before that fix,
+the 962 initrd members had identical contents but 333 member timestamps
+differed.
+
+The completed qcow2 images still differ. `qemu-img compare` first reports a
+different byte at 1,049,600, the boot ext4 superblock; its mount and
+write times differ between guest runs. The root ext4 superblock times differ
+too. This recipe starts from a prepared Ubuntu filesystem and modifies it in
+a live builder guest. Its filesystem metadata, journal and other guest writes
+still depend on run time. It does not produce a bit-for-bit reproducible disk
+image. The publishing check is a path-hygiene gate, and its PASS should not be
+read as an image-reproducibility claim.
+
+The fresh image passed `sh tests/way-reprobuild/run.sh`: two kernel images,
+17 modules, 70 staged ELFs and 6,905 expanded guest files were checked. The
+installed-image enabled, returning and disabled walk also passed in 79.5 s.

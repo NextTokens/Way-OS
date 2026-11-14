@@ -156,6 +156,15 @@ def compressed_test(check, work):
     assert any('initrd.img-fixture: hidden' in item for item in image_failures)
     assert any('fixture.ko.zst: hidden' in item for item in image_failures)
     assert any('fixture.journal: hidden' in item for item in image_failures)
+    broken = work / 'broken.ko.zst'
+    broken.write_bytes(b'\x28\xb5\x2f\xfd\x00')
+    try:
+        check.scan_expanded(broken, 'broken module', patterns, work, [])
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError('truncated compressed module was accepted')
+    assert not list(work.glob('decompress-*')), 'failed scan left temporary files'
     print('way-reprobuild: compressed initramfs, module, journal and IKCONFIG self-test PASS')
 
 

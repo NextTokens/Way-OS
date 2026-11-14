@@ -284,7 +284,7 @@ static void check_audit(void)
 		read_request.seq += read_request.count;
 		read_request.count = WAY_AUDIT_READ_MAX;
 	}
-	CHECK(decisions >= 4 && stress_bind && race_unbind_seq && race_seen);
+	CHECK(decisions == 6 && stress_bind && race_unbind_seq && race_seen);
 	dprintf(1, "WAY-HOOK-AUDIT decisions=%d unbind-mid-run=1\n", decisions);
 	close(fd);
 }
@@ -324,7 +324,9 @@ int main(int argc, char **argv)
 	engine = engine_model("/way/oom-trained.waym");
 	bind_model(decide, engine, WAY_DECIDE_ADVISE);
 	close(engine);
-	run_phase("bound", NULL, NULL);
+	run_phase("bound-1", NULL, NULL);
+	run_phase("bound-2", NULL, NULL);
+	run_phase("bound-3", NULL, NULL);
 	engine = engine_model("/way/stress.waym");
 	bind_model(decide, engine, WAY_DECIDE_ADVISE);
 	close(engine);

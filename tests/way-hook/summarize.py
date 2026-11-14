@@ -17,6 +17,16 @@ passes = sorted({p for _mode, p in rows if p > 0})
 if passes != list(range(1, 11)) or any((mode, p) not in rows for p in passes for mode in ("off", "on")):
     raise SystemExit("way-hook measure: FAIL: ten paired passes were not recorded")
 
+shadow = {int(p): int(count) for p, count in re.findall(
+    r"WAY-HOOK-SHADOW pass=(\d+) count=(\d+)", log)}
+if sorted(shadow) != list(range(11)) or any(not 1 <= shadow[p] <= 8 for p in passes):
+    raise SystemExit(f"way-hook measure: FAIL: missing or invalid shadow call counts {shadow}")
+if not 1 <= shadow[0] <= 2:
+    raise SystemExit(f"way-hook measure: FAIL: warm-up shadow call count {shadow[0]}")
+print("way-hook measure: shadow calls per on pass: " +
+      ", ".join(f"{p}:{shadow[p]}" for p in passes) +
+      f" (total {sum(shadow[p] for p in passes)})")
+
 names = ("OOM operation median us", "OOM operation p99 us", "wake median us",
          "wake p99 us", "OOM operations per second")
 for index, name in enumerate(names):

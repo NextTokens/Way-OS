@@ -14,7 +14,7 @@ def numbers(value):
 
 log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 actions = re.findall(r"WAY-HOOK-ACTION phase=([\w-]+) pid=(\d+)", log)
-expected = ["engine-absent", "unbound", "bound", "unbind-mid-run",
+expected = ["engine-absent", "unbound", "bound-1", "bound-2", "bound-3", "unbind-mid-run",
             "unbound-again", "audit-full"]
 if [phase for phase, _ in actions] != expected:
     fail(f"actions {actions}")
@@ -25,8 +25,8 @@ pattern = re.compile(
     r"pids=(\{[^}]*\}) state=(\{[^}]*\})"
 )
 events = pattern.findall(log)
-if len(events) != 5:
-    fail(f"expected five shadow calls, got {len(events)}")
+if len(events) != 7:
+    fail(f"expected seven shadow calls, got {len(events)}")
 
 for (phase, action), values in zip(actions[1:], events):
     count, rule, model, choice, reason, audit, error = map(int, values[:7])
@@ -39,13 +39,13 @@ for (phase, action), values in zip(actions[1:], events):
     if phase in ("unbound", "unbound-again"):
         if (model, reason, error) != (0xffffffff, 1, 0) or not audit:
             fail(f"{phase}: absent-model fallback {model, reason, error, audit}")
-    elif phase == "bound":
+    elif phase.startswith("bound-"):
         scores = [1272 * state[i * 4 + 1] + 24 * state[i * 4 + 2]
                   + 4 * state[i * 4 + 3] for i in range(count)]
         best = max(scores)
         winners = [i for i, score in enumerate(scores) if score == best]
         reference = winners[0] if len(winners) == 1 else 0xffffffff
-        if model != reference or reason != 7 or error or not audit:
+        if reference != 0 or rule != 1 or model != reference or reason != 7 or error or not audit:
             fail(f"{phase}: model {model}, reference {reference}, reason {reason}, error {error}")
         print(f"way-hook host reference: model={model} rule={rule} action={choice}")
     elif phase == "unbind-mid-run":
@@ -55,6 +55,7 @@ for (phase, action), values in zip(actions[1:], events):
         if (model, reason, audit, error) != (0xffffffff, 9, 0, -11):
             fail(f"{phase}: audit-failure fallback {model, reason, audit, error}")
 
-if "WAY-HOOK guest PASS" not in log or "unbind-mid-run=1" not in log:
+if ("WAY-HOOK guest PASS" not in log or
+        "WAY-HOOK-AUDIT decisions=6 unbind-mid-run=1" not in log):
     fail("guest did not verify audit records")
-print("way-hook verify: PASS (five shadow actions, audit order, host model agreement, fallbacks)")
+print("way-hook verify: PASS (seven shadow actions, six exact audit records, three host model agreements, fallbacks)")

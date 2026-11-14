@@ -1,38 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Ported from userland/servers/wayllm-broker/provider_config.h at a581659e. */
-/*
- * WayOS — wayllm broker provider configuration loader.
- *
- * One config file per provider. The OS itself ships zero vendor names;
- * a provider becomes available when an admin drops a .conf file into
- * /etc/wayllm/providers.d/ (typically via `waypkg install
- * wayllm-provider-foo.waypkg`). The broker scans the directory at
- * startup and on RELOAD_CONFIG, instantiates a generic HTTP+JSON
- * adapter for each, and exposes them under the provider name from
- * the file.
- *
- * File format is minimal INI (`key = value`, '#' or ';' for comments,
- * no sections). Values can reference one keyring entry via
- * "${KEYRING_NAME}"; the broker resolves it at request time so the
- * plaintext is never stored in this struct.
- *
- * Required keys per provider config:
- *   name           short identifier (e.g. "openai", "anthropic")
- *   base_url       full URL up to the API path
- *                  (e.g. "https://api.openai.com/v1/chat/completions")
- *   request_template   request body with at least one ${PROMPT}; only
- *                      ${PROMPT}, ${MODEL}, ${MAX_TOKENS} and ${TEMPERATURE}
- *                      placeholders are accepted (known tokens may repeat)
- *   response_path  JSON path to extract response text
- *                  (e.g. "choices[0].message.content")
- *   default_model  model name passed to the API by default
- *   key_name       keyring entry holding the API key (may be unset
- *                  for endpoints that require none). A non-empty key_name
- *                  requires an https:// base_url.
- *   auth_header    full header line, e.g.
- *                  "Authorization: Bearer ${API_KEY}". Keyed providers must
- *                  contain exactly one ${API_KEY}; unkeyed providers must
- *                  contain none.
+/* One .conf file per provider, loaded at broker startup from --config DIR.
+ * Syntax and limits are documented in docs/interfaces/way-ask.md. Credentials
+ * are referenced by key_name and expanded only in auth_header at request time.
+ * Every HTTP provider requires HTTPS, an explicit output-token budget, and an
+ * exact host allow-list. The request template must contain ${PROMPT}; it also
+ * accepts ${MODEL}, ${MAX_TOKENS} and ${TEMPERATURE}, never ${API_KEY}.
  */
 #pragma once
 
@@ -48,10 +21,8 @@
 #define PCFG_HOST_MAX            96
 #define PCFG_ALLOWED_HOSTS_MAX   4   /* SEC-011: egress allow-list cap */
 
-/* SEC-2890: the output-token bound applied when a provider config does not set
- * max_output_tokens, and the value substituted for a request that asks for 0.
- * Both are 256 so that this admission cannot change the bytes of any request
- * that works today: the renderer already substitutes 256 for a zero request. */
+/* A zero caller request selects min(256, the configured ceiling).
+ * An absent configured ceiling refuses every call. */
 #define PCFG_DEFAULT_MAX_OUTPUT_TOKENS 256u
 
 typedef struct {
@@ -66,17 +37,14 @@ typedef struct {
     /* SEC-011 (Phase 4): per-provider egress allow-list.  Hosts the
      * provider is permitted to reach.  Default-deny: empty list = no
      * outbound connections at all (the provider stays usable but
-     * every dispatch returns WAYLLM_ERR_EGRESS_DENY).  Parsed from
+     * every dispatch returns WAYLLM_ERR_DENIED).  Parsed from
      * `allowed_hosts = host1,host2,host3` in the .conf file. */
-    /* SEC-2890: the per-provider ceiling on caller-requested output tokens.
-     * 0 means the key was absent, which is treated as
-     * PCFG_DEFAULT_MAX_OUTPUT_TOKENS - a bound, never "unlimited". Absent
-     * configuration is exactly the case that must not authorise spending. */
+    /* Zero means absent: no spending is admitted. Explicit requests over
+     * this ceiling are refused, never clamped. */
     uint32_t max_output_tokens;
     uint32_t allowed_host_count;
     char     allowed_hosts[PCFG_ALLOWED_HOSTS_MAX][PCFG_HOST_MAX];
-    /* Source path so we can show the operator which file landed
-     * each entry. NULL when configured programmatically. */
+    /* Reserved from the old layout; not exposed in the Linux protocol. */
     char     source_path[PCFG_URL_MAX];
 } provider_config_t;
 
@@ -91,20 +59,16 @@ int provider_config_egress_allow(const provider_config_t *cfg,
  * broker's defensive registration boundary. */
 int provider_config_name_valid(const char *name);
 
-/* Reset and re-scan the complete conf directory. Stateless directory reads are
- * grown and retried until EOF is proven, subject to an explicit entry bound.
- * Returns the number of configs successfully loaded.
- * Returns zero for a successfully read empty directory.
- * Returns -1 when directory enumeration fails or its bounded scan cannot prove EOF.
- * Complete enumeration fails closed. Invalid configs are reported and skipped. */
+/* Read a complete bounded directory of regular non-symlink .conf files.
+ * Return its provider count, or -1 with the whole table cleared on any
+ * malformed config, duplicate name, enumeration failure or exhausted bound. */
 int provider_config_reload(const char *dir, provider_config_t *out_table,
                             int max_entries);
 
 /* Render a request template by substituting ${PROMPT}, ${MODEL},
  * ${MAX_TOKENS}, ${TEMPERATURE}, ${API_KEY}. Returns rendered length
  * or -1 on overflow or a malformed/unknown token. The api_key is the
- * unsealed plaintext (caller obtains it from the keyring); pass NULL when
- * the template doesn't reference it. */
+ * transient runtime credential; pass NULL for request-body templates. */
 int provider_config_render(const char *tmpl,
                             const char *prompt, uint32_t prompt_len,
                             const char *model,

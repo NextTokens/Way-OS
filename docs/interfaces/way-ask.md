@@ -205,3 +205,22 @@ the Linux question limit is 3072 bytes, the long answer remains 1023 and brief v
 The old Ollama plaintext configuration is deliberately refused; it needs a TLS endpoint.
 Provider-specific stop/token usage metadata is not inferred from answer text. No remote
 paid provider was contacted, and no desktop or production confinement claim is made.
+
+## Validation record
+
+Validated on branch `way-ask`, kernel tip `ca281681149daf18c1c6fcb689535d629ba855c1`
+(the existing `way` kernel; this unit requires no kernel changes), built with the development
+and instance fragments into `local/build/kernel-way-ask`:
+
+- `sh tests/way-ask/run.sh`: 53 checks in plain and 53 in ASan/UBSan, no warnings or
+  sanitizer findings. Includes clean exits of successful provider workers.
+- `sh tests/way-ask/instance.sh`: `run-instance: PASS`, 6 seconds, no failed boot units;
+  bash as an ordinary user, systemd services, original requester identity and clean stop.
+- `sh tests/way-ask/regressions.sh`: existing LSM 19/19, audit without TPM 16/16,
+  consent 8/8, all three project guest judges report PASS.
+
+The first instance attempt failed because the base image lacked `/etc/sysusers.d`; the
+payload now creates it. An initial kernel build invocation reported a shell syntax error
+after producing the image while the shared build script was being changed; the completed
+rerun exits successfully. Neither failure remains open. Real provider accounts, a production
+credential deployment and the desktop UI were not tested.

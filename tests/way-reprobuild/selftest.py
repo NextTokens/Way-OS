@@ -272,7 +272,7 @@ def compressed_test(check, work):
     journal = work / 'fixture.journal'
     env = dict(os.environ)
     lib = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
-    env['LD_LIBRARY_PATH'] = str(lib) + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    env['LD_LIBRARY_PATH'] = str(lib)
     subprocess.run([str(remote), '--compress=yes', '-o', str(journal), str(export)],
                    env=env, check=True, stdout=subprocess.DEVNULL)
     assert not check.hits(check.file_chunks(journal), patterns)

@@ -14,8 +14,8 @@ def numbers(value):
 
 log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 actions = re.findall(r"WAY-HOOK-ACTION phase=([\w-]+) pid=(\d+)", log)
-expected = ["engine-absent", "unbound", "bound-1", "bound-2", "bound-3", "unbind-mid-run",
-            "unbound-again", "audit-full"]
+expected = ["engine-absent", "unbound", "bound-1", "bound-2", "bound-3", "bound-agree",
+            "unbind-mid-run", "unbound-again", "audit-full"]
 if [phase for phase, _ in actions] != expected:
     fail(f"actions {actions}")
 
@@ -25,8 +25,8 @@ pattern = re.compile(
     r"pids=(\{[^}]*\}) state=(\{[^}]*\})"
 )
 events = pattern.findall(log)
-if len(events) != 7:
-    fail(f"expected seven shadow calls, got {len(events)}")
+if len(events) != 8:
+    fail(f"expected eight shadow calls, got {len(events)}")
 
 for (phase, action), values in zip(actions[1:], events):
     count, rule, model, choice, reason, audit, error = map(int, values[:7])
@@ -45,7 +45,8 @@ for (phase, action), values in zip(actions[1:], events):
         best = max(scores)
         winners = [i for i, score in enumerate(scores) if score == best]
         reference = winners[0] if len(winners) == 1 else 0xffffffff
-        if reference != 0 or rule != 1 or model != reference or reason != 7 or error or not audit:
+        if (reference != 0 or rule != (0 if phase == "bound-agree" else 1)
+                or model != reference or reason != 7 or error or not audit):
             fail(f"{phase}: model {model}, reference {reference}, reason {reason}, error {error}")
         print(f"way-hook host reference: model={model} rule={rule} action={choice}")
     elif phase == "unbind-mid-run":
@@ -56,6 +57,21 @@ for (phase, action), values in zip(actions[1:], events):
             fail(f"{phase}: audit-failure fallback {model, reason, audit, error}")
 
 if ("WAY-HOOK guest PASS" not in log or
-        "WAY-HOOK-AUDIT decisions=6 unbind-mid-run=1" not in log):
+        "WAY-HOOK-AUDIT decisions=7 unbind-mid-run=1" not in log):
     fail("guest did not verify audit records")
-print("way-hook verify: PASS (seven shadow actions, six exact audit records, three host model agreements, fallbacks)")
+burst = re.search(r"WAY-HOOK-BURST ops=8 elapsed_us=(\d+)", log)
+if not burst:
+    fail("eight OOM burst operations were not completed")
+if int(burst[1]) >= 250000:
+    fail(f"burst exceeded the sampling window: {burst[1]} us")
+burst_lines = re.findall(r"^WAY-HOOK-BURST-TRACE .*way_hook_oom:.*$", log, re.M)
+times = []
+for line in burst_lines:
+    stamp = re.search(r"(\d+\.\d+): way_hook_oom:", line)
+    if not stamp:
+        fail(f"burst trace has no timestamp: {line}")
+    times.append(float(stamp[1]))
+if len(times) != 1:
+    fail(f"burst shadow call count {len(times)}")
+print("way-hook verify: PASS (eight shadow actions, seven exact audit records, "
+      "model agreement and disagreement, 250 ms burst limit, fallbacks)")

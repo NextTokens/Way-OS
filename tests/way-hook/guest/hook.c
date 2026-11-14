@@ -92,21 +92,55 @@ static uint64_t now_ns(void)
 }
 
 static void race_unbind(void);
+static void flood_audit(void);
+
+static void capture_shadow_trace(void)
+{
+	char line[2048];
+	FILE *trace;
+	int found = 0;
+
+	for (int attempt = 0; attempt < 100 && !found; attempt++) {
+		trace = fopen("/sys/kernel/tracing/trace", "r");
+		CHECK(trace);
+		while (fgets(line, sizeof(line), trace)) {
+			if (!strstr(line, "way_hook_oom:"))
+				continue;
+			dprintf(1, "WAY-HOOK-TRACE %s", line);
+			found = 1;
+		}
+		fclose(trace);
+		if (!found)
+			nap(10);
+	}
+	CHECK(found);
+}
+
+static void reset_hook(void)
+{
+	/* Each functional phase starts with a fresh sampling window. */
+	CHECK(system("rmmod way_hook_oom && insmod /way/way_hook_oom.ko && "
+		     "echo 1 > /sys/kernel/tracing/events/way_hook/way_hook_oom/enable && "
+		     ": > /sys/kernel/tracing/trace") == 0);
+}
 
 static pid_t run_phase(const char *name, uint64_t *latency_ns,
 			void (*after_kill)(void))
 {
 	int as[2], ar[2], bs[2], br[2], status;
-	pid_t a = spawn(52, -800, as, ar);
-	pid_t b = spawn(40, 800, bs, br), killed;
+	bool agree = name && !strcmp(name, "bound-agree");
+	pid_t a = spawn(agree ? 60 : 52, agree ? 800 : -800, as, ar);
+	pid_t b = spawn(agree ? 25 : 40, agree ? -800 : 800, bs, br), killed;
 	char ready;
 
 	CHECK(write(as[1], "s", 1) == 1);
 	CHECK(read(ar[0], &ready, 1) == 1);
+	if (name && !strcmp(name, "audit-full"))
+		flood_audit();
 	uint64_t start = now_ns();
 	CHECK(write(bs[1], "s", 1) == 1);
 	alarm(5);
-	killed = waitpid(-1, &status, 0);
+	killed = waitpid(agree ? a : -1, &status, 0);
 	alarm(0);
 	CHECK((killed == a || killed == b) && WIFSIGNALED(status) &&
 	      WTERMSIG(status) == SIGKILL);
@@ -125,7 +159,10 @@ static pid_t run_phase(const char *name, uint64_t *latency_ns,
 	close(as[1]); close(ar[0]); close(bs[1]); close(br[0]);
 	if (name) {
 		dprintf(1, "WAY-HOOK-ACTION phase=%s pid=%d\n", name, killed);
-		nap(250);
+		if (strcmp(name, "engine-absent")) {
+			capture_shadow_trace();
+			reset_hook();
+		}
 	}
 	return killed;
 }
@@ -172,8 +209,11 @@ static void measure(const char *mode, int pass, int ops)
 	atomic_store(&timer_stop, false);
 	CHECK(pthread_create(&thread, NULL, timer_thread, NULL) == 0);
 	begin = now_ns();
-	for (int i = 0; i < ops; i++)
+	for (int i = 0; i < ops; i++) {
 		run_phase(NULL, &latency[i], NULL);
+		dprintf(1, "WAY-HOOK-OP mode=%s pass=%d op=%d wait_us=%.2f\n",
+			mode, pass, i, latency[i] / 1000.0);
+	}
 	elapsed = now_ns() - begin;
 	atomic_store(&timer_stop, true);
 	CHECK(pthread_join(thread, NULL) == 0);
@@ -284,7 +324,7 @@ static void check_audit(void)
 		read_request.seq += read_request.count;
 		read_request.count = WAY_AUDIT_READ_MAX;
 	}
-	CHECK(decisions == 6 && stress_bind && race_unbind_seq && race_seen);
+	CHECK(decisions == 7 && stress_bind && race_unbind_seq && race_seen);
 	dprintf(1, "WAY-HOOK-AUDIT decisions=%d unbind-mid-run=1\n", decisions);
 	close(fd);
 }
@@ -310,8 +350,30 @@ int main(int argc, char **argv)
 		close(decide);
 		return 0;
 	}
+	if (argc > 1 && !strcmp(argv[1], "unbind")) {
+		decide = open("/dev/way-decide", O_RDWR);
+		CHECK(decide >= 0);
+		bind_model(decide, -1, WAY_DECIDE_ADVISE);
+		close(decide);
+		return 0;
+	}
 	if (argc == 5 && !strcmp(argv[1], "measure")) {
 		measure(argv[2], atoi(argv[3]), atoi(argv[4]));
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "burst")) {
+		uint64_t begin;
+
+		put("/sys/fs/cgroup/cgroup.subtree_control", "+memory");
+		CHECK(mkdir("/sys/fs/cgroup/way-hook", 0755) == 0);
+		put("/sys/fs/cgroup/way-hook/memory.max", "83886080");
+		put("/sys/fs/cgroup/way-hook/memory.swap.max", "0");
+		begin = now_ns();
+		for (int i = 0; i < 8; i++)
+			run_phase(NULL, NULL, NULL);
+		uint64_t elapsed_us = (now_ns() - begin) / 1000;
+		CHECK(rmdir("/sys/fs/cgroup/way-hook") == 0);
+		dprintf(1, "WAY-HOOK-BURST ops=8 elapsed_us=%" PRIu64 "\n", elapsed_us);
 		return 0;
 	}
 	put("/sys/fs/cgroup/cgroup.subtree_control", "+memory");
@@ -327,6 +389,7 @@ int main(int argc, char **argv)
 	run_phase("bound-1", NULL, NULL);
 	run_phase("bound-2", NULL, NULL);
 	run_phase("bound-3", NULL, NULL);
+	run_phase("bound-agree", NULL, NULL);
 	engine = engine_model("/way/stress.waym");
 	bind_model(decide, engine, WAY_DECIDE_ADVISE);
 	close(engine);
@@ -336,9 +399,9 @@ int main(int argc, char **argv)
 	engine = engine_model("/way/oom-trained.waym");
 	bind_model(decide, engine, WAY_DECIDE_ADVISE);
 	close(engine);
-	flood_audit();
 	run_phase("audit-full", NULL, NULL);
 	check_audit();
+	CHECK(rmdir("/sys/fs/cgroup/way-hook") == 0);
 	close(decide);
 	dprintf(1, "WAY-HOOK guest PASS\n");
 	return 0;

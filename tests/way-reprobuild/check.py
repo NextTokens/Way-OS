@@ -515,6 +515,8 @@ def directory_entries(reader, inode):
         if size - offset < 8:
             raise RuntimeError(f'truncated ext4 directory entry in inode {inode}')
         number, record_size, name_size, file_type = struct.unpack_from('<IHBB', data, offset)
+        if record_size == 0 and reader.block_size == 65536:
+            record_size = 65536
         if (record_size < 8 or record_size % 4 or name_size > 255 or
                 name_size > record_size - 8 or offset + record_size > size or
                 offset % reader.block_size + record_size > reader.block_size):

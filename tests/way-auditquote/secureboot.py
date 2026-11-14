@@ -35,6 +35,9 @@ with (run / 'boot.log').open('wb') as output:
                             stdout=output, stderr=subprocess.STDOUT, check=False)
 text = log.read_text(errors='replace') if log.exists() else ''
 disk.unlink()
-if result.returncode or 'WAY-TEST exit=0' not in text or 'WAY-AUDITQUOTE PASS Secure Boot pin' not in text:
+mode = os.environ.get('WAY_SECUREBOOT_MODE', 'secure')
+marker = ('WAY-AUDITQUOTE PASS Secure Boot pin' if mode == 'secure' else
+          'WAY-AUDITQUOTE PASS Secure Boot-off enrolment refused without files')
+if result.returncode or 'WAY-TEST exit=0' not in text or marker not in text:
     raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; see {log}')
-print(f'way-auditquote Secure Boot guest: PASS ({log})')
+print(f'way-auditquote {mode} guest: PASS ({log})')

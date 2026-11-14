@@ -43,7 +43,9 @@ const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
 pub fn enrol_boot(path: &str) -> Result<()> {
     if unsafe { geteuid() } != 0 { return Err("boot enrolment requires root".into()); }
-    if check(unsafe { al_secure_boot() })? != 1 { return Ok(()); }
+    if check(unsafe { al_secure_boot() })? != 1 {
+        return Err("boot enrolment requires enabled Secure Boot".into());
+    }
     let parent = Path::new(path).parent().ok_or("boot enrolment needs a parent directory")?;
     let dir = fs::metadata(parent)?;
     if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o022 != 0 {

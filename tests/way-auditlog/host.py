@@ -69,6 +69,16 @@ class Log:
         return b''.join(self.frames)
 
 checks = 0
+root = pathlib.Path(__file__).resolve().parents[2]
+# Every installed image entry point that could run at boot or by user request.
+automatic_paths = [root / name for name in (
+    'image/firstboot.rs', 'image/builder.sh', 'image/secureboot/builder.sh',
+    'services/auditlog/way-auditlog.service',
+)] + sorted((root / 'image/guest').iterdir())
+for path in automatic_paths:
+    assert path.is_file(), path
+    assert 'enrol-boot' not in path.read_text(), f'automatic enrolment from {path}'
+checks += 1
 
 def signed_quote(log, key, public, reset=1, boot_pcrs=None):
     log.frame(5, public)
@@ -323,4 +333,4 @@ for n in (1, 8, 56, 320, 480, 511):
     broken = bytearray(q.raw())
     broken[5*512] ^= 1
     check('recovery-wrong-bytes-%d' % n, broken, 1, 'preserved torn bytes')
-print('PASS way-auditlog host CLI: %d independent/adversarial checks (no kernel or TPM access)' % checks)
+print('PASS way-auditlog host CLI/source: %d independent/adversarial checks (no kernel or TPM access)' % checks)

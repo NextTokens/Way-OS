@@ -226,7 +226,7 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Exit | Meaning |
 |---|---|
 | 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. Without an enrolment, a live-consistent active boot remains `anchored=live` and can return 0. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
-| 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. The reason is printed. |
+| 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. `enrol-boot` also refuses Secure Boot-off guests with this exit. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
 | 64 | Invalid command syntax or option combination. This includes `--require-enrolled` without `--boot-enrolment` and malformed `--ak-sha256` pins. |
 
@@ -331,6 +331,11 @@ boot reports `anchored=live` at exit 0. An administrator can explicitly run
 record its current eight-PCR digest. This command requires root, refuses an
 existing file readable by another user, and writes a root-owned `0600` file
 atomically under a lock. It never runs from the user-startable audit unit.
+It refuses to run when Secure Boot is off (exit 1, with an explanation) and
+does not create a file in that case. The command keeps a root-owned `0600`
+`/etc/way/boot.enrolment.lock` beside the enrolment file. Keep that lock file
+in place so concurrent administrator commands synchronize on the same inode;
+the lock file is not an approved measurement.
 This command records a measurement; release policy must provision an
 independently approved file through a trusted configuration channel before
 accepting an archive. The file format rejects carriage returns and permits at

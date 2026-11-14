@@ -8,7 +8,15 @@ fail() { echo "WAY-AUDITQUOTE FAILED $*"; exit 1; }
 mkdir -p /sys/firmware/efi/efivars
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
 state=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | awk 'NF == 5 {print $5}')
-[ "$state" = 1 ] || fail 'Secure Boot off'
+if [ "$state" != 1 ]; then
+    [ "$state" = 0 ] || fail 'invalid Secure Boot state'
+    rc=0
+    ./way-auditlog enrol-boot /tmp/off-boot.enrolment > /tmp/off-enrol.log 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] && grep -q 'boot enrolment requires enabled Secure Boot' /tmp/off-enrol.log || fail 'Secure Boot-off enrolment did not explain refusal'
+    [ ! -e /tmp/off-boot.enrolment ] && [ ! -e /tmp/off-boot.enrolment.lock ] || fail 'Secure Boot-off enrolment wrote a file'
+    echo 'WAY-AUDITQUOTE PASS Secure Boot-off enrolment refused without files'
+    exit 0
+fi
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
 for mode in source middle return; do
@@ -46,6 +54,31 @@ rc=0
 ./way-auditlog enrol-boot "$enrol_file" > "$enrol_dir/readable.log" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] && grep -q 'root-only' "$enrol_dir/readable.log" || fail 'readable enrolment accepted'
 chmod 600 "$enrol_file"
+bad_parent=$enrol_dir/writable-parent
+mkdir "$bad_parent"
+chmod 777 "$bad_parent"
+rc=0
+./way-auditlog enrol-boot "$bad_parent/boot.enrolment" > "$enrol_dir/parent.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'parent must be root-owned and not writable by others' "$enrol_dir/parent.log" || fail 'writable parent accepted'
+[ ! -e "$bad_parent/boot.enrolment" ] || fail 'writable parent gained enrolment'
+target_link=$enrol_dir/target-link.enrolment
+ln -s "$enrol_file" "$target_link"
+rc=0
+./way-auditlog enrol-boot "$target_link" > "$enrol_dir/target-link.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'root-only regular file' "$enrol_dir/target-link.log" || fail 'symlink target accepted'
+[ -L "$target_link" ] || fail 'symlink target replaced'
+lock_link=$enrol_dir/lock-link.enrolment
+ln -s "$enrol_file" "$lock_link.lock"
+rc=0
+./way-auditlog enrol-boot "$lock_link" > "$enrol_dir/lock-link.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && [ ! -e "$lock_link" ] && [ -L "$lock_link.lock" ] || fail 'symlink lock accepted'
+readable_lock=$enrol_dir/readable-lock.enrolment
+printf 'lock\n' > "$readable_lock.lock"
+chmod 644 "$readable_lock.lock"
+rc=0
+./way-auditlog enrol-boot "$readable_lock" > "$enrol_dir/readable-lock.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'lock must be a root-only regular file' "$enrol_dir/readable-lock.log" || fail 'readable lock accepted'
+[ ! -e "$readable_lock" ] || fail 'readable lock gained enrolment'
 race_file=$enrol_dir/race.enrolment
 ./way-auditlog enrol-boot "$race_file" &
 race_one=$!

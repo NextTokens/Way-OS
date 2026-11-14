@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 [Unit]
 Description=Way privileged consent display
-Conflicts=getty@tty8.service
+Conflicts=getty@tty8.service way-sak-kiosk.service
 After=systemd-user-sessions.service
 [Service]
 User=way-prompt

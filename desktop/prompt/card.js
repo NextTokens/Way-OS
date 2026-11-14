@@ -12,6 +12,9 @@ const input = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
 const output = conn.get_output_stream();
 const encode = s => [...new TextEncoder().encode(s)].map(b => b.toString(16).padStart(2, '0')).join('') || '-';
 const decode = s => s === '-' ? '' : new TextDecoder().decode(Uint8Array.from(s.match(/../g).map(b => parseInt(b, 16))));
+const [indicatorOk, indicatorBytes] = GLib.file_get_contents('/etc/way-prompt/indicator');
+if (!indicatorOk) throw new Error('trusted phrase is unavailable');
+const phrase = new TextDecoder().decode(indicatorBytes).trim();
 let current = null;
 function send(action, extra = '') {
     if (current) output.write_all(new TextEncoder().encode(`${action} ${current[1]} ${current[2]}${extra}\n`), null);
@@ -20,8 +23,12 @@ const css = new Gtk.CssProvider();
 css.load_from_string('window { background: #152638; color: #ffffff; } .title { font-size: 30px; font-weight: bold; } .card { font-size: 23px; } .risk { color: #ffca72; font-size: 21px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way consent — separate session', decorated: false});
+const overlay = new Gtk.Overlay();
 const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 22, margin_start: 240, margin_end: 240, valign: Gtk.Align.CENTER});
-win.set_child(box);
+win.set_child(overlay);
+overlay.set_child(box);
+overlay.add_overlay(new Gtk.Label({label: `Your private phrase: ${phrase}`, css_classes: ['risk'], wrap: true,
+    halign: Gtk.Align.CENTER, valign: Gtk.Align.START, margin_top: 55}));
 box.append(new Gtk.Label({label: 'WAY · PRIVILEGED CONSENT SESSION', css_classes: ['title']}));
 box.append(new Gtk.Label({label: 'Your desktop is paused while this card is open.', css_classes: ['risk']}));
 const body = new Gtk.Label({xalign: 0, wrap: true, css_classes: ['card']}); box.append(body);

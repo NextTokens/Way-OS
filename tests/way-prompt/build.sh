@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=$WL/local/tmp/way-prompt
-OUT=$WL/local/build/way-prompt
+export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
+OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 PAYLOAD=$TMPDIR/payload
 SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/systemd" "$PAYLOAD/prompt"

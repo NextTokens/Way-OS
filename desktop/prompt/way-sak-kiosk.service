@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way trusted no-card display
+Conflicts=getty@tty8.service way-prompt-kiosk.service
+After=systemd-user-sessions.service
+[Service]
+User=way-prompt
+PAMName=way-prompt
+TTYPath=/dev/tty8
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+UtmpIdentifier=tty8
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user-light XDG_SEAT=seat0 XDG_VTNR=8
+Environment=XDG_RUNTIME_DIR=/run/user/61200 LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
+Environment=GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/no-card.js
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStopSec=3

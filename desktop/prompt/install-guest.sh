@@ -16,10 +16,13 @@ chown root:way-prompt /run/way-prompt
 chmod 0710 /run/way-prompt
 printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
 chmod 600 /etc/way-prompt/desktop
-cp /way/payload/prompt/card.js /way/payload/prompt/session-control /usr/lib/way-prompt/
-cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /usr/lib/way-prompt/
+cp /way/payload/prompt/card.js /way/payload/prompt/no-card.js /way/payload/prompt/session-control /usr/lib/way-prompt/
+cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /way/payload/bin/way-sak-listener /usr/lib/way-prompt/
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/way-prompt*
-cp /way/payload/prompt/way-prompt-kiosk.service /run/systemd/system/
+printf 'test-%s\n' "$(od -An -tx8 -N8 /dev/urandom | tr -d ' ')" > /etc/way-prompt/indicator
+chown root:way-prompt /etc/way-prompt/indicator
+chmod 640 /etc/way-prompt/indicator
+cp /way/payload/prompt/way-prompt-kiosk.service /way/payload/prompt/way-sak-kiosk.service /way/payload/prompt/way-sak.service /run/systemd/system/
 mkdir -p /run/systemd/system/way-prompt-kiosk.service.d
 printf '[Service]\nSupplementaryGroups=way-requesters\n' > /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
 cat > /etc/pam.d/way-prompt <<'PAM'
@@ -71,3 +74,4 @@ chmod 660 /dev/way /dev/way-consent
 if [ -e /dev/uinput ]; then chown root:root /dev/uinput; chmod 600 /dev/uinput; fi
 systemctl reload dbus
 systemctl daemon-reload
+[ ! -c /dev/way-sak ] || systemctl start way-sak.service

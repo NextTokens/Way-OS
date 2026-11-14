@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=$WL/local/tmp/way-prompt
-OUT=$WL/local/build/way-prompt
+export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
+OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
@@ -15,5 +15,6 @@ for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/com
 done
 ar rcs "$OUT/libprompt.a" $objects
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static -L "$OUT" -l static=prompt "$WL/desktop/prompt/main.rs" -o "$OUT/bin/way-prompt"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static "$WL/desktop/prompt/attention.rs" -o "$OUT/bin/way-sak-listener"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/desktop/prompt/failure.c" "$WL/services/compat/way_audit_kernel.c" -o "$OUT/bin/way-prompt-failure"
 echo 'prompt build: PASS'

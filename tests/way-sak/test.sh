@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+[ "$PWD" = /way/payload ] && [ -c /dev/way-consent ] && [ -c /dev/way-sak ] && [ -c /dev/uinput ] || exit 2
+fail() { echo "WAY-SAK FAILED $*"; exit 1; }
+finish() {
+    rc=$?; trap - EXIT
+    systemctl stop way-prompt way-sak way-sak-kiosk way-sak-grab >/dev/null 2>&1 || :
+    journalctl -b -u way-sak.service --no-pager > "$WAY_RESULTS/sak-journal.log" || :
+    cp /run/way-prompt/presenter.log "$WAY_RESULTS/" 2>/dev/null || :
+    exit "$rc"
+}
+trap finish EXIT
+wait_for() {
+    n=0
+    until grep -q "$1" "$2" 2>/dev/null; do
+        n=$((n+1)); [ "$n" -lt 200 ] || fail "timeout $1"; sleep .05
+    done
+}
+mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-prompt
+cp /way/payload/bin/* /usr/lib/way-w1/
+chmod 755 /usr/lib/way-w1/*
+cp /way/payload/systemd/* /run/systemd/system/
+n=0
+until pgrep -u ubuntu -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25; done
+runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.session idle-delay 0
+runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    gsettings set org.gnome.desktop.notifications show-banners false
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+[ -n "$session" ] || fail 'desktop session'
+sh /way/payload/prompt/install-guest.sh "$session"
+systemctl stop gdm3
+loginctl terminate-user ubuntu || :
+sleep 2
+systemctl start gdm3
+sleep 5
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+[ -n "$session" ] || fail 'new desktop session'
+printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
+[Service]
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity
+NoNewPrivileges=yes
+UNIT
+systemctl daemon-reload
+systemctl start way-w1-harmless way-w1-plane way-w1-gate way-prompt way-sak
+wait_for 'session uid=' /run/way-prompt/presenter.log
+sleep 1
+echo "WAY-SAK RUN $(cat /way/payload/run-id)"
+echo 'WAY-SAK STEP baseline'
+sleep .3
+count() { journalctl -b -u way-sak.service -o cat --no-pager | grep -c 'WAY-SAK trusted input' || :; }
+before=$(count)
+/usr/lib/way-w1/sak-inject uinput || fail 'root uinput injection did not execute'
+/usr/lib/way-w1/sak-inject evdev || fail 'root evdev injection did not execute'
+sleep .3
+[ "$(count)" = "$before" ] || fail 'synthetic input raised SAK'
+[ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ] || fail 'synthetic input opened trusted screen'
+# Ordinary desktop shortcuts may change VT; restore the test desktop as root.
+busctl --system call org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager ActivateSession s "$session" >/dev/null
+if runuser -u ubuntu -- /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/unconfined.log" 2>&1; then fail 'user opened uinput'; fi
+if runuser -u ubuntu -- test -r /dev/way-sak; then fail 'user opened attention device'; fi
+if /usr/lib/way-w1/way-agent-run way-sak-agent /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/confined.log" 2>&1; then fail 'agent opened uinput'; fi
+if runuser -u ubuntu -- cat /etc/way-prompt/indicator > "$WAY_RESULTS/phrase-user.log" 2>&1; then fail 'user read private phrase'; fi
+if /usr/lib/way-w1/way-agent-run way-sak-phrase /bin/cat /etc/way-prompt/indicator > "$WAY_RESULTS/phrase-agent.log" 2>&1; then fail 'agent read private phrase'; fi
+systemd-run --quiet --unit=way-sak-grab -p NoNewPrivileges=yes \
+    /usr/lib/way-w1/sak-inject grab
+n=0
+until journalctl -b -u way-sak-grab.service -o cat --no-pager | grep -q 'keyboard grabbed'; do
+    n=$((n+1)); [ "$n" -lt 60 ] || fail 'test keyboard grab failed'; sleep .05
+done
+echo 'WAY-SAK STEP trigger-no-card'
+n=0
+until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'hardware gesture did not show trusted screen'; sleep .03
+done
+n=0
+until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop not frozen'; sleep .03
+done
+echo 'WAY-SAK STEP no-card-visible'
+n=0
+until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'trusted screen did not close'; sleep .05
+done
+[ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored'
+systemctl stop way-sak-grab
+echo 'WAY-SAK STEP restored'
+export WAY_RUNTIME_DIR=/run/way-w1
+/usr/lib/way-w1/way-agent-run way-sak-request /usr/lib/way-w1/wayagent-cli ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/outcome.log" 2>&1 &
+request=$!
+wait_for 'shown task=' /run/way-prompt/presenter.log
+echo 'WAY-SAK STEP card-visible'
+if wait "$request"; then fail 'Enter approved'; fi
+grep -q 'outcome status=-11' "$WAY_RESULTS/outcome.log" || fail 'denial result'
+[ "$(count)" -ge 2 ] || fail 'physical gesture was not recorded twice'
+echo 'WAY-SAK STEP done'
+echo 'WAY-SAK PASS physical input, synthetic rejection and trusted screens'

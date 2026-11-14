@@ -4,8 +4,23 @@
 set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
 state=/run/way-prompt
+mkdir -p "$state"
+exec 9>"$state/switch.lock"
+flock -x 9
 activate() {
     busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"
+}
+prompt_session() {
+    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }'
+}
+wait_prompt_session() {
+    n=0
+    while :; do
+        session=$(prompt_session)
+        [ -z "$session" ] || break
+        n=$((n+1)); [ "$n" -lt 60 ] || exit 1
+        sleep .05
+    done
 }
 case "$1" in
 start)
@@ -16,13 +31,7 @@ start)
     [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
     printf '%s %s\n' "$desktop" "$uid" > "$state/return"
     systemctl start way-prompt-kiosk.service
-    n=0
-    while :; do
-        session=$(loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }')
-        [ -z "$session" ] || break
-        n=$((n+1)); [ "$n" -lt 60 ] || exit 1
-        sleep .05
-    done
+    wait_prompt_session
     printf '%s\n' "$session" > "$state/session"
     activate "$session"
     n=0
@@ -33,6 +42,35 @@ start)
     # Wait for logind's device pause before freezing the entire desktop subtree.
     systemctl freeze "user-$uid.slice"
     echo "prompt active session=$session desktop=$desktop frozen=yes"
+    ;;
+attention)
+    if [ -f "$state/session" ]; then
+        read -r session < "$state/session"
+        [ "$(loginctl show-session "$session" -p User --value)" = 61200 ]
+        activate "$session"
+        exit 0
+    fi
+    read -r desktop uid < /etc/way-prompt/desktop
+    [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
+    [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
+    [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
+    attention_cleanup() {
+        systemctl thaw "user-$uid.slice" || :
+        activate "$desktop" || :
+        systemctl stop way-sak-kiosk.service || :
+    }
+    trap attention_cleanup EXIT
+    trap 'exit 1' INT TERM
+    systemctl start way-sak-kiosk.service
+    wait_prompt_session
+    activate "$session"
+    n=0
+    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
+        [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]; do
+        n=$((n+1)); [ "$n" -lt 60 ] || exit 1; sleep .05
+    done
+    systemctl freeze "user-$uid.slice"
+    sleep 5
     ;;
 check)
     read -r session < "$state/session"

@@ -84,9 +84,13 @@ phrase = (run / 'results/expected-phrase').read_text().strip()
 assert 8 <= len(phrase) <= 40
 for name in ('02-no-card', '04-stale', '06-inactive'):
     assert images[name].getpixel((20, 20)) == (21, 38, 56)
-    assert_phrase(images[name], phrase, card=False)
+    expected, altered = assert_phrase(images[name], phrase, card=False)
+    print(f'way-sak glyphs {name}: expected={expected:.3f} altered={altered:.3f} '
+          f'margin={expected - altered:.3f}')
     assert ImageChops.difference(images['01-desktop'], images[name]).getbbox()
-assert_phrase(images['08-real-card'], phrase, card=True)
+expected, altered = assert_phrase(images['08-real-card'], phrase, card=True)
+print(f'way-sak glyphs 08-real-card: expected={expected:.3f} altered={altered:.3f} '
+      f'margin={expected - altered:.3f}')
 assert_text(images['04-stale'], 'Consent card unavailable. Do not approve.',
             (100, 440, 1180, 495), range(28, 35), 180, .75)
 for name in ('03-restored', '05-stale-restored', '07-inactive-restored'):

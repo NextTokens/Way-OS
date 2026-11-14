@@ -30,6 +30,10 @@ runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
+# Each run uses a fresh, readable-by-root-only phrase. M and O have distinct
+# silhouettes at both trusted-screen font sizes.
+glyphs=$(od -An -tx1 -N10 /dev/urandom | tr -d ' \n' | tr '0123456789abcdef' 'MOMOMOMOMOMOMOMO')
+printf 'SAK-%s\n' "$glyphs" > /etc/way-prompt/indicator
 cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
 systemctl stop gdm3
 loginctl terminate-user ubuntu || :

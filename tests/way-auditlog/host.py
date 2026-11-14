@@ -118,8 +118,11 @@ for i in range(2):
     publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
 signed_quote(q, keys[0], publics[0])
 check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
-check('audit-only-not-enrolled', q.raw(), 2, '--require-enrolled needs --boot-enrolment',
-      '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(), '--require-enrolled')
+audit_only_enrolment = work / 'audit-only-enrolment.txt'
+audit_only_enrolment.write_text('WAYBOOT01\n' + '0' * 64 + '\n')
+check('audit-only-not-enrolled', q.raw(), 1, 'required enrolled quoted coverage is missing',
+      '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(),
+      '--boot-enrolment', str(audit_only_enrolment), '--require-enrolled')
 secure = Log()
 secure.add_boot(b'U'*16)
 first_pcrs = bytes([0x31])*256
@@ -130,8 +133,10 @@ enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(first_pcrs).hexdigest() + '\
 ak_pin = hashlib.sha256(publics[0]).hexdigest()
 check('secure-enrolled', secure.raw(), 0, 'anchored=quoted',
       '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment), '--require-enrolled')
-check('secure-unenrolled', secure.raw(), 2, '--require-enrolled needs --boot-enrolment',
+check('secure-unenrolled-usage', secure.raw(), 64, '--require-enrolled needs --boot-enrolment',
       '--ak-sha256', ak_pin, '--require-enrolled')
+check('uppercase-ak-pin-usage', secure.raw(), 64, 'lowercase hex digits',
+      '--ak-sha256', ak_pin.upper())
 secure.add_boot(b'V'*16)
 signed_quote(secure, keys[0], publics[0], reset=2, boot_pcrs=second_pcrs)
 check('secure-update-not-enrolled', secure.raw(), 1, 'required enrolled quoted coverage is missing',
@@ -158,6 +163,8 @@ for name, contents, phrase in (
      'invalid boot enrolment digest'),
     ('plus-enrolment', 'WAYBOOT01\n+' + ak_pin[1:] + '\n',
      'invalid boot enrolment digest'),
+    ('crlf-enrolment', 'WAYBOOT01\r\n' + ak_pin + '\r\n',
+     'boot enrolment must not contain carriage returns'),
 ):
     enrolment.write_text(contents)
     check(name, secure.raw(), 1, phrase, '--boot-enrolment', str(enrolment))

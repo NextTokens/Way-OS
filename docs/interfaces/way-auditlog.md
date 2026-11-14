@@ -227,7 +227,8 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 |---|---|
 | 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. Without an enrolment, a live-consistent active boot remains `anchored=live` and can return 0. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
 | 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. The reason is printed. |
-| 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. `--require-enrolled` without `--boot-enrolment` is also a usage error with this exit. Inspect per-boot results or the usage message. |
+| 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
+| 64 | Invalid command syntax or option combination. This includes `--require-enrolled` without `--boot-enrolment` and malformed `--ak-sha256` pins. |
 
 Changing a disk record without changing its hash fails immediately. Recomputing
 all disk hashes, anchor records and stored PCR observations still cannot change
@@ -290,10 +291,10 @@ frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is
 on each collector start and can be slow on a hardware TPM. Hard CreatePrimary
 failures are retried no more than once every 30 seconds, and shutdown skips
 CreatePrimary when no key is cached so it can write an unquoted stop checkpoint.
-`--require-enrolled` requires `--boot-enrolment` (usage exit 2 otherwise), and exits 1 unless every boot is quoted with a matching digest
+`--require-enrolled` requires `--boot-enrolment` (usage exit 64 otherwise), and exits 1 unless every boot is quoted with a matching digest
 from that file; it also refuses audit-only quotes from boots without the
 selected boot-chain PCRs. For an offline release verification, use both an
-independently retained `--ak-sha256` key pin and the enrolment file:
+independently retained `--ak-sha256` key pin (exactly 64 lowercase hex digits) and the enrolment file:
 
 ```sh
 way-auditlog verify audit.wal --ak-sha256 "$AK_PIN" \
@@ -322,18 +323,18 @@ boot path. A quote without Secure Boot proves only that the enrolled key signed
 the selected PCR state and journal-bound nonce; it does not establish which
 kernel extended PCR 13 or that the boot enforced Way.
 
-The installed test image uses trust on first use for each newly observed boot
-path. At its first Secure Boot audit check, after the boot measurements have
-settled, it reads those eight PCRs directly from the guest TPM twice and
-creates `/etc/way/boot.enrolment` as a root-owned `0600` file. A later check
-adds a new digest if fresh virtual firmware or TPM state yields a different
-measurement; existing digests are retained and the set is capped at 64. The
-image audit check supplies this file to `verify --live` only while Secure Boot
-is enabled. This records what the machine booted; it does not independently
-approve that boot path. A release must
-provision the offline approved enrolment above through a trusted configuration
-channel before first boot and must disable automatic additions from the running
-machine.
+The installed image never creates or extends `/etc/way/boot.enrolment` during
+an audit check. Under Secure Boot it supplies a previously provisioned file to
+`verify --live` when that file exists; without one, a live-consistent active
+boot reports `anchored=live` at exit 0. An administrator can explicitly run
+`way-auditlog enrol-boot /etc/way/boot.enrolment` in the Secure Boot guest to
+record its current eight-PCR digest. This command requires root, refuses an
+existing file readable by another user, and writes a root-owned `0600` file
+atomically under a lock. It never runs from the user-startable audit unit.
+This command records a measurement; release policy must provision an
+independently approved file through a trusted configuration channel before
+accepting an archive. The file format rejects carriage returns and permits at
+most 64 distinct lowercase SHA-256 digests.
 
 ## Limits that remain
 

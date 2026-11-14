@@ -25,6 +25,13 @@ int al_signals(void)
     return sigaction(SIGTERM, &sa, NULL) || sigaction(SIGINT, &sa, NULL) ? -errno : 0;
 }
 int al_lock(int fd) { return flock(fd, LOCK_EX | LOCK_NB) ? -errno : 0; }
+int al_lock_wait(int fd) { return flock(fd, LOCK_EX) ? -errno : 0; }
+int al_open_enrolment(const char *path, int writable)
+{
+    int fd = open(path, (writable ? O_RDWR : O_RDONLY) |
+                  O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    return fd < 0 ? -errno : fd;
+}
 int al_drop(uint64_t keep)
 {
     struct { struct lsm_ctx ctx; struct way_op op; } b = {

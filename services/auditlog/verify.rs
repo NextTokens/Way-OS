@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, os::unix::fs::{MetadataExt, OpenOptionsExt}, path::Path};
+use std::{ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, time::{SystemTime, UNIX_EPOCH}};
 pub const LINK: &[u8; 8] = b"WALINK01";
+fn open_nofollow(path: &str, writable: bool) -> Result<File> {
+    let name = CString::new(path)?;
+    let fd = check(unsafe { al_open_enrolment(name.as_ptr(), i32::from(writable)) })?;
+    let file = unsafe { File::from_raw_fd(fd) };
+    if !file.metadata()?.is_file() { return Err("boot enrolment must be a regular file".into()); }
+    Ok(file)
+}
 fn actor(record: &[u8]) -> [u8; 28] {
     let mut identity = [0; 28];
     identity[..20].copy_from_slice(&record[40..60]); // subject and pid
@@ -13,11 +20,11 @@ fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
     if !before.file_type().is_file() { return Err("boot enrolment must be a regular file".into()); }
     // O_NONBLOCK prevents a replacement FIFO from hanging open; O_NOFOLLOW
     // prevents a symlink substitution after symlink_metadata.
-    let file = OpenOptions::new().read(true).custom_flags(0x800 | 0x20000).open(path)?;
-    if !file.metadata()?.is_file() { return Err("boot enrolment must be a regular file".into()); }
+    let file = open_nofollow(path, false)?;
     let mut bytes = Vec::new();
     file.take(8193).read_to_end(&mut bytes)?;
     if bytes.len() > 8192 { return Err("boot enrolment exceeds 8192 bytes".into()); }
+    if bytes.contains(&b'\r') { return Err("boot enrolment must not contain carriage returns".into()); }
     let text = std::str::from_utf8(&bytes)?;
     let mut lines = text.lines();
     if lines.next() != Some("WAYBOOT01") { return Err("invalid boot enrolment header".into()); }
@@ -37,21 +44,33 @@ const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
 pub fn enrol_boot(path: &str) -> Result<()> {
     if unsafe { geteuid() } != 0 { return Err("boot enrolment requires root".into()); }
     if check(unsafe { al_secure_boot() })? != 1 { return Ok(()); }
-    let existing = match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if !meta.file_type().is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-                return Err("existing boot enrolment must be a root-only regular file".into());
-            }
-            Some(read_boot_enrolment(path)?)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
     let parent = Path::new(path).parent().ok_or("boot enrolment needs a parent directory")?;
     let dir = fs::metadata(parent)?;
     if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o022 != 0 {
         return Err("boot enrolment parent must be root-owned and not writable by others".into());
     }
+    // Lock a stable sibling, then inspect and replace the target while holding it.
+    let lock_path = format!("{path}.lock");
+    let lock = match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&lock_path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => open_nofollow(&lock_path, true)?,
+        Err(e) => return Err(e.into()),
+    };
+    let lock_meta = lock.metadata()?;
+    if !lock_meta.is_file() || lock_meta.uid() != 0 || lock_meta.mode() & 0o077 != 0 {
+        return Err("boot enrolment lock must be a root-only regular file".into());
+    }
+    check(unsafe { al_lock_wait(lock.as_raw_fd()) })?;
+    let mut existing = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+                return Err("existing boot enrolment must be a root-only regular file".into());
+            }
+            read_boot_enrolment(path)?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     let mut first = [0u8; 256];
     for pass in 0..2 {
         let mut at = 0;
@@ -67,22 +86,22 @@ pub fn enrol_boot(path: &str) -> Result<()> {
         }
     }
     let digest = hash(&first, &[]);
-    if existing.as_ref().is_some_and(|set| set.contains(&digest)) { return Ok(()); }
-    if let Some(set) = existing {
-        if set.len() == 64 { return Err("boot enrolment has more than 64 digests".into()); }
-        let mut file = OpenOptions::new().append(true).custom_flags(0x800 | 0x20000).open(path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
-            return Err("existing boot enrolment must be a root-only regular file".into());
-        }
-        writeln!(file, "{}", hex(&digest))?;
+    if existing.contains(&digest) { return Ok(()); }
+    if existing.len() == 64 { return Err("boot enrolment is full (64 digests)".into()); }
+    existing.push(digest);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let temporary = format!("{path}.{}.{}.tmp", std::process::id(), stamp);
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+        write!(file, "WAYBOOT01\n")?;
+        for value in &existing { writeln!(file, "{}", hex(value))?; }
         file.sync_all()?;
-    } else {
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-        write!(file, "WAYBOOT01\n{}\n", hex(&digest))?;
-        file.sync_all()?;
+        fs::rename(&temporary, path)?;
         File::open(parent)?.sync_all()?;
-    }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result?;
     Ok(())
 }
 pub fn boot_pcr_digest(mask: u32, values: &[u8]) -> Option<[u8; 32]> {

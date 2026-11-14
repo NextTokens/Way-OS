@@ -98,6 +98,9 @@ class Boot(walk.Boot):
 
     def command(self, command, expected=0, timeout=30):
         data = super().command(command, expected, timeout)
+        if command == 'way-audit-check' and os.environ.get('WAY_SECUREBOOT_MODE', 'secure') == 'secure':
+            assert 'anchored=live' in data, 'unprovisioned Secure Boot check was not live anchored'
+            super().command('test ! -e /etc/way/boot.enrolment')
         if command == 'journalctl -b -u way-image-restart --no-pager':
             # systemctl's job reply can precede journald draining unit stdout.
             # Observe the required protocol result, without repeating an action.

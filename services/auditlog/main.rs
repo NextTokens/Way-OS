@@ -20,6 +20,8 @@ extern "C" {
     fn al_verify_quote(pubkey: *const u8, attest: *const u8, len: u16, sig: *const u8,
                        nonce: *const u8, mask: u32, pcrs: *const u8, count: u32) -> i32;
     fn al_secure_boot() -> i32;
+    fn al_open_enrolment(path: *const std::ffi::c_char, writable: i32) -> i32;
+    fn al_lock_wait(fd: i32) -> i32;
     fn geteuid() -> u32;
 }
 fn check(rc: i32) -> Result<i32> {
@@ -91,6 +93,10 @@ fn parse_digest(s: &str) -> Result<[u8; 32]> {
     }
     Ok(out)
 }
+fn usage(message: &str) -> Result<i32> {
+    eprintln!("way-auditlog: usage: {message}");
+    Ok(64)
+}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rc = match args.get(1).map(String::as_str) {
@@ -125,12 +131,11 @@ fn main() {
                 i += 1;
             }
             if i == args.len() && require_enrolled && boot_enrolment.is_none() {
-                eprintln!("way-auditlog: usage: --require-enrolled needs --boot-enrolment FILE");
-                Ok(2)
+                usage("--require-enrolled needs --boot-enrolment FILE")
             } else if i == args.len() { verify::run(&args[2], live, pin, boot_enrolment.as_deref(), require_quoted, require_enrolled) }
-            else { Err("invalid verify option".into()) }
+            else { usage("invalid verify option (SHA-256 pins require 64 lowercase hex digits)") }
         }
-        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]".into()),
+        _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
     };
     match rc {
         Ok(code) => std::process::exit(code),

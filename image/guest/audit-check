@@ -9,9 +9,10 @@ for variable in /sys/firmware/efi/efivars/SecureBoot-*; do
     state=$(od -An -tu1 "$variable" | awk 'NF == 5 {print $5}')
     if [ "$state" = 1 ]; then
         enrolment=/etc/way/boot.enrolment
-        /usr/lib/way-auditlog/way-auditlog enrol-boot "$enrolment"
-        exec /usr/lib/way-auditlog/way-auditlog verify /var/lib/way-auditlog/audit.wal \
-            --live --boot-enrolment "$enrolment"
+        if [ -e "$enrolment" ] || [ -L "$enrolment" ]; then
+            exec /usr/lib/way-auditlog/way-auditlog verify /var/lib/way-auditlog/audit.wal \
+                --live --boot-enrolment "$enrolment"
+        fi
     fi
     break
 done

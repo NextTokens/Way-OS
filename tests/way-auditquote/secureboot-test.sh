@@ -28,6 +28,45 @@ kill -TERM "$collector"
 wait "$collector" || fail 'first collector shutdown'
 ./tpm-fault dump-boot-pcr > /tmp/auditquote/boot-pcrs
 pin=$(sha256sum /tmp/auditquote/boot-pcrs | cut -d' ' -f1)
+enrol_dir=/tmp/auditquote/enrol-test
+mkdir -m 700 "$enrol_dir"
+printf 'root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/tmp:/bin/sh\n' > /etc/passwd
+rc=0
+su nobody -s /bin/sh -c '/way/way-auditlog enrol-boot /tmp/auditquote/nonroot-enrolment' > "$enrol_dir/nonroot.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'requires root' "$enrol_dir/nonroot.log" || fail 'non-root enrolment accepted'
+enrol_file=$enrol_dir/boot.enrolment
+./way-auditlog enrol-boot "$enrol_file" || fail 'explicit root enrolment'
+[ "$(stat -c '%a:%u:%g' "$enrol_file")" = '600:0:0' ] || fail 'enrolment ownership or mode'
+[ "$(sed -n '2p' "$enrol_file")" = "$pin" ] || fail 'explicit enrolment digest'
+before=$(sha256sum "$enrol_file" | cut -d' ' -f1)
+./way-auditlog enrol-boot "$enrol_file" || fail 'duplicate enrolment'
+[ "$(sha256sum "$enrol_file" | cut -d' ' -f1)" = "$before" ] || fail 'duplicate changed enrolment'
+chmod 644 "$enrol_file"
+rc=0
+./way-auditlog enrol-boot "$enrol_file" > "$enrol_dir/readable.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'root-only' "$enrol_dir/readable.log" || fail 'readable enrolment accepted'
+chmod 600 "$enrol_file"
+race_file=$enrol_dir/race.enrolment
+./way-auditlog enrol-boot "$race_file" &
+race_one=$!
+./way-auditlog enrol-boot "$race_file" &
+race_two=$!
+wait "$race_one" || fail 'first concurrent enrolment'
+wait "$race_two" || fail 'second concurrent enrolment'
+[ "$(wc -l < "$race_file")" -eq 2 ] || fail 'concurrent enrolment duplicated digest'
+cap_file=$enrol_dir/cap.enrolment
+printf 'WAYBOOT01\n' > "$cap_file"
+i=0
+while [ "$i" -lt 64 ]; do
+    printf '%064x\n' "$i" >> "$cap_file"
+    i=$((i+1))
+done
+chmod 600 "$cap_file"
+before=$(sha256sum "$cap_file" | cut -d' ' -f1)
+rc=0
+./way-auditlog enrol-boot "$cap_file" > "$enrol_dir/full.log" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] && grep -q 'full (64 digests)' "$enrol_dir/full.log" || fail '64-digest boundary not refused'
+[ "$(sha256sum "$cap_file" | cut -d' ' -f1)" = "$before" ] || fail 'full enrolment changed'
 printf 'WAYBOOT01\n%s\n' "$pin" > /tmp/auditquote/boot-enrolment
 printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > /tmp/auditquote/wrong-enrolment
 ./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/boot-enrolment --require-enrolled > /tmp/auditquote/pinned.log || fail 'correct boot enrolment'

@@ -20,8 +20,9 @@ for the quote, rereads the selected PCRs and kernel status, then writes CHECKPOI
 QUOTE frames only if they stayed stable. The verifier checks RSASSA signature, attestation structure,
 nonce, selected-PCR digest and replayed audit PCR. Replayed quote frames, different keys and
 consistent edits to archived PCR observations are refused. Secure Boot selects boot-chain
-PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR; the firmware event log remains a
-separate verification input.
+PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. An EFI boot whose Secure Boot
+variable cannot be read fails closed instead of silently omitting those PCRs. The firmware
+event log remains a separate verification input.
 
 `tests/way-auditquote/run.sh` boots the same private guest disk twice. Its TPM emulator state
 is persisted on that disk, unlike `tests/way-auditlog/run.sh`, which starts a fresh emulator

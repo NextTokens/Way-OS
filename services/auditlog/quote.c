@@ -157,20 +157,21 @@ int al_verify_quote(const uint8_t pub[256], const uint8_t *attest, uint16_t len,
 int al_secure_boot(void)
 {
     DIR *d = opendir("/sys/firmware/efi/efivars");
-    if (!d) return 0;
+    if (!d) return access("/sys/firmware/efi", F_OK) ? 0 : -ENODEV;
     struct dirent *ent;
-    int enabled = 0;
+    int enabled = -ENODEV;
     while ((ent = readdir(d))) {
         if (strncmp(ent->d_name, "SecureBoot-", 11)) continue;
         char path[512];
         int n = snprintf(path, sizeof path, "/sys/firmware/efi/efivars/%s", ent->d_name);
-        if (n < 0 || (size_t)n >= sizeof path) break;
+        if (n < 0 || (size_t)n >= sizeof path) { enabled = -ENAMETOOLONG; break; }
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd >= 0) {
             uint8_t value[5];
-            enabled = read(fd, value, 5) == 5 && value[4] == 1;
+            ssize_t count = read(fd, value, 5);
+            enabled = count == 5 && value[4] <= 1 ? value[4] : -EPROTO;
             close(fd);
-        }
+        } else enabled = -errno;
         break;
     }
     closedir(d);

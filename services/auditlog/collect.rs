@@ -111,7 +111,8 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
             }
         }
         let mut mask = 1u32 << audit_pcr;
-        if unsafe { al_secure_boot() } == 1 {
+        let secure = check(unsafe { al_secure_boot() })?;
+        if secure == 1 {
             for i in [0, 2, 4, 7, 8, 9, 11, 12] { mask |= 1 << i; }
         }
         let mut values = Vec::with_capacity(4 + mask.count_ones() as usize * 32);

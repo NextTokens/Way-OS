@@ -7,6 +7,7 @@
  */
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -323,4 +324,45 @@ void t_mint_makes_distinct_agents_that_cannot_mint(void)
 	/* Minting changed the children, not this process. */
 	EXPECT_OK(way_get(&self));
 	EXPECT(self.id == 0 && self.flags == 0 && self.rights == WAY_RIGHTS_ALL);
+}
+
+/* An agent of an ordinary user runs a set-uid-root program. */
+static void agent_runs_setuid_program(void *arg)
+{
+	struct way_principal before;
+	struct shown shown;
+
+	EXPECT_OK(setresuid(1000, 1000, 1000));
+	EXPECT_OK(way_mint_agent(WAY_RIGHT_MODEL_USE));
+	EXPECT_OK(way_get(&before));
+
+	EXPECT_OK(exec_show(arg, &shown));
+	/* The program did gain root ... */
+	EXPECT(shown.euid == 0);
+	/* ... and is the same agent with the same rights. */
+	EXPECT(same_principal(&shown.principal, &before));
+	EXPECT(shown.principal.flags == WAY_PRINCIPAL_AGENT);
+	EXPECT(shown.principal.rights == WAY_RIGHT_MODEL_USE);
+	EXPECT(shown.principal.acts_for == 1000);
+}
+
+void t_setuid_program_keeps_the_principal(void)
+{
+	static char path[] = "/tmp/way_guest_setuid";
+	char block[65536];
+	ssize_t len;
+	int in, out;
+
+	in = open("/proc/self/exe", O_RDONLY);
+	out = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	EXPECT(in >= 0 && out >= 0);
+	while ((len = read(in, block, sizeof(block))) > 0)
+		EXPECT(write(out, block, len) == len);
+	EXPECT_OK(fchown(out, 0, 0));
+	EXPECT_OK(fchmod(out, 04755));
+	close(in);
+	close(out);
+
+	run(agent_runs_setuid_program, path);
+	unlink(path);
 }

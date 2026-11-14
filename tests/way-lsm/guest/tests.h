@@ -12,6 +12,7 @@ void t_drop_cannot_be_undone(void);
 void t_mint_needs_the_right(void);
 void t_mint_needs_a_single_thread(void);
 void t_mint_makes_distinct_agents_that_cannot_mint(void);
+void t_setuid_program_keeps_the_principal(void);
 
 /* t_enforce.c */
 void t_agent_cannot_load_modules(void);

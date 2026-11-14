@@ -28,6 +28,7 @@ static const struct {
 	TEST(t_mint_needs_the_right),
 	TEST(t_mint_needs_a_single_thread),
 	TEST(t_mint_makes_distinct_agents_that_cannot_mint),
+	TEST(t_setuid_program_keeps_the_principal),
 	TEST(t_agent_cannot_load_modules),
 	TEST(t_agent_cannot_request_modules),
 	TEST(t_agent_cannot_use_bpf),

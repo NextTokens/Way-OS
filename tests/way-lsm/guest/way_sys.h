@@ -34,12 +34,13 @@ static inline long sys_lsm_set_self_attr(unsigned int attr, void *ctx,
 	return syscall(__NR_lsm_set_self_attr, attr, ctx, size, flags);
 }
 
-/* The caller's principal. 0, or -1 with errno set. */
+/* The caller's principal. 0, or -1 with errno set and *p zeroed. */
 static inline int way_get(struct way_principal *p)
 {
 	struct way_ctx_buf buf;
 	__u32 size = sizeof(buf);
 
+	memset(p, 0, sizeof(*p));
 	memset(&buf, 0, sizeof(buf));
 	buf.ctx.id = LSM_ID_WAY;
 	if (sys_lsm_get_self_attr(LSM_ATTR_CURRENT, &buf, &size,
@@ -83,6 +84,7 @@ static inline int way_peer(int way_fd, int pidfd, struct way_principal *p)
 {
 	struct way_peer peer = { .pidfd = pidfd };
 
+	memset(p, 0, sizeof(*p));
 	if (ioctl(way_fd, WAY_IOC_PEER, &peer) < 0)
 		return -1;
 	*p = peer.principal;

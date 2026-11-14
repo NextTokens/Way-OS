@@ -84,7 +84,14 @@ void idler_stop(struct idler *idler);
 /* The next signal the idler received, or 0 if none came within the time. */
 int idler_signal(struct idler *idler, int timeout_ms);
 
-/* The principal a freshly executed program sees: fork, exec, ask. */
+/* What a freshly executed program reports about itself: fork, exec, ask. */
+struct shown {
+	struct way_principal principal;
+	__u32 euid;
+};
+
+int exec_show(const char *path, struct shown *shown);
+/* The principal seen by this program executed again. */
 int exec_principal(struct way_principal *p);
 /* Entry of the executed side. */
 int show_principal(void);

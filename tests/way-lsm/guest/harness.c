@@ -155,19 +155,20 @@ int idler_signal(struct idler *idler, int timeout_ms)
 
 int show_principal(void)
 {
-	struct way_principal p;
+	struct shown shown = { .euid = geteuid() };
 
-	if (way_get(&p) < 0)
+	if (way_get(&shown.principal) < 0)
 		return 1;
-	return write(1, &p, sizeof(p)) == sizeof(p) ? 0 : 1;
+	return write(1, &shown, sizeof(shown)) == sizeof(shown) ? 0 : 1;
 }
 
-int exec_principal(struct way_principal *p)
+int exec_show(const char *path, struct shown *shown)
 {
 	int out[2], status;
 	ssize_t got;
 	pid_t pid;
 
+	memset(shown, 0, sizeof(*shown));
 	if (pipe(out) < 0)
 		return -1;
 	pid = fork();
@@ -177,14 +178,24 @@ int exec_principal(struct way_principal *p)
 		dup2(out[1], 1);
 		close(out[0]);
 		close(out[1]);
-		execl("/proc/self/exe", "way_guest", "--show", (char *)NULL);
+		execl(path, "way_guest", "--show", (char *)NULL);
 		_exit(127);
 	}
 	close(out[1]);
-	got = read(out[0], p, sizeof(*p));
+	got = read(out[0], shown, sizeof(*shown));
 	close(out[0]);
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
 	    WEXITSTATUS(status))
 		return -1;
-	return got == sizeof(*p) ? 0 : -1;
+	return got == sizeof(*shown) ? 0 : -1;
+}
+
+int exec_principal(struct way_principal *p)
+{
+	struct shown shown;
+
+	if (exec_show("/proc/self/exe", &shown) < 0)
+		return -1;
+	*p = shown.principal;
+	return 0;
 }

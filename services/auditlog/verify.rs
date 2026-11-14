@@ -605,10 +605,9 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
-        // A live-consistent active boot can still be verified against its own
-        // kernel head and TPM without an enrolment. An explicit wrong file, or
-        // an archived boot, must remain weak.
-        if b.quoted > 0 && !boot_pcr_trusted && (!active || enrolment.is_some()) {
+        // With no enrolment, live verification retains its kernel/TPM verdict
+        // across boots. Offline archives and explicitly wrong files remain weak.
+        if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
             degraded = true;
         }
         if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }

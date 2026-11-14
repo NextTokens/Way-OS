@@ -260,7 +260,8 @@ authorize measured boot paths during a kernel update. A supplied enrolment is
 checked per quoted boot in the archive. A missing or unmatched digest prevents
 `anchored=quoted`; an explicitly supplied unmatched file weakens even the active
 live boot (exit 2 when the quote is otherwise valid; strict policy exits 1).
-Without a file, the active live boot may still return 0 as `anchored=live`.
+Without a file, a live-consistent active boot may still return 0 as
+`anchored=live`, including when earlier boot quotes lack enrolment.
 Live verification
 also checks the Secure Boot variable: when it is on, earlier non-Secure-Boot boots
 lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13

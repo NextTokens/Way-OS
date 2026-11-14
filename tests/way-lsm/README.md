@@ -54,7 +54,7 @@ so it does not replace the development guest's `initramfs-dev`.
 | `guest/way_sys.h` | The interface as a program uses it |
 | `guest/harness.[ch]` | Expectations, children that are or are not agents |
 | `guest/t_attr.c` | The module is listed; the first process holds every right; get and set follow the LSM calls; DROP cannot be undone, also after fork and exec; MINT_AGENT needs the right and a single thread, gives distinct ids, and its result cannot mint; a set-uid program keeps the principal |
-| `guest/t_enforce.c` | An agent cannot load a module, make the kernel request one, use `bpf`, trace or signal another principal (also through a file's I/O signal owner) |
+| `guest/t_enforce.c` | An agent cannot load a module, make the kernel request one, use `bpf`, trace or signal another principal (also through a file's I/O signal owner); a real attempt is written to the kernel log and a routine look at `/proc` is not |
 | `guest/t_peer.c` | `/dev/way` returns a peer's principal, also for a socket peer that lies about itself, and fails cleanly on a bad descriptor |
 
 ## How the tests are judged

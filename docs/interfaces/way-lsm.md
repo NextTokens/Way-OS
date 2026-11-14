@@ -148,7 +148,9 @@ well. Rights are left out on purpose: they shrink while the principal stays the 
 
 All in `security/way/enforce.c`; each returns `EPERM` through one function, `way_refuse()`,
 which is where the audit chain can record refusals. Today it writes a rate-limited line to the
-kernel log.
+kernel log (`way: agent <id> refused: <what>`). One kind of refusal does not pass through it:
+a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what reading
+`/proc/<pid>/stat` does for every process listed. It is refused all the same.
 
 | Refused to a task with `AGENT` | Hook |
 |---|---|
@@ -175,8 +177,10 @@ scheduling or limits, and whatever the caller held before minting.
   in `security/way/cred.c`).
 - **Recording refusals.** `way_refuse()` is called with spinlocks held or under RCU in several
   hooks (`ptrace_access_check`, `ptrace_traceme`, `task_kill`, `file_send_sigiotask`).
-  Whatever the audit chain does there must not sleep. Minting and dropping happen in
-  `security/way/attr.c` in process context and may sleep; neither is recorded yet.
+  Whatever the audit chain does there must not sleep. An agent can cause refusals as fast as it
+  can make system calls, and a refused I/O signal repeats with every I/O event, so records
+  need a limit per principal. Minting and dropping happen in `security/way/attr.c` in process
+  context and may sleep; neither is recorded yet.
 - **New requests on `/dev/way`** go in the `switch` in `security/way/dev.c`. Magic `0xE8`;
   number `0x01` is taken.
 - **New rights** are new bits in `include/uapi/linux/way.h`; `WAY_RIGHTS_ALL` must cover them

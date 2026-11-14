@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/klog.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -325,6 +326,90 @@ void t_agent_cannot_trace_other_principals(void)
 	run(plain_traces, &t);
 	idler_stop(&plain);
 	idler_stop(&other);
+}
+
+/* ---- what is reported -------------------------------------------------- */
+
+/* How many lines the kernel log has about refusing this agent. */
+static int refusals_logged(__u64 agent)
+{
+	static char log[1 << 20];
+	char want[64];
+	int len = klogctl(3 /* read all */, log, sizeof(log) - 1);
+	int count = 0;
+	char *at;
+
+	if (len < 0)
+		return -1;
+	log[len] = '\0';
+	snprintf(want, sizeof(want), "way: agent %llu refused",
+		 (unsigned long long)agent);
+	for (at = log; (at = strstr(at, want)); at += strlen(want))
+		count++;
+	return count;
+}
+
+/*
+ * Field 28 of /proc/<pid>/stat, the start of the stack: the kernel shows it
+ * only to a reader that may look into the process, and 0 to any other.
+ */
+static long stat_stack_start(pid_t pid)
+{
+	char path[64], text[1024], *at;
+	ssize_t len;
+	int fd, field;
+
+	snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	len = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (len <= 0)
+		return -1;
+	text[len] = '\0';
+	at = strrchr(text, ')');
+	for (field = 2; at && field < 28; field++)
+		at = strchr(at + 1, ' ');
+	return at ? strtol(at + 1, NULL, 10) : -1;
+}
+
+static void look_then_attach(void *arg)
+{
+	struct idler *plain = arg;
+	struct way_principal self;
+
+	EXPECT_OK(way_get(&self));
+	EXPECT(refusals_logged(self.id) == 0);
+
+	/* What listing processes does: refused the private part, quietly. */
+	EXPECT(stat_stack_start(plain->pid) == 0);
+	EXPECT(refusals_logged(self.id) == 0);
+
+	/* A real attempt is refused and written down. */
+	EXPECT_ERRNO(ptrace(PTRACE_SEIZE, plain->pid, 0, 0), EPERM);
+	EXPECT(refusals_logged(self.id) == 1);
+}
+
+static void look_as_plain(void *arg)
+{
+	struct idler *plain = arg;
+
+	EXPECT(stat_stack_start(plain->pid) > 0);
+}
+
+/*
+ * Must run before any other test in which the kernel refuses something: the
+ * kernel log limits how many refusals it prints in a row.
+ */
+void t_refusals_are_reported_routine_looks_are_not(void)
+{
+	struct idler plain;
+
+	idler_start(&plain, 0, 0);
+	run(look_as_plain, &plain);
+	run_agent(look_then_attach, &plain);
+	idler_stop(&plain);
 }
 
 /* ---- signals ----------------------------------------------------------- */

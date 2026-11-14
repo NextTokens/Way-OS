@@ -15,6 +15,7 @@ void t_mint_makes_distinct_agents_that_cannot_mint(void);
 void t_setuid_program_keeps_the_principal(void);
 
 /* t_enforce.c */
+void t_refusals_are_reported_routine_looks_are_not(void);
 void t_agent_cannot_load_modules(void);
 void t_agent_cannot_request_modules(void);
 void t_agent_cannot_use_bpf(void);

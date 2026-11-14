@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way desktop consent session supervisor
+After=way-firstboot.service way-w1-plane.service display-manager.service
+Requires=way-firstboot.service way-w1-plane.service
+[Service]
+ExecStart=/usr/lib/way-image/session
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+RuntimeDirectory=way-desktop
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=2
+MemoryMax=64M
+TasksMax=16
+CPUQuota=50%
+NoNewPrivileges=yes
+[Install]
+WantedBy=graphical.target

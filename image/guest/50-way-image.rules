@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A local logged-in owner may start exactly the confined demonstration client.
+// This does not permit restarting its target or controlling other units.
+polkit.addRule(function(action, subject) {
+    if (action.id === 'org.freedesktop.systemd1.manage-units' &&
+        subject.local && subject.user === 'wayuser' &&
+        ['way-image-restart.service', 'way-image-audit.service'].includes(action.lookup('unit')) &&
+        action.lookup('verb') === 'start')
+        return polkit.Result.YES;
+});

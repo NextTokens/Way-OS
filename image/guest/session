@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The fixed image account owns the display; W1's confined agent acts for 61111.
+set -eu
+[ -c /dev/way-consent ] && [ -f /etc/way/image-version ] || exit 2
+uid=$(id -u wayuser)
+while :; do
+    shell_pid=$(pgrep -u "$uid" -x gnome-shell | head -1 || :)
+    if [ -n "$shell_pid" ]; then
+        /usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- \
+            /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/presenter.sock "$shell_pid" "$uid" || :
+    fi
+    sleep 1
+done

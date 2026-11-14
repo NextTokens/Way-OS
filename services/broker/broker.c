@@ -4,13 +4,40 @@
 #include "server.h"
 #include "provider.h"
 #include <curl/curl.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 static provider_config_t configs[PCFG_MAX_PROVIDERS];
 static int count;
 static const char *keys, *ca, *default_provider = "mock";
+static const char *setup_file;
+/* Image deployments explicitly select an owner-controlled first-boot record.
+ * Check it for every call, including direct broker clients. Missing, unsafe,
+ * incomplete or malformed records fail closed; legacy deployments opt out. */
+static int ai_enabled(void)
+{
+    if (!setup_file) return 1;
+    int fd = open(setup_file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat st;
+    char buf[128] = {0};
+    int safe = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == 0 &&
+               !(st.st_mode & 0022) && st.st_size > 0 && st.st_size < (off_t)sizeof(buf);
+    if (!safe) { close(fd); return 0; }
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n != st.st_size || n <= 0) return 0;
+    return !strcmp(buf, "recorded=1\nai=enabled\nagents=enabled\n") ||
+           !strcmp(buf, "recorded=1\nai=enabled\nagents=disabled\n");
+}
 static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg)
 {
+    if (!ai_enabled()) {
+        way_ask_error(r, WAYLLM_ERR_DENIED, "AI is off. Enable it in the owner's setup choices.");
+        return;
+    }
     way_peer_t owner;
     if (msg->attached >= 0) {
         if (way_handle_owner(msg->attached, &owner)) {
@@ -35,6 +62,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--keys")) keys = argv[++i];
         else if (!strcmp(argv[i], "--ca-file")) ca = argv[++i];
         else if (!strcmp(argv[i], "--default")) default_provider = argv[++i];
+        else if (!strcmp(argv[i], "--setup-file")) setup_file = argv[++i];
         else goto usage;
     }
     if (!dir) goto usage;
@@ -48,6 +76,6 @@ int main(int argc, char **argv)
     curl_global_cleanup();
     return rc;
 usage:
-    fputs("usage: wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME]\n", stderr);
+    fputs("usage: wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME] [--setup-file FILE]\n", stderr);
     return 2;
 }

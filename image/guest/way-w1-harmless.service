@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Harmless service for the consent demonstration
+[Service]
+Type=simple
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target

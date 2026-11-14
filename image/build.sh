@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Rootless staging; installation and bootloader work happen in the builder guest.
+set -eu
+WL=$(cd "$(dirname "$0")/.." && pwd)
+cd "$WL"
+export TMPDIR=$WL/local/tmp/way-image
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+OUT=$WL/local/build/way-image
+PAYLOAD=$TMPDIR/builder
+mkdir -p "$TMPDIR" "$OUT"
+exec 8>"$TMPDIR/build.lock"
+flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
+[ -f "$WL_KERNEL_OUT/arch/x86/boot/bzImage" ] || {
+    WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config" \
+        sh tools/build-kernel.sh dev
+}
+if grep -Eq '^CONFIG_(WAY_.*TEST|SECURITY_WAY_TEST)=([ym])$' "$WL_KERNEL_OUT/.config"; then
+    echo 'way-image: refusing a test kernel' >&2; exit 1
+fi
+rm -rf "$PAYLOAD"
+mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
+make -C services BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$WL_KERNEL_SRC"
+make -C services -f broker/Makefile OUT_ROOT="$OUT/ask" EXTRA_CFLAGS=-Werror
+cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
+cp services/tools/way-agent-run "$PAYLOAD/bin/"
+objects=''
+for src in desktop/helper/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
+    obj=$OUT/helper/$(basename "$src" .c).o
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
+    objects="$objects $obj"
+done
+ar rcs "$OUT/helper/libdesktop.a" $objects
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+    -L "$OUT/helper" -l static=desktop desktop/helper/main.rs -o "$PAYLOAD/bin/way-desktop-presenter"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+    image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
+cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$OUT/w1/include" \
+    -o "$PAYLOAD/bin/way-audit-verify" tests/way-audit/verify/*.c
+copy_libs() {
+    ldd "$1" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |
+        while read -r lib; do cp -L "$lib" "$2/"; done
+}
+for name in wayllm-broker way-askd ai; do
+    cp "$OUT/ask/plain/bin/$name" "$PAYLOAD/ask/bin/"
+    copy_libs "$OUT/ask/plain/bin/$name" "$PAYLOAD/ask/lib"
+done
+cp /usr/bin/swtpm "$PAYLOAD/tpm/swtpm"
+copy_libs /usr/bin/swtpm "$PAYLOAD/tpm/lib"
+cp -R desktop/extension "$PAYLOAD/"
+cp -R image/guest "$PAYLOAD/"
+cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
+cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
+cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
+cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
+cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"
+cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads/way-ask/way-ask.service "$PAYLOAD/guest/"
+cp image/builder.sh "$PAYLOAD/test.sh"
+printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
+{
+    printf 'format=1\n'
+    printf 'outer_commit=%s\n' "$(git rev-parse HEAD)"
+    printf 'kernel_commit=%s\n' "$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)"
+    printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
+    printf 'base=desktop\n'
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config bin/* ask/bin/*)
+} > "$PAYLOAD/manifest"
+[ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
+name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
+WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+    sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
+# run-instance is the authority; a pipeline alone must not hide its failure.
+grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
+qemu-img convert -O qcow2 "$WL/local/build/instance/$name.qcow2" "$OUT/way-test.new.qcow2"
+qemu-img check "$OUT/way-test.new.qcow2"
+mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
+cp "$PAYLOAD/manifest" "$OUT/manifest"
+(cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)
+echo "way-image: built $OUT/way-test.qcow2"

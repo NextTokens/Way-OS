@@ -23,6 +23,8 @@
 #                        and input events
 #   WL_INSTANCE_UNMASK=1 let the units listed in MASKED below start
 #   WL_INSTANCE_CONSOLE=1  serial console on this terminal (Ctrl-a x ends it)
+#   WL_INSTANCE_DISK_BOOT=1 boot the disk's installed bootloader/kernel; no
+#                        external kernel, modules disk or command line
 # Exit status: QEMU's own, or 124 when the time limit ended the run.
 set -eu
 
@@ -39,7 +41,9 @@ CPUS="${WL_VM_CPUS:-4}"
 SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
 
 fail() { echo "boot: $*" >&2; exit 2; }
-[ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
+if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
+    [ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
+fi
 [ -f "$DISK" ] || fail "no instance disk at $DISK"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
 
@@ -61,7 +65,7 @@ fi
 
 # The instance disk is first; other disks are found by label, not by order.
 set -- -drive "file=$DISK,if=virtio,format=qcow2,cache=unsafe,discard=unmap" "$@"
-if [ -f "$MODULES" ]; then
+if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -f "$MODULES" ]; then
     set -- "$@" -drive "file=$MODULES,if=virtio,format=raw,readonly=on"
     APPEND="$APPEND way.modules"
 fi
@@ -85,9 +89,11 @@ else
         -serial chardev:console -monitor none "$@"
 fi
 
+if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ]; then
+    set -- -kernel "$KERNEL" -append "$APPEND ${WL_VM_APPEND:-}" "$@"
+fi
 set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm -cpu host \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot -display none \
-    -kernel "$KERNEL" -append "$APPEND ${WL_VM_APPEND:-}" \
     -device virtio-rng-pci "$@"
 
 # shellcheck disable=SC2086

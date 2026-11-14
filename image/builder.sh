@@ -1,0 +1,157 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GUEST ONLY. The project instance runner supplies the overlay and payload.
+set -eu
+[ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] &&
+    [ -c /dev/way-consent ] && grep -q 'way.payload' /proc/cmdline &&
+    [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] || {
+    echo 'WAY-IMAGE FAILED refusing installation outside the builder guest'; exit 2;
+}
+fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
+started=$(date +%s)
+release=$(cat kernel/kernel.release)
+[ "$(uname -r)" = "$release" ] || fail 'builder kernel differs from package'
+if [ ! -d /usr/lib/grub/i386-pc ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update > "$WAY_RESULTS/apt-update.log" 2>&1
+    apt-get install -y --no-install-recommends grub-pc-bin > "$WAY_RESULTS/apt-install.log" 2>&1
+fi
+systemctl stop gdm3 || :
+loginctl terminate-user ubuntu || :
+install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /opt/way-ask \
+    /etc/way /etc/wayllm/providers.d /etc/sysusers.d /etc/tmpfiles.d /etc/modules-load.d \
+    /usr/local/bin /etc/polkit-1/rules.d /usr/share/gnome-shell/extensions/way-desktop@waylinux
+cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
+    bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
+cp bin/way-firstboot bin/way-audit-verify /usr/lib/way-image/
+cp -R ask/bin ask/lib /opt/way-ask/
+cp -R tpm /usr/lib/way-image/
+cp guest/session /usr/lib/way-image/session
+chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /opt/way-ask/bin/*
+printf 'u way-ask - "Way answer service" /nonexistent\nu way-agent 61111 "Confined Way agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
+systemd-sysusers /etc/sysusers.d/way-image.conf
+printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\n' > /etc/tmpfiles.d/way-image.conf
+cp guest/*.service /etc/systemd/system/
+cp guest/50-way-image.rules /etc/polkit-1/rules.d/
+for name in wayllm-broker way-askd ai; do
+    cat > "/usr/local/bin/$name" <<WRAPPER
+#!/bin/sh
+export WAY_RUNTIME_DIR=\${WAY_RUNTIME_DIR:-/run/way-ask}
+exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/lib/ld-linux-x86-64.so.2 --library-path /opt/way-ask/lib /opt/way-ask/bin/$name "\$@"
+WRAPPER
+    chmod 755 "/usr/local/bin/$name"
+done
+cat > /usr/lib/way-desktop/ask <<'WRAPPER'
+#!/bin/sh
+exec /usr/local/bin/ai "$@"
+WRAPPER
+chmod 755 /usr/lib/way-desktop/ask
+cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
+#!/bin/sh
+echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'
+exec systemctl start way-image-restart.service
+WRAPPER
+cat > /usr/local/bin/way-audit-check <<'WRAPPER'
+#!/bin/sh
+systemctl start way-image-audit.service
+status=$?
+cat /run/way-image/audit.txt
+exit "$status"
+WRAPPER
+chmod 755 /usr/local/bin/way-restart-demo /usr/local/bin/way-audit-check
+cp -R extension/* /usr/share/gnome-shell/extensions/way-desktop@waylinux/
+glib-compile-schemas /usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas
+mkdir -p /etc/dconf/db/local.d /etc/dconf/profile
+printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+cat > /etc/dconf/db/local.d/00-way-image <<'DCONF'
+[org/gnome/shell]
+enabled-extensions=['way-desktop@waylinux']
+disable-user-extensions=false
+welcome-dialog-last-shown-version='50'
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/desktop/notifications]
+show-banners=false
+DCONF
+dconf update
+for unit in way-w1-plane way-w1-gate wayllm-broker way-ask; do
+    mkdir -p "/etc/systemd/system/$unit.service.d"
+    cat > "/etc/systemd/system/$unit.service.d/image.conf" <<'UNIT'
+[Unit]
+Requires=way-firstboot.service
+After=way-firstboot.service way-image-tpm.service
+[Install]
+WantedBy=multi-user.target
+UNIT
+done
+cat >> /etc/systemd/system/way-w1-gate.service.d/image.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/way-w1/way-launch gate /usr/lib/way-w1/wayagent --setup-file /etc/way/setup
+UNIT
+cat >> /etc/systemd/system/wayllm-broker.service.d/image.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --default mock --setup-file /etc/way/setup
+UNIT
+for unit in gdm3 serial-getty@ttyS0 getty@tty1; do
+    mkdir -p "/etc/systemd/system/$unit.service.d"
+    printf '[Unit]\nRequires=way-firstboot.service\nAfter=way-firstboot.service\n' > "/etc/systemd/system/$unit.service.d/way-setup.conf"
+done
+# Save the kernel beside the distribution's; replace the transient modules mount
+# with actual files. Sample/test modules are deliberately absent from the image.
+cp -R "/lib/modules/$release" /var/tmp/way-image-modules
+umount "/lib/modules/$release"
+cp -R /var/tmp/way-image-modules/. "/lib/modules/$release/"
+rm -rf /var/tmp/way-image-modules "/lib/modules/$release/kernel/samples"
+sed -i '/^kernel\/samples\//d' "/lib/modules/$release/modules.order"
+depmod "$release"
+install -m 644 kernel/bzImage "/boot/vmlinuz-$release"
+install -m 644 kernel/config "/boot/config-$release"
+install -m 644 kernel/System.map "/boot/System.map-$release"
+printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
+update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
+mkdir -p /etc/default/grub.d
+cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=1
+GRUB_TIMEOUT_STYLE=menu
+GRUB_TERMINAL='console serial'
+GRUB_SERIAL_COMMAND='serial --unit=0 --speed=115200'
+GRUB_CMDLINE_LINUX='console=tty0 console=ttyS0,115200 security=apparmor panic=-1'
+GRUB_CMDLINE_LINUX_DEFAULT='quiet'
+GRUB_DISABLE_OS_PROBER=true
+GRUB_DISABLE_RECOVERY=true
+GRUB
+grub-install --target=i386-pc /dev/vda > "$WAY_RESULTS/grub-install.log" 2>&1
+update-grub > "$WAY_RESULTS/update-grub.log" 2>&1
+grep -q "vmlinuz-$release" /boot/grub/grub.cfg || fail 'Way boot entry absent'
+first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' /boot/grub/grub.cfg | head -1)
+[ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
+ls /boot/vmlinuz-* | grep -qv "vmlinuz-$release$" || fail 'distribution kernel was lost'
+# Remove all instance provisioning and credentials, including its console bypass.
+systemctl disable way-payload.service way-modules.service
+rm -f /etc/systemd/system/way-payload.service /etc/systemd/system/way-modules.service /usr/local/sbin/way-payload
+rm -f /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
+printf '[daemon]\nAutomaticLoginEnable=false\n' > /etc/gdm3/custom.conf
+if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
+rm -f /etc/sudoers.d/90-cloud-init-users /etc/ssh/ssh_host_* /root/.ssh/authorized_keys
+passwd -l root
+systemctl disable ssh.service ssh.socket 2>/dev/null || :
+systemctl mask snapd.service snapd.socket snapd.seeded.service apt-daily.timer apt-daily-upgrade.timer \
+    unattended-upgrades.service motd-news.timer update-notifier-download.timer fwupd-refresh.timer
+systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service wayllm-broker.service \
+    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service
+systemctl set-default graphical.target
+printf '1\n' > /etc/way/image-version
+cp manifest /etc/way/image-manifest
+rm -f /etc/way/setup /etc/way/setup.new
+# Each clone receives its own identity at its next boot; no copied login keys.
+rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
+rm -f /var/lib/dbus/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+truncate -s 0 /etc/machine-id
+apt-get clean
+sync
+df -BM --output=size,used,avail / | tail -1 | sed 's/^/WAY-IMAGE root MiB: /'
+echo "WAY-IMAGE installed kernel=$release seconds=$(( $(date +%s) - started ))"

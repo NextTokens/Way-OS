@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Port of the ai builtin in userland/waysh/waysh.c:2382-3260 at a581659e.
+ * Label/wait/wrap rules are retained; Unix argv and ioctl replace shell state.
+ * Tabs and Unicode formatting controls are additionally shown as text. */
+#include "../broker/protocol.h"
+#include "../compat/way_proc.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+static int number(const char *s, uint32_t *n)
+{
+    if (!s || !*s) return -1;
+    uint32_t v=0;
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9' || v > (UINT32_MAX - (unsigned)(*s-'0'))/10) return -1;
+        v = v*10 + *s-'0';
+    }
+    *n=v; return 0;
+}
+static unsigned columns(void)
+{
+    struct winsize w;
+    uint32_t n;
+    if (isatty(STDOUT_FILENO)) {
+        if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) && w.ws_col) return w.ws_col;
+        if (!number(getenv("COLUMNS"), &n) && n > 0 && n <= 10000) return n;
+    }
+    return 80;
+}
+/* One display unit, counted conservatively as in the old shell (UTF-8: two
+ * cells). Invalid encodings never reach the terminal. */
+static unsigned unit(const unsigned char *s, unsigned n, char out[16], unsigned *width)
+{
+    unsigned c=s[0], len=1, cp=c;
+    if (c >= 0x80) {
+        if (c >= 0xc2 && c <= 0xdf) { len=2; cp=c & 31; }
+        else if (c >= 0xe0 && c <= 0xef) { len=3; cp=c & 15; }
+        else if (c >= 0xf0 && c <= 0xf4) { len=4; cp=c & 7; }
+        else goto invalid;
+        if (len > n) goto invalid;
+        for (unsigned i=1; i<len; ++i) {
+            if (s[i] < 0x80 || s[i] > 0xbf) goto invalid;
+            cp=(cp<<6) | (s[i]&63);
+        }
+        if ((len==2 && cp<0x80) || (len==3 && cp<0x800) || (len==4 && cp<0x10000) ||
+            (cp>=0xd800 && cp<=0xdfff) || cp>0x10ffff) goto invalid;
+        if ((cp>=0x80 && cp<=0x9f) || cp==0x061c || (cp>=0x200b && cp<=0x200f) ||
+            (cp>=0x2028 && cp<=0x202e) || (cp>=0x2060 && cp<=0x206f) || cp==0xfeff) {
+            snprintf(out,16,"\\u%04x",cp); *width=strlen(out); return len;
+        }
+        memcpy(out,s,len); out[len]=0; *width=2; return len;
+    }
+    switch (c) {
+    case '\t': strcpy(out,"\\t"); break;
+    case '\r': strcpy(out,"\\r"); break;
+    case '\b': strcpy(out,"\\b"); break;
+    case 0x1b: strcpy(out,"\\e"); break;
+    default:
+        if (c<0x20 || c==0x7f) snprintf(out,16,"\\x%02x",c);
+        else { out[0]=c; out[1]=0; }
+    }
+    *width=strlen(out); return 1;
+invalid:
+    snprintf(out,16,"\\x%02x",c); *width=4; return 1;
+}
+static int emit(const char *label, const char *text, unsigned n, unsigned cols)
+{
+    unsigned lead=strlen(label)+3;
+    if (cols < lead+13) {
+        fputs("ai: this terminal is too narrow for an answer's label\n",stderr); return -1;
+    }
+    unsigned room=cols-1-lead, col=0;
+    int start=1;
+    for (unsigned i=0; i<n;) {
+        if (start) { printf("[%s] ",label); start=0; }
+        if (text[i]=='\n') { putchar('\n'); start=1; col=0; ++i; continue; }
+        char escaped[16]; unsigned width;
+        unsigned len=unit((const unsigned char *)text+i,n-i,escaped,&width);
+        if (col && col+width>room) { printf("\n[%s] ",label); col=0; }
+        fputs(escaped,stdout); col+=width; i+=len;
+    }
+    if (!start) putchar('\n');
+    return ferror(stdout) ? -1 : 0;
+}
+int main(int argc, char **argv)
+{
+    way_ask_request q={.version=WAY_ASK_VERSION,.type=WAY_ASK_INVOKE,.req_id=(uint32_t)getpid(),.max_tokens=120};
+    uint32_t timeout=WAY_ASK_DECODE_MS;
+    int i=1;
+    for (; i<argc; ++i) {
+        if (!strcmp(argv[i],"--")) { ++i; break; }
+        if (strncmp(argv[i],"--",2)) break;
+        if (!strcmp(argv[i],"--brief")) { q.flags=WAY_ASK_BRIEF; continue; }
+        if (i+1>=argc) goto usage;
+        if (!strcmp(argv[i],"--provider")) {
+            if (strlen(argv[++i])>=sizeof(q.provider)) goto usage;
+            strcpy(q.provider,argv[i]);
+        } else if (!strcmp(argv[i],"--model")) {
+            if (strlen(argv[++i])>=sizeof(q.model)) goto usage;
+            strcpy(q.model,argv[i]);
+        } else if (!strcmp(argv[i],"--tokens")) {
+            if (number(argv[++i],&q.max_tokens)) goto usage;
+        } else if (!strcmp(argv[i],"--timeout-ms")) {
+            if (number(argv[++i],&timeout) || !timeout || timeout>WAY_ASK_DECODE_MS) goto usage;
+        } else goto usage;
+    }
+    for (; i<argc; ++i) {
+        size_t n=strlen(argv[i]);
+        if (q.prompt_len+n+(q.prompt_len!=0)>WAY_ASK_PROMPT_MAX) {
+            fputs("ai: question exceeds 3072 bytes\n",stderr); return 2;
+        }
+        if (q.prompt_len) q.prompt[q.prompt_len++]=' ';
+        memcpy(q.prompt+q.prompt_len,argv[i],n); q.prompt_len+=n;
+    }
+    if (!q.prompt_len) goto usage;
+    unsigned cols=columns();
+    if (cols<strlen("[AI MODEL/UNVALIDATED] ")+13) {
+        fputs("ai: this terminal is too narrow for an answer's label\n",stderr); return 1;
+    }
+    printf("ai: waiting for the answer - up to %u ms\n",timeout); fflush(stdout);
+    q.deadline_ms=way_clock_ms()+timeout;
+    way_ask_response r;
+    way_ask_call("way-ask",&q,&r,-1);
+    if (r.status) {
+        char line[192];
+        const char *why=!strcmp(r.error,"wait nearly over on arrival") ?
+            "no answer: the model was busy with other requests until this one's wait was nearly over - nothing was asked; try again" : r.error;
+        snprintf(line,sizeof(line),"status=%d: %s",r.status,why);
+        emit("AI ERROR",line,strlen(line),cols); return 1;
+    }
+    if (emit(r.provenance==WAY_ASK_MOCK ? "AI MOCK" : "AI MODEL/UNVALIDATED",r.text,r.text_len,cols)) return 1;
+    if (r.flags & WAY_ASK_CUT_LENGTH) {
+        const char *notice="answer cut short: length limit reached";
+        emit("AI NOTICE",notice,strlen(notice),cols);
+    }
+    return 0;
+usage:
+    fputs("usage: ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION\n",stderr);
+    return 2;
+}

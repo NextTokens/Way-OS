@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Included by services/Makefile. The distribution development package is unpacked,
+# never installed on the host; the distribution supplies runtime libraries.
+ASK_ROOT := $(abspath ../local/toolroot)
+ASK_OBJS := broker/protocol.o broker/server.o broker/provider_config.o \
+            broker/provider_http_json.o broker/provider_mock.o broker/json_simple.o \
+            broker/broker.o ask/ask.o ask/ai.o
+ASK_COMMON := $(OUT)/obj/broker/protocol.o $(OUT)/lib/libwaycompat.a
+ASK_SERVER := $(OUT)/obj/broker/server.o
+ASK_BINS := $(addprefix $(OUT)/bin/,wayllm-broker way-askd ai)
+all: $(ASK_BINS)
+$(OUT)/obj/broker/provider_http_json.o $(OUT)/obj/broker/broker.o: EXTRA_CFLAGS += -I$(ASK_ROOT)/usr/include/$(shell $(CC) -dumpmachine)
+# ALL_CFLAGS is immediate in the parent; explicit recipe retains target includes.
+$(OUT)/obj/broker/provider_http_json.o: broker/provider_http_json.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_CFLAGS) -I$(ASK_ROOT)/usr/include/$(shell $(CC) -dumpmachine) -c -o $@ $<
+$(OUT)/obj/broker/broker.o: broker/broker.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_CFLAGS) -I$(ASK_ROOT)/usr/include/$(shell $(CC) -dumpmachine) -c -o $@ $<
+$(OUT)/bin/wayllm-broker: $(addprefix $(OUT)/obj/,broker/broker.o broker/provider_config.o broker/provider_http_json.o broker/provider_mock.o broker/json_simple.o) $(ASK_SERVER) $(ASK_COMMON)
+	$(LINK) -L$(ASK_ROOT)/usr/lib/$(shell $(CC) -dumpmachine) -lcurl
+$(OUT)/bin/way-askd: $(OUT)/obj/ask/ask.o $(ASK_SERVER) $(ASK_COMMON)
+	$(LINK)
+$(OUT)/bin/ai: $(OUT)/obj/ask/ai.o $(ASK_COMMON)
+	$(LINK)
+.PHONY: way-ask
+way-ask: $(ASK_BINS)
+-include $(addprefix $(OUT)/obj/,$(ASK_OBJS:.o=.d))

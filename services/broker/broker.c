@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Port of userland/servers/wayllm-broker/broker.c at a581659e:
+ * provider selection and kernel-authenticated synchronous invocations only. */
+#include "server.h"
+#include "provider.h"
+#include <curl/curl.h>
+#include <stdio.h>
+#include <string.h>
+static provider_config_t configs[PCFG_MAX_PROVIDERS];
+static int count;
+static const char *keys, *ca, *default_provider = "mock";
+static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg)
+{
+    way_peer_t owner;
+    if (msg->attached >= 0) {
+        if (way_handle_owner(msg->attached, &owner)) {
+            way_ask_error(r, WAYLLM_ERR_PERM, "invalid requester handle"); return;
+        }
+        fprintf(stderr, "wayllm-broker: requester uid=%u proc=%llu\n", owner.uid, (unsigned long long)owner.proc);
+        way_peer_close(&owner);
+    }
+    const char *name = q->provider[0] ? q->provider : default_provider;
+    if (!strcmp(name, "mock")) { provider_mock(q, r); return; }
+    for (int i = 0; i < count; ++i) if (!strcmp(name, configs[i].name)) {
+        provider_http_json(&configs[i], q, r, keys, ca); return;
+    }
+    way_ask_error(r, WAYLLM_ERR_NO_PROVIDER, "requested provider is not registered");
+}
+int main(int argc, char **argv)
+{
+    const char *dir = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (i + 1 >= argc) goto usage;
+        if (!strcmp(argv[i], "--config")) dir = argv[++i];
+        else if (!strcmp(argv[i], "--keys")) keys = argv[++i];
+        else if (!strcmp(argv[i], "--ca-file")) ca = argv[++i];
+        else if (!strcmp(argv[i], "--default")) default_provider = argv[++i];
+        else goto usage;
+    }
+    if (!dir) goto usage;
+    count = provider_config_reload(dir, configs, PCFG_MAX_PROVIDERS);
+    if (count < 0) { fputs("wayllm-broker: provider configuration refused\n", stderr); return 1; }
+    int found = !strcmp(default_provider, "mock");
+    for (int i = 0; i < count; ++i) if (!strcmp(default_provider, configs[i].name)) found = 1;
+    if (!found) { fputs("wayllm-broker: default provider absent\n", stderr); return 1; }
+    if (curl_global_init(CURL_GLOBAL_DEFAULT)) return 1;
+    int rc = way_ask_serve("wayllm-broker", invoke);
+    curl_global_cleanup();
+    return rc;
+usage:
+    fputs("usage: wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME]\n", stderr);
+    return 2;
+}

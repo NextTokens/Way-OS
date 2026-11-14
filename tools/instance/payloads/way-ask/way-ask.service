@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way answer-only route
+Requires=wayllm-broker.service
+After=wayllm-broker.service
+[Service]
+User=way-ask
+Group=way-ask
+Environment=WAY_RUNTIME_DIR=/run/way-ask
+UMask=0000
+ExecStart=/usr/local/bin/way-askd
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/way-ask
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=128M
+TasksMax=16
+LimitCORE=0
+TimeoutStopSec=5
+[Install]
+WantedBy=multi-user.target

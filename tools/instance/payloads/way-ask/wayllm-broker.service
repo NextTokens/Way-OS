@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way provider broker
+[Service]
+User=way-ask
+Group=way-ask
+RuntimeDirectory=way-ask
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Environment=WAY_RUNTIME_DIR=/run/way-ask
+UMask=0000
+ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --default mock
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/way-ask
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=256M
+TasksMax=32
+LimitCORE=0
+TimeoutStopSec=5
+[Install]
+WantedBy=multi-user.target

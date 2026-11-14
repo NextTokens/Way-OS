@@ -16,7 +16,7 @@ MULTIARCH="x86_64-linux-gnu"
 PACKAGES="
 m4 flex bison
 pahole libdwarves1
-libelf-dev zlib1g-dev libzstd-dev libssl-dev
+libelf-dev zlib1g-dev libzstd-dev libssl-dev libcurl4-openssl-dev
 pkgconf pkgconf-bin libpkgconf7
 bindgen
 clang-21 libclang-common-21-dev llvm-21 llvm-21-linker-tools

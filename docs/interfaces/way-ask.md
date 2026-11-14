@@ -1,0 +1,207 @@
+# Asking the system: provider broker, answer route and `ai`
+
+Built under `services/broker/` and `services/ask/`. This is the answer-only part of W5.
+The code is a C port of the broker, configuration parser, JSON extractor, mock provider,
+answer route and shell renderer from the old tree at `a581659e`. Each carried file names
+its source. Linux supplies transport, process identity, TLS and service management.
+
+```sh
+export TMPDIR=$PWD/local/tmp/way-ask
+mkdir -p "$TMPDIR"
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+make -C services -f broker/Makefile             # local/build/way-ask/plain/bin
+make -C services -f broker/Makefile SAN=1       # local/build/way-ask/san/bin
+sh tests/way-ask/run.sh                        # plain and ASan/UBSan scenarios
+sh tests/way-ask/instance.sh                   # guest-only installation and smoke test
+sh tests/way-ask/regressions.sh                # existing LSM, audit, consent guest suites
+```
+
+The separate makefile and output directory avoid sharing build products with the gate
+unit. The only dependency added to the tool-root package list is
+`libcurl4-openssl-dev`. Use `tools/fetch-toolroot.sh` to download and unpack it; nothing
+is installed on the host. libcurl uses the distribution's OpenSSL backend: certificate
+and hostname verification, HTTP framing, chunked bodies and resolver support stay with
+the maintained distribution libraries instead of a second vendored TLS stack.
+
+## Processes and trust
+
+- `wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME]` owns the
+  provider table. Endpoint `wayllm-broker`; default `mock` unless explicitly selected.
+  An empty configuration directory serves just the built-in mock. Configuration is read
+  at startup, so a change takes effect on restart. A bad table prevents startup.
+- `way-askd` owns endpoint `way-ask`. A question produces **one** broker invocation with
+  the configured provider's chat request template. The route is a separate small process,
+  not part of the action gate. It has no verb registry, planner, executor or shell execution.
+- `ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION`
+  joins its question arguments with spaces. It works from any shell. Default: 120 output
+  tokens, 27 seconds, long answer. It exits 0 for an answer, 1 for a service/refusal/display
+  failure, 2 for invalid arguments. Explicit tokens above a provider's ceiling are refused.
+
+All three use `WAY_RUNTIME_DIR`, an absolute directory, through the existing shim.
+The endpoint directory must be writable only by the service account. Socket permissions
+may allow other users to ask questions; neither configuration nor credentials belong in
+that directory. The instance payload creates a dedicated service user and permits ordinary
+users to connect while keeping endpoint replacement restricted to that service user.
+
+Identity comes from `SO_PEERCRED` and `SO_PEERPIDFD`/pidfs through the shim. Requests
+contain no user or process identity fields. The answer route attaches the original
+request's accepted reply socket to its broker call; the broker uses `way_handle_owner`
+to resolve it. It rejects a file, client-side socket, or ended call as a delegation handle.
+Direct broker callers are the shim's authenticated sender. A forwarded handle proves a
+live caller, not the endpoint it contacted, exactly as documented for the shim. This
+unit adds no claim that SO_PEERCRED implements per-agent model authorization or billing.
+Any caller allowed to reach these sockets can use configured providers and their per-call
+budgets. Aggregate quotas and a kernel audit emitter are future integrations; current
+logs contain identity, status and byte count, never prompts, responses or credentials.
+
+Each daemon admits at most eight concurrent calls. Provider work runs in a child process;
+the parent checks the absolute deadline and caller liveness every 10 ms, stops only that
+child, and reaps it. This also bounds DNS, connect and TLS stalls, independently of the
+transport library's timeout. Successful children must exit cleanly before their result is
+accepted, including sanitizer builds. Cancellation returns no partial model text.
+
+## Wire protocol
+
+`services/broker/protocol.h` is authoritative. Linux protocol **version 3** deliberately
+rejects the old port-message ABI (versions 1 and 2). Both endpoints accept type `0x11`.
+Native little-endian fixed-width fields, x86-64 layout, no pointers:
+
+| Request field | Bytes |
+|---|---:|
+| version, type | 2 each |
+| request id (echoed) | 4 |
+| absolute `CLOCK_BOOTTIME` deadline in milliseconds | 8 |
+| max tokens, temperature Q8, flags, prompt length | 4 each |
+| provider, model (NUL terminated) | 16, 48 |
+| prompt | exactly prompt length, 1–3072 |
+
+Request header: 96 bytes. Empty provider/model selects the configured default. Zero tokens
+selects min(256, the **explicitly configured** ceiling); an absent ceiling refuses all
+HTTP provider work. Temperature is 0–256 inclusive. Flag 1 requests the 79-byte brief view;
+all other flags are refused. NUL in the prompt and excess lengths are errors. Deadline 0
+chooses 27 seconds from admission; later deadlines are capped there. The CLI always
+stamps its request; the route preserves that stamp, so queue time consumes the same budget.
+A request already expired starts no provider work. Transport waits include a one-second
+reply allowance, bounded by the old 30-second call limit.
+
+| Response field | Bytes |
+|---|---:|
+| version, type, request id | 2, 2, 4 |
+| signed status, flags, provenance, text length | 4 each |
+| provider, model, cause message | 16, 48, 64 |
+| answer | exactly text length, 0–1023 |
+
+Response header: 152 bytes. One entire response is delivered in the same shim call.
+Provenance 1 = deterministic mock; 2 = model/unvalidated. Flag 1 means the brief view or
+mock bound cut the text. Errors have no answer, flags or provenance, and a fixed diagnostic
+chosen by the broker; upstream error bodies are never relayed. There are no response files,
+fetches or later calls that could escape the original deadline.
+
+## Provider configuration and credentials
+
+At most six `.conf` files plus the built-in mock. The parser accepts `key = value`, blank
+lines and whole-line `#`/`;` comments. Values support escaped newline, tab, quote and
+backslash as in the old parser. Unknown/duplicate keys, duplicate names, reserved `mock`
+and `local` names, malformed/oversize files and tables, and symlinked files fail startup.
+Each file is at most 8191 bytes and each line at most 1279 bytes. Enumeration is bounded
+at 1024 directory entries. Order does not select the default.
+
+| Key | Meaning |
+|---|---|
+| `name` | 1–15 ASCII letters, digits, `.`, `_`, `-` |
+| `base_url` | HTTPS URL, at most 191 bytes; userinfo/fragments refused |
+| `default_model` | at most 47 bytes |
+| `request_template` | at most 1023 bytes; must contain `${PROMPT}` |
+| `response_path` | at most 63 bytes; e.g. `choices[0].message.content` or `content[0].text` |
+| `max_output_tokens` | positive uint32 ceiling; omission is a refusal, not unlimited |
+| `allowed_hosts` | up to four exact hostname matches, comma separated; empty denies all |
+| `key_name` | optional credential filename, at most 31 bytes, no slash or `.`/`..` |
+| `auth_header` | optional header template, at most 191 bytes before expansion |
+
+Request template substitutions: `${PROMPT}` and `${MODEL}` are JSON-escaped;
+`${MAX_TOKENS}` is the admitted number; `${TEMPERATURE}` is Q8 formatted as a decimal.
+`${API_KEY}` is forbidden in the body. In keyed providers exactly one `${API_KEY}` must
+occur in `auth_header`. Escaped newlines can separate independently validated header
+fields, for example an authentication field and a version field. Header controls and
+routing/framing overrides (`Host`, `Content-Length`, etc.) are refused.
+
+The allow-list is checked before credential loading, DNS or connect. No redirects,
+proxy environment, netrc, plaintext HTTP, or TLS verification bypass is supported.
+`--ca-file` replaces the CA bundle for a deployment or test; hostname verification remains
+mandatory. The allowance identifies hostnames, not resolved IP ranges. The transport
+limits the JSON body to 65536 bytes and the decoded answer to 1023. Oversize answers fail
+whole; malformed JSON, a non-string selected value, NUL, invalid UTF-8, empty strings and
+excessive nesting fail whole. Raw model controls are retained in the wire answer so the
+renderer can show what they were; raw answers must never be printed by another client.
+
+Credentials are files supplied at runtime under `--keys DIR` (suitable for a systemd
+credential directory). Only a service-owned regular file with mode 0600 or stricter is
+accepted; symlinks, non-regular files, group/world access, empty/non-printable or over-128-byte
+values are refused. One trailing newline is accepted. No command accepts a credential
+value on argv or over IPC, and no command lists or returns credentials. Plaintext scratch
+and copied headers are cleared; core dumps are disabled. Credentials and test CA private
+keys are never tracked: the host tests generate throwaway fixtures only inside the private
+`local/tmp/way-ask/` run directory. Those fixtures authorize only the mock test server.
+
+## Errors and presentation
+
+| Status | Meaning |
+|---|---|
+| 0 | complete answer, or explicitly flagged brief/mock cut |
+| -1 | malformed request or unsafe provider configuration |
+| -2 | provider HTTP/transport failure or answer service unavailable |
+| -3 | provider not registered |
+| -4 | no configured token budget, or requested tokens over budget |
+| -5 | missing/unsafe credential |
+| -6 | deadline expired (arrival versus active work has a distinct cause) |
+| -7 | internal/worker/protocol failure |
+| -8 | invalid delegated requester handle |
+| -11 | host allow-list refusal |
+| -16 | eight active calls; retry later |
+| -18 | TLS certificate/hostname/handshake failure |
+| -19 | invalid answer JSON |
+| -20 | oversize HTTP body or decoded answer |
+
+`ai` flushes its wait line before calling. Every physical model line, including blank lines
+and wraps, starts `[AI MODEL/UNVALIDATED] `; mock lines start `[AI MOCK] `. C0 controls,
+DEL, C1 controls, invalid UTF-8, and Unicode direction/format controls are shown as escapes.
+Tabs are shown as `\t`. Newlines produce a fresh labelled line. Valid Unicode is preserved,
+counted conservatively as two cells per character. Width comes from `TIOCGWINSZ`, then
+`COLUMNS` for a terminal, otherwise 80. Lines leave the last terminal column unused. A
+terminal that cannot fit the label plus 12 cells refuses before making a request.
+`[AI ERROR]` and `[AI NOTICE]` are client labels; model text cannot overwrite or forge them.
+
+## Tests, guest integration and omitted parts
+
+`tests/way-ask/run.sh` builds with warnings as errors, then runs the actual daemons and
+client against real shim sockets and a loopback-only HTTPS server. It generates a test CA,
+a signed hostname certificate and an untracked throwaway authentication value. It checks
+success, deadlines, malformed/non-string/oversize JSON, host refusal, hostname verification,
+missing/unsafe keys, token refusal before dispatch, chunked HTTP, maximum answers, concurrent
+requests, malformed IPC, forged attachments, terminal controls, PTY wrapping, cause messages,
+configuration rejection and clean process exits. Logs remain under the printed private run
+directory. Services and server are stopped at the end. Sanitizer reports fail the run.
+
+`tests/way-ask/instance.sh` stages the executables and their shared libraries as files and
+uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload
+creates the service user, installs broker/answer units and `/usr/local/bin/ai`, runs a bash
+client as `nobody` both directly and through a oneshot systemd unit, verifies long labelled
+mock text and the original caller's kernel identity, and stops both services. The payload
+contains both `run.sh` and `test.sh`. Its setup refuses to run outside `/way/payload`.
+
+`tests/way-ask/regressions.sh` runs the existing `way-lsm normal`, `way-audit notpm` and
+`way-consent normal` suites with `WL_KERNEL_SRC` and `WL_KERNEL_OUT` selecting this unit's
+branch/build. It copies only their drivers to private scratch and substitutes output names;
+the test programs and project guest judge are unchanged. This avoids overwriting another
+unit's initramfs, compiler headers or payload during concurrent sessions.
+
+Not carried: action planning/execution, the desktop Ask Bar, local kernel LLM inference,
+embeddings, v2 asynchronous jobs, quota statistics, live configuration mutation and sealed
+keyring administration. They are separate integrations or require kernel mechanisms this
+unit does not pretend to supply. The old 256-byte port frames, uploaded 8192-byte prompts,
+nonces, response files and pushed answer chunks are replaced by one bounded shim exchange;
+the Linux question limit is 3072 bytes, the long answer remains 1023 and brief view 79.
+The old Ollama plaintext configuration is deliberately refused; it needs a TLS endpoint.
+Provider-specific stop/token usage metadata is not inferred from answer text. No remote
+paid provider was contacted, and no desktop or production confinement claim is made.

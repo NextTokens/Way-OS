@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Ask from an ordinary shell user
+Requires=way-ask.service
+After=way-ask.service
+[Service]
+Type=oneshot
+User=nobody
+ExecStart=/bin/bash -c 'ai --provider mock hello kernel'
+NoNewPrivileges=yes

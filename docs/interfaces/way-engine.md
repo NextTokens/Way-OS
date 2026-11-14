@@ -388,7 +388,14 @@ What these numbers cannot say:
   the caches of other work, and so to its throughput, was not.
 - A guest with four processors, one preemption model, one machine. The figures want repeating
   on real hardware before anyone relies on the microseconds.
-PREEMPT_FULL
+
+Under `preempt=full` (three passes of three seconds, not in the tables) the median lateness of
+an ordinary task was 6 to 13 microseconds at every size, with and without reschedule points:
+there kernel code is preempted for an ordinary wake-up too, which is the mechanism above seen
+from the other side. In those runs every measurement with busy processors had a few wake-ups
+that waited for a tick, about 0.12 or 1.12 ms late: 2 to 12 of 3,000 with the user-space loop
+and 3 to 15 with the engine. That puts their 99th percentiles out of comparison with the
+tables. It happens without the engine as well, and was not looked into.
 
 ## The old scorers as models
 

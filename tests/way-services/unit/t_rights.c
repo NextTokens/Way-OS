@@ -23,7 +23,7 @@ static void test_rights(char *self_path)
     uint32_t rights = 99;
     CHECK_EQ(way_rights_self(&rights), 0);
     /* a name nobody defined grants nothing */
-    CHECK_EQ(rights, WAY_RIGHT_AGENT | WAY_RIGHT_FS);
+    CHECK_EQ(rights, WAY_SVC_RIGHT_AGENT | WAY_SVC_RIGHT_FS);
     CHECK_EQ(way_rights_of(-1, &rights), -EBADF);
     CHECK_EQ(rights, 0);
 
@@ -36,7 +36,7 @@ static void test_rights(char *self_path)
         char *argv[] = { self_path, "child", NULL };
         close(hold[1]);
         dup2(hold[0], 0);
-        if (way_rights_shrink(WAY_RIGHT_FS | WAY_RIGHT_NET) != 0)
+        if (way_rights_shrink(WAY_SVC_RIGHT_FS | WAY_SVC_RIGHT_NET) != 0)
             _exit(9);
         execv(self_path, argv);
         _exit(8);
@@ -47,11 +47,11 @@ static void test_rights(char *self_path)
     /* wait until the child has become the new program */
     for (int i = 0; i < 200; i++) {
         rights = 0;
-        if (way_rights_of(pidfd, &rights) == 0 && rights == WAY_RIGHT_FS)
+        if (way_rights_of(pidfd, &rights) == 0 && rights == WAY_SVC_RIGHT_FS)
             break;
         way_sleep_ms(10);
     }
-    CHECK_EQ(rights, WAY_RIGHT_FS);
+    CHECK_EQ(rights, WAY_SVC_RIGHT_FS);
     close(hold[1]);
     int status = 0;
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status));
@@ -115,7 +115,7 @@ int main(int argc, char **argv)
          * looked at */
         uint32_t rights = 0;
         char c;
-        int ok = way_rights_self(&rights) == 0 && rights == WAY_RIGHT_FS;
+        int ok = way_rights_self(&rights) == 0 && rights == WAY_SVC_RIGHT_FS;
         while (read(0, &c, 1) > 0)
             ;
         return ok ? 0 : 1;

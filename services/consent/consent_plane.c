@@ -150,7 +150,7 @@ static int sender_has(const way_peer_t *sender, uint32_t right)
 int32_t consent_nominate(const way_peer_t *sender, const way_peer_t *nominee)
 {
     int32_t result = 0;
-    if (!sender_has(sender, WAY_RIGHT_NOMINATE)) {
+    if (!sender_has(sender, WAY_SVC_RIGHT_NOMINATE)) {
         result = -13; /* -EACCES */
     } else if (nominee && (!nominee->proc || nominee->proc == sender->proc)) {
         result = -22; /* -EINVAL */
@@ -736,10 +736,10 @@ int32_t consent_raise(const consent_raise_req_t *r, const way_peer_t *raiser,
     if (!raiser || !raiser->proc)
         return -13;
     /* Only an agent service raises cards. */
-    if (!sender_has(raiser, WAY_RIGHT_AGENT)) {
+    if (!sender_has(raiser, WAY_SVC_RIGHT_AGENT)) {
         char value[96];
         snprintf(value, sizeof(value), "verb=CONSENT_RAISE sender_pid=%d required=0x%x",
-                 peer_pid(raiser), WAY_RIGHT_AGENT);
+                 peer_pid(raiser), WAY_SVC_RIGHT_AGENT);
         way_log("DENY CONSENT_RAISE sender_pid=%d: lacks the agent right",
                 peer_pid(raiser));
         (void)ad_audit(CA_REFUSAL, WAUD_WARN,
@@ -909,7 +909,7 @@ int32_t consent_session_update(const way_peer_t *sender,
 {
     int32_t result = -22;
     int changed = 0;
-    if (!sender_has(sender, WAY_RIGHT_SESSION)) {
+    if (!sender_has(sender, WAY_SVC_RIGHT_SESSION)) {
         agentd_deny_consent("SESSION_UPDATE", req->uid, sender);
         return -13;
     }
@@ -1022,7 +1022,7 @@ uint32_t consent_plane_serve(const way_msg_t *msg, uint8_t *reply,
             int ids = way_handle_owner(msg->attached, &asker);
             result = consent_raise(&req, sender, &asker, ids, &extra);
             way_peer_close(&asker);
-        } else if (!sender_has(sender, WAY_RIGHT_AGENT)) {
+        } else if (!sender_has(sender, WAY_SVC_RIGHT_AGENT)) {
             result = -13;
         }
         if (result > 0) {

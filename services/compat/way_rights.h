@@ -12,8 +12,8 @@
  * protection at all.  The real answers belong to the kernel's `way` security
  * module: each task carries a principal with rights that are inherited and
  * can only shrink, and a service asks the module about the principal behind a
- * descriptor it holds.  When that exists, a second implementation of this
- * header asks it through /dev/way; no caller changes.
+ * process descriptor it holds (/dev/way, WAY_IOC_PEER).  A second
+ * implementation of this header will ask it; no caller changes.
  */
 #ifndef WAY_RIGHTS_H
 #define WAY_RIGHTS_H
@@ -21,17 +21,19 @@
 #include <stdint.h>
 #include "way_ipc.h"
 
-/* The old capability bits the ported code tests, at their old positions so
- * that audit lines keep their meaning. */
-#define WAY_RIGHT_PROCESS   (1u << 2)   /* see and signal processes */
-#define WAY_RIGHT_IPC       (1u << 3)
-#define WAY_RIGHT_AI        (1u << 4)
-#define WAY_RIGHT_NET       (1u << 5)
-#define WAY_RIGHT_FS        (1u << 6)
-#define WAY_RIGHT_AGENT     (1u << 7)   /* act as an agent service: raise consent cards */
+/* What the ported services ask about: the old capability classes, at their
+ * old bit positions so that audit lines keep their meaning.  These are not
+ * the kernel module's WAY_RIGHT_* bits; the implementation that asks the
+ * module translates (docs/interfaces/way-services.md has the table). */
+#define WAY_SVC_RIGHT_PROCESS   (1u << 2)   /* see and signal processes */
+#define WAY_SVC_RIGHT_IPC       (1u << 3)
+#define WAY_SVC_RIGHT_AI        (1u << 4)
+#define WAY_SVC_RIGHT_NET       (1u << 5)
+#define WAY_SVC_RIGHT_FS        (1u << 6)
+#define WAY_SVC_RIGHT_AGENT     (1u << 7)   /* act as an agent service: raise consent cards */
 /* Two rights the old system gave by position and not by a bit. */
-#define WAY_RIGHT_SESSION   (1u << 16)  /* announce the display session (was: the root greeter) */
-#define WAY_RIGHT_NOMINATE  (1u << 17)  /* name the consent prompt (was: pid 1) */
+#define WAY_SVC_RIGHT_SESSION   (1u << 16)  /* announce the display session (was: the root greeter) */
+#define WAY_SVC_RIGHT_NOMINATE  (1u << 17)  /* name the consent prompt (was: pid 1) */
 
 /* The rights of the process behind a descriptor.  0 with *rights filled, or a
  * negative errno with *rights 0: a failed lookup never invents a right. */

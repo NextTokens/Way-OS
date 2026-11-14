@@ -33,14 +33,14 @@ static const struct {
     const char *name;
     uint32_t    bit;
 } right_names[] = {
-    { "process",  WAY_RIGHT_PROCESS },
-    { "ipc",      WAY_RIGHT_IPC },
-    { "ai",       WAY_RIGHT_AI },
-    { "net",      WAY_RIGHT_NET },
-    { "fs",       WAY_RIGHT_FS },
-    { "agent",    WAY_RIGHT_AGENT },
-    { "session",  WAY_RIGHT_SESSION },
-    { "nominate", WAY_RIGHT_NOMINATE },
+    { "process",  WAY_SVC_RIGHT_PROCESS },
+    { "ipc",      WAY_SVC_RIGHT_IPC },
+    { "ai",       WAY_SVC_RIGHT_AI },
+    { "net",      WAY_SVC_RIGHT_NET },
+    { "fs",       WAY_SVC_RIGHT_FS },
+    { "agent",    WAY_SVC_RIGHT_AGENT },
+    { "session",  WAY_SVC_RIGHT_SESSION },
+    { "nominate", WAY_SVC_RIGHT_NOMINATE },
 };
 
 /* 1 when the comma-separated `list` holds exactly `word`. */

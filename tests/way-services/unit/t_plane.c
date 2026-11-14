@@ -207,9 +207,9 @@ static void fresh(void)
     consent_plane_init();
     memset(procs, 0, sizeof procs);
     for (int i = 0; i < NPROC; i++) procs[i].alive = 1;
-    procs[SUP].rights = WAY_RIGHT_NOMINATE | WAY_RIGHT_SESSION;
-    procs[GATE].rights = WAY_RIGHT_AGENT | WAY_RIGHT_FS;
-    procs[GATE2].rights = WAY_RIGHT_AGENT;
+    procs[SUP].rights = WAY_SVC_RIGHT_NOMINATE | WAY_SVC_RIGHT_SESSION;
+    procs[GATE].rights = WAY_SVC_RIGHT_AGENT | WAY_SVC_RIGHT_FS;
+    procs[GATE2].rights = WAY_SVC_RIGHT_AGENT;
     sup = peer(SUP, 0);          prompt = peer(PROMPT, UID);
     leader = peer(LEADER, UID);  gate = peer(GATE, 0);
     asker = peer(ASKER, UID);    twin = peer(TWIN, UID);

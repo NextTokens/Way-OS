@@ -58,7 +58,7 @@ typedef enum {
 
 typedef struct {
     const char       *name;             /* e.g. "fs.read" */
-    uint32_t          required_rights;  /* OR of WAY_RIGHT_* the agent must hold */
+    uint32_t          required_rights;  /* OR of WAY_SVC_RIGHT_* the agent must hold */
     uint8_t           risk_class;       /* WAYAGENT_RISK_* */
     /* If the caller's risk budget is below this the verb returns
      * WAYAGENT_ERR_NEEDS_CONFIRM before anything else is asked. */

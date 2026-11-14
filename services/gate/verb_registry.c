@@ -30,12 +30,12 @@ extern int verb_sys_uptime(const char *arg, uint32_t arg_len, verb_result_t *out
 extern int verb_sys_meminfo(const char *arg, uint32_t arg_len, verb_result_t *out);
 
 /* The old tree had no audit capability and reused the agent one. */
-#define WAY_RIGHT_AUDIT WAY_RIGHT_AGENT
+#define WAY_SVC_RIGHT_AUDIT WAY_SVC_RIGHT_AGENT
 
 static const verb_t s_verbs[] = {
     {
         .name = "fs.read",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
@@ -45,7 +45,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "fs.list",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
@@ -55,7 +55,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "fs.stat",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
@@ -65,7 +65,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "fs.write",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_MUTATE,
         .min_risk_budget = 1,
         .authority = VERB_AUTHORITY_NONE,
@@ -75,7 +75,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "fs.mkdir",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_MUTATE,
         .min_risk_budget = 1,
         .authority = VERB_AUTHORITY_NONE,
@@ -85,7 +85,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "service.restart",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_SYSTEM,
         .min_risk_budget = WAYAGENT_RISK_SYSTEM,
         .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
@@ -95,7 +95,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "proc.list",
-        .required_rights = WAY_RIGHT_PROCESS,
+        .required_rights = WAY_SVC_RIGHT_PROCESS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
@@ -105,7 +105,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "proc.kill",
-        .required_rights = WAY_RIGHT_PROCESS,
+        .required_rights = WAY_SVC_RIGHT_PROCESS,
         .risk_class = WAYAGENT_RISK_DESTRUCT,
         .min_risk_budget = 3,
         .authority = VERB_AUTHORITY_NONE,
@@ -115,7 +115,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "log.read",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_NONE,
@@ -155,7 +155,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "pkg.list",
-        .required_rights = WAY_RIGHT_FS,
+        .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_NONE,
@@ -165,7 +165,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "audit.read",
-        .required_rights = WAY_RIGHT_AUDIT,
+        .required_rights = WAY_SVC_RIGHT_AUDIT,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
         .authority = VERB_AUTHORITY_NONE,
@@ -175,7 +175,7 @@ static const verb_t s_verbs[] = {
     },
     {
         .name = "llm.chat",
-        .required_rights = WAY_RIGHT_AI | WAY_RIGHT_IPC,
+        .required_rights = WAY_SVC_RIGHT_AI | WAY_SVC_RIGHT_IPC,
         .risk_class = WAYAGENT_RISK_MUTATE,
         .min_risk_budget = 1,
         .authority = VERB_AUTHORITY_NONE,

@@ -7,6 +7,7 @@
 #   sh tests/way-services/run.sh            both builds: plain, then sanitizers
 #   sh tests/way-services/run.sh plain      one of them
 #   sh tests/way-services/run.sh san s05    one build, chosen scenarios
+#   sh tests/way-services/run.sh plain unit one build, the unit tests alone
 #
 # Build output goes to local/build/way-services/<build>, everything the tests
 # create to local/tmp/way-services/run-<pid>, which is removed when every test
@@ -23,11 +24,13 @@ work="$root/local/tmp/way-services/run-$$"
 
 builds=
 only=
+units_only=
 for arg in "$@"; do
     case $arg in
         plain|san) builds="$builds $arg" ;;
         s[0-9][0-9]) only="$only $arg" ;;
-        *) echo "usage: sh run.sh [plain] [san] [sNN...]" >&2; exit 2 ;;
+        unit) units_only=1 ;;
+        *) echo "usage: sh run.sh [plain] [san] [unit] [sNN...]" >&2; exit 2 ;;
     esac
 done
 [ -n "$builds" ] || builds="plain san"
@@ -93,6 +96,7 @@ for variant in $builds; do
         unit t_rights WAY_STUB_RIGHTS=agent,fs,bogus
     fi
 
+    [ -z "$units_only" ] || continue
     echo "== $variant scenarios"
     # shellcheck disable=SC2086
     sh "$here/scenarios.sh" "$out/bin" "$out/tests" "$work/$variant" $only || status=1

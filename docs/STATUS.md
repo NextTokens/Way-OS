@@ -14,8 +14,9 @@ Short and current. The plan is `PLAN.md`; this file says where the work stands.
 | W5 Instance and desktop | In progress | Instance works 2026-11-14: Ubuntu 26.04 user space boots on this kernel in about 4 s with no failed unit and runs a judged payload (`sh tools/instance/run-instance.sh tools/instance/payloads/gate`); a GNOME desktop disk boots to a session. The broker and the `ai` command are ported (`services/broker`, `services/ask`): answers labelled on every line, terminal controls neutralised, caller identity from the kernel, typed errors within deadlines (53 host checks, also under sanitizers); `ai` answers from a mock provider inside the instance. The Ask Bar and a graphical consent card run on GNOME in the instance on our kernel (`sh tests/way-desktop/run.sh`, driven by scripted keys and clicks, judged from screenshots): labelled answers; an approval clicked before 600 ms is refused, Enter denies, the verb's noun must be typed, the card stays above a fullscreen window, the service restarts exactly once; a confined agent cannot reach the session bus, the accessibility bus, the Wayland socket, the presenter socket or `/dev/uinput`. Gaps: the card is drawn by GNOME Shell, which is trusted (a separate prompt session is future work); no real provider yet |
 | W6 Image | In progress | An installable test image and a walk on a blank virtual disk (unit `way-image`) |
 
-Also in progress: the consent card in its own privileged session (`way-prompt`), and the audit
-chain kept across boots (`way-auditlog`).
+Also in progress: the consent card in its own privileged session (`way-prompt`).
+
+Done 2026-11-14: the audit chain is kept across boots (`services/auditlog`, `sh tests/way-auditlog/run.sh`). A collector holding only AUDIT_READ appends every record to a journal that agents and users cannot write; records survive the ring wrapping and a power cycle, and the next boot links to the previous one; root altering, re-hashing, forging or truncating the journal is detected; a flood is reported as exact counts of dropped and overwritten records. Limits: the previous boot's TPM value is recorded unsigned (no TPM quote yet), and records written after the last collection before a power loss are lost uncounted.
 
 ## Waiting on the owner
 

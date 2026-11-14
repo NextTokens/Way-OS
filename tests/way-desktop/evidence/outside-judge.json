@@ -1,0 +1,16 @@
+{
+  "screenshots": 10,
+  "visible_labelled_rows": 11,
+  "early_click_ms": 148,
+  "successful_approvals": 1,
+  "service_restarts": 1,
+  "repeat_polls": 2,
+  "input_paths_denied": 5,
+  "modal_survived_cover_attempt": true,
+  "kernel_branch": "way-w1",
+  "kernel_commit": "500f1f52f6b14cab846a0e8746a8b9b838fbaa79",
+  "kernel_release": "7.3.4-way+",
+  "shell": "GNOME Shell 50.1",
+  "instance_seconds": 37,
+  "source_commit": "1b18cf3"
+}

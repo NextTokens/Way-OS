@@ -1,0 +1,8 @@
+<schemalist>
+  <schema id="org.gnome.shell.extensions.way-desktop" path="/org/gnome/shell/extensions/way-desktop/">
+    <key name="toggle-ask" type="as">
+      <default>['&lt;Super&gt;slash']</default>
+      <summary>Open or close the Ask Bar</summary>
+    </key>
+  </schema>
+</schemalist>

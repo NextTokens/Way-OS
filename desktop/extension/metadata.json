@@ -1,0 +1,8 @@
+{
+  "uuid": "way-desktop@waylinux",
+  "name": "Way Desktop",
+  "description": "Labelled Ask Bar and the nominated Way consent presenter",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.way-desktop",
+  "version": 1
+}

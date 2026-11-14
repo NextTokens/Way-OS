@@ -44,6 +44,10 @@ grep '^WAY-' "$RUN/serial.txt" || true
 if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
     ! grep -q -E '^WAY-[A-Z]+ FAILED|Kernel panic' "$RUN/serial.txt"; then
     mv "$BASE.new" "$BASE"
+    # A disk made on top of the previous base does not fit the new one.
+    for layer in "$OUT"/*.qcow2; do
+        [ "$layer" = "$BASE" ] || echo "prepare: note: $(basename "$layer") was made from the previous base; make it again" >&2
+    done
     echo "prepare: PASS, $BASE ($LOG)"
     exit 0
 fi

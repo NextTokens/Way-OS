@@ -1,7 +1,7 @@
 #!/bin/sh
 # Boot the instance once with a payload and judge the run from outside.
 #
-# The payload is a directory with an executable run.sh. It reaches the
+# The payload is a directory with a program named run.sh. It reaches the
 # instance as a read-only disk, run.sh runs there as root once the boot has
 # finished, and the instance powers itself off. The instance's disk is a
 # throwaway overlay of a prepared disk, so every run starts from the same
@@ -40,8 +40,9 @@ fail() { echo "run-instance: $*" >&2; exit 2; }
 PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
-[ -x "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no executable run.sh"
+[ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE (run tools/instance/prepare.sh)"
+[ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
 KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
 MODULES="$OUT/modules-$(basename "$KERNEL_OUT").img"
 if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
@@ -51,9 +52,13 @@ fi
 mkdir -p "$DISKS" "$RUN/results"
 trap 'rm -rf "$DISKS"' EXIT
 
-# The payload as a read-only ext4 image, its files owned by root.
-size=$(( $(du -sm "$PAYLOAD" | cut -f1) * 5 / 4 + 8 ))
-tar --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . |
+# The payload as a read-only ext4 image, its files owned by root. It is made
+# from a copy in which run.sh is executable: a checkout that does not keep
+# file modes must not turn a test into one that silently does not run.
+cp -R "$PAYLOAD" "$DISKS/payload"
+chmod 755 "$DISKS/payload/run.sh"
+size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
 mkfs.ext4 -q -F -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"

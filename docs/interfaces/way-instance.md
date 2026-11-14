@@ -1,0 +1,316 @@
+# The instance: a distribution guest on this project's kernel
+
+Scripts in `tools/instance/`, kernel fragment `kernel/configs/instance.config`. This page is
+what the next units use to run services, the desktop and acceptance tests on our kernel.
+Where it and the scripts differ, the scripts are right.
+
+The instance is Ubuntu 26.04 LTS user space, unmodified, booted in a virtual machine with the
+kernel built from `linux/`. The hosting machine is not touched: every step is an ordinary
+user process, nothing is mounted or installed, and guests are QEMU/KVM processes bounded in
+memory, CPU and time, named `waylinux-instance-*`.
+
+## Quick start
+
+```sh
+sh tools/instance/fetch-image.sh        # the pinned cloud image, verified (819 MiB, once)
+WL_KERNEL_OUT=$PWD/local/build/kernel-instance \
+WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/instance.config WL_JOBS=8 \
+    sh tools/build-kernel.sh dev        # the instance kernel, in its own output directory
+sh tools/instance/prepare.sh            # first boot: makes the prepared disk (about 9 s)
+sh tools/instance/run-instance.sh tools/instance/payloads/gate    # the gate: PASS or FAIL
+sh tools/instance/console.sh            # look around by hand on the serial console
+```
+
+## The pieces
+
+| File | What it does |
+|---|---|
+| `image.env` | The pinned image: release, build serial, SHA-256, signing key, root partition id |
+| `fetch-image.sh` | Downloads the image and checks the signature on the published hash list, the image against the list and against the pin, and the root partition id |
+| `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
+| `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
+| `prepare.sh` | Boots the image once with the seed and keeps the result as `local/build/instance/base.qcow2` |
+| `run-instance.sh` | **The judge.** Boots a throwaway copy of a prepared disk with a payload, enforces the time limit, prints `PASS` or `FAIL` |
+| `console.sh` | Boots a throwaway copy with the serial console on the terminal |
+| `boot.sh` | The one place that starts QEMU; used by the three above |
+| `screenshot.sh` | Takes a picture of a running instance's display from outside |
+| `guest/` | What the first boot installs in the instance: the payload runner, its unit, the modules unit |
+| `payloads/gate` | The gate payload |
+| `payloads/desktop`, `payloads/desktop-check` | Make the GNOME desktop disk; check its session |
+
+## How a run works
+
+`run-instance.sh <payload directory>` boots the instance with four disks:
+
+| Disk | Label | Content |
+|---|---|---|
+| instance disk | (root found by partition id) | A new copy-on-write overlay of the prepared disk; deleted after the run |
+| payload disk | `way-payload` | The payload directory as a read-only ext4 image (`mkfs.ext4 -d`), files owned by root |
+| results disk | `way-results` | An empty ext4 image, mounted read-write at `/way/results` |
+| modules disk | `way-modules` | The running kernel's modules, read-only (see below) |
+
+QEMU is given our kernel directly (`-kernel`); the image's own kernel, initramfs and boot
+loader are never used and never changed. There is no initramfs. The kernel command line is
+
+```
+root=PARTUUID=<pinned> ro console=ttyS0 panic=-1 security=apparmor
+systemd.mask=<units, below> way.modules way.payload=<seconds>
+```
+
+Inside, `way-payload.service` (started only when `way.payload` is on the command line) waits
+for the boot to finish (`systemctl is-system-running --wait`), mounts the two disks, runs
+`/way/payload/run.sh` as root, and powers the instance off. It reports on the serial console
+in the convention of `tools/guest/init`, one fact per line:
+
+```
+WAY-BOOT kernel=7.3.4-way+ state=running uptime=4.14     state: running, or degraded if a unit failed
+WAY-LSM capability,landlock,yama,ipe,way,bpf,apparmor,ima
+WAY-UNIT failed <unit>                                   one line per failed unit
+WAY-UNITS failed=0
+WAY-PAYLOAD start
+...                                                      everything run.sh prints
+WAY-TEST exit=0                                          run.sh's exit status
+WAY-DONE
+```
+
+The judge exits 0 only if all of these hold: QEMU ended by itself with status 0 (the instance
+powered itself off), the log has `WAY-TEST exit=0` and `WAY-DONE`, and it has no line matching
+`^WAY-[A-Z]+ FAILED`, no `Kernel panic`, no non-zero `WAY-TEST`. A failed unit of the
+distribution is reported but does not fail the run; a payload that cares checks for itself.
+
+Units kept from starting, by `systemd.mask=` on the command line (the disk is unchanged;
+`WL_INSTANCE_UNMASK=1` lets them start): `snapd.service`, `snapd.socket`,
+`snapd.seeded.service`, `apt-daily.timer`, `apt-daily-upgrade.timer`,
+`unattended-upgrades.service`, `motd-news.timer`, `update-notifier-download.timer`,
+`fwupd-refresh.timer`. Measured: snapd adds 0.5 s to a boot and 3 s to every shutdown and
+calls its store when there is a network; the timers start package work in the background that
+would hold the package lock against a payload. `serial-getty@ttyS0` is masked in judged runs
+so that no login prompt lands in the log.
+
+### Options
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; its modules image is made when missing or older |
+| `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance/<name>.qcow2`) |
+| `WL_INSTANCE_COMMIT` | unset | Keep the disk of a passing run as a prepared disk of this name |
+| `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |
+| `WL_INSTANCE_DISPLAY=1` | off | A display, keyboard and pointer, reachable only through sockets in the run directory |
+| `WL_INSTANCE_UNMASK=1` | off | Let snapd and the timers above start |
+| `WL_INSTANCE_VERBOSE=1` | off | Show the whole console, not only `WAY-` lines |
+| `WL_VM_MEMORY`, `WL_VM_CPUS` | 2048 MiB, 4 | Guest size; the process is capped at memory + 1 GiB |
+| `WL_VM_SECONDS` | 300 | Limit for the whole run. Above 120, `run.sh` itself is stopped 60 s earlier (`WAY-TEST exit=124`) so that a hung payload still reports and powers off |
+| `WL_VM_APPEND` | empty | Extra kernel command line |
+| `WL_INSTANCE_RESULTS_SIZE` | 64M | Size of the results disk |
+
+## Writing a payload
+
+A directory with a program named `run.sh`. In the instance the directory is mounted
+read-only at `/way/payload`, and `run.sh` is started there as root with no input. The judge
+marks `run.sh` executable on the payload disk itself, because a checkout with `core.fileMode`
+false does not keep file modes: there `git commit -- <path>` records a new script as not
+executable whatever `chmod` or `git update-index --chmod=+x` said.
+
+- Exit 0 for success. Print facts as `WAY-<TAG> ...` lines; a line `WAY-<TAG> FAILED ...`
+  fails the run even if the exit status is 0.
+- Write files to keep under `$WAY_RESULTS` (`/way/results`).
+- The boot has finished when `run.sh` starts. For a session that starts later (a desktop
+  login), wait for it.
+- Nothing survives the run. A payload that installs packages for later runs is run with
+  `WL_INSTANCE_COMMIT=<name>`, and later runs start from it with `WL_INSTANCE_BASE=<name>`.
+- With a display, printing `WAY-SCREENSHOT <name>` has the judge take a picture of the
+  screen at that moment; leave the screen alone for a few seconds afterwards.
+
+## Reading results
+
+Everything about a run is under `local/tmp/way-instance/run-<stamp>-<pid>/`, whose path the
+judge prints:
+
+| File | Content |
+|---|---|
+| `serial.log`, `serial.txt` | The serial console, raw and without carriage returns |
+| `results/` | The results disk, read back with `debugfs rdump` (no mount, no root) |
+| `results/output.log` | What `run.sh` printed |
+| `results/journal.log`, `dmesg.log`, `failed-units.log`, `boot-blame.log` | The record of that boot, written by the runner |
+| `screenshots/<name>.png` | Pictures taken on `WAY-SCREENSHOT` |
+
+A run ended by the outer time limit has its serial log, but the results disk then holds only
+what had reached the disk.
+
+## Disks and layers
+
+```
+local/downloads/instance-<serial>/<image>     pinned, read-only, never booted
+  └─ local/build/instance/base.qcow2          prepare.sh: first boot done (21 MiB)
+       ├─ run-<id>/disk.qcow2                 one run; deleted afterwards
+       └─ desktop.qcow2                       a kept layer (WL_INSTANCE_COMMIT=desktop)
+            └─ run-<id>/disk.qcow2
+```
+
+Backing files are named relative to the overlay, so the folder can move. `prepare.sh` makes
+a new `base.qcow2`; every layer made from the old one must then be made again (it says so).
+
+What the first boot does, from the seed: cloud-init sets the host name, makes the default
+user (`ubuntu`, no password), grows the root partition to the disk (12 GiB by default,
+`WL_INSTANCE_DISK_SIZE`), then runs `guest/install.sh` from the seed disk. That installs the
+two units, gives the serial console a root login without a password (the console belongs to
+whoever runs the virtual machine; nothing in the instance has a password and no secret is in
+this repository), and turns cloud-init off for later boots. The seed needs no network.
+
+## The kernel
+
+`kernel/configs/instance.config` is merged after the development configuration. Each option
+is there because a boot showed the need:
+
+| Option | Why |
+|---|---|
+| `VIRTIO_PCI`, `VIRTIO_BLK`, `EXT4_FS`, `VFAT_FS` | Already on; pinned here because without an initramfs they must be built in |
+| `USER_NS`, `CFS_BANDWIDTH` | systemd's sandboxing and CPU quotas; desktop sandboxes (bubblewrap) |
+| `FUNCTION_TRACER`, `DYNAMIC_FTRACE` | Without them **no BPF security program can be attached**, although `BPF_LSM` is on: systemd logged `bpf-restrict-fs: Failed to link program`. With them: `LSM BPF program attached`. The plain development kernel logs the same failure |
+| `DM_MULTIPATH` | `multipathd.service` failed three times without it |
+| `I2C_CHARDEV` | The image loads `i2c_dev` by name at every boot (`Failed to find module`) |
+| `SECURITY_APPARMOR` | The distribution confines its services with it (179 profiles load) |
+| `BLK_DEV_LOOP`, `SQUASHFS` with XZ, ZSTD, LZO, xattrs | Snap packages |
+
+AppArmor is switched on from the instance's command line with `security=apparmor`, which
+appends it to whatever `CONFIG_LSM` names. So the fragment does not set `CONFIG_LSM`, and a
+kernel built with another module list keeps it: with the Way module in the development
+configuration the instance runs `landlock,yama,ipe,way,bpf,apparmor`.
+
+To boot the instance with a unit's kernel, build it with both fragments and name its output
+directory:
+
+```sh
+WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> \
+WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/<unit>.config $PWD/kernel/configs/instance.config" \
+    sh tools/build-kernel.sh dev
+WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> sh tools/instance/run-instance.sh <payload>
+```
+
+**Modules.** Everything the distribution needs is built in. What a build produces as
+modules (today the Rust samples and a few netfilter and tunnel modules) reaches the
+instance on the modules disk: `mk-modules.sh` stages them with `modules.builtin` and runs
+`depmod` on the staging directory, and `way-modules.service` mounts the image read-only as
+`/lib/modules/$(uname -r)` before modules are loaded. So `modprobe <name>` works for our
+modules, and for built-in ones it answers "built in" instead of failing. The distribution's
+own module directories stay as they are. A test module can also simply travel in the payload
+and be loaded with `insmod`.
+
+## Measured
+
+On the development machine, KVM, 4 guest CPUs, 2048 MiB, instance kernel built on 2026-11-14
+from `linux/` with the Way security module merged (`way` and AppArmor both active).
+
+| What | Value |
+|---|---|
+| Kernel build with the fragment, 8 jobs | 4 to 5 minutes |
+| First boot (`prepare.sh`), whole script | about 9 s; cloud-init finished about 6 s after the kernel started |
+| QEMU start to first kernel message | 0.4 s |
+| QEMU start to `WAY-PAYLOAD start` | 4.3 to 4.8 s (kernel about 1 s, user space about 3 s) |
+| Whole judged run of the gate | 6 to 7 s (9 s with snapd unmasked) |
+| Failed units | none (`state=running`) |
+| Memory in use at the payload | 184 MiB of 2048; the gate also passes with 256 MiB |
+| Root file system | 1.9 GiB used of 10.7 GiB |
+| Disk: image / prepared disk / modules image / seed | 819 MiB / 21 MiB / 23 MiB / 4 MiB |
+| Disk: one run, while it runs | about 80 MiB (the 64 MiB results disk, 8 MiB written to the overlay) |
+| Disk: kernel build directory | 6.1 GiB (debug information) |
+
+With the plain development kernel (no fragment) the same image also boots, in 3.6 s, but
+`degraded`: `multipathd.service` fails and AppArmor is off, so the gate fails.
+
+What the distribution still says on our kernel, none of it a failure:
+
+- `Couldn't write '1' to 'kernel/apparmor_restrict_unprivileged_userns'`: that switch is a
+  patch in the distribution's kernel. Here unprivileged user namespaces are not restricted.
+- snapd (when unmasked): `apparmor is enabled but some kernel features are missing: network`.
+  It runs, with partial confinement of snaps. The distribution's kernel carries AppArmor
+  patches that mainline lacks.
+- `tmp.mount: ... usrquota ... not available` (`TMPFS_QUOTA` is off), `failed to load
+  regulatory.db` (no wireless data in the image), and on the first boot only `GPT: Use GNU
+  Parted to correct GPT errors` (the disk is larger than the image; the first boot fixes it).
+
+## Limits
+
+- x86-64 with KVM, one pinned image. A new image means a new pin (hash and root partition
+  id; `fetch-image.sh` prints both when a pin is empty) and a new `prepare.sh`.
+- No initramfs: a root on LVM or an encrypted disk cannot be found. The image's own kernel
+  never runs; its packages still rebuild their initramfs when asked, which only costs time.
+- Every run starts from the same disk, so machine id and host keys are the same in all runs.
+- No network unless asked for. With `WL_INSTANCE_NET=1` it is QEMU's user-mode network:
+  the instance reaches out, nothing reaches in.
+- The display sockets are unix sockets under the run directory; a project path so long that
+  the socket path passes 108 bytes will not work.
+- The root login on the serial console and the default user without a password are for a
+  test instance. An installable image (W6) must not inherit them.
+- Not tried: a software TPM in the instance (`tools/run-vm.sh` has the recipe), sound, more
+  than one display, input events through the control socket.
+
+## The desktop
+
+Tried once the gate passed, because it turned out to be quick. It is a first step, not yet
+an acceptance test.
+
+**Cost of the package sets** (from `apt-get` inside the instance, on top of the server image):
+
+| Set | Packages | Download | Installed |
+|---|---|---|---|
+| `ubuntu-desktop` | 1004 | 733 MB | 2430 MB |
+| `ubuntu-desktop-minimal` | 863 | 571 MB | 1871 MB |
+| `ubuntu-desktop-minimal` without recommended packages | 498 | 299 MB | 922 MB |
+| the same plus `network-manager` (**what `payloads/desktop` installs**) | 501 | 301 MB | 930 MB |
+| `gnome-shell gdm3 gnome-session ubuntu-session`, no recommended packages | 418 | 196 MB | 560 MB |
+
+The recommended packages of the two full sets include `firefox`, which on this distribution
+is a wrapper that installs a snap from the store: it needs snapd unmasked and running, and
+adds its own download.
+
+**Making the desktop disk** (measured: install 61 to 65 s, whole run 68 to 72 s, layer 1.6 GiB):
+
+```sh
+WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT=desktop WL_VM_SECONDS=1800 \
+    sh tools/instance/run-instance.sh tools/instance/payloads/desktop
+```
+
+It works through user-mode networking with no further setup. The payload also hands the
+network to NetworkManager, as the distribution's desktop does (left to the server image's
+network service, every boot waited two minutes for a link), and has the display manager log
+the default user in.
+
+**Checking the session** (measured: PASS in 29 s, 20 of them waiting for the picture):
+
+```sh
+WL_INSTANCE_BASE=desktop WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=4096 \
+    sh tools/instance/run-instance.sh tools/instance/payloads/desktop-check
+```
+
+Result on our kernel: `state=running` after 4.3 s, `gnome-shell` of the default user 1 s
+later, an active Wayland session, no failed system or user unit, and a picture of the
+Ubuntu desktop in `screenshots/desktop.png`. Memory in use 611 MiB (`gnome-shell` 326 MiB);
+the check also passes with 1024 MiB. No kernel option beyond the fragment was needed:
+`DRM_VIRTIO_GPU`, `VIRTIO_INPUT` and `INPUT_EVDEV` are in the development configuration.
+
+**How the display is reached.** `WL_INSTANCE_DISPLAY=1` adds a `virtio-vga` display
+(1280x800), a virtio keyboard and a virtio tablet, with QEMU's own display switched off.
+Nothing appears in the session of whoever runs it. Two sockets are left in the run directory:
+
+- `qmp.sock`, QEMU's control socket. `screenshot.sh <run directory> <file.png>` asks it for
+  a picture (`screendump`); the judge does this on `WAY-SCREENSHOT`. The same socket takes
+  key and pointer events (`send-key`, `input-send-event`); that is not tried yet.
+- `vnc.sock`, a VNC server on a unix socket, for a person with a viewer that can open one.
+  Not tried yet.
+
+The display has no 3D acceleration, so the shell draws with the software renderer. That is
+enough for tests; it says nothing about graphics performance.
+
+**Left for the desktop work:**
+
+- Input from outside (clicks and keys through `qmp.sock`), and a way for a test to wait for
+  a picture instead of sleeping.
+- The update notifier puts a notification on the screen at login (visible in the picture);
+  tests that compare pictures will want it off.
+- The default user has no password, so a password prompt (polkit) cannot be answered. The
+  consent prompt work has to decide how its test user authenticates.
+- Snap applications: unmask snapd, give the instance the network, and expect partial
+  confinement on our kernel (above).
+- One warning in the shell's log, `Extension web-search-provider@ubuntu.com: TypeError`,
+  comes from the distribution's own extension.

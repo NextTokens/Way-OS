@@ -32,8 +32,9 @@ sleep 5
 
 free -m | awk '$1 == "Mem:" { print "WAY-DESKTOP memory-mib total=" $2 " used=" $3 " available=" $7 }'
 ps -eo rss,comm --sort=-rss | awk 'NR > 1 && NR < 5 { printf "WAY-DESKTOP rss-mib %d %s\n", $1 / 1024, $2 }'
-systemctl list-units --failed --plain --no-legend | cut -d' ' -f1 | sed 's/^/WAY-DESKTOP system-unit-failed /'
-sudo -u ubuntu XDG_RUNTIME_DIR=/run/user/1000 systemctl --user list-units --failed --plain --no-legend 2>&1 |
-    cut -d' ' -f1 | sed 's/^/WAY-DESKTOP user-unit-failed /'
+system=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
+user=$(sudo -u ubuntu XDG_RUNTIME_DIR=/run/user/1000 systemctl --user list-units --failed --plain --no-legend | cut -d' ' -f1)
+echo "WAY-DESKTOP failed-units system=$(echo $system | wc -w) user=$(echo $user | wc -w) $system $user"
+sudo -u ubuntu XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-system-running | sed 's/^/WAY-DESKTOP user-manager /'
 journalctl -b --no-pager -p warning _COMM=gnome-shell > "$WAY_RESULTS/gnome-shell-warnings.log" 2>&1
 exit 0

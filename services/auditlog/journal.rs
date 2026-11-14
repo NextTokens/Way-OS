@@ -240,7 +240,7 @@ impl Journal {
                 "way-auditlog: recovering {} torn tail bytes; replaying from durable record",
                 tail.len()
             );
-            let mut data = (tail.len() as u32).to_le_bytes().to_vec();
+            let mut data = u32::try_from(tail.len())?.to_le_bytes().to_vec();
             data.extend_from_slice(&hash(&tail, &[]));
             let pad = (SIZE - tail.len() % SIZE) % SIZE;
             let recovered_slots = (tail.len() + pad) / SIZE;

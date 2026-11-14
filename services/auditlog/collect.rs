@@ -6,6 +6,9 @@ use std::{
 };
 const EAGAIN: i32 = 11;
 const EBUSY: i32 = 16;
+pub(crate) fn anchor_in_flight(state: u32, pending: u64, anchored: u64) -> bool {
+    matches!(state, 0 | 2) && pending > anchored
+}
 fn permanent_quote_refusal(e: &dyn std::error::Error) -> bool {
     matches!(e.to_string().as_str(),
         "TPM attestation key changed from journal key" |
@@ -109,11 +112,11 @@ fn settled_sample(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool)
                 continue;
             }
         }
-        if shutdown && rc == 0 && matches!(u32at(&st.0, 12), 0 | 2) && b.pending > b.anchored {
+        if shutdown && rc == 0 && anchor_in_flight(u32at(&st.0, 12), b.pending, b.anchored) {
             return Ok(None);
         }
         if rc == 0 && value != st.0[160..192] {
-            if matches!(u32at(&st.0, 12), 0 | 2) && b.pending > b.anchored { return Ok(None); }
+            if anchor_in_flight(u32at(&st.0, 12), b.pending, b.anchored) { return Ok(None); }
             if attempt < 2 {
                 sleep(Duration::from_millis(20 << attempt));
                 continue;
@@ -393,5 +396,12 @@ mod tests {
         }
         assert!(permanent_quote_refusal(&std::io::Error::other(
             "TPM attestation key changed from journal key")));
+    }
+    #[test]
+    fn first_anchor_counts_as_in_flight() {
+        assert!(anchor_in_flight(0, 2, 0));
+        assert!(anchor_in_flight(2, 3, 2));
+        assert!(!anchor_in_flight(0, 0, 0));
+        assert!(!anchor_in_flight(1, 2, 0));
     }
 }

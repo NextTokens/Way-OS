@@ -73,6 +73,14 @@ and image artifacts as read-only inputs and leaves the normal image untouched.
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.
+`tests/way-auditquote/replay.sh` runs three boots of one private disk. The middle
+boot uses the same kernel with Way omitted from the active LSM list, then replays
+a rewritten USER history into the persisted TPM and requests fresh quotes. The
+returning Way boot and the pinned offline verifier both report the forged boot
+as `anchored=quoted`; strict final verification reports `VERIFIED boots=2`.
+The fixture shows a real cross-boot replay rather than reuse of an old signature.
+No archive-local check can identify the extender of PCR 13 from a valid quote
+alone, so this remains a documented trust limit.
 
 The service builds without source downloads. It links the distribution's static OpenSSL,
 zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes
@@ -87,4 +95,5 @@ From the repository root, after exporting `TMPDIR`, `XDG_RUNTIME_DIR` and
 sh tests/way-auditquote/run.sh
 sh tests/way-auditquote/secureboot.sh
 sh tests/way-auditquote/race.sh
+sh tests/way-auditquote/replay.sh
 ```

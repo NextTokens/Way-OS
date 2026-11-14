@@ -465,7 +465,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         if last.anchors > 0 {
             check(rc)?;
             if value != last.expected && !last.pcr_mismatch {
-                if matches!(u32at(&before.0, 12), 0 | 2) && last.pending > last.anchored {
+                if crate::collect::anchor_in_flight(u32at(&before.0, 12), last.pending, last.anchored) {
                     return Err("live chain moved while an anchor is pending; retry".into());
                 }
                 return Err("live TPM mismatch: truncation or rewritten history".into());

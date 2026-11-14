@@ -16,6 +16,12 @@ cp "$WL/services/auditlog/way-auditlog.sysusers" "$PAYLOAD/systemd/"
 cp "$WL/tests/way-auditquote/test.sh" "$PAYLOAD/"
 cp "$WL/tests/way-auditquote/guest-run.sh" "$PAYLOAD/run.sh"
 cp "$WL/tests/way-auditquote/tamper.py" "$PAYLOAD/"
+cp "$WL/tests/way-auditquote/replay.py" "$WL/tests/way-auditquote/replay-forge.sh" "$PAYLOAD/"
+cc -static -O2 -Wall -Wextra -Werror -I "$OUT/include" -I "$WL/tests/way-audit/verify" \
+    -o "$PAYLOAD/bin/replay-tpm" \
+    "$WL/tests/way-auditquote/replay-tpm.c" "$WL/tests/way-audit/verify/wa_tpm.c" \
+    "$OUT/libauditlog.a" -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto \
+    -lz -lzstd -ljitterentropy
 SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
 cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
 ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' |

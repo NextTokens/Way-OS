@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs only as root inside the project QEMU guest.
 set -eu
+mode=$(cat /way/payload/mode 2>/dev/null || echo clean)
+if [ "$mode" = replay-forge ]; then
+    exec sh /way/payload/replay-forge.sh
+fi
 [ -c /dev/way ] && [ -c /dev/vtpmx ] && [ -d /way/payload ] || exit 1
 fail() { echo "WAY-AUDITQUOTE FAILED $*"; exit 1; }
 finish() {
@@ -35,7 +39,30 @@ probe=/usr/lib/way-auditlog/probe
 log=/var/lib/way-auditlog/audit.wal
 verify=/usr/lib/way-auditlog/way-auditlog
 fault=/usr/lib/way-auditlog/tpm-fault
-mode=$(cat /way/payload/mode 2>/dev/null || echo clean)
+if [ "$mode" = replay-source ]; then
+    "$probe" emit replay-source
+    sleep 2
+    systemctl stop way-auditlog
+    "$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/replay-source.log" || fail 'source quote'
+    sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' "$WAY_RESULTS/replay-source.log" > /var/lib/way-auditquote/ak-pin
+    "$fault" shutdown || fail 'source TPM shutdown'
+    echo 'WAY-AUDITQUOTE PASS source boot quoted before replay'
+    exit 0
+fi
+if [ "$mode" = replay-verify ]; then
+    "$probe" emit after-replay
+    sleep 2
+    systemctl stop way-auditlog
+    grep -a -q 'replay-forged' "$log" || fail 'rewritten event missing'
+    if grep -a -q 'replay-source' "$log"; then fail 'original event survived rewrite'; fi
+    pin=$(cat /var/lib/way-auditquote/ak-pin)
+    "$verify" verify "$log" --live --ak-sha256 "$pin" --require-quoted > "$WAY_RESULTS/replay-final.log" || {
+        cat "$WAY_RESULTS/replay-final.log"; fail 'replayed history verdict';
+    }
+    [ "$(grep -c 'anchored=quoted' "$WAY_RESULTS/replay-final.log")" -eq 2 ] || fail 'both boots were not quoted'
+    echo 'WAY-AUDITQUOTE PASS returned Way boot accepted rewritten quoted history'
+    exit 0
+fi
 if [ "$mode" = crash ]; then
     "$probe" emit before-pcrs-crash
     sleep 2

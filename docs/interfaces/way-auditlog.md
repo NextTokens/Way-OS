@@ -173,7 +173,8 @@ way-auditlog verify /var/lib/way-auditlog/audit.wal
 way-auditlog verify /var/lib/way-auditlog/audit.wal --live
 ```
 
-Offline verification opens only the file. Live verification must run **inside the
+Offline verification opens the WAL and refuses a sibling `.repair` intent, which
+marks an unfinished repair. Copy both files when moving a live archive. Live verification must run **inside the
 Way guest**, with AUDIT_READ and access to that guest's TPM resource manager. Stop
 or quiesce producers and the collector before a final live check; otherwise a
 moving live head can produce an explicit stale/busy result. Do not launch a fresh
@@ -276,8 +277,17 @@ CreatePrimary when no key is cached so it can write an unquoted stop checkpoint.
   within one TPM reset, but cannot stop fresh quotes after another reboot. A
   trusted boot-chain PCR pin limits this attack to boots with the
   enrolled measurements; unmeasured rootfs changes or an alternate boot with the same
-  measurements remain outside this proof. Cross-boot replay from a permissive guest remains
-  an open adversarial test case.
+  measurements remain outside this proof. `tests/way-auditquote/replay.sh` now
+  demonstrates the gap: a first Way boot stores a quoted journal and a retained
+  key pin; a second boot of the same disk omits Way from the active LSMs, rewrites
+  one USER event, replays the changed anchor sequence into PCR 13 and obtains
+  fresh quotes with the same TPM key; a third Way boot links to that journal.
+  Offline pinned and final live strict verification both report `anchored=quoted`
+  and `VERIFIED`. The recorded reset counts advance across those boots. This
+  attack remains possible with audit-only quotes; the verifier cannot infer
+  which kernel extended PCR 13 from the quote. An independently enrolled boot
+  measurement is required to constrain the permissive boot path, subject to
+  its own measurement coverage.
 - The endorsement primary key is stable only while the TPM endorsement seed is stable. A
   physical TPM binds that seed to its chip; enrollment with a verified EK certificate and
   credential activation, or an independently retained key pin, is still needed to bind it to

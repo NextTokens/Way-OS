@@ -37,6 +37,10 @@ for unit in ['way-lsm','way-audit','way-consent','way-decide','way-engine']:
             guest=(root/'tests'/unit/'test.sh').read_text()
             guest=guest.replace('insmod ./way_engine.ko','insmod ./way_engine.ko allow_unverified=1')
             guest=guest.replace('insmod /lib/modules/way_engine.ko','insmod /lib/modules/way_engine.ko allow_unverified=1')
+            if unit=='way-engine':
+                # Init preloads these modules before test.sh; reload once so
+                # the initial functional pass gets the same explicit opt-in.
+                guest=guest.replace('test) run_tests', 'test) reload 4096 || exit 1; run_tests')
             (dest/'test.sh').write_text(guest)
             text=text.replace('"$HERE/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"')
             text=text.replace(f'"$WL/tests/{unit}/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"')

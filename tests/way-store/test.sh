@@ -12,3 +12,8 @@ insmod ./way_decide.ko
 rmmod way_decide
 rmmod way_engine
 umount /models
+
+if dmesg | grep -E 'BUG:|WARNING:|Oops:|Call Trace:|RIP: 0010|detected stall|blocked for more than|lockup|panicked at'; then
+    echo 'WAY-STORE FAILED kernel warning or worse'
+    exit 1
+fi

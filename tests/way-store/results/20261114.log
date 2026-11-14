@@ -1,0 +1,48 @@
+way-store CPU validation, kernel branch tip dc080d59b
+Host: sh hosttests/way-store/run.sh -- 7 tests and clippy passed
+Build: dev + way-store + way-engine test fragment -- no warnings/errors
+Build: fresh dev + way-store only -- no warnings/errors
+Normal image: CONFIG_WAY_ENGINE_TEST disabled; allow_unverified symbol absent
+Guest: WL_KERNEL_OUT=local/build/kernel-way-store-normal sh tests/way-store/run.sh
+
+WAY-STORE PASS sealed trust set rejects root additions and altered signature
+WAY-STORE PASS signature and immutable mappings
+WAY-STORE sharing processes=4 RSS_sum_kB=16384 PSS_sum_kB=4096 resident_bytes=4194304
+WAY-STORE PASS shared physical pages and lifetime
+WAY-STORE PASS current rights on inherited descriptors
+WAY-STORE PASS agent without MODEL_USE
+WAY-STORE golden models=10 cases=2000 mismatches=0
+WAY-STORE PASS store engine golden vectors
+WAY-STORE PASS decision binding uses verified model
+WAY-STORE PASS altered disk block refused
+WAY-STORE PASS pin state machine
+WAY-STORE pressure purges=2 order=81,82 charged_refill_bytes=16510976
+WAY-STORE PASS memcg pressure and ordered purge
+WAY-STORE limiter purged=96 dropped_during_pressure=96 GAP_events=97
+WAY-STORE PASS purge audit limiter and GAP
+WAY-STORE PASS removed owner reclaims in ancestor
+WAY-STORE audit hash_chain=valid load=16 refuse=25 release=44 purge=4
+WAY-STORE PASS all cases
+WAY-TEST exit=0
+
+Regression: sh tests/way-store/regressions.sh
+Private harness paths; original assertions; explicit test-only unsigned-fixture opt-in for engine/decide.
+WAY-LSMTEST 19 tests, 0 failed
+WAY-AUDITTEST 16 tests, 0 failed
+WAY-AUDIT-VERIFY way-audit: UNANCHORED: the chain is whole, but only the kernel vouches for it
+WAY-CONSENT 8 tests, 0 failed
+WAY-DECIDE PASS 17 cases
+WAY-ENGINE golden models=21 cases=2108 mismatches=0
+WAY-ENGINE malformed files=47 refused=47
+WAY-ENGINE passed checks=6555
+WAY-ENGINE kernel-log new_lines=1 warnings_or_engine_lines=0
+WAY-ENGINE golden models=21 cases=2108 mismatches=0
+WAY-ENGINE malformed files=47 refused=47
+WAY-ENGINE passed checks=6551
+WAY-ENGINE kernel-log new_lines=0 warnings_or_engine_lines=0
+WAY-ENGINE golden models=21 cases=2108 mismatches=0
+WAY-ENGINE malformed files=47 refused=47
+WAY-ENGINE passed checks=6555
+WAY-ENGINE kernel-log new_lines=0 warnings_or_engine_lines=0
+
+All requested CPU suites passed. GPU/NPU/dma-buf hardware imports are not implemented or tested.

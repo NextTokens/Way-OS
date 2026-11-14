@@ -296,6 +296,61 @@ static void pressure(void)
     close(cold); close(next); close(busy); close(warm); close(outsider);
     OK(rmdir(group));
 }
+static void limited_purges(void)
+{
+    const char *group="/sys/fs/cgroup/way-store-limit";
+    OK(mkdir(group,0755));
+    putfile("/sys/fs/cgroup/way-store-limit/memory.max","25165824");
+    putfile("/sys/fs/cgroup/way-store-limit/memory.swap.max","0");
+    putfile("/sys/fs/cgroup/way-store-limit/cgroup.procs","0");
+    int buffers[96];
+    for(unsigned i=0;i<96;i++) { buffers[i]=create(65536); OK(ioctl(buffers[i],WAY_STORE_UNPIN)); }
+    sleep(4);
+    int audit=wa_open(); OK(audit); struct way_audit_emit event={0};
+    while(ioctl(audit,WAY_IOC_AUDIT_EMIT,&event)==0) {}
+    CHECK(errno==EAGAIN);
+    struct way_audit_status before,after; OK(wa_status(audit,&before));
+    size_t bytes=22*MIB;
+    volatile char *anon=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(anon!=MAP_FAILED);
+    for(size_t i=0;i<bytes;i+=4096) anon[i]=1;
+    unsigned purged=0;
+    for(unsigned i=0;i<96;i++) purged+=info(buffers[i]).state==WAY_STORE_PURGED;
+    OK(wa_status(audit,&after));
+    CHECK(purged>16 && after.dropped>before.dropped);
+    /* Throttling cannot block reclaim, and the chain later states its losses. */
+    sleep(2); struct wa_view v; struct wa_report r;
+    OK(wa_load(audit,&v)); wa_check(&v,&r); CHECK(r.chain_ok&&r.gap_dropped>0);
+    printf("WAY-STORE limiter purged=%u dropped_during_pressure=%llu GAP_events=%llu\n",purged,
+           (unsigned long long)(after.dropped-before.dropped),(unsigned long long)r.gap_dropped);
+    wa_free(&v); close(audit); munmap((void *)anon,bytes);
+    for(unsigned i=0;i<96;i++) close(buffers[i]);
+    putfile("/sys/fs/cgroup/cgroup.procs","0"); OK(rmdir(group));
+}
+static void removed_owner(void)
+{
+    OK(mkdir("/sys/fs/cgroup/way-store-parent",0755));
+    putfile("/sys/fs/cgroup/way-store-parent/cgroup.subtree_control","+memory");
+    putfile("/sys/fs/cgroup/way-store-parent/memory.max","50331648");
+    putfile("/sys/fs/cgroup/way-store-parent/memory.swap.max","0");
+    OK(mkdir("/sys/fs/cgroup/way-store-parent/owner",0755));
+    OK(mkdir("/sys/fs/cgroup/way-store-parent/peer",0755));
+    putfile("/sys/fs/cgroup/way-store-parent/owner/cgroup.procs","0");
+    int a=create(8*MIB), b=create(8*MIB);
+    OK(ioctl(a,WAY_STORE_UNPIN)); OK(ioctl(b,WAY_STORE_UNPIN));
+    putfile("/sys/fs/cgroup/way-store-parent/peer/cgroup.procs","0");
+    OK(rmdir("/sys/fs/cgroup/way-store-parent/owner"));
+    sleep(4);
+    size_t bytes=40*MIB;
+    volatile char *anon=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0); CHECK(anon!=MAP_FAILED);
+    for(size_t i=0;i<bytes;i+=4096) anon[i]=1;
+    CHECK(info(a).state==WAY_STORE_PURGED && info(b).state==WAY_STORE_PURGED);
+    munmap((void *)anon,bytes);
+    CHECK(ioctl(a,WAY_STORE_PIN)==1); /* Removed owner refills in its ancestor. */
+    close(a); close(b);
+    putfile("/sys/fs/cgroup/cgroup.procs","0");
+    OK(rmdir("/sys/fs/cgroup/way-store-parent/peer"));
+    OK(rmdir("/sys/fs/cgroup/way-store-parent"));
+}
 static void lifecycle(void)
 {
     int fd=create(4096); CHECK(ioctl(fd,WAY_STORE_PIN)==0);
@@ -341,5 +396,7 @@ int main(void)
     run("altered disk block refused",corrupt,WAY_RIGHTS_ALL);
     run("pin state machine",lifecycle,WAY_RIGHTS_ALL);
     run("memcg pressure and ordered purge",pressure,WAY_RIGHTS_ALL);
+    run("purge audit limiter and GAP",limited_purges,WAY_RIGHTS_ALL);
+    run("removed owner reclaims in ancestor",removed_owner,WAY_RIGHTS_ALL);
     records(); close(control); puts("WAY-STORE PASS all cases"); return 0;
 }

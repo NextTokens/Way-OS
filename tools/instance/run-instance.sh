@@ -17,6 +17,7 @@
 #   WL_VM_SECONDS         time limit for the whole run (default 300); run.sh
 #                         itself is stopped 60 seconds earlier, so that a
 #                         payload that hangs still reports and powers off
+#   WL_INSTANCE_VERBOSE=1 show the whole serial console, not only WAY- lines
 #   and what tools/instance/boot.sh reads
 # Exit status: 0 only when run.sh ran and exited 0, the instance printed
 # WAY-DONE and no failure marker, and it powered itself off.
@@ -56,12 +57,20 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"
 
 inner=""
 [ "$SECONDS_LIMIT" -gt 120 ] && inner="=$((SECONDS_LIMIT - 60))"
+# The whole console goes to the log; the terminal gets the WAY- lines as they
+# come, or everything with WL_INSTANCE_VERBOSE=1.
+show() { tr -d '\r' | grep --line-buffered '^WAY-' || true; }
+[ "${WL_INSTANCE_VERBOSE:-0}" = 1 ] && show() { cat; }
 started=$(date +%s)
-status=0
-WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner ${WL_VM_APPEND:-}" \
-    sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
-    -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
-    -drive "file=$DISKS/results.img,if=virtio,format=raw" || status=$?
+{
+    status=0
+    WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner ${WL_VM_APPEND:-}" \
+        sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
+        -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
+        -drive "file=$DISKS/results.img,if=virtio,format=raw" 2>&1 || status=$?
+    echo "$status" > "$RUN/qemu.status"
+} | show
+read -r status < "$RUN/qemu.status"
 elapsed=$(( $(date +%s) - started ))
 
 # Read the results disk back without mounting it. A guest that was cut off

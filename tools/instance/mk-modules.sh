@@ -3,9 +3,10 @@
 #
 # The distribution image carries modules for its own kernel only. This packs
 # the modules of our build, with the lists that tell modprobe what is built
-# in, into an ext4 image that the instance mounts read-only over /lib/modules
-# (way-modules.service). Nothing is installed on this machine: the tree is
-# staged under local/tmp and depmod is pointed at that directory.
+# in, into an ext4 image that the instance mounts read-only as this kernel's
+# directory under /lib/modules (way-modules.service). Nothing is installed on
+# this machine: the tree is staged under local/tmp and depmod is pointed at
+# that directory.
 # Usage: sh tools/instance/mk-modules.sh
 #   WL_KERNEL_OUT   kernel build directory (default local/build/kernel-instance)
 set -eu
@@ -35,8 +36,8 @@ done < "$OUT/modules.order"
 cp "$OUT/modules.builtin" "$OUT/modules.builtin.modinfo" "$TREE/"
 depmod -b "$STAGE" "$RELEASE"
 
-size=$(( $(du -sm "$STAGE/lib/modules" | cut -f1) * 5 / 4 + 8 ))
+size=$(( $(du -sm "$TREE" | cut -f1) * 5 / 4 + 8 ))
 rm -f "$IMAGE"
-tar --owner=0 --group=0 --numeric-owner -cf - -C "$STAGE/lib/modules" . |
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$TREE" . |
     mkfs.ext4 -q -F -d - -L way-modules -O ^has_journal "$IMAGE" "${size}M"
 echo "mk-modules: $IMAGE ($count modules for $RELEASE)"

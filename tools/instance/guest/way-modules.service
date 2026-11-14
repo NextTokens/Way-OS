@@ -1,7 +1,9 @@
 # Installed in the instance by install.sh. The image carries modules for the
 # distribution's kernel only; the modules of the kernel that is running come
-# on a disk of their own (tools/instance/mk-modules.sh) and are mounted over
-# /lib/modules before anything asks for one.
+# on a disk of their own (tools/instance/mk-modules.sh), mounted as that
+# kernel's directory under /lib/modules before anything asks for a module.
+# The distribution's own module directories stay visible, so its packages can
+# still be installed and upgraded.
 [Unit]
 Description=waylinux: modules of the running kernel
 DefaultDependencies=no
@@ -12,7 +14,7 @@ Before=systemd-modules-load.service systemd-udev-trigger.service sysinit.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/mount -o ro LABEL=way-modules /lib/modules
+ExecStart=/bin/sh -c 'd=/lib/modules/$$(uname -r); mkdir -p "$$d" && mount -o ro LABEL=way-modules "$$d"'
 
 [Install]
 WantedBy=sysinit.target

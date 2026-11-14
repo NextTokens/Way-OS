@@ -37,7 +37,7 @@ rm -f "$BASE.new"
 
 status=0
 sh "$HERE/boot.sh" prepare "$BASE.new" "$LOG" \
-    -drive "file=$OUT/seed.img,if=virtio,format=raw,readonly=on" || status=$?
+    -drive "file=$OUT/seed.img,if=virtio,format=raw,readonly=on" > "$RUN/qemu.log" 2>&1 || status=$?
 
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 grep '^WAY-' "$RUN/serial.txt" || true

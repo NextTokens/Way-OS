@@ -1,0 +1,29 @@
+#!/bin/sh
+# Boot the instance with its serial console on this terminal.
+#
+# For looking around by hand: root is logged in on the serial console without
+# a password. The disk is a throwaway overlay of a prepared disk, removed when
+# the instance stops, so nothing done in the session is kept. Leave with
+# `poweroff` inside, or Ctrl-a x to stop the virtual machine at once.
+#
+# Usage: sh tools/instance/console.sh
+#   WL_INSTANCE_BASE   prepared disk to start from (default base)
+#   WL_VM_SECONDS      time limit for the session (default 3600)
+#   and what tools/instance/boot.sh reads
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+OUT="$WL/local/build/instance"
+BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
+ID="console-$(date +%Y%m%d-%H%M%S)-$$"
+RUN="$WL/local/tmp/way-instance/$ID"
+
+[ -f "$BASE" ] || { echo "console: no prepared disk at $BASE (run tools/instance/prepare.sh)" >&2; exit 2; }
+mkdir -p "$OUT/$ID" "$RUN"
+trap 'rm -rf "$OUT/$ID"' EXIT
+qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OUT/$ID/disk.qcow2"
+
+status=0
+WL_INSTANCE_CONSOLE=1 WL_VM_SECONDS="${WL_VM_SECONDS:-3600}" \
+    sh "$WL/tools/instance/boot.sh" "$ID" "$OUT/$ID/disk.qcow2" "$RUN/serial.log" || status=$?
+echo "console: the instance stopped (QEMU status $status); log in $RUN/serial.log"

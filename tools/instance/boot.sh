@@ -16,6 +16,11 @@
 #   WL_VM_APPEND         extra kernel command line
 #   WL_INSTANCE_NET=1    give the guest a network card on QEMU's user-mode
 #                        network (outbound only, no host configuration)
+#   WL_INSTANCE_DISPLAY=1  give the guest a display, a keyboard and a pointer.
+#                        Nothing is shown on this machine: the display is
+#                        reached through two sockets next to the serial log,
+#                        vnc.sock for a viewer and qmp.sock for screenshots
+#                        and input events
 #   WL_INSTANCE_UNMASK=1 let the units listed in MASKED below start
 #   WL_INSTANCE_CONSOLE=1  serial console on this terminal (Ctrl-a x ends it)
 # Exit status: QEMU's own, or 124 when the time limit ended the run.
@@ -60,6 +65,11 @@ if [ -f "$MODULES" ]; then
 fi
 if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
     set -- "$@" -nic user,model=virtio-net-pci
+fi
+if [ "${WL_INSTANCE_DISPLAY:-0}" = 1 ]; then
+    SOCKETS=$(dirname "$LOG")
+    set -- "$@" -device virtio-vga -device virtio-keyboard-pci -device virtio-tablet-pci \
+        -vnc "unix:$SOCKETS/vnc.sock" -qmp "unix:$SOCKETS/qmp.sock,server=on,wait=off"
 fi
 
 LIMIT="timeout --kill-after=10s ${SECONDS_LIMIT}s"

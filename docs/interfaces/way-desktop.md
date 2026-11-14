@@ -242,3 +242,7 @@ W1's separately verified TPM-anchored audit gate. Real model providers, producti
 provisioning, alternate screen/font configurations and a separate prompt session are not
 tested here. Existing shared files were left unchanged; all additions are in this unit's
 owned desktop, test, payload and interface paths.
+
+## Two-user image binding
+
+The installed Ask Bar runs in each logged-in GNOME session. Its CLI and broker use the caller’s authenticated uid, while the installed isolated presenter follows the active seat session as specified in [way-seats.md](way-seats.md). The Shell presenter described above remains a separate historical fixture.

@@ -276,3 +276,7 @@ approval/certification, otherwise replacement of the marks and recompilation
 into one's own binaries, without reducing rights in individual open-source
 components. The owner must decide that route, review package/source and licence
 obligations, branding, update delivery and signing before any publication.
+
+## Two local accounts on seat0
+
+First boot now offers a second account with its own password and private phrase after the two AI/agent consent questions. GDM Switch User retains both desktops; the trusted supervisor nominates only the active one. The first account can still use the original demo unit; each account has its own fixed restart unit. The greeter attention screen is generic and reveals no user phrase. The full outside walk and boundary are in [way-seats.md](way-seats.md). The earlier single-user descriptions above record the original image build.

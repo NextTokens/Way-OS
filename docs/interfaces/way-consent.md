@@ -293,3 +293,7 @@ The audit `notpm` verdict is deliberately UNANCHORED: hashes verify, and no TPM 
 Consent tests cover eight normal scenarios, five audit/failure scenarios, every transition's
 real chain record, and absence with the LSM disabled. The baseline host suite has 77 tests
 plus Clippy with warnings denied. This unit does not claim a TPM integration test.
+
+## Two-user image binding
+
+No consent ioctl or kernel ticket rule changed for `way-seats`. The image now issues agent tickets under the actual login account uid and nominates only the active seat0 account. The existing per-uid waiting and rate limits are therefore separate between the two users; the shown-card slot remains global because only one VT 8 kiosk can own the seat. See [way-seats.md](way-seats.md).

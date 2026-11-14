@@ -293,3 +293,7 @@ includes the tested image digest. The [actual isolated card](../../tests/way-age
 was captured by QMP after entering the exact request in the installed Ask Bar.
 The image's first-boot console drain is an additive package fix; the base image
 unit can adopt the same `tcdrain` before releasing its terminal.
+
+## Two-user image binding
+
+The installed action wrapper selects only the caller’s own systemd request unit. Its confined agent is minted under the caller’s uid. The shipped system event loop retains its global event source, worker, root-owned runbooks and durable rate file, but its runbook child is bound to the first image account rather than the current seat occupant. See [way-seats.md](way-seats.md).

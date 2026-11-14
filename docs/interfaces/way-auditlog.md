@@ -76,10 +76,11 @@ An incomplete final frame is preserved: a synced, private `.repair` intent recor
 its starting frame, predecessor digest, byte count and byte digest before any
 padding is appended. Zero-padding and a RECOVERY frame are then appended and
 synced. The intent is removed only after the descriptor is durable. On restart,
-an outstanding intent makes the collector compare the durable suffix with the
-exact expected padding and descriptor, finish any missing bytes, sync, then remove
-the intent. If the descriptor was already complete, it only clears the intent.
-An impossible suffix is refused before it is loaded into memory.
+an outstanding intent makes the collector authenticate the preserved bytes,
+truncate any incomplete or malformed repair suffix, rewrite and sync the
+padding and descriptor, then remove the intent. If the descriptor was already
+complete, it only clears the intent. A suffix beyond the repair bound is
+refused before it is loaded into memory.
 Recovery does not advance the kernel cursor. The verifier validates the saved
 partial bytes and reports the recovery. Even when padding happens to complete
 a valid hash, the intent prevents the collector from accepting it as a record.
@@ -207,7 +208,7 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Frame header, hash, index, padding, size, type; recovery descriptor | Produced by the journal encoder, which fixes these fields. A refusal means disk damage or a rewritten archive. A torn append or torn repair is retained through a recovery intent and reported; any missing records still make the verdict weak. |
 | Record header, kernel hash, sequence, boot reuse, CHAIN_START shape or PCR index | The kernel fixes these fields and starts each boot at sequence 1. A collector overrun is represented by GAP, so missing sequences are not silently refused. |
 | ANCHOR shape, target order, index, break arithmetic or covered hash | The kernel publishes these together under its audit lock. Missing targets behind a collector gap make the verdict partial. A nonzero first `before`, including an extend that reported failure after taking effect, is partial rather than a refusal. |
-| First USER link | An unexpected ordinary first USER, whether due to startup ordering or a swallowed link, sets `link_unknown=true` and a partial verdict. A `WALINK01`-shaped first USER that disagrees with the previous boot when no records are missing is refused by offline verification. The collector retains it as a weak link and continues, including after restart. |
+| First USER link | Any unexpected first USER, including a `WALINK01`-shaped record from another AUDIT_WRITE holder, sets `link_unknown=true` and a partial verdict for that boot. The collector and offline verifier continue through later boots. |
 | GAP interval/status, checkpoint head/counters, drop totals or reason | The collector makes GAP from STATUS and checkpoints only from settled STATUS/PCR/STATUS samples. A gap may hide anchors or drop records; later STATUS counters are adopted only for a partial boot. |
 | KEY, PCRS or QUOTE order, mask, signature, nonce, PCR digest, clock or firmware | The collector constructs and checks these before writing. An orphan PCRS after a crash is allowed before a later checkpoint or new boot. Permanent TPM changes stop quoting that boot and leave unquoted checkpoints. |
 | Live head, PCR, key or required quote policy | These are external checks, not record-shape refusals. An anchor in flight is retried, including the first anchor while status is UNANCHORED. A stable mismatch or strict missing quote fails verification without stopping collection. |

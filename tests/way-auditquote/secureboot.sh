@@ -8,7 +8,7 @@ export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
-export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditharden/auditquote}
+export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
 sh image/secureboot/prepare.sh
 TOOLS=$WL/local/toolroot
@@ -38,7 +38,7 @@ cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test/payload"
 ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"
-name=way-auditharden-secureboot
+name=way-auditquote-secureboot
 export WL_AUDITQUOTE_SECUREBOOT_NAME=$name
 WL_GUEST_PAYLOAD=$WL_SECUREBOOT_SCRATCH/test WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$name"
 export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages:$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages

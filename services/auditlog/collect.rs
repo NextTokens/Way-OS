@@ -46,7 +46,7 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
     let tip = j.next_tip(kind, data)?;
     // Reject invalid transitions before they can become durable. A failed
     // append ends this process; restart reconstructs state from disk.
-    h.accept_collected(
+    h.accept(
         &j.file,
         Frame {
             kind,
@@ -60,7 +60,7 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
 fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
     let forced = j.pending_repair()?.map(|(start, _, _, _)| start);
-    let (mut h, n, tip, tail) = load_collector(&j.file, true, forced)?;
+    let (mut h, n, tip, tail) = load_with_repair(&j.file, true, forced)?;
     let recovered = !tail.is_empty();
     j.resume(n, tip, tail)?;
     h.tip = j.tip;
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn shaped_bad_link_remains_collectable_but_offline_refuses() {
+    fn shaped_bad_link_remains_collectable_and_weak() {
         fn record(seq: u64, kind: u32, payload: &[u8], prev: &[u8; 32])
             -> ([u8; 352], [u8; 32]) {
             let mut r = [0; 352];
@@ -448,15 +448,14 @@ mod tests {
         bad_link[..8].copy_from_slice(LINK);
         let (second, head) = record(2, 256, &bad_link, &head);
         j.append(RECORD, &second).unwrap();
-        assert!(crate::verify::load(&j.file, false).err().unwrap().to_string()
-            .contains("first USER link disagrees"));
+        assert!(crate::verify::load(&j.file, false).unwrap().0.last().unwrap().link_unknown);
         drop(j);
         let (mut j, mut h) = resume(path.to_str().unwrap()).unwrap();
         assert!(h.last().unwrap().link_unknown);
         let (third, _) = record(3, 256, b"later record", &head);
         put(&mut j, &mut h, RECORD, &third).unwrap();
         assert_eq!(h.last().unwrap().seq, 3);
-        assert!(crate::verify::load(&j.file, false).is_err());
+        assert!(crate::verify::load(&j.file, false).unwrap().0.last().unwrap().link_unknown);
         drop(j);
         fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();

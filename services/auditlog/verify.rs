@@ -146,14 +146,6 @@ impl History {
         Ok(())
     }
     pub fn accept(&mut self, f: &File, frame: Frame) -> Result<()> {
-        self.accept_with_link_policy(f, frame, true)
-    }
-    pub fn accept_collected(&mut self, f: &File, frame: Frame) -> Result<()> {
-        // Keep evidence flowing when a link disagrees; offline verification
-        // still refuses an intact WALINK01-shaped mismatch.
-        self.accept_with_link_policy(f, frame, false)
-    }
-    fn accept_with_link_policy(&mut self, f: &File, frame: Frame, strict_link: bool) -> Result<()> {
         let d = &frame.data;
         // A complete PCRS can survive a crash before QUOTE. Its checkpoint
         // remains unquoted; the next frame starts an independent transition.
@@ -250,9 +242,8 @@ impl History {
                     256 => {
                         if !b.first_user {
                             if p != b.link {
-                                if strict_link && b.missing == 0 && p.len() == 128 && p.starts_with(LINK) {
-                                    return Err("first USER link disagrees with previous boot".into());
-                                }
+                                // Any AUDIT_WRITE holder can race the link helper. Keep
+                                // the evidence and weaken only this boot's verdict.
                                 b.link_unknown = true;
                             }
                             b.first_user = true;
@@ -433,18 +424,8 @@ pub fn load(f: &File, allow_tail: bool) -> Result<(History, u64, [u8; 32], Vec<u
 }
 pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
     -> Result<(History, u64, [u8; 32], Vec<u8>)> {
-    load_with_link_policy(f, allow_tail, forced_tail_at, true)
-}
-pub fn load_collector(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
-    -> Result<(History, u64, [u8; 32], Vec<u8>)> {
-    load_with_link_policy(f, allow_tail, forced_tail_at, false)
-}
-fn load_with_link_policy(f: &File, allow_tail: bool, forced_tail_at: Option<u64>, strict_link: bool)
-    -> Result<(History, u64, [u8; 32], Vec<u8>)> {
     let mut h = History::default();
-    let (n, tip, tail) = walk(f, |r| {
-        if strict_link { h.accept(f, r) } else { h.accept_collected(f, r) }
-    }, allow_tail, forced_tail_at)?;
+    let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail, forced_tail_at)?;
     Ok((h, n, tip, tail))
 }
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,

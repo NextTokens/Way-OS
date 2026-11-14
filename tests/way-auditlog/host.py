@@ -38,11 +38,11 @@ class Log:
         r[320:] = self.head
         self.frame(1, r)
 
-    def add_boot(self, boot, base=bytes(32)):
+    def add_boot(self, boot, base=bytes(32), first_user=None):
         previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
         self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
         self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
-        self.record(256, previous)
+        self.record(256, previous if first_user is None else first_user)
         self.record(256, b'fixture')
         self.pcr = hashlib.sha256(base + self.head).digest()
         self.record(2, struct.pack('<QIIII', 3, 1, 13, 1, 0) + base + self.pcr)
@@ -108,6 +108,20 @@ for i in range(2):
     assert len(boots) == 2 and 'anchored=quoted' in boots[i] and \
         'anchored=recorded-unquoted' in boots[1-i], result.stdout
 q = Log()
+q.add_boot(b'F'*16, first_user=b'WALINK01' + bytes([7])*120)
+signed_quote(q, keys[0], publics[0])
+q.add_boot(b'G'*16)
+signed_quote(q, keys[0], publics[0], reset=2)
+pin = hashlib.sha256(publics[0]).hexdigest()
+check('forged-first-link-boot-local', q.raw(), 2, 'boots=2', '--ak-sha256', pin)
+result = subprocess.run([str(binary), 'verify', str(work / 'forged-first-link-boot-local.wal'),
+                         '--ak-sha256', pin], capture_output=True, text=True)
+boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
+assert len(boots) == 2 and 'link_unknown=true' in boots[0] and \
+    'intact=partial' in boots[0] and 'anchored=recorded-unquoted' in boots[0] and \
+    'link_unknown=false' in boots[1] and 'intact=yes' in boots[1] and \
+    'anchored=quoted' in boots[1], result.stdout
+q = Log()
 q.add_boot(b'N'*16, bytes([7])*32)
 check('nonzero-first-anchor-base', q.raw(), 2, 'intact=partial')
 q = Log()
@@ -156,7 +170,7 @@ for f in fs:
     prev = hashlib.sha256(f[:480]).digest()
     f[480:] = prev
 check('rehash-envelopes', b''.join(fs), 1, 'kernel chain break')
-# Hash-consistent structural forgeries cannot hide gaps or a bad boot link.
+# Hash-consistent malformed frame types still fail structural verification.
 for kind, data, phrase in ((99,b'', 'unknown'), (4,b'', 'recovery without'), (2,bytes(200),'invalid'), (3,bytes(232),'invalid')):
     q = Log()
     q.frame(kind,data)
@@ -176,7 +190,7 @@ for f in fs:
     f[24:56] = prev
     prev = hashlib.sha256(f[:480]).digest()
     f[480:] = prev
-check('alter-previous-checkpoint', b''.join(fs), 1, 'first USER link disagrees')
+check('alter-previous-checkpoint', b''.join(fs), 2, 'link_unknown=true')
 # A RECOVERY cannot consume a torn slot and a complete frame after it.
 q = Log()
 q.add_boot(b'W'*16)

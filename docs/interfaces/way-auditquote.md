@@ -44,7 +44,8 @@ PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-a
 A crash after PCRS and before QUOTE leaves that checkpoint unquoted; the next
 frame remains loadable and the collector can resume without rewriting the journal.
 An interrupted torn-tail repair resumes from its synced `.repair` intent by
-finishing the exact expected padding and descriptor bytes. A crash after the
+preserving the authenticated original bytes, truncating an incomplete repair
+suffix and rewriting the padding and recovery descriptor. A crash after the
 descriptor sync only leaves the intent to clear.
 
 `tests/way-auditquote/run.sh` runs three separate two-boot private disk walks. Its TPM emulator state

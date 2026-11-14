@@ -239,7 +239,8 @@ impl Journal {
         self.frames = frames;
         self.tip = tip;
         if !tail.is_empty() {
-            let original_len = if let Some((start, original_len, original_tip, original_hash)) = self.pending_repair()? {
+            let pending = self.pending_repair()?;
+            let original_len = if let Some((start, original_len, original_tip, original_hash)) = pending {
                 if start != frames || original_tip != tip || original_len > tail.len() ||
                     hash(&tail[..original_len], &[]) != original_hash {
                     return Err("journal repair intent disagrees with preserved bytes".into());
@@ -263,11 +264,22 @@ impl Journal {
             let mut repair = vec![0; SIZE - original_len];
             repair.extend_from_slice(&frame);
             let written = tail.len() - original_len;
-            if written > repair.len() || tail[original_len..] != repair[..written] {
-                return Err("journal repair disagrees with durable intent".into());
+            if written == repair.len() && tail[original_len..] == repair {
+                // The append completed before the intent could be removed.
+                self.file.sync_data()?;
+            } else if pending.is_some() {
+                // A crash can leave any suffix shape. The intent authenticates
+                // the preserved bytes, so discard only the attempted repair.
+                self.file.set_len(frames.checked_mul(SIZE as u64)
+                    .and_then(|n| n.checked_add(original_len as u64))
+                    .ok_or("journal repair offset overflow")?)?;
+                self.file.sync_data()?;
+                self.file.write_all(&repair)?;
+                self.file.sync_data()?;
+            } else {
+                self.file.write_all(&repair)?;
+                self.file.sync_data()?;
             }
-            self.file.write_all(&repair[written..])?;
-            self.file.sync_data()?;
             self.tip.copy_from_slice(&frame[480..]);
             self.frames += 2;
             fs::remove_file(&self.repair_path)?;
@@ -324,31 +336,69 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         let original = encode(CHECKPOINT, 0, &[0; 32], &[1; 232]).unwrap();
-        for cut in 0..=924 {
-            let path = base.join(format!("{cut}.wal"));
+        for len in [1, 100, 411, 412, 511] {
+            for cut in 0..=2 * SIZE - len {
+                let path = base.join(format!("{len}-{cut}.wal"));
+                let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+                let first = &original[..len];
+                j.file.write_all(first).unwrap();
+                j.save_repair_intent(first).unwrap();
+                let mut descriptor = (first.len() as u32).to_le_bytes().to_vec();
+                descriptor.extend_from_slice(&(first.len() as u32).to_le_bytes());
+                descriptor.extend_from_slice(&hash(first, &[]));
+                let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
+                let mut repair = vec![0; SIZE - first.len()];
+                repair.extend_from_slice(&recovery);
+                j.file.write_all(&repair[..cut]).unwrap();
+                j.file.sync_data().unwrap();
+                let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
+                assert_eq!(n, 0, "len={len} cut={cut}");
+                assert_eq!(h.recoveries, 0, "len={len} cut={cut}");
+                j.resume(n, tip, tail).unwrap();
+                let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
+                assert_eq!(h.recoveries, 1, "len={len} cut={cut}");
+                assert!(tail.is_empty());
+                let mut expected = first.to_vec();
+                expected.extend_from_slice(&repair);
+                assert_eq!(fs::read(&path).unwrap(), expected, "len={len} cut={cut}");
+                assert!(!base.join(format!("{len}-{cut}.wal.repair")).exists());
+                drop(j);
+                fs::remove_file(path).unwrap();
+            }
+        }
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn durable_intent_rewrites_nonprefix_suffix() {
+        let base = std::env::temp_dir().join(format!("audit-repair-mismatch-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let original = encode(CHECKPOINT, 0, &[0; 32], &[1; 232]).unwrap();
+        for len in [1, 100, 411, 412, 511] {
+            let path = base.join(format!("{len}.wal"));
             let mut j = Journal::open(path.to_str().unwrap()).unwrap();
-            let first = &original[..100];
+            let first = &original[..len];
             j.file.write_all(first).unwrap();
             j.save_repair_intent(first).unwrap();
-            let mut descriptor = (first.len() as u32).to_le_bytes().to_vec();
-            descriptor.extend_from_slice(&(first.len() as u32).to_le_bytes());
-            descriptor.extend_from_slice(&hash(first, &[]));
-            let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
-            let mut repair = vec![0; SIZE - first.len()];
-            repair.extend_from_slice(&recovery);
-            j.file.write_all(&repair[..cut]).unwrap();
+            // A zero-filled final block is within the bounded repair suffix,
+            // but it is not the padding plus RECOVERY required by the intent.
+            j.file.write_all(&vec![0; 2 * SIZE - len]).unwrap();
             j.file.sync_data().unwrap();
-            let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
-            assert_eq!(n, 0, "cut={cut}");
-            assert_eq!(h.recoveries, 0, "cut={cut}");
+            let (_, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
             j.resume(n, tip, tail).unwrap();
             let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
-            assert_eq!(h.recoveries, 1, "cut={cut}");
+            assert_eq!(h.recoveries, 1, "len={len}");
             assert!(tail.is_empty());
+            let mut descriptor = (len as u32).to_le_bytes().to_vec();
+            descriptor.extend_from_slice(&(len as u32).to_le_bytes());
+            descriptor.extend_from_slice(&hash(first, &[]));
+            let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
             let mut expected = first.to_vec();
-            expected.extend_from_slice(&repair);
-            assert_eq!(fs::read(&path).unwrap(), expected, "cut={cut}");
-            assert!(!base.join(format!("{cut}.wal.repair")).exists());
+            expected.extend_from_slice(&vec![0; SIZE - len]);
+            expected.extend_from_slice(&recovery);
+            assert_eq!(fs::read(&path).unwrap(), expected, "len={len}");
+            assert!(!base.join(format!("{len}.wal.repair")).exists());
             drop(j);
             fs::remove_file(path).unwrap();
         }

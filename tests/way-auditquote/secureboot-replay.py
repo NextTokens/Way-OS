@@ -52,7 +52,8 @@ for mode, disk in [('source', source_disk), ('middle', middle_disk)]:
     command('python3', TOOLS / 'usr/lib/systemd/ukify', 'build',
             '--stub=' + str(TOOLS / 'usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
             '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),
-            '--initrd=' + str(ROOT / 'local/build/initramfs-way-auditharden-secureboot.cpio.gz'),
+            '--initrd=' + str(ROOT / 'local/build' /
+                              ('initramfs-' + os.environ['WL_AUDITQUOTE_SECUREBOOT_NAME'] + '.cpio.gz')),
             '--cmdline=' + cmdline,
             '--uname=' + (KERNEL / 'include/config/kernel.release').read_text().strip(),
             '--os-release=ID=way-auditquote-test', '--output=' + str(unsigned))
@@ -93,7 +94,7 @@ try:
                 output = run / (mode + '-boot.log')
                 with output.open('wb') as boot_output:
                     result = subprocess.run([
-                        'sh', str(ROOT / 'tools/instance/boot.sh'), 'way-auditharden-secure-' + mode,
+                        'sh', str(ROOT / 'tools/instance/boot.sh'), 'way-auditquote-secure-' + mode,
                         str(disks[mode]), str(serial),
                         '-machine', 'smm=on', '-global', 'driver=cfi.pflash01,property=secure,value=on',
                         '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=' + str(SCRATCH / 'firmware/code.fd'),
@@ -115,6 +116,6 @@ try:
                 if socket.exists():
                     socket.unlink()
 finally:
-    state.unlink()
-    source_disk.unlink()
-    middle_disk.unlink()
+    state.unlink(missing_ok=True)
+    source_disk.unlink(missing_ok=True)
+    middle_disk.unlink(missing_ok=True)

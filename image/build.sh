@@ -19,6 +19,12 @@ flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
     WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config $WL/kernel/configs/way-sak.config" \
         sh tools/build-kernel.sh dev
 }
+if ! grep -qx 'CONFIG_WAY_SAK=y' "$WL_KERNEL_OUT/.config"; then
+    echo 'way-image: kernel lacks built-in secure attention' >&2; exit 1
+fi
+if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$WL_KERNEL_OUT/.config"; then
+    echo 'way-image: refusing test-only uinput driver' >&2; exit 1
+fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a test kernel' >&2; exit 1
 fi

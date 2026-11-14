@@ -32,9 +32,14 @@ for module in /lib/modules/*.ko; do
     fi
 done
 
-if [ -x /way/test.sh ]; then
-    /way/test.sh
+# A payload must bring a test.sh. It is run with sh, so a test cannot be
+# skipped, and the run still pass, because an executable bit was lost in a
+# checkout.
+if [ -f /way/test.sh ]; then
+    sh /way/test.sh
     echo "WAY-TEST exit=$?"
+elif [ -n "$(ls -A /way 2>/dev/null)" ]; then
+    echo "WAY-TEST exit=127"
 fi
 
 if grep -q 'way\.shell' /proc/cmdline; then

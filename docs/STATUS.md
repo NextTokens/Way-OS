@@ -11,7 +11,7 @@ Short and current. The plan is `PLAN.md`; this file says where the work stands.
 | W2 Memory | Waiting | Starts with a measurement that needs a second machine with shared-memory graphics |
 | W3 Small model in the kernel | Starting | Integer engine and the old scorers, tested on the host first |
 | W4 Loadable policy | Not started | |
-| W5 Instance and desktop | Starting | A distribution guest that boots this kernel |
+| W5 Instance and desktop | In progress | Instance works 2026-11-14: Ubuntu 26.04 user space boots on this kernel in about 4 s with no failed unit and runs a judged payload (`sh tools/instance/run-instance.sh tools/instance/payloads/gate`); a GNOME desktop disk boots to a session. Next: the services, the `ai` command, the Ask Bar and the consent prompt in it |
 | W6 Image | Not started | |
 
 ## Notes that are not yet anyone's task

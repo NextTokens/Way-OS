@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Outside judge: authenticated guest probes, then actual firmware refusals."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import struct
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'image/secureboot'))
+from disk import copy_in, copy_out
+from walk import Boot
+
+
+def replay(text):
+    encoded = text.split('WAY-EVENTLOG-BEGIN\n', 1)[1].split('WAY-EVENTLOG-END', 1)[0]
+    data = base64.b64decode(encoded)
+    # The first legacy record describes the algorithms in the Event2 records.
+    size = struct.unpack_from('<I', data, 28)[0]
+    spec = data[32:32+size]
+    assert spec.startswith(b'Spec ID Event03')
+    count = struct.unpack_from('<I', spec, 24)[0]
+    sizes = dict(struct.unpack_from('<HH', spec, 28+i*4) for i in range(count))
+    pcrs = {i: bytes(32) for i in range(24)}
+    events = []
+    offset = 32 + size
+    while offset < len(data):
+        pcr, kind, count = struct.unpack_from('<III', data, offset)
+        offset += 12
+        digests = {}
+        for _ in range(count):
+            alg = struct.unpack_from('<H', data, offset)[0]
+            offset += 2
+            length = sizes[alg]
+            digests[alg] = data[offset:offset+length]
+            offset += length
+        length = struct.unpack_from('<I', data, offset)[0]
+        offset += 4
+        event = data[offset:offset+length]
+        offset += length
+        assert pcr < 24 and offset <= len(data)
+        if kind != 3 and 0xb in digests:  # EV_NO_ACTION does not extend.
+            pcrs[pcr] = hashlib.sha256(pcrs[pcr] + digests[0xb]).digest()
+        events.append({'pcr': pcr, 'type': hex(kind),
+                       'description': event.decode('utf-8', errors='replace').replace('\0', '')[:240]})
+    actual = {int(i): bytes.fromhex(v) for i, v in re.findall(r'^WAY-PCR (\d+) ([a-f0-9]{64})$', text, re.M)}
+    assert len(actual) == 16
+    verified = []
+    for pcr in (0, 2, 4, 7, 8, 9, 11, 12):
+        assert pcrs[pcr] == actual[pcr], f'event log does not reproduce PCR {pcr}'
+        verified.append(pcr)
+    for pcr in (0, 4, 7, 11, 13):
+        assert actual[pcr] != bytes(32), f'PCR {pcr} was not measured/anchored'
+    assert not any(e['pcr'] == 13 and e['type'] != '0x3' for e in events), 'boot chain conflicts with audit PCR'
+    return {'replayed_pcrs': verified, 'pcrs': {str(k): v.hex() for k, v in actual.items()}, 'events': events}
+
+
+def run():
+    scratch = ROOT / 'local/tmp/way-secureboot'
+    medium = ROOT / 'local/build/way-secureboot/way-test.qcow2'
+    run = scratch / ('r-' + secrets.token_hex(4))
+    run.mkdir()
+    print(f'way-secureboot refusal evidence: {run}', flush=True)
+    raw = run / 'disk.raw'
+    subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(medium), str(raw)], check=True)
+    product = run / 'product.efi'
+    copy_out(raw, '/EFI/Linux/way.efi', product)
+    results = {}
+
+    def disk_with(uki, name):
+        copy_in(raw, uki, '/EFI/Linux/way.efi')
+        target = run / (name + '.qcow2')
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(target)], check=True)
+        return target
+
+    disk = disk_with(scratch / 'probes/signed.efi', 'probes')
+    boot = Boot(disk, run / 'probe')
+    try:
+        boot.wait(r'WAY-DONE', timeout=180)
+        assert boot.process.wait(timeout=30) == 0
+        text = boot.text()
+        assert 'WAY-TEST exit=0' in text and 'FAILED' not in text
+        assert 'WAY-STORE PASS all cases' in text
+        assert 'VERIFIED' in text and 'UNANCHORED' not in text
+        assert 'SecureBoot=1 lockdown=none [integrity] confidentiality' in text
+        results['measurements'] = replay(text)
+        results['probes'] = 'PASS'
+        print('signed probe: module refusals, full store suite, TPM audit, PCR replay PASS', flush=True)
+    finally:
+        boot.close()
+
+    # Mutate inside the authenticated PE sections without damaging its layout.
+    data = product.read_bytes()
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    count = struct.unpack_from('<H', data, pe+6)[0]
+    opt = struct.unpack_from('<H', data, pe+20)[0]
+    sections = {}
+    for i in range(count):
+        section = pe + 24 + opt + 40*i
+        name = data[section:section+8].rstrip(b'\0').decode()
+        length, start = struct.unpack_from('<II', data, section+16)
+        sections[name] = (start, length)
+    cases = []
+    for section, name in [('.linux', 'altered-kernel'), ('.initrd', 'altered-initrd'), ('.cmdline', 'altered-cmdline')]:
+        changed = bytearray(data)
+        start, length = sections[section]
+        changed[start + min(512, length//2)] ^= 1
+        target = run / (name + '.efi')
+        target.write_bytes(changed)
+        cases.append((name, target))
+    rogue = run / 'wrong-key.efi'
+    subprocess.run(['sbsign', '--key', str(scratch/'keys/rogue.key'), '--cert', str(scratch/'keys/rogue.crt'),
+                    '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
+    cases += [('wrong-key', rogue), ('unsigned', scratch/'uki.unsigned.efi')]
+    for name, uki in cases:
+        disk = disk_with(uki, name)
+        boot = Boot(disk, run / name)
+        try:
+            boot.wait(r'(?i)(bad shim signature|security violation|verification failed|prohibited by secure boot policy)', timeout=60)
+            time.sleep(2)
+            assert not re.search(r'WAY-BOOT|Linux version|Choose a password|Way setup complete', boot.text())
+            results[name] = 'REFUSED'
+            boot.shot('refused')
+            print(name + ': explicit bootloader refusal PASS', flush=True)
+        finally:
+            boot.close()
+    raw.unlink()
+    (run/'verdict.json').write_text(json.dumps({'verdict':'PASS', **results}, indent=2)+'\n')
+    print('way-secureboot refusal judge: PASS', flush=True)
+
+
+if __name__ == '__main__':
+    run()

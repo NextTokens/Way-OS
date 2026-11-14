@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export TMPDIR=$WL/local/tmp/way-secureboot PYTHONDONTWRITEBYTECODE=1
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-secureboot}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
+mkdir -p "$TMPDIR/probes"
+# Preserve the store suite's assertions, but relocate all generated material.
+sed -e 's|WL=$(cd "$(dirname "$0")/../.." && pwd)|WL="'"$WL"'"|' \
+    -e 's|local/tmp/way-store|local/tmp/way-secureboot/store|g' \
+    tests/way-store/build.sh > "$TMPDIR/probes/store-build.sh"
+sh "$TMPDIR/probes/store-build.sh" > "$TMPDIR/probes/store-build.log" 2>&1
+payload=$TMPDIR/store/payload
+mv "$payload/test.sh" "$payload/store-test.sh"
+cp tests/way-secureboot/test.sh "$payload/test.sh"
+cc -static -O2 -Wall -Wextra -Werror -I tests/way-audit/verify \
+    tests/way-secureboot/probe.c tests/way-audit/verify/wa_tpm.c -o "$payload/probe"
+cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$TMPDIR/store/include" \
+    tests/way-audit/verify/*.c -o "$payload/way-audit-verify"
+cp "$WL_KERNEL_OUT/samples/rust/rust_minimal.ko" "$payload/trusted.ko"
+python3 - "$payload" <<'PY'
+from pathlib import Path
+import struct, sys
+p = Path(sys.argv[1])
+data = (p / 'trusted.ko').read_bytes()
+marker = b'~Module signature appended~\n'
+assert data.endswith(marker)
+length = struct.unpack('>I', data[-len(marker)-4:-len(marker)])[0]
+data = data[:-len(marker)-12-length]
+assert data.startswith(b'\x7fELF')
+for name in ('unsigned', 'rogue'):
+    (p / (name + '.ko')).write_bytes(data)
+PY
+"$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/rogue.key" "$TMPDIR/keys/rogue.crt" "$payload/rogue.ko"
+WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh way-secureboot-probes
+TOOLS=$TMPDIR/tools
+if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
+    (cd "$TOOLS/debs" && apt-get download systemd-ukify systemd-boot-efi)
+    for deb in "$TOOLS"/debs/*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
+fi
+export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages
+python3 "$TOOLS/usr/lib/systemd/ukify" build \
+    --stub="$TOOLS/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
+    --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
+    --initrd="$WL/local/build/initramfs-way-secureboot-probes.cpio.gz" \
+    --cmdline='console=ttyS0,115200 panic=-1' --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
+    --os-release='ID=way-probe' --output="$TMPDIR/probes/unsigned.efi"
+sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
+    --output "$TMPDIR/probes/signed.efi" "$TMPDIR/probes/unsigned.efi"
+echo 'way-secureboot: signed test-only UKI ready'

@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Supply private virtual firmware/TPM devices to the bounded instance runner.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export TMPDIR=$WL/local/tmp/way-secureboot
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+[ $# -ge 3 ] || exit 2
+name=$1 disk=$2 log=$3
+shift 3
+run=$(dirname "$log")
+case "$(realpath "$run")/" in "$TMPDIR"/*/) ;; *) echo 'private unit run directory required' >&2; exit 2 ;; esac
+[ ! -e "$run/tpm" ] && [ ! -e "$run/vars.fd" ] || { echo 'use a fresh VM run directory' >&2; exit 2; }
+mkdir "$run/tpm"
+"$TMPDIR/tools/swtpm" socket --tpm2 --tpmstate "dir=$run/tpm" \
+    --ctrl "type=unixio,path=$run/tpm.sock" --flags not-need-init \
+    --seccomp action=none > "$run/tpm.log" 2>&1 &
+tpm_pid=$!
+trap 'kill "$tpm_pid" 2>/dev/null || :; wait "$tpm_pid" 2>/dev/null || :' EXIT HUP INT TERM
+n=0
+while [ ! -S "$run/tpm.sock" ]; do
+    kill -0 "$tpm_pid" || { cat "$run/tpm.log"; exit 1; }
+    n=$((n + 1)); [ "$n" -lt 100 ] || exit 1
+    sleep .05
+done
+case "${WAY_SECUREBOOT_MODE:-secure}" in
+secure) cp "$TMPDIR/firmware/enrolled.fd" "$run/vars.fd" ;;
+uefi) cp "$TMPDIR/firmware/blank.fd" "$run/vars.fd" ;;
+bios) ;;
+*) echo 'mode must be secure, uefi or bios' >&2; exit 2 ;;
+esac
+if [ "${WAY_SECUREBOOT_MODE:-secure}" != bios ]; then
+    set -- -machine smm=on -global driver=cfi.pflash01,property=secure,value=on \
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$TMPDIR/firmware/code.fd" \
+        -drive "if=pflash,format=raw,unit=1,file=$run/vars.fd" "$@"
+fi
+WL_INSTANCE_DISK_BOOT=1 sh tools/instance/boot.sh "$name" "$disk" "$log" \
+    -chardev "socket,id=waytpm,path=$run/tpm.sock" -tpmdev emulator,id=waytpm,chardev=waytpm \
+    -device tpm-tis,tpmdev=waytpm "$@"

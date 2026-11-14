@@ -10,7 +10,7 @@ ifneq ($(HOME),/)
 REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
 endif
 endif
-override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux
+override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux -ffile-prefix-map=$(abspath $(OUT))=/build/w1
 KFLAGS = -std=gnu11 -Wall -Wextra -Werror -static $(CFLAGS) $(REPRO_CFLAGS) -DWAY_KERNEL -I$(OUT)/include
 COMMON = compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c \
          compat/way_audit_kernel.c compat/way_ticket_kernel.c compat/sha256.c

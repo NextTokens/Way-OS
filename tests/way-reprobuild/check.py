@@ -284,9 +284,12 @@ def compressed_image_files(image, scratch):
 
 
 def scan_journal(path, label, patterns, work, failures):
+    tool = ROOT / 'local/toolroot/usr/bin/journalctl'
+    if not tool.is_file():
+        raise RuntimeError('missing journalctl in tool root; run tools/fetch-toolroot.sh')
     export = work / 'journal.export'
     with export.open('wb') as stream:
-        subprocess.run(['journalctl', f'--file={path}', '--output=export',
+        subprocess.run([str(tool), f'--file={path}', '--output=export',
                         '--no-pager'], stdout=stream, stderr=subprocess.PIPE, check=True)
     for found, offset in sorted(hits(file_chunks(export), patterns).items()):
         failures.append(f'{label}: {found} at exported byte {offset}')

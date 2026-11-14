@@ -18,6 +18,8 @@ if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
 fi
 repro_cflags="$repro_cflags -ffile-prefix-map=$WL=/waylinux"
 repro_rustflags="$repro_rustflags --remap-path-prefix=$WL=/waylinux"
+repro_cflags="$repro_cflags -ffile-prefix-map=$OUT=/build/image"
+repro_rustflags="$repro_rustflags --remap-path-prefix=$OUT=/build/image"
 mkdir -p "$TMPDIR" "$OUT"
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }

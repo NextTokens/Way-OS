@@ -11,9 +11,9 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/run/way-prompt
-# The observed listener peak was 6.2 MiB. Allow 32 MiB for the helper and
-# short-lived logind commands; awk replaces the threaded sort/tail pipeline.
-MemoryMax=32M
+# Guest cgroup peaks across attention paths: 7 tasks and 3,620,864 bytes.
+# Keep 9 task slots and over 12 MiB of memory headroom for command bursts.
+MemoryMax=16M
 TasksMax=16
 [Install]
 WantedBy=multi-user.target

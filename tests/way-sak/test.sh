@@ -30,9 +30,9 @@ runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
-# Each run uses a fresh, readable-by-root-only phrase. M and O have distinct
-# silhouettes at both trusted-screen font sizes.
-glyphs=$(od -An -tx1 -N10 /dev/urandom | tr -d ' \n' | tr '0123456789abcdef' 'MOMOMOMOMOMOMOMO')
+# Each run uses a fresh, readable-by-root-only phrase. Both glyphs must be
+# present so the same-width swapped-glyph negative always exists.
+glyphs=MO$(od -An -tx1 -N9 /dev/urandom | tr -d ' \n' | tr '0123456789abcdef' 'MOMOMOMOMOMOMOMO')
 printf 'SAK-%s\n' "$glyphs" > /etc/way-prompt/indicator
 cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
 systemctl stop gdm3
@@ -71,7 +71,7 @@ wait_kiosk() {
 wait_close() {
     n=0
     until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
-        n=$((n+1)); [ "$n" -lt 200 ] || fail 'trusted screen did not close'; sleep .05
+        n=$((n+1)); [ "$n" -lt 500 ] || fail 'trusted screen did not close'; sleep .05
     done
 }
 before=$(sequence)
@@ -100,6 +100,11 @@ until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; 
 done
 echo 'WAY-SAK STEP no-card-visible'
 wait_close
+cgroup=/sys/fs/cgroup/system.slice/way-sak.service
+[ -r "$cgroup/pids.peak" ] && [ -r "$cgroup/memory.peak" ] || fail 'SAK cgroup peak counters missing'
+printf 'tasks=%s memory_bytes=%s\n' "$(cat "$cgroup/pids.peak")" "$(cat "$cgroup/memory.peak")" \
+    > "$WAY_RESULTS/sak-resource-peak"
+echo "WAY-SAK RESOURCE $(cat "$WAY_RESULTS/sak-resource-peak")"
 journalctl --sync
 # The later hardware gesture is a positive listener-side barrier for both
 # completed synthetic injections. Only that gesture may advance the sequence.
@@ -111,6 +116,13 @@ printf 'stale-prompt-session\n' > /run/way-prompt/session
 echo 'WAY-SAK STEP trigger-stale'
 wait_kiosk
 [ -f /run/way-prompt/attention-error ] || fail 'stale state did not select trusted error'
+n=0
+until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'stale screen did not freeze desktop'; sleep .03
+done
+# Force the listener cgroup below its live task count after the freeze. Its
+# cleanup cannot fork thaw; the kiosk's independent stop hook must restore it.
+systemctl set-property --runtime way-sak.service TasksMax=2
 echo 'WAY-SAK STEP stale-visible'
 wait_close
 n=0
@@ -118,6 +130,9 @@ until [ ! -e /run/way-prompt/session ] && [ ! -e /run/way-prompt/attention-error
     n=$((n+1)); [ "$n" -lt 60 ] || fail 'stale state was not cleared'; sleep .05
 done
 [ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored after stale state'
+[ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] || fail 'limit left desktop frozen'
+systemctl set-property --runtime way-sak.service TasksMax=16
+echo 'WAY-SAK LIMIT listener restored desktop after fork refusal'
 echo 'WAY-SAK STEP stale-restored'
 cp /etc/way-prompt/desktop /run/way-prompt/desktop.saved
 printf 'inactive-desktop 1000\n' > /etc/way-prompt/desktop
@@ -139,6 +154,36 @@ if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/outcome.log" || fail 'denial result'
 journalctl --sync
 [ "$(sequence)" -eq "$((before + 4))" ] || fail 'unexpected secure attention event count'
+# A pending card must be denied when the presenter cannot fork its next
+# session check. Disable its normal stop action so only the separate kiosk
+# cgroup's bounded stop hook can thaw and reactivate the desktop.
+mkdir -p /run/systemd/system/way-prompt.service.d
+printf '[Service]\nExecStopPost=\nExecStopPost=/bin/false\n' \
+    > /run/systemd/system/way-prompt.service.d/limit-test.conf
+systemctl daemon-reload
+shown_before=$(grep -c 'shown task=' /run/way-prompt/presenter.log)
+/usr/lib/way-w1/way-agent-run way-sak-task-limit /usr/lib/way-w1/wayagent-cli ask \
+    --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/task-limit.log" 2>&1 &
+request=$!
+n=0
+until [ "$(grep -c 'shown task=' /run/way-prompt/presenter.log)" -gt "$shown_before" ] &&
+    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'limit test card did not become active'; sleep .05
+done
+systemctl set-property --runtime way-prompt.service TasksMax=1
+if wait "$request"; then fail 'task-limited presenter approved card'; fi
+grep -q 'outcome status=-11' "$WAY_RESULTS/task-limit.log" || fail 'task-limited card was not denied'
+n=0
+until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+    [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do
+    n=$((n+1)); [ "$n" -lt 800 ] || fail 'kiosk stop hook did not restore desktop'; sleep .05
+done
+systemctl set-property --runtime way-prompt.service TasksMax=32
+rm -f /run/systemd/system/way-prompt.service.d/limit-test.conf
+systemctl daemon-reload
+systemctl reset-failed way-prompt.service || :
+systemctl start way-prompt.service
+echo 'WAY-SAK LIMIT card denied and desktop restored'
 cp /usr/lib/way-prompt/session-control /run/way-sak-control.real
 mkdir -p /run/way-sak-fail-bin
 cat > /run/way-sak-fail-bin/busctl <<'STUB'
@@ -162,5 +207,8 @@ fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/bus-failure.log" || fail 'failed logind activation did not deny card'
 [ "$(wc -l < /run/way-sak-failed-activations)" -ge 3 ] || fail 'failed logind activation was not retried'
 grep -q 'prompt session failed to start' /run/way-prompt/presenter.log || fail 'presenter did not see activation failure'
+printf 'tasks=%s memory_bytes=%s\n' "$(cat "$cgroup/pids.peak")" "$(cat "$cgroup/memory.peak")" \
+    > "$WAY_RESULTS/sak-resource-peak-final"
+echo "WAY-SAK RESOURCE final $(cat "$WAY_RESULTS/sak-resource-peak-final")"
 echo 'WAY-SAK STEP done'
 echo 'WAY-SAK PASS physical input, synthetic rejection, trusted screens and bus failure denial'

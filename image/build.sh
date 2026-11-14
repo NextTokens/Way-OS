@@ -89,6 +89,7 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/includ
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     desktop/prompt/attention.rs -o "$PAYLOAD/bin/way-sak-listener"
 cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
+    desktop/prompt/restore-session \
     desktop/prompt/way-prompt-kiosk.service desktop/prompt/way-sak-kiosk.service \
     desktop/prompt/way-sak.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \

@@ -7,8 +7,8 @@ set -eu
 useradd --system --uid 61200 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin way-prompt
 groupadd --system way-prompt-desktop
 mkdir -p /etc/way-prompt /usr/lib/way-prompt /etc/dbus-1/system.d
-cp prompt/card.js prompt/no-card.js prompt/session-control bin/way-prompt bin/way-prompt-failure bin/way-sak-listener /usr/lib/way-prompt/
-chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/way-prompt*
+cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-session bin/way-prompt bin/way-prompt-failure bin/way-sak-listener /usr/lib/way-prompt/
+chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
 cp prompt/way-prompt-kiosk.service /etc/systemd/system/
 cp prompt/way-sak-kiosk.service prompt/way-sak.service /etc/systemd/system/
 mkdir -p /etc/systemd/system/way-prompt-kiosk.service.d

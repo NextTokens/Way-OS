@@ -42,10 +42,20 @@ destination, including the greeter. It freezes the user's slice when the
 nominated desktop is active, and thaws and restores the prior session on exit.
 A single `awk` process selects the highest numeric logind kiosk session ID;
 the trusted switch path no longer starts the threaded `sort -V | tail` tools.
-`way-sak.service` allows 16 tasks and 32 MiB. The observed listener peak was
-6.2 MiB; 32 MiB leaves over 25 MiB for the helper and short-lived logind
-commands. The guest test stubs `busctl` to fail once and then succeed, and to
-fail on every attempt; the latter must deny the pending card.
+The guest measured `way-sak.service`'s cgroup `pids.peak=7` and
+`memory.peak=3,620,864` bytes across its attention paths, including the
+helper's `loginctl`, `awk` and `busctl` children. `TasksMax=16` leaves nine
+task slots; `MemoryMax=16M` leaves over 12 MiB above that peak. The guest
+test stubs `busctl` to fail once and then succeed, and to fail on every
+attempt; the latter must deny the pending card. Equal numeric session IDs
+with different prefixes use a lexical tie-break, independent of list order.
+Both kiosks have an independent root `ExecStopPost` restore helper outside
+the listener and presenter's task-limited cgroups. A 12-second SAK or
+30-second card kiosk runtime limit stops a stranded kiosk; its stop hook
+thaws the nominated desktop and reactivates its checked seat session from
+root-owned state. The guest lowers the listener's task limit after a freeze
+and the presenter's limit while a card is active: it requires a denied card,
+an unfrozen desktop and its original active session.
 A stale card-session record is cleared and shown as a trusted error. The pending-card
 path keeps the original prompt's nomination, 600 ms delay, verb noun and
 explicit click rules. No requester-supplied session identifier or phrase is

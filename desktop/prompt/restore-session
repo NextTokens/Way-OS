@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Kiosk stop hook: restore from its own cgroup if the listener/presenter cannot fork.
+set -eu
+[ "$(id -u)" = 0 ] || exit 2
+state=/run/way-prompt
+case "${1:-}" in
+card) file=$state/return; thaw_uid= ;;
+attention) file=$state/attention-return ;;
+*) exit 2 ;;
+esac
+[ -r "$file" ] || exit 0
+if [ "$1" = card ]; then
+    read -r session uid < "$file" || exit 1
+    thaw_uid=$uid
+else
+    read -r session uid thaw_uid < "$file" || exit 1
+fi
+case "$uid" in ''|*[!0-9]*) exit 1 ;; esac
+case "$thaw_uid" in ''|*[!0-9]*) [ -z "$thaw_uid" ] || exit 1 ;; esac
+if [ -n "$thaw_uid" ]; then
+    n=0
+    until [ "$(systemctl show "user-$thaw_uid.slice" -p FreezerState --value)" = running ] ||
+        systemctl thaw "user-$thaw_uid.slice"; do
+        n=$((n + 1)); [ "$n" -lt 10 ] || exit 1
+        sleep .1
+    done
+fi
+if [ -n "$session" ] &&
+    [ "$(loginctl show-session "$session" -p User --value 2>/dev/null)" = "$uid" ] &&
+    [ "$(loginctl show-session "$session" -p Seat --value 2>/dev/null)" = seat0 ]; then
+    n=0
+    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] ||
+        busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 \
+            org.freedesktop.login1.Manager ActivateSession s "$session" >/dev/null; do
+        n=$((n + 1)); [ "$n" -lt 3 ] || exit 1
+        sleep .1
+    done
+fi
+if [ "$1" = card ]; then
+    rm -f "$state/session" "$file"
+else
+    rm -f "$state/attention-error" "$file"
+fi

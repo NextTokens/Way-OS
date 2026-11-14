@@ -116,6 +116,7 @@ for name in ('02-no-card', '04-stale', '06-inactive'):
     print(f'way-sak glyphs {name}: expected={expected:.3f} altered={altered:.3f} '
           f'margin={expected - altered:.3f}')
     assert ImageChops.difference(images['01-desktop'], images[name]).getbbox()
+assert 'M' in phrase[4:] and 'O' in phrase[4:], 'test phrase must contain both glyphs'
 first_m, first_o = phrase.index('M', 4), phrase.index('O', 4)
 wrong = list(phrase)
 wrong[first_m], wrong[first_o] = wrong[first_o], wrong[first_m]

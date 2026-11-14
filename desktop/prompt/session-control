@@ -22,7 +22,8 @@ prompt_session() {
             number = $1
             sub(/^[^0-9]*/, "", number)
             if (number !~ /^[0-9]+$/) next
-            if (!found || number + 0 > newest + 0) {
+            if (!found || number + 0 > newest + 0 ||
+                (number + 0 == newest + 0 && ("" $1) > ("" session))) {
                 newest = number
                 session = $1
                 found = 1
@@ -107,6 +108,11 @@ attention)
         [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
         freeze_uid=$uid
     fi
+    if [ -n "$return_session" ]; then
+        return_uid=$(loginctl show-session "$return_session" -p User --value)
+        case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
+        printf '%s %s %s\n' "$return_session" "$return_uid" "$freeze_uid" > "$state/attention-return"
+    fi
     rm -f "$state/attention-error"
     if [ "$stale" = 1 ]; then
         printf 'Consent card unavailable\n' > "$state/attention-error"
@@ -119,7 +125,9 @@ attention)
             [ "$(loginctl show-session "$return_session" -p Seat --value 2>/dev/null)" = seat0 ]; then
             activate "$return_session" || :
         fi
-        systemctl stop way-sak-kiosk.service || :
+        if systemctl stop way-sak-kiosk.service; then
+            rm -f "$state/attention-return"
+        fi
         rm -f "$state/attention-error"
     }
     trap attention_cleanup EXIT

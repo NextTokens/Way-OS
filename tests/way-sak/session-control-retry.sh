@@ -8,7 +8,7 @@ mkdir -p "$mock/bin"
 cat > "$mock/bin/loginctl" <<'EOF'
 #!/bin/sh
 if [ "$1" = list-sessions ]; then
-    printf 'c9 61200 way-prompt seat0\nc11 61200 way-prompt seat0\nc10 61200 way-prompt seat0\n'
+    printf 'c9 61200 way-prompt seat0\n11 61200 way-prompt seat0\nc11 61200 way-prompt seat0\nc10 61200 way-prompt seat0\n'
     exit 0
 fi
 [ "$1" = show-session ] || exit 1

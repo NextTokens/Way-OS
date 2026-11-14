@@ -93,6 +93,8 @@ struct way_peer {           /* 32 bytes */
 `pidfd` is a process descriptor: from `SO_PEERPIDFD` on a connected socket, `pidfd_open(2)` or
 `clone3(2)`. The answer is the principal of that process (its thread-group leader's own
 credentials) **at the time of the call**, with `acts_for` in the caller's user namespace.
+A process has one minted principal (minting needs a single thread and later threads inherit);
+only `rights` can differ between its threads, and the leader's are reported.
 
 Errors: `EBADF` not an open descriptor or not a process descriptor; `ESRCH` the process is
 gone; `EINVAL` `reserved` not 0; `EFAULT`; `ENOTTY` any other request. Nothing is written on
@@ -191,3 +193,5 @@ scheduling or limits, and whatever the caller held before minting.
 - `tests/way-lsm/`: guest tests, from outside. `sh tests/way-lsm/run.sh normal`.
 - `security/way/way_test.c`: KUnit suite `way` for the rules, built only by
   `kernel/configs/way-lsm-test.config`. `sh tests/way-lsm/run.sh kunit`.
+- `sh tests/way-lsm/run.sh off` boots the normal image without `way` in the LSM list and
+  checks that the module is then absent.

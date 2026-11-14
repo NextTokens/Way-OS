@@ -6,6 +6,8 @@
 #   normal  the image that ships: it must carry no KUnit suite
 #   kunit   the test build: its KUnit suite must have passed at boot
 # Both then run the guest program, which judges the module from outside.
+#   off     the normal image booted with an lsm= list that leaves "way" out:
+#           the module must be absent, not half there
 
 cd /way || exit 1
 mode=$(cat mode 2>/dev/null)
@@ -42,6 +44,18 @@ kunit)
 			echo "WAY-LSMTEST ok kunit_suite"
 		fi
 	fi
+	;;
+off)
+	if grep -q -E '(^|,)way(,|$)' /sys/kernel/security/lsm; then
+		failed "off: way is in the LSM list; boot with lsm= and without it"
+	elif [ -e /dev/way ]; then
+		failed "off: /dev/way exists although the module is off"
+	elif ./way_guest --show >/dev/null; then
+		failed "off: a principal can be read although the module is off"
+	else
+		echo "WAY-LSMTEST ok module_off_is_absent"
+	fi
+	exit $status
 	;;
 *)
 	failed "payload: unknown mode '$mode'"

@@ -23,7 +23,7 @@ void test_fail(const char *file, int line, const char *fmt, ...)
 #define EXPECT(cond)							\
 	do {								\
 		if (!(cond))						\
-			test_fail(__FILE__, __LINE__, "%s", #cond);	\
+			test_fail(__FILE_NAME__, __LINE__, "%s", #cond);	\
 	} while (0)
 
 /* The call must succeed (return 0 or more). */
@@ -31,7 +31,7 @@ void test_fail(const char *file, int line, const char *fmt, ...)
 	do {								\
 		long r_ = (call);					\
 		if (r_ < 0)						\
-			test_fail(__FILE__, __LINE__, "%s: %s", #call,	\
+			test_fail(__FILE_NAME__, __LINE__, "%s: %s", #call,	\
 				  strerror(errno));			\
 	} while (0)
 
@@ -42,7 +42,7 @@ void test_fail(const char *file, int line, const char *fmt, ...)
 		errno = 0;						\
 		r_ = (call);						\
 		if (r_ != -1 || errno != (want))			\
-			test_fail(__FILE__, __LINE__,			\
+			test_fail(__FILE_NAME__, __LINE__,			\
 				  "%s: returned %ld (%s), wanted %s",	\
 				  #call, r_, strerror(errno), #want);	\
 	} while (0)

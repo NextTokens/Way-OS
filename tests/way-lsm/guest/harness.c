@@ -31,7 +31,7 @@ static pid_t spawn_common(child_fn fn, void *arg, int agent, __u64 keep)
 	pid_t pid = fork();
 
 	if (pid < 0) {
-		test_fail(__FILE__, __LINE__, "fork: %s", strerror(errno));
+		test_fail(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
 		return -1;
 	}
 	if (pid)
@@ -64,11 +64,11 @@ void reap(pid_t pid)
 	if (pid < 0)
 		return;
 	if (waitpid(pid, &status, 0) != pid) {
-		test_fail(__FILE__, __LINE__, "waitpid: %s", strerror(errno));
+		test_fail(__FILE_NAME__, __LINE__, "waitpid: %s", strerror(errno));
 		return;
 	}
 	if (WIFSIGNALED(status))
-		test_fail(__FILE__, __LINE__, "child killed by signal %d",
+		test_fail(__FILE_NAME__, __LINE__, "child killed by signal %d",
 			  WTERMSIG(status));
 	else if (WEXITSTATUS(status))
 		test_failed = 1;
@@ -121,7 +121,7 @@ void idler_start(struct idler *idler, int agent, __u64 keep)
 	idler->pid = -1;
 	idler->sig_fd = -1;
 	if (pipe(ready) < 0 || pipe(sig) < 0) {
-		test_fail(__FILE__, __LINE__, "pipe: %s", strerror(errno));
+		test_fail(__FILE_NAME__, __LINE__, "pipe: %s", strerror(errno));
 		return;
 	}
 	setup.ready_fd = ready[1];

@@ -33,8 +33,15 @@ WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config $PWD/kernel/configs/way-
 WL_KERNEL_SRC=$PWD/.worktrees/way-lsm sh tests/way-lsm/run.sh kunit
 ```
 
-`run.sh` packs an initramfs named `way-lsm` (or `way-lsm-test`), so it does not replace the
-development guest's `initramfs-dev`.
+A third mode boots the normal image with an `lsm=` list that leaves `way` out and checks that
+the module is then absent (not listed, no `/dev/way`, no principal to read):
+
+```sh
+WL_KERNEL_SRC=$PWD/.worktrees/way-lsm sh tests/way-lsm/run.sh off
+```
+
+`run.sh` packs an initramfs named after the mode (`way-lsm`, `way-lsm-test`, `way-lsm-off`),
+so it does not replace the development guest's `initramfs-dev`.
 
 ## What is here
 
@@ -42,7 +49,7 @@ development guest's `initramfs-dev`.
 |---|---|
 | `build.sh` | Host: compiles the program against this fork's `linux/way.h` and `linux/lsm.h`, and gathers the payload |
 | `run.sh` | Host: payload, initramfs, guest |
-| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit suite. `kunit`: the suite `way` must have passed at boot. Then the program |
+| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit suite. `kunit`: the suite `way` must have passed at boot. Both then run the program. `off`: the module must be absent |
 | `modprobe-log.sh` | Guest: stands in for the module loader during one test and records what the kernel asked for |
 | `guest/way_sys.h` | The interface as a program uses it |
 | `guest/harness.[ch]` | Expectations, children that are or are not agents |

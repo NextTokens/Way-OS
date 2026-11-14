@@ -82,7 +82,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     printf 'kernel_commit=%s\n' "$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)"
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
-    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config bin/* ask/bin/*)
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config bin/* ask/bin/* guest/* prompt/* test.sh)
 } > "$PAYLOAD/manifest"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$

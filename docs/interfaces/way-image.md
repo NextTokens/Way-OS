@@ -67,7 +67,8 @@ WL_VM_MEMORY=3072 WL_VM_SECONDS=900 sh tools/instance/boot.sh way-image-console 
 ```
 
 `WL_INSTANCE_DISK_BOOT=1` is an additive instance-runner option. It omits
-`-kernel`, `-append` and the external modules disk. Existing instance behavior
+`-kernel`, `-append` and the external modules disk, and honors guest flushes with
+QEMU's writeback cache mode. Existing instance behavior
 is unchanged by default. QMP and VNC remain private UNIX sockets beside the
 serial log. These commands never boot or install onto a host disk.
 
@@ -215,6 +216,27 @@ The test prints `way-image outside judge: PASS` only after the enabled,
 returning and disabled boots all pass. Logs, commands, screenshots and the
 machine-readable verdict are kept under its printed `local/tmp/way-image/walk-*`
 directory. Screenshots show actual guest pixels, not generated illustrations.
+
+All 17 restated rows passed in the complete walk, including the isolated
+presenter's actual seat transition and `frozen=yes` observation. The enabled,
+returning and disabled runs together took about 70 s. The returning run reported
+two intact linked audit boots; the disabled run rejected both `ai` and a direct
+broker-protocol request, and the gate reported status -14 without a restart.
+The precise final image hash and path-neutral evidence are retained under
+[`tests/way-image/evidence/`](../../tests/way-image/evidence/).
+
+Required existing guest suites passed on the same kernel branch/build: LSM
+19/19, audit notpm 16/16 (correctly UNANCHORED), and consent 8/8. The unchanged
+broker suite passed all 53 checks in plain and ASan/UBSan builds, with private
+build and scratch directories. The guest image itself verifies a TPM-anchored
+chain and the cross-boot journal; the notpm regression does not claim anchoring.
+
+Development runs found and fixed a busy transient modules mount, the minimal
+desktop's missing terminal package, seatless-console polkit authorization and
+the launcher's dependency on a now-private device for self inspection. Judge
+fixes handled split terminal OSC metadata, the actual power-dialog position and
+the gate's immediate-refusal reply. These are resolved; their failed logs remain
+in scratch. None was turned into a skipped acceptance check.
 
 ## Measurements and limits
 

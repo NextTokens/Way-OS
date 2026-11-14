@@ -64,7 +64,10 @@ if [ "${WL_INSTANCE_UNMASK:-0}" != 1 ]; then
 fi
 
 # The instance disk is first; other disks are found by label, not by order.
-set -- -drive "file=$DISK,if=virtio,format=qcow2,cache=unsafe,discard=unmap" "$@"
+CACHE=unsafe
+# Installed images and their persistent audit journals need guest flushes honored.
+[ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] || CACHE=writeback
+set -- -drive "file=$DISK,if=virtio,format=qcow2,cache=$CACHE,discard=unmap" "$@"
 if [ "${WL_INSTANCE_DISK_BOOT:-0}" != 1 ] && [ -f "$MODULES" ]; then
     set -- "$@" -drive "file=$MODULES,if=virtio,format=raw,readonly=on"
     APPEND="$APPEND way.modules"

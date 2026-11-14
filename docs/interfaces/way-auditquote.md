@@ -26,13 +26,18 @@ boots from claiming quotes within one TPM reset. It is stable within a boot and
 increases between boots with the same key. Secure Boot selects boot-chain
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. A quoted Secure Boot verdict
 requires an independently enrolled `--boot-pcr-sha256` pin of those values in index order.
-The pin applies to every quoted boot. On a live Secure Boot machine, earlier
-non-Secure-Boot boots therefore lose the quoted verdict. A runtime boot-chain PCR
-change leaves subsequent checkpoints unquoted and weakens the boot; an older
-archive containing both signed values is reported as weak, not corrupt.
+The pin is evaluated for each quoted boot. A mismatch weakens that boot rather
+than rejecting the whole archive; strict `--require-quoted` still refuses it.
+On a live Secure Boot machine, earlier non-Secure-Boot boots lose the quoted
+verdict. A runtime boot-chain PCR change leaves subsequent checkpoints unquoted
+and weakens the boot. The collector does not write a second signed digest, so
+`boot_pcr_moved=true` appears only when verifying an older or crafted archive
+that contains both signed values; that archive is weak, not corrupt.
 The firmware event log remains a separate verification input. A quote does not prove that
 PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-auditlog.md`.
 `--require-quoted` rejects archives whose KEY, PCRS or QUOTE coverage has been removed.
+A crash after PCRS and before QUOTE leaves that checkpoint unquoted; the next
+frame remains loadable and the collector can resume without rewriting the journal.
 
 `tests/way-auditquote/run.sh` runs three separate two-boot private disk walks. Its TPM emulator state
 is persisted on that disk, unlike `tests/way-auditlog/run.sh`, which starts a fresh emulator
@@ -43,21 +48,36 @@ the collector, and the shipped verifier must reject each one. The second boot al
 TPM endorsement seed, disables endorsement CreatePrimary, and extends PCR 13 outside the kernel;
 each leaves unquoted checkpoints and a shutdown record. The test issues TPM2_Shutdown(CLEAR)
 before preserving the first disk so the emulated TPM reset count advances on the next boot.
-In this in-guest swtpm setup, a normal guest poweroff that stops swtpm without
-TPM2_Shutdown(CLEAR) left `resetCount` at 1 on the next boot; the collector saved
+In this in-guest swtpm setup, the harness stops swtpm with SIGTERM before the
+guest kernel can send TPM2_Shutdown(CLEAR). A normal guest poweroff without an
+explicit TPM2_Shutdown(CLEAR) left `resetCount` at 1 on the next boot; the collector saved
 unquoted checkpoints and the strict quoted policy refused that boot. Killing the
 emulator process abruptly before guest poweroff advanced it from 1 to 2 on the
 next boot. These behaviors depend on emulator startup and shutdown wiring; a
 deployment must check its TPM reset behavior. The test's clean two-boot quote
-walk relies on explicit TPM2_Shutdown(CLEAR).
+walk relies on explicit TPM2_Shutdown(CLEAR). A harness stop hook could send
+that command before stopping swtpm for ordinary quoted reboots; the reset-mode
+walk deliberately omits it to exercise unchanged-reset refusal.
 `tests/way-auditquote/secureboot.sh` signs a test-only UKI, boots it with private
 Secure Boot firmware and TPM state, checks correct, missing and wrong boot PCR
 pins, extends PCR 11 between checkpoints, and confirms a weak but reloadable
 journal with an orderly-stop record. It uses the existing Secure Boot kernel
 and image artifacts as read-only inputs and leaves the normal image untouched.
+`tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
+after PCR 13 extend and before anchor publication, then requires a fully quoted
+guest boot. The normal kernel image has no delay.
 
 The service builds without source downloads. It links the distribution's static OpenSSL,
 zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes
 `libjitterentropy3-dev`. RSA-2048 CreatePrimary on each collector start has hardware TPM
 latency cost. Run the test with `WL_KERNEL_SRC` set to the unit worktree and
 `WL_KERNEL_OUT` set to its guest kernel build.
+
+From the repository root, after exporting `TMPDIR`, `XDG_RUNTIME_DIR` and
+`DBUS_SESSION_BUS_ADDRESS` as in `way-auditlog.md`, run:
+
+```sh
+sh tests/way-auditquote/run.sh
+sh tests/way-auditquote/secureboot.sh
+sh tests/way-auditquote/race.sh
+```

@@ -33,7 +33,11 @@ rc=0
 [ "$rc" -eq 1 ] || fail 'unpinned Secure Boot passed strict policy'
 rc=0
 ./way-auditlog verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/auditquote/wrong-pin.log 2>&1 || rc=$?
-[ "$rc" -eq 1 ] || fail 'wrong Secure Boot pin accepted'
+[ "$rc" -eq 2 ] || fail 'wrong Secure Boot pin did not weaken verdict'
+grep -q 'anchored=live' /tmp/auditquote/wrong-pin.log || fail 'wrong pin had quoted verdict'
+rc=0
+./way-auditlog verify "$log" --live --require-quoted --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/auditquote/wrong-pin-strict.log 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail 'wrong Secure Boot pin passed strict policy'
 ak=$(sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' /tmp/auditquote/pinned.log)
 ./tpm-fault extend11 || fail 'PCR11 extend'
 ./way-auditlog collect "$log" > /tmp/auditquote/collector-moved.log 2>&1 &

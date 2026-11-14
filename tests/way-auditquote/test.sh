@@ -36,6 +36,45 @@ log=/var/lib/way-auditlog/audit.wal
 verify=/usr/lib/way-auditlog/way-auditlog
 fault=/usr/lib/way-auditlog/tpm-fault
 mode=$(cat /way/payload/mode 2>/dev/null || echo clean)
+if [ "$mode" = crash ]; then
+    "$probe" emit before-pcrs-crash
+    sleep 2
+    systemctl stop way-auditlog
+    "$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/before-crash.log" || fail 'pre-crash quote'
+    pin=$(sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' "$WAY_RESULTS/before-crash.log")
+    python3 /way/payload/tamper.py truncate-after-pcrs "$log" "$log"
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/after-truncate.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'orphan PCRS did not load as weak'
+    before=$(sed -n 's/.*checkpoints=\([0-9]*\).*/\1/p' "$WAY_RESULTS/after-truncate.log" | head -1)
+    systemctl start way-auditlog
+    "$probe" emit after-pcrs-crash
+    sleep 2
+    systemctl is-active --quiet way-auditlog || fail 'collector restart after orphan PCRS'
+    systemctl stop way-auditlog
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/after-restart.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'orphan PCRS restart archive did not load'
+    after=$(sed -n 's/.*checkpoints=\([0-9]*\).*/\1/p' "$WAY_RESULTS/after-restart.log" | head -1)
+    [ "$after" -gt "$before" ] || fail 'no checkpoints after orphan PCRS'
+    grep -q 'shutdown=true' "$WAY_RESULTS/after-restart.log" || fail 'orphan PCRS restart lost shutdown'
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" --require-quoted > "$WAY_RESULTS/orphan-strict.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'orphan PCRS passed strict quote policy'
+    echo 'WAY-AUDITQUOTE PASS orphan PCRS reload, further checkpoints and shutdown'
+    exit 0
+fi
+if [ "$mode" = race ]; then
+    "$probe" emit anchor-publication-race
+    sleep 4
+    dmesg | grep -q 'audit quote test: delaying anchor publication' || fail 'test-only kernel delay absent'
+    systemctl stop way-auditlog
+    "$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/race-quoted.log" || fail 'kernel anchor race weakened boot'
+    grep -q 'anchored=quoted' "$WAY_RESULTS/race-quoted.log" || fail 'kernel anchor race lacked quoted verdict'
+    grep -q 'pcr_mismatch=false' "$WAY_RESULTS/race-quoted.log" || fail 'kernel anchor race marked tamper'
+    echo 'WAY-AUDITQUOTE PASS delayed kernel anchor remained fully quoted'
+    exit 0
+fi
 if [ "$mode" != clean ]; then
     case "$mode" in normal-reset|powerloss-reset) ;; *) fail 'invalid test mode' ;; esac
     if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
@@ -58,6 +97,11 @@ if [ "$mode" != clean ]; then
         "$fault" read-clock > "$WAY_RESULTS/second-clock.log"
         first_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' /var/lib/way-auditquote/first-clock)
         second_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/second-clock.log")
+        if [ "$mode" = normal-reset ]; then
+            [ "$second_reset" -eq "$first_reset" ] || fail 'normal stop changed resetCount'
+        else
+            [ "$second_reset" -gt "$first_reset" ] || fail 'abrupt emulator stop did not advance resetCount'
+        fi
         "$probe" emit "$mode-second"
         sleep 2
         systemctl stop way-auditlog
@@ -115,7 +159,20 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     [ "$rc" -eq 1 ] || fail 'stripped quotes accepted by strict policy'
     rc=0
     "$verify" verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
-    [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin accepted'
+    [ "$rc" -eq 2 ] || fail 'wrong boot PCR pin did not weaken verdict'
+    rc=0
+    "$verify" verify "$log" --live --require-quoted --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin passed strict policy'
+    python3 /way/payload/tamper.py signed-boot-move "$log" "$WAY_RESULTS/signed-boot-move.wal"
+    rc=0
+    "$verify" verify "$WAY_RESULTS/signed-boot-move.wal" > "$WAY_RESULTS/signed-boot-move.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'signed boot PCR movement made archive unloadable'
+    grep -q 'boot_pcr_moved=true' "$WAY_RESULTS/signed-boot-move.log" || fail 'signed boot PCR movement not reported'
+    python3 /way/payload/tamper.py gap-swallows-anchor "$log" "$WAY_RESULTS/gap-anchor.wal"
+    rc=0
+    "$verify" verify "$WAY_RESULTS/gap-anchor.wal" > "$WAY_RESULTS/gap-anchor.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'gap over anchor made archive unloadable'
+    grep -q 'intact=partial' "$WAY_RESULTS/gap-anchor.log" || fail 'gap over anchor was not weak'
     /usr/lib/way-auditlog/tpm-fault shutdown || fail 'TPM clean shutdown'
     touch /var/lib/way-auditquote/first-boot-done
     cat "$WAY_RESULTS/quoted.log"

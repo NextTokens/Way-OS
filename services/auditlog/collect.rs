@@ -14,16 +14,19 @@ fn read(dev: &File, seq: u64) -> Result<(u64, Vec<[u8; 352]>)> {
 }
 fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
     let index = j.frames;
-    j.append(kind, data)?;
+    let tip = j.next_tip(kind, data)?;
+    // Reject invalid transitions before they can become durable. A failed
+    // append ends this process; restart reconstructs state from disk.
     h.accept(
         &j.file,
         Frame {
             kind,
             data: data.to_vec(),
-            tip: j.tip,
+            tip,
             index,
         },
-    )
+    )?;
+    j.append(kind, data)
 }
 fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
@@ -99,7 +102,7 @@ fn settled_sample(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool)
             return Ok(None);
         }
         if rc == 0 && value != st.0[160..192] {
-            if b.pending > b.anchored { return Ok(None); }
+            if u32at(&st.0, 12) == 2 && b.pending > b.anchored { return Ok(None); }
             if attempt < 2 {
                 sleep(Duration::from_millis(20 << attempt));
                 continue;
@@ -109,11 +112,13 @@ fn settled_sample(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool)
     }
     Ok(None)
 }
-fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> Result<bool> {
+fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
+              quote_disabled: &mut Option<[u8; 16]>) -> Result<bool> {
     let Some((st, rc, value)) = settled_sample(dev, j, h, shutdown)? else {
         return Ok(false);
     };
     let b = h.last().ok_or("settled sample has no boot")?;
+    if quote_disabled.is_some_and(|id| id != b.id) { *quote_disabled = None; }
     let pcr_mismatch = rc == 0 && value != st.0[160..192];
     let audit_pcr = b.pcr;
     let mut data = st.0.to_vec();
@@ -121,7 +126,7 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
     data.extend_from_slice(&rc.to_le_bytes());
     data.extend_from_slice(&(shutdown as u32).to_le_bytes());
     if rc == 0 && !pcr_mismatch && !b.pcr_mismatch && u32at(&st.0, 12) == 2 &&
-        (!shutdown || unsafe { al_ak_cached() } != 0) {
+        (!shutdown || unsafe { al_ak_cached() } != 0) && *quote_disabled != Some(b.id) {
         let quote_once = || -> Result<Option<(bool, [u8; 256], Vec<u8>, Vec<u8>)>> {
             let mut pubkey = [0u8; 256];
             check(unsafe { al_ak_public(pubkey.as_mut_ptr()) })?;
@@ -213,7 +218,7 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
             quoted = quote_once();
         }
         match quoted {
-            Ok(None) => return Ok(false),
+            Ok(None) if !shutdown => return Ok(false),
             Ok(Some((new_key, pubkey, values, quote))) => {
                 put(j, h, CHECKPOINT, &data)?;
                 if new_key { put(j, h, KEY, &pubkey)?; }
@@ -227,6 +232,10 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
                 }
                 if let Err(e) = other {
                     eprintln!("way-auditlog: quote unavailable; saving unquoted checkpoint: {e}");
+                    if e.downcast_ref::<std::io::Error>()
+                        .is_none_or(|io| io.raw_os_error() != Some(EAGAIN)) {
+                        *quote_disabled = Some(b.id);
+                    }
                 }
                 let (fallback_rc, fallback_value) = pcr(audit_pcr);
                 if Status::get(dev)? != st { return Ok(false); }
@@ -252,18 +261,19 @@ pub fn run(path: &str) -> Result<()> {
     let dev = File::open("/dev/way")?;
     let (mut j, mut h) = resume(path)?;
     let mut last_attempt = Instant::now() - Duration::from_secs(2);
+    let mut quote_disabled = None;
     eprintln!("way-auditlog: collecting with rights=0x80");
     while unsafe { al_stopped() } == 0 {
         drain(&dev, &mut j, &mut h)?;
         if last_attempt.elapsed() >= Duration::from_secs(1) {
             last_attempt = Instant::now();
-            checkpoint(&dev, &mut j, &mut h, false)?;
+            checkpoint(&dev, &mut j, &mut h, false, &mut quote_disabled)?;
         }
         sleep(Duration::from_millis(10));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut backoff = Duration::from_millis(20);
-    while !checkpoint(&dev, &mut j, &mut h, true)? {
+    while !checkpoint(&dev, &mut j, &mut h, true, &mut quote_disabled)? {
         if Instant::now() >= deadline {
             return Err("shutdown checkpoint did not settle within 5 seconds".into());
         }

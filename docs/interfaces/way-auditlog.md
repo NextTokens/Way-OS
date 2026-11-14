@@ -67,7 +67,10 @@ caught up. Every frame is followed by `fdatasync`. On restart it verifies the
 journal and resumes at the last stored kernel sequence plus one, in the same
 boot. There is no separate cursor that could get ahead of the file. Complete
 frames surviving a process crash are accepted once; records from an unfinished
-frame are read again from the kernel.
+frame are read again from the kernel. A complete PCRS without a following QUOTE
+leaves its checkpoint unquoted. The collector validates a frame against its
+in-memory verifier before appending it, so its own rejected transitions are
+never made durable.
 
 An incomplete final frame is preserved: zero-padding and a RECOVERY frame are
 appended in one small write, then synced. Recovery does not advance the kernel
@@ -95,6 +98,9 @@ A gap resets the visible hash predecessor to the kernel's `oldest_prev_hash` and
 marks that boot partial. This value does not authenticate the missing history.
 No boot with a collector gap is reported fully anchored, even if its retained
 suffix agrees with the live PCR.
+When a gap covers an ANCHOR, a later checkpoint may adopt the kernel's anchor
+counters and expected PCR as an explicitly partial observation. The gap remains
+counted and cannot regain an intact or fully quoted verdict.
 
 ## Disk format, version 1
 
@@ -122,7 +128,7 @@ Frame payloads:
 | 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
 | 4 RECOVERY | 36 | Original byte count of the preceding torn slot (u32, 1..511), then SHA-256 of those original bytes. The remainder of that slot is zero. |
 | 5 KEY | 256 | RSA-2048 attestation public modulus, exponent 65537; written once per boot on first successful quote. |
-| 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE. |
+| 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE when the quote append completed; a crash may leave it orphaned. |
 | 7 QUOTE | 6 + attestation length + 256 | Little-endian PCR mask and u16 attestation length, TPM2 attestation bytes, RSA-2048 RSASSA/SHA-256 signature. |
 
 The torn slot consumes a physical index but is not a valid frame. RECOVERY chains
@@ -152,7 +158,8 @@ and receives a weak verdict. A racing worker extension is retried with fresh
 status and PCR samples and bounded backoff. TPM or quote failures also leave an
 unquoted checkpoint. Stop waits for pending extensions
 and reports failure if it cannot obtain a settled checkpoint; systemd imposes a
-15-second stop limit. A checkpoint records TPM absence/read errors explicitly.
+15-second stop limit. An unsettled shutdown quote falls back to an unquoted
+checkpoint after one attempt. A checkpoint records TPM absence/read errors explicitly.
 
 ## Verification and guarantees
 
@@ -208,7 +215,8 @@ log. For `anchored=quoted`, a Secure Boot quote requires `--boot-pcr-sha256 HEX`
 independently enrolled SHA-256 of those eight PCR values concatenated in index order. The
 enrollment must come from a separately trusted boot measurement. The verifier prints
 `boot_pcr_sha256` for comparison; copying it from an untrusted archive is not enrollment.
-A supplied boot PCR pin applies to every quoted boot in the archive. Live verification
+A supplied boot PCR pin is checked per quoted boot in the archive. A mismatch
+gives that boot a weak verdict (and strict quote policy exits 1). Live verification
 also checks the Secure Boot variable: when it is on, earlier non-Secure-Boot boots
 lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13
 remains the audit register.
@@ -220,9 +228,10 @@ called `anchored=quoted`: a replaced journal and replaced key otherwise authenti
 other. A fully covered boot needs all checkpoints quoted, no gaps or breaks, a covered final
 head and an orderly stop, or a matching live head for the active boot. Quote `resetCount`
 must stay constant within a boot and increase across boots using the same key; firmware
-version must stay constant within a boot. Movement of a signed boot-chain PCR within
-a boot is retained as `boot_pcr_moved=true` and weakens that boot's verdict. The
-collector stops quoting that boot and continues with durable unquoted checkpoints.
+version must stay constant within a boot. An older archive with two different
+signed boot-chain PCR values in one boot reports `boot_pcr_moved=true` and weakens
+that boot. The current collector detects movement before appending a second quote,
+then stops quoting that boot and continues with durable unquoted checkpoints.
 Old journals retain their weaker verdicts.
 `--require-quoted` exits 1 if any boot lacks the quoted verdict, including stripped quote
 frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is repeated

@@ -145,12 +145,11 @@ impl History {
     }
     pub fn accept(&mut self, f: &File, frame: Frame) -> Result<()> {
         let d = &frame.data;
+        // A complete PCRS can survive a crash before QUOTE. Its checkpoint
+        // remains unquoted; the next frame starts an independent transition.
         if frame.kind != QUOTE {
             if let Some(b) = self.boots.last_mut() {
-                if b.pending_quote.is_some() && frame.kind != RECOVERY {
-                    return Err("quote missing after PCR snapshot".into());
-                }
-                if frame.kind == RECOVERY { b.pending_quote = None; }
+                if b.pending_quote.take().is_some() { b.needs_quote = false; }
             }
         }
         match frame.kind {
@@ -292,12 +291,21 @@ impl History {
                     || st.head() != b.seq
                     || st.0[96..128] != b.head
                     || u32at(&st.0, 16) != b.pcr
-                    || u64at(&st.0, 56) != b.anchored
-                    || u64at(&st.0, 64) != b.anchors as u64
-                    || u64at(&st.0, 72) != b.breaks as u64
-                    || st.0[160..192] != b.expected
+                    || (b.missing == 0 && (u64at(&st.0, 56) != b.anchored
+                        || u64at(&st.0, 64) != b.anchors as u64
+                        || u64at(&st.0, 72) != b.breaks as u64
+                        || st.0[160..192] != b.expected))
                 {
                     return Err("checkpoint disagrees with kernel records".into());
+                }
+                if b.missing > 0 {
+                    // The gap may contain ANCHOR records. Status can recover
+                    // the cursor, but never restore a fully intact verdict.
+                    b.anchored = u64at(&st.0, 56);
+                    b.anchors = u64at(&st.0, 64).try_into()?;
+                    b.breaks = u64at(&st.0, 72).try_into()?;
+                    b.expected.copy_from_slice(&st.0[160..192]);
+                    b.anchor_unknown = true;
                 }
                 let total = u64at(&st.0, 80);
                 b.unstated = u64at(&st.0, 88);
@@ -427,13 +435,6 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             }
         }
     }
-    if let Some(boot_pin) = boot_pin {
-        for b in &h.boots {
-            if b.quoted > 0 && b.boot_pcr_digest != Some(boot_pin) {
-                return Err("boot-chain PCRs do not match enrolled pin".into());
-            }
-        }
-    }
     let mut live_ok = false;
     let mut live_matches = false;
     let mut live_key: Option<[u8; 256]> = None;
@@ -463,6 +464,9 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         if last.anchors > 0 {
             check(rc)?;
             if value != last.expected && !last.pcr_mismatch {
+                if u32at(&before.0, 12) == 2 && last.pending > last.anchored {
+                    return Err("live chain moved while an anchor is pending; retry".into());
+                }
                 return Err("live TPM mismatch: truncation or rewritten history".into());
             }
             live_matches = value == last.expected;
@@ -483,6 +487,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || boot_pin.is_some() {
             boot_pin.is_some() && boot_pin == b.boot_pcr_digest
         } else { true };
+        if boot_pin.is_some() && b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
             !b.pcr_mismatch && !b.boot_pcr_moved &&

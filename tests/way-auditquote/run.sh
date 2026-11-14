@@ -22,3 +22,6 @@ for mode in normal-reset powerloss-reset; do
     rm "$WL/local/build/instance/$name.qcow2"
     printf 'way-auditquote: PASS %s two boots (private disk %s removed)\n' "$mode" "$name"
 done
+printf 'crash\n' > "$payload/mode"
+sh "$WL/tools/instance/run-instance.sh" "$payload"
+printf 'way-auditquote: PASS orphan PCRS crash walk\n'

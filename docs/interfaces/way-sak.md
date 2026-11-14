@@ -120,3 +120,7 @@ requires the copied-kernel check to refuse each. The Secure Boot
 kernel build includes the SAK fragment too. Both first-boot walks enter a disposable test
 phrase while keeping the two original yes/no questions unchanged. The image
 provisions the listener and kiosk before the first desktop login.
+
+## Two-user image binding
+
+On the installed image, the trusted screen selects the active local account’s private phrase; the greeter discloses no account phrase. A pending card remains bound to its own nominated session when the attention key is pressed. See [way-seats.md](way-seats.md).

@@ -231,3 +231,7 @@ that did not change across fresh compositors, and a test unit name collision. Th
 now moves the virtual pointer before clicking in a new session, and all final assertions
 must pass. No existing tracked production or kernel file is modified; all product changes
 are additive under `desktop/prompt/`.
+
+## Two-user image binding
+
+The current installed-image supervisor and private phrase selection are specified in [way-seats.md](way-seats.md). The earlier fixed uid 61111 and single-login limitations above describe the original prompt fixture; the image now nominates the active local account uid and revokes it on a greeter switch.

@@ -82,29 +82,44 @@ sh tests/way-hook/run.sh measure
 
 The functional guest creates a memory cgroup, puts two processes with
 different RSS and OOM adjustments in it, and triggers actual OOM kills with
-the engine absent, no model bound, three trained-model decisions, a slow model unbound
-while its decision runs, the model unbound again and the audit limit full. Its action lines report
+the engine absent, no model bound, three trained-model decisions that disagree
+with Linux's rule, one that agrees, a slow model unbound while its decision
+runs, the model unbound again and the audit limit full. Its action lines report
 which process died. The host verifier checks the tracepoint's selected PID,
 rule and final indices; recomputes the bound model's answer from the captured
 rows with the old scorer's integer weights; and checks each fallback. The
 guest reads the audit chain and checks the exact count, schema, shadow authority and rule
 choice on every admitted decision. It proves the in-flight unbind by checking
 that the decision names the old binding and is recorded after the unbind
-record. Audit saturation is induced through the normal `/dev/way` emit request
-in the test guest.
+record. Each named phase unloads and reloads the hook after its trace arrives,
+so its sample does not depend on a delay between phases. Four OOMs in a burst
+must finish inside 250 ms with exactly one shadow trace. Audit saturation is
+induced through the normal `/dev/way` emit request in the test guest and kept
+full until the worker's trace arrives.
 
-The measurement warms both states, then runs ten paired passes in alternating
-order with the module unloaded (site off) and loaded with the OOM model bound
-(site on), eight memory-cgroup OOMs per half-pass. It reports the operation's
+The measurement warms three states, then rotates their order over ten passes by
+default: module unloaded (off), loaded without a model (unbound), and loaded
+with the OOM model bound (on). Set `WL_HOOK_PASSES` for a longer run. Each state
+has eight memory-cgroup OOMs per pass. It reports the operation's
 median and 99th-percentile latency, OOM
 operations per second, and a separate thread's 1 ms wake-up lateness. These
 are measurements in a shared-host KVM guest, not worst-case latency bounds.
-Each on pass enables the tracepoint, clears the trace buffer, and counts
-completed shadow calls; the summarizer rejects an on pass with zero calls.
+Each loaded pass enables the tracepoint, clears the trace buffer, and counts
+completed shadow calls; the summarizer rejects a loaded pass with zero calls.
+The reported OOM operation begins when the second process starts filling its
+mapping and ends when `waitpid()` sees a killed child. It includes memory
+faults, the OOM path, victim exit and scheduling; it is not the duration of
+`out_of_memory()` alone. `sh tests/way-hook/run.sh trace` adds guest-only
+function-graph traces of `out_of_memory()`, `oom_kill_process()` and
+`way_hook_oom_work()`, with `/proc/pressure/memory` samples. Tracing itself
+slows the operation, so trace runs are diagnostic rather than a performance
+comparison. Run `python3 tests/way-hook/compare-off.py` after a kernel build,
+with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and `TMPDIR` set, to compare the two
+compiled-off OOM functions with `base-v7.3.4` using that build's compiler flags.
 
 ## Result on the unit branch
 
-The functional guest showed seven shadow calls and seven rule-equal actions,
+The original functional guest showed seven shadow calls and seven rule-equal actions,
 plus one action after the hook load failed without the engine. Across three
 trained-model OOMs, the host integer reference chose row 0 while Linux chose
 row 1; the final answer and the killed PID remained row 1. Exactly six
@@ -123,3 +138,60 @@ passes had OOM tail spikes of 95.16 and 52.72 ms, while the largest off tail
 was 6.37 ms. These spikes could be a hook cost or shared-host noise. Earlier
 shared-host runs had wake-up tails in both directions. The possible tail cost
 keeps the hook experimental, off by default, and in shadow authority.
+
+## Tail-cost follow-up, 2026-11-14
+
+The revised functional guest passes with eight shadow calls and seven admitted
+decision records. The model disagrees with the rule in three cases and agrees
+in one; every final choice remains the rule's. The audit-full call returns
+`-EAGAIN` with no decision record. Four rapid OOMs completed in 119 ms in a
+loaded guest and produced one shadow trace, so removing the 250 ms limiter
+would fail the test.
+
+The untraced runs below used the same kernel and eight OOMs per state per pass.
+Each number is the median of the pass statistic, in microseconds. The
+per-pass "p99" is the largest of eight operations. The longer run occurred
+under substantially higher shared-host load; load readings were recorded
+alongside each run.
+
+| Passes | Statistic | Off | Unbound | On |
+|---:|---|---:|---:|---:|
+| 20 | OOM operation median | 5,032 | 5,079 | 5,254 |
+| 20 | OOM operation p99 | 5,473 | 5,539 | 6,636 |
+| 20 | Largest operation | 7,397 | 8,717 | 7,499 |
+| 50 | OOM operation median | 8,579 | 9,076 | 8,985 |
+| 50 | OOM operation p99 | 10,493 | 10,750 | 10,216 |
+| 50 | Largest operation | 18,495 | 14,631 | 16,453 |
+
+With guest function-graph tracing over 20 further three-state passes, the
+largest full operation took 31.55 ms off, 31.72 ms unbound, and 32.22 ms on.
+The longest `out_of_memory()` calls in those same passes were 319, 400 and
+649 microseconds respectively. Five additional traced passes under higher
+host load found operation maxima of 36.12, 37.39 and 32.28 ms, while the
+`way_hook_oom_work()` maxima were 48 microseconds unbound and 61 microseconds
+on. `/proc/pressure/memory` recorded pressure in all three states; its
+ten-second average stayed below its two-decimal-place display resolution.
+The worker is far shorter than the operation tails, and the off state had
+tails at least as large in the same runs. The original 95 and 53 ms events
+did not recur, so their exact trigger remains unknown; the measurements
+localize the observed long waits outside the OOM selection and hook worker.
+
+The worker's call chain was checked for allocation. `way_decide_shadow()`
+clones pre-existing `Arc` references, uses a fixed queue and stack scores,
+then calls engine inference using scratch buffers allocated at model load.
+The synchronous audit append writes the preallocated ring; its follow-up work
+uses predeclared `irq_work` and delayed work. Binding and model loading can
+allocate but do not run in the OOM worker. No reclaim-suppression scope is
+needed on this path.
+
+With `CONFIG_WAY_HOOK` disabled, `oom_evaluate_task()` has 594 instruction
+bytes and 12 relocations, and `out_of_memory()` has 1,330 instruction bytes
+and 49 relocations. Both instruction sequences are byte-identical to
+`base-v7.3.4` under the same build config and compiler flags. The latter has
+three different string-table offsets, but each relocation resolves to the
+same string in both objects. The compiled-off behavior is unchanged.
+
+**Verdict:** the observed tail latency is in the broader victim-exit/wait
+operation and occurs with the hook off as well. No hook-code cause was found.
+The 95 ms event remains unaccounted for, so the hook remains experimental,
+off by default and in shadow authority.

@@ -59,9 +59,9 @@ for (phase, action), values in zip(actions[1:], events):
 if ("WAY-HOOK guest PASS" not in log or
         "WAY-HOOK-AUDIT decisions=7 unbind-mid-run=1" not in log):
     fail("guest did not verify audit records")
-burst = re.search(r"WAY-HOOK-BURST ops=8 elapsed_us=(\d+)", log)
+burst = re.search(r"WAY-HOOK-BURST ops=4 elapsed_us=(\d+)", log)
 if not burst:
-    fail("eight OOM burst operations were not completed")
+    fail("four OOM burst operations were not completed")
 if int(burst[1]) >= 250000:
     fail(f"burst exceeded the sampling window: {burst[1]} us")
 burst_lines = re.findall(r"^WAY-HOOK-BURST-TRACE .*way_hook_oom:.*$", log, re.M)

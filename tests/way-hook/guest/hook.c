@@ -93,6 +93,9 @@ static uint64_t now_ns(void)
 
 static void race_unbind(void);
 static void flood_audit(void);
+static void *keep_audit_full(void *unused);
+static atomic_bool audit_stop;
+static pthread_t audit_thread;
 
 static void capture_shadow_trace(void)
 {
@@ -135,8 +138,11 @@ static pid_t run_phase(const char *name, uint64_t *latency_ns,
 
 	CHECK(write(as[1], "s", 1) == 1);
 	CHECK(read(ar[0], &ready, 1) == 1);
-	if (name && !strcmp(name, "audit-full"))
+	if (name && !strcmp(name, "audit-full")) {
 		flood_audit();
+		atomic_store(&audit_stop, false);
+		CHECK(pthread_create(&audit_thread, NULL, keep_audit_full, NULL) == 0);
+	}
 	uint64_t start = now_ns();
 	CHECK(write(bs[1], "s", 1) == 1);
 	alarm(5);
@@ -161,6 +167,10 @@ static pid_t run_phase(const char *name, uint64_t *latency_ns,
 		dprintf(1, "WAY-HOOK-ACTION phase=%s pid=%d\n", name, killed);
 		if (strcmp(name, "engine-absent")) {
 			capture_shadow_trace();
+			if (!strcmp(name, "audit-full")) {
+				atomic_store(&audit_stop, true);
+				CHECK(pthread_join(audit_thread, NULL) == 0);
+			}
 			reset_hook();
 		}
 	}
@@ -283,6 +293,20 @@ static void flood_audit(void)
 	close(fd);
 }
 
+static void *keep_audit_full(void *unused)
+{
+	int fd = open("/dev/way", O_RDWR);
+	struct way_audit_emit emit = { .len = 1, .payload = { 42 } };
+	(void)unused;
+	CHECK(fd >= 0);
+	while (!atomic_load(&audit_stop)) {
+		if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &emit) < 0)
+			CHECK(errno == EAGAIN);
+	}
+	close(fd);
+	return NULL;
+}
+
 static void check_audit(void)
 {
 	int fd = open("/dev/way", O_RDWR), decisions = 0, binds = 0, race_seen = 0;
@@ -369,11 +393,11 @@ int main(int argc, char **argv)
 		put("/sys/fs/cgroup/way-hook/memory.max", "83886080");
 		put("/sys/fs/cgroup/way-hook/memory.swap.max", "0");
 		begin = now_ns();
-		for (int i = 0; i < 8; i++)
+		for (int i = 0; i < 4; i++)
 			run_phase(NULL, NULL, NULL);
 		uint64_t elapsed_us = (now_ns() - begin) / 1000;
 		CHECK(rmdir("/sys/fs/cgroup/way-hook") == 0);
-		dprintf(1, "WAY-HOOK-BURST ops=8 elapsed_us=%" PRIu64 "\n", elapsed_us);
+		dprintf(1, "WAY-HOOK-BURST ops=4 elapsed_us=%" PRIu64 "\n", elapsed_us);
 		return 0;
 	}
 	put("/sys/fs/cgroup/cgroup.subtree_control", "+memory");

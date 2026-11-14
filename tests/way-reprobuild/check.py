@@ -34,6 +34,7 @@ MAX_ENTRIES = 100000
 SCAN_SECONDS = 180
 MAX_EXPANDED_OBJECT = 256 * 1024 ** 2
 MAX_EXPANDED_RUN = 2 * 1024 ** 3
+MAX_ZSTD_BLOCKS = 65536
 ZERO_BLOCK = b'\0' * (64 * 1024)
 EFI_PARTITION = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b').bytes_le
 
@@ -931,7 +932,9 @@ def zstd_frame_length(path, start, limit):
                        ((1 if single else 0), 2, 4, 8)[descriptor >> 6])
         if stream.tell() - start + header_size > limit or len(stream.read(header_size)) != header_size:
             raise RuntimeError('truncated zstd frame header')
-        while stream.tell() - start < limit:
+        for _ in range(MAX_ZSTD_BLOCKS):
+            if stream.tell() - start >= limit:
+                raise RuntimeError('unterminated zstd frame in bzImage')
             block = stream.read(3)
             if len(block) != 3:
                 raise RuntimeError('truncated zstd block header')
@@ -950,7 +953,7 @@ def zstd_frame_length(path, start, limit):
                 if length > limit:
                     raise RuntimeError('zstd checksum exceeds bzImage payload')
                 return length
-    raise RuntimeError('unterminated zstd frame in bzImage')
+    raise RuntimeError('zstd frame exceeds block-count limit')
 
 
 def scan_bzimage(path, label, patterns, work, failures, budget):
@@ -970,6 +973,8 @@ def scan_bzimage(path, label, patterns, work, failures, budget):
         magic = source.read(4)
     if magic == b'\x28\xb5\x2f\xfd':
         length = zstd_frame_length(path, offset, length)
+    elif not magic.startswith(b'\x1f\x8b'):
+        raise RuntimeError(f'unsupported bzImage compression (gzip and zstd only): {label}')
     with tempfile.TemporaryDirectory(prefix='kernel-', dir=work) as temporary:
         payload = Path(temporary) / 'payload'
         expanded = Path(temporary) / 'expanded'
@@ -979,7 +984,21 @@ def scan_bzimage(path, label, patterns, work, failures, budget):
             failures.append(f'{label}: {found} at expanded kernel byte {location}')
 
 
-def compressed_image_files(image, scratch, budget=None, metrics=None):
+def scan_image_kernel(path, label, patterns, work, failures, budget):
+    for found, location in sorted(hits(file_chunks(path), patterns).items()):
+        failures.append(f'{label}: {found} at raw kernel byte {location}')
+    scan_bzimage(path, label, patterns, work, failures, budget)
+
+
+def expected_image_kernel(stage, image):
+    secure_stage = (stage / 'secureboot-builder.sh').is_file()
+    secure_output = (image.parent / 'public-key-fingerprints').is_file()
+    if secure_stage != secure_output:
+        raise RuntimeError('Secure Boot stage and image markers disagree')
+    return 'uki' if secure_stage else 'installed'
+
+
+def compressed_image_files(image, scratch, budget=None, metrics=None, require_kernel=None):
     """Yield inode-selected compressed files; no guest name becomes a host path."""
     budget = budget or ExpansionBudget(scratch)
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
@@ -991,6 +1010,8 @@ def compressed_image_files(image, scratch, budget=None, metrics=None):
         count = 0
         ext4_count = 0
         fat_count = 0
+        installed_kernels = 0
+        uki_kernels = 0
         for index, start, size, partition_type in partitions:
             boot = nbd_bytes(image, scratch, start, 512)
             if partition_type == EFI_PARTITION and boot[82:90] != b'FAT32   ':
@@ -1017,6 +1038,8 @@ def compressed_image_files(image, scratch, budget=None, metrics=None):
                             count += 1
                             kind = ('initrd' if section == b'.initrd' else
                                     'kernel' if section == b'.linux' else 'raw')
+                            if section == b'.linux':
+                                uki_kernels += 1
                             with pause_reader(reader):
                                 yield section_target, kind, f'{label} {section.decode()}', work
                             section_target.unlink()
@@ -1042,6 +1065,8 @@ def compressed_image_files(image, scratch, budget=None, metrics=None):
                 for inode, _, label, expected_size in artifact_entries(reader, root, kind):
                     target = work / f'artifact-{count}'
                     dump_inode(reader, inode, target, expected_size)
+                    if kind == 'kernel':
+                        installed_kernels += 1
                     count += 1
                     with pause_reader(reader):
                         yield target, kind, label, work
@@ -1052,6 +1077,13 @@ def compressed_image_files(image, scratch, budget=None, metrics=None):
             partition.unlink()
         if not (ext4_count or fat_count) or not count:
             raise RuntimeError('image has no inspectable initramfs, compressed module or journal')
+        if metrics is not None:
+            metrics['installed_kernels'] = installed_kernels
+            metrics['uki_kernels'] = uki_kernels
+        if require_kernel == 'installed' and not installed_kernels:
+            raise RuntimeError('image has no installed vmlinuz kernel')
+        if require_kernel == 'uki' and not uki_kernels:
+            raise RuntimeError('image has no UKI .linux kernel')
 
 
 def scan_journal(path, label, patterns, work, failures, budget=None):
@@ -1119,6 +1151,7 @@ def main():
         ['qemu-img', 'info', '--output=json', str(image)], text=True))
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
         raise RuntimeError('image must be a standalone qcow2')
+    required_kernel = expected_image_kernel(stage, image)
     scratch = scratch_dir()
     check_disk_space(scratch)
     # Scan every sector, including all partitions and filesystem data. Checking
@@ -1128,11 +1161,12 @@ def main():
     expanded_count = 0
     budget = ExpansionBudget(scratch)
     metrics = {}
-    for path, kind, label, work in compressed_image_files(image, scratch, budget, metrics):
+    for path, kind, label, work in compressed_image_files(
+            image, scratch, budget, metrics, required_kernel):
         if kind == 'initrd':
             scan_expanded(path, label, patterns, work, failures, budget, archive=True)
         elif kind == 'kernel':
-            scan_bzimage(path, label, patterns, work, failures, budget)
+            scan_image_kernel(path, label, patterns, work, failures, budget)
         elif kind == 'module':
             scan_expanded(path, label, patterns, work, failures, budget)
         elif kind == 'journal':
@@ -1148,6 +1182,8 @@ def main():
     margin = min(metrics['reader_margin_s'])
     print(f'way-reprobuild: PASS kernel_images=2 modules={len(module_names)} '
           f'staged_elf={len(services)} image=1 expanded={expanded_count} '
+          f'installed_kernels={metrics["installed_kernels"]} '
+          f'uki_kernels={metrics["uki_kernels"]} '
           f'reader_min_margin_s={margin:.1f}')
     return 0
 

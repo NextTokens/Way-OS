@@ -55,8 +55,8 @@ stub kernel tree. The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing those
 guest files and a compressed `vmlinuz` with a hidden identifier. Crafted ext4
-fixtures include a traversal name, a
-symlink/regular-file collision and a newline name that forges a text listing
+fixtures include a traversal name, a symlink/regular-file collision and a
+newline name that forges a text listing
 row pointing to a huge sparse inode. A newline-only name and a real
 `initrd.img-*` entry pointing to a huge sparse inode are rejected too. The
 self-test checks unsafe directory flags, a needs-recovery superblock, metadata
@@ -65,7 +65,11 @@ target. Private FAT32 fixtures check traversal and dot names, cyclic and
 cross-linked clusters, a directory cycle, a bad long-name checksum and a
 non-FAT32 EFI partition. PE fixtures reject overlapping, out-of-file and
 oversized virtual sections. A UKI initrd bomb trips the normal 256 MiB limit.
-Compressed bombs stop writes and clean up after failure.
+The self-test also checks that a missing installed or UKI kernel fails, raw
+`vmlinuz` setup and trailer bytes are scanned, unsupported kernel compression
+fails and
+the zstd frame walk stops at its block cap. Compressed bombs stop writes and
+clean up after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -114,10 +118,19 @@ unsupported filesystem fails instead of being skipped.
 
 The checker also extracts each regular `vmlinuz` file from ext4 and the UKI's
 `.linux` section, then uses the x86 boot header's bounded payload range to
-decompress and scan the kernel inside the image. A bounded zstd frame walk
-excludes relocation bytes after a zstd frame; the whole disk's raw-byte scan
-still covers those bytes. The image's kernel is checked directly, so a saved
-kernel output from a different image build cannot substitute for it.
+decompress and scan the kernel inside the image. Every extracted kernel file
+is scanned raw too, including setup code, the EFI stub and bytes after the
+compressed frame; this catches a pattern split across disk extents. Kernel
+payload compression supports gzip and zstd. Xz, lz4, lzma and unknown formats
+fail closed, although the checker supports xz and lz4 for other artifacts.
+The zstd frame walk has a 65,536-block cap and excludes relocation bytes after
+the frame from decompression. The image's kernel is checked directly, so a
+saved kernel output from a different image build cannot substitute for it.
+The standard variant must contain an installed `vmlinuz`; the Secure Boot
+variant must contain a UKI `.linux` section. The stage's
+`secureboot-builder.sh` and the image output's `public-key-fingerprints`
+must agree to identify the Secure Boot variant. A missing required kernel or
+disagreement between those markers fails the scan.
 
 Each selected guest file and compressed input is limited to 256 MiB. Extracted
 and expanded output share a 2 GiB per-check budget, with a 256 MiB per-object
@@ -177,3 +190,13 @@ scan because the wave 6 Secure Boot output had been removed; both images and
 staging trees were current wave 6 artifacts. The checker scans each in-image
 kernel independently of those saved outputs. It still reports path hygiene,
 not bit-for-bit disk reproducibility.
+
+## Required in-image kernels, 2026-11-14
+
+The round-3 check requires an installed `vmlinuz` in the standard image and a
+UKI `.linux` section in the Secure Boot image. Both scans passed: the standard
+image had two installed kernels, 6,915 expanded files and a 101.2 s minimum
+reader margin; Secure Boot had two installed kernels, one UKI kernel, 6,921
+expanded files and a 116.3 s minimum reader margin. Each extracted kernel was
+scanned raw and decompressed. The Secure Boot stage and image output markers
+agreed. These checks used the current wave 6 images and staging trees.

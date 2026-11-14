@@ -337,6 +337,36 @@ def crafted_fat_test(check, work):
             assert check.hits(check.file_chunks(path), patterns) or kind != 'raw' or '.cmdline' not in label
     assert any('kernel hidden' in failure for failure in failures)
     assert seen.count('vfat') == 1 and seen.count('raw') == 2 and seen.count('initrd') == 1 and seen.count('kernel') == 1
+    assert len(list(check.compressed_image_files(image, work, require_kernel='uki'))) == 5
+
+    marker_stage = work / 'marker-stage'
+    marker_output = work / 'marker-output'
+    marker_stage.mkdir()
+    marker_output.mkdir()
+    marker_image = marker_output / 'image.qcow2'
+    assert check.expected_image_kernel(marker_stage, marker_image) == 'installed'
+    (marker_stage / 'secureboot-builder.sh').write_bytes(b'')
+    try:
+        check.expected_image_kernel(marker_stage, marker_image)
+    except RuntimeError as error:
+        assert 'markers disagree' in str(error), str(error)
+    else:
+        raise AssertionError('mismatched Secure Boot markers were accepted')
+    (marker_output / 'public-key-fingerprints').write_bytes(b'')
+    assert check.expected_image_kernel(marker_stage, marker_image) == 'uki'
+
+    plain = work / 'plain-file'
+    plain.write_bytes(b'ordinary file')
+    partition = volume('no-uki')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(plain),
+                    '::/PLAIN.TXT'], check=True, stdout=subprocess.DEVNULL)
+    try:
+        list(check.compressed_image_files(fixture_disk(partition, work, 'no-uki'), work,
+                                          require_kernel='uki'))
+    except RuntimeError as error:
+        assert 'no UKI .linux kernel' in str(error), str(error)
+    else:
+        raise AssertionError('EFI image without a UKI kernel was accepted')
 
     zstd_kernel = subprocess.check_output([str(zstd), '-q', '-c'],
                                           input=b'ZSTD_KERNEL_NEEDLE')
@@ -349,6 +379,29 @@ def crafted_fat_test(check, work):
                        [('hidden', b'ZSTD_KERNEL_NEEDLE', 'utf-8')], work, found,
                        check.ExpansionBudget(work))
     assert any('hidden' in item for item in found)
+    for label, magic in (('xz', b'\xfd7zXZ\0'), ('lz4', b'\x04\x22\x4d\x18'),
+                         ('lzma', b'\x5d\0\0\x80')):
+        header = bytearray(fixture_bzimage(b'x')[:5 * 512])
+        struct.pack_into('<I', header, 0x24c, len(magic))
+        unsupported = work / f'unsupported-{label}'
+        unsupported.write_bytes(header + magic)
+        try:
+            check.scan_bzimage(unsupported, label, patterns, work, [],
+                               check.ExpansionBudget(work))
+        except RuntimeError as error:
+            assert 'unsupported bzImage compression' in str(error), str(error)
+        else:
+            raise AssertionError(f'{label} bzImage compression was accepted')
+
+    many_blocks = work / 'many-zstd-blocks'
+    many_blocks.write_bytes(b'\x28\xb5\x2f\xfd\x20\0' +
+                            b'\x02\0\0\0' * (check.MAX_ZSTD_BLOCKS + 1))
+    try:
+        check.zstd_frame_length(many_blocks, 0, many_blocks.stat().st_size)
+    except RuntimeError as error:
+        assert 'block-count limit' in str(error), str(error)
+    else:
+        raise AssertionError('oversized zstd block walk was accepted')
 
     for label, field, value, reason in (
         ('overlap', 20, struct.unpack_from('<I', pe, 152 + 20)[0], 'overlapping'),
@@ -733,13 +786,16 @@ def compressed_test(check, work):
     check.scan_journal(journal, 'journal', patterns, work, failures)
     assert any(item.startswith('journal: hidden') for item in failures)
 
-    # Put the three files in a private GPT/ext4 image and exercise the same
+    # Put the four files in a private GPT/ext4 image and exercise the same
     # offline extraction path used by the publishing check.
     stage = work / 'image-files'
     for folder in ('etc', 'boot', 'usr/lib/modules', 'var/log/journal'):
         (stage / folder).mkdir(parents=True)
     shutil.copy2(initramfs, stage / 'boot/initrd.img-fixture')
-    (stage / 'boot/vmlinuz-fixture').write_bytes(fixture_bzimage(pattern))
+    kernel_fixture = bytearray(fixture_bzimage(pattern))
+    kernel_fixture[128:128 + len(b'RAW_SETUP_NEEDLE')] = b'RAW_SETUP_NEEDLE'
+    kernel_fixture.extend(b'RAW_TRAILER_NEEDLE')
+    (stage / 'boot/vmlinuz-fixture').write_bytes(kernel_fixture)
     shutil.copy2(compressed_module, stage / 'usr/lib/modules/fixture.ko.zst')
     shutil.copy2(journal, stage / 'var/log/journal/fixture.journal')
     partition = work / 'partition.ext4'
@@ -748,20 +804,42 @@ def compressed_test(check, work):
     subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
     image = fixture_disk(partition, work, 'fixture')
     image_failures = []
-    for path, kind, label, extracted_work in check.compressed_image_files(image, work):
+    image_patterns = patterns + [('raw setup', b'RAW_SETUP_NEEDLE', 'utf-8'),
+                                 ('raw trailer', b'RAW_TRAILER_NEEDLE', 'utf-8')]
+    for path, kind, label, extracted_work in check.compressed_image_files(
+            image, work, require_kernel='installed'):
         if kind == 'initrd':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures, archive=True)
         elif kind == 'kernel':
-            check.scan_bzimage(path, label, patterns, extracted_work, image_failures,
-                               check.ExpansionBudget(work))
+            check.scan_image_kernel(path, label, image_patterns, extracted_work,
+                                    image_failures, check.ExpansionBudget(work))
         elif kind == 'module':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures)
         else:
             check.scan_journal(path, label, patterns, extracted_work, image_failures)
     assert any('initrd.img-fixture' in item and 'hidden' in item for item in image_failures)
     assert any('vmlinuz-fixture' in item and 'expanded kernel' in item for item in image_failures)
+    assert any('vmlinuz-fixture' in item and 'raw kernel' in item for item in image_failures)
+    assert any('vmlinuz-fixture' in item and 'raw trailer' in item for item in image_failures)
     assert any('fixture.ko.zst' in item and 'hidden' in item for item in image_failures)
     assert any('fixture.journal' in item and 'hidden' in item for item in image_failures)
+
+    no_kernel_stage = work / 'no-kernel-files'
+    (no_kernel_stage / 'boot').mkdir(parents=True)
+    shutil.copy2(initramfs, no_kernel_stage / 'boot/initrd.img-fixture')
+    no_kernel_partition = work / 'no-kernel.ext4'
+    with no_kernel_partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(no_kernel_stage),
+                    str(no_kernel_partition)], check=True)
+    try:
+        list(check.compressed_image_files(
+            fixture_disk(no_kernel_partition, work, 'no-kernel'), work,
+            require_kernel='installed'))
+    except RuntimeError as error:
+        assert 'no installed vmlinuz kernel' in str(error), str(error)
+    else:
+        raise AssertionError('image without an installed kernel was accepted')
     crafted_image_test(check, work, initramfs)
     broken = work / 'broken.ko.zst'
     broken.write_bytes(b'\x28\xb5\x2f\xfd\x00')

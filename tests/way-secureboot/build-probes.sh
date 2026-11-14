@@ -3,13 +3,15 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-secureboot PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-secureboot}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
 mkdir -p "$TMPDIR/probes"
+case "$TMPDIR" in "$WL"/local/tmp/*) ;; *) echo 'private scratch must be under local/tmp' >&2; exit 2 ;; esac
 # Preserve the store suite's assertions, but relocate all generated material.
+store_scratch=${TMPDIR#"$WL"/}/store
 sed -e 's|WL=$(cd "$(dirname "$0")/../.." && pwd)|WL="'"$WL"'"|' \
-    -e 's|local/tmp/way-store|local/tmp/way-secureboot/store|g' \
+    -e "s|local/tmp/way-store|$store_scratch|g" \
     tests/way-store/build.sh > "$TMPDIR/probes/store-build.sh"
 sh "$TMPDIR/probes/store-build.sh" > "$TMPDIR/probes/store-build.log" 2>&1
 payload=$TMPDIR/store/payload
@@ -34,7 +36,8 @@ for name in ('unsigned', 'rogue'):
     (p / (name + '.ko')).write_bytes(data)
 PY
 "$WL_KERNEL_OUT/scripts/sign-file" sha256 "$TMPDIR/keys/rogue.key" "$TMPDIR/keys/rogue.crt" "$payload/rogue.ko"
-WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh way-secureboot-probes
+probe_name=${WL_SECUREBOOT_PROBES_NAME:-way-secureboot-probes}
+WL_GUEST_PAYLOAD=$payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$probe_name"
 TOOLS=$TMPDIR/tools
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
     (cd "$TOOLS/debs" && apt-get download systemd-ukify systemd-boot-efi)
@@ -44,7 +47,7 @@ export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages
 python3 "$TOOLS/usr/lib/systemd/ukify" build \
     --stub="$TOOLS/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
-    --initrd="$WL/local/build/initramfs-way-secureboot-probes.cpio.gz" \
+    --initrd="$WL/local/build/initramfs-$probe_name.cpio.gz" \
     --cmdline='console=ttyS0,115200 panic=-1' --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-probe' --output="$TMPDIR/probes/unsigned.efi"
 sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \

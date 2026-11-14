@@ -64,8 +64,8 @@ def replay(text):
 
 
 def run():
-    scratch = ROOT / 'local/tmp/way-secureboot'
-    medium = ROOT / 'local/build/way-secureboot/way-test.qcow2'
+    scratch = Path(os.environ.get('WL_SECUREBOOT_SCRATCH', ROOT / 'local/tmp/way-secureboot'))
+    medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
     run = scratch / ('r-' + secrets.token_hex(4))
     run.mkdir()
     print(f'way-secureboot refusal evidence: {run}', flush=True)

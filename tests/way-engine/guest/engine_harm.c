@@ -45,6 +45,7 @@ struct worker {
 static atomic_int stop;
 static atomic_int ready;
 static atomic_int broken;
+static atomic_int measuring;
 
 static void *work(void *arg)
 {
@@ -76,7 +77,9 @@ static void *work(void *arg)
 				atomic_store(&broken, 1);
 				break;
 			}
-			w->calls++;
+			/* Count completions only during the timer measurement. */
+			if (atomic_load_explicit(&measuring, memory_order_relaxed))
+				w->calls++;
 		}
 		close(fd);
 		free(out);
@@ -166,6 +169,7 @@ int main(int argc, char **argv)
 	}
 
 	began = now_ns();
+	atomic_store_explicit(&measuring, 1, memory_order_relaxed);
 	clock_gettime(CLOCK_MONOTONIC, &next);
 	for (uint64_t i = 0; i < n; i++) {
 		uint64_t due, now;
@@ -186,6 +190,7 @@ int main(int argc, char **argv)
 			clock_gettime(CLOCK_MONOTONIC, &next);
 		}
 	}
+	atomic_store_explicit(&measuring, 0, memory_order_relaxed);
 	took = now_ns() - began;
 
 	if (!strcmp(policy, "fifo")) {

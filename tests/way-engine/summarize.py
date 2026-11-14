@@ -65,7 +65,8 @@ def main(path):
             continue
         print(f"| {row['model']} | {row['params']} | {row['rows']} | {row['slice']} | {row['pauses']} | "
               f"{us(row['p50_ns'])} | {us(row['p99_ns'])} | {us(row['min_ns'])} |")
-    print("\nTimes in microseconds per call of the run ioctl, system call included.\n")
+    print("\nTimes in microseconds per call of the run ioctl, system call included. "
+          "Each sample is a batch average; percentiles are over those averages.\n")
 
     print("### Wake-up lateness at a 1 ms period\n")
     for slice_ in sorted({key[0] for key in harm}, reverse=True):

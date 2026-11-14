@@ -7,4 +7,11 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-agentic}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-agentic}
 payload=$(sh "$WL/tests/way-agentic/build.sh")
-WL_VM_SECONDS=240 sh "$WL/tools/instance/run-instance.sh" "$payload"
+name=way-agentic-state-$(date +%Y%m%d-%H%M%S)-$$
+WL_INSTANCE_COMMIT=$name WL_VM_SECONDS=300 sh "$WL/tools/instance/run-instance.sh" "$payload"
+reboot=$TMPDIR/reboot-$$
+mkdir -p "$reboot"
+cp "$WL/tests/way-agentic/reboot-test.sh" "$reboot/test.sh"
+cp "$WL/tools/instance/payloads/way-agentic/run.sh" "$reboot/run.sh"
+WL_INSTANCE_BASE=$name WL_VM_SECONDS=120 sh "$WL/tools/instance/run-instance.sh" "$reboot"
+rm "$WL/local/build/instance/$name.qcow2"

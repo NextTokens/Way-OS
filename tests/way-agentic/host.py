@@ -7,10 +7,12 @@ variant=sys.argv[1]
 work=root/'local/tmp/way-agentic'/f'h-{variant}-{os.getpid()}'
 work.mkdir(mode=0o700)
 conf=work/'config'; conf.mkdir(mode=0o700)
+state=work/'state'; state.mkdir(mode=0o700)
 for f in (root/'services/agentic/examples').iterdir(): shutil.copyfile(f,conf/f.name)
 build=root/'local/build/way-agentic'
 agent=build/variant/'bin/way-agentic'; gate=build/'gate'/variant; ask=build/'ask'/variant/'bin'
 env={**os.environ,'WAY_RUNTIME_DIR':str(work),'WAY_ACTION_CLIENT':str(agent),
+     'WAY_AGENTIC_STATE_DIR':str(state),
      'ASAN_OPTIONS':'detect_leaks=1:exitcode=97','UBSAN_OPTIONS':'halt_on_error=1:exitcode=97'}
 procs=[]; logs=[]; checks=0
 
@@ -90,10 +92,12 @@ try:
     call([agent,'check',conf,'bad','SERVICE=way-w1-harmless'],ok=False)
     (conf/'bad.run').unlink()
     call([agent,'tool',conf,'telemetry'])
-    (conf/'memory-pressure.trigger').write_text("name = memory-pressure\nevent = memory.pressure\naction = record-pressure\nrisk_budget = 0\nmax_invocations = 2\nwindow_seconds = 1\ncooldown_seconds = 2\n")
+    (conf/'memory-pressure.trigger').write_text("name = memory-pressure\nevent = memory.pressure\naction = record-pressure\nrisk_budget = 0\nmax_invocations = 1\nwindow_seconds = 60\ncooldown_seconds = 60\n")
     # Two matching triggers still report acceptance when one worker starts;
     # the other's busy reservation must not turn an admitted effect into refusal.
     (conf/'also-pressure.trigger').write_text((conf/'memory-pressure.trigger').read_text().replace('name = memory-pressure','name = also-pressure'))
+    call([agent,'state-init',conf])
+    call([agent,'state-init',conf],ok=False)
     loop=start('loop',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'event endpoint')
     call([agent,'event','service.failed','way-w1-harmless'],ok=False)
     check('key=wayloop.event.refused' in text('audit.log'),'unauthorized event audited')
@@ -106,22 +110,56 @@ try:
     check(text('restarts').count('way-w1-harmless')==2,'trigger restarted once')
     wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==1,'worker reaped')
     completed=1
-    for cycle in range(2):
-        for _ in range(2):
-            call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'})
-            completed+=1
-            wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==completed,'telemetry complete')
-        call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
-        time.sleep(1.1)
-        call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
-        time.sleep(1.0)
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'})
+    completed+=1
+    wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==completed,'telemetry complete')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    saved=(state/'rates.v1').read_bytes()
+    loop.terminate();check(loop.wait(timeout=5)==0,'loop stopped for restart')
+    loop=start('loop-restart',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'restarted endpoint')
+    call([agent,'event','service.failed','way-w1-harmless'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    # SIGHUP refuses weaker files and keeps the old admissions and config.
+    old=(conf/'memory-pressure.trigger').read_text()
+    (conf/'memory-pressure.trigger').write_text(old.replace('max_invocations = 1','max_invocations = 2'))
+    loop.send_signal(__import__('signal').SIGHUP)
+    wait_for(lambda:'key=wayloop.reload.refused' in text('audit.log'),'weaker reload refused')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    (conf/'memory-pressure.trigger').write_text(old)
+    loop.send_signal(__import__('signal').SIGHUP)
+    wait_for(lambda:'key=wayloop.reload ' in text('audit.log'),'valid reload')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    fresh=conf/'new-pressure.trigger'
+    fresh.write_text('name = new-pressure\nevent = service.failed\naction = record-pressure\nrisk_budget = 0\nfilter = new-service\nmax_invocations = 1\nwindow_seconds = 60\ncooldown_seconds = 60\n')
+    previous=text('audit.log').count('key=wayloop.reload ')
+    loop.send_signal(__import__('signal').SIGHUP)
+    wait_for(lambda:text('audit.log').count('key=wayloop.reload ')>previous,'new trigger reload')
+    call([agent,'event','service.failed','new-service'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    fresh.unlink()
+    previous=text('audit.log').count('key=wayloop.reload ')
+    loop.send_signal(__import__('signal').SIGHUP)
+    wait_for(lambda:text('audit.log').count('key=wayloop.reload ')>previous,'removed trigger reload')
+    # A live mutation, damaged restart and missing restart all fail closed.
+    (state/'rates.v1').write_bytes(saved[:-1]+b'X')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    loop.terminate();check(loop.wait(timeout=5)==0,'loop stopped after damage')
+    loop=start('loop-damaged',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'damaged endpoint')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    loop.terminate();check(loop.wait(timeout=5)==0,'damaged loop stopped')
+    (state/'rates.v1').unlink()
+    loop=start('loop-missing',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'missing endpoint')
+    call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+    loop.terminate();check(loop.wait(timeout=5)==0,'missing loop stopped')
+    (state/'rates.v1').write_bytes(saved)
+    loop=start('loop-restored',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'restored endpoint')
+    check(text('audit.log').count('key=wayloop.state.refused')>=3,'state failures audited')
     check(text('restarts').count('way-w1-harmless')==2,'rate tests caused no new effects')
     # A later file edit cannot increase this trigger's admitted risk budget.
     (conf/'record-pressure.run').write_text('name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-w1-harmless\n')
     call([agent,'event','audit.refusal-burst','high'],{'WAY_STUB_RIGHTS':'session'})
     completed+=1
     wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==completed,'changed book refused')
-    check('book exceeds admitted trigger budget' in text('loop.log'),'admission budget retained')
+    check('book exceeds admitted trigger budget' in text('loop-restored.log'),'admission budget retained')
     check(text('prompt.log').count('prompt task=')==2,'changed file raised no card')
     a=text('audit.log')
     for key in ['wayloop.fire','wayloop.throttle','wayloop.step.begin','wayloop.step.end','wayagent.consent.execute']:

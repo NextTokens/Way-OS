@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod config;
+mod state;
 use config::{Book, Result, Trigger};
+use state::{Admission, State};
 use std::{
     env,
     ffi::{CStr, CString},
@@ -13,6 +15,7 @@ use std::{
 extern "C" {
     fn ag_init(role: i32) -> i32;
     fn ag_stopping() -> i32;
+    fn ag_take_reload() -> i32;
     fn ag_now() -> u64;
     fn ag_audit(k: *const i8, v: *const i8) -> i32;
     fn ag_dispatch(v: *const i8, a: *const i8, b: u32) -> i32;
@@ -100,7 +103,13 @@ fn send(kind: &str, value: &str) -> Result<()> {
         Ok(())
     }
 }
-fn serve(dir: &Path, image_session: bool) -> Result<()> {
+fn load_triggers(dir: &Path) -> Result<Vec<Trigger>> {
+    use std::os::unix::fs::MetadataExt;
+    extern "C" { fn geteuid() -> u32; }
+    let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || meta.uid() != unsafe { geteuid() } || meta.mode() & 0o022 != 0 {
+        return Err("trigger directory must be owned by daemon and not writable by others".into());
+    }
     let mut triggers = Vec::new();
     let mut files = fs::read_dir(dir)
         .map_err(|e| e.to_string())?
@@ -134,6 +143,15 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
     if triggers.is_empty() {
         return Err("no triggers configured".into());
     }
+    Ok(triggers)
+}
+fn serve(dir: &Path, image_session: bool) -> Result<()> {
+    let mut triggers = load_triggers(dir)?;
+    let (mut rates, state_error) = State::open(&triggers, unsafe { ag_now() });
+    if let Some(error) = state_error {
+        eprintln!("way-agentic: {error}");
+        audit("wayloop.state.refused", &error.chars().take(150).collect::<String>())?;
+    }
     audit("wayloop.start", &format!("triggers={}", triggers.len()))?;
     if unsafe { ag_listen() } != 0 {
         return Err("event endpoint unavailable".into());
@@ -141,6 +159,21 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
     let mut worker: Option<Child> = None;
     let result = (|| -> Result<()> {
         while unsafe { ag_stopping() } == 0 {
+            if unsafe { ag_take_reload() } != 0 {
+                match load_triggers(dir).and_then(|next| {
+                    rates.reconcile(&next, unsafe { ag_now() })?;
+                    Ok(next)
+                }) {
+                    Ok(next) => {
+                        triggers = next;
+                        audit("wayloop.reload", &format!("triggers={}", triggers.len()))?;
+                    }
+                    Err(error) => {
+                        eprintln!("way-agentic: reload refused: {error}");
+                        audit("wayloop.reload.refused", &error.chars().take(150).collect::<String>())?;
+                    }
+                }
+            }
             if let Some(child) = worker.as_mut() {
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     audit(
@@ -169,17 +202,25 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
             };
             audit("wayloop.event", &format!("event={kind} value={value}"))?;
             let mut status = -2;
-            for t in &mut triggers {
+            for t in &triggers {
                 if !t.matches(kind, value) {
                     continue;
                 }
                 // Reserve before starting work, including denied/failed actions.
-                if !t.reserve(unsafe { ag_now() }) {
+                match rates.reserve(t, unsafe { ag_now() }) {
+                    Admission::Allowed => {}
+                    Admission::Broken => {
+                        audit("wayloop.state.refused", &format!("trigger={}", t.name))?;
+                        if status != 0 { status = -11; }
+                        continue;
+                    }
+                    Admission::Throttled => {
                     audit("wayloop.throttle", &format!("trigger={}", t.name))?;
                     if status != 0 {
                         status = -11;
                     }
                     continue;
+                    }
                 }
                 if worker.is_some() {
                     audit("wayloop.busy", &format!("trigger={}", t.name))?;
@@ -291,9 +332,10 @@ fn main_work(args: &[String]) -> Result<()> {
             if args[1]=="check" { println!("valid {} steps={}",b.name,b.steps.len()); Ok(()) } else { init(if args[1].starts_with("session-") {4} else {1})?; run(b) }
         },
         Some("loop") if args.len()==3 || (args.len()==4 && args[3]=="--image-session") => {init(1)?; serve(Path::new(&args[2]),args.len()==4)},
+        Some("state-init") if args.len()==3 => State::provision(&load_triggers(Path::new(&args[2]))?),
         Some("event") if args.len()==4 => {init(3)?; send(&args[2],&args[3])},
         Some("watch") if args.len()==2 => {init(2)?; watch()},
-        _=>Err("usage: way-agentic action VERB ARG | runbook|tool|check DIR NAME [SERVICE=value] | loop DIR | event KIND VALUE | watch".into())
+        _=>Err("usage: way-agentic action VERB ARG | runbook|tool|check DIR NAME [SERVICE=value] | loop DIR | state-init DIR | event KIND VALUE | watch".into())
     }
 }
 fn main() {

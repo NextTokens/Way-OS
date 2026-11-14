@@ -17,16 +17,19 @@
 #endif
 
 static volatile sig_atomic_t stopping;
+static volatile sig_atomic_t reloading;
 static way_endpoint_t *events;
 static way_msg_t event;
 static int pending;
 static void stop(int sig) { (void)sig; stopping = 1; }
+static void reload(int sig) { (void)sig; reloading = 1; }
 int ag_stopping(void) { return stopping; }
+int ag_take_reload(void) { int value = reloading; reloading = 0; return value; }
 uint64_t ag_now(void) { return way_clock_ms(); }
 int ag_init(int role)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, reload); signal(SIGPIPE, SIG_IGN);
 #ifdef WAY_KERNEL
     /* Single-seat image binding, supplied by the installed supervisor unit.
      * Loading the immutable book happens before dropping Linux credentials. */

@@ -111,6 +111,47 @@ kill -0 "$watch" || { cat "$WAY_RESULTS/watch.log"; fail sources; }
 /usr/lib/way-w1/agentic-refusals || fail 'native refusal stimulus'
 n=0; until [ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" -ge 2 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'audit refusal trigger'; sleep .1; done
 echo 'WAY-AGENTIC PASS native audit refusal burst starts audited telemetry runbook'
+psi_high() { awk '/^some / {split($2,a,"="); exit !(a[2]+0 >= 10.0)}' /proc/pressure/memory; }
+pressure_start() {
+ mkdir -p /sys/fs/cgroup/way-agentic-pressure
+ printf '67108864\n' >/sys/fs/cgroup/way-agentic-pressure/memory.max
+ printf '0\n' >/sys/fs/cgroup/way-agentic-pressure/memory.swap.max
+ /usr/lib/way-w1/agentic-pressure /var/tmp/agentic-pressure-a 120 >"$WAY_RESULTS/pressure-a.log" 2>&1 &
+ pressure_a=$!; pids="$pressure_a $pids"
+ /usr/lib/way-w1/agentic-pressure /var/tmp/agentic-pressure-b 120 >"$WAY_RESULTS/pressure-b.log" 2>&1 &
+ pressure_b=$!; pids="$pressure_b $pids"
+}
+pressure_stop() {
+ kill "$pressure_a" "$pressure_b" 2>/dev/null || :
+ wait "$pressure_a" 2>/dev/null || :
+ wait "$pressure_b" 2>/dev/null || :
+ rm -f /var/tmp/agentic-pressure-a /var/tmp/agentic-pressure-b
+ rmdir /sys/fs/cgroup/way-agentic-pressure
+}
+baseline=$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)
+pressure_start
+n=0; until psi_high; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'PSI did not cross 10.0'; sleep .25; done
+n=0; until [ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" -ge "$((baseline+1))" ]; do
+ n=$((n+1)); [ "$n" -lt 100 ] || fail 'pressure runbook did not finish'; sleep .1
+done
+if "$ag" event memory.pressure high >"$WAY_RESULTS/pressure-throttle.log" 2>&1; then fail 'pressure cooldown'; fi
+grep -q 'event refused (-11)' "$WAY_RESULTS/pressure-throttle.log" || fail 'wrong pressure cooldown'
+# The first high epoch lasts beyond the full 60-second rate window. Sampling
+# every second makes a short synthetic spike insufficient for this assertion.
+i=0; while [ "$i" -lt 65 ]; do
+ psi_high || fail "PSI fell below threshold at sample $i"
+ sleep 1; i=$((i+1))
+done
+[ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" = "$((baseline+1))" ] || fail 'repeat effect during sustained pressure'
+pressure_stop
+n=0; while psi_high; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'PSI did not fall'; sleep .25; done
+pressure_start
+n=0; until [ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" -ge "$((baseline+2))" ]; do
+ n=$((n+1)); [ "$n" -lt 100 ] || fail 'pressure did not re-arm'; sleep .25
+done
+[ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" = "$((baseline+2))" ] || fail 'pressure produced duplicate effect'
+pressure_stop
+echo 'WAY-AGENTIC PASS real PSI held above 10.0 for 65 s; one effect; cooldown; fall and rise re-armed once'
 kill "$watch"; wait "$watch" || fail 'watch stop'
 # Stop producers before taking the complete TPM-anchored snapshot.
 kill "$loop"; wait "$loop" || fail 'loop stop'

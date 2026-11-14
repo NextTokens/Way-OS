@@ -2,9 +2,10 @@
 
 `services/agentic/` carries W5's remaining action route and automation formats.
 `services/ask/ai.c` and `services/gate/` have small additive changes; the answer
-service, broker, kernel ABI and consent state machine are unchanged. The kernel
-branch `way-agentic` is at `dc080d59b0c51e0e78331a1c64f09a4e57ecd172`, with no
-kernel source changes or test code added.
+service, broker, kernel ABI and consent state machine are unchanged. The
+`way-agentic-state` kernel branch starts at
+`dc080d59b0c51e0e78331a1c64f09a4e57ecd172` and has no kernel source
+changes or test code added.
 
 The formats and rate-window design originate in WayOS `a581659e`,
 `userland/servers/wayloop/{loop,trigger}.c` and
@@ -174,9 +175,11 @@ those dependencies.
 Triggers (`NAME.trigger`) contain `name`, `event`, `action_kind = runbook|tool`,
 `action`, optional `payload_key = SERVICE`, optional `filter = *substring*`,
 `risk_budget`, `max_invocations`, `window_seconds`, `cooldown_seconds`.
-Only service events may bind SERVICE. Defaults are 3 invocations/60 seconds,
-60-second cooldown; zero/unlimited limits are refused. Maximums are 32
-invocations and 86400 seconds. At most 16 triggers and 128 directory entries
+Only service events may bind SERVICE. The shipped minimum is one invocation
+per window, with a window and cooldown of at least 60 seconds. A trigger file
+may lengthen either time but may never raise `max_invocations` above one or
+shorten a time below 60 seconds. Zero/unlimited limits are refused. Times are
+bounded at 86400 seconds. At most 16 triggers and 128 directory entries
 are loaded. Every referenced book is validated at startup; its budget cannot
 exceed the trigger's. The worker also checks the retained admission ceiling
 after loading its book, so a later file edit cannot increase it.
@@ -185,13 +188,37 @@ The rolling window counts all reservations, including denied or failed runs.
 Exhaustion starts the cooldown; attempts during it do not extend it. Busy
 admissions also consume a reservation. There is one worker globally and no
 unbounded queue. It is reaped before another starts, and stopped/reaped if the
-loop exits. Limits persist for the daemon lifetime; restart clears them, and
-there is no reload protocol. Administrator-controlled restart is outside the
-unprivileged sender threat model. Durable rate state is not implemented.
+loop exits.
+
+`way-agentic state-init /etc/way-agentic` provisions the private rate file
+once during guest/image installation. The running loop never recreates it.
+The root-running loop owns `/var/lib/way-agentic/rates.v1` (0600) in a
+root-owned 0700 directory. The file records each trigger's reservations and
+cooldown start, the boot ID and a SHA-256 checksum. It is written to a new
+0600 file, synced, renamed and directory-synced before an admission takes
+effect. A missing, damaged, replaced or unsafe file locks admission and emits
+`wayloop.state.refused`; an explicit administrative repair is required. The
+checksum detects damage, while directory and file ownership keep other
+accounts from replacing a valid checksum. Root is the trusted administrator
+already assumed by the event source and config model.
+
+Within a boot, timestamps use `CLOCK_BOOTTIME`; wall-clock changes do not
+affect the window or cooldown. On a different boot ID, any trigger with past
+activity receives a fresh full cooldown before the listener opens. An unused
+trigger remains unused. This conservative rule does not need a trustworthy
+wall clock and applies again after another reboot. A backwards monotonic
+timestamp in the same boot locks admission.
+
+`systemctl reload way-loop.service` sends SIGHUP. The loop reads the same
+root-owned trigger directory, validates every referenced book and the shipped
+rate minimums, then swaps the trigger set only after new names receive a
+durable full cooldown. Existing names retain their reservations and cooldowns.
+A failed reload keeps the old set and emits `wayloop.reload.refused`; success
+emits `wayloop.reload`. Configurations are never accepted from event senders.
 
 `wayloop.event`, `.event.refused`, `.event.invalid`, `.fire`, `.throttle`,
 `.busy`, `.run.begin`, `.step.begin`, `.step.end`, `.run.end`, `.worker.end`
-and `.start` are kernel USER records in the real build. Admission/step-start
+and `.start`, plus `.state.refused`, `.reload` and `.reload.refused`, are kernel USER records in the real build. Admission/step-start
 records precede work; failed audit admission stops progress. Gate and native
 consent records supply the actual effect/ticket transitions. Invalid local
 text rejected by the ordinary CLI has no kernel USER record because that CLI
@@ -206,10 +233,10 @@ mkdir -p local/tmp/way-agentic
 export TMPDIR=$PWD/local/tmp/way-agentic
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-agentic
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-agentic WL_JOBS=8
+export WL_KERNEL_SRC=$PWD/.worktrees/way-agentic-state
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-agentic-state WL_JOBS=8
 # First checkout only:
-git -C linux worktree add ../.worktrees/way-agentic -b way-agentic way
+git -C linux worktree add ../.worktrees/way-agentic-state -b way-agentic-state way
 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config" \
     sh tools/build-kernel.sh dev
 sh tests/way-agentic/host.sh
@@ -237,14 +264,15 @@ The ordinary image recipe
 remains unchanged; use this recipe to include automation. The image retains
 all existing branding, boot, provider and isolated-prompt limitations.
 
-Validation includes 113 checks in each plain/sanitizer host build; real
+Validation includes 126 checks in each plain/sanitizer host build; real
 question/action separation, hostile requests, root consent, a systemd failure
 and rate-limited runbook, unprivileged injection refusal, native refusal-burst
 telemetry, and a complete TPM-verified chain in the instance. Existing LSM
 19/19, audit notpm 16/16 (correctly UNANCHORED), consent 8/8 and W1 pass. Existing
 host Rust suites/Clippy, all service units and 13 scenarios, and broker 53 cases
-per build pass. Existing installed-image assertions run unchanged with private
-scratch paths, including first boot, disabled settings and two-boot audit
+per build pass. Existing installed-image assertions run with private scratch
+paths and a full graphical-card arming interval, including first boot,
+disabled settings and two-boot audit
 persistence. A separate installed-image QMP test enters the action through the
 actual GNOME Ask Bar and observes the isolated card, frozen desktop, successful
 confined request, exactly one restart and TPM verification.
@@ -252,10 +280,12 @@ confined request, exactly one restart and TPM verification.
 Development failures were fixed: C sanitizer runtime link order; a test racing
 systemd's asynchronous service startup; and maintaining the existing refusal
 message prefix for unchanged regression assertions. None is a skipped check.
-The memory-pressure reader runs against real PSI in the guest, but a sustained
-high-pressure transition has not been induced/measured. Native refusal-burst
-and systemd event production are exercised. General service authorization,
-more users/seats, durable rate limits, model planning, target-pidfd consent and
+The memory-pressure test churns real guest file cache under a bounded memory
+cgroup, samples `some avg10` above 10.0 for longer than the 60-second window,
+and checks one effect per rising epoch, throttling and a second effect after
+pressure falls and rises again. Native refusal-burst and systemd event
+production are also exercised. General service authorization,
+more users/seats, model planning, target-pidfd consent and
 safe delegation of arbitrary filesystem access remain outside this interface.
 
 The path-neutral [validation record](../../tests/way-agentic/evidence/result.json)

@@ -7,9 +7,12 @@ Before=way-agentic-watch.service
 [Service]
 Environment=WAY_RUNTIME_DIR=/run/way-w1
 ExecStart=/usr/lib/way-agentic/way-agentic loop /etc/way-agentic --image-session
+ExecReload=/bin/kill -HUP $MAINPID
+StateDirectory=way-agentic
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/run/way-w1
+ReadWritePaths=/run/way-w1 /var/lib/way-agentic
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX
 MemoryMax=64M

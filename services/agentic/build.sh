@@ -27,7 +27,7 @@ case $mode in
  for h in way.h way_consent.h lsm.h landlock.h; do cp "$src/include/uapi/linux/$h" "$out/include/linux/"; done
  flags="$flags -DWAY_KERNEL -I$out/include"
  rustflags="$rustflags -C target-feature=+crt-static"
- backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c services/compat/sha256.c' ;;
+ backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c' ;;
  *) exit 2 ;;
 esac
 objects=
@@ -36,6 +36,9 @@ for f in services/agentic/platform.c services/compat/way_ipc.c services/compat/w
  cc $flags -c "$f" -o "$obj"
  objects="$objects $obj"
 done
+obj=$out/obj/sha256.o
+cc $flags -c services/compat/sha256.c -o "$obj"
+objects="$objects $obj"
 ar rcs "$out/libagentic.a" $objects
 rustc --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
 printf '%s\n' "$out/bin/way-agentic"

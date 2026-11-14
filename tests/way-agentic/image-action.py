@@ -19,7 +19,7 @@ try:
     b.qmp.keys('meta_l','slash');time.sleep(.4)
     b.type('restart way-w1-harmless\n');time.sleep(2)
     b.shot('01-action-card')
-    b.type('restart');time.sleep(.8);b.qmp.move(100,100);time.sleep(.05);b.qmp.click(850,550)
+    b.type('restart');time.sleep(1.5);b.qmp.move(100,100);time.sleep(.05);b.qmp.click(850,550)
     time.sleep(2);b.shot('02-action-approved')
     result=b.command('journalctl -b -u way-agentic-restart --no-pager')
     assert 'outcome status=0' in result,result

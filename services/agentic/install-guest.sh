@@ -5,10 +5,14 @@ set -eu
 [ -c /dev/way-consent ] && [ -d /way/payload ] || exit 1
 base=/way/payload/agentic
 install -d -m 755 /usr/lib/way-agentic /etc/way-agentic /etc/polkit-1/rules.d
+install -d -m 700 /var/lib/way-agentic
 install -m 755 "$base/way-agentic" "$base/way-action" /usr/lib/way-agentic/
 install -m 644 "$base"/*.service /etc/systemd/system/
 install -m 644 "$base/50-way-agentic.rules" /etc/polkit-1/rules.d/
 install -m 644 "$base/examples"/* /etc/way-agentic/
+if [ ! -e /var/lib/way-agentic/rates.v1 ]; then
+    /usr/lib/way-agentic/way-agentic state-init /etc/way-agentic
+fi
 if [ -f "$base/console-drain" ]; then
     install -m 755 "$base/console-drain" /usr/lib/way-agentic/
     install -d -m 755 /etc/systemd/system/way-firstboot.service.d

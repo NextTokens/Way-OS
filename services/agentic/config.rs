@@ -3,7 +3,7 @@
 // and userland/servers/wayloop/trigger.c. Parsing is strict and bounded here;
 // malformed files never become a shorter executable prefix.
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     fs::{self, OpenOptions},
     io::Read,
     os::unix::{
@@ -193,11 +193,9 @@ pub struct Trigger {
     pub filter: String,
     pub key: Option<String>,
     pub budget: u32,
-    max: usize,
-    window: u64,
-    cooldown: u64,
-    recent: VecDeque<u64>,
-    blocked: Option<u64>,
+    pub max: usize,
+    pub window: u64,
+    pub cooldown: u64,
 }
 impl Trigger {
     pub fn load(path: &Path) -> Result<Self> {
@@ -225,11 +223,13 @@ impl Trigger {
         }
         f.remove("summary");
         let budget = number(&mut f, "risk_budget", 1, 3)? as u32;
-        let max = number(&mut f, "max_invocations", 3, 32)? as usize;
+        let max = number(&mut f, "max_invocations", 1, 32)? as usize;
         let window = number(&mut f, "window_seconds", 60, 86400)? * 1000;
         let cooldown = number(&mut f, "cooldown_seconds", 60, 86400)? * 1000;
-        if max == 0 || window == 0 || cooldown == 0 || !f.is_empty() {
-            return Err("limits must be positive; unknown fields refused".into());
+        // The distributed triggers all use one invocation per 60-second window
+        // and a 60-second cooldown. A replacement must not weaken that floor.
+        if max != 1 || window < 60_000 || cooldown < 60_000 || !f.is_empty() {
+            return Err("trigger limits loosen shipped minimums or contain unknown fields".into());
         }
         Ok(Self {
             name,
@@ -242,32 +242,9 @@ impl Trigger {
             max,
             window,
             cooldown,
-            recent: VecDeque::new(),
-            blocked: None,
         })
     }
     pub fn matches(&self, event: &str, value: &str) -> bool {
         self.event == event && value.contains(self.filter.trim_matches('*'))
-    }
-    pub fn reserve(&mut self, now: u64) -> bool {
-        if self
-            .blocked
-            .is_some_and(|t| now.saturating_sub(t) < self.cooldown)
-        {
-            return false;
-        }
-        while self
-            .recent
-            .front()
-            .is_some_and(|t| now.saturating_sub(*t) > self.window)
-        {
-            self.recent.pop_front();
-        }
-        if self.recent.len() >= self.max {
-            self.blocked = Some(now);
-            return false;
-        }
-        self.recent.push_back(now);
-        true
     }
 }

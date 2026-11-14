@@ -23,9 +23,18 @@ if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
         for deb in "$TOOLS/debs/$package"_*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
     done
 fi
+export WL_AUDITQUOTE_UKIFY_TOOLS=$TOOLS
 payload=$(sh tests/way-auditquote/build.sh)
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$WL_SECUREBOOT_SCRATCH/test/"
 cp tests/way-auditquote/secureboot-test.sh "$WL_SECUREBOOT_SCRATCH/test/test.sh"
+cp tests/way-auditquote/secureboot-replay-test.sh "$WL_SECUREBOOT_SCRATCH/test/"
+cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
+    -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
+    -o "$WL_SECUREBOOT_SCRATCH/test/secureboot-replay" \
+    tests/way-auditquote/secureboot-replay.c tests/way-audit/verify/wa_tpm.c \
+    "$WL/local/build/way-auditquote/libauditlog.a" \
+    -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test/payload"
 ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"
 name=way-auditharden-secureboot
@@ -44,3 +53,4 @@ sbsign --key "$WL_SECUREBOOT_SCRATCH/keys/project.key" \
     --cert "$WL_SECUREBOOT_SCRATCH/keys/project.crt" \
     --output "$WL_SECUREBOOT_SCRATCH/test.signed.efi" "$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
 python3 tests/way-auditquote/secureboot.py
+python3 tests/way-auditquote/secureboot-replay.py

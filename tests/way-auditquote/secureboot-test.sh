@@ -11,6 +11,11 @@ state=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d
 [ "$state" = 1 ] || fail 'Secure Boot off'
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+for mode in source middle return; do
+    if grep -q "way.audit-replay=$mode" /proc/cmdline; then
+        exec sh ./secureboot-replay-test.sh "$mode"
+    fi
+done
 mkdir -m 700 /tmp/auditquote
 log=/tmp/auditquote/audit.wal
 ./way-auditlog link "$log" || fail 'journal link'

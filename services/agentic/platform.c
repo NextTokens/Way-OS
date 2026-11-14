@@ -11,7 +11,6 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <grp.h>
-#include <pwd.h>
 #include <sys/stat.h>
 #ifdef WAY_KERNEL
 #include <sys/ioctl.h>
@@ -22,6 +21,10 @@ static volatile sig_atomic_t reloading;
 static way_endpoint_t *events;
 static way_msg_t event;
 static int pending;
+#ifdef WAY_KERNEL
+static void fail(const char *what) { perror(what); _exit(126); }
+#include "../tools/way_agent_confine.h"
+#endif
 static void stop(int sig) { (void)sig; stopping = 1; }
 static void reload(int sig) { (void)sig; reloading = 1; }
 int ag_stopping(void) { return stopping; }
@@ -33,21 +36,20 @@ int ag_init(int role)
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, reload); signal(SIGPIPE, SIG_IGN);
 #ifdef WAY_KERNEL
-    /* A system trigger belongs to its configured local owner even when that
-     * person's session is inactive. The consent plane then refuses the card. */
+    /* System events never borrow a login account's Linux or Way authority. */
     if (role == 4) {
-        const char *owner = getenv("WAY_AGENTIC_OWNER");
-        struct passwd *account = owner ? getpwnam(owner) : NULL;
-        if (!account || account->pw_uid < 1000 || account->pw_uid > 60000 ||
-            setgroups(0, NULL) || setresgid(61111,61111,61111) ||
-            setresuid(account->pw_uid,account->pw_uid,account->pw_uid)) return -1;
+        if (setgroups(0, NULL) || setresgid(61111,61111,61111) ||
+            setresuid(61111,61111,61111)) return -1;
     }
-    uint64_t rights = role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
+    uint64_t rights = role == 5 ? WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE :
+                      role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
                       role == 3 ? WAY_RIGHT_POLICY_ADMIN :
                       WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE;
-    if (way_kernel_set(WAY_OP_DROP, rights)) return -1;
+    if (way_kernel_set(role == 4 ? WAY_OP_MINT_AGENT : WAY_OP_DROP, rights)) return -1;
     struct way_principal p;
-    if (way_kernel_self(&p) || p.rights != rights || p.flags) return -1;
+    if (way_kernel_self(&p) || p.rights != rights ||
+        p.flags != (role == 4 ? WAY_PRINCIPAL_AGENT : 0)) return -1;
+    if (role == 4) way_agent_confine();
 #else
     (void)role;
 #endif

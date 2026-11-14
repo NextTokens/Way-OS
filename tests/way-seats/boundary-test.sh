@@ -1,0 +1,118 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Deterministic guest model of a seat change during nomination and kiosk start.
+set -eu
+[ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
+fail() { echo "WAY-SEATS FAILED $*"; exit 1; }
+work=/run/way-seats-boundary
+mkdir -p "$work/bin" /usr/lib/way-w1 /usr/lib/way-prompt /etc/way-prompt/indicators /run/way-prompt
+useradd --uid 50001 --no-create-home --groups way-prompt-desktop wayseat-a
+useradd --uid 50002 --no-create-home --groups way-prompt-desktop wayseat-b
+printf '1\n' > "$work/active"
+printf 'none\n' > "$work/kiosk"
+printf 'supervisor\n' > "$work/mode"
+cat >"$work/bin/loginctl" <<'MOCK'
+#!/bin/sh
+work=/run/way-seats-boundary
+if [ "$1" = list-sessions ]; then
+    printf '1 50001 wayseat-a seat0\n2 50002 wayseat-b seat0\n3 60580 gdm seat0\n9 61200 way-prompt seat0\n'
+    exit 0
+fi
+[ "$1" = show-session ] || exit 2
+case "$4" in
+User) case "$2" in 1) echo 50001;; 2) echo 50002;; 3) echo 60580;; 9) echo 61200;; esac ;;
+Seat) echo seat0 ;;
+Active) if [ "$(cat "$work/active")" = "$2" ]; then echo yes; else echo no; fi ;;
+esac
+MOCK
+cat >"$work/bin/systemctl" <<'MOCK'
+#!/bin/sh
+work=/run/way-seats-boundary
+case "$1" in
+is-active)
+    case "$3" in
+      way-prompt-kiosk.service) [ "$(cat "$work/kiosk")" = prompt ] ;;
+      way-sak-kiosk.service) [ "$(cat "$work/kiosk")" = sak ] ;;
+      *) exit 1;;
+    esac ;;
+show)
+    case "$4" in
+      ActiveState) echo inactive;;
+      InvocationID) echo fixed-invocation;;
+      FreezerState) echo frozen;;
+    esac ;;
+start)
+    if [ "$(cat "$work/mode")" = race ]; then printf '3\n' > "$work/active"; fi ;;
+stop) printf '%s\n' "$2" >> "$work/stops" ;;
+freeze|thaw) : ;;
+*) exit 2 ;;
+esac
+MOCK
+cat >"$work/bin/busctl" <<'MOCK'
+#!/bin/sh
+printf 'activate\n' >> /run/way-seats-boundary/activations
+if [ "$(cat /run/way-seats-boundary/mode)" = attention ]; then
+    for arg in "$@"; do session=$arg; done
+    printf '%s\n' "$session" > /run/way-seats-boundary/active
+fi
+MOCK
+cat >/usr/lib/way-w1/way-launch <<'MOCK'
+#!/bin/sh
+if [ "$1" = ordinary ]; then shift; exec "$@"; fi
+printf '%s\n' "$*" >> /run/way-seats-boundary/launches
+printf '%s\n' "$$" > /run/way-seats-boundary/presenter.pid
+exec sleep 300
+MOCK
+cat >/usr/lib/way-prompt/session-control <<'MOCK'
+#!/bin/sh
+printf '%s\n' "$1" >> /run/way-seats-boundary/controls
+MOCK
+chmod 755 "$work/bin/"* /usr/lib/way-w1/way-launch /usr/lib/way-prompt/session-control
+export PATH="$work/bin:$PATH"
+sh /way/payload/session-supervisor >"$WAY_RESULTS/supervisor.log" 2>&1 &
+supervisor=$!
+finish() { kill "$supervisor" 2>/dev/null || :; wait "$supervisor" 2>/dev/null || :; }
+trap finish EXIT
+wait_for() {
+    n=0
+    until eval "$1"; do n=$((n+1)); [ "$n" -lt 50 ] || fail "$2"; sleep .1; done
+}
+wait_for "grep -q -- '--uid 50001' '$work/launches' 2>/dev/null" 'first nominee'
+old_pid=$(cat "$work/presenter.pid")
+printf '2\n' > "$work/active"
+wait_for "grep -q -- '--uid 50002' '$work/launches' 2>/dev/null" 'switch nominee'
+grep -q '^leave$' "$work/controls" || fail 'waiting card not withdrawn on switch'
+if kill -0 "$old_pid" 2>/dev/null; then fail 'old nominee survived switch'; fi
+printf 'sak\n' > "$work/kiosk"
+before=$(wc -l < "$work/controls")
+printf '1\n' > "$work/active"
+sleep 1
+[ "$(wc -l < "$work/controls")" = "$before" ] || fail 'SAK cancelled nominee'
+printf 'none\n' > "$work/kiosk"
+wait_for "test \"\$(wc -l < '$work/controls')\" -gt '$before'" 'SAK nominee release'
+finish
+trap - EXIT
+printf 'race phrase\n' > /etc/way-prompt/indicators/50001
+printf '1 50001\n' > /etc/way-prompt/desktop
+printf '1\n' > "$work/active"
+printf 'race\n' > "$work/mode"
+if sh /way/payload/session-control start >"$WAY_RESULTS/race.log" 2>&1; then
+    fail 'card activated after greeter won seat'
+fi
+[ ! -e "$work/activations" ] && [ ! -e /run/way-prompt/return ] &&
+    grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'race cleanup'
+printf 'attention\n' > "$work/mode"
+printf '3\n' > "$work/active"
+sh /way/payload/session-control attention >"$WAY_RESULTS/greeter-attention.log" 2>&1 &
+attention=$!
+wait_for 'test -f /run/way-prompt/no-active-user' 'greeter marker'
+[ ! -f /run/way-prompt/indicator ] || fail 'greeter exposed a phrase'
+wait "$attention" || fail 'greeter attention'
+rm -f /etc/way-prompt/indicators/50001
+printf '1\n' > "$work/active"
+sh /way/payload/session-control attention >"$WAY_RESULTS/missing-phrase.log" 2>&1 &
+attention=$!
+wait_for 'test -f /run/way-prompt/attention-error' 'missing phrase marker'
+[ ! -f /run/way-prompt/no-active-user ] || fail 'missing phrase called no user'
+wait "$attention" || fail 'missing phrase attention'
+echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk race, greeter and missing-phrase markers'

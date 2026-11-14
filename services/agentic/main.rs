@@ -231,7 +231,8 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
                 }
                 audit(
                     "wayloop.fire",
-                    &format!("trigger={} action={}", t.name, t.action),
+                    &format!("trigger={} action={} origin={}", t.name, t.action,
+                        if image_session { "system-trigger" } else { "local-trigger" }),
                 )?;
                 let mut command = Command::new(env::current_exe().map_err(|e| e.to_string())?);
                 command.env("WAY_TRIGGER_BUDGET", t.budget.to_string());
@@ -331,7 +332,7 @@ fn main_work(args: &[String]) -> Result<()> {
             }
             if args[1]=="check" { println!("valid {} steps={}",b.name,b.steps.len()); Ok(()) } else { init(if args[1].starts_with("session-") {4} else {1})?; run(b) }
         },
-        Some("loop") if args.len()==3 || (args.len()==4 && args[3]=="--image-session") => {init(1)?; serve(Path::new(&args[2]),args.len()==4)},
+        Some("loop") if args.len()==3 || (args.len()==4 && args[3]=="--image-session") => {init(if args.len()==4 {5} else {1})?; serve(Path::new(&args[2]),args.len()==4)},
         Some("state-init") if args.len()==3 => State::provision(&load_triggers(Path::new(&args[2]))?),
         Some("event") if args.len()==4 => {init(3)?; send(&args[2],&args[3])},
         Some("watch") if args.len()==2 => {init(2)?; watch()},

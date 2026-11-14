@@ -97,6 +97,12 @@ start)
     printf '%s %s %s\n' "$desktop" "$uid" "$invocation" > "$state/return"
     wait_prompt_session
     printf '%s\n' "$session" > "$state/session"
+    # The greeter may have won the seat while the kiosk was starting.
+    if [ "$(seat_active_session)" != "$desktop" ]; then
+        rm -f "$state/session" "$state/return"
+        kiosk_job stop way-prompt-kiosk.service || :
+        exit 1
+    fi
     activate "$session"
     n=0
     until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
@@ -139,6 +145,7 @@ attention)
         return_session=
     fi
     desktop= uid= freeze_uid=
+    return_uid= local_user=0
     if [ -r /etc/way-prompt/desktop ]; then read -r desktop uid < /etc/way-prompt/desktop || :; fi
     if [ -n "$return_session" ] && [ "$return_session" = "$desktop" ] &&
         [ "$(loginctl show-session "$desktop" -p User --value 2>/dev/null)" = "$uid" ] &&
@@ -148,7 +155,11 @@ attention)
     if [ -n "$return_session" ]; then
         return_uid=$(loginctl show-session "$return_session" -p User --value)
         case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
-        if [ "$return_uid" -ge 1000 ]; then
+        name=$(getent passwd "$return_uid" | cut -d: -f1)
+        if [ "$return_uid" -ge 1000 ] && [ "$return_uid" -le 60000 ] &&
+            [ -n "$name" ] &&
+            id -nG "$name" | tr ' ' '\n' | grep -qx way-prompt-desktop; then
+            local_user=1
             select_indicator "$return_uid" || stale=1
         else
             rm -f "$state/indicator"
@@ -157,6 +168,12 @@ attention)
         rm -f "$state/indicator"
     fi
     rm -f "$state/attention-error"
+    rm -f "$state/no-active-user"
+    if [ "$local_user" = 0 ]; then
+        printf 'no active local user\n' > "$state/no-active-user"
+        chown root:way-prompt "$state/no-active-user"
+        chmod 640 "$state/no-active-user"
+    fi
     if [ "$stale" = 1 ]; then
         printf 'Consent card unavailable\n' > "$state/attention-error"
         chown root:way-prompt "$state/attention-error"
@@ -172,6 +189,7 @@ attention)
             rm -f "$state/attention-return"
         fi
         rm -f "$state/attention-error"
+        rm -f "$state/no-active-user"
     }
     trap attention_cleanup EXIT
     trap 'exit 1' INT TERM
@@ -192,6 +210,12 @@ attention)
 check)
     read -r session < "$state/session"
     read -r desktop uid invocation < "$state/return"
+    read -r expected_desktop expected_uid < /etc/way-prompt/desktop
+    [ "$desktop" = "$expected_desktop" ] && [ "$uid" = "$expected_uid" ]
+    [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
+    [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
+    [ "$(loginctl show-session "$session" -p User --value)" = 61200 ]
+    [ "$(systemctl show way-prompt-kiosk.service -p InvocationID --value)" = "$invocation" ]
     [ "$(loginctl show-session "$session" -p Active --value)" = yes ]
     [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]
     [ "$(systemctl show "user-$uid.slice" -p FreezerState --value)" = frozen ]

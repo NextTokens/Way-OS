@@ -12,7 +12,7 @@ polkit.addRule(function(action, subject) {
         return polkit.Result.YES;
     if (action.id === 'org.freedesktop.systemd1.manage-units' &&
         action.lookup('verb') === 'start' &&
-        subject.isInGroup('way-prompt-desktop') &&
+        subject.isInGroup('way-prompt-desktop') && subject.local && subject.active &&
         action.lookup('unit') === 'way-seats-restart@' + subject.user + '.service')
         return polkit.Result.YES;
 });

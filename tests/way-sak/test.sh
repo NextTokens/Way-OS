@@ -191,7 +191,9 @@ done
 presenter_refusals=$(pids_refusals way-prompt.service)
 systemctl set-property --runtime way-prompt.service TasksMax=1
 n=0
-until [ "$(pids_refusals way-prompt.service 2>/dev/null || echo 0)" -gt "$presenter_refusals" ]; do
+until [ "$(pids_refusals way-prompt.service 2>/dev/null || echo 0)" -gt "$presenter_refusals" ] ||
+    journalctl -b -u way-prompt.service -n 12 --no-pager 2>/dev/null |
+        grep -q 'Failed to spawn executor: Resource temporarily unavailable'; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'presenter task limit did not refuse a fork'; sleep .01
 done
 if wait "$request"; then fail 'task-limited presenter approved card'; fi

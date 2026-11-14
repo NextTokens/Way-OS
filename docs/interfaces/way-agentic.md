@@ -124,11 +124,12 @@ root and its ancestors must be administrator-controlled; image deployment
 uses `/etc/way-agentic`. Configurations are not accepted over IPC.
 
 The image loop selects `--image-session`: its worker loads the root-owned book,
-then drops Linux uid/gid to the existing 61111 session binding and retains only
-ISSUE/AUDIT_WRITE, before requesting anything. This is a trusted, bounded
-runbook interpreter, not an arbitrary-code agent. Its systemd sandbox and
-immutable literal steps constrain it; the interactive agent uses the stronger
-existing W1 Landlock launcher. Without this option, root-originated runbooks
+then drops Linux uid/gid to the dedicated 61111 system identity, mints an agent
+with ISSUE/AUDIT_WRITE, and applies the same W1 Landlock rules as an interactive
+agent. A system-originated risky action cannot borrow an active person's card;
+it fails closed until that person explicitly requests the reviewed action.
+The loop retains MINT only to create these workers and its systemd sandbox
+blocks home directories and user runtime buses. Without this option, root-originated runbooks
 bind to root's nominated session. They fail closed when no such session exists.
 
 ## Events and admission
@@ -296,4 +297,4 @@ unit can adopt the same `tcdrain` before releasing its terminal.
 
 ## Two-user image binding
 
-The installed action wrapper selects only the caller’s own systemd request unit. Its confined agent is minted under the caller’s uid. The shipped system event loop retains its global event source, worker, root-owned runbooks and durable rate file, but its runbook child is bound to the first image account rather than the current seat occupant. See [way-seats.md](way-seats.md).
+The installed action wrapper selects only the caller’s own systemd request unit. Its confined agent is minted under the caller’s uid. The shipped system event loop retains its global event source, worker, root-owned runbooks and durable rate file; its runbook child is a separate confined system agent. See [way-seats.md](way-seats.md).

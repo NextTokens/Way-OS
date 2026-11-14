@@ -8,6 +8,7 @@ mkdir -p "$mock/bin"
 cat > "$mock/bin/loginctl" <<'EOF'
 #!/bin/sh
 if [ "$1" = list-sessions ]; then
+    printf 'desktop 1000 owner seat0\n'
     printf 'c9 61200 way-prompt seat0\n'
     if [ -e /run/way-sak-control-test/reverse ]; then
         printf 'c11 61200 way-prompt seat0\n11 61200 way-prompt seat0\n'

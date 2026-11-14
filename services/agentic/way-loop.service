@@ -5,7 +5,6 @@ Requires=way-w1-gate.service way-auditlog.service
 After=way-w1-gate.service way-auditlog.service
 Before=way-agentic-watch.service
 [Service]
-Environment=WAY_AGENTIC_OWNER=wayuser
 Environment=WAY_RUNTIME_DIR=/run/way-w1
 ExecStart=/usr/lib/way-agentic/way-agentic loop /etc/way-agentic --image-session
 ExecReload=/bin/kill -HUP $MAINPID
@@ -13,6 +12,8 @@ StateDirectory=way-agentic
 StateDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/run/user
 ReadWritePaths=/run/way-w1 /var/lib/way-agentic
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX

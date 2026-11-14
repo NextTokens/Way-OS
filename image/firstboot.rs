@@ -98,20 +98,40 @@ fn uid(user: &str) -> io::Result<String> {
     if value.parse::<u32>().is_err() { return Err(io::Error::other("invalid account uid")); }
     Ok(value.to_owned())
 }
+fn valid_user(user: &str) -> bool {
+    !user.is_empty() && user.len() <= 32 &&
+        user.starts_with(|c: char| c.is_ascii_lowercase()) &&
+        user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+fn available_user(user: &str) -> io::Result<bool> {
+    if !valid_user(user) { return Ok(false); }
+    Ok(!Command::new("/usr/bin/id").arg(user).stdout(Stdio::null())
+        .stderr(Stdio::null()).status()?.success())
+}
 fn add_user(user: &str) -> io::Result<()> {
-    if user.len() > 32 || !user.starts_with(|c: char| c.is_ascii_lowercase()) ||
-        !user.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
-        return Err(io::Error::other("invalid account name"));
-    }
+    if !valid_user(user) { return Err(io::Error::other("invalid account name")); }
     if Command::new("/usr/bin/id").arg(user).stdout(Stdio::null()).stderr(Stdio::null()).status()?.success() {
         return Err(io::Error::other("account already exists"));
     }
     let mut secret = password(user)?;
     let phrase = indicator()?;
-    command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user])?;
-    set_password(user, &mut secret)?;
-    save_indicator(&uid(user)?, &phrase, false)?;
-    command("/usr/sbin/usermod", &["-a", "-G", "way-prompt-desktop", user])?;
+    if let Err(error) = command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user]) {
+        if uid(user).is_ok() { command("/usr/sbin/userdel", &["--remove", user])?; }
+        return Err(error);
+    }
+    let created = (|| -> io::Result<()> {
+        set_password(user, &mut secret)?;
+        save_indicator(&uid(user)?, &phrase, false)?;
+        command("/usr/sbin/usermod", &["-a", "-G", "way-prompt-desktop", user])
+    })();
+    if let Err(error) = created {
+        if let Ok(value) = uid(user) {
+            let _ = fs::remove_file(format!("/etc/way-prompt/indicators/{value}"));
+            let _ = fs::remove_file(format!("/etc/way-prompt/indicators/{value}.new"));
+        }
+        command("/usr/sbin/userdel", &["--remove", user])?;
+        return Err(error);
+    }
     println!("Local user {user} is ready for the greeter.");
     Ok(())
 }
@@ -148,7 +168,11 @@ fn run() -> io::Result<()> {
     set_password("wayuser", &mut secret)?;
     save_indicator(&uid("wayuser")?, &phrase, true)?;
     if second {
-        let name = question("Second local user name: ")?;
+        let name = loop {
+            let candidate = question("Second local user name: ")?;
+            if available_user(&candidate)? { break candidate; }
+            println!("Use an unused name of 1–32 lowercase letters, digits, _ or -, beginning with a letter.");
+        };
         add_user(&name)?;
     }
     File::open("/etc/way-prompt")?.sync_all()?;

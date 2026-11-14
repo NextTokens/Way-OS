@@ -28,9 +28,13 @@ RULE
 # The collector needs /dev/way; it holds only its documented audit rights.
 usermod -a -G way-requesters way-auditlog
 {
-    echo '<busconfig><policy group="way-prompt-desktop">'
+    echo '<busconfig><policy context="default">'
     for method in ActivateSession ActivateSessionOnSeat Activate SwitchTo SwitchToNext SwitchToPrevious; do
         printf '<deny send_destination="org.freedesktop.login1" send_interface="*" send_member="%s"/>\n' "$method"
+    done
+    echo '</policy><policy user="root">'
+    for method in ActivateSession ActivateSessionOnSeat Activate SwitchTo SwitchToNext SwitchToPrevious; do
+        printf '<allow send_destination="org.freedesktop.login1" send_interface="*" send_member="%s"/>\n' "$method"
     done
     echo '</policy></busconfig>'
 } > /etc/dbus-1/system.d/way-prompt.conf

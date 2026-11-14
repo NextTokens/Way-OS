@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The single-seat image already maps confined requesters to acts_for 61111.
-// Authorize only its configured owner, active on the local seat, for this
-// fixed request unit. The gate still requires the isolated consent card.
+// Interactive requests run as their active local account. System triggers
+// have a separate confined agent and cannot use this unit as a bridge.
 polkit.addRule(function(action, subject) {
     if (action.id === "org.freedesktop.systemd1.manage-units" &&
         action.lookup("unit") === "way-agentic-restart.service" &&

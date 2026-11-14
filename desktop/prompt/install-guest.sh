@@ -62,12 +62,15 @@ KERNEL=="uinput", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"
 RULE
 chown root:way-requesters /dev/way /dev/way-consent
 chmod 660 /dev/way /dev/way-consent
-# Prevent direct logind reactivation from an unconfined desktop process outside
-# its frozen slice, too. D-Bus resolves supplementary groups through NSS.
+# Only the trusted root helper can change seat activation over the system bus.
 {
-    echo '<busconfig><policy group="way-prompt-desktop">'
+    echo '<busconfig><policy context="default">'
     for method in ActivateSession ActivateSessionOnSeat Activate SwitchTo SwitchToNext SwitchToPrevious; do
         printf '<deny send_destination="org.freedesktop.login1" send_interface="*" send_member="%s"/>\n' "$method"
+    done
+    echo '</policy><policy user="root">'
+    for method in ActivateSession ActivateSessionOnSeat Activate SwitchTo SwitchToNext SwitchToPrevious; do
+        printf '<allow send_destination="org.freedesktop.login1" send_interface="*" send_member="%s"/>\n' "$method"
     done
     echo '</policy></busconfig>'
 } > /etc/dbus-1/system.d/way-prompt.conf

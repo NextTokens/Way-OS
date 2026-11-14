@@ -69,6 +69,9 @@ def main():
         boot.wait(re.escape('Add a second local user now? [yes/no]:'))
         boot.send('yes')
         boot.wait('Second local user name:')
+        boot.send('Invalid Name')
+        boot.wait('Use an unused name')
+        boot.wait('Second local user name:')
         boot.send('wayuser2')
         boot.wait('Choose a password for wayuser2')
         boot.send(password_b)
@@ -135,7 +138,9 @@ def main():
         assert re.search(rf'\b{uid_a}\b.*seat0', sessions) and re.search(rf'\b{uid_b}\b.*seat0', sessions)
         # A's serial login is still alive, but cannot nominate or answer B's card.
         boot.command('test ! -r /dev/way-consent -a ! -w /dev/way')
-        boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service', expected=None)
+        boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service; test "$?" -ne 0')
+        boot.command('test -z "$(systemctl show way-seats-restart@wayuser2.service -p InvocationID --value)"')
+        boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; test "$?" -ne 0')
         assert 'session uid=' + uid_b in boot.command('journalctl -b -u way-image-session --no-pager')
         boot.qmp.keys('meta_l', 'slash')
         time.sleep(.4)
@@ -150,6 +155,9 @@ def main():
         boot.command('systemctl --no-ask-password start --no-block way-image-restart.service')
         time.sleep(2)
         assert 'reply status=-13' in boot.command('journalctl -b -u way-image-restart --no-pager')
+        boot.command('systemctl is-active --quiet way-image-session.service')
+        assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
+        assert not re.search(rf'asker_uid={uid_a}\b', boot.command('journalctl -b -u way-w1-plane --no-pager'))
         assert walk.desktop.Image.open(boot.shot('08-no-foreign-card')).convert('RGB').getpixel((10, 10)) != (21, 38, 56)
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '09-user-b-attention', (21, 38, 56))
@@ -167,7 +175,6 @@ def main():
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '11-user-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
-        boot.command("python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/way-prompt/ui.sock\")'", expected=None)
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '12-attention-keeps-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
@@ -180,8 +187,10 @@ def main():
         assert 'outcome status=0' in boot.command('journalctl -b -u way-seats-restart@wayuser2 --no-pager')
         audit = boot.command('way-audit-check')
         assert 'VERIFIED' in audit
-        assert f'consent-issued subject=' in audit and f'/{uid_b}/agent' in audit
-        assert f'asker_uid={uid_b}' in audit
+        assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_a}/agent\b[^\n]* uid={uid_a}\b', audit, re.M)
+        assert not re.search(rf'agentd\.consent\.raise[^\n]*asker_uid={uid_a}\b', audit)
+        assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_b}/agent\b[^\n]* uid={uid_b}\b', audit, re.M)
+        assert re.search(rf'^\d+ [^\n]* asker_uid={uid_b}\b', audit, re.M)
         boot.qmp.click(1240, 15)
         time.sleep(.3)
         boot.qmp.click(1235, 75)
@@ -206,6 +215,29 @@ def main():
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '15-user-a-attention', (21, 38, 56))
         assert_phrase(image, boot.phrase, card=False)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if walk.desktop.Image.open(boot.shot('15-user-a-return')).convert('RGB').getpixel((10, 10)) != (21, 38, 56):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError('attention screen did not restore first user')
+        # A owns this card. B logs into a separate serial session and cannot
+        # traverse the root-owned prompt directory or connect to its UI socket.
+        boot.qmp.keys('ctrl', 'alt', 't')
+        time.sleep(1)
+        boot.type('way-restart-demo\n')
+        image = wait_screen(boot, '16-user-a-card', (21, 38, 56))
+        assert_phrase(image, boot.phrase, card=True)
+        boot.send('su - wayuser2')
+        boot.wait('Password:')
+        boot.send(password_b)
+        boot.wait(r'wayuser2@[^\n]+\$ ')
+        boot.command(f'test "$(id -u)" = {uid_b}')
+        denied = boot.command("python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/way-prompt/ui.sock\")'; test \"$?\" -ne 0")
+        assert 'PermissionError: [Errno 13]' in denied, denied
+        boot.send('exit')
+        boot.wait(r'wayuser@[^\n]+\$ ')
         print('way-seats outside judge: PASS', flush=True)
         (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'two_users': True,
             'greeter_switch': True, 'cross_user_refused': True, 'per_user_attention': True,

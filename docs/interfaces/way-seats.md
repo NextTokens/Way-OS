@@ -4,7 +4,9 @@
 can create a second local account, with a separate password and private prompt
 phrase. A guest administrator can later run `way-firstboot --add-user NAME` as
 root inside the guest. The image itself keeps root login locked; the first-boot
-path is the tested path. Names are bounded to 32 lowercase ASCII letters,
+path is the tested path. Invalid or occupied names are re-prompted, and a
+failed second-account setup removes the newly created partial account. Names
+are bounded to 32 lowercase ASCII letters,
 digits, `_` and `-`, beginning with a letter. Both users log in through GDM,
 and GNOME's Switch User menu keeps the other desktop session alive.
 
@@ -17,11 +19,16 @@ logout, and retains it while the dedicated VT 8 card kiosk owns the seat. The
 plane already matches the requester's kernel-authenticated uid to the active
 session uid, and its `NEXT` and answer paths require the nominated prompt's
 pidfd. An inactive account's request receives a bounded refusal; a session
-switch withdraws its waiting ticket. The card presenter additionally checks
-the active return session before it starts, acknowledges paint or answers.
+switch withdraws its waiting ticket. The root helper checks that the configured
+desktop still owns the seat immediately before activating the card kiosk and
+that the frozen desktop still matches the requester before paint or answer.
 The kernel consent device, token and one-use redemption rules are unchanged.
 
-The root-owned `/etc/way-prompt/indicators/UID` files hold separate phrases,
+The first-boot operator chooses the second account's initial password and
+private phrase and therefore knows both until the account holder changes them.
+This test image has no trusted self-service phrase rotation path; the second
+account must treat its initial phrase as shared with that operator. The
+root-owned `/etc/way-prompt/indicators/UID` files hold separate phrases,
 mode 0640 and group `way-prompt`. The trusted helper selects the active login
 uid's phrase into `/run/way-prompt/indicator` before either kiosk starts; a
 missing phrase prevents a card. A greeter with no local user gets a generic
@@ -29,6 +36,9 @@ trusted no-card screen without disclosing either phrase. The legacy single
 user prompt fixture still uses `/etc/way-prompt/indicator` when no indicator
 directory exists. The prompt account, distribution root, logind, PID 1 and QEMU
 controller remain trusted as described in [way-prompt.md](way-prompt.md).
+The attention helper records the no-user state only when the active seat
+belongs to no eligible local account; a missing phrase for an eligible account
+instead produces the explicit private-phrase error.
 
 ## Agents and automation
 
@@ -48,10 +58,12 @@ The W1 plane's waiting and issue rate accounts, the gate's per-uid admission,
 and the kernel ticket issue rate are keyed by the requester's initial-namespace
 uid. The installed `way-loop` watches **system** PSI, audit and service events,
 so its event socket, single worker and root-owned runbook/rate directory remain
-system-wide. Its shipped triggers are explicitly bound to the first image
-account through `WAY_AGENTIC_OWNER`; its runbook child drops to that account
-before issuing a ticket. A system event never silently adopts whichever user
-is active. The second account can make its own interactive agent request and
+system-wide. Its runbook child becomes a minted, Landlock-confined system agent
+with uid 61111. System trigger requests are labelled as system work in audit;
+they do not borrow either login account's authority or card. An action that
+needs consent fails closed until an active account explicitly requests the
+reviewed action through its own agent; the resulting card identifies that
+account's request. The second account can make its own interactive agent request and
 Ask Bar request; per-account automation configuration and multiple concurrent
 seats remain future work. The gate, plane and audit collector are system
 services because they mediate and record both accounts, not personal agents.
@@ -63,16 +75,25 @@ interacts through first-boot serial input, GDM clicks, QMP hardware keys,
 screenshots and ordinary account commands. It checks two simultaneous seat0
 sessions, switching out and back through the greeter, a labelled answer in the
 second Ask Bar, an inactive first account's denied request, a refused attempt
-to start the second account's unit, inability to open the consent device or
-prompt socket, each account's distinct trusted phrase, SAK on a pending card,
+to start the second account's unit with no instance created, inability to open
+the consent device or prompt socket from another account, each account's
+distinct trusted phrase, SAK on a pending card,
 one approved second-account restart and a TPM-verified audit chain. The test
 leaves logs and screenshots but removes its installed virtual disk.
 
-The passing run used Linux 7.3.4-way+ from the existing image build and the
-normal image kernel configuration; no kernel source or branch was changed.
-The existing desktop, prompt, SAK, agentic host/guest/image and standalone
-image walks were rerun serially. One desktop attempt with a development kernel
-booted with failed distribution units; the image-kernel rerun passed. The
-ordinary serial owner cannot power off while the second account is logged in
+`sh tests/way-seats/admin-run.sh` exercises the root-only post-setup add-user
+command in a disposable guest, including an invalid name and a forced failure
+after `useradd` to verify account and phrase cleanup. Its deterministic
+session model checks nomination withdrawal on a switch, the secure-attention
+hold, refusal when the greeter wins the startup race, and the distinct
+greeter/missing-phrase markers. `sh tests/way-seats/system-run.sh` nominates a
+different uid in a guest and checks that an admitted system trigger mints uid
+61111 as an agent, cannot show that user's card or restart the target, and is
+recorded on the TPM-verified chain. The modelled switch is not a second
+physical-seat race walk; the image walk covers actual greeter switching.
+
+The walk uses Linux 7.3.4-way+ and the normal image kernel configuration;
+no kernel source or branch is changed. The ordinary serial owner cannot power
+off while the second account is logged in
 without the separate logind multiple-session authorization, so this test ends
 its disposable guest through QMP after judging all behavior.

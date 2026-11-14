@@ -32,7 +32,8 @@ while :; do
     if [ -n "$bound" ] && [ "$current" != "$bound" ]; then
         # logind can report the old desktop active while the kiosk takes VT 8.
         # Hold the nominee until the kiosk's own restore has completed.
-        if ! systemctl is-active --quiet way-prompt-kiosk.service; then cleanup; fi
+        if ! systemctl is-active --quiet way-prompt-kiosk.service &&
+           ! systemctl is-active --quiet way-sak-kiosk.service; then cleanup; fi
     fi
     if [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then cleanup; fi
     if [ -z "$child" ] && [ -n "$current" ]; then

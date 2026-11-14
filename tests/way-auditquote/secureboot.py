@@ -40,4 +40,5 @@ marker = ('WAY-AUDITQUOTE PASS Secure Boot pin' if mode == 'secure' else
           'WAY-AUDITQUOTE PASS Secure Boot-off enrolment refused without files')
 if result.returncode or 'WAY-TEST exit=0' not in text or marker not in text:
     raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; see {log}')
-print(f'way-auditquote {mode} guest: PASS ({log})')
+label = 'Secure Boot' if mode == 'secure' else 'UEFI Secure Boot-off'
+print(f'way-auditquote {label} guest: PASS ({log})')

@@ -5,8 +5,14 @@ WL=$(cd "$(dirname "$0")/.." && pwd)
 export TMPDIR=$WL/local/tmp/way-desktop
 OUT=$WL/local/build/way-desktop
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-repro_cflags="-ffile-prefix-map=$WL=/waylinux -ffile-prefix-map=$HOME=/home/build"
-repro_rustflags="--remap-path-prefix=$WL=/waylinux --remap-path-prefix=$HOME=/home/build"
+repro_cflags=
+repro_rustflags=
+if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
+    repro_cflags="-ffile-prefix-map=$HOME=/home/build"
+    repro_rustflags="--remap-path-prefix=$HOME=/home/build"
+fi
+repro_cflags="$repro_cflags -ffile-prefix-map=$WL=/waylinux"
+repro_rustflags="$repro_rustflags --remap-path-prefix=$WL=/waylinux"
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""

@@ -5,6 +5,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export TMPDIR=$WL/local/tmp/way-reprobuild
 mkdir -p "$TMPDIR"
+python3 tests/way-reprobuild/selftest.py
 kernel=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-reprobuild}
 stage=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-reprobuild/image}/builder
 image=${WL_REPRO_IMAGE:-${WL_IMAGE_OUT:-$WL/local/build/way-reprobuild}/way-test.qcow2}

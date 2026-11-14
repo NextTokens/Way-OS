@@ -7,7 +7,10 @@ Rust strings from the kernel and modules. The maps use `/src`, `/build`,
 `/waylinux` and `/home/build` as neutral names. The script fixes the kernel
 build user and host, build number and commit-derived timestamp for repeatable
 build metadata. The values to replace are discovered at build time; they are
-not stored in source files.
+not stored in source files. A missing or root-valued `HOME` adds no home map,
+and the more specific source and output maps take precedence. The build records
+the ordered configuration fragment paths beside `.config`; changing that set
+recreates the configuration before compiling.
 Kernel WARN/BUG file names consequently appear as `/src/mm/...` instead of
 `mm/...` in diagnostics; the file and line numbers still identify the source.
 For a kernel tree without Git metadata, the script uses `SOURCE_DATE_EPOCH`
@@ -40,7 +43,10 @@ sh tests/way-reprobuild/run.sh
 ```
 
 With no overrides, `run.sh` checks this unit's kernel output, staged payload
-and image paths shown above, and prints all three paths before scanning.
+and image paths shown above, and prints all three paths before scanning. It
+first runs a private self-test that plants every identifier pattern in scratch
+files and exercises the non-Git timestamp and fragment-set fallback with a
+stub kernel tree.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket

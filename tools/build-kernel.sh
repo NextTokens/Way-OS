@@ -89,6 +89,11 @@ kmake() { bounded make -C "$SRC" O="$OUT" "$@"; }
 
 stale=0
 [ -f "$OUT/.config" ] || stale=1
+fragment_set=$(printf '%s\n' $FRAGMENTS)
+if [ ! -f "$OUT/.way-fragments" ] ||
+   [ "$(cat "$OUT/.way-fragments")" != "$fragment_set" ]; then
+    stale=1
+fi
 for fragment in $FRAGMENTS; do
     [ "$stale" -eq 0 ] && [ "$fragment" -nt "$OUT/.config" ] && stale=1
 done
@@ -112,6 +117,8 @@ for fragment in $FRAGMENTS; do
     done
 done
 [ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
+printf '%s\n' "$fragment_set" > "$OUT/.way-fragments.new"
+mv "$OUT/.way-fragments.new" "$OUT/.way-fragments"
 
 if [ $# -eq 0 ]; then
     set -- bzImage modules

@@ -4,7 +4,13 @@ OUT ?= ../local/build/way-services/kernel
 KERNEL_SRC ?= ../linux
 CC ?= cc
 CFLAGS ?= -O2 -g
-REPRO_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build -ffile-prefix-map=$(abspath ..)=/waylinux
+REPRO_HOME_CFLAGS :=
+ifneq ($(strip $(HOME)),)
+ifneq ($(HOME),/)
+REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
+endif
+endif
+REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux
 KFLAGS = -std=gnu11 -Wall -Wextra -Werror -static $(CFLAGS) $(REPRO_CFLAGS) -DWAY_KERNEL -I$(OUT)/include
 COMMON = compat/way_ipc.c compat/way_proc.c compat/way_rights_kernel.c \
          compat/way_audit_kernel.c compat/way_ticket_kernel.c compat/sha256.c

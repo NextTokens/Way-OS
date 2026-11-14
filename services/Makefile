@@ -27,7 +27,13 @@ OUT := $(OUT_ROOT)/$(VARIANT)
 CC      ?= cc
 AR      ?= ar
 CFLAGS  ?= -O2 -g
-REPRO_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build -ffile-prefix-map=$(abspath ..)=/waylinux
+REPRO_HOME_CFLAGS :=
+ifneq ($(strip $(HOME)),)
+ifneq ($(HOME),/)
+REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
+endif
+endif
+REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux
 ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP
 
 COMPAT  := compat/way_ipc.o compat/way_proc.o

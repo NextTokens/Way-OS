@@ -1,0 +1,174 @@
+From 054edf3164748878c18fddfcd5d1e5fc5f2d28a7 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 07:57:25 +0000
+Subject: [PATCH 11/17] way: remember breaks in the audit anchor across ring
+ wrap
+
+Keep a cumulative break count in anchor records and status so a foreign TPM extension remains visible after its original record leaves the ring. Report anchor availability and failures in the kernel log.
+
+Built the normal and tamper kernels without warnings. The TPM comparison, foreign-extension and tamper guest cases pass; the baseline refusal-count case still fails. All 19 way-lsm guest tests pass.
+---
+ include/linux/way.h         |  2 +-
+ include/uapi/linux/way.h    |  9 +++++++--
+ security/way/audit.h        |  3 +++
+ security/way/audit_anchor.c | 21 ++++++++++++++++++++-
+ security/way/audit_dev.c    |  1 +
+ 5 files changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/include/linux/way.h b/include/linux/way.h
+index 1fc8e3089..0451936f2 100644
+--- a/include/linux/way.h
++++ b/include/linux/way.h
+@@ -26,7 +26,7 @@ static_assert(sizeof(struct way_peer) == 32);
+ static_assert(sizeof(struct way_principal_name) == 16);
+ static_assert(sizeof(struct way_audit_record) == 320);
+ static_assert(sizeof(struct way_audit_entry) == 352);
+-static_assert(sizeof(struct way_audit_status) == 184);
++static_assert(sizeof(struct way_audit_status) == 192);
+ static_assert(sizeof(struct way_audit_read) == 24);
+ static_assert(sizeof(struct way_audit_emit) == 256);
+ 
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 62646ef48..e5820fb49 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -244,6 +244,8 @@ struct way_audit_start {
+  * @index: number of this extension since boot, from 1
+  * @pcr: the register
+  * @flags: WAY_AUDIT_ANCHOR_*
++ * @breaks: how often since boot an extension other than the first carried
++ *          WAY_AUDIT_ANCHOR_BASE, this one included
+  * @before: what the register's SHA-256 bank held before
+  * @after: what it must hold now: SHA-256(@before || hash(@anchored_seq))
+  *
+@@ -251,14 +253,15 @@ struct way_audit_start {
+  * before this one and the kernel found the register holding exactly that.
+  * With it, the kernel had no value to expect (the first extension of a boot,
+  * or the one after a failure) or found another: what the register held
+- * before is then not accounted for by this chain.
++ * before is then not accounted for by this chain. After the first extension
++ * that is a break, and @breaks keeps it on the chain for good.
+  */
+ struct way_audit_anchor {
+ 	__le64 anchored_seq;
+ 	__le32 index;
+ 	__le32 pcr;
+ 	__le32 flags;
+-	__le32 reserved;
++	__le32 breaks;
+ 	__u8 before[WAY_AUDIT_HASH_SIZE];
+ 	__u8 after[WAY_AUDIT_HASH_SIZE];
+ };
+@@ -364,6 +367,7 @@ struct way_audit_refusal {
+  * @oldest_seq: the oldest record still in the ring
+  * @anchored_seq: the newest record whose hash is in the register, 0 if none
+  * @anchor_count: extensions made since boot
++ * @anchor_breaks: as way_audit_anchor.breaks of the newest extension
+  * @dropped: events kept off the chain by the limit per principal, since boot
+  * @dropped_unstated: those of them no WAY_AUDIT_GAP record has stated yet
+  * @head_hash: hash of record @head_seq
+@@ -383,6 +387,7 @@ struct way_audit_status {
+ 	__u64 oldest_seq;
+ 	__u64 anchored_seq;
+ 	__u64 anchor_count;
++	__u64 anchor_breaks;
+ 	__u64 dropped;
+ 	__u64 dropped_unstated;
+ 	__u8 head_hash[WAY_AUDIT_HASH_SIZE];
+diff --git a/security/way/audit.h b/security/way/audit.h
+index 2579bb4bd..9193a7ff0 100644
+--- a/security/way/audit.h
++++ b/security/way/audit.h
+@@ -39,6 +39,8 @@
+  * @anchor_error: what the last failed extension returned
+  * @anchored_seq: the newest record whose hash was extended
+  * @anchor_count: extensions made
++ * @anchor_breaks: those of them, after the first, that could not build on
++ *                 the one before
+  * @pcr_expected: what the register holds if only this chain extended it
+  * @dropped: events the limit per principal kept off the chain
+  * @dropped_unstated: those of them not yet stated in a gap record
+@@ -55,6 +57,7 @@ struct way_audit_chain {
+ 	int anchor_error;
+ 	u64 anchored_seq;
+ 	u64 anchor_count;
++	u64 anchor_breaks;
+ 	u8 pcr_expected[WAY_AUDIT_HASH_SIZE];
+ 	u64 dropped;
+ 	u64 dropped_unstated;
+diff --git a/security/way/audit_anchor.c b/security/way/audit_anchor.c
+index 02f9d3b81..6b73d85dd 100644
+--- a/security/way/audit_anchor.c
++++ b/security/way/audit_anchor.c
+@@ -24,10 +24,13 @@
+  * the same time, so extensions reach the TPM in the order of the chain.
+  */
+ 
++#define pr_fmt(fmt) "way: " fmt
++
+ #include <crypto/sha2.h>
+ #include <linux/device.h>
+ #include <linux/init.h>
+ #include <linux/jiffies.h>
++#include <linux/printk.h>
+ #include <linux/sched.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+@@ -106,6 +109,10 @@ static void way_audit_anchor_failed(u64 seq, int error, u32 stage)
+ 				ktime_get_boottime_ns());
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
+ 
++	pr_warn_ratelimited("audit chain: TPM register %d could not be %s (%d)\n",
++			    WAY_AUDIT_PCR,
++			    stage == WAY_AUDIT_ANCHOR_STAGE_READ ? "read" : "extended",
++			    error);
+ 	way_audit_expecting = false;
+ 	put_device(&way_audit_chip->dev);
+ 	way_audit_chip = NULL;
+@@ -157,18 +164,30 @@ static void way_audit_anchored(u64 seq, const u8 *before, const u8 *after)
+ 
+ 	spin_lock_irqsave(&way_audit.lock, irqflags);
+ 	if (!way_audit_expecting ||
+-	    memcmp(before, way_audit.pcr_expected, WAY_AUDIT_HASH_SIZE))
++	    memcmp(before, way_audit.pcr_expected, WAY_AUDIT_HASH_SIZE)) {
+ 		anchor.flags = cpu_to_le32(WAY_AUDIT_ANCHOR_BASE);
++		/* Only the first extension has nothing to build on. */
++		if (way_audit.anchor_count)
++			way_audit.anchor_breaks++;
++	}
+ 	way_audit.anchor = WAY_AUDIT_ANCHORED;
+ 	way_audit.anchor_error = 0;
+ 	way_audit.anchored_seq = seq;
+ 	anchor.index = cpu_to_le32(++way_audit.anchor_count);
++	anchor.breaks = cpu_to_le32(way_audit.anchor_breaks);
+ 	memcpy(way_audit.pcr_expected, after, sizeof(way_audit.pcr_expected));
+ 	way_audit_append_locked(WAY_AUDIT_ANCHOR, &way_audit_nobody, 0,
+ 				&anchor, sizeof(anchor),
+ 				WAY_AUDIT_HOW_NO_ACTOR,
+ 				ktime_get_boottime_ns());
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	if (!way_audit_expecting)
++		pr_info("audit chain: anchored in TPM register %d\n",
++			WAY_AUDIT_PCR);
++	else if (anchor.flags)
++		pr_warn_ratelimited("audit chain: TPM register %d was changed by something else\n",
++				    WAY_AUDIT_PCR);
+ 	way_audit_expecting = true;
+ }
+ 
+diff --git a/security/way/audit_dev.c b/security/way/audit_dev.c
+index c52d07bdd..646fea4e0 100644
+--- a/security/way/audit_dev.c
++++ b/security/way/audit_dev.c
+@@ -40,6 +40,7 @@ long way_audit_ioc_status(struct way_audit_status __user *uarg)
+ 	st.oldest_seq = way_audit_oldest();
+ 	st.anchored_seq = way_audit.anchored_seq;
+ 	st.anchor_count = way_audit.anchor_count;
++	st.anchor_breaks = way_audit.anchor_breaks;
+ 	st.dropped = way_audit.dropped;
+ 	st.dropped_unstated = way_audit.dropped_unstated;
+ 	memcpy(st.head_hash, way_audit.head_hash, sizeof(st.head_hash));
+-- 
+2.53.0
+

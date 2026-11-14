@@ -1,0 +1,2104 @@
+From dc09d3038585c6eb1a36d0f12c5e23a3777bfa63 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 05:25:22 +0000
+Subject: [PATCH 07/17] way: consent: the ticket logic, carried from WayOS2
+
+The table of tickets, the token, the request rules and canonical bytes,
+the audit record and the per-user rate limit, as plain Rust with no
+kernel imports. Not built by the kernel yet; the host tests in the
+outer repository compile these files as they are (20 unit tests pass).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ security/way/consent/audit.rs   | 261 +++++++++
+ security/way/consent/limits.rs  |  43 ++
+ security/way/consent/rate.rs    | 203 +++++++
+ security/way/consent/request.rs | 369 ++++++++++++
+ security/way/consent/table.rs   | 961 ++++++++++++++++++++++++++++++++
+ security/way/consent/token.rs   | 128 +++++
+ security/way/consent/witness.rs |  66 +++
+ 7 files changed, 2031 insertions(+)
+ create mode 100644 security/way/consent/audit.rs
+ create mode 100644 security/way/consent/limits.rs
+ create mode 100644 security/way/consent/rate.rs
+ create mode 100644 security/way/consent/request.rs
+ create mode 100644 security/way/consent/table.rs
+ create mode 100644 security/way/consent/token.rs
+ create mode 100644 security/way/consent/witness.rs
+
+diff --git a/security/way/consent/audit.rs b/security/way/consent/audit.rs
+new file mode 100644
+index 000000000..995549fbf
+--- /dev/null
++++ b/security/way/consent/audit.rs
+@@ -0,0 +1,261 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! What the audit chain is told, as values. Nothing here writes a chain.
++//!
++//! Every [`Step`](super::table::Step) and every
++//! [`Redemption`](super::table::Redemption) holds one [`Record`], available
++//! before the change it describes is made. The device hands the record to the
++//! audit chain and commits the change only when the chain has taken it.
++//!
++//! # One record, one audit entry
++//!
++//! The chain stamps the time and takes a kind, a subject, a result and a
++//! payload. [`Record::kind`] gives the kind, [`Record::subject`] the party
++//! whose call it was (or the requester, when the kernel acted by itself), and
++//! [`Record::packed`] these [`PACKED_BYTES`] payload bytes, little-endian:
++//!
++//! | Bytes | Field |
++//! |---|---|
++//! | 0..4 | ticket, `u32` |
++//! | 4 | state after the transition ([`State::code`]) |
++//! | 5 | refusal ([`Refusal::code`]) |
++//! | 6 | risk class ([`Risk::code`](super::request::Risk::code)) |
++//! | 7 | length of the verb name |
++//! | 8..40 | verb name, the rest zero |
++//! | 40..72 | the hash the ticket binds |
++//! | 72..80 | requester: principal id, `u64` |
++//! | 80..88 | requester: process identity, `u64` |
++//! | 88..92 | requester: the user it acts for, `u32` |
++//! | 92..96 | requester: principal flags, `u32` |
++//! | 96..104 | process identity of the party whose call it was, `u64` |
++//!
++//! A field that does not apply is zero: the refusal outside a refused
++//! redemption; the last field when the kernel expired the ticket by itself;
++//! and, when a token named no ticket in the table, the state, the risk class,
++//! the verb, the hash and the requester.
++//!
++//! Origin: WayOS2, branch `m8/consent-core`, `crates/wk-consent/src/audit.rs`.
++//! That entry had to fit 34 bytes of a fixed ring and kept half the hash; the
++//! chain here takes a payload of any length, so the entry keeps the whole
++//! hash, the verb name and the kernel's identity of both parties. Relicensed
++//! by the project to GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
++
++use super::request::{Risk, Verb, MAX_VERB_LEN};
++use super::table::{Refusal, Requester, State};
++use super::token::TicketId;
++
++/// Payload bytes of one consent entry.
++pub const PACKED_BYTES: usize = 104;
++
++/// One audit entry.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Record {
++    /// What happens.
++    pub event: Event,
++    /// The caller's time when the step was decided.
++    pub at_ns: u64,
++    /// The ticket. For a refused redemption of an unknown ticket, the number
++    /// the token named.
++    pub ticket: TicketId,
++    /// What the ticket binds. `None` only when the token named no ticket in
++    /// the table.
++    pub bound: Option<Bound>,
++    /// The ticket's state once the step is committed. `None` when there is no
++    /// ticket.
++    pub after: Option<State>,
++}
++
++impl Record {
++    /// Which of the eight entries this is.
++    pub fn kind(&self) -> Kind {
++        self.event.kind()
++    }
++
++    /// The party whose call this record is about: the presenter that showed
++    /// or answered, the executor that tried to redeem, the requester that
++    /// issued or withdrew. `None` when the kernel expired the ticket itself.
++    pub fn actor(&self) -> Option<Requester> {
++        match self.event {
++            Event::Shown { by }
++            | Event::Approved { by }
++            | Event::Denied { by }
++            | Event::Redeemed { by }
++            | Event::RedeemRefused { by, .. } => Some(by),
++            Event::Issued | Event::Withdrawn => self.bound.map(|bound| bound.asker),
++            Event::Expired => None,
++        }
++    }
++
++    /// Whom the audit entry is filed under: the actor, or the ticket's
++    /// requester when there is none.
++    pub fn subject(&self) -> Option<Requester> {
++        self.actor().or(self.bound.map(|bound| bound.asker))
++    }
++
++    /// The refusal a refused redemption records.
++    pub fn refusal(&self) -> Option<Refusal> {
++        match self.event {
++            Event::RedeemRefused { why, .. } => Some(why),
++            _ => None,
++        }
++    }
++
++    /// The payload of the audit entry: see the module comment.
++    pub fn packed(&self) -> [u8; PACKED_BYTES] {
++        let no_verb = [0u8; MAX_VERB_LEN];
++        let (asker, verb, verb_len, risk, hash) = match &self.bound {
++            Some(bound) => (
++                Some(bound.asker),
++                bound.verb.padded(),
++                u8::try_from(bound.verb.as_bytes().len()).unwrap_or(u8::MAX),
++                bound.risk.code(),
++                bound.args_hash,
++            ),
++            None => (None, &no_verb, 0, 0, [0; 32]),
++        };
++        let fields: [&[u8]; 12] = [
++            &self.ticket.0.to_le_bytes(),
++            &[self.after.map_or(0, State::code)],
++            &[self.refusal().map_or(0, Refusal::code)],
++            &[risk],
++            &[verb_len],
++            verb,
++            &hash,
++            &asker.map_or(0, |asker| asker.principal).to_le_bytes(),
++            &asker.map_or(0, |asker| asker.ident).to_le_bytes(),
++            &asker.map_or(0, |asker| asker.acts_for).to_le_bytes(),
++            &asker.map_or(0, |asker| asker.flags).to_le_bytes(),
++            &self.actor().map_or(0, |actor| actor.ident).to_le_bytes(),
++        ];
++        let mut out = [0; PACKED_BYTES];
++        for (to, from) in out.iter_mut().zip(fields.iter().flat_map(|field| field.iter())) {
++            *to = *from;
++        }
++        out
++    }
++}
++
++/// The eight consent entries, without their fields.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Kind {
++    /// A ticket was issued.
++    Issued,
++    /// Its card was put before the user.
++    Shown,
++    /// The user approved.
++    Approved,
++    /// The user denied.
++    Denied,
++    /// The deadline passed.
++    Expired,
++    /// The requester withdrew the ticket, or went away.
++    Withdrawn,
++    /// The token was redeemed.
++    Redeemed,
++    /// A redemption attempt was refused.
++    RedeemRefused,
++}
++
++impl Kind {
++    /// The entry's number, from 1: added to the base the audit chain gives
++    /// consent entries.
++    pub fn code(self) -> u32 {
++        match self {
++            Kind::Issued => 1,
++            Kind::Shown => 2,
++            Kind::Approved => 3,
++            Kind::Denied => 4,
++            Kind::Expired => 5,
++            Kind::Withdrawn => 6,
++            Kind::Redeemed => 7,
++            Kind::RedeemRefused => 8,
++        }
++    }
++
++    /// The entry's name.
++    pub fn name(self) -> &'static str {
++        match self {
++            Kind::Issued => "consent.issued",
++            Kind::Shown => "consent.shown",
++            Kind::Approved => "consent.approved",
++            Kind::Denied => "consent.denied",
++            Kind::Expired => "consent.expired",
++            Kind::Withdrawn => "consent.withdrawn",
++            Kind::Redeemed => "consent.redeemed",
++            Kind::RedeemRefused => "consent.redeem_refused",
++        }
++    }
++}
++
++/// What a ticket binds, for the audit entry.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Bound {
++    /// Who asked.
++    pub asker: Requester,
++    /// The verb.
++    pub verb: Verb,
++    /// Its risk class.
++    pub risk: Risk,
++    /// SHA-256 of the request's canonical bytes.
++    pub args_hash: [u8; 32],
++}
++
++/// The eight consent entries.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Event {
++    /// `consent.issued`
++    Issued,
++    /// `consent.shown`
++    Shown {
++        /// The presenter that put the card up.
++        by: Requester,
++    },
++    /// `consent.approved`
++    Approved {
++        /// The presenter that took the answer.
++        by: Requester,
++    },
++    /// `consent.denied`
++    Denied {
++        /// The presenter that took the answer.
++        by: Requester,
++    },
++    /// `consent.expired`
++    Expired,
++    /// `consent.withdrawn`: the requester withdrew the ticket, or closed the
++    /// file it was issued through.
++    Withdrawn,
++    /// `consent.redeemed`
++    Redeemed {
++        /// The executor.
++        by: Requester,
++    },
++    /// `consent.redeem_refused`. [`Record::after`] says what the attempt did
++    /// to the ticket: an approved ticket is withdrawn by it, and a ticket
++    /// past its deadline expires.
++    RedeemRefused {
++        /// Who tried.
++        by: Requester,
++        /// Why it was refused.
++        why: Refusal,
++    },
++}
++
++impl Event {
++    /// The entry without its fields.
++    pub fn kind(&self) -> Kind {
++        match self {
++            Event::Issued => Kind::Issued,
++            Event::Shown { .. } => Kind::Shown,
++            Event::Approved { .. } => Kind::Approved,
++            Event::Denied { .. } => Kind::Denied,
++            Event::Expired => Kind::Expired,
++            Event::Withdrawn => Kind::Withdrawn,
++            Event::Redeemed { .. } => Kind::Redeemed,
++            Event::RedeemRefused { .. } => Kind::RedeemRefused,
++        }
++    }
++}
+diff --git a/security/way/consent/limits.rs b/security/way/consent/limits.rs
+new file mode 100644
+index 000000000..76fccc15b
+--- /dev/null
++++ b/security/way/consent/limits.rs
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! The limits of the consent table.
++//!
++//! Origin: the time-to-live bounds are from WayOS2, branch `m8/consent-core`,
++//! `crates/wk-consent/src/lib.rs`. The counts, the waiting limits, the rate and
++//! the time a settled ticket is kept are the old WayOS tree's
++//! (`userland/lib/agentd_consent.h` and `userland/servers/agentd/agentd.c` at
++//! commit a581659e), in nanoseconds here. Relicensed by the project to
++//! GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++
++/// Tickets the table holds at once, in any state (old `CONSENT_SLOTS`).
++pub const MAX_TICKETS: usize = 8;
++
++/// Tickets that may wait for an answer at once, over all users (old
++/// `CONSENT_MAX_WAITING`).
++pub const MAX_WAITING: usize = 4;
++
++/// Tickets one user may have waiting for an answer at once. A user who is
++/// asked one question at a time cannot be buried under prompts.
++pub const MAX_WAITING_PER_USER: usize = 1;
++
++/// The shortest life a ticket may be issued with: long enough to read a card.
++pub const MIN_TTL_NS: u64 = 5_000_000_000;
++
++/// The longest life a ticket may be issued with (old `CONSENT_WAIT_MS_MAX`).
++pub const MAX_TTL_NS: u64 = 120_000_000_000;
++
++/// How long a ticket stays readable after it reached a final state, so that
++/// its requester can still learn the outcome (old `CONSENT_KEEP_MS`).
++pub const KEEP_NS: u64 = 60_000_000_000;
++
++/// Tickets one user may be issued within [`RATE_WINDOW_NS`].
++pub const RATE_ISSUES: usize = 3;
++
++/// The window of the rate limit.
++pub const RATE_WINDOW_NS: u64 = 60_000_000_000;
++
++/// Users the rate limit remembers at once. When all are recent, a further
++/// user is refused until one of them has been quiet for a window.
++pub const RATE_USERS: usize = 8;
+diff --git a/security/way/consent/rate.rs b/security/way/consent/rate.rs
+new file mode 100644
+index 000000000..4b38dd507
+--- /dev/null
++++ b/security/way/consent/rate.rs
+@@ -0,0 +1,203 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! How often one user may be asked.
++//!
++//! A user who keeps saying no must not be held under a succession of
++//! prompts: one user is issued at most [`RATE_ISSUES`] tickets in any
++//! [`RATE_WINDOW_NS`]. The table remembers [`RATE_USERS`] users; a place is
++//! free again when its user's last ticket is a window old, and while every
++//! place is recent a further user is refused.
++//!
++//! Time is a number the caller supplies; it must not go backwards.
++//!
++//! Origin: the old WayOS tree at commit a581659e,
++//! `userland/servers/agentd/agentd.c` (`consent_rate_slot`,
++//! `consent_rate_allowed`, `consent_rate_charge`), carried from C with the
++//! same rule, in nanoseconds. Relicensed by the project to GPL-2.0-only for
++//! the kernel tree.
++
++#![forbid(unsafe_code)]
++#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
++
++use super::limits::{RATE_ISSUES, RATE_USERS, RATE_WINDOW_NS};
++
++/// What is remembered of one user: the times of its last tickets, in a ring.
++#[derive(Clone, Copy)]
++struct Rate {
++    used: bool,
++    uid: u32,
++    /// How many of `marks` are set.
++    count: usize,
++    /// Where the next time goes: the oldest mark once the ring is full.
++    next: usize,
++    marks: [u64; RATE_ISSUES],
++}
++
++impl Rate {
++    const EMPTY: Rate = Rate { used: false, uid: 0, count: 0, next: 0, marks: [0; RATE_ISSUES] };
++
++    fn mark(&self, at: usize) -> u64 {
++        self.marks.get(at % RATE_ISSUES).copied().unwrap_or(0)
++    }
++
++    /// The time of the user's latest ticket.
++    fn latest(&self) -> u64 {
++        self.mark(self.next.wrapping_add(RATE_ISSUES).wrapping_sub(1))
++    }
++
++    /// The time of the oldest ticket the ring still holds.
++    fn oldest(&self) -> u64 {
++        self.mark(self.next)
++    }
++
++    /// The user has been quiet for a whole window.
++    fn quiet(&self, now_ns: u64) -> bool {
++        self.count != 0 && now_ns.checked_sub(self.latest()).is_some_and(|age| age >= RATE_WINDOW_NS)
++    }
++}
++
++/// The rate limit of every user.
++pub struct Rates {
++    slots: [Rate; RATE_USERS],
++}
++
++impl Rates {
++    /// Nobody has been issued anything.
++    pub const fn new() -> Rates {
++        Rates { slots: [Rate::EMPTY; RATE_USERS] }
++    }
++
++    /// The place of `uid`, or the first place a new user may take.
++    fn slot(&self, uid: u32, now_ns: u64) -> Option<usize> {
++        let mut free = None;
++        for (at, rate) in self.slots.iter().enumerate() {
++            if rate.used && rate.uid == uid {
++                return Some(at);
++            }
++            if free.is_none() && (!rate.used || rate.quiet(now_ns)) {
++                free = Some(at);
++            }
++        }
++        free
++    }
++
++    /// May `uid` be issued a ticket at `now_ns`?
++    pub fn allowed(&self, uid: u32, now_ns: u64) -> bool {
++        let Some(rate) = self.slot(uid, now_ns).and_then(|at| self.slots.get(at)) else {
++            return false;
++        };
++        if !rate.used || rate.uid != uid || rate.count < RATE_ISSUES {
++            return true;
++        }
++        now_ns.checked_sub(rate.oldest()).is_some_and(|age| age >= RATE_WINDOW_NS)
++    }
++
++    /// `uid` was issued a ticket at `now_ns`.
++    pub fn charge(&mut self, uid: u32, now_ns: u64) {
++        // `allowed` refuses a full table before any ticket is made.
++        let Some(rate) = self.slot(uid, now_ns).and_then(|at| self.slots.get_mut(at)) else {
++            return;
++        };
++        if !rate.used || rate.uid != uid {
++            *rate = Rate { used: true, uid, ..Rate::EMPTY };
++        }
++        if let Some(mark) = rate.marks.get_mut(rate.next % RATE_ISSUES) {
++            *mark = now_ns;
++        }
++        rate.next = rate.next.wrapping_add(1) % RATE_ISSUES;
++        if rate.count < RATE_ISSUES {
++            rate.count = rate.count.saturating_add(1);
++        }
++    }
++}
++
++impl Default for Rates {
++    fn default() -> Rates {
++        Rates::new()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const SECOND: u64 = 1_000_000_000;
++    const WINDOW: u64 = RATE_WINDOW_NS;
++
++    // The old tree's own check, in its numbers: three charges at 1000, 1001
++    // and 1002 ms, refused at 59999 ms, allowed at 61000 ms.
++    #[test]
++    fn the_old_trees_case() {
++        const MS: u64 = 1_000_000;
++        let mut rates = Rates::new();
++        rates.charge(1000, 1000 * MS);
++        rates.charge(1000, 1001 * MS);
++        rates.charge(1000, 1002 * MS);
++        assert!(!rates.allowed(1000, 59_999 * MS));
++        assert!(rates.allowed(1000, 61_000 * MS));
++    }
++
++    #[test]
++    fn the_fourth_ticket_in_a_window_is_refused() {
++        let mut rates = Rates::new();
++        for n in 0..RATE_ISSUES as u64 {
++            assert!(rates.allowed(7, n * SECOND));
++            rates.charge(7, n * SECOND);
++        }
++        assert!(!rates.allowed(7, 3 * SECOND));
++        // Refused until the oldest of the three is a window old, to the nanosecond.
++        assert!(!rates.allowed(7, WINDOW - 1));
++        assert!(rates.allowed(7, WINDOW));
++        // The window slides: the next one waits for the second ticket to age.
++        rates.charge(7, WINDOW);
++        assert!(!rates.allowed(7, WINDOW + SECOND - 1));
++        assert!(rates.allowed(7, WINDOW + SECOND));
++    }
++
++    #[test]
++    fn users_do_not_share_a_limit() {
++        let mut rates = Rates::new();
++        for _ in 0..RATE_ISSUES {
++            rates.charge(1, 0);
++        }
++        assert!(!rates.allowed(1, SECOND));
++        assert!(rates.allowed(2, SECOND));
++    }
++
++    #[test]
++    fn a_full_table_refuses_a_new_user_until_one_is_quiet() {
++        let mut rates = Rates::new();
++        for uid in 0..RATE_USERS as u32 {
++            assert!(rates.allowed(uid, u64::from(uid) * SECOND));
++            rates.charge(uid, u64::from(uid) * SECOND);
++        }
++        let stranger = 1000;
++        assert!(!rates.allowed(stranger, 10 * SECOND));
++        // Users already in the table are not affected.
++        assert!(rates.allowed(3, 10 * SECOND));
++        // User 0 was last seen at 0: its place is free a window later.
++        assert!(!rates.allowed(stranger, WINDOW - 1));
++        assert!(rates.allowed(stranger, WINDOW));
++        rates.charge(stranger, WINDOW);
++        // User 0 lost its place and starts again like anyone new: user 1's
++        // place is free one second after user 0's was.
++        assert!(!rates.allowed(0, WINDOW));
++        assert!(rates.allowed(0, WINDOW + SECOND));
++    }
++
++    #[test]
++    fn a_clock_that_stands_still_or_goes_back_frees_nothing() {
++        let mut rates = Rates::new();
++        for _ in 0..RATE_ISSUES {
++            rates.charge(1, 5 * SECOND);
++        }
++        assert!(!rates.allowed(1, 5 * SECOND));
++        assert!(!rates.allowed(1, 0));
++    }
++
++    #[test]
++    fn the_table_can_be_a_constant() {
++        static RATES: Rates = Rates::new();
++        assert!(RATES.allowed(0, 0));
++    }
++}
+diff --git a/security/way/consent/request.rs b/security/way/consent/request.rs
+new file mode 100644
+index 000000000..814aee7b1
+--- /dev/null
++++ b/security/way/consent/request.rs
+@@ -0,0 +1,369 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! What a program proposes: a verb, its risk class and its arguments; the
++//! rules that make them fit to show; and the bytes the ticket's hash covers.
++//!
++//! The ticket keeps the verb, the risk class and the arguments exactly as it
++//! hashed them, and that copy is the only thing a presenter is given to show.
++//! So what the user is shown and what the executor must present a hash of
++//! cannot differ.
++//!
++//! # What may be shown
++//!
++//! - A verb name is 1 to [`MAX_VERB_LEN`] bytes of `a`-`z`, `0`-`9`, `.` and
++//!   `_`. The kernel has no table of verbs: the name itself is what the user
++//!   is shown and what the executor redeems against.
++//! - A risk class is one of [`Risk`]. There is no ticket for an action that
++//!   only observes.
++//! - There are at most [`MAX_ARGS`] arguments of at most [`MAX_ARG_LEN`]
++//!   bytes, each byte printable ASCII (space to tilde). An argument cannot
++//!   break a line or carry a control character, whatever shows it.
++//! - Nothing is shortened: a request that breaks a rule gets no ticket.
++//!
++//! # The canonical bytes
++//!
++//! `u16` verb length and the verb's bytes, one byte of risk class, `u16`
++//! argument count, then each argument as `u16` length and its bytes, all
++//! little-endian. The ticket's hash is the SHA-256 of these bytes; the
++//! executor rebuilds them from the request it is about to carry out. Every
++//! length is in the bytes, so different requests never share them.
++//!
++//! Origin: WayOS2, branch `m8/consent-core`, `crates/wk-consent/src/card.rs`
++//! and `verb.rs`. The card's fixed-width lines are not carried (the kernel
++//! draws nothing here); the argument rules and the canonical encoding are,
++//! with the verb as a name and the risk class added. The verb-name and risk
++//! rules are the old WayOS tree's (`userland/lib/consent_card.h` at commit
++//! a581659e). Relicensed by the project to GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
++
++use super::table::Refusal;
++
++/// The longest verb name, in bytes.
++pub const MAX_VERB_LEN: usize = 32;
++
++/// The most arguments a request may have.
++pub const MAX_ARGS: usize = 4;
++
++/// The longest argument, in bytes: what fits on one line of a card.
++pub const MAX_ARG_LEN: usize = 52;
++
++/// What may be shown: the ASCII characters from space to tilde.
++pub(crate) fn printable(byte: u8) -> bool {
++    (0x20..=0x7e).contains(&byte)
++}
++
++fn verb_byte(byte: u8) -> bool {
++    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'.' || byte == b'_'
++}
++
++/// The name of a verb, checked.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Verb {
++    bytes: [u8; MAX_VERB_LEN],
++    len: u8,
++}
++
++impl Verb {
++    /// The verb with this name, or [`Refusal::BadVerb`] for a name that is
++    /// empty, too long or holds a byte a verb name may not.
++    pub fn new(name: &[u8]) -> Result<Verb, Refusal> {
++        let len = u8::try_from(name.len()).ok().filter(|&len| len != 0).ok_or(Refusal::BadVerb)?;
++        let mut bytes = [0u8; MAX_VERB_LEN];
++        let place = bytes.get_mut(..name.len()).ok_or(Refusal::BadVerb)?;
++        for (cell, &byte) in place.iter_mut().zip(name) {
++            if !verb_byte(byte) {
++                return Err(Refusal::BadVerb);
++            }
++            *cell = byte;
++        }
++        Ok(Verb { bytes, len })
++    }
++
++    /// The name.
++    pub fn as_bytes(&self) -> &[u8] {
++        self.bytes.get(..usize::from(self.len)).unwrap_or(&[])
++    }
++
++    /// The name in a field of fixed size, the rest zero.
++    pub fn padded(&self) -> &[u8; MAX_VERB_LEN] {
++        &self.bytes
++    }
++}
++
++/// How much is at stake, as the requester's verb registry classes the verb.
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
++pub enum Risk {
++    /// Writes the user's data.
++    Mutate,
++    /// Writes system files or changes services.
++    System,
++    /// Cannot be undone.
++    Destruct,
++}
++
++impl Risk {
++    /// The class with this number, if there is one. Class 0, an action that
++    /// only observes, has no ticket.
++    pub fn from_code(code: u32) -> Option<Risk> {
++        match code {
++            1 => Some(Risk::Mutate),
++            2 => Some(Risk::System),
++            3 => Some(Risk::Destruct),
++            _ => None,
++        }
++    }
++
++    /// The class's number: in the request, the canonical bytes and an audit
++    /// record.
++    pub fn code(self) -> u8 {
++        match self {
++            Risk::Mutate => 1,
++            Risk::System => 2,
++            Risk::Destruct => 3,
++        }
++    }
++}
++
++/// Refuse an argument list that cannot be shown in full.
++pub(crate) fn check_args(args: &[&[u8]]) -> Result<(), Refusal> {
++    if args.len() > MAX_ARGS {
++        return Err(Refusal::WrongArgumentCount);
++    }
++    for arg in args {
++        if arg.len() > MAX_ARG_LEN {
++            return Err(Refusal::ArgumentTooLong);
++        }
++        if !arg.iter().all(|&byte| printable(byte)) {
++            return Err(Refusal::ArgumentNotShowable);
++        }
++    }
++    Ok(())
++}
++
++/// The arguments of one ticket, kept as they were hashed.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Args {
++    bytes: [[u8; MAX_ARG_LEN]; MAX_ARGS],
++    lens: [u8; MAX_ARGS],
++    count: u8,
++}
++
++impl Args {
++    /// A copy of an argument list, or the reason it cannot be shown.
++    pub fn new(args: &[&[u8]]) -> Result<Args, Refusal> {
++        check_args(args)?;
++        let mut out = Args { bytes: [[0; MAX_ARG_LEN]; MAX_ARGS], lens: [0; MAX_ARGS], count: 0 };
++        out.count = u8::try_from(args.len()).map_err(|_| Refusal::WrongArgumentCount)?;
++        for ((cells, len), arg) in out.bytes.iter_mut().zip(out.lens.iter_mut()).zip(args) {
++            *len = u8::try_from(arg.len()).map_err(|_| Refusal::ArgumentTooLong)?;
++            for (cell, &byte) in cells.iter_mut().zip(arg.iter()) {
++                *cell = byte;
++            }
++        }
++        Ok(out)
++    }
++
++    /// How many arguments there are.
++    pub fn count(&self) -> usize {
++        usize::from(self.count)
++    }
++
++    /// Argument `n`, counted from 0.
++    pub fn get(&self, n: usize) -> Option<&[u8]> {
++        if n >= self.count() {
++            return None;
++        }
++        let len = usize::from(*self.lens.get(n)?);
++        self.bytes.get(n)?.get(..len)
++    }
++}
++
++/// Room for the canonical bytes of the largest request.
++pub const CANONICAL_MAX: usize = 2 + MAX_VERB_LEN + 1 + 2 + MAX_ARGS * (2 + MAX_ARG_LEN);
++
++/// The canonical bytes of one request: what the ticket's hash covers.
++pub struct Canonical {
++    bytes: [u8; CANONICAL_MAX],
++    len: usize,
++}
++
++impl Canonical {
++    /// The bytes.
++    pub fn bytes(&self) -> &[u8] {
++        self.bytes.get(..self.len).unwrap_or(&[])
++    }
++
++    fn put(&mut self, bytes: &[u8]) -> Result<(), Refusal> {
++        let end = self.len.checked_add(bytes.len()).ok_or(Refusal::ArgumentTooLong)?;
++        let place = self.bytes.get_mut(self.len..end).ok_or(Refusal::ArgumentTooLong)?;
++        for (cell, &byte) in place.iter_mut().zip(bytes) {
++            *cell = byte;
++        }
++        self.len = end;
++        Ok(())
++    }
++}
++
++/// The canonical bytes of a request: see the module comment.
++pub fn canonical(verb: &Verb, risk: Risk, args: &[&[u8]]) -> Result<Canonical, Refusal> {
++    let mut out = Canonical { bytes: [0; CANONICAL_MAX], len: 0 };
++    let name = verb.as_bytes();
++    out.put(&u16::try_from(name.len()).map_err(|_| Refusal::BadVerb)?.to_le_bytes())?;
++    out.put(name)?;
++    out.put(&[risk.code()])?;
++    out.put(&u16::try_from(args.len()).map_err(|_| Refusal::WrongArgumentCount)?.to_le_bytes())?;
++    for arg in args {
++        out.put(&u16::try_from(arg.len()).map_err(|_| Refusal::ArgumentTooLong)?.to_le_bytes())?;
++        out.put(arg)?;
++    }
++    Ok(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::collections::BTreeMap;
++
++    fn verb(name: &str) -> Verb {
++        Verb::new(name.as_bytes()).unwrap()
++    }
++
++    #[test]
++    fn a_verb_name_is_lower_case_letters_digits_dots_and_underscores() {
++        for good in ["svc.restart", "fs.write_file", "a", "proc.kill9", "x.y.z", &"v".repeat(MAX_VERB_LEN)] {
++            let made = Verb::new(good.as_bytes()).unwrap();
++            assert_eq!(made.as_bytes(), good.as_bytes());
++            assert_eq!(&made.padded()[..good.len()], good.as_bytes());
++            assert!(made.padded()[good.len()..].iter().all(|&b| b == 0));
++        }
++        let too_long = "v".repeat(MAX_VERB_LEN + 1);
++        for bad in ["", "Svc.restart", "svc restart", "svc-restart", "svc.restart\n", "svc\0", "caf\u{e9}", &too_long] {
++            assert_eq!(Verb::new(bad.as_bytes()), Err(Refusal::BadVerb), "{bad:?}");
++        }
++        // Every byte value, alone: only the thirty-eight allowed ones make a name.
++        let allowed = (0..=255u8).filter(|&b| Verb::new(&[b]).is_ok()).count();
++        assert_eq!(allowed, 26 + 10 + 2);
++    }
++
++    #[test]
++    fn risk_classes_have_the_old_numbers_and_observing_has_none() {
++        assert_eq!(Risk::from_code(0), None);
++        for (code, risk) in [(1, Risk::Mutate), (2, Risk::System), (3, Risk::Destruct)] {
++            assert_eq!(Risk::from_code(code), Some(risk));
++            assert_eq!(u32::from(risk.code()), code);
++        }
++        assert_eq!(Risk::from_code(4), None);
++        assert_eq!(Risk::from_code(u32::MAX), None);
++    }
++
++    /// Every byte value is kept exactly or refused: no line break, no control
++    /// character, nothing above ASCII reaches a presenter.
++    #[test]
++    fn every_byte_value_is_kept_or_refused() {
++        for byte in 0..=255u8 {
++            for arg in [&[byte][..], &[b'a', byte], &[byte, b'a'], &[b'a', byte, b'a']] {
++                match Args::new(&[arg]) {
++                    Ok(args) => {
++                        assert!(printable(byte), "{byte:#x} was kept");
++                        assert_eq!(args.get(0), Some(arg));
++                    }
++                    Err(refusal) => {
++                        assert!(!printable(byte), "{byte:#x} was refused");
++                        assert_eq!(refusal, Refusal::ArgumentNotShowable);
++                    }
++                }
++            }
++        }
++    }
++
++    // Refuse instead of truncate: an argument is kept whole or there is no ticket.
++    #[test]
++    fn an_argument_that_does_not_fit_is_refused_not_cut() {
++        let fits = [b'x'; MAX_ARG_LEN];
++        let too_long = [b'x'; MAX_ARG_LEN + 1];
++        assert_eq!(Args::new(&[&fits]).unwrap().get(0), Some(&fits[..]));
++        assert_eq!(Args::new(&[&too_long]), Err(Refusal::ArgumentTooLong));
++        assert_eq!(Args::new(&[&[b'x'; 4096]]), Err(Refusal::ArgumentTooLong));
++    }
++
++    #[test]
++    fn a_list_of_up_to_four_arguments_is_kept_in_order() {
++        let none = Args::new(&[]).unwrap();
++        assert_eq!((none.count(), none.get(0)), (0, None));
++        let four = Args::new(&[b"/etc/motd", b" a b ", b"", b"\"quoted\""]).unwrap();
++        assert_eq!(four.count(), 4);
++        assert_eq!(four.get(0), Some(&b"/etc/motd"[..]));
++        assert_eq!(four.get(1), Some(&b" a b "[..]));
++        assert_eq!(four.get(2), Some(&b""[..]));
++        assert_eq!(four.get(3), Some(&b"\"quoted\""[..]));
++        assert_eq!(four.get(4), None);
++        assert_eq!(Args::new(&[b"a", b"b", b"c", b"d", b"e"]), Err(Refusal::WrongArgumentCount));
++        // An argument beyond the count is not readable even though its cells exist.
++        let one = Args::new(&[b"only"]).unwrap();
++        assert_eq!(one.get(1), None);
++    }
++
++    /// The encoding, byte for byte.
++    #[test]
++    fn the_canonical_bytes_are_exactly_these() {
++        let hex = |name: &str, risk: Risk, args: &[&[u8]]| {
++            canonical(&verb(name), risk, args)
++                .unwrap()
++                .bytes()
++                .iter()
++                .map(|b| format!("{b:02x}"))
++                .collect::<Vec<_>>()
++                .join(" ")
++        };
++        assert_eq!(hex("ab", Risk::System, &[b"ab", b"c"]), "02 00 61 62 02 02 00 02 00 61 62 01 00 63");
++        assert_eq!(hex("ab", Risk::System, &[b"a", b"bc"]), "02 00 61 62 02 02 00 01 00 61 02 00 62 63");
++        assert_eq!(hex("a", Risk::Mutate, &[]), "01 00 61 01 00 00");
++        assert_eq!(hex("a.b", Risk::Destruct, &[b""]), "03 00 61 2e 62 03 01 00 00 00");
++    }
++
++    #[test]
++    fn the_canonical_bytes_of_the_largest_request_fit() {
++        let long = [b'x'; MAX_ARG_LEN];
++        let name = "v".repeat(MAX_VERB_LEN);
++        let bytes = canonical(&verb(&name), Risk::Destruct, &[&long[..]; MAX_ARGS]).unwrap();
++        assert_eq!(bytes.bytes().len(), CANONICAL_MAX);
++        // More than a ticket can hold does not fit, and is an error instead of a cut.
++        assert!(canonical(&verb("a"), Risk::Mutate, &[&long[..]; MAX_ARGS + 1]).is_err());
++        assert!(canonical(&verb(&name), Risk::Mutate, &[&[b'x'; MAX_ARG_LEN + 1][..]; MAX_ARGS]).is_err());
++    }
++
++    /// Different requests have different canonical bytes, so equal hashes
++    /// mean equal requests (up to a SHA-256 collision).
++    #[test]
++    fn different_requests_have_different_canonical_bytes() {
++        let requests: &[(&str, Risk, &[&[u8]])] = &[
++            ("a", Risk::Mutate, &[]),
++            ("b", Risk::Mutate, &[]),
++            ("a", Risk::System, &[]),
++            ("a", Risk::Destruct, &[]),
++            ("a", Risk::Mutate, &[b""]),
++            ("a", Risk::Mutate, &[b"", b""]),
++            ("a", Risk::Mutate, &[b"a"]),
++            ("a", Risk::Mutate, &[b"a", b""]),
++            ("a", Risk::Mutate, &[b"", b"a"]),
++            ("a", Risk::Mutate, &[b"ab", b"c"]),
++            ("a", Risk::Mutate, &[b"a", b"bc"]),
++            ("a", Risk::Mutate, &[b"abc"]),
++            ("a", Risk::Mutate, &[b"a", b"b", b"c"]),
++            ("aa", Risk::Mutate, &[]),
++            ("a.a", Risk::Mutate, &[]),
++            // A verb that swallows what would be the risk byte and the count of another.
++            ("a_", Risk::Mutate, &[b"a"]),
++            ("a", Risk::Mutate, &[b"_a"]),
++        ];
++        let mut seen = BTreeMap::new();
++        for request in requests {
++            let bytes = canonical(&verb(request.0), request.1, request.2).unwrap().bytes().to_vec();
++            if let Some(other) = seen.insert(bytes, request) {
++                panic!("{request:?} and {other:?} have the same canonical bytes");
++            }
++        }
++    }
++}
+diff --git a/security/way/consent/table.rs b/security/way/consent/table.rs
+new file mode 100644
+index 000000000..ccd35f848
+--- /dev/null
++++ b/security/way/consent/table.rs
+@@ -0,0 +1,961 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! The table of tickets and every change that can happen to one.
++//!
++//! ```text
++//!             show            answer(Approve)           redeem, all right
++//!   Issued ---------> Shown ----------------> Approved ------------------> Redeemed
++//!      |                |  answer(Deny)           |  redeem, anything wrong
++//!      |                +-------------> Denied    +-----------------------> Withdrawn
++//!      |                |                         |
++//!      +----------------+-------------------------+--- deadline passed ---> Expired
++//!      +----------------+-------------------------+--- withdraw, abandon -> Withdrawn
++//! ```
++//!
++//! Denied, Expired, Withdrawn and Redeemed are final: nothing changes such a
++//! ticket again. It stays readable until its requester closes the file it was
++//! issued through ([`Tickets::forget`]) or [`KEEP_NS`] have passed
++//! ([`Tickets::reap`]). Every arrow is one function below; there is no other
++//! way to change a ticket.
++//!
++//! The rule this exists for: **no action without a redeemed ticket.** A
++//! program proposes an action with its exact arguments. The kernel issues a
++//! ticket for it, a presenter shows the user what the ticket holds and passes
++//! the answer on, and the executor performs the action only after redeeming
++//! the ticket, once, with the verb and the hash of the request it is about to
++//! carry out.
++//!
++//! # Record first, then change
++//!
++//! No function here changes the table directly. Each one decides, and returns
++//! a [`Step`] (or a [`Redemption`]) that holds the audit [`Record`] of what is
++//! about to happen. The caller hands the record to the audit chain and then
++//! calls `commit`, which makes the change. The step borrows the table, so
++//! nothing can happen in between; a step that is dropped changes nothing.
++//!
++//! # Time
++//!
++//! Time is a number the caller supplies with every call; it must not go
++//! backwards. A ticket whose deadline has passed does nothing but expire:
++//! `show`, `answer`, `withdraw`, `abandon` and `redeem` expire a ticket that
++//! is past its deadline and not final, then and there, and are refused with
++//! [`Refusal::Expired`], whether or not the timer has run [`Tickets::expire`]
++//! yet. The deadline itself is already too late: a ticket is live while
++//! `now < expires`. One deadline covers the whole life of a ticket: the wait
++//! for the card, the answer and the redemption.
++//!
++//! Origin: WayOS2, branch `m8/consent-core`, `crates/wk-consent/src/table.rs`
++//! and `lib.rs`. What changed, and why, is in
++//! `docs/interfaces/way-consent.md` of the waylinux repository. Relicensed by
++//! the project to GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++#![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
++
++use super::audit::{Bound, Event, Record};
++use super::limits::{KEEP_NS, MAX_TICKETS, MAX_TTL_NS, MAX_WAITING, MAX_WAITING_PER_USER, MIN_TTL_NS};
++use super::rate::Rates;
++use super::request::{canonical, Args, Risk, Verb};
++use super::token::{ct_eq, TicketId, Token, SECRET_BYTES};
++use super::witness::{Answer, PresenterWitness};
++
++/// A process, as the kernel knows it: the caller of a request. Every field
++/// comes from the calling task, never from anything the task wrote.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct Requester {
++    /// The security module's principal id; 0 for a task without a principal
++    /// of its own.
++    pub principal: u64,
++    /// The identity of the process (its thread group): a number the kernel
++    /// never gives to two processes, so a recycled process id is somebody
++    /// else. Never 0 for a real process.
++    pub ident: u64,
++    /// The user the task acts for, as a user id in the initial namespace.
++    pub acts_for: u32,
++    /// The principal's flags.
++    pub flags: u32,
++    /// The process id in the initial namespace, for display and the audit
++    /// trail only. It is never compared.
++    pub pid: i32,
++}
++
++impl Requester {
++    /// Is `other` the same process acting as the same principal for the same
++    /// user? This is the only way two callers are told to be one.
++    pub fn same_process(&self, other: &Requester) -> bool {
++        self.principal == other.principal && self.ident == other.ident && self.acts_for == other.acts_for
++    }
++}
++
++/// An action a program proposes, as it arrived: nothing is checked yet.
++#[derive(Clone, Copy, Debug)]
++pub struct Request<'a> {
++    /// The verb's name.
++    pub verb: &'a [u8],
++    /// The risk class, by number.
++    pub risk: u32,
++    /// The arguments, in the order they are hashed.
++    pub args: &'a [&'a [u8]],
++}
++
++/// Where a ticket is in its life.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum State {
++    /// Issued; waiting for a presenter to show its card.
++    Issued,
++    /// The card is before the user; waiting for the answer.
++    Shown,
++    /// The user approved; the token can be redeemed once.
++    Approved,
++    /// Final: the user said no.
++    Denied,
++    /// Final: the deadline passed first.
++    Expired,
++    /// Final: withdrawn by its requester, or destroyed by a redemption
++    /// attempt that was wrong.
++    Withdrawn,
++    /// Final: redeemed. The action was granted, once.
++    Redeemed,
++}
++
++impl State {
++    /// A final state: no call changes the ticket again.
++    pub fn is_final(self) -> bool {
++        matches!(self, State::Denied | State::Expired | State::Withdrawn | State::Redeemed)
++    }
++
++    /// Waiting for the user: issued or shown, not answered yet.
++    pub fn is_waiting(self) -> bool {
++        matches!(self, State::Issued | State::Shown)
++    }
++
++    /// The state's number for programs and in an audit entry, from 1; 0
++    /// there means "no ticket".
++    pub fn code(self) -> u8 {
++        match self {
++            State::Issued => 1,
++            State::Shown => 2,
++            State::Approved => 3,
++            State::Denied => 4,
++            State::Expired => 5,
++            State::Withdrawn => 6,
++            State::Redeemed => 7,
++        }
++    }
++}
++
++/// Why a call was refused. Nothing is refused silently and nothing is done
++/// by halves: a refused call has changed nothing, except where the variant
++/// says otherwise.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Refusal {
++    /// `issue`: the verb name is empty, too long, or not a verb name.
++    BadVerb,
++    /// `issue`: there is no such risk class, or it is the class that needs
++    /// no consent.
++    BadRisk,
++    /// `issue`: more arguments than a ticket holds.
++    WrongArgumentCount,
++    /// `issue`: an argument is longer than a card line can show. Nothing is
++    /// ever cut.
++    ArgumentTooLong,
++    /// `issue`: an argument holds a byte that is not printable ASCII.
++    ArgumentNotShowable,
++    /// `issue`: the requester has no process identity.
++    BadRequester,
++    /// `issue`: the life asked for is outside [`MIN_TTL_NS`]..=[`MAX_TTL_NS`],
++    /// or ends past the end of time.
++    BadExpiry,
++    /// `issue`: the secret is all zero bytes, which a working generator does
++    /// not produce.
++    WeakSecret,
++    /// `issue`: the user already has [`MAX_WAITING_PER_USER`] ticket waiting
++    /// for an answer.
++    AskerLimit,
++    /// `issue`: [`MAX_WAITING`] tickets are waiting for an answer.
++    WaitingLimit,
++    /// `issue`: the table holds [`MAX_TICKETS`] tickets.
++    TableFull,
++    /// `issue`: the user was issued too many tickets in the last minute, or
++    /// too many users were.
++    RateLimit,
++    /// `issue`: every ticket number has been used.
++    IdsExhausted,
++    /// No ticket with that number is in the table.
++    UnknownTicket,
++    /// `poll`, `withdraw`, `abandon`: the caller is not the process that was
++    /// issued the ticket.
++    NotRequester,
++    /// `show`: the ticket is not waiting to be shown.
++    NotIssued,
++    /// `show`: another card is before the user.
++    Busy,
++    /// `answer`: the ticket's card is not before the user.
++    NotShown,
++    /// `withdraw`, `abandon`: the ticket is already in a final state.
++    AlreadyFinal,
++    /// `release`: the ticket is not in a final state yet.
++    StillLive,
++    /// The ticket's deadline has passed. If it was not final yet, it is
++    /// Expired now.
++    Expired,
++    /// `redeem`: the ticket was never approved, or was denied or withdrawn.
++    NotApproved,
++    /// `redeem`: the ticket was redeemed before. A token works once.
++    AlreadyRedeemed,
++    /// `redeem`: the secret does not match. The approved ticket is withdrawn.
++    WrongToken,
++    /// `redeem`: the verb is not the one approved. The approved ticket is
++    /// withdrawn.
++    WrongVerb,
++    /// `redeem`: the hash is not the one approved. The approved ticket is
++    /// withdrawn.
++    WrongHash,
++}
++
++impl Refusal {
++    /// The refusal's number in an audit entry, from 1; 0 there means "not
++    /// refused".
++    pub fn code(self) -> u8 {
++        match self {
++            Refusal::BadVerb => 1,
++            Refusal::BadRisk => 2,
++            Refusal::WrongArgumentCount => 3,
++            Refusal::ArgumentTooLong => 4,
++            Refusal::ArgumentNotShowable => 5,
++            Refusal::BadRequester => 6,
++            Refusal::BadExpiry => 7,
++            Refusal::WeakSecret => 8,
++            Refusal::AskerLimit => 9,
++            Refusal::WaitingLimit => 10,
++            Refusal::TableFull => 11,
++            Refusal::RateLimit => 12,
++            Refusal::IdsExhausted => 13,
++            Refusal::UnknownTicket => 14,
++            Refusal::NotRequester => 15,
++            Refusal::NotIssued => 16,
++            Refusal::Busy => 17,
++            Refusal::NotShown => 18,
++            Refusal::AlreadyFinal => 19,
++            Refusal::StillLive => 20,
++            Refusal::Expired => 21,
++            Refusal::NotApproved => 22,
++            Refusal::AlreadyRedeemed => 23,
++            Refusal::WrongToken => 24,
++            Refusal::WrongVerb => 25,
++            Refusal::WrongHash => 26,
++        }
++    }
++}
++
++/// The user's approval of one ticket. It can be made only from a
++/// [`PresenterWitness`], it cannot be copied, and the only thing that can be
++/// done with it is to spend it.
++struct Approval {
++    _witness: PresenterWitness,
++}
++
++impl Approval {
++    fn granted(witness: PresenterWitness) -> Approval {
++        Approval { _witness: witness }
++    }
++
++    /// Use the approval up. This is the only place a [`Grant`] is made.
++    fn spend(self, verdict: Result<(), Refusal>, ticket: &Ticket) -> Result<Grant, Refusal> {
++        verdict.map(|()| Grant { ticket: ticket.id, asker: ticket.asker, verb: ticket.verb, risk: ticket.risk })
++    }
++}
++
++/// The ticket's state, with the approval inside it while there is one.
++enum Stage {
++    Issued,
++    Shown,
++    Approved(Approval),
++    Denied,
++    Expired,
++    Withdrawn,
++    Redeemed,
++}
++
++impl Stage {
++    fn state(&self) -> State {
++        match self {
++            Stage::Issued => State::Issued,
++            Stage::Shown => State::Shown,
++            Stage::Approved(_) => State::Approved,
++            Stage::Denied => State::Denied,
++            Stage::Expired => State::Expired,
++            Stage::Withdrawn => State::Withdrawn,
++            Stage::Redeemed => State::Redeemed,
++        }
++    }
++}
++
++struct Ticket {
++    id: TicketId,
++    asker: Requester,
++    /// The open file the ticket was issued through, as a number its opener
++    /// was given. The ticket lives no longer than that file.
++    owner: u64,
++    verb: Verb,
++    risk: Risk,
++    args: Args,
++    args_hash: [u8; 32],
++    issued_ns: u64,
++    expires_ns: u64,
++    /// When the ticket reached a final state; meaningless before.
++    settled_ns: u64,
++    secret: [u8; SECRET_BYTES],
++    stage: Stage,
++}
++
++impl Ticket {
++    fn state(&self) -> State {
++        self.stage.state()
++    }
++
++    /// Not final yet, and the deadline has passed.
++    fn overdue(&self, now_ns: u64) -> bool {
++        !self.state().is_final() && now_ns >= self.expires_ns
++    }
++
++    fn record(&self, event: Event, at_ns: u64, after: State) -> Record {
++        let bound = Bound { asker: self.asker, verb: self.verb, risk: self.risk, args_hash: self.args_hash };
++        Record { event, at_ns, ticket: self.id, bound: Some(bound), after: Some(after) }
++    }
++
++    /// Move to `stage`, noting the time if that is the end of the ticket.
++    fn set(&mut self, stage: Stage, at_ns: u64) {
++        if stage.state().is_final() {
++            self.settled_ns = at_ns;
++        }
++        self.stage = stage;
++    }
++}
++
++/// What can be read of a ticket: everything but its secret.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub struct TicketInfo {
++    /// The ticket's number.
++    pub id: TicketId,
++    /// Where it is in its life.
++    pub state: State,
++    /// Who asked.
++    pub asker: Requester,
++    /// The verb.
++    pub verb: Verb,
++    /// Its risk class.
++    pub risk: Risk,
++    /// The arguments, as they were hashed.
++    pub args: Args,
++    /// SHA-256 of the request's canonical bytes: what a redemption must
++    /// present.
++    pub args_hash: [u8; 32],
++    /// When it was issued.
++    pub issued_ns: u64,
++    /// Its deadline.
++    pub expires_ns: u64,
++}
++
++/// What a ticket's requester learns when it asks.
++#[derive(Clone, Copy, Debug)]
++pub struct Outcome {
++    /// Where the ticket is in its life.
++    pub state: State,
++    /// Its deadline.
++    pub expires_ns: u64,
++    /// The token, while the ticket is approved and its deadline has not
++    /// passed. There is none in any other state: not before the approval,
++    /// and not after the one redemption attempt.
++    pub token: Option<Token>,
++}
++
++/// Permission to perform one action, once. Returned by a redemption that
++/// succeeded and by nothing else; it cannot be copied or made any other way.
++#[derive(Debug)]
++pub struct Grant {
++    ticket: TicketId,
++    asker: Requester,
++    verb: Verb,
++    risk: Risk,
++}
++
++impl Grant {
++    /// The ticket that was redeemed.
++    pub fn ticket(&self) -> TicketId {
++        self.ticket
++    }
++
++    /// Who asked for the action: the executor compares this with the peer it
++    /// is acting for.
++    pub fn asker(&self) -> Requester {
++        self.asker
++    }
++
++    /// The verb that was approved.
++    pub fn verb(&self) -> Verb {
++        self.verb
++    }
++
++    /// The risk class that was approved.
++    pub fn risk(&self) -> Risk {
++        self.risk
++    }
++}
++
++#[allow(clippy::large_enum_variant)]
++enum Change {
++    Insert { slot: usize, ticket: Ticket },
++    Stage { slot: usize, stage: Stage },
++}
++
++/// One decided change to the table, not made yet.
++///
++/// Hand [`Step::record`] to the audit chain, then call [`Step::commit`].
++/// Dropping the step changes nothing.
++#[must_use = "a step changes nothing until it is committed"]
++pub struct Step<'t, T> {
++    table: &'t mut Tickets,
++    record: Record,
++    change: Change,
++    outcome: Result<T, Refusal>,
++}
++
++impl<T> Step<'_, T> {
++    /// The audit entry for the change this step will make.
++    pub fn record(&self) -> &Record {
++        &self.record
++    }
++
++    /// Make the change. `Err` only when the step found the ticket past its
++    /// deadline: the change made is then the expiry, as the record says.
++    pub fn commit(self) -> Result<T, Refusal> {
++        let at_ns = self.record.at_ns;
++        match self.change {
++            Change::Insert { slot, ticket } => {
++                if let Some(place) = self.table.slots.get_mut(slot) {
++                    self.table.rates.charge(ticket.asker.acts_for, at_ns);
++                    *place = Some(ticket);
++                    self.table.next_id = self.table.next_id.saturating_add(1);
++                }
++            }
++            Change::Stage { slot, stage } => {
++                if let Some(ticket) = self.table.slots.get_mut(slot).and_then(Option::as_mut) {
++                    ticket.set(stage, at_ns);
++                }
++            }
++        }
++        self.outcome
++    }
++}
++
++enum Plan {
++    /// Refuse; the ticket, if there is one, stays as it is.
++    Refuse(Refusal),
++    /// The ticket is past its deadline: expire it and refuse.
++    Expire { slot: usize },
++    /// The ticket is approved: spend the approval, whatever the verdict.
++    Spend { slot: usize, verdict: Result<(), Refusal> },
++}
++
++/// One decided redemption attempt, not carried out yet.
++///
++/// Hand [`Redemption::record`] to the audit chain, then call
++/// [`Redemption::commit`]. Every attempt has a record, the refused ones too.
++#[must_use = "a redemption grants nothing until it is committed"]
++pub struct Redemption<'t> {
++    table: &'t mut Tickets,
++    record: Record,
++    plan: Plan,
++}
++
++impl Redemption<'_> {
++    /// The audit entry: `Redeemed`, or `RedeemRefused` with the reason and
++    /// what becomes of the ticket.
++    pub fn record(&self) -> &Record {
++        &self.record
++    }
++
++    /// Will committing change the ticket? A refusal that changes nothing
++    /// stands whether or not its record could be written.
++    pub fn changes_the_ticket(&self) -> bool {
++        !matches!(self.plan, Plan::Refuse(_))
++    }
++
++    /// Carry the attempt out. `Ok` is the permission to act, given once per
++    /// ticket.
++    pub fn commit(self) -> Result<Grant, Refusal> {
++        let at_ns = self.record.at_ns;
++        match self.plan {
++            Plan::Refuse(why) => Err(why),
++            Plan::Expire { slot } => {
++                if let Some(ticket) = self.table.slots.get_mut(slot).and_then(Option::as_mut) {
++                    ticket.set(Stage::Expired, at_ns);
++                }
++                Err(Refusal::Expired)
++            }
++            Plan::Spend { slot, verdict } => {
++                let Some(ticket) = self.table.slots.get_mut(slot).and_then(Option::as_mut) else {
++                    return Err(Refusal::UnknownTicket);
++                };
++                // The approval leaves the ticket here, whatever the verdict.
++                // The ticket is Withdrawn unless the grant is made two lines
++                // down.
++                match core::mem::replace(&mut ticket.stage, Stage::Withdrawn) {
++                    Stage::Approved(approval) => {
++                        ticket.settled_ns = at_ns;
++                        let grant = approval.spend(verdict, ticket)?;
++                        ticket.stage = Stage::Redeemed;
++                        Ok(grant)
++                    }
++                    // Not reachable: the plan was made for an approved ticket
++                    // and the table has been borrowed since. Put back what
++                    // was there and grant nothing.
++                    other => {
++                        ticket.stage = other;
++                        Err(Refusal::NotApproved)
++                    }
++                }
++            }
++        }
++    }
++}
++
++/// The table of tickets. A fixed size, no allocation.
++pub struct Tickets {
++    slots: [Option<Ticket>; MAX_TICKETS],
++    /// The number the next ticket gets. Numbers start at 1 and are never
++    /// used twice.
++    next_id: u64,
++    rates: Rates,
++    sha256: fn(&[u8]) -> [u8; 32],
++}
++
++impl Tickets {
++    /// An empty table. `sha256` must be SHA-256: the table hashes each
++    /// request's canonical bytes itself, so the hash a ticket holds is the
++    /// hash of what a presenter is given to show.
++    pub const fn new(sha256: fn(&[u8]) -> [u8; 32]) -> Tickets {
++        Tickets { slots: [const { None }; MAX_TICKETS], next_id: 1, rates: Rates::new(), sha256 }
++    }
++
++    fn locate(&self, id: TicketId) -> Option<(usize, &Ticket)> {
++        self.slots.iter().enumerate().find_map(|(slot, place)| match place {
++            Some(ticket) if ticket.id == id => Some((slot, ticket)),
++            _ => None,
++        })
++    }
++
++    fn tickets(&self) -> impl Iterator<Item = &Ticket> {
++        self.slots.iter().flatten()
++    }
++
++    /// Issue a ticket for `request`, asked for by `asker` through the open
++    /// file `owner`, that expires `ttl_ns` after `now_ns`.
++    ///
++    /// `secret` must be [`SECRET_BYTES`] fresh bytes from the kernel's random
++    /// generator.
++    ///
++    /// The request is refused, and no ticket exists, unless every part of it
++    /// can be shown in full; see [`Refusal`] for each reason. At a limit the
++    /// request is refused too: a ticket in the table is never pushed out to
++    /// make room.
++    pub fn issue(
++        &mut self,
++        asker: Requester,
++        owner: u64,
++        request: &Request<'_>,
++        now_ns: u64,
++        ttl_ns: u64,
++        secret: [u8; SECRET_BYTES],
++    ) -> Result<Step<'_, TicketId>, Refusal> {
++        let verb = Verb::new(request.verb)?;
++        let risk = Risk::from_code(request.risk).ok_or(Refusal::BadRisk)?;
++        let args = Args::new(request.args)?;
++        if asker.ident == 0 {
++            return Err(Refusal::BadRequester);
++        }
++        if !(MIN_TTL_NS..=MAX_TTL_NS).contains(&ttl_ns) {
++            return Err(Refusal::BadExpiry);
++        }
++        let expires_ns = now_ns.checked_add(ttl_ns).ok_or(Refusal::BadExpiry)?;
++        if secret == [0; SECRET_BYTES] {
++            return Err(Refusal::WeakSecret);
++        }
++        let waiting = || self.tickets().filter(|ticket| ticket.state().is_waiting());
++        if waiting().filter(|ticket| ticket.asker.acts_for == asker.acts_for).count() >= MAX_WAITING_PER_USER {
++            return Err(Refusal::AskerLimit);
++        }
++        if waiting().count() >= MAX_WAITING {
++            return Err(Refusal::WaitingLimit);
++        }
++        let slot = self.slots.iter().position(Option::is_none).ok_or(Refusal::TableFull)?;
++        if !self.rates.allowed(asker.acts_for, now_ns) {
++            return Err(Refusal::RateLimit);
++        }
++        let id = TicketId(u32::try_from(self.next_id).map_err(|_| Refusal::IdsExhausted)?);
++
++        // The hash is made here, from the same verb, risk class and
++        // arguments the ticket keeps for the presenter.
++        let args_hash = (self.sha256)(canonical(&verb, risk, request.args)?.bytes());
++        let ticket = Ticket {
++            id,
++            asker,
++            owner,
++            verb,
++            risk,
++            args,
++            args_hash,
++            issued_ns: now_ns,
++            expires_ns,
++            settled_ns: 0,
++            secret,
++            stage: Stage::Issued,
++        };
++        let record = ticket.record(Event::Issued, now_ns, State::Issued);
++        Ok(Step { table: self, record, change: Change::Insert { slot, ticket }, outcome: Ok(id) })
++    }
++
++    /// A step that expires the ticket in `slot` and reports `outcome`.
++    fn expiry<T>(&mut self, slot: usize, record: Record, outcome: Result<T, Refusal>) -> Step<'_, T> {
++        Step { table: self, record, change: Change::Stage { slot, stage: Stage::Expired }, outcome }
++    }
++
++    /// The presenter `by` has put the card of an Issued ticket before the
++    /// user: accept an answer for it.
++    ///
++    /// One card at a time: refused with [`Refusal::Busy`] while another
++    /// ticket is Shown.
++    pub fn show(&mut self, id: TicketId, by: Requester, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if ticket.overdue(now_ns) {
++            let record = ticket.record(Event::Expired, now_ns, State::Expired);
++            return Ok(self.expiry(slot, record, Err(Refusal::Expired)));
++        }
++        if ticket.state() != State::Issued {
++            return Err(Refusal::NotIssued);
++        }
++        if self.shown().is_some() {
++            return Err(Refusal::Busy);
++        }
++        let record = ticket.record(Event::Shown { by }, now_ns, State::Shown);
++        Ok(Step { table: self, record, change: Change::Stage { slot, stage: Stage::Shown }, outcome: Ok(()) })
++    }
++
++    /// The user answered the card of the ticket the witness names.
++    ///
++    /// The witness is used up whether or not the answer is accepted.
++    pub fn answer(&mut self, witness: PresenterWitness, answer: Answer, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let (slot, ticket) = self.locate(witness.ticket()).ok_or(Refusal::UnknownTicket)?;
++        if ticket.overdue(now_ns) {
++            let record = ticket.record(Event::Expired, now_ns, State::Expired);
++            return Ok(self.expiry(slot, record, Err(Refusal::Expired)));
++        }
++        if ticket.state() != State::Shown {
++            return Err(Refusal::NotShown);
++        }
++        let by = witness.by();
++        let (record, stage) = match answer {
++            Answer::Approve => (
++                ticket.record(Event::Approved { by }, now_ns, State::Approved),
++                Stage::Approved(Approval::granted(witness)),
++            ),
++            Answer::Deny => (ticket.record(Event::Denied { by }, now_ns, State::Denied), Stage::Denied),
++        };
++        Ok(Step { table: self, record, change: Change::Stage { slot, stage }, outcome: Ok(()) })
++    }
++
++    /// Withdraw the ticket in `slot`, which the caller has shown to be the
++    /// caller's own.
++    fn retract(&mut self, slot: usize, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let ticket = self.slots.get(slot).and_then(Option::as_ref).ok_or(Refusal::UnknownTicket)?;
++        if ticket.overdue(now_ns) {
++            let record = ticket.record(Event::Expired, now_ns, State::Expired);
++            return Ok(self.expiry(slot, record, Err(Refusal::Expired)));
++        }
++        if ticket.state().is_final() {
++            return Err(Refusal::AlreadyFinal);
++        }
++        let record = ticket.record(Event::Withdrawn, now_ns, State::Withdrawn);
++        Ok(Step { table: self, record, change: Change::Stage { slot, stage: Stage::Withdrawn }, outcome: Ok(()) })
++    }
++
++    /// The requester `who` withdraws its ticket, which is not final yet. An
++    /// approved ticket can be withdrawn too; a redeemed one cannot.
++    pub fn withdraw(&mut self, id: TicketId, who: &Requester, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if !ticket.asker.same_process(who) {
++            return Err(Refusal::NotRequester);
++        }
++        self.retract(slot, now_ns)
++    }
++
++    /// The open file `owner` is gone: withdraw a ticket issued through it
++    /// that is not final yet.
++    ///
++    /// Whatever this returns, the ticket is final once the step, if there is
++    /// one, is committed, and [`Tickets::forget`] will then drop it.
++    pub fn abandon(&mut self, id: TicketId, owner: u64, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if ticket.owner != owner {
++            return Err(Refusal::NotRequester);
++        }
++        self.retract(slot, now_ns)
++    }
++
++    /// Forget a ticket that is in a final state, and free its place in the
++    /// table. This is not a change of state and has no audit entry.
++    pub fn release(&mut self, id: TicketId) -> Result<(), Refusal> {
++        let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if !ticket.state().is_final() {
++            return Err(Refusal::StillLive);
++        }
++        if let Some(place) = self.slots.get_mut(slot) {
++            *place = None;
++        }
++        Ok(())
++    }
++
++    /// Forget every final ticket that was issued through the open file
++    /// `owner`: nobody is left to ask for its outcome. Returns how many.
++    pub fn forget(&mut self, owner: u64) -> usize {
++        self.drop_where(|ticket| ticket.owner == owner)
++    }
++
++    /// Forget every ticket that has been final for [`KEEP_NS`]. Returns how
++    /// many.
++    pub fn reap(&mut self, now_ns: u64) -> usize {
++        self.drop_where(|ticket| now_ns.checked_sub(ticket.settled_ns).is_some_and(|age| age >= KEEP_NS))
++    }
++
++    fn drop_where(&mut self, gone: impl Fn(&Ticket) -> bool) -> usize {
++        let mut dropped = 0usize;
++        for place in self.slots.iter_mut() {
++            if place.as_ref().is_some_and(|ticket| ticket.state().is_final() && gone(ticket)) {
++                *place = None;
++                dropped = dropped.saturating_add(1);
++            }
++        }
++        dropped
++    }
++
++    /// The oldest ticket issued through the open file `owner` that is not
++    /// final yet.
++    pub fn owned_live(&self, owner: u64) -> Option<TicketId> {
++        self.tickets()
++            .filter(|ticket| ticket.owner == owner && !ticket.state().is_final())
++            .map(|ticket| ticket.id)
++            .min()
++    }
++
++    /// The timer's call: expire one ticket whose deadline has passed, the
++    /// oldest first. `None` when there is none; call until then.
++    pub fn expire(&mut self, now_ns: u64) -> Option<Step<'_, ()>> {
++        let (slot, ticket) = self
++            .slots
++            .iter()
++            .enumerate()
++            .filter_map(|(slot, place)| place.as_ref().map(|ticket| (slot, ticket)))
++            .filter(|(_, ticket)| ticket.overdue(now_ns))
++            .min_by_key(|(_, ticket)| ticket.id)?;
++        let record = ticket.record(Event::Expired, now_ns, State::Expired);
++        Some(self.expiry(slot, record, Ok(())))
++    }
++
++    /// The executor `by` presents a token to perform `verb` on the request
++    /// that hashes to `args_hash`.
++    ///
++    /// The grant is given only for an approved ticket before its deadline,
++    /// with the right secret, the right verb and the right hash. **An
++    /// approved ticket survives exactly one attempt:** it is Redeemed if
++    /// everything was right and Withdrawn if anything was wrong, so a failed
++    /// attempt never leaves a ticket that could still be redeemed. A ticket
++    /// in any other state is left as it is (or expires, if its deadline has
++    /// passed).
++    ///
++    /// The three checks on an approved ticket are all made before any is
++    /// acted on, and secrets and hashes are compared in constant time.
++    /// Whether `by` may redeem at all is the caller's to check first: a
++    /// caller without the right never gets here, and burns nothing.
++    pub fn redeem(
++        &mut self,
++        token: &Token,
++        verb: &[u8],
++        args_hash: &[u8; 32],
++        by: Requester,
++        now_ns: u64,
++    ) -> Redemption<'_> {
++        let id = token.ticket();
++        let refused = |why| Event::RedeemRefused { by, why };
++        let (record, plan) = match self.locate(id) {
++            None => {
++                let why = Refusal::UnknownTicket;
++                (Record { event: refused(why), at_ns: now_ns, ticket: id, bound: None, after: None }, Plan::Refuse(why))
++            }
++            Some((slot, ticket)) if ticket.overdue(now_ns) => {
++                (ticket.record(refused(Refusal::Expired), now_ns, State::Expired), Plan::Expire { slot })
++            }
++            Some((slot, ticket)) => {
++                let verdict = match &ticket.stage {
++                    Stage::Approved(_) => {
++                        let right_token = ct_eq(&token.secret(), &ticket.secret);
++                        let right_verb = verb == ticket.verb.as_bytes();
++                        let right_hash = ct_eq(args_hash, &ticket.args_hash);
++                        Some(if !right_token {
++                            Err(Refusal::WrongToken)
++                        } else if !right_verb {
++                            Err(Refusal::WrongVerb)
++                        } else if !right_hash {
++                            Err(Refusal::WrongHash)
++                        } else {
++                            Ok(())
++                        })
++                    }
++                    _ => None,
++                };
++                match (verdict, ticket.state()) {
++                    (Some(Ok(())), _) => (
++                        ticket.record(Event::Redeemed { by }, now_ns, State::Redeemed),
++                        Plan::Spend { slot, verdict: Ok(()) },
++                    ),
++                    (Some(Err(why)), _) => {
++                        (ticket.record(refused(why), now_ns, State::Withdrawn), Plan::Spend { slot, verdict: Err(why) })
++                    }
++                    (None, state) => {
++                        let why = match state {
++                            State::Expired => Refusal::Expired,
++                            State::Redeemed => Refusal::AlreadyRedeemed,
++                            _ => Refusal::NotApproved,
++                        };
++                        (ticket.record(refused(why), now_ns, state), Plan::Refuse(why))
++                    }
++                }
++            }
++        };
++        Redemption { table: self, record, plan }
++    }
++
++    /// What can be read of a ticket. The state is the stored one: run
++    /// [`Tickets::expire`] first to see a deadline that has just passed.
++    pub fn info(&self, id: TicketId) -> Option<TicketInfo> {
++        let (_, ticket) = self.locate(id)?;
++        Some(TicketInfo {
++            id: ticket.id,
++            state: ticket.state(),
++            asker: ticket.asker,
++            verb: ticket.verb,
++            risk: ticket.risk,
++            args: ticket.args,
++            args_hash: ticket.args_hash,
++            issued_ns: ticket.issued_ns,
++            expires_ns: ticket.expires_ns,
++        })
++    }
++
++    /// The outcome of a ticket, for the process that was issued it and
++    /// nobody else. Only this hands out the token.
++    pub fn poll(&self, id: TicketId, who: &Requester, now_ns: u64) -> Result<Outcome, Refusal> {
++        let (_, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if !ticket.asker.same_process(who) {
++            return Err(Refusal::NotRequester);
++        }
++        let token = match ticket.stage {
++            Stage::Approved(_) if now_ns < ticket.expires_ns => Some(Token::mint(ticket.id, &ticket.secret)),
++            _ => None,
++        };
++        Ok(Outcome { state: ticket.state(), expires_ns: ticket.expires_ns, token })
++    }
++
++    /// The ticket whose card is before the user, if any.
++    pub fn shown(&self) -> Option<TicketId> {
++        self.tickets().find(|ticket| ticket.state() == State::Shown).map(|ticket| ticket.id)
++    }
++
++    /// The ticket to show next: the oldest Issued one, once no card is before
++    /// the user.
++    pub fn next_to_show(&self) -> Option<TicketId> {
++        if self.shown().is_some() {
++            return None;
++        }
++        self.tickets().filter(|ticket| ticket.state() == State::Issued).map(|ticket| ticket.id).min()
++    }
++
++    /// The tickets that wait for the user, the oldest first, with their
++    /// states: what a presenter has to deal with.
++    pub fn waiting(&self) -> [Option<(TicketId, State)>; MAX_TICKETS] {
++        let mut out = [None; MAX_TICKETS];
++        let mut after = None;
++        for place in out.iter_mut() {
++            let next = self
++                .tickets()
++                .filter(|ticket| ticket.state().is_waiting() && after.is_none_or(|last| ticket.id > last))
++                .min_by_key(|ticket| ticket.id);
++            let Some(ticket) = next else {
++                break;
++            };
++            *place = Some((ticket.id, ticket.state()));
++            after = Some(ticket.id);
++        }
++        out
++    }
++
++    /// When the one timer should fire next: the earliest deadline of a
++    /// ticket that is not final.
++    pub fn next_deadline(&self) -> Option<u64> {
++        self.tickets().filter(|ticket| !ticket.state().is_final()).map(|ticket| ticket.expires_ns).min()
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn digest(bytes: &[u8]) -> [u8; 32] {
++        let mut out = [0u8; 32];
++        for (i, byte) in bytes.iter().enumerate() {
++            out[i % 32] ^= byte.rotate_left((i % 7) as u32);
++        }
++        out
++    }
++
++    const ASKER: Requester = Requester { principal: 3, ident: 40, acts_for: 1000, flags: 1, pid: 12 };
++    const REQUEST: Request<'static> = Request { verb: b"svc.restart", risk: 2, args: &[b"nginx"] };
++
++    /// Ticket numbers are never used twice: when the last one is gone, no
++    /// ticket is issued.
++    #[test]
++    fn the_last_ticket_number_is_used_once() {
++        let mut tickets = Tickets::new(digest);
++        tickets.next_id = u64::from(u32::MAX);
++        let last = tickets.issue(ASKER, 1, &REQUEST, 0, MIN_TTL_NS, [1; SECRET_BYTES]).unwrap().commit().unwrap();
++        assert_eq!(last, TicketId(u32::MAX));
++        let again = |tickets: &mut Tickets, now| tickets.issue(ASKER, 1, &REQUEST, now, MIN_TTL_NS, [1; SECRET_BYTES]).err();
++        // The first ticket still waits, so the user's own limit comes first.
++        assert_eq!(again(&mut tickets, 0), Some(Refusal::AskerLimit));
++        tickets.withdraw(last, &ASKER, 0).unwrap().commit().unwrap();
++        assert_eq!(again(&mut tickets, 0), Some(Refusal::IdsExhausted));
++        // Not even after the last ticket has gone.
++        tickets.release(last).unwrap();
++        assert_eq!(again(&mut tickets, 0), Some(Refusal::IdsExhausted));
++        assert!(tickets.info(TicketId(0)).is_none());
++    }
++
++    /// A step that is dropped uses up neither a ticket number nor a part of
++    /// the user's rate.
++    #[test]
++    fn an_abandoned_issue_takes_nothing() {
++        let mut tickets = Tickets::new(digest);
++        for _ in 0..10 {
++            drop(tickets.issue(ASKER, 1, &REQUEST, 0, MIN_TTL_NS, [1; SECRET_BYTES]).unwrap());
++        }
++        let first = tickets.issue(ASKER, 1, &REQUEST, 0, MIN_TTL_NS, [1; SECRET_BYTES]).unwrap().commit().unwrap();
++        assert_eq!(first, TicketId(1));
++    }
++
++    /// The table is a constant: the kernel can keep it in a static.
++    #[test]
++    fn the_table_can_be_a_static() {
++        static TABLE: Tickets = Tickets::new(digest);
++        assert!(TABLE.shown().is_none() && TABLE.next_deadline().is_none());
++    }
++}
+diff --git a/security/way/consent/token.rs b/security/way/consent/token.rs
+new file mode 100644
+index 000000000..37e4db4dc
+--- /dev/null
++++ b/security/way/consent/token.rs
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! The ticket number, and the token an executor presents to redeem.
++//!
++//! A token is sixteen opaque bytes to everything outside the kernel. Inside:
++//! the ticket number in the first four bytes, little-endian, then
++//! [`SECRET_BYTES`] bytes from the kernel's random generator. The number finds
++//! the ticket; the secret is what must match. A redemption with a wrong secret
++//! withdraws the ticket it names, so a guess gets one try at 2^-96 and
++//! destroys its target.
++//!
++//! Origin: WayOS2, branch `m8/consent-core`, `crates/wk-consent/src/token.rs`
++//! (the ticket number type came from its `wk-input` crate). Relicensed by the
++//! project to GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++
++/// The number of one ticket. Numbers start at 1 and are never used twice
++/// while the system runs.
++#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
++pub struct TicketId(pub u32);
++
++/// Size of a token as programs carry it.
++pub const TOKEN_BYTES: usize = 16;
++
++/// Unpredictable bytes the caller must supply for every ticket, from the
++/// kernel's generator.
++pub const SECRET_BYTES: usize = 12;
++
++/// The same in bits: what an attacker has to guess, in one try.
++pub const SECRET_BITS: u32 = 96;
++
++/// A redemption token. It has no `PartialEq` on purpose: tokens are compared
++/// only inside [`Tickets::redeem`](super::table::Tickets::redeem), in constant
++/// time.
++#[derive(Clone, Copy)]
++pub struct Token([u8; TOKEN_BYTES]);
++
++impl Token {
++    /// A token as a program presented it. Any sixteen bytes are a token; most
++    /// name no ticket.
++    pub fn from_bytes(bytes: [u8; TOKEN_BYTES]) -> Token {
++        Token(bytes)
++    }
++
++    /// The bytes to hand to the ticket's requester.
++    pub fn to_bytes(&self) -> [u8; TOKEN_BYTES] {
++        self.0
++    }
++
++    /// The ticket this token names. Not a secret.
++    pub fn ticket(&self) -> TicketId {
++        let [a, b, c, d, ..] = self.0;
++        TicketId(u32::from_le_bytes([a, b, c, d]))
++    }
++
++    pub(crate) fn secret(&self) -> [u8; SECRET_BYTES] {
++        let [_, _, _, _, secret @ ..] = self.0;
++        secret
++    }
++
++    pub(crate) fn mint(ticket: TicketId, secret: &[u8; SECRET_BYTES]) -> Token {
++        let mut bytes = [0u8; TOKEN_BYTES];
++        for (cell, &byte) in bytes.iter_mut().zip(ticket.0.to_le_bytes().iter().chain(secret)) {
++            *cell = byte;
++        }
++        Token(bytes)
++    }
++}
++
++/// Shows the ticket number only, so a token printed in a log does not give
++/// the secret away.
++impl core::fmt::Debug for Token {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        write!(f, "Token(ticket {}, ..)", self.ticket().0)
++    }
++}
++
++/// Compare without stopping at the first difference, so the time taken says
++/// nothing about where two values differ.
++pub(crate) fn ct_eq<const N: usize>(left: &[u8; N], right: &[u8; N]) -> bool {
++    let mut difference = 0u8;
++    for (a, b) in left.iter().zip(right) {
++        difference |= a ^ b;
++    }
++    core::hint::black_box(difference) == 0
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_token_is_the_ticket_number_then_the_secret() {
++        let secret = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab];
++        let token = Token::mint(TicketId(0x0403_0201), &secret);
++        assert_eq!(
++            token.to_bytes(),
++            [1, 2, 3, 4, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab]
++        );
++        let back = Token::from_bytes(token.to_bytes());
++        assert_eq!(back.ticket(), TicketId(0x0403_0201));
++        assert_eq!(back.secret(), secret);
++        assert_eq!(SECRET_BITS as usize, SECRET_BYTES * 8);
++        assert_eq!(TOKEN_BYTES, 4 + SECRET_BYTES);
++    }
++
++    #[test]
++    fn printing_a_token_does_not_print_the_secret() {
++        let token = Token::mint(TicketId(17), &[0xee; SECRET_BYTES]);
++        assert_eq!(format!("{token:?}"), "Token(ticket 17, ..)");
++    }
++
++    #[test]
++    fn comparison_sees_a_difference_in_any_bit() {
++        let base = [0x5au8; 32];
++        assert!(ct_eq(&base, &base));
++        for byte in 0..32 {
++            for bit in 0..8 {
++                let mut other = base;
++                other[byte] ^= 1 << bit;
++                assert!(!ct_eq(&base, &other));
++                assert!(!ct_eq(&other, &base));
++            }
++        }
++        assert!(ct_eq::<0>(&[], &[]));
++    }
++}
+diff --git a/security/way/consent/witness.rs b/security/way/consent/witness.rs
+new file mode 100644
+index 000000000..71116d804
+--- /dev/null
++++ b/security/way/consent/witness.rs
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! The hand-over from the presenter: the only way an answer gets in.
++//!
++//! [`Tickets::answer`](super::table::Tickets::answer) does not take a ticket
++//! number. It takes a [`PresenterWitness`], and the one way to make a witness
++//! is [`PresenterWitness::holding_the_right`], which the device calls after it
++//! has checked that the calling task holds the right to present consent
++//! cards. A witness names one ticket and the task that answered, is used up
++//! by one call and cannot be copied; the approval made from it lives inside
++//! the ticket and is spent by the one redemption attempt.
++//!
++//! A search for `holding_the_right(` finds every place an answer can come
++//! from. There must be exactly one, behind the check of the right.
++//!
++//! Origin: WayOS2, branch `m8/consent-core`, `crates/wk-consent/src/modal.rs`.
++//! There the kernel read the answer itself and the witness was made from the
++//! input router's verdict that an event went to the prompt. Linux does not
++//! let kernel code take the screen and the keyboard from a compositor, so the
++//! card is shown by a privileged program and the witness says what the kernel
++//! can still vouch for: who answered, and that it held the right. Relicensed
++//! by the project to GPL-2.0-only for the kernel tree.
++
++#![forbid(unsafe_code)]
++
++use super::table::Requester;
++use super::token::TicketId;
++
++/// What the user said to a card.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub enum Answer {
++    /// Do it: the ticket's token can be redeemed once.
++    Approve,
++    /// Do not: the ticket is final.
++    Deny,
++}
++
++/// Says that a task holding the right to present answered the card of one
++/// ticket.
++///
++/// It is not `Clone` and has no public field: see the module comment for the
++/// one way to get one.
++#[derive(Debug)]
++pub struct PresenterWitness {
++    ticket: TicketId,
++    by: Requester,
++}
++
++impl PresenterWitness {
++    /// The witness for an answer by `by` to the card of `ticket`. The caller
++    /// has just checked that `by` is the calling task and holds the right to
++    /// present.
++    pub fn holding_the_right(ticket: TicketId, by: Requester) -> PresenterWitness {
++        PresenterWitness { ticket, by }
++    }
++
++    /// The ticket whose card was answered.
++    pub fn ticket(&self) -> TicketId {
++        self.ticket
++    }
++
++    /// The task that answered.
++    pub fn by(&self) -> Requester {
++        self.by
++    }
++}
+-- 
+2.53.0
+

@@ -1,0 +1,244 @@
+From 594979e535b017bb150de45ad74f8dfde1665066 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 08:04:03 +0000
+Subject: [PATCH 15/17] way: consent: bind redemption to an authenticated
+ requester
+
+The recovered device allowed any token holder with CONSENT_REDEEM to spend an approval without checking its requester. Check the current caller, or the live pidfd peer of a trusted executor, before entering redemption. A wrong requester cannot consume the approval. Add checked presenter descriptors for the services answer seam; both proxy and presenter need CONSENT_PRESENT.
+
+Validated by 77 host tests and clippy, the dev kernel build, and eight consent guest scenarios, including direct cross-process denial and delegated pidfd redemption.
+---
+ include/uapi/linux/way_consent.h         | 15 ++++++++--
+ security/way/consent/glue.c              | 38 ++++++++++++++++++++++--
+ security/way/consent/glue.h              |  3 ++
+ security/way/consent/lsm.rs              | 28 +++++++++++++++++
+ security/way/consent/way_consent_main.rs | 20 +++++++++----
+ 5 files changed, 95 insertions(+), 9 deletions(-)
+
+diff --git a/include/uapi/linux/way_consent.h b/include/uapi/linux/way_consent.h
+index 1bab214ff..42d2859a7 100644
+--- a/include/uapi/linux/way_consent.h
++++ b/include/uapi/linux/way_consent.h
+@@ -180,10 +180,15 @@ struct way_consent_ref {
+  * struct way_consent_answer - argument of WAY_CONSENT_IOC_ANSWER
+  * @ticket: the ticket's number
+  * @answer: WAY_CONSENT_APPROVE or WAY_CONSENT_DENY
++ * @presenter_pidfd: in: -1 for the caller, otherwise a live presenter process
++ *                  descriptor. Both caller and peer must hold CONSENT_PRESENT
++ * @reserved: zero
+  */
+ struct way_consent_answer {
+ 	__u32 ticket;
+ 	__u32 answer;
++	__s32 presenter_pidfd;
++	__u32 reserved;
+ };
+ 
+ /**
+@@ -204,6 +209,9 @@ struct way_consent_poll {
+ 
+ /**
+  * struct way_consent_redeem - argument of WAY_CONSENT_IOC_REDEEM
++ * @requester_pidfd: in: -1 to act for oneself, otherwise a live process
++ *                  descriptor obtained from the executor's authenticated peer
++ * @reserved: in: zero
+  * @token: in: the token the requester handed over
+  * @verb: in: the verb the executor is about to carry out, zero padded
+  * @hash: in: SHA-256 of the canonical bytes of the request the executor is
+@@ -212,11 +220,13 @@ struct way_consent_poll {
+  * @ticket: out: the ticket that was redeemed
+  * @risk: out: its risk class
+  * @requester: out: who asked. The executor compares this with the peer it
+- *             acts for
++ *             acts for; the kernel has already checked requester_pidfd
+  *
+  * Nothing is written unless the call returns 0.
+  */
+ struct way_consent_redeem {
++	__s32 requester_pidfd;
++	__u32 reserved;
+ 	__u8 token[WAY_CONSENT_TOKEN_SIZE];
+ 	__u8 verb[WAY_CONSENT_VERB_MAX];
+ 	__u8 hash[WAY_CONSENT_HASH_SIZE];
+@@ -236,7 +246,8 @@ struct way_consent_redeem {
+  *           that is shown.
+  * POLL      only the process that was issued the ticket.
+  * REDEEM    needs WAY_RIGHT_CONSENT_REDEEM. An approved ticket survives one
+- *           attempt, right or wrong.
++ *           attempt from the matching requester, right or wrong. A different
++ *           requester is refused without spending the approval.
+  * WITHDRAW  only the process that was issued the ticket.
+  */
+ #define WAY_CONSENT_IOC_MAGIC		0xE8
+diff --git a/security/way/consent/glue.c b/security/way/consent/glue.c
+index 85d80c42b..967e290f5 100644
+--- a/security/way/consent/glue.c
++++ b/security/way/consent/glue.c
+@@ -10,6 +10,10 @@
+ #include <crypto/sha2.h>
+ #include <linux/build_bug.h>
+ #include <linux/cred.h>
++#include <linux/err.h>
++#include <linux/pidfd.h>
++#include <linux/sched/task.h>
++#include <linux/way.h>
+ #include <linux/pid.h>
+ #include <linux/pid_namespace.h>
+ #include <linux/rcupdate.h>
+@@ -28,9 +32,9 @@ static_assert(sizeof(struct way_consent_issue) == 272);
+ static_assert(sizeof(struct way_consent_list) == 72);
+ static_assert(sizeof(struct way_consent_info) == 344);
+ static_assert(sizeof(struct way_consent_ref) == 8);
+-static_assert(sizeof(struct way_consent_answer) == 8);
++static_assert(sizeof(struct way_consent_answer) == 16);
+ static_assert(sizeof(struct way_consent_poll) == 32);
+-static_assert(sizeof(struct way_consent_redeem) == 120);
++static_assert(sizeof(struct way_consent_redeem) == 128);
+ static_assert(sizeof(struct way_consent_record) == 104);
+ static_assert(SHA256_DIGEST_SIZE == WAY_CONSENT_HASH_SIZE);
+ 
+@@ -93,3 +97,33 @@ void way_consent_sha256(const u8 *data, size_t len, u8 *out)
+ {
+ 	sha256(data, len, out);
+ }
++
++/* A pidfd supplies a live thread-group identity, never a caller-supplied pid.
++ * Credentials and liveness are snapshots at this call, like WAY_IOC_PEER.
++ */
++int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr)
++{
++	struct task_struct *task;
++	unsigned int flags;
++	int ret = 0;
++
++	task = pidfd_get_task(fd, &flags);
++	if (IS_ERR(task))
++		return PTR_ERR(task);
++	if (flags & PIDFD_THREAD) {
++		ret = -EINVAL;
++		goto out;
++	}
++	rcu_read_lock();
++	if (!pid_alive(task) || READ_ONCE(task->exit_state)) {
++		ret = -ESRCH;
++	} else {
++		way_task_principal(task, p);
++		*ident = task_tgid(task)->ino;
++		*nr = task_tgid_nr(task);
++	}
++	rcu_read_unlock();
++out:
++	put_task_struct(task);
++	return ret;
++}
+diff --git a/security/way/consent/glue.h b/security/way/consent/glue.h
+index b9b1e7495..8501156a4 100644
+--- a/security/way/consent/glue.h
++++ b/security/way/consent/glue.h
+@@ -8,6 +8,9 @@
+ 
+ #include <linux/types.h>
+ 
++struct way_kprincipal;
++
++int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr);
+ u64 way_consent_ident(void);
+ pid_t way_consent_pid_vnr(pid_t nr, u64 ident);
+ uid_t way_consent_uid_vnr(uid_t uid);
+diff --git a/security/way/consent/lsm.rs b/security/way/consent/lsm.rs
+index 5eafe854b..a123f4ee6 100644
+--- a/security/way/consent/lsm.rs
++++ b/security/way/consent/lsm.rs
+@@ -80,3 +80,31 @@ pub(crate) fn audit(kind: u32, subject: &Requester, result: i32, payload: &[u8])
+         Err(EIO)
+     }
+ }
++
++/// Authenticate a process descriptor, or use the current thread for -1.
++/// A proxy must hold its own right as well as any right required of the peer.
++pub(crate) fn peer(fd: i32, right: u64) -> Result<Requester> {
++    if fd == -1 {
++        if right != 0 && !current_has_right(right) {
++            return Err(EPERM);
++        }
++        return Ok(caller());
++    }
++    let mut principal: bindings::way_kprincipal = pin_init::zeroed();
++    let mut ident = 0;
++    let mut pid = 0;
++    // SAFETY: All output pointers are valid for the call. C takes and releases
++    // a task reference and snapshots its credentials under RCU.
++    let ret = unsafe { bindings::way_consent_peer(fd, &mut principal, &mut ident, &mut pid) };
++    kernel::error::to_result(ret)?;
++    if principal.rights & right != right {
++        return Err(EPERM);
++    }
++    Ok(Requester {
++        principal: principal.id,
++        ident,
++        acts_for: principal.acts_for.val,
++        flags: principal.flags,
++        pid,
++    })
++}
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index 18c371373..1be24ca08 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -114,9 +114,9 @@ unsafe impl AsBytes for Wire<uapi::$name> {}
+     way_consent_list: 72,
+     way_consent_info: 344,
+     way_consent_ref: 8,
+-    way_consent_answer: 8,
++    way_consent_answer: 16,
+     way_consent_poll: 32,
+-    way_consent_redeem: 120,
++    way_consent_redeem: 128,
+ }
+ 
+ fn read_user<T>(user: UserPtr) -> Result<Wire<T>>
+@@ -460,14 +460,17 @@ fn show(user: UserPtr) -> Result {
+ fn answer(user: UserPtr) -> Result {
+     need(lsm::RIGHT_PRESENT)?;
+     let args = read_user::<uapi::way_consent_answer>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let presenter = lsm::peer(args.0.presenter_pidfd, lsm::RIGHT_PRESENT)?;
+     let answer = match args.0.answer {
+         uapi::WAY_CONSENT_APPROVE => Answer::Approve,
+         uapi::WAY_CONSENT_DENY => Answer::Deny,
+         _ => return Err(EINVAL),
+     };
+-    // The one place a witness is made: the caller is the current task, and
+-    // `need` above has just found that it holds the right to present.
+-    let witness = PresenterWitness::holding_the_right(TicketId(args.0.ticket), lsm::caller());
++    // Both the caller and the presenter named by its descriptor were checked.
++    let witness = PresenterWitness::holding_the_right(TicketId(args.0.ticket), presenter);
+     let mut shared = SHARED.lock();
+     let now = now_ns();
+     settle(&mut shared.tickets, now)?;
+@@ -505,6 +508,10 @@ fn redeem(user: UserPtr) -> Result {
+     need(lsm::RIGHT_REDEEM)?;
+     let mut args = read_user::<uapi::way_consent_redeem>(user)?;
+     let verb = unpadded(&args.0.verb)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let requester = lsm::peer(args.0.requester_pidfd, 0)?;
+     let token = Token::from_bytes(args.0.token);
+     let by = lsm::caller();
+ 
+@@ -512,6 +519,9 @@ fn redeem(user: UserPtr) -> Result {
+         let mut shared = SHARED.lock();
+         let now = now_ns();
+         settle(&mut shared.tickets, now)?;
++        // The same identity gate as POLL, before any attempt can spend or
++        // burn an approval. A trusted executor supplies its authenticated peer.
++        shared.tickets.poll(token.ticket(), &requester, now).map_err(errno)?;
+         let attempt = shared.tickets.redeem(&token, verb, &args.0.hash, by, now);
+         // An attempt that changes the ticket (it is redeemed, burnt or
+         // expires) waits for its record. A refusal that changes nothing
+-- 
+2.53.0
+

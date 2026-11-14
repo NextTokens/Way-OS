@@ -1,0 +1,2017 @@
+From ddd6983153ccb22c4a5f6a09c77eb79d386788d4 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 05:28:17 +0000
+Subject: [PATCH 08/17] way: add the audit chain
+
+Minting, dropping rights and every refusal become records of fixed
+size on a SHA-256 hash chain. The newest records are kept in a ring;
+the hash of the newest one is extended into a TPM register by a worker,
+and each extension is itself a record, so the records say what the
+register must hold.
+
+way_audit_record() is the entry point for the rest of the kernel. It
+may be called under spinlocks and from interrupt handlers and returns 0
+only when the record is on the chain. A principal may write 100 records
+at once and 10 more each second; what it causes beyond that is counted
+and the count is stated in a gap record.
+
+/dev/way gets three requests: the chain's state, its records (both need
+AUDIT_READ) and a record written for a program (AUDIT_WRITE), stamped
+with the kernel's view of the writer.
+
+A test-only hook to damage stored records is built by
+CONFIG_SECURITY_WAY_AUDIT_TEST.
+
+Built with the development configuration without warnings; not yet run.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ include/linux/way.h         |  25 +++
+ include/uapi/linux/way.h    | 313 +++++++++++++++++++++++++++++++++++-
+ security/way/Kconfig        |  38 +++++
+ security/way/Makefile       |   4 +-
+ security/way/attr.c         |  47 +++++-
+ security/way/audit.c        | 272 +++++++++++++++++++++++++++++++
+ security/way/audit.h        | 109 +++++++++++++
+ security/way/audit_anchor.c | 265 ++++++++++++++++++++++++++++++
+ security/way/audit_dev.c    | 128 +++++++++++++++
+ security/way/audit_limit.c  | 188 ++++++++++++++++++++++
+ security/way/audit_test.c   | 143 ++++++++++++++++
+ security/way/dev.c          |  14 +-
+ security/way/enforce.c      |  79 ++++++---
+ security/way/principal.h    |   3 +
+ security/way/setup.c        |   9 ++
+ 15 files changed, 1613 insertions(+), 24 deletions(-)
+ create mode 100644 security/way/audit.c
+ create mode 100644 security/way/audit.h
+ create mode 100644 security/way/audit_anchor.c
+ create mode 100644 security/way/audit_dev.c
+ create mode 100644 security/way/audit_limit.c
+ create mode 100644 security/way/audit_test.c
+
+diff --git a/include/linux/way.h b/include/linux/way.h
+index 71622c71d..1fc8e3089 100644
+--- a/include/linux/way.h
++++ b/include/linux/way.h
+@@ -13,6 +13,7 @@
+ #include <linux/build_bug.h>
+ #include <linux/byteorder/generic.h>
+ #include <linux/cred.h>
++#include <linux/errno.h>
+ #include <linux/sched.h>
+ #include <linux/types.h>
+ #include <linux/uidgid.h>
+@@ -23,6 +24,11 @@ static_assert(sizeof(struct way_principal) == 24);
+ static_assert(sizeof(struct way_op) == 16);
+ static_assert(sizeof(struct way_peer) == 32);
+ static_assert(sizeof(struct way_principal_name) == 16);
++static_assert(sizeof(struct way_audit_record) == 320);
++static_assert(sizeof(struct way_audit_entry) == 352);
++static_assert(sizeof(struct way_audit_status) == 184);
++static_assert(sizeof(struct way_audit_read) == 24);
++static_assert(sizeof(struct way_audit_emit) == 256);
+ 
+ /**
+  * struct way_kprincipal - a principal as kernel code sees it
+@@ -49,6 +55,10 @@ bool way_enabled(void);
+ void way_cred_principal(const struct cred *cred, struct way_kprincipal *p);
+ void way_task_principal(struct task_struct *task, struct way_kprincipal *p);
+ bool way_cred_has_right(const struct cred *cred, u64 rights);
++int way_audit_record(u32 kind, const struct way_kprincipal *subject,
++		     int result, const void *payload, size_t len);
++int way_audit_record_seq(u32 kind, const struct way_kprincipal *subject,
++			 int result, const void *payload, size_t len, u64 *seq);
+ 
+ #else /* !CONFIG_SECURITY_WAY */
+ 
+@@ -74,6 +84,21 @@ static inline bool way_cred_has_right(const struct cred *cred, u64 rights)
+ 	return false;
+ }
+ 
++static inline int way_audit_record(u32 kind,
++				   const struct way_kprincipal *subject,
++				   int result, const void *payload, size_t len)
++{
++	return -ENODEV;
++}
++
++static inline int way_audit_record_seq(u32 kind,
++				       const struct way_kprincipal *subject,
++				       int result, const void *payload,
++				       size_t len, u64 *seq)
++{
++	return -ENODEV;
++}
++
+ #endif /* CONFIG_SECURITY_WAY */
+ 
+ /**
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index f36a75b08..62646ef48 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -9,7 +9,8 @@
+  * Reading and changing the caller's own principal goes through the LSM
+  * attribute system calls with the LSM id LSM_ID_WAY and the attribute
+  * LSM_ATTR_CURRENT. Asking for another task's principal goes through the
+- * /dev/way device.
++ * /dev/way device, and so does the audit chain: reading its records and
++ * adding a record of one's own.
+  */
+ 
+ #ifndef _UAPI_LINUX_WAY_H
+@@ -122,4 +123,314 @@ struct way_principal_name {
+ 	__le32 flags;
+ };
+ 
++/*
++ * The audit chain.
++ *
++ * Every governance decision is a record of fixed size. Records are numbered
++ * from 1 at each boot without holes, and each has a hash:
++ *
++ *	hash(n) = SHA-256(hash(n - 1) || record n)	hash(0) = 32 zero bytes
++ *
++ * The kernel keeps the newest records in a ring and extends the hash of the
++ * newest one into a register of the TPM whenever records were added. Each
++ * extension is itself written down as a WAY_AUDIT_ANCHOR record, so that the
++ * records alone say what the register must hold.
++ *
++ * All integers are little endian. A record does not depend on who reads it.
++ */
++#define WAY_AUDIT_VERSION		1
++#define WAY_AUDIT_HASH_SIZE		32
++#define WAY_AUDIT_BOOT_ID_SIZE		16
++#define WAY_AUDIT_PAYLOAD_MAX		240
++
++/* Kinds written by the chain itself. */
++#define WAY_AUDIT_CHAIN_START		0x0001	/* struct way_audit_start */
++#define WAY_AUDIT_ANCHOR		0x0002	/* struct way_audit_anchor */
++#define WAY_AUDIT_ANCHOR_FAILED		0x0003	/* struct way_audit_anchor_failed */
++#define WAY_AUDIT_GAP			0x0004	/* struct way_audit_gap */
++/* Principals. result is 0, or the error a refused attempt got. */
++#define WAY_AUDIT_MINT			0x0010	/* struct way_audit_mint */
++#define WAY_AUDIT_DROP			0x0011	/* struct way_audit_drop */
++/* What an agent was refused. All carry struct way_audit_refusal. */
++#define WAY_AUDIT_REFUSE_MODULE_LOAD	0x0020
++#define WAY_AUDIT_REFUSE_MODULE_REQUEST	0x0021
++#define WAY_AUDIT_REFUSE_BPF		0x0022
++#define WAY_AUDIT_REFUSE_TRACE		0x0023
++#define WAY_AUDIT_REFUSE_SIGNAL		0x0024
++#define WAY_AUDIT_REFUSE_IO_SIGNAL	0x0025
++/* Consent: 0x0040 to 0x005f. The payloads belong to the consent code. */
++#define WAY_AUDIT_CONSENT_ISSUED	0x0040
++#define WAY_AUDIT_CONSENT_SHOWN		0x0041
++#define WAY_AUDIT_CONSENT_ANSWERED	0x0042
++#define WAY_AUDIT_CONSENT_REDEEMED	0x0043
++#define WAY_AUDIT_CONSENT_EXPIRED	0x0044
++/* Written for a program through WAY_IOC_AUDIT_EMIT. The payload is its own. */
++#define WAY_AUDIT_USER			0x0100
++
++/* Record flags. */
++#define WAY_AUDIT_F_NO_ACTOR		(1U << 0) /* no task acted: pid, tid, uid, euid are 0 */
++
++/**
++ * struct way_audit_record - one record of the audit chain
++ * @version: WAY_AUDIT_VERSION
++ * @size: bytes in this record, sizeof(struct way_audit_record)
++ * @kind: WAY_AUDIT_*
++ * @seq: position in the chain; 1 for the first record of a boot
++ * @boot_id: random, chosen once per boot; tells boots apart
++ * @time_ns: nanoseconds since boot (CLOCK_BOOTTIME) when the record was made
++ * @subject: the principal the record is about
++ * @pid: process id, in the initial namespace, of the task that acted
++ * @tid: its thread id
++ * @uid: its real user id in the initial user namespace
++ * @euid: its effective user id
++ * @result: 0, or a negative error number, as a signed value
++ * @flags: WAY_AUDIT_F_*
++ * @payload_len: bytes of @payload in use
++ * @payload: depends on @kind; unused bytes are zero
++ *
++ * The kernel fills every field but the payload of a WAY_AUDIT_USER record.
++ * @pid to @euid are the kernel's own view of the task that was running, never
++ * something that task said about itself.
++ */
++struct way_audit_record {
++	__le16 version;
++	__le16 size;
++	__le32 kind;
++	__le64 seq;
++	__u8 boot_id[WAY_AUDIT_BOOT_ID_SIZE];
++	__le64 time_ns;
++	struct way_principal_name subject;
++	__le32 pid;
++	__le32 tid;
++	__le32 uid;
++	__le32 euid;
++	__le32 result;
++	__le16 flags;
++	__le16 payload_len;
++	__u8 payload[WAY_AUDIT_PAYLOAD_MAX];
++};
++
++/**
++ * struct way_audit_entry - a record as it is kept and read: with its hash
++ * @rec: the record
++ * @hash: SHA-256 over the previous record's hash followed by @rec
++ */
++struct way_audit_entry {
++	struct way_audit_record rec;
++	__u8 hash[WAY_AUDIT_HASH_SIZE];
++};
++
++/**
++ * struct way_audit_start - payload of WAY_AUDIT_CHAIN_START, always record 1
++ * @realtime_ns: the wall clock when the chain started, for reading @time_ns
++ *               as a date; the wall clock can be set, so it proves nothing
++ * @ring_size: records the kernel's ring holds
++ * @pcr: the TPM register the chain is extended into
++ * @release: the kernel release, NUL padded
++ */
++struct way_audit_start {
++	__le64 realtime_ns;
++	__le32 ring_size;
++	__le32 pcr;
++	char release[64];
++};
++
++/* way_audit_anchor.flags */
++#define WAY_AUDIT_ANCHOR_BASE		(1U << 0) /* @before was read from the register */
++
++/**
++ * struct way_audit_anchor - payload of WAY_AUDIT_ANCHOR
++ * @anchored_seq: the record whose hash was extended into the register
++ * @index: number of this extension since boot, from 1
++ * @pcr: the register
++ * @flags: WAY_AUDIT_ANCHOR_*
++ * @before: what the register's SHA-256 bank held before
++ * @after: what it must hold now: SHA-256(@before || hash(@anchored_seq))
++ *
++ * Without WAY_AUDIT_ANCHOR_BASE, @before is the @after of the extension
++ * before this one and the kernel found the register holding exactly that.
++ * With it, the kernel had no value to expect (the first extension of a boot,
++ * or the one after a failure) or found another: what the register held
++ * before is then not accounted for by this chain.
++ */
++struct way_audit_anchor {
++	__le64 anchored_seq;
++	__le32 index;
++	__le32 pcr;
++	__le32 flags;
++	__le32 reserved;
++	__u8 before[WAY_AUDIT_HASH_SIZE];
++	__u8 after[WAY_AUDIT_HASH_SIZE];
++};
++
++/* way_audit_anchor_failed.stage */
++#define WAY_AUDIT_ANCHOR_STAGE_READ	1
++#define WAY_AUDIT_ANCHOR_STAGE_EXTEND	2
++
++/**
++ * struct way_audit_anchor_failed - payload of WAY_AUDIT_ANCHOR_FAILED
++ * @seq: the record whose hash was to be extended
++ * @pcr: the register
++ * @stage: WAY_AUDIT_ANCHOR_STAGE_*: what failed
++ *
++ * The record's result is what the TPM interface returned: a negative error
++ * number or a positive TPM response code. Whether the register changed is
++ * not known, so the next extension carries WAY_AUDIT_ANCHOR_BASE.
++ */
++struct way_audit_anchor_failed {
++	__le64 seq;
++	__le32 pcr;
++	__le32 stage;
++};
++
++/**
++ * struct way_audit_gap - payload of WAY_AUDIT_GAP
++ * @dropped: events about the record's subject that were not recorded
++ * @first_ns: when the first of them happened, as way_audit_record.time_ns
++ * @last_ns: when the last of them happened
++ * @shared: 1 when the count is for all the principals that had no account
++ *          of their own at the time; the subject is then all zero
++ *
++ * A principal may put 100 records on the chain at once and 10 more each
++ * second. What it causes beyond that is counted, and the count is stated
++ * here before the principal's next record or within about a second.
++ */
++struct way_audit_gap {
++	__le64 dropped;
++	__le64 first_ns;
++	__le64 last_ns;
++	__le32 shared;
++	__le32 reserved;
++};
++
++/**
++ * struct way_audit_mint - payload of WAY_AUDIT_MINT
++ * @rights: the rights the new agent holds, or, when the attempt was refused,
++ *          the rights it asked to keep
++ *
++ * The subject is the new agent; the acting task is the one that became it.
++ * When result is not 0 the subject is the principal that was refused.
++ */
++struct way_audit_mint {
++	__le64 rights;
++};
++
++/**
++ * struct way_audit_drop - payload of WAY_AUDIT_DROP
++ * @before: the rights held before
++ * @after: the rights held now
++ */
++struct way_audit_drop {
++	__le64 before;
++	__le64 after;
++};
++
++/**
++ * struct way_audit_refusal - payload of the WAY_AUDIT_REFUSE_* kinds
++ * @target: the principal of the task the agent tried to act on, or all zero
++ * @target_pid: its process id in the initial namespace, or 0
++ * @arg: the signal number (SIGNAL, IO_SIGNAL), the bpf command (BPF), the
++ *       ptrace access mode (TRACE; 0 for a request to be traced), else 0
++ * @name: the module asked for (MODULE_REQUEST), NUL padded and cut to fit
++ *
++ * The subject is the agent that was refused. For IO_SIGNAL and for a signal
++ * the kernel sends later on a task's behalf no task acted
++ * (WAY_AUDIT_F_NO_ACTOR).
++ */
++struct way_audit_refusal {
++	struct way_principal_name target;
++	__le32 target_pid;
++	__le32 arg;
++	char name[64];
++};
++
++/* way_audit_status.anchor */
++#define WAY_AUDIT_UNANCHORED_NO_TPM	0 /* no TPM, or none found yet */
++#define WAY_AUDIT_UNANCHORED_NO_BANK	1 /* the TPM has no SHA-256 bank */
++#define WAY_AUDIT_ANCHORED		2 /* the last extension succeeded */
++#define WAY_AUDIT_ANCHOR_FAILING	3 /* the last extension failed */
++
++/**
++ * struct way_audit_status - answer of WAY_IOC_AUDIT_STATUS
++ * @version: WAY_AUDIT_VERSION
++ * @record_size: sizeof(struct way_audit_record)
++ * @ring_size: records the ring holds
++ * @anchor: WAY_AUDIT_UNANCHORED_*, WAY_AUDIT_ANCHORED or
++ *          WAY_AUDIT_ANCHOR_FAILING
++ * @pcr: the TPM register the chain is extended into
++ * @anchor_error: what the last failed extension returned, 0 after a success
++ * @boot_id: as in every record of this boot
++ * @head_seq: the newest record
++ * @oldest_seq: the oldest record still in the ring
++ * @anchored_seq: the newest record whose hash is in the register, 0 if none
++ * @anchor_count: extensions made since boot
++ * @dropped: events kept off the chain by the limit per principal, since boot
++ * @dropped_unstated: those of them no WAY_AUDIT_GAP record has stated yet
++ * @head_hash: hash of record @head_seq
++ * @oldest_prev_hash: hash of the record before @oldest_seq
++ * @pcr_expected: what the register's SHA-256 bank must hold if nothing but
++ *                this chain has extended it since @anchor_count was 0
++ */
++struct way_audit_status {
++	__u32 version;
++	__u32 record_size;
++	__u32 ring_size;
++	__u32 anchor;
++	__u32 pcr;
++	__s32 anchor_error;
++	__u8 boot_id[WAY_AUDIT_BOOT_ID_SIZE];
++	__u64 head_seq;
++	__u64 oldest_seq;
++	__u64 anchored_seq;
++	__u64 anchor_count;
++	__u64 dropped;
++	__u64 dropped_unstated;
++	__u8 head_hash[WAY_AUDIT_HASH_SIZE];
++	__u8 oldest_prev_hash[WAY_AUDIT_HASH_SIZE];
++	__u8 pcr_expected[WAY_AUDIT_HASH_SIZE];
++};
++
++/* The most entries one WAY_IOC_AUDIT_READ returns. */
++#define WAY_AUDIT_READ_MAX		64
++
++/**
++ * struct way_audit_read - argument of WAY_IOC_AUDIT_READ
++ * @seq: in: the first record wanted, 0 for the oldest; out: the first record
++ *       returned, which is later than asked when that one left the ring
++ * @buf: in: address of an array of struct way_audit_entry
++ * @count: in: entries the array has room for; out: entries written, in
++ *         order and without holes, at most WAY_AUDIT_READ_MAX
++ * @reserved: in: must be zero
++ */
++struct way_audit_read {
++	__u64 seq;
++	__u64 buf;
++	__u32 count;
++	__u32 reserved;
++};
++
++/**
++ * struct way_audit_emit - argument of WAY_IOC_AUDIT_EMIT
++ * @seq: out: the sequence number of the record written
++ * @len: in: bytes of @payload, at most WAY_AUDIT_PAYLOAD_MAX
++ * @reserved: in: must be zero
++ * @payload: in: the record's payload, opaque to the kernel
++ */
++struct way_audit_emit {
++	__u64 seq;
++	__u32 len;
++	__u32 reserved;
++	__u8 payload[WAY_AUDIT_PAYLOAD_MAX];
++};
++
++/*
++ * Audit requests on /dev/way, numbers 0x40 to 0x4f. STATUS and READ need
++ * WAY_RIGHT_AUDIT_READ and EMIT needs WAY_RIGHT_AUDIT_WRITE, held by the
++ * caller at the time of the request (EPERM). EMIT fails with EAGAIN when the
++ * caller's principal is over its limit; nothing is written then.
++ */
++#define WAY_IOC_AUDIT_STATUS	_IOR(WAY_IOC_MAGIC, 0x40, struct way_audit_status)
++#define WAY_IOC_AUDIT_READ	_IOWR(WAY_IOC_MAGIC, 0x41, struct way_audit_read)
++#define WAY_IOC_AUDIT_EMIT	_IOWR(WAY_IOC_MAGIC, 0x42, struct way_audit_emit)
++
+ #endif /* _UAPI_LINUX_WAY_H */
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index d3e1295dc..7b19acd62 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -3,6 +3,9 @@
+ config SECURITY_WAY
+ 	bool "Way support"
+ 	depends on SECURITY
++	select CRYPTO_LIB_SHA256
++	select IRQ_WORK
++	imply TCG_TPM
+ 	help
+ 	  Way gives every task a principal: who it acts for, whether it is
+ 	  an AI agent, and a set of rights that is inherited across fork and
+@@ -13,6 +16,12 @@ config SECURITY_WAY
+ 	  principal of a peer through /dev/way. The interface is in
+ 	  include/uapi/linux/way.h.
+ 
++	  Minting, dropping rights and every refusal are records on a hash
++	  chain, read through /dev/way. When the TPM interface is built in
++	  and a TPM 2.0 with a SHA-256 bank is present, the chain is extended
++	  into one of its registers, so that the records cannot be replaced
++	  by others without the register showing it.
++
+ 	  File and network confinement of agents is left to Landlock, and
+ 	  resource limits to control groups.
+ 
+@@ -20,6 +29,35 @@ config SECURITY_WAY
+ 	  you should also add "way" to the content of CONFIG_LSM to enable
+ 	  Way at boot time.
+ 
++config SECURITY_WAY_AUDIT_PCR
++	int "TPM register for the Way audit chain"
++	depends on SECURITY_WAY
++	range 8 15
++	default 13
++	help
++	  The platform configuration register of the TPM that the Way audit
++	  chain is extended into. Nothing else may extend it once the kernel
++	  runs, and nothing should be sealed to it, since it changes with
++	  every record: a register that something else extends makes the
++	  chain fail its check. Registers 8 to 15 are the ones an operating
++	  system may use that only a restart of the machine resets. 10 is
++	  IMA's by default; boot loaders and systemd use some of the others
++	  before or while the system starts, so pick one that nothing on the
++	  system extends after the kernel has started.
++
++	  If you are unsure how to answer this question, keep the default.
++
++config SECURITY_WAY_AUDIT_TEST
++	bool "A way to damage the Way audit chain, for its tests"
++	depends on SECURITY_WAY && DEBUG_FS
++	help
++	  Adds /sys/kernel/debug/way/audit_tamper, through which a test
++	  changes bytes of stored audit records to show that the damage is
++	  found. With it the audit chain proves nothing. Never for an image
++	  that is shipped.
++
++	  If you are unsure how to answer this question, answer N.
++
+ config SECURITY_WAY_KUNIT_TEST
+ 	bool "KUnit tests for the Way rights rules" if !KUNIT_ALL_TESTS
+ 	depends on KUNIT=y
+diff --git a/security/way/Makefile b/security/way/Makefile
+index 9aa5df845..2c379f7fc 100644
+--- a/security/way/Makefile
++++ b/security/way/Makefile
+@@ -1,6 +1,8 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SECURITY_WAY) := way.o
+ 
+-way-y := setup.o cred.o attr.o enforce.o dev.o
++way-y := setup.o cred.o attr.o enforce.o dev.o \
++	 audit.o audit_limit.o audit_anchor.o audit_dev.o
++way-$(CONFIG_SECURITY_WAY_AUDIT_TEST) += audit_test.o
+ 
+ obj-$(CONFIG_SECURITY_WAY_KUNIT_TEST) += way_test.o
+diff --git a/security/way/attr.c b/security/way/attr.c
+index c98fcb9b0..6b00abb3b 100644
+--- a/security/way/attr.c
++++ b/security/way/attr.c
+@@ -14,6 +14,7 @@
+ #include <linux/way.h>
+ #include <uapi/linux/lsm.h>
+ 
++#include "audit.h"
+ #include "principal.h"
+ 
+ /* Ids start at 1. At a million mints a second the counter lasts 580000 years. */
+@@ -37,7 +38,10 @@ static int way_getselfattr(unsigned int attr, struct lsm_ctx __user *uctx,
+ 
+ static int way_drop(u64 keep)
+ {
++	struct way_audit_drop dropped;
++	struct way_kprincipal self;
+ 	struct cred *new;
++	int rc;
+ 
+ 	/* Nothing to lose: spare the caller a new credential. */
+ 	if (!(way_cred(current_cred())->rights & ~keep))
+@@ -46,16 +50,41 @@ static int way_drop(u64 keep)
+ 	new = prepare_creds();
+ 	if (!new)
+ 		return -ENOMEM;
++	dropped.before = cpu_to_le64(way_cred(new)->rights);
+ 	way_rule_drop(way_cred(new), keep);
+-	return commit_creds(new);
++	dropped.after = cpu_to_le64(way_cred(new)->rights);
++	way_cred_principal(new, &self);
++	rc = commit_creds(new);
++	/*
++	 * Giving up rights never waits for the audit chain: a principal over
++	 * its limit there still drops, and the chain counts what it missed.
++	 */
++	way_audit_write(WAY_AUDIT_DROP, &self, 0, &dropped, sizeof(dropped), 0,
++			NULL);
++	return rc;
++}
++
++/* An attempt worth a record: an agent, or a task without the right, tried. */
++static int way_mint_refused(u64 keep)
++{
++	struct way_audit_mint mint = { .rights = cpu_to_le64(keep) };
++	struct way_kprincipal self;
++
++	way_current_principal(&self);
++	way_audit_write(WAY_AUDIT_MINT, &self, -EPERM, &mint, sizeof(mint), 0,
++			NULL);
++	return -EPERM;
+ }
+ 
+ static int way_mint_agent(u64 keep)
+ {
++	struct way_audit_mint mint;
++	struct way_kprincipal agent;
+ 	struct cred *new;
++	int rc;
+ 
+ 	if (!way_rule_may_mint(way_cred(current_cred())))
+-		return -EPERM;
++		return way_mint_refused(keep);
+ 	/*
+ 	 * Credentials are per thread. A process with one thread an agent and
+ 	 * another not would let the agent act through the memory they share.
+@@ -68,6 +97,20 @@ static int way_mint_agent(u64 keep)
+ 		return -ENOMEM;
+ 	way_rule_mint_agent(way_cred(new), atomic64_inc_return(&way_last_id),
+ 			    new->uid, keep);
++
++	/*
++	 * The record comes first: there is no agent whose origin the chain
++	 * does not show. It is not charged to a limit, as only a task that
++	 * is no agent gets here, and each such record names a new principal.
++	 */
++	way_cred_principal(new, &agent);
++	mint.rights = cpu_to_le64(agent.rights);
++	rc = way_audit_write(WAY_AUDIT_MINT, &agent, 0, &mint, sizeof(mint),
++			     WAY_AUDIT_HOW_NO_LIMIT, NULL);
++	if (rc) {
++		abort_creds(new);
++		return rc;
++	}
+ 	return commit_creds(new);
+ }
+ 
+diff --git a/security/way/audit.c b/security/way/audit.c
+new file mode 100644
+index 000000000..d5210f5f6
+--- /dev/null
++++ b/security/way/audit.c
+@@ -0,0 +1,272 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - the audit chain: records, their hashes and the ring
++ *
++ * A record is made where the decision is made, which can be under a spinlock
++ * or in an interrupt handler, so making one takes a spinlock, hashes a few
++ * hundred bytes and allocates nothing. Work that can sleep, the extension
++ * into the TPM, is handed to a worker (audit_anchor.c).
++ *
++ * The layout of a record and the chain rule are in include/uapi/linux/way.h.
++ */
++
++#define pr_fmt(fmt) "way: " fmt
++
++#include <crypto/sha2.h>
++#include <linux/bitops.h>
++#include <linux/cred.h>
++#include <linux/init.h>
++#include <linux/irq_work.h>
++#include <linux/preempt.h>
++#include <linux/printk.h>
++#include <linux/random.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/user_namespace.h>
++#include <linux/utsname.h>
++#include <linux/vmalloc.h>
++#include <linux/way.h>
++
++#include "audit.h"
++
++struct way_audit_chain way_audit = {
++	.lock = __SPIN_LOCK_UNLOCKED(way_audit.lock),
++};
++
++const struct way_principal_name way_audit_nobody;
++
++/* The kernel's own view of the task that is running, if it is the one acting. */
++static void way_audit_stamp_actor(struct way_audit_record *rec,
++				  unsigned int how)
++{
++	const struct cred *cred;
++
++	if ((how & WAY_AUDIT_HOW_NO_ACTOR) || !in_task()) {
++		rec->flags = cpu_to_le16(WAY_AUDIT_F_NO_ACTOR);
++		return;
++	}
++	cred = current_cred();
++	rec->pid = cpu_to_le32(task_tgid_nr(current));
++	rec->tid = cpu_to_le32(task_pid_nr(current));
++	rec->uid = cpu_to_le32(from_kuid(&init_user_ns, cred->uid));
++	rec->euid = cpu_to_le32(from_kuid(&init_user_ns, cred->euid));
++}
++
++static unsigned long way_audit_kicks;
++
++/* In an interrupt handler of its own, where queueing work is always safe. */
++static void way_audit_kick_fn(struct irq_work *work)
++{
++	if (test_and_clear_bit(WAY_AUDIT_KICK_ANCHOR, &way_audit_kicks))
++		way_audit_anchor_queue();
++	if (test_and_clear_bit(WAY_AUDIT_KICK_GAP, &way_audit_kicks))
++		way_audit_gap_queue();
++}
++
++static DEFINE_IRQ_WORK(way_audit_kick_work, way_audit_kick_fn);
++
++/**
++ * way_audit_kick - get a worker going, from any context a record is made in
++ * @what: WAY_AUDIT_KICK_*
++ *
++ * Whoever made the record may hold locks that queueing work would take, so
++ * the queueing is left to an interrupt raised for the purpose.
++ */
++void way_audit_kick(unsigned int what)
++{
++	set_bit(what, &way_audit_kicks);
++	irq_work_queue(&way_audit_kick_work);
++}
++
++/* A record that only reports on the extension does not ask for another one. */
++static bool way_audit_wants_anchor(u32 kind)
++{
++	return kind != WAY_AUDIT_ANCHOR && kind != WAY_AUDIT_ANCHOR_FAILED;
++}
++
++/**
++ * way_audit_append_locked - make the next record of the chain
++ * @kind: WAY_AUDIT_*
++ * @subject: the principal it is about
++ * @result: 0 or a negative error number
++ * @payload: what @kind defines
++ * @len: bytes of @payload, at most WAY_AUDIT_PAYLOAD_MAX
++ * @how: WAY_AUDIT_HOW_*
++ * @now: nanoseconds since boot
++ *
++ * The caller holds the chain's lock and has checked @len.
++ *
++ * Return: the record's sequence number.
++ */
++u64 way_audit_append_locked(u32 kind, const struct way_principal_name *subject,
++			    int result, const void *payload, size_t len,
++			    unsigned int how, u64 now)
++{
++	u64 seq = way_audit.head_seq + 1;
++	struct way_audit_entry *entry = way_audit_slot(seq);
++	struct way_audit_record *rec = &entry->rec;
++	struct sha256_ctx ctx;
++
++	lockdep_assert_held(&way_audit.lock);
++
++	/* The slot holds the oldest record; the one after it chains from it. */
++	if (seq > WAY_AUDIT_RING_SIZE)
++		memcpy(way_audit.tail_hash, entry->hash, sizeof(entry->hash));
++
++	memset(rec, 0, sizeof(*rec));
++	rec->version = cpu_to_le16(WAY_AUDIT_VERSION);
++	rec->size = cpu_to_le16(sizeof(*rec));
++	rec->kind = cpu_to_le32(kind);
++	rec->seq = cpu_to_le64(seq);
++	memcpy(rec->boot_id, way_audit.boot_id, sizeof(rec->boot_id));
++	rec->time_ns = cpu_to_le64(now);
++	rec->subject = *subject;
++	way_audit_stamp_actor(rec, how);
++	rec->result = cpu_to_le32(result);
++	rec->payload_len = cpu_to_le16(len);
++	if (len)
++		memcpy(rec->payload, payload, len);
++
++	sha256_init(&ctx);
++	sha256_update(&ctx, way_audit.head_hash, sizeof(way_audit.head_hash));
++	sha256_update(&ctx, (const u8 *)rec, sizeof(*rec));
++	sha256_final(&ctx, entry->hash);
++
++	memcpy(way_audit.head_hash, entry->hash, sizeof(entry->hash));
++	way_audit.head_seq = seq;
++	if (way_audit_wants_anchor(kind))
++		way_audit.anchor_want = seq;
++	return seq;
++}
++
++/**
++ * way_audit_write - put a record on the chain, for the module's own files
++ * @kind: WAY_AUDIT_*
++ * @subject: the principal the record is about
++ * @result: 0 or a negative error number
++ * @payload: what @kind defines, or NULL
++ * @len: bytes of @payload
++ * @how: WAY_AUDIT_HOW_*
++ * @seq: where to put the record's sequence number, or NULL
++ *
++ * Return: as way_audit_record().
++ */
++int way_audit_write(u32 kind, const struct way_kprincipal *subject, int result,
++		    const void *payload, size_t len, unsigned int how,
++		    u64 *seq)
++{
++	struct way_principal_name name;
++	bool first_drop = false;
++	unsigned long irqflags;
++	u64 now, made = 0;
++	int rc = 0;
++
++	if (!subject || len > WAY_AUDIT_PAYLOAD_MAX || (len && !payload))
++		return -EINVAL;
++	/* The lock is not one a non-maskable interrupt may wait for. */
++	if (WARN_ON_ONCE(in_nmi()))
++		return -EINVAL;
++	if (!way_audit.ring)
++		return -ENODEV;
++
++	way_principal_name(subject, &name);
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	now = ktime_get_boottime_ns();
++	if (!(how & WAY_AUDIT_HOW_NO_LIMIT))
++		rc = way_audit_admit(&name, now, &first_drop);
++	if (!rc)
++		made = way_audit_append_locked(kind, &name, result, payload,
++					       len, how, now);
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	if (!rc)
++		way_audit_kick(WAY_AUDIT_KICK_ANCHOR);
++	else if (first_drop)
++		way_audit_kick(WAY_AUDIT_KICK_GAP);
++	if (!rc && seq)
++		*seq = made;
++	return rc;
++}
++
++/**
++ * way_audit_record_seq - way_audit_record() that also says where the record is
++ * @kind: WAY_AUDIT_*, 0x0010 or above and not WAY_AUDIT_USER
++ * @subject: the principal the record is about
++ * @result: 0 or a negative error number
++ * @payload: what @kind defines, or NULL
++ * @len: bytes of @payload, at most WAY_AUDIT_PAYLOAD_MAX
++ * @seq: where to put the record's sequence number, or NULL; written only
++ *       when 0 is returned
++ *
++ * Return: as way_audit_record().
++ */
++int way_audit_record_seq(u32 kind, const struct way_kprincipal *subject,
++			 int result, const void *payload, size_t len, u64 *seq)
++{
++	/* The chain's own kinds and the user kind say who wrote them. */
++	if (kind < WAY_AUDIT_MINT || kind == WAY_AUDIT_USER)
++		return -EINVAL;
++	return way_audit_write(kind, subject, result, payload, len, 0, seq);
++}
++
++/**
++ * way_audit_record - put a record on the audit chain
++ * @kind: WAY_AUDIT_*, 0x0010 or above and not WAY_AUDIT_USER
++ * @subject: the principal the record is about
++ * @result: 0 or a negative error number
++ * @payload: what @kind defines, or NULL
++ * @len: bytes of @payload, at most WAY_AUDIT_PAYLOAD_MAX
++ *
++ * The kernel adds the sequence number, the time and the task that is running
++ * (no task when called from an interrupt handler). May be called with
++ * spinlocks held, under RCU and from interrupt handlers, but not from a
++ * non-maskable interrupt. It never sleeps and allocates nothing.
++ *
++ * A caller that must not act without a record acts only when this returned 0.
++ *
++ * Return: 0 when the record is on the chain; otherwise no record was written.
++ * -EAGAIN: @subject is over its limit (100 records at once, 10 more each
++ * second); the event was added to the count that the subject's next
++ * WAY_AUDIT_GAP record states. -EINVAL: @kind, @subject or @len is not
++ * acceptable. -ENODEV: the Way module is not in force on this boot.
++ */
++int way_audit_record(u32 kind, const struct way_kprincipal *subject,
++		     int result, const void *payload, size_t len)
++{
++	return way_audit_record_seq(kind, subject, result, payload, len, NULL);
++}
++
++/**
++ * way_audit_init - start the chain; called once, before any hook is in place
++ *
++ * Return: 0, or -ENOMEM when there is no memory for the ring.
++ */
++int __init way_audit_init(void)
++{
++	struct way_audit_start start = {
++		.realtime_ns = cpu_to_le64(ktime_get_real_ns()),
++		.ring_size = cpu_to_le32(WAY_AUDIT_RING_SIZE),
++		.pcr = cpu_to_le32(WAY_AUDIT_PCR),
++	};
++	unsigned long irqflags;
++
++	way_audit.ring = vzalloc(array_size(WAY_AUDIT_RING_SIZE,
++					    sizeof(*way_audit.ring)));
++	if (!way_audit.ring) {
++		pr_err("no memory for the audit ring\n");
++		return -ENOMEM;
++	}
++
++	get_random_bytes(way_audit.boot_id, sizeof(way_audit.boot_id));
++	strscpy(start.release, init_utsname()->release, sizeof(start.release));
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_append_locked(WAY_AUDIT_CHAIN_START, &way_audit_nobody, 0,
++				&start, sizeof(start), WAY_AUDIT_HOW_NO_ACTOR,
++				ktime_get_boottime_ns());
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++	return 0;
++}
+diff --git a/security/way/audit.h b/security/way/audit.h
+new file mode 100644
+index 000000000..2579bb4bd
+--- /dev/null
++++ b/security/way/audit.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Way security module - the audit chain, as its own files share it
++ *
++ * The rest of the kernel uses way_audit_record() from include/linux/way.h.
++ */
++
++#ifndef _SECURITY_WAY_AUDIT_H
++#define _SECURITY_WAY_AUDIT_H
++
++#include <linux/compiler_types.h>
++#include <linux/init.h>
++#include <linux/spinlock.h>
++#include <linux/types.h>
++#include <linux/way.h>
++
++/* 4096 records, 1.4 MiB, allocated when the module comes into force. */
++#define WAY_AUDIT_RING_SHIFT	12
++#define WAY_AUDIT_RING_SIZE	(1U << WAY_AUDIT_RING_SHIFT)
++
++/* The TPM register the chain is extended into. */
++#define WAY_AUDIT_PCR		CONFIG_SECURITY_WAY_AUDIT_PCR
++
++/* How a record is made. */
++#define WAY_AUDIT_HOW_NO_ACTOR	BIT(0)	/* the task that is running did not act */
++#define WAY_AUDIT_HOW_NO_LIMIT	BIT(1)	/* not charged to the subject's account */
++
++/**
++ * struct way_audit_chain - the chain's state, all under @lock
++ * @lock: taken with interrupts off: records are made in interrupt handlers
++ * @ring: WAY_AUDIT_RING_SIZE entries; record n is in slot n modulo the size.
++ *        NULL when the module is not in force
++ * @head_seq: the newest record; never goes back while the system runs
++ * @anchor_want: the newest record that asked to be extended into the TPM
++ * @head_hash: hash of record @head_seq
++ * @tail_hash: hash of the newest record that has left the ring
++ * @boot_id: random, the same in every record of this boot
++ * @anchor: WAY_AUDIT_UNANCHORED_*, WAY_AUDIT_ANCHORED, WAY_AUDIT_ANCHOR_FAILING
++ * @anchor_error: what the last failed extension returned
++ * @anchored_seq: the newest record whose hash was extended
++ * @anchor_count: extensions made
++ * @pcr_expected: what the register holds if only this chain extended it
++ * @dropped: events the limit per principal kept off the chain
++ * @dropped_unstated: those of them not yet stated in a gap record
++ */
++struct way_audit_chain {
++	spinlock_t lock;
++	struct way_audit_entry *ring;
++	u64 head_seq;
++	u64 anchor_want;
++	u8 head_hash[WAY_AUDIT_HASH_SIZE];
++	u8 tail_hash[WAY_AUDIT_HASH_SIZE];
++	u8 boot_id[WAY_AUDIT_BOOT_ID_SIZE];
++	u32 anchor;
++	int anchor_error;
++	u64 anchored_seq;
++	u64 anchor_count;
++	u8 pcr_expected[WAY_AUDIT_HASH_SIZE];
++	u64 dropped;
++	u64 dropped_unstated;
++};
++
++extern struct way_audit_chain way_audit;
++
++/* The subject of a record the chain writes about itself. */
++extern const struct way_principal_name way_audit_nobody;
++
++static inline struct way_audit_entry *way_audit_slot(u64 seq)
++{
++	return &way_audit.ring[seq & (WAY_AUDIT_RING_SIZE - 1)];
++}
++
++/* The oldest record in the ring; 1 while nothing has left it. */
++static inline u64 way_audit_oldest(void)
++{
++	if (way_audit.head_seq > WAY_AUDIT_RING_SIZE)
++		return way_audit.head_seq - WAY_AUDIT_RING_SIZE + 1;
++	return 1;
++}
++
++/* What way_audit_kick() can ask for. */
++#define WAY_AUDIT_KICK_ANCHOR	0	/* extend the chain into the TPM */
++#define WAY_AUDIT_KICK_GAP	1	/* state the counts that are owed */
++
++/* audit.c */
++u64 way_audit_append_locked(u32 kind, const struct way_principal_name *subject,
++			    int result, const void *payload, size_t len,
++			    unsigned int how, u64 now);
++int way_audit_write(u32 kind, const struct way_kprincipal *subject, int result,
++		    const void *payload, size_t len, unsigned int how,
++		    u64 *seq);
++void way_audit_kick(unsigned int what);
++int __init way_audit_init(void);
++
++/* audit_limit.c */
++int way_audit_admit(const struct way_principal_name *who, u64 now,
++		    bool *first_drop);
++void way_audit_gap_queue(void);
++
++/* audit_anchor.c */
++void way_audit_anchor_queue(void);
++int __init way_audit_late_init(void);
++
++/* audit_dev.c */
++long way_audit_ioc_status(struct way_audit_status __user *uarg);
++long way_audit_ioc_read(struct way_audit_read __user *uarg);
++long way_audit_ioc_emit(struct way_audit_emit __user *uarg);
++
++#endif /* _SECURITY_WAY_AUDIT_H */
+diff --git a/security/way/audit_anchor.c b/security/way/audit_anchor.c
+new file mode 100644
+index 000000000..02f9d3b81
+--- /dev/null
++++ b/security/way/audit_anchor.c
+@@ -0,0 +1,265 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - the audit chain: its anchor in the TPM
++ *
++ * A chain kept only in kernel memory can be replaced by another chain that
++ * is just as consistent. So whenever records were added, the hash of the
++ * newest one is extended into a register of the TPM, which can be extended
++ * but never set: the register then holds a value that only this history
++ * leads to. Each extension is written down as a record, so the records say
++ * what the register must hold, and anyone can ask the TPM what it does hold.
++ *
++ * The register is one of the TPM's own (CONFIG_SECURITY_WAY_AUDIT_PCR), used
++ * through the kernel's TPM interface. The integrity subsystem's measurement
++ * of critical data was the other choice. It was not taken because it only
++ * measures when a policy rule says so, and a policy loaded later replaces
++ * the rule; because it keeps an entry in kernel memory for every measurement
++ * until user space removes it, a cost an agent's events would drive; and
++ * because its register is shared with every file it measures, so checking
++ * the chain would take the whole measurement list.
++ *
++ * Talking to the TPM sleeps, so it is done by one worker. The worker always
++ * extends the newest hash, which covers every record before it: a slow TPM
++ * means fewer extensions, never a queue. One work item never runs twice at
++ * the same time, so extensions reach the TPM in the order of the chain.
++ */
++
++#include <crypto/sha2.h>
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/jiffies.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/tpm.h>
++#include <linux/workqueue.h>
++
++#include "audit.h"
++
++#ifdef CONFIG_IMA_MEASURE_PCR_IDX
++static_assert(WAY_AUDIT_PCR != CONFIG_IMA_MEASURE_PCR_IDX,
++	      "the audit chain and IMA need a register each");
++#endif
++
++static void way_audit_anchor_fn(struct work_struct *work);
++
++static DECLARE_DELAYED_WORK(way_audit_anchor_work, way_audit_anchor_fn);
++
++/*
++ * Suspended together with user space, so that the worker never finds the
++ * TPM powered down and takes that for a failure.
++ */
++static void way_audit_anchor_requeue(unsigned long delay)
++{
++	queue_delayed_work(system_freezable_wq, &way_audit_anchor_work, delay);
++}
++
++/* Called where work may be queued: see way_audit_kick(). */
++void way_audit_anchor_queue(void)
++{
++	way_audit_anchor_requeue(0);
++}
++
++#if IS_BUILTIN(CONFIG_TCG_TPM)
++
++/* After a failure the TPM is left alone for this long. */
++#define WAY_AUDIT_ANCHOR_RETRY	(10 * HZ)
++
++/* All of this belongs to the worker. */
++static struct tpm_chip *way_audit_chip;
++/* True while pcr_expected is what the last extension left in the register. */
++static bool way_audit_expecting;
++static unsigned long way_audit_retry_at;
++static bool way_audit_resting;
++
++static void way_audit_anchor_state(u32 state)
++{
++	unsigned long irqflags;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	/* A failure stays on show until an extension succeeds. */
++	if (way_audit.anchor != WAY_AUDIT_ANCHOR_FAILING)
++		way_audit.anchor = state;
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++}
++
++/*
++ * Whether the register changed is not known. Say so on the chain, forget
++ * what it should hold, and let go of the chip in case it is gone for good.
++ */
++static void way_audit_anchor_failed(u64 seq, int error, u32 stage)
++{
++	struct way_audit_anchor_failed failed = {
++		.seq = cpu_to_le64(seq),
++		.pcr = cpu_to_le32(WAY_AUDIT_PCR),
++		.stage = cpu_to_le32(stage),
++	};
++	unsigned long irqflags;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit.anchor = WAY_AUDIT_ANCHOR_FAILING;
++	way_audit.anchor_error = error;
++	way_audit_append_locked(WAY_AUDIT_ANCHOR_FAILED, &way_audit_nobody,
++				error, &failed, sizeof(failed),
++				WAY_AUDIT_HOW_NO_ACTOR,
++				ktime_get_boottime_ns());
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	way_audit_expecting = false;
++	put_device(&way_audit_chip->dev);
++	way_audit_chip = NULL;
++	way_audit_retry_at = jiffies + WAY_AUDIT_ANCHOR_RETRY;
++	way_audit_resting = true;
++	way_audit_anchor_requeue(WAY_AUDIT_ANCHOR_RETRY);
++}
++
++static bool way_audit_chip_has_sha256(const struct tpm_chip *chip)
++{
++	u32 i;
++
++	for (i = 0; i < chip->nr_allocated_banks; i++)
++		if (chip->allocated_banks[i].alg_id == TPM_ALG_SHA256)
++			return true;
++	return false;
++}
++
++/*
++ * The TPM wants a digest for every bank it keeps. Only the SHA-256 bank is
++ * given the hash as it is and only that bank is checked; the others get the
++ * same bytes cut or padded with zeros to their size.
++ */
++static int way_audit_extend(struct tpm_chip *chip, const u8 *hash)
++{
++	struct tpm_digest digests[TPM2_MAX_PCR_BANKS] = {};
++	u32 i;
++
++	for (i = 0; i < chip->nr_allocated_banks; i++) {
++		digests[i].alg_id = chip->allocated_banks[i].alg_id;
++		memcpy(digests[i].digest, hash,
++		       min_t(size_t, WAY_AUDIT_HASH_SIZE,
++			     chip->allocated_banks[i].digest_size));
++	}
++	return tpm_pcr_extend(chip, WAY_AUDIT_PCR, digests);
++}
++
++/* Record the extension and what the register must now hold. */
++static void way_audit_anchored(u64 seq, const u8 *before, const u8 *after)
++{
++	struct way_audit_anchor anchor = {
++		.anchored_seq = cpu_to_le64(seq),
++		.pcr = cpu_to_le32(WAY_AUDIT_PCR),
++	};
++	unsigned long irqflags;
++
++	memcpy(anchor.before, before, sizeof(anchor.before));
++	memcpy(anchor.after, after, sizeof(anchor.after));
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	if (!way_audit_expecting ||
++	    memcmp(before, way_audit.pcr_expected, WAY_AUDIT_HASH_SIZE))
++		anchor.flags = cpu_to_le32(WAY_AUDIT_ANCHOR_BASE);
++	way_audit.anchor = WAY_AUDIT_ANCHORED;
++	way_audit.anchor_error = 0;
++	way_audit.anchored_seq = seq;
++	anchor.index = cpu_to_le32(++way_audit.anchor_count);
++	memcpy(way_audit.pcr_expected, after, sizeof(way_audit.pcr_expected));
++	way_audit_append_locked(WAY_AUDIT_ANCHOR, &way_audit_nobody, 0,
++				&anchor, sizeof(anchor),
++				WAY_AUDIT_HOW_NO_ACTOR,
++				ktime_get_boottime_ns());
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++	way_audit_expecting = true;
++}
++
++/* Extend the newest hash if a record asked for it. True: look again. */
++static bool way_audit_anchor_once(void)
++{
++	struct tpm_digest before = { .alg_id = TPM_ALG_SHA256 };
++	u8 hash[WAY_AUDIT_HASH_SIZE], after[WAY_AUDIT_HASH_SIZE];
++	struct sha256_ctx ctx;
++	unsigned long irqflags;
++	bool wanted;
++	u64 seq;
++	int rc;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	seq = way_audit.head_seq;
++	memcpy(hash, way_audit.head_hash, sizeof(hash));
++	wanted = way_audit.anchor_want > way_audit.anchored_seq;
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++	if (!wanted)
++		return false;
++
++	/* A TPM whose driver loads later is found by a later record. */
++	if (!way_audit_chip)
++		way_audit_chip = tpm_default_chip();
++	if (!way_audit_chip) {
++		way_audit_anchor_state(WAY_AUDIT_UNANCHORED_NO_TPM);
++		return false;
++	}
++	if (!way_audit_chip_has_sha256(way_audit_chip)) {
++		way_audit_anchor_state(WAY_AUDIT_UNANCHORED_NO_BANK);
++		return false;
++	}
++
++	/*
++	 * Reading first costs a second command, and buys this: something
++	 * else extending the register is noticed here and marked in the
++	 * record, and the record never claims a value that was not there.
++	 */
++	rc = tpm_pcr_read(way_audit_chip, WAY_AUDIT_PCR, &before);
++	if (rc) {
++		way_audit_anchor_failed(seq, rc, WAY_AUDIT_ANCHOR_STAGE_READ);
++		return false;
++	}
++	rc = way_audit_extend(way_audit_chip, hash);
++	if (rc) {
++		way_audit_anchor_failed(seq, rc, WAY_AUDIT_ANCHOR_STAGE_EXTEND);
++		return false;
++	}
++
++	sha256_init(&ctx);
++	sha256_update(&ctx, before.digest, WAY_AUDIT_HASH_SIZE);
++	sha256_update(&ctx, hash, sizeof(hash));
++	sha256_final(&ctx, after);
++	way_audit_anchored(seq, before.digest, after);
++	return true;
++}
++
++static void way_audit_anchor_fn(struct work_struct *work)
++{
++	if (way_audit_resting) {
++		if (time_before(jiffies, way_audit_retry_at)) {
++			way_audit_anchor_requeue(way_audit_retry_at - jiffies);
++			return;
++		}
++		way_audit_resting = false;
++	}
++	while (way_audit_anchor_once())
++		cond_resched();
++}
++
++#else /* !IS_BUILTIN(CONFIG_TCG_TPM) */
++
++/* No TPM interface to call: the chain stays as it starts, unanchored. */
++static void way_audit_anchor_fn(struct work_struct *work)
++{
++}
++
++#endif /* IS_BUILTIN(CONFIG_TCG_TPM) */
++
++/**
++ * way_audit_late_init - anchor what was recorded before the TPM was there
++ *
++ * The chain starts long before any driver. By now a TPM that is built in has
++ * been found by its driver.
++ *
++ * Return: 0.
++ */
++int __init way_audit_late_init(void)
++{
++	if (way_audit.ring)
++		way_audit_anchor_requeue(0);
++	return 0;
++}
+diff --git a/security/way/audit_dev.c b/security/way/audit_dev.c
+new file mode 100644
+index 000000000..c52d07bdd
+--- /dev/null
++++ b/security/way/audit_dev.c
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - the audit chain as user space reaches it: requests
++ * on /dev/way to read the chain's state and its records, and to add a record
++ *
++ * Requests on the device, not files of their own: a request is answered for
++ * the task that makes it, so a right is tested when it is used and a
++ * descriptor handed on, or opened before a right was dropped, is worth
++ * nothing; the device is already there for services that never see the
++ * security file system; and adding a record needs an answer, its number.
++ */
++
++#include <linux/minmax.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/way.h>
++
++#include "audit.h"
++
++long way_audit_ioc_status(struct way_audit_status __user *uarg)
++{
++	struct way_audit_status st = {
++		.version = WAY_AUDIT_VERSION,
++		.record_size = sizeof(struct way_audit_record),
++		.ring_size = WAY_AUDIT_RING_SIZE,
++		.pcr = WAY_AUDIT_PCR,
++	};
++	unsigned long irqflags;
++
++	if (!way_current_has_right(WAY_RIGHT_AUDIT_READ))
++		return -EPERM;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	st.anchor = way_audit.anchor;
++	st.anchor_error = way_audit.anchor_error;
++	memcpy(st.boot_id, way_audit.boot_id, sizeof(st.boot_id));
++	st.head_seq = way_audit.head_seq;
++	st.oldest_seq = way_audit_oldest();
++	st.anchored_seq = way_audit.anchored_seq;
++	st.anchor_count = way_audit.anchor_count;
++	st.dropped = way_audit.dropped;
++	st.dropped_unstated = way_audit.dropped_unstated;
++	memcpy(st.head_hash, way_audit.head_hash, sizeof(st.head_hash));
++	memcpy(st.oldest_prev_hash, way_audit.tail_hash,
++	       sizeof(st.oldest_prev_hash));
++	memcpy(st.pcr_expected, way_audit.pcr_expected,
++	       sizeof(st.pcr_expected));
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	if (copy_to_user(uarg, &st, sizeof(st)))
++		return -EFAULT;
++	return 0;
++}
++
++/* Copy entries out of the ring. Return how many; *first is the first one. */
++static u32 way_audit_copy(struct way_audit_entry *out, u32 room, u64 *first)
++{
++	unsigned long irqflags;
++	u32 n = 0;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	*first = max(*first, way_audit_oldest());
++	while (n < room && *first + n <= way_audit.head_seq) {
++		out[n] = *way_audit_slot(*first + n);
++		n++;
++	}
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++	return n;
++}
++
++long way_audit_ioc_read(struct way_audit_read __user *uarg)
++{
++	struct way_audit_entry *entries;
++	struct way_audit_read req;
++	long rc = 0;
++
++	if (!way_current_has_right(WAY_RIGHT_AUDIT_READ))
++		return -EPERM;
++	if (copy_from_user(&req, uarg, sizeof(req)))
++		return -EFAULT;
++	if (req.reserved)
++		return -EINVAL;
++
++	req.count = min_t(u32, req.count, WAY_AUDIT_READ_MAX);
++	entries = kvmalloc_array(max_t(u32, req.count, 1), sizeof(*entries),
++				 GFP_KERNEL);
++	if (!entries)
++		return -ENOMEM;
++
++	req.count = way_audit_copy(entries, req.count, &req.seq);
++	if (copy_to_user(u64_to_user_ptr(req.buf), entries,
++			 array_size(req.count, sizeof(*entries))) ||
++	    copy_to_user(uarg, &req, sizeof(req)))
++		rc = -EFAULT;
++	kvfree(entries);
++	return rc;
++}
++
++/*
++ * The payload is the caller's. Everything else in the record is the kernel's
++ * view of the caller, so a service cannot write a record in another's name.
++ */
++long way_audit_ioc_emit(struct way_audit_emit __user *uarg)
++{
++	struct way_kprincipal self;
++	struct way_audit_emit req;
++	u64 seq;
++	int rc;
++
++	if (!way_current_has_right(WAY_RIGHT_AUDIT_WRITE))
++		return -EPERM;
++	if (copy_from_user(&req, uarg, sizeof(req)))
++		return -EFAULT;
++	if (req.reserved || req.len > WAY_AUDIT_PAYLOAD_MAX)
++		return -EINVAL;
++
++	way_current_principal(&self);
++	rc = way_audit_write(WAY_AUDIT_USER, &self, 0, req.payload, req.len, 0,
++			     &seq);
++	if (rc)
++		return rc;
++	/* The record stands even if its number cannot be handed back. */
++	if (put_user(seq, &uarg->seq))
++		return -EFAULT;
++	return 0;
++}
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+new file mode 100644
+index 000000000..af71b6403
+--- /dev/null
++++ b/security/way/audit_limit.c
+@@ -0,0 +1,188 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - the audit chain: a limit per principal
++ *
++ * An agent can be refused as fast as it can make system calls, and every
++ * refusal would be a record. So each principal has an account: 100 records
++ * at once and 10 more each second. An event beyond that is not recorded but
++ * counted, and the count is put on the chain as a gap record: before the
++ * principal's next record, or by the worker here within about a second. What
++ * a principal can cost is bounded and nothing is dropped without a trace.
++ *
++ * A principal is a value, not an object, so the accounts are a fixed table
++ * found by the principal's name. An account that is full again and owes no
++ * count is as good as a new one and may be given to another principal. When
++ * no account can be had, the principal is charged to one that is shared.
++ */
++
++#include <linux/hash.h>
++#include <linux/math64.h>
++#include <linux/sched.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/time64.h>
++#include <linux/timekeeping.h>
++#include <linux/workqueue.h>
++
++#include "audit.h"
++
++#define WAY_AUDIT_BURST		100
++#define WAY_AUDIT_REFILL_NS	(NSEC_PER_SEC / 10)
++#define WAY_AUDIT_ACCOUNT_BITS	8
++#define WAY_AUDIT_ACCOUNTS	(1U << WAY_AUDIT_ACCOUNT_BITS)
++/* Accounts looked at for one principal, from where its name hashes to. */
++#define WAY_AUDIT_PROBE		8
++/* How long a count may wait for the principal's next record. */
++#define WAY_AUDIT_GAP_DELAY	HZ
++
++/**
++ * struct way_audit_account - what one principal may still put on the chain
++ * @who: the principal
++ * @used: false for an account never given out
++ * @tokens: records it may make now
++ * @stamp: the time up to which @tokens has been topped up
++ * @dropped: its events that were not recorded and not yet stated
++ * @first_ns: when the first of them happened
++ * @last_ns: when the last of them happened
++ */
++struct way_audit_account {
++	struct way_principal_name who;
++	bool used;
++	u32 tokens;
++	u64 stamp;
++	u64 dropped;
++	u64 first_ns;
++	u64 last_ns;
++};
++
++/* Under the chain's lock. The last one is the shared account. */
++static struct way_audit_account way_audit_accounts[WAY_AUDIT_ACCOUNTS + 1] = {
++	[WAY_AUDIT_ACCOUNTS] = { .used = true, .tokens = WAY_AUDIT_BURST },
++};
++
++#define way_audit_shared (&way_audit_accounts[WAY_AUDIT_ACCOUNTS])
++
++static void way_audit_top_up(struct way_audit_account *a, u64 now)
++{
++	u64 earned = div_u64(now - a->stamp, WAY_AUDIT_REFILL_NS);
++
++	if (earned >= WAY_AUDIT_BURST - a->tokens) {
++		a->tokens = WAY_AUDIT_BURST;
++		a->stamp = now;
++	} else {
++		a->tokens += earned;
++		a->stamp += earned * WAY_AUDIT_REFILL_NS;
++	}
++}
++
++static struct way_audit_account *
++way_audit_account_of(const struct way_principal_name *who, u64 now)
++{
++	u64 key = le64_to_cpu(who->id) ^ ((u64)le32_to_cpu(who->acts_for) << 32);
++	u32 at = hash_64(key, WAY_AUDIT_ACCOUNT_BITS);
++	struct way_audit_account *a, *spare = NULL;
++	int i;
++
++	for (i = 0; i < WAY_AUDIT_PROBE; i++) {
++		a = &way_audit_accounts[(at + i) & (WAY_AUDIT_ACCOUNTS - 1)];
++		if (!a->used) {
++			spare = spare ?: a;
++			continue;
++		}
++		way_audit_top_up(a, now);
++		if (!memcmp(&a->who, who, sizeof(*who)))
++			return a;
++		if (!spare && a->tokens == WAY_AUDIT_BURST && !a->dropped)
++			spare = a;
++	}
++	if (!spare) {
++		way_audit_top_up(way_audit_shared, now);
++		return way_audit_shared;
++	}
++	*spare = (struct way_audit_account){
++		.who = *who,
++		.used = true,
++		.tokens = WAY_AUDIT_BURST,
++		.stamp = now,
++	};
++	return spare;
++}
++
++/* Put the count an account owes on the chain. */
++static void way_audit_state_gap(struct way_audit_account *a, u64 now)
++{
++	struct way_audit_gap gap = {
++		.dropped = cpu_to_le64(a->dropped),
++		.first_ns = cpu_to_le64(a->first_ns),
++		.last_ns = cpu_to_le64(a->last_ns),
++		.shared = cpu_to_le32(a == way_audit_shared),
++	};
++
++	way_audit_append_locked(WAY_AUDIT_GAP, &a->who, 0, &gap, sizeof(gap),
++				WAY_AUDIT_HOW_NO_ACTOR, now);
++	way_audit.dropped_unstated -= a->dropped;
++	a->dropped = 0;
++}
++
++/**
++ * way_audit_admit - may this principal put one more record on the chain?
++ * @who: the principal
++ * @now: nanoseconds since boot
++ * @first_drop: set when the answer is no and the principal's count was zero
++ *
++ * Called with the chain's lock held. A count the principal owes is stated
++ * first, so the gap is on the chain before the record that follows it.
++ *
++ * Return: 0, or -EAGAIN after adding the event to the principal's count.
++ */
++int way_audit_admit(const struct way_principal_name *who, u64 now,
++		    bool *first_drop)
++{
++	struct way_audit_account *a = way_audit_account_of(who, now);
++
++	lockdep_assert_held(&way_audit.lock);
++
++	if (!a->tokens) {
++		*first_drop = !a->dropped;
++		if (!a->dropped++)
++			a->first_ns = now;
++		a->last_ns = now;
++		way_audit.dropped++;
++		way_audit.dropped_unstated++;
++		return -EAGAIN;
++	}
++	if (a->dropped)
++		way_audit_state_gap(a, now);
++	a->tokens--;
++	return 0;
++}
++
++/* A principal that went quiet, or is gone, never makes that next record. */
++static void way_audit_gap_fn(struct work_struct *work)
++{
++	struct way_audit_account *a;
++	unsigned long irqflags;
++	bool stated = false;
++
++	for (a = way_audit_accounts; a <= way_audit_shared; a++) {
++		if (!data_race(a->dropped))
++			continue;
++		spin_lock_irqsave(&way_audit.lock, irqflags);
++		if (a->dropped) {
++			way_audit_state_gap(a, ktime_get_boottime_ns());
++			stated = true;
++		}
++		spin_unlock_irqrestore(&way_audit.lock, irqflags);
++		cond_resched();
++	}
++	if (stated)
++		way_audit_kick(WAY_AUDIT_KICK_ANCHOR);
++}
++
++static DECLARE_DELAYED_WORK(way_audit_gap_work, way_audit_gap_fn);
++
++/* Called where work may be queued: see way_audit_kick(). */
++void way_audit_gap_queue(void)
++{
++	schedule_delayed_work(&way_audit_gap_work, WAY_AUDIT_GAP_DELAY);
++}
+diff --git a/security/way/audit_test.c b/security/way/audit_test.c
+new file mode 100644
+index 000000000..43cdac299
+--- /dev/null
++++ b/security/way/audit_test.c
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - a way to damage the audit chain, for its tests
++ *
++ * Built only with CONFIG_SECURITY_WAY_AUDIT_TEST, never into an image that
++ * is shipped. It does from inside what an attacker who can write kernel
++ * memory would do, so that the tests can show from outside that it is seen.
++ *
++ * Writing "<seq> <offset> <xor> [rechain]" to
++ * /sys/kernel/debug/way/audit_tamper changes one byte of a stored entry:
++ * offsets up to the size of a record are in the record, the rest are in its
++ * hash. With "rechain" the hashes of that record and of every later one are
++ * then worked out again, and so is what the anchor records and the kernel
++ * claim the register holds: a history as consistent as the true one, which
++ * only the register itself can tell from it.
++ */
++
++#include <crypto/sha2.h>
++#include <linux/debugfs.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++#include "audit.h"
++
++static void way_audit_test_hash(const u8 *prev, const void *data, size_t len,
++				u8 *out)
++{
++	struct sha256_ctx ctx;
++
++	sha256_init(&ctx);
++	sha256_update(&ctx, prev, WAY_AUDIT_HASH_SIZE);
++	sha256_update(&ctx, data, len);
++	sha256_final(&ctx, out);
++}
++
++/*
++ * An anchor record after the damage: it was made from a hash that is now
++ * another one. @claim is what the forged history says the register holds.
++ */
++static void way_audit_test_reanchor(struct way_audit_record *rec, u64 from,
++				    u8 *claim, bool *claimed)
++{
++	struct way_audit_anchor *anchor = (void *)rec->payload;
++	u64 anchored = le64_to_cpu(anchor->anchored_seq);
++
++	if (anchored < from || anchored < way_audit_oldest())
++		return;
++	if (*claimed && !(le32_to_cpu(anchor->flags) & WAY_AUDIT_ANCHOR_BASE))
++		memcpy(anchor->before, claim, WAY_AUDIT_HASH_SIZE);
++	way_audit_test_hash(anchor->before, way_audit_slot(anchored)->hash,
++			    WAY_AUDIT_HASH_SIZE, anchor->after);
++	memcpy(claim, anchor->after, WAY_AUDIT_HASH_SIZE);
++	*claimed = true;
++}
++
++static void way_audit_test_rechain(u64 from)
++{
++	u8 claim[WAY_AUDIT_HASH_SIZE];
++	bool claimed = false;
++	const u8 *prev;
++	u64 seq;
++
++	prev = from == way_audit_oldest() ? way_audit.tail_hash :
++					     way_audit_slot(from - 1)->hash;
++	for (seq = from; seq <= way_audit.head_seq; seq++) {
++		struct way_audit_entry *entry = way_audit_slot(seq);
++
++		if (le32_to_cpu(entry->rec.kind) == WAY_AUDIT_ANCHOR)
++			way_audit_test_reanchor(&entry->rec, from, claim,
++						&claimed);
++		way_audit_test_hash(prev, &entry->rec, sizeof(entry->rec),
++				    entry->hash);
++		prev = entry->hash;
++	}
++	memcpy(way_audit.head_hash, prev, sizeof(way_audit.head_hash));
++	if (claimed)
++		memcpy(way_audit.pcr_expected, claim,
++		       sizeof(way_audit.pcr_expected));
++}
++
++static int way_audit_test_tamper(u64 seq, unsigned int offset, u8 xor,
++				 bool rechain)
++{
++	unsigned long irqflags;
++	int rc = 0;
++
++	if (offset >= sizeof(struct way_audit_entry))
++		return -EINVAL;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	if (seq < way_audit_oldest() || seq > way_audit.head_seq) {
++		rc = -ENOENT;
++	} else {
++		((u8 *)way_audit_slot(seq))[offset] ^= xor;
++		if (rechain)
++			way_audit_test_rechain(seq);
++	}
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++	return rc;
++}
++
++static ssize_t way_audit_test_write(struct file *file, const char __user *ubuf,
++				    size_t len, loff_t *ppos)
++{
++	unsigned int offset, xor;
++	char text[64], mode[16] = "";
++	unsigned long long seq;
++	int fields, rc;
++
++	if (len >= sizeof(text))
++		return -EINVAL;
++	if (copy_from_user(text, ubuf, len))
++		return -EFAULT;
++	text[len] = '\0';
++
++	fields = sscanf(text, "%llu %u %x %15s", &seq, &offset, &xor, mode);
++	if (fields < 3 || xor > 0xff || (fields == 4 && strcmp(mode, "rechain")))
++		return -EINVAL;
++	rc = way_audit_test_tamper(seq, offset, xor, fields == 4);
++	return rc ? rc : len;
++}
++
++static const struct file_operations way_audit_test_fops = {
++	.write = way_audit_test_write,
++	.llseek = noop_llseek,
++};
++
++static int __init way_audit_test_init(void)
++{
++	struct dentry *dir;
++
++	if (!way_audit.ring)
++		return 0;
++	dir = debugfs_create_dir("way", NULL);
++	debugfs_create_file("audit_tamper", 0200, dir, NULL,
++			    &way_audit_test_fops);
++	return 0;
++}
++late_initcall(way_audit_test_init);
+diff --git a/security/way/dev.c b/security/way/dev.c
+index 43ee7c80b..f947aa487 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -5,6 +5,8 @@
+  * A service that holds a process descriptor for a peer (from SO_PEERPIDFD,
+  * pidfd_open() or clone3()) gets the peer's principal from the kernel and
+  * need not believe anything the peer says about itself.
++ *
++ * The audit chain's requests arrive here too; they are in audit_dev.c.
+  */
+ 
+ #include <linux/cred.h>
+@@ -17,6 +19,7 @@
+ #include <linux/uaccess.h>
+ #include <linux/way.h>
+ 
++#include "audit.h"
+ #include "principal.h"
+ 
+ static long way_ioc_peer(struct way_peer __user *uarg)
+@@ -49,6 +52,12 @@ static long way_dev_ioctl(struct file *file, unsigned int cmd,
+ 	switch (cmd) {
+ 	case WAY_IOC_PEER:
+ 		return way_ioc_peer((struct way_peer __user *)arg);
++	case WAY_IOC_AUDIT_STATUS:
++		return way_audit_ioc_status((void __user *)arg);
++	case WAY_IOC_AUDIT_READ:
++		return way_audit_ioc_read((void __user *)arg);
++	case WAY_IOC_AUDIT_EMIT:
++		return way_audit_ioc_emit((void __user *)arg);
+ 	default:
+ 		return -ENOTTY;
+ 	}
+@@ -59,7 +68,10 @@ static const struct file_operations way_dev_fops = {
+ 	.compat_ioctl = compat_ptr_ioctl,
+ };
+ 
+-/* Open to all: the answer is about a process the caller already holds. */
++/*
++ * Open to all: a peer query is about a process the caller already holds, and
++ * each audit request tests the caller's rights itself.
++ */
+ static struct miscdevice way_dev = {
+ 	.minor = MISC_DYNAMIC_MINOR,
+ 	.name = "way",
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 5b94cbfc3..d2ab32dc0 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -8,33 +8,62 @@
+  * limits are control groups', both set up by the agent's supervisor.
+  */
+ 
+-#define pr_fmt(fmt) "way: " fmt
+-
+ #include <linux/bpf.h>
+ #include <linux/cred.h>
+ #include <linux/fs.h>
+ #include <linux/kernel_read_file.h>
+ #include <linux/lsm_hooks.h>
+-#include <linux/printk.h>
+ #include <linux/ptrace.h>
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+ #include <linux/security.h>
++#include <linux/string.h>
++#include <linux/way.h>
+ 
++#include "audit.h"
+ #include "principal.h"
+ 
+-/* Every refusal leaves through here, so there is one place to record them. */
+-static int way_refuse(u64 agent, const char *what)
++/*
++ * Every refusal leaves through here and is put on the audit chain. Several
++ * callers hold a spinlock or are in an interrupt handler. An agent that is
++ * over its limit on the chain is refused all the same: the chain counts what
++ * it did not record.
++ *
++ * @agent is the principal refused, @target the task it tried to act on or
++ * NULL, @arg and @name what struct way_audit_refusal says for @kind, and
++ * @how is WAY_AUDIT_HOW_NO_ACTOR when the task that is running is not the
++ * one that asked.
++ */
++static int way_refuse(u32 kind, const struct way_cred *agent,
++		      struct task_struct *target, u32 arg, const char *name,
++		      unsigned int how)
+ {
+-	pr_notice_ratelimited("agent %llu refused: %s\n", agent, what);
++	struct way_audit_refusal refusal = { .arg = cpu_to_le32(arg) };
++	struct way_kprincipal subject = {
++		.id = agent->id,
++		.rights = agent->rights,
++		.acts_for = agent->acts_for,
++		.flags = agent->flags,
++	};
++	struct way_kprincipal object;
++
++	if (target) {
++		way_task_principal(target, &object);
++		way_principal_name(&object, &refusal.target);
++		refusal.target_pid = cpu_to_le32(task_tgid_nr(target));
++	}
++	if (name)
++		strscpy(refusal.name, name, sizeof(refusal.name));
++	way_audit_write(kind, &subject, -EPERM, &refusal, sizeof(refusal), how,
++			NULL);
+ 	return -EPERM;
+ }
+ 
+-static int way_refuse_agent(const char *what)
++static int way_refuse_agent(u32 kind, u32 arg, const char *name)
+ {
+ 	const struct way_cred *p = way_cred(current_cred());
+ 
+-	return way_is_agent(p) ? way_refuse(p->id, what) : 0;
++	return way_is_agent(p) ? way_refuse(kind, p, NULL, arg, name, 0) : 0;
+ }
+ 
+ static int way_kernel_read_file(struct file *file, enum kernel_read_file_id id,
+@@ -42,14 +71,14 @@ static int way_kernel_read_file(struct file *file, enum kernel_read_file_id id,
+ {
+ 	if (id != READING_MODULE && id != READING_MODULE_COMPRESSED)
+ 		return 0;
+-	return way_refuse_agent("loading a module");
++	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
+ }
+ 
+ static int way_kernel_load_data(enum kernel_load_data_id id, bool contents)
+ {
+ 	if (id != LOADING_MODULE)
+ 		return 0;
+-	return way_refuse_agent("loading a module");
++	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
+ }
+ 
+ /*
+@@ -58,7 +87,7 @@ static int way_kernel_load_data(enum kernel_load_data_id id, bool contents)
+  */
+ static int way_kernel_module_request(char *kmod_name)
+ {
+-	return way_refuse_agent("requesting a module");
++	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_REQUEST, 0, kmod_name);
+ }
+ 
+ #ifdef CONFIG_BPF_SYSCALL
+@@ -68,7 +97,7 @@ static int way_bpf(int cmd, union bpf_attr *attr, unsigned int size,
+ 	/* The kernel's own use of bpf is not the task's system call. */
+ 	if (kernel)
+ 		return 0;
+-	return way_refuse_agent("bpf");
++	return way_refuse_agent(WAY_AUDIT_REFUSE_BPF, cmd, NULL);
+ }
+ #endif
+ 
+@@ -105,7 +134,7 @@ static int way_ptrace_access_check(struct task_struct *child,
+ 	 */
+ 	if (mode & PTRACE_MODE_NOAUDIT)
+ 		return -EPERM;
+-	return way_refuse(subject->id, "tracing another principal");
++	return way_refuse(WAY_AUDIT_REFUSE_TRACE, subject, child, mode, NULL, 0);
+ }
+ 
+ /* The parent would become the tracer, so the parent is the subject. */
+@@ -118,7 +147,7 @@ static int way_ptrace_traceme(struct task_struct *parent)
+ 	rcu_read_unlock();
+ 	if (way_may_control(&tracer, current))
+ 		return 0;
+-	return way_refuse(tracer.id, "tracing another principal");
++	return way_refuse(WAY_AUDIT_REFUSE_TRACE, &tracer, current, 0, NULL, 0);
+ }
+ 
+ static int way_task_kill(struct task_struct *p, struct kernel_siginfo *info,
+@@ -130,7 +159,8 @@ static int way_task_kill(struct task_struct *p, struct kernel_siginfo *info,
+ 	subject = way_cred(cred ? cred : current_cred());
+ 	if (way_may_control(subject, p))
+ 		return 0;
+-	return way_refuse(subject->id, "signalling another principal");
++	return way_refuse(WAY_AUDIT_REFUSE_SIGNAL, subject, p, sig, NULL,
++			  cred ? WAY_AUDIT_HOW_NO_ACTOR : 0);
+ }
+ 
+ /*
+@@ -143,22 +173,33 @@ static void way_file_set_fowner(struct file *file)
+ 	const struct way_cred *p = way_cred(current_cred());
+ 
+ 	way_file(file)->fown_agent = way_is_agent(p) ? p->id : 0;
++	way_file(file)->fown_acts_for = p->acts_for;
+ }
+ 
+ /* Called with the owner lock held for reading. */
+ static int way_file_send_sigiotask(struct task_struct *tsk,
+ 				   struct fown_struct *fown, int signum)
+ {
+-	u64 agent = way_file(fown->file)->fown_agent;
++	const struct way_file *wf = way_file(fown->file);
++	/* All a refusal's record needs to name the agent that chose the owner. */
++	struct way_cred agent = {
++		.id = wf->fown_agent,
++		.acts_for = wf->fown_acts_for,
++		.flags = WAY_PRINCIPAL_AGENT,
++	};
+ 	bool allowed;
+ 
+-	if (!agent)
++	if (!agent.id)
+ 		return 0;
+ 
+ 	rcu_read_lock();
+-	allowed = way_cred(__task_cred(tsk))->id == agent;
++	allowed = way_cred(__task_cred(tsk))->id == agent.id;
+ 	rcu_read_unlock();
+-	return allowed ? 0 : way_refuse(agent, "signalling another principal");
++	if (allowed)
++		return 0;
++	/* Whatever task is running only caused the I/O. */
++	return way_refuse(WAY_AUDIT_REFUSE_IO_SIGNAL, &agent, tsk, signum, NULL,
++			  WAY_AUDIT_HOW_NO_ACTOR);
+ }
+ 
+ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+diff --git a/security/way/principal.h b/security/way/principal.h
+index f3c95ef1a..d79448508 100644
+--- a/security/way/principal.h
++++ b/security/way/principal.h
+@@ -38,9 +38,12 @@ struct way_cred {
+  * struct way_file - what Way remembers about an open file
+  * @fown_agent: id of the agent that last made a task the owner of the file's
+  *              I/O signals, 0 if that was not an agent
++ * @fown_acts_for: the user that agent acts for, so that a refusal can name
++ *                 the agent in full; meaningless while @fown_agent is 0
+  */
+ struct way_file {
+ 	u64 fown_agent;
++	kuid_t fown_acts_for;
+ };
+ 
+ extern const struct lsm_id way_lsmid;
+diff --git a/security/way/setup.c b/security/way/setup.c
+index 28be21995..ce9e36b3a 100644
+--- a/security/way/setup.c
++++ b/security/way/setup.c
+@@ -11,6 +11,7 @@
+ #include <linux/printk.h>
+ #include <uapi/linux/lsm.h>
+ 
++#include "audit.h"
+ #include "principal.h"
+ 
+ const struct lsm_id way_lsmid = {
+@@ -27,6 +28,13 @@ bool way_initialized __ro_after_init;
+ 
+ static int __init way_init(void)
+ {
++	int rc;
++
++	/* Before any hook: what the hooks decide is recorded. */
++	rc = way_audit_init();
++	if (rc)
++		return rc;
++
+ 	/*
+ 	 * Only the first task exists yet. It holds every right, and every
+ 	 * other task gets its principal by inheritance from this one.
+@@ -46,4 +54,5 @@ DEFINE_LSM(way) = {
+ 	.init = way_init,
+ 	.blobs = &way_blob_sizes,
+ 	.initcall_device = way_dev_init,
++	.initcall_late = way_audit_late_init,
+ };
+-- 
+2.53.0
+

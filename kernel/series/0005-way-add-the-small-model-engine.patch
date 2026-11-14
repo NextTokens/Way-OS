@@ -1,0 +1,1904 @@
+From aa296b0a01fc289066d84ce690c0c7f1f02e0dd4 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 04:55:20 +0000
+Subject: [PATCH 05/17] way: add the small-model engine
+
+An integer-only inference engine for small models, in Rust, behind
+CONFIG_WAY_ENGINE (tristate).
+
+- fixed.rs, format.rs, infer.rs: the logic, using nothing from the kernel
+  so that host tests compile the same files. Dense layers with 8-bit or
+  16-bit weights, 32-bit activations and a 64-bit accumulator that cannot
+  wrap, a rounding right shift between layers, an optional clamp, and the
+  largest output across rows. A model file is validated in full before a
+  Model exists, and only a Model can be run.
+- way_engine_main.rs: /dev/way-engine with ioctls to load, run, query and
+  unload one model per open file, and way_engine_run_file() and
+  way_engine_query_file() for other kernel code. An inference allocates
+  nothing and runs in slices of a bounded number of multiply-accumulates.
+- glue.c: the reschedule point between slices, which also honours the lazy
+  reschedule bit that cond_resched() ignores, and the symbol exports.
+- way_engine_test.c (CONFIG_WAY_ENGINE_TEST, module only): lets a test
+  program reach the in-kernel interface. Test configurations only.
+
+Tested: builds without warnings as modules with GCC and rustc 1.93.1; the
+host tests in the outer repository pass against these files.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/way/Kconfig                   |   1 +
+ drivers/way/Makefile                  |   1 +
+ drivers/way/engine/Kconfig            |  27 ++
+ drivers/way/engine/Makefile           |  11 +
+ drivers/way/engine/fixed.rs           |  60 ++++
+ drivers/way/engine/format.rs          | 474 +++++++++++++++++++++++++
+ drivers/way/engine/glue.c             |  42 +++
+ drivers/way/engine/glue.h             |   7 +
+ drivers/way/engine/infer.rs           | 320 +++++++++++++++++
+ drivers/way/engine/way_engine_main.rs | 484 ++++++++++++++++++++++++++
+ drivers/way/engine/way_engine_test.c  | 122 +++++++
+ drivers/way/engine/way_engine_test.h  |  57 +++
+ include/linux/way_engine.h            |  62 ++++
+ include/uapi/linux/way_engine.h       |  87 +++++
+ 14 files changed, 1755 insertions(+)
+ create mode 100644 drivers/way/engine/Kconfig
+ create mode 100644 drivers/way/engine/Makefile
+ create mode 100644 drivers/way/engine/fixed.rs
+ create mode 100644 drivers/way/engine/format.rs
+ create mode 100644 drivers/way/engine/glue.c
+ create mode 100644 drivers/way/engine/glue.h
+ create mode 100644 drivers/way/engine/infer.rs
+ create mode 100644 drivers/way/engine/way_engine_main.rs
+ create mode 100644 drivers/way/engine/way_engine_test.c
+ create mode 100644 drivers/way/engine/way_engine_test.h
+ create mode 100644 include/linux/way_engine.h
+ create mode 100644 include/uapi/linux/way_engine.h
+
+diff --git a/drivers/way/Kconfig b/drivers/way/Kconfig
+index d90c0458e..12d5aca5d 100644
+--- a/drivers/way/Kconfig
++++ b/drivers/way/Kconfig
+@@ -16,5 +16,6 @@ menuconfig WAY
+ if WAY
+ 
+ # Each component adds one source line here.
++source "drivers/way/engine/Kconfig"
+ 
+ endif # WAY
+diff --git a/drivers/way/Makefile b/drivers/way/Makefile
+index b93b7adfb..03f75559c 100644
+--- a/drivers/way/Makefile
++++ b/drivers/way/Makefile
+@@ -2,3 +2,4 @@
+ #
+ # Way: kernel-side objects for governed AI workloads.
+ # Each component adds one line here.
++obj-$(CONFIG_WAY_ENGINE)	+= engine/
+diff --git a/drivers/way/engine/Kconfig b/drivers/way/engine/Kconfig
+new file mode 100644
+index 000000000..08d466f59
+--- /dev/null
++++ b/drivers/way/engine/Kconfig
+@@ -0,0 +1,27 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config WAY_ENGINE
++	tristate "Way small-model engine"
++	depends on RUST
++	help
++	  An integer-only inference engine for small models (perceptrons of
++	  dense layers) that runs inside the kernel. A model is loaded through
++	  /dev/way-engine, validated before any use, and run in bounded slices
++	  with a reschedule point between slices. Other kernel code runs a
++	  loaded model with way_engine_run_file().
++
++	  To compile this as a module, choose M here: the module will be
++	  called way_engine.
++
++	  If unsure, say N.
++
++config WAY_ENGINE_TEST
++	tristate "Test module for the in-kernel interface of the Way engine"
++	depends on WAY_ENGINE && m
++	help
++	  Builds way_engine_test, a module with a device that runs a loaded
++	  model through way_engine_run_file() on behalf of a test program,
++	  the way other kernel code will call the engine. For test
++	  configurations only.
++
++	  If unsure, say N.
+diff --git a/drivers/way/engine/Makefile b/drivers/way/engine/Makefile
+new file mode 100644
+index 000000000..5d527b8c0
+--- /dev/null
++++ b/drivers/way/engine/Makefile
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# The Way small-model engine. The logic (fixed.rs, format.rs, infer.rs) is
++# plain Rust that the host tests compile too; way_engine_main.rs is the kernel
++# front end; glue.c holds what kernel Rust has no interface for.
++
++obj-$(CONFIG_WAY_ENGINE) += way_engine.o
++way_engine-y := way_engine_main.o glue.o
++
++# Calls the in-kernel interface for the guest tests; test configurations only.
++obj-$(CONFIG_WAY_ENGINE_TEST) += way_engine_test.o
+diff --git a/drivers/way/engine/fixed.rs b/drivers/way/engine/fixed.rs
+new file mode 100644
+index 000000000..62ee134bc
+--- /dev/null
++++ b/drivers/way/engine/fixed.rs
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! Fixed-point helpers of the Way small-model engine.
++//!
++//! Integer only, `core` only, and no operation here can panic: the file is
++//! compiled into the kernel module and, unchanged, into the host tests.
++//!
++//! Conventions (see `docs/interfaces/way-engine.md` in the outer repository):
++//! activations are 32-bit signed integers, weights are 8-bit or 16-bit signed
++//! integers, and a layer accumulates in 64 bits. The binary point is not
++//! stored anywhere: a model's author picks it, and the per-layer right shift
++//! moves it back after a multiplication. The old scorers use Q8.8 weights on
++//! plain integer features, so their accumulator is Q8.8.
++
++#![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
++
++/// The largest right shift a layer may ask for.
++pub const MAX_SHIFT: u32 = 62;
++
++/// Divides by `2^shift`, rounding to nearest with halves going up.
++///
++/// This is `floor(value / 2^shift + 1/2)` computed without the addition that
++/// could overflow. A shift above 63 is treated as 63.
++#[inline]
++pub fn shift_round(value: i64, shift: u32) -> i64 {
++    if shift == 0 {
++        return value;
++    }
++    let shift = if shift > 63 { 63 } else { shift };
++    // `shift >= 1`, so the quotient is at most 2^62 in magnitude and adding
++    // the rounding bit cannot wrap.
++    let quotient = value >> shift;
++    let half = (value >> shift.wrapping_sub(1)) & 1;
++    quotient.wrapping_add(half)
++}
++
++/// Limits `value` to `lo..=hi`. The validator only lets `lo <= hi` through;
++/// any other pair still returns one of the two bounds and cannot panic.
++#[inline]
++pub fn clamp(value: i64, lo: i64, hi: i64) -> i64 {
++    if value > hi {
++        hi
++    } else if value < lo {
++        lo
++    } else {
++        value
++    }
++}
++
++/// Narrows an accumulator to an activation, saturating at the 32-bit limits.
++#[inline]
++pub fn narrow(value: i64) -> i32 {
++    if value > i32::MAX as i64 {
++        i32::MAX
++    } else if value < i32::MIN as i64 {
++        i32::MIN
++    } else {
++        value as i32
++    }
++}
+diff --git a/drivers/way/engine/format.rs b/drivers/way/engine/format.rs
+new file mode 100644
+index 000000000..2c3e26da1
+--- /dev/null
++++ b/drivers/way/engine/format.rs
+@@ -0,0 +1,474 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! The model file format of the Way small-model engine, version 1, and its
++//! validator.
++//!
++//! Pure logic: `core` only, so the same file is compiled into the kernel
++//! module and into the host tests. Nothing here can panic, whatever the bytes.
++//!
++//! A model file is little-endian and has four parts, in this order and with
++//! no gaps:
++//!
++//! ```text
++//! header        32 bytes
++//! layer table   32 bytes per layer
++//! layer data    for each layer: weights (row-major, out x in), then biases
++//! checksum      4 bytes: CRC-32 of everything before it
++//! ```
++//!
++//! Header:
++//!
++//! ```text
++//!  0  magic      4 bytes  "WAYM"
++//!  4  version    u16      1
++//!  6  n_layers   u16      1..=16
++//!  8  total_len  u32      length of the whole file, checksum included
++//! 12  in_dim     u32      width of the input vector
++//! 16  out_dim    u32      width of the last layer
++//! 20  params     u32      number of weights plus number of biases
++//! 24  flags      u32      0
++//! 28  reserved   u32      0
++//! ```
++//!
++//! Layer table entry:
++//!
++//! ```text
++//!  0  in_dim       u32   1..=65536
++//!  4  out_dim      u32   1..=65536
++//!  8  weight_off   u32   offset of the weights from the start of the file
++//! 12  bias_off     u32   offset of the biases (i32 each)
++//! 16  weight_bits  u8    8 or 16
++//! 17  shift        u8    right shift applied to the accumulator, 0..=62
++//! 18  flags        u16   bit 0: clamp the result to clamp_lo..=clamp_hi
++//! 20  clamp_lo     i32
++//! 24  clamp_hi     i32
++//! 28  reserved     u32   0
++//! ```
++//!
++//! The only way to get a [`Model`] is [`Model::new`], which checks every size
++//! and offset first. The inference code accepts nothing else.
++
++#![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
++
++use super::fixed::MAX_SHIFT;
++use core::ops::Deref;
++
++/// First four bytes of a model file.
++pub const MAGIC: [u8; 4] = *b"WAYM";
++/// The format version this code reads.
++pub const VERSION: u16 = 1;
++/// Size of the header.
++pub const HEADER_LEN: usize = 32;
++/// Size of one layer table entry.
++pub const LAYER_LEN: usize = 32;
++/// Size of the trailing checksum.
++pub const CHECKSUM_LEN: usize = 4;
++/// Most layers a model may have.
++pub const MAX_LAYERS: usize = 16;
++/// Largest width of any layer's input or output.
++///
++/// With 16-bit weights and 32-bit activations one product is below 2^46, so a
++/// row of 2^16 of them stays below 2^62: the 64-bit accumulator cannot wrap.
++pub const MAX_DIM: usize = 65536;
++/// Largest model file accepted.
++pub const MAX_MODEL_BYTES: usize = 16 << 20;
++/// Layer flag: clamp the result to `clamp_lo..=clamp_hi`.
++pub const LAYER_CLAMP: u16 = 1;
++
++/// Bytes hashed between two calls of the pause hook while checking the
++/// checksum.
++const CRC_SLICE: usize = 16384;
++
++/// Why a byte string is not a model.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FormatError {
++    /// Shorter than the smallest possible model.
++    TooShort,
++    /// Longer than [`MAX_MODEL_BYTES`].
++    TooLong,
++    /// The magic bytes are wrong.
++    BadMagic,
++    /// A version this code does not read.
++    BadVersion,
++    /// The length in the header is not the length of the bytes given.
++    BadLength,
++    /// No layers, or more than [`MAX_LAYERS`].
++    BadLayerCount,
++    /// An unknown flag, or a reserved field that is not zero.
++    BadFlags,
++    /// A width of zero or above [`MAX_DIM`].
++    BadDimension,
++    /// A layer's input width is not the width of what feeds it, or the
++    /// header's widths are not those of the first and last layer.
++    BadChain,
++    /// Weights that are neither 8-bit nor 16-bit.
++    BadWeightBits,
++    /// A shift above the limit.
++    BadShift,
++    /// A clamp whose lower bound is above its upper bound.
++    BadClamp,
++    /// Weights or biases that are not exactly where the layout puts them.
++    BadOffset,
++    /// The parameter count in the header is wrong.
++    BadParamCount,
++    /// The checksum does not match.
++    BadChecksum,
++}
++
++/// One validated layer.
++#[derive(Clone, Copy, Debug)]
++pub struct Layer {
++    in_dim: usize,
++    out_dim: usize,
++    weight_off: usize,
++    weight_len: usize,
++    bias_off: usize,
++    bias_len: usize,
++    wide: bool,
++    shift: u32,
++    clamp: Option<(i32, i32)>,
++}
++
++impl Layer {
++    const EMPTY: Layer = Layer {
++        in_dim: 0,
++        out_dim: 0,
++        weight_off: 0,
++        weight_len: 0,
++        bias_off: 0,
++        bias_len: 0,
++        wide: false,
++        shift: 0,
++        clamp: None,
++    };
++
++    /// Width of the vector the layer reads.
++    pub fn in_dim(&self) -> usize {
++        self.in_dim
++    }
++
++    /// Width of the vector the layer writes.
++    pub fn out_dim(&self) -> usize {
++        self.out_dim
++    }
++
++    /// True for 16-bit weights, false for 8-bit ones.
++    pub fn wide(&self) -> bool {
++        self.wide
++    }
++
++    /// The right shift applied to the accumulator.
++    pub fn shift(&self) -> u32 {
++        self.shift
++    }
++
++    /// The clamp applied after the shift, if any.
++    pub fn clamp(&self) -> Option<(i32, i32)> {
++        self.clamp
++    }
++}
++
++/// A model that passed validation, together with the bytes it was read from.
++///
++/// `B` owns or borrows the bytes; the kernel uses a vector, the host tests a
++/// slice. There is no other constructor than [`Model::new`].
++pub struct Model<B> {
++    bytes: B,
++    layers: [Layer; MAX_LAYERS],
++    n_layers: usize,
++    in_dim: usize,
++    out_dim: usize,
++    params: u32,
++    checksum: u32,
++    hidden: usize,
++}
++
++impl<B: Deref<Target = [u8]>> Model<B> {
++    /// Validates `bytes` and wraps them.
++    ///
++    /// `pause` is called between slices of the checksum pass, so a large
++    /// model does not hold the processor for the whole of it.
++    pub fn new(bytes: B, pause: &mut impl FnMut()) -> Result<Self, FormatError> {
++        let parsed = parse(&bytes, pause)?;
++        Ok(Model {
++            bytes,
++            layers: parsed.layers,
++            n_layers: parsed.n_layers,
++            in_dim: parsed.in_dim,
++            out_dim: parsed.out_dim,
++            params: parsed.params,
++            checksum: parsed.checksum,
++            hidden: parsed.hidden,
++        })
++    }
++
++    /// Width of the input vector.
++    pub fn in_dim(&self) -> usize {
++        self.in_dim
++    }
++
++    /// Width of the output vector.
++    pub fn out_dim(&self) -> usize {
++        self.out_dim
++    }
++
++    /// Number of weights plus number of biases.
++    pub fn params(&self) -> u32 {
++        self.params
++    }
++
++    /// The checksum stored in the file.
++    pub fn checksum(&self) -> u32 {
++        self.checksum
++    }
++
++    /// Length of the model file in bytes.
++    pub fn byte_len(&self) -> usize {
++        self.bytes.len()
++    }
++
++    /// Width of the widest hidden vector: the length each of the two scratch
++    /// buffers of an inference must have. Zero for a single layer.
++    pub fn hidden_width(&self) -> usize {
++        self.hidden
++    }
++
++    /// The layers, first to last.
++    pub fn layers(&self) -> &[Layer] {
++        self.layers.get(..self.n_layers).unwrap_or(&[])
++    }
++
++    /// The weight bytes of `layer`, row-major. `None` cannot happen for a
++    /// layer of this model; the caller treats it as an error all the same.
++    pub fn weights(&self, layer: &Layer) -> Option<&[u8]> {
++        let end = layer.weight_off.checked_add(layer.weight_len)?;
++        self.bytes.get(layer.weight_off..end)
++    }
++
++    /// The bias bytes of `layer`: one little-endian `i32` per output.
++    pub fn biases(&self, layer: &Layer) -> Option<&[u8]> {
++        let end = layer.bias_off.checked_add(layer.bias_len)?;
++        self.bytes.get(layer.bias_off..end)
++    }
++}
++
++struct Parsed {
++    layers: [Layer; MAX_LAYERS],
++    n_layers: usize,
++    in_dim: usize,
++    out_dim: usize,
++    params: u32,
++    checksum: u32,
++    hidden: usize,
++}
++
++fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
++    let end = at.checked_add(2)?;
++    let field: [u8; 2] = bytes.get(at..end)?.try_into().ok()?;
++    Some(u16::from_le_bytes(field))
++}
++
++fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
++    let end = at.checked_add(4)?;
++    let field: [u8; 4] = bytes.get(at..end)?.try_into().ok()?;
++    Some(u32::from_le_bytes(field))
++}
++
++fn dim(raw: u32) -> Result<usize, FormatError> {
++    match usize::try_from(raw) {
++        Ok(value) if (1..=MAX_DIM).contains(&value) => Ok(value),
++        _ => Err(FormatError::BadDimension),
++    }
++}
++
++fn parse(bytes: &[u8], pause: &mut impl FnMut()) -> Result<Parsed, FormatError> {
++    use FormatError::*;
++
++    let len = bytes.len();
++    // Header, one layer entry, one weight, one bias and the checksum.
++    if len < HEADER_LEN + LAYER_LEN + 1 + 4 + CHECKSUM_LEN {
++        return Err(TooShort);
++    }
++    if len > MAX_MODEL_BYTES {
++        return Err(TooLong);
++    }
++    if bytes.get(..4) != Some(&MAGIC[..]) {
++        return Err(BadMagic);
++    }
++    if u16_at(bytes, 4) != Some(VERSION) {
++        return Err(BadVersion);
++    }
++    let n_layers = usize::from(u16_at(bytes, 6).ok_or(TooShort)?);
++    let total_len = u32_at(bytes, 8).ok_or(TooShort)?;
++    if u64::from(total_len) != len as u64 {
++        return Err(BadLength);
++    }
++    if n_layers == 0 || n_layers > MAX_LAYERS {
++        return Err(BadLayerCount);
++    }
++    if u32_at(bytes, 24) != Some(0) || u32_at(bytes, 28) != Some(0) {
++        return Err(BadFlags);
++    }
++    let in_dim = dim(u32_at(bytes, 12).ok_or(TooShort)?)?;
++    let out_dim = dim(u32_at(bytes, 16).ok_or(TooShort)?)?;
++    let params = u32_at(bytes, 20).ok_or(TooShort)?;
++
++    // Every layer's data must sit exactly where the layout puts it: `cursor`
++    // walks the file, and the checksum must start where the last layer ends.
++    let mut cursor =
++        (HEADER_LEN as u64).saturating_add((n_layers as u64).saturating_mul(LAYER_LEN as u64));
++    let data_end = (len as u64).saturating_sub(CHECKSUM_LEN as u64);
++    let mut layers = [Layer::EMPTY; MAX_LAYERS];
++    let mut feeds = in_dim;
++    let mut counted: u64 = 0;
++    let mut hidden = 0usize;
++
++    for (index, slot) in layers.iter_mut().take(n_layers).enumerate() {
++        let at = HEADER_LEN.saturating_add(index.saturating_mul(LAYER_LEN));
++        let entry = at
++            .checked_add(LAYER_LEN)
++            .and_then(|end| bytes.get(at..end))
++            .ok_or(TooShort)?;
++        let l_in = dim(u32_at(entry, 0).ok_or(TooShort)?)?;
++        let l_out = dim(u32_at(entry, 4).ok_or(TooShort)?)?;
++        let weight_off = u64::from(u32_at(entry, 8).ok_or(TooShort)?);
++        let bias_off = u64::from(u32_at(entry, 12).ok_or(TooShort)?);
++        let weight_bits = entry.get(16).copied().ok_or(TooShort)?;
++        let shift = u32::from(entry.get(17).copied().ok_or(TooShort)?);
++        let flags = u16_at(entry, 18).ok_or(TooShort)?;
++        let clamp_lo = u32_at(entry, 20).ok_or(TooShort)? as i32;
++        let clamp_hi = u32_at(entry, 24).ok_or(TooShort)? as i32;
++
++        if l_in != feeds {
++            return Err(BadChain);
++        }
++        let wide = match weight_bits {
++            8 => false,
++            16 => true,
++            _ => return Err(BadWeightBits),
++        };
++        if shift > MAX_SHIFT {
++            return Err(BadShift);
++        }
++        if flags & !LAYER_CLAMP != 0 || u32_at(entry, 28) != Some(0) {
++            return Err(BadFlags);
++        }
++        let clamp = if flags & LAYER_CLAMP != 0 {
++            if clamp_lo > clamp_hi {
++                return Err(BadClamp);
++            }
++            Some((clamp_lo, clamp_hi))
++        } else {
++            if clamp_lo != 0 || clamp_hi != 0 {
++                return Err(BadFlags);
++            }
++            None
++        };
++
++        // Both widths are at most 2^16, so none of this can overflow 64 bits.
++        let weights = (l_in as u64).saturating_mul(l_out as u64);
++        let weight_len = weights.saturating_mul(if wide { 2 } else { 1 });
++        let bias_len = (l_out as u64).saturating_mul(4);
++        if weight_off != cursor {
++            return Err(BadOffset);
++        }
++        cursor = cursor.saturating_add(weight_len);
++        if bias_off != cursor {
++            return Err(BadOffset);
++        }
++        cursor = cursor.saturating_add(bias_len);
++        if cursor > data_end {
++            return Err(BadOffset);
++        }
++        counted = counted.saturating_add(weights).saturating_add(l_out as u64);
++
++        // `cursor <= data_end <= MAX_MODEL_BYTES`, so these all fit `usize`.
++        *slot = Layer {
++            in_dim: l_in,
++            out_dim: l_out,
++            weight_off: weight_off as usize,
++            weight_len: weight_len as usize,
++            bias_off: bias_off as usize,
++            bias_len: bias_len as usize,
++            wide,
++            shift,
++            clamp,
++        };
++        if index.saturating_add(1) < n_layers && l_out > hidden {
++            hidden = l_out;
++        }
++        feeds = l_out;
++    }
++
++    if feeds != out_dim {
++        return Err(BadChain);
++    }
++    if cursor != data_end {
++        return Err(BadOffset);
++    }
++    if counted != u64::from(params) {
++        return Err(BadParamCount);
++    }
++
++    let body = bytes.get(..data_end as usize).ok_or(TooShort)?;
++    let checksum = u32_at(bytes, data_end as usize).ok_or(TooShort)?;
++    if crc32(body, pause) != checksum {
++        return Err(BadChecksum);
++    }
++
++    Ok(Parsed {
++        layers,
++        n_layers,
++        in_dim,
++        out_dim,
++        params,
++        checksum,
++        hidden,
++    })
++}
++
++// Evaluated when the engine is built, never when it runs: an overflow or a
++// bad index here would stop the build.
++#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
++const fn crc_table() -> [u32; 256] {
++    let mut table = [0u32; 256];
++    let mut n = 0;
++    while n < 256 {
++        let mut value = n as u32;
++        let mut bit = 0;
++        while bit < 8 {
++            value = if value & 1 != 0 {
++                (value >> 1) ^ 0xEDB8_8320
++            } else {
++                value >> 1
++            };
++            bit += 1;
++        }
++        table[n] = value;
++        n += 1;
++    }
++    table
++}
++
++static CRC_TABLE: [u32; 256] = crc_table();
++
++/// CRC-32 as used by Ethernet and zlib (reflected, polynomial 0xEDB88320,
++/// initial value and final inversion all ones). `pause` is called between
++/// slices of the input.
++pub fn crc32(bytes: &[u8], pause: &mut impl FnMut()) -> u32 {
++    let mut crc = !0u32;
++    let mut first = true;
++    for slice in bytes.chunks(CRC_SLICE) {
++        if !first {
++            pause();
++        }
++        first = false;
++        for &byte in slice {
++            let index = ((crc ^ u32::from(byte)) & 0xFF) as usize;
++            // The index is below 256, so the entry is always there.
++            let entry = CRC_TABLE.get(index).copied().unwrap_or(0);
++            crc = (crc >> 8) ^ entry;
++        }
++    }
++    !crc
++}
+diff --git a/drivers/way/engine/glue.c b/drivers/way/engine/glue.c
+new file mode 100644
+index 000000000..6d9d048e2
+--- /dev/null
++++ b/drivers/way/engine/glue.c
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way small-model engine: the parts kernel Rust has no interface for.
++ *
++ * A reschedule point, the export of the functions that the Rust side
++ * defines, and a check that the Rust and C views of the interface agree.
++ */
++
++#include <linux/build_bug.h>
++#include <linux/export.h>
++#include <linux/kernel.h>
++#include <linux/sched.h>
++#include <linux/thread_info.h>
++#include <linux/way_engine.h>
++
++#include "glue.h"
++
++/* The Rust side declares these layouts by hand; keep both in step. */
++static_assert(sizeof(struct way_engine_load) == 16);
++static_assert(sizeof(struct way_engine_run) == 40);
++static_assert(sizeof(struct way_engine_info) == 32);
++static_assert(sizeof(struct way_engine_result) == 16);
++
++/*
++ * The reschedule point between two slices of an inference.
++ *
++ * cond_resched() does nothing in the lazy and full preemption models. In
++ * the lazy model the wake-up of an ordinary task only sets the lazy bit:
++ * kernel code keeps running until the next tick or until it returns to user
++ * space, and an inference can be long enough for that to show as wake-up
++ * lateness. So the engine looks at both bits itself and gets out of the way.
++ */
++void way_engine_relax(void)
++{
++	might_sleep();
++	if (need_resched() || test_thread_flag(TIF_NEED_RESCHED_LAZY))
++		schedule();
++}
++
++/* Defined in way_engine_main.rs; declared in <linux/way_engine.h>. */
++EXPORT_SYMBOL_GPL(way_engine_query_file);
++EXPORT_SYMBOL_GPL(way_engine_run_file);
+diff --git a/drivers/way/engine/glue.h b/drivers/way/engine/glue.h
+new file mode 100644
+index 000000000..799fd7c20
+--- /dev/null
++++ b/drivers/way/engine/glue.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _WAY_ENGINE_GLUE_H
++#define _WAY_ENGINE_GLUE_H
++
++void way_engine_relax(void);
++
++#endif /* _WAY_ENGINE_GLUE_H */
+diff --git a/drivers/way/engine/infer.rs b/drivers/way/engine/infer.rs
+new file mode 100644
+index 000000000..c1636b58c
+--- /dev/null
++++ b/drivers/way/engine/infer.rs
+@@ -0,0 +1,320 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! Inference for the Way small-model engine: dense layers on integers.
++//!
++//! Pure logic: `core` only, no allocation, and nothing here can panic. The
++//! same file is compiled into the kernel module and into the host tests.
++//!
++//! One layer computes, for each output `j`:
++//!
++//! ```text
++//! acc    = sum over i of weight[j][i] * input[i]      64-bit, exact
++//! acc    = acc + bias[j]                              saturating
++//! value  = round(acc / 2^shift)                       halves go up
++//! value  = clamp(value, lo, hi)                       if the layer has a clamp
++//! ```
++//!
++//! A hidden layer then narrows `value` to 32 bits with saturation. The last
++//! layer keeps all 64 bits, so a linear scorer compares exact dot products.
++//! The sum cannot wrap: a row has at most 2^16 products of a 16-bit weight
++//! and a 32-bit activation, which stays below 2^62.
++//!
++//! The work is counted in multiply-accumulates. After every slice of them the
++//! [`Pacer`] calls a hook, which is where the kernel lets the scheduler in.
++
++#![deny(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
++
++use super::fixed;
++use super::format::{Layer, Model};
++use core::ops::Deref;
++
++/// Most input rows one call may score.
++pub const MAX_ROWS: usize = 256;
++
++/// Why an inference did not finish.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RunError {
++    /// The input is not a whole number of rows of the model's input width,
++    /// or has no rows, or too many.
++    BadInput,
++    /// The output buffer is not `rows * out_dim` long.
++    BadOutput,
++    /// A scratch buffer is shorter than the model's widest hidden vector.
++    BadScratch,
++    /// The pause hook asked to stop.
++    Stopped,
++    /// The model and its bytes disagree. Validation rules this out; it is
++    /// reported instead of trusted.
++    Corrupt,
++}
++
++/// Counts multiply-accumulates and calls a hook between slices.
++pub struct Pacer<F> {
++    slice: usize,
++    left: usize,
++    pauses: u32,
++    hook: F,
++}
++
++impl<F: FnMut() -> bool> Pacer<F> {
++    /// `slice` is the number of multiply-accumulates between two calls of
++    /// `hook`; zero means the hook is never called. The hook returns `false`
++    /// to stop the inference.
++    pub fn new(slice: usize, hook: F) -> Self {
++        let slice = if slice == 0 { usize::MAX } else { slice };
++        Pacer {
++            slice,
++            left: slice,
++            pauses: 0,
++            hook,
++        }
++    }
++
++    /// How often the hook has been called.
++    pub fn pauses(&self) -> u32 {
++        self.pauses
++    }
++
++    /// Grants up to `want` multiply-accumulates of the current slice, pausing
++    /// first if the slice is used up.
++    fn grant(&mut self, want: usize) -> Result<usize, RunError> {
++        if self.left == 0 {
++            self.pauses = self.pauses.saturating_add(1);
++            if !(self.hook)() {
++                return Err(RunError::Stopped);
++            }
++            self.left = self.slice;
++        }
++        let granted = if want < self.left { want } else { self.left };
++        self.left = self.left.saturating_sub(granted);
++        Ok(granted)
++    }
++}
++
++/// The largest output of a run and where it is.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Best {
++    /// Position in the row-major output: `row * out_dim + column`.
++    pub index: u32,
++    /// The output at that position.
++    pub value: i64,
++}
++
++/// Finds the largest output across rows. The first of equal values wins.
++#[derive(Default)]
++pub struct BestTracker {
++    best: Option<Best>,
++    next: u32,
++}
++
++impl BestTracker {
++    /// A tracker that has seen nothing.
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// Takes the outputs of the next row.
++    pub fn feed(&mut self, outputs: &[i64]) {
++        for &value in outputs {
++            let better = match self.best {
++                Some(best) => value > best.value,
++                None => true,
++            };
++            if better {
++                self.best = Some(Best {
++                    index: self.next,
++                    value,
++                });
++            }
++            self.next = self.next.saturating_add(1);
++        }
++    }
++
++    /// The winner, or `None` if nothing was fed.
++    pub fn best(&self) -> Option<Best> {
++        self.best
++    }
++}
++
++/// What a layer writes: 32-bit activations, or the 64-bit final outputs.
++trait Cell {
++    fn store(value: i64) -> Self;
++}
++
++impl Cell for i32 {
++    #[inline]
++    fn store(value: i64) -> i32 {
++        fixed::narrow(value)
++    }
++}
++
++impl Cell for i64 {
++    #[inline]
++    fn store(value: i64) -> i64 {
++        value
++    }
++}
++
++// The wrapping operations below cannot wrap: see the bound in the file comment.
++
++#[inline]
++fn dot8(weights: &[u8], input: &[i32]) -> i64 {
++    let mut acc = 0i64;
++    for (&weight, &x) in weights.iter().zip(input) {
++        acc = acc.wrapping_add(i64::from(weight as i8).wrapping_mul(i64::from(x)));
++    }
++    acc
++}
++
++#[inline]
++fn dot16(weights: &[u8], input: &[i32]) -> i64 {
++    let (pairs, _) = weights.as_chunks::<2>();
++    let mut acc = 0i64;
++    for (&pair, &x) in pairs.iter().zip(input) {
++        acc = acc.wrapping_add(i64::from(i16::from_le_bytes(pair)).wrapping_mul(i64::from(x)));
++    }
++    acc
++}
++
++fn dense<T: Cell, F: FnMut() -> bool>(
++    layer: &Layer,
++    weights: &[u8],
++    biases: &[u8],
++    input: &[i32],
++    output: &mut [T],
++    pacer: &mut Pacer<F>,
++) -> Result<(), RunError> {
++    let weight_bytes: usize = if layer.wide() { 2 } else { 1 };
++    let row_bytes = layer
++        .in_dim()
++        .checked_mul(weight_bytes)
++        .ok_or(RunError::Corrupt)?;
++    let (bias_cells, bias_rest) = biases.as_chunks::<4>();
++    if row_bytes == 0
++        || input.len() != layer.in_dim()
++        || output.len() != layer.out_dim()
++        || bias_cells.len() != layer.out_dim()
++        || !bias_rest.is_empty()
++        || row_bytes.checked_mul(layer.out_dim()) != Some(weights.len())
++    {
++        return Err(RunError::Corrupt);
++    }
++
++    let rows = weights.chunks_exact(row_bytes);
++    for ((cell, row), &bias) in output.iter_mut().zip(rows).zip(bias_cells) {
++        let mut acc = 0i64;
++        let mut row_left = row;
++        let mut input_left = input;
++        while !input_left.is_empty() {
++            let count = pacer.grant(input_left.len())?;
++            let (x, x_rest) = input_left
++                .split_at_checked(count)
++                .ok_or(RunError::Corrupt)?;
++            let (w, w_rest) = count
++                .checked_mul(weight_bytes)
++                .and_then(|bytes| row_left.split_at_checked(bytes))
++                .ok_or(RunError::Corrupt)?;
++            let part = if layer.wide() {
++                dot16(w, x)
++            } else {
++                dot8(w, x)
++            };
++            acc = acc.wrapping_add(part);
++            input_left = x_rest;
++            row_left = w_rest;
++        }
++        let biased = acc.saturating_add(i64::from(i32::from_le_bytes(bias)));
++        let mut value = fixed::shift_round(biased, layer.shift());
++        if let Some((lo, hi)) = layer.clamp() {
++            value = fixed::clamp(value, i64::from(lo), i64::from(hi));
++        }
++        *cell = T::store(value);
++    }
++    Ok(())
++}
++
++/// Runs the model on one input row.
++///
++/// `input` holds `in_dim` values and `output` receives `out_dim` values.
++/// `scratch_a` and `scratch_b` each need [`Model::hidden_width`] elements;
++/// their contents on entry do not matter.
++pub fn run_row<B: Deref<Target = [u8]>, F: FnMut() -> bool>(
++    model: &Model<B>,
++    input: &[i32],
++    scratch_a: &mut [i32],
++    scratch_b: &mut [i32],
++    output: &mut [i64],
++    pacer: &mut Pacer<F>,
++) -> Result<(), RunError> {
++    if input.len() != model.in_dim() {
++        return Err(RunError::BadInput);
++    }
++    if output.len() != model.out_dim() {
++        return Err(RunError::BadOutput);
++    }
++    let hidden = model.hidden_width();
++    if scratch_a.len() < hidden || scratch_b.len() < hidden {
++        return Err(RunError::BadScratch);
++    }
++
++    let layers = model.layers();
++    let last = layers.len().checked_sub(1).ok_or(RunError::Corrupt)?;
++    let mut current = scratch_a;
++    let mut next = scratch_b;
++    for (index, layer) in layers.iter().enumerate() {
++        let weights = model.weights(layer).ok_or(RunError::Corrupt)?;
++        let biases = model.biases(layer).ok_or(RunError::Corrupt)?;
++        let from: &[i32] = if index == 0 {
++            input
++        } else {
++            current.get(..layer.in_dim()).ok_or(RunError::Corrupt)?
++        };
++        if index == last {
++            dense(layer, weights, biases, from, output, pacer)?;
++        } else {
++            let to = next.get_mut(..layer.out_dim()).ok_or(RunError::Corrupt)?;
++            dense(layer, weights, biases, from, to, pacer)?;
++            core::mem::swap(&mut current, &mut next);
++        }
++    }
++    Ok(())
++}
++
++/// Runs the model on every row of `inputs` and returns the largest output.
++///
++/// `inputs` is `rows * in_dim` values, row after row; `outputs` receives
++/// `rows * out_dim` values in the same order. With one row the winner's index
++/// is the class a classifier chose; with a one-output model it is the row a
++/// scorer chose.
++pub fn run_rows<B: Deref<Target = [u8]>, F: FnMut() -> bool>(
++    model: &Model<B>,
++    inputs: &[i32],
++    scratch_a: &mut [i32],
++    scratch_b: &mut [i32],
++    outputs: &mut [i64],
++    pacer: &mut Pacer<F>,
++) -> Result<Best, RunError> {
++    let in_dim = model.in_dim();
++    let out_dim = model.out_dim();
++    if in_dim == 0 || out_dim == 0 {
++        return Err(RunError::Corrupt);
++    }
++    let (rows_in, rest_in) = (
++        inputs.chunks_exact(in_dim),
++        inputs.len().checked_rem(in_dim),
++    );
++    let rows = rows_in.len();
++    if rows == 0 || rows > MAX_ROWS || rest_in != Some(0) {
++        return Err(RunError::BadInput);
++    }
++    if rows.checked_mul(out_dim) != Some(outputs.len()) {
++        return Err(RunError::BadOutput);
++    }
++
++    let mut tracker = BestTracker::new();
++    for (input, output) in rows_in.zip(outputs.chunks_exact_mut(out_dim)) {
++        run_row(model, input, scratch_a, scratch_b, output, pacer)?;
++        tracker.feed(output);
++    }
++    tracker.best().ok_or(RunError::BadInput)
++}
+diff --git a/drivers/way/engine/way_engine_main.rs b/drivers/way/engine/way_engine_main.rs
+new file mode 100644
+index 000000000..cd79fc688
+--- /dev/null
++++ b/drivers/way/engine/way_engine_main.rs
+@@ -0,0 +1,484 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! Way small-model engine: the kernel front end.
++//!
++//! `/dev/way-engine` loads, runs, describes and unloads one model per open
++//! file, and `way_engine_run_file()` lets other kernel code run the model of
++//! a file it was handed. The arithmetic and the model format are in
++//! `fixed.rs`, `format.rs` and `infer.rs`; those use nothing from the kernel,
++//! so the host tests compile them exactly as they are here.
++//!
++//! An inference never allocates: the buffers it needs are made when the model
++//! is loaded. It runs in process context, in slices of a bounded number of
++//! multiply-accumulates, with a reschedule point between slices.
++
++use kernel::{
++    bindings,
++    ffi::c_int,
++    fs::File,
++    ioctl::{_IO, _IOC_SIZE, _IOR, _IOW, _IOWR},
++    miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
++    new_mutex,
++    prelude::*,
++    sync::{
++        atomic::{Atomic, Relaxed},
++        Mutex,
++    },
++    transmute::{AsBytes, FromBytes},
++    types::ForeignOwnable,
++    uaccess::{UserPtr, UserSlice},
++};
++
++// Public so that their items count as reachable; the modules are private to
++// the kernel module all the same, since nothing links against its Rust API.
++pub mod fixed;
++pub mod format;
++pub mod infer;
++
++use format::{FormatError, Model, MAX_MODEL_BYTES};
++use infer::{BestTracker, Pacer, RunError, MAX_ROWS};
++
++module! {
++    type: WayEngineModule,
++    name: "way_engine",
++    authors: ["The waylinux authors"],
++    description: "Way small-model engine: integer-only inference in the kernel",
++    license: "GPL",
++    params: {
++        slice: u32 {
++            default: 4096,
++            description: "Multiply-accumulates between two reschedule points (0: no reschedule points)",
++        },
++    },
++}
++
++const IOC_MAGIC: u32 = 0xBE;
++const WAY_ENGINE_LOAD: u32 = _IOW::<LoadArgs>(IOC_MAGIC, 1);
++const WAY_ENGINE_RUN: u32 = _IOWR::<RunArgs>(IOC_MAGIC, 2);
++const WAY_ENGINE_QUERY: u32 = _IOR::<Info>(IOC_MAGIC, 3);
++const WAY_ENGINE_UNLOAD: u32 = _IO(IOC_MAGIC, 4);
++
++/// `struct way_engine_load` of `include/uapi/linux/way_engine.h`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct LoadArgs {
++    data: u64,
++    len: u32,
++    flags: u32,
++}
++
++/// `struct way_engine_run`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct RunArgs {
++    input: u64,
++    output: u64,
++    rows: u32,
++    flags: u32,
++    best_value: i64,
++    best_index: u32,
++    pauses: u32,
++}
++
++/// `struct way_engine_info`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct Info {
++    format: u32,
++    layers: u32,
++    in_dim: u32,
++    out_dim: u32,
++    params: u32,
++    bytes: u32,
++    checksum: u32,
++    slice: u32,
++}
++
++/// `struct way_engine_result` of `include/linux/way_engine.h`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++pub struct RunResult {
++    best_value: i64,
++    best_index: u32,
++    pauses: u32,
++}
++
++// The C side checks the same sizes in glue.c.
++const _: () = assert!(size_of::<LoadArgs>() == 16);
++const _: () = assert!(size_of::<RunArgs>() == 40);
++const _: () = assert!(size_of::<Info>() == 32);
++const _: () = assert!(size_of::<RunResult>() == 16);
++
++// SAFETY: Only integers, no padding: every bit pattern is a valid value.
++unsafe impl FromBytes for LoadArgs {}
++// SAFETY: Only integers, no padding: every bit pattern is a valid value.
++unsafe impl FromBytes for RunArgs {}
++// SAFETY: Only integers, no padding: no uninitialised byte can leak.
++unsafe impl AsBytes for RunArgs {}
++// SAFETY: Only integers, no padding: no uninitialised byte can leak.
++unsafe impl AsBytes for Info {}
++
++extern "C" {
++    /// The reschedule point in `glue.c`.
++    fn way_engine_relax();
++}
++
++/// Lets the scheduler in. Must be called where sleeping is allowed.
++fn relax() {
++    // SAFETY: Every caller is in process context and holds nothing but a
++    // mutex, so the function may schedule.
++    unsafe { way_engine_relax() }
++}
++
++fn slice_setting() -> u32 {
++    module_parameters::slice.value()
++}
++
++fn format_errno(error: FormatError) -> Error {
++    match error {
++        FormatError::TooLong => E2BIG,
++        FormatError::BadChecksum => EBADMSG,
++        _ => EINVAL,
++    }
++}
++
++fn run_errno(error: RunError) -> Error {
++    match error {
++        RunError::Stopped => EINTR,
++        // Validation rules this out; say so loudly without taking the system down.
++        RunError::Corrupt => EIO,
++        RunError::BadInput | RunError::BadOutput | RunError::BadScratch => EINVAL,
++    }
++}
++
++/// The file operations of `/dev/way-engine`, learnt at the first open, so
++/// that `engine_of()` can tell an engine file from any other.
++static ENGINE_FOPS: Atomic<*mut bindings::file_operations> = Atomic::new(core::ptr::null_mut());
++
++/// A loaded model and the buffers an inference on it needs.
++struct Loaded {
++    model: Model<KVVec<u8>>,
++    scratch_a: KVVec<i32>,
++    scratch_b: KVVec<i32>,
++    row_in: KVVec<i32>,
++    row_out: KVVec<i64>,
++    /// One row as bytes, on its way from or to user space.
++    staging: KVVec<u8>,
++}
++
++impl Loaded {
++    fn new(bytes: KVVec<u8>) -> Result<Self> {
++        let model = Model::new(bytes, &mut || relax()).map_err(format_errno)?;
++        let hidden = model.hidden_width();
++        let in_dim = model.in_dim();
++        let out_dim = model.out_dim();
++        // Widths are at most 2^16, so neither product can overflow.
++        let staging = core::cmp::max(in_dim.saturating_mul(4), out_dim.saturating_mul(8));
++        Ok(Loaded {
++            scratch_a: KVVec::from_elem(0, hidden, GFP_KERNEL)?,
++            scratch_b: KVVec::from_elem(0, hidden, GFP_KERNEL)?,
++            row_in: KVVec::from_elem(0, in_dim, GFP_KERNEL)?,
++            row_out: KVVec::from_elem(0, out_dim, GFP_KERNEL)?,
++            staging: KVVec::from_elem(0, staging, GFP_KERNEL)?,
++            model,
++        })
++    }
++
++    fn info(&self) -> Info {
++        let model = &self.model;
++        // None of these can exceed 32 bits: the file is at most 16 MiB.
++        Info {
++            format: u32::from(format::VERSION),
++            layers: model.layers().len() as u32,
++            in_dim: model.in_dim() as u32,
++            out_dim: model.out_dim() as u32,
++            params: model.params(),
++            bytes: model.byte_len() as u32,
++            checksum: model.checksum(),
++            slice: slice_setting(),
++        }
++    }
++}
++
++/// The state of one open `/dev/way-engine`.
++#[pin_data]
++struct EngineFile {
++    /// The file's model. Held for the whole of an inference, which makes
++    /// calls on one file take turns and keeps the model from being unloaded
++    /// under a run.
++    #[pin]
++    slot: Mutex<Option<Loaded>>,
++}
++
++impl EngineFile {
++    fn load(&self, arg: UserPtr, size: usize) -> Result<isize> {
++        let args: LoadArgs = UserSlice::new(arg, size).reader().read()?;
++        if args.flags != 0 {
++            return Err(EINVAL);
++        }
++        let len = args.len as usize;
++        if len > MAX_MODEL_BYTES {
++            return Err(E2BIG);
++        }
++        if self.slot.lock().is_some() {
++            return Err(EBUSY);
++        }
++        // Copy first, then validate the copy: user space cannot change the
++        // bytes between the check and the use.
++        let mut bytes = KVVec::new();
++        UserSlice::new(UserPtr::from_addr(args.data as usize), len)
++            .read_all(&mut bytes, GFP_KERNEL)?;
++        let loaded = Loaded::new(bytes)?;
++
++        let mut slot = self.slot.lock();
++        if slot.is_some() {
++            return Err(EBUSY);
++        }
++        *slot = Some(loaded);
++        Ok(0)
++    }
++
++    fn unload(&self) -> Result<isize> {
++        // Drop the model after the lock is released.
++        let old = self.slot.lock().take();
++        match old {
++            Some(_) => Ok(0),
++            None => Err(ENODATA),
++        }
++    }
++
++    fn query(&self, arg: UserPtr, size: usize) -> Result<isize> {
++        let info = self.slot.lock().as_ref().ok_or(ENODATA)?.info();
++        UserSlice::new(arg, size).writer().write(&info)?;
++        Ok(0)
++    }
++
++    fn run(&self, arg: UserPtr, size: usize) -> Result<isize> {
++        let (mut reader, mut writer) = UserSlice::new(arg, size).reader_writer();
++        let mut args: RunArgs = reader.read()?;
++        let rows = args.rows as usize;
++        if args.flags != 0 || rows == 0 || rows > MAX_ROWS {
++            return Err(EINVAL);
++        }
++
++        let mut slot = self.slot.lock();
++        let Loaded {
++            model,
++            scratch_a,
++            scratch_b,
++            row_in,
++            row_out,
++            staging,
++        } = Option::as_mut(&mut slot).ok_or(ENODATA)?;
++
++        // At most 256 rows of at most 2^16 values of 8 bytes: no overflow.
++        let in_bytes = model.in_dim().saturating_mul(4);
++        let out_bytes = model.out_dim().saturating_mul(8);
++        let mut input = UserSlice::new(
++            UserPtr::from_addr(args.input as usize),
++            rows.saturating_mul(in_bytes),
++        )
++        .reader();
++        let mut output = if args.output != 0 {
++            Some(
++                UserSlice::new(
++                    UserPtr::from_addr(args.output as usize),
++                    rows.saturating_mul(out_bytes),
++                )
++                .writer(),
++            )
++        } else {
++            None
++        };
++
++        // A caller with a signal waiting gets EINTR at the next slice
++        // boundary instead of finishing a long batch first.
++        let mut pacer = Pacer::new(slice_setting() as usize, || {
++            relax();
++            !kernel::current!().signal_pending()
++        });
++        let mut tracker = BestTracker::new();
++        for _ in 0..rows {
++            let raw = staging.get_mut(..in_bytes).ok_or(EIO)?;
++            input.read_slice(raw)?;
++            for (value, bytes) in row_in.iter_mut().zip(raw.as_chunks::<4>().0) {
++                *value = i32::from_ne_bytes(*bytes);
++            }
++            infer::run_row(model, row_in, scratch_a, scratch_b, row_out, &mut pacer)
++                .map_err(run_errno)?;
++            tracker.feed(row_out);
++            if let Some(output) = output.as_mut() {
++                let raw = staging.get_mut(..out_bytes).ok_or(EIO)?;
++                for (bytes, value) in raw.as_chunks_mut::<8>().0.iter_mut().zip(row_out.iter()) {
++                    *bytes = value.to_ne_bytes();
++                }
++                output.write_slice(raw)?;
++            }
++        }
++
++        let best = tracker.best().ok_or(EIO)?;
++        args.best_value = best.value;
++        args.best_index = best.index;
++        args.pauses = pacer.pauses();
++        writer.write(&args)?;
++        Ok(0)
++    }
++}
++
++#[vtable]
++impl MiscDevice for EngineFile {
++    type Ptr = Pin<KBox<Self>>;
++
++    fn open(_file: &File, misc: &MiscDeviceRegistration<Self>) -> Result<Pin<KBox<Self>>> {
++        // SAFETY: `misc` is a registered misc device, so the pointer is valid.
++        let fops = unsafe { (*misc.as_raw()).fops };
++        ENGINE_FOPS.store(fops.cast_mut(), Relaxed);
++
++        KBox::try_pin_init(
++            try_pin_init!(EngineFile {
++                slot <- new_mutex!(None),
++            }),
++            GFP_KERNEL,
++        )
++    }
++
++    fn ioctl(me: Pin<&EngineFile>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
++        let arg = UserPtr::from_addr(arg);
++        let size = _IOC_SIZE(cmd);
++        match cmd {
++            WAY_ENGINE_LOAD => me.load(arg, size),
++            WAY_ENGINE_RUN => me.run(arg, size),
++            WAY_ENGINE_QUERY => me.query(arg, size),
++            WAY_ENGINE_UNLOAD => me.unload(),
++            _ => Err(ENOTTY),
++        }
++    }
++}
++
++/// The engine state behind `file`, or `EBADF` if `file` is not an open
++/// `/dev/way-engine`.
++///
++/// # Safety
++///
++/// `file` must be null or point to a file that stays open for `'a`.
++unsafe fn engine_of<'a>(file: *mut bindings::file) -> Result<Pin<&'a EngineFile>> {
++    if file.is_null() {
++        return Err(EINVAL);
++    }
++    let ours = ENGINE_FOPS.load(Relaxed);
++    // SAFETY: The caller keeps `file` valid.
++    let (fops, private) = unsafe { ((*file).f_op, (*file).private_data) };
++    if ours.is_null() || fops != ours.cast_const() {
++        return Err(EBADF);
++    }
++    // SAFETY: The file operations are this module's, so `private_data` is
++    // what `open` stored and stays alive until the file is released, which
++    // the caller's reference prevents for `'a`.
++    Ok(unsafe { <Pin<KBox<EngineFile>> as ForeignOwnable>::borrow(private.cast()) })
++}
++
++/// Describes the model loaded through `file`. See `include/linux/way_engine.h`.
++///
++/// # Safety
++///
++/// `file` must be null or a file the caller holds a reference to, and `info`
++/// must be null or valid for writing.
++#[no_mangle]
++pub unsafe extern "C" fn way_engine_query_file(
++    file: *mut bindings::file,
++    info: *mut Info,
++) -> c_int {
++    let query = || -> Result {
++        if info.is_null() {
++            return Err(EINVAL);
++        }
++        // SAFETY: The caller keeps `file` open for the call.
++        let engine = unsafe { engine_of(file) }?;
++        let found = engine.slot.lock().as_ref().ok_or(ENODATA)?.info();
++        // SAFETY: `info` is not null, so the caller made it valid for writing.
++        unsafe { info.write(found) };
++        Ok(())
++    };
++    match query() {
++        Ok(()) => 0,
++        Err(error) => error.to_errno(),
++    }
++}
++
++/// Runs the model loaded through `file`. See `include/linux/way_engine.h`.
++///
++/// # Safety
++///
++/// `file` must be null or a file the caller holds a reference to; `input`
++/// must be valid for reading `input_len` values, `output` for writing
++/// `output_len` values and `result` for writing, unless they are null.
++#[no_mangle]
++pub unsafe extern "C" fn way_engine_run_file(
++    file: *mut bindings::file,
++    input: *const i32,
++    input_len: usize,
++    rows: u32,
++    output: *mut i64,
++    output_len: usize,
++    result: *mut RunResult,
++) -> c_int {
++    let run = || -> Result {
++        if input.is_null() || output.is_null() || result.is_null() {
++            return Err(EINVAL);
++        }
++        // SAFETY: The caller keeps `file` open for the call.
++        let engine = unsafe { engine_of(file) }?;
++        // SAFETY: Not null, so valid for `input_len` values by the contract.
++        let input = unsafe { core::slice::from_raw_parts(input, input_len) };
++        // SAFETY: Not null, so valid for `output_len` values by the contract.
++        let output = unsafe { core::slice::from_raw_parts_mut(output, output_len) };
++
++        let mut slot = engine.slot.lock();
++        let loaded = Option::as_mut(&mut slot).ok_or(ENODATA)?;
++        if (rows as usize).checked_mul(loaded.model.in_dim()) != Some(input_len) {
++            return Err(EINVAL);
++        }
++        let mut pacer = Pacer::new(slice_setting() as usize, || {
++            relax();
++            true
++        });
++        let best = infer::run_rows(
++            &loaded.model,
++            input,
++            &mut loaded.scratch_a,
++            &mut loaded.scratch_b,
++            output,
++            &mut pacer,
++        )
++        .map_err(run_errno)?;
++        let found = RunResult {
++            best_value: best.value,
++            best_index: best.index,
++            pauses: pacer.pauses(),
++        };
++        // SAFETY: Not null, so valid for writing by the contract.
++        unsafe { result.write(found) };
++        Ok(())
++    };
++    match run() {
++        Ok(()) => 0,
++        Err(error) => error.to_errno(),
++    }
++}
++
++#[pin_data]
++struct WayEngineModule {
++    #[pin]
++    _miscdev: MiscDeviceRegistration<EngineFile>,
++}
++
++impl kernel::InPlaceModule for WayEngineModule {
++    fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
++        let options = MiscDeviceOptions {
++            name: c"way-engine",
++        };
++        try_pin_init!(Self {
++            _miscdev <- MiscDeviceRegistration::register(options),
++        })
++    }
++}
+diff --git a/drivers/way/engine/way_engine_test.c b/drivers/way/engine/way_engine_test.c
+new file mode 100644
+index 000000000..51ee5a31c
+--- /dev/null
++++ b/drivers/way/engine/way_engine_test.c
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Test module for the in-kernel interface of the Way small-model engine.
++ *
++ * /dev/way-engine-test takes a file descriptor and runs that file's model
++ * through way_engine_run_file(), the way the decision core will call the
++ * engine. It passes the caller's lengths through unchecked, so the guest
++ * tests can also see what the engine does with wrong ones. Built only by
++ * test configurations.
++ */
++
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/way_engine.h>
++
++#include "way_engine_test.h"
++
++static long test_query(void __user *uarg)
++{
++	struct way_engine_test_query arg;
++	int ret;
++
++	if (copy_from_user(&arg, uarg, sizeof(arg)))
++		return -EFAULT;
++	if (arg.reserved)
++		return -EINVAL;
++
++	CLASS(fd, f)(arg.fd);
++	if (fd_empty(f))
++		return -EBADF;
++
++	ret = way_engine_query_file(fd_file(f), &arg.info);
++	if (ret)
++		return ret;
++	return copy_to_user(uarg, &arg, sizeof(arg)) ? -EFAULT : 0;
++}
++
++static long test_run(void __user *uarg)
++{
++	struct way_engine_test_run arg;
++	struct way_engine_result result = {};
++	s32 *input;
++	s64 *output;
++	long ret;
++
++	if (copy_from_user(&arg, uarg, sizeof(arg)))
++		return -EFAULT;
++	if (arg.input_len > WAY_ENGINE_TEST_MAX_VALUES ||
++	    arg.output_len > WAY_ENGINE_TEST_MAX_VALUES)
++		return -E2BIG;
++
++	CLASS(fd, f)(arg.fd);
++	if (fd_empty(f))
++		return -EBADF;
++
++	/* One spare element each, so a length of zero is still a buffer. */
++	input = kvcalloc(arg.input_len + 1, sizeof(*input), GFP_KERNEL);
++	output = kvcalloc(arg.output_len + 1, sizeof(*output), GFP_KERNEL);
++	if (!input || !output) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	if (copy_from_user(input, u64_to_user_ptr(arg.input),
++			   array_size(arg.input_len, sizeof(*input)))) {
++		ret = -EFAULT;
++		goto out;
++	}
++
++	ret = way_engine_run_file(fd_file(f), input, arg.input_len, arg.rows,
++				  output, arg.output_len, &result);
++	if (ret)
++		goto out;
++
++	if (copy_to_user(u64_to_user_ptr(arg.output), output,
++			 array_size(arg.output_len, sizeof(*output)))) {
++		ret = -EFAULT;
++		goto out;
++	}
++	arg.best_value = result.best_value;
++	arg.best_index = result.best_index;
++	arg.pauses = result.pauses;
++	if (copy_to_user(uarg, &arg, sizeof(arg)))
++		ret = -EFAULT;
++out:
++	kvfree(input);
++	kvfree(output);
++	return ret;
++}
++
++static long test_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	void __user *uarg = (void __user *)arg;
++
++	switch (cmd) {
++	case WAY_ENGINE_TEST_RUN:
++		return test_run(uarg);
++	case WAY_ENGINE_TEST_QUERY:
++		return test_query(uarg);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations test_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = test_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++};
++
++static struct miscdevice test_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "way-engine-test",
++	.fops = &test_fops,
++};
++module_misc_device(test_device);
++
++MODULE_DESCRIPTION("Test module for the Way small-model engine");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/way/engine/way_engine_test.h b/drivers/way/engine/way_engine_test.h
+new file mode 100644
+index 000000000..31f3ea1ac
+--- /dev/null
++++ b/drivers/way/engine/way_engine_test.h
+@@ -0,0 +1,57 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * Interface of the way_engine_test module, /dev/way-engine-test. Shared with
++ * the guest test program; not part of the engine's interface.
++ */
++#ifndef _WAY_ENGINE_TEST_H
++#define _WAY_ENGINE_TEST_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++#include <linux/way_engine.h>
++
++/**
++ * struct way_engine_test_run - run a model through the in-kernel interface
++ * @fd: any file descriptor; the test passes an open /dev/way-engine
++ * @rows: passed to way_engine_run_file() as is
++ * @input: user address of @input_len values of type __s32
++ * @output: user address for @output_len values of type __s64
++ * @input_len: passed to way_engine_run_file() as is
++ * @output_len: passed to way_engine_run_file() as is
++ * @best_value: (out) from struct way_engine_result
++ * @best_index: (out) from struct way_engine_result
++ * @pauses: (out) from struct way_engine_result
++ */
++struct way_engine_test_run {
++	__s32 fd;
++	__u32 rows;
++	__aligned_u64 input;
++	__aligned_u64 output;
++	__u32 input_len;
++	__u32 output_len;
++	__s64 best_value;
++	__u32 best_index;
++	__u32 pauses;
++};
++
++/**
++ * struct way_engine_test_query - describe a model through the in-kernel interface
++ * @fd: any file descriptor
++ * @reserved: must be zero
++ * @info: (out) what way_engine_query_file() returned
++ */
++struct way_engine_test_query {
++	__s32 fd;
++	__u32 reserved;
++	struct way_engine_info info;
++};
++
++#define WAY_ENGINE_TEST_RUN \
++	_IOWR(WAY_ENGINE_IOC_MAGIC, 0x40, struct way_engine_test_run)
++#define WAY_ENGINE_TEST_QUERY \
++	_IOWR(WAY_ENGINE_IOC_MAGIC, 0x41, struct way_engine_test_query)
++
++/* Most values the test module copies in or out for one call. */
++#define WAY_ENGINE_TEST_MAX_VALUES	(1u << 22)
++
++#endif /* _WAY_ENGINE_TEST_H */
+diff --git a/include/linux/way_engine.h b/include/linux/way_engine.h
+new file mode 100644
+index 000000000..a40cfcec4
+--- /dev/null
++++ b/include/linux/way_engine.h
+@@ -0,0 +1,62 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * In-kernel interface of the Way small-model engine.
++ *
++ * A model is loaded by user space through /dev/way-engine and belongs to
++ * that open file. Kernel code that was handed such a file runs its model
++ * with the functions below. The caller holds a reference to the file for
++ * the duration of the call. Both functions may sleep: process context only.
++ */
++#ifndef _LINUX_WAY_ENGINE_H
++#define _LINUX_WAY_ENGINE_H
++
++#include <linux/types.h>
++#include <uapi/linux/way_engine.h>
++
++struct file;
++
++/**
++ * struct way_engine_result - the winner of a run
++ * @best_value: the largest output
++ * @best_index: its position, row * out_dim + column; the first of equal
++ *              outputs wins
++ * @pauses: reschedule points the run passed
++ */
++struct way_engine_result {
++	s64 best_value;
++	u32 best_index;
++	u32 pauses;
++};
++
++/**
++ * way_engine_query_file() - describe the model loaded through a file
++ * @file: an open /dev/way-engine
++ * @info: receives the description
++ *
++ * Return: 0, -EBADF if @file is not an engine file, -ENODATA if it has no
++ * model, -EINVAL for a NULL argument.
++ */
++int way_engine_query_file(struct file *file, struct way_engine_info *info);
++
++/**
++ * way_engine_run_file() - run the model loaded through a file
++ * @file: an open /dev/way-engine
++ * @input: @rows input rows of in_dim values each, row after row
++ * @input_len: number of values at @input; must be @rows * in_dim
++ * @rows: number of rows, 1..WAY_ENGINE_MAX_ROWS
++ * @output: receives @rows * out_dim values
++ * @output_len: number of values @output has room for; must be
++ *              @rows * out_dim
++ * @result: receives the largest output and where it is
++ *
++ * Runs in bounded slices with a reschedule point between them. Calls on one
++ * file are serialised; the model cannot be unloaded while a call runs.
++ *
++ * Return: 0, -EBADF if @file is not an engine file, -ENODATA if it has no
++ * model, -EINVAL if a length or @rows does not fit the model.
++ */
++int way_engine_run_file(struct file *file, const s32 *input, size_t input_len,
++			u32 rows, s64 *output, size_t output_len,
++			struct way_engine_result *result);
++
++#endif /* _LINUX_WAY_ENGINE_H */
+diff --git a/include/uapi/linux/way_engine.h b/include/uapi/linux/way_engine.h
+new file mode 100644
+index 000000000..7303dd43a
+--- /dev/null
++++ b/include/uapi/linux/way_engine.h
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * User interface of the Way small-model engine, /dev/way-engine.
++ *
++ * A model belongs to the open file it was loaded through and is freed when
++ * that file is closed or the model is unloaded.
++ */
++#ifndef _UAPI_LINUX_WAY_ENGINE_H
++#define _UAPI_LINUX_WAY_ENGINE_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++/* Most input rows one WAY_ENGINE_RUN may score. */
++#define WAY_ENGINE_MAX_ROWS	256
++/* Largest model file accepted, in bytes. */
++#define WAY_ENGINE_MAX_BYTES	(16u << 20)
++
++/**
++ * struct way_engine_load - argument of WAY_ENGINE_LOAD
++ * @data: user address of the model file
++ * @len: its length in bytes
++ * @flags: must be zero
++ */
++struct way_engine_load {
++	__aligned_u64 data;
++	__u32 len;
++	__u32 flags;
++};
++
++/**
++ * struct way_engine_run - argument of WAY_ENGINE_RUN
++ * @input: user address of @rows * in_dim values of type __s32, row after row
++ * @output: user address for @rows * out_dim values of type __s64, or zero
++ *          if only the winner is wanted
++ * @rows: number of input rows, 1..WAY_ENGINE_MAX_ROWS
++ * @flags: must be zero
++ * @best_value: (out) the largest output
++ * @best_index: (out) its position, row * out_dim + column; the first of
++ *              equal outputs wins
++ * @pauses: (out) reschedule points the run passed
++ */
++struct way_engine_run {
++	__aligned_u64 input;
++	__aligned_u64 output;
++	__u32 rows;
++	__u32 flags;
++	__s64 best_value;
++	__u32 best_index;
++	__u32 pauses;
++};
++
++/**
++ * struct way_engine_info - result of WAY_ENGINE_QUERY
++ * @format: version of the model file format
++ * @layers: number of layers
++ * @in_dim: width of an input row
++ * @out_dim: width of an output row
++ * @params: number of weights plus number of biases
++ * @bytes: size of the model file
++ * @checksum: the checksum stored in the model file
++ * @slice: multiply-accumulates between two reschedule points; zero if the
++ *         engine was loaded with reschedule points switched off
++ */
++struct way_engine_info {
++	__u32 format;
++	__u32 layers;
++	__u32 in_dim;
++	__u32 out_dim;
++	__u32 params;
++	__u32 bytes;
++	__u32 checksum;
++	__u32 slice;
++};
++
++#define WAY_ENGINE_IOC_MAGIC	0xBE
++
++/* Validate a model file and make it this file's model. EBUSY if one is loaded. */
++#define WAY_ENGINE_LOAD		_IOW(WAY_ENGINE_IOC_MAGIC, 1, struct way_engine_load)
++/* Run the model on one or more input rows. */
++#define WAY_ENGINE_RUN		_IOWR(WAY_ENGINE_IOC_MAGIC, 2, struct way_engine_run)
++/* Describe the loaded model. */
++#define WAY_ENGINE_QUERY	_IOR(WAY_ENGINE_IOC_MAGIC, 3, struct way_engine_info)
++/* Free the loaded model. */
++#define WAY_ENGINE_UNLOAD	_IO(WAY_ENGINE_IOC_MAGIC, 4)
++
++#endif /* _UAPI_LINUX_WAY_ENGINE_H */
+-- 
+2.53.0
+

@@ -1,0 +1,44 @@
+From 69beb7ef52788e34177513a4497750a6fcb5cec7 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 07:57:03 +0000
+Subject: [PATCH 10/17] rust: miscdevice: allow a device to choose its node
+ permissions
+
+The consent device checks current credentials on each ioctl and must be openable by non-root requesters without a privileged setup helper. The existing abstraction only creates mode 0600 nodes. Add one registration entry point, leaving existing callers unchanged.
+
+Validated by the consent kernel build and the 19 LSM guest tests.
+---
+ rust/kernel/miscdevice.rs | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/rust/kernel/miscdevice.rs b/rust/kernel/miscdevice.rs
+index 8d4b719bd..29ede007f 100644
+--- a/rust/kernel/miscdevice.rs
++++ b/rust/kernel/miscdevice.rs
+@@ -81,10 +81,22 @@ unsafe impl<T> Sync for MiscDeviceRegistration<T> {}
+ impl<T: MiscDevice> MiscDeviceRegistration<T> {
+     /// Register a misc device.
+     pub fn register(opts: MiscDeviceOptions) -> impl PinInit<Self, Error> {
++        Self::register_with_mode(opts, 0)
++    }
++
++    /// Register a misc device whose device node is created with the permission bits `mode`.
++    ///
++    /// A `mode` of 0 leaves the choice to the driver core, as [`Self::register`] does: a node
++    /// that only root can open. A device that judges each request by who makes it, and not by
++    /// who could open the node, asks for more here.
++    pub fn register_with_mode(opts: MiscDeviceOptions, mode: u16) -> impl PinInit<Self, Error> {
+         try_pin_init!(Self {
+             inner <- Opaque::try_ffi_init(move |slot: *mut bindings::miscdevice| {
++                let mut raw = opts.into_raw::<T>();
++                raw.mode = mode;
++
+                 // SAFETY: The initializer can write to the provided `slot`.
+-                unsafe { slot.write(opts.into_raw::<T>()) };
++                unsafe { slot.write(raw) };
+ 
+                 // SAFETY: We just wrote the misc device options to the slot. The miscdevice will
+                 // get unregistered before `slot` is deallocated because the memory is pinned and
+-- 
+2.53.0
+

@@ -1,0 +1,44 @@
+From 4971b157b8acee43f92a9b1b79bd06cd6a12d631 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 07:59:37 +0000
+Subject: [PATCH 14/17] way: engine: state the inclusive accumulation bound
+
+The product of the minimum weight and activation is exactly 2^46. At maximum width the sum can reach 2^62; it still fits in i64. Correct the proof comments without changing arithmetic.
+
+Validation: documentation-only correction; the existing host and guest suites passed before this change.
+---
+ drivers/way/engine/format.rs | 4 ++--
+ drivers/way/engine/infer.rs  | 2 +-
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/way/engine/format.rs b/drivers/way/engine/format.rs
+index 28a7a1d64..6546287ed 100644
+--- a/drivers/way/engine/format.rs
++++ b/drivers/way/engine/format.rs
+@@ -67,8 +67,8 @@
+ pub const MAX_LAYERS: usize = 16;
+ /// Largest width of any layer's input or output.
+ ///
+-/// With 16-bit weights and 32-bit activations one product is below 2^46, so a
+-/// row of 2^16 of them stays below 2^62: the 64-bit accumulator cannot wrap.
++/// With 16-bit weights and 32-bit activations one product is at most 2^46 in
++/// magnitude, so a row of 2^16 of them stays within +/-2^62: no 64-bit wrap.
+ pub const MAX_DIM: usize = 65536;
+ /// Largest model file accepted.
+ pub const MAX_MODEL_BYTES: usize = 16 << 20;
+diff --git a/drivers/way/engine/infer.rs b/drivers/way/engine/infer.rs
+index c2f765fa7..38684f7d6 100644
+--- a/drivers/way/engine/infer.rs
++++ b/drivers/way/engine/infer.rs
+@@ -17,7 +17,7 @@
+ //! A hidden layer then narrows `value` to 32 bits with saturation. The last
+ //! layer keeps all 64 bits, so a linear scorer compares exact dot products.
+ //! The sum cannot wrap: a row has at most 2^16 products of a 16-bit weight
+-//! and a 32-bit activation, which stays below 2^62.
++//! and a 32-bit activation, which stays within +/-2^62.
+ //!
+ //! The work is counted in multiply-accumulates. After every slice of them the
+ //! [`Pacer`] calls a hook, which is where the kernel lets the scheduler in.
+-- 
+2.53.0
+

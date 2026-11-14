@@ -1,0 +1,27 @@
+From 8af8eddaba8c82c15946c1dbbeb246164a02f280 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 07:57:25 +0000
+Subject: [PATCH 12/17] way: freeze audit gap work alongside the anchor worker
+
+Use the freezable workqueue for gap records so suspend does not leave it producing records while the anchor worker is frozen.
+
+Built normal and tamper kernels without warnings; flood accounting passes with and without a guest TPM.
+---
+ security/way/audit_limit.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index af71b6403..3c8fdf3c7 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -184,5 +184,6 @@ static DECLARE_DELAYED_WORK(way_audit_gap_work, way_audit_gap_fn);
+ /* Called where work may be queued: see way_audit_kick(). */
+ void way_audit_gap_queue(void)
+ {
+-	schedule_delayed_work(&way_audit_gap_work, WAY_AUDIT_GAP_DELAY);
++	queue_delayed_work(system_freezable_wq, &way_audit_gap_work,
++			   WAY_AUDIT_GAP_DELAY);
+ }
+-- 
+2.53.0
+

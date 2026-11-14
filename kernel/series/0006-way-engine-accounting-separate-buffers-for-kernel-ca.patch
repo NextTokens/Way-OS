@@ -1,0 +1,580 @@
+From 46c88db4ce9d16d2f851102e7c9dfb1ba3b45922 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 05:05:12 +0000
+Subject: [PATCH 06/17] way: engine: accounting, separate buffers for kernel
+ callers, small frames
+
+- A model's bytes and its buffers are allocated with GFP_KERNEL_ACCOUNT, so
+  a memory group's limit covers the models its tasks load.
+- A loaded model is reference-counted and never changes. Runs through the
+  device and runs through way_engine_run_file() each have their own
+  buffers under their own lock, and the file's lock is held only to look
+  at or swap the reference. A caller in the kernel therefore never waits
+  for user space, whose copies from and to user memory take as long as
+  user space makes them; unloading does not wait for a run either.
+- way_engine_run_file() checks both lengths against the model before it
+  forms a slice from them.
+- The validated model no longer carries a copy of the layer table: a layer
+  is decoded from the validated bytes, with the same checks, when it is
+  asked for. The largest stack frame of the module falls from 2280 to 520
+  bytes.
+
+Tested: builds without warnings; host tests pass (35 tests, clippy clean);
+sh tests/way-engine/run.sh test -> run-vm: PASS on this branch, which now
+includes the Way security module (21 models, 2108 cases, 0 mismatches,
+with the default slice, without reschedule points and with one after each
+multiply-accumulate; 47 malformed files refused; five in-kernel runs
+finish beside a 256-row device run).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/way/engine/format.rs          | 188 +++++++++++++-------------
+ drivers/way/engine/infer.rs           |   9 +-
+ drivers/way/engine/way_engine_main.rs | 124 ++++++++++++-----
+ include/linux/way_engine.h            |   6 +-
+ 4 files changed, 196 insertions(+), 131 deletions(-)
+
+diff --git a/drivers/way/engine/format.rs b/drivers/way/engine/format.rs
+index 2c3e26da1..28a7a1d64 100644
+--- a/drivers/way/engine/format.rs
++++ b/drivers/way/engine/format.rs
+@@ -115,7 +115,7 @@ pub enum FormatError {
+     BadChecksum,
+ }
+ 
+-/// One validated layer.
++/// One layer, decoded from its entry in the layer table.
+ #[derive(Clone, Copy, Debug)]
+ pub struct Layer {
+     in_dim: usize,
+@@ -130,18 +130,6 @@ pub struct Layer {
+ }
+ 
+ impl Layer {
+-    const EMPTY: Layer = Layer {
+-        in_dim: 0,
+-        out_dim: 0,
+-        weight_off: 0,
+-        weight_len: 0,
+-        bias_off: 0,
+-        bias_len: 0,
+-        wide: false,
+-        shift: 0,
+-        clamp: None,
+-    };
+-
+     /// Width of the vector the layer reads.
+     pub fn in_dim(&self) -> usize {
+         self.in_dim
+@@ -172,9 +160,13 @@ pub fn clamp(&self) -> Option<(i32, i32)> {
+ ///
+ /// `B` owns or borrows the bytes; the kernel uses a vector, the host tests a
+ /// slice. There is no other constructor than [`Model::new`].
++///
++/// The layer table stays in the bytes and is decoded again, with the same
++/// checks, each time a layer is asked for: that keeps this type a few words
++/// long, and a layer costs a handful of loads against the thousands of
++/// multiplications it then does.
+ pub struct Model<B> {
+     bytes: B,
+-    layers: [Layer; MAX_LAYERS],
+     n_layers: usize,
+     in_dim: usize,
+     out_dim: usize,
+@@ -192,7 +184,6 @@ pub fn new(bytes: B, pause: &mut impl FnMut()) -> Result<Self, FormatError> {
+         let parsed = parse(&bytes, pause)?;
+         Ok(Model {
+             bytes,
+-            layers: parsed.layers,
+             n_layers: parsed.n_layers,
+             in_dim: parsed.in_dim,
+             out_dim: parsed.out_dim,
+@@ -233,9 +224,18 @@ pub fn hidden_width(&self) -> usize {
+         self.hidden
+     }
+ 
+-    /// The layers, first to last.
+-    pub fn layers(&self) -> &[Layer] {
+-        self.layers.get(..self.n_layers).unwrap_or(&[])
++    /// Number of layers.
++    pub fn layer_count(&self) -> usize {
++        self.n_layers
++    }
++
++    /// Layer `index`, counted from the input. `None` past the last layer.
++    pub fn layer(&self, index: usize) -> Option<Layer> {
++        if index < self.n_layers {
++            decode_layer(&self.bytes, index).ok()
++        } else {
++            None
++        }
+     }
+ 
+     /// The weight bytes of `layer`, row-major. `None` cannot happen for a
+@@ -253,7 +253,6 @@ pub fn biases(&self, layer: &Layer) -> Option<&[u8]> {
+ }
+ 
+ struct Parsed {
+-    layers: [Layer; MAX_LAYERS],
+     n_layers: usize,
+     in_dim: usize,
+     out_dim: usize,
+@@ -281,6 +280,68 @@ fn dim(raw: u32) -> Result<usize, FormatError> {
+     }
+ }
+ 
++/// Decodes entry `index` of the layer table and checks everything about it
++/// that does not depend on the other layers.
++fn decode_layer(bytes: &[u8], index: usize) -> Result<Layer, FormatError> {
++    use FormatError::*;
++
++    let at = HEADER_LEN.saturating_add(index.saturating_mul(LAYER_LEN));
++    let entry = at
++        .checked_add(LAYER_LEN)
++        .and_then(|end| bytes.get(at..end))
++        .ok_or(TooShort)?;
++    let in_dim = dim(u32_at(entry, 0).ok_or(TooShort)?)?;
++    let out_dim = dim(u32_at(entry, 4).ok_or(TooShort)?)?;
++    let weight_off = u32_at(entry, 8).ok_or(TooShort)?;
++    let bias_off = u32_at(entry, 12).ok_or(TooShort)?;
++    let weight_bits = entry.get(16).copied().ok_or(TooShort)?;
++    let shift = u32::from(entry.get(17).copied().ok_or(TooShort)?);
++    let flags = u16_at(entry, 18).ok_or(TooShort)?;
++    let clamp_lo = u32_at(entry, 20).ok_or(TooShort)? as i32;
++    let clamp_hi = u32_at(entry, 24).ok_or(TooShort)? as i32;
++
++    let wide = match weight_bits {
++        8 => false,
++        16 => true,
++        _ => return Err(BadWeightBits),
++    };
++    if shift > MAX_SHIFT {
++        return Err(BadShift);
++    }
++    if flags & !LAYER_CLAMP != 0 || u32_at(entry, 28) != Some(0) {
++        return Err(BadFlags);
++    }
++    let clamp = if flags & LAYER_CLAMP != 0 {
++        if clamp_lo > clamp_hi {
++            return Err(BadClamp);
++        }
++        Some((clamp_lo, clamp_hi))
++    } else {
++        if clamp_lo != 0 || clamp_hi != 0 {
++            return Err(BadFlags);
++        }
++        None
++    };
++
++    // Both widths are at most 2^16, so the lengths cannot overflow 64 bits.
++    // A length that does not fit the address space cannot lie in the file.
++    let weights = (in_dim as u64).saturating_mul(out_dim as u64);
++    let weight_len = weights.saturating_mul(if wide { 2 } else { 1 });
++    let bias_len = (out_dim as u64).saturating_mul(4);
++    let place = |value: u64| usize::try_from(value).map_err(|_| BadOffset);
++    Ok(Layer {
++        in_dim,
++        out_dim,
++        weight_off: place(u64::from(weight_off))?,
++        weight_len: place(weight_len)?,
++        bias_off: place(u64::from(bias_off))?,
++        bias_len: place(bias_len)?,
++        wide,
++        shift,
++        clamp,
++    })
++}
++
+ fn parse(bytes: &[u8], pause: &mut impl FnMut()) -> Result<Parsed, FormatError> {
+     use FormatError::*;
+ 
+@@ -315,89 +376,35 @@ fn parse(bytes: &[u8], pause: &mut impl FnMut()) -> Result<Parsed, FormatError>
+ 
+     // Every layer's data must sit exactly where the layout puts it: `cursor`
+     // walks the file, and the checksum must start where the last layer ends.
+-    let mut cursor =
+-        (HEADER_LEN as u64).saturating_add((n_layers as u64).saturating_mul(LAYER_LEN as u64));
+-    let data_end = (len as u64).saturating_sub(CHECKSUM_LEN as u64);
+-    let mut layers = [Layer::EMPTY; MAX_LAYERS];
++    let mut cursor = HEADER_LEN.saturating_add(n_layers.saturating_mul(LAYER_LEN));
++    let data_end = len.saturating_sub(CHECKSUM_LEN);
+     let mut feeds = in_dim;
+     let mut counted: u64 = 0;
+     let mut hidden = 0usize;
+ 
+-    for (index, slot) in layers.iter_mut().take(n_layers).enumerate() {
+-        let at = HEADER_LEN.saturating_add(index.saturating_mul(LAYER_LEN));
+-        let entry = at
+-            .checked_add(LAYER_LEN)
+-            .and_then(|end| bytes.get(at..end))
+-            .ok_or(TooShort)?;
+-        let l_in = dim(u32_at(entry, 0).ok_or(TooShort)?)?;
+-        let l_out = dim(u32_at(entry, 4).ok_or(TooShort)?)?;
+-        let weight_off = u64::from(u32_at(entry, 8).ok_or(TooShort)?);
+-        let bias_off = u64::from(u32_at(entry, 12).ok_or(TooShort)?);
+-        let weight_bits = entry.get(16).copied().ok_or(TooShort)?;
+-        let shift = u32::from(entry.get(17).copied().ok_or(TooShort)?);
+-        let flags = u16_at(entry, 18).ok_or(TooShort)?;
+-        let clamp_lo = u32_at(entry, 20).ok_or(TooShort)? as i32;
+-        let clamp_hi = u32_at(entry, 24).ok_or(TooShort)? as i32;
+-
+-        if l_in != feeds {
++    for index in 0..n_layers {
++        let layer = decode_layer(bytes, index)?;
++        if layer.in_dim != feeds {
+             return Err(BadChain);
+         }
+-        let wide = match weight_bits {
+-            8 => false,
+-            16 => true,
+-            _ => return Err(BadWeightBits),
+-        };
+-        if shift > MAX_SHIFT {
+-            return Err(BadShift);
+-        }
+-        if flags & !LAYER_CLAMP != 0 || u32_at(entry, 28) != Some(0) {
+-            return Err(BadFlags);
+-        }
+-        let clamp = if flags & LAYER_CLAMP != 0 {
+-            if clamp_lo > clamp_hi {
+-                return Err(BadClamp);
+-            }
+-            Some((clamp_lo, clamp_hi))
+-        } else {
+-            if clamp_lo != 0 || clamp_hi != 0 {
+-                return Err(BadFlags);
+-            }
+-            None
+-        };
+-
+-        // Both widths are at most 2^16, so none of this can overflow 64 bits.
+-        let weights = (l_in as u64).saturating_mul(l_out as u64);
+-        let weight_len = weights.saturating_mul(if wide { 2 } else { 1 });
+-        let bias_len = (l_out as u64).saturating_mul(4);
+-        if weight_off != cursor {
++        if layer.weight_off != cursor {
+             return Err(BadOffset);
+         }
+-        cursor = cursor.saturating_add(weight_len);
+-        if bias_off != cursor {
++        cursor = cursor.saturating_add(layer.weight_len);
++        if layer.bias_off != cursor {
+             return Err(BadOffset);
+         }
+-        cursor = cursor.saturating_add(bias_len);
++        cursor = cursor.saturating_add(layer.bias_len);
+         if cursor > data_end {
+             return Err(BadOffset);
+         }
+-        counted = counted.saturating_add(weights).saturating_add(l_out as u64);
+-
+-        // `cursor <= data_end <= MAX_MODEL_BYTES`, so these all fit `usize`.
+-        *slot = Layer {
+-            in_dim: l_in,
+-            out_dim: l_out,
+-            weight_off: weight_off as usize,
+-            weight_len: weight_len as usize,
+-            bias_off: bias_off as usize,
+-            bias_len: bias_len as usize,
+-            wide,
+-            shift,
+-            clamp,
+-        };
+-        if index.saturating_add(1) < n_layers && l_out > hidden {
+-            hidden = l_out;
++        counted = counted
++            .saturating_add((layer.in_dim as u64).saturating_mul(layer.out_dim as u64))
++            .saturating_add(layer.out_dim as u64);
++        if index.saturating_add(1) < n_layers && layer.out_dim > hidden {
++            hidden = layer.out_dim;
+         }
+-        feeds = l_out;
++        feeds = layer.out_dim;
+     }
+ 
+     if feeds != out_dim {
+@@ -410,14 +417,13 @@ fn parse(bytes: &[u8], pause: &mut impl FnMut()) -> Result<Parsed, FormatError>
+         return Err(BadParamCount);
+     }
+ 
+-    let body = bytes.get(..data_end as usize).ok_or(TooShort)?;
+-    let checksum = u32_at(bytes, data_end as usize).ok_or(TooShort)?;
++    let body = bytes.get(..data_end).ok_or(TooShort)?;
++    let checksum = u32_at(bytes, data_end).ok_or(TooShort)?;
+     if crc32(body, pause) != checksum {
+         return Err(BadChecksum);
+     }
+ 
+     Ok(Parsed {
+-        layers,
+         n_layers,
+         in_dim,
+         out_dim,
+diff --git a/drivers/way/engine/infer.rs b/drivers/way/engine/infer.rs
+index c1636b58c..c2f765fa7 100644
+--- a/drivers/way/engine/infer.rs
++++ b/drivers/way/engine/infer.rs
+@@ -257,11 +257,14 @@ pub fn run_row<B: Deref<Target = [u8]>, F: FnMut() -> bool>(
+         return Err(RunError::BadScratch);
+     }
+ 
+-    let layers = model.layers();
+-    let last = layers.len().checked_sub(1).ok_or(RunError::Corrupt)?;
++    let last = model
++        .layer_count()
++        .checked_sub(1)
++        .ok_or(RunError::Corrupt)?;
+     let mut current = scratch_a;
+     let mut next = scratch_b;
+-    for (index, layer) in layers.iter().enumerate() {
++    for index in 0..=last {
++        let layer = &model.layer(index).ok_or(RunError::Corrupt)?;
+         let weights = model.weights(layer).ok_or(RunError::Corrupt)?;
+         let biases = model.biases(layer).ok_or(RunError::Corrupt)?;
+         let from: &[i32] = if index == 0 {
+diff --git a/drivers/way/engine/way_engine_main.rs b/drivers/way/engine/way_engine_main.rs
+index cd79fc688..c4b271066 100644
+--- a/drivers/way/engine/way_engine_main.rs
++++ b/drivers/way/engine/way_engine_main.rs
+@@ -22,7 +22,7 @@
+     prelude::*,
+     sync::{
+         atomic::{Atomic, Relaxed},
+-        Mutex,
++        Arc, Mutex,
+     },
+     transmute::{AsBytes, FromBytes},
+     types::ForeignOwnable,
+@@ -155,9 +155,8 @@ fn run_errno(error: RunError) -> Error {
+ /// that `engine_of()` can tell an engine file from any other.
+ static ENGINE_FOPS: Atomic<*mut bindings::file_operations> = Atomic::new(core::ptr::null_mut());
+ 
+-/// A loaded model and the buffers an inference on it needs.
+-struct Loaded {
+-    model: Model<KVVec<u8>>,
++/// The buffers of a run through the device.
++struct DeviceBuffers {
+     scratch_a: KVVec<i32>,
+     scratch_b: KVVec<i32>,
+     row_in: KVVec<i32>,
+@@ -166,22 +165,54 @@ struct Loaded {
+     staging: KVVec<u8>,
+ }
+ 
++/// The buffers of a run through the in-kernel interface.
++struct KernelBuffers {
++    scratch_a: KVVec<i32>,
++    scratch_b: KVVec<i32>,
++}
++
++/// A loaded model and the buffers an inference on it needs.
++///
++/// The model never changes. Each way of running it has its own buffers under
++/// its own lock, so a caller in the kernel never waits for a caller from user
++/// space, whose copies from and to user memory take as long as user space
++/// makes them.
++#[pin_data]
++struct Loaded {
++    model: Model<KVVec<u8>>,
++    #[pin]
++    device: Mutex<DeviceBuffers>,
++    #[pin]
++    kernel: Mutex<KernelBuffers>,
++}
++
+ impl Loaded {
+-    fn new(bytes: KVVec<u8>) -> Result<Self> {
++    fn new(bytes: KVVec<u8>) -> Result<Arc<Self>> {
+         let model = Model::new(bytes, &mut || relax()).map_err(format_errno)?;
+         let hidden = model.hidden_width();
+         let in_dim = model.in_dim();
+         let out_dim = model.out_dim();
+         // Widths are at most 2^16, so neither product can overflow.
+         let staging = core::cmp::max(in_dim.saturating_mul(4), out_dim.saturating_mul(8));
+-        Ok(Loaded {
+-            scratch_a: KVVec::from_elem(0, hidden, GFP_KERNEL)?,
+-            scratch_b: KVVec::from_elem(0, hidden, GFP_KERNEL)?,
+-            row_in: KVVec::from_elem(0, in_dim, GFP_KERNEL)?,
+-            row_out: KVVec::from_elem(0, out_dim, GFP_KERNEL)?,
+-            staging: KVVec::from_elem(0, staging, GFP_KERNEL)?,
+-            model,
+-        })
++        let device = DeviceBuffers {
++            scratch_a: KVVec::from_elem(0, hidden, GFP_KERNEL_ACCOUNT)?,
++            scratch_b: KVVec::from_elem(0, hidden, GFP_KERNEL_ACCOUNT)?,
++            row_in: KVVec::from_elem(0, in_dim, GFP_KERNEL_ACCOUNT)?,
++            row_out: KVVec::from_elem(0, out_dim, GFP_KERNEL_ACCOUNT)?,
++            staging: KVVec::from_elem(0, staging, GFP_KERNEL_ACCOUNT)?,
++        };
++        let kernel = KernelBuffers {
++            scratch_a: KVVec::from_elem(0, hidden, GFP_KERNEL_ACCOUNT)?,
++            scratch_b: KVVec::from_elem(0, hidden, GFP_KERNEL_ACCOUNT)?,
++        };
++        Arc::pin_init(
++            pin_init!(Loaded {
++                model,
++                device <- new_mutex!(device),
++                kernel <- new_mutex!(kernel),
++            }),
++            GFP_KERNEL_ACCOUNT,
++        )
+     }
+ 
+     fn info(&self) -> Info {
+@@ -189,7 +220,7 @@ fn info(&self) -> Info {
+         // None of these can exceed 32 bits: the file is at most 16 MiB.
+         Info {
+             format: u32::from(format::VERSION),
+-            layers: model.layers().len() as u32,
++            layers: model.layer_count() as u32,
+             in_dim: model.in_dim() as u32,
+             out_dim: model.out_dim() as u32,
+             params: model.params(),
+@@ -203,14 +234,19 @@ fn info(&self) -> Info {
+ /// The state of one open `/dev/way-engine`.
+ #[pin_data]
+ struct EngineFile {
+-    /// The file's model. Held for the whole of an inference, which makes
+-    /// calls on one file take turns and keeps the model from being unloaded
+-    /// under a run.
++    /// The file's model, if it has one. The lock is held only to look at or
++    /// to swap the reference, never during an inference or a copy from or to
++    /// user memory. A run keeps its own reference, so a model unloaded under
++    /// a run lives until that run returns.
+     #[pin]
+-    slot: Mutex<Option<Loaded>>,
++    slot: Mutex<Option<Arc<Loaded>>>,
+ }
+ 
+ impl EngineFile {
++    fn model(&self) -> Result<Arc<Loaded>> {
++        self.slot.lock().as_ref().cloned().ok_or(ENODATA)
++    }
++
+     fn load(&self, arg: UserPtr, size: usize) -> Result<isize> {
+         let args: LoadArgs = UserSlice::new(arg, size).reader().read()?;
+         if args.flags != 0 {
+@@ -224,10 +260,11 @@ fn load(&self, arg: UserPtr, size: usize) -> Result<isize> {
+             return Err(EBUSY);
+         }
+         // Copy first, then validate the copy: user space cannot change the
+-        // bytes between the check and the use.
++        // bytes between the check and the use. The model and its buffers are
++        // charged to the memory group of the task that loads it.
+         let mut bytes = KVVec::new();
+         UserSlice::new(UserPtr::from_addr(args.data as usize), len)
+-            .read_all(&mut bytes, GFP_KERNEL)?;
++            .read_all(&mut bytes, GFP_KERNEL_ACCOUNT)?;
+         let loaded = Loaded::new(bytes)?;
+ 
+         let mut slot = self.slot.lock();
+@@ -248,7 +285,7 @@ fn unload(&self) -> Result<isize> {
+     }
+ 
+     fn query(&self, arg: UserPtr, size: usize) -> Result<isize> {
+-        let info = self.slot.lock().as_ref().ok_or(ENODATA)?.info();
++        let info = self.model()?.info();
+         UserSlice::new(arg, size).writer().write(&info)?;
+         Ok(0)
+     }
+@@ -261,15 +298,17 @@ fn run(&self, arg: UserPtr, size: usize) -> Result<isize> {
+             return Err(EINVAL);
+         }
+ 
+-        let mut slot = self.slot.lock();
+-        let Loaded {
+-            model,
++        let loaded = self.model()?;
++        let model = &loaded.model;
++        // Runs through one file take turns.
++        let mut buffers = loaded.device.lock();
++        let DeviceBuffers {
+             scratch_a,
+             scratch_b,
+             row_in,
+             row_out,
+             staging,
+-        } = Option::as_mut(&mut slot).ok_or(ENODATA)?;
++        } = &mut *buffers;
+ 
+         // At most 256 rows of at most 2^16 values of 8 bytes: no overflow.
+         let in_bytes = model.in_dim().saturating_mul(4);
+@@ -394,7 +433,7 @@ unsafe fn engine_of<'a>(file: *mut bindings::file) -> Result<Pin<&'a EngineFile>
+         }
+         // SAFETY: The caller keeps `file` open for the call.
+         let engine = unsafe { engine_of(file) }?;
+-        let found = engine.slot.lock().as_ref().ok_or(ENODATA)?.info();
++        let found = engine.model()?.info();
+         // SAFETY: `info` is not null, so the caller made it valid for writing.
+         unsafe { info.write(found) };
+         Ok(())
+@@ -428,16 +467,31 @@ unsafe fn engine_of<'a>(file: *mut bindings::file) -> Result<Pin<&'a EngineFile>
+         }
+         // SAFETY: The caller keeps `file` open for the call.
+         let engine = unsafe { engine_of(file) }?;
+-        // SAFETY: Not null, so valid for `input_len` values by the contract.
++        let loaded = engine.model()?;
++
++        // Check the lengths against the model before trusting them: nothing
++        // is read or written unless both are exactly what the model needs.
++        let rows = rows as usize;
++        if rows == 0
++            || rows > MAX_ROWS
++            || rows.checked_mul(loaded.model.in_dim()) != Some(input_len)
++            || rows.checked_mul(loaded.model.out_dim()) != Some(output_len)
++        {
++            return Err(EINVAL);
++        }
++        // SAFETY: Not null, so valid for `input_len` values by the contract;
++        // the length is at most 256 rows of 2^16 values.
+         let input = unsafe { core::slice::from_raw_parts(input, input_len) };
+-        // SAFETY: Not null, so valid for `output_len` values by the contract.
++        // SAFETY: Not null, so valid for `output_len` values by the contract;
++        // the length is at most 256 rows of 2^16 values.
+         let output = unsafe { core::slice::from_raw_parts_mut(output, output_len) };
+ 
+-        let mut slot = engine.slot.lock();
+-        let loaded = Option::as_mut(&mut slot).ok_or(ENODATA)?;
+-        if (rows as usize).checked_mul(loaded.model.in_dim()) != Some(input_len) {
+-            return Err(EINVAL);
+-        }
++        // Callers in the kernel take turns among themselves only.
++        let mut buffers = loaded.kernel.lock();
++        let KernelBuffers {
++            scratch_a,
++            scratch_b,
++        } = &mut *buffers;
+         let mut pacer = Pacer::new(slice_setting() as usize, || {
+             relax();
+             true
+@@ -445,8 +499,8 @@ unsafe fn engine_of<'a>(file: *mut bindings::file) -> Result<Pin<&'a EngineFile>
+         let best = infer::run_rows(
+             &loaded.model,
+             input,
+-            &mut loaded.scratch_a,
+-            &mut loaded.scratch_b,
++            scratch_a,
++            scratch_b,
+             output,
+             &mut pacer,
+         )
+diff --git a/include/linux/way_engine.h b/include/linux/way_engine.h
+index a40cfcec4..44b0473bf 100644
+--- a/include/linux/way_engine.h
++++ b/include/linux/way_engine.h
+@@ -49,8 +49,10 @@ int way_engine_query_file(struct file *file, struct way_engine_info *info);
+  *              @rows * out_dim
+  * @result: receives the largest output and where it is
+  *
+- * Runs in bounded slices with a reschedule point between them. Calls on one
+- * file are serialised; the model cannot be unloaded while a call runs.
++ * Runs in bounded slices with a reschedule point between them. Callers of
++ * this function on one file take turns among themselves; they never wait for
++ * a run that user space started through the device. A model that is unloaded
++ * during the call stays alive until the call returns.
+  *
+  * Return: 0, -EBADF if @file is not an engine file, -ENODATA if it has no
+  * model, -EINVAL if a length or @rows does not fit the model.
+-- 
+2.53.0
+

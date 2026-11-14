@@ -376,31 +376,37 @@ mod tests {
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         let original = encode(CHECKPOINT, 0, &[0; 32], &[1; 232]).unwrap();
         for len in [1, 100, 411, 412, 511] {
-            let path = base.join(format!("{len}.wal"));
-            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
-            let first = &original[..len];
-            j.file.write_all(first).unwrap();
-            j.save_repair_intent(first).unwrap();
-            // A zero-filled final block is within the bounded repair suffix,
-            // but it is not the padding plus RECOVERY required by the intent.
-            j.file.write_all(&vec![0; 2 * SIZE - len]).unwrap();
-            j.file.sync_data().unwrap();
-            let (_, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
-            j.resume(n, tip, tail).unwrap();
-            let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
-            assert_eq!(h.recoveries, 1, "len={len}");
-            assert!(tail.is_empty());
-            let mut descriptor = (len as u32).to_le_bytes().to_vec();
-            descriptor.extend_from_slice(&(len as u32).to_le_bytes());
-            descriptor.extend_from_slice(&hash(first, &[]));
-            let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
-            let mut expected = first.to_vec();
-            expected.extend_from_slice(&vec![0; SIZE - len]);
-            expected.extend_from_slice(&recovery);
-            assert_eq!(fs::read(&path).unwrap(), expected, "len={len}");
-            assert!(!base.join(format!("{len}.wal.repair")).exists());
-            drop(j);
-            fs::remove_file(path).unwrap();
+            for (shape, suffix) in [
+                ("zero", vec![0; 2 * SIZE - len]),
+                ("garbage", vec![0xa5; 2 * SIZE - len]),
+                ("short", vec![0x5a; 17]),
+            ] {
+                let path = base.join(format!("{len}-{shape}.wal"));
+                let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+                let first = &original[..len];
+                j.file.write_all(first).unwrap();
+                j.save_repair_intent(first).unwrap();
+                // The intent authenticates the original prefix even when a
+                // subsequent repair suffix is unrelated or shorter than a slot.
+                j.file.write_all(&suffix).unwrap();
+                j.file.sync_data().unwrap();
+                let (_, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
+                j.resume(n, tip, tail).unwrap();
+                let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
+                assert_eq!(h.recoveries, 1, "len={len}");
+                assert!(tail.is_empty());
+                let mut descriptor = (len as u32).to_le_bytes().to_vec();
+                descriptor.extend_from_slice(&(len as u32).to_le_bytes());
+                descriptor.extend_from_slice(&hash(first, &[]));
+                let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
+                let mut expected = first.to_vec();
+                expected.extend_from_slice(&vec![0; SIZE - len]);
+                expected.extend_from_slice(&recovery);
+                assert_eq!(fs::read(&path).unwrap(), expected, "len={len}");
+                assert!(!base.join(format!("{len}-{shape}.wal.repair")).exists());
+                drop(j);
+                fs::remove_file(path).unwrap();
+            }
         }
         fs::remove_dir(base).unwrap();
     }
@@ -421,7 +427,7 @@ mod tests {
         j.save_repair_intent(original).unwrap();
         j.file.write_all(&[0]).unwrap();
         j.file.sync_data().unwrap();
-        assert!(verify::run(path.to_str().unwrap(), false, None, None, false)
+        assert!(verify::run(path.to_str().unwrap(), false, None, None, false, false)
             .unwrap_err().to_string().contains("unfinished journal repair"));
         let (h, frames, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
         assert_eq!(h.recoveries, 0);

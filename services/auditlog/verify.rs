@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
 pub const LINK: &[u8; 8] = b"WALINK01";
+fn actor(record: &[u8]) -> [u8; 28] {
+    let mut identity = [0; 28];
+    identity[..20].copy_from_slice(&record[40..60]); // subject and pid
+    identity[20..].copy_from_slice(&record[64..72]); // uid and euid
+    identity
+}
+fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() > 8192 { return Err("boot enrolment exceeds 8192 bytes".into()); }
+    let text = std::str::from_utf8(&bytes)?;
+    let mut lines = text.lines();
+    if lines.next() != Some("WAYBOOT01") { return Err("invalid boot enrolment header".into()); }
+    let mut digests = Vec::new();
+    for line in lines {
+        if line.is_empty() { continue; }
+        let digest = parse_digest(line).map_err(|_| "invalid boot enrolment digest")?;
+        if digests.contains(&digest) { return Err("duplicate boot enrolment digest".into()); }
+        digests.push(digest);
+        if digests.len() > 64 { return Err("boot enrolment has more than 64 digests".into()); }
+    }
+    if digests.is_empty() { return Err("boot enrolment has no digests".into()); }
+    Ok(digests)
+}
 const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
 pub fn boot_pcr_digest(mask: u32, values: &[u8]) -> Option<[u8; 32]> {
@@ -52,6 +75,9 @@ pub struct Boot {
     pub failures: u64,
     pub first_user: bool,
     pub link_unknown: bool,
+    pub link_mismatch: bool,
+    pub link_helper_actor: Option<[u8; 28]>,
+    pub link_helper_ambiguous: bool,
     pub link: Vec<u8>,
     pub pending: u64,
     pub start: bool,
@@ -89,6 +115,9 @@ impl Boot {
             failures: 0,
             first_user: false,
             link_unknown: false,
+            link_mismatch: false,
+            link_helper_actor: None,
+            link_helper_ambiguous: false,
             link,
             pending: 0,
             start: false,
@@ -107,7 +136,8 @@ impl Boot {
         }
     }
     pub fn complete(&self) -> bool {
-        self.start && self.missing == 0 && self.first_user && !self.link_unknown && !self.anchor_unknown
+        self.start && self.missing == 0 && self.first_user && !self.link_unknown &&
+            !self.link_mismatch && !self.anchor_unknown
     }
 }
 #[derive(Default)]
@@ -173,6 +203,19 @@ impl History {
                 let kind = u32at(d, 4);
                 let p = &d[80..80 + u16at(d, 78) as usize];
                 match kind {
+                    17 => {
+                        // The link helper drops to AUDIT_READ|AUDIT_WRITE before EMIT.
+                        // The kernel stamps this DROP and its later USER with the
+                        // same subject, pid, uid and euid.
+                        if !b.first_user && p.len() == 16 && u64at(p, 8) == 0x180 {
+                            let candidate = actor(d);
+                            if b.link_helper_actor.is_some_and(|old| old != candidate) {
+                                b.link_helper_ambiguous = true;
+                            } else {
+                                b.link_helper_actor = Some(candidate);
+                            }
+                        }
+                    }
                     1 => {
                         if seq != 1 || p.len() != 80 {
                             return Err("bad CHAIN_START".into());
@@ -241,9 +284,17 @@ impl History {
                     }
                     256 => {
                         if !b.first_user {
+                            let from_helper = !b.link_helper_ambiguous &&
+                                b.link_helper_actor == Some(actor(d));
                             if p != b.link {
-                                // Any AUDIT_WRITE holder can race the link helper. Keep
-                                // the evidence and weaken only this boot's verdict.
+                                if p.len() == 128 && p.starts_with(LINK) && from_helper {
+                                    b.link_mismatch = true;
+                                } else {
+                                    // Another AUDIT_WRITE holder may win the startup race.
+                                    b.link_unknown = true;
+                                }
+                            } else if b.link_helper_ambiguous ||
+                                (b.link_helper_actor.is_some() && !from_helper) {
                                 b.link_unknown = true;
                             }
                             b.first_user = true;
@@ -429,7 +480,8 @@ pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
     Ok((h, n, tip, tail))
 }
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
-           boot_pin: Option<[u8; 32]>, require_quoted: bool) -> Result<i32> {
+           enrolment_path: Option<&str>, require_quoted: bool, require_enrolled: bool) -> Result<i32> {
+    let enrolment = enrolment_path.map(read_boot_enrolment).transpose()?;
     match std::fs::symlink_metadata(format!("{path}.repair")) {
         Ok(_) => return Err("unfinished journal repair; restart collector".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -484,13 +536,14 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     }
     let mut degraded = live && !live_ok;
     let mut quote_required_missing = false;
+    let mut enrolled_required_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
         let key_trusted = b.ak.is_some_and(|key| live_key == Some(key) || pin == Some(hash(&key, &[])));
-        let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || boot_pin.is_some() {
-            boot_pin.is_some() && boot_pin == b.boot_pcr_digest
+        let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
+            b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
-        if boot_pin.is_some() && b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
+        if enrolment.is_some() && b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
         if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
@@ -509,6 +562,11 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             "none"
         };
         if anchored != "quoted" { quote_required_missing = true; }
+        if anchored != "quoted" || b.boot_pcr_digest.is_none() || !boot_pcr_trusted {
+            enrolled_required_missing = true;
+        }
+        let link = if !b.first_user { "missing" } else if b.link_mismatch { "mismatch" }
+            else if b.link_unknown { "unknown" } else { "match" };
         println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_key_sha256={} boot_pcr_sha256={} shutdown={} link={} link_unknown={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
             b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures,
@@ -516,7 +574,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             b.reset_count.map_or_else(|| "none".to_string(), |n| n.to_string()),
             b.ak.map_or_else(|| "none".to_string(), |key| hex(&hash(&key, &[]))),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
-            b.closed, b.first_user, b.link_unknown);
+            b.closed, link, b.link_unknown);
         if !live && !fully_quoted { degraded = true; }
         if b.missing > 0
             || b.kernel_dropped > 0
@@ -543,6 +601,9 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     );
     if require_quoted && quote_required_missing {
         return Err("required quoted coverage is missing".into());
+    }
+    if require_enrolled && enrolled_required_missing {
+        return Err("required enrolled quoted coverage is missing".into());
     }
     Ok(if degraded { 2 } else { 0 })
 }

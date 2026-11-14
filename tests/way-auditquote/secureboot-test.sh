@@ -28,7 +28,9 @@ kill -TERM "$collector"
 wait "$collector" || fail 'first collector shutdown'
 ./tpm-fault dump-boot-pcr > /tmp/auditquote/boot-pcrs
 pin=$(sha256sum /tmp/auditquote/boot-pcrs | cut -d' ' -f1)
-./way-auditlog verify "$log" --live --boot-pcr-sha256 "$pin" > /tmp/auditquote/pinned.log || fail 'correct boot PCR pin'
+printf 'WAYBOOT01\n%s\n' "$pin" > /tmp/auditquote/boot-enrolment
+printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > /tmp/auditquote/wrong-enrolment
+./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/boot-enrolment --require-enrolled > /tmp/auditquote/pinned.log || fail 'correct boot enrolment'
 grep -q 'anchored=quoted' /tmp/auditquote/pinned.log || fail 'correct pin lacked quoted verdict'
 grep -q "boot_pcr_sha256=$pin" /tmp/auditquote/pinned.log || fail 'pin disagrees with independent TPM read'
 ./way-auditlog verify "$log" --live > /tmp/auditquote/unpinned.log || fail 'live unpinned result'
@@ -37,11 +39,11 @@ rc=0
 ./way-auditlog verify "$log" --live --require-quoted > /tmp/auditquote/unpinned-strict.log 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail 'unpinned Secure Boot passed strict policy'
 rc=0
-./way-auditlog verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/auditquote/wrong-pin.log 2>&1 || rc=$?
+./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/wrong-enrolment > /tmp/auditquote/wrong-pin.log 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail 'wrong Secure Boot pin did not weaken verdict'
 grep -q 'anchored=live' /tmp/auditquote/wrong-pin.log || fail 'wrong pin had quoted verdict'
 rc=0
-./way-auditlog verify "$log" --live --require-quoted --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/auditquote/wrong-pin-strict.log 2>&1 || rc=$?
+./way-auditlog verify "$log" --live --require-enrolled --boot-enrolment /tmp/auditquote/wrong-enrolment > /tmp/auditquote/wrong-pin-strict.log 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail 'wrong Secure Boot pin passed strict policy'
 ak=$(sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' /tmp/auditquote/pinned.log)
 ./tpm-fault extend11 || fail 'PCR11 extend'
@@ -54,7 +56,7 @@ kill -TERM "$collector"
 wait "$collector" || fail 'collector shutdown after PCR11 movement'
 grep -q 'boot-chain PCRs moved within boot' /tmp/auditquote/collector-moved.log || fail 'PCR11 movement was not detected'
 rc=0
-./way-auditlog verify "$log" --ak-sha256 "$ak" --boot-pcr-sha256 "$pin" > /tmp/auditquote/moved.log || rc=$?
+./way-auditlog verify "$log" --ak-sha256 "$ak" --boot-enrolment /tmp/auditquote/boot-enrolment > /tmp/auditquote/moved.log || rc=$?
 [ "$rc" -eq 2 ] || fail 'PCR11 movement did not give a weak verdict'
 grep -q 'anchored=recorded-unquoted' /tmp/auditquote/moved.log || fail 'PCR11 movement remained quoted'
 grep -q 'shutdown=true' /tmp/auditquote/moved.log || fail 'PCR11 movement lost shutdown'

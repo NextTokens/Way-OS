@@ -189,7 +189,12 @@ The verifier checks frame hashes, kernel hashes and sequence order, boot ids,
 CHAIN_START, first USER links, all available PCR extension targets, anchor indices,
 initial PCR, break counts, checkpoints and drop totals. A nonzero first-anchor
 base is reported as partial, as is a first USER that cannot be established as
-the expected link. It resolves old
+the expected link. A `WALINK01` from the boot link helper's kernel-stamped
+subject, pid, uid and euid with the wrong bytes reports `link=mismatch`; one
+from another writer reports `link=unknown` as a startup race. Both weaken that
+boot without refusing the journal. The helper identity comes from its preceding
+AUDIT_DROP to rights `0x180`; if that evidence is missing or ambiguous, the
+link is unknown. It resolves old
 anchor targets by seeking into the log, even after they have left the kernel ring.
 It streams records and retains one small summary per boot, not the full history
 in memory. Startup/verification scan the full journal; no index or rotation is
@@ -208,14 +213,14 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Frame header, hash, index, padding, size, type; recovery descriptor | Produced by the journal encoder, which fixes these fields. A refusal means disk damage or a rewritten archive. A torn append or torn repair is retained through a recovery intent and reported; any missing records still make the verdict weak. |
 | Record header, kernel hash, sequence, boot reuse, CHAIN_START shape or PCR index | The kernel fixes these fields and starts each boot at sequence 1. A collector overrun is represented by GAP, so missing sequences are not silently refused. |
 | ANCHOR shape, target order, index, break arithmetic or covered hash | The kernel publishes these together under its audit lock. Missing targets behind a collector gap make the verdict partial. A nonzero first `before`, including an extend that reported failure after taking effect, is partial rather than a refusal. |
-| First USER link | Any unexpected first USER, including a `WALINK01`-shaped record from another AUDIT_WRITE holder, sets `link_unknown=true` and a partial verdict for that boot. The collector and offline verifier continue through later boots. |
+| First USER link | A wrong `WALINK01` from the link helper's kernel-stamped identity reports `link=mismatch`; another writer or unavailable identity evidence reports `link=unknown`. Both give a partial verdict for that boot. The collector and offline verifier continue through later boots. |
 | GAP interval/status, checkpoint head/counters, drop totals or reason | The collector makes GAP from STATUS and checkpoints only from settled STATUS/PCR/STATUS samples. A gap may hide anchors or drop records; later STATUS counters are adopted only for a partial boot. |
 | KEY, PCRS or QUOTE order, mask, signature, nonce, PCR digest, clock or firmware | The collector constructs and checks these before writing. An orphan PCRS after a crash is allowed before a later checkpoint or new boot. Permanent TPM changes stop quoting that boot and leave unquoted checkpoints. |
 | Live head, PCR, key or required quote policy | These are external checks, not record-shape refusals. An anchor in flight is retried, including the first anchor while status is UNANCHORED. A stable mismatch or strict missing quote fails verification without stopping collection. |
 
 | Exit | Meaning |
 |---|---|
-| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. `--require-quoted` additionally requires every boot to have the quoted verdict. A key pin alone cannot identify which kernel extended the audit PCR: the permissive cross-boot replay test still returns 0 with forged history. Enroll and pin boot-chain measurements separately to constrain that path. |
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
 | 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
 
@@ -236,12 +241,18 @@ the checkpoint and all earlier journal frames. The verifier checks the signature
 selection and TPM PCR digest. The audit PCR value must equal the replayed audit chain. When
 UEFI Secure Boot is enabled, PCRs 0, 2, 4, 7, 8, 9, 11 and 12 are also selected; their quoted
 values are archived, although this verifier does not independently replay the firmware event
-log. For `anchored=quoted`, a Secure Boot quote requires `--boot-pcr-sha256 HEX` matching an
+log. For `anchored=quoted`, a Secure Boot quote requires `--boot-enrolment FILE` containing an
 independently enrolled SHA-256 of those eight PCR values concatenated in index order. The
 enrollment must come from a separately trusted boot measurement. The verifier prints
 `boot_pcr_sha256` for comparison; copying it from an untrusted archive is not enrollment.
-A supplied boot PCR pin is checked per quoted boot in the archive. A mismatch
-gives that boot a weak verdict (and strict quote policy exits 1). Live verification
+The verifier takes `--boot-enrolment FILE`. The file is UTF-8 text: `WAYBOOT01` on
+its first line and one 64-digit lowercase or uppercase SHA-256 digest per later
+line. Blank lines are ignored; duplicate digests, an empty set, or more than 64
+digests are refused. Each digest is SHA-256 of the 256 raw bytes from SHA-256
+PCRs 0, 2, 4, 7, 8, 9, 11 and 12, concatenated in that order. Multiple lines
+authorize measured boot paths during a kernel update. A supplied enrolment is
+checked per quoted boot in the archive. A missing or unmatched digest gives that
+boot a weak verdict (and strict policy exits 1). Live verification
 also checks the Secure Boot variable: when it is on, earlier non-Secure-Boot boots
 lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13
 remains the audit register.
@@ -269,6 +280,37 @@ frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is
 on each collector start and can be slow on a hardware TPM. Hard CreatePrimary
 failures are retried no more than once every 30 seconds, and shutdown skips
 CreatePrimary when no key is cached so it can write an unquoted stop checkpoint.
+`--require-enrolled` exits 1 unless every boot is quoted with a matching digest
+from `--boot-enrolment`; it also refuses audit-only quotes from boots without the
+selected boot-chain PCRs. For an offline release verification, use both an
+independently retained `--ak-sha256` key pin and the enrolment file:
+
+```sh
+way-auditlog verify audit.wal --ak-sha256 "$AK_PIN" \
+  --boot-enrolment boot.enrolment --require-enrolled
+```
+
+Create `boot.enrolment` **before** accepting an archive. For each approved signed
+image and boot configuration, boot a known-good machine or isolated QEMU guest
+with the release firmware, Secure Boot policy, loaders and TPM; independently
+check the firmware event log and signed UKI against the release manifest; then
+read the eight PCRs directly from that TPM into a 256-byte file in the order
+above. On an offline enrolment workstation, append its digest:
+
+```sh
+printf 'WAYBOOT01\n' > boot.enrolment
+sha256sum trusted-boot-pcrs.bin | awk '{print $1}' >> boot.enrolment
+```
+
+Repeat the digest line for each approved update boot path. Distribute the
+approved file through the verifier's trusted configuration channel and retire
+old lines after their boot paths are revoked. Never build it from PCRS frames,
+`boot_pcr_sha256` output, or any other data in the archive being verified.
+The signed UKI alone cannot predict firmware and loader PCRs, so image-based
+enrolment still needs an independently validated measurement of the complete
+boot path. A quote without Secure Boot proves only that the enrolled key signed
+the selected PCR state and journal-bound nonce; it does not establish which
+kernel extended PCR 13 or that the boot enforced Way.
 
 ## Limits that remain
 

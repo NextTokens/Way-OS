@@ -27,9 +27,11 @@ of a quote at another journal head; `resetCount` additionally prevents two recor
 boots from claiming quotes within one TPM reset. It is stable within a boot and
 increases between boots with the same key. Secure Boot selects boot-chain
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. A quoted Secure Boot verdict
-requires an independently enrolled `--boot-pcr-sha256` pin of those values in index order.
-The pin is evaluated for each quoted boot. A mismatch weakens that boot rather
-than rejecting the whole archive; strict `--require-quoted` still refuses it.
+requires the digest of those values in an independent `--boot-enrolment FILE`.
+The file can hold several approved boot paths for updates; its format and offline
+release procedure are in `way-auditlog.md`. A mismatch weakens that boot rather
+than rejecting the whole archive; strict `--require-enrolled` exits 1 if any
+boot is not enrolled-quoted.
 On a live Secure Boot machine, earlier non-Secure-Boot boots lose the quoted
 verdict. A runtime boot-chain PCR change leaves subsequent checkpoints unquoted
 and weakens the boot. The collector does not write a second signed digest, so
@@ -41,6 +43,8 @@ latch quoting off for that boot.
 The firmware event log remains a separate verification input. A quote does not prove that
 PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-auditlog.md`.
 `--require-quoted` rejects archives whose KEY, PCRS or QUOTE coverage has been removed.
+Without Secure Boot, an audit-only quote proves a signature over the selected PCR
+state and journal nonce by the pinned key; it does not prove a Way-enforcing boot.
 A crash after PCRS and before QUOTE leaves that checkpoint unquoted; the next
 frame remains loadable and the collector can resume without rewriting the journal.
 An interrupted torn-tail repair resumes from its synced `.repair` intent by
@@ -75,8 +79,9 @@ one private journal disk and TPM: signed Way, a separately signed UKI whose
 command line omits Way, then the original signed Way UKI. The permissive boot
 rewrites a USER event, replays PCR 13 and obtains fresh quotes over its own
 boot PCRs. Its quote verifies as `anchored=quoted` with its measured boot
-digest, while the first Way boot's independently saved digest makes it
-`anchored=recorded-unquoted` and strict verification refuses it. The returning
+digest deliberately enrolled by the test, while the first Way boot's independently
+saved enrolment makes it `anchored=recorded-unquoted` and strict verification
+refuses it. The returning
 Way boot remains quoted under the saved digest, while the forged predecessor
 remains weak. This tests the measurement pin's mitigation for a changed signed
 UKI; it does not establish coverage for unmeasured rootfs changes. The test
@@ -90,6 +95,7 @@ boot uses the same kernel with Way omitted from the active LSM list, then replay
 a rewritten USER history into the persisted TPM and requests fresh quotes. The
 returning Way boot and the pinned offline verifier both report the forged boot
 as `anchored=quoted`; strict final verification reports `VERIFIED boots=2`.
+This remains the expected audit-only GAP when no boot enrolment is supplied.
 The fixture shows a real cross-boot replay rather than reuse of an old signature.
 No archive-local check can identify the extender of PCR 13 from a valid quote
 alone, so this remains a documented trust limit.

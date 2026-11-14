@@ -93,16 +93,18 @@ fn main() {
     let rc = match args.get(1).map(String::as_str) {
         Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
         Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
-        Some("verify") if args.len() >= 3 && args.len() <= 9 => {
+        Some("verify") if args.len() >= 3 && args.len() <= 10 => {
             let mut live = false;
             let mut pin = None;
-            let mut boot_pin = None;
+            let mut boot_enrolment = None;
             let mut require_quoted = false;
+            let mut require_enrolled = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--live" if !live => live = true,
                     "--require-quoted" if !require_quoted => require_quoted = true,
+                    "--require-enrolled" if !require_enrolled => require_enrolled = true,
                     "--ak-sha256" if pin.is_none() && i + 1 < args.len() => {
                         i += 1;
                         match parse_digest(&args[i]) {
@@ -110,21 +112,18 @@ fn main() {
                             Err(_) => { pin = None; break; }
                         }
                     }
-                    "--boot-pcr-sha256" if boot_pin.is_none() && i + 1 < args.len() => {
+                    "--boot-enrolment" if boot_enrolment.is_none() && i + 1 < args.len() => {
                         i += 1;
-                        match parse_digest(&args[i]) {
-                            Ok(v) => boot_pin = Some(v),
-                            Err(_) => { boot_pin = None; break; }
-                        }
+                        boot_enrolment = Some(args[i].clone());
                     }
                     _ => { pin = None; break; }
                 }
                 i += 1;
             }
-            if i == args.len() { verify::run(&args[2], live, pin, boot_pin, require_quoted) }
+            if i == args.len() { verify::run(&args[2], live, pin, boot_enrolment.as_deref(), require_quoted, require_enrolled) }
             else { Err("invalid verify option".into()) }
         }
-        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-pcr-sha256 HEX] [--require-quoted]".into()),
+        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]".into()),
     };
     match rc {
         Ok(code) => std::process::exit(code),

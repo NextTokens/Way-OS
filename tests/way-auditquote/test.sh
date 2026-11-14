@@ -185,11 +185,12 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     rc=0
     "$verify" verify "$WAY_RESULTS/stripped.wal" --live --require-quoted > "$WAY_RESULTS/stripped-strict.log" 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'stripped quotes accepted by strict policy'
+    printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > "$WAY_RESULTS/wrong-enrolment"
     rc=0
-    "$verify" verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
+    "$verify" verify "$log" --live --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
     [ "$rc" -eq 2 ] || fail 'wrong boot PCR pin did not weaken verdict'
     rc=0
-    "$verify" verify "$log" --live --require-quoted --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
+    "$verify" verify "$log" --live --require-enrolled --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin passed strict policy'
     python3 /way/payload/tamper.py signed-boot-move "$log" "$WAY_RESULTS/signed-boot-move.wal"
     rc=0

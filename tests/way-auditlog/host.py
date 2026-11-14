@@ -27,26 +27,34 @@ class Log:
         f[480:] = self.tip
         self.frames.append(f)
 
-    def record(self, kind, payload):
+    def record(self, kind, payload, actor=None):
         r = bytearray(352)
         self.seq += 1
         struct.pack_into('<HHIQ', r, 0, 1, 320, kind, self.seq)
         r[16:32] = self.boot
+        if actor is not None:
+            struct.pack_into('<QII', r, 40, 0, 1000, 0)
+            struct.pack_into('<IIII', r, 56, actor, actor, 1000, 1000)
         struct.pack_into('<H', r, 78, len(payload))
         r[80:80+len(payload)] = payload
         self.head = hashlib.sha256(self.head + r[:320]).digest()
         r[320:] = self.head
         self.frame(1, r)
 
-    def add_boot(self, boot, base=bytes(32), first_user=None):
+    def add_boot(self, boot, base=bytes(32), first_user=None, helper=False, first_actor=123):
         previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
         self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
         self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
-        self.record(256, previous if first_user is None else first_user)
+        if helper:
+            self.record(17, struct.pack('<QQ', 0xffff, 0x180), actor=123)
+        self.record(256, previous if first_user is None else first_user,
+                    actor=first_actor if helper else None)
         self.record(256, b'fixture')
         self.pcr = hashlib.sha256(base + self.head).digest()
-        self.record(2, struct.pack('<QIIII', 3, 1, 13, 1, 0) + base + self.pcr)
-        status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,2,13,0,self.boot,4,1,3,1,0,0,0)
+        target = self.seq
+        self.record(2, struct.pack('<QIIII', target, 1, 13, 1, 0) + base + self.pcr)
+        status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,2,13,0,self.boot,
+                             self.seq,1,target,1,0,0,0)
         status += self.head + bytes(32) + self.pcr
         assert len(status) == 192
         self.frame(3, status + self.pcr + struct.pack('<iI', 0, 1))
@@ -56,19 +64,25 @@ class Log:
 
 checks = 0
 
-def signed_quote(log, key, public, reset=1):
+def signed_quote(log, key, public, reset=1, boot_pcrs=None):
     log.frame(5, public)
-    log.frame(6, struct.pack('<I', 1 << 13) + log.pcr)
+    mask = 1 << 13
+    values = log.pcr
+    if boot_pcrs is not None:
+        assert len(boot_pcrs) == 256
+        mask |= sum(1 << i for i in (0, 2, 4, 7, 8, 9, 11, 12))
+        values = boot_pcrs + log.pcr
+    log.frame(6, struct.pack('<I', mask) + values)
     nonce = hashlib.sha256(b'WAYQUOTE01' + log.tip).digest()
     attest = (bytes.fromhex('ff5443478018') + bytes(2) + struct.pack('>H', 32) + nonce +
               bytes(8) + struct.pack('>I', reset) + bytes(5) + bytes(8) +
-              struct.pack('>IH', 1, 11) + bytes([3, 0, 0x20, 0]) +
-              struct.pack('>H', 32) + hashlib.sha256(log.pcr).digest())
+              struct.pack('>IH', 1, 11) + bytes([3]) + mask.to_bytes(3, 'little') +
+              struct.pack('>H', 32) + hashlib.sha256(values).digest())
     body = work / 'quote-attest.bin'
     body.write_bytes(attest)
     signature = subprocess.check_output(['openssl', 'dgst', '-sha256', '-sign', str(key), str(body)])
     assert len(signature) == 256
-    log.frame(7, struct.pack('<IH', 1 << 13, len(attest)) + attest + signature)
+    log.frame(7, struct.pack('<IH', mask, len(attest)) + attest + signature)
 
 def check(name, raw, expected, phrase, *options):
     global checks
@@ -97,6 +111,34 @@ for i in range(2):
     publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
 signed_quote(q, keys[0], publics[0])
 check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
+check('audit-only-not-enrolled', q.raw(), 1, 'required enrolled quoted coverage is missing',
+      '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(), '--require-enrolled')
+secure = Log()
+secure.add_boot(b'U'*16)
+first_pcrs = bytes([0x31])*256
+second_pcrs = bytes([0x42])*256
+signed_quote(secure, keys[0], publics[0], boot_pcrs=first_pcrs)
+enrolment = work / 'approved-boots.txt'
+enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(first_pcrs).hexdigest() + '\n')
+ak_pin = hashlib.sha256(publics[0]).hexdigest()
+check('secure-enrolled', secure.raw(), 0, 'anchored=quoted',
+      '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment), '--require-enrolled')
+check('secure-unenrolled', secure.raw(), 1, 'required enrolled quoted coverage is missing',
+      '--ak-sha256', ak_pin, '--require-enrolled')
+secure.add_boot(b'V'*16)
+signed_quote(secure, keys[0], publics[0], reset=2, boot_pcrs=second_pcrs)
+check('secure-update-not-enrolled', secure.raw(), 1, 'required enrolled quoted coverage is missing',
+      '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment), '--require-enrolled')
+enrolment.write_text(enrolment.read_text() + hashlib.sha256(second_pcrs).hexdigest() + '\n')
+check('secure-update-enrolled', secure.raw(), 0, 'boots=2',
+      '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment), '--require-enrolled')
+enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(first_pcrs).hexdigest() + '\n' * 2 +
+                     hashlib.sha256(first_pcrs).hexdigest() + '\n')
+check('duplicate-enrolment', secure.raw(), 1, 'duplicate boot enrolment digest',
+      '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment))
+enrolment.write_text('WAYBOOT01\nnot-a-digest\n')
+check('malformed-enrolment', secure.raw(), 1, 'invalid boot enrolment digest',
+      '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment))
 q.add_boot(b'R'*16)
 signed_quote(q, keys[1], publics[1])
 for i in range(2):
@@ -108,7 +150,7 @@ for i in range(2):
     assert len(boots) == 2 and 'anchored=quoted' in boots[i] and \
         'anchored=recorded-unquoted' in boots[1-i], result.stdout
 q = Log()
-q.add_boot(b'F'*16, first_user=b'WALINK01' + bytes([7])*120)
+q.add_boot(b'F'*16, first_user=b'WALINK01' + bytes([7])*120, helper=True)
 signed_quote(q, keys[0], publics[0])
 q.add_boot(b'G'*16)
 signed_quote(q, keys[0], publics[0], reset=2)
@@ -117,10 +159,17 @@ check('forged-first-link-boot-local', q.raw(), 2, 'boots=2', '--ak-sha256', pin)
 result = subprocess.run([str(binary), 'verify', str(work / 'forged-first-link-boot-local.wal'),
                          '--ak-sha256', pin], capture_output=True, text=True)
 boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
-assert len(boots) == 2 and 'link_unknown=true' in boots[0] and \
+assert len(boots) == 2 and 'link=mismatch' in boots[0] and \
     'intact=partial' in boots[0] and 'anchored=recorded-unquoted' in boots[0] and \
-    'link_unknown=false' in boots[1] and 'intact=yes' in boots[1] and \
+    'link=match' in boots[1] and 'intact=yes' in boots[1] and \
     'anchored=quoted' in boots[1], result.stdout
+q = Log()
+q.add_boot(b'S'*16, first_user=b'WALINK01' + bytes([7])*120,
+           helper=True, first_actor=321)
+check('other-writer-link-race', q.raw(), 2, 'link=unknown')
+q = Log()
+q.add_boot(b'T'*16, helper=True, first_actor=321)
+check('other-writer-copied-link', q.raw(), 2, 'link=unknown')
 q = Log()
 q.add_boot(b'N'*16, bytes([7])*32)
 check('nonzero-first-anchor-base', q.raw(), 2, 'intact=partial')

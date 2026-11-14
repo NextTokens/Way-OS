@@ -13,6 +13,7 @@ chmod 700 /tmp/replay/journal
 log=/tmp/replay/journal/audit.wal
 pinfile=/tmp/replay/ak-pin
 bootpinfile=/tmp/replay/boot-pin
+enrolment=/tmp/replay/boot-enrolment
 if [ "$mode" = source ] && [ -f "$pinfile" ]; then mode=return; fi
 if [ "$mode" = middle ]; then
     [ ! -c /dev/way ] || fail 'permissive boot still has Way'
@@ -23,14 +24,18 @@ if [ "$mode" = middle ]; then
     ./tpm-fault dump-boot-pcr > /tmp/replay-middle-pcrs || fail 'read permissive boot PCRs'
     middlepin=$(sha256sum /tmp/replay-middle-pcrs | cut -d' ' -f1)
     [ "$middlepin" != "$bootpin" ] || fail 'permissive UKI did not change boot measurements'
-    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-pcr-sha256 "$middlepin" --require-quoted > /tmp/replay-middle-own-pin.log || fail 'fresh replay quote was not valid under its own measurements'
+    printf 'WAYBOOT01\n%s\n' "$middlepin" > /tmp/replay/middle-own-enrolment
+    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-enrolment /tmp/replay/middle-own-enrolment --require-enrolled > /tmp/replay-middle-own-pin.log || fail 'fresh replay quote was not valid under its own measurements'
     grep -q 'anchored=quoted' /tmp/replay-middle-own-pin.log || fail 'fresh replay quote lacked quoted verdict'
     rc=0
-    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-pcr-sha256 "$bootpin" > /tmp/replay-middle.log || rc=$?
+    ./way-auditlog verify "$log" --ak-sha256 "$pin" > /tmp/replay-middle-unenrolled.log || rc=$?
+    [ "$rc" -eq 2 ] || fail 'unenrolled Secure Boot quote was promoted'
+    rc=0
+    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-enrolment "$enrolment" > /tmp/replay-middle.log || rc=$?
     [ "$rc" -eq 2 ] || fail 'permissive boot was not weakened by boot pin'
     grep -q 'anchored=recorded-unquoted' /tmp/replay-middle.log || fail 'permissive boot retained quoted verdict'
     rc=0
-    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-pcr-sha256 "$bootpin" --require-quoted > /tmp/replay-middle-strict.log 2>&1 || rc=$?
+    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-enrolment "$enrolment" --require-enrolled > /tmp/replay-middle-strict.log 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'strict pin accepted permissive boot'
     ./tpm-fault shutdown || fail 'middle TPM shutdown'
     echo 'WAY-AUDITQUOTE PASS pinned Secure Boot measurements caught permissive replay'
@@ -50,7 +55,8 @@ if [ "$mode" = source ]; then
     ./tpm-fault dump-boot-pcr > /tmp/replay/boot-pcrs || fail 'read source boot PCRs'
     bootpin=$(sha256sum /tmp/replay/boot-pcrs | cut -d' ' -f1)
     printf '%s\n' "$bootpin" > "$bootpinfile"
-    ./way-auditlog verify "$log" --live --boot-pcr-sha256 "$bootpin" --require-quoted > /tmp/replay-source.log || fail 'source quote'
+    printf 'WAYBOOT01\n%s\n' "$bootpin" > "$enrolment"
+    ./way-auditlog verify "$log" --live --boot-enrolment "$enrolment" --require-enrolled > /tmp/replay-source.log || fail 'source quote'
     grep -q 'anchored=quoted' /tmp/replay-source.log || fail 'source not quoted'
     sed -n 's/.*boot_key_sha256=\([0-9a-f]*\).*/\1/p' /tmp/replay-source.log > "$pinfile"
     echo 'WAY-AUDITQUOTE PASS Secure Boot source quoted and boot PCRs pinned'
@@ -58,12 +64,12 @@ else
     pin=$(cat "$pinfile")
     bootpin=$(cat "$bootpinfile")
     rc=0
-    ./way-auditlog verify "$log" --live --ak-sha256 "$pin" --boot-pcr-sha256 "$bootpin" > /tmp/replay-return.log || rc=$?
+    ./way-auditlog verify "$log" --live --ak-sha256 "$pin" --boot-enrolment "$enrolment" > /tmp/replay-return.log || rc=$?
     [ "$rc" -eq 2 ] || fail 'returning Way boot did not expose forged predecessor'
     sed -n '1p' /tmp/replay-return.log | grep -q 'anchored=recorded-unquoted' || fail 'forged predecessor quoted'
     sed -n '2p' /tmp/replay-return.log | grep -q 'anchored=quoted' || fail 'returning Way boot was not quoted'
     rc=0
-    ./way-auditlog verify "$log" --live --ak-sha256 "$pin" --boot-pcr-sha256 "$bootpin" --require-quoted > /tmp/replay-return-strict.log 2>&1 || rc=$?
+    ./way-auditlog verify "$log" --live --ak-sha256 "$pin" --boot-enrolment "$enrolment" --require-enrolled > /tmp/replay-return-strict.log 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'strict final verdict accepted replay'
     echo 'WAY-AUDITQUOTE PASS returning Way boot kept forged predecessor weak'
 fi

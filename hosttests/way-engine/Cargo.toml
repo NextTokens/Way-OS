@@ -1,0 +1,25 @@
+# Host tests for the Way small-model engine. They compile the same Rust source
+# files as the kernel module (drivers/way/engine/{fixed,format,infer}.rs in the
+# kernel tree) and need nothing beyond the standard library.
+[package]
+name = "way-engine-hosttests"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "way_engine_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mkmodels"
+path = "src/bin/mkmodels.rs"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+overflow-checks = true
+debug-assertions = true

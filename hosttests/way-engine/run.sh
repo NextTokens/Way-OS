@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run the host tests of the small-model engine, and regenerate the model files
+# and golden vectors the guest tests replay.
+#
+# Usage: sh hosttests/way-engine/run.sh [test|models|lint]   (default: all three)
+#   WL_KERNEL_SRC   kernel tree whose drivers/way/engine is tested
+#                   (default: linux/, then .worktrees/way-engine)
+# Build output goes to local/build/hosttests-way-engine, generated models to
+# local/build/way-engine/models, the old scorers to models/small (tracked).
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/kernel/base.env"
+CARGO_TARGET_DIR="$WL/local/build/hosttests-way-engine"
+export CARGO_TARGET_DIR
+cd "$WL/hosttests/way-engine"
+
+cargo_() { cargo "+$WL_RUST_TOOLCHAIN" "$@"; }
+
+what="${1:-all}"
+case "$what" in
+test|all)
+    # The model files first: one test checks that the tracked ones are current.
+    cargo_ run --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
+    cargo_ test --quiet
+    ;;
+esac
+case "$what" in
+models)
+    cargo_ run --quiet --bin mkmodels -- "$WL/models/small" "$WL/local/build/way-engine/models"
+    ;;
+esac
+case "$what" in
+lint|all)
+    # The logic files deny unchecked arithmetic and indexing under clippy.
+    cargo_ clippy --quiet --all-targets -- -D warnings
+    ;;
+esac
+echo "way-engine hosttests: $what done"

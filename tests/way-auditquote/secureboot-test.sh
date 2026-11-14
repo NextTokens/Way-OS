@@ -33,7 +33,9 @@ printf 'WAYBOOT01\n%s\n' '000000000000000000000000000000000000000000000000000000
 ./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/boot-enrolment --require-enrolled > /tmp/auditquote/pinned.log || fail 'correct boot enrolment'
 grep -q 'anchored=quoted' /tmp/auditquote/pinned.log || fail 'correct pin lacked quoted verdict'
 grep -q "boot_pcr_sha256=$pin" /tmp/auditquote/pinned.log || fail 'pin disagrees with independent TPM read'
-./way-auditlog verify "$log" --live > /tmp/auditquote/unpinned.log || fail 'live unpinned result'
+rc=0
+./way-auditlog verify "$log" --live > /tmp/auditquote/unpinned.log || rc=$?
+[ "$rc" -eq 2 ] || fail 'unenrolled Secure Boot quote was not weak'
 grep -q 'anchored=live' /tmp/auditquote/unpinned.log || fail 'unpinned Secure Boot promoted to quoted'
 rc=0
 ./way-auditlog verify "$log" --live --require-quoted > /tmp/auditquote/unpinned-strict.log 2>&1 || rc=$?

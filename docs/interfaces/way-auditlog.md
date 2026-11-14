@@ -252,7 +252,8 @@ digests are refused. Each digest is SHA-256 of the 256 raw bytes from SHA-256
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12, concatenated in that order. Multiple lines
 authorize measured boot paths during a kernel update. A supplied enrolment is
 checked per quoted boot in the archive. A missing or unmatched digest gives that
-boot a weak verdict (and strict policy exits 1). Live verification
+boot a weak verdict (exit 2 when the quote is otherwise valid; strict policy
+exits 1). Live verification
 also checks the Secure Boot variable: when it is on, earlier non-Secure-Boot boots
 lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13
 remains the audit register.

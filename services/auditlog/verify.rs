@@ -543,7 +543,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
-        if enrolment.is_some() && b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
+        if b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
         if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&

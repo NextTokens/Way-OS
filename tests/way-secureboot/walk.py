@@ -89,6 +89,22 @@ class Boot(walk.Boot):
                 raise AssertionError('consent button never became visibly armed')
             time.sleep(.2)
 
+    def command(self, command, expected=0, timeout=30):
+        data = super().command(command, expected, timeout)
+        if command == 'journalctl -b -u way-image-restart --no-pager':
+            # systemctl's job reply can precede journald draining unit stdout.
+            # Observe the required protocol result, without repeating an action.
+            disabled = getattr(self, 'choices', ('yes', 'yes'))[1] == 'no'
+            deadline = time.monotonic() + 5
+            while True:
+                complete = ('reply status=-14' in data if disabled else
+                            'outcome status=0' in data and data.count('repoll status=0') == 2)
+                if complete or time.monotonic() >= deadline:
+                    break
+                time.sleep(.1)
+                data = super().command(command, expected, timeout)
+        return data
+
 
 def main():
     medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'local/build/way-secureboot/way-test.qcow2'

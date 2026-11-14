@@ -157,6 +157,8 @@ screenshots. It imports the existing image walk's assertions, with only the VM
 boot wrapper and readiness handling changed. It waits for the visible armed
 consent button and verifies durable setup choices after login, because rendering
 can be delayed under load and a getty reset can truncate the wizard's last line.
+It also waits briefly for the required restart/refusal journal record: completion
+of a systemd job can precede journald draining that unit's stdout.
 No test service or diagnostic payload is installed in the
 product image. A separate signed test UKI carries the module and full store tests;
 it uses the same normal kernel, with no Way test configuration switches.

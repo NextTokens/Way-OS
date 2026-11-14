@@ -472,9 +472,11 @@ How far each is the old computation:
 
 ## Completion check, 2026-11-14
 
-Kernel tip `4971b157b` on `way-engine`. `git merge way` reported "Already up to date":
-`way` at `a12f48842`, including the Way security module, was already an ancestor. The current
-development configuration builds with `CONFIG_SECURITY_WAY=y` and both engine modules.
+Kernel tip `9b2a0ce9d` on `way-engine` includes `git merge way` through `8af8eddab`, including
+the Way security module and audit chain. The merge had no conflicts. The current development
+configuration builds with `CONFIG_SECURITY_WAY=y` and both engine modules. The initial merge
+check at `a12f48842` was already up to date; the audit commits arrived during validation and
+were then merged and tested too.
 
 From the outer repository root, the checks used:
 
@@ -499,7 +501,8 @@ with 21 models, 2,108 golden cases and 47 malformed files at each of slices 4096
 There were no mismatches, kernel warnings or engine log messages. Signal interruption is
 intentionally skipped at slice 0, which disables the interruption hook too.
 
-The measurement recheck also reported `run-vm: PASS`. Its three passes of two seconds per
+The measurement recheck at the pre-audit tip `4971b157b` also reported `run-vm: PASS`.
+Its three passes of two seconds per
 case exercise every size, both priorities, both slice settings and the slice-length sweep.
 The guest result lines are saved in
 [`tests/way-engine/results/20261114-recheck.log`](../../tests/way-engine/results/20261114-recheck.log);
@@ -513,6 +516,15 @@ For the largest tested model with default slicing, this recheck gave ordinary-ta
 loop: 6.12 and 15.62). This is consistent with the earlier observation against idle; a small
 real-time tail cost relative to a user-space loop remains uncertain. It is not a latency
 bound or a result for untested network shapes.
+
+After the audit merge, the engine warning checks, full kernel build and functional guest
+suite passed again. `WL_HARM_PASSES=1 WL_HARM_SECONDS=1 sh tests/way-engine/run.sh measure`
+also reported `run-vm: PASS`, covering all 52 latency cases and the inference timings with
+clean kernel logs. The result lines are saved in
+[`tests/way-engine/results/20261114-merged.log`](../../tests/way-engine/results/20261114-merged.log).
+This short run checks integration with the audit-enabled kernel; it does not replace the
+repeated envelope measurements above. Use five passes of four seconds to repeat that envelope
+on the merged kernel.
 
 ## Not done
 

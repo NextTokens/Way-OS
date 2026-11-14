@@ -1,0 +1,104 @@
+# Kernel branch way-engine, tip 9b2a0ce9d; way at 8af8eddab is merged.
+# WL_HARM_PASSES=1 WL_HARM_SECONDS=1 sh tests/way-engine/run.sh measure
+# Judgment: run-vm: PASS. Only guest measurement and result lines retained.
+WAY-MEASURE cpus=4 passes=1 seconds=1 preempt=full (lazy)
+WAY-BENCH model=sched-trained params=5 rows=1 slice=4096 pauses=0 calls=2209800 min_ns=92 p50_ns=93 p99_ns=148 max_ns=200
+WAY-BENCH model=floor-query params=0 rows=0 slice=4096 pauses=0 calls=400000 min_ns=57 p50_ns=57 p99_ns=67 max_ns=73
+WAY-BENCH model=sched-trained params=5 rows=8 slice=4096 pauses=0 calls=886800 min_ns=240 p50_ns=244 p99_ns=308 max_ns=475
+WAY-BENCH model=sched-trained params=5 rows=256 slice=4096 pauses=0 calls=58600 min_ns=5256 p50_ns=5370 p99_ns=6074 max_ns=8815
+WAY-BENCH model=sectel params=6 rows=1 slice=4096 pauses=0 calls=2105200 min_ns=93 p50_ns=94 p99_ns=105 max_ns=122
+WAY-BENCH model=floor-query params=0 rows=0 slice=4096 pauses=0 calls=400000 min_ns=56 p50_ns=57 p99_ns=66 max_ns=67
+WAY-BENCH model=mlp-3840 params=4100 rows=1 slice=4096 pauses=0 calls=223000 min_ns=1780 p50_ns=1796 p99_ns=1858 max_ns=1880
+WAY-BENCH model=mlp-100k params=99460 rows=1 slice=4096 pauses=24 calls=12400 min_ns=24241 p50_ns=24468 p99_ns=25056 max_ns=26544
+WAY-BENCH model=mlp-1m-w8 params=1001732 rows=1 slice=4096 pauses=244 calls=1600 min_ns=235670 p50_ns=237839 p99_ns=243797 max_ns=248032
+WAY-BENCH model=mlp-1m params=1001732 rows=1 slice=4096 pauses=244 calls=1600 min_ns=235241 p50_ns=238786 p99_ns=379977 max_ns=383851
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=4096 pauses=988 calls=400 min_ns=939141 p50_ns=951244 p99_ns=1529964 max_ns=1545589
+WAY-BENCH model=mlp-8m params=7984644 rows=1 slice=4096 pauses=1948 calls=200 min_ns=1845571 p50_ns=1866460 p99_ns=2985269 max_ns=2993805
+WAY-BENCH model=mlp-16m-w8 params=15964548 rows=1 slice=4096 pauses=3896 calls=200 min_ns=3655946 p50_ns=3691954 p99_ns=5895477 max_ns=6109158
+WAY-BENCH model=sched-trained params=5 rows=1 slice=0 pauses=0 calls=2222200 min_ns=91 p50_ns=94 p99_ns=166 max_ns=182
+WAY-BENCH model=floor-query params=0 rows=0 slice=0 pauses=0 calls=400000 min_ns=57 p50_ns=57 p99_ns=69 max_ns=75
+WAY-BENCH model=sched-trained params=5 rows=8 slice=0 pauses=0 calls=886800 min_ns=238 p50_ns=244 p99_ns=401 max_ns=407
+WAY-BENCH model=sched-trained params=5 rows=256 slice=0 pauses=0 calls=52000 min_ns=5304 p50_ns=5448 p99_ns=8675 max_ns=8985
+WAY-BENCH model=sectel params=6 rows=1 slice=0 pauses=0 calls=2666600 min_ns=92 p50_ns=93 p99_ns=150 max_ns=151
+WAY-BENCH model=floor-query params=0 rows=0 slice=0 pauses=0 calls=400000 min_ns=56 p50_ns=57 p99_ns=67 max_ns=76
+WAY-BENCH model=mlp-3840 params=4100 rows=1 slice=0 pauses=0 calls=223000 min_ns=1768 p50_ns=1791 p99_ns=2449 max_ns=2924
+WAY-BENCH model=mlp-100k params=99460 rows=1 slice=0 pauses=0 calls=16600 min_ns=23943 p50_ns=24211 p99_ns=38549 max_ns=39111
+WAY-BENCH model=mlp-1m-w8 params=1001732 rows=1 slice=0 pauses=0 calls=1400 min_ns=232901 p50_ns=236128 p99_ns=262804 max_ns=316530
+WAY-BENCH model=mlp-1m params=1001732 rows=1 slice=0 pauses=0 calls=1600 min_ns=233765 p50_ns=236448 p99_ns=252795 max_ns=286536
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=0 pauses=0 calls=400 min_ns=934232 p50_ns=942853 p99_ns=1516599 max_ns=1545929
+WAY-BENCH model=mlp-8m params=7984644 rows=1 slice=0 pauses=0 calls=200 min_ns=1837406 p50_ns=1875838 p99_ns=1950679 max_ns=2111400
+WAY-BENCH model=mlp-16m-w8 params=15964548 rows=1 slice=0 pauses=0 calls=200 min_ns=3633384 p50_ns=5730277 p99_ns=6068782 max_ns=6109037
+WAY-HARM-PASS pass=1 slice=4096 policy=other
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=4096 cpus=4 samples=1000 p50_ns=10368 p99_ns=35352 max_ns=2108214 overruns=1 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=other load=spin slice=4096 cpus=4 samples=1000 p50_ns=6455 p99_ns=9741 max_ns=1109726 overruns=1 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=6982 p99_ns=9229 max_ns=18464 overruns=0 load_calls_per_s=36856402
+WAY-HARM model=mlp-3840 params=4100 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7944 p99_ns=11351 max_ns=974699 overruns=0 load_calls_per_s=2162181
+WAY-HARM model=mlp-100k params=99460 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7169 p99_ns=10379 max_ns=20430 overruns=0 load_calls_per_s=160608
+WAY-HARM model=mlp-1m-w8 params=1001732 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7290 p99_ns=9964 max_ns=749833 overruns=0 load_calls_per_s=16439
+WAY-HARM model=mlp-1m params=1001732 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7588 p99_ns=9895 max_ns=81344 overruns=0 load_calls_per_s=16458
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7847 p99_ns=13620 max_ns=18637 overruns=0 load_calls_per_s=4082
+WAY-HARM model=mlp-8m params=7984644 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=15748 p99_ns=33986 max_ns=38443 overruns=0 load_calls_per_s=1620
+WAY-HARM model=mlp-16m-w8 params=15964548 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=12865 p99_ns=29242 max_ns=654243 overruns=0 load_calls_per_s=887
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=4096 cpus=4 samples=1000 p50_ns=21460 p99_ns=56840 max_ns=72400 overruns=0 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=4096 policy=fifo
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=4096 cpus=4 samples=1000 p50_ns=14188 p99_ns=39253 max_ns=224697 overruns=0 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=fifo load=spin slice=4096 cpus=4 samples=1000 p50_ns=5647 p99_ns=13502 max_ns=41624 overruns=0 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=5579 p99_ns=7610 max_ns=9434 overruns=0 load_calls_per_s=36475448
+WAY-HARM model=mlp-3840 params=4100 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=9391 p99_ns=13918 max_ns=21496 overruns=0 load_calls_per_s=1973382
+WAY-HARM model=mlp-100k params=99460 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=7501 p99_ns=16649 max_ns=27312 overruns=0 load_calls_per_s=146410
+WAY-HARM model=mlp-1m-w8 params=1001732 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=6500 p99_ns=10099 max_ns=14387 overruns=0 load_calls_per_s=15031
+WAY-HARM model=mlp-1m params=1001732 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=6013 p99_ns=7547 max_ns=15745 overruns=0 load_calls_per_s=16370
+WAY-HARM model=mlp-4m params=4050436 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=6560 p99_ns=11114 max_ns=14489 overruns=0 load_calls_per_s=3791
+WAY-HARM model=mlp-8m params=7984644 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=11604 p99_ns=19705 max_ns=32347 overruns=0 load_calls_per_s=1888
+WAY-HARM model=mlp-16m-w8 params=15964548 policy=fifo load=engine slice=4096 cpus=4 samples=1000 p50_ns=6156 p99_ns=18166 max_ns=48926 overruns=0 load_calls_per_s=966
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=4096 cpus=4 samples=1000 p50_ns=15811 p99_ns=64654 max_ns=2130644 overruns=5 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=0 policy=other
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=0 cpus=4 samples=1000 p50_ns=13465 p99_ns=43692 max_ns=2382388 overruns=2 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=other load=spin slice=0 cpus=4 samples=1000 p50_ns=6798 p99_ns=15963 max_ns=1121983 overruns=2 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=7310 p99_ns=9266 max_ns=28536 overruns=0 load_calls_per_s=32960765
+WAY-HARM model=mlp-3840 params=4100 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=8175 p99_ns=11529 max_ns=36429 overruns=0 load_calls_per_s=2143872
+WAY-HARM model=mlp-100k params=99460 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=17829 p99_ns=31812 max_ns=38351 overruns=0 load_calls_per_s=155165
+WAY-HARM model=mlp-1m-w8 params=1001732 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=126686 p99_ns=242260 max_ns=246572 overruns=0 load_calls_per_s=15846
+WAY-HARM model=mlp-1m params=1001732 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=134244 p99_ns=249050 max_ns=303156 overruns=0 load_calls_per_s=16531
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=543028 p99_ns=884023 max_ns=887494 overruns=0 load_calls_per_s=3706
+WAY-HARM model=mlp-8m params=7984644 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=945404 p99_ns=996390 max_ns=1946388 overruns=4 load_calls_per_s=1870
+WAY-HARM model=mlp-16m-w8 params=15964548 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=880769 p99_ns=885985 max_ns=889100 overruns=0 load_calls_per_s=1012
+WAY-HARM model=sched-trained params=5 policy=other load=idle slice=0 cpus=4 samples=1000 p50_ns=11052 p99_ns=59515 max_ns=66448 overruns=0 load_calls_per_s=0
+WAY-HARM-PASS pass=1 slice=0 policy=fifo
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=0 cpus=4 samples=1000 p50_ns=9925 p99_ns=47954 max_ns=74082 overruns=0 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=fifo load=spin slice=0 cpus=4 samples=1000 p50_ns=5830 p99_ns=10974 max_ns=21876 overruns=0 load_calls_per_s=0
+WAY-HARM model=sched-trained params=5 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=5655 p99_ns=8433 max_ns=49960 overruns=0 load_calls_per_s=31103578
+WAY-HARM model=mlp-3840 params=4100 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=8120 p99_ns=12888 max_ns=905912 overruns=0 load_calls_per_s=1897692
+WAY-HARM model=mlp-100k params=99460 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=8398 p99_ns=12631 max_ns=273217 overruns=0 load_calls_per_s=143646
+WAY-HARM model=mlp-1m-w8 params=1001732 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=6061 p99_ns=6974 max_ns=14149 overruns=0 load_calls_per_s=15805
+WAY-HARM model=mlp-1m params=1001732 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=5819 p99_ns=10745 max_ns=30526 overruns=0 load_calls_per_s=16456
+WAY-HARM model=mlp-4m params=4050436 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=5979 p99_ns=10944 max_ns=111179 overruns=0 load_calls_per_s=4124
+WAY-HARM model=mlp-8m params=7984644 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=5899 p99_ns=11222 max_ns=49156 overruns=0 load_calls_per_s=2103
+WAY-HARM model=mlp-16m-w8 params=15964548 policy=fifo load=engine slice=0 cpus=4 samples=1000 p50_ns=7028 p99_ns=32045 max_ns=318591 overruns=0 load_calls_per_s=1052
+WAY-HARM model=sched-trained params=5 policy=fifo load=idle slice=0 cpus=4 samples=1000 p50_ns=9968 p99_ns=52108 max_ns=149127 overruns=0 load_calls_per_s=0
+WAY-HARM-PASS pass=sweep slice=256 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=256 cpus=4 samples=1000 p50_ns=7426 p99_ns=12950 max_ns=396496 overruns=0 load_calls_per_s=4011
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=256 pauses=15809 calls=400 min_ns=965726 p50_ns=972464 p99_ns=982633 max_ns=984411
+WAY-HARM-PASS pass=sweep slice=1024 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=1024 cpus=4 samples=1000 p50_ns=7166 p99_ns=17476 max_ns=576617 overruns=0 load_calls_per_s=4028
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=1024 pauses=3952 calls=400 min_ns=959525 p50_ns=966157 p99_ns=986430 max_ns=1017483
+WAY-HARM-PASS pass=sweep slice=4096 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=4096 cpus=4 samples=1000 p50_ns=7674 p99_ns=22066 max_ns=178760 overruns=0 load_calls_per_s=4032
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=4096 pauses=988 calls=400 min_ns=948013 p50_ns=953473 p99_ns=976712 max_ns=978770
+WAY-HARM-PASS pass=sweep slice=16384 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=16384 cpus=4 samples=1000 p50_ns=16849 p99_ns=22917 max_ns=356048 overruns=0 load_calls_per_s=4119
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=16384 pauses=247 calls=400 min_ns=938365 p50_ns=947472 p99_ns=959534 max_ns=1306175
+WAY-HARM-PASS pass=sweep slice=65536 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=65536 cpus=4 samples=1000 p50_ns=15107 p99_ns=25200 max_ns=41941 overruns=0 load_calls_per_s=4114
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=65536 pauses=61 calls=400 min_ns=938856 p50_ns=947061 p99_ns=967254 max_ns=976897
+WAY-HARM-PASS pass=sweep slice=262144 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=262144 cpus=4 samples=1000 p50_ns=39690 p99_ns=102629 max_ns=154836 overruns=0 load_calls_per_s=4008
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=262144 pauses=15 calls=400 min_ns=938730 p50_ns=946034 p99_ns=971306 max_ns=987677
+WAY-HARM-PASS pass=sweep slice=1048576 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=1048576 cpus=4 samples=1000 p50_ns=127039 p99_ns=249638 max_ns=407560 overruns=0 load_calls_per_s=4067
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=1048576 pauses=3 calls=400 min_ns=937909 p50_ns=946264 p99_ns=981601 max_ns=982487
+WAY-HARM-PASS pass=sweep slice=0 policy=other
+WAY-HARM model=mlp-4m params=4050436 policy=other load=engine slice=0 cpus=4 samples=1000 p50_ns=492416 p99_ns=846992 max_ns=895067 overruns=0 load_calls_per_s=4131
+WAY-BENCH model=mlp-4m params=4050436 rows=1 slice=0 pauses=0 calls=400 min_ns=937398 p50_ns=946289 p99_ns=967259 max_ns=982342
+WAY-TEST exit=0
+WAY-DONE

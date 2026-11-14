@@ -85,7 +85,9 @@ class Boot:
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
         self.send(agents)
-        self.wait(r'Way setup complete\.')
+        # getty can take over the serial TTY between bytes of the final line.
+        self.wait('login:')
+        self.cursor -= len('login:')
         print(f'first boot: account created, AI={ai}, agents={agents}', flush=True)
 
     def login(self, password):
@@ -128,10 +130,17 @@ class Boot:
         return self.qmp.shot(self.run, name)
 
     def graphical_login(self, password):
-        time.sleep(3)
-        self.shot('01-login')
+        # The first-boot account can appear in GDM after its greeter starts.
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            shot = self.shot('01-login')
+            if desktop.Image.open(shot).convert('RGB').getpixel((640, 350))[0] > 45:
+                break
+            time.sleep(.25)
+        else:
+            raise AssertionError('first-boot user did not appear in greeter')
         self.qmp.keys('ret')
-        time.sleep(1)
+        time.sleep(2)
         self.type(password)
         self.qmp.keys('ret')
         deadline = time.monotonic() + 40
@@ -227,10 +236,27 @@ def on_walk(boot, password):
     boot.qmp.keys('esc')
     initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
     boot.command('systemctl start --no-block way-image-restart.service')
-    time.sleep(1.5)
-    boot.shot('05-consent')
+    # A VT switch can leave a black frame while the kiosk compositor starts.
+    # Wait for the card before typing the approval noun into the new session.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        shot = boot.shot('05-consent')
+        pixel = desktop.Image.open(shot).convert('RGB').getpixel((10, 10))
+        if pixel == (21, 38, 56):
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError('consent card did not appear after VT switch')
     boot.type('restart')
-    boot.shot('06-armed')
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        shot = boot.shot('06-armed')
+        r, g, b = desktop.Image.open(shot).convert('RGB').getpixel((670, 535))
+        if g > r + 20 and g > b + 15:
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError('consent button never became visibly armed')
     boot.qmp.move(100, 100)
     time.sleep(.05)
     boot.qmp.click(850, 550)

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Linux counterpart of distrib/etc/runbooks/restart-failed-service.run,
+# WayOS a581659e. A reviewed systemd action replaces init's request file.
+name = restart-failed-service
+risk_budget = 2
+step.1 = sys.meminfo
+step.2 = service.restart ${SERVICE}
+step.3 = kstats.read

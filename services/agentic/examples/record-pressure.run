@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name = record-pressure
+risk_budget = 0
+step.1 = sys.meminfo
+step.2 = kstats.read

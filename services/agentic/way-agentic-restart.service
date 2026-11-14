@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Request the reviewed restart through Way consent
+After=way-w1-gate.service way-auditlog.service
+Requires=way-w1-gate.service
+[Service]
+Type=oneshot
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+ExecStart=/usr/lib/way-w1/way-launch agent /usr/lib/way-w1/wayagent-cli ask --budget 2 service.restart way-w1-harmless
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+MemoryMax=48M
+MemorySwapMax=0
+TasksMax=12
+CPUQuota=20%
+TimeoutStartSec=130

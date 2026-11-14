@@ -276,3 +276,60 @@ int verb_service_restart(const char *arg, uint32_t arg_len, verb_result_t *out)
     out->status = WAYAGENT_OK;
     return 0;
 }
+
+/* Old log.read/pkg.list/kstats.read names, Linux objects. Reads of user
+ * objects still cross open_for_asker; the real backend refuses that proxy. */
+int verb_log_read(const char *arg, uint32_t n, verb_result_t *out)
+{
+    if (n <= 9 || memcmp(arg, "/var/log/", 9) || memmem(arg, n, "..", 2))
+        return fail(out, WAYAGENT_ERR_BAD_REQUEST, "log.read: require /var/log/ path without '..'");
+    return verb_fs_read(arg, n, out);
+}
+int verb_pkg_list(const char *arg, uint32_t n, verb_result_t *out)
+{
+    (void)arg;
+    if (n) return fail(out, WAYAGENT_ERR_BAD_REQUEST, "pkg.list takes no argument");
+    struct stat st;
+    int fd = open_for_asker("pkg.list", "/var/lib/dpkg/status", &st, out);
+    if (fd < 0) return -1;
+    FILE *f = fdopen(fd, "r");
+    if (!f) { close(fd); return fail(out, WAYAGENT_ERR_DISPATCH, "package database unavailable"); }
+    char line[512], name[256] = "";
+    size_t used = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "Package: ", 9)) {
+            size_t len = strcspn(line + 9, "\n");
+            if (len >= sizeof name) { fclose(f); return fail(out, -1, "package name too long"); }
+            memcpy(name, line + 9, len); name[len] = 0;
+        } else if (!strcmp(line, "Status: install ok installed\n") && name[0]) {
+            size_t len = strlen(name);
+            if (used + len + 1 >= sizeof out->output) { out->cut = 1; break; }
+            memcpy(out->output + used, name, len); used += len;
+            out->output[used++] = '\n'; name[0] = 0;
+        } else if (line[0] == '\n') name[0] = 0;
+    }
+    int bad = ferror(f); fclose(f);
+    if (bad) return fail(out, WAYAGENT_ERR_DISPATCH, "package database read failed");
+    out->output[used] = 0; out->output_len = used; out->status = 0;
+    return 0;
+}
+int verb_kstats_read(const char *arg, uint32_t n, verb_result_t *out)
+{
+    (void)arg;
+    if (n) return fail(out, WAYAGENT_ERR_BAD_REQUEST, "kstats.read takes no argument");
+    FILE *f = fopen("/proc/stat", "re");
+    if (!f) return fail(out, WAYAGENT_ERR_DISPATCH, "kernel counters unavailable");
+    char line[1024]; size_t used = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "cpu ", 4) && strncmp(line, "ctxt ", 5) &&
+            strncmp(line, "processes ", 10) && strncmp(line, "procs_running ", 14) &&
+            strncmp(line, "procs_blocked ", 14)) continue;
+        size_t len = strlen(line);
+        if (used + len >= sizeof out->output) { out->cut = 1; break; }
+        memcpy(out->output + used, line, len); used += len;
+    }
+    int bad = ferror(f); fclose(f);
+    if (bad) return fail(out, WAYAGENT_ERR_DISPATCH, "kernel counters unreadable");
+    out->output[used] = 0; out->output_len = used; out->status = 0;
+    return 0;
+}

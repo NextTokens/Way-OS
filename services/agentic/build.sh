@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export TMPDIR=$WL/local/tmp/way-agentic
+mkdir -p "$TMPDIR"
+mode=${1:-plain}
+out=$WL/local/build/way-agentic/$mode
+mkdir -p "$out/obj" "$out/bin" "$out/include/linux"
+flags='-O2 -g -std=gnu11 -Wall -Wextra -Werror'
+rustflags='-Dwarnings -C opt-level=2'
+case $mode in
+ plain|san)
+ backend='services/compat/way_rights_stub.c services/compat/way_audit_file.c services/compat/way_ticket_stub.c'
+ if [ "$mode" = san ]; then
+   flags="$flags -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+   rustflags="$rustflags -l dylib=asan -l dylib=ubsan"
+ fi ;;
+ kernel)
+ src=${WL_KERNEL_SRC:-$WL/linux}
+ for h in way.h way_consent.h lsm.h landlock.h; do cp "$src/include/uapi/linux/$h" "$out/include/linux/"; done
+ flags="$flags -DWAY_KERNEL -I$out/include"
+ rustflags="$rustflags -C target-feature=+crt-static"
+ backend='services/compat/way_rights_kernel.c services/compat/way_audit_kernel.c services/compat/way_ticket_kernel.c services/compat/sha256.c' ;;
+ *) exit 2 ;;
+esac
+objects=
+for f in services/agentic/platform.c services/compat/way_ipc.c services/compat/way_proc.c $backend; do
+ obj=$out/obj/$(basename "$f" .c).o
+ cc $flags -c "$f" -o "$obj"
+ objects="$objects $obj"
+done
+ar rcs "$out/libagentic.a" $objects
+rustc --edition=2021 $rustflags services/agentic/main.rs -L "$out" -l static=agentic -o "$out/bin/way-agentic"
+printf '%s\n' "$out/bin/way-agentic"

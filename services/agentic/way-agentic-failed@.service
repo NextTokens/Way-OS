@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Attach OnFailure=way-agentic-failed@NAME.service to a reviewed service.
+# NAME is the complete service stem, not an event-supplied command.
+[Unit]
+Description=Submit an authenticated service failure to Way
+After=way-loop.service way-auditlog.service
+[Service]
+Type=oneshot
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+ExecStart=/usr/lib/way-agentic/way-agentic event service.failed %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX

@@ -20,6 +20,7 @@
 #include "../compat/way_rights.h"
 
 #include <stddef.h>
+#include <string.h>
 
 extern int verb_fs_read(const char *arg, uint32_t arg_len, verb_result_t *out);
 extern int verb_fs_list(const char *arg, uint32_t arg_len, verb_result_t *out);
@@ -28,6 +29,12 @@ extern int verb_service_restart(const char *arg, uint32_t arg_len, verb_result_t
 extern int verb_proc_list(const char *arg, uint32_t arg_len, verb_result_t *out);
 extern int verb_sys_uptime(const char *arg, uint32_t arg_len, verb_result_t *out);
 extern int verb_sys_meminfo(const char *arg, uint32_t arg_len, verb_result_t *out);
+
+extern int verb_log_read(const char *, uint32_t, verb_result_t *);
+
+extern int verb_pkg_list(const char *, uint32_t, verb_result_t *);
+
+extern int verb_kstats_read(const char *, uint32_t, verb_result_t *);
 
 /* The old tree had no audit capability and reused the agent one. */
 #define WAY_SVC_RIGHT_AUDIT WAY_SVC_RIGHT_AGENT
@@ -118,10 +125,10 @@ static const verb_t s_verbs[] = {
         .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
-        .authority = VERB_AUTHORITY_NONE,
+        .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
         .policy_target = "fs.observe",
         .summary = "Read a log file under /var/log/.",
-        .handler = NULL,
+        .handler = verb_log_read,
     },
     {
         .name = "sys.uptime",
@@ -148,20 +155,20 @@ static const verb_t s_verbs[] = {
         .required_rights = 0,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
-        .authority = VERB_AUTHORITY_NONE,
+        .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
         .policy_target = "sys.observe",
         .summary = "Kernel performance counters snapshot.",
-        .handler = NULL,
+        .handler = verb_kstats_read,
     },
     {
         .name = "pkg.list",
         .required_rights = WAY_SVC_RIGHT_FS,
         .risk_class = WAYAGENT_RISK_OBSERVE,
         .min_risk_budget = 0,
-        .authority = VERB_AUTHORITY_NONE,
+        .authority = VERB_AUTHORITY_EFFECTIVE_AGENT,
         .policy_target = "fs.observe",
         .summary = "Enumerate installed packages.",
-        .handler = NULL,
+        .handler = verb_pkg_list,
     },
     {
         .name = "audit.read",
@@ -208,4 +215,19 @@ const verb_t *verb_registry_find(const char *name)
         if (s_strneq(s_verbs[i].name, name, VERB_NAME_MAX)) return &s_verbs[i];
     }
     return 0;
+}
+
+/* These old kernel authorities have no safe Linux equivalent in this broker.
+ * Refusal is deliberate and visible; never emulate them with root credentials. */
+const char *verb_linux_refusal(const char *name)
+{
+    if (!strcmp(name, "fs.write") || !strcmp(name, "fs.mkdir"))
+        return "Linux cannot delegate the asker's filesystem confinement";
+    if (!strcmp(name, "proc.kill"))
+        return "PID-only kill cannot bind a Linux target across consent";
+    if (!strcmp(name, "audit.read"))
+        return "use way-auditlog with explicit AUDIT_READ authority";
+    if (!strcmp(name, "llm.chat"))
+        return "use the authenticated answer broker; no root chat proxy";
+    return "verb not opted into effective-agent authority";
 }

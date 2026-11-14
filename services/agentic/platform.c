@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Linux seams; action protocol remains the carried W1 client. */
+#define _GNU_SOURCE
+#define main way_agentic_legacy_cli_main
+#include "../gate/wayagent_cli.c"
+#undef main
+#include "../compat/way_audit.h"
+#include "../compat/way_rights.h"
+#include <signal.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <grp.h>
+#include <sys/stat.h>
+#ifdef WAY_KERNEL
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#endif
+
+static volatile sig_atomic_t stopping;
+static way_endpoint_t *events;
+static way_msg_t event;
+static int pending;
+static void stop(int sig) { (void)sig; stopping = 1; }
+int ag_stopping(void) { return stopping; }
+uint64_t ag_now(void) { return way_clock_ms(); }
+int ag_init(int role)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGPIPE, SIG_IGN);
+#ifdef WAY_KERNEL
+    /* Single-seat image binding, supplied by the installed supervisor unit.
+     * Loading the immutable book happens before dropping Linux credentials. */
+    if (role == 4 && (setgroups(0, NULL) || setresgid(61111,61111,61111) ||
+                      setresuid(61111,61111,61111))) return -1;
+    uint64_t rights = role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
+                      role == 3 ? WAY_RIGHT_POLICY_ADMIN :
+                      WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE;
+    if (way_kernel_set(WAY_OP_DROP, rights)) return -1;
+    struct way_principal p;
+    if (way_kernel_self(&p) || p.rights != rights || p.flags) return -1;
+#else
+    (void)role;
+#endif
+    return 0;
+}
+int ag_audit(const char *key, const char *val)
+{
+    return way_audit_emit(WAUD_AGENT, WAUD_INFO, key, val);
+}
+int ag_dispatch(const char *verb, const char *arg, unsigned budget)
+{
+    int rc = cmd_ask(budget, 0, 0, verb, arg);
+#ifdef WAY_KERNEL
+    if (ticket_fd >= 0) { close(ticket_fd); ticket_fd = -1; }
+#endif
+    return rc;
+}
+int ag_listen(void) { return way_endpoint_create("way-events", &events); }
+void ag_reply(int status)
+{
+    if (pending) { way_reply(&event, &status, sizeof status); way_msg_done(&event); pending = 0; }
+}
+void ag_close(void) { ag_reply(-125); if (events) way_endpoint_close(events); }
+int ag_receive(char *text, unsigned cap)
+{
+    int rc = way_receive(events, &event, 100);
+    if (rc <= 0) return rc;
+    pending = 1;
+    int allowed = 0;
+#ifdef WAY_KERNEL
+    /* Both Linux credentials and the Way principal come from the kernel.
+     * An agent with uid 0 or a message claiming uid 0 is never a producer. */
+    struct way_principal p;
+    struct ucred cred; socklen_t size = sizeof cred;
+    if (!getsockopt(event.reply.fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) &&
+        cred.uid == 0 && !way_kernel_peer(event.sender.pidfd, &p) &&
+        !p.flags && (p.rights & WAY_RIGHT_POLICY_ADMIN)) allowed = 1;
+#else
+    uint32_t rights = 0;
+    allowed = event.sender.uid == (uint32_t)geteuid() &&
+              !way_rights_of(event.sender.pidfd, &rights) && (rights & WAY_SVC_RIGHT_SESSION);
+#endif
+    if (!allowed || event.attached >= 0) {
+        char value[80];
+        snprintf(value, sizeof value, "proc=%llu uid=%u refused", (unsigned long long)event.sender.proc, event.sender.uid);
+        ag_audit("wayloop.event.refused", value);
+        ag_reply(-13); return 0;
+    }
+    if (!event.len || event.len >= cap || memchr(event.data, 0, event.len)) {
+        ag_audit("wayloop.event.invalid", "invalid event frame"); ag_reply(-22); return 0;
+    }
+    memcpy(text, event.data, event.len); text[event.len] = 0;
+    return event.len;
+}
+int ag_event(const char *text)
+{
+    int result = -5;
+    int64_t n = way_call_bounded("way-events", text, strlen(text), &result, sizeof result, -1, 2000);
+    return n == sizeof result ? result : n < 0 ? (int)n : -5;
+}
+/* A bounded cursor through native refusal records, never through USER text.
+ * Overrun is an error, not a fabricated refusal count. */
+int ag_refusals(void)
+{
+#ifdef WAY_KERNEL
+    static uint64_t next;
+    int fd = open("/dev/way", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct way_audit_status st;
+    if (ioctl(fd, WAY_IOC_AUDIT_STATUS, &st)) { close(fd); return -1; }
+    if (!next) next = st.head_seq + 1;
+    if (next < st.oldest_seq) { next = st.oldest_seq; close(fd); return -75; }
+    struct way_audit_entry entries[64];
+    struct way_audit_read rd = { .seq = next, .count = 64, .buf = (uint64_t)(uintptr_t)entries };
+    if (ioctl(fd, WAY_IOC_AUDIT_READ, &rd)) { close(fd); return -1; }
+    close(fd);
+    int count = 0;
+    for (unsigned i = 0; i < rd.count; ++i) {
+        unsigned kind = entries[i].rec.kind;
+        if (kind >= WAY_AUDIT_REFUSE_MODULE_LOAD && kind <= WAY_AUDIT_REFUSE_DEVICE) ++count;
+        next = entries[i].rec.seq + 1;
+    }
+    return count;
+#else
+    return -95;
+#endif
+}

@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installed ordinary-user bridge. Fixed command and unit, no caller authority
+# copied into the privileged requester. Polkit authorizes the local session.
+set -eu
+[ "$#" = 3 ] && [ "$1" = action ] && [ "$2" = service.restart ] &&
+    [ "$3" = way-w1-harmless ] || exit 2
+exec /usr/bin/systemctl --no-ask-password --wait start way-agentic-restart.service

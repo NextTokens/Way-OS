@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export TMPDIR=$WL/local/tmp/way-agentic
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-agentic}
+payload=$TMPDIR/payload
+out=$WL/local/build/way-agentic
+mkdir -p "$payload/bin" "$payload/agentic/examples" "$payload/systemd" "$payload/swtpm/lib"
+sh services/agentic/build.sh kernel >&2
+make -s -C services BACKEND=kernel KERNEL_SRC="$WL_KERNEL_SRC" OUT="$out/gate-kernel" >&2
+# The CLI itself is static and needs no provider transport library.
+cc -static -O2 -g -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/ai" \
+ services/ask/ai.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
+cp "$out/kernel/bin/way-agentic" "$payload/agentic/"
+cp "$out/gate-kernel/bin/"* "$payload/bin/"
+cp services/tools/way-agent-run "$payload/bin/"
+cp services/systemd/way-w1-*.service "$payload/systemd/"
+cp services/agentic/*.service services/agentic/way-action services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
+cp services/agentic/examples/* "$payload/agentic/examples/"
+cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$out/gate-kernel/include" \
+ -o "$payload/bin/way-audit-verify" tests/way-audit/verify/*.c
+# Mock answer route requires no curl, so use a static protocol server fixture.
+cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/way-askd" \
+ services/ask/ask.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
+cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/mock-broker" \
+ tests/way-agentic/mock.c services/broker/server.c services/broker/protocol.c services/broker/provider_mock.c services/compat/way_ipc.c services/compat/way_proc.c
+swtpm=${WL_SWTPM:-/usr/bin/swtpm}
+cp "$swtpm" "$payload/swtpm/"
+ldd "$swtpm" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |
+while read -r lib; do cp -L "$lib" "$payload/swtpm/lib/"; done
+cp tools/instance/payloads/way-agentic/*.sh "$payload/"
+chmod 755 "$payload/bin/"* "$payload/"*.sh
+printf '%s\n' "$payload"

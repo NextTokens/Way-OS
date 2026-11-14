@@ -499,11 +499,9 @@ static int32_t wa_consent_raise_registry(const verb_t *v, const char *arg,
         (uint32_t)s_strlen(shown) != arg_len)
         return WAYAGENT_ERR_BAD_REQUEST;
 
-    /* Root is asked only for the consent-only verb; nothing else of root's
-     * reaches a card. */
+    /* Root-originated chains use the same complete card and claim. */
     way_peer_t asker;
-    if (wa_asker(&asker) != 0 || asker.pid <= 1 ||
-        (asker.uid == 0 && !s_streq(v->name, "service.restart")))
+    if (wa_asker(&asker) != 0 || asker.pid <= 1)
         return WAYAGENT_ERR_POLICY_DENY;
     uint64_t now = way_clock_ms();
     wa_consent_pending_t *slot = 0;
@@ -579,7 +577,7 @@ static int wa_deputy_route(wa_verb_entry_t entry, const verb_t *v,
     int restart = s_streq(v->name, "service.restart");
     /* The consent-only verb is never autonomous: even root must arrive
      * through a card and the approved card's claim. */
-    if (restart && (!s_serving_request ||
+    if (v->risk_class >= WAYAGENT_RISK_SYSTEM && (!s_serving_request ||
                     (!s_consent_preflight && !s_consent_executing)))
         return -1;
     if (!s_serving_request) return 0;     /* autonomous agent work */
@@ -598,6 +596,8 @@ static int wa_deputy_route(wa_verb_entry_t entry, const verb_t *v,
     if (restart)
         return entry == WA_VERB_ENTRY_DIRECT &&
                wayagent_service_name_ok(arg, arg_len) ? 0 : -1;
+    if (v->risk_class >= WAYAGENT_RISK_SYSTEM &&
+        !s_consent_preflight && !s_consent_executing) return -1;
     if (ids.uid == 0u) return 0;
     if (v->risk_class == WAYAGENT_RISK_OBSERVE)
         return 0;
@@ -678,7 +678,7 @@ int32_t wayagent_execute_verb(wa_verb_entry_t entry,
     }
     if (v->authority != VERB_AUTHORITY_EFFECTIVE_AGENT || !v->handler) {
         wa_result_error(out, WAYAGENT_ERR_CAP_DENIED,
-                        "verb not opted into effective-agent authority");
+                        verb_linux_refusal(v->name));
         wa_authority_audit(entry, v, 0, 0, out->status, provenance);
         return out->status;
     }
@@ -988,7 +988,7 @@ static uint32_t respond_dispatch(const wayagent_dispatch_req_t *req,
      * every asker but root. */
     way_peer_t asker;
     int prompt = wa_asker(&asker) == 0 &&
-        (restart || (asker.uid != 0u &&
+        (v->risk_class >= WAYAGENT_RISK_SYSTEM || (asker.uid != 0u &&
                      v->risk_class != WAYAGENT_RISK_OBSERVE));
     s_consent_preflight = prompt;
     s_consent_preflight_passed = 0;

@@ -3,6 +3,7 @@
  * Label/wait/wrap rules are retained; Unix argv and ioctl replace shell state.
  * Tabs and Unicode formatting controls are additionally shown as text. */
 #include "../broker/protocol.h"
+#include "action_route.h"
 #include "../compat/way_proc.h"
 #include <errno.h>
 #include <stdio.h>
@@ -117,6 +118,22 @@ int main(int argc, char **argv)
         memcpy(q.prompt+q.prompt_len,argv[i],n); q.prompt_len+=n;
     }
     if (!q.prompt_len) goto usage;
+    char service[21];
+    int route = way_action_route(q.prompt, q.prompt_len, service);
+    if (route < 0) {
+        fputs("[AI ERROR] invalid request text\n", stderr); return 2;
+    }
+    if (route == 1) {
+        const char *client = getenv("WAY_ACTION_CLIENT");
+        if (!client) client = "/usr/lib/way-agentic/way-action";
+        if (client[0] != '/') {
+            fputs("[AI ERROR] action client must be an absolute path\n", stderr); return 2;
+        }
+        puts("[AI NOTICE] requesting service restart; display approval required");
+        fflush(stdout);
+        execl(client, client, "action", "service.restart", service, (char *)NULL);
+        fputs("[AI ERROR] action client unavailable\n", stderr); return 1;
+    }
     unsigned cols=columns();
     if (cols<strlen("[AI MODEL/UNVALIDATED] ")+13) {
         fputs("ai: this terminal is too narrow for an answer's label\n",stderr); return 1;

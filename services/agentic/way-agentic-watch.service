@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way memory pressure and native audit refusal event source
+Requires=way-loop.service
+After=way-loop.service way-auditlog.service
+[Service]
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+ExecStart=/usr/lib/way-agentic/way-agentic watch
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=32M
+TasksMax=4
+CPUQuota=10%
+[Install]
+WantedBy=multi-user.target

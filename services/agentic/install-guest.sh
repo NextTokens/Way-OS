@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Invoke only from a project instance payload; binaries are staged beside this.
+set -eu
+[ -c /dev/way-consent ] && [ -d /way/payload ] || exit 1
+base=/way/payload/agentic
+install -d -m 755 /usr/lib/way-agentic /etc/way-agentic /etc/polkit-1/rules.d
+install -m 755 "$base/way-agentic" "$base/way-action" /usr/lib/way-agentic/
+install -m 644 "$base"/*.service /etc/systemd/system/
+install -m 644 "$base/50-way-agentic.rules" /etc/polkit-1/rules.d/
+install -m 644 "$base/examples"/* /etc/way-agentic/
+systemctl daemon-reload

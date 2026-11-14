@@ -54,4 +54,6 @@ sbsign --key "$WL_SECUREBOOT_SCRATCH/keys/project.key" \
     --cert "$WL_SECUREBOOT_SCRATCH/keys/project.crt" \
     --output "$WL_SECUREBOOT_SCRATCH/test.signed.efi" "$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
 python3 tests/way-auditquote/secureboot.py
+df -h .
+WAY_SECUREBOOT_MODE=uefi python3 tests/way-auditquote/secureboot.py
 python3 tests/way-auditquote/secureboot-replay.py

@@ -378,7 +378,8 @@ mod tests {
         for len in [1, 100, 411, 412, 511] {
             for (shape, suffix) in [
                 ("zero", vec![0; 2 * SIZE - len]),
-                ("garbage", vec![0xa5; 2 * SIZE - len]),
+                ("garbage", (0..2 * SIZE - len)
+                    .map(|i| (i as u8).wrapping_mul(73).wrapping_add(41)).collect()),
                 ("short", vec![0x5a; 17]),
             ] {
                 let path = base.join(format!("{len}-{shape}.wal"));

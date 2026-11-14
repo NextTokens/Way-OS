@@ -193,8 +193,9 @@ the expected link. A `WALINK01` from the boot link helper's kernel-stamped
 subject, pid, uid and euid with the wrong bytes reports `link=mismatch`; one
 from another writer reports `link=unknown` as a startup race. Both weaken that
 boot without refusing the journal. The helper identity comes from its preceding
-AUDIT_DROP to rights `0x180`; if that evidence is missing or ambiguous, the
-link is unknown. It resolves old
+AUDIT_DROP to rights `0x180`; if that evidence is missing, a correctly matching
+link remains accepted by its bytes, while a mismatched link is unknown. If
+several helper candidates appear, the link is unknown. It resolves old
 anchor targets by seeking into the log, even after they have left the kernel ring.
 It streams records and retains one small summary per boot, not the full history
 in memory. Startup/verification scan the full journal; no index or rotation is
@@ -213,7 +214,7 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Frame header, hash, index, padding, size, type; recovery descriptor | Produced by the journal encoder, which fixes these fields. A refusal means disk damage or a rewritten archive. A torn append or torn repair is retained through a recovery intent and reported; any missing records still make the verdict weak. |
 | Record header, kernel hash, sequence, boot reuse, CHAIN_START shape or PCR index | The kernel fixes these fields and starts each boot at sequence 1. A collector overrun is represented by GAP, so missing sequences are not silently refused. |
 | ANCHOR shape, target order, index, break arithmetic or covered hash | The kernel publishes these together under its audit lock. Missing targets behind a collector gap make the verdict partial. A nonzero first `before`, including an extend that reported failure after taking effect, is partial rather than a refusal. |
-| First USER link | A wrong `WALINK01` from the link helper's kernel-stamped identity reports `link=mismatch`; another writer or unavailable identity evidence reports `link=unknown`. Both give a partial verdict for that boot. The collector and offline verifier continue through later boots. |
+| First USER link | A wrong `WALINK01` from the link helper's kernel-stamped identity reports `link=mismatch`; another writer or a wrong link with unavailable identity evidence reports `link=unknown`. Both give a partial verdict for that boot. The collector and offline verifier continue through later boots. |
 | GAP interval/status, checkpoint head/counters, drop totals or reason | The collector makes GAP from STATUS and checkpoints only from settled STATUS/PCR/STATUS samples. A gap may hide anchors or drop records; later STATUS counters are adopted only for a partial boot. |
 | KEY, PCRS or QUOTE order, mask, signature, nonce, PCR digest, clock or firmware | The collector constructs and checks these before writing. An orphan PCRS after a crash is allowed before a later checkpoint or new boot. Permanent TPM changes stop quoting that boot and leave unquoted checkpoints. |
 | Live head, PCR, key or required quote policy | These are external checks, not record-shape refusals. An anchor in flight is retried, including the first anchor while status is UNANCHORED. A stable mismatch or strict missing quote fails verification without stopping collection. |

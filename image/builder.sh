@@ -117,6 +117,9 @@ depmod "$release"
 install -m 644 kernel/bzImage "/boot/vmlinuz-$release"
 install -m 644 kernel/config "/boot/config-$release"
 install -m 644 kernel/System.map "/boot/System.map-$release"
+SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
+case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
+export SOURCE_DATE_EPOCH
 printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
 update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
 mkdir -p /etc/default/grub.d

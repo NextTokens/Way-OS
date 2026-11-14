@@ -20,7 +20,8 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/card.js
 # This root stop hook runs outside the presenter's TasksMax cgroup.
 ExecStopPost=+/usr/lib/way-prompt/restore-session card
-RuntimeMaxSec=30
+# Tickets last at most 120 s; allow 30 s for startup and cleanup.
+RuntimeMaxSec=150
 NoNewPrivileges=yes
 UMask=0077
-TimeoutStopSec=3
+TimeoutStopSec=25

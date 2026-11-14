@@ -5,8 +5,25 @@ set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
 state=/run/way-prompt
 mkdir -p "$state"
+# Keep helper calls serialized while the state lock is released for systemd
+# jobs: a kiosk's ExecStopPost must be able to acquire switch.lock.
+exec 8>"$state/operation.lock"
+flock -x 8
 exec 9>"$state/switch.lock"
 flock -x 9
+kiosk_job() {
+    flock -u 9
+    if systemctl "$1" "$2"; then
+        flock -x 9
+    else
+        flock -x 9
+        return 1
+    fi
+}
+kiosk_invocation() {
+    invocation=$(systemctl show "$1" -p InvocationID --value)
+    [ -n "$invocation" ]
+}
 activate() {
     attempt=0
     until busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"; do
@@ -57,8 +74,9 @@ start)
     [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
     [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
     [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
-    printf '%s %s\n' "$desktop" "$uid" > "$state/return"
-    systemctl start way-prompt-kiosk.service
+    kiosk_job start way-prompt-kiosk.service
+    kiosk_invocation way-prompt-kiosk.service
+    printf '%s %s %s\n' "$desktop" "$uid" "$invocation" > "$state/return"
     wait_prompt_session
     printf '%s\n' "$session" > "$state/session"
     activate "$session"
@@ -89,9 +107,9 @@ attention)
     fi
     if systemctl is-active --quiet way-prompt-kiosk.service; then stale=1; fi
     if [ "$stale" = 1 ]; then
-        systemctl stop way-prompt-kiosk.service || :
+        kiosk_job stop way-prompt-kiosk.service || :
         if [ -f "$state/return" ]; then
-            read -r old_desktop old_uid < "$state/return" || :
+            read -r old_desktop old_uid old_invocation < "$state/return" || :
             case "$old_uid" in ''|*[!0-9]*) ;; *) systemctl thaw "user-$old_uid.slice" || : ;; esac
         fi
         rm -f "$state/session" "$state/return"
@@ -111,7 +129,6 @@ attention)
     if [ -n "$return_session" ]; then
         return_uid=$(loginctl show-session "$return_session" -p User --value)
         case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
-        printf '%s %s %s\n' "$return_session" "$return_uid" "$freeze_uid" > "$state/attention-return"
     fi
     rm -f "$state/attention-error"
     if [ "$stale" = 1 ]; then
@@ -125,14 +142,18 @@ attention)
             [ "$(loginctl show-session "$return_session" -p Seat --value 2>/dev/null)" = seat0 ]; then
             activate "$return_session" || :
         fi
-        if systemctl stop way-sak-kiosk.service; then
+        if kiosk_job stop way-sak-kiosk.service; then
             rm -f "$state/attention-return"
         fi
         rm -f "$state/attention-error"
     }
     trap attention_cleanup EXIT
     trap 'exit 1' INT TERM
-    systemctl start way-sak-kiosk.service
+    kiosk_job start way-sak-kiosk.service
+    kiosk_invocation way-sak-kiosk.service
+    if [ -n "$return_session" ]; then
+        printf '%s %s %s %s\n' "$return_session" "$return_uid" "$invocation" "$freeze_uid" > "$state/attention-return"
+    fi
     wait_prompt_session
     activate "$session"
     n=0
@@ -144,18 +165,18 @@ attention)
     ;;
 check)
     read -r session < "$state/session"
-    read -r desktop uid < "$state/return"
+    read -r desktop uid invocation < "$state/return"
     [ "$(loginctl show-session "$session" -p Active --value)" = yes ]
     [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]
     [ "$(systemctl show "user-$uid.slice" -p FreezerState --value)" = frozen ]
     ;;
 leave)
     if [ -f "$state/return" ]; then
-        read -r desktop uid < "$state/return"
+        read -r desktop uid invocation < "$state/return"
         systemctl thaw "user-$uid.slice"
         activate "$desktop"
     fi
-    systemctl stop way-prompt-kiosk.service
+    kiosk_job stop way-prompt-kiosk.service
     rm -f "$state/return" "$state/session"
     ;;
 failure) systemctl start way-prompt-failure.service ;;

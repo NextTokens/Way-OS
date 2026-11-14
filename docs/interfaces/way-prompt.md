@@ -105,7 +105,11 @@ a disconnect fails closed. Root-owned installed UI code is the only normal clien
    early clicks, wrong task/correlation and malformed or oversized frames cannot approve.
 6. After an answer, expiry or failure, the helper thaws the original user's slice,
    activates the original session and stops Cage. `ExecStopPost` also restores the
-   desktop if the nominee dies. The plane nomination remains alive after an ordinary
+   desktop if the nominee dies. The card kiosk has a 150-second runtime limit:
+   the longest ticket is 120 seconds, leaving 30 seconds for startup and cleanup.
+   Its stop hook takes the session-switch lock and restores only the state tagged
+   with that kiosk invocation, so a later card cannot lose its return record.
+   The plane nomination remains alive after an ordinary
    answer so the requester can claim and redeem its token. One successful REDEEM is
    still required by the existing executor; repeated polls return the saved result.
 

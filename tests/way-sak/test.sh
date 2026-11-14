@@ -3,6 +3,9 @@
 set -eu
 [ "$PWD" = /way/payload ] && [ -c /dev/way-consent ] && [ -c /dev/way-sak ] && [ -c /dev/uinput ] || exit 2
 fail() { echo "WAY-SAK FAILED $*"; exit 1; }
+pids_refusals() {
+    awk '$1 == "max" { print $2 }' "/sys/fs/cgroup/system.slice/$1/pids.events"
+}
 finish() {
     rc=$?; trap - EXIT
     systemctl stop way-prompt way-sak way-sak-kiosk way-sak-grab >/dev/null 2>&1 || :
@@ -122,8 +125,14 @@ until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; 
 done
 # Force the listener cgroup below its live task count after the freeze. Its
 # cleanup cannot fork thaw; the kiosk's independent stop hook must restore it.
+listener_refusals=$(pids_refusals way-sak.service)
 systemctl set-property --runtime way-sak.service TasksMax=2
 echo 'WAY-SAK STEP stale-visible'
+n=0
+until [ "$(pids_refusals way-sak.service)" -gt "$listener_refusals" ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'listener task limit did not refuse a fork'; sleep .05
+done
+systemctl stop way-sak-kiosk.service
 wait_close
 n=0
 until [ ! -e /run/way-prompt/session ] && [ ! -e /run/way-prompt/attention-error ]; do
@@ -156,7 +165,7 @@ journalctl --sync
 [ "$(sequence)" -eq "$((before + 4))" ] || fail 'unexpected secure attention event count'
 # A pending card must be denied when the presenter cannot fork its next
 # session check. Disable its normal stop action so only the separate kiosk
-# cgroup's bounded stop hook can thaw and reactivate the desktop.
+# cgroup's independent stop hook can thaw and reactivate the desktop.
 mkdir -p /run/systemd/system/way-prompt.service.d
 printf '[Service]\nExecStopPost=\nExecStopPost=/bin/false\n' \
     > /run/systemd/system/way-prompt.service.d/limit-test.conf
@@ -170,9 +179,15 @@ until [ "$(grep -c 'shown task=' /run/way-prompt/presenter.log)" -gt "$shown_bef
     [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'limit test card did not become active'; sleep .05
 done
+presenter_refusals=$(pids_refusals way-prompt.service)
 systemctl set-property --runtime way-prompt.service TasksMax=1
+n=0
+until [ "$(pids_refusals way-prompt.service 2>/dev/null || echo 0)" -gt "$presenter_refusals" ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'presenter task limit did not refuse a fork'; sleep .01
+done
 if wait "$request"; then fail 'task-limited presenter approved card'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/task-limit.log" || fail 'task-limited card was not denied'
+systemctl stop way-prompt-kiosk.service
 n=0
 until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
     [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do

@@ -20,7 +20,8 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/no-card.js
 # The listener's task limit cannot prevent this independent root stop hook.
 ExecStopPost=+/usr/lib/way-prompt/restore-session attention
-RuntimeMaxSec=12
+# Two bounded logind activation attempts (up to 15 s each), 5 s display, and seat polling.
+RuntimeMaxSec=60
 NoNewPrivileges=yes
 UMask=0077
-TimeoutStopSec=3
+TimeoutStopSec=25

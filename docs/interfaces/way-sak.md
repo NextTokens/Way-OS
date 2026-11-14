@@ -50,10 +50,15 @@ test stubs `busctl` to fail once and then succeed, and to fail on every
 attempt; the latter must deny the pending card. Equal numeric session IDs
 with different prefixes use a lexical tie-break, independent of list order.
 Both kiosks have an independent root `ExecStopPost` restore helper outside
-the listener and presenter's task-limited cgroups. A 12-second SAK or
-30-second card kiosk runtime limit stops a stranded kiosk; its stop hook
-thaws the nominated desktop and reactivates its checked seat session from
-root-owned state. The guest lowers the listener's task limit after a freeze
+the listener and presenter's task-limited cgroups. The 150-second card kiosk
+runtime limit stops a stranded kiosk after the maximum
+120-second ticket lifetime plus 30 seconds for startup and cleanup. The SAK
+kiosk has a 60-second limit: its slow path can spend up to 15 seconds on each
+logind activation, five seconds displaying the phrase, and time polling the
+seat. Each stop hook takes the session-switch lock and restores only state
+tagged with its kiosk invocation. The hook thaws the nominated desktop and
+reactivates its checked seat session from root-owned state. The guest lowers
+the listener's task limit after a freeze
 and the presenter's limit while a card is active: it requires a denied card,
 an unfrozen desktop and its original active session.
 A stale card-session record is cleared and shown as a trusted error. The pending-card

@@ -1,7 +1,7 @@
 From b0b3f93e7b6eac72c665193eff19b52291a5c3db Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 04:55:11 +0000
-Subject: [PATCH 3/4] way: say what the predicates return
+Subject: [PATCH 3/7] way: say what the predicates return
 
 kernel-doc -Wall asked for a Return section on way_enabled(),
 way_cred_has_right() and way_current_has_right(). Comments only.

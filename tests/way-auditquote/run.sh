@@ -6,6 +6,7 @@ export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-auditquote}
+export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditharden/auditquote}
 mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-auditquote/build.sh")
 printf 'clean\n' > "$payload/mode"

@@ -199,3 +199,27 @@ fn checksum_is_crc32() {
         assert_eq!(pauses, (len - 1) / 16384, "length {len}");
     }
 }
+
+/// The layers a model hands out are the ones in the file, and there are no
+/// more of them than the header says.
+#[test]
+fn layers_decode_as_written() {
+    for entry in catalog::edges().iter().chain(&catalog::envelope()[..2]) {
+        let bytes = entry.spec.to_bytes();
+        let model = common::validate(&bytes).unwrap();
+        assert_eq!(model.layer_count(), entry.spec.layers.len(), "{}", entry.name);
+        for (index, spec) in entry.spec.layers.iter().enumerate() {
+            let layer = model.layer(index).expect("a layer of the model");
+            assert_eq!(layer.in_dim(), spec.in_dim);
+            assert_eq!(layer.out_dim(), spec.out_dim);
+            assert_eq!(layer.wide(), spec.wide);
+            assert_eq!(layer.shift(), u32::from(spec.shift));
+            assert_eq!(layer.clamp(), spec.clamp);
+            let weight_bytes = if spec.wide { 2 } else { 1 };
+            assert_eq!(model.weights(&layer).unwrap().len(), spec.weights.len() * weight_bytes);
+            assert_eq!(model.biases(&layer).unwrap().len(), spec.biases.len() * 4);
+        }
+        assert!(model.layer(entry.spec.layers.len()).is_none());
+        assert!(model.layer(usize::MAX).is_none());
+    }
+}

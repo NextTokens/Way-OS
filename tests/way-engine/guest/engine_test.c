@@ -444,6 +444,86 @@ static void test_concurrency(const char *name, int reload)
 	free(model);
 }
 
+/* ---- a caller in the kernel does not wait for user space ------------- */
+
+struct long_run {
+	int fd;
+	const int32_t *in;
+	unsigned int rows;
+	atomic_int started;
+	atomic_int done;
+	int ret;
+};
+
+static void *long_runner(void *arg)
+{
+	struct long_run *l = arg;
+	struct way_engine_run run;
+
+	atomic_store(&l->started, 1);
+	l->ret = engine_run(l->fd, l->in, l->rows, NULL, &run);
+	atomic_store(&l->done, 1);
+	return NULL;
+}
+
+/*
+ * One thread starts a run of 256 rows through the device, which holds the
+ * file's device buffers for a quarter of a second or more. Runs of the same
+ * file's model through the in-kernel interface must finish meanwhile: kernel
+ * code that was handed the file is never kept waiting by its owner.
+ */
+static void test_kernel_does_not_wait(const char *name, int test_fd)
+{
+	struct vectors v;
+	struct long_run l = { .rows = WAY_ENGINE_MAX_ROWS };
+	struct way_engine_test_run trun;
+	struct vec_case *k;
+	pthread_t thread;
+	int32_t *in;
+	int64_t *out;
+	uint64_t start, took;
+	int finished_first = 1, right = 1;
+
+	read_vectors(path_of(name, ".wayv"), &v);
+	k = &v.cases[0];
+	l.fd = engine_open();
+	WORKS(engine_load_file(l.fd, path_of(name, ".waym")), name);
+	in = calloc((size_t)l.rows * v.in_dim, sizeof(*in));
+	out = calloc((size_t)k->rows * v.out_dim, sizeof(*out));
+	if (!in || !out)
+		die("calloc");
+	for (unsigned int r = 0; r < l.rows; r++)
+		memcpy(in + (size_t)r * v.in_dim, k->in, v.in_dim * sizeof(*in));
+	l.in = in;
+
+	if (pthread_create(&thread, NULL, long_runner, &l))
+		die("pthread_create");
+	while (!atomic_load(&l.started))
+		usleep(100);
+	usleep(3000);
+	start = now_ns();
+	for (int i = 0; i < 5; i++) {
+		if (kernel_run(test_fd, l.fd, k->in, k->rows, k->rows * v.in_dim, out,
+			       k->rows * v.out_dim, &trun) ||
+		    memcmp(out, k->out, (size_t)k->rows * v.out_dim * sizeof(*out)))
+			right = 0;
+	}
+	took = now_ns() - start;
+	if (atomic_load(&l.done))
+		finished_first = 0;
+	pthread_join(thread, NULL);
+
+	CHECK(right, "%s: in-kernel runs beside a device run gave wrong outputs", name);
+	CHECK(finished_first, "%s: in-kernel runs waited for the device run (%llu ns)", name,
+	      (unsigned long long)took);
+	CHECK(l.ret == 0, "%s: the device run failed", name);
+	printf("WAY-ENGINE kernel-beside-device model=%s device_rows=%u kernel_runs=5 kernel_ns=%llu finished_first=%d\n",
+	       name, l.rows, (unsigned long long)took, finished_first);
+	free(in);
+	free(out);
+	close(l.fd);
+}
+
 /* ---- a signal ends a long run ---------------------------------------- */
 
 static void on_alarm(int sig)
@@ -560,6 +640,7 @@ int main(int argc, char **argv)
 	test_kernel_interface(test_fd);
 	test_concurrency("mlp-100k", 0);
 	test_concurrency("mlp-3840", 1);
+	test_kernel_does_not_wait("mlp-4m", test_fd);
 	test_interrupt("mlp-4m");
 
 	if (failures) {

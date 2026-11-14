@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A local logged-in owner may start exactly the confined demonstration client.
+// The image owner may start only the confined demo client and the read-only
+// audit verifier, including from the serial console (which has no seat).
 // This does not permit restarting its target or controlling other units.
 polkit.addRule(function(action, subject) {
+    if (subject.user === 'wayuser' && action.id === 'org.freedesktop.login1.power-off')
+        return polkit.Result.YES;
     if (action.id === 'org.freedesktop.systemd1.manage-units' &&
-        subject.local && subject.user === 'wayuser' &&
-        ['way-image-restart.service', 'way-image-audit.service'].includes(action.lookup('unit')) &&
+        subject.user === 'wayuser' &&
+        ['way-image-restart.service', 'way-image-audit.service'].indexOf(action.lookup('unit')) >= 0 &&
         action.lookup('verb') === 'start')
         return polkit.Result.YES;
 });

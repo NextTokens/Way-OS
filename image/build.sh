@@ -17,13 +17,15 @@ flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
     WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config" \
         sh tools/build-kernel.sh dev
 }
-if grep -Eq '^CONFIG_(WAY_.*TEST|SECURITY_WAY_TEST)=([ym])$' "$WL_KERNEL_OUT/.config"; then
+if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a test kernel' >&2; exit 1
 fi
 rm -rf "$PAYLOAD"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
 make -C services BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$WL_KERNEL_SRC"
 make -C services -f broker/Makefile OUT_ROOT="$OUT/ask" EXTRA_CFLAGS=-Werror
+make -C services/auditlog OUT="$OUT/auditlog" KERNEL_SRC="$WL_KERNEL_SRC"
+cp "$OUT/auditlog/way-auditlog" "$PAYLOAD/bin/"
 cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
 cp services/tools/way-agent-run "$PAYLOAD/bin/"
 objects=''
@@ -35,6 +37,19 @@ done
 ar rcs "$OUT/helper/libdesktop.a" $objects
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
     -L "$OUT/helper" -l static=desktop desktop/helper/main.rs -o "$PAYLOAD/bin/way-desktop-presenter"
+mkdir -p "$OUT/prompt" "$PAYLOAD/prompt"
+objects=''
+for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
+    obj=$OUT/prompt/$(basename "$src" .c).o
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
+    objects="$objects $obj"
+done
+ar rcs "$OUT/prompt/libprompt.a" $objects
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+    -L "$OUT/prompt" -l static=prompt desktop/prompt/main.rs -o "$PAYLOAD/bin/way-prompt"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/w1/include" \
+    desktop/prompt/failure.c services/compat/way_audit_kernel.c -o "$PAYLOAD/bin/way-prompt-failure"
+cp desktop/prompt/card.js desktop/prompt/session-control desktop/prompt/way-prompt-kiosk.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$OUT/w1/include" \
@@ -51,6 +66,8 @@ cp /usr/bin/swtpm "$PAYLOAD/tpm/swtpm"
 copy_libs /usr/bin/swtpm "$PAYLOAD/tpm/lib"
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
+cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
+    services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"

@@ -29,8 +29,10 @@ static int ai_enabled(void)
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
     if (n != st.st_size || n <= 0) return 0;
-    return !strcmp(buf, "recorded=1\nai=enabled\nagents=enabled\n") ||
-           !strcmp(buf, "recorded=1\nai=enabled\nagents=disabled\n");
+    static const char on[] = "recorded=1\nai=enabled\nagents=enabled\n";
+    static const char off[] = "recorded=1\nai=enabled\nagents=disabled\n";
+    return (n == sizeof(on) - 1 && !memcmp(buf, on, sizeof(on) - 1)) ||
+           (n == sizeof(off) - 1 && !memcmp(buf, off, sizeof(off) - 1));
 }
 static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg)
 {

@@ -1,14 +1,32 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The fixed image account owns the display; W1's confined agent acts for 61111.
+# Refresh the trusted return-session binding at each graphical login. Never
+# accept a session id, uid or presenter program from a requesting agent.
 set -eu
 [ -c /dev/way-consent ] && [ -f /etc/way/image-version ] || exit 2
 uid=$(id -u wayuser)
+child=''
+cleanup() {
+    if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" || :; fi
+    /usr/lib/way-w1/way-launch ordinary /usr/lib/way-prompt/session-control leave || :
+}
+trap 'cleanup; exit 0' TERM INT
 while :; do
-    shell_pid=$(pgrep -u "$uid" -x gnome-shell | head -1 || :)
-    if [ -n "$shell_pid" ]; then
-        /usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- \
-            /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/presenter.sock "$shell_pid" "$uid" || :
+    session=$(loginctl list-sessions --no-legend | awk -v uid="$uid" '$2 == uid && $4 == "seat0" {print $1; exit}')
+    if [ -z "$session" ] || [ "$(loginctl show-session "$session" -p Active --value)" != yes ]; then
+        sleep 1; continue
     fi
+    printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
+    chmod 600 /etc/way-prompt/desktop
+    /usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- \
+        /usr/lib/way-prompt/way-prompt &
+    child=$!
+    while kill -0 "$child" 2>/dev/null; do
+        # A prompt temporarily makes the desktop inactive; only logout revokes it.
+        loginctl show-session "$session" -p User --value >/dev/null 2>&1 || break
+        sleep .5
+    done
+    cleanup
+    child=''
     sleep 1
 done

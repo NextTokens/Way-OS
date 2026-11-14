@@ -4,7 +4,7 @@ Description=Verify the kernel audit chain and the guest TPM
 After=way-image-tpm.service
 [Service]
 Type=oneshot
-ExecStart=/usr/lib/way-w1/way-launch reader /usr/lib/way-image/way-audit-verify --dump --wait 5000
+ExecStart=/usr/lib/way-w1/way-launch reader /usr/lib/way-image/audit-check
 StandardOutput=file:/run/way-image/audit.txt
 StandardError=inherit
 NoNewPrivileges=yes

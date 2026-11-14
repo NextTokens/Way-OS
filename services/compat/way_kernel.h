@@ -6,6 +6,7 @@
 #include "way_ipc.h"
 
 int way_kernel_peer(int pidfd, struct way_principal *out);
+int way_kernel_self(struct way_principal *out);
 int way_kernel_set(unsigned op, uint64_t keep);
 /* One printable argument, at most 52 bytes. Never split or truncate a card. */
 int way_kernel_request(struct way_consent_request *out, const char *verb,

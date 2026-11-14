@@ -34,6 +34,24 @@ int way_kernel_set(unsigned op, uint64_t keep)
            < 0 ? -errno : 0;
 }
 
+/* Self inspection also works when prompt device DAC denies ordinary users
+ * access to the cross-process query device. */
+int way_kernel_self(struct way_principal *out)
+{
+    struct { struct lsm_ctx ctx; struct way_principal value; } b = {
+        .ctx = { .id = LSM_ID_WAY },
+    };
+    __u32 size = sizeof b;
+    memset(out, 0, sizeof *out);
+    long n = syscall(__NR_lsm_get_self_attr, LSM_ATTR_CURRENT, &b, &size, LSM_FLAG_SINGLE);
+    if (n < 0) return -errno;
+    if (n != 1 || size != sizeof b || b.ctx.id != LSM_ID_WAY ||
+        b.ctx.ctx_len != sizeof b.value || b.ctx.len != sizeof b || b.ctx.flags)
+        return -EPROTO;
+    *out = b.value;
+    return 0;
+}
+
 int way_rights_of(int pidfd, uint32_t *rights)
 {
     struct way_principal p;

@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Unchanged existing guest assertions in a private driver fixture.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+export TMPDIR=$WL/local/tmp/way-image
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+stage=$TMPDIR/regressions-$$
+mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
+cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$stage/tools/"
+cp "$WL/tools/guest/init" "$stage/tools/guest/"
+cd "$stage"
+for pair in 'way-lsm normal' 'way-audit notpm' 'way-consent normal'; do
+    set -- $pair
+    sh "tests/$1/run.sh" "$2" > "$stage/$1.log" 2>&1 || { cat "$stage/$1.log"; exit 1; }
+    grep -E 'WAY-.*(PASS|passed|tests|UNANCHORED)|run-vm: PASS' "$stage/$1.log"
+done
+echo "way-image regressions: PASS ($stage)"

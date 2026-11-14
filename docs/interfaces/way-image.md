@@ -1,0 +1,252 @@
+# The installable Way test image
+
+`image/` builds a standalone, preinstalled x86-64 qcow2 disk. `image/install.py`
+copies it onto a new blank virtual disk under `local/`. The installed disk boots
+its own BIOS GRUB, Way kernel and initramfs. No external kernel, modules disk,
+payload, seed, shared directory or network is needed for the acceptance walk.
+
+This is a private testing image, not a published distribution or a production
+release. A preinstalled disk plus account/consent setup is smaller to maintain
+than a second live installer environment: there is one installation recipe and
+one boot path to exercise. The installer accepts only standalone qcow2 regular
+files inside `local/`, rejects symlinks, hardlinks, backing chains and nonblank
+targets, and requires equal virtual sizes. It never accepts `/dev/*`.
+
+## Build, install and run
+
+From the repository root, using the existing tool root, pinned base image and
+prepared `desktop` instance described in [way-instance.md](way-instance.md):
+
+```sh
+mkdir -p local/tmp/way-image
+export TMPDIR=$PWD/local/tmp/way-image
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-image
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-image
+# Once, if this branch/worktree does not already exist:
+git -C linux worktree add ../.worktrees/way-image -b way-image way
+WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config" \
+    sh tools/build-kernel.sh dev
+sh image/build.sh
+sh tests/way-image/run.sh
+sh tests/way-image/regressions.sh
+```
+
+The kernel branch starts at `dc080d59b` on `way`. This unit makes no kernel
+source changes. The normal development and instance configurations include the
+store, engine, decision core, LSM and consent. `image/kernel.config` adds only
+the virtual TPM proxy. No Way test switch is accepted, sample modules are not
+installed, and no `sched_ext` scheduler or scorer is started.
+
+`image/build.sh` stages private service builds, static Rust helpers and their
+distribution libraries. The real W1 backend is selected explicitly. It then
+calls `tools/instance/run-instance.sh` on a private desktop overlay. Only the
+builder guest installs files/packages, prepares initramfs and installs GRUB.
+The guest installs `grub-pc-bin`, `gnome-terminal`, `cage` and `wayland-utils` from its distribution
+repository when needed. The base desktop contains the other dependencies.
+Host staging downloads no source, installs nothing, and runs no guest binary.
+The final rootless conversion flattens the successful overlay, so the resulting
+medium has no backing file. The image, manifest and SHA-256 are under
+`local/build/way-image/`; builder logs are under `local/tmp/way-image/` and the
+instance run directory printed by the builder. `--stage-only` prepares the
+guest installer without booting it.
+
+To install manually, create a **12 GiB blank virtual disk** of the same size as
+the medium, then run:
+
+```sh
+qemu-img create -f qcow2 local/build/way-image/installed.qcow2 12G
+python3 image/install.py local/build/way-image/way-test.qcow2 \
+    local/build/way-image/installed.qcow2
+mkdir -p local/tmp/way-image/console
+WL_INSTANCE_DISK_BOOT=1 WL_INSTANCE_CONSOLE=1 WL_INSTANCE_DISPLAY=1 \
+WL_VM_MEMORY=3072 WL_VM_SECONDS=900 sh tools/instance/boot.sh way-image-console \
+    "$PWD/local/build/way-image/installed.qcow2" \
+    "$PWD/local/tmp/way-image/console/serial.log"
+```
+
+`WL_INSTANCE_DISK_BOOT=1` is an additive instance-runner option. It omits
+`-kernel`, `-append` and the external modules disk. Existing instance behavior
+is unchanged by default. QMP and VNC remain private UNIX sockets beside the
+serial log. These commands never boot or install onto a host disk.
+
+## Installed files and authority
+
+| Installed path | Purpose |
+|---|---|
+| `/boot/vmlinuz-7.3.4-way+`, `initrd.img-*`, `config-*`, `System.map-*` | Documented kernel file package; first GRUB entry points at Way |
+| `/lib/modules/7.3.4-way+` | Matching modules and depmod indexes; engine and decision modules load at boot |
+| `/usr/lib/way-w1` | Real plane, gate, clients, launcher, session supervisor, quota recorder and desktop presenter |
+| `/opt/way-ask/{bin,lib}`, `/usr/local/bin/{ai,wayllm-broker,way-askd}` | Broker, answer route and labelled CLI with their libraries; wrappers drop Way rights |
+| `/etc/wayllm/providers.d` | Empty provider table: only the deterministic mock is available |
+| `/usr/share/gnome-shell/extensions/way-desktop@waylinux` | System Ask Bar extension and compiled schema; its Shell consent socket is not served |
+| `/usr/lib/way-prompt`, `/etc/way-prompt` | Separate Cage/GTK presenter, session-control helper and trusted return-session binding |
+| `/usr/lib/way-image` | First boot, session launcher, guest software TPM and audit-check wrapper/verifier |
+| `/usr/lib/way-auditlog`, `/var/lib/way-auditlog/audit.wal` | Persistent collector and its journal, including links across boots |
+| `/etc/way/{image-manifest,distribution-packages}` | Source identity, binary hashes and distribution package versions |
+| `/etc/way/setup` | Durable owner choices; created only after successful first boot |
+
+The distribution's own kernel and modules remain installed as a fallback boot
+entry. Its package database is not told that Way is the distribution kernel.
+Updating the Way files requires rebuilding the image; there is no package
+repository, transactional update or rollback manager in this unit.
+
+`way-ask` is a dedicated unprivileged service user. `way-agent` has W1's fixed
+uid 61111 and no login. `way-auditlog` owns its private journal directory and
+has read access to the guest TPM; the collector drops to AUDIT_READ. The root
+plane retains PRESENT/AUDIT_WRITE and the gate REDEEM/AUDIT_WRITE. The root
+session supervisor nominates the separate `way-prompt` presenter, retaining
+POLICY_ADMIN while its child holds PRESENT. These are the existing
+[W1 rights and confinement rules](way-w1.md), not a second implementation.
+
+`way-restart-demo` asks systemd to start exactly one fixed client unit. That
+unit mints an agent with ISSUE, uid 61111, W1's Landlock rules, 48 MiB memory,
+12 tasks and 20% CPU. It requests only `service.restart way-w1-harmless` and
+polls through the real consent protocol. The desktop card requires the typed
+noun `restart` and an armed approval click. The only executor target remains
+W1's harmless sleep service. A narrow polkit rule lets the image owner start
+this request client and the read-only audit-check unit, including from the
+seatless serial login, and power off the guest; it grants no direct control of
+the restart target or other systemd units.
+
+The [isolated prompt](way-prompt.md) runs as uid 61200 on VT 8. Its device DAC,
+PAM configuration, private runtime directory and desktop D-Bus switching policy
+are installed before the first owner login. `/dev/way` and `/dev/way-consent`
+are root:way-requesters 0660. The owner is not in that group; the fixed agent
+gid and audit collector are. `way-launch` now verifies its own shrunken rights
+through `lsm_get_self_attr`, so an ordinary `ai` launch does not need access
+to the cross-process query device. This adds no authority and preserves the
+exact-rights check for every launcher role.
+
+The trusted image supervisor discovers the created account's active seat0
+session, writes its private return-session binding, and nominates the presenter.
+The prompt switches seats, freezes the user's slice, accepts its own hardware
+input, then restores the desktop. Logout revokes the nomination; the next login
+gets a fresh binding. No Shell presenter fallback is started. The Ask Bar still
+runs in GNOME and uses the ordinary answer-only CLI.
+
+`way-audit-check` re-walks the kernel chain, compares PCR 13 in the guest TPM,
+then verifies the persistent journal against the live chain. Its output is
+readable at `/run/way-image/audit.txt`. The software TPM runs **inside** the
+guest, via `/dev/vtpmx`, with fresh state each boot. It is useful test evidence,
+not a physical trust anchor against guest root. Archived journal checkpoints
+are recorded PCR observations, not signed TPM quotes.
+
+## First boot
+
+The serial-console wizard asks for a password for the local account `wayuser`,
+then explicitly asks **Enable local AI features?** and **Enable agent
+automation?**. It accepts only `yes` or `no`, without defaults. The wording and
+record format come from WayOS `userland/coreutils/firstboot.c:400–466` at
+`a581659e`; provisioning and durable writes are new Rust code with no crates.
+This test image explains that its AI answers are mocked.
+
+The password is entered without echo, passed to `chpasswd` on stdin, and never
+placed on argv, in tracked files or in the medium. After provisioning succeeds,
+the wizard fsyncs and atomically renames the root-owned record:
+
+```text
+recorded=1
+ai=enabled
+agents=enabled
+```
+
+The record is validated on later boots and the questions are skipped. A failed
+or interrupted setup leaves no completion record; startup of the Way services
+and display login depends on successful setup. The default instance's `ubuntu`
+account, sudoers entry, root autologin, GDM autologin, SSH host keys, cloud-init
+state and machine ID are removed. Root is locked and SSH is disabled. Each
+installed clone gets a new machine ID. The local user can log in with its
+chosen password on serial or GDM; it is not a passwordless administrator.
+
+With AI off, the configured broker rejects every invocation before provider
+work, including direct protocol callers, with a typed denial that `ai` displays
+politely. The new optional broker `--setup-file` requires an exact, complete,
+root-owned, non-writable-by-others regular record and fails closed if it is
+missing, unsafe or malformed. Existing broker deployments that do not supply
+this option keep their prior behavior. With agents off, the existing gate
+re-reads `/etc/way/setup` and refuses actions with status -14. First-boot
+choices are independent. There is no later preferences UI in this image.
+
+## Outside walk and old acceptance rows
+
+`tests/way-image/walk.py` creates a blank qcow2, installs, then interacts only
+through the real serial login and QMP keyboard/pointer/screenshot interfaces.
+It supplies a generated test password from memory. No test payload is attached
+and no test entry point is installed in the product. Commands run as the local
+user; privileged work goes through installed units and their authorization.
+The judge also checks refusal to overwrite a nonblank disk, all five Way
+devices, a clean systemd boot, labelled CLI and Ask Bar answers, the real
+presenter result, one changed systemd invocation, two harmless repeat polls,
+all four consent transition kinds, complete audit history and no dropped events.
+
+A second boot of the same installed disk must skip setup, retain choices,
+answer again and verify two linked audit boots. A separately installed disk
+answers `no` to both questions and must refuse `ai`, a direct broker request,
+and a gate action without restarting the target. Every guest powers itself
+off; an outer timeout, QEMU failure or assertion prevents PASS.
+
+The older project's `docs/beta.md:48–66` at `a581659e` is restated for this
+Linux/Ubuntu **test** system below. These rows do not claim the old release
+qualification, a real local language model, VMware or hardware acceptance.
+
+| Old row | Restated check |
+|---|---|
+| 1 | One committed image recipe and binary manifest; same medium for the whole walk |
+| 2 | Install onto a newly created blank virtual disk; second overwrite refused |
+| 3 | Boot the installed disk through GRUB and complete account setup |
+| 4 | Ask and persist both consent questions; exercise disabled choices too |
+| 5 | Password login on the serial console |
+| 6 | Shell commands execute under the created account |
+| 7 | One `ai` question yields a labelled mock reply |
+| 8 | A confined agent's restart requires approved consent and kernel redemption |
+| 9 | Guest poweroff causes QEMU to end by itself |
+| 10 | Boot settles to systemd `running`, with no failed unit |
+| D1 | Password login through GDM |
+| D2 | Graphical keystrokes do not appear on the serial console |
+| D3 | Open the installed GNOME terminal with its desktop shortcut |
+| D4 | Type a command in that terminal, observe its file/output, then close it |
+| D5 | Ask Bar answers visibly under the mock label |
+| D6 | Type `restart` and click the armed graphical consent button; exactly one restart |
+| D7 | Open GNOME's power-off dialog from the desktop terminal and confirm with a pointer click |
+
+The test prints `way-image outside judge: PASS` only after the enabled,
+returning and disabled boots all pass. Logs, commands, screenshots and the
+machine-readable verdict are kept under its printed `local/tmp/way-image/walk-*`
+directory. Screenshots show actual guest pixels, not generated illustrations.
+
+## Measurements and limits
+
+Measured with KVM, four guest CPUs, 3072 MiB, BIOS and a 1280×800 virtual display:
+the normal kernel build took about 324 s; bzImage is 19.3 MiB. The builder guest
+installation took 12–17 s and its complete judged run 15–22 s, excluding the
+outer flattening/hash pass. The standalone image is approximately 3.3 GiB with
+12 GiB virtual capacity; its root filesystem uses about 3.0 GiB of 10.5 GiB.
+An enabled/returning/disabled walk retains two installed virtual disks of that
+size plus logs and screenshots. The prepared desktop base, kernel build and
+private service builds are additional storage. Timing varies with other units.
+
+The presenter retains [way-prompt.md](way-prompt.md)'s trust boundaries: no
+secure-attention gesture, no signed visual indicator, and no accessible prompt
+input path yet. The fixed single-user/agent uid mapping needs a
+multiuser supervisor before broader deployment. No real provider, GPU/NPU
+import, signed model provisioning, active learned scheduling, encrypted root,
+UEFI boot or physical installation is tested. Default scheduling and shadow
+decision behavior remain in place. Timer-driven distribution updates are
+masked for deterministic, network-free tests; this is not a deployment policy.
+
+Secure Boot is out of scope and disabled in the tested BIOS guest. Supporting
+it would require a tested UEFI boot path, owner-controlled signing/enrollment
+for the bootloader and Way kernel (or a signed unified kernel image), integrity
+coverage for the initramfs/command line, signed modules and an enforced module
+trust policy, plus rotation/revocation and tamper tests. Keys are not supplied
+or enrolled by this unit. Model-store signer provisioning is separate from
+boot signing. Before publication, neutralize Rust build-source paths too.
+
+This image is not published. Canonical's [intellectual-property policy](https://canonical.com/legal/intellectual-property-policy)
+allows internal modifications; for redistribution with its marks it calls for
+approval/certification, otherwise replacement of the marks and recompilation
+into one's own binaries, without reducing rights in individual open-source
+components. The owner must decide that route, review package/source and licence
+obligations, branding, update delivery and signing before any publication.

@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/way-w1/way-launch monitor /usr/lib/way-prompt/way-prompt-failure
+NoNewPrivileges=yes

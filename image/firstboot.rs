@@ -62,12 +62,13 @@ fn run() -> io::Result<()> {
     }
     println!("=== Way test image first-boot setup ===");
     println!("Create the local login wayuser. No password is supplied with this image.");
+    println!("This test image answers AI questions with a labelled mock provider.");
     let mut secret = password()?;
     let ai = yes_no("Enable local AI features? [yes/no]: ")?;
     let agents = yes_no("Enable agent automation? [yes/no]: ")?;
     if !Command::new("/usr/bin/id").arg("wayuser").stdout(Stdio::null())
         .stderr(Stdio::null()).status()?.success() {
-        command("/usr/sbin/useradd", &["--create-home", "--groups", "adm", "--shell", "/bin/bash", "wayuser"])?;
+        command("/usr/sbin/useradd", &["--create-home", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", "wayuser"])?;
     }
     let mut child = Command::new("/usr/sbin/chpasswd").stdin(Stdio::piped()).spawn()?;
     child.stdin.take().ok_or_else(|| io::Error::other("password pipe"))?

@@ -11,28 +11,34 @@ fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 started=$(date +%s)
 release=$(cat kernel/kernel.release)
 [ "$(uname -r)" = "$release" ] || fail 'builder kernel differs from package'
-if [ ! -d /usr/lib/grub/i386-pc ]; then
+if [ ! -d /usr/lib/grub/i386-pc ] || ! command -v gnome-terminal >/dev/null || ! command -v cage >/dev/null; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update > "$WAY_RESULTS/apt-update.log" 2>&1
-    apt-get install -y --no-install-recommends grub-pc-bin > "$WAY_RESULTS/apt-install.log" 2>&1
+    apt-get install -y --no-install-recommends grub-pc-bin gnome-terminal cage wayland-utils > "$WAY_RESULTS/apt-install.log" 2>&1
 fi
 systemctl stop gdm3 || :
 loginctl terminate-user ubuntu || :
-install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /opt/way-ask \
+install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /usr/lib/way-auditlog /opt/way-ask \
     /etc/way /etc/wayllm/providers.d /etc/sysusers.d /etc/tmpfiles.d /etc/modules-load.d \
     /usr/local/bin /etc/polkit-1/rules.d /usr/share/gnome-shell/extensions/way-desktop@waylinux
 cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
     bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
 cp bin/way-firstboot bin/way-audit-verify /usr/lib/way-image/
+install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
+install -m 755 guest/audit-check /usr/lib/way-image/
 cp -R ask/bin ask/lib /opt/way-ask/
 cp -R tpm /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
 chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /opt/way-ask/bin/*
-printf 'u way-ask - "Way answer service" /nonexistent\nu way-agent 61111 "Confined Way agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
+printf 'u way-ask - "Way answer service" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
+cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
+systemd-sysusers /etc/sysusers.d/way-auditlog.conf
+cp guest/70-way-auditlog.rules /etc/udev/rules.d/
 printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\n' > /etc/tmpfiles.d/way-image.conf
 cp guest/*.service /etc/systemd/system/
 cp guest/50-way-image.rules /etc/polkit-1/rules.d/
+sh guest/provision-prompt.sh
 for name in wayllm-broker way-askd ai; do
     cat > "/usr/local/bin/$name" <<WRAPPER
 #!/bin/sh
@@ -101,7 +107,9 @@ done
 # Save the kernel beside the distribution's; replace the transient modules mount
 # with actual files. Sample/test modules are deliberately absent from the image.
 cp -R "/lib/modules/$release" /var/tmp/way-image-modules
-umount "/lib/modules/$release"
+# Distribution sandboxes can retain references to the transient modules mount.
+# Detach it in this builder's namespace; those references die with the guest.
+umount -l "/lib/modules/$release"
 cp -R /var/tmp/way-image-modules/. "/lib/modules/$release/"
 rm -rf /var/tmp/way-image-modules "/lib/modules/$release/kernel/samples"
 sed -i '/^kernel\/samples\//d' "/lib/modules/$release/modules.order"
@@ -141,10 +149,11 @@ systemctl disable ssh.service ssh.socket 2>/dev/null || :
 systemctl mask snapd.service snapd.socket snapd.seeded.service apt-daily.timer apt-daily-upgrade.timer \
     unattended-upgrades.service motd-news.timer update-notifier-download.timer fwupd-refresh.timer
 systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service wayllm-broker.service \
-    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service
+    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service
 systemctl set-default graphical.target
 printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest
+dpkg-query -W -f='${Package}\t${Version}\n' > /etc/way/distribution-packages
 rm -f /etc/way/setup /etc/way/setup.new
 # Each clone receives its own identity at its next boot; no copied login keys.
 rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
@@ -153,5 +162,6 @@ ln -s /etc/machine-id /var/lib/dbus/machine-id
 truncate -s 0 /etc/machine-id
 apt-get clean
 sync
+fstrim / || :
 df -BM --output=size,used,avail / | tail -1 | sed 's/^/WAY-IMAGE root MiB: /'
 echo "WAY-IMAGE installed kernel=$release seconds=$(( $(date +%s) - started ))"

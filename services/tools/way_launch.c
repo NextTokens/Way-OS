@@ -81,11 +81,9 @@ int main(int argc, char **argv)
     }
     int rc = way_kernel_set(op, keep);
     if (rc) { errno = -rc; fail("Way principal"); }
-    int self = way_proc_self();
     struct way_principal p;
-    rc = self < 0 ? self : way_kernel_peer(self, &p);
+    rc = way_kernel_self(&p);
     if (rc || p.rights != keep) { errno = EPERM; fail("role rights"); }
-    close(self);
     if (agent) confine();
     execv(argv[2], &argv[2]);
     fail("exec");

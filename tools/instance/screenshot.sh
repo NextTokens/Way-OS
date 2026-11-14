@@ -1,0 +1,24 @@
+#!/bin/sh
+# Take a picture of a running instance's display, from outside the instance.
+#
+# The instance must have been started with WL_INSTANCE_DISPLAY=1, which leaves
+# QEMU's control socket (qmp.sock) next to its serial log. QEMU writes the
+# picture itself; nothing is shown on this machine and no window is involved.
+# Usage: sh tools/instance/screenshot.sh <run directory> <file.png>
+set -eu
+
+fail() { echo "screenshot: $*" >&2; exit 1; }
+[ $# -eq 2 ] || fail "usage: screenshot.sh <run directory> <file.png>"
+SOCKET="$1/qmp.sock"
+FILE="$2"
+case "$FILE" in /*) ;; *) FILE="$PWD/$FILE" ;; esac
+case "$FILE" in *[\"\\]*) fail "the file name must not contain quotes or backslashes" ;; esac
+[ -S "$SOCKET" ] || fail "no control socket at $SOCKET (start the instance with WL_INSTANCE_DISPLAY=1)"
+
+# socat waits two seconds after the last command for QEMU's answers.
+answers=$(printf '%s\n' '{"execute":"qmp_capabilities"}' \
+    "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$FILE\",\"format\":\"png\"}}" |
+    socat -t 2 - "UNIX-CONNECT:$SOCKET")
+case "$answers" in *'"error"'*) fail "QEMU refused: $answers" ;; esac
+[ -s "$FILE" ] || fail "QEMU wrote no picture to $FILE"
+echo "screenshot: $FILE"

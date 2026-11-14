@@ -43,10 +43,12 @@ fail() { echo "boot: $*" >&2; exit 2; }
 [ -f "$DISK" ] || fail "no instance disk at $DISK"
 [ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
 
-# Units of the distribution that only cost time in a test instance, kept from
+# Units of the distribution a test instance is better without, kept from
 # starting by systemd's own kernel command line switch; the disk is unchanged.
-# snapd seeds itself for most of a minute on a first boot; the others fetch
-# updates or news over a network the instance usually does not have.
+# snapd adds half a second to a boot and three seconds to every shutdown, and
+# calls its store when there is a network. The timers start package work in
+# the background, which would hold the package lock against a payload that
+# installs something, or fetch news nobody reads.
 MASKED="snapd.service snapd.socket snapd.seeded.service
     apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
     motd-news.timer update-notifier-download.timer fwupd-refresh.timer"

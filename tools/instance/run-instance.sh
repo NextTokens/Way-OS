@@ -6,7 +6,10 @@
 # finished, and the instance powers itself off. The instance's disk is a
 # throwaway overlay of a prepared disk, so every run starts from the same
 # state and leaves nothing behind. What run.sh writes under $WAY_RESULTS comes
-# back in the run's results directory, next to the serial log.
+# back in the run's results directory, next to the serial log. With a display
+# (WL_INSTANCE_DISPLAY=1), a line "WAY-SCREENSHOT <name>" from the payload has
+# a picture of the screen taken from outside, into the run's screenshots
+# directory.
 #
 # Usage: sh tools/instance/run-instance.sh <payload directory>
 #   WL_INSTANCE_BASE      prepared disk to start from, a name under
@@ -58,9 +61,21 @@ qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"
 inner=""
 [ "$SECONDS_LIMIT" -gt 120 ] && inner="=$((SECONDS_LIMIT - 60))"
 # The whole console goes to the log; the terminal gets the WAY- lines as they
-# come, or everything with WL_INSTANCE_VERBOSE=1.
-show() { tr -d '\r' | grep --line-buffered '^WAY-' || true; }
-[ "${WL_INSTANCE_VERBOSE:-0}" = 1 ] && show() { cat; }
+# come, or everything with WL_INSTANCE_VERBOSE=1. When the payload prints
+# "WAY-SCREENSHOT <name>", a picture of the display is taken from outside at
+# that moment (the payload should leave the screen alone for a few seconds).
+VERBOSE="${WL_INSTANCE_VERBOSE:-0}"
+show() {
+    tr -d '\r' | while IFS= read -r line; do
+        case "$line" in
+        WAY-SCREENSHOT\ *)
+            name=$(printf '%s' "${line#WAY-SCREENSHOT }" | tr -c 'A-Za-z0-9_-' '_')
+            mkdir -p "$RUN/screenshots"
+            sh "$HERE/screenshot.sh" "$RUN" "$RUN/screenshots/$name.png" || true ;;
+        esac
+        case "$VERBOSE$line" in 1*|0WAY-*) printf '%s\n' "$line" ;; esac
+    done
+}
 started=$(date +%s)
 {
     status=0

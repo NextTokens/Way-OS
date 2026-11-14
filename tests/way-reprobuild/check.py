@@ -21,23 +21,51 @@ def needles():
         'user name': getpass.getuser(),
         'host name': socket.gethostname(),
     }
-    return [(label, value.encode(encoding)) for label, value in values.items()
+    return [(label, value.encode(encoding), encoding) for label, value in values.items()
             for encoding in ('utf-8', 'utf-16le') if value]
 
 
+def name_char(data, offset, encoding):
+    # A package author whose longer name contains the builder's login is not
+    # the builder's identity; require boundaries around the complete login.
+    if encoding == 'utf-16le':
+        if offset < 0 or offset + 1 >= len(data) or data[offset + 1] != 0:
+            return False
+    elif offset < 0 or offset >= len(data):
+        return False
+    byte = data[offset]
+    return 48 <= byte <= 57 or 65 <= byte <= 90 or 97 <= byte <= 122 or byte in (45, 95)
+
+
 def hits(chunks, patterns):
-    longest = max(map(lambda pair: len(pair[1]), patterns))
+    longest = max(len(pattern) for _, pattern, _ in patterns)
     tail = b''
     found = {}
     base = 0
+
+    def scan(data, data_start, eof):
+        for label, pattern, encoding in patterns:
+            if label in found:
+                continue
+            offset = data.find(pattern)
+            while offset >= 0:
+                end = offset + len(pattern)
+                unit = 2 if encoding == 'utf-16le' else 1
+                if label != 'user name' or (
+                    not name_char(data, offset - unit, encoding)
+                    and (eof or end + unit <= len(data))
+                    and not name_char(data, end, encoding)
+                ):
+                    found[label] = data_start + offset
+                    break
+                offset = data.find(pattern, offset + 1)
+
     for chunk in chunks:
         data = tail + chunk
-        for label, pattern in patterns:
-            offset = data.find(pattern)
-            if offset >= 0:
-                found.setdefault(label, base - len(tail) + offset)
-        tail = data[-longest + 1:] if longest > 1 else b''
+        scan(data, base - len(tail), False)
+        tail = data[-longest - 2:]
         base += len(chunk)
+    scan(tail, base - len(tail), True)
     return found
 
 
@@ -57,7 +85,7 @@ def receive(sock, size):
     return bytes(data)
 
 
-def nbd_chunks(image, scratch):
+def nbd_chunks(image, scratch, start=0, stop=None):
     """Read a qcow2 disk via an ordinary user process and private UNIX socket."""
     with tempfile.TemporaryDirectory(prefix='nbd-', dir=scratch) as temporary:
         endpoint = str(Path(temporary) / 'disk.sock')
@@ -84,8 +112,9 @@ def nbd_chunks(image, scratch):
                     client.sendall(struct.pack('>QII', option_magic, 1, 0))
                     size, _ = struct.unpack('>QH', receive(client, 10))
                     receive(client, 124)
-                    for offset in range(0, size, 4 * 1024 * 1024):
-                        length = min(4 * 1024 * 1024, size - offset)
+                    end = size if stop is None else min(size, stop)
+                    for offset in range(start, end, 4 * 1024 * 1024):
+                        length = min(4 * 1024 * 1024, end - offset)
                         client.sendall(struct.pack('>IHHQQI', 0x25609513, 0, 0, offset, offset, length))
                         reply_magic, error, handle = struct.unpack('>IIQ', receive(client, 16))
                         if reply_magic != 0x67446698 or error or handle != offset:

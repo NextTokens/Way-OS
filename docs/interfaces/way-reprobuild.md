@@ -42,7 +42,9 @@ under unit scratch. It scans all partitions and free sectors as well as the
 filesystem, so deleted build data cannot evade the check. It searches for the
 repository's absolute path, the current user's home, user name and host name
 in both UTF-8 and UTF-16LE. Those values are obtained at run time and are never
-recorded in the repository. A hit fails with the artifact category and pattern
+recorded in the repository. The user name is matched as a complete name token;
+an unrelated longer package author's name does not count as the build user's
+identity. A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 
@@ -50,3 +52,10 @@ For another variant, set `WL_KERNEL_OUT`, `WL_IMAGE_SCRATCH` and `WL_IMAGE_OUT`
 to that variant's build locations before invoking `run.sh`; set
 `WL_REPRO_IMAGE` when its image filename differs. The check is a
 publishing gate, not a claim that the image is otherwise ready for release.
+
+Bit-for-bit equality of two full kernel builds in different directories has
+not been measured. This check establishes that the inspected outputs contain
+none of the build-machine identifiers. Secure Boot builds also use temporary
+signing keys, and image assembly performs package transactions and filesystem
+updates; those artifacts are not expected to have identical hashes across
+independent runs without further controls.

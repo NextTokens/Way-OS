@@ -49,6 +49,7 @@ GRUB
 # The external virtual TPM is visible to firmware and the kernel from boot.
 # A second in-guest emulator would hide the measured chain and confuse tpm0.
 systemctl disable way-image-tpm.service
+rm /etc/systemd/system/way-image-tpm.service
 systemctl mask way-image-tpm.service
 rm -rf /usr/lib/way-image/tpm
 printf 'chain=shim,grub,uki\nmodule_policy=enforced\nlockdown=integrity\n' > /etc/way/secureboot

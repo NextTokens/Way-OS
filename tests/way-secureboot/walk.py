@@ -41,11 +41,10 @@ class Boot(walk.Boot):
         mode = os.environ.get('WAY_SECUREBOOT_MODE', 'secure')
         if mode != 'bios':
             self.command('test -d /sys/firmware/efi')
-        # securityfs is root-only on this distribution; kernel boot output is
-        # independently visible on the outside serial console.
-        assert 'Kernel is locked down from Kernel configuration' in self.text()
+        kernel = self.command('journalctl -b -k --no-pager')
+        assert 'Kernel is locked down from Kernel configuration' in kernel
         if mode == 'secure':
-            assert 'Secure boot enabled' in self.text() or 'UEFI Secure Boot is enabled' in self.text()
+            assert 'Secure boot enabled' in kernel or 'UEFI Secure Boot is enabled' in self.text()
         print(f'{mode}: firmware path and enforced lockdown observed', flush=True)
 
 

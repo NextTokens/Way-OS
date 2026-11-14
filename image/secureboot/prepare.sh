@@ -7,6 +7,7 @@ cd "$WL"
 export TMPDIR=$WL/local/tmp/way-secureboot
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR/tools/debs" "$TMPDIR/keys" "$TMPDIR/firmware"
+chmod 700 "$TMPDIR/keys"
 exec 8>"$TMPDIR/prepare.lock"
 flock -n 8
 TOOLS=$TMPDIR/tools

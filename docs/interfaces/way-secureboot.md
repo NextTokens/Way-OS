@@ -1,0 +1,167 @@
+# UEFI and Secure Boot for the Way test image
+
+This additive image variant uses the existing GPT disk, its EFI system partition,
+the distribution's shim and signed GRUB, and a project-signed unified kernel image
+(UKI). Its scripts are in `image/secureboot/`; its outside judges are in
+`tests/way-secureboot/`. It makes no kernel source changes: branch
+`way-secureboot` starts at `dc080d59b`. The new kernel configuration fragment is
+`image/secureboot/kernel.config`.
+
+All firmware, signing and TPM operations target private files or virtual devices.
+The host's firmware files are only copied. No host firmware variables, MOK list,
+Secure Boot state or TPM are read or changed. Distribution tools are downloaded
+as packages and unpacked under unit scratch; packages are installed only in the
+builder VM. The existing instance runner bounds QEMU's memory, CPU and lifetime.
+
+## Build and run
+
+From the repository root, after preparing the desktop base documented in
+[way-instance.md](way-instance.md):
+
+```sh
+mkdir -p local/tmp/way-secureboot
+export TMPDIR=$PWD/local/tmp/way-secureboot
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-secureboot
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-secureboot
+# Once:
+git -C linux worktree add ../.worktrees/way-secureboot -b way-secureboot way
+sh image/secureboot/prepare.sh
+sh image/secureboot/build-kernel.sh
+sh image/secureboot/build.sh
+sh tests/way-secureboot/run.sh
+WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
+WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
+sh tests/way-secureboot/refusals.sh
+sh tests/way-secureboot/regressions.sh
+sh tests/way-image/run.sh
+```
+
+`prepare.sh` generates short-lived test keys in `local/tmp/way-secureboot/keys/`.
+They persist for the corresponding test build, so rebuilding an image does not
+silently change its trust anchors. To rotate them, remove that private scratch
+directory and rebuild the kernel, modules, image and test fixtures together.
+Never reuse these keys for a release. No private key enters any guest or image.
+
+The output is `local/build/way-secureboot/way-test.qcow2`, with SHA-256, a staged
+binary manifest and public key fingerprints alongside it. Installation uses the
+unchanged `image/install.py` regular-file/blank-disk checks. Each boot makes a new
+private OVMF variable file and software TPM state directory beside its serial log.
+The emulator is an ordinary user process using private UNIX sockets; it is stopped
+by its exact PID when that VM ends. Its copied executable avoids the host's
+path-specific swtpm confinement without altering any host security settings.
+
+The only change to the existing image builder is optional `WL_IMAGE_SCRATCH` and
+`WL_IMAGE_OUT` paths, allowing independent staging without overwriting the BIOS
+unit's work. Defaults preserve the existing recipe. The secure variant signs the
+kernel, runs the ordinary installer, then adds EFI files in the builder VM. It
+extracts the ESP files from a private raw disk using mtools, signs them outside
+the guest, and converts the completed disk back to standalone qcow2. No host disk
+is mounted or passed to an installer.
+
+## Boot chain and enforcement
+
+1. A copied Secure Boot capable OVMF code image runs with SMM and a private
+   variable store. The store holds distinct ephemeral project PK and KEK
+   certificates and a project signing certificate in `db`. It does not enroll
+   Microsoft certificates. Offline variable-file provisioning was chosen over
+   MOK interaction because it is reproducible, requires no unattended enrollment
+   bypass in shim, and cannot target the host's variable store.
+2. OVMF authenticates `EFI/BOOT/BOOTX64.EFI`, the distribution shim with an added
+   project signature. Shim authenticates the distribution's GRUB using its
+   embedded vendor trust. This still trusts the distribution's shim/GRUB code and
+   vendor-signed second stages; it is not an exclusively project-controlled loader.
+3. GRUB's UEFI menu chainloads `EFI/Linux/way.efi`. This signed UKI contains the
+   systemd EFI stub, project kernel, initramfs, command line and OS metadata.
+   Changing an authenticated section invalidates its PE signature. The signed
+   stub uses the embedded command line under Secure Boot. The separate kernel
+   file is also project-signed. The BIOS menu retains the ordinary kernel/initrd
+   path, which has no firmware authentication guarantee.
+4. The kernel embeds the project module certificate and enforces
+   `CONFIG_MODULE_SIG_FORCE=y`. Every module in `modules.order` is explicitly
+   signed before the existing instance packer copies it. The product omits sample
+   modules as before. A signature from an unrelated key grants no module authority.
+5. `CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y` and
+   `CONFIG_LOCK_DOWN_KERNEL_FORCE_INTEGRITY=y` activate integrity lockdown before
+   the regular LSM initialization. This upstream kernel does not automatically
+   enable lockdown merely from UEFI Secure Boot. A compiled-in policy avoids a
+   custom EFI/LSM patch and a mutable command-line dependency. Consequently this
+   image kernel is also locked down on BIOS and with Secure Boot disabled.
+
+Unsigned external initrds and GRUB command-line changes cannot change the
+authenticated UKI's contents. This is not a claim that every alternate boot path
+or every binary trusted by shim is forbidden: the firmware owner can authorize
+other code, vendor trust remains in shim, and no project anti-rollback policy is
+implemented. The GRUB configuration and root filesystem are not authenticated.
+
+## Model trust and audit
+
+Boot/module signing and the model store have separate trust domains. Enrollment
+in firmware `db` does not provision `.way-store` or `.fs-verity`. A trusted early
+administrator still provisions the model certificates and seals `.way-store` as
+described in [way-store.md](way-store.md). Lockdown does not prevent that keyring
+operation. Once sealed, even root cannot add another model signer to that ring.
+The normal image does not provision a production model signer. The diagnostic
+fixture tests actual provision/seal, good/wrong/unsigned/altered model handling,
+shared pages, engine integration and reclaim under this signed kernel.
+
+The secure variant replaces the image's in-guest TPM proxy with a virtual TPM
+visible to OVMF, GRUB, the EFI stub and the kernel from boot. The Way audit chain
+continues using SHA-256 PCR 13. Boot measurements and runtime audit must have
+distinct PCRs: the refusal judge checks that the boot event log does not extend
+13, then the existing verifier checks the audit chain against its live value,
+including the zero initial base. The existing image walk verifies persisted
+journals across two boots with fresh virtual TPM state.
+
+Measured boot records which components ran; Secure Boot decides whether a
+component is authorized to run. The test reads SHA-256 PCRs directly through the
+guest TPM and independently replays the firmware event log outside the guest.
+It checks firmware/loader/Secure Boot policy measurements and the UKI measurement
+against the actual PCR values. These measurements do not themselves prove that
+the root filesystem or model trust provisioning is safe. A remote verifier still
+needs a nonce-bound signed TPM quote, an enrolled attestation key, expected
+measurements and event logs; this unit supplies none of those protocols.
+
+## Keys for a release
+
+Keep the platform-owner PK private key offline, preferably in an offline hardware
+token with separately held recovery material. Use a distinct offline KEK for
+authenticated updates to `db`/`dbx`; daily builds never receive either key.
+Separate boot-signing, module-signing and model-signing certificates for releases.
+The ephemeral test key combines boot/module roles only to keep tests reproducible.
+
+Review hashes and provenance on the build system, transfer the unsigned artifacts
+to an offline signer or tightly controlled signing service, return signatures and
+public certificates, then verify them before publishing. Distribute only public
+enrollment material. Rotate by first enrolling the new certificate and deploying
+artifacts signed by it, testing recovery, then revoking the old certificate or
+vulnerable hashes through an authenticated update. Define minimum versions,
+shim SBAT/vendor revocations and recovery media before release. The test variable
+template is initialized from blank firmware, not a maintained production dbx.
+
+## Test boundary and remaining limits
+
+The walk uses actual serial password login, QMP keyboard/pointer input and guest
+screenshots. It imports the existing image walk's assertions, with only the VM
+boot wrapper changed. No test service or diagnostic payload is installed in the
+product image. A separate signed test UKI carries the module and full store tests;
+it uses the same normal kernel, with no Way test configuration switches.
+Negative boot tests mutate the product UKI's kernel, initramfs or command line,
+or replace it with an unsigned/wrong-key UKI. They require an explicit bootloader
+signature refusal, not just a timeout or absence of a login prompt.
+
+This is a test image. Secure Boot authenticates the selected boot code and the
+kernel enforces module trust and lockdown. It does not authenticate the mutable
+root filesystem, the administrator's pre-seal model policy, user-space services,
+GNOME UI, provider configuration, journal storage or every action those services
+take. It does not provide encryption, remote attestation, a secure-attention key,
+rollback protection, physical-device acceptance or a release update/recovery
+system. The virtual machine owner can rewrite its firmware and TPM state; the
+software TPM is evidence for these tests, not an anchor against that owner.
+
+The existing distribution branding, mock provider, single-seat restrictions and
+unsigned archived audit checkpoints remain as documented in
+[way-image.md](way-image.md). Kernel debug/configuration data can contain build
+paths; release builds still require neutral paths/remapping. No hardware or host
+Secure Boot enrollment is authorized by these scripts or tests.

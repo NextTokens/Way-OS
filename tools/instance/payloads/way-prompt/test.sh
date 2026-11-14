@@ -83,6 +83,13 @@ loginctl show-session "$session" > "$WAY_RESULTS/desktop-session.txt"
 systemctl show user-1000.slice -p FreezerState > "$WAY_RESULTS/freeze.txt"
 [ "$(loginctl show-session "$prompt_session" -p VTNr --value)" = 8 ] || fail 'prompt VT'
 [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'desktop active'
+return_before=$(cat /run/way-prompt/return)
+if /usr/lib/way-prompt/session-control start > "$WAY_RESULTS/second-start.log" 2>&1; then
+    fail 'started a card over an active kiosk'
+fi
+[ "$(cat /run/way-prompt/return)" = "$return_before" ] || fail 'second start replaced return record'
+[ "$(cat /run/way-prompt/session)" = "$prompt_session" ] || fail 'second start replaced kiosk session'
+[ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ] || fail 'second start thawed desktop'
 probe=/usr/lib/way-w1/prompt-probe
 # A live prompt Wayland socket is required before negative attempts.
 wayland=$(find /run/user/61200 -maxdepth 1 -type s -name 'wayland-*' | head -1)

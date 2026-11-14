@@ -9,3 +9,11 @@ export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
 mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-sak/build.sh")
 python3 "$WL/tests/way-sak/drive.py" "$payload"
+# Runtime expiry needs a fresh consent-plane rate window. Run its guest after
+# the outside QMP judge has completed and the first guest has stopped.
+runtime_payload=$(mktemp -d "$TMPDIR/runtime-payload-XXXXXX")
+cp -R "$payload/." "$runtime_payload/"
+cp "$WL/tests/way-sak/runtime.sh" "$runtime_payload/test.sh"
+WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180 \
+    sh "$WL/tools/instance/run-instance.sh" "$runtime_payload"
+rm -rf "$runtime_payload"

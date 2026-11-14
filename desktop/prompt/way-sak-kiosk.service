@@ -24,4 +24,5 @@ ExecStopPost=+/usr/lib/way-prompt/restore-session attention
 RuntimeMaxSec=60
 NoNewPrivileges=yes
 UMask=0077
-TimeoutStopSec=25
+# The stop hook can wait 45 s for switch.lock, then retry logind activation.
+TimeoutStopSec=70

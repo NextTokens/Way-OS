@@ -1,0 +1,91 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run in a fresh guest so the consent plane's three-card rate limit is intact.
+set -eu
+[ "$PWD" = /way/payload ] && [ -c /dev/way-consent ] && [ -c /dev/way-sak ] || exit 2
+fail() { echo "WAY-SAK FAILED $*"; exit 1; }
+finish() {
+    rc=$?; trap - EXIT
+    journalctl -b -u way-prompt.service -u way-prompt-kiosk.service -u way-sak-kiosk.service \
+        --no-pager > "$WAY_RESULTS/runtime-journal.log" || :
+    cp /run/way-prompt/presenter.log "$WAY_RESULTS/runtime-presenter.log" 2>/dev/null || :
+    exit "$rc"
+}
+trap finish EXIT
+wait_restored() {
+    n=0
+    until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+        [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do
+        n=$((n+1)); [ "$n" -lt 800 ] || fail "$1 did not restore desktop"; sleep .05
+    done
+}
+mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-prompt
+cp /way/payload/bin/* /usr/lib/way-w1/
+chmod 755 /usr/lib/way-w1/*
+cp /way/payload/systemd/* /run/systemd/system/
+n=0
+until pgrep -u ubuntu -x gnome-shell >/dev/null; do
+    n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25
+done
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+[ -n "$session" ] || fail 'desktop session'
+sh /way/payload/prompt/install-guest.sh "$session"
+systemctl stop gdm3
+loginctl terminate-user ubuntu || :
+sleep 2
+systemctl start gdm3
+sleep 5
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+[ -n "$session" ] || fail 'new desktop session'
+printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
+[Service]
+ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'echo start >> /run/way-prompt/starts; exec /usr/bin/sleep infinity'
+NoNewPrivileges=yes
+UNIT
+systemctl daemon-reload
+systemctl start way-w1-harmless way-w1-plane way-w1-gate way-prompt
+n=0
+until grep -q 'session uid=' /run/way-prompt/presenter.log 2>/dev/null; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'presenter startup'; sleep .05
+done
+sleep 1
+echo 'WAY-SAK RUNTIME begin'
+mkdir -p /run/systemd/system/way-prompt-kiosk.service.d /run/systemd/system/way-sak-kiosk.service.d
+printf '[Service]\nRuntimeMaxSec=4\n' > /run/systemd/system/way-prompt-kiosk.service.d/runtime-test.conf
+systemctl daemon-reload
+export WAY_RUNTIME_DIR=/run/way-w1
+/usr/lib/way-w1/way-agent-run way-sak-card-runtime /usr/lib/way-w1/wayagent-cli ask \
+    --budget 20 service.restart way-w1-harmless > "$WAY_RESULTS/card-runtime.log" 2>&1 &
+request=$!
+n=0
+until grep -q 'shown task=' /run/way-prompt/presenter.log &&
+    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime card did not become active'; sleep .05
+done
+if wait "$request"; then fail 'expired kiosk approved card'; fi
+grep -q 'outcome status=-11' "$WAY_RESULTS/card-runtime.log" || fail 'runtime card was not denied'
+[ "$(systemctl show way-prompt-kiosk.service -p Result --value)" = timeout ] || fail 'card runtime limit did not expire'
+wait_restored card
+[ "$(wc -l < /run/way-prompt/starts)" = 1 ] || fail 'expired card restarted service'
+echo 'WAY-SAK RUNTIME card denied and desktop restored'
+rm /run/systemd/system/way-prompt-kiosk.service.d/runtime-test.conf
+systemctl reset-failed way-prompt-kiosk.service || :
+printf '[Service]\nRuntimeMaxSec=4\n' > /run/systemd/system/way-sak-kiosk.service.d/runtime-test.conf
+systemctl daemon-reload
+/usr/lib/way-prompt/session-control attention > "$WAY_RESULTS/attention-runtime.log" 2>&1 &
+attention_pid=$!
+n=0
+until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ] &&
+    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime attention did not become active'; sleep .05
+done
+n=0
+until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime attention kiosk stayed active'; sleep .05
+done
+[ "$(systemctl show way-sak-kiosk.service -p Result --value)" = timeout ] || fail 'attention runtime limit did not expire'
+wait "$attention_pid" || :
+wait_restored attention
+echo 'WAY-SAK RUNTIME attention desktop restored'
+echo 'WAY-SAK RUNTIME PASS both kiosk deadlines'

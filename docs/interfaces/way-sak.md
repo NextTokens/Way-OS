@@ -50,12 +50,14 @@ test stubs `busctl` to fail once and then succeed, and to fail on every
 attempt; the latter must deny the pending card. Equal numeric session IDs
 with different prefixes use a lexical tie-break, independent of list order.
 Both kiosks have an independent root `ExecStopPost` restore helper outside
-the listener and presenter's task-limited cgroups. The 150-second card kiosk
+the listener and presenter's task-limited cgroups. The 180-second card kiosk
 runtime limit stops a stranded kiosk after the maximum
-120-second ticket lifetime plus 30 seconds for startup and cleanup. The SAK
+120-second ticket lifetime, leaving time for startup, a delayed `leave`, and cleanup. The SAK
 kiosk has a 60-second limit: its slow path can spend up to 15 seconds on each
 logind activation, five seconds displaying the phrase, and time polling the
-seat. Each stop hook takes the session-switch lock and restores only state
+seat. The two lock files are root-owned 0600, and lock waits are bounded at 45
+seconds. `TimeoutStopSec=70` gives the root hook time to wait for the switch
+lock and retry logind activation. Each stop hook restores only state
 tagged with its kiosk invocation. The hook thaws the nominated desktop and
 reactivates its checked seat session from root-owned state. The guest lowers
 the listener's task limit after a freeze
@@ -66,6 +68,10 @@ path keeps the original prompt's nomination, 600 ms delay, verb noun and
 explicit click rules. No requester-supplied session identifier or phrase is
 accepted. On the image, the listener is a system service with only the fixed
 root helper as its display action.
+The guest checks that the prompt account cannot open either lock, an active
+kiosk cannot be replaced by a second card start, and short runtime limits for
+both kiosks restore the desktop. The expired card is denied without executing
+the requested service restart.
 
 ## Reproduce
 

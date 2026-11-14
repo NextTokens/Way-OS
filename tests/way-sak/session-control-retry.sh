@@ -33,6 +33,8 @@ cat > "$mock/bin/systemctl" <<'EOF'
 printf '%s\n' "$*" >> /run/way-sak-control-test/systemctl.log
 if [ "$1" = show ] && [ "$3" = -p ] && [ "$4" = InvocationID ]; then
     echo test-invocation
+elif [ "$1" = show ] && [ "$3" = -p ] && [ "$4" = ActiveState ]; then
+    echo inactive
 fi
 EOF
 cat > "$mock/bin/busctl" <<'EOF'

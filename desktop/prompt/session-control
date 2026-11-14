@@ -3,20 +3,21 @@
 # Root helper, called only by the root nominee or its systemd cleanup action.
 set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
+umask 077
 state=/run/way-prompt
 mkdir -p "$state"
 # Keep helper calls serialized while the state lock is released for systemd
 # jobs: a kiosk's ExecStopPost must be able to acquire switch.lock.
 exec 8>"$state/operation.lock"
-flock -x 8
+flock -x -w 45 8
 exec 9>"$state/switch.lock"
-flock -x 9
+flock -x -w 45 9
 kiosk_job() {
     flock -u 9
     if systemctl "$1" "$2"; then
-        flock -x 9
+        flock -x -w 45 9
     else
-        flock -x 9
+        flock -x -w 45 9
         return 1
     fi
 }
@@ -69,6 +70,13 @@ wait_prompt_session() {
 }
 case "$1" in
 start)
+    # A second start must not replace an earlier kiosk's return record.
+    for unit in way-prompt-kiosk.service way-sak-kiosk.service; do
+        case "$(systemctl show "$unit" -p ActiveState --value)" in
+            inactive|failed) ;;
+            *) exit 1 ;;
+        esac
+    done
     # Configuration is provisioned by the trusted supervisor, never the requester.
     read -r desktop uid < /etc/way-prompt/desktop
     [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]

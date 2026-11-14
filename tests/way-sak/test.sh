@@ -47,6 +47,15 @@ session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" 
 [ -n "$session" ] || fail 'new desktop session'
 printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
 sh /way/payload/session-control-retry.sh || fail 'session-control retry or session order'
+for lock in operation switch; do
+    file=/run/way-prompt/$lock.lock
+    [ "$(stat -c '%a:%u:%g' "$file")" = '600:0:0' ] || fail "$lock lock permissions"
+    if runuser -u way-prompt -- sh -c 'exec 7<"$1"; flock -n -x 7' sh "$file" \
+        > "$WAY_RESULTS/$lock-lock-attempt.log" 2>&1; then
+        fail "prompt account held $lock lock"
+    fi
+done
+echo 'WAY-SAK LOCK prompt account cannot hold either lock; helper and stop hook completed'
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity

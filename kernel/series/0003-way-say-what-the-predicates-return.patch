@@ -1,21 +1,9 @@
-From b0b3f93e7b6eac72c665193eff19b52291a5c3db Mon Sep 17 00:00:00 2001
+From c1059539112f7aaf48ec1339df17ef67d6b739cf Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 04:55:11 +0000
-Subject: [PATCH 03/29] way: say what the predicates return
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 03/19] way: say what the predicates return
 
-kernel-doc -Wall asked for a Return section on way_enabled(),
-way_cred_has_right() and way_current_has_right(). Comments only.
-
-Tested on the commit before this one, which differs in comments only:
-- builds without warnings, also with W=1 on security/way; checkpatch
-  --strict and kernel-doc -Wall are quiet on the new files;
-- the guest tests pass on the normal image (18 tests) and on the test build,
-  where the KUnit suite "way" passes 13 of 13;
-- with the rules broken on purpose (drop keeps everything, anyone may mint,
-  nothing is refused) the KUnit suite fails 6 cases and the guest tests 9,
-  so the tests do notice.
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  include/linux/way.h | 2 ++
  security/way/cred.c | 5 +++++

@@ -1,38 +1,9 @@
-From bb5ad3978092c12fa68a6fa832b84c4cffb57593 Mon Sep 17 00:00:00 2001
+From bbfdb002c315515defadf7c7d07621edc950d377 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 04:46:05 +0000
-Subject: [PATCH 02/29] way: add the Way security module
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 02/19] way: add the Way security module
 
-A built-in security module named "way" (CONFIG_SECURITY_WAY, LSM_ID_WAY 200).
-Every credential carries a principal: an id (0 for none, otherwise from a
-counter that never repeats), the user an agent acts for, a set of rights and
-an agent flag. It is inherited across fork and exec; rights are only ever
-removed and the agent flag is never cleared. The first task holds every
-right.
-
-- include/uapi/linux/way.h: the rights, the structures and the ioctl.
-- lsm_get_self_attr(LSM_ATTR_CURRENT) returns the caller's principal;
-  lsm_set_self_attr() takes two operations: DROP (intersect the rights,
-  always allowed) and MINT_AGENT (needs the mint right and a process with a
-  single thread; gives a fresh id, the agent flag, the caller's real uid as
-  the user acted for, and the intersected rights less the mint right).
-- /dev/way: one ioctl that takes a process descriptor and returns that
-  process's principal, so a service need not trust what a peer says.
-- include/linux/way.h: copy the principal of a credential or task, test a
-  right, and name a principal in the fixed form used by audit records.
-- An agent may not load a module or make the kernel request one, may not use
-  the bpf system call, and may not trace or signal a task of another
-  principal, including through a file's I/O signal owner.
-- A KUnit suite for the rules, built only with
-  CONFIG_SECURITY_WAY_KUNIT_TEST.
-
-Existing files changed: the LSM id list, the LSM count, and one line each in
-security/Kconfig and security/Makefile.
-
-Tested: builds without warnings with the development configuration plus
-CONFIG_SECURITY_WAY=y. Not yet run in a guest.
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  include/linux/lsm_count.h |   9 +-
  include/linux/way.h       | 131 +++++++++++++++++++

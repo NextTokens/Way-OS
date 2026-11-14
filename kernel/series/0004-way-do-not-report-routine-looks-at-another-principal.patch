@@ -1,20 +1,9 @@
-From a12f48842d4aacb0ffccc8ad29433bb18f75a978 Mon Sep 17 00:00:00 2001
+From 292052850aab54d8c681770c75e2b7b42f388ba7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 04:59:31 +0000
-Subject: [PATCH 04/29] way: do not report routine looks at another principal
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 04/19] way: do not report routine looks at another principal
 
-Listing processes makes the kernel ask ptrace_may_access() for every process
-with PTRACE_MODE_NOAUDIT. An agent running ps was refused each time, which
-is right, but every refusal went to the kernel log, and would go to the
-audit chain once refusals are recorded there. Such a check is still refused
-but no longer reported; an attach or another real attempt is.
-
-Tested: builds without warnings; the guest tests pass on the normal image
-(19 tests), among them a new one that reads /proc/<pid>/stat as an agent and
-finds no line in the kernel log, then tries to attach and finds one. The
-same test fails on the image built before this change.
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  security/way/enforce.c | 37 +++++++++++++++++++++++++------------
  1 file changed, 25 insertions(+), 12 deletions(-)

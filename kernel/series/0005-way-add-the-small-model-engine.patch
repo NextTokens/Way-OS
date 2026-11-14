@@ -1,30 +1,9 @@
-From aa296b0a01fc289066d84ce690c0c7f1f02e0dd4 Mon Sep 17 00:00:00 2001
+From a8de10ac02e8bc9b5efecf6206e78c33a0ddea87 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 04:55:20 +0000
-Subject: [PATCH 05/29] way: add the small-model engine
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 05/19] way: add the small-model engine
 
-An integer-only inference engine for small models, in Rust, behind
-CONFIG_WAY_ENGINE (tristate).
-
-- fixed.rs, format.rs, infer.rs: the logic, using nothing from the kernel
-  so that host tests compile the same files. Dense layers with 8-bit or
-  16-bit weights, 32-bit activations and a 64-bit accumulator that cannot
-  wrap, a rounding right shift between layers, an optional clamp, and the
-  largest output across rows. A model file is validated in full before a
-  Model exists, and only a Model can be run.
-- way_engine_main.rs: /dev/way-engine with ioctls to load, run, query and
-  unload one model per open file, and way_engine_run_file() and
-  way_engine_query_file() for other kernel code. An inference allocates
-  nothing and runs in slices of a bounded number of multiply-accumulates.
-- glue.c: the reschedule point between slices, which also honours the lazy
-  reschedule bit that cond_resched() ignores, and the symbol exports.
-- way_engine_test.c (CONFIG_WAY_ENGINE_TEST, module only): lets a test
-  program reach the in-kernel interface. Test configurations only.
-
-Tested: builds without warnings as modules with GCC and rustc 1.93.1; the
-host tests in the outer repository pass against these files.
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  drivers/way/Kconfig                   |   1 +
  drivers/way/Makefile                  |   1 +

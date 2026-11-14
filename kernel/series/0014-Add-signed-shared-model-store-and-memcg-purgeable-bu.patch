@@ -1,10 +1,10 @@
-From a25d4c4e88a0795beeb44e171691b3e7cfcdf5ac Mon Sep 17 00:00:00 2001
+From 081d81e6d6d381a01733f4c01f16400cfc49a41e Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 09:21:08 +0000
-Subject: [PATCH 22/29] Add signed shared model store and memcg purgeable
+Date: Sat, 14 Nov 2026 16:08:07 +0000
+Subject: [PATCH 14/19] Add signed shared model store and memcg purgeable
  buffers
 
-Verify: shared Rust host tests and clippy; kernel build; QEMU signature, shared PSS, current-right and memcg-pressure tests pass.
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  drivers/way/Kconfig                 |   2 +
  drivers/way/Makefile                |   1 +

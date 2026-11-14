@@ -1,31 +1,559 @@
-From dc09d3038585c6eb1a36d0f12c5e23a3777bfa63 Mon Sep 17 00:00:00 2001
+From d381e34892d142cf8edfdd4ead00f32cd0611e31 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 05:25:22 +0000
-Subject: [PATCH 07/29] way: consent: the ticket logic, carried from WayOS2
+Date: Sat, 14 Nov 2026 16:08:07 +0000
+Subject: [PATCH 10/19] Merge branch way-consent into way
 
-The table of tickets, the token, the request rules and canonical bytes,
-the audit record and the per-user rate limit, as plain Rust with no
-kernel imports. Not built by the kernel yet; the host tests in the
-outer repository compile these files as they are (20 unit tests pass).
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
- security/way/consent/audit.rs   | 261 +++++++++
- security/way/consent/limits.rs  |  43 ++
- security/way/consent/rate.rs    | 203 +++++++
- security/way/consent/request.rs | 369 ++++++++++++
- security/way/consent/table.rs   | 961 ++++++++++++++++++++++++++++++++
- security/way/consent/token.rs   | 128 +++++
- security/way/consent/witness.rs |  66 +++
- 7 files changed, 2031 insertions(+)
+ include/uapi/linux/way.h                 |   4 +-
+ include/uapi/linux/way_consent.h         | 312 ++++++++
+ rust/bindings/bindings_helper.h          |   9 +
+ rust/helpers/helpers.c                   |   1 +
+ rust/helpers/way.c                       |  13 +
+ rust/kernel/miscdevice.rs                |  14 +-
+ rust/uapi/uapi_helper.h                  |   1 +
+ security/way/Kconfig                     |   2 +
+ security/way/Makefile                    |   2 +
+ security/way/consent/Kconfig             |  35 +
+ security/way/consent/Makefile            |  12 +
+ security/way/consent/audit.rs            | 261 ++++++
+ security/way/consent/audit_test.c        |  33 +
+ security/way/consent/glue.c              | 129 +++
+ security/way/consent/glue.h              |  23 +
+ security/way/consent/limits.rs           |  43 +
+ security/way/consent/lsm.rs              | 118 +++
+ security/way/consent/rate.rs             | 203 +++++
+ security/way/consent/request.rs          | 369 +++++++++
+ security/way/consent/table.rs            | 971 +++++++++++++++++++++++
+ security/way/consent/token.rs            | 128 +++
+ security/way/consent/way_consent_main.rs | 708 +++++++++++++++++
+ security/way/consent/witness.rs          |  66 ++
+ 23 files changed, 3455 insertions(+), 2 deletions(-)
+ create mode 100644 include/uapi/linux/way_consent.h
+ create mode 100644 rust/helpers/way.c
+ create mode 100644 security/way/consent/Kconfig
+ create mode 100644 security/way/consent/Makefile
  create mode 100644 security/way/consent/audit.rs
+ create mode 100644 security/way/consent/audit_test.c
+ create mode 100644 security/way/consent/glue.c
+ create mode 100644 security/way/consent/glue.h
  create mode 100644 security/way/consent/limits.rs
+ create mode 100644 security/way/consent/lsm.rs
  create mode 100644 security/way/consent/rate.rs
  create mode 100644 security/way/consent/request.rs
  create mode 100644 security/way/consent/table.rs
  create mode 100644 security/way/consent/token.rs
+ create mode 100644 security/way/consent/way_consent_main.rs
  create mode 100644 security/way/consent/witness.rs
 
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index e5820fb49..35a158a4b 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -161,9 +161,11 @@ struct way_principal_name {
+ /* Consent: 0x0040 to 0x005f. The payloads belong to the consent code. */
+ #define WAY_AUDIT_CONSENT_ISSUED	0x0040
+ #define WAY_AUDIT_CONSENT_SHOWN		0x0041
+-#define WAY_AUDIT_CONSENT_ANSWERED	0x0042
++#define WAY_AUDIT_CONSENT_ANSWERED	0x0042	/* approved or denied */
+ #define WAY_AUDIT_CONSENT_REDEEMED	0x0043
+ #define WAY_AUDIT_CONSENT_EXPIRED	0x0044
++#define WAY_AUDIT_CONSENT_WITHDRAWN	0x0045
++#define WAY_AUDIT_CONSENT_REDEEM_REFUSED	0x0046
+ /* Written for a program through WAY_IOC_AUDIT_EMIT. The payload is its own. */
+ #define WAY_AUDIT_USER			0x0100
+ 
+diff --git a/include/uapi/linux/way_consent.h b/include/uapi/linux/way_consent.h
+new file mode 100644
+index 000000000..9649a0ede
+--- /dev/null
++++ b/include/uapi/linux/way_consent.h
+@@ -0,0 +1,312 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * Way consent tickets and single-use tokens - user space API
++ *
++ * A program proposes an action: a verb, its risk class and its arguments.
++ * The kernel issues a ticket that binds them to the requester and to a
++ * deadline. A presenter shows the user what the ticket holds and passes the
++ * answer on. Approval makes a token that the requester reads and hands to
++ * the executor, which redeems it once, against the verb and the hash of the
++ * request it is about to carry out.
++ *
++ * All of it goes through ioctl() on /dev/way-consent. The device may be
++ * opened by anyone; each request is judged by the Way rights and the identity
++ * of the task that makes it, as the kernel sees them at the time of the call.
++ * Holding the descriptor conveys nothing.
++ *
++ * A ticket lives no longer than the open file it was issued through: when
++ * that file is closed for good, its unfinished tickets are withdrawn and its
++ * finished ones forgotten.
++ */
++
++#ifndef _UAPI_LINUX_WAY_CONSENT_H
++#define _UAPI_LINUX_WAY_CONSENT_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++#include <linux/way.h>
++
++/* A verb name: 1 to 32 bytes of a-z, 0-9, '.' and '_', the rest zero. */
++#define WAY_CONSENT_VERB_MAX		32
++/* At most 4 arguments of at most 52 bytes of printable ASCII (0x20-0x7e). */
++#define WAY_CONSENT_ARGS_MAX		4
++#define WAY_CONSENT_ARG_MAX		52
++#define WAY_CONSENT_HASH_SIZE		32
++#define WAY_CONSENT_TOKEN_SIZE		16
++
++/* Limits. */
++#define WAY_CONSENT_TTL_MIN_MS		5000	/* shortest life of a ticket */
++#define WAY_CONSENT_TTL_MAX_MS		120000	/* longest */
++#define WAY_CONSENT_TICKETS_MAX		8	/* tickets in the table */
++#define WAY_CONSENT_WAITING_MAX		4	/* waiting for an answer */
++#define WAY_CONSENT_KEEP_MS		60000	/* a finished ticket stays readable */
++/* One user: 1 ticket waiting at a time, 3 tickets issued in any minute. */
++
++/* Risk classes. An action that only observes has no ticket. */
++#define WAY_CONSENT_RISK_MUTATE		1	/* writes the user's data */
++#define WAY_CONSENT_RISK_SYSTEM		2	/* changes the system */
++#define WAY_CONSENT_RISK_DESTRUCT	3	/* cannot be undone */
++
++/* States of a ticket. The last four are final. */
++#define WAY_CONSENT_ISSUED		1	/* waiting to be shown */
++#define WAY_CONSENT_SHOWN		2	/* before the user */
++#define WAY_CONSENT_APPROVED		3	/* the token can be redeemed once */
++#define WAY_CONSENT_DENIED		4
++#define WAY_CONSENT_EXPIRED		5
++#define WAY_CONSENT_WITHDRAWN		6	/* by its requester, or burnt by a
++						 * wrong redemption attempt */
++#define WAY_CONSENT_REDEEMED		7
++
++/* Answers of WAY_CONSENT_IOC_ANSWER. */
++#define WAY_CONSENT_APPROVE		1
++#define WAY_CONSENT_DENY		2
++
++/**
++ * struct way_consent_arg - one argument of a request
++ * @len: bytes of @text in use, at most WAY_CONSENT_ARG_MAX
++ * @text: the argument; the bytes after @len must be zero
++ */
++struct way_consent_arg {
++	__u32 len;
++	__u8 text[WAY_CONSENT_ARG_MAX];
++};
++
++/**
++ * struct way_consent_request - an action as proposed, and as shown
++ * @verb: the verb name, zero padded
++ * @risk: WAY_CONSENT_RISK_*
++ * @nargs: arguments in use, at most WAY_CONSENT_ARGS_MAX
++ * @args: the arguments; the ones after @nargs must be all zero
++ *
++ * The ticket's hash is the SHA-256 of these canonical bytes, all integers
++ * little endian: __u16 length of the verb name, the name, one byte of risk
++ * class, __u16 @nargs, then for each argument __u16 @len and its bytes.
++ */
++struct way_consent_request {
++	__u8 verb[WAY_CONSENT_VERB_MAX];
++	__u32 risk;
++	__u32 nargs;
++	struct way_consent_arg args[WAY_CONSENT_ARGS_MAX];
++};
++
++/**
++ * struct way_consent_party - a process, as the kernel knows it
++ * @principal: its Way principal id, 0 for a task without one
++ * @ident: the identity of the process, never given to another process while
++ *         the system runs: the inode number of a pidfd for it
++ * @acts_for: the user it acts for, as a uid in the caller's user namespace
++ * @flags: WAY_PRINCIPAL_* bits
++ * @pid: its process id in the caller's pid namespace when the process is
++ *       still there, else 0. For display, and for opening a pidfd whose
++ *       inode number is then compared with @ident
++ * @reserved: zero
++ */
++struct way_consent_party {
++	__u64 principal;
++	__u64 ident;
++	__u32 acts_for;
++	__u32 flags;
++	__s32 pid;
++	__u32 reserved;
++};
++
++/**
++ * struct way_consent_issue - argument of WAY_CONSENT_IOC_ISSUE
++ * @request: in: the action
++ * @ttl_ms: in: the life of the ticket, WAY_CONSENT_TTL_MIN_MS to
++ *          WAY_CONSENT_TTL_MAX_MS. One deadline covers the wait for the
++ *          answer and the redemption
++ * @ticket: out: the number of the new ticket
++ */
++struct way_consent_issue {
++	struct way_consent_request request;
++	__u32 ttl_ms;
++	__u32 ticket;
++};
++
++/**
++ * struct way_consent_entry - one line of the list of waiting tickets
++ * @ticket: the ticket's number
++ * @state: WAY_CONSENT_ISSUED or WAY_CONSENT_SHOWN
++ */
++struct way_consent_entry {
++	__u32 ticket;
++	__u32 state;
++};
++
++/**
++ * struct way_consent_list - answer of WAY_CONSENT_IOC_LIST
++ * @count: entries in use
++ * @reserved: zero
++ * @entries: the tickets waiting for the user, the oldest first
++ */
++struct way_consent_list {
++	__u32 count;
++	__u32 reserved;
++	struct way_consent_entry entries[WAY_CONSENT_TICKETS_MAX];
++};
++
++/**
++ * struct way_consent_info - argument of WAY_CONSENT_IOC_READ
++ * @ticket: in: the ticket's number
++ * @state: out: WAY_CONSENT_*
++ * @remaining_ms: out: time until the deadline; 0 for a final ticket
++ * @reserved: in: zero
++ * @requester: out: who asked
++ * @hash: out: SHA-256 of the canonical bytes of @request
++ * @request: out: the action, exactly as it was hashed
++ */
++struct way_consent_info {
++	__u32 ticket;
++	__u32 state;
++	__u32 remaining_ms;
++	__u32 reserved;
++	struct way_consent_party requester;
++	__u8 hash[WAY_CONSENT_HASH_SIZE];
++	struct way_consent_request request;
++};
++
++/**
++ * struct way_consent_ref - argument of WAY_CONSENT_IOC_SHOW and
++ * WAY_CONSENT_IOC_WITHDRAW
++ * @ticket: the ticket's number
++ * @reserved: zero
++ */
++struct way_consent_ref {
++	__u32 ticket;
++	__u32 reserved;
++};
++
++/**
++ * struct way_consent_answer - argument of WAY_CONSENT_IOC_ANSWER
++ * @ticket: the ticket's number
++ * @answer: WAY_CONSENT_APPROVE or WAY_CONSENT_DENY
++ * @presenter_pidfd: in: -1 for the caller, otherwise a live presenter process
++ *                  descriptor. Both caller and peer must hold CONSENT_PRESENT
++ * @reserved: zero
++ */
++struct way_consent_answer {
++	__u32 ticket;
++	__u32 answer;
++	__s32 presenter_pidfd;
++	__u32 reserved;
++};
++
++/**
++ * struct way_consent_poll - argument of WAY_CONSENT_IOC_POLL
++ * @ticket: in: the ticket's number
++ * @state: out: WAY_CONSENT_*
++ * @remaining_ms: out: time until the deadline; 0 for a final ticket
++ * @reserved: in: zero
++ * @token: out: the token while @state is WAY_CONSENT_APPROVED, else zero
++ */
++struct way_consent_poll {
++	__u32 ticket;
++	__u32 state;
++	__u32 remaining_ms;
++	__u32 reserved;
++	__u8 token[WAY_CONSENT_TOKEN_SIZE];
++};
++
++/**
++ * struct way_consent_redeem - argument of WAY_CONSENT_IOC_REDEEM
++ * @requester_pidfd: in: -1 to act for oneself, otherwise a live process
++ *                  descriptor obtained from the executor's authenticated peer
++ * @reserved: in: zero
++ * @token: in: the token the requester handed over
++ * @verb: in: the verb the executor is about to carry out, zero padded
++ * @hash: in: SHA-256 of the canonical bytes of the request the executor is
++ *        about to carry out, built from that request and from nothing the
++ *        requester said about it
++ * @ticket: out: the ticket that was redeemed
++ * @risk: out: its risk class
++ * @requester: out: who asked. The executor compares this with the peer it
++ *             acts for; the kernel has already checked requester_pidfd
++ *
++ * Nothing is written unless the call returns 0.
++ */
++struct way_consent_redeem {
++	__s32 requester_pidfd;
++	__u32 reserved;
++	__u8 token[WAY_CONSENT_TOKEN_SIZE];
++	__u8 verb[WAY_CONSENT_VERB_MAX];
++	__u8 hash[WAY_CONSENT_HASH_SIZE];
++	__u32 ticket;
++	__u32 risk;
++	struct way_consent_party requester;
++};
++
++/*
++ * The magic number is the one of /dev/way; the request numbers are apart.
++ *
++ * ISSUE     needs WAY_RIGHT_CONSENT_ISSUE. The requester is the calling task.
++ * LIST      needs WAY_RIGHT_CONSENT_PRESENT.
++ * READ      needs WAY_RIGHT_CONSENT_PRESENT.
++ * SHOW      needs WAY_RIGHT_CONSENT_PRESENT: the card is before the user.
++ * ANSWER    needs WAY_RIGHT_CONSENT_PRESENT: what the user said to a card
++ *           that is shown.
++ * POLL      only the process that was issued the ticket.
++ * REDEEM    needs WAY_RIGHT_CONSENT_REDEEM. An approved ticket survives one
++ *           attempt from the matching requester, right or wrong. A different
++ *           requester is refused without spending the approval.
++ * WITHDRAW  only the process that was issued the ticket.
++ */
++#define WAY_CONSENT_IOC_MAGIC		0xE8
++#define WAY_CONSENT_IOC_ISSUE		_IOWR(WAY_CONSENT_IOC_MAGIC, 0x10, struct way_consent_issue)
++#define WAY_CONSENT_IOC_LIST		_IOR(WAY_CONSENT_IOC_MAGIC, 0x11, struct way_consent_list)
++#define WAY_CONSENT_IOC_READ		_IOWR(WAY_CONSENT_IOC_MAGIC, 0x12, struct way_consent_info)
++#define WAY_CONSENT_IOC_SHOW		_IOW(WAY_CONSENT_IOC_MAGIC, 0x13, struct way_consent_ref)
++#define WAY_CONSENT_IOC_ANSWER		_IOW(WAY_CONSENT_IOC_MAGIC, 0x14, struct way_consent_answer)
++#define WAY_CONSENT_IOC_POLL		_IOWR(WAY_CONSENT_IOC_MAGIC, 0x15, struct way_consent_poll)
++#define WAY_CONSENT_IOC_REDEEM		_IOWR(WAY_CONSENT_IOC_MAGIC, 0x16, struct way_consent_redeem)
++#define WAY_CONSENT_IOC_WITHDRAW	_IOW(WAY_CONSENT_IOC_MAGIC, 0x17, struct way_consent_ref)
++
++/* Both answers use ANSWERED; the payload state distinguishes the answer. */
++#define WAY_AUDIT_CONSENT_APPROVED WAY_AUDIT_CONSENT_ANSWERED
++#define WAY_AUDIT_CONSENT_DENIED WAY_AUDIT_CONSENT_ANSWERED
++
++/**
++ * struct way_consent_record - the payload of every consent audit record
++ * @ticket: the ticket's number; for a refused redemption of an unknown
++ *          ticket, the number the token named
++ * @state: the ticket's state once the change is made, 0 for no ticket
++ * @refusal: why a redemption was refused, 0 otherwise
++ * @risk: the risk class
++ * @verb_len: bytes of @verb in use
++ * @verb: the verb name, zero padded
++ * @hash: the hash the ticket binds
++ * @requester_principal: who asked: principal id
++ * @requester_ident: who asked: process identity
++ * @requester_acts_for: who asked: uid in the initial user namespace
++ * @requester_flags: who asked: WAY_PRINCIPAL_* bits
++ * @actor_ident: process identity of the task whose call this was; 0 when the
++ *               kernel expired the ticket by itself. Its principal is the
++ *               subject of the record
++ *
++ * 104 bytes, little endian.
++ */
++struct way_consent_record {
++	__le32 ticket;
++	__u8 state;
++	__u8 refusal;
++	__u8 risk;
++	__u8 verb_len;
++	__u8 verb[WAY_CONSENT_VERB_MAX];
++	__u8 hash[WAY_CONSENT_HASH_SIZE];
++	__le64 requester_principal;
++	__le64 requester_ident;
++	__le32 requester_acts_for;
++	__le32 requester_flags;
++	__le64 actor_ident;
++};
++
++/* Values of way_consent_record.refusal for a refused redemption. */
++#define WAY_CONSENT_REFUSED_UNKNOWN	14	/* no such ticket */
++#define WAY_CONSENT_REFUSED_EXPIRED	21	/* past its deadline */
++#define WAY_CONSENT_REFUSED_UNAPPROVED	22	/* never approved, denied or withdrawn */
++#define WAY_CONSENT_REFUSED_REPLAY	23	/* redeemed before */
++#define WAY_CONSENT_REFUSED_TOKEN	24	/* wrong secret; the ticket is burnt */
++#define WAY_CONSENT_REFUSED_VERB	25	/* another verb; the ticket is burnt */
++#define WAY_CONSENT_REFUSED_HASH	26	/* another hash; the ticket is burnt */
++
++#endif /* _UAPI_LINUX_WAY_CONSENT_H */
+diff --git a/rust/bindings/bindings_helper.h b/rust/bindings/bindings_helper.h
+index c706dda5b..7de54dbc8 100644
+--- a/rust/bindings/bindings_helper.h
++++ b/rust/bindings/bindings_helper.h
+@@ -93,6 +93,7 @@
+ #include <linux/tracepoint.h>
+ #include <linux/usb.h>
+ #include <linux/wait.h>
++#include <linux/way.h>
+ #include <linux/workqueue.h>
+ #include <linux/xarray.h>
+ #include <net/genetlink.h>
+@@ -166,6 +167,14 @@ const unsigned long RUST_CONST_HELPER_GPU_BUDDY_CLEARED = GPU_BUDDY_CLEARED;
+ const unsigned long RUST_CONST_HELPER_GPU_BUDDY_TRIM_DISABLE = GPU_BUDDY_TRIM_DISABLE;
+ #endif
+ 
++const u64 RUST_CONST_HELPER_WAY_RIGHT_CONSENT_ISSUE = WAY_RIGHT_CONSENT_ISSUE;
++const u64 RUST_CONST_HELPER_WAY_RIGHT_CONSENT_PRESENT = WAY_RIGHT_CONSENT_PRESENT;
++const u64 RUST_CONST_HELPER_WAY_RIGHT_CONSENT_REDEEM = WAY_RIGHT_CONSENT_REDEEM;
++
++#if IS_ENABLED(CONFIG_WAY_CONSENT)
++#include "../../security/way/consent/glue.h"
++#endif
++
+ #if IS_ENABLED(CONFIG_ANDROID_BINDER_IPC_RUST)
+ #include "../../drivers/android/binder/rust_binder.h"
+ #include "../../drivers/android/binder/rust_binder_events.h"
+diff --git a/rust/helpers/helpers.c b/rust/helpers/helpers.c
+index 440fb7638..252fb63ba 100644
+--- a/rust/helpers/helpers.c
++++ b/rust/helpers/helpers.c
+@@ -104,5 +104,6 @@
+ #include "usb.c"
+ #include "vmalloc.c"
+ #include "wait.c"
++#include "way.c"
+ #include "workqueue.c"
+ #include "xarray.c"
+diff --git a/rust/helpers/way.c b/rust/helpers/way.c
+new file mode 100644
+index 000000000..91ddf3dd8
+--- /dev/null
++++ b/rust/helpers/way.c
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include <linux/way.h>
++
++__rust_helper void rust_helper_way_current_principal(struct way_kprincipal *p)
++{
++	way_current_principal(p);
++}
++
++__rust_helper bool rust_helper_way_current_has_right(u64 rights)
++{
++	return way_current_has_right(rights);
++}
+diff --git a/rust/kernel/miscdevice.rs b/rust/kernel/miscdevice.rs
+index 8d4b719bd..29ede007f 100644
+--- a/rust/kernel/miscdevice.rs
++++ b/rust/kernel/miscdevice.rs
+@@ -81,10 +81,22 @@ unsafe impl<T> Sync for MiscDeviceRegistration<T> {}
+ impl<T: MiscDevice> MiscDeviceRegistration<T> {
+     /// Register a misc device.
+     pub fn register(opts: MiscDeviceOptions) -> impl PinInit<Self, Error> {
++        Self::register_with_mode(opts, 0)
++    }
++
++    /// Register a misc device whose device node is created with the permission bits `mode`.
++    ///
++    /// A `mode` of 0 leaves the choice to the driver core, as [`Self::register`] does: a node
++    /// that only root can open. A device that judges each request by who makes it, and not by
++    /// who could open the node, asks for more here.
++    pub fn register_with_mode(opts: MiscDeviceOptions, mode: u16) -> impl PinInit<Self, Error> {
+         try_pin_init!(Self {
+             inner <- Opaque::try_ffi_init(move |slot: *mut bindings::miscdevice| {
++                let mut raw = opts.into_raw::<T>();
++                raw.mode = mode;
++
+                 // SAFETY: The initializer can write to the provided `slot`.
+-                unsafe { slot.write(opts.into_raw::<T>()) };
++                unsafe { slot.write(raw) };
+ 
+                 // SAFETY: We just wrote the misc device options to the slot. The miscdevice will
+                 // get unregistered before `slot` is deallocated because the memory is pinned and
+diff --git a/rust/uapi/uapi_helper.h b/rust/uapi/uapi_helper.h
+index 489748ef6..0a51b94aa 100644
+--- a/rust/uapi/uapi_helper.h
++++ b/rust/uapi/uapi_helper.h
+@@ -15,3 +15,4 @@
+ #include <uapi/linux/mdio.h>
+ #include <uapi/linux/mii.h>
+ #include <uapi/linux/ethtool.h>
++#include <uapi/linux/way_consent.h>
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index 7b19acd62..38cbc65ad 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -69,3 +69,5 @@ config SECURITY_WAY_KUNIT_TEST
+ 	  that is shipped.
+ 
+ 	  If you are unsure how to answer this question, answer N.
++
++source "security/way/consent/Kconfig"
+diff --git a/security/way/Makefile b/security/way/Makefile
+index 2c379f7fc..c28aab82c 100644
+--- a/security/way/Makefile
++++ b/security/way/Makefile
+@@ -6,3 +6,5 @@ way-y := setup.o cred.o attr.o enforce.o dev.o \
+ way-$(CONFIG_SECURITY_WAY_AUDIT_TEST) += audit_test.o
+ 
+ obj-$(CONFIG_SECURITY_WAY_KUNIT_TEST) += way_test.o
++
++obj-$(CONFIG_WAY_CONSENT) += consent/
+diff --git a/security/way/consent/Kconfig b/security/way/consent/Kconfig
+new file mode 100644
+index 000000000..300c47696
+--- /dev/null
++++ b/security/way/consent/Kconfig
+@@ -0,0 +1,35 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config WAY_CONSENT
++	bool "Way consent tickets and single-use tokens"
++	depends on SECURITY_WAY && RUST
++	select CRYPTO_LIB_SHA256
++	help
++	  Makes an approval a kernel object. A program with the right to ask
++	  proposes an action through /dev/way-consent: a verb, its risk class
++	  and its arguments. The kernel issues a ticket that binds them to
++	  the requester, as the kernel knows it, and to a deadline. A program
++	  with the right to present shows the user what the ticket holds and
++	  passes the answer on. Approval makes a token that the executor
++	  redeems exactly once, only against the same verb and the same hash
++	  of the request, and only before the deadline. Every change of a
++	  ticket is put on the Way audit chain first and happens only when
++	  the chain has taken the record. The interface is in
++	  include/uapi/linux/way_consent.h.
++
++	  Built in, never a module: tickets must not be unloaded or replaced
++	  while approvals are out, and nothing of the security module is
++	  exported for it.
++
++	  If you are unsure how to answer this question, answer N.
++
++config WAY_CONSENT_TEST
++	bool "Test switch for consent audit failures"
++	depends on WAY_CONSENT && DEBUG_FS
++	help
++	  Adds files under way-consent/ in debugfs that count consent audit
++	  attempts and can refuse them before they reach the real chain.
++	  Successful records always go through way_audit_record(). For test
++	  configurations only; a shipped image must not have this switch.
++
++	  If you are unsure how to answer this question, answer N.
+diff --git a/security/way/consent/Makefile b/security/way/consent/Makefile
+new file mode 100644
+index 000000000..b48a62248
+--- /dev/null
++++ b/security/way/consent/Makefile
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Way consent tickets. The logic (limits.rs, token.rs, witness.rs, rate.rs,
++# request.rs, audit.rs, table.rs) is plain Rust that the host tests compile
++# too; way_consent_main.rs and lsm.rs are the kernel front end; glue.c holds
++# what kernel Rust has no interface for.
++
++obj-$(CONFIG_WAY_CONSENT) += way_consent.o
++way_consent-y := way_consent_main.o glue.o
++
++# Only the test image can refuse audit attempts before the real chain.
++way_consent-$(CONFIG_WAY_CONSENT_TEST) += audit_test.o
 diff --git a/security/way/consent/audit.rs b/security/way/consent/audit.rs
 new file mode 100644
 index 000000000..995549fbf
@@ -293,6 +821,209 @@ index 000000000..995549fbf
 +        }
 +    }
 +}
+diff --git a/security/way/consent/audit_test.c b/security/way/consent/audit_test.c
+new file mode 100644
+index 000000000..1c322f26e
+--- /dev/null
++++ b/security/way/consent/audit_test.c
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Test-only refusal before the real chain; never supplies a fake record. */
++#include <linux/atomic.h>
++#include <linux/debugfs.h>
++#include <linux/init.h>
++#include <linux/seq_file.h>
++#include "glue.h"
++
++static atomic64_t attempts;
++static bool fail;
++
++int way_consent_audit_test(void)
++{
++	atomic64_inc(&attempts);
++	return READ_ONCE(fail) ? -EIO : 0;
++}
++
++static int calls_show(struct seq_file *m, void *unused)
++{
++	seq_printf(m, "%lld\n", atomic64_read(&attempts));
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(calls);
++
++static int __init audit_test_init(void)
++{
++	struct dentry *dir = debugfs_create_dir("way-consent", NULL);
++
++	debugfs_create_file("audit_calls", 0400, dir, NULL, &calls_fops);
++	debugfs_create_bool("audit_fail", 0600, dir, &fail);
++	return 0;
++}
++late_initcall(audit_test_init);
+diff --git a/security/way/consent/glue.c b/security/way/consent/glue.c
+new file mode 100644
+index 000000000..967e290f5
+--- /dev/null
++++ b/security/way/consent/glue.c
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way consent tickets: the parts kernel Rust has no interface for.
++ *
++ * The identity of a process, how a stored process and user look from the
++ * caller's namespaces, SHA-256, and a check that the structures of the
++ * interface have the sizes the Rust side relies on.
++ */
++
++#include <crypto/sha2.h>
++#include <linux/build_bug.h>
++#include <linux/cred.h>
++#include <linux/err.h>
++#include <linux/pidfd.h>
++#include <linux/sched/task.h>
++#include <linux/way.h>
++#include <linux/pid.h>
++#include <linux/pid_namespace.h>
++#include <linux/rcupdate.h>
++#include <linux/sched.h>
++#include <linux/uidgid.h>
++#include <linux/user_namespace.h>
++#include <uapi/linux/way_consent.h>
++
++#include "glue.h"
++
++/* The Rust side reads and writes these as bytes: no padding anywhere. */
++static_assert(sizeof(struct way_consent_arg) == 56);
++static_assert(sizeof(struct way_consent_request) == 264);
++static_assert(sizeof(struct way_consent_party) == 32);
++static_assert(sizeof(struct way_consent_issue) == 272);
++static_assert(sizeof(struct way_consent_list) == 72);
++static_assert(sizeof(struct way_consent_info) == 344);
++static_assert(sizeof(struct way_consent_ref) == 8);
++static_assert(sizeof(struct way_consent_answer) == 16);
++static_assert(sizeof(struct way_consent_poll) == 32);
++static_assert(sizeof(struct way_consent_redeem) == 128);
++static_assert(sizeof(struct way_consent_record) == 104);
++static_assert(SHA256_DIGEST_SIZE == WAY_CONSENT_HASH_SIZE);
++
++/**
++ * way_consent_ident - the identity of the calling process
++ *
++ * A process id is given to another process once its owner is gone. The
++ * number the kernel gives each process for pidfs is not: it is never used
++ * twice while the system runs, and it is what user space sees as the inode
++ * number of a pidfd. A whole thread group has one.
++ *
++ * Return: the identity; never 0 for a process that can make a system call.
++ */
++u64 way_consent_ident(void)
++{
++	return task_tgid(current)->ino;
++}
++
++/**
++ * way_consent_pid_vnr - a remembered process, as the caller may name it
++ * @nr: its process id in the initial pid namespace
++ * @ident: its identity, from way_consent_ident()
++ *
++ * Return: the process id in the caller's pid namespace, or 0 when the
++ * process is gone, its number has been given to another, or the caller's
++ * namespace cannot see it.
++ */
++pid_t way_consent_pid_vnr(pid_t nr, u64 ident)
++{
++	struct pid *pid;
++	pid_t vnr = 0;
++
++	rcu_read_lock();
++	pid = find_pid_ns(nr, &init_pid_ns);
++	if (pid && pid->ino == ident)
++		vnr = pid_vnr(pid);
++	rcu_read_unlock();
++	return vnr;
++}
++
++/**
++ * way_consent_uid_vnr - a remembered user, as the caller may name it
++ * @uid: the user id in the initial user namespace
++ *
++ * Return: the user id in the caller's user namespace; the overflow id when
++ * that namespace has no name for the user.
++ */
++uid_t way_consent_uid_vnr(uid_t uid)
++{
++	return from_kuid_munged(current_user_ns(), KUIDT_INIT(uid));
++}
++
++/**
++ * way_consent_sha256 - the hash a ticket binds
++ * @data: the canonical bytes of a request
++ * @len: their length
++ * @out: WAY_CONSENT_HASH_SIZE bytes for the digest
++ */
++void way_consent_sha256(const u8 *data, size_t len, u8 *out)
++{
++	sha256(data, len, out);
++}
++
++/* A pidfd supplies a live thread-group identity, never a caller-supplied pid.
++ * Credentials and liveness are snapshots at this call, like WAY_IOC_PEER.
++ */
++int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr)
++{
++	struct task_struct *task;
++	unsigned int flags;
++	int ret = 0;
++
++	task = pidfd_get_task(fd, &flags);
++	if (IS_ERR(task))
++		return PTR_ERR(task);
++	if (flags & PIDFD_THREAD) {
++		ret = -EINVAL;
++		goto out;
++	}
++	rcu_read_lock();
++	if (!pid_alive(task) || READ_ONCE(task->exit_state)) {
++		ret = -ESRCH;
++	} else {
++		way_task_principal(task, p);
++		*ident = task_tgid(task)->ino;
++		*nr = task_tgid_nr(task);
++	}
++	rcu_read_unlock();
++out:
++	put_task_struct(task);
++	return ret;
++}
+diff --git a/security/way/consent/glue.h b/security/way/consent/glue.h
+new file mode 100644
+index 000000000..bc57b20b6
+--- /dev/null
++++ b/security/way/consent/glue.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Way consent tickets: what the Rust side calls that kernel Rust has no
++ * interface for. Bound for Rust through rust/bindings/bindings_helper.h.
++ */
++#ifndef _WAY_CONSENT_GLUE_H
++#define _WAY_CONSENT_GLUE_H
++
++#include <linux/types.h>
++
++struct way_kprincipal;
++
++int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr);
++u64 way_consent_ident(void);
++pid_t way_consent_pid_vnr(pid_t nr, u64 ident);
++uid_t way_consent_uid_vnr(uid_t uid);
++void way_consent_sha256(const u8 *data, size_t len, u8 *out);
++
++#ifdef CONFIG_WAY_CONSENT_TEST
++int way_consent_audit_test(void);
++#endif
++
++#endif /* _WAY_CONSENT_GLUE_H */
 diff --git a/security/way/consent/limits.rs b/security/way/consent/limits.rs
 new file mode 100644
 index 000000000..76fccc15b
@@ -342,6 +1073,130 @@ index 000000000..76fccc15b
 +/// Users the rate limit remembers at once. When all are recent, a further
 +/// user is refused until one of them has been quiet for a window.
 +pub const RATE_USERS: usize = 8;
+diff --git a/security/way/consent/lsm.rs b/security/way/consent/lsm.rs
+new file mode 100644
+index 000000000..74c7085eb
+--- /dev/null
++++ b/security/way/consent/lsm.rs
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! What the consent device asks of the Way security module and of the task
++//! that calls it. Every `unsafe` call into C of the device's rules is here
++//! or in `way_consent_main.rs`; the ticket logic has none.
++
++use super::table::Requester;
++use kernel::{bindings, prelude::*};
++
++/// The right to ask for consent.
++pub(crate) const RIGHT_ISSUE: u64 = bindings::WAY_RIGHT_CONSENT_ISSUE;
++/// The right to show cards to the user and pass the answer on.
++pub(crate) const RIGHT_PRESENT: u64 = bindings::WAY_RIGHT_CONSENT_PRESENT;
++/// The right to redeem a token.
++pub(crate) const RIGHT_REDEEM: u64 = bindings::WAY_RIGHT_CONSENT_REDEEM;
++
++/// Is the security module in force on this boot? When it is not, no task has
++/// a principal or a right, and the device must not exist.
++pub(crate) fn enabled() -> bool {
++    // SAFETY: Reads a flag that does not change after boot.
++    unsafe { bindings::way_enabled() }
++}
++
++/// Does the calling task hold every right in `rights`?
++pub(crate) fn current_has_right(rights: u64) -> bool {
++    // SAFETY: Looks at the credentials of the current task, which stay valid
++    // for the duration of the call.
++    unsafe { bindings::way_current_has_right(rights) }
++}
++
++/// The calling task, as the kernel knows it: its principal from its
++/// credentials, and the identity of its process. Nothing here comes from
++/// what the task wrote.
++pub(crate) fn caller() -> Requester {
++    let mut principal: bindings::way_kprincipal = pin_init::zeroed();
++    // SAFETY: `principal` is a valid place for the copy, and the credentials
++    // of the current task stay valid for the duration of the call.
++    unsafe { bindings::way_current_principal(&mut principal) };
++    Requester {
++        principal: principal.id,
++        // SAFETY: Called from a system call of a user process, whose thread
++        // group has a process id for as long as the call lasts.
++        ident: unsafe { bindings::way_consent_ident() },
++        acts_for: principal.acts_for.val,
++        flags: principal.flags,
++        pid: kernel::current!().tgid(),
++    }
++}
++
++/// The process id of a party in the calling task's pid namespace, or 0 when
++/// the process is gone or cannot be seen from there.
++pub(crate) fn pid_for_caller(who: &Requester) -> i32 {
++    // SAFETY: Takes two numbers; the function does its own locking.
++    unsafe { bindings::way_consent_pid_vnr(who.pid, who.ident) }
++}
++
++/// The user a party acts for, as a user id in the calling task's user
++/// namespace.
++pub(crate) fn uid_for_caller(who: &Requester) -> u32 {
++    // SAFETY: Takes a number and looks at the current task's credentials.
++    unsafe { bindings::way_consent_uid_vnr(who.acts_for) }
++}
++
++/// Put one record on the audit chain, filed under `subject`. `Ok` only when
++/// the chain has taken it.
++pub(crate) fn audit(kind: u32, subject: &Requester, result: i32, payload: &[u8]) -> Result {
++    #[cfg(CONFIG_WAY_CONSENT_TEST)]
++    {
++        // SAFETY: Test-only switch with no pointer arguments. It can refuse
++        // an attempt, but cannot fake acceptance by the real audit chain.
++        kernel::error::to_result(unsafe { bindings::way_consent_audit_test() })?;
++    }
++    let principal = bindings::way_kprincipal {
++        id: subject.principal,
++        // The rights a party held are not kept, and no record names them.
++        rights: 0,
++        acts_for: bindings::kuid_t { val: subject.acts_for },
++        flags: subject.flags,
++    };
++    // SAFETY: `principal` and `payload` are valid for the duration of the
++    // call, and the function keeps neither pointer.
++    let ret = unsafe { bindings::way_audit_record(kind, &principal, result, payload.as_ptr().cast(), payload.len()) };
++    if ret == 0 {
++        Ok(())
++    } else if ret == EAGAIN.to_errno() {
++        Err(EAGAIN)
++    } else {
++        Err(EIO)
++    }
++}
++
++/// Authenticate a process descriptor, or use the current thread for -1.
++/// A proxy must hold its own right as well as any right required of the peer.
++pub(crate) fn peer(fd: i32, right: u64) -> Result<Requester> {
++    if fd == -1 {
++        if right != 0 && !current_has_right(right) {
++            return Err(EPERM);
++        }
++        return Ok(caller());
++    }
++    let mut principal: bindings::way_kprincipal = pin_init::zeroed();
++    let mut ident = 0;
++    let mut pid = 0;
++    // SAFETY: All output pointers are valid for the call. C takes and releases
++    // a task reference and snapshots its credentials under RCU.
++    let ret = unsafe { bindings::way_consent_peer(fd, &mut principal, &mut ident, &mut pid) };
++    kernel::error::to_result(ret)?;
++    if principal.rights & right != right {
++        return Err(EPERM);
++    }
++    Ok(Requester {
++        principal: principal.id,
++        ident,
++        acts_for: principal.acts_for.val,
++        flags: principal.flags,
++        pid,
++    })
++}
 diff --git a/security/way/consent/rate.rs b/security/way/consent/rate.rs
 new file mode 100644
 index 000000000..4b38dd507
@@ -928,10 +1783,10 @@ index 000000000..814aee7b1
 +}
 diff --git a/security/way/consent/table.rs b/security/way/consent/table.rs
 new file mode 100644
-index 000000000..ccd35f848
+index 000000000..aa54d9bc0
 --- /dev/null
 +++ b/security/way/consent/table.rs
-@@ -0,0 +1,961 @@
+@@ -0,0 +1,971 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +//! The table of tickets and every change that can happen to one.
@@ -1682,6 +2537,16 @@ index 000000000..ccd35f848
 +            .min()
 +    }
 +
++    /// Tickets issued through an open file, including final ones. The device
++    /// uses this snapshot to remember cancellations if close cannot audit yet.
++    pub fn owned(&self, owner: u64) -> [Option<TicketId>; MAX_TICKETS] {
++        let mut out = [None; MAX_TICKETS];
++        for (place, ticket) in out.iter_mut().zip(self.tickets().filter(|ticket| ticket.owner == owner)) {
++            *place = Some(ticket.id);
++        }
++        out
++    }
++
 +    /// The timer's call: expire one ticket whose deadline has passed, the
 +    /// oldest first. `None` when there is none; call until then.
 +    pub fn expire(&mut self, now_ns: u64) -> Option<Step<'_, ()>> {
@@ -2027,9 +2892,723 @@ index 000000000..37e4db4dc
 +        assert!(ct_eq::<0>(&[], &[]));
 +    }
 +}
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+new file mode 100644
+index 000000000..a4a9ef58d
+--- /dev/null
++++ b/security/way/consent/way_consent_main.rs
+@@ -0,0 +1,708 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++//! Way consent tickets: the kernel object and its device.
++//!
++//! `/dev/way-consent` is the only way to a table of tickets that lives in
++//! this file as one static behind one mutex. The rules of a ticket are in
++//! `table.rs` and the files it uses; those take nothing from the kernel, so
++//! the host tests compile them exactly as they are here. This file adds what
++//! only the kernel can supply:
++//!
++//! - **who is calling**: every request is judged by the Way rights and the
++//!   identity of the calling task, read from its credentials and its process
++//!   at the time of the call (`lsm.rs`). Nothing a caller writes says who it
++//!   is, and holding the descriptor conveys nothing;
++//! - **the clock**, which counts while the machine sleeps, so a card cannot
++//!   be answered hours late; the **random generator** for token secrets; and
++//!   **SHA-256** for the hash a ticket binds;
++//! - **the audit chain**: every change of a ticket is first handed to
++//!   `way_audit_record()`, under the mutex, and is made only when the chain
++//!   has taken the record. A change whose record is refused does not happen
++//!   and the caller gets `EAGAIN` for throttling or `EIO` for other failures;
++//! - **the timer**: a delayed work item expires tickets that nobody asks
++//!   about, so the chain learns of an expiry when it happens.
++//!
++//! A ticket lives no longer than the open file it was issued through. When
++//! the file is released its unfinished tickets are withdrawn and its
++//! finished ones forgotten.
++
++use kernel::{
++    bindings,
++    fs::File,
++    ioctl::{_IOR, _IOW, _IOWR},
++    miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
++    prelude::*,
++    sync::Arc,
++    time::{msecs_to_jiffies, BootTime, ClockSource, Jiffies},
++    transmute::{AsBytes, FromBytes},
++    uaccess::{UserPtr, UserSlice},
++    uapi,
++    workqueue::{self, impl_has_delayed_work, new_delayed_work, DelayedWork, WorkItem},
++};
++
++// Public so that their items count as reachable; nothing links against this
++// file's Rust API all the same.
++pub mod audit;
++pub mod limits;
++pub mod rate;
++pub mod request;
++pub mod table;
++pub mod token;
++pub mod witness;
++
++mod lsm;
++
++use audit::{Kind, Record};
++use request::MAX_ARGS;
++use table::{Refusal, Request, Requester, State, Tickets};
++use token::{TicketId, Token, SECRET_BYTES};
++use witness::{Answer, PresenterWitness};
++
++module! {
++    type: WayConsentModule,
++    name: "way_consent",
++    authors: ["The waylinux authors"],
++    description: "Way consent tickets and single-use tokens",
++    license: "GPL",
++}
++
++const MAGIC: u32 = uapi::WAY_CONSENT_IOC_MAGIC;
++const IOC_ISSUE: u32 = _IOWR::<uapi::way_consent_issue>(MAGIC, 0x10);
++const IOC_LIST: u32 = _IOR::<uapi::way_consent_list>(MAGIC, 0x11);
++const IOC_READ: u32 = _IOWR::<uapi::way_consent_info>(MAGIC, 0x12);
++const IOC_SHOW: u32 = _IOW::<uapi::way_consent_ref>(MAGIC, 0x13);
++const IOC_ANSWER: u32 = _IOW::<uapi::way_consent_answer>(MAGIC, 0x14);
++const IOC_POLL: u32 = _IOWR::<uapi::way_consent_poll>(MAGIC, 0x15);
++const IOC_REDEEM: u32 = _IOWR::<uapi::way_consent_redeem>(MAGIC, 0x16);
++const IOC_WITHDRAW: u32 = _IOW::<uapi::way_consent_ref>(MAGIC, 0x17);
++
++const NS_PER_MS: u64 = 1_000_000;
++
++// The header's numbers are the logic's numbers.
++const _: () = assert!(uapi::WAY_CONSENT_VERB_MAX as usize == request::MAX_VERB_LEN);
++const _: () = assert!(uapi::WAY_CONSENT_ARGS_MAX as usize == request::MAX_ARGS);
++const _: () = assert!(uapi::WAY_CONSENT_ARG_MAX as usize == request::MAX_ARG_LEN);
++const _: () = assert!(uapi::WAY_CONSENT_TOKEN_SIZE as usize == token::TOKEN_BYTES);
++const _: () = assert!(uapi::WAY_CONSENT_TICKETS_MAX as usize == limits::MAX_TICKETS);
++const _: () = assert!(uapi::WAY_CONSENT_WAITING_MAX as usize == limits::MAX_WAITING);
++const _: () = assert!(uapi::WAY_CONSENT_TTL_MIN_MS as u64 * NS_PER_MS == limits::MIN_TTL_NS);
++const _: () = assert!(uapi::WAY_CONSENT_TTL_MAX_MS as u64 * NS_PER_MS == limits::MAX_TTL_NS);
++const _: () = assert!(uapi::WAY_CONSENT_KEEP_MS as u64 * NS_PER_MS == limits::KEEP_NS);
++const _: () = assert!(size_of::<uapi::way_consent_record>() == audit::PACKED_BYTES);
++
++/// A structure of the user space interface, read and written as bytes.
++#[repr(transparent)]
++#[derive(Clone, Copy)]
++struct Wire<T>(T);
++
++macro_rules! wire {
++    ($($name:ident: $size:literal),* $(,)?) => {$(
++        // glue.c checks the same sizes on the C side.
++        const _: () = assert!(size_of::<uapi::$name>() == $size);
++        // SAFETY: Only integers and arrays of integers: every bit pattern is
++        // a valid value.
++        unsafe impl FromBytes for Wire<uapi::$name> {}
++        // SAFETY: Only integers and arrays of integers, and the size above
++        // is the sum of the fields: there is no padding, so no
++        // uninitialised byte can leak.
++        unsafe impl AsBytes for Wire<uapi::$name> {}
++    )*};
++}
++
++wire! {
++    way_consent_issue: 272,
++    way_consent_list: 72,
++    way_consent_info: 344,
++    way_consent_ref: 8,
++    way_consent_answer: 16,
++    way_consent_poll: 32,
++    way_consent_redeem: 128,
++}
++
++fn read_user<T>(user: UserPtr) -> Result<Wire<T>>
++where
++    Wire<T>: FromBytes,
++{
++    UserSlice::new(user, size_of::<T>()).reader().read::<Wire<T>>()
++}
++
++fn write_user<T>(user: UserPtr, value: &Wire<T>) -> Result
++where
++    Wire<T>: AsBytes,
++{
++    UserSlice::new(user, size_of::<T>()).writer().write(value)
++}
++
++/// The table hashes with the kernel's SHA-256.
++fn sha256(bytes: &[u8]) -> [u8; 32] {
++    let mut out = [0u8; 32];
++    // SAFETY: `bytes` is valid for reads of its length and `out` for writes
++    // of the 32 bytes of a digest.
++    unsafe { bindings::way_consent_sha256(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
++    out
++}
++
++/// Nanoseconds since boot, counting the time the machine was suspended.
++fn now_ns() -> u64 {
++    u64::try_from(BootTime::ktime_get()).unwrap_or(0)
++}
++
++/// Fresh bytes for a token.
++fn new_secret() -> Result<[u8; SECRET_BYTES]> {
++    // A device can be opened early in boot. Never mint an authorization
++    // from an uninitialized RNG; wait interruptibly before taking the lock.
++    // SAFETY: Called in sleepable syscall context with no lock held.
++    kernel::error::to_result(unsafe { bindings::wait_for_random_bytes() })?;
++    let mut secret = [0u8; SECRET_BYTES];
++    // SAFETY: `secret` is valid for writes of its length.
++    unsafe { bindings::get_random_bytes(secret.as_mut_ptr().cast(), secret.len()) };
++    Ok(secret)
++}
++
++/// What a caller is told when the table refuses.
++fn errno(why: Refusal) -> Error {
++    match why {
++        Refusal::BadVerb
++        | Refusal::BadRisk
++        | Refusal::WrongArgumentCount
++        | Refusal::ArgumentTooLong
++        | Refusal::ArgumentNotShowable
++        | Refusal::BadExpiry => EINVAL,
++        Refusal::BadRequester => ESRCH,
++        // The generator gave nothing: not the caller's doing.
++        Refusal::WeakSecret => EIO,
++        // The old tree's answers: one waiting ticket per user, the cap on
++        // waiting tickets and the table, the rate.
++        Refusal::AskerLimit | Refusal::Busy | Refusal::StillLive => EBUSY,
++        Refusal::WaitingLimit | Refusal::TableFull => ENOSPC,
++        Refusal::RateLimit => EAGAIN,
++        Refusal::IdsExhausted => EOVERFLOW,
++        Refusal::UnknownTicket => ENOENT,
++        Refusal::NotRequester | Refusal::NotApproved => EACCES,
++        // The ticket has moved on from the state the call is for.
++        Refusal::NotIssued | Refusal::NotShown => ESTALE,
++        Refusal::AlreadyFinal | Refusal::AlreadyRedeemed => EALREADY,
++        Refusal::Expired => ETIMEDOUT,
++        Refusal::WrongToken => EKEYREJECTED,
++        Refusal::WrongVerb => EBADRQC,
++        Refusal::WrongHash => EBADMSG,
++    }
++}
++
++/// Refuse a caller that does not hold `right`. Every refusal for a missing
++/// right leaves through here, so there is one place to record them.
++fn need(right: u64) -> Result {
++    if lsm::current_has_right(right) {
++        Ok(())
++    } else {
++        Err(EPERM)
++    }
++}
++
++/// Hand a record to the audit chain. The change it describes may be made
++/// only when this returns `Ok`.
++fn record(record: &Record) -> Result {
++    let kind = match record.kind() {
++        Kind::Issued => uapi::WAY_AUDIT_CONSENT_ISSUED,
++        Kind::Shown => uapi::WAY_AUDIT_CONSENT_SHOWN,
++        Kind::Approved | Kind::Denied => uapi::WAY_AUDIT_CONSENT_ANSWERED,
++        Kind::Redeemed => uapi::WAY_AUDIT_CONSENT_REDEEMED,
++        Kind::Expired => uapi::WAY_AUDIT_CONSENT_EXPIRED,
++        Kind::Withdrawn => uapi::WAY_AUDIT_CONSENT_WITHDRAWN,
++        Kind::RedeemRefused => uapi::WAY_AUDIT_CONSENT_REDEEM_REFUSED,
++    };
++    let result = record.refusal().map_or(0, |why| errno(why).to_errno());
++    // Every record has a subject: the party whose call it was, or the
++    // requester when the kernel expired the ticket by itself.
++    let subject = record.subject().ok_or(EIO)?;
++    lsm::audit(kind, &subject, result, &record.packed())
++}
++
++/// Expire every ticket whose deadline has passed, each with its record
++/// first, and forget the ones kept long enough.
++///
++/// Fails when the chain refuses a record: the ticket is then past its
++/// deadline and not expired, and no request goes on until it can be.
++fn settle(shared: &mut Shared, now: u64) -> Result {
++    // Close cannot return an audit error. Remember its intent independently
++    // of ticket state and retry before any subsequent operation can use it.
++    for pending in &mut shared.cancel {
++        if let Some((id, owner)) = *pending {
++            match shared.tickets.abandon(id, owner, now) {
++                Ok(step) => {
++                    record(step.record())?;
++                    let _ = step.commit();
++                }
++                Err(Refusal::AlreadyFinal | Refusal::UnknownTicket) => {}
++                Err(why) => return Err(errno(why)),
++            }
++            let _ = shared.tickets.release(id);
++            *pending = None;
++        }
++    }
++    while let Some(step) = shared.tickets.expire(now) {
++        record(step.record())?;
++        // An expiry has nothing to refuse.
++        let _ = step.commit();
++    }
++    shared.tickets.reap(now);
++    Ok(())
++}
++
++/// The tickets, and what the device needs around them.
++struct Shared {
++    tickets: Tickets,
++    /// The number the next open file is known by.
++    next_owner: u64,
++    sweeper: Option<Arc<Sweeper>>,
++    cancel: [Option<(TicketId, u64)>; limits::MAX_TICKETS],
++}
++
++kernel::sync::global_lock! {
++    // SAFETY: Initialized in the module initializer, before the device that
++    // uses it is registered.
++    unsafe(uninit) static SHARED: Mutex<Shared> = Shared {
++        tickets: Tickets::new(sha256),
++        next_owner: 1,
++        sweeper: None,
++        cancel: [None; limits::MAX_TICKETS],
++    };
++}
++
++/// The timer: expires tickets nobody asks about.
++#[pin_data]
++struct Sweeper {
++    #[pin]
++    work: DelayedWork<Sweeper>,
++}
++
++impl_has_delayed_work! {
++    impl HasDelayedWork<Self> for Sweeper { self.work }
++}
++
++impl Sweeper {
++    fn new() -> Result<Arc<Sweeper>> {
++        Arc::pin_init(
++            pin_init!(Sweeper {
++                work <- new_delayed_work!("way_consent_sweep"),
++            }),
++            GFP_KERNEL,
++        )
++    }
++}
++
++impl WorkItem for Sweeper {
++    type Pointer = Arc<Sweeper>;
++
++    fn run(this: Arc<Sweeper>) {
++        let wake = {
++            let mut shared = SHARED.lock();
++            let now = now_ns();
++            // A refused record leaves the ticket for the next run.
++            let _ = settle(&mut shared, now);
++            next_wake(&shared, now)
++        };
++        if let Some(delay) = wake {
++            // Not queued: this is the queued run.
++            let _ = sweep_queue().enqueue_delayed(this, delay);
++        }
++    }
++}
++
++/// When the sweeper should run again: at the next deadline, and at least
++/// once a second while a ticket is live, so that a ticket issued with a
++/// shorter life than the one the timer was set for is not kept waiting.
++fn next_wake(shared: &Shared, now: u64) -> Option<Jiffies> {
++    if shared.cancel.iter().any(Option::is_some) {
++        return Some(msecs_to_jiffies(100));
++    }
++    let deadline = shared.tickets.next_deadline()?;
++    let ms = (deadline.saturating_sub(now) / NS_PER_MS).saturating_add(1).clamp(10, 1000);
++    Some(msecs_to_jiffies(u32::try_from(ms).unwrap_or(1000)))
++}
++
++/// The default workqueue in this kernel; the older system_wq is deprecated.
++fn sweep_queue() -> &'static workqueue::Queue {
++    // SAFETY: system_dfl_wq exists before device init and outlives this built-in.
++    unsafe { workqueue::Queue::from_raw(bindings::system_dfl_wq) }
++}
++
++/// At most one pending cancellation per table slot, so this array cannot
++/// fill before every ticket has an entry. Final tickets need no transition.
++fn cancel(shared: &mut Shared, id: TicketId, owner: u64) {
++    // Copyout can fault after another call has already forgotten this id.
++    // Only retained tickets may occupy a pending cancellation slot.
++    if shared.tickets.info(id).is_none() {
++        return;
++    }
++    if shared.cancel.iter().flatten().any(|&(ticket, _)| ticket == id) {
++        return;
++    }
++    if let Some(place) = shared.cancel.iter_mut().find(|place| place.is_none()) {
++        *place = Some((id, owner));
++    }
++}
++
++/// Start the sweeper unless it is already waiting.
++fn arm(sweeper: Option<Arc<Sweeper>>, wake: Option<Jiffies>) {
++    if let (Some(sweeper), Some(delay)) = (sweeper, wake) {
++        // Already queued is as good.
++        let _ = sweep_queue().enqueue_delayed(sweeper, delay);
++    }
++}
++
++/// The bytes of a zero-padded field before the padding. Refused when
++/// something follows the first zero byte.
++fn unpadded(field: &[u8]) -> Result<&[u8]> {
++    let len = field.iter().position(|&byte| byte == 0).unwrap_or(field.len());
++    let name = field.get(..len).ok_or(EINVAL)?;
++    let rest = field.get(len..).ok_or(EINVAL)?;
++    if rest.iter().any(|&byte| byte != 0) {
++        return Err(EINVAL);
++    }
++    Ok(name)
++}
++
++/// The arguments of a request as it arrived, with every byte that is not
++/// part of one checked to be zero.
++fn arguments(request: &uapi::way_consent_request) -> Result<([&[u8]; MAX_ARGS], usize)> {
++    let count = usize::try_from(request.nargs).map_err(|_| EINVAL)?;
++    if count > MAX_ARGS {
++        return Err(EINVAL);
++    }
++    let mut list: [&[u8]; MAX_ARGS] = [&[]; MAX_ARGS];
++    for (n, (arg, place)) in request.args.iter().zip(list.iter_mut()).enumerate() {
++        let len = if n < count { usize::try_from(arg.len).map_err(|_| EINVAL)? } else { 0 };
++        if n >= count && arg.len != 0 {
++            return Err(EINVAL);
++        }
++        let text = arg.text.get(..len).ok_or(EINVAL)?;
++        let rest = arg.text.get(len..).ok_or(EINVAL)?;
++        if rest.iter().any(|&byte| byte != 0) {
++            return Err(EINVAL);
++        }
++        *place = text;
++    }
++    Ok((list, count))
++}
++
++/// A party in the form shown to the calling task.
++fn party(who: &Requester) -> uapi::way_consent_party {
++    uapi::way_consent_party {
++        principal: who.principal,
++        ident: who.ident,
++        acts_for: lsm::uid_for_caller(who),
++        flags: who.flags,
++        pid: lsm::pid_for_caller(who),
++        reserved: 0,
++    }
++}
++
++/// Whole milliseconds until a deadline, rounded up; none for a ticket that
++/// is final.
++fn remaining_ms(state: State, expires_ns: u64, now: u64) -> u32 {
++    if state.is_final() {
++        return 0;
++    }
++    u32::try_from(expires_ns.saturating_sub(now).div_ceil(NS_PER_MS)).unwrap_or(u32::MAX)
++}
++
++/// `WAY_CONSENT_IOC_ISSUE`: the calling task asks for consent.
++fn issue(handle: &Handle, user: UserPtr) -> Result {
++    need(lsm::RIGHT_ISSUE)?;
++    let mut args = read_user::<uapi::way_consent_issue>(user)?;
++    let verb = unpadded(&args.0.request.verb)?;
++    let (list, count) = arguments(&args.0.request)?;
++    let request = Request { verb, risk: args.0.request.risk, args: list.get(..count).ok_or(EINVAL)? };
++    let ttl_ns = u64::from(args.0.ttl_ms).saturating_mul(NS_PER_MS);
++    let who = lsm::caller();
++    let secret = new_secret()?;
++
++    let (id, sweeper, wake) = {
++        let mut shared = SHARED.lock();
++        let now = now_ns();
++        settle(&mut shared, now)?;
++        let step = shared.tickets.issue(who, handle.owner, &request, now, ttl_ns, secret).map_err(errno)?;
++        record(step.record())?;
++        let id = step.commit().map_err(errno)?;
++        (id, shared.sweeper.clone(), next_wake(&shared, now))
++    };
++    arm(sweeper, wake);
++
++    args.0.ticket = id.0;
++    let written = write_user(user, &args);
++    if written.is_err() {
++        // No usable output was delivered. Retry cancellation on audit
++        // failure just as for close; never leave an orphan approval usable.
++        let (sweeper, wake) = {
++            let mut shared = SHARED.lock();
++            cancel(&mut shared, id, handle.owner);
++            let now = now_ns();
++            let _ = settle(&mut shared, now);
++            (shared.sweeper.clone(), next_wake(&shared, now))
++        };
++        arm(sweeper, wake);
++    }
++    written
++}
++
++/// `WAY_CONSENT_IOC_LIST`: the tickets that wait for the user.
++fn list(user: UserPtr) -> Result {
++    need(lsm::RIGHT_PRESENT)?;
++    let waiting = {
++        let mut shared = SHARED.lock();
++        settle(&mut shared, now_ns())?;
++        shared.tickets.waiting()
++    };
++    let mut out = Wire(pin_init::zeroed::<uapi::way_consent_list>());
++    for (entry, (id, state)) in out.0.entries.iter_mut().zip(waiting.iter().flatten()) {
++        entry.ticket = id.0;
++        entry.state = u32::from(state.code());
++        out.0.count = out.0.count.saturating_add(1);
++    }
++    write_user(user, &out)
++}
++
++/// `WAY_CONSENT_IOC_READ`: everything a presenter shows of one ticket.
++fn read(user: UserPtr) -> Result {
++    need(lsm::RIGHT_PRESENT)?;
++    let args = read_user::<uapi::way_consent_info>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let (info, now) = {
++        let mut shared = SHARED.lock();
++        let now = now_ns();
++        settle(&mut shared, now)?;
++        (shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?, now)
++    };
++
++    let mut out = Wire(pin_init::zeroed::<uapi::way_consent_info>());
++    out.0.ticket = info.id.0;
++    out.0.state = u32::from(info.state.code());
++    out.0.remaining_ms = remaining_ms(info.state, info.expires_ns, now);
++    out.0.requester = party(&info.asker);
++    out.0.hash = info.args_hash;
++    out.0.request.verb = *info.verb.padded();
++    out.0.request.risk = u32::from(info.risk.code());
++    out.0.request.nargs = u32::try_from(info.args.count()).map_err(|_| EIO)?;
++    for (n, arg) in out.0.request.args.iter_mut().enumerate() {
++        let Some(text) = info.args.get(n) else {
++            break;
++        };
++        arg.len = u32::try_from(text.len()).map_err(|_| EIO)?;
++        for (cell, &byte) in arg.text.iter_mut().zip(text) {
++            *cell = byte;
++        }
++    }
++    write_user(user, &out)
++}
++
++/// `WAY_CONSENT_IOC_SHOW`: a presenter has put a card before the user.
++fn show(user: UserPtr) -> Result {
++    need(lsm::RIGHT_PRESENT)?;
++    let args = read_user::<uapi::way_consent_ref>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let by = lsm::caller();
++    let mut shared = SHARED.lock();
++    let now = now_ns();
++    settle(&mut shared, now)?;
++    let step = shared.tickets.show(TicketId(args.0.ticket), by, now).map_err(errno)?;
++    record(step.record())?;
++    step.commit().map_err(errno)
++}
++
++/// `WAY_CONSENT_IOC_ANSWER`: a presenter passes on what the user said.
++fn answer(user: UserPtr) -> Result {
++    need(lsm::RIGHT_PRESENT)?;
++    let args = read_user::<uapi::way_consent_answer>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let presenter = lsm::peer(args.0.presenter_pidfd, lsm::RIGHT_PRESENT)?;
++    let answer = match args.0.answer {
++        uapi::WAY_CONSENT_APPROVE => Answer::Approve,
++        uapi::WAY_CONSENT_DENY => Answer::Deny,
++        _ => return Err(EINVAL),
++    };
++    // Both the caller and the presenter named by its descriptor were checked.
++    let witness = PresenterWitness::holding_the_right(TicketId(args.0.ticket), presenter);
++    let mut shared = SHARED.lock();
++    let now = now_ns();
++    settle(&mut shared, now)?;
++    let step = shared.tickets.answer(witness, answer, now).map_err(errno)?;
++    record(step.record())?;
++    step.commit().map_err(errno)
++}
++
++/// `WAY_CONSENT_IOC_POLL`: the requester asks what became of its ticket.
++fn poll(user: UserPtr) -> Result {
++    let args = read_user::<uapi::way_consent_poll>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let who = lsm::caller();
++    let (outcome, now) = {
++        let mut shared = SHARED.lock();
++        let now = now_ns();
++        settle(&mut shared, now)?;
++        (shared.tickets.poll(TicketId(args.0.ticket), &who, now).map_err(errno)?, now)
++    };
++
++    let mut out = Wire(pin_init::zeroed::<uapi::way_consent_poll>());
++    out.0.ticket = args.0.ticket;
++    out.0.state = u32::from(outcome.state.code());
++    out.0.remaining_ms = remaining_ms(outcome.state, outcome.expires_ns, now);
++    if let Some(token) = outcome.token {
++        out.0.token = token.to_bytes();
++    }
++    write_user(user, &out)
++}
++
++/// `WAY_CONSENT_IOC_REDEEM`: an executor spends an approval.
++fn redeem(user: UserPtr) -> Result {
++    need(lsm::RIGHT_REDEEM)?;
++    let mut args = read_user::<uapi::way_consent_redeem>(user)?;
++    let verb = unpadded(&args.0.verb)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let requester = lsm::peer(args.0.requester_pidfd, 0)?;
++    let token = Token::from_bytes(args.0.token);
++    let by = lsm::caller();
++
++    let grant = {
++        let mut shared = SHARED.lock();
++        let now = now_ns();
++        settle(&mut shared, now)?;
++        // The same identity gate as POLL, before any attempt can spend or
++        // burn an approval. A trusted executor supplies its authenticated peer.
++        shared.tickets.poll(token.ticket(), &requester, now).map_err(errno)?;
++        let attempt = shared.tickets.redeem(&token, verb, &args.0.hash, by, now);
++        // An attempt that changes the ticket (it is redeemed, burnt or
++        // expires) waits for its record. A refusal that changes nothing
++        // stands either way.
++        if let Err(error) = record(attempt.record()) {
++            if attempt.changes_the_ticket() {
++                return Err(error);
++            }
++        }
++        attempt.commit().map_err(errno)?
++    };
++
++    args.0.ticket = grant.ticket().0;
++    args.0.risk = u32::from(grant.risk().code());
++    args.0.requester = party(&grant.asker());
++    // If this fails the approval is spent all the same, and the caller,
++    // who gets an error, must not act.
++    write_user(user, &args)
++}
++
++/// `WAY_CONSENT_IOC_WITHDRAW`: the requester takes its ticket back.
++fn withdraw(user: UserPtr) -> Result {
++    let args = read_user::<uapi::way_consent_ref>(user)?;
++    if args.0.reserved != 0 {
++        return Err(EINVAL);
++    }
++    let who = lsm::caller();
++    let mut shared = SHARED.lock();
++    let now = now_ns();
++    settle(&mut shared, now)?;
++    let step = shared.tickets.withdraw(TicketId(args.0.ticket), &who, now).map_err(errno)?;
++    record(step.record())?;
++    step.commit().map_err(errno)
++}
++
++/// An open file of the device was released: withdraw the tickets issued
++/// through it that are not finished, and forget the rest.
++fn closed(owner: u64) {
++    let (sweeper, wake) = {
++        let mut shared = SHARED.lock();
++        for id in shared.tickets.owned(owner).into_iter().flatten() {
++            cancel(&mut shared, id, owner);
++        }
++        let now = now_ns();
++        let _ = settle(&mut shared, now);
++        (shared.sweeper.clone(), next_wake(&shared, now))
++    };
++    arm(sweeper, wake);
++}
++
++/// One open file of `/dev/way-consent`.
++struct Handle {
++    /// The number the tickets issued through this file carry.
++    owner: u64,
++}
++
++#[vtable]
++impl MiscDevice for Handle {
++    type Ptr = KBox<Handle>;
++
++    fn open(_file: &File, _misc: &MiscDeviceRegistration<Self>) -> Result<KBox<Handle>> {
++        let owner = {
++            let mut shared = SHARED.lock();
++            let owner = shared.next_owner;
++            shared.next_owner = owner.checked_add(1).ok_or(EOVERFLOW)?;
++            owner
++        };
++        Ok(KBox::new(Handle { owner }, GFP_KERNEL)?)
++    }
++
++    fn release(handle: KBox<Handle>, _file: &File) {
++        closed(handle.owner);
++    }
++
++    fn ioctl(handle: &Handle, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
++        let user = UserPtr::from_addr(arg);
++        match cmd {
++            IOC_ISSUE => issue(handle, user)?,
++            IOC_LIST => list(user)?,
++            IOC_READ => read(user)?,
++            IOC_SHOW => show(user)?,
++            IOC_ANSWER => answer(user)?,
++            IOC_POLL => poll(user)?,
++            IOC_REDEEM => redeem(user)?,
++            IOC_WITHDRAW => withdraw(user)?,
++            _ => return Err(ENOTTY),
++        }
++        Ok(0)
++    }
++}
++
++/// What must be in place before the device exists.
++fn prepare() -> Result {
++    // Without the security module no task has a principal or a right: there
++    // is nothing to judge a request by, and there is no device.
++    if !lsm::enabled() {
++        return Err(ENODEV);
++    }
++    // SAFETY: Called once, from the module initializer, before anything can
++    // use the lock: the device is not registered yet.
++    unsafe { SHARED.init() };
++    SHARED.lock().sweeper = Some(Sweeper::new()?);
++    Ok(())
++}
++
++#[pin_data]
++struct WayConsentModule {
++    #[pin]
++    _miscdev: MiscDeviceRegistration<Handle>,
++}
++
++impl kernel::InPlaceModule for WayConsentModule {
++    fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
++        try_pin_init!(Self {
++            _: {
++                prepare()?;
++            },
++            // Anyone may open the device: every request is judged by the
++            // rights and the identity of the task that makes it.
++            _miscdev <- MiscDeviceRegistration::register_with_mode(
++                MiscDeviceOptions { name: c"way-consent" },
++                0o666,
++            ),
++        })
++    }
++}
 diff --git a/security/way/consent/witness.rs b/security/way/consent/witness.rs
 new file mode 100644
-index 000000000..71116d804
+index 000000000..32d015805
 --- /dev/null
 +++ b/security/way/consent/witness.rs
 @@ -0,0 +1,66 @@
@@ -2040,9 +3619,9 @@ index 000000000..71116d804
 +//! [`Tickets::answer`](super::table::Tickets::answer) does not take a ticket
 +//! number. It takes a [`PresenterWitness`], and the one way to make a witness
 +//! is [`PresenterWitness::holding_the_right`], which the device calls after it
-+//! has checked that the calling task holds the right to present consent
-+//! cards. A witness names one ticket and the task that answered, is used up
-+//! by one call and cannot be copied; the approval made from it lives inside
++//! has checked that the calling task and, for a relay, its authenticated
++//! presenter peer hold the right to present consent cards. A witness names
++//! one ticket and the task that answered, is used up by one call and cannot be copied; the approval made from it lives inside
 +//! the ticket and is spent by the one redemption attempt.
 +//!
 +//! A search for `holding_the_right(` finds every place an answer can come
@@ -2083,8 +3662,8 @@ index 000000000..71116d804
 +
 +impl PresenterWitness {
 +    /// The witness for an answer by `by` to the card of `ticket`. The caller
-+    /// has just checked that `by` is the calling task and holds the right to
-+    /// present.
++    /// has just checked that `by` is the caller or its live presenter peer,
++    /// and that both the caller and presenter hold the right to present.
 +    pub fn holding_the_right(ticket: TicketId, by: Requester) -> PresenterWitness {
 +        PresenterWitness { ticket, by }
 +    }

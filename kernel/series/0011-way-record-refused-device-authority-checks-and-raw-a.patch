@@ -1,9 +1,10 @@
-From 500f1f52f6b14cab846a0e8746a8b9b838fbaa79 Mon Sep 17 00:00:00 2001
+From 3961e2d1487a0eab4e0d3566aaf86cbfcd3fe576 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 08:42:40 +0000
-Subject: [PATCH 19/29] way: record refused device authority checks and raw
+Date: Sat, 14 Nov 2026 16:08:07 +0000
+Subject: [PATCH 11/19] way: record refused device authority checks and raw
  audit writes
 
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  include/uapi/linux/way.h                 |  2 ++
  security/way/consent/way_consent_main.rs | 31 +++++++++++++++--------

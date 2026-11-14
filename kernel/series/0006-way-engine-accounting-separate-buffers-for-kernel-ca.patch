@@ -1,32 +1,10 @@
-From 46c88db4ce9d16d2f851102e7c9dfb1ba3b45922 Mon Sep 17 00:00:00 2001
+From acc47e6a3290a0883887c85beb77702588dc8295 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 05:05:12 +0000
-Subject: [PATCH 06/29] way: engine: accounting, separate buffers for kernel
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 06/19] way: engine: accounting, separate buffers for kernel
  callers, small frames
 
-- A model's bytes and its buffers are allocated with GFP_KERNEL_ACCOUNT, so
-  a memory group's limit covers the models its tasks load.
-- A loaded model is reference-counted and never changes. Runs through the
-  device and runs through way_engine_run_file() each have their own
-  buffers under their own lock, and the file's lock is held only to look
-  at or swap the reference. A caller in the kernel therefore never waits
-  for user space, whose copies from and to user memory take as long as
-  user space makes them; unloading does not wait for a run either.
-- way_engine_run_file() checks both lengths against the model before it
-  forms a slice from them.
-- The validated model no longer carries a copy of the layer table: a layer
-  is decoded from the validated bytes, with the same checks, when it is
-  asked for. The largest stack frame of the module falls from 2280 to 520
-  bytes.
-
-Tested: builds without warnings; host tests pass (35 tests, clippy clean);
-sh tests/way-engine/run.sh test -> run-vm: PASS on this branch, which now
-includes the Way security module (21 models, 2108 cases, 0 mismatches,
-with the default slice, without reschedule points and with one after each
-multiply-accumulate; 47 malformed files refused; five in-kernel runs
-finish beside a 256-row device run).
-
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  drivers/way/engine/format.rs          | 188 +++++++++++++-------------
  drivers/way/engine/infer.rs           |   9 +-

@@ -1,12 +1,10 @@
-From e057852e400b164702ff2e4a3467f7e57210bcdb Mon Sep 17 00:00:00 2001
+From fa85cf935e94a633b3bc1ad80ae8e552e58d63b7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 07:56:45 +0000
-Subject: [PATCH 09/29] way: engine: use lossless conversions for activation
+Date: Sat, 14 Nov 2026 16:08:06 +0000
+Subject: [PATCH 07/19] way: engine: use lossless conversions for activation
  bounds
 
-Keep the saved Clippy fix. The conversion preserves the i32 saturation bounds without casts.
-
-Validation: all 35 host tests and host Clippy pass; development kernel build and guest functional tests pass (21 models, 2108 golden cases, 47 malformed files).
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  drivers/way/engine/fixed.rs | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

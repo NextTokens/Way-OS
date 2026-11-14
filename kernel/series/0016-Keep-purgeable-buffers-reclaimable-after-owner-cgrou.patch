@@ -1,10 +1,10 @@
-From dc080d59b0c51e0e78331a1c64f09a4e57ecd172 Mon Sep 17 00:00:00 2001
+From d8f5070df64639d5d2e513f769b7f996dbad2eeb Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
-Date: Sat, 14 Nov 2026 09:27:09 +0000
-Subject: [PATCH 24/29] Keep purgeable buffers reclaimable after owner cgroup
+Date: Sat, 14 Nov 2026 16:08:07 +0000
+Subject: [PATCH 16/19] Keep purgeable buffers reclaimable after owner cgroup
  removal
 
-Mark ancestor and node shrinker scopes; match removed owners to their online ancestor and include all owners in global reclaim. QEMU verifies removed-owner pressure, owner-charged refill, and limited purge records with GAP accounting.
+Co-authored-by: omnigent <noreply@omnigent.ai>
 ---
  drivers/way/store/objects.c | 23 ++++++++++++++++++++---
  1 file changed, 20 insertions(+), 3 deletions(-)

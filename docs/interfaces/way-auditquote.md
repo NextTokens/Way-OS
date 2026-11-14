@@ -10,7 +10,9 @@ hierarchy with fixed-TPM, fixed-parent and sensitive-data-origin attributes. The
 never leaves the TPM. A stable TPM endorsement seed reproduces the same public key on each
 boot. The journal stores its modulus at first use in each boot. Live verification recreates the primary on
 the connected TPM and requires an exact public-key match. Offline verification requires an
-independently saved `--ak-sha256` pin for `anchored=quoted`. Merely storing the public key next
+independently saved `--ak-sha256` pin for `anchored=quoted`. That pin is checked
+per boot: a TPM clear or replacement weakens only boots using a different key,
+and each boot prints its own `boot_key_sha256` for separate enrollment. Merely storing the public key next
 to mutable records is not machine identity. Remote enrollment needs a verified EK certificate
 and credential activation to bind the signing key to that EK, or a separately retained key pin.
 Credential activation is not implemented here. A release also needs a key rotation policy.
@@ -33,11 +35,16 @@ verdict. A runtime boot-chain PCR change leaves subsequent checkpoints unquoted
 and weakens the boot. The collector does not write a second signed digest, so
 `boot_pcr_moved=true` appears only when verifying an older or crafted archive
 that contains both signed values; that archive is weak, not corrupt.
+One-off EIO or EBUSY leaves an unquoted checkpoint and quoting is attempted
+again later. Only permanent refusals (key, reset count, boot PCR or mask change)
+latch quoting off for that boot.
 The firmware event log remains a separate verification input. A quote does not prove that
 PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-auditlog.md`.
 `--require-quoted` rejects archives whose KEY, PCRS or QUOTE coverage has been removed.
 A crash after PCRS and before QUOTE leaves that checkpoint unquoted; the next
 frame remains loadable and the collector can resume without rewriting the journal.
+An interrupted torn-tail repair is itself resumable using a synced `.repair`
+intent; the original bytes and every interrupted append remain in the archive.
 
 `tests/way-auditquote/run.sh` runs three separate two-boot private disk walks. Its TPM emulator state
 is persisted on that disk, unlike `tests/way-auditlog/run.sh`, which starts a fresh emulator

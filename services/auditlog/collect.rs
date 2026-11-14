@@ -5,6 +5,16 @@ use std::{
     time::{Duration, Instant},
 };
 const EAGAIN: i32 = 11;
+const EBUSY: i32 = 16;
+fn permanent_quote_refusal(e: &dyn std::error::Error) -> bool {
+    matches!(e.to_string().as_str(),
+        "TPM attestation key changed from journal key" |
+        "quote PCR selection changed within boot" |
+        "boot-chain PCRs moved within boot" |
+        "quote TPM clock changed within boot" |
+        "quote reset count did not advance across boots" |
+        "Secure Boot audit PCR must be 13")
+}
 fn read(dev: &File, seq: u64) -> Result<(u64, Vec<[u8; 352]>)> {
     let mut data = [[0; 352]; 64];
     let mut first = 0;
@@ -30,7 +40,8 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
 }
 fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
-    let (mut h, n, tip, tail) = load(&j.file, true)?;
+    let forced = j.pending_repair()?.map(|(start, _, _, _)| start);
+    let (mut h, n, tip, tail) = load_with_repair(&j.file, true, forced)?;
     let recovered = !tail.is_empty();
     j.resume(n, tip, tail)?;
     h.tip = j.tip;
@@ -98,11 +109,11 @@ fn settled_sample(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool)
                 continue;
             }
         }
-        if shutdown && u32at(&st.0, 12) == 2 && b.pending > b.anchored {
+        if shutdown && rc == 0 && matches!(u32at(&st.0, 12), 0 | 2) && b.pending > b.anchored {
             return Ok(None);
         }
         if rc == 0 && value != st.0[160..192] {
-            if u32at(&st.0, 12) == 2 && b.pending > b.anchored { return Ok(None); }
+            if matches!(u32at(&st.0, 12), 0 | 2) && b.pending > b.anchored { return Ok(None); }
             if attempt < 2 {
                 sleep(Duration::from_millis(20 << attempt));
                 continue;
@@ -211,7 +222,7 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
         let mut quoted = quote_once();
         for attempt in 0..2 {
             let transient_tpm = matches!(&quoted, Err(e) if e.downcast_ref::<std::io::Error>()
-                .is_some_and(|io| io.raw_os_error() == Some(EAGAIN)));
+                .is_some_and(|io| matches!(io.raw_os_error(), Some(EAGAIN | EBUSY))));
             if !transient_tpm { break; }
             sleep(Duration::from_millis(20 << attempt));
             if Status::get(dev)? != st { return Ok(false); }
@@ -227,13 +238,12 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
             }
             other => {
                 if !shutdown && matches!(&other, Err(e) if e.downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.raw_os_error() == Some(EAGAIN))) {
+                    .is_some_and(|io| matches!(io.raw_os_error(), Some(EAGAIN | EBUSY)))) {
                     return Ok(false);
                 }
                 if let Err(e) = other {
                     eprintln!("way-auditlog: quote unavailable; saving unquoted checkpoint: {e}");
-                    if e.downcast_ref::<std::io::Error>()
-                        .is_none_or(|io| io.raw_os_error() != Some(EAGAIN)) {
+                    if permanent_quote_refusal(e.as_ref()) {
                         *quote_disabled = Some(b.id);
                     }
                 }
@@ -301,22 +311,23 @@ pub fn link(path: &str) -> Result<()> {
     // An EMIT whose process died before collecting its result must not be
     // emitted twice. Search the kernel first, and refuse if the evidence aged out.
     if st.oldest() != 1 {
-        return Err("cannot establish first USER after ring wrapped; start linker earlier".into());
+        eprintln!("way-auditlog: first USER may have wrapped; collector will retain a partial boot");
+        return Ok(());
     }
     let mut next = 1;
     while next <= st.head() {
         let (first, records) = read(&dev, next)?;
         if first != next || records.is_empty() {
-            return Err("ring changed while finding first USER".into());
+            eprintln!("way-auditlog: ring moved while finding first USER; collector will retain a partial boot");
+            return Ok(());
         }
         for r in records {
             if u32at(&r, 4) == 256 {
                 if u16at(&r, 78) == 128 && r[80..208] == expected {
                     return Ok(());
                 }
-                return Err(
-                    "another writer emitted first USER; order auditlog before audit writers".into(),
-                );
+                eprintln!("way-auditlog: another writer emitted first USER; collector will retain a weak link verdict");
+                return Ok(());
             }
             next = u64at(&r, 8) + 1;
         }
@@ -338,16 +349,49 @@ pub fn link(path: &str) -> Result<()> {
     loop {
         let (first, records) = read(&dev, next)?;
         if first != next || records.is_empty() {
-            return Err("cannot confirm boot link".into());
+            eprintln!("way-auditlog: cannot confirm boot link; collector will verify retained records");
+            return Ok(());
         }
         for r in records {
             if u32at(&r, 4) == 256 {
                 if u16at(&r, 78) == 128 && r[80..208] == expected {
                     return Ok(());
                 }
-                return Err("boot link was not first USER".into());
+                eprintln!("way-auditlog: boot link was not first USER; collector will retain a weak link verdict");
+                return Ok(());
             }
             next = u64at(&r, 8) + 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn refused_put_does_not_change_journal() {
+        let base = std::env::temp_dir().join(format!("audit-put-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        let mut h = History::default();
+        let before = fs::read(&path).unwrap();
+        assert!(put(&mut j, &mut h, CHECKPOINT, &[0; 232]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(j);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn transient_tpm_errors_do_not_disable_quotes() {
+        for errno in [5, EBUSY, EAGAIN] {
+            assert!(!permanent_quote_refusal(&std::io::Error::from_raw_os_error(errno)));
+        }
+        assert!(permanent_quote_refusal(&std::io::Error::other(
+            "TPM attestation key changed from journal key")));
     }
 }

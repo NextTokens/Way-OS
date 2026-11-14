@@ -51,6 +51,7 @@ pub struct Boot {
     pub observations: u64,
     pub failures: u64,
     pub first_user: bool,
+    pub link_unknown: bool,
     pub link: Vec<u8>,
     pub pending: u64,
     pub start: bool,
@@ -87,6 +88,7 @@ impl Boot {
             observations: 0,
             failures: 0,
             first_user: false,
+            link_unknown: false,
             link,
             pending: 0,
             start: false,
@@ -105,7 +107,7 @@ impl Boot {
         }
     }
     pub fn complete(&self) -> bool {
-        self.start && self.missing == 0 && self.first_user && !self.anchor_unknown
+        self.start && self.missing == 0 && self.first_user && !self.link_unknown && !self.anchor_unknown
     }
 }
 #[derive(Default)]
@@ -199,13 +201,15 @@ impl History {
                         }
                         if b.missing == 0
                             && (index != b.anchors + 1
-                                || (index == 1
-                                    && (flags != 1 || breaks != 0 || p[24..56] != [0; 32]))
+                                || (index == 1 && (flags != 1 || breaks != 0))
                                 || (index > 1
                                     && (breaks != b.breaks + flags
                                         || (flags == 0 && p[24..56] != b.expected))))
                         {
                             return Err("anchor history/base/break count mismatch".into());
+                        }
+                        if index == 1 && p[24..56] != [0; 32] {
+                            b.anchor_unknown = true;
                         }
                         match prior_hash(f, frame.index, &id, target)? {
                             Some(h) if hash(&p[24..56], &h) == p[56..88] => (),
@@ -238,10 +242,7 @@ impl History {
                     256 => {
                         if !b.first_user {
                             if p != b.link {
-                                return Err(
-                                    "first USER record is not the expected previous-boot link"
-                                        .into(),
-                                );
+                                b.link_unknown = true;
                             }
                             b.first_user = true;
                         }
@@ -417,24 +418,24 @@ impl History {
     }
 }
 pub fn load(f: &File, allow_tail: bool) -> Result<(History, u64, [u8; 32], Vec<u8>)> {
+    load_with_repair(f, allow_tail, None)
+}
+pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
+    -> Result<(History, u64, [u8; 32], Vec<u8>)> {
     let mut h = History::default();
-    let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail)?;
+    let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail, forced_tail_at)?;
     Ok((h, n, tip, tail))
 }
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
            boot_pin: Option<[u8; 32]>, require_quoted: bool) -> Result<i32> {
+    match std::fs::symlink_metadata(format!("{path}.repair")) {
+        Ok(_) => return Err("unfinished journal repair; restart collector".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
     let file = File::open(path)?;
     let (h, _, _, _) = load(&file, false)?;
     let last = h.last().ok_or("empty log")?;
-    if let Some(pin) = pin {
-        for b in &h.boots {
-            if let Some(key) = b.ak {
-                if hash(&key, &[]) != pin {
-                    return Err("attestation key does not match trusted pin".into());
-                }
-            }
-        }
-    }
     let mut live_ok = false;
     let mut live_matches = false;
     let mut live_key: Option<[u8; 256]> = None;
@@ -464,7 +465,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         if last.anchors > 0 {
             check(rc)?;
             if value != last.expected && !last.pcr_mismatch {
-                if u32at(&before.0, 12) == 2 && last.pending > last.anchored {
+                if matches!(u32at(&before.0, 12), 0 | 2) && last.pending > last.anchored {
                     return Err("live chain moved while an anchor is pending; retry".into());
                 }
                 return Err("live TPM mismatch: truncation or rewritten history".into());
@@ -488,6 +489,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             boot_pin.is_some() && boot_pin == b.boot_pcr_digest
         } else { true };
         if boot_pin.is_some() && b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
+        if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
             !b.pcr_mismatch && !b.boot_pcr_moved &&
@@ -505,13 +507,14 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             "none"
         };
         if anchored != "quoted" { quote_required_missing = true; }
-        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_pcr_sha256={} shutdown={} link={}",
+        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_key_sha256={} boot_pcr_sha256={} shutdown={} link={} link_unknown={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
             b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures,
             b.checkpoints, b.quoted, b.pcr_mismatch, b.boot_pcr_moved,
             b.reset_count.map_or_else(|| "none".to_string(), |n| n.to_string()),
+            b.ak.map_or_else(|| "none".to_string(), |key| hex(&hash(&key, &[]))),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
-            b.closed, b.first_user);
+            b.closed, b.first_user, b.link_unknown);
         if !live && !fully_quoted { degraded = true; }
         if b.missing > 0
             || b.kernel_dropped > 0

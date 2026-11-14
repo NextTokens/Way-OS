@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=$WL/local/tmp/way-auditlog
-OUT=$WL/local/build/way-auditlog
+export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditlog}
+OUT=${WL_AUDITLOG_OUT:-$WL/local/build/way-auditlog}
 PAYLOAD=$TMPDIR/payload
 mkdir -p "$TMPDIR" "$PAYLOAD/bin" "$PAYLOAD/swtpm/lib" "$PAYLOAD/systemd"
-make -C "$WL/services/auditlog" KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}" >&2
+make -C "$WL/services/auditlog" OUT="$OUT" KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}" >&2
 cp "$OUT/way-auditlog" "$PAYLOAD/bin/"
 cc -static -O2 -Wall -Wextra -Werror -I "$OUT/include" -o "$PAYLOAD/bin/probe" "$WL/tests/way-auditlog/probe.c"
 cp "$WL/services/auditlog/way-auditlog.service" "$PAYLOAD/systemd/"

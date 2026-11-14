@@ -21,6 +21,9 @@ ifneq ($(findstring --remap-path-,$(RUSTFLAGS)),)
 $(error RUSTFLAGS must not override the build path remapping)
 endif
 all: $(OUT)/way-auditlog
+test: $(OUT)/libauditlog.a $(CRYPTO)
+	$(RUSTC) --test --edition=2021 -D warnings -C target-feature=+crt-static $(RUSTFLAGS) $(REPRO_RUSTFLAGS) -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) -l static=crypto -l static=z -l static=zstd -l static=jitterentropy main.rs -o $(OUT)/auditlog-tests
+	$(OUT)/auditlog-tests
 $(OUT)/include/linux/way.h: $(KERNEL_SRC)/include/uapi/linux/way.h
 	mkdir -p $(OUT)/include/linux
 	cp $< $@
@@ -36,4 +39,4 @@ $(OUT)/libauditlog.a: $(OUT)/platform.o $(OUT)/sha256.o $(OUT)/quote.o
 	$(AR) rcs $@ $^
 $(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs $(OUT)/libauditlog.a $(CRYPTO)
 	$(RUSTC) --edition=2021 -D warnings -O -g -C target-feature=+crt-static $(RUSTFLAGS) $(REPRO_RUSTFLAGS) -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) -l static=crypto -l static=z -l static=zstd -l static=jitterentropy main.rs -o $@
-.PHONY: all
+.PHONY: all test

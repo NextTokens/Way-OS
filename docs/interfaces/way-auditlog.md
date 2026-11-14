@@ -55,12 +55,12 @@ writers must add an equivalent ordering dependency and ensure the collector is
 started. Reverse stop ordering lets those writers finish before the collector.
 Kernel governance events may precede the helper; CHAIN_START remains record 1.
 
-The helper refuses startup if another payload is already the first USER record.
-It checks again after EMIT to detect a race. It recognizes its earlier identical
+The helper reports an ordering violation if another payload is already the first USER record,
+then lets collection proceed with an unknown-link verdict. It checks again after EMIT to detect a race. It recognizes its earlier identical
 USER record if it crashed after EMIT but before collection. Once the link is on
-disk it need not remain in the ring. Starting collection for the first time after
-CHAIN_START and the first USER have left the ring fails explicitly: their contents
-cannot be reconstructed by a reader.
+disk it need not remain in the ring. Starting collection after CHAIN_START or the
+first USER has left the ring records a collector gap and a partial boot; their
+contents cannot be reconstructed by a reader.
 
 The daemon reads up to 64 kernel entries at a time and polls every 10 ms when
 caught up. Every frame is followed by `fdatasync`. On restart it verifies the
@@ -72,13 +72,18 @@ leaves its checkpoint unquoted. The collector validates a frame against its
 in-memory verifier before appending it, so its own rejected transitions are
 never made durable.
 
-An incomplete final frame is preserved: zero-padding and a RECOVERY frame are
-appended in one small write, then synced. Recovery does not advance the kernel
-cursor. The verifier validates the saved partial bytes and reports the recovery.
-Even when padding happens to complete a valid hash, the recovery descriptor takes
-precedence, so replay cannot create duplicate records. Corruption of a complete
-frame, write/sync errors, disk exhaustion, or an interrupted short recovery write
-fails visibly. The service does not discard evidence to repair such damage.
+An incomplete final frame is preserved: a synced, private `.repair` intent records
+its starting frame, predecessor digest, byte count and byte digest before any
+padding is appended. Zero-padding and a RECOVERY frame are then appended and
+synced. The intent is removed only after the descriptor is durable. On restart,
+an outstanding intent makes the collector preserve the whole unfinished suffix,
+including any torn repair; a new descriptor authenticates all those bytes.
+Recovery does not advance the kernel cursor. The verifier validates the saved
+partial bytes and reports the recovery. Even when padding happens to complete
+a valid hash, the intent prevents the collector from accepting it as a record.
+Offline verification of an unfinished repair fails visibly until collection
+resumes. Complete-frame corruption, write/sync errors and disk exhaustion still
+fail visibly. The service does not discard evidence to repair such damage.
 After storage is repaired, records still in the ring can be collected; an overrun
 is counted. This is not a promise of recovery from arbitrary disk/controller
 failure, nor of retention once both durable storage and the ring have lost data.
@@ -126,14 +131,14 @@ Frame payloads:
 | 1 RECORD | 352 | Kernel record and its kernel hash, verbatim. Each normal boot starts with its CHAIN_START, preserving boot id, release and PCR index. |
 | 2 GAP | 200 | First missing sequence (u64), then kernel status (192 bytes). Last missing sequence is `status.oldest_seq - 1`; the status contains the next visible record's predecessor hash. |
 | 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
-| 4 RECOVERY | 36 | Original byte count of the preceding torn slot (u32, 1..511), then SHA-256 of those original bytes. The remainder of that slot is zero. |
+| 4 RECOVERY | 36 | Original byte count of the preceding torn suffix (u32, at least 1), then SHA-256 of those original bytes. The suffix spans one or more slots after repeated interrupted repairs; only its final slot is zero padded. |
 | 5 KEY | 256 | RSA-2048 attestation public modulus, exponent 65537; written once per boot on first successful quote. |
 | 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE when the quote append completed; a crash may leave it orphaned. |
 | 7 QUOTE | 6 + attestation length + 256 | Little-endian PCR mask and u16 attestation length, TPM2 attestation bytes, RSA-2048 RSASSA/SHA-256 signature. |
 
-The torn slot consumes a physical index but is not a valid frame. RECOVERY chains
-from the valid frame before it. Its descriptor is checked against the retained
-bytes before a scanner interprets the torn slot.
+The torn suffix consumes physical indices but contains no accepted frames.
+RECOVERY chains from the valid frame before it. Its descriptor is checked
+against the retained bytes before a scanner interprets those slots.
 
 The **first USER payload** of each boot is 128 bytes:
 
@@ -177,7 +182,9 @@ The instance test controller already holds AUDIT_READ and reads without dropping
 
 The verifier checks frame hashes, kernel hashes and sequence order, boot ids,
 CHAIN_START, first USER links, all available PCR extension targets, anchor indices,
-zero initial PCR, break counts, checkpoints and drop totals. It resolves old
+initial PCR, break counts, checkpoints and drop totals. A nonzero first-anchor
+base is reported as partial, as is a first USER that cannot be established as
+the expected link. It resolves old
 anchor targets by seeking into the log, even after they have left the kernel ring.
 It streams records and retains one small summary per boot, not the full history
 in memory. Startup/verification scan the full journal; no index or rotation is
@@ -187,6 +194,19 @@ Each boot reports `intact=yes|partial`, `anchored=quoted|live|live-partial|recor
 last sequence, missing records, the kernel's cumulative dropped count, unstated
 count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
 presence. A collector gap or kernel drop cannot produce a clean verdict.
+
+The collector validates each frame before writing it. This table covers every
+verifier refusal class and its relationship to records the Way kernel can emit:
+
+| Refusal class | Kernel/collector behavior |
+|---|---|
+| Frame header, hash, index, padding, size, type; recovery descriptor | Produced by the journal encoder, which fixes these fields. A refusal means disk damage or a rewritten archive. A torn append or torn repair is retained through a recovery intent and reported; any missing records still make the verdict weak. |
+| Record header, kernel hash, sequence, boot reuse, CHAIN_START shape or PCR index | The kernel fixes these fields and starts each boot at sequence 1. A collector overrun is represented by GAP, so missing sequences are not silently refused. |
+| ANCHOR shape, target order, index, break arithmetic or covered hash | The kernel publishes these together under its audit lock. Missing targets behind a collector gap make the verdict partial. A nonzero first `before`, including an extend that reported failure after taking effect, is partial rather than a refusal. |
+| First USER link | An unexpected first USER, whether due to startup ordering or a swallowed link, sets `link_unknown=true` and a partial verdict. Collection continues. |
+| GAP interval/status, checkpoint head/counters, drop totals or reason | The collector makes GAP from STATUS and checkpoints only from settled STATUS/PCR/STATUS samples. A gap may hide anchors or drop records; later STATUS counters are adopted only for a partial boot. |
+| KEY, PCRS or QUOTE order, mask, signature, nonce, PCR digest, clock or firmware | The collector constructs and checks these before writing. An orphan PCRS after a crash is allowed before a later checkpoint or new boot. Permanent TPM changes stop quoting that boot and leave unquoted checkpoints. |
+| Live head, PCR, key or required quote policy | These are external checks, not record-shape refusals. An anchor in flight is retried, including the first anchor while status is UNANCHORED. A stable mismatch or strict missing quote fails verification without stopping collection. |
 
 | Exit | Meaning |
 |---|---|
@@ -223,7 +243,10 @@ remains the audit register.
 
 `--live` checks that the current boot's journal key is the current TPM's endorsement primary key. Earlier boots receive `anchored=quoted` only if their key matches that live key or an external pin. Offline
 verification can authenticate it against an independently retained SHA-256 public-modulus pin
-with `--ak-sha256 HEX`. Without either check the signature is still verified, but no boot is
+with `--ak-sha256 HEX`. The pin is evaluated per boot: a boot using another key
+gets a weak verdict while other boots remain readable and can remain quoted.
+The per-boot `boot_key_sha256` field shows which key each boot needs enrolled after a
+TPM clear or replacement. Without either check the signature is still verified, but no boot is
 called `anchored=quoted`: a replaced journal and replaced key otherwise authenticate each
 other. A fully covered boot needs all checkpoints quoted, no gaps or breaks, a covered final
 head and an orderly stop, or a matching live head for the active boot. Quote `resetCount`
@@ -232,6 +255,9 @@ version must stay constant within a boot. An older archive with two different
 signed boot-chain PCR values in one boot reports `boot_pcr_moved=true` and weakens
 that boot. The current collector detects movement before appending a second quote,
 then stops quoting that boot and continues with durable unquoted checkpoints.
+One-off TPM I/O or busy errors do not latch quoting off; the collector retries on
+later checkpoints. The latch covers a changed key, reset count, boot PCRs or PCR
+selection within a boot.
 Old journals retain their weaker verdicts.
 `--require-quoted` exits 1 if any boot lacks the quoted verdict, including stripped quote
 frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is repeated

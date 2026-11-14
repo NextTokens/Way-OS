@@ -4,28 +4,32 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-auditquote
-export WL_SECUREBOOT_SCRATCH=$TMPDIR/secureboot
+export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
+export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_OUT=$WL/local/build/kernel-way-secureboot
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
 sh image/secureboot/prepare.sh
 TOOLS=$WL/local/toolroot
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
-    # Existing private unpacked packages are safe to reuse during another
-    # unit's build; fresh environments use the shared download-only toolroot.
-    if [ -f "$WL_SECUREBOOT_SCRATCH/tools/usr/lib/systemd/ukify" ]; then
-        TOOLS=$WL_SECUREBOOT_SCRATCH/tools
-    else
-        sh tools/fetch-toolroot.sh
-    fi
+    # Only the UKI tools are needed here; leave the shared toolroot to its owner.
+    TOOLS=$WL_SECUREBOOT_SCRATCH/tools
+    mkdir -p "$TOOLS/debs"
+    for package in systemd-ukify systemd-boot-efi; do
+        set -- "$TOOLS/debs/$package"_*.deb
+        if [ ! -f "$1" ]; then
+            (cd "$TOOLS/debs" && apt-get download "$package")
+        fi
+        for deb in "$TOOLS/debs/$package"_*.deb; do dpkg-deb -x "$deb" "$TOOLS"; done
+    done
 fi
 payload=$(sh tests/way-auditquote/build.sh)
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$WL_SECUREBOOT_SCRATCH/test/"
 cp tests/way-auditquote/secureboot-test.sh "$WL_SECUREBOOT_SCRATCH/test/test.sh"
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test/payload"
 ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"
-name=way-auditquote-secureboot
+name=way-auditharden-secureboot
+export WL_AUDITQUOTE_SECUREBOOT_NAME=$name
 WL_GUEST_PAYLOAD=$WL_SECUREBOOT_SCRATCH/test WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$name"
 export PYTHONPATH=$TOOLS/usr/lib/python3/dist-packages:$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages
 python3 "$TOOLS/usr/lib/systemd/ukify" build \

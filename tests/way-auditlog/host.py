@@ -38,14 +38,14 @@ class Log:
         r[320:] = self.head
         self.frame(1, r)
 
-    def add_boot(self, boot):
+    def add_boot(self, boot, base=bytes(32)):
         previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
         self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
         self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
         self.record(256, previous)
         self.record(256, b'fixture')
-        self.pcr = hashlib.sha256(bytes(32) + self.head).digest()
-        self.record(2, struct.pack('<QIIII', 3, 1, 13, 1, 0) + bytes(32) + self.pcr)
+        self.pcr = hashlib.sha256(base + self.head).digest()
+        self.record(2, struct.pack('<QIIII', 3, 1, 13, 1, 0) + base + self.pcr)
         status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,2,13,0,self.boot,4,1,3,1,0,0,0)
         status += self.head + bytes(32) + self.pcr
         assert len(status) == 192
@@ -56,11 +56,11 @@ class Log:
 
 checks = 0
 
-def check(name, raw, expected, phrase):
+def check(name, raw, expected, phrase, *options):
     global checks
     path = work / (name + '.wal')
     path.write_bytes(raw)
-    p = subprocess.run([str(binary), 'verify', str(path)], capture_output=True, text=True)
+    p = subprocess.run([str(binary), 'verify', str(path), *options], capture_output=True, text=True)
     assert p.returncode == expected and phrase in p.stdout+p.stderr, (name, p.returncode, p.stdout, p.stderr)
     checks += 1
 
@@ -69,6 +69,43 @@ l.add_boot(b'A'*16)
 check('one-boot', l.raw(), 2, 'intact=yes')
 l.add_boot(b'B'*16)
 check('two-boots', l.raw(), 2, 'boots=2')
+q = Log()
+q.add_boot(b'K'*16)
+q.frame(5, bytes([1])*256)
+q.add_boot(b'R'*16)
+q.frame(5, bytes([2])*256)
+check('rotated-key-pin', q.raw(), 2, 'boots=2', '--ak-sha256', hashlib.sha256(bytes([1])*256).hexdigest())
+q = Log()
+q.add_boot(b'N'*16, bytes([7])*32)
+check('nonzero-first-anchor-base', q.raw(), 2, 'intact=partial')
+q = Log()
+q.add_boot(b'L'*16)
+previous = b'WALINK01' + q.boot + struct.pack('<Q', q.seq) + q.head + q.pcr + q.tip
+q.seq, q.head, q.pcr, q.boot = 0, bytes(32), bytes(32), b'M'*16
+q.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
+saved_tip = q.tip
+q.record(256, previous)
+lost_head = q.head
+q.record(256, b'ordinary-after-lost-link')
+visible = q.frames.pop()[56:408]
+q.frames.pop()
+q.tip = saved_tip
+status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,0,13,0,q.boot,3,3,0,0,0,0,0)
+status += q.head + lost_head + bytes(32)
+q.frame(2, struct.pack('<Q', 2) + status)
+q.frame(1, visible)
+q.frame(3, status + bytes(32) + struct.pack('<iI', -19, 1))
+check('link-swallowed-by-gap', q.raw(), 2, 'link_unknown=true')
+for successor in ('checkpoint', 'new-boot'):
+    q = Log()
+    q.add_boot(b'P'*16)
+    q.frame(5, bytes([1])*256)
+    q.frame(6, struct.pack('<I', 1 << 13) + q.pcr)
+    if successor == 'checkpoint':
+        q.frame(3, q.frames[4][56:288])
+    else:
+        q.add_boot(b'Q'*16)
+    check('orphan-pcrs-'+successor, q.raw(), 2, 'intact=yes')
 raw = bytearray(l.raw())
 raw[512+150] ^= 1
 check('changed-record', raw, 1, 'break')
@@ -107,7 +144,7 @@ for f in fs:
     f[24:56] = prev
     prev = hashlib.sha256(f[:480]).digest()
     f[480:] = prev
-check('alter-previous-checkpoint', b''.join(fs), 1, 'previous-boot link')
+check('alter-previous-checkpoint', b''.join(fs), 2, 'link_unknown=true')
 # Torn-slot recovery including the rare case where zero-padding completes a
 # valid frame hash. The recovery pair must take precedence over that frame.
 for n in (1, 8, 56, 320, 480, 511):

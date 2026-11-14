@@ -2,12 +2,12 @@
 use crate::*;
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     os::unix::{
         fs::{FileExt, MetadataExt, OpenOptionsExt},
         io::AsRawFd,
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 pub const SIZE: usize = 512;
 pub const RECORD: u32 = 1;
@@ -22,6 +22,7 @@ pub struct Journal {
     pub file: File,
     pub frames: u64,
     pub tip: [u8; 32],
+    repair_path: PathBuf,
 }
 pub struct Frame {
     pub kind: u32,
@@ -67,63 +68,122 @@ fn decode(b: &[u8; SIZE], index: u64, prev: &[u8; 32]) -> Result<Frame> {
         index,
     })
 }
+fn recovery_at(f: &File, start: u64, full: u64, prev: &[u8; 32]) -> Result<Option<(Frame, u64)>> {
+    for end in start + 1..full {
+        let raw = read_at(f, end * SIZE as u64)?;
+        let Ok(r) = decode(&raw, end, prev) else { continue; };
+        if r.kind != RECOVERY { continue; }
+        if r.data.len() != 36 { return Err("bad recovery descriptor".into()); }
+        let n = u32at(&r.data, 0) as usize;
+        let span = (end - start) as usize * SIZE;
+        if n == 0 || n > span { return Err("bad recovery byte count".into()); }
+        let mut bytes = vec![0; span];
+        f.read_exact_at(&mut bytes, start * SIZE as u64)?;
+        if bytes[n..].iter().any(|v| *v != 0) || hash(&bytes[..n], &[]) != r.data[4..] {
+            return Err("recovery does not describe preserved torn bytes".into());
+        }
+        return Ok(Some((r, end)));
+    }
+    Ok(None)
+}
 // Walk without loading the log into memory. A recovery frame authenticates the
 // preserved bytes of a torn slot; it never advances the kernel record cursor.
 pub fn walk(
     f: &File,
     mut visit: impl FnMut(Frame) -> Result<()>,
     allow_tail: bool,
+    forced_tail_at: Option<u64>,
 ) -> Result<(u64, [u8; 32], Vec<u8>)> {
     let len = f.metadata()?.len();
     let full = len / SIZE as u64;
     let mut prev = [0; 32];
     let mut i = 0;
     while i < full {
+        if forced_tail_at == Some(i) {
+            let mut tail = vec![0; (len - i * SIZE as u64) as usize];
+            f.read_exact_at(&mut tail, i * SIZE as u64)?;
+            return Ok((i, prev, tail));
+        }
         let raw = read_at(f, i * SIZE as u64)?;
-        // Check for a recovery pair first: zero-padding a torn frame can
-        // accidentally finish its true digest (for example a missing zero byte).
-        // The durable recovery descriptor still requires replay of that slot.
-        let recovery = if i + 1 < full {
-            let next = read_at(f, (i + 1) * SIZE as u64)?;
-            decode(&next, i + 1, &prev)
-                .ok()
-                .filter(|r| r.kind == RECOVERY)
-        } else {
-            None
-        };
-        let frame = if let Some(r) = recovery {
-            if r.data.len() != 36 {
-                return Err("bad recovery descriptor".into());
-            }
-            let n = u32at(&r.data, 0) as usize;
-            if n == 0
-                || n >= SIZE
-                || raw[n..].iter().any(|v| *v != 0)
-                || hash(&raw[..n], &[]) != r.data[4..]
-            {
-                return Err("recovery does not describe preserved torn bytes".into());
-            }
-            i += 1;
+        let decoded = decode(&raw, i, &prev);
+        // A zero-padded torn frame may itself decode. Look for its recovery
+        // before accepting it, including after a prior repair was torn.
+        let next_prev = decoded.as_ref().map_or(&prev, |r| &r.tip);
+        let next_bad = i + 1 < full &&
+            decode(&read_at(f, (i + 1) * SIZE as u64)?, i + 1, next_prev).is_err();
+        let recovery = if decoded.is_err() || next_bad {
+            recovery_at(f, i, full, &prev)?
+        } else { None };
+        let frame = if let Some((r, end)) = recovery {
+            i = end;
             r
-        } else {
-            let r = decode(&raw, i, &prev)?;
-            if r.kind == RECOVERY {
-                return Err("recovery without a torn slot".into());
-            }
+        } else if let Ok(r) = decoded {
+            if r.kind == RECOVERY { return Err("recovery without a torn slot".into()); }
             r
-        };
+        } else { return Err(format!("journal frame {i}: header/hash/sequence break").into()); };
         prev = frame.tip;
         visit(frame)?;
         i += 1;
     }
     let mut tail = vec![0; (len % SIZE as u64) as usize];
     f.read_exact_at(&mut tail, full * SIZE as u64)?;
+    if forced_tail_at == Some(full) { return Ok((full, prev, tail)); }
     if !allow_tail && !tail.is_empty() {
         return Err("incomplete final journal frame".into());
     }
     Ok((full, prev, tail))
 }
 impl Journal {
+    pub fn pending_repair(&self) -> Result<Option<(u64, usize, [u8; 32], [u8; 32])>> {
+        let mut intent = match OpenOptions::new().read(true).custom_flags(0x20000 /* O_NOFOLLOW */)
+            .open(&self.repair_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let m = intent.metadata()?;
+        if !m.is_file() || m.uid() != self.file.metadata()?.uid() ||
+            m.mode() & 0o777 != 0o600 || m.nlink() != 1 || m.len() != 116 {
+            return Err("invalid journal repair intent file".into());
+        }
+        let mut bytes = [0; 116];
+        intent.read_exact(&mut bytes)?;
+        if &bytes[..8] != b"WAYREP01" || hash(&bytes[..84], &[]) != bytes[84..] {
+            return Err("invalid journal repair intent".into());
+        }
+        let start = u64at(&bytes, 8);
+        let original_len = u32at(&bytes, 16) as usize;
+        let original_end = start.checked_mul(SIZE as u64)
+            .and_then(|offset| offset.checked_add(original_len as u64));
+        let file_len = self.file.metadata()?.len();
+        if !(1..SIZE).contains(&original_len) || original_end.is_none_or(|end| end > file_len) {
+            return Err("invalid journal repair intent offset".into());
+        }
+        Ok(Some((start, original_len,
+            bytes[20..52].try_into().unwrap(), bytes[52..84].try_into().unwrap())))
+    }
+    fn save_repair_intent(&self, tail: &[u8]) -> Result<()> {
+        let mut bytes = b"WAYREP01".to_vec();
+        bytes.extend_from_slice(&self.frames.to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(tail.len())?.to_le_bytes());
+        bytes.extend_from_slice(&self.tip);
+        bytes.extend_from_slice(&hash(tail, &[]));
+        bytes.extend_from_slice(&hash(&bytes, &[]));
+        let staging = self.repair_path.with_extension("repair.new");
+        // A crash before rename cannot have started the journal append.
+        match fs::remove_file(&staging) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let mut intent = OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(&staging)?;
+        intent.write_all(&bytes)?;
+        intent.sync_all()?;
+        fs::rename(staging, &self.repair_path)?;
+        File::open(self.repair_path.parent().ok_or("repair intent has no parent")?)?.sync_all()?;
+        Ok(())
+    }
     pub fn next_tip(&self, kind: u32, data: &[u8]) -> Result<[u8; 32]> {
         frame_tip(kind, self.frames, &self.tip, data)
     }
@@ -161,27 +221,40 @@ impl Journal {
             file,
             frames: 0,
             tip: [0; 32],
+            repair_path: PathBuf::from(format!("{path}.repair")),
         })
     }
     pub fn resume(&mut self, frames: u64, tip: [u8; 32], tail: Vec<u8>) -> Result<()> {
         self.frames = frames;
         self.tip = tip;
         if !tail.is_empty() {
+            if let Some((start, original_len, original_tip, original_hash)) = self.pending_repair()? {
+                if start != frames || original_tip != tip || original_len > tail.len() ||
+                    hash(&tail[..original_len], &[]) != original_hash {
+                    return Err("journal repair intent disagrees with preserved bytes".into());
+                }
+            } else {
+                self.save_repair_intent(&tail)?;
+            }
             eprintln!(
                 "way-auditlog: recovering {} torn tail bytes; replaying from durable record",
                 tail.len()
             );
             let mut data = (tail.len() as u32).to_le_bytes().to_vec();
             data.extend_from_slice(&hash(&tail, &[]));
-            let frame = encode(RECOVERY, self.frames + 1, &self.tip, &data)?;
-            let mut repair = vec![0; SIZE - tail.len()];
+            let pad = (SIZE - tail.len() % SIZE) % SIZE;
+            let recovered_slots = (tail.len() + pad) / SIZE;
+            let frame = encode(RECOVERY, self.frames + recovered_slots as u64, &self.tip, &data)?;
+            let mut repair = vec![0; pad];
             repair.extend_from_slice(&frame);
-            // One small append closes the process-death window between padding
-            // and its descriptor. A short write/disk failure remains fail-closed.
+            // A later restart can preserve even a torn repair and describe the
+            // entire unfinished suffix with a new recovery descriptor.
             self.file.write_all(&repair)?;
             self.file.sync_data()?;
             self.tip.copy_from_slice(&frame[480..]);
-            self.frames += 2;
+            self.frames += recovered_slots as u64 + 1;
+            fs::remove_file(&self.repair_path)?;
+            File::open(self.repair_path.parent().ok_or("repair intent has no parent")?)?.sync_all()?;
         }
         Ok(())
     }
@@ -220,4 +293,72 @@ pub fn prior_hash(file: &File, frame: u64, boot: &[u8; 16], seq: u64) -> Result<
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn torn_repair_can_be_repaired_again() {
+        let base = std::env::temp_dir().join(format!("audit-repair-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let original = encode(CHECKPOINT, 0, &[0; 32], &[1; 232]).unwrap();
+        for cut in [1, 20, 200, 411, 412, 500, 511, 512, 600, 923] {
+            let path = base.join(format!("{cut}.wal"));
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let first = &original[..100];
+            j.file.write_all(first).unwrap();
+            j.save_repair_intent(first).unwrap();
+            let mut descriptor = (first.len() as u32).to_le_bytes().to_vec();
+            descriptor.extend_from_slice(&hash(first, &[]));
+            let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
+            let mut repair = vec![0; SIZE - first.len()];
+            repair.extend_from_slice(&recovery);
+            j.file.write_all(&repair[..cut]).unwrap();
+            j.file.sync_data().unwrap();
+            let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
+            assert_eq!(n, 0, "cut={cut}");
+            assert_eq!(h.recoveries, 0, "cut={cut}");
+            j.resume(n, tip, tail).unwrap();
+            let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
+            assert_eq!(h.recoveries, 1, "cut={cut}");
+            assert!(tail.is_empty());
+            drop(j);
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn repair_intent_disambiguates_valid_zero_padded_frame() {
+        let base = std::env::temp_dir().join(format!("audit-intent-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        let candidate = (0u32..10000).find_map(|n| {
+            let frame = encode(CHECKPOINT, 0, &[0; 32], &n.to_le_bytes()).unwrap();
+            (frame[511] == 0).then_some(frame)
+        }).unwrap();
+        let original = &candidate[..511];
+        j.file.write_all(original).unwrap();
+        j.save_repair_intent(original).unwrap();
+        j.file.write_all(&[0]).unwrap();
+        j.file.sync_data().unwrap();
+        assert!(verify::run(path.to_str().unwrap(), false, None, None, false)
+            .unwrap_err().to_string().contains("unfinished journal repair"));
+        let (h, frames, tip, tail) = verify::load_with_repair(&j.file, true, Some(0)).unwrap();
+        assert_eq!(h.recoveries, 0);
+        assert_eq!(frames, 0);
+        j.resume(frames, tip, tail).unwrap();
+        let (h, _, _, _) = verify::load(&j.file, false).unwrap();
+        assert_eq!(h.recoveries, 1);
+        drop(j);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
 }

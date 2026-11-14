@@ -145,7 +145,8 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
             grep -q 'attestation key changed from live TPM' "$WAY_RESULTS/$mode.log" || fail 'foreign signed quote was not checked against live key'
             rc=0
             "$verify" verify "$WAY_RESULTS/$mode.wal" --ak-sha256 "$pin" > "$WAY_RESULTS/other-key-pinned.log" 2>&1 || rc=$?
-            [ "$rc" -eq 1 ] || fail 'foreign key accepted against offline pin'
+            [ "$rc" -eq 2 ] || fail 'foreign key was not weakened against offline pin'
+            grep -q 'anchored=recorded-unquoted' "$WAY_RESULTS/other-key-pinned.log" || fail 'foreign key promoted against offline pin'
         fi
         if [ "$mode" = wrong-nonce ]; then
             grep -q 'quote signature, nonce or PCR digest mismatch' "$WAY_RESULTS/$mode.log" || fail 'wrong nonce was not checked'
@@ -210,7 +211,17 @@ else
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/quote-refused.log" || rc=$?
     [ "$rc" -eq 2 ] || fail 'Quote refusal lacked weak verdict'
     sed -n '2p' "$WAY_RESULTS/quote-refused.log" | grep -q 'shutdown=true' || fail 'Quote refusal lost shutdown'
+    before_retry=$(sed -n '2s/.*quotes=\([0-9]*\).*/\1/p' "$WAY_RESULTS/quote-refused.log")
     "$fault" enable-endorsement || fail 'reenable endorsement hierarchy'
+    systemctl start way-auditlog
+    "$probe" emit quote-recovered
+    sleep 2
+    systemctl stop way-auditlog
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/quote-recovered.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'earlier unquoted checkpoint was promoted'
+    after_retry=$(sed -n '2s/.*quotes=\([0-9]*\).*/\1/p' "$WAY_RESULTS/quote-recovered.log")
+    [ "$after_retry" -gt "$before_retry" ] || fail 'transient TPM refusal latched quoting off'
     "$fault" change-eps || fail 'TPM endorsement seed change'
     systemctl start way-auditlog
     "$probe" emit changed-key

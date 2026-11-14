@@ -31,7 +31,7 @@ raw.unlink()
 log = run / 'serial.log'
 with (run / 'boot.log').open('wb') as output:
     result = subprocess.run(['sh', str(ROOT / 'image/secureboot/boot.sh'),
-                             'way-auditquote-secureboot', str(disk), str(log)],
+                             os.environ['WL_AUDITQUOTE_SECUREBOOT_NAME'], str(disk), str(log)],
                             stdout=output, stderr=subprocess.STDOUT, check=False)
 text = log.read_text(errors='replace') if log.exists() else ''
 disk.unlink()

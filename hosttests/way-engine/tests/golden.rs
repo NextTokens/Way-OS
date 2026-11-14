@@ -14,7 +14,12 @@ fn check(entry: &Entry) {
     let model = common::validate(&bytes).unwrap_or_else(|e| panic!("{}: {e:?}", entry.name));
     assert_eq!(model.in_dim(), entry.spec.in_dim(), "{}", entry.name);
     assert_eq!(model.out_dim(), entry.spec.out_dim(), "{}", entry.name);
-    assert_eq!(model.params() as usize, entry.spec.params(), "{}", entry.name);
+    assert_eq!(
+        model.params() as usize,
+        entry.spec.params(),
+        "{}",
+        entry.name
+    );
     assert_eq!(model.byte_len(), bytes.len(), "{}", entry.name);
 
     let golden = Vectors::golden(&entry.spec, &entry.inputs);
@@ -22,7 +27,11 @@ fn check(entry: &Entry) {
     for (number, case) in golden.cases.iter().enumerate() {
         let (outputs, best) = common::run(&model, &case.inputs)
             .unwrap_or_else(|e| panic!("{} case {number}: {e:?}", entry.name));
-        assert_eq!(outputs, case.outputs, "{} case {number}: outputs", entry.name);
+        assert_eq!(
+            outputs, case.outputs,
+            "{} case {number}: outputs",
+            entry.name
+        );
         assert_eq!(best, case.best, "{} case {number}: winner", entry.name);
     }
 }
@@ -60,9 +69,18 @@ fn envelope_outputs_vary_with_the_input() {
     for entry in catalog::envelope() {
         let golden = Vectors::golden(&entry.spec, &entry.inputs);
         let first = &golden.cases[0].outputs;
-        assert!(golden.cases.iter().any(|c| &c.outputs != first), "{}", entry.name);
-        let winners: std::collections::BTreeSet<u32> = golden.cases.iter().take(8).map(|c| c.best.index).collect();
-        assert!(winners.len() > 1, "{}: every input picks class {winners:?}", entry.name);
+        assert!(
+            golden.cases.iter().any(|c| &c.outputs != first),
+            "{}",
+            entry.name
+        );
+        let winners: std::collections::BTreeSet<u32> =
+            golden.cases.iter().take(8).map(|c| c.best.index).collect();
+        assert!(
+            winners.len() > 1,
+            "{}: every input picks class {winners:?}",
+            entry.name
+        );
     }
 }
 
@@ -76,15 +94,40 @@ fn edge_values_are_the_documented_ones() {
     };
 
     // Divide by two, halves up: inputs are MIN, MIN+1, -3, -2, -1, 0, 1, 2, 3, MAX-1, MAX.
-    let round: Vec<i64> = golden("edge-round").cases.iter().map(|c| c.outputs[0]).collect();
-    assert_eq!(round, [-1073741824, -1073741823, -1, -1, 0, 0, 1, 1, 2, 1073741823, 1073741824]);
+    let round: Vec<i64> = golden("edge-round")
+        .cases
+        .iter()
+        .map(|c| c.outputs[0])
+        .collect();
+    assert_eq!(
+        round,
+        [
+            -1073741824,
+            -1073741823,
+            -1,
+            -1,
+            0,
+            0,
+            1,
+            1,
+            2,
+            1073741823,
+            1073741824
+        ]
+    );
 
     // Hidden values saturate at the 32-bit limits, the output keeps 64 bits.
     let saturate = golden("edge-saturate");
     let max = i64::from(i32::MAX);
     let min = i64::from(i32::MIN);
-    assert_eq!(saturate.cases[0].outputs, [32767 * max - 32768 * min - 7, max + min + 7]);
-    assert_eq!(saturate.cases[1].outputs, [32767 * min - 32768 * max - 7, min + max + 7]);
+    assert_eq!(
+        saturate.cases[0].outputs,
+        [32767 * max - 32768 * min - 7, max + min + 7]
+    );
+    assert_eq!(
+        saturate.cases[1].outputs,
+        [32767 * min - 32768 * max - 7, min + max + 7]
+    );
 }
 
 /// Same answers whatever the slice length, and the number of pauses is the
@@ -118,11 +161,28 @@ fn tracked_scorer_files_are_current() {
     for entry in catalog::scorers() {
         let model = small_dir().join(format!("{}.waym", entry.name));
         let vectors = small_dir().join(format!("{}.wayv", entry.name));
-        let on_disk = fs::read(&model).unwrap_or_else(|e| panic!("{}: {e}; run mkmodels", model.display()));
-        assert_eq!(on_disk, entry.spec.to_bytes(), "{} is stale; run mkmodels", model.display());
-        let text = fs::read_to_string(&vectors).unwrap_or_else(|e| panic!("{}: {e}; run mkmodels", vectors.display()));
+        let on_disk =
+            fs::read(&model).unwrap_or_else(|e| panic!("{}: {e}; run mkmodels", model.display()));
+        assert_eq!(
+            on_disk,
+            entry.spec.to_bytes(),
+            "{} is stale; run mkmodels",
+            model.display()
+        );
+        let text = fs::read_to_string(&vectors)
+            .unwrap_or_else(|e| panic!("{}: {e}; run mkmodels", vectors.display()));
         let golden = Vectors::golden(&entry.spec, &entry.inputs);
-        assert_eq!(text, golden.to_text(), "{} is stale; run mkmodels", vectors.display());
-        assert_eq!(Vectors::from_text(&text).unwrap(), golden, "{} does not read back", vectors.display());
+        assert_eq!(
+            text,
+            golden.to_text(),
+            "{} is stale; run mkmodels",
+            vectors.display()
+        );
+        assert_eq!(
+            Vectors::from_text(&text).unwrap(),
+            golden,
+            "{} does not read back",
+            vectors.display()
+        );
     }
 }

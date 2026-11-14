@@ -31,7 +31,16 @@ fn scorer_edges() -> Vec<Vec<i32>> {
         vec![5, 10, 300, 4, 5, 10, 300, 4],
         vec![1, 10, 16_777_216, 2, 1, 10, 16_777_217, 2],
         vec![i32::MAX - 1, 0, i32::MAX, 0, i32::MAX, 0, i32::MAX, 0],
-        vec![i32::MIN, i32::MIN, i32::MIN, i32::MIN, i32::MAX, i32::MAX, i32::MAX, i32::MAX],
+        vec![
+            i32::MIN,
+            i32::MIN,
+            i32::MIN,
+            i32::MIN,
+            i32::MAX,
+            i32::MAX,
+            i32::MAX,
+            i32::MAX,
+        ],
         vec![0, 0, 0, 0, -1, -1, -1, -1, 0, 0, 0, 0],
         many,
     ]
@@ -53,7 +62,10 @@ pub fn scorers() -> Vec<Entry> {
             });
         }
     }
-    for (name, weights) in [("sectel", old::SECTEL_WEIGHTS), ("sectel-uniform", old::SECTEL_UNIFORM)] {
+    for (name, weights) in [
+        ("sectel", old::SECTEL_WEIGHTS),
+        ("sectel-uniform", old::SECTEL_UNIFORM),
+    ] {
         let mut inputs = old::sectel_domain();
         inputs.extend(old::SECTEL_LABELLED.iter().map(|(f, _)| f.to_vec()));
         // One call with every possible feature vector as a row.
@@ -70,7 +82,15 @@ pub fn scorers() -> Vec<Entry> {
     entries
 }
 
-fn layer(in_dim: usize, out_dim: usize, wide: bool, shift: u8, clamp: Option<(i32, i32)>, weights: &[i16], biases: &[i32]) -> LayerSpec {
+fn layer(
+    in_dim: usize,
+    out_dim: usize,
+    wide: bool,
+    shift: u8,
+    clamp: Option<(i32, i32)>,
+    weights: &[i16],
+    biases: &[i32],
+) -> LayerSpec {
     LayerSpec {
         in_dim,
         out_dim,
@@ -84,7 +104,19 @@ fn layer(in_dim: usize, out_dim: usize, wide: bool, shift: u8, clamp: Option<(i3
 
 /// Small models that pin down the arithmetic at its edges.
 pub fn edges() -> Vec<Entry> {
-    let limits = [i32::MIN, i32::MIN + 1, -3, -2, -1, 0, 1, 2, 3, i32::MAX - 1, i32::MAX];
+    let limits = [
+        i32::MIN,
+        i32::MIN + 1,
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+        i32::MAX - 1,
+        i32::MAX,
+    ];
     let singles = |values: &[i32]| values.iter().map(|&v| vec![v]).collect::<Vec<_>>();
 
     // Halves round up: -3/2 -> -1, -1/2 -> 0, 1/2 -> 1, 3/2 -> 2.
@@ -100,7 +132,15 @@ pub fn edges() -> Vec<Entry> {
     let shift = Entry {
         name: "edge-shift62".into(),
         spec: ModelSpec {
-            layers: vec![layer(2, 3, true, 62, None, &[32767, 32767, -32768, -32768, 32767, -32768], &[i32::MAX, i32::MIN, 0])],
+            layers: vec![layer(
+                2,
+                3,
+                true,
+                62,
+                None,
+                &[32767, 32767, -32768, -32768, 32767, -32768],
+                &[i32::MAX, i32::MIN, 0],
+            )],
         },
         inputs: vec![
             vec![i32::MAX, i32::MAX],
@@ -116,7 +156,15 @@ pub fn edges() -> Vec<Entry> {
         name: "edge-saturate".into(),
         spec: ModelSpec {
             layers: vec![
-                layer(2, 2, true, 0, None, &[32767, 32767, -32768, -32768], &[0, 0]),
+                layer(
+                    2,
+                    2,
+                    true,
+                    0,
+                    None,
+                    &[32767, 32767, -32768, -32768],
+                    &[0, 0],
+                ),
                 layer(2, 2, true, 0, None, &[32767, -32768, 1, 1], &[-7, 7]),
             ],
         },
@@ -139,7 +187,11 @@ pub fn edges() -> Vec<Entry> {
                 .map(|index| {
                     let weights: Vec<i16> = (0..9).map(|_| rng.symmetric(100) as i16).collect();
                     let biases: Vec<i32> = (0..3).map(|_| rng.symmetric(1000) as i32).collect();
-                    let clamp = if index % 2 == 0 { Some((-100_000, 100_000)) } else { None };
+                    let clamp = if index % 2 == 0 {
+                        Some((-100_000, 100_000))
+                    } else {
+                        None
+                    };
                     layer(3, 3, index % 3 == 0, 6, clamp, &weights, &biases)
                 })
                 .collect(),
@@ -206,14 +258,26 @@ pub fn malformed() -> Vec<Bad> {
     // Two layers, 3 -> 2 -> 1, 8-bit weights, the first with a clamp.
     let two = ModelSpec {
         layers: vec![
-            layer(3, 2, false, 2, Some((0, 127)), &[1, 2, 3, 4, 5, 6], &[1, -1]),
+            layer(
+                3,
+                2,
+                false,
+                2,
+                Some((0, 127)),
+                &[1, 2, 3, 4, 5, 6],
+                &[1, -1],
+            ),
             layer(2, 1, false, 0, None, &[7, -8], &[9]),
         ],
     }
     .to_bytes();
 
     let mut bad = Vec::new();
-    let mut add = |name: &'static str, error: FormatError, base: &[u8], fix: bool, change: &dyn Fn(&mut Vec<u8>)| {
+    let mut add = |name: &'static str,
+                   error: FormatError,
+                   base: &[u8],
+                   fix: bool,
+                   change: &dyn Fn(&mut Vec<u8>)| {
         let mut bytes = base.to_vec();
         change(&mut bytes);
         if fix && bytes.len() >= 4 {
@@ -223,46 +287,110 @@ pub fn malformed() -> Vec<Bad> {
     };
 
     add("empty", TooShort, &one, false, &|b| b.clear());
-    add("header-only", TooShort, &one, false, &|b| b.truncate(HEADER_LEN));
-    add("one-byte-short-of-smallest", TooShort, &one, false, &|b| b.truncate(72));
+    add("header-only", TooShort, &one, false, &|b| {
+        b.truncate(HEADER_LEN)
+    });
+    add("one-byte-short-of-smallest", TooShort, &one, false, &|b| {
+        b.truncate(72)
+    });
     add("magic", BadMagic, &one, true, &|b| b[3] = b'X');
     add("version-0", BadVersion, &one, true, &|b| poke_u16(b, 4, 0));
     add("version-2", BadVersion, &one, true, &|b| poke_u16(b, 4, 2));
-    add("length-plus-1", BadLength, &one, true, &|b| poke_u32(b, 8, 81));
-    add("length-minus-1", BadLength, &one, true, &|b| poke_u32(b, 8, 79));
-    add("length-huge", BadLength, &one, true, &|b| poke_u32(b, 8, u32::MAX));
-    add("truncated-data", BadLength, &one, false, &|b| b.truncate(76));
-    add("layers-0", BadLayerCount, &one, true, &|b| poke_u16(b, 6, 0));
-    add("layers-17", BadLayerCount, &one, true, &|b| poke_u16(b, 6, 17));
-    add("layers-2-of-1", BadOffset, &one, true, &|b| poke_u16(b, 6, 2));
-    add("header-flags", BadFlags, &one, true, &|b| poke_u32(b, 24, 1));
-    add("header-reserved", BadFlags, &one, true, &|b| poke_u32(b, 28, 1));
-    add("header-in-0", BadDimension, &one, true, &|b| poke_u32(b, 12, 0));
-    add("header-in-65537", BadDimension, &one, true, &|b| poke_u32(b, 12, 65537));
-    add("header-out-0", BadDimension, &one, true, &|b| poke_u32(b, 16, 0));
-    add("header-in-differs", BadChain, &one, true, &|b| poke_u32(b, 12, 5));
-    add("header-out-differs", BadChain, &one, true, &|b| poke_u32(b, 16, 2));
-    add("layer-in-0", BadDimension, &one, true, &|b| poke_u32(b, entry(0, 0), 0));
-    add("layer-out-65537", BadDimension, &one, true, &|b| poke_u32(b, entry(0, 4), 65537));
-    add("layer-out-max", BadDimension, &one, true, &|b| poke_u32(b, entry(0, 4), u32::MAX));
-    add("weight-bits-0", BadWeightBits, &one, true, &|b| b[entry(0, 16)] = 0);
-    add("weight-bits-12", BadWeightBits, &one, true, &|b| b[entry(0, 16)] = 12);
-    add("weight-bits-32", BadWeightBits, &one, true, &|b| b[entry(0, 16)] = 32);
+    add("length-plus-1", BadLength, &one, true, &|b| {
+        poke_u32(b, 8, 81)
+    });
+    add("length-minus-1", BadLength, &one, true, &|b| {
+        poke_u32(b, 8, 79)
+    });
+    add("length-huge", BadLength, &one, true, &|b| {
+        poke_u32(b, 8, u32::MAX)
+    });
+    add("truncated-data", BadLength, &one, false, &|b| {
+        b.truncate(76)
+    });
+    add("layers-0", BadLayerCount, &one, true, &|b| {
+        poke_u16(b, 6, 0)
+    });
+    add("layers-17", BadLayerCount, &one, true, &|b| {
+        poke_u16(b, 6, 17)
+    });
+    add("layers-2-of-1", BadOffset, &one, true, &|b| {
+        poke_u16(b, 6, 2)
+    });
+    add("header-flags", BadFlags, &one, true, &|b| {
+        poke_u32(b, 24, 1)
+    });
+    add("header-reserved", BadFlags, &one, true, &|b| {
+        poke_u32(b, 28, 1)
+    });
+    add("header-in-0", BadDimension, &one, true, &|b| {
+        poke_u32(b, 12, 0)
+    });
+    add("header-in-65537", BadDimension, &one, true, &|b| {
+        poke_u32(b, 12, 65537)
+    });
+    add("header-out-0", BadDimension, &one, true, &|b| {
+        poke_u32(b, 16, 0)
+    });
+    add("header-in-differs", BadChain, &one, true, &|b| {
+        poke_u32(b, 12, 5)
+    });
+    add("header-out-differs", BadChain, &one, true, &|b| {
+        poke_u32(b, 16, 2)
+    });
+    add("layer-in-0", BadDimension, &one, true, &|b| {
+        poke_u32(b, entry(0, 0), 0)
+    });
+    add("layer-out-65537", BadDimension, &one, true, &|b| {
+        poke_u32(b, entry(0, 4), 65537)
+    });
+    add("layer-out-max", BadDimension, &one, true, &|b| {
+        poke_u32(b, entry(0, 4), u32::MAX)
+    });
+    add("weight-bits-0", BadWeightBits, &one, true, &|b| {
+        b[entry(0, 16)] = 0
+    });
+    add("weight-bits-12", BadWeightBits, &one, true, &|b| {
+        b[entry(0, 16)] = 12
+    });
+    add("weight-bits-32", BadWeightBits, &one, true, &|b| {
+        b[entry(0, 16)] = 32
+    });
     add("shift-63", BadShift, &one, true, &|b| b[entry(0, 17)] = 63);
-    add("shift-255", BadShift, &one, true, &|b| b[entry(0, 17)] = 255);
-    add("layer-flag-unknown", BadFlags, &one, true, &|b| poke_u16(b, entry(0, 18), 2));
-    add("layer-reserved", BadFlags, &one, true, &|b| poke_u32(b, entry(0, 28), 1));
-    add("clamp-without-flag", BadFlags, &one, true, &|b| poke_u32(b, entry(0, 24), 5));
+    add("shift-255", BadShift, &one, true, &|b| {
+        b[entry(0, 17)] = 255
+    });
+    add("layer-flag-unknown", BadFlags, &one, true, &|b| {
+        poke_u16(b, entry(0, 18), 2)
+    });
+    add("layer-reserved", BadFlags, &one, true, &|b| {
+        poke_u32(b, entry(0, 28), 1)
+    });
+    add("clamp-without-flag", BadFlags, &one, true, &|b| {
+        poke_u32(b, entry(0, 24), 5)
+    });
     add("clamp-inverted", BadClamp, &two, true, &|b| {
         poke_u32(b, entry(0, 20), 10);
         poke_u32(b, entry(0, 24), 9);
     });
-    add("weights-one-late", BadOffset, &one, true, &|b| poke_u32(b, entry(0, 8), 65));
-    add("weights-at-0", BadOffset, &one, true, &|b| poke_u32(b, entry(0, 8), 0));
-    add("weights-far", BadOffset, &one, true, &|b| poke_u32(b, entry(0, 8), u32::MAX));
-    add("biases-on-weights", BadOffset, &one, true, &|b| poke_u32(b, entry(0, 12), 64));
-    add("biases-far", BadOffset, &one, true, &|b| poke_u32(b, entry(0, 12), u32::MAX));
-    add("second-layer-overlaps", BadOffset, &two, true, &|b| poke_u32(b, entry(1, 8), 96));
+    add("weights-one-late", BadOffset, &one, true, &|b| {
+        poke_u32(b, entry(0, 8), 65)
+    });
+    add("weights-at-0", BadOffset, &one, true, &|b| {
+        poke_u32(b, entry(0, 8), 0)
+    });
+    add("weights-far", BadOffset, &one, true, &|b| {
+        poke_u32(b, entry(0, 8), u32::MAX)
+    });
+    add("biases-on-weights", BadOffset, &one, true, &|b| {
+        poke_u32(b, entry(0, 12), 64)
+    });
+    add("biases-far", BadOffset, &one, true, &|b| {
+        poke_u32(b, entry(0, 12), u32::MAX)
+    });
+    add("second-layer-overlaps", BadOffset, &two, true, &|b| {
+        poke_u32(b, entry(1, 8), 96)
+    });
     add("data-beyond-file", BadOffset, &one, true, &|b| {
         poke_u32(b, 12, 65536);
         poke_u32(b, 16, 65536);
@@ -277,11 +405,21 @@ pub fn malformed() -> Vec<Bad> {
         b.extend_from_slice(&[0; 4]);
         poke_u32(b, 8, 84);
     });
-    add("params-plus-1", BadParamCount, &one, true, &|b| poke_u32(b, 20, 6));
-    add("params-0", BadParamCount, &one, true, &|b| poke_u32(b, 20, 0));
-    add("chain-broken", BadChain, &two, true, &|b| poke_u32(b, entry(1, 0), 3));
-    add("weight-bit-flipped", BadChecksum, &one, false, &|b| b[64] ^= 1);
-    add("checksum-flipped", BadChecksum, &one, false, &|b| b[79] ^= 0x80);
+    add("params-plus-1", BadParamCount, &one, true, &|b| {
+        poke_u32(b, 20, 6)
+    });
+    add("params-0", BadParamCount, &one, true, &|b| {
+        poke_u32(b, 20, 0)
+    });
+    add("chain-broken", BadChain, &two, true, &|b| {
+        poke_u32(b, entry(1, 0), 3)
+    });
+    add("weight-bit-flipped", BadChecksum, &one, false, &|b| {
+        b[64] ^= 1
+    });
+    add("checksum-flipped", BadChecksum, &one, false, &|b| {
+        b[79] ^= 0x80
+    });
     add("checksum-zero", BadChecksum, &two, false, &|b| {
         let at = b.len() - 4;
         poke_u32(b, at, 0);

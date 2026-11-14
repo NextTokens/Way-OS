@@ -48,11 +48,28 @@ fn engine_equals_the_old_integer_scorer() {
 #[test]
 fn engine_outputs_are_the_exact_dot_products() {
     let weights = [64, 256, 256, 32];
-    let rows = [3, 20, 1979, 10, i32::MAX, i32::MAX, i32::MAX, i32::MAX, i32::MIN, 0, i32::MIN, 0];
+    let rows = [
+        3,
+        20,
+        1979,
+        10,
+        i32::MAX,
+        i32::MAX,
+        i32::MAX,
+        i32::MAX,
+        i32::MIN,
+        0,
+        i32::MIN,
+        0,
+    ];
     let bytes = old::linear_scorer(&weights).to_bytes();
     let model = common::validate(&bytes).unwrap();
     let (outputs, best) = common::run(&model, &rows).unwrap();
-    let dot = |r: usize| -> i64 { (0..4).map(|k| i64::from(rows[r * 4 + k]) * i64::from(weights[k])).sum() };
+    let dot = |r: usize| -> i64 {
+        (0..4)
+            .map(|k| i64::from(rows[r * 4 + k]) * i64::from(weights[k]))
+            .sum()
+    };
     assert_eq!(outputs, [dot(0), dot(1), dot(2)]);
     assert_eq!(best.index, 1);
     assert_eq!(best.value, 608 * i64::from(i32::MAX));
@@ -94,7 +111,11 @@ fn engine_reproduces_the_recorded_accuracies() {
                 .filter(|&s| engine_pick(&weights, set.rows(s)) as i32 == set.oracle[s])
                 .count();
             let permille = hits as i32 * 1000 / SCENARIOS as i32;
-            assert_eq!(permille, recorded, "{} {kind}: {hits} of {SCENARIOS}", set.name);
+            assert_eq!(
+                permille, recorded,
+                "{} {kind}: {hits} of {SCENARIOS}",
+                set.name
+            );
         }
     }
 }
@@ -111,7 +132,11 @@ fn float_scorer_diverges_beyond_its_exact_range() {
     assert!(!old::float_is_exact(&rows, 4, &weights));
     assert_eq!(old::argmax_fixedpoint(&rows, 2, 4, &weights), 1);
     assert_eq!(engine_pick(&weights, &rows), 1);
-    assert_eq!(old::argmax_float(&rows, 2, 4, &weights), 0, "f32 sees a tie and keeps the first row");
+    assert_eq!(
+        old::argmax_float(&rows, 2, 4, &weights),
+        0,
+        "f32 sees a tie and keeps the first row"
+    );
 }
 
 /// The old self-tests' own cases.
@@ -169,7 +194,11 @@ fn telemetry_score_equals_the_old_probe() {
 fn telemetry_uniform_weights_are_the_old_rule() {
     for feats in old::sectel_domain() {
         let rule = i64::from(feats.iter().sum::<i32>().min(100));
-        assert_eq!(sectel_score(&old::SECTEL_UNIFORM, &feats), rule, "{feats:?}");
+        assert_eq!(
+            sectel_score(&old::SECTEL_UNIFORM, &feats),
+            rule,
+            "{feats:?}"
+        );
     }
 }
 
@@ -180,7 +209,9 @@ fn telemetry_labelled_set_decides_as_recorded() {
     let correct = |weights: &[i32; 5]| {
         old::SECTEL_LABELLED
             .iter()
-            .filter(|(feats, threat)| (sectel_score(weights, feats) >= old::SECTEL_THRESHOLD) == *threat)
+            .filter(|(feats, threat)| {
+                (sectel_score(weights, feats) >= old::SECTEL_THRESHOLD) == *threat
+            })
             .count()
     };
     assert_eq!(correct(&old::SECTEL_WEIGHTS), 6);

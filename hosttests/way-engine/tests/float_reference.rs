@@ -19,7 +19,10 @@ fn compare(name: &str, spec: &ModelSpec, inputs: &[Vec<i32>]) -> usize {
     let mut vouched = 0;
     for input in inputs {
         let (outputs, _) = common::run(&model, input).unwrap();
-        for (row, got) in input.chunks(spec.in_dim()).zip(outputs.chunks(spec.out_dim())) {
+        for (row, got) in input
+            .chunks(spec.in_dim())
+            .zip(outputs.chunks(spec.out_dim()))
+        {
             let (expected, exact) = reference::float(spec, row);
             if !exact {
                 continue;
@@ -62,16 +65,27 @@ fn random_model(rng: &mut Rng) -> ModelSpec {
         let clamp = match rng.next_u64() % 3 {
             0 => None,
             1 => Some((0, i32::MAX)),
-            _ => Some((-((rng.next_u64() % 500) as i32), (rng.next_u64() % 500) as i32)),
+            _ => Some((
+                -((rng.next_u64() % 500) as i32),
+                (rng.next_u64() % 500) as i32,
+            )),
         };
         specs.push(LayerSpec {
             in_dim: width,
             out_dim,
             wide,
-            shift: if index + 1 == layers { (rng.next_u64() % 3) as u8 } else { (rng.next_u64() % 20) as u8 },
+            shift: if index + 1 == layers {
+                (rng.next_u64() % 3) as u8
+            } else {
+                (rng.next_u64() % 20) as u8
+            },
             clamp,
-            weights: (0..width * out_dim).map(|_| rng.symmetric(limit) as i16).collect(),
-            biases: (0..out_dim).map(|_| rng.symmetric(1 << 20) as i32).collect(),
+            weights: (0..width * out_dim)
+                .map(|_| rng.symmetric(limit) as i16)
+                .collect(),
+            biases: (0..out_dim)
+                .map(|_| rng.symmetric(1 << 20) as i32)
+                .collect(),
         });
         width = out_dim;
     }
@@ -88,7 +102,11 @@ fn random_models_equal_both_references() {
     for round in 0..400 {
         let spec = random_model(&mut rng);
         let mut inputs = synth::inputs(&spec, 4, round);
-        inputs.push((0..spec.in_dim() * 3).map(|_| rng.symmetric(1 << 20) as i32).collect());
+        inputs.push(
+            (0..spec.in_dim() * 3)
+                .map(|_| rng.symmetric(1 << 20) as i32)
+                .collect(),
+        );
         vouched += compare("random", &spec, &inputs);
 
         let bytes = spec.to_bytes();
@@ -100,5 +118,8 @@ fn random_models_equal_both_references() {
             assert_eq!(best, expected_best, "round {round}");
         }
     }
-    assert!(vouched > 1500, "the float reference vouched for only {vouched} rows");
+    assert!(
+        vouched > 1500,
+        "the float reference vouched for only {vouched} rows"
+    );
 }

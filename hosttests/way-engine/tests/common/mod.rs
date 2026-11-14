@@ -15,7 +15,11 @@ pub fn validate(bytes: &[u8]) -> Result<Model<&[u8]>, FormatError> {
 
 /// Runs `inputs` (whole rows) through the engine with the given slice
 /// length. Returns the outputs, the winner and the number of pauses.
-pub fn run_sliced(model: &Model<&[u8]>, inputs: &[i32], slice: usize) -> Result<(Vec<i64>, Best, u32), RunError> {
+pub fn run_sliced(
+    model: &Model<&[u8]>,
+    inputs: &[i32],
+    slice: usize,
+) -> Result<(Vec<i64>, Best, u32), RunError> {
     let rows = inputs.len() / model.in_dim().max(1);
     let mut outputs = vec![0i64; rows * model.out_dim()];
     let mut a = vec![0i32; model.hidden_width()];

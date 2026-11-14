@@ -1,0 +1,47 @@
+#!/bin/sh
+# Run the small-model engine's guest tests: build the payload, pack a guest
+# with the engine's modules, boot it and judge the serial log.
+#
+# Usage: sh tests/way-engine/run.sh [test|measure]
+#   test      functional tests: golden vectors, malformed models, misuse,
+#             concurrency (about a minute)
+#   measure   time per inference and the harm measurement; prints the tables
+#             of docs/interfaces/way-engine.md at the end (about ten minutes)
+#   WL_KERNEL_SRC   kernel tree with the engine
+#   WL_KERNEL_OUT   its build directory (default local/build/kernel-way-engine)
+#   WL_VM_CPUS, WL_VM_MEMORY, WL_VM_APPEND   as for tools/run-vm.sh
+# The guest is an ordinary user process; nothing touches the host's kernel.
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+HERE="$WL/tests/way-engine"
+MODE="${1:-test}"
+NAME="way-engine-$MODE"
+WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-way-engine}"
+export WL_KERNEL_OUT
+
+[ -f "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" ] || {
+    echo "run: no engine module in $WL_KERNEL_OUT (build the kernel with kernel/configs/way-engine.config)" >&2
+    exit 2
+}
+
+PAYLOAD=$(sh "$HERE/build.sh" "$MODE")
+WL_GUEST_MODULES="drivers/way/engine/*.ko" WL_GUEST_PAYLOAD="$PAYLOAD" \
+    sh "$WL/tools/mk-initramfs.sh" "$NAME"
+
+case "$MODE" in
+measure) WL_VM_SECONDS="${WL_VM_SECONDS:-1500}" ;;
+*) WL_VM_SECONDS="${WL_VM_SECONDS:-400}" ;;
+esac
+export WL_VM_SECONDS
+
+LOG="$WL/local/tmp/way-engine/$MODE-latest.log"
+mkdir -p "$(dirname "$LOG")"
+status=0
+sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
+grep -E '^(WAY-|FAIL|run-vm)' "$LOG" || true
+tail -n 1 "$LOG"
+if [ "$MODE" = measure ] && [ "$status" -eq 0 ]; then
+    python3 "$HERE/summarize.py" "$LOG"
+fi
+exit "$status"

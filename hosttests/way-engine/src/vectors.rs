@@ -61,9 +61,21 @@ impl Vectors {
 
     pub fn to_text(&self) -> String {
         let mut text = String::new();
-        writeln!(text, "wayv 1 {} {} {}", self.in_dim, self.out_dim, self.cases.len()).unwrap();
+        writeln!(
+            text,
+            "wayv 1 {} {} {}",
+            self.in_dim,
+            self.out_dim,
+            self.cases.len()
+        )
+        .unwrap();
         for case in &self.cases {
-            writeln!(text, "case {} {} {}", case.rows, case.best.index, case.best.value).unwrap();
+            writeln!(
+                text,
+                "case {} {} {}",
+                case.rows, case.best.index, case.best.value
+            )
+            .unwrap();
             for row in case.inputs.chunks(self.in_dim) {
                 text.push('i');
                 for value in row {

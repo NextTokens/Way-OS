@@ -30,19 +30,30 @@ fn logic_files_keep_the_rules() {
         let code = code(&dir.join(file));
         assert!(code.len() > 500, "{file} is suspiciously empty");
         let words = words(&code);
-        for banned in ["f32", "f64", "unsafe", "kernel", "alloc", "std", "Vec", "Box", "String"] {
+        for banned in [
+            "f32", "f64", "unsafe", "kernel", "alloc", "std", "Vec", "Box", "String",
+        ] {
             assert!(!words.contains(&banned), "{file} uses `{banned}`");
         }
         for banned in [
-            ".unwrap()", ".expect(", "panic!", "unreachable!", "todo!", "unimplemented!", "assert!(",
-            "assert_eq!(", "debug_assert",
+            ".unwrap()",
+            ".expect(",
+            "panic!",
+            "unreachable!",
+            "todo!",
+            "unimplemented!",
+            "assert!(",
+            "assert_eq!(",
+            "debug_assert",
         ] {
             assert!(!code.contains(banned), "{file} uses `{banned}`");
         }
         // A float literal would be a digit, a dot and a digit.
         let bytes = code.as_bytes();
         for at in 1..bytes.len().saturating_sub(1) {
-            let float = bytes[at] == b'.' && bytes[at - 1].is_ascii_digit() && bytes[at + 1].is_ascii_digit();
+            let float = bytes[at] == b'.'
+                && bytes[at - 1].is_ascii_digit()
+                && bytes[at + 1].is_ascii_digit();
             assert!(!float, "{file} has a floating-point literal");
         }
         assert!(

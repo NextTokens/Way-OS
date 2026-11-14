@@ -25,10 +25,25 @@ fn each_malformed_file_is_refused_for_its_own_reason() {
     // Every kind of refusal is exercised by at least one file.
     use FormatError::*;
     for error in [
-        TooShort, BadMagic, BadVersion, BadLength, BadLayerCount, BadFlags, BadDimension, BadChain,
-        BadWeightBits, BadShift, BadClamp, BadOffset, BadParamCount, BadChecksum,
+        TooShort,
+        BadMagic,
+        BadVersion,
+        BadLength,
+        BadLayerCount,
+        BadFlags,
+        BadDimension,
+        BadChain,
+        BadWeightBits,
+        BadShift,
+        BadClamp,
+        BadOffset,
+        BadParamCount,
+        BadChecksum,
     ] {
-        assert!(bad.iter().any(|case| case.error == error), "no file for {error:?}");
+        assert!(
+            bad.iter().any(|case| case.error == error),
+            "no file for {error:?}"
+        );
     }
 }
 
@@ -51,7 +66,11 @@ fn every_truncation_is_refused() {
     for bytes in valid_models() {
         assert!(refusal(&bytes).is_none());
         for len in 0..bytes.len() {
-            assert!(refusal(&bytes[..len]).is_some(), "length {len} of {}", bytes.len());
+            assert!(
+                refusal(&bytes[..len]).is_some(),
+                "length {len} of {}",
+                bytes.len()
+            );
         }
     }
 }

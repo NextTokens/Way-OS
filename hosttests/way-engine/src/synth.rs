@@ -57,7 +57,9 @@ pub fn mlp(dims: &[usize], wide: bool, seed: u64) -> ModelSpec {
                 weights: (0..in_dim * out_dim)
                     .map(|_| rng.symmetric(weight_limit) as i16)
                     .collect(),
-                biases: (0..out_dim).map(|_| rng.symmetric(bias_limit) as i32).collect(),
+                biases: (0..out_dim)
+                    .map(|_| rng.symmetric(bias_limit) as i32)
+                    .collect(),
             }
         })
         .collect();

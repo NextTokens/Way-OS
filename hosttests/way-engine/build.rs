@@ -34,7 +34,10 @@ fn main() {
     for file in FILES {
         let path = engine.join(format!("{file}.rs"));
         println!("cargo:rerun-if-changed={}", path.display());
-        out.push_str(&format!("#[path = {:?}]\npub mod {file};\n", path.display().to_string()));
+        out.push_str(&format!(
+            "#[path = {:?}]\npub mod {file};\n",
+            path.display().to_string()
+        ));
     }
     println!("cargo:rerun-if-env-changed=WL_KERNEL_SRC");
     println!("cargo:rustc-env=WAY_ENGINE_SRC={}", engine.display());

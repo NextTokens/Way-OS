@@ -142,7 +142,13 @@ pub fn sectel_score_float(feats: &[i32], w: &[i32]) -> i32 {
 /// Every feature vector the old `sectel_features` could produce: each signal
 /// contributes nothing, its lower step or its upper step.
 pub fn sectel_domain() -> Vec<Vec<i32>> {
-    let steps: [&[i32]; SECTEL_FEAT_DIM] = [&[0, 15, 50], &[0, 60], &[0, 15, 40], &[0, 10, 35], &[0, 10, 30]];
+    let steps: [&[i32]; SECTEL_FEAT_DIM] = [
+        &[0, 15, 50],
+        &[0, 60],
+        &[0, 15, 40],
+        &[0, 10, 35],
+        &[0, 10, 30],
+    ];
     let mut all = vec![Vec::new()];
     for values in steps {
         all = all
@@ -193,7 +199,9 @@ impl ScenarioSet {
 
     /// All scenarios as engine inputs.
     pub fn inputs(&self) -> Vec<Vec<i32>> {
-        (0..data::SCENARIOS).map(|s| self.rows(s).to_vec()).collect()
+        (0..data::SCENARIOS)
+            .map(|s| self.rows(s).to_vec())
+            .collect()
     }
 }
 

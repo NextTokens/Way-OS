@@ -25,20 +25,45 @@ fn wrong_buffer_sizes_are_errors() {
     let mut out = vec![0i64; 4];
     let mut pacer = Pacer::new(0, || true);
 
-    let run = |input: &[i32], a: &mut [i32], b: &mut [i32], out: &mut [i64], pacer: &mut Pacer<_>| {
-        run_row(&model, input, a, b, out, pacer)
-    };
+    let run =
+        |input: &[i32], a: &mut [i32], b: &mut [i32], out: &mut [i64], pacer: &mut Pacer<_>| {
+            run_row(&model, input, a, b, out, pacer)
+        };
     assert_eq!(run(&[0; 11], &mut a, &mut b, &mut out, &mut pacer), Ok(()));
-    assert_eq!(run(&[0; 10], &mut a, &mut b, &mut out, &mut pacer), Err(RunError::BadInput));
-    assert_eq!(run(&[0; 12], &mut a, &mut b, &mut out, &mut pacer), Err(RunError::BadInput));
-    assert_eq!(run(&[0; 11], &mut a, &mut b, &mut out[..3], &mut pacer), Err(RunError::BadOutput));
-    assert_eq!(run(&[0; 11], &mut a[..255], &mut b, &mut out, &mut pacer), Err(RunError::BadScratch));
-    assert_eq!(run(&[0; 11], &mut a, &mut b[..0], &mut out, &mut pacer), Err(RunError::BadScratch));
+    assert_eq!(
+        run(&[0; 10], &mut a, &mut b, &mut out, &mut pacer),
+        Err(RunError::BadInput)
+    );
+    assert_eq!(
+        run(&[0; 12], &mut a, &mut b, &mut out, &mut pacer),
+        Err(RunError::BadInput)
+    );
+    assert_eq!(
+        run(&[0; 11], &mut a, &mut b, &mut out[..3], &mut pacer),
+        Err(RunError::BadOutput)
+    );
+    assert_eq!(
+        run(&[0; 11], &mut a[..255], &mut b, &mut out, &mut pacer),
+        Err(RunError::BadScratch)
+    );
+    assert_eq!(
+        run(&[0; 11], &mut a, &mut b[..0], &mut out, &mut pacer),
+        Err(RunError::BadScratch)
+    );
 
     let mut outs = vec![0i64; 8];
-    assert_eq!(run_rows(&model, &[], &mut a, &mut b, &mut outs[..0], &mut pacer), Err(RunError::BadInput));
-    assert_eq!(run_rows(&model, &[0; 21], &mut a, &mut b, &mut outs, &mut pacer), Err(RunError::BadInput));
-    assert_eq!(run_rows(&model, &[0; 22], &mut a, &mut b, &mut outs[..7], &mut pacer), Err(RunError::BadOutput));
+    assert_eq!(
+        run_rows(&model, &[], &mut a, &mut b, &mut outs[..0], &mut pacer),
+        Err(RunError::BadInput)
+    );
+    assert_eq!(
+        run_rows(&model, &[0; 21], &mut a, &mut b, &mut outs, &mut pacer),
+        Err(RunError::BadInput)
+    );
+    assert_eq!(
+        run_rows(&model, &[0; 22], &mut a, &mut b, &mut outs[..7], &mut pacer),
+        Err(RunError::BadOutput)
+    );
     assert!(run_rows(&model, &[0; 22], &mut a, &mut b, &mut outs, &mut pacer).is_ok());
 }
 
@@ -83,8 +108,17 @@ fn no_stretch_of_work_exceeds_the_slice() {
         let work = common::macs(&entry.spec);
         for slice in [1usize, 3, 1000, 4096] {
             let (_, _, pauses) = common::run_sliced(&model, &entry.inputs[0], slice).unwrap();
-            assert!((pauses as usize + 1) * slice >= work, "{} slice {slice}", entry.name);
-            assert_eq!(pauses as usize, (work - 1) / slice, "{} slice {slice}", entry.name);
+            assert!(
+                (pauses as usize + 1) * slice >= work,
+                "{} slice {slice}",
+                entry.name
+            );
+            assert_eq!(
+                pauses as usize,
+                (work - 1) / slice,
+                "{} slice {slice}",
+                entry.name
+            );
         }
     }
 }
@@ -107,18 +141,40 @@ fn the_first_of_equal_outputs_wins() {
 #[test]
 fn fixed_point_helpers_match_plain_arithmetic() {
     let mut rng = Rng(7);
-    let mut values = vec![i64::MIN, i64::MIN + 1, -3, -2, -1, 0, 1, 2, 3, i64::MAX - 1, i64::MAX];
+    let mut values = vec![
+        i64::MIN,
+        i64::MIN + 1,
+        -3,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        3,
+        i64::MAX - 1,
+        i64::MAX,
+    ];
     values.extend((0..5000).map(|_| rng.next_u64() as i64 >> (rng.next_u64() % 64)));
     for &value in &values {
         assert_eq!(fixed::shift_round(value, 0), value);
         for shift in 1..=63u32 {
             let unit = 1i128 << shift;
             let expected = (i128::from(value) + unit / 2).div_euclid(unit) as i64;
-            assert_eq!(fixed::shift_round(value, shift), expected, "{value} >> {shift}");
+            assert_eq!(
+                fixed::shift_round(value, shift),
+                expected,
+                "{value} >> {shift}"
+            );
         }
         assert_eq!(fixed::shift_round(value, 64), fixed::shift_round(value, 63));
-        assert_eq!(fixed::shift_round(value, u32::MAX), fixed::shift_round(value, 63));
-        assert_eq!(i64::from(fixed::narrow(value)), value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)));
+        assert_eq!(
+            fixed::shift_round(value, u32::MAX),
+            fixed::shift_round(value, 63)
+        );
+        assert_eq!(
+            i64::from(fixed::narrow(value)),
+            value.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+        );
         assert_eq!(fixed::clamp(value, -100, 100), value.clamp(-100, 100));
     }
     // An inverted clamp is refused by the validator; here it must only not panic.
@@ -135,7 +191,11 @@ fn checksum_is_crc32() {
     for len in [1usize, 2, 255, 16383, 16384, 16385, 100_000] {
         let bytes: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
         let mut pauses = 0;
-        assert_eq!(crc32(&bytes, &mut || pauses += 1), crc32_bitwise(&bytes), "length {len}");
+        assert_eq!(
+            crc32(&bytes, &mut || pauses += 1),
+            crc32_bitwise(&bytes),
+            "length {len}"
+        );
         assert_eq!(pauses, (len - 1) / 16384, "length {len}");
     }
 }

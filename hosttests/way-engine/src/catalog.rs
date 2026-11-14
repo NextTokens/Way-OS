@@ -212,12 +212,16 @@ pub fn edges() -> Vec<Entry> {
 /// `mlp-3840` has the shape of the scheduler network published for a BPF
 /// scheduler: 11 inputs, 256 hidden units, 4 outputs, 3,840 weights.
 pub fn envelope() -> Vec<Entry> {
-    let shapes: [(&str, &[usize], bool, u64); 5] = [
+    let shapes: [(&str, &[usize], bool, u64); 7] = [
         ("mlp-3840", &[11, 256, 4], false, 1),
         ("mlp-100k", &[64, 512, 128, 4], false, 2),
         ("mlp-1m-w8", &[256, 1024, 640, 128, 4], false, 5),
         ("mlp-1m", &[256, 1024, 640, 128, 4], true, 3),
         ("mlp-4m", &[1024, 2048, 896, 128, 4], true, 4),
+        // The two largest are just under the 16 MiB a model file may have:
+        // one with 16-bit weights, one with twice the weights at 8 bits.
+        ("mlp-8m", &[1024, 4096, 896, 128, 4], true, 6),
+        ("mlp-16m-w8", &[2048, 4096, 1792, 128, 4], false, 7),
     ];
     shapes
         .into_iter()

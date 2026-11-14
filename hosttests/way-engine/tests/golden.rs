@@ -7,6 +7,7 @@ mod common;
 
 use std::{fs, path::PathBuf};
 use way_engine_host::catalog::{self, Entry};
+use way_engine_host::format::MAX_MODEL_BYTES;
 use way_engine_host::vectors::Vectors;
 
 fn check(entry: &Entry) {
@@ -59,6 +60,14 @@ fn envelope_models_match_their_golden_vectors() {
     assert_eq!(weights("mlp-100k"), 98_816);
     assert_eq!(weights("mlp-1m"), 999_936);
     assert_eq!(weights("mlp-4m"), 4_047_360);
+    assert_eq!(weights("mlp-8m"), 7_979_520);
+    assert_eq!(weights("mlp-16m-w8"), 15_958_528);
+    // The largest two nearly fill the size limit.
+    for name in ["mlp-8m", "mlp-16m-w8"] {
+        let entry = entries.iter().find(|e| e.name == name).expect(name);
+        let bytes = entry.spec.to_bytes().len();
+        assert!(bytes > MAX_MODEL_BYTES * 9 / 10 && bytes <= MAX_MODEL_BYTES, "{name}: {bytes}");
+    }
     entries.iter().for_each(check);
 }
 

@@ -74,14 +74,14 @@ harm() {
 run_measurements() {
     passes=$(cat passes)
     seconds=$(cat seconds)
-    models="sched-trained mlp-3840 mlp-100k mlp-1m-w8 mlp-1m mlp-4m"
+    models="sched-trained mlp-3840 mlp-100k mlp-1m-w8 mlp-1m mlp-4m mlp-8m mlp-16m-w8"
 
     echo "WAY-MEASURE cpus=$(nproc) passes=$passes seconds=$seconds preempt=$(cat /sys/kernel/debug/sched/preempt 2>/dev/null)"
 
     for slice in 4096 0; do
         reload "$slice" || return 1
         ./engine_bench models sched-trained sched-trained:8 sched-trained:256 sectel \
-            mlp-3840 mlp-100k mlp-1m-w8 mlp-1m mlp-4m || fail=1
+            mlp-3840 mlp-100k mlp-1m-w8 mlp-1m mlp-4m mlp-8m mlp-16m-w8 || fail=1
     done
 
     pass=1

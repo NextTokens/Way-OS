@@ -30,8 +30,15 @@ WL_GUEST_MODULES="drivers/way/engine/*.ko" WL_GUEST_PAYLOAD="$PAYLOAD" \
     sh "$WL/tools/mk-initramfs.sh" "$NAME"
 
 case "$MODE" in
-measure) WL_VM_SECONDS="${WL_VM_SECONDS:-1500}" ;;
-*) WL_VM_SECONDS="${WL_VM_SECONDS:-400}" ;;
+measure)
+    WL_VM_SECONDS="${WL_VM_SECONDS:-2700}"
+    # The measurement keeps every guest CPU busy. Without headroom the
+    # guest's own CPU limit on the host pauses it for milliseconds at a time,
+    # and the pauses would be read as lateness.
+    WL_VM_CPU_QUOTA="${WL_VM_CPU_QUOTA:-$(((${WL_VM_CPUS:-4} + 2) * 100))}"
+    export WL_VM_CPU_QUOTA
+    ;;
+*) WL_VM_SECONDS="${WL_VM_SECONDS:-600}" ;;
 esac
 export WL_VM_SECONDS
 

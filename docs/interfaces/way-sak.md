@@ -40,6 +40,12 @@ writer. The privileged helper serializes display transitions with a lock in
 `/run/way-prompt`. Its no-card path uses the active seat session as its return
 destination, including the greeter. It freezes the user's slice when the
 nominated desktop is active, and thaws and restores the prior session on exit.
+A single `awk` process selects the highest numeric logind kiosk session ID;
+the trusted switch path no longer starts the threaded `sort -V | tail` tools.
+`way-sak.service` allows 16 tasks and 32 MiB. The observed listener peak was
+6.2 MiB; 32 MiB leaves over 25 MiB for the helper and short-lived logind
+commands. The guest test stubs `busctl` to fail once and then succeed, and to
+fail on every attempt; the latter must deny the pending card.
 A stale card-session record is cleared and shown as a trusted error. The pending-card
 path keeps the original prompt's nomination, 600 ms delay, verb noun and
 explicit click rules. No requester-supplied session identifier or phrase is
@@ -75,9 +81,21 @@ regression separately shows an ordinary look-alike after the desktop returns. Th
 outside judge compares screenshot glyphs with the disposable phrase, checks
 restoration and requires four kernel attention records. It also tests stale
 card state and an inactive nominated desktop. No test secret is tracked.
+Same-width look-alike frames change the private phrase and one word of the
+trusted error line. Both substitutions are visible to their matching judges
+and must fail when checked against the genuine text.
 
 The image build includes `kernel/configs/way-sak.config` and refuses a reused
-kernel without built-in SAK or one with test-only uinput. The Secure Boot
+kernel without built-in SAK or one with test-only uinput. It extracts the
+embedded configuration from the **copied** `builder/kernel/bzImage` and
+compares it with the staged `kernel/config`; `CONFIG_IKCONFIG=y` is required
+so `scripts/extract-ikconfig` can read that packed configuration. A missing
+embedded configuration fails closed. `tests/way-sak/regressions.sh` runs
+`image-guard.sh` using a valid image kernel, a real no-SAK bzImage and a real
+uinput-enabled bzImage; set `WL_IMAGE_KERNEL_OUT`, `WL_NO_SAK_KERNEL_OUT` and
+`WL_UINPUT_KERNEL_OUT` to their build directories when their defaults are not
+present. The guard gives the bad kernels a misleading good `.config` and
+requires the copied-kernel check to refuse each. The Secure Boot
 kernel build includes the SAK fragment too. Both first-boot walks enter a disposable test
 phrase while keeping the two original yes/no questions unchanged. The image
 provisions the listener and kiosk before the first desktop login.

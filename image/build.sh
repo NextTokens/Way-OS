@@ -34,8 +34,14 @@ fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a test kernel' >&2; exit 1
 fi
+rm -rf "$PAYLOAD"
+mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
+cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
+cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
+cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
+cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
 packed_config=$TMPDIR/packed-kernel.config
-if ! "$WL_KERNEL_SRC/scripts/extract-ikconfig" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" > "$packed_config"; then
+if ! "$WL_KERNEL_SRC/scripts/extract-ikconfig" "$PAYLOAD/kernel/bzImage" > "$packed_config"; then
     echo 'way-image: cannot read packed kernel configuration' >&2; exit 1
 fi
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$packed_config"; then
@@ -47,11 +53,9 @@ fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$packed_config"; then
     echo 'way-image: refusing a packed test kernel' >&2; exit 1
 fi
-if ! cmp -s "$WL_KERNEL_OUT/.config" "$packed_config"; then
+if ! cmp -s "$PAYLOAD/kernel/config" "$packed_config"; then
     echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1
 fi
-rm -rf "$PAYLOAD"
-mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
 make -C services BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$WL_KERNEL_SRC"
 make -C services -f broker/Makefile OUT_ROOT="$OUT/ask" EXTRA_CFLAGS=-Werror
 make -C services/auditlog OUT="$OUT/auditlog" KERNEL_SRC="$WL_KERNEL_SRC"
@@ -102,10 +106,6 @@ cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
     services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"
-cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
-cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
-cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
-cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
 cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"
 cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads/way-ask/way-ask.service "$PAYLOAD/guest/"
 cp image/builder.sh "$PAYLOAD/test.sh"

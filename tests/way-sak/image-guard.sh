@@ -7,7 +7,7 @@ cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$WL/local/tmp/way-sak
 mkdir -p "$TMPDIR"
-good=${WL_IMAGE_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}
+good=${WL_IMAGE_KERNEL_OUT:-${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}}
 no_sak=${WL_NO_SAK_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 uinput=${WL_UINPUT_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
 extract=${WL_KERNEL_SRC:-$WL/linux}/scripts/extract-ikconfig
@@ -24,9 +24,11 @@ check_refusal() {
     source=$2
     expected=$3
     fixture=$scratch/$case_name
-    mkdir -p "$fixture/kernel/arch/x86/boot" "$fixture/scratch" "$fixture/out"
+    mkdir -p "$fixture/kernel/arch/x86/boot" "$fixture/kernel/include/config" "$fixture/scratch" "$fixture/out"
     cp "$good/.config" "$fixture/kernel/.config"
     ln -sfn "$source/arch/x86/boot/bzImage" "$fixture/kernel/arch/x86/boot/bzImage"
+    ln -sfn "$good/System.map" "$fixture/kernel/System.map"
+    ln -sfn "$good/include/config/kernel.release" "$fixture/kernel/include/config/kernel.release"
     if WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} WL_KERNEL_OUT="$fixture/kernel" \
        WL_IMAGE_SCRATCH="$fixture/scratch" WL_IMAGE_OUT="$fixture/out" \
        sh image/build.sh --stage-only > "$fixture/result.log" 2>&1; then

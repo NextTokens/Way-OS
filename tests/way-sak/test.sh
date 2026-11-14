@@ -43,6 +43,7 @@ sleep 5
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
 printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+sh /way/payload/session-control-retry.sh || fail 'session-control retry or session order'
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity
@@ -138,5 +139,28 @@ if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/outcome.log" || fail 'denial result'
 journalctl --sync
 [ "$(sequence)" -eq "$((before + 4))" ] || fail 'unexpected secure attention event count'
+cp /usr/lib/way-prompt/session-control /run/way-sak-control.real
+mkdir -p /run/way-sak-fail-bin
+cat > /run/way-sak-fail-bin/busctl <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> /run/way-sak-failed-activations
+exit 1
+STUB
+chmod 755 /run/way-sak-fail-bin/busctl
+cat > /usr/lib/way-prompt/session-control <<'WRAPPER'
+#!/bin/sh
+PATH=/run/way-sak-fail-bin:$PATH
+export PATH
+exec /run/way-sak-control.real "$@"
+WRAPPER
+chmod 755 /usr/lib/way-prompt/session-control
+export WAY_RUNTIME_DIR=/run/way-w1
+if /usr/lib/way-w1/way-agent-run way-sak-bus-failure /usr/lib/way-w1/wayagent-cli ask \
+    --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/bus-failure.log" 2>&1; then
+    fail 'failed logind activation approved card'
+fi
+grep -q 'outcome status=-11' "$WAY_RESULTS/bus-failure.log" || fail 'failed logind activation did not deny card'
+[ "$(wc -l < /run/way-sak-failed-activations)" -ge 3 ] || fail 'failed logind activation was not retried'
+grep -q 'prompt session failed to start' /run/way-prompt/presenter.log || fail 'presenter did not see activation failure'
 echo 'WAY-SAK STEP done'
-echo 'WAY-SAK PASS physical input, synthetic rejection and trusted screens'
+echo 'WAY-SAK PASS physical input, synthetic rejection, trusted screens and bus failure denial'

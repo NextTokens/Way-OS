@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 from phrase_image import assert_phrase, assert_text, text_score
 
 sys.dont_write_bytecode = True
@@ -83,6 +83,27 @@ assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
                        '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card'}
 phrase = (run / 'results/expected-phrase').read_text().strip()
 assert 8 <= len(phrase) <= 40
+
+
+def replace_line(image, region, original, substitute, size, threshold):
+    # Keep the real screen and change only its ink. A same-width counterfeit
+    # must be rejected even when it has the correct background and placement.
+    font = ImageFont.truetype('DejaVuSans.ttf', size)
+    assert len(original) == len(substitute)
+    assert abs(font.getlength(original) - font.getlength(substitute)) < 1
+    ink = image.crop(region).getchannel('R').point(lambda value: 255 if value > threshold else 0)
+    bounds = ink.getbbox()
+    assert bounds
+    copy = image.copy()
+    copy.paste(image.getpixel((20, 20)), region)
+    draw = ImageDraw.Draw(copy)
+    left, top = region[0] + bounds[0], region[1] + bounds[1]
+    glyph_bounds = draw.textbbox((0, 0), substitute, font=font)
+    draw.text((left - glyph_bounds[0], top - glyph_bounds[1]), substitute,
+              font=font, fill='white')
+    return copy
+
+
 try:
     assert_phrase(images['01-desktop'], phrase, card=False)
 except AssertionError:
@@ -95,12 +116,37 @@ for name in ('02-no-card', '04-stale', '06-inactive'):
     print(f'way-sak glyphs {name}: expected={expected:.3f} altered={altered:.3f} '
           f'margin={expected - altered:.3f}')
     assert ImageChops.difference(images['01-desktop'], images[name]).getbbox()
+first_m, first_o = phrase.index('M', 4), phrase.index('O', 4)
+wrong = list(phrase)
+wrong[first_m], wrong[first_o] = wrong[first_o], wrong[first_m]
+wrong = ''.join(wrong)
+lookalike = replace_line(images['02-no-card'], (180, 375, 1100, 430),
+                         'Your private phrase: ' + phrase,
+                         'Your private phrase: ' + wrong, 30, 180)
+lookalike.save(run / 'screenshots/09-lookalike-phrase.png')
+assert_phrase(lookalike, wrong, card=False)
+try:
+    assert_phrase(lookalike, phrase, card=False)
+except AssertionError:
+    print('way-sak glyphs 09-lookalike-phrase: same-width wrong phrase rejected')
+else:
+    raise AssertionError('same-width look-alike passed the private phrase judge')
 expected, altered = assert_phrase(images['08-real-card'], phrase, card=True)
 print(f'way-sak glyphs 08-real-card: expected={expected:.3f} altered={altered:.3f} '
       f'margin={expected - altered:.3f}')
 error = 'Consent card unavailable. Do not approve.'
 region = (100, 440, 1180, 495)
 error_score = assert_text(images['04-stale'], error, region, 30, 180, .94)
+wrong_error = error.replace('approve.', 'improve.')
+lookalike_error = replace_line(images['04-stale'], region, error, wrong_error, 30, 180)
+lookalike_error.save(run / 'screenshots/10-error-word.png')
+assert_text(lookalike_error, wrong_error, region, 30, 180, .94)
+try:
+    assert_text(lookalike_error, error, region, 30, 180, .94)
+except AssertionError:
+    print('way-sak glyphs 10-error-word: same-width changed word rejected')
+else:
+    raise AssertionError('same-width changed error word passed the text judge')
 normal_score = text_score(images['02-no-card'], error, region, 30, 180)
 assert normal_score < .94, f'normal no-card line matched trusted error: {normal_score:.3f}'
 print(f'way-sak error line: stale={error_score:.3f} normal={normal_score:.3f}')

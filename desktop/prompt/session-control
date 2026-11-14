@@ -17,8 +17,19 @@ activate() {
 }
 prompt_session() {
     # logind session ids increase; choose the newest matching kiosk session.
-    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1 }' |
-        LC_ALL=C sort -V | tail -n 1
+    loginctl list-sessions --no-legend | awk '
+        $2 == 61200 && $4 == "seat0" {
+            number = $1
+            sub(/^[^0-9]*/, "", number)
+            if (number !~ /^[0-9]+$/) next
+            if (!found || number + 0 > newest + 0) {
+                newest = number
+                session = $1
+                found = 1
+            }
+        }
+        END { if (found) print session }
+    '
 }
 seat_active_session() {
     loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1 }' |

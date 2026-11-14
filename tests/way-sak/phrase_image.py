@@ -29,8 +29,11 @@ def text_score(image: Image.Image, text: str, region: tuple[int, int, int, int],
 def assert_text(image: Image.Image, text: str, region: tuple[int, int, int, int],
                 size: int, threshold: int, minimum: float) -> float:
     actual = text_score(image, text, region, size, threshold)
-    if actual < minimum:
-        raise AssertionError(f'trusted screenshot does not show {text!r}: glyph score={actual:.3f}')
+    glyph = min(score for char, score in zip(text, _line_glyph_scores(image, text, region, size, threshold))
+                if not char.isspace())
+    if actual < minimum or glyph < .90:
+        raise AssertionError(f'trusted screenshot does not show {text!r}: '
+                             f'line score={actual:.3f}, glyph score={glyph:.3f}')
     return actual
 
 
@@ -38,25 +41,20 @@ def _count(ink: Image.Image) -> int:
     return ink.histogram()[255]
 
 
-def _glyph_scores(image: Image.Image, phrase: str, *, card: bool) -> list[float]:
-    # GTK uses DejaVu Sans at 30 px on the SAK screen and 21 px on the card.
-    # These regions exclude every other white label.
-    region = (280, 45, 1000, 86) if card else (180, 375, 1100, 430)
-    threshold = 130 if card else 180
+def _line_glyph_scores(image: Image.Image, line: str, region: tuple[int, int, int, int],
+                       size: int, threshold: int) -> list[float]:
     ink = image.crop(region).convert('RGB').getchannel('R').point(
         lambda value: 255 if value > threshold else 0)
     bounds = ink.getbbox()
     if not bounds:
-        return [0.0] * len(phrase)
+        return [0.0] * len(line)
     ink = ink.crop(bounds)
-    font = ImageFont.truetype('DejaVuSans.ttf', 21 if card else 30)
-    prefix = 'Your private phrase: '
-    line = prefix + phrase
+    font = ImageFont.truetype('DejaVuSans.ttf', size)
     rendered = Image.new('L', (1500, 100))
     ImageDraw.Draw(rendered).text((0, 0), line, font=font, fill=255)
     rendered = rendered.crop(rendered.getbbox())
     if abs(rendered.width - ink.width) > 3 or abs(rendered.height - ink.height) > 1:
-        return [0.0] * len(phrase)
+        return [0.0] * len(line)
     # Pango and Pillow differ by a few pixels in accumulated advances. Compare
     # each glyph locally, allowing four pixels of horizontal placement and one
     # pixel of antialiasing tolerance.
@@ -64,9 +62,9 @@ def _glyph_scores(image: Image.Image, phrase: str, *, card: bool) -> list[float]
         lambda value: 255 if value > 110 else 0)
     scale = ink.width / font.getlength(line)
     scores = []
-    for index in range(len(phrase)):
-        left = round(font.getlength(prefix + phrase[:index]) * scale) - 1
-        right = round(font.getlength(prefix + phrase[:index + 1]) * scale) + 1
+    for index in range(len(line)):
+        left = round(font.getlength(line[:index]) * scale) - 1
+        right = round(font.getlength(line[:index + 1]) * scale) + 1
         best = 0.0
         for offset in range(-4, 5):
             start = max(0, left, -offset)
@@ -82,6 +80,16 @@ def _glyph_scores(image: Image.Image, phrase: str, *, card: bool) -> list[float]
             best = max(best, (recall + precision) / 2)
         scores.append(best)
     return scores
+
+
+def _glyph_scores(image: Image.Image, phrase: str, *, card: bool) -> list[float]:
+    # GTK uses DejaVu Sans at 30 px on the SAK screen and 21 px on the card.
+    # These regions exclude every other white label.
+    region = (280, 45, 1000, 86) if card else (180, 375, 1100, 430)
+    threshold = 130 if card else 180
+    prefix = 'Your private phrase: '
+    return _line_glyph_scores(image, prefix + phrase, region, 21 if card else 30,
+                              threshold)[len(prefix):]
 
 
 def assert_phrase(image: Image.Image, phrase: str, *, card: bool) -> tuple[float, float]:

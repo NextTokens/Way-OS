@@ -11,7 +11,9 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/run/way-prompt
-MemoryMax=96M
-TasksMax=64
+# The observed listener peak was 6.2 MiB. Allow 32 MiB for the helper and
+# short-lived logind commands; awk replaces the threaded sort/tail pipeline.
+MemoryMax=32M
+TasksMax=16
 [Install]
 WantedBy=multi-user.target

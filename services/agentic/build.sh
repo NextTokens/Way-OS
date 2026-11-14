@@ -3,11 +3,11 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-agentic
+export TMPDIR=${WL_AGENTIC_SCRATCH:-$WL/local/tmp/way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
 mode=${1:-plain}
-out=$WL/local/build/way-agentic/$mode
+out=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/$mode}
 mkdir -p "$out/obj" "$out/bin" "$out/include/linux"
 exec 9>"$out/build.lock"
 flock 9

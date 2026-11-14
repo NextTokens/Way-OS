@@ -1,0 +1,107 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build the services and their tests, then run every test, as an ordinary
+# user and inside this repository only.
+#
+#   sh tests/way-services/run.sh            both builds: plain, then sanitizers
+#   sh tests/way-services/run.sh plain      one of them
+#   sh tests/way-services/run.sh san s05    one build, chosen scenarios
+#
+# Build output goes to local/build/way-services/<build>, everything the tests
+# create to local/tmp/way-services/run-<pid>, which is removed when every test
+# passed and kept when one failed.  The processes the tests start talk over
+# sockets in that directory and are stopped by their ids.  Nothing is
+# installed, nothing needs root, and no service of the machine is touched:
+# service.restart is given an executor that only writes down what it was
+# asked.
+
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+work="$root/local/tmp/way-services/run-$$"
+
+builds=
+only=
+for arg in "$@"; do
+    case $arg in
+        plain|san) builds="$builds $arg" ;;
+        s[0-9][0-9]) only="$only $arg" ;;
+        *) echo "usage: sh run.sh [plain] [san] [sNN...]" >&2; exit 2 ;;
+    esac
+done
+[ -n "$builds" ] || builds="plain san"
+
+if [ $((${#work} + 24)) -gt 100 ]; then
+    echo "run.sh: $work is too long a path for a socket name" >&2
+    exit 2
+fi
+mkdir -p "$work"
+status=0
+
+build() { # build DIR SAN LOG
+    if ! make -C "$1" ${2:+SAN=1} EXTRA_CFLAGS=-Werror > "$3" 2>&1; then
+        cat "$3"
+        return 1
+    fi
+    if grep -q 'warning:' "$3"; then
+        cat "$3"
+        echo "run.sh: the build has warnings"
+        return 1
+    fi
+}
+
+unit() { # unit NAME [ENV=VALUE...]
+    _name=$1
+    shift
+    if env "$@" "$out/tests/$_name" > "$work/$variant/$_name.out" 2>&1; then
+        sed 's/^/  /' "$work/$variant/$_name.out" | tail -1
+    else
+        sed 's/^/  /' "$work/$variant/$_name.out"
+        echo "  FAIL $_name (exit status non-zero)"
+        status=1
+    fi
+}
+
+for variant in $builds; do
+    san=
+    [ "$variant" = san ] && san=1
+    out="$root/local/build/way-services/$variant"
+    mkdir -p "$work/$variant/ipc"
+    echo "== $variant build"
+    if ! build "$root/services" "$san" "$work/$variant/build-services.log" ||
+       ! build "$here" "$san" "$work/$variant/build-tests.log"; then
+        echo "  FAIL the $variant build"
+        status=1
+        continue
+    fi
+    echo "  built without warnings (-Wall -Wextra -Werror)"
+
+    # A sanitizer report ends the process with status 97, wherever it is.
+    ASAN_OPTIONS=detect_leaks=1:exitcode=97
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=97
+    export ASAN_OPTIONS UBSAN_OPTIONS
+
+    if [ -z "$only" ]; then
+        echo "== $variant unit tests"
+        unit t_fsm
+        unit t_card
+        unit t_audit_policy
+        unit t_prompt
+        unit t_plane
+        unit t_ipc "WAY_RUNTIME_DIR=$work/$variant/ipc"
+        unit t_rights WAY_STUB_RIGHTS=agent,fs,bogus
+    fi
+
+    echo "== $variant scenarios"
+    # shellcheck disable=SC2086
+    sh "$here/scenarios.sh" "$out/bin" "$out/tests" "$work/$variant" $only || status=1
+done
+
+if [ "$status" = 0 ]; then
+    rm -rf "$work"
+    echo "PASS way-services"
+else
+    echo "FAIL way-services (kept: $work)"
+fi
+exit "$status"

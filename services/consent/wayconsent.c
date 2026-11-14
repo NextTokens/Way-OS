@@ -186,14 +186,16 @@ static prompt_step_t answer(prompt_card_t *card, const char *text)
                card->offer.task_id, card->offer.corr, card->sent_result);
     } else if (strcmp(text, "approve") == 0 || strncmp(text, "approve ", 8) == 0) {
         const char *typed = text[7] ? text + 8 : "";
+        /* how long the card had been up when this answer came */
+        unsigned long long age = way_clock_ms() + CONSENT_ARM_MS - card->armed_at_ms;
         card->sent_result = 1; /* nothing sent yet */
         step = prompt_approve(card, &plane, typed, &status);
         if (card->sent_result != 1)
-            printf("[wayconsent] approve task=%u corr=%u result=%d\n",
-                   card->offer.task_id, card->offer.corr, card->sent_result);
+            printf("[wayconsent] approve task=%u corr=%u result=%d age_ms=%llu\n",
+                   card->offer.task_id, card->offer.corr, card->sent_result, age);
         else
-            printf("[wayconsent] approve not sent task=%u corr=%u\n",
-                   card->offer.task_id, card->offer.corr);
+            printf("[wayconsent] approve not sent task=%u corr=%u age_ms=%llu\n",
+                   card->offer.task_id, card->offer.corr, age);
     } else {
         status = "Not an answer. Enter denies; \"approve\" approves.";
         step = PROMPT_KEEP;

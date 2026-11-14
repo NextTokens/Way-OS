@@ -40,14 +40,15 @@ static void on_signal(int sig)
 }
 
 /* One consent-plane request with a process attached.  The plane's status, or
- * a negative errno when it could not be asked. */
-static int32_t plane_call(const void *req, uint32_t len, int attach)
+ * a negative errno when it could not be asked.  `patience` is how many times
+ * to look for a plane that is still starting. */
+static int32_t plane_call(const void *req, uint32_t len, int attach,
+                          int patience)
 {
     uint8_t reply[16];
     int32_t status;
     int64_t n = 0;
-    /* the plane may still be starting */
-    for (int tries = 0; tries < 50; tries++) {
+    for (int tries = 0; tries < patience; tries++) {
         n = way_call(AGENTD_ENDPOINT, req, len, reply, sizeof reply, attach);
         if (n != -ENOENT)
             break;
@@ -72,7 +73,7 @@ static int32_t announce(uint32_t active, uint32_t uid, uint64_t serial,
     body.serial = serial;
     memcpy(req, &type, 4);
     memcpy(req + 4, &body, sizeof body);
-    return plane_call(req, sizeof req, active ? self_fd : -1);
+    return plane_call(req, sizeof req, active ? self_fd : -1, active ? 50 : 1);
 }
 
 static int32_t nominate(uint32_t pid, int pidfd)
@@ -81,7 +82,7 @@ static int32_t nominate(uint32_t pid, int pidfd)
         int32_t  type;
         uint32_t nominee_pid;
     } req = { AGENTD_CONSENT_NOMINATE, pid };
-    return plane_call(&req, sizeof req, pidfd);
+    return plane_call(&req, sizeof req, pidfd, 1);
 }
 
 int main(int argc, char **argv)

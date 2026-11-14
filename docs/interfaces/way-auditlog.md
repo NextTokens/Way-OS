@@ -146,9 +146,10 @@ PCR. Linking the journal digest additionally binds previous checkpoints, gap
 metadata and recovery descriptors, rather than binding only kernel records.
 
 Once per second, and on SIGTERM/SIGINT, the collector drains the ring and samples
-STATUS, PCR_Read, STATUS. It writes a checkpoint only when the status is unchanged,
-the saved head matches, and any successful PCR read agrees with the expected
-value. A racing worker extension is retried. Stop waits for pending extensions
+STATUS, PCR_Read, STATUS. It writes a checkpoint when the status is unchanged
+and the saved head matches. A PCR mismatch is retained in an unquoted checkpoint
+and receives a weak verdict. A racing worker extension is retried with bounded
+backoff. TPM or quote failures also leave an unquoted checkpoint. Stop waits for pending extensions
 and reports failure if it cannot obtain a settled checkpoint; systemd imposes a
 15-second stop limit. A checkpoint records TPM absence/read errors explicitly.
 
@@ -181,7 +182,7 @@ presence. A collector gap or kernel drop cannot produce a clean verdict.
 
 | Exit | Meaning |
 |---|---|
-| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. |
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. `--require-quoted` additionally requires every boot to have the quoted verdict. |
 | 1 | Corruption, mismatch, unusable input/device, stale live snapshot, or another check could not be completed. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks or pending coverage. Inspect per-boot results. |
 
@@ -202,18 +203,35 @@ the checkpoint and all earlier journal frames. The verifier checks the signature
 selection and TPM PCR digest. The audit PCR value must equal the replayed audit chain. When
 UEFI Secure Boot is enabled, PCRs 0, 2, 4, 7, 8, 9, 11 and 12 are also selected; their quoted
 values are archived, although this verifier does not independently replay the firmware event
-log. PCR 13 remains the audit register and is never used for boot-chain measurements.
+log. For `anchored=quoted`, a Secure Boot quote requires `--boot-pcr-sha256 HEX` matching an
+independently enrolled SHA-256 of those eight PCR values concatenated in index order. The
+enrollment must come from a separately trusted boot measurement. The verifier prints
+`boot_pcr_sha256` for comparison; copying it from an untrusted archive is not enrollment.
+Live verification also checks the Secure Boot variable. PCR 13 remains the audit register.
 
 `--live` checks that the current boot's journal key is the current TPM's endorsement primary key. Earlier boots receive `anchored=quoted` only if their key matches that live key or an external pin. Offline
 verification can authenticate it against an independently retained SHA-256 public-modulus pin
 with `--ak-sha256 HEX`. Without either check the signature is still verified, but no boot is
 called `anchored=quoted`: a replaced journal and replaced key otherwise authenticate each
 other. A fully covered boot needs all checkpoints quoted, no gaps or breaks, a covered final
-head and an orderly stop, or a matching live head for the active boot. Old journals retain
-their weaker verdicts. The key's modulus hash is printed for pinning.
+head and an orderly stop, or a matching live head for the active boot. Quote `resetCount`
+must stay constant within a boot and increase across boots using the same key; firmware
+version must stay constant within a boot. Old journals retain their weaker verdicts.
+`--require-quoted` exits 1 if any boot lacks the quoted verdict, including stripped quote
+frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is repeated
+on each collector start and can be slow on a hardware TPM.
 
 ## Limits that remain
 
+- A TPM quote proves that the holder of the attestation key signed the selected PCR values,
+  nonce and clock information. It does not prove that the Way kernel produced PCR 13's
+  contents. Root can edit an archive between boots, boot a permissive environment, replay
+  the forged PCR 13 extends and request fresh quotes using the rewritten journal nonces.
+  `resetCount` detects simple reuse of an earlier boot's quote but cannot stop new quotes
+  after another reboot. A trusted boot-chain PCR pin limits this attack to boots with the
+  enrolled measurements; unmeasured rootfs changes or an alternate boot with the same
+  measurements remain outside this proof. Cross-boot replay from a permissive guest remains
+  an open adversarial test case.
 - The endorsement primary key is stable only while the TPM endorsement seed is stable. A
   physical TPM binds that seed to its chip; enrollment with a verified EK certificate and
   credential activation, or an independently retained key pin, is still needed to bind it to

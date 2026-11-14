@@ -62,6 +62,15 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
         fi
         echo "WAY-AUDITQUOTE PASS $mode refused"
     done
+    python3 /way/payload/tamper.py strip-quotes "$log" "$WAY_RESULTS/stripped.wal"
+    "$verify" verify "$WAY_RESULTS/stripped.wal" --live > "$WAY_RESULTS/stripped-live.log" || fail 'stripped quote legacy live verdict'
+    rc=0
+    "$verify" verify "$WAY_RESULTS/stripped.wal" --live --require-quoted > "$WAY_RESULTS/stripped-strict.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'stripped quotes accepted by strict policy'
+    rc=0
+    "$verify" verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin accepted'
+    /usr/lib/way-auditlog/tpm-fault shutdown || fail 'TPM clean shutdown'
     touch /var/lib/way-auditquote/first-boot-done
     cat "$WAY_RESULTS/quoted.log"
     echo 'WAY-AUDITQUOTE PASS first boot quotes and tamper refusals'
@@ -74,6 +83,42 @@ else
     pin=$(sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' "$WAY_RESULTS/two-boots.log")
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/two-boots-pinned.log" || fail 'two boot offline pin'
     [ "$(grep -c 'anchored=quoted' "$WAY_RESULTS/two-boots-pinned.log")" -eq 2 ] || fail 'both boots pinned'
+    first_reset=$(sed -n '1s/.*reset_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/two-boots.log")
+    second_reset=$(sed -n '2s/.*reset_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/two-boots.log")
+    [ "$second_reset" -gt "$first_reset" ] || fail 'resetCount did not increase'
     cat "$WAY_RESULTS/two-boots.log"
     echo 'WAY-AUDITQUOTE PASS persistent TPM key and two quoted boots'
+    fault=/usr/lib/way-auditlog/tpm-fault
+    "$fault" change-eps || fail 'TPM endorsement seed change'
+    systemctl start way-auditlog
+    "$probe" emit changed-key
+    sleep 2
+    systemctl stop way-auditlog
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/key-change.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'midboot key change lacked weak verdict'
+    sed -n '2p' "$WAY_RESULTS/key-change.log" | grep -q 'shutdown=true' || fail 'midboot key change lost shutdown'
+    grep -q 'anchored=recorded-unquoted' "$WAY_RESULTS/key-change.log" || fail 'midboot key change was promoted'
+    "$fault" disable-endorsement || fail 'disable endorsement hierarchy'
+    systemctl start way-auditlog
+    "$probe" emit createprimary-refused
+    sleep 2
+    systemctl stop way-auditlog
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/createprimary-refused.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'CreatePrimary refusal lacked weak verdict'
+    sed -n '2p' "$WAY_RESULTS/createprimary-refused.log" | grep -q 'shutdown=true' || fail 'CreatePrimary refusal lost shutdown'
+    "$fault" extend13 || fail 'out-of-band PCR13 extension'
+    systemctl start way-auditlog
+    sleep 2
+    systemctl stop way-auditlog
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/pcr-mismatch.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'PCR13 mismatch lacked weak verdict'
+    grep -Eq 'pcr_mismatch=true|breaks=[1-9]' "$WAY_RESULTS/pcr-mismatch.log" || fail 'PCR13 divergence was not recorded'
+    sed -n '2p' "$WAY_RESULTS/pcr-mismatch.log" | grep -q 'shutdown=true' || fail 'PCR13 mismatch lost shutdown'
+    rc=0
+    "$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/fault-strict.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'faulty boot accepted as fully quoted'
+    echo 'WAY-AUDITQUOTE PASS key change, CreatePrimary refusal, PCR13 mismatch and shutdown records'
 fi

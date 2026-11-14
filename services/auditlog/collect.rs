@@ -90,9 +90,7 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
     }
     // A worker can extend between status and read but before publishing its
     // ANCHOR. Retry that race; never bless a register mismatch as a checkpoint.
-    if rc == 0 && value != st.0[160..192] {
-        return Ok(false);
-    }
+    let pcr_mismatch = rc == 0 && value != st.0[160..192];
     if shutdown && u32at(&st.0, 12) == 2 && b.pending > b.anchored {
         return Ok(false);
     }
@@ -101,70 +99,118 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
     data.extend_from_slice(&value);
     data.extend_from_slice(&rc.to_le_bytes());
     data.extend_from_slice(&(shutdown as u32).to_le_bytes());
-    if rc == 0 && u32at(&st.0, 12) == 2 {
-        let mut pubkey = [0u8; 256];
-        check(unsafe { al_ak_public(pubkey.as_mut_ptr()) })?;
-        let new_key = h.last().and_then(|b| b.ak).is_none();
-        if let Some(saved) = h.last().and_then(|b| b.ak) {
-            if saved != pubkey {
-                return Err("TPM attestation key changed from journal key".into());
-            }
-        }
-        let mut mask = 1u32 << audit_pcr;
-        let secure = check(unsafe { al_secure_boot() })?;
-        if secure == 1 {
-            for i in [0, 2, 4, 7, 8, 9, 11, 12] { mask |= 1 << i; }
-        }
-        let mut values = Vec::with_capacity(4 + mask.count_ones() as usize * 32);
-        values.extend_from_slice(&mask.to_le_bytes());
-        for i in 0..24 {
-            if mask & (1 << i) != 0 {
-                let (read_rc, pcr_value) = pcr(i);
-                check(read_rc)?;
-                values.extend_from_slice(&pcr_value);
-            }
-        }
-        let audit_off = 4 + (mask & ((1u32 << audit_pcr) - 1)).count_ones() as usize * 32;
-        if values[audit_off..audit_off + 32] != st.0[160..192] {
-            return Ok(false);
-        }
-        let mut index = j.frames + 1;
-        let mut tip = j.next_tip(CHECKPOINT, &data)?;
-        if new_key {
-            tip = frame_tip(KEY, index, &tip, &pubkey)?;
-            index += 1;
-        }
-        let tip = frame_tip(PCRS, index, &tip, &values)?;
-        let nonce = hash(b"WAYQUOTE01", &tip);
-        let mut attest = [0u8; 160];
-        let mut len = 0u16;
-        let mut sig = [0u8; 256];
-        check(unsafe { al_quote(nonce.as_ptr(), mask, attest.as_mut_ptr(), &mut len, sig.as_mut_ptr()) })?;
-        if len as usize > attest.len() || Status::get(dev)? != st {
-            return Ok(false);
-        }
-        let mut off = 4;
-        for i in 0..24 {
-            if mask & (1 << i) != 0 {
-                let (read_rc, pcr_value) = pcr(i);
-                check(read_rc)?;
-                if values[off..off + 32] != pcr_value {
-                    return Ok(false);
+    if rc == 0 && !pcr_mismatch && !b.pcr_mismatch && u32at(&st.0, 12) == 2 {
+        let quote_once = || -> Result<Option<(bool, [u8; 256], Vec<u8>, Vec<u8>)>> {
+            let mut pubkey = [0u8; 256];
+            check(unsafe { al_ak_public(pubkey.as_mut_ptr()) })?;
+            let new_key = h.last().and_then(|b| b.ak).is_none();
+            if let Some(saved) = h.last().and_then(|b| b.ak) {
+                if saved != pubkey {
+                    return Err("TPM attestation key changed from journal key".into());
                 }
-                off += 32;
+            }
+            let mut mask = 1u32 << audit_pcr;
+            let secure = check(unsafe { al_secure_boot() })?;
+            if secure == 1 {
+                if audit_pcr != 13 { return Err("Secure Boot audit PCR must be 13".into()); }
+                for i in [0, 2, 4, 7, 8, 9, 11, 12] { mask |= 1 << i; }
+            }
+            if h.last().and_then(|b| b.quote_mask).is_some_and(|old| old != mask) {
+                return Err("quote PCR selection changed within boot".into());
+            }
+            let mut values = Vec::with_capacity(4 + mask.count_ones() as usize * 32);
+            values.extend_from_slice(&mask.to_le_bytes());
+            for i in 0..24 {
+                if mask & (1 << i) != 0 {
+                    let (read_rc, pcr_value) = pcr(i);
+                    check(read_rc)?;
+                    values.extend_from_slice(&pcr_value);
+                }
+            }
+            let audit_off = 4 + (mask & ((1u32 << audit_pcr) - 1)).count_ones() as usize * 32;
+            if values[audit_off..audit_off + 32] != st.0[160..192] {
+                return Ok(None);
+            }
+            let mut index = j.frames + 1;
+            let mut tip = j.next_tip(CHECKPOINT, &data)?;
+            if new_key {
+                tip = frame_tip(KEY, index, &tip, &pubkey)?;
+                index += 1;
+            }
+            let tip = frame_tip(PCRS, index, &tip, &values)?;
+            let nonce = hash(b"WAYQUOTE01", &tip);
+            let mut attest = [0u8; 160];
+            let mut len = 0u16;
+            let mut sig = [0u8; 256];
+            check(unsafe { al_quote(nonce.as_ptr(), mask, attest.as_mut_ptr(), &mut len, sig.as_mut_ptr()) })?;
+            if len as usize > attest.len() || Status::get(dev)? != st {
+                return Ok(None);
+            }
+            let mut off = 4;
+            for i in 0..24 {
+                if mask & (1 << i) != 0 {
+                    let (read_rc, pcr_value) = pcr(i);
+                    check(read_rc)?;
+                    if values[off..off + 32] != pcr_value {
+                        return Ok(None);
+                    }
+                    off += 32;
+                }
+            }
+            check(unsafe { al_verify_quote(pubkey.as_ptr(), attest.as_ptr(), len, sig.as_ptr(),
+                nonce.as_ptr(), mask, values[4..].as_ptr(), mask.count_ones()) })?;
+            let (reset, firmware) = quote_clock(&attest[..len as usize])?;
+            if h.last().and_then(|b| b.reset_count).is_some_and(|old| old != reset) ||
+               h.last().and_then(|b| b.firmware_version).is_some_and(|old| old != firmware) {
+                return Err("quote TPM clock changed within boot".into());
+            }
+            if h.last().and_then(|b| b.reset_count).is_none() && h.boots[..h.boots.len()-1]
+                .iter().rev().filter(|old| old.ak == Some(pubkey))
+                .find_map(|old| old.reset_count).is_some_and(|old| reset <= old) {
+                return Err("quote reset count did not advance across boots".into());
+            }
+            let mut quote = mask.to_le_bytes().to_vec();
+            quote.extend_from_slice(&len.to_le_bytes());
+            quote.extend_from_slice(&attest[..len as usize]);
+            quote.extend_from_slice(&sig);
+            Ok(Some((new_key, pubkey, values, quote)))
+        };
+        let mut quoted = Ok(None);
+        for attempt in 0..3 {
+            quoted = quote_once();
+            let transient = match &quoted {
+                Ok(None) => true,
+                Err(e) => e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.raw_os_error() == Some(11)),
+                _ => false,
+            };
+            if !transient || attempt == 2 { break; }
+            sleep(Duration::from_millis(20 << attempt));
+        }
+        match quoted {
+            Ok(Some((new_key, pubkey, values, quote))) => {
+                put(j, h, CHECKPOINT, &data)?;
+                if new_key { put(j, h, KEY, &pubkey)?; }
+                put(j, h, PCRS, &values)?;
+                put(j, h, QUOTE, &quote)?;
+            }
+            other => {
+                if let Err(e) = other {
+                    eprintln!("way-auditlog: quote unavailable; saving unquoted checkpoint: {e}");
+                } else {
+                    eprintln!("way-auditlog: quote snapshot did not settle; saving unquoted checkpoint");
+                }
+                let (fallback_rc, fallback_value) = pcr(audit_pcr);
+                if Status::get(dev)? != st { return Ok(false); }
+                data[192..224].copy_from_slice(&fallback_value);
+                data[224..228].copy_from_slice(&fallback_rc.to_le_bytes());
+                put(j, h, CHECKPOINT, &data)?;
             }
         }
-        check(unsafe { al_verify_quote(pubkey.as_ptr(), attest.as_ptr(), len, sig.as_ptr(),
-            nonce.as_ptr(), mask, values[4..].as_ptr(), mask.count_ones()) })?;
-        put(j, h, CHECKPOINT, &data)?;
-        if new_key { put(j, h, KEY, &pubkey)?; }
-        put(j, h, PCRS, &values)?;
-        let mut quote = mask.to_le_bytes().to_vec();
-        quote.extend_from_slice(&len.to_le_bytes());
-        quote.extend_from_slice(&attest[..len as usize]);
-        quote.extend_from_slice(&sig);
-        put(j, h, QUOTE, &quote)?;
     } else {
+        if pcr_mismatch {
+            eprintln!("way-auditlog: audit PCR disagrees with kernel chain; saving unquoted checkpoint");
+        }
         put(j, h, CHECKPOINT, &data)?;
     }
     Ok(true)
@@ -174,21 +220,24 @@ pub fn run(path: &str) -> Result<()> {
     check(unsafe { al_signals() })?;
     let dev = File::open("/dev/way")?;
     let (mut j, mut h) = resume(path)?;
-    let mut last = Instant::now() - Duration::from_secs(2);
+    let mut last_attempt = Instant::now() - Duration::from_secs(2);
     eprintln!("way-auditlog: collecting with rights=0x80");
     while unsafe { al_stopped() } == 0 {
         drain(&dev, &mut j, &mut h)?;
-        if last.elapsed() >= Duration::from_secs(1) && checkpoint(&dev, &mut j, &mut h, false)? {
-            last = Instant::now();
+        if last_attempt.elapsed() >= Duration::from_secs(1) {
+            last_attempt = Instant::now();
+            checkpoint(&dev, &mut j, &mut h, false)?;
         }
         sleep(Duration::from_millis(10));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut backoff = Duration::from_millis(20);
     while !checkpoint(&dev, &mut j, &mut h, true)? {
         if Instant::now() >= deadline {
             return Err("shutdown checkpoint did not settle within 5 seconds".into());
         }
-        sleep(Duration::from_millis(20));
+        sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_millis(500));
     }
     eprintln!("way-auditlog: shutdown checkpoint durable");
     Ok(())

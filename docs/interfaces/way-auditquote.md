@@ -17,22 +17,28 @@ Credential activation is not implemented here. A release also needs a key rotati
 For each quote, the collector samples the selected SHA-256 PCRs, computes the pending PCRS
 frame digest, and uses SHA-256(`WAYQUOTE01` || that digest) as the quote nonce. It asks the TPM
 for the quote, rereads the selected PCRs and kernel status, then writes CHECKPOINT, PCRS and
-QUOTE frames only if they stayed stable. The verifier checks RSASSA signature, attestation structure,
-nonce, selected-PCR digest and replayed audit PCR. Replayed quote frames, different keys and
-consistent edits to archived PCR observations are refused. Secure Boot selects boot-chain
-PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. An EFI boot whose Secure Boot
-variable cannot be read fails closed instead of silently omitting those PCRs. The firmware
-event log remains a separate verification input.
+QUOTE frames only if they stayed stable. Failures or a PCR mismatch leave durable unquoted
+checkpoints and a weaker verdict. The verifier checks RSASSA signature, attestation structure,
+nonce, selected-PCR digest and replayed audit PCR. Quote `resetCount` is stable within a boot
+and increases between boots with the same key. Secure Boot selects boot-chain
+PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. A quoted Secure Boot verdict
+requires an independently enrolled `--boot-pcr-sha256` pin of those values in index order.
+The firmware event log remains a separate verification input. A quote does not prove that
+PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-auditlog.md`.
+`--require-quoted` rejects archives whose KEY, PCRS or QUOTE coverage has been removed.
 
 `tests/way-auditquote/run.sh` boots the same private guest disk twice. Its TPM emulator state
 is persisted on that disk, unlike `tests/way-auditlog/run.sh`, which starts a fresh emulator
 per boot. A fresh emulator means a fresh TPM identity and cannot validate the earlier boot's
 key. No host TPM is used. The guest test checks both boots as quoted and exercises journal
 rewrite, key substitution, quote replay and nonce alteration. Its mutations are made outside
-the collector, and the shipped verifier must reject each one.
+the collector, and the shipped verifier must reject each one. The second boot also changes the
+TPM endorsement seed, disables endorsement CreatePrimary, and extends PCR 13 outside the kernel;
+each leaves unquoted checkpoints and a shutdown record. The test issues TPM2_Shutdown(CLEAR)
+before preserving the first disk so the emulated TPM reset count advances on the next boot.
 
 The service builds without source downloads. It links the distribution's static OpenSSL,
-zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`. If the last library is
-absent, download and unpack the distribution `libjitterentropy3-dev` package there; do not
-install it on the host. Run the test with `WL_KERNEL_SRC` set to the unit worktree and
+zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes
+`libjitterentropy3-dev`. RSA-2048 CreatePrimary on each collector start has hardware TPM
+latency cost. Run the test with `WL_KERNEL_SRC` set to the unit worktree and
 `WL_KERNEL_OUT` set to its guest kernel build.

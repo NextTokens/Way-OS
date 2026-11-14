@@ -80,7 +80,7 @@ fn pcr(index: u32) -> (i32, [u8; 32]) {
     (rc, value)
 }
 fn parse_digest(s: &str) -> Result<[u8; 32]> {
-    if s.len() != 64 { return Err("AK SHA-256 pin must have 64 hex digits".into()); }
+    if s.len() != 64 { return Err("SHA-256 pin must have 64 hex digits".into()); }
     let mut out = [0; 32];
     for (i, v) in out.iter_mut().enumerate() {
         *v = u8::from_str_radix(std::str::from_utf8(&s.as_bytes()[i * 2..i * 2 + 2])?, 16)?;
@@ -92,13 +92,16 @@ fn main() {
     let rc = match args.get(1).map(String::as_str) {
         Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
         Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
-        Some("verify") if args.len() >= 3 && args.len() <= 6 => {
+        Some("verify") if args.len() >= 3 && args.len() <= 9 => {
             let mut live = false;
             let mut pin = None;
+            let mut boot_pin = None;
+            let mut require_quoted = false;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--live" if !live => live = true,
+                    "--require-quoted" if !require_quoted => require_quoted = true,
                     "--ak-sha256" if pin.is_none() && i + 1 < args.len() => {
                         i += 1;
                         match parse_digest(&args[i]) {
@@ -106,14 +109,21 @@ fn main() {
                             Err(_) => { pin = None; break; }
                         }
                     }
+                    "--boot-pcr-sha256" if boot_pin.is_none() && i + 1 < args.len() => {
+                        i += 1;
+                        match parse_digest(&args[i]) {
+                            Ok(v) => boot_pin = Some(v),
+                            Err(_) => { boot_pin = None; break; }
+                        }
+                    }
                     _ => { pin = None; break; }
                 }
                 i += 1;
             }
-            if i == args.len() { verify::run(&args[2], live, pin) }
+            if i == args.len() { verify::run(&args[2], live, pin, boot_pin, require_quoted) }
             else { Err("invalid verify option".into()) }
         }
-        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live] [--ak-sha256 HEX]".into()),
+        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-pcr-sha256 HEX] [--require-quoted]".into()),
     };
     match rc {
         Ok(code) => std::process::exit(code),

@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
 pub const LINK: &[u8; 8] = b"WALINK01";
+const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
+    (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
+pub fn quote_clock(attest: &[u8]) -> Result<(u32, u64)> {
+    if attest.len() < 8 { return Err("short quote attestation".into()); }
+    let signer = u16::from_be_bytes(attest[6..8].try_into()?) as usize;
+    let extra_at = 8 + signer;
+    if attest.len() < extra_at + 2 { return Err("short quote signer".into()); }
+    let extra = u16::from_be_bytes(attest[extra_at..extra_at + 2].try_into()?) as usize;
+    let clock = extra_at + 2 + extra;
+    if attest.len() < clock + 25 { return Err("short quote clock".into()); }
+    Ok((u32::from_be_bytes(attest[clock + 8..clock + 12].try_into()?),
+        u64::from_be_bytes(attest[clock + 17..clock + 25].try_into()?)))
+}
 #[derive(Clone)]
 pub struct Boot {
     pub id: [u8; 16],
@@ -29,6 +42,11 @@ pub struct Boot {
     pub quoted: u64,
     pub needs_quote: bool,
     pub pending_quote: Option<(u32, Vec<u8>, [u8; 32])>,
+    pub pcr_mismatch: bool,
+    pub reset_count: Option<u32>,
+    pub firmware_version: Option<u64>,
+    pub boot_pcr_digest: Option<[u8; 32]>,
+    pub quote_mask: Option<u32>,
 }
 impl Boot {
     fn new(id: [u8; 16], link: Vec<u8>) -> Self {
@@ -59,6 +77,11 @@ impl Boot {
             quoted: 0,
             needs_quote: false,
             pending_quote: None,
+            pcr_mismatch: false,
+            reset_count: None,
+            firmware_version: None,
+            boot_pcr_digest: None,
+            quote_mask: None,
         }
     }
     pub fn complete(&self) -> bool {
@@ -270,11 +293,10 @@ impl History {
                 }
                 if u32at(d, 224) == 0 {
                     b.observed.copy_from_slice(&d[192..224]);
-                    if b.anchors > 0 && u32at(&st.0, 12) == 2 {
-                        b.observations += 1;
-                    }
                     if b.observed != b.expected {
-                        return Err("checkpoint TPM mismatch".into());
+                        b.pcr_mismatch = true;
+                    } else if b.anchors > 0 && u32at(&st.0, 12) == 2 {
+                        b.observations += 1;
                     }
                 }
                 let reason = u32at(d, 228);
@@ -283,7 +305,7 @@ impl History {
                 }
                 b.closed = reason == 1;
                 b.checkpoints += 1;
-                b.needs_quote = u32at(d, 224) == 0 && u32at(&st.0, 12) == 2;
+                b.needs_quote = u32at(d, 224) == 0 && u32at(&st.0, 12) == 2 && !b.pcr_mismatch;
             }
             KEY => {
                 let b = self.boots.last_mut().ok_or("attestation key before boot")?;
@@ -311,6 +333,10 @@ impl History {
                 b.pending_quote = Some((mask, d[4..].to_vec(), frame.tip));
             }
             QUOTE => {
+                if self.boots.is_empty() { return Err("quote before boot".into()); }
+                let current_key = self.boots.last().and_then(|b| b.ak);
+                let prior_reset = self.boots[..self.boots.len() - 1].iter().rev()
+                    .filter(|old| old.ak == current_key).find_map(|old| old.reset_count);
                 let b = self.boots.last_mut().ok_or("quote before boot")?;
                 let key = b.ak.ok_or("quote without attestation key")?;
                 let (mask, values, tip) = b.pending_quote.take().ok_or("quote without PCR snapshot")?;
@@ -325,6 +351,43 @@ impl History {
                 check(unsafe { al_verify_quote(key.as_ptr(), d[6..].as_ptr(), len as u16,
                     d[6 + len..].as_ptr(), nonce.as_ptr(), mask, values.as_ptr(),
                     mask.count_ones()) }).map_err(|_| "quote signature, nonce or PCR digest mismatch")?;
+                let (reset, firmware) = quote_clock(&d[6..6 + len])?;
+                if b.reset_count.is_some_and(|old| old != reset) ||
+                    b.firmware_version.is_some_and(|old| old != firmware) {
+                    return Err("quote reset count or firmware changed within boot".into());
+                }
+                if b.reset_count.is_none() && prior_reset.is_some_and(|old| reset <= old) {
+                    return Err("quote reset count did not advance across boots".into());
+                }
+                b.reset_count = Some(reset);
+                b.firmware_version = Some(firmware);
+                let audit_mask = 1u32 << b.pcr;
+                if mask != audit_mask && (b.pcr != 13 || mask != audit_mask | BOOT_PCR_MASK) {
+                    return Err("quote PCR selection is not audit-only or the Secure Boot set".into());
+                }
+                if b.quote_mask.is_some_and(|old| old != mask) {
+                    return Err("quote PCR selection changed within boot".into());
+                }
+                b.quote_mask = Some(mask);
+                if mask & BOOT_PCR_MASK != 0 {
+                    let mut boot_values = Vec::with_capacity(8 * 32);
+                    let mut at = 0;
+                    for i in 0..24 {
+                        if mask & (1 << i) != 0 {
+                            if BOOT_PCR_MASK & (1 << i) != 0 {
+                                boot_values.extend_from_slice(&values[at..at + 32]);
+                            }
+                            at += 32;
+                        }
+                    }
+                    let digest = hash(&boot_values, &[]);
+                    if b.boot_pcr_digest.is_some_and(|old| old != digest) {
+                        return Err("boot-chain PCRs moved within boot".into());
+                    }
+                    b.boot_pcr_digest = Some(digest);
+                } else if b.boot_pcr_digest.is_some() {
+                    return Err("quote dropped boot-chain PCRs within boot".into());
+                }
                 b.quoted += 1;
                 b.needs_quote = false;
             }
@@ -340,7 +403,8 @@ pub fn load(f: &File, allow_tail: bool) -> Result<(History, u64, [u8; 32], Vec<u
     let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail)?;
     Ok((h, n, tip, tail))
 }
-pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
+pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
+           boot_pin: Option<[u8; 32]>, require_quoted: bool) -> Result<i32> {
     let file = File::open(path)?;
     let (h, _, _, _) = load(&file, false)?;
     let last = h.last().ok_or("empty log")?;
@@ -353,10 +417,19 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
             }
         }
     }
+    if let Some(boot_pin) = boot_pin {
+        for b in &h.boots {
+            if b.quoted > 0 && b.boot_pcr_digest != Some(boot_pin) {
+                return Err("boot-chain PCRs do not match enrolled pin".into());
+            }
+        }
+    }
     let mut live_ok = false;
     let mut live_matches = false;
     let mut live_key: Option<[u8; 256]> = None;
+    let mut secure_boot = false;
     if live {
+        secure_boot = check(unsafe { al_secure_boot() })? == 1;
         let dev = File::open("/dev/way")?;
         let before = Status::get(&dev)?;
         let (rc, value) = pcr(last.pcr);
@@ -369,17 +442,22 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
-            check(unsafe { al_ak_public(current.as_mut_ptr()) })?;
-            if current != saved { return Err("attestation key changed from live TPM".into()); }
-            live_key = Some(current);
+            let key_rc = unsafe { al_ak_public(current.as_mut_ptr()) };
+            if key_rc < 0 || current != saved {
+                if last.quoted == last.checkpoints {
+                    check(key_rc)?;
+                    return Err("attestation key changed from live TPM".into());
+                }
+            } else { live_key = Some(current); }
         }
         if last.anchors > 0 {
             check(rc)?;
-            if value != last.expected {
+            if value != last.expected && !last.pcr_mismatch {
                 return Err("live TPM mismatch: truncation or rewritten history".into());
             }
-            live_matches = true;
-            live_ok = last.complete() && last.breaks == 0 && last.pending <= last.anchored;
+            live_matches = value == last.expected;
+            live_ok = live_matches && last.complete() && last.breaks == 0 &&
+                last.pending <= last.anchored && !last.pcr_mismatch;
         }
         if before.head() != last.seq || before.0[96..128] != last.head {
             return Err(
@@ -388,11 +466,15 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
         }
     }
     let mut degraded = live && !live_ok;
+    let mut quote_required_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
         let key_trusted = b.ak.is_some_and(|key| live_key == Some(key) || pin == Some(hash(&key, &[])));
-        let fully_quoted = key_trusted && b.complete() && b.quoted > 0 &&
-            b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
+        let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || boot_pin.is_some() {
+            boot_pin.is_some() && boot_pin == b.boot_pcr_digest
+        } else { true };
+        let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
+            b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 && !b.pcr_mismatch &&
             b.pending <= b.anchored && b.kernel_dropped == 0 && b.dropped == 0 &&
             b.unstated == 0 && (b.closed || active);
         let anchored = if fully_quoted && (!active || live_ok) {
@@ -406,15 +488,21 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
         } else {
             "none"
         };
-        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} shutdown={} link={}",
+        if anchored != "quoted" { quote_required_missing = true; }
+        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} reset_count={} boot_pcr_sha256={} shutdown={} link={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
-            b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures, b.checkpoints, b.quoted, b.closed, b.first_user);
+            b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures,
+            b.checkpoints, b.quoted, b.pcr_mismatch,
+            b.reset_count.map_or_else(|| "none".to_string(), |n| n.to_string()),
+            b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
+            b.closed, b.first_user);
         if !live && !fully_quoted { degraded = true; }
         if b.missing > 0
             || b.kernel_dropped > 0
             || b.dropped > 0
             || b.unstated > 0
             || b.breaks > 0
+            || b.pcr_mismatch
             || !b.complete()
         {
             degraded = true;
@@ -431,5 +519,8 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
         h.recoveries,
         h.ak.map(|key| hex(&hash(&key, &[]))).unwrap_or_else(|| "none".to_string())
     );
+    if require_quoted && quote_required_missing {
+        return Err("required quoted coverage is missing".into());
+    }
     Ok(if degraded { 2 } else { 0 })
 }

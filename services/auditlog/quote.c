@@ -31,10 +31,12 @@ static int command(uint8_t *cmd, size_t len, uint8_t *rsp, size_t cap)
     n = read(tpm_fd, rsp, cap);
     if (n < 0) return -errno;
     if (n < 10 || g32(rsp + 2) != (uint32_t)n) return -EPROTO;
-    if (g32(rsp + 6)) {
+    uint32_t code = g32(rsp + 6);
+    if (code) {
         fprintf(stderr, "way-auditlog: TPM command 0x%08x returned 0x%08x\n",
-                g32(cmd + 6), g32(rsp + 6));
-        return -EIO;
+                g32(cmd + 6), code);
+        /* TPM_RC_YIELDED, TPM_RC_TESTING, TPM_RC_RETRY. */
+        return code == 0x908 || code == 0x90a || code == 0x922 ? -EAGAIN : -EIO;
     }
     return (int)n;
 }

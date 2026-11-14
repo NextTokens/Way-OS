@@ -9,6 +9,8 @@ mkdir -p "$PAYLOAD/bin" "$PAYLOAD/swtpm/lib" "$PAYLOAD/systemd"
 make -C "$WL/services/auditlog" OUT="$OUT" KERNEL_SRC="${WL_KERNEL_SRC:-$WL/.worktrees/way-auditquote}" >&2
 cp "$OUT/way-auditlog" "$PAYLOAD/bin/"
 cc -static -O2 -Wall -Wextra -Werror -I "$OUT/include" -o "$PAYLOAD/bin/probe" "$WL/tests/way-auditlog/probe.c"
+cc -static -O2 -Wall -Wextra -Werror -I "$WL/tests/way-audit/verify" -o "$PAYLOAD/bin/tpm-fault" \
+    "$WL/tests/way-auditquote/tpm-fault.c" "$WL/tests/way-audit/verify/wa_tpm.c"
 cp "$WL/services/auditlog/way-auditlog.service" "$PAYLOAD/systemd/"
 cp "$WL/services/auditlog/way-auditlog.sysusers" "$PAYLOAD/systemd/"
 cp "$WL/tests/way-auditquote/test.sh" "$PAYLOAD/"

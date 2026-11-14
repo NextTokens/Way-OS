@@ -14,7 +14,9 @@ frames = [bytearray(raw[i:i+512]) for i in range(0, len(raw), 512)]
 kinds = [struct.unpack_from('<I', frame, 8)[0] for frame in frames]
 quotes = [i for i, kind in enumerate(kinds) if kind == 7]
 assert quotes, 'no quotes to attack'
-if mode == 'other-key':
+if mode == 'strip-quotes':
+    frames = [f for f, kind in zip(frames, kinds) if kind not in (5, 6, 7)]
+elif mode == 'other-key':
     with tempfile.TemporaryDirectory(prefix='way-auditquote-', dir='/run') as temp:
         key = pathlib.Path(temp) / 'foreign.pem'
         subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt',
@@ -93,6 +95,8 @@ else:
     raise AssertionError(mode)
 tip = bytes(32)
 for i, f in enumerate(frames):
+    if mode == 'strip-quotes':
+        struct.pack_into('<Q', f, 16, i)
     f[24:56] = tip
     tip = hashlib.sha256(f[:480]).digest()
     f[480:] = tip

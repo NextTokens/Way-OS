@@ -12,7 +12,25 @@ Short and current. The plan is `PLAN.md`; this file says where the work stands.
 | W3 Small model in the kernel | In progress | Engine merged 2026-11-14 (`/dev/way-engine`, Rust, integer only): the old scorers reproduced, 21 models and 2,108 golden cases bit-exact in the guest. Measured, and re-measured on the merged code: with its reschedule points, models up to 16 million parameters run flat out on every CPU with no harm to other tasks' wake-up times (median 7 to 8 us against 6.6 us for a user-space loop); without them, harm from about 100,000 parameters. Decision core merged 2026-11-14 (`/dev/way-decide` and `way_decide()`): typed questions, answers only from the rule-approved set, rule fallback on every failure, every decision audited; the old scorers are its first four schemas, all in shadow (12 host tests, 17 guest cases). No live kernel hook calls it yet |
 | W4 Loadable policy | First result 2026-11-14: **no benefit; nothing ships** | `scx_way` (a `sched_ext` scheduler built from the kernel tree's own tools, carrying the old project's scheduler scorer) works and is contained: switching, error and stall ejection back to the default scheduler pass in the guest (`sh tests/way-sched/run.sh test`). Measured against Linux's default scheduler it loses badly on wake-up latency (median 1.3 to 1.6 ms against 0.06 ms) for at most 1% more throughput. Verdict: the default scheduler stays; `scx_way` is not loaded on a real system and the scorer remains an experiment. The same gate applies to every later scorer |
 | W5 Instance and desktop | In progress | Instance works 2026-11-14: Ubuntu 26.04 user space boots on this kernel in about 4 s with no failed unit and runs a judged payload (`sh tools/instance/run-instance.sh tools/instance/payloads/gate`); a GNOME desktop disk boots to a session. The broker and the `ai` command are ported (`services/broker`, `services/ask`): answers labelled on every line, terminal controls neutralised, caller identity from the kernel, typed errors within deadlines (53 host checks, also under sanitizers); `ai` answers from a mock provider inside the instance. The Ask Bar and a graphical consent card run on GNOME in the instance on our kernel (`sh tests/way-desktop/run.sh`, driven by scripted keys and clicks, judged from screenshots): labelled answers; an approval clicked before 600 ms is refused, Enter denies, the verb's noun must be typed, the card stays above a fullscreen window, the service restarts exactly once; a confined agent cannot reach the session bus, the accessibility bus, the Wayland socket, the presenter socket or `/dev/uinput`. Gaps: the card is drawn by GNOME Shell, which is trusted (a separate prompt session is future work); no real provider yet |
-| W6 Image | Not started | |
+| W6 Image | In progress | An installable test image and a walk on a blank virtual disk (unit `way-image`) |
+
+Also in progress: the consent card in its own privileged session (`way-prompt`), and the audit
+chain kept across boots (`way-auditlog`).
+
+## Waiting on the owner
+
+- **Red-team review of the governance core.** The plan's batch review after W1. Codex refused it
+  (its safety filter flagged it). Options: run it on Claude now, or after the Fable limit resets.
+- **A second machine with shared-memory graphics** for the GPU and NPU part of W2. Those tests can
+  hang a machine and do not run on the development host.
+- **WayOS2's encoder for intent routing.** Its engine runs the Julia-1 encoder, but it has no
+  tokeniser for that model yet and no reference outputs to check against. Needed from the owner:
+  go-ahead to fetch and build a reference stack (llama.cpp or the Python one), the licence
+  decisions of WayOS2's spike SP10 for the model files, and the review of the 620 intent labels.
+- **A real model provider** for the `ai` path (the owner's key, used only by the owner, never in a
+  test).
+- **Licences and publishing:** confirm GPL-2.0-only in the kernel tree and GPL-3.0-or-later
+  elsewhere; when and whether this repository and any image become public.
 
 ## Notes that are not yet anyone's task
 

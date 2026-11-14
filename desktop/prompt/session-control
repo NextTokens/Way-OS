@@ -97,20 +97,24 @@ start)
     printf '%s %s %s\n' "$desktop" "$uid" "$invocation" > "$state/return"
     wait_prompt_session
     printf '%s\n' "$session" > "$state/session"
-    # The greeter may have won the seat while the kiosk was starting.
-    if [ "$(seat_active_session)" != "$desktop" ]; then
+    # A live desktop can request GDM during kiosk startup. Once frozen it
+    # cannot initiate a new switch between the final seat check and activate.
+    abort_start() {
+        systemctl thaw "user-$uid.slice" || :
         rm -f "$state/session" "$state/return"
         kiosk_job stop way-prompt-kiosk.service || :
         exit 1
+    }
+    systemctl freeze "user-$uid.slice" || abort_start
+    if [ "$(seat_active_session)" != "$desktop" ]; then
+        abort_start
     fi
-    activate "$session"
+    activate "$session" || abort_start
     n=0
     until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
         [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]; do
-        n=$((n+1)); [ "$n" -lt 60 ] || exit 1; sleep .05
+        n=$((n+1)); [ "$n" -lt 60 ] || abort_start; sleep .05
     done
-    # Wait for logind's device pause before freezing the entire desktop subtree.
-    systemctl freeze "user-$uid.slice"
     echo "prompt active session=$session desktop=$desktop frozen=yes"
     ;;
 attention)
@@ -211,7 +215,8 @@ check)
     read -r session < "$state/session"
     read -r desktop uid invocation < "$state/return"
     read -r expected_desktop expected_uid < /etc/way-prompt/desktop
-    [ "$desktop" = "$expected_desktop" ] && [ "$uid" = "$expected_uid" ]
+    [ "$desktop" = "$expected_desktop" ]
+    [ "$uid" = "$expected_uid" ]
     [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
     [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
     [ "$(loginctl show-session "$session" -p User --value)" = 61200 ]

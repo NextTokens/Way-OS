@@ -15,12 +15,12 @@ cat >"$work/bin/loginctl" <<'MOCK'
 #!/bin/sh
 work=/run/way-seats-boundary
 if [ "$1" = list-sessions ]; then
-    printf '1 50001 wayseat-a seat0\n2 50002 wayseat-b seat0\n3 60580 gdm seat0\n9 61200 way-prompt seat0\n'
+    printf '1 50001 wayseat-a seat0\n2 50002 wayseat-b seat0\n3 60580 gdm seat0\n4 50001 wayseat-a seat0\n9 61200 way-prompt seat0\n'
     exit 0
 fi
 [ "$1" = show-session ] || exit 2
 case "$4" in
-User) case "$2" in 1) echo 50001;; 2) echo 50002;; 3) echo 60580;; 9) echo 61200;; esac ;;
+User) case "$2" in 1|4) echo 50001;; 2) echo 50002;; 3) echo 60580;; 9) echo 61200;; esac ;;
 Seat) echo seat0 ;;
 Active) if [ "$(cat "$work/active")" = "$2" ]; then echo yes; else echo no; fi ;;
 esac
@@ -44,7 +44,10 @@ show)
 start)
     if [ "$(cat "$work/mode")" = race ]; then printf '3\n' > "$work/active"; fi ;;
 stop) printf '%s\n' "$2" >> "$work/stops" ;;
-freeze|thaw) : ;;
+freeze)
+    printf 'freeze\n' >> "$work/controls"
+    if [ "$(cat "$work/mode")" = late-race ]; then printf '3\n' > "$work/active"; fi ;;
+thaw) printf 'thaw\n' >> "$work/controls" ;;
 *) exit 2 ;;
 esac
 MOCK
@@ -101,6 +104,26 @@ if sh /way/payload/session-control start >"$WAY_RESULTS/race.log" 2>&1; then
 fi
 [ ! -e "$work/activations" ] && [ ! -e /run/way-prompt/return ] &&
     grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'race cleanup'
+: > "$work/controls"
+: > "$work/stops"
+printf '1\n' > "$work/active"
+printf 'late-race\n' > "$work/mode"
+if sh /way/payload/session-control start >"$WAY_RESULTS/late-race.log" 2>&1; then
+    fail 'card activated after switch during freeze'
+fi
+[ ! -e "$work/activations" ] && [ ! -e /run/way-prompt/return ] &&
+    grep -q '^thaw$' "$work/controls" &&
+    grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'late race cleanup'
+printf '1 50001 fixed-invocation\n' > /run/way-prompt/return
+printf '9\n' > /run/way-prompt/session
+printf '9\n' > "$work/active"
+if sh /way/payload/session-control check >"$WAY_RESULTS/check-matched.log" 2>&1; then :
+else fail 'matched desktop rejected'; fi
+printf '4 50001 fixed-invocation\n' > /run/way-prompt/return
+if sh /way/payload/session-control check >"$WAY_RESULTS/check-mismatch.log" 2>&1; then
+    fail 'different desktop with matching uid accepted'
+fi
+rm -f /run/way-prompt/return /run/way-prompt/session
 printf 'attention\n' > "$work/mode"
 printf '3\n' > "$work/active"
 sh /way/payload/session-control attention >"$WAY_RESULTS/greeter-attention.log" 2>&1 &
@@ -115,4 +138,4 @@ attention=$!
 wait_for 'test -f /run/way-prompt/attention-error' 'missing phrase marker'
 [ ! -f /run/way-prompt/no-active-user ] || fail 'missing phrase called no user'
 wait "$attention" || fail 'missing phrase attention'
-echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk race, greeter and missing-phrase markers'
+echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, desktop binding, greeter and missing-phrase markers'

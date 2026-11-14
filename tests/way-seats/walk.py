@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Judge two accounts through serial setup and physical QMP display input."""
+import base64
 import importlib.util
 import json
 import os
@@ -138,9 +139,11 @@ def main():
         assert re.search(rf'\b{uid_a}\b.*seat0', sessions) and re.search(rf'\b{uid_b}\b.*seat0', sessions)
         # A's serial login is still alive, but cannot nominate or answer B's card.
         boot.command('test ! -r /dev/way-consent -a ! -w /dev/way')
-        boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service; test "$?" -ne 0')
+        denied_unit = boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service; rc=$?; printf "unit_rc=%s\\n" "$rc"; test "$rc" -ne 0')
+        assert 'Access denied as the requested operation requires interactive authentication' in denied_unit
         boot.command('test -z "$(systemctl show way-seats-restart@wayuser2.service -p InvocationID --value)"')
-        boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; test "$?" -ne 0')
+        denied_uid = boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; rc=$?; printf "agent_rc=%s\\n" "$rc"; test "$rc" -eq 2')
+        assert 'invalid agent uid' in denied_uid and 'agent_rc=2' in denied_uid
         assert 'session uid=' + uid_b in boot.command('journalctl -b -u way-image-session --no-pager')
         boot.qmp.keys('meta_l', 'slash')
         time.sleep(.4)
@@ -152,12 +155,17 @@ def main():
                     (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765)))
         assert green > 50, 'second user Ask Bar lacks labelled answer'
         boot.qmp.keys('esc')
+        plane_before = boot.command('journalctl -b -u way-w1-plane --no-pager')
+        refusals_before = plane_before.count('consent raise refused: rc=-6')
         boot.command('systemctl --no-ask-password start --no-block way-image-restart.service')
         time.sleep(2)
         assert 'reply status=-13' in boot.command('journalctl -b -u way-image-restart --no-pager')
         boot.command('systemctl is-active --quiet way-image-session.service')
         assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
-        assert not re.search(rf'asker_uid={uid_a}\b', boot.command('journalctl -b -u way-w1-plane --no-pager'))
+        plane_after = boot.command('journalctl -b -u way-w1-plane --no-pager')
+        assert plane_after.count('consent raise refused: rc=-6') == refusals_before + 1, \
+            'inactive A request lacked a fresh session-mismatch refusal'
+        assert not re.search(rf'asker_uid={uid_a}\b', plane_after)
         assert walk.desktop.Image.open(boot.shot('08-no-foreign-card')).convert('RGB').getpixel((10, 10)) != (21, 38, 56)
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '09-user-b-attention', (21, 38, 56))
@@ -184,7 +192,32 @@ def main():
         boot.qmp.click(850, 550)
         time.sleep(2)
         assert boot.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
-        assert 'outcome status=0' in boot.command('journalctl -b -u way-seats-restart@wayuser2 --no-pager')
+        own_unit = boot.command('journalctl -b -u way-seats-restart@wayuser2 --no-pager')
+        assert 'Starting way-seats-restart@wayuser2.service' in own_unit
+        assert 'outcome status=0' in own_unit and 'Finished way-seats-restart@wayuser2.service' in own_unit
+        # A positive control: B's own unit really started under the same policy
+        # that refused A's attempt above.
+        probe = '''#!/bin/sh
+umask 022
+exec >/tmp/way-seats-b-probe.log 2>&1
+while systemctl is-active --quiet way-prompt-kiosk.service; do sleep .1; done
+while ! systemctl is-active --quiet way-prompt-kiosk.service; do sleep .1; done
+id -u
+cat /proc/self/cgroup
+if systemctl is-active --quiet way-prompt-kiosk.service; then echo card-active; fi
+python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/way-prompt/ui.sock")'
+echo probe-complete
+'''
+        encoded = base64.b64encode(probe.encode()).decode()
+        boot.command(f'printf %s {encoded} | base64 -d >/tmp/way-seats-b-probe.sh; chmod 755 /tmp/way-seats-b-probe.sh')
+        boot.qmp.keys('ctrl', 'alt', 't')
+        time.sleep(1)
+        boot.type('sh /tmp/way-seats-b-probe.sh\n')
+        time.sleep(.5)
+        probe_process = boot.command('pgrep -a -u wayuser2 -f way-seats-b-probe.sh')
+        assert 'sh /tmp/way-seats-b-probe.sh' in probe_process, probe_process
+        probe_cgroup = boot.command('cat /proc/$(pgrep -u wayuser2 -f way-seats-b-probe.sh | head -n 1)/cgroup')
+        assert f'user-{uid_b}.slice' in probe_cgroup, probe_cgroup
         audit = boot.command('way-audit-check')
         assert 'VERIFIED' in audit
         assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_a}/agent\b[^\n]* uid={uid_a}\b', audit, re.M)
@@ -222,22 +255,20 @@ def main():
             time.sleep(.2)
         else:
             raise AssertionError('attention screen did not restore first user')
-        # A owns this card. B logs into a separate serial session and cannot
-        # traverse the root-owned prompt directory or connect to its UI socket.
+        # A owns this card. B's still-running graphical-session process tries
+        # the socket while the kiosk is active and A's serial slice is frozen.
         boot.qmp.keys('ctrl', 'alt', 't')
         time.sleep(1)
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '16-user-a-card', (21, 38, 56))
         assert_phrase(image, boot.phrase, card=True)
-        boot.send('su - wayuser2')
-        boot.wait('Password:')
-        boot.send(password_b)
-        boot.wait(r'wayuser2@[^\n]+\$ ')
-        boot.command(f'test "$(id -u)" = {uid_b}')
-        denied = boot.command("python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/way-prompt/ui.sock\")'; test \"$?\" -ne 0")
-        assert 'PermissionError: [Errno 13]' in denied, denied
-        boot.send('exit')
-        boot.wait(r'wayuser@[^\n]+\$ ')
+        time.sleep(1)
+        boot.qmp.keys('ret')
+        time.sleep(2)
+        denied = boot.command('cat /tmp/way-seats-b-probe.log')
+        assert re.search(rf'(?m)^{uid_b}$', denied) and f'user-{uid_b}.slice' in denied, denied
+        assert 'card-active' in denied and 'PermissionError: [Errno 13]' in denied \
+            and 'probe-complete' in denied, denied
         print('way-seats outside judge: PASS', flush=True)
         (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'two_users': True,
             'greeter_switch': True, 'cross_user_refused': True, 'per_user_attention': True,

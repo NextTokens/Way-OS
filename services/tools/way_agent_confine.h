@@ -29,7 +29,7 @@ static void way_agent_confine(void)
     struct landlock_ruleset_attr rules = {
         .handled_access_fs = (LANDLOCK_ACCESS_FS_RESOLVE_UNIX << 1) - 1,
         .handled_access_net = (LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP << 1) - 1,
-        .scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET,
+        .scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL,
     };
     int fd = syscall(SYS_landlock_create_ruleset, &rules, sizeof rules, 0);
     if (fd < 0) fail("landlock_create_ruleset");

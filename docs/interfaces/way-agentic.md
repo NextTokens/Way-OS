@@ -124,9 +124,10 @@ root and its ancestors must be administrator-controlled; image deployment
 uses `/etc/way-agentic`. Configurations are not accepted over IPC.
 
 The image loop selects `--image-session`: its worker loads the root-owned book,
-then drops Linux uid/gid to the dedicated 61111 system identity, mints an agent
+then drops Linux uid/gid to the dedicated 61112 system identity, mints an agent
 with ISSUE/AUDIT_WRITE, and applies the same W1 Landlock rules as an interactive
-agent. A system-originated risky action cannot borrow an active person's card;
+agent, including signal scoping. A system-originated risky action cannot borrow
+an active person's card;
 it fails closed until that person explicitly requests the reviewed action.
 The loop retains MINT only to create these workers and its systemd sandbox
 blocks home directories and user runtime buses. Without this option, root-originated runbooks

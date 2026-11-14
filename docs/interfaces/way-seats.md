@@ -19,9 +19,12 @@ logout, and retains it while the dedicated VT 8 card kiosk owns the seat. The
 plane already matches the requester's kernel-authenticated uid to the active
 session uid, and its `NEXT` and answer paths require the nominated prompt's
 pidfd. An inactive account's request receives a bounded refusal; a session
-switch withdraws its waiting ticket. The root helper checks that the configured
-desktop still owns the seat immediately before activating the card kiosk and
-that the frozen desktop still matches the requester before paint or answer.
+switch withdraws its waiting ticket. The root helper freezes the requester's
+slice before its final seat recheck and kiosk activation, and checks that the
+frozen desktop still matches the requester before paint or answer. A switch
+already queued in logind that completes before the final check is refused.
+There is no atomic handoff with logind: a privileged GDM or logind transition
+after that check remains in the trusted seat-management boundary.
 The kernel consent device, token and one-use redemption rules are unchanged.
 
 The first-boot operator chooses the second account's initial password and
@@ -59,7 +62,10 @@ and the kernel ticket issue rate are keyed by the requester's initial-namespace
 uid. The installed `way-loop` watches **system** PSI, audit and service events,
 so its event socket, single worker and root-owned runbook/rate directory remain
 system-wide. Its runbook child becomes a minted, Landlock-confined system agent
-with uid 61111. System trigger requests are labelled as system work in audit;
+with uid 61112, distinct from the generic interactive agent uid 61111. Landlock
+also scopes signals, and the worker verifies that reading world-readable
+`/etc/passwd` is refused by its file rules. System trigger requests are labelled
+as system work in audit;
 they do not borrow either login account's authority or card. An action that
 needs consent fails closed until an active account explicitly requests the
 reviewed action through its own agent; the resulting card identifies that
@@ -75,8 +81,9 @@ interacts through first-boot serial input, GDM clicks, QMP hardware keys,
 screenshots and ordinary account commands. It checks two simultaneous seat0
 sessions, switching out and back through the greeter, a labelled answer in the
 second Ask Bar, an inactive first account's denied request, a refused attempt
-to start the second account's unit with no instance created, inability to open
-the consent device or prompt socket from another account, each account's
+to start the second account's unit with no instance created and a successful
+start by its owner, inability to open the consent device or prompt socket from
+the other account's still-running session while a card is pending, each account's
 distinct trusted phrase, SAK on a pending card,
 one approved second-account restart and a TPM-verified audit chain. The test
 leaves logs and screenshots but removes its installed virtual disk.
@@ -85,10 +92,13 @@ leaves logs and screenshots but removes its installed virtual disk.
 command in a disposable guest, including an invalid name and a forced failure
 after `useradd` to verify account and phrase cleanup. Its deterministic
 session model checks nomination withdrawal on a switch, the secure-attention
-hold, refusal when the greeter wins the startup race, and the distinct
+hold, refusal when the greeter wins kiosk startup or the freeze race, a
+same-uid wrong-desktop check refusal, and the distinct
 greeter/missing-phrase markers. `sh tests/way-seats/system-run.sh` nominates a
-different uid in a guest and checks that an admitted system trigger mints uid
-61111 as an agent, cannot show that user's card or restart the target, and is
+different uid in a guest and checks that the sandboxed `way-loop.service`
+admits a system trigger, mints uid 61112 as an agent, fails a world-readable
+file read outside Landlock, cannot show that user's card or restart the target,
+and is
 recorded on the TPM-verified chain. The modelled switch is not a second
 physical-seat race walk; the image walk covers actual greeter switching.
 

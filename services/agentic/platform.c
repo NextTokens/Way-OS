@@ -36,10 +36,10 @@ int ag_init(int role)
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, reload); signal(SIGPIPE, SIG_IGN);
 #ifdef WAY_KERNEL
-    /* System events never borrow a login account's Linux or Way authority. */
+    /* System events never borrow a login account or the generic agent uid. */
     if (role == 4) {
-        if (setgroups(0, NULL) || setresgid(61111,61111,61111) ||
-            setresuid(61111,61111,61111)) return -1;
+        if (setgroups(0, NULL) || setresgid(61112,61112,61112) ||
+            setresuid(61112,61112,61112)) return -1;
     }
     uint64_t rights = role == 5 ? WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE :
                       role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
@@ -49,7 +49,15 @@ int ag_init(int role)
     struct way_principal p;
     if (way_kernel_self(&p) || p.rights != rights ||
         p.flags != (role == 4 ? WAY_PRINCIPAL_AGENT : 0)) return -1;
-    if (role == 4) way_agent_confine();
+    if (role == 4) {
+        way_agent_confine();
+        /* /etc/passwd is world-readable, so EACCES here proves the worker's
+         * Landlock read boundary, independently of its systemd sandbox. */
+        int probe = open("/etc/passwd", O_RDONLY | O_CLOEXEC);
+        if (probe >= 0) { close(probe); return -1; }
+        if (errno != EACCES) return -1;
+        fprintf(stderr, "way-agentic: system worker Landlock refused /etc/passwd (EACCES)\n");
+    }
 #else
     (void)role;
 #endif

@@ -15,6 +15,12 @@ chmod 755 /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
 cp /way/payload/systemd/* /run/systemd/system/
 sh /way/payload/agentic/install-guest.sh
+cat >/run/systemd/system/way-auditlog.service <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/true
+RemainAfterExit=yes
+UNIT
 getent passwd 1001 >/dev/null || useradd --uid 1001 --no-create-home --shell /usr/sbin/nologin waytestb
 export WAY_RUNTIME_DIR=/run/way-w1
 ag=/usr/lib/way-agentic/way-agentic
@@ -42,19 +48,23 @@ systemctl start way-w1-harmless way-w1-plane way-w1-gate way-w1-session
 n=0; until grep -q 'session uid=1001' /run/way-w1/prompt.log; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail session; sleep .1
 done
-"$ag" loop /etc/way-agentic --image-session >"$WAY_RESULTS/system-loop.log" 2>&1 &
-loop=$!; pids="$loop $pids"
+systemctl start way-loop.service
+[ "$(systemctl show way-loop.service -p ProtectHome --value)" = yes ] || fail 'loop home sandbox'
+[ "$(systemctl show way-loop.service -p PrivateTmp --value)" = yes ] || fail 'loop tmp sandbox'
+systemctl show way-loop.service -p InaccessiblePaths --value | grep -q /run/user || fail 'loop bus sandbox'
 n=0; while [ ! -S /run/way-w1/way-events.sock ]; do
-    n=$((n+1)); [ "$n" -lt 100 ] || { cat "$WAY_RESULTS/system-loop.log"; fail loop; }; sleep .1
+    n=$((n+1)); [ "$n" -lt 100 ] || { journalctl -b -u way-loop.service --no-pager; fail loop; }; sleep .1
 done
 "$ag" event service.failed way-w1-harmless
-n=0; until grep -q 'step 2 refused' "$WAY_RESULTS/system-loop.log"; do
+n=0; until journalctl -b -u way-loop.service --no-pager >"$WAY_RESULTS/system-loop.log" &&
+    grep -q 'step 2 refused (3)' "$WAY_RESULTS/system-loop.log"; do
     n=$((n+1)); [ "$n" -lt 120 ] || { cat "$WAY_RESULTS/system-loop.log"; fail worker; }; sleep .1
 done
+grep -q 'system worker Landlock refused /etc/passwd (EACCES)' "$WAY_RESULTS/system-loop.log" || fail 'worker confinement'
 [ "$(wc -l </run/way-seats-starts)" = 1 ] || fail 'system trigger restarted target'
 if grep -q 'prompt task=' /run/way-w1/prompt.log; then fail 'system trigger showed B a card'; fi
 /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --dump --wait 5000 \
     >"$WAY_RESULTS/system-chain.log" || fail chain
-grep -Eq 'consent-issued subject=[0-9]+/61111/agent' "$WAY_RESULTS/system-chain.log" || fail 'system agent was not minted'
+grep -Eq 'consent-issued subject=[0-9]+/61112/agent' "$WAY_RESULTS/system-chain.log" || fail 'system agent was not minted'
 grep -q 'origin=system-trigger' "$WAY_RESULTS/system-chain.log" || fail 'system origin missing'
-echo 'WAY-SEATS PASS B nominated; system trigger minted as 61111; no B card or restart; TPM chain'
+echo 'WAY-SEATS PASS B nominated; sandboxed loop; confined system trigger minted as 61112; no B card or restart; TPM chain'

@@ -192,16 +192,20 @@ base is reported as partial, as is a first USER that cannot be established as
 the expected link. A `WALINK01` from the boot link helper's kernel-stamped
 subject, pid, uid and euid with the wrong bytes reports `link=mismatch`; one
 from another writer reports `link=unknown` as a startup race. Both weaken that
-boot without refusing the journal. The helper identity comes from its preceding
-AUDIT_DROP to rights `0x180`; if that evidence is missing, a correctly matching
-link remains accepted by its bytes, while a mismatched link is unknown. If
-several helper candidates appear, the link is unknown. It resolves old
+boot without refusing the journal. The helper identity is inferred from a preceding
+AUDIT_DROP to rights `0x180`, which any holder may emit; `mismatch` versus `unknown`
+is advisory, not proof of who wrote the record. A helper retry with the same
+subject, uid and euid uses its last DROP before the first USER, even when its pid
+changes. Candidates with different unit identities remain ambiguous and report
+`link=unknown`. If DROP evidence is missing, a matching link remains accepted by
+its bytes, while a mismatched link is unknown. It resolves old
 anchor targets by seeking into the log, even after they have left the kernel ring.
 It streams records and retains one small summary per boot, not the full history
 in memory. Startup/verification scan the full journal; no index or rotation is
 implemented yet.
 
-Each boot reports `intact=yes|partial`, `anchored=quoted|live|live-partial|recorded-unquoted|none`,
+Each boot reports `intact=yes|partial`, `link=ok|mismatch|unknown`,
+`anchored=quoted|live|live-partial|recorded-unquoted|none`,
 last sequence, missing records, the kernel's cumulative dropped count, unstated
 count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
 presence. A collector gap or kernel drop cannot produce a clean verdict.
@@ -221,9 +225,9 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 
 | Exit | Meaning |
 |---|---|
-| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. Without an enrolment, a live-consistent active boot remains `anchored=live` and can return 0. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
 | 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. The reason is printed. |
-| 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
+| 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. `--require-enrolled` without `--boot-enrolment` is also a usage error with this exit. Inspect per-boot results or the usage message. |
 
 Changing a disk record without changing its hash fails immediately. Recomputing
 all disk hashes, anchor records and stored PCR observations still cannot change
@@ -247,14 +251,17 @@ independently enrolled SHA-256 of those eight PCR values concatenated in index o
 enrollment must come from a separately trusted boot measurement. The verifier prints
 `boot_pcr_sha256` for comparison; copying it from an untrusted archive is not enrollment.
 The verifier takes `--boot-enrolment FILE`. The file is UTF-8 text: `WAYBOOT01` on
-its first line and one 64-digit lowercase or uppercase SHA-256 digest per later
+its first line and one exactly 64-digit lowercase hexadecimal SHA-256 digest per later
 line. Blank lines are ignored; duplicate digests, an empty set, or more than 64
-digests are refused. Each digest is SHA-256 of the 256 raw bytes from SHA-256
+digests are refused. The file must be a regular file of at most 8192 bytes;
+FIFOs and device files are refused without reading them. Each digest is SHA-256 of the 256 raw bytes from SHA-256
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12, concatenated in that order. Multiple lines
 authorize measured boot paths during a kernel update. A supplied enrolment is
-checked per quoted boot in the archive. A missing or unmatched digest gives that
-boot a weak verdict (exit 2 when the quote is otherwise valid; strict policy
-exits 1). Live verification
+checked per quoted boot in the archive. A missing or unmatched digest prevents
+`anchored=quoted`; an explicitly supplied unmatched file weakens even the active
+live boot (exit 2 when the quote is otherwise valid; strict policy exits 1).
+Without a file, the active live boot may still return 0 as `anchored=live`.
+Live verification
 also checks the Secure Boot variable: when it is on, earlier non-Secure-Boot boots
 lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13
 remains the audit register.
@@ -282,8 +289,8 @@ frames. The key's modulus hash is printed for pinning. RSA-2048 CreatePrimary is
 on each collector start and can be slow on a hardware TPM. Hard CreatePrimary
 failures are retried no more than once every 30 seconds, and shutdown skips
 CreatePrimary when no key is cached so it can write an unquoted stop checkpoint.
-`--require-enrolled` exits 1 unless every boot is quoted with a matching digest
-from `--boot-enrolment`; it also refuses audit-only quotes from boots without the
+`--require-enrolled` requires `--boot-enrolment` (usage exit 2 otherwise), and exits 1 unless every boot is quoted with a matching digest
+from that file; it also refuses audit-only quotes from boots without the
 selected boot-chain PCRs. For an offline release verification, use both an
 independently retained `--ak-sha256` key pin and the enrolment file:
 
@@ -313,6 +320,19 @@ enrolment still needs an independently validated measurement of the complete
 boot path. A quote without Secure Boot proves only that the enrolled key signed
 the selected PCR state and journal-bound nonce; it does not establish which
 kernel extended PCR 13 or that the boot enforced Way.
+
+The installed test image uses trust on first use for each newly observed boot
+path. At its first Secure Boot audit check, after the boot measurements have
+settled, it reads those eight PCRs directly from the guest TPM twice and
+creates `/etc/way/boot.enrolment` as a root-owned `0600` file. A later check
+adds a new digest if fresh virtual firmware or TPM state yields a different
+measurement; existing digests are retained and the set is capped at 64. The
+image audit check supplies this file to `verify --live` only while Secure Boot
+is enabled. This records what the machine booted; it does not independently
+approve that boot path. A release must
+provision the offline approved enrolment above through a trusted configuration
+channel before first boot and must disable automatic additions from the running
+machine.
 
 ## Limits that remain
 

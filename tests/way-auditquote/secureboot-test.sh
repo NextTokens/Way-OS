@@ -35,7 +35,7 @@ grep -q 'anchored=quoted' /tmp/auditquote/pinned.log || fail 'correct pin lacked
 grep -q "boot_pcr_sha256=$pin" /tmp/auditquote/pinned.log || fail 'pin disagrees with independent TPM read'
 rc=0
 ./way-auditlog verify "$log" --live > /tmp/auditquote/unpinned.log || rc=$?
-[ "$rc" -eq 2 ] || fail 'unenrolled Secure Boot quote was not weak'
+[ "$rc" -eq 0 ] || fail 'live-consistent Secure Boot boot failed without enrolment'
 grep -q 'anchored=live' /tmp/auditquote/unpinned.log || fail 'unpinned Secure Boot promoted to quoted'
 rc=0
 ./way-auditlog verify "$log" --live --require-quoted > /tmp/auditquote/unpinned-strict.log 2>&1 || rc=$?

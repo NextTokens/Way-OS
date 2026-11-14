@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Independent SHA-256/wire fixtures exercise the shipped CLI, without devices."""
 import hashlib
+import os
 import pathlib
 import struct
 import subprocess
@@ -27,13 +28,13 @@ class Log:
         f[480:] = self.tip
         self.frames.append(f)
 
-    def record(self, kind, payload, actor=None):
+    def record(self, kind, payload, actor=None, actor_subject=0):
         r = bytearray(352)
         self.seq += 1
         struct.pack_into('<HHIQ', r, 0, 1, 320, kind, self.seq)
         r[16:32] = self.boot
         if actor is not None:
-            struct.pack_into('<QII', r, 40, 0, 1000, 0)
+            struct.pack_into('<QII', r, 40, actor_subject, 1000, 0)
             struct.pack_into('<IIII', r, 56, actor, actor, 1000, 1000)
         struct.pack_into('<H', r, 78, len(payload))
         r[80:80+len(payload)] = payload
@@ -41,14 +42,19 @@ class Log:
         r[320:] = self.head
         self.frame(1, r)
 
-    def add_boot(self, boot, base=bytes(32), first_user=None, helper=False, first_actor=123):
+    def add_boot(self, boot, base=bytes(32), first_user=None, helper=False,
+                 first_actor=123, first_subject=0, extra_drop=None):
         previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
         self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
         self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
         if helper:
             self.record(17, struct.pack('<QQ', 0xffff, 0x180), actor=123)
+        if extra_drop is not None:
+            pid, subject = extra_drop
+            self.record(17, struct.pack('<QQ', 0xffff, 0x180), actor=pid,
+                        actor_subject=subject)
         self.record(256, previous if first_user is None else first_user,
-                    actor=first_actor if helper else None)
+                    actor=first_actor if helper else None, actor_subject=first_subject)
         self.record(256, b'fixture')
         self.pcr = hashlib.sha256(base + self.head).digest()
         target = self.seq
@@ -88,7 +94,8 @@ def check(name, raw, expected, phrase, *options):
     global checks
     path = work / (name + '.wal')
     path.write_bytes(raw)
-    p = subprocess.run([str(binary), 'verify', str(path), *options], capture_output=True, text=True)
+    p = subprocess.run([str(binary), 'verify', str(path), *options],
+                       capture_output=True, text=True, timeout=10)
     assert p.returncode == expected and phrase in p.stdout+p.stderr, (name, p.returncode, p.stdout, p.stderr)
     checks += 1
 
@@ -111,7 +118,7 @@ for i in range(2):
     publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
 signed_quote(q, keys[0], publics[0])
 check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
-check('audit-only-not-enrolled', q.raw(), 1, 'required enrolled quoted coverage is missing',
+check('audit-only-not-enrolled', q.raw(), 2, '--require-enrolled needs --boot-enrolment',
       '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(), '--require-enrolled')
 secure = Log()
 secure.add_boot(b'U'*16)
@@ -123,7 +130,7 @@ enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(first_pcrs).hexdigest() + '\
 ak_pin = hashlib.sha256(publics[0]).hexdigest()
 check('secure-enrolled', secure.raw(), 0, 'anchored=quoted',
       '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment), '--require-enrolled')
-check('secure-unenrolled', secure.raw(), 1, 'required enrolled quoted coverage is missing',
+check('secure-unenrolled', secure.raw(), 2, '--require-enrolled needs --boot-enrolment',
       '--ak-sha256', ak_pin, '--require-enrolled')
 secure.add_boot(b'V'*16)
 signed_quote(secure, keys[0], publics[0], reset=2, boot_pcrs=second_pcrs)
@@ -139,6 +146,28 @@ check('duplicate-enrolment', secure.raw(), 1, 'duplicate boot enrolment digest',
 enrolment.write_text('WAYBOOT01\nnot-a-digest\n')
 check('malformed-enrolment', secure.raw(), 1, 'invalid boot enrolment digest',
       '--ak-sha256', ak_pin, '--boot-enrolment', str(enrolment))
+for name, contents, phrase in (
+    ('empty-enrolment', 'WAYBOOT01\n', 'boot enrolment has no digests'),
+    ('wrong-header-enrolment', 'NOTWAY01\n' + ak_pin + '\n', 'invalid boot enrolment header'),
+    ('too-many-enrolments', 'WAYBOOT01\n' + ''.join(
+        hashlib.sha256(str(i).encode()).hexdigest() + '\n' for i in range(65)),
+     'boot enrolment has more than 64 digests'),
+    ('oversized-enrolment', 'WAYBOOT01\n' + 'a' * 8193,
+     'boot enrolment exceeds 8192 bytes'),
+    ('uppercase-enrolment', 'WAYBOOT01\n' + ak_pin.upper() + '\n',
+     'invalid boot enrolment digest'),
+    ('plus-enrolment', 'WAYBOOT01\n+' + ak_pin[1:] + '\n',
+     'invalid boot enrolment digest'),
+):
+    enrolment.write_text(contents)
+    check(name, secure.raw(), 1, phrase, '--boot-enrolment', str(enrolment))
+fifo = work / 'boot-enrolment.fifo'
+fifo.unlink(missing_ok=True)
+os.mkfifo(fifo, 0o600)
+check('fifo-enrolment', secure.raw(), 1, 'boot enrolment must be a regular file',
+      '--boot-enrolment', str(fifo))
+check('device-enrolment', secure.raw(), 1, 'boot enrolment must be a regular file',
+      '--boot-enrolment', '/dev/zero')
 q.add_boot(b'R'*16)
 signed_quote(q, keys[1], publics[1])
 for i in range(2):
@@ -161,7 +190,7 @@ result = subprocess.run([str(binary), 'verify', str(work / 'forged-first-link-bo
 boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
 assert len(boots) == 2 and 'link=mismatch' in boots[0] and \
     'intact=partial' in boots[0] and 'anchored=recorded-unquoted' in boots[0] and \
-    'link=match' in boots[1] and 'intact=yes' in boots[1] and \
+    'link=ok' in boots[1] and 'intact=yes' in boots[1] and \
     'anchored=quoted' in boots[1], result.stdout
 q = Log()
 q.add_boot(b'S'*16, first_user=b'WALINK01' + bytes([7])*120,
@@ -170,6 +199,17 @@ check('other-writer-link-race', q.raw(), 2, 'link=unknown')
 q = Log()
 q.add_boot(b'T'*16, helper=True, first_actor=321)
 check('other-writer-copied-link', q.raw(), 2, 'link=unknown')
+q = Log()
+q.add_boot(b'J'*16, helper=True, first_actor=321, extra_drop=(321, 0))
+check('helper-retry-new-pid', q.raw(), 2, 'link=ok')
+q = Log()
+q.add_boot(b'j'*16, first_user=b'WALINK01' + bytes([7])*120,
+           helper=True, first_actor=321, extra_drop=(321, 0))
+check('helper-retry-wrong-link', q.raw(), 2, 'link=mismatch')
+q = Log()
+q.add_boot(b'I'*16, helper=True, first_actor=321, first_subject=1,
+           extra_drop=(321, 1))
+check('ambiguous-two-drop', q.raw(), 2, 'link=unknown')
 q = Log()
 q.add_boot(b'N'*16, bytes([7])*32)
 check('nonzero-first-anchor-base', q.raw(), 2, 'intact=partial')
@@ -190,7 +230,7 @@ status += q.head + lost_head + bytes(32)
 q.frame(2, struct.pack('<Q', 2) + status)
 q.frame(1, visible)
 q.frame(3, status + bytes(32) + struct.pack('<iI', -19, 1))
-check('link-swallowed-by-gap', q.raw(), 2, 'link_unknown=true')
+check('link-swallowed-by-gap', q.raw(), 2, 'link=unknown')
 for successor in ('checkpoint', 'new-boot'):
     q = Log()
     q.add_boot(b'P'*16)
@@ -239,7 +279,7 @@ for f in fs:
     f[24:56] = prev
     prev = hashlib.sha256(f[:480]).digest()
     f[480:] = prev
-check('alter-previous-checkpoint', b''.join(fs), 2, 'link_unknown=true')
+check('alter-previous-checkpoint', b''.join(fs), 2, 'link=unknown')
 # A RECOVERY cannot consume a torn slot and a complete frame after it.
 q = Log()
 q.add_boot(b'W'*16)

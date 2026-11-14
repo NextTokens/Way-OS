@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, os::unix::fs::{MetadataExt, OpenOptionsExt}, path::Path};
 pub const LINK: &[u8; 8] = b"WALINK01";
 fn actor(record: &[u8]) -> [u8; 28] {
     let mut identity = [0; 28];
@@ -8,7 +9,14 @@ fn actor(record: &[u8]) -> [u8; 28] {
     identity
 }
 fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
-    let bytes = std::fs::read(path)?;
+    let before = fs::symlink_metadata(path)?;
+    if !before.file_type().is_file() { return Err("boot enrolment must be a regular file".into()); }
+    // O_NONBLOCK prevents a replacement FIFO from hanging open; O_NOFOLLOW
+    // prevents a symlink substitution after symlink_metadata.
+    let file = OpenOptions::new().read(true).custom_flags(0x800 | 0x20000).open(path)?;
+    if !file.metadata()?.is_file() { return Err("boot enrolment must be a regular file".into()); }
+    let mut bytes = Vec::new();
+    file.take(8193).read_to_end(&mut bytes)?;
     if bytes.len() > 8192 { return Err("boot enrolment exceeds 8192 bytes".into()); }
     let text = std::str::from_utf8(&bytes)?;
     let mut lines = text.lines();
@@ -26,6 +34,57 @@ fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
 }
 const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
+pub fn enrol_boot(path: &str) -> Result<()> {
+    if unsafe { geteuid() } != 0 { return Err("boot enrolment requires root".into()); }
+    if check(unsafe { al_secure_boot() })? != 1 { return Ok(()); }
+    let existing = match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+                return Err("existing boot enrolment must be a root-only regular file".into());
+            }
+            Some(read_boot_enrolment(path)?)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let parent = Path::new(path).parent().ok_or("boot enrolment needs a parent directory")?;
+    let dir = fs::metadata(parent)?;
+    if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o022 != 0 {
+        return Err("boot enrolment parent must be root-owned and not writable by others".into());
+    }
+    let mut first = [0u8; 256];
+    for pass in 0..2 {
+        let mut at = 0;
+        for index in 0..24 {
+            if BOOT_PCR_MASK & (1 << index) == 0 { continue; }
+            let (rc, value) = pcr(index);
+            check(rc)?;
+            if pass == 0 { first[at..at + 32].copy_from_slice(&value); }
+            else if first[at..at + 32] != value {
+                return Err("boot-chain PCRs moved during enrolment".into());
+            }
+            at += 32;
+        }
+    }
+    let digest = hash(&first, &[]);
+    if existing.as_ref().is_some_and(|set| set.contains(&digest)) { return Ok(()); }
+    if let Some(set) = existing {
+        if set.len() == 64 { return Err("boot enrolment has more than 64 digests".into()); }
+        let mut file = OpenOptions::new().append(true).custom_flags(0x800 | 0x20000).open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+            return Err("existing boot enrolment must be a root-only regular file".into());
+        }
+        writeln!(file, "{}", hex(&digest))?;
+        file.sync_all()?;
+    } else {
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+        write!(file, "WAYBOOT01\n{}\n", hex(&digest))?;
+        file.sync_all()?;
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
 pub fn boot_pcr_digest(mask: u32, values: &[u8]) -> Option<[u8; 32]> {
     if mask & BOOT_PCR_MASK == 0 || values.len() != mask.count_ones() as usize * 32 {
         return None;
@@ -209,11 +268,14 @@ impl History {
                         // same subject, pid, uid and euid.
                         if !b.first_user && p.len() == 16 && u64at(p, 8) == 0x180 {
                             let candidate = actor(d);
-                            if b.link_helper_actor.is_some_and(|old| old != candidate) {
-                                b.link_helper_ambiguous = true;
-                            } else {
-                                b.link_helper_actor = Some(candidate);
+                            if let Some(old) = b.link_helper_actor {
+                                if old[..16] != candidate[..16] || old[20..] != candidate[20..] {
+                                    b.link_helper_ambiguous = true;
+                                }
                             }
+                            // A restarted helper retains its subject and uid, but gets
+                            // a new pid. The last such DROP precedes its first USER.
+                            b.link_helper_actor = Some(candidate);
                         }
                     }
                     1 => {
@@ -543,7 +605,12 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
-        if b.quoted > 0 && !boot_pcr_trusted { degraded = true; }
+        // A live-consistent active boot can still be verified against its own
+        // kernel head and TPM without an enrolment. An explicit wrong file, or
+        // an archived boot, must remain weak.
+        if b.quoted > 0 && !boot_pcr_trusted && (!active || enrolment.is_some()) {
+            degraded = true;
+        }
         if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
@@ -565,16 +632,16 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         if anchored != "quoted" || b.boot_pcr_digest.is_none() || !boot_pcr_trusted {
             enrolled_required_missing = true;
         }
-        let link = if !b.first_user { "missing" } else if b.link_mismatch { "mismatch" }
-            else if b.link_unknown { "unknown" } else { "match" };
-        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_key_sha256={} boot_pcr_sha256={} shutdown={} link={} link_unknown={}",
+        let link = if !b.first_user || b.link_unknown { "unknown" }
+            else if b.link_mismatch { "mismatch" } else { "ok" };
+        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_key_sha256={} boot_pcr_sha256={} shutdown={} link={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
             b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures,
             b.checkpoints, b.quoted, b.pcr_mismatch, b.boot_pcr_moved,
             b.reset_count.map_or_else(|| "none".to_string(), |n| n.to_string()),
             b.ak.map_or_else(|| "none".to_string(), |key| hex(&hash(&key, &[]))),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
-            b.closed, link, b.link_unknown);
+            b.closed, link);
         if !live && !fully_quoted { degraded = true; }
         if b.missing > 0
             || b.kernel_dropped > 0

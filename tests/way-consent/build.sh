@@ -12,8 +12,9 @@ mkdir -p "$PAYLOAD" "$HEADERS/linux"
 cp "$SRC/include/uapi/linux/way.h" "$SRC/include/uapi/linux/way_consent.h" \
    "$SRC/include/uapi/linux/lsm.h" "$HEADERS/linux/"
 gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
-    -I "$HEADERS" -I "$WL/tests/way-lsm/guest" \
-    -o "$PAYLOAD/consent_guest" "$WL/tests/way-consent/guest/consent.c"
+    -I "$HEADERS" -I "$WL/tests/way-lsm/guest" -I "$WL/tests/way-audit/verify" \
+    -o "$PAYLOAD/consent_guest" "$WL/tests/way-consent/guest/consent.c" \
+    "$WL/tests/way-audit/verify/wa_chain.c" "$WL/tests/way-audit/verify/sha256.c"
 cp "$WL/tests/way-consent/test.sh" "$PAYLOAD/"
 echo "$MODE" > "$PAYLOAD/mode"
 echo "$PAYLOAD"

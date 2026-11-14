@@ -11,6 +11,7 @@
 #include <time.h>
 #include <linux/way_consent.h>
 #include "way_sys.h"
+#include "wa_chain.h"
 
 static const char *name;
 static int fd;
@@ -110,29 +111,40 @@ static void fail_audit(int yes)
     CHECK(write(f, yes ? "1" : "0", 1) == 1);
     OK(close(f));
 }
-/* Inspect the public test log without touching the consent device. This is
- * also how the timer tests establish that expiry happened independently.
- */
-static unsigned event_count(uint32_t id, unsigned kind, int returned, int state)
+/* Read and independently hash-check the real chain through /dev/way. */
+static unsigned event_count(uint32_t id, unsigned kind, int result, int state)
 {
-    FILE *f = fopen("/sys/kernel/debug/way-consent/audit_log", "r");
-    char line[1024], hex[257];
+    int audit = wa_open(); OK(audit);
+    struct wa_view view;
+    struct wa_report report;
+    OK(wa_load(audit, &view));
+    wa_check(&view, &report);
+    CHECK(report.chain_ok && report.anchor_ok);
     unsigned count = 0;
-    CHECK(f != NULL);
-    while (fgets(line, sizeof(line), f)) {
-        unsigned long long seq, principal;
-        unsigned k, uid, flags, b[8];
-        int result, ret;
-        CHECK(sscanf(line, "%llu %u %d %d %llu %u %u %256s", &seq,
-              &k, &result, &ret, &principal, &uid, &flags, hex) == 8);
-        CHECK(strlen(hex) == 208);
-        for (unsigned j = 0; j < 8; ++j)
-            CHECK(sscanf(hex + j * 2, "%2x", &b[j]) == 1);
-        uint32_t ticket = b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24;
-        if (ticket == id && k == kind && ret == returned && (int)b[4] == state)
-            ++count;
+    for (size_t n = 0; n < view.count; ++n) {
+        const struct way_audit_record *r = &view.entries[n].rec;
+        if (le32toh(r->kind) != kind) continue;
+        CHECK(le16toh(r->payload_len) == sizeof(struct way_consent_record));
+        struct way_consent_record p;
+        memcpy(&p, r->payload, sizeof(p));
+        if (le32toh(p.ticket) != id || p.state != state ||
+            (int32_t)le32toh(r->result) != result) continue;
+        CHECK(p.verb_len == 15 && !memcmp(p.verb, "service.restart", 15));
+        CHECK(p.risk == WAY_CONSENT_RISK_SYSTEM);
+        CHECK(le32toh(p.requester_acts_for) == getuid());
+        CHECK(le32toh(r->subject.acts_for) == getuid());
+        CHECK(le64toh(p.requester_ident) != 0);
+        if (kind == WAY_AUDIT_CONSENT_EXPIRED) {
+            CHECK(le64toh(p.actor_ident) == 0);
+        } else {
+            /* Close cancellation can be completed by the retry worker. */
+            if (kind != WAY_AUDIT_CONSENT_WITHDRAWN)
+                CHECK(le32toh(r->pid) == (unsigned)getpid());
+            CHECK(le64toh(p.actor_ident) != 0);
+        }
+        ++count;
     }
-    fclose(f);
+    wa_free(&view); close(audit);
     return count;
 }
 struct racing { struct way_consent_redeem r; int result, error; };
@@ -391,8 +403,9 @@ static void audit_answers(void)
     n = calls(); fail_audit(1);
     ERR(show(id), EIO); CHECK(calls() == n + 1);
     CHECK(outcome(id).state == WAY_CONSENT_ISSUED);
-    CHECK(event_count(id, WAY_AUDIT_CONSENT_SHOWN, -EIO, WAY_CONSENT_SHOWN) == 1);
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_SHOWN, 0, WAY_CONSENT_SHOWN) == 0);
     fail_audit(0); OK(show(id));
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_SHOWN, 0, WAY_CONSENT_SHOWN) == 1);
     n = calls(); fail_audit(1);
     ERR(answer(id, WAY_CONSENT_APPROVE), EIO); CHECK(calls() == n + 1);
     CHECK(outcome(id).state == WAY_CONSENT_SHOWN);
@@ -421,7 +434,7 @@ static void audit_redeem(void)
     CHECK(outcome(id).state == WAY_CONSENT_APPROVED);
     fail_audit(0); ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EBADMSG);
     CHECK(outcome(id).state == WAY_CONSENT_WITHDRAWN);
-    CHECK(event_count(id, WAY_AUDIT_CONSENT_REDEEM_REFUSED, 0, WAY_CONSENT_WITHDRAWN) == 1);
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_REDEEM_REFUSED, -EBADMSG, WAY_CONSENT_WITHDRAWN) == 1);
     id = approve(); n = calls(); fail_audit(1);
     ERR(withdraw(id), EIO); CHECK(calls() == n + 1);
     CHECK(outcome(id).state == WAY_CONSENT_APPROVED);
@@ -431,8 +444,9 @@ static void audit_redeem(void)
 static void audit_expiry(void)
 {
     uint32_t id = issue(5000);
+    unsigned long long n = calls();
     fail_audit(1); pause_ms(5300);
-    CHECK(event_count(id, WAY_AUDIT_CONSENT_EXPIRED, -EIO, WAY_CONSENT_EXPIRED) > 0);
+    CHECK(calls() > n);
     CHECK(event_count(id, WAY_AUDIT_CONSENT_EXPIRED, 0, WAY_CONSENT_EXPIRED) == 0);
     struct way_consent_poll p = { .ticket = id };
     ERR(ioctl(fd, WAY_CONSENT_IOC_POLL, &p), EIO);
@@ -448,11 +462,30 @@ static void audit_close(void)
     int observer = open("/dev/way-consent", O_RDWR); OK(observer);
     fail_audit(1); OK(close(fd)); fd = observer;
     ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EIO);
-    CHECK(event_count(id, WAY_AUDIT_CONSENT_WITHDRAWN, -EIO, WAY_CONSENT_WITHDRAWN) > 0);
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_WITHDRAWN, 0, WAY_CONSENT_WITHDRAWN) == 0);
     fail_audit(0);
     ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), ENOENT);
     CHECK(event_count(id, WAY_AUDIT_CONSENT_WITHDRAWN, 0, WAY_CONSENT_WITHDRAWN) == 1);
     CHECK(event_count(id, WAY_AUDIT_CONSENT_REDEEMED, 0, WAY_CONSENT_REDEEMED) == 0);
+}
+static void audit_throttle(void)
+{
+    uint32_t id = approve();
+    struct way_consent_redeem r = redemption(id);
+    int audit = wa_open(); OK(audit);
+    struct way_audit_emit e = { .len = 1, .payload = { 'x' } };
+    unsigned emitted = 0;
+    while (ioctl(audit, WAY_IOC_AUDIT_EMIT, &e) == 0) {
+        CHECK(++emitted < 1000);
+    }
+    CHECK(errno == EAGAIN && emitted > 0);
+    ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EAGAIN);
+    CHECK(outcome(id).state == WAY_CONSENT_APPROVED);
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_REDEEMED, 0, WAY_CONSENT_REDEEMED) == 0);
+    pause_ms(250);
+    OK(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r));
+    CHECK(event_count(id, WAY_AUDIT_CONSENT_REDEEMED, 0, WAY_CONSENT_REDEEMED) == 1);
+    close(audit);
 }
 struct test { const char *name; void (*run)(void); };
 static const struct test normal[] = {
@@ -470,6 +503,7 @@ static const struct test audited[] = {
     {"audit_before_redeem_burn_withdraw", audit_redeem},
     {"audit_before_autonomous_expiry", audit_expiry},
     {"close_failure_blocks_approval", audit_close},
+    {"real_chain_throttling_blocks_transition", audit_throttle},
 };
 int main(int argc, char **argv)
 {
@@ -491,6 +525,12 @@ int main(int argc, char **argv)
         reap(p);
         printf("WAY-CONSENT ok %s\n", name); fflush(stdout);
     }
+    int audit_fd = wa_open(); OK(audit_fd);
+    struct wa_view view; struct wa_report report;
+    OK(wa_load(audit_fd, &view)); wa_check(&view, &report);
+    CHECK(report.chain_ok && report.anchor_ok);
+    printf("WAY-CONSENT ok real_chain_hashes (%zu records)\n", view.count);
+    wa_free(&view); close(audit_fd);
     printf("WAY-CONSENT %zu tests, 0 failed\n", count);
     return 0;
 }

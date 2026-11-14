@@ -74,7 +74,14 @@ differ between boots; it is not a secret.
 | 0x0023 | `REFUSE_TRACE` | the agent | `way_audit_refusal`: target principal and pid, `arg` the ptrace access mode |
 | 0x0024 | `REFUSE_SIGNAL` | the agent | `way_audit_refusal`: target principal and pid, `arg` the signal |
 | 0x0025 | `REFUSE_IO_SIGNAL` | the agent that chose the file's owner | as `REFUSE_SIGNAL`; always `NO_ACTOR` |
-| 0x0040 to 0x005f | consent | | reserved for the consent code, which defines the payloads. Named so far: `CONSENT_ISSUED` 0x40, `SHOWN` 0x41, `ANSWERED` 0x42, `REDEEMED` 0x43, `EXPIRED` 0x44 |
+| 0x0040 | `CONSENT_ISSUED` | requester | `way_consent_record` (104 bytes, defined in `linux/way_consent.h`) |
+| 0x0041 | `CONSENT_SHOWN` | presenter | same |
+| 0x0042 | `CONSENT_ANSWERED` | presenter | same; state 3 approves, state 4 denies |
+| 0x0043 | `CONSENT_REDEEMED` | executor | same |
+| 0x0044 | `CONSENT_EXPIRED` | requester | same; payload `actor_ident` is 0 |
+| 0x0045 | `CONSENT_WITHDRAWN` | requester | same |
+| 0x0046 | `CONSENT_REDEEM_REFUSED` | executor | same; result is the refusal errno |
+| 0x0047 to 0x005f | consent | | reserved |
 | 0x0100 | `USER` | the writer | whatever the writer passed, opaque to the kernel |
 
 Refusal records have `result` `-EPERM`. A refused look that asks not to be reported

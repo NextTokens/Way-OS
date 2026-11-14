@@ -1,0 +1,294 @@
+# Consent tickets and single-use tokens
+
+Kernel branch `way-consent`, built in with `CONFIG_WAY_CONSENT=y`, depending on Rust and
+`SECURITY_WAY`. The authoritative interface is `include/uapi/linux/way_consent.h`. Logic
+lives in `security/way/consent/`; the same seven pure Rust files are compiled by
+`hosttests/way-consent/`. The device is `/dev/way-consent`, mode 0666. Every ioctl checks the
+current caller, so opening or passing a file descriptor grants no right. With `way` absent
+from the boot-time LSM list the device is absent too.
+
+It is built in because tickets and outstanding approvals belong to the security module's
+lifetime. No LSM symbols are exported to modules. The only change to the shared Rust
+misc-device abstraction is `register_with_mode`: existing registrations keep their default,
+while consent can admit non-root callers without a privileged device setup helper.
+
+## Identity and authority
+
+ISSUE always stamps the **calling thread's credentials and thread group**. There is no input
+requester field. Identity equality compares principal id, initial-namespace `acts_for` uid,
+and the thread group's 64-bit pidfs identity. The numeric pid is only for display. Forked
+children, including those with the same principal and inherited device descriptor, are
+separate requesters. Recycled pids cannot claim a ticket. Threads of the original process
+can poll it. Exec preserves process identity; unlike WayOS2, this interface has no separate
+image generation. Use `O_CLOEXEC` when an exec should cancel tickets.
+
+`way_consent_party` contains `u64 principal, ident; u32 acts_for, flags; s32 pid; u32 reserved`
+(32 bytes). Output uids and pids are translated into the caller's namespaces. A vanished or
+invisible process has display pid 0. On this x86-64 kernel, `ident` equals the inode number
+of its pidfd. Audit payload identities use initial-namespace uids.
+
+POLL and WITHDRAW accept only the original requester. REDEEM checks `CONSENT_REDEEM` and
+also authenticates the requester before it can spend or burn a token:
+
+- `requester_pidfd = -1`: the caller acts for itself. Another process with a copied token
+  is refused with `EACCES`, without consuming the approval.
+- A process descriptor: a trusted executor acts for that live peer. Its kernel identity
+  must equal the ticket's requester. The descriptor should come from `SO_PEERPIDFD` on the
+  authenticated request connection, not from a numeric pid supplied in a message.
+
+ANSWER checks `CONSENT_PRESENT` on the caller. With `presenter_pidfd = -1` the caller is
+the presenter; otherwise the nominated live peer must also hold `CONSENT_PRESENT`. This
+supports a consent plane relaying the nominated prompt's answer. A descriptor does not
+prove that the peer sent a message: the privileged relay authenticates that message. Its
+right is the authority to relay it. The answer record's subject is the checked presenter;
+the enclosing audit header stamps the actual ioctl caller.
+
+Peer descriptors are snapshots of liveness and credentials during the call, as with
+`WAY_IOC_PEER`. Non-pidfds return `EBADF`, dead peers `ESRCH`, and thread-specific pidfds
+`EINVAL`. Holding a descriptor never borrows its rights for the caller. The session
+supervisor must remove PRESENT and REDEEM from untrusted programs; all rights are inherited
+until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
+
+## Structures and ioctls
+
+All input structures should be zero initialized, with the appropriate peer descriptor set
+to **-1** for direct use. Ioctl fields use native byte order; the canonical hash input and
+audit payload use little endian. There are no embedded user pointers or implicit padding.
+Layouts are checked by both C and Rust; the generic misc-device compat path uses the same
+layouts for 32-bit user space.
+
+`way_consent_arg` is `u32 len; u8 text[52]` (56 bytes).
+`way_consent_request` is `u8 verb[32]; u32 risk, nargs; way_consent_arg args[4]` (264 bytes).
+Unused bytes, arguments and explicit reserved fields must be zero. A full 32-byte verb
+needs no terminator; shorter verbs must be zero padded with no text after the first zero.
+
+Magic `0xE8`; macro names are `WAY_CONSENT_IOC_` plus the name below. Request numbers are
+separate from `/dev/way` peer query (0x01) and audit (0x40–0x42).
+
+| Name | Number / direction | Structure / bytes | Inputs and outputs | Authority |
+|---|---|---|---|---|
+| ISSUE | 0x10 / IOWR | `way_consent_issue` / 272 | request, `u32 ttl_ms`; output `u32 ticket` | ISSUE |
+| LIST | 0x11 / IOR | `way_consent_list` / 72 | output count, reserved, eight `{u32 ticket, state}` entries, oldest first | PRESENT |
+| READ | 0x12 / IOWR | `way_consent_info` / 344 | input ticket, reserved; output state, remaining_ms, requester, hash[32], request | PRESENT |
+| SHOW | 0x13 / IOW | `way_consent_ref` / 8 | `u32 ticket, reserved` | PRESENT |
+| ANSWER | 0x14 / IOW | `way_consent_answer` / 16 | `u32 ticket, answer; s32 presenter_pidfd; u32 reserved`; answer 1 approves, 2 denies | PRESENT on caller and presenter |
+| POLL | 0x15 / IOWR | `way_consent_poll` / 32 | input ticket, reserved; output state, remaining_ms, token[16] | original requester |
+| REDEEM | 0x16 / IOWR | `way_consent_redeem` / 128 | input `s32 requester_pidfd; u32 reserved; token[16], verb[32], hash[32]`; output ticket, risk, requester | REDEEM and matching requester |
+| WITHDRAW | 0x17 / IOW | `way_consent_ref` / 8 | ticket, reserved | original requester |
+
+LIST includes issued and shown tickets, never tokens. READ gives the exact request hashed
+at issuance. POLL is an ioctl to fetch an outcome, not `poll(2)` readiness: clients must
+poll periodically. Only an approved, unexpired ticket returns a token; all other states
+return sixteen zero bytes. Remaining milliseconds are rounded up, and zero for final states.
+
+## Request and hash
+
+A verb is 1–32 lower-case ASCII letters, digits, dots or underscores. Risk is 1 (MUTATE),
+2 (SYSTEM) or 3 (DESTRUCT); observation has no ticket. Up to four arguments, each at most
+52 printable ASCII bytes (0x20–0x7e), are accepted. Nothing is truncated. Risk classification
+comes from the request; the trusted executor must enforce its registry's classification.
+
+The kernel computes SHA-256 itself over:
+
+```
+u16 verb_length, verb bytes, u8 risk, u16 argument_count,
+    for each argument: u16 length, argument bytes
+```
+
+Integers are little endian, with no terminators or padding. Argument boundaries, empty
+arguments, risk and verb all affect the hash. REDEEM supplies both the verb and the full
+32-byte hash. The executor must rebuild that hash from the action it has decoded and is
+about to perform; copying the hash provided by the requester is not validation.
+
+Tokens are opaque sixteen-byte values: a little-endian ticket number and 96 random bits.
+Secrets and hashes are compared without stopping at the first differing byte. Ticket ids
+are positive, increasing u32 values and never reused within a boot; exhaustion returns
+`EOVERFLOW`. They fit the existing services' 32-bit task-id wire field.
+
+## State machine and lifetime
+
+```
+Issued (1) --SHOW--> Shown (2) --approve--> Approved (3) --redeem--> Redeemed (7)
+                       |                     |
+                       +--deny--> Denied (4) +--wrong token/verb/hash--> Withdrawn (6)
+
+Issued / Shown / Approved --deadline--> Expired (5)
+Issued / Shown / Approved --WITHDRAW or last file close--> Withdrawn (6)
+```
+
+Denied, expired, withdrawn and redeemed are final. Wrong requester or missing right does
+not spend an approval. A matching requester's structurally valid attempt with the wrong
+secret, verb or hash burns the approved ticket, preserving the WayOS2 single-attempt rule.
+Malformed blocks are rejected before that attempt. Successful redemption and its audit
+record are serialized under the table mutex; concurrent callers cannot obtain two grants.
+
+One deadline covers showing, answering and redeeming. The clock is `CLOCK_BOOTTIME`, so
+suspending does not extend consent. The deadline itself is too late. Delayed work expires
+unattended tickets; while live tickets exist it checks at most a second apart, with shorter
+waits near a deadline. Every state-changing call also settles due expiry before acting.
+There is no deadline extension after approval.
+
+| Limit | Value |
+|---|---|
+| Ticket lifetime | 5–120 seconds |
+| All retained tickets | 8 |
+| Waiting for an answer | 4 globally, 1 per initial-namespace user |
+| Shown cards | 1 globally |
+| Issue rate | 3 per user in a sliding minute |
+| Rate accounts | 8 users; a further user waits until an account is quiet for a minute |
+| Final outcome retention | 60 seconds, or last close of its issuing open file |
+
+Closing the last reference to the issuing open file cancels its live tickets and forgets
+its final ones. Dup/fork/descriptor transfer retain that file; closing just one reference
+is not cancellation. Sharing a file retains lifetime but does not convey polling identity.
+If the audit refuses cancellation, bounded pending cancellations block further operations
+until their records can be written. The timer retries them. A failed ISSUE output copy
+uses the same cancellation path.
+
+A failed REDEEM output copy returns `EFAULT` after consuming the approval. The executor
+must act only on a successful return, and never retry an indeterminate action. As with
+other Linux copy-to-user interfaces, a failing copy may have written a prefix of the output.
+
+## Audit integration
+
+The real `way_audit_record(u32, const struct way_kprincipal *, int, const void *, size_t)`
+from `way` is called before every transition. No stand-in remains. Only a return of zero
+allows commit. Audit throttling returns `EAGAIN` to the ioctl caller; other chain failures
+return `EIO`. Timer and close paths retry. A non-changing refusal stays refused even when
+its audit cannot be recorded. Missing-right, malformed and mismatched-peer requests are
+rejected before the ticket transition path and do not produce consent records.
+
+Kinds are defined centrally in `include/uapi/linux/way.h`:
+
+| Kind | Number | Payload state / result |
+|---|---|---|
+| ISSUED | 0x40 | 1 / 0 |
+| SHOWN | 0x41 | 2 / 0 |
+| ANSWERED | 0x42 | 3 for approve or 4 for deny / 0 |
+| REDEEMED | 0x43 | 7 / 0 |
+| EXPIRED | 0x44 | 5 / 0 |
+| WITHDRAWN | **0x45, added by consent** | 6 / 0 |
+| REDEEM_REFUSED | **0x46, added by consent** | final or unchanged state / negative errno |
+
+`WAY_AUDIT_CONSENT_APPROVED` and `_DENIED` alias `_ANSWERED`. The payload's state tells them
+apart. The provisional 0x101–0x108 stand-in numbers are gone.
+
+`way_consent_record` is 104 bytes, all integers little endian:
+
+| Offset | Field |
+|---|---|
+| 0 | u32 ticket |
+| 4–7 | u8 resulting state, refusal code, risk, verb length |
+| 8 | verb[32], zero padded |
+| 40 | hash[32] |
+| 72 | u64 requester principal |
+| 80 | u64 requester pidfs identity |
+| 88 | u32 requester acts_for |
+| 92 | u32 requester flags |
+| 96 | u64 actor pidfs identity, 0 for expiry |
+
+The subject is the requester for issue, withdrawal and expiry; the presenter for show and
+answer; the executor for redemption attempts. For timer work, the enclosing audit header
+currently stamps the worker because the public record function has no NO_ACTOR argument;
+the consent payload's zero actor identity identifies expiry as autonomous. For deferred
+close cancellation the header likewise names the worker, while the payload names the
+requester whose file ended. Consumers must distinguish subject, payload actor and executing
+task. See [way-audit.md](way-audit.md) for chain and TPM guarantees.
+
+`CONFIG_WAY_CONSENT_TEST` adds only two debugfs files: `audit_calls` counts consent audit
+attempts and `audit_fail` refuses them before the real chain. It cannot fake a successful
+record. The normal fragment does not enable it. Guest assertions read successful records
+through `WAY_IOC_AUDIT_READ` and verify the real hash chain using the audit unit's verifier.
+They also exhaust the real audit account and show that `EAGAIN` leaves approval unspent.
+
+## Error summary
+
+| Error | Meaning |
+|---|---|
+| EPERM | caller or nominated presenter lacks the required right |
+| EACCES | wrong requester, or ticket not approved |
+| EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
+| EBUSY | one waiting ticket per user, or another card is already shown |
+| ENOSPC | waiting or retained-ticket cap |
+| EAGAIN | issue rate/account limit, or real audit throttling |
+| ENOENT | unknown or forgotten ticket |
+| ESTALE | SHOW or ANSWER does not match the stored state |
+| EALREADY | withdrawal of a final ticket or a replayed redemption |
+| ETIMEDOUT | redemption of an expired ticket |
+| EKEYREJECTED / EBADRQC / EBADMSG | wrong secret / verb / hash; approval burns |
+| EIO | audit failure or invalid entropy; no transition |
+| EOVERFLOW | ticket or open-file identity counter exhausted |
+| EFAULT / ENOTTY | bad user memory / unknown ioctl |
+
+## Presenter, executor and service seam
+
+The presenter reads the ticket, draws only its immutable fields, records SHOW when the
+card is before the user, then sends ANSWER. Arming delay, noun confirmation, session binding,
+nomination, display isolation and input protection remain the privileged presenter's job.
+There is no in-kernel screen or keyboard path.
+
+The executor authenticates the requesting connection, rebuilds the canonical request,
+obtains the requester's token and pidfd, and calls REDEEM with its own REDEEM right. It
+performs the action once only after return 0. This unit consumes authorizations; it does
+not attach a token to arbitrary file writes or service-management syscalls. Confining
+execution to a trusted executor remains necessary.
+
+`services/compat/way_ticket.h` can map its six calls as follows, but its current stand-in
+cannot be replaced without adapting the requester protocol:
+
+| Service call | Device mapping and required change |
+|---|---|
+| create | ISSUE must run in the actual requester. Pass its positive ticket id to the plane and keep the issuing file open. The plane validates READ's requester against its authenticated peer; it cannot issue a ticket claiming somebody else's identity |
+| approve | SHOW followed by ANSWER(approve), with the nominated presenter's pidfd; the relay also holds PRESENT |
+| reject | SHOW then ANSWER(deny), with the same presenter checks |
+| cancel | WITHDRAW in the requester, or close the issuing file's last reference; a plane cannot impersonate the requester |
+| redeem | requester POLLs, sends its token through the authenticated request, and executor REDEEMs with the requester's pidfd and independently built verb/hash |
+| close | release the issuing file; execution success/failure is a separate services audit record, not a new kernel ticket state |
+
+No id widening is needed. The shim's approve and redeem signatures need caller descriptors,
+and redeem needs the token and decoded request. Risk must come from the trusted registry.
+The old unstructured empty-verb cards cannot be submitted as actionable tickets. A single
+old 160-byte argument does not fit one 52-byte slot: the service needs an agreed canonical
+split into up to four slots, shown without truncation and reconstructed identically by the
+executor, or a separately reviewed widening of this ABI. No services code is changed here.
+
+## Changes from WayOS2
+
+The pure core keeps single-use approval ownership, constant-time token/hash comparisons,
+canonical argument boundaries, bounded tables, injected time and record-before-commit.
+Numeric verbs became checked names; risk is part of the hash; Linux credentials and pidfs
+replace caller-supplied identities. The old global waiting, per-user waiting and rate limits
+are retained. Audit now includes the full hash and both parties' identities. A privileged
+user-space presenter supplies the witness; the kernel no longer renders a modal card.
+Linux file-reference lifetime replaces WayOS2's original-descriptor cancellation, and there
+is no image-generation check across exec. Origin notes and GPL-2.0-only SPDX lines remain
+in each carried kernel source file; host and guest tests are GPL-3.0-or-later.
+
+## Reproduction
+
+From the outer repository root, using the existing toolchain only:
+
+```sh
+mkdir -p local/tmp/way-consent
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export TMPDIR=$PWD/local/tmp/way-consent
+export WL_KERNEL_SRC=$PWD/.worktrees/way-consent WL_JOBS=8
+sh hosttests/way-consent/run.sh
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent
+export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-consent.config
+sh tools/build-kernel.sh dev
+sh tests/way-consent/run.sh normal
+sh tests/way-consent/run.sh off
+WL_TEST_OUT=$PWD/local/tmp/way-consent/lsm-final sh tests/way-lsm/run.sh normal
+WL_TEST_OUT=$PWD/local/tmp/way-consent/audit-notpm sh tests/way-audit/run.sh notpm
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent-test
+export WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-consent.config $PWD/kernel/configs/way-consent-test.config"
+sh tools/build-kernel.sh dev
+sh tests/way-consent/run.sh audit
+```
+
+The audit `notpm` verdict is deliberately UNANCHORED: hashes verify, and no TPM is attached.
+Consent tests cover eight normal scenarios, five audit/failure scenarios, every transition's
+real chain record, and absence with the LSM disabled. The baseline host suite has 77 tests
+plus Clippy with warnings denied. This unit does not claim a TPM integration test.

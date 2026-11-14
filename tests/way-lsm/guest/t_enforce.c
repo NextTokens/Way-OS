@@ -4,6 +4,7 @@
  * process that is not an agent, which must succeed: both run as root with
  * every capability, so the principal is the only difference between them.
  */
+#include <endian.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -330,7 +331,38 @@ void t_agent_cannot_trace_other_principals(void)
 
 /* ---- what is reported -------------------------------------------------- */
 
-/* How many lines the kernel log has about refusing this agent. */
+#ifdef WAY_IOC_AUDIT_READ
+/* How many refusals to trace the audit chain holds about this agent. */
+static int refusals_logged(__u64 agent)
+{
+	static struct way_audit_entry entries[WAY_AUDIT_READ_MAX];
+	struct way_audit_read req = { .seq = 1, .buf = (unsigned long)entries };
+	int fd = open("/dev/way", O_RDONLY | O_CLOEXEC);
+	unsigned int i;
+	int count = 0;
+
+	if (fd < 0)
+		return -1;
+	do {
+		req.count = WAY_AUDIT_READ_MAX;
+		if (ioctl(fd, WAY_IOC_AUDIT_READ, &req) < 0) {
+			close(fd);
+			return -1;
+		}
+		for (i = 0; i < req.count; i++)
+			count += le32toh(entries[i].rec.kind) ==
+					 WAY_AUDIT_REFUSE_TRACE &&
+				 le64toh(entries[i].rec.subject.id) == agent;
+		req.seq += req.count;
+	} while (req.count);
+	close(fd);
+	return count;
+}
+#else
+/*
+ * A kernel from before the audit chain wrote refusals to its log. Remove
+ * this once every branch under test has the chain.
+ */
 static int refusals_logged(__u64 agent)
 {
 	static char log[1 << 20];
@@ -348,6 +380,7 @@ static int refusals_logged(__u64 agent)
 		count++;
 	return count;
 }
+#endif
 
 /*
  * Field 28 of /proc/<pid>/stat, the start of the stack: the kernel shows it
@@ -399,8 +432,9 @@ static void look_as_plain(void *arg)
 }
 
 /*
- * Must run before any other test in which the kernel refuses something: the
- * kernel log limits how many refusals it prints in a row.
+ * Where refusals still go to the kernel log, this must run before any other
+ * test in which the kernel refuses something: the log limits how many it
+ * prints in a row.
  */
 void t_refusals_are_reported_routine_looks_are_not(void)
 {

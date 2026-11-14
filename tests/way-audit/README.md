@@ -1,0 +1,69 @@
+# Way audit chain guest tests
+
+Run from the repository root. Every test that uses the kernel or a TPM runs in a QEMU guest.
+The host only builds files and starts the bounded guest scripts. No host TPM is opened.
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-audit
+export WL_JOBS=8
+export TMPDIR=$PWD/local/tmp/way-audit
+mkdir -p "$TMPDIR"
+
+# Normal kernel, including the virtual TPM proxy, without the tamper hook.
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-audit
+WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-audit-vtpm.config \
+    sh tools/build-kernel.sh dev
+sh tests/way-audit/run.sh normal
+sh tests/way-audit/run.sh notpm
+sh tests/way-lsm/run.sh normal
+
+# Separate test image: never ship the debug hook.
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-audit-test
+WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-audit-vtpm.config $PWD/kernel/configs/way-audit-test.config" \
+    sh tools/build-kernel.sh dev
+sh tests/way-audit/run.sh tamper
+```
+
+`normal` runs 17 cases, `notpm` 16, and `tamper` 18. Each must end with zero failed tests,
+`WAY-TEST exit=0`, and `run-vm: PASS`. The TPM modes deliberately extend the guest's PCR 13
+with a foreign hash in the last case. The final verifier therefore prints `FAILED`; that
+expected verdict demonstrates detection and is checked by the test. The no-TPM mode prints
+`UNANCHORED` and verifies its exit status of 2.
+
+The cases cover minting, dropping rights, all six refusal kinds, the subject and kernel-stamped
+actor, rights checked after descriptors are inherited, user records, malformed requests,
+hashes, PCR recomputation from zero, bounded floods with exact gap counts, and ring wrap.
+The tamper image additionally flips every byte of a stored entry and replaces a record while
+recomputing the entire later chain: the first attack fails the hash check, the second fails
+the TPM comparison. A foreign extension remains detectable after its break record is evicted.
+
+## Software TPM
+
+`build.sh` copies an existing `swtpm` executable (override `WL_SWTPM`) and its shared libraries
+into the payload. `test.sh` starts it **inside the guest**, using `CONFIG_TCG_VTPM_PROXY`.
+The chain sees a TPM whose driver appeared after boot, and finds it at the next record.
+The verifier sends `TPM2_PCR_Read` to the guest's `/dev/tpmrm0`; the tests also compare the
+guest's sysfs reading. TPM state is disposable guest memory.
+
+This is the saved session's alternative to `WL_VM_TPM=1`: the host software TPM was confined
+away from repository paths. No confinement settings are changed. Leave `WL_VM_TPM` unset or
+0 for these tests so that the guest proxy is the only TPM. The QEMU-attached TPM path is not
+covered by these commands.
+
+## Static verifier
+
+```sh
+WL_KERNEL_SRC=$PWD/.worktrees/way-audit sh tests/way-audit/build.sh notpm
+```
+
+This builds `local/tmp/way-audit/payload-notpm/way-audit-verify` without requiring a TPM
+emulator. Run the verifier only on the fork inside a guest. It needs `AUDIT_READ`, and TPM
+device access when anchored. `--dump` lists records; `--wait MS` allows the worker to catch up;
+`--base-ok` explicitly accepts a nonzero initial PCR value. Exit statuses are 0 verified,
+1 failed, 2 unanchored, and 3 unable to check. See
+[the interface and its limits](../../docs/interfaces/way-audit.md).
+
+The verifier checks the currently retained ring. It is not a persistent collector or a remote
+attestation tool, and cannot authenticate discarded history against a kernel-memory attacker.

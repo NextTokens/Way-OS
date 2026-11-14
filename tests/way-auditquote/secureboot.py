@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Outside judge for the signed Secure Boot audit-quote test initramfs."""
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
+sys.path.insert(0, str(ROOT / 'image/secureboot'))
+from disk import copy_in, copy_out  # noqa: E402
+
+run = SCRATCH / ('run-' + secrets.token_hex(4))
+run.mkdir()
+raw = run / 'disk.raw'
+disk = run / 'disk.qcow2'
+medium = ROOT / 'local/build/way-secureboot/way-test.qcow2'
+subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(medium), str(raw)], check=True)
+shim = run / 'shim.efi'
+signed_shim = run / 'shim.signed.efi'
+copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
+subprocess.run(['sbsign', '--key', str(SCRATCH / 'keys/project.key'),
+                '--cert', str(SCRATCH / 'keys/project.crt'),
+                '--output', str(signed_shim), str(shim)], check=True)
+copy_in(raw, signed_shim, '/EFI/BOOT/BOOTX64.EFI')
+copy_in(raw, SCRATCH / 'test.signed.efi', '/EFI/Linux/way.efi')
+subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(disk)], check=True)
+raw.unlink()
+log = run / 'serial.log'
+with (run / 'boot.log').open('wb') as output:
+    result = subprocess.run(['sh', str(ROOT / 'image/secureboot/boot.sh'),
+                             'way-auditquote-secureboot', str(disk), str(log)],
+                            stdout=output, stderr=subprocess.STDOUT, check=False)
+text = log.read_text(errors='replace') if log.exists() else ''
+disk.unlink()
+if result.returncode or 'WAY-TEST exit=0' not in text or 'WAY-AUDITQUOTE PASS Secure Boot pin' not in text:
+    raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; see {log}')
+print(f'way-auditquote Secure Boot guest: PASS ({log})')

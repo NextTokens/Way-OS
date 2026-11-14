@@ -15,6 +15,7 @@ extern "C" {
     fn al_signals() -> i32;
     fn al_stopped() -> i32;
     fn al_ak_public(out: *mut u8) -> i32;
+    fn al_ak_cached() -> i32;
     fn al_quote(nonce: *const u8, mask: u32, attest: *mut u8, len: *mut u16, sig: *mut u8) -> i32;
     fn al_verify_quote(pubkey: *const u8, attest: *const u8, len: u16, sig: *const u8,
                        nonce: *const u8, mask: u32, pcrs: *const u8, count: u32) -> i32;

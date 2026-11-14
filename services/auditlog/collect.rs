@@ -4,6 +4,7 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
+const EAGAIN: i32 = 11;
 fn read(dev: &File, seq: u64) -> Result<(u64, Vec<[u8; 352]>)> {
     let mut data = [[0; 352]; 64];
     let mut first = 0;
@@ -75,31 +76,52 @@ fn drain(dev: &File, j: &mut Journal, h: &mut History) -> Result<()> {
     }
     Ok(())
 }
+fn settled_sample(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool)
+    -> Result<Option<(Status, i32, [u8; 32])>> {
+    // The kernel extends before publishing its new expected PCR. Every retry
+    // drains records and takes a fresh STATUS/PCR/STATUS sample. A pending
+    // anchor is an in-flight worker, not evidence of out-of-band tampering.
+    for attempt in 0..3 {
+        drain(dev, j, h)?;
+        let st = Status::get(dev)?;
+        let Some(b) = h.last() else { return Ok(None); };
+        if b.id != st.boot() || b.seq != st.head() { return Ok(None); }
+        let (rc, value) = pcr(b.pcr);
+        if Status::get(dev)? != st { return Ok(None); }
+        if rc == -EAGAIN {
+            if !shutdown { return Ok(None); }
+            if attempt < 2 {
+                sleep(Duration::from_millis(20 << attempt));
+                continue;
+            }
+        }
+        if shutdown && u32at(&st.0, 12) == 2 && b.pending > b.anchored {
+            return Ok(None);
+        }
+        if rc == 0 && value != st.0[160..192] {
+            if b.pending > b.anchored { return Ok(None); }
+            if attempt < 2 {
+                sleep(Duration::from_millis(20 << attempt));
+                continue;
+            }
+        }
+        return Ok(Some((st, rc, value)));
+    }
+    Ok(None)
+}
 fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> Result<bool> {
-    drain(dev, j, h)?;
-    let st = Status::get(dev)?;
-    let Some(b) = h.last() else {
+    let Some((st, rc, value)) = settled_sample(dev, j, h, shutdown)? else {
         return Ok(false);
     };
-    if b.id != st.boot() || b.seq != st.head() {
-        return Ok(false);
-    }
-    let (rc, value) = pcr(u32at(&st.0, 16));
-    if Status::get(dev)? != st {
-        return Ok(false);
-    }
-    // A worker can extend between status and read but before publishing its
-    // ANCHOR. Retry that race; never bless a register mismatch as a checkpoint.
+    let b = h.last().ok_or("settled sample has no boot")?;
     let pcr_mismatch = rc == 0 && value != st.0[160..192];
-    if shutdown && u32at(&st.0, 12) == 2 && b.pending > b.anchored {
-        return Ok(false);
-    }
     let audit_pcr = b.pcr;
     let mut data = st.0.to_vec();
     data.extend_from_slice(&value);
     data.extend_from_slice(&rc.to_le_bytes());
     data.extend_from_slice(&(shutdown as u32).to_le_bytes());
-    if rc == 0 && !pcr_mismatch && !b.pcr_mismatch && u32at(&st.0, 12) == 2 {
+    if rc == 0 && !pcr_mismatch && !b.pcr_mismatch && u32at(&st.0, 12) == 2 &&
+        (!shutdown || unsafe { al_ak_cached() } != 0) {
         let quote_once = || -> Result<Option<(bool, [u8; 256], Vec<u8>, Vec<u8>)>> {
             let mut pubkey = [0u8; 256];
             check(unsafe { al_ak_public(pubkey.as_mut_ptr()) })?;
@@ -125,6 +147,12 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
                     let (read_rc, pcr_value) = pcr(i);
                     check(read_rc)?;
                     values.extend_from_slice(&pcr_value);
+                }
+            }
+            if let (Some(old), Some(current)) =
+                (h.last().and_then(|b| b.boot_pcr_digest), boot_pcr_digest(mask, &values[4..])) {
+                if old != current {
+                    return Err("boot-chain PCRs moved within boot".into());
                 }
             }
             let audit_off = 4 + (mask & ((1u32 << audit_pcr) - 1)).count_ones() as usize * 32;
@@ -175,19 +203,17 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
             quote.extend_from_slice(&sig);
             Ok(Some((new_key, pubkey, values, quote)))
         };
-        let mut quoted = Ok(None);
-        for attempt in 0..3 {
-            quoted = quote_once();
-            let transient = match &quoted {
-                Ok(None) => true,
-                Err(e) => e.downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.raw_os_error() == Some(11)),
-                _ => false,
-            };
-            if !transient || attempt == 2 { break; }
+        let mut quoted = quote_once();
+        for attempt in 0..2 {
+            let transient_tpm = matches!(&quoted, Err(e) if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.raw_os_error() == Some(EAGAIN)));
+            if !transient_tpm { break; }
             sleep(Duration::from_millis(20 << attempt));
+            if Status::get(dev)? != st { return Ok(false); }
+            quoted = quote_once();
         }
         match quoted {
+            Ok(None) => return Ok(false),
             Ok(Some((new_key, pubkey, values, quote))) => {
                 put(j, h, CHECKPOINT, &data)?;
                 if new_key { put(j, h, KEY, &pubkey)?; }
@@ -195,13 +221,18 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
                 put(j, h, QUOTE, &quote)?;
             }
             other => {
+                if !shutdown && matches!(&other, Err(e) if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.raw_os_error() == Some(EAGAIN))) {
+                    return Ok(false);
+                }
                 if let Err(e) = other {
                     eprintln!("way-auditlog: quote unavailable; saving unquoted checkpoint: {e}");
-                } else {
-                    eprintln!("way-auditlog: quote snapshot did not settle; saving unquoted checkpoint");
                 }
                 let (fallback_rc, fallback_value) = pcr(audit_pcr);
                 if Status::get(dev)? != st { return Ok(false); }
+                if fallback_rc == 0 && fallback_value != st.0[160..192] {
+                    return Ok(false);
+                }
                 data[192..224].copy_from_slice(&fallback_value);
                 data[224..228].copy_from_slice(&fallback_rc.to_le_bytes());
                 put(j, h, CHECKPOINT, &data)?;

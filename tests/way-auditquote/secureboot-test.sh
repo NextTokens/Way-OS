@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs only in the signed test initramfs in a Secure Boot QEMU guest.
+set -eu
+cd /way
+fail() { echo "WAY-AUDITQUOTE FAILED $*"; exit 1; }
+[ -d /sys/firmware/efi ] || fail 'UEFI missing'
+mkdir -p /sys/firmware/efi/efivars
+mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+state=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | awk 'NF == 5 {print $5}')
+[ "$state" = 1 ] || fail 'Secure Boot off'
+n=0
+while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+mkdir -m 700 /tmp/auditquote
+log=/tmp/auditquote/audit.wal
+./way-auditlog link "$log" || fail 'journal link'
+./way-auditlog collect "$log" > /tmp/auditquote/collector-first.log 2>&1 &
+collector=$!
+./probe emit secureboot-first
+sleep 3
+kill -0 "$collector" || fail 'first collector stopped'
+kill -TERM "$collector"
+wait "$collector" || fail 'first collector shutdown'
+./tpm-fault dump-boot-pcr > /tmp/auditquote/boot-pcrs
+pin=$(sha256sum /tmp/auditquote/boot-pcrs | cut -d' ' -f1)
+./way-auditlog verify "$log" --live --boot-pcr-sha256 "$pin" > /tmp/auditquote/pinned.log || fail 'correct boot PCR pin'
+grep -q 'anchored=quoted' /tmp/auditquote/pinned.log || fail 'correct pin lacked quoted verdict'
+grep -q "boot_pcr_sha256=$pin" /tmp/auditquote/pinned.log || fail 'pin disagrees with independent TPM read'
+./way-auditlog verify "$log" --live > /tmp/auditquote/unpinned.log || fail 'live unpinned result'
+grep -q 'anchored=live' /tmp/auditquote/unpinned.log || fail 'unpinned Secure Boot promoted to quoted'
+rc=0
+./way-auditlog verify "$log" --live --require-quoted > /tmp/auditquote/unpinned-strict.log 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail 'unpinned Secure Boot passed strict policy'
+rc=0
+./way-auditlog verify "$log" --live --boot-pcr-sha256 0000000000000000000000000000000000000000000000000000000000000000 > /tmp/auditquote/wrong-pin.log 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail 'wrong Secure Boot pin accepted'
+ak=$(sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' /tmp/auditquote/pinned.log)
+./tpm-fault extend11 || fail 'PCR11 extend'
+./way-auditlog collect "$log" > /tmp/auditquote/collector-moved.log 2>&1 &
+collector=$!
+./probe emit secureboot-moved
+sleep 3
+kill -0 "$collector" || fail 'collector stopped after PCR11 movement'
+kill -TERM "$collector"
+wait "$collector" || fail 'collector shutdown after PCR11 movement'
+grep -q 'boot-chain PCRs moved within boot' /tmp/auditquote/collector-moved.log || fail 'PCR11 movement was not detected'
+rc=0
+./way-auditlog verify "$log" --ak-sha256 "$ak" --boot-pcr-sha256 "$pin" > /tmp/auditquote/moved.log || rc=$?
+[ "$rc" -eq 2 ] || fail 'PCR11 movement did not give a weak verdict'
+grep -q 'anchored=recorded-unquoted' /tmp/auditquote/moved.log || fail 'PCR11 movement remained quoted'
+grep -q 'shutdown=true' /tmp/auditquote/moved.log || fail 'PCR11 movement lost shutdown'
+./way-auditlog collect "$log" > /tmp/auditquote/collector-resumed.log 2>&1 &
+collector=$!
+sleep 2
+kill -0 "$collector" || fail 'collector could not reload PCR11 journal'
+kill -TERM "$collector"
+wait "$collector" || fail 'collector could not stop after reload'
+echo 'WAY-AUDITQUOTE PASS Secure Boot pin, PCR11 movement, journal reload and shutdown'

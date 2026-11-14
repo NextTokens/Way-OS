@@ -79,6 +79,14 @@ int al_pcr(unsigned pcr, uint8_t value[32])
     int e = errno;
     close(fd);
     if (n < 0) return -e;
+    if (n >= 10 && answer[0] == 0x80 && answer[1] == 1 &&
+        ((uint32_t)answer[2] << 24 | (uint32_t)answer[3] << 16 |
+         (uint32_t)answer[4] << 8 | answer[5]) == (uint32_t)n) {
+        uint32_t code = (uint32_t)answer[6] << 24 | (uint32_t)answer[7] << 16 |
+                        (uint32_t)answer[8] << 8 | answer[9];
+        if (code == 0x908 || code == 0x90a || code == 0x922) return -EAGAIN;
+        if (code) return -EIO;
+    }
     if (n != 62 || answer[0] != 0x80 || answer[1] != 1 ||
         memcmp(answer + 2, (uint8_t[]){0,0,0,62,0,0,0,0}, 8) ||
         memcmp(answer + 14, cmd + 10, 10) ||

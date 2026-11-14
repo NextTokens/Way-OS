@@ -1,7 +1,8 @@
 # Signed audit checkpoints
 
-The audit collector writes a TPM2 Quote after each successful anchored checkpoint, including
-the orderly shutdown checkpoint. `docs/interfaces/way-auditlog.md` defines the journal frames
+The audit collector attempts a TPM2 Quote after each stable anchored checkpoint, including
+the orderly shutdown checkpoint when its attestation key is already cached. Failures leave
+unquoted checkpoints. `docs/interfaces/way-auditlog.md` defines the journal frames
 and verdict rules; this page describes the key and test boundary.
 
 The collector creates a restricted RSASSA/SHA-256 primary under the guest TPM endorsement
@@ -19,15 +20,21 @@ frame digest, and uses SHA-256(`WAYQUOTE01` || that digest) as the quote nonce. 
 for the quote, rereads the selected PCRs and kernel status, then writes CHECKPOINT, PCRS and
 QUOTE frames only if they stayed stable. Failures or a PCR mismatch leave durable unquoted
 checkpoints and a weaker verdict. The verifier checks RSASSA signature, attestation structure,
-nonce, selected-PCR digest and replayed audit PCR. Quote `resetCount` is stable within a boot
-and increases between boots with the same key. Secure Boot selects boot-chain
+nonce, selected-PCR digest and replayed audit PCR. The nonce already prevents reuse
+of a quote at another journal head; `resetCount` additionally prevents two recorded
+boots from claiming quotes within one TPM reset. It is stable within a boot and
+increases between boots with the same key. Secure Boot selects boot-chain
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR. A quoted Secure Boot verdict
 requires an independently enrolled `--boot-pcr-sha256` pin of those values in index order.
+The pin applies to every quoted boot. On a live Secure Boot machine, earlier
+non-Secure-Boot boots therefore lose the quoted verdict. A runtime boot-chain PCR
+change leaves subsequent checkpoints unquoted and weakens the boot; an older
+archive containing both signed values is reported as weak, not corrupt.
 The firmware event log remains a separate verification input. A quote does not prove that
 PCR 13 was extended by the Way kernel; see the cross-boot attack limit in `way-auditlog.md`.
 `--require-quoted` rejects archives whose KEY, PCRS or QUOTE coverage has been removed.
 
-`tests/way-auditquote/run.sh` boots the same private guest disk twice. Its TPM emulator state
+`tests/way-auditquote/run.sh` runs three separate two-boot private disk walks. Its TPM emulator state
 is persisted on that disk, unlike `tests/way-auditlog/run.sh`, which starts a fresh emulator
 per boot. A fresh emulator means a fresh TPM identity and cannot validate the earlier boot's
 key. No host TPM is used. The guest test checks both boots as quoted and exercises journal
@@ -36,6 +43,18 @@ the collector, and the shipped verifier must reject each one. The second boot al
 TPM endorsement seed, disables endorsement CreatePrimary, and extends PCR 13 outside the kernel;
 each leaves unquoted checkpoints and a shutdown record. The test issues TPM2_Shutdown(CLEAR)
 before preserving the first disk so the emulated TPM reset count advances on the next boot.
+In this in-guest swtpm setup, a normal guest poweroff that stops swtpm without
+TPM2_Shutdown(CLEAR) left `resetCount` at 1 on the next boot; the collector saved
+unquoted checkpoints and the strict quoted policy refused that boot. Killing the
+emulator process abruptly before guest poweroff advanced it from 1 to 2 on the
+next boot. These behaviors depend on emulator startup and shutdown wiring; a
+deployment must check its TPM reset behavior. The test's clean two-boot quote
+walk relies on explicit TPM2_Shutdown(CLEAR).
+`tests/way-auditquote/secureboot.sh` signs a test-only UKI, boots it with private
+Secure Boot firmware and TPM state, checks correct, missing and wrong boot PCR
+pins, extends PCR 11 between checkpoints, and confirms a weak but reloadable
+journal with an orderly-stop record. It uses the existing Secure Boot kernel
+and image artifacts as read-only inputs and leaves the normal image untouched.
 
 The service builds without source downloads. It links the distribution's static OpenSSL,
 zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes

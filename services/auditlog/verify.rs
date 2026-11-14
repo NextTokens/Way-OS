@@ -3,7 +3,25 @@ use crate::{journal::*, *};
 pub const LINK: &[u8; 8] = b"WALINK01";
 const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
+pub fn boot_pcr_digest(mask: u32, values: &[u8]) -> Option<[u8; 32]> {
+    if mask & BOOT_PCR_MASK == 0 || values.len() != mask.count_ones() as usize * 32 {
+        return None;
+    }
+    let mut selected = Vec::with_capacity(8 * 32);
+    let mut at = 0;
+    for i in 0..24 {
+        if mask & (1 << i) != 0 {
+            if BOOT_PCR_MASK & (1 << i) != 0 {
+                selected.extend_from_slice(&values[at..at + 32]);
+            }
+            at += 32;
+        }
+    }
+    Some(hash(&selected, &[]))
+}
 pub fn quote_clock(attest: &[u8]) -> Result<(u32, u64)> {
+    // This endorsement-hierarchy key uses unobfuscated clockInfo and firmware
+    // fields. A signing key under another hierarchy can obfuscate those fields.
     if attest.len() < 8 { return Err("short quote attestation".into()); }
     let signer = u16::from_be_bytes(attest[6..8].try_into()?) as usize;
     let extra_at = 8 + signer;
@@ -46,6 +64,7 @@ pub struct Boot {
     pub reset_count: Option<u32>,
     pub firmware_version: Option<u64>,
     pub boot_pcr_digest: Option<[u8; 32]>,
+    pub boot_pcr_moved: bool,
     pub quote_mask: Option<u32>,
 }
 impl Boot {
@@ -81,6 +100,7 @@ impl Boot {
             reset_count: None,
             firmware_version: None,
             boot_pcr_digest: None,
+            boot_pcr_moved: false,
             quote_mask: None,
         }
     }
@@ -369,22 +389,12 @@ impl History {
                     return Err("quote PCR selection changed within boot".into());
                 }
                 b.quote_mask = Some(mask);
-                if mask & BOOT_PCR_MASK != 0 {
-                    let mut boot_values = Vec::with_capacity(8 * 32);
-                    let mut at = 0;
-                    for i in 0..24 {
-                        if mask & (1 << i) != 0 {
-                            if BOOT_PCR_MASK & (1 << i) != 0 {
-                                boot_values.extend_from_slice(&values[at..at + 32]);
-                            }
-                            at += 32;
-                        }
-                    }
-                    let digest = hash(&boot_values, &[]);
+                if let Some(digest) = boot_pcr_digest(mask, &values) {
                     if b.boot_pcr_digest.is_some_and(|old| old != digest) {
-                        return Err("boot-chain PCRs moved within boot".into());
+                        b.boot_pcr_moved = true;
+                    } else {
+                        b.boot_pcr_digest = Some(digest);
                     }
-                    b.boot_pcr_digest = Some(digest);
                 } else if b.boot_pcr_digest.is_some() {
                     return Err("quote dropped boot-chain PCRs within boot".into());
                 }
@@ -474,7 +484,8 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             boot_pin.is_some() && boot_pin == b.boot_pcr_digest
         } else { true };
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
-            b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 && !b.pcr_mismatch &&
+            b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
+            !b.pcr_mismatch && !b.boot_pcr_moved &&
             b.pending <= b.anchored && b.kernel_dropped == 0 && b.dropped == 0 &&
             b.unstated == 0 && (b.closed || active);
         let anchored = if fully_quoted && (!active || live_ok) {
@@ -489,10 +500,10 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             "none"
         };
         if anchored != "quoted" { quote_required_missing = true; }
-        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} reset_count={} boot_pcr_sha256={} shutdown={} link={}",
+        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} pcr_mismatch={} boot_pcr_moved={} reset_count={} boot_pcr_sha256={} shutdown={} link={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
             b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures,
-            b.checkpoints, b.quoted, b.pcr_mismatch,
+            b.checkpoints, b.quoted, b.pcr_mismatch, b.boot_pcr_moved,
             b.reset_count.map_or_else(|| "none".to_string(), |n| n.to_string()),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
             b.closed, b.first_user);
@@ -503,6 +514,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             || b.unstated > 0
             || b.breaks > 0
             || b.pcr_mismatch
+            || b.boot_pcr_moved
             || !b.complete()
         {
             degraded = true;

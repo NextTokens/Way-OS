@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <openssl/bn.h>
@@ -16,6 +17,10 @@
 static int tpm_fd = -1;
 static uint32_t ak_handle;
 static uint8_t ak_modulus[256];
+static time_t ak_retry_after;
+static int ak_last_error = -EIO;
+
+int al_ak_cached(void) { return tpm_fd >= 0 && ak_handle != 0; }
 
 static void u16(uint8_t *p, unsigned v) { p[0] = v >> 8; p[1] = v; }
 static void u32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
@@ -26,10 +31,20 @@ static int command(uint8_t *cmd, size_t len, uint8_t *rsp, size_t cap)
 {
     u32(cmd + 2, len);
     ssize_t n = write(tpm_fd, cmd, len);
-    if (n < 0) return -errno;
+    if (n < 0) {
+        int error = errno;
+        fprintf(stderr, "way-auditlog: TPM command 0x%08x write failed: %d\n",
+                g32(cmd + 6), error);
+        return -error;
+    }
     if ((size_t)n != len) return -EIO;
     n = read(tpm_fd, rsp, cap);
-    if (n < 0) return -errno;
+    if (n < 0) {
+        int error = errno;
+        fprintf(stderr, "way-auditlog: TPM command 0x%08x read failed: %d\n",
+                g32(cmd + 6), error);
+        return -error;
+    }
     if (n < 10 || g32(rsp + 2) != (uint32_t)n) return -EPROTO;
     uint32_t code = g32(rsp + 6);
     if (code) {
@@ -44,9 +59,16 @@ static int command(uint8_t *cmd, size_t len, uint8_t *rsp, size_t cap)
 /* Deterministic endorsement primary: same public key for the same TPM seed. */
 int al_ak_public(uint8_t out[256])
 {
-    if (tpm_fd >= 0) { memcpy(out, ak_modulus, 256); return 0; }
+    if (al_ak_cached()) { memcpy(out, ak_modulus, 256); return 0; }
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -errno;
+    if (now.tv_sec < ak_retry_after) return ak_last_error;
     tpm_fd = open("/dev/tpmrm0", O_RDWR | O_CLOEXEC);
-    if (tpm_fd < 0) return -errno;
+    if (tpm_fd < 0) {
+        ak_last_error = -errno;
+        ak_retry_after = ak_last_error == -EAGAIN ? 0 : now.tv_sec + 30;
+        return ak_last_error;
+    }
     uint8_t c[128] = {0}, r[1024];
     size_t p = 0;
     u16(c + p, 0x8002); p += 2; p += 4;
@@ -84,9 +106,13 @@ int al_ak_public(uint8_t out[256])
         public_size != 280) { n = -EPROTO; goto fail; }
     memcpy(ak_modulus, pub + 24, 256);
     memcpy(out, ak_modulus, 256);
+    ak_retry_after = 0;
     return 0;
 fail:
     close(tpm_fd); tpm_fd = -1;
+    ak_handle = 0;
+    ak_last_error = n;
+    ak_retry_after = n == -EAGAIN ? 0 : now.tv_sec + 30;
     return n;
 }
 

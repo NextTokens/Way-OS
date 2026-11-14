@@ -34,6 +34,52 @@ systemctl is-active --quiet way-auditlog || { journalctl -b -u way-auditlog --no
 probe=/usr/lib/way-auditlog/probe
 log=/var/lib/way-auditlog/audit.wal
 verify=/usr/lib/way-auditlog/way-auditlog
+fault=/usr/lib/way-auditlog/tpm-fault
+mode=$(cat /way/payload/mode 2>/dev/null || echo clean)
+if [ "$mode" != clean ]; then
+    case "$mode" in normal-reset|powerloss-reset) ;; *) fail 'invalid test mode' ;; esac
+    if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
+        "$probe" emit "$mode-first"
+        sleep 2
+        systemctl stop way-auditlog
+        "$verify" verify "$log" --live > "$WAY_RESULTS/first-quote.log" || fail 'reset test first quote'
+        grep -q 'anchored=quoted' "$WAY_RESULTS/first-quote.log" || fail 'reset test first boot unquoted'
+        sed -n 's/.*ak_sha256=\([0-9a-f]*\).*/\1/p' "$WAY_RESULTS/first-quote.log" > /var/lib/way-auditquote/ak-pin
+        "$fault" read-clock > /var/lib/way-auditquote/first-clock
+        cp /var/lib/way-auditquote/first-clock "$WAY_RESULTS/first-clock.log"
+        touch /var/lib/way-auditquote/first-boot-done
+        if [ "$mode" = powerloss-reset ]; then
+            kill -KILL "$tpm_pid"
+            wait "$tpm_pid" 2>/dev/null || :
+            tpm_pid=
+        fi
+        echo "WAY-AUDITQUOTE PASS $mode first boot without TPM2_Shutdown"
+    else
+        "$fault" read-clock > "$WAY_RESULTS/second-clock.log"
+        first_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' /var/lib/way-auditquote/first-clock)
+        second_reset=$(sed -n 's/reset_count=\([0-9]*\).*/\1/p' "$WAY_RESULTS/second-clock.log")
+        "$probe" emit "$mode-second"
+        sleep 2
+        systemctl stop way-auditlog
+        pin=$(cat /var/lib/way-auditquote/ak-pin)
+        rc=0
+        "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/reset-verdict.log" || rc=$?
+        verdict_rc=$rc
+        if [ "$second_reset" -le "$first_reset" ]; then
+            [ "$rc" -eq 2 ] || fail 'unchanged resetCount was accepted as quoted'
+            sed -n '2p' "$WAY_RESULTS/reset-verdict.log" | grep -q 'anchored=recorded-unquoted' || fail 'resetCount refusal lacked weak verdict'
+            journalctl -b -u way-auditlog --no-pager | grep -q 'quote reset count did not advance across boots' || fail 'collector did not refuse unchanged resetCount'
+            rc=0
+            "$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/reset-strict.log" 2>&1 || rc=$?
+            [ "$rc" -eq 1 ] || fail 'unchanged resetCount passed strict policy'
+        else
+            [ "$rc" -eq 0 ] || fail 'advanced resetCount did not quote'
+        fi
+        sed -n '2p' "$WAY_RESULTS/reset-verdict.log" | grep -q 'shutdown=true' || fail 'resetCount refusal lost shutdown'
+        echo "WAY-AUDITQUOTE PASS $mode resetCount $first_reset -> $second_reset verdict=$verdict_rc"
+    fi
+    exit 0
+fi
 if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     "$probe" emit first-boot
     sleep 2
@@ -88,7 +134,26 @@ else
     [ "$second_reset" -gt "$first_reset" ] || fail 'resetCount did not increase'
     cat "$WAY_RESULTS/two-boots.log"
     echo 'WAY-AUDITQUOTE PASS persistent TPM key and two quoted boots'
-    fault=/usr/lib/way-auditlog/tpm-fault
+    systemctl start way-auditlog
+    previous_quotes=$(sed -n '2s/.*quotes=\([0-9]*\).*/\1/p' "$WAY_RESULTS/two-boots.log")
+    n=0
+    while :; do
+        "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/before-quote-refusal.log" 2>&1 || :
+        current_quotes=$(sed -n '2s/.*quotes=\([0-9]*\).*/\1/p' "$WAY_RESULTS/before-quote-refusal.log")
+        [ -n "$current_quotes" ] && [ "$current_quotes" -gt "$previous_quotes" ] && break
+        n=$((n+1)); [ "$n" -lt 20 ] || fail 'attestation key was not cached before Quote refusal'
+        sleep .2
+    done
+    "$fault" disable-endorsement || fail 'disable endorsement for Quote refusal'
+    "$probe" emit quote-refused
+    sleep 2
+    systemctl stop way-auditlog
+    journalctl -b -u way-auditlog --no-pager | grep -q 'TPM command 0x00000158' || fail 'Quote command was not refused'
+    rc=0
+    "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/quote-refused.log" || rc=$?
+    [ "$rc" -eq 2 ] || fail 'Quote refusal lacked weak verdict'
+    sed -n '2p' "$WAY_RESULTS/quote-refused.log" | grep -q 'shutdown=true' || fail 'Quote refusal lost shutdown'
+    "$fault" enable-endorsement || fail 'reenable endorsement hierarchy'
     "$fault" change-eps || fail 'TPM endorsement seed change'
     systemctl start way-auditlog
     "$probe" emit changed-key
@@ -108,6 +173,10 @@ else
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/createprimary-refused.log" || rc=$?
     [ "$rc" -eq 2 ] || fail 'CreatePrimary refusal lacked weak verdict'
     sed -n '2p' "$WAY_RESULTS/createprimary-refused.log" | grep -q 'shutdown=true' || fail 'CreatePrimary refusal lost shutdown'
+    previous=$(sed -n '2s/.*checkpoints=\([0-9]*\).*/\1/p' "$WAY_RESULTS/key-change.log")
+    current=$(sed -n '2s/.*checkpoints=\([0-9]*\).*/\1/p' "$WAY_RESULTS/createprimary-refused.log")
+    [ "$current" -gt "$previous" ] || fail 'CreatePrimary refusal did not add checkpoints'
+    journalctl -b -u way-auditlog --no-pager | grep -q 'TPM command 0x00000131 returned' || fail 'CreatePrimary was not refused'
     "$fault" extend13 || fail 'out-of-band PCR13 extension'
     systemctl start way-auditlog
     sleep 2

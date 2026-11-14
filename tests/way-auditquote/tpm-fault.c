@@ -33,8 +33,10 @@ static int command(uint32_t code, uint32_t arg, int state) {
     ssize_t got = ok ? read(fd, rsp, sizeof rsp) : -1;
     close(fd);
     if (got < 10 || get32(rsp + 6)) {
-        fprintf(stderr, "TPM fault command 0x%x failed: rc=0x%x errno=%d\n",
-                code, got >= 10 ? get32(rsp + 6) : 0, errno);
+        if (got >= 10)
+            fprintf(stderr, "TPM fault command 0x%x returned 0x%x\n", code, get32(rsp + 6));
+        else
+            perror("TPM fault command transport");
         return 1;
     }
     return 0;
@@ -50,10 +52,32 @@ static int shutdown_tpm(void) {
     ssize_t got = ok ? read(fd, rsp, sizeof rsp) : -1;
     close(fd);
     if (got < 10 || get32(rsp + 6)) {
-        fprintf(stderr, "TPM shutdown failed: rc=0x%x errno=%d\n",
-                got >= 10 ? get32(rsp + 6) : 0, errno);
+        if (got >= 10)
+            fprintf(stderr, "TPM shutdown returned 0x%x\n", get32(rsp + 6));
+        else
+            perror("TPM shutdown transport");
         return 1;
     }
+    return 0;
+}
+static int read_clock(void) {
+    uint8_t cmd[10] = {0}, rsp[64];
+    put16(cmd, 0x8001);
+    put32(cmd + 2, sizeof cmd);
+    put32(cmd + 6, 0x181); /* TPM2_ReadClock */
+    int fd = open("/dev/tpmrm0", O_RDWR | O_CLOEXEC);
+    if (fd < 0) { perror("open TPM"); return 1; }
+    int ok = write(fd, cmd, sizeof cmd) == sizeof cmd;
+    ssize_t got = ok ? read(fd, rsp, sizeof rsp) : -1;
+    close(fd);
+    if (got < 35 || get32(rsp + 6)) {
+        if (got >= 10)
+            fprintf(stderr, "TPM ReadClock returned 0x%x\n", get32(rsp + 6));
+        else
+            perror("TPM ReadClock transport");
+        return 1;
+    }
+    printf("reset_count=%u restart_count=%u\n", get32(rsp + 26), get32(rsp + 30));
     return 0;
 }
 int main(int argc, char **argv) {
@@ -63,8 +87,26 @@ int main(int argc, char **argv) {
         if (wa_tpm_pcr_extend(13, digest) < 0) { perror("PCR13 extend"); return 1; }
         return 0;
     }
+    if (!strcmp(argv[1], "extend11")) {
+        uint8_t digest[32] = {2};
+        if (wa_tpm_pcr_extend(11, digest) < 0) { perror("PCR11 extend"); return 1; }
+        return 0;
+    }
+    if (!strcmp(argv[1], "dump-boot-pcr")) {
+        for (unsigned i = 0; i < 8; i++) {
+            const unsigned pcrs[] = {0, 2, 4, 7, 8, 9, 11, 12};
+            uint8_t value[32];
+            if (wa_tpm_pcr_read(pcrs[i], value) < 0 ||
+                write(STDOUT_FILENO, value, sizeof value) != sizeof value) {
+                perror("boot PCR dump"); return 1;
+            }
+        }
+        return 0;
+    }
     if (!strcmp(argv[1], "change-eps")) return command(0x124, 0, -1);
     if (!strcmp(argv[1], "disable-endorsement")) return command(0x121, 0x4000000b, 0);
+    if (!strcmp(argv[1], "enable-endorsement")) return command(0x121, 0x4000000b, 1);
+    if (!strcmp(argv[1], "read-clock")) return read_clock();
     if (!strcmp(argv[1], "shutdown")) return shutdown_tpm();
     return 2;
 }

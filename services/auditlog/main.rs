@@ -14,6 +14,11 @@ extern "C" {
     fn al_lock(fd: i32) -> i32;
     fn al_signals() -> i32;
     fn al_stopped() -> i32;
+    fn al_ak_public(out: *mut u8) -> i32;
+    fn al_quote(nonce: *const u8, mask: u32, attest: *mut u8, len: *mut u16, sig: *mut u8) -> i32;
+    fn al_verify_quote(pubkey: *const u8, attest: *const u8, len: u16, sig: *const u8,
+                       nonce: *const u8, mask: u32, pcrs: *const u8, count: u32) -> i32;
+    fn al_secure_boot() -> i32;
 }
 fn check(rc: i32) -> Result<i32> {
     if rc < 0 {
@@ -74,15 +79,41 @@ fn pcr(index: u32) -> (i32, [u8; 32]) {
     let rc = unsafe { al_pcr(index, value.as_mut_ptr()) };
     (rc, value)
 }
+fn parse_digest(s: &str) -> Result<[u8; 32]> {
+    if s.len() != 64 { return Err("AK SHA-256 pin must have 64 hex digits".into()); }
+    let mut out = [0; 32];
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = u8::from_str_radix(std::str::from_utf8(&s.as_bytes()[i * 2..i * 2 + 2])?, 16)?;
+    }
+    Ok(out)
+}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rc = match args.get(1).map(String::as_str) {
         Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
         Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
-        Some("verify") if args.len() == 3 || (args.len() == 4 && args[3] == "--live") => {
-            verify::run(&args[2], args.len() == 4)
+        Some("verify") if args.len() >= 3 && args.len() <= 6 => {
+            let mut live = false;
+            let mut pin = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--live" if !live => live = true,
+                    "--ak-sha256" if pin.is_none() && i + 1 < args.len() => {
+                        i += 1;
+                        match parse_digest(&args[i]) {
+                            Ok(v) => pin = Some(v),
+                            Err(_) => { pin = None; break; }
+                        }
+                    }
+                    _ => { pin = None; break; }
+                }
+                i += 1;
+            }
+            if i == args.len() { verify::run(&args[2], live, pin) }
+            else { Err("invalid verify option".into()) }
         }
-        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live]".into()),
+        _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live] [--ak-sha256 HEX]".into()),
     };
     match rc {
         Ok(code) => std::process::exit(code),

@@ -120,6 +120,9 @@ Frame payloads:
 | 2 GAP | 200 | First missing sequence (u64), then kernel status (192 bytes). Last missing sequence is `status.oldest_seq - 1`; the status contains the next visible record's predecessor hash. |
 | 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
 | 4 RECOVERY | 36 | Original byte count of the preceding torn slot (u32, 1..511), then SHA-256 of those original bytes. The remainder of that slot is zero. |
+| 5 KEY | 256 | RSA-2048 attestation public modulus, exponent 65537; written once per boot on first successful quote. |
+| 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE. |
+| 7 QUOTE | 6 + attestation length + 256 | Little-endian PCR mask and u16 attestation length, TPM2 attestation bytes, RSA-2048 RSASSA/SHA-256 signature. |
 
 The torn slot consumes a physical index but is not a valid frame. RECOVERY chains
 from the valid frame before it. Its descriptor is checked against the retained
@@ -170,16 +173,16 @@ It streams records and retains one small summary per boot, not the full history
 in memory. Startup/verification scan the full journal; no index or rotation is
 implemented yet.
 
-Each boot reports `intact=yes|partial`, `anchored=live|live-partial|recorded-unquoted|none`,
+Each boot reports `intact=yes|partial`, `anchored=quoted|live|live-partial|recorded-unquoted|none`,
 last sequence, missing records, the kernel's cumulative dropped count, unstated
 count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
 presence. A collector gap or kernel drop cannot produce a clean verdict.
 
 | Exit | Meaning |
 |---|---|
-| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot also matches the live kernel head and live TPM, with no pending non-anchor record. Earlier PCR observations are still unquoted. |
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. |
 | 1 | Corruption, mismatch, unusable input/device, stale live snapshot, or another check could not be completed. The reason is printed. |
-| 2 | Structurally checked but incomplete/unattested: offline-only verification, missing TPM, gaps, breaks or pending coverage. Inspect per-boot results. |
+| 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks or pending coverage. Inspect per-boot results. |
 
 Changing a disk record without changing its hash fails immediately. Recomputing
 all disk hashes, anchor records and stored PCR observations still cannot change
@@ -188,16 +191,35 @@ show its live rejection. Deleting an anchored suffix similarly disagrees with th
 TPM. The live kernel head check additionally detects deletion of the final anchor
 record or other suffix not yet itself extended into the PCR.
 
+## Signed quotes
+
+The collector now creates a restricted RSA-2048 signing primary beneath the TPM endorsement
+hierarchy. It records the public modulus once per boot, and rejects a different TPM key within a boot.
+Each successful anchored checkpoint is followed by a PCR snapshot and TPM2 Quote. The quote's
+32-byte nonce is SHA-256 of `WAYQUOTE01` and the PCR snapshot frame digest, so it commits to
+the checkpoint and all earlier journal frames. The verifier checks the signature, nonce, PCR
+selection and TPM PCR digest. The audit PCR value must equal the replayed audit chain. When
+UEFI Secure Boot is enabled, PCRs 0, 2, 4, 7, 8, 9, 11 and 12 are also selected; their quoted
+values are archived, although this verifier does not independently replay the firmware event
+log. PCR 13 remains the audit register and is never used for boot-chain measurements.
+
+`--live` checks that the current boot's journal key is the current TPM's endorsement primary key. Earlier boots receive `anchored=quoted` only if their key matches that live key or an external pin. Offline
+verification can authenticate it against an independently retained SHA-256 public-modulus pin
+with `--ak-sha256 HEX`. Without either check the signature is still verified, but no boot is
+called `anchored=quoted`: a replaced journal and replaced key otherwise authenticate each
+other. A fully covered boot needs all checkpoints quoted, no gaps or breaks, a covered final
+head and an orderly stop, or a matching live head for the active boot. Old journals retain
+their weaker verdicts. The key's modulus hash is printed for pinning.
+
 ## Limits that remain
 
-- **No signed TPM quotes.** Prior-boot PCR values are observations in the log. The
-  previous boot's actual PCR resets at reboot and cannot be re-read. A next-boot
-  link protects the history that was supplied to that boot, once that new chain is
-  anchored. Root editing the archive *between* boots, before the new link, can
-  replace the history and observations consistently. A quote with an independently
-  trusted attestation key/nonce, or an off-machine saved head, is needed to close
-  that boundary. Quotes are deferred here: persisting an emulator-generated key
-  beside the log would not by itself supply independent trust.
+- The endorsement primary key is stable only while the TPM endorsement seed is stable. A
+  physical TPM binds that seed to its chip; enrollment with a verified EK certificate and
+  credential activation, or an independently retained key pin, is still needed to bind it to
+  an expected machine. The in-guest test emulator
+  persists its state on the test disk across boots so the key stays stable. A fresh emulator has
+  a different seed and key and cannot authenticate the previous emulator's journal. The VM
+  owner or guest root can rewrite the emulator state, so this test is not a hardware trust claim.
 - The previous head is the **last collected** head, not proof that nothing happened
   afterwards. Orderly stop records its observation. A power failure, late shutdown
   event, or stopping/killing the collector and rebooting can lose an unknowable

@@ -25,6 +25,10 @@ pub struct Boot {
     pub start: bool,
     pub closed: bool,
     pub anchor_unknown: bool,
+    pub ak: Option<[u8; 256]>,
+    pub quoted: u64,
+    pub needs_quote: bool,
+    pub pending_quote: Option<(u32, Vec<u8>, [u8; 32])>,
 }
 impl Boot {
     fn new(id: [u8; 16], link: Vec<u8>) -> Self {
@@ -51,6 +55,10 @@ impl Boot {
             start: false,
             closed: false,
             anchor_unknown: false,
+            ak: None,
+            quoted: 0,
+            needs_quote: false,
+            pending_quote: None,
         }
     }
     pub fn complete(&self) -> bool {
@@ -62,6 +70,7 @@ pub struct History {
     pub boots: Vec<Boot>,
     pub tip: [u8; 32],
     pub recoveries: u64,
+    pub ak: Option<[u8; 256]>,
 }
 impl History {
     pub fn last(&self) -> Option<&Boot> {
@@ -93,6 +102,14 @@ impl History {
     }
     pub fn accept(&mut self, f: &File, frame: Frame) -> Result<()> {
         let d = &frame.data;
+        if frame.kind != QUOTE {
+            if let Some(b) = self.boots.last_mut() {
+                if b.pending_quote.is_some() && frame.kind != RECOVERY {
+                    return Err("quote missing after PCR snapshot".into());
+                }
+                if frame.kind == RECOVERY { b.pending_quote = None; }
+            }
+        }
         match frame.kind {
             RECORD => {
                 if d.len() != 352 || u16at(d, 0) != 1 || u16at(d, 2) != 320 || u16at(d, 78) > 240 {
@@ -198,6 +215,7 @@ impl History {
                 b.seq = seq;
                 b.head.copy_from_slice(&d[320..]);
                 b.closed = false;
+                b.needs_quote = false;
             }
             GAP => {
                 if d.len() != 200 {
@@ -218,6 +236,7 @@ impl History {
                 b.unstated = u64at(&st.0, 88);
                 b.kernel_dropped = u64at(&st.0, 80);
                 b.closed = false;
+                b.needs_quote = false;
             }
             CHECKPOINT => {
                 if d.len() != 232 {
@@ -264,6 +283,50 @@ impl History {
                 }
                 b.closed = reason == 1;
                 b.checkpoints += 1;
+                b.needs_quote = u32at(d, 224) == 0 && u32at(&st.0, 12) == 2;
+            }
+            KEY => {
+                let b = self.boots.last_mut().ok_or("attestation key before boot")?;
+                if d.len() != 256 || b.ak.is_some() || d.iter().all(|v| *v == 0) {
+                    return Err("invalid or duplicate attestation key".into());
+                }
+                let key = d.as_slice().try_into().unwrap();
+                b.ak = Some(key);
+                self.ak = Some(key);
+            }
+            PCRS => {
+                let b = self.boots.last_mut().ok_or("PCRs before boot")?;
+                if !b.needs_quote || b.ak.is_none() || d.len() < 36 {
+                    return Err("PCR snapshot without quotable checkpoint".into());
+                }
+                let mask = u32at(d, 0);
+                if mask >> 24 != 0 || mask & (1 << b.pcr) == 0 ||
+                    d.len() != 4 + mask.count_ones() as usize * 32 {
+                    return Err("invalid quote PCR selection".into());
+                }
+                let offset = 4 + (mask & ((1u32 << b.pcr) - 1)).count_ones() as usize * 32;
+                if d[offset..offset + 32] != b.expected {
+                    return Err("quote audit PCR does not match replayed chain".into());
+                }
+                b.pending_quote = Some((mask, d[4..].to_vec(), frame.tip));
+            }
+            QUOTE => {
+                let b = self.boots.last_mut().ok_or("quote before boot")?;
+                let key = b.ak.ok_or("quote without attestation key")?;
+                let (mask, values, tip) = b.pending_quote.take().ok_or("quote without PCR snapshot")?;
+                if d.len() < 6 + 256 || u32at(d, 0) != mask {
+                    return Err("bad quote frame".into());
+                }
+                let len = u16at(d, 4) as usize;
+                if len > 160 || d.len() != 6 + len + 256 {
+                    return Err("bad quote attestation size".into());
+                }
+                let nonce = hash(b"WAYQUOTE01", &tip);
+                check(unsafe { al_verify_quote(key.as_ptr(), d[6..].as_ptr(), len as u16,
+                    d[6 + len..].as_ptr(), nonce.as_ptr(), mask, values.as_ptr(),
+                    mask.count_ones()) }).map_err(|_| "quote signature, nonce or PCR digest mismatch")?;
+                b.quoted += 1;
+                b.needs_quote = false;
             }
             RECOVERY => self.recoveries += 1,
             _ => return Err("unknown journal frame type".into()),
@@ -277,12 +340,22 @@ pub fn load(f: &File, allow_tail: bool) -> Result<(History, u64, [u8; 32], Vec<u
     let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail)?;
     Ok((h, n, tip, tail))
 }
-pub fn run(path: &str, live: bool) -> Result<i32> {
+pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>) -> Result<i32> {
     let file = File::open(path)?;
     let (h, _, _, _) = load(&file, false)?;
     let last = h.last().ok_or("empty log")?;
+    if let Some(pin) = pin {
+        for b in &h.boots {
+            if let Some(key) = b.ak {
+                if hash(&key, &[]) != pin {
+                    return Err("attestation key does not match trusted pin".into());
+                }
+            }
+        }
+    }
     let mut live_ok = false;
     let mut live_matches = false;
+    let mut live_key: Option<[u8; 256]> = None;
     if live {
         let dev = File::open("/dev/way")?;
         let before = Status::get(&dev)?;
@@ -293,6 +366,12 @@ pub fn run(path: &str, live: bool) -> Result<i32> {
         }
         if before.boot() != last.id {
             return Err("log is from another boot".into());
+        }
+        if let Some(saved) = last.ak {
+            let mut current = [0u8; 256];
+            check(unsafe { al_ak_public(current.as_mut_ptr()) })?;
+            if current != saved { return Err("attestation key changed from live TPM".into()); }
+            live_key = Some(current);
         }
         if last.anchors > 0 {
             check(rc)?;
@@ -308,10 +387,17 @@ pub fn run(path: &str, live: bool) -> Result<i32> {
             );
         }
     }
-    let mut degraded = !live_ok;
+    let mut degraded = live && !live_ok;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
-        let anchored = if active && live_ok {
+        let key_trusted = b.ak.is_some_and(|key| live_key == Some(key) || pin == Some(hash(&key, &[])));
+        let fully_quoted = key_trusted && b.complete() && b.quoted > 0 &&
+            b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
+            b.pending <= b.anchored && b.kernel_dropped == 0 && b.dropped == 0 &&
+            b.unstated == 0 && (b.closed || active);
+        let anchored = if fully_quoted && (!active || live_ok) {
+            "quoted"
+        } else if active && live_ok {
             "live"
         } else if active && live_matches {
             "live-partial"
@@ -320,9 +406,10 @@ pub fn run(path: &str, live: bool) -> Result<i32> {
         } else {
             "none"
         };
-        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} shutdown={} link={}",
+        println!("boot={} intact={} anchored={} records={} gaps={} dropped={} unstated={} breaks={} anchor_failures={} checkpoints={} quotes={} shutdown={} link={}",
             hex(&b.id), if b.complete() {"yes"} else {"partial"}, anchored, b.seq,
-            b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures, b.checkpoints, b.closed, b.first_user);
+            b.missing, b.kernel_dropped.max(b.dropped+b.unstated), b.unstated, b.breaks, b.failures, b.checkpoints, b.quoted, b.closed, b.first_user);
+        if !live && !fully_quoted { degraded = true; }
         if b.missing > 0
             || b.kernel_dropped > 0
             || b.dropped > 0
@@ -334,14 +421,15 @@ pub fn run(path: &str, live: bool) -> Result<i32> {
         }
     }
     println!(
-        "way-auditlog: {} boots={} recoveries={} (archived PCR observations are not signed quotes)",
+        "way-auditlog: {} boots={} recoveries={} ak_sha256={}",
         if degraded {
             "INCOMPLETE/UNATTESTED"
         } else {
             "VERIFIED"
         },
         h.boots.len(),
-        h.recoveries
+        h.recoveries,
+        h.ak.map(|key| hex(&hash(&key, &[]))).unwrap_or_else(|| "none".to_string())
     );
     Ok(if degraded { 2 } else { 0 })
 }

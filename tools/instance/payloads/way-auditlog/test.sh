@@ -57,13 +57,16 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
         if [ "$mode" = forge ]; then
             rc=0
             "$verify" verify "$WAY_RESULTS/$mode.wal" > "$WAY_RESULTS/forge-offline.log" 2>&1 || rc=$?
-            [ "$rc" -eq 2 ] || fail 'forged chain was not internally consistent'
-            grep -q 'intact=yes' "$WAY_RESULTS/forge-offline.log" || fail 'forged internal hashes'
+            [ "$rc" -eq 1 ] || fail 'forged quoted chain was accepted offline'
+            grep -q 'quote audit PCR does not match replayed chain\|quote signature, nonce or PCR digest mismatch' "$WAY_RESULTS/forge-offline.log" || fail 'quote did not catch forged history'
         fi
         rc=0
         "$verify" verify "$WAY_RESULTS/$mode.wal" --live > "$WAY_RESULTS/$mode.log" 2>&1 || rc=$?
         [ "$rc" -eq 1 ] || fail "$mode not detected"
-        if [ "$mode" = forge ] || [ "$mode" = truncate ]; then
+        if [ "$mode" = forge ]; then
+            grep -q 'quote audit PCR does not match replayed chain\|quote signature, nonce or PCR digest mismatch' "$WAY_RESULTS/$mode.log" || fail "$mode was not caught by quote"
+        fi
+        if [ "$mode" = truncate ]; then
             grep -q 'live TPM mismatch' "$WAY_RESULTS/$mode.log" || fail "$mode was not caught by TPM"
         fi
         echo "WAY-AUDITLOG PASS root $mode detected"

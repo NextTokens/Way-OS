@@ -14,6 +14,9 @@ pub const RECORD: u32 = 1;
 pub const GAP: u32 = 2;
 pub const CHECKPOINT: u32 = 3;
 pub const RECOVERY: u32 = 4;
+pub const KEY: u32 = 5;
+pub const PCRS: u32 = 6;
+pub const QUOTE: u32 = 7;
 const MAGIC: &[u8; 8] = b"WAYLOG01";
 pub struct Journal {
     pub file: File,
@@ -121,6 +124,10 @@ pub fn walk(
     Ok((full, prev, tail))
 }
 impl Journal {
+    pub fn next_tip(&self, kind: u32, data: &[u8]) -> Result<[u8; 32]> {
+        let frame = encode(kind, self.frames, &self.tip, data)?;
+        Ok(frame[480..].try_into().unwrap())
+    }
     pub fn open(path: &str) -> Result<Self> {
         // The service manager creates this private directory before dropping uid.
         let parent = Path::new(path).parent().ok_or("log has no parent")?;

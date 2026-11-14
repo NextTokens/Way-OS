@@ -67,6 +67,15 @@ rc=0
 ./way-auditlog enrol-boot "$cap_file" > "$enrol_dir/full.log" 2>&1 || rc=$?
 [ "$rc" -eq 1 ] && grep -q 'full (64 digests)' "$enrol_dir/full.log" || fail '64-digest boundary not refused'
 [ "$(sha256sum "$cap_file" | cut -d' ' -f1)" = "$before" ] || fail 'full enrolment changed'
+printf 'WAYBOOT01\n%s\n' "$pin" > "$cap_file"
+i=0
+while [ "$i" -lt 63 ]; do
+    printf '%064x\n' "$i" >> "$cap_file"
+    i=$((i+1))
+done
+before=$(sha256sum "$cap_file" | cut -d' ' -f1)
+./way-auditlog enrol-boot "$cap_file" || fail 'already enrolled digest at capacity'
+[ "$(sha256sum "$cap_file" | cut -d' ' -f1)" = "$before" ] || fail 'full enrolment dedup changed file'
 printf 'WAYBOOT01\n%s\n' "$pin" > /tmp/auditquote/boot-enrolment
 printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > /tmp/auditquote/wrong-enrolment
 ./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/boot-enrolment --require-enrolled > /tmp/auditquote/pinned.log || fail 'correct boot enrolment'

@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Independent SHA-256/wire fixtures exercise the shipped CLI, without devices."""
+import hashlib
+import pathlib
+import struct
+import subprocess
+import sys
+
+binary, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+work.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+class Log:
+    def __init__(self):
+        self.frames = []
+        self.tip = bytes(32)
+        self.head = bytes(32)
+        self.seq = 0
+        self.pcr = bytes(32)
+        self.boot = bytes(16)
+
+    def frame(self, kind, payload):
+        f = bytearray(512)
+        struct.pack_into('<8sIIQ', f, 0, b'WAYLOG01', kind, len(payload), len(self.frames))
+        f[24:56] = self.tip
+        f[56:56+len(payload)] = payload
+        self.tip = hashlib.sha256(f[:480]).digest()
+        f[480:] = self.tip
+        self.frames.append(f)
+
+    def record(self, kind, payload):
+        r = bytearray(352)
+        self.seq += 1
+        struct.pack_into('<HHIQ', r, 0, 1, 320, kind, self.seq)
+        r[16:32] = self.boot
+        struct.pack_into('<H', r, 78, len(payload))
+        r[80:80+len(payload)] = payload
+        self.head = hashlib.sha256(self.head + r[:320]).digest()
+        r[320:] = self.head
+        self.frame(1, r)
+
+    def add_boot(self, boot):
+        previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
+        self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
+        self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
+        self.record(256, previous)
+        self.record(256, b'fixture')
+        self.pcr = hashlib.sha256(bytes(32) + self.head).digest()
+        self.record(2, struct.pack('<QIIII', 3, 1, 13, 1, 0) + bytes(32) + self.pcr)
+        status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,2,13,0,self.boot,4,1,3,1,0,0,0)
+        status += self.head + bytes(32) + self.pcr
+        assert len(status) == 192
+        self.frame(3, status + self.pcr + struct.pack('<iI', 0, 1))
+
+    def raw(self):
+        return b''.join(self.frames)
+
+checks = 0
+
+def check(name, raw, expected, phrase):
+    global checks
+    path = work / (name + '.wal')
+    path.write_bytes(raw)
+    p = subprocess.run([str(binary), 'verify', str(path)], capture_output=True, text=True)
+    assert p.returncode == expected and phrase in p.stdout+p.stderr, (name, p.returncode, p.stdout, p.stderr)
+    checks += 1
+
+l = Log()
+l.add_boot(b'A'*16)
+check('one-boot', l.raw(), 2, 'intact=yes')
+l.add_boot(b'B'*16)
+check('two-boots', l.raw(), 2, 'boots=2')
+raw = bytearray(l.raw())
+raw[512+150] ^= 1
+check('changed-record', raw, 1, 'break')
+check('empty', b'', 1, 'empty log')
+for n in (1, 8, 55, 56, 408, 479, 480, 511):
+    check('torn-%d' % n, l.raw()+l.frames[-1][:n], 1, 'incomplete final')
+check('duplicate', l.raw()+l.frames[-1], 1, 'break')
+check('reordered', bytes(l.frames[1])+bytes(l.frames[0])+b''.join(l.frames[2:]), 1, 'break')
+check('missing-boot', b''.join(l.frames[5:]), 1, 'break')
+# Re-hash all envelopes after editing a kernel record; kernel hash must catch it.
+fs = [bytearray(f) for f in l.frames]
+fs[2][56+80] ^= 1
+prev = bytes(32)
+for f in fs:
+    f[24:56] = prev
+    prev = hashlib.sha256(f[:480]).digest()
+    f[480:] = prev
+check('rehash-envelopes', b''.join(fs), 1, 'kernel chain break')
+# Hash-consistent structural forgeries cannot hide gaps or a bad boot link.
+for kind, data, phrase in ((99,b'', 'unknown'), (4,b'', 'recovery without'), (2,bytes(200),'invalid'), (3,bytes(232),'invalid')):
+    q = Log()
+    q.frame(kind,data)
+    check('malformed-%d' % kind,q.raw(),1,phrase)
+q = Log()
+q.add_boot(b'C'*16)
+# Record 5 must chain to the previous head, regardless of its kind.
+q.record(1, bytes(80))
+check('repeated-start', q.raw(), 1, 'bad CHAIN_START')
+# An archived prefix can be internally consistent; it has no remote attestation.
+check('valid-prefix-unattested', l.raw()[:5*512], 2, 'recorded-unquoted')
+# Check that the next boot binds even the previous boot's collector metadata.
+fs = [bytearray(f) for f in l.frames]
+struct.pack_into('<I', fs[4], 56+228, 0)
+prev = bytes(32)
+for f in fs:
+    f[24:56] = prev
+    prev = hashlib.sha256(f[:480]).digest()
+    f[480:] = prev
+check('alter-previous-checkpoint', b''.join(fs), 1, 'previous-boot link')
+# Torn-slot recovery including the rare case where zero-padding completes a
+# valid frame hash. The recovery pair must take precedence over that frame.
+for n in (1, 8, 56, 320, 480, 511):
+    q = Log()
+    q.add_boot(b'D'*16)
+    data = bytearray(q.frames[-1][56:288])
+    for error in range(1, 4096):
+        struct.pack_into('<i', data, 224, -error)
+        before = q.tip
+        q.frame(3, data)
+        candidate = q.frames.pop()
+        q.tip = before
+        if candidate[-1] == 0:
+            break
+    else:
+        raise AssertionError('no zero-terminated hash fixture')
+    partial = candidate[:n]
+    q.frames.append(partial + bytes(512-n))
+    q.frame(4, struct.pack('<I', n) + hashlib.sha256(partial).digest())
+    q.frame(3, data)
+    check('recovered-%d' % n, q.raw(), 2, 'recoveries=1')
+    broken = bytearray(q.raw())
+    broken[5*512] ^= 1
+    check('recovery-wrong-bytes-%d' % n, broken, 1, 'preserved torn bytes')
+print('PASS way-auditlog host CLI: %d independent/adversarial checks (no kernel or TPM access)' % checks)

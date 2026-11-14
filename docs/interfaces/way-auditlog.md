@@ -1,0 +1,264 @@
+# Persistent Way audit journal
+
+`services/auditlog/` adds a Rust collector and verifier, with a small C adapter for
+Linux ioctls, signals, file locking and TPM2 PCR_Read. SHA-256 uses the existing
+independent implementation in `services/compat/sha256.c`. No crate downloads,
+external libraries, kernel changes, or test code in the kernel image are needed.
+The first validated kernel is `way` at `dc080d59b0c51e0e78331a1c64f09a4e57ecd172`.
+
+## Processes and authority
+
+The `way-auditlog.service` runs as the dedicated `way-auditlog` system user with
+no Linux capabilities and a private `StateDirectory`. Its two processes are:
+
+| Process | Way rights | Purpose |
+|---|---|---|
+| `way-auditlog link LOG` (`ExecStartPre`) | AUDIT_READ + AUDIT_WRITE (`0x180`) | Once per boot, emit the previous boot's saved head as the first USER record. Read authority is needed to detect a previous successful EMIT after a crash. |
+| `way-auditlog collect LOG` (`ExecStart`) | AUDIT_READ only (`0x80`) | Continuously copy records and observe the guest TPM. It never calls EMIT. |
+
+Both drop and check their exact rights before opening the archive. The short-lived
+helper exits before the daemon starts; its write right is not inherited by the
+daemon. Ordinary users and agents have no access to the service user. PID 1 and
+distribution root remain trusted administrators, as in W1.
+
+The default file is `/var/lib/way-auditlog/audit.wal`, owned by the service user,
+mode 0600, in a 0700 directory. The program rejects a symlink, a non-regular file,
+a hard-linked file, wrong ownership, or wrong permissions. An exclusive `flock`
+prevents two writers. All journal writes use `O_APPEND`; there is no truncate,
+rewrite, rotation, or record removal operation. The systemd unit uses `ProtectSystem=strict` with its state directory writable
+and a private temporary directory. Root can bypass these permissions; detection is described
+below, rather than claiming root cannot edit a disk.
+
+The distribution integration files are alongside the source:
+
+- `way-auditlog.sysusers`: create the dedicated account.
+- `way-auditlog.service`: install as a system service, with the binary at
+  `/usr/lib/way-auditlog/way-auditlog`.
+- `70-way-auditlog.rules`: give the service group access to `/dev/tpmrm*`.
+
+These are **guest/image integration files**, never installed on the development
+host. The instance payload creates the account, starts the service, and supplies
+its TPM emulator entirely inside the guest.
+
+The resource manager requires an O_RDWR descriptor for PCR_Read, although the
+command reads only. The adapter exposes no PCR_Extend. Device permission itself
+cannot limit a compromised collector to PCR_Read; it could damage the current
+anchor by extending the PCR, which verification detects. This is the existing
+TPM-device limitation of W1, not an extra Way right.
+
+## Startup, collection, and restart
+
+Install and order the service before **every producer of USER records**. The unit
+includes the W1 plane, gate, session and broker in its `Before=` list. Future
+writers must add an equivalent ordering dependency and ensure the collector is
+started. Reverse stop ordering lets those writers finish before the collector.
+Kernel governance events may precede the helper; CHAIN_START remains record 1.
+
+The helper refuses startup if another payload is already the first USER record.
+It checks again after EMIT to detect a race. It recognizes its earlier identical
+USER record if it crashed after EMIT but before collection. Once the link is on
+disk it need not remain in the ring. Starting collection for the first time after
+CHAIN_START and the first USER have left the ring fails explicitly: their contents
+cannot be reconstructed by a reader.
+
+The daemon reads up to 64 kernel entries at a time and polls every 10 ms when
+caught up. Every frame is followed by `fdatasync`. On restart it verifies the
+journal and resumes at the last stored kernel sequence plus one, in the same
+boot. There is no separate cursor that could get ahead of the file. Complete
+frames surviving a process crash are accepted once; records from an unfinished
+frame are read again from the kernel.
+
+An incomplete final frame is preserved: zero-padding and a RECOVERY frame are
+appended in one small write, then synced. Recovery does not advance the kernel
+cursor. The verifier validates the saved partial bytes and reports the recovery.
+Even when padding happens to complete a valid hash, the recovery descriptor takes
+precedence, so replay cannot create duplicate records. Corruption of a complete
+frame, write/sync errors, disk exhaustion, or an interrupted short recovery write
+fails visibly. The service does not discard evidence to repair such damage.
+After storage is repaired, records still in the ring can be collected; an overrun
+is counted. This is not a promise of recovery from arbitrary disk/controller
+failure, nor of retention once both durable storage and the ring have lost data.
+
+When `STATUS.oldest_seq` is past the next required sequence, the daemon appends a
+collector GAP containing that exact missing interval and the kernel's raw status.
+This includes the kernel's `dropped` and `dropped_unstated` counts. If the ring moves
+between STATUS and READ, it retries and records the new interval rather than
+silently skipping. Native kernel GAP records are also copied unchanged. These
+count different things:
+
+- **Collector gaps** count records overwritten in the ring before collection.
+- **Kernel gaps** count events refused admission by the kernel's per-principal
+  rate limit; those events never became individually numbered records.
+
+A gap resets the visible hash predecessor to the kernel's `oldest_prev_hash` and
+marks that boot partial. This value does not authenticate the missing history.
+No boot with a collector gap is reported fully anchored, even if its retained
+suffix agrees with the live PCR.
+
+## Disk format, version 1
+
+All integers are little endian. The current Linux ABI adapter targets x86-64;
+it asserts 192-byte `way_audit_status` and 352-byte `way_audit_entry` layouts.
+Unknown versions, frame kinds, sizes or nonzero frame padding are rejected.
+The journal is a sequence of 512-byte frames:
+
+| Offset | Size | Field |
+|---|---:|---|
+| 0 | 8 | ASCII `WAYLOG01` |
+| 8 | 4 | frame type |
+| 12 | 4 | payload length, at most 424 |
+| 16 | 8 | physical frame index, from zero |
+| 24 | 32 | previous valid frame's digest; zero for the first |
+| 56 | 424 | payload followed by zero padding |
+| 480 | 32 | SHA-256 of bytes 0 through 479 |
+
+Frame payloads:
+
+| Type | Length | Payload |
+|---|---:|---|
+| 1 RECORD | 352 | Kernel record and its kernel hash, verbatim. Each normal boot starts with its CHAIN_START, preserving boot id, release and PCR index. |
+| 2 GAP | 200 | First missing sequence (u64), then kernel status (192 bytes). Last missing sequence is `status.oldest_seq - 1`; the status contains the next visible record's predecessor hash. |
+| 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
+| 4 RECOVERY | 36 | Original byte count of the preceding torn slot (u32, 1..511), then SHA-256 of those original bytes. The remainder of that slot is zero. |
+
+The torn slot consumes a physical index but is not a valid frame. RECOVERY chains
+from the valid frame before it. Its descriptor is checked against the retained
+bytes before a scanner interprets the torn slot.
+
+The **first USER payload** of each boot is 128 bytes:
+
+| Offset | Size | Field |
+|---|---:|---|
+| 0 | 8 | ASCII `WALINK01` |
+| 8 | 16 | Previous collected boot id |
+| 24 | 8 | Previous boot's last saved kernel sequence |
+| 32 | 32 | Its kernel head hash |
+| 64 | 32 | Last successfully observed PCR value of that boot |
+| 96 | 32 | Last journal frame digest before the new boot |
+
+All fields after the magic are zero for the archive's first boot. The new kernel
+stamps and hashes this payload and eventually extends the chain into the current
+PCR. Linking the journal digest additionally binds previous checkpoints, gap
+metadata and recovery descriptors, rather than binding only kernel records.
+
+Once per second, and on SIGTERM/SIGINT, the collector drains the ring and samples
+STATUS, PCR_Read, STATUS. It writes a checkpoint only when the status is unchanged,
+the saved head matches, and any successful PCR read agrees with the expected
+value. A racing worker extension is retried. Stop waits for pending extensions
+and reports failure if it cannot obtain a settled checkpoint; systemd imposes a
+15-second stop limit. A checkpoint records TPM absence/read errors explicitly.
+
+## Verification and guarantees
+
+```
+way-auditlog verify /var/lib/way-auditlog/audit.wal
+way-auditlog verify /var/lib/way-auditlog/audit.wal --live
+```
+
+Offline verification opens only the file. Live verification must run **inside the
+Way guest**, with AUDIT_READ and access to that guest's TPM resource manager. Stop
+or quiesce producers and the collector before a final live check; otherwise a
+moving live head can produce an explicit stale/busy result. Do not launch a fresh
+rights-dropping wrapper after stopping collection: that DROP itself adds a record.
+The instance test controller already holds AUDIT_READ and reads without dropping.
+
+The verifier checks frame hashes, kernel hashes and sequence order, boot ids,
+CHAIN_START, first USER links, all available PCR extension targets, anchor indices,
+zero initial PCR, break counts, checkpoints and drop totals. It resolves old
+anchor targets by seeking into the log, even after they have left the kernel ring.
+It streams records and retains one small summary per boot, not the full history
+in memory. Startup/verification scan the full journal; no index or rotation is
+implemented yet.
+
+Each boot reports `intact=yes|partial`, `anchored=live|live-partial|recorded-unquoted|none`,
+last sequence, missing records, the kernel's cumulative dropped count, unstated
+count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
+presence. A collector gap or kernel drop cannot produce a clean verdict.
+
+| Exit | Meaning |
+|---|---|
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot also matches the live kernel head and live TPM, with no pending non-anchor record. Earlier PCR observations are still unquoted. |
+| 1 | Corruption, mismatch, unusable input/device, stale live snapshot, or another check could not be completed. The reason is printed. |
+| 2 | Structurally checked but incomplete/unattested: offline-only verification, missing TPM, gaps, breaks or pending coverage. Inspect per-boot results. |
+
+Changing a disk record without changing its hash fails immediately. Recomputing
+all disk hashes, anchor records and stored PCR observations still cannot change
+the live PCR: the instance tests construct this internally consistent forgery and
+show its live rejection. Deleting an anchored suffix similarly disagrees with the
+TPM. The live kernel head check additionally detects deletion of the final anchor
+record or other suffix not yet itself extended into the PCR.
+
+## Limits that remain
+
+- **No signed TPM quotes.** Prior-boot PCR values are observations in the log. The
+  previous boot's actual PCR resets at reboot and cannot be re-read. A next-boot
+  link protects the history that was supplied to that boot, once that new chain is
+  anchored. Root editing the archive *between* boots, before the new link, can
+  replace the history and observations consistently. A quote with an independently
+  trusted attestation key/nonce, or an off-machine saved head, is needed to close
+  that boundary. Quotes are deferred here: persisting an emulator-generated key
+  beside the log would not by itself supply independent trust.
+- The previous head is the **last collected** head, not proof that nothing happened
+  afterwards. Orderly stop records its observation. A power failure, late shutdown
+  event, or stopping/killing the collector and rebooting can lose an unknowable
+  previous-boot tail. No reader-only service can count records after the last
+  observation once RAM is gone. Missing within-boot sequences are counted exactly;
+  a cross-boot unobserved tail cannot be given an invented count.
+- Root can stop the service, delete the entire archive, deny disk space, or corrupt
+  a disk. Current-boot verification detects a missing/stale archive; no local-only
+  log proves the existence of deleted boots before its first remaining trusted
+  reference. Copies or remote collection remain needed for availability.
+- The verifier trusts its own execution and TPM connection. Kernel compromise,
+  unauthenticated TPM-bus interference, wall-clock manipulation, hibernation and
+  kexec retain the limitations documented in `way-audit.md`. A live partial suffix
+  is never promoted to proof of missing history.
+- No capacity management or log rotation is provided. Operators must provision and
+  monitor storage. Per-frame sync prioritizes durability over throughput; excessive
+  input produces explicit gaps if collection cannot keep up.
+
+## Build and reproduce
+
+From the repository root, with the existing unpacked toolchain and prepared
+instance, no downloads or host installations:
+
+```sh
+mkdir -p local/tmp/way-auditlog
+export TMPDIR=$PWD/local/tmp/way-auditlog
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/linux
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-auditlog WL_JOBS=8
+export WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config"
+sh tools/build-kernel.sh dev
+make -C services/auditlog
+sh tests/way-auditlog/host.sh
+sh tests/way-auditlog/run.sh
+sh tests/way-auditlog/regressions.sh
+sh tests/way-auditlog/host-regressions.sh
+```
+
+`run.sh` uses `tools/instance/run-instance.sh` twice: the first passing run's root
+disk is saved under a private `way-auditlog-reboot-<pid>` name, then booted again on
+our kernel. These are real distinct boots of the same persisted guest filesystem;
+the TPM emulator is started fresh inside each guest. No host TPM is opened. Both
+payloads contain `test.sh`. Serial output names each run's result directory.
+
+The gate covers continuous collection beyond 4096 records, killed-process restart
+with records produced during downtime, a torn append, exact reader rights, agent
+and ordinary-user write/unlink refusal, ordinary edits, envelope rehashing, a fully
+recomputed kernel/PCR history, truncation, retained history and links after the
+power cycle, stopped-reader overrun, and exact kernel admission-drop counts.
+
+The host CLI suite builds independently hashed binary fixtures and tests malformed
+frames, duplicate/reordered entries, torn tails, previous-boot link tampering,
+partial recovery bytes and zero-completed torn hashes. Host tests never call a
+Way ioctl or access a TPM. Existing host suites run with private caches/scratch and
+Cargo offline. Existing LSM/audit/consent guest assertions run unchanged in a
+private fixture so their fixed output names do not collide with another unit.
+
+Validated results: kernel build PASS; 35 independent host CLI checks PASS; both
+instance boots PASS; LSM 19/19, audit 16/16 (intentionally UNANCHORED without a TPM),
+consent 8/8 PASS; existing consent/engine/decision/store host suites and Clippy
+PASS; service host tests and 13 scenarios PASS in plain and sanitizer builds;
+ask/broker 53 checks PASS in each build. No existing kernel or outer source files
+were changed by this unit; all implementation and harness paths are additive.

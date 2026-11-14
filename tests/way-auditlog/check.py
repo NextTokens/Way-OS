@@ -33,14 +33,37 @@ if mode == 'check':
         assert len(rs) > 4096, 'ring did not wrap'
         for label in (b'auditlog-test:before-restart:0', b'auditlog-test:during-restart:0', b'auditlog-test:after-restart:0'):
             assert sum(label in r for r in rs) == 1, label
-elif mode in ('alter', 'rehash'):
+elif mode in ('alter', 'rehash', 'forge'):
     for f in fs:
         if b'auditlog-test:before-restart:0' in f:
             f[56+80+15] ^= 1
             break
     else:
         raise AssertionError('test record absent')
-    if mode == 'rehash':
+    if mode == 'forge':
+        previous = bytes(32)
+        pcr = bytes(32)
+        hashes = {}
+        for f in fs:
+            kind = struct.unpack_from('<I', f, 8)[0]
+            if kind == 1:
+                r = bytearray(f[56:408])
+                seq = struct.unpack_from('<Q', r, 8)[0]
+                if struct.unpack_from('<I', r, 4)[0] == 2:
+                    target = struct.unpack_from('<Q', r, 80)[0]
+                    r[104:136] = pcr
+                    pcr = hashlib.sha256(pcr + hashes[target]).digest()
+                    r[136:168] = pcr
+                previous = hashlib.sha256(previous + r[:320]).digest()
+                r[320:] = previous
+                hashes[seq] = previous
+                f[56:408] = r
+            elif kind == 3:
+                f[56+96:56+128] = previous
+                f[56+160:56+192] = pcr
+                if struct.unpack_from('<i', f, 56+224)[0] == 0:
+                    f[56+192:56+224] = pcr
+    if mode in ('rehash', 'forge'):
         prev = bytes(32)
         for i, f in enumerate(fs):
             f[24:56] = prev

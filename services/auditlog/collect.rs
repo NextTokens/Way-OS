@@ -1,76 +1,127 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, verify::*, *};
-use std::{thread::sleep, time::{Duration, Instant}};
-fn read(dev: &File, seq: u64) -> Result<(u64,Vec<[u8;352]>)> {
-    let mut data = [[0;352];64];
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
+fn read(dev: &File, seq: u64) -> Result<(u64, Vec<[u8; 352]>)> {
+    let mut data = [[0; 352]; 64];
     let mut first = 0;
-    let n = check(unsafe { al_read(dev.as_raw_fd(),seq,data.as_mut_ptr().cast(),&mut first) })? as usize;
-    Ok((first,data[..n].to_vec()))
+    let n = check(unsafe { al_read(dev.as_raw_fd(), seq, data.as_mut_ptr().cast(), &mut first) })?
+        as usize;
+    Ok((first, data[..n].to_vec()))
 }
 fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
     let index = j.frames;
-    j.append(kind,data)?;
-    h.accept(&j.file, Frame {kind,data:data.to_vec(),tip:j.tip,index})
+    j.append(kind, data)?;
+    h.accept(
+        &j.file,
+        Frame {
+            kind,
+            data: data.to_vec(),
+            tip: j.tip,
+            index,
+        },
+    )
 }
-fn resume(path: &str) -> Result<(Journal,History)> {
+fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
-    let (mut h,n,tip,tail) = load(&j.file,true)?;
+    let (mut h, n, tip, tail) = load(&j.file, true)?;
     let recovered = !tail.is_empty();
-    j.resume(n,tip,tail)?;
+    j.resume(n, tip, tail)?;
     h.tip = j.tip;
-    if recovered { h.recoveries += 1; }
-    Ok((j,h))
+    if recovered {
+        h.recoveries += 1;
+    }
+    Ok((j, h))
 }
 fn drain(dev: &File, j: &mut Journal, h: &mut History) -> Result<()> {
     for _ in 0..256 {
         let st = Status::get(dev)?;
-        let next = h.last().filter(|b| b.id == st.boot()).map_or(1, |b| b.seq+1);
-        if next > st.head()+1 { return Err("disk cursor is ahead of kernel".into()); }
-        if next == st.head()+1 { return Ok(()); }
+        let next = h
+            .last()
+            .filter(|b| b.id == st.boot())
+            .map_or(1, |b| b.seq + 1);
+        if next > st.head() + 1 {
+            return Err("disk cursor is ahead of kernel".into());
+        }
+        if next == st.head() + 1 {
+            return Ok(());
+        }
         if next < st.oldest() {
-            let mut data = next.to_le_bytes().to_vec(); data.extend_from_slice(&st.0);
-            eprintln!("way-auditlog: GAP missing={} from={} to={} kernel_dropped={} unstated={}", st.oldest()-next,next,st.oldest()-1,u64at(&st.0,80),u64at(&st.0,88));
-            put(j,h,GAP,&data)?;
+            let mut data = next.to_le_bytes().to_vec();
+            data.extend_from_slice(&st.0);
+            eprintln!(
+                "way-auditlog: GAP missing={} from={} to={} kernel_dropped={} unstated={}",
+                st.oldest() - next,
+                next,
+                st.oldest() - 1,
+                u64at(&st.0, 80),
+                u64at(&st.0, 88)
+            );
+            put(j, h, GAP, &data)?;
             continue;
         }
-        let (first, records) = read(dev,next)?;
-        if first != next { continue; } // ring wrapped during the read; take its own status next
-        if records.is_empty() { return Ok(()); }
-        for r in records { put(j,h,RECORD,&r)?; }
+        let (first, records) = read(dev, next)?;
+        if first != next {
+            continue;
+        } // ring wrapped during the read; take its own status next
+        if records.is_empty() {
+            return Ok(());
+        }
+        for r in records {
+            put(j, h, RECORD, &r)?;
+        }
     }
     Ok(())
 }
 fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> Result<bool> {
-    drain(dev,j,h)?;
+    drain(dev, j, h)?;
     let st = Status::get(dev)?;
-    let Some(b) = h.last() else { return Ok(false); };
-    if b.id != st.boot() || b.seq != st.head() { return Ok(false); }
-    let (rc,value) = pcr(u32at(&st.0,16));
-    if Status::get(dev)? != st { return Ok(false); }
+    let Some(b) = h.last() else {
+        return Ok(false);
+    };
+    if b.id != st.boot() || b.seq != st.head() {
+        return Ok(false);
+    }
+    let (rc, value) = pcr(u32at(&st.0, 16));
+    if Status::get(dev)? != st {
+        return Ok(false);
+    }
     // A worker can extend between status and read but before publishing its
     // ANCHOR. Retry that race; never bless a register mismatch as a checkpoint.
-    if rc == 0 && value != st.0[160..192] { return Ok(false); }
-    if shutdown && u32at(&st.0,12) == 2 && b.pending > b.anchored { return Ok(false); }
-    let mut data = st.0.to_vec(); data.extend_from_slice(&value);
-    data.extend_from_slice(&rc.to_le_bytes()); data.extend_from_slice(&(shutdown as u32).to_le_bytes());
-    put(j,h,CHECKPOINT,&data)?;
+    if rc == 0 && value != st.0[160..192] {
+        return Ok(false);
+    }
+    if shutdown && u32at(&st.0, 12) == 2 && b.pending > b.anchored {
+        return Ok(false);
+    }
+    let mut data = st.0.to_vec();
+    data.extend_from_slice(&value);
+    data.extend_from_slice(&rc.to_le_bytes());
+    data.extend_from_slice(&(shutdown as u32).to_le_bytes());
+    put(j, h, CHECKPOINT, &data)?;
     Ok(true)
 }
 pub fn run(path: &str) -> Result<()> {
     check(unsafe { al_drop(0x80) })?;
     check(unsafe { al_signals() })?;
     let dev = File::open("/dev/way")?;
-    let (mut j,mut h) = resume(path)?;
-    let mut last = Instant::now()-Duration::from_secs(2);
+    let (mut j, mut h) = resume(path)?;
+    let mut last = Instant::now() - Duration::from_secs(2);
     eprintln!("way-auditlog: collecting with rights=0x80");
     while unsafe { al_stopped() } == 0 {
-        drain(&dev,&mut j,&mut h)?;
-        if last.elapsed() >= Duration::from_secs(1) && checkpoint(&dev,&mut j,&mut h,false)? { last = Instant::now(); }
+        drain(&dev, &mut j, &mut h)?;
+        if last.elapsed() >= Duration::from_secs(1) && checkpoint(&dev, &mut j, &mut h, false)? {
+            last = Instant::now();
+        }
         sleep(Duration::from_millis(10));
     }
-    let deadline = Instant::now()+Duration::from_secs(5);
-    while !checkpoint(&dev,&mut j,&mut h,true)? {
-        if Instant::now() >= deadline { return Err("shutdown checkpoint did not settle within 5 seconds".into()); }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !checkpoint(&dev, &mut j, &mut h, true)? {
+        if Instant::now() >= deadline {
+            return Err("shutdown checkpoint did not settle within 5 seconds".into());
+        }
         sleep(Duration::from_millis(20));
     }
     eprintln!("way-auditlog: shutdown checkpoint durable");
@@ -81,45 +132,66 @@ pub fn link(path: &str) -> Result<()> {
     // It exits before ExecStart; its write right is never inherited by it.
     check(unsafe { al_drop(0x180) })?;
     let dev = File::open("/dev/way")?;
-    let (_j,h) = resume(path)?;
+    let (_j, h) = resume(path)?;
     let st = Status::get(&dev)?;
     let expected = if let Some(b) = h.last().filter(|b| b.id == st.boot()) {
-        if b.first_user { return Ok(()); }
+        if b.first_user {
+            return Ok(());
+        }
         b.link.clone()
-    } else { h.next_link() };
+    } else {
+        h.next_link()
+    };
     // An EMIT whose process died before collecting its result must not be
     // emitted twice. Search the kernel first, and refuse if the evidence aged out.
-    if st.oldest() != 1 { return Err("cannot establish first USER after ring wrapped; start linker earlier".into()); }
+    if st.oldest() != 1 {
+        return Err("cannot establish first USER after ring wrapped; start linker earlier".into());
+    }
     let mut next = 1;
     while next <= st.head() {
-        let (first, records) = read(&dev,next)?;
-        if first != next || records.is_empty() { return Err("ring changed while finding first USER".into()); }
+        let (first, records) = read(&dev, next)?;
+        if first != next || records.is_empty() {
+            return Err("ring changed while finding first USER".into());
+        }
         for r in records {
-            if u32at(&r,4) == 256 {
-                if u16at(&r,78) == 128 && r[80..208] == expected { return Ok(()); }
-                return Err("another writer emitted first USER; order auditlog before audit writers".into());
+            if u32at(&r, 4) == 256 {
+                if u16at(&r, 78) == 128 && r[80..208] == expected {
+                    return Ok(());
+                }
+                return Err(
+                    "another writer emitted first USER; order auditlog before audit writers".into(),
+                );
             }
-            next = u64at(&r,8)+1;
+            next = u64at(&r, 8) + 1;
         }
     }
-    let deadline = Instant::now()+Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let rc = unsafe { al_emit(dev.as_raw_fd(),expected.as_ptr(),expected.len() as u32) };
-        if rc != -11 { check(rc)?; break; }
-        if Instant::now() >= deadline { return Err("boot link admission timeout".into()); }
+        let rc = unsafe { al_emit(dev.as_raw_fd(), expected.as_ptr(), expected.len() as u32) };
+        if rc != -11 {
+            check(rc)?;
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err("boot link admission timeout".into());
+        }
         sleep(Duration::from_millis(100));
     }
     // Detect a startup ordering violation, including one racing EMIT.
     let mut next = 1;
     loop {
-        let (first, records) = read(&dev,next)?;
-        if first != next || records.is_empty() { return Err("cannot confirm boot link".into()); }
+        let (first, records) = read(&dev, next)?;
+        if first != next || records.is_empty() {
+            return Err("cannot confirm boot link".into());
+        }
         for r in records {
-            if u32at(&r,4) == 256 {
-                if u16at(&r,78) == 128 && r[80..208] == expected { return Ok(()); }
+            if u32at(&r, 4) == 256 {
+                if u16at(&r, 78) == 128 && r[80..208] == expected {
+                    return Ok(());
+                }
                 return Err("boot link was not first USER".into());
             }
-            next = u64at(&r,8)+1;
+            next = u64at(&r, 8) + 1;
         }
     }
 }

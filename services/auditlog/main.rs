@@ -16,51 +16,79 @@ extern "C" {
     fn al_stopped() -> i32;
 }
 fn check(rc: i32) -> Result<i32> {
-    if rc < 0 { Err(std::io::Error::from_raw_os_error(-rc).into()) } else { Ok(rc) }
+    if rc < 0 {
+        Err(std::io::Error::from_raw_os_error(-rc).into())
+    } else {
+        Ok(rc)
+    }
 }
-fn hash(a: &[u8], b: &[u8]) -> [u8;32] {
-    let mut h = [0;32];
+fn hash(a: &[u8], b: &[u8]) -> [u8; 32] {
+    let mut h = [0; 32];
     unsafe { wa_sha256_pair(a.as_ptr(), a.len(), b.as_ptr(), b.len(), h.as_mut_ptr()) };
     h
 }
-fn u16at(b: &[u8], p: usize) -> u16 { u16::from_le_bytes(b[p..p+2].try_into().unwrap()) }
-fn u32at(b: &[u8], p: usize) -> u32 { u32::from_le_bytes(b[p..p+4].try_into().unwrap()) }
-fn u64at(b: &[u8], p: usize) -> u64 { u64::from_le_bytes(b[p..p+8].try_into().unwrap()) }
-fn hex(b: &[u8]) -> String { b.iter().map(|v| format!("{v:02x}")).collect() }
+fn u16at(b: &[u8], p: usize) -> u16 {
+    u16::from_le_bytes(b[p..p + 2].try_into().unwrap())
+}
+fn u32at(b: &[u8], p: usize) -> u32 {
+    u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
+}
+fn u64at(b: &[u8], p: usize) -> u64 {
+    u64::from_le_bytes(b[p..p + 8].try_into().unwrap())
+}
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|v| format!("{v:02x}")).collect()
+}
 #[derive(Clone, Debug, PartialEq)]
-struct Status([u8;192]);
+struct Status([u8; 192]);
 impl Status {
     fn get(dev: &File) -> Result<Self> {
-        let mut s = Self([0;192]);
+        let mut s = Self([0; 192]);
         check(unsafe { al_status(dev.as_raw_fd(), s.0.as_mut_ptr()) })?;
         s.validate()?;
         Ok(s)
     }
     fn validate(&self) -> Result<()> {
-        if u32at(&self.0,0) != 1 || u32at(&self.0,4) != 320 || self.head() < self.oldest() || self.oldest() == 0 || u32at(&self.0,16) >= 24 {
+        if u32at(&self.0, 0) != 1
+            || u32at(&self.0, 4) != 320
+            || self.head() < self.oldest()
+            || self.oldest() == 0
+            || u32at(&self.0, 16) >= 24
+        {
             return Err("invalid kernel status".into());
         }
         Ok(())
     }
-    fn boot(&self) -> [u8;16] { self.0[24..40].try_into().unwrap() }
-    fn head(&self) -> u64 { u64at(&self.0,40) }
-    fn oldest(&self) -> u64 { u64at(&self.0,48) }
+    fn boot(&self) -> [u8; 16] {
+        self.0[24..40].try_into().unwrap()
+    }
+    fn head(&self) -> u64 {
+        u64at(&self.0, 40)
+    }
+    fn oldest(&self) -> u64 {
+        u64at(&self.0, 48)
+    }
 }
-fn pcr(index: u32) -> (i32, [u8;32]) {
-    let mut value = [0;32];
+fn pcr(index: u32) -> (i32, [u8; 32]) {
+    let mut value = [0; 32];
     let rc = unsafe { al_pcr(index, value.as_mut_ptr()) };
     (rc, value)
 }
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let rc = match args.get(1).map(String::as_str) {
-        Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_|0),
-        Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_|0),
-        Some("verify") if args.len() == 3 || (args.len() == 4 && args[3] == "--live") => verify::run(&args[2], args.len() == 4),
+        Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
+        Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
+        Some("verify") if args.len() == 3 || (args.len() == 4 && args[3] == "--live") => {
+            verify::run(&args[2], args.len() == 4)
+        }
         _ => Err("usage: way-auditlog collect|link LOG; way-auditlog verify LOG [--live]".into()),
     };
     match rc {
         Ok(code) => std::process::exit(code),
-        Err(e) => { eprintln!("way-auditlog: FAILED: {e}"); std::process::exit(1); }
+        Err(e) => {
+            eprintln!("way-auditlog: FAILED: {e}");
+            std::process::exit(1);
+        }
     }
 }

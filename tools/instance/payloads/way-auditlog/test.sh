@@ -52,11 +52,20 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     "$verify" verify "$log" --live > "$WAY_RESULTS/first-verify.log" || { cat "$WAY_RESULTS/first-verify.log"; fail 'live verification'; }
     cat "$WAY_RESULTS/first-verify.log"
     python3 /way/payload/check.py check "$log" 1
-    for mode in alter rehash truncate; do
+    for mode in alter rehash forge truncate; do
         python3 /way/payload/check.py "$mode" "$log" "$WAY_RESULTS/$mode.wal"
+        if [ "$mode" = forge ]; then
+            rc=0
+            "$verify" verify "$WAY_RESULTS/$mode.wal" > "$WAY_RESULTS/forge-offline.log" 2>&1 || rc=$?
+            [ "$rc" -eq 2 ] || fail 'forged chain was not internally consistent'
+            grep -q 'intact=yes' "$WAY_RESULTS/forge-offline.log" || fail 'forged internal hashes'
+        fi
         rc=0
         "$verify" verify "$WAY_RESULTS/$mode.wal" --live > "$WAY_RESULTS/$mode.log" 2>&1 || rc=$?
         [ "$rc" -eq 1 ] || fail "$mode not detected"
+        if [ "$mode" = forge ] || [ "$mode" = truncate ]; then
+            grep -q 'live TPM mismatch' "$WAY_RESULTS/$mode.log" || fail "$mode was not caught by TPM"
+        fi
         echo "WAY-AUDITLOG PASS root $mode detected"
     done
     # A partial append is preserved, followed by an explicit recovery frame.

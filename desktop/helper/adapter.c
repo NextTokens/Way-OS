@@ -95,6 +95,7 @@ int wd_open(struct desktop_card *out)
     return 1;
 }
 void wd_shown(void) { card.armed_at_ms = way_clock_ms() + CONSENT_ARM_MS; }
+uint64_t wd_age(void) { return card.armed_at_ms == UINT64_MAX ? 0 : way_clock_ms() - (card.armed_at_ms - CONSENT_ARM_MS); }
 int wd_armed(void) { return way_clock_ms() >= card.armed_at_ms; }
 int wd_tick(void) { uint32_t left; return prompt_tick(&card, &plane, &left); }
 int wd_answer(int yes, const char *noun, char *status)

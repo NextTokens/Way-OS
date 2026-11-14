@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn wd_auth(fd: i32) -> i32;
     fn wd_open(card: *mut Card) -> i32;
     fn wd_shown();
+    fn wd_age() -> u64;
     fn wd_armed() -> i32;
     fn wd_tick() -> i32;
     fn wd_answer(yes: i32, noun: *const c_char, status: *mut c_char) -> i32;
@@ -87,7 +88,7 @@ fn attend(mut stream: UnixStream) -> io::Result<()> {
             let mut status = [0 as c_char; 160];
             let rc = unsafe { wd_answer(i32::from(p[0] == "APPROVE"), noun.as_ptr(), status.as_mut_ptr()) };
             let bytes = unsafe { CStr::from_ptr(status.as_ptr()) }.to_bytes();
-            println!("decision task={} action={} result={} status={}", c.task, p[0], rc, String::from_utf8_lossy(bytes));
+            println!("decision task={} action={} result={} age_ms={} status={}", c.task, p[0], rc, unsafe { wd_age() }, String::from_utf8_lossy(bytes));
             send(&mut stream, format!("STATUS {} {} {}\n", c.task, c.corr, hex(bytes)))?;
             if rc != 0 {
                 send(&mut stream, format!("CLOSED {} {}\n", c.task, c.corr))?;

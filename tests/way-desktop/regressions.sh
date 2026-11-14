@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Existing judges; only private scratch/output names differ, to avoid collisions.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export TMPDIR=$WL/local/tmp/way-desktop
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
+mkdir -p "$TMPDIR"
+WL_SERVICE_TEST_ROOT=$TMPDIR sh "$WL/tests/way-services/run.sh" > "$TMPDIR/services.log" 2>&1 || { cat "$TMPDIR/services.log"; exit 1; }
+# The answer suite has a fixed scratch path. Preserve its commands and cases;
+# relocate only its root lookup and scratch, as the kernel regression fixtures do.
+export WL_DESKTOP_SOURCE_ROOT=$WL
+sed -e 's@^root=.*@root=$WL_DESKTOP_SOURCE_ROOT@' \
+    -e 's@local/tmp/way-ask/run-@local/tmp/way-desktop/a-@' \
+    "$WL/tests/way-ask/run.sh" > "$TMPDIR/ask-run.sh"
+sh "$TMPDIR/ask-run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exit 1; }
+stage=$TMPDIR/regressions-$$
+mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
+cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$stage/tools/"
+cp "$WL/tools/guest/init" "$stage/tools/guest/"
+cd "$stage"
+sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }
+sh tests/way-audit/run.sh notpm > "$stage/audit.log" 2>&1 || { cat "$stage/audit.log"; exit 1; }
+sh tests/way-consent/run.sh normal > "$stage/consent.log" 2>&1 || { cat "$stage/consent.log"; exit 1; }
+for log in "$TMPDIR/services.log" "$TMPDIR/ask.log" "$stage/lsm.log" "$stage/audit.log" "$stage/consent.log"; do
+    echo "Results: $log"
+    tail -4 "$log"
+done
+printf 'Desktop regressions: PASS (%s)\n' "$stage"

@@ -165,7 +165,10 @@ export default class WayDesktop extends Extension {
         // At most 100 bytes to a private local helper; async to avoid blocking Shell.
         this._output.write_all_async(new TextEncoder().encode(text), GLib.PRIORITY_DEFAULT,
             this._cancel, (out, res) => {
-                try { out.write_all_finish(res); } catch (_e) { this._closeCard(); }
+                try { out.write_all_finish(res); } catch (_e) {
+                    this._closeCard();
+                    this._connection?.close(null); // withdrawal on failed delivery
+                }
             });
     }
 
@@ -189,6 +192,15 @@ export default class WayDesktop extends Extension {
         const dialog = new ModalDialog.ModalDialog({styleClass: 'way-consent',
             shouldFadeIn: false, shouldFadeOut: false, destroyOnClose: true});
         this._dialog = dialog;
+        // A modal grab starts event propagation here, below global.stage.
+        dialog.connect('captured-event', (_a, event) => {
+            if (event.type() === Clutter.EventType.KEY_PRESS &&
+                [Clutter.KEY_Return, Clutter.KEY_KP_Enter, Clutter.KEY_Escape].includes(event.get_key_symbol())) {
+                this._answer('DENY');
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
         dialog.contentLayout.add_style_class_name('way-consent-content');
         dialog.contentLayout.add_child(new St.Label({text: 'Allow this agent action?', style_class: 'way-title'}));
         for (const line of card.text.split('\n').slice(1)) {
@@ -210,18 +222,22 @@ export default class WayDesktop extends Extension {
         const deny = new St.Button({label: 'DENY', can_focus: true, style_class: 'way-deny'});
         deny.connect('clicked', () => this._answer('DENY'));
         this._approve = new St.Button({label: 'APPROVE', can_focus: false, reactive: true, style_class: 'way-approve'});
-        // Pointer release only. No keyboard binding or accessibility click action
-        // can call approval. Kernel/helper rules still reject an early click.
-        this._approve.connect('button-release-event', (_button, event) => {
-            if (event.get_button() === 1 && !(event.get_flags() & Clutter.EventFlags.SYNTHETIC))
-                this._answer('APPROVE');
-            return Clutter.EVENT_STOP;
-        });
+        // APPROVE is deliberately absent from the keyboard focus chain. Shell
+        // reports the explicit button action; the helper enforces delay/noun.
+        this._approve.connect('clicked', () => this._answer('APPROVE'));
         actions.add_child(deny);
         actions.add_child(this._approve);
         dialog.contentLayout.add_child(actions);
         dialog.setInitialKeyFocus(this._noun ? this._noun.clutter_text : deny);
-        dialog.connect('opened', () => this._send('SHOWN'));
+        dialog.connect('opened', () => {
+            // opened precedes layout when fades are disabled. Acknowledge only
+            // after the first actual frame, so early pointer hits reach the card.
+            this._paint = global.stage.connect('after-paint', () => {
+                global.stage.disconnect(this._paint);
+                this._paint = 0;
+                this._send('SHOWN');
+            });
+        });
         if (!dialog.open()) {
             this._answer('DENY');
             this._closeCard();
@@ -232,6 +248,10 @@ export default class WayDesktop extends Extension {
         this._send(command, command === 'APPROVE' ? ` ${encode(this._noun?.get_text() ?? '')}` : '');
     }
     _closeCard() {
+        if (this._paint) {
+            global.stage.disconnect(this._paint);
+            this._paint = 0;
+        }
         this._card = null;
         this._dialog?.close();
         this._dialog = this._noun = this._status = this._approve = null;

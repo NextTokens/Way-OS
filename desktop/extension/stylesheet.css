@@ -7,7 +7,7 @@
 .way-mock { color: #8de0c0; }
 .way-model { color: #f1c879; }
 .way-error { color: #ff9b98; }
-.way-consent .modal-dialog { width: 720px; }
+.way-consent { width: 720px; background-color: #18212b; color: #f5f7fa; }
 .way-consent-content { spacing: 14px; }
 .way-risk { color: #ffc17d; font-size: 18px; font-weight: bold; }
 .way-card-line { font-family: monospace; font-size: 16px; }

@@ -33,14 +33,14 @@ Before publishing **each** image variant, run the check against the fresh
 kernel, staged payload and completed image:
 
 ```sh
-mkdir -p local/tmp/way-repro2
-export TMPDIR=$PWD/local/tmp/way-repro2
+mkdir -p local/tmp/way-reprobuild
+export TMPDIR=$PWD/local/tmp/way-reprobuild
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-repro2-a
-export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-repro2/image-a
-export WL_IMAGE_OUT=$PWD/local/build/image-way-repro2-a
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-reprobuild
+export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image
+export WL_IMAGE_OUT=$PWD/local/build/way-reprobuild
 sh tools/fetch-toolroot.sh
 WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config $PWD/kernel/configs/way-sak.config" sh tools/build-kernel.sh dev
 sh image/build.sh
@@ -54,8 +54,10 @@ files and exercises the non-Git timestamp and fragment-set fallback with a
 stub kernel tree. The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing the
-three guest files. All temporary files are removed even when an assertion
-fails.
+three guest files. A second crafted ext4 fixture has a traversal name and a
+symlink/regular-file name collision; both are rejected without writing outside
+scratch. Compressed bombs prove the expansion limits stop writes and clean up
+after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -70,15 +72,29 @@ identity. A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 
-The second pass expands each ext4 partition into private files and uses
-`debugfs` to copy installed initrds, module trees and journal directories,
-without mounting a host filesystem. It scans the decompressed initrds, any
+The second pass reads a checked GPT through NBD and copies ext4 partitions into
+private sparse files. It lists directories by inode with `debugfs`, then dumps
+only selected regular-file inodes to checker-chosen numeric filenames. Guest
+names are report data only; symlinks are never created on the host. Invalid or
+duplicate guest entry names fail the check. It scans the decompressed initrds,
+including an uncompressed early cpio followed by a compressed archive, any
 compressed modules inside them, and installed `.ko.gz`, `.ko.xz`, `.ko.zst`
 and `.ko.lz4` files. `journalctl --output=export` expands compressed journal
-fields. The gzip, xz, zstd, lz4 and journal tools come from the local tool root.
-The checker also expands `IKCONFIG` from `vmlinux` and scans the embedded
-configuration. The temporary raw disk, partition copies and extracted files
-are removed after the pass or on failure.
+fields using the tool root's journal binary and shared library. The gzip, xz,
+zstd and lz4 tools also come from the local tool root. The checker expands
+`IKCONFIG` from `vmlinux` and scans the embedded configuration.
+
+Each compressed input is limited to 256 MiB. Expanded output is limited to
+256 MiB per object and 2 GiB per check, including journal exports and modules
+inside initrds; IKCONFIG is limited to 4 MiB. An ext4 partition may be at most
+16 GiB, and the sparse copies may write at most 8 GiB in total. The checker
+stops if the shared drive reaches 85% full. All private copies are removed on
+success and failure. `TMPDIR` is honored when it resolves under `local/tmp/`;
+otherwise the default is `local/tmp/way-reprobuild`.
+
+This ext4 pass does not inspect the contents of vfat partitions. In particular,
+a Secure Boot UKI and its embedded initrd on the EFI partition still need a
+separate check before that variant can use this as a complete publishing gate.
 
 For another variant, set `WL_KERNEL_OUT`, `WL_IMAGE_SCRATCH` and `WL_IMAGE_OUT`
 to that variant's build locations before invoking `run.sh`; set

@@ -519,18 +519,19 @@ def artifact_entries(partition, root, kind):
             ):
                 if size > MAX_ARTIFACT_FILE:
                     raise RuntimeError('compressed image file exceeds size limit')
-                yield number, kind, f'image {root} ' + '/'.join(ascii(part) for part in next_names)
+                yield (number, kind, f'image {root} ' +
+                       '/'.join(ascii(part) for part in next_names), size)
 
 
-def dump_inode(partition, inode, destination):
+def dump_inode(partition, inode, destination, expected_size):
     if destination.exists():
         raise RuntimeError('image extraction output already exists')
     result = subprocess.run(['debugfs', '-R', f'dump <{inode}> {destination}', str(partition)],
                             capture_output=True, text=True, timeout=60)
     if result.returncode or 'failed' in result.stderr.lower() or not destination.is_file():
         raise RuntimeError(f'cannot dump image inode {inode}')
-    if destination.stat().st_size > MAX_ARTIFACT_FILE:
-        raise RuntimeError('compressed image file exceeds size limit')
+    if destination.stat().st_size != expected_size:
+        raise RuntimeError('dumped image inode has an unexpected size')
 
 
 def compressed_image_files(image, scratch):
@@ -555,9 +556,9 @@ def compressed_image_files(image, scratch):
                      ('/var/log/journal', 'journal')) if {'etc', 'usr'} <= root_names else (
                          ('/', 'initrd'),)
             for root, kind in roots:
-                for inode, _, label in artifact_entries(partition, root, kind):
+                for inode, _, label, expected_size in artifact_entries(partition, root, kind):
                     target = work / f'artifact-{count}'
-                    dump_inode(partition, inode, target)
+                    dump_inode(partition, inode, target, expected_size)
                     count += 1
                     yield target, kind, label, work
                     target.unlink()

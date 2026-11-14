@@ -46,7 +46,7 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
     let tip = j.next_tip(kind, data)?;
     // Reject invalid transitions before they can become durable. A failed
     // append ends this process; restart reconstructs state from disk.
-    h.accept(
+    h.accept_collected(
         &j.file,
         Frame {
             kind,
@@ -60,7 +60,7 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
 fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
     let forced = j.pending_repair()?.map(|(start, _, _, _)| start);
-    let (mut h, n, tip, tail) = load_with_repair(&j.file, true, forced)?;
+    let (mut h, n, tip, tail) = load_collector(&j.file, true, forced)?;
     let recovered = !tail.is_empty();
     j.resume(n, tip, tail)?;
     h.tip = j.tip;
@@ -414,6 +414,49 @@ mod tests {
             assert!(put(&mut j, &mut h, CHECKPOINT, &[0; 232]).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
+        drop(j);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn shaped_bad_link_remains_collectable_but_offline_refuses() {
+        fn record(seq: u64, kind: u32, payload: &[u8], prev: &[u8; 32])
+            -> ([u8; 352], [u8; 32]) {
+            let mut r = [0; 352];
+            r[0..2].copy_from_slice(&1u16.to_le_bytes());
+            r[2..4].copy_from_slice(&320u16.to_le_bytes());
+            r[4..8].copy_from_slice(&kind.to_le_bytes());
+            r[8..16].copy_from_slice(&seq.to_le_bytes());
+            r[16..32].copy_from_slice(&[3; 16]);
+            r[78..80].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+            r[80..80 + payload.len()].copy_from_slice(payload);
+            let head = hash(prev, &r[..320]);
+            r[320..].copy_from_slice(&head);
+            (r, head)
+        }
+        let base = std::env::temp_dir().join(format!("audit-bad-link-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        let mut start = [0; 80];
+        start[12..16].copy_from_slice(&13u32.to_le_bytes());
+        let (first, head) = record(1, 1, &start, &[0; 32]);
+        j.append(RECORD, &first).unwrap();
+        let mut bad_link = [7; 128];
+        bad_link[..8].copy_from_slice(LINK);
+        let (second, head) = record(2, 256, &bad_link, &head);
+        j.append(RECORD, &second).unwrap();
+        assert!(crate::verify::load(&j.file, false).err().unwrap().to_string()
+            .contains("first USER link disagrees"));
+        drop(j);
+        let (mut j, mut h) = resume(path.to_str().unwrap()).unwrap();
+        assert!(h.last().unwrap().link_unknown);
+        let (third, _) = record(3, 256, b"later record", &head);
+        put(&mut j, &mut h, RECORD, &third).unwrap();
+        assert_eq!(h.last().unwrap().seq, 3);
+        assert!(crate::verify::load(&j.file, false).is_err());
         drop(j);
         fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();

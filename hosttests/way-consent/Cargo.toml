@@ -1,0 +1,22 @@
+# Host tests for the Way consent tickets. They compile the same Rust source
+# files as the kernel (security/way/consent/{limits,token,witness,rate,
+# request,audit,table}.rs in the kernel tree) and need nothing beyond the
+# standard library.
+[package]
+name = "way-consent-hosttests"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "way_consent_host"
+path = "src/lib.rs"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+overflow-checks = true
+debug-assertions = true

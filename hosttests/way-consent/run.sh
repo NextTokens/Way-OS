@@ -1,0 +1,31 @@
+#!/bin/sh
+# Run the host tests of the consent tickets: the unit tests inside the
+# kernel's logic files and the suites under tests/, then clippy over both.
+#
+# Usage: sh hosttests/way-consent/run.sh [test|lint]   (default: both)
+#   WL_KERNEL_SRC   kernel tree whose security/way/consent is tested
+#                   (default: linux/, then .worktrees/way-consent)
+# Build output goes to local/build/hosttests-way-consent.
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/kernel/base.env"
+CARGO_TARGET_DIR="$WL/local/build/hosttests-way-consent"
+export CARGO_TARGET_DIR
+cd "$WL/hosttests/way-consent"
+
+cargo_() { cargo "+$WL_RUST_TOOLCHAIN" "$@"; }
+
+what="${1:-all}"
+case "$what" in
+test|all)
+    cargo_ test --quiet
+    ;;
+esac
+case "$what" in
+lint|all)
+    # The logic files deny unchecked arithmetic and indexing under clippy.
+    cargo_ clippy --quiet --all-targets -- -D warnings
+    ;;
+esac
+echo "way-consent hosttests: $what done"

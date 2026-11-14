@@ -66,7 +66,8 @@ static int open_for_asker(const char *verb, const char *path, struct stat *st,
                           verb_result_t *out)
 {
     char msg[64], link[40];
-    int look = open(path, O_PATH | O_CLOEXEC);
+    int look = open(path, O_PATH | O_CLOEXEC |
+                    (!strcmp(verb, "log.read") ? O_NOFOLLOW : 0));
     if (look < 0) {
         snprintf(msg, sizeof msg, "%s: open failed", verb);
         return fail(out, WAYAGENT_ERR_DISPATCH, msg);
@@ -281,9 +282,31 @@ int verb_service_restart(const char *arg, uint32_t arg_len, verb_result_t *out)
  * objects still cross open_for_asker; the real backend refuses that proxy. */
 int verb_log_read(const char *arg, uint32_t n, verb_result_t *out)
 {
-    if (n <= 9 || memcmp(arg, "/var/log/", 9) || memmem(arg, n, "..", 2))
-        return fail(out, WAYAGENT_ERR_BAD_REQUEST, "log.read: require /var/log/ path without '..'");
-    return verb_fs_read(arg, n, out);
+    if (n <= 9 || n > WAYAGENT_ARG_MAX || memcmp(arg, "/var/log/", 9) ||
+        memmem(arg, n, "..", 2) || memchr(arg + 9, '/', n - 9) || memchr(arg, 0, n))
+        return fail(out, WAYAGENT_ERR_BAD_REQUEST, "log.read: require one filename under /var/log/");
+    char path[WAYAGENT_ARG_MAX + 1];
+    memcpy(path, arg, n); path[n] = 0;
+    struct stat st;
+    int fd = open_for_asker("log.read", path, &st, out);
+    if (fd < 0) return -1;
+    if (!S_ISREG(st.st_mode)) { close(fd); return fail(out, WAYAGENT_ERR_DISPATCH, "log.read: not a regular log"); }
+    size_t cap = sizeof out->output - 1;
+    off_t offset = st.st_size > (off_t)cap ? st.st_size - (off_t)cap : 0;
+    ssize_t got;
+    do { got = pread(fd, out->output, cap, offset); } while (got < 0 && errno == EINTR);
+    close(fd);
+    if (got < 0) return fail(out, WAYAGENT_ERR_DISPATCH, "log.read: read failed");
+    size_t from = 0;
+    if (offset) {
+        char *nl = memchr(out->output, '\n', got);
+        if (nl && nl + 1 < out->output + got) from = nl + 1 - out->output;
+        out->cut = 1;
+    }
+    out->output_len = (size_t)got - from;
+    memmove(out->output, out->output + from, out->output_len);
+    out->output[out->output_len] = 0; out->status = 0;
+    return 0;
 }
 int verb_pkg_list(const char *arg, uint32_t n, verb_result_t *out)
 {

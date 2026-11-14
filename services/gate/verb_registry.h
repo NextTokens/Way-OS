@@ -98,7 +98,7 @@ int wayagent_service_name_ok(const char *name, uint32_t len);
  * A handler shows a caller nothing the caller could not have opened. */
 int wayagent_observe_fd_admit(int fd);
 
-#endif
-
 /* Why an old authority model is refused on Linux. */
 const char *verb_linux_refusal(const char *name);
+
+#endif

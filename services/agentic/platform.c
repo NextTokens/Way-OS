@@ -114,6 +114,7 @@ int ag_refusals(void)
     struct way_audit_read rd = { .seq = next, .count = 64, .buf = (uint64_t)(uintptr_t)entries };
     if (ioctl(fd, WAY_IOC_AUDIT_READ, &rd)) { close(fd); return -1; }
     close(fd);
+    if (rd.count && rd.seq != next) return -75;
     int count = 0;
     for (unsigned i = 0; i < rd.count; ++i) {
         unsigned kind = entries[i].rec.kind;

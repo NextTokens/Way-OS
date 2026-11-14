@@ -69,6 +69,11 @@ try:
     time.sleep(.7);prompt.stdin.write(b'approve restart\n');prompt.stdin.flush()
     check(ai.wait(timeout=12)==0,text('action.log'));check(text('restarts').count('way-w1-harmless')==1,'one restart')
     check('cpu ' in call([gate/'bin/wayagent-cli','ask','kstats.read']),'Linux counters')
+    packages=call([gate/'bin/wayagent-cli','ask','pkg.list'])
+    check('output:' in packages and 'status=0' in packages,'installed package reader')
+    call([gate/'bin/wayagent-cli','ask','pkg.list','unexpected'],ok=False)
+    for path in ['/var/log/../etc/passwd','/var/log/subdir/log','/tmp/log']:
+        call([gate/'bin/wayagent-cli','ask','log.read',path],ok=False)
     for verb in ['fs.write','fs.mkdir','proc.kill','audit.read','llm.chat']:
         output=call([gate/'bin/wayagent-cli','ask','--budget','3',verb,'x'],ok=False)
         check('status=-3' in output and 'error:' in output,verb+' explicit refusal')
@@ -85,6 +90,7 @@ try:
     call([agent,'check',conf,'bad','SERVICE=way-w1-harmless'],ok=False)
     (conf/'bad.run').unlink()
     call([agent,'tool',conf,'telemetry'])
+    (conf/'memory-pressure.trigger').write_text("name = memory-pressure\nevent = memory.pressure\naction = record-pressure\nrisk_budget = 0\nmax_invocations = 2\nwindow_seconds = 1\ncooldown_seconds = 2\n")
     loop=start('loop',[agent,'loop',conf]);wait_for(lambda:(work/'way-events.sock').exists(),'event endpoint')
     call([agent,'event','service.failed','way-w1-harmless'],ok=False)
     check('key=wayloop.event.refused' in text('audit.log'),'unauthorized event audited')
@@ -95,6 +101,18 @@ try:
     time.sleep(.7);prompt.stdin.write(b'approve restart\n');prompt.stdin.flush()
     wait_for(lambda:text('audit.log').count('key=wayloop.run.end')==2,'runbook completed')
     check(text('restarts').count('way-w1-harmless')==2,'trigger restarted once')
+    wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==1,'worker reaped')
+    completed=1
+    for cycle in range(2):
+        for _ in range(2):
+            call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'})
+            completed+=1
+            wait_for(lambda:text('audit.log').count('key=wayloop.worker.end')==completed,'telemetry complete')
+        call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+        time.sleep(1.1)
+        call([agent,'event','memory.pressure','high'],{'WAY_STUB_RIGHTS':'session'},ok=False)
+        time.sleep(1.0)
+    check(text('restarts').count('way-w1-harmless')==2,'rate tests caused no new effects')
     a=text('audit.log')
     for key in ['wayloop.fire','wayloop.throttle','wayloop.step.begin','wayloop.step.end','wayagent.consent.execute']:
         check('key='+key in a,'audit '+key)

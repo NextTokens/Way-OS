@@ -1,0 +1,255 @@
+# Agent actions, triggers and runbooks
+
+`services/agentic/` carries W5's remaining action route and automation formats.
+`services/ask/ai.c` and `services/gate/` have small additive changes; the answer
+service, broker, kernel ABI and consent state machine are unchanged. The kernel
+branch `way-agentic` is at `dc080d59b0c51e0e78331a1c64f09a4e57ecd172`, with no
+kernel source changes or test code added.
+
+The formats and rate-window design originate in WayOS `a581659e`,
+`userland/servers/wayloop/{loop,trigger}.c` and
+`userland/servers/wayagent/{runbook,tool,verb_handlers}.c`. The exact text grammar
+comes from WayOS2 `userland/ask/ask.c` on `userland/consent-unify`, commit
+`ce2d61e8b2e4e63e6f941a1f1e9a41f5cbd03d0b`. New parsing and automation logic
+is Rust using only its standard library; `platform.c` adapts the existing C
+transport, audit and gate client. No dependency download is needed.
+
+## Words and the desktop
+
+The complete, case-sensitive grammar is `restart way-w1-harmless`, allowing
+outer ASCII spaces. That is the existing executor's sole reviewed target.
+Exactly one space separates the verb and argument. Names of other services,
+questions mentioning a service, compounds, extra tokens and injected verbs
+remain ordinary questions and can never turn a model answer into an action.
+NUL/control characters, invalid UTF-8, Unicode direction/format controls and
+requests exceeding 3072 bytes fail before dispatch. No prefix is executed.
+Provider/model/token options still apply only to questions.
+
+`ai` routes this exact command before calling the answer service. It `exec`s
+`/usr/lib/way-agentic/way-action` with three separate arguments (`action`,
+`service.restart`, the copied service name), never a shell command. An absolute
+`WAY_ACTION_CLIENT` override selects a direct client in private tests or an
+ISSUE-authorized deployment; setting it grants no rights.
+
+The installed `way-action` wrapper accepts only that fixed argument vector and
+asks systemd to start `way-agentic-restart.service`. Its polkit rule allows only
+the image's configured owner, active locally, to start that one request unit.
+The unit launches the existing W1 confined agent (ISSUE only, uid 61111,
+Landlock, cgroup limits). The request and token belong to this agent, not to the
+unprivileged shell process. Concurrent starts coalesce in systemd rather than
+queueing unbounded requests. Failure/denial makes the unit and CLI fail; success
+is reported only after the gate finishes. The transient request unit's failure
+can remain visible in systemd until the next start/reset.
+
+The installed GNOME Ask Bar already calls `ai`, so it uses this same route.
+The image's isolated presenter freezes the desktop, shows the entire SYSTEM
+card, requires the typed `restart` noun and the existing arming delay, and
+returns to the desktop after a decision. The bridge cannot grant approval or
+redeem a token. Existing single-seat mapping and prompt trust limits remain.
+
+The optional old model planner is deliberately omitted. Its `STEP:` repair
+transducer can drop controls or truncate model-authored arguments. Neither
+model-produced steps, output substitution into later actions, nor synthesized
+tools are admitted here. This enforces the brief's rule that a model never
+supplies arguments the deterministic router did not parse.
+
+## Registry disposition
+
+All 15 names and risks remain in the registry. The original seven handlers
+remain; this is the disposition of the other eight:
+
+| Verb | Linux behavior |
+|---|---|
+| `kstats.read` | No argument; bounded aggregate CPU ticks, context switches, process starts, runnable and blocked counts from `/proc/stat`. Available under the real `sys.observe` policy. |
+| `log.read` | One filename under `/var/log/`; no nested paths, traversal, NUL or final symlink. Returns a bounded tail, dropping a partial first line when possible. Uses the existing peer-read authorization seam. |
+| `pkg.list` | No argument; bounded installed package names from the distribution's `/var/lib/dpkg/status`, with a cut flag. Uses the same peer-read seam. |
+| `fs.write`, `fs.mkdir` | Explicit -3 refusal. Linux cannot reproduce the old kernel's requester filesystem authority by borrowing the gate's root credentials: another task's complete Landlock/LSM rules cannot be delegated this way. The old init restart-request directory is replaced by the reviewed systemd executor. No generic file mutation proxy ships. |
+| `proc.kill` | Explicit -3 refusal. The old non-reused process number is not a Linux target identity. The existing string-only request cannot bind a held target pidfd across consent; no PID-only SIGKILL proxy ships. |
+| `audit.read` | Explicit -3 refusal. The old agent-capability alias does not confer Linux AUDIT_READ. The dedicated `way-auditlog` reader/verifier is the supported interface; the gate does not borrow its authority. |
+| `llm.chat` | Explicit -3 refusal at this legacy gate. The authenticated answer broker/`ai` already provides Linux chat with provenance, budgets and credentials. The old root-authority bypass is not applicable; no second privileged chat proxy ships. |
+
+These are explicit unsupported authority semantics, not claims that Linux
+cannot write files, kill processes or answer questions. The real W1 policy
+continues refusing `fs.observe` (including log and package proxies): it cannot
+prove the requester's full filesystem confinement permits a broker-opened
+object. The host stand-in can test these handlers, but protects nothing. No
+policy is loosened to make a demonstration succeed.
+
+`gate.c` now requires the consent preflight/claim for every SYSTEM or DESTRUCT
+verb, including root and autonomous entry attempts. Root is allowed to raise
+such a card. The sole executable effect remains `service.restart`; its existing
+canonical hash, same-requester ticket, plane veto, single-use redemption and
+fixed systemd target are unchanged. New effect handlers would still need their
+own reviewed token-bound executor; changing a registry row alone is insufficient.
+
+## Runbook and tool interface
+
+```
+way-agentic action VERB ARG
+way-agentic check DIR NAME [SERVICE=value]
+way-agentic runbook DIR NAME [SERVICE=value]
+way-agentic tool DIR NAME [SERVICE=value]
+way-agentic loop DIR [--image-session]
+way-agentic event KIND VALUE
+way-agentic watch
+```
+
+`WAY_RUNTIME_DIR` identifies the gate and event socket directory. Direct action
+clients require the rights their request needs. Runbook/loop processes drop to
+exact ISSUE + AUDIT_WRITE (`0x110`), and refuse missing rights. No fallback to
+stand-ins occurs in a kernel build.
+
+Files use the old `key = value` format, with blank lines and whole-line `#`/`;`
+comments. `name`, `risk_budget` and contiguous `step.1` through `step.N` describe
+a runbook (`NAME.run`). A chain tool (`NAME.tool`) also admits `kind = chain`,
+`input.SERVICE = service`, and `return = ${OUTPUT_N}` for the final step only.
+The CLI prints each step's protocol result; the final step is the tool result.
+Other return expressions, `llm`/`synth` kinds and prompts are refused. Nothing
+interprets earlier output as another argument or invokes a shell.
+
+A step is a registered verb followed by its literal argument. `${SERVICE}` may
+replace a complete argument only, using the explicit `SERVICE=value` binding;
+values have the service-name alphabet and 20-byte limit. It never replaces a
+verb, a substring, a filename component or a previous output. All steps are
+validated before any run begins. Each step is sent to the same gate and waits
+for completion/consent before the next. A failure stops the chain.
+
+Bounds: 4096 bytes/file, 255 bytes/line, 8 steps, 52 printable bytes/argument,
+32 bytes/name. Unknown/duplicate fields, gaps in step numbers, overflow,
+excess steps, unsafe files, missing bindings and steps above the declared risk
+budget fail whole. Files must be regular, owned by the process loading them,
+not hardlinked, symlinked or group/world writable. Their immediate directory
+must be a non-symlink directory not writable by group/others. The configured
+root and its ancestors must be administrator-controlled; image deployment
+uses `/etc/way-agentic`. Configurations are not accepted over IPC.
+
+The image loop selects `--image-session`: its worker loads the root-owned book,
+then drops Linux uid/gid to the existing 61111 session binding and retains only
+ISSUE/AUDIT_WRITE, before requesting anything. This is a trusted, bounded
+runbook interpreter, not an arbitrary-code agent. Its systemd sandbox and
+immutable literal steps constrain it; the interactive agent uses the stronger
+existing W1 Landlock launcher. Without this option, root-originated runbooks
+bind to root's nominated session. They fail closed when no such session exists.
+
+## Events and admission
+
+Endpoint `way-events`, using the existing bounded SOCK_SEQPACKET shim:
+
+```
+WAYEVENT1 service.failed SERVICE
+WAYEVENT1 memory.pressure high
+WAYEVENT1 audit.refusal-burst high
+```
+
+Reply: native signed i32 status, 0 accepted, -13 unauthorized, -22 malformed,
+-2 unmatched, -11 throttled, -16 worker busy. A request has no claimed sender
+field and accepts no descriptor attachments. A successful response means work
+was admitted, not that a runbook completed or consent was granted.
+
+The receiver checks SO_PEERCRED uid 0 and queries the held SO_PEERPIDFD with
+WAY_IOC_PEER: the sender must be non-agent and hold POLICY_ADMIN. A caller with
+uid 0 but an agent principal is rejected. The kernel supplies both identities;
+the daemon enforces this event-source policy. Trusted distribution root remains
+an event authority, as it is already the service/session administrator. This
+does not authenticate a root-authored event against a malicious root. Host
+stand-ins use the service-right seam only for tests and offer no security.
+
+Sources installed only inside guests/images:
+
+- `way-agentic-failed@NAME.service`, attached with `OnFailure=` to a reviewed
+  unit, sends `service.failed NAME`. The image attaches only the harmless target.
+- `way-agentic watch` reads Linux `/proc/pressure/memory` every 250 ms and emits
+  on a rising transition of `some avg10 >= 10.0`. It does not write PSI settings.
+- That watcher reads native audit records through AUDIT_READ. Five native
+  device/LSM refusals in ten seconds produce a rising refusal-burst event.
+  USER payload text cannot spoof a native refusal. It starts at the current
+  head, checks cursor continuity and fails visibly on overrun/read error.
+
+The watcher holds AUDIT_READ + POLICY_ADMIN (`0x280`); event-only helpers hold
+POLICY_ADMIN (`0x200`). Neither may issue, present or redeem consent. The loop
+has ISSUE/AUDIT_WRITE and cannot present or redeem. Units order after the audit
+collector and the gate; the image's first-boot ordering is inherited through
+those dependencies.
+
+Triggers (`NAME.trigger`) contain `name`, `event`, `action_kind = runbook|tool`,
+`action`, optional `payload_key = SERVICE`, optional `filter = *substring*`,
+`risk_budget`, `max_invocations`, `window_seconds`, `cooldown_seconds`.
+Only service events may bind SERVICE. Defaults are 3 invocations/60 seconds,
+60-second cooldown; zero/unlimited limits are refused. Maximums are 32
+invocations and 86400 seconds. At most 16 triggers and 128 directory entries
+are loaded. Every referenced book is validated at startup; its budget cannot
+exceed the trigger's.
+
+The rolling window counts all reservations, including denied or failed runs.
+Exhaustion starts the cooldown; attempts during it do not extend it. Busy
+admissions also consume a reservation. There is one worker globally and no
+unbounded queue. It is reaped before another starts, and stopped/reaped if the
+loop exits. Limits persist for the daemon lifetime; restart clears them, and
+there is no reload protocol. Administrator-controlled restart is outside the
+unprivileged sender threat model. Durable rate state is not implemented.
+
+`wayloop.event`, `.event.refused`, `.event.invalid`, `.fire`, `.throttle`,
+`.busy`, `.run.begin`, `.step.begin`, `.step.end`, `.run.end`, `.worker.end`
+and `.start` are kernel USER records in the real build. Admission/step-start
+records precede work; failed audit admission stops progress. Gate and native
+consent records supply the actual effect/ticket transitions. Invalid local
+text rejected by the ordinary CLI has no kernel USER record because that CLI
+holds no AUDIT_WRITE. Local text rejection creates no action or runbook step.
+
+## Reproduction and validation
+
+From the repository root:
+
+```sh
+mkdir -p local/tmp/way-agentic
+export TMPDIR=$PWD/local/tmp/way-agentic
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-agentic
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-agentic WL_JOBS=8
+# First checkout only:
+git -C linux worktree add ../.worktrees/way-agentic -b way-agentic way
+WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config" \
+    sh tools/build-kernel.sh dev
+sh tests/way-agentic/host.sh
+sh tests/way-agentic/run.sh
+sh tests/way-agentic/regressions.sh
+sh tests/way-agentic/host-regressions.sh
+sh tests/way-agentic/w1.sh
+sh services/agentic/image.sh
+sh tests/way-agentic/image.sh
+```
+
+The build scripts use only the existing toolchain. Host processes run as the
+ordinary development user in private directories, with C ASan/UBSan in the
+sanitizer build and safe Rust parsers. Guests use the real kernel backend.
+All payloads contain `test.sh`. No host service, setting, module, BPF program,
+TPM or package installation is used.
+
+The private image recipe stages the unchanged image builder, appends this
+unit's guest installation and manifests, boots through the project instance
+runner, and flattens the successful overlay under
+`local/build/way-agentic/image/way-agentic.qcow2`. The ordinary image recipe
+remains unchanged; use this recipe to include automation. The image retains
+all existing branding, boot, provider and isolated-prompt limitations.
+
+Validation includes 109 checks in each plain/sanitizer host build; real
+question/action separation, hostile requests, root consent, a systemd failure
+and rate-limited runbook, unprivileged injection refusal, native refusal-burst
+telemetry, and a complete TPM-verified chain in the instance. Existing LSM
+19/19, audit notpm 16/16 (correctly UNANCHORED), consent 8/8 and W1 pass. Existing
+host Rust suites/Clippy, all service units and 13 scenarios, and broker 53 cases
+per build pass. Existing installed-image assertions run unchanged with private
+scratch paths, including first boot, disabled settings and two-boot audit
+persistence. A separate installed-image QMP test enters the action through the
+actual GNOME Ask Bar and observes the isolated card, frozen desktop, successful
+confined request, exactly one restart and TPM verification.
+
+Development failures were fixed: C sanitizer runtime link order; a test racing
+systemd's asynchronous service startup; and maintaining the existing refusal
+message prefix for unchanged regression assertions. None is a skipped check.
+The memory-pressure reader runs against real PSI in the guest, but a sustained
+high-pressure transition has not been induced/measured. Native refusal-burst
+and systemd event production are exercised. General service authorization,
+more users/seats, durable rate limits, model planning, target-pidfd consent and
+safe delegation of arbitrary filesystem access remain outside this interface.

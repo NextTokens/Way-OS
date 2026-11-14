@@ -21,6 +21,8 @@ cp services/agentic/*.service services/agentic/way-action services/agentic/50-wa
 cp services/agentic/examples/* "$payload/agentic/examples/"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$out/gate-kernel/include" \
  -o "$payload/bin/way-audit-verify" tests/way-audit/verify/*.c
+cc -static -O2 -Wall -Wextra -Werror -I "$out/gate-kernel/include" \
+ -o "$payload/bin/agentic-refusals" tests/way-agentic/refusals.c services/compat/way_rights_kernel.c services/compat/way_proc.c
 # Mock answer route requires no curl, so use a static protocol server fixture.
 cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/way-askd" \
  services/ask/ask.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c

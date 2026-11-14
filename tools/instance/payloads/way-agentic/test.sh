@@ -108,6 +108,9 @@ echo 'WAY-AGENTIC PASS real failing unit; authenticated event; root runbook card
 watch=$!; pids="$watch $pids"
 sleep 1
 kill -0 "$watch" || { cat "$WAY_RESULTS/watch.log"; fail sources; }
+/usr/lib/way-w1/agentic-refusals || fail 'native refusal stimulus'
+n=0; until [ "$(grep -c '^output: cpu ' "$WAY_RESULTS/loop.log" || :)" -ge 2 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'audit refusal trigger'; sleep .1; done
+echo 'WAY-AGENTIC PASS native audit refusal burst starts audited telemetry runbook'
 kill "$watch"; wait "$watch" || fail 'watch stop'
 # Stop producers before taking the complete TPM-anchored snapshot.
 kill "$loop"; wait "$loop" || fail 'loop stop'

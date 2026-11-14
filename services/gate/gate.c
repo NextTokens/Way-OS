@@ -984,8 +984,8 @@ static uint32_t respond_dispatch(const wayagent_dispatch_req_t *req,
         return 0;
     }
     /* A caller-supplied risk budget never skips the display decision.  The
-     * restart is put to the display for every asker; any other effect for
-     * every asker but root. */
+     * SYSTEM and DESTRUCT actions are put to the display for every asker;
+     * MUTATE retains the old requester rule. */
     way_peer_t asker;
     int prompt = wa_asker(&asker) == 0 &&
         (v->risk_class >= WAYAGENT_RISK_SYSTEM || (asker.uid != 0u &&

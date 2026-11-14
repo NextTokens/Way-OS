@@ -11,10 +11,9 @@
  *  3. The summary string is what a model sees when picking a verb; keep it
  *     short and unambiguous.
  *
- * Carried with handlers: fs.read, fs.list, fs.stat, proc.list, sys.uptime,
- * sys.meminfo and service.restart.  The other rows are listed with their
- * risk classes and refuse to run (authority NONE, no handler) until their
- * handlers are carried.
+ * Linux readers include log.read, pkg.list and kstats.read. Five legacy
+ * authority operations explicitly refuse with verb_linux_refusal(): Linux
+ * cannot safely reproduce their original authority in this gate.
  */
 #include "verb_registry.h"
 #include "../compat/way_rights.h"
@@ -222,12 +221,12 @@ const verb_t *verb_registry_find(const char *name)
 const char *verb_linux_refusal(const char *name)
 {
     if (!strcmp(name, "fs.write") || !strcmp(name, "fs.mkdir"))
-        return "Linux cannot delegate the asker's filesystem confinement";
+        return "verb not opted into effective-agent authority: no peer VFS";
     if (!strcmp(name, "proc.kill"))
-        return "PID-only kill cannot bind a Linux target across consent";
+        return "verb not opted into effective-agent authority: need pidfd";
     if (!strcmp(name, "audit.read"))
-        return "use way-auditlog with explicit AUDIT_READ authority";
+        return "verb not opted into effective-agent authority: use AUDIT_READ";
     if (!strcmp(name, "llm.chat"))
-        return "use the authenticated answer broker; no root chat proxy";
+        return "verb not opted into effective-agent authority: use broker";
     return "verb not opted into effective-agent authority";
 }

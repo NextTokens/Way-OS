@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installed-image test through user login and QMP, with no payload or back door.
+import importlib.util, os, pathlib, re, secrets, time
+root=pathlib.Path(__file__).resolve().parents[2]
+spec=importlib.util.spec_from_file_location('image_walk',root/'tests/way-image/walk.py')
+walk=importlib.util.module_from_spec(spec);spec.loader.exec_module(walk)
+run=root/'local/tmp/way-agentic'/('image-action-'+secrets.token_hex(3));run.mkdir()
+print('way-agentic image action evidence:',run,flush=True)
+disk=run/'installed.qcow2'
+walk.install(root/'local/build/way-agentic/image/way-agentic.qcow2',disk)
+b=walk.Boot(disk,run/'guest')
+try:
+    password='walk'+secrets.token_hex(8)
+    b.setup(password,'yes','yes');b.login(password);b.graphical_login(password)
+    assert 'active' in b.command('systemctl is-active way-loop way-agentic-watch')
+    initial=b.command('systemctl show way-w1-harmless -p InvocationID --value')
+    # The actual installed extension launches the ordinary ai client. The fixed
+    # polkit bridge creates a confined requester; the real isolated card follows.
+    b.qmp.keys('meta_l','slash');time.sleep(.4)
+    b.type('restart way-w1-harmless\n');time.sleep(2)
+    b.shot('01-action-card')
+    b.type('restart');time.sleep(.8);b.qmp.move(100,100);time.sleep(.05);b.qmp.click(850,550)
+    time.sleep(2);b.shot('02-action-approved')
+    result=b.command('journalctl -b -u way-agentic-restart --no-pager')
+    assert 'outcome status=0' in result,result
+    assert b.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
+    assert re.search(r'^2$',b.command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'"),re.M)
+    prompt=b.command('journalctl -b -u way-image-session --no-pager')
+    assert 'frozen=yes' in prompt and 'action=APPROVE result=1' in prompt,prompt
+    audit=b.command('way-audit-check')
+    assert 'VERIFIED' in audit and 'dropped: 0 events' in audit,audit
+    assert 'running' in b.command('systemctl is-system-running --wait')
+    b.poweroff()
+    print('PASS installed Ask Bar exact action, isolated card, confined requester, one restart, TPM audit',flush=True)
+finally:
+    b.close()

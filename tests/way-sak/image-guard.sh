@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Exercise the image guard against real bzImages with a misleading good .config.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export TMPDIR=$WL/local/tmp/way-sak
+mkdir -p "$TMPDIR"
+good=${WL_IMAGE_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}
+no_sak=${WL_NO_SAK_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+uinput=${WL_UINPUT_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
+extract=${WL_KERNEL_SRC:-$WL/.worktrees/way-sak}/scripts/extract-ikconfig
+scratch=$TMPDIR/image-guard-r3
+mkdir -p "$scratch"
+"$extract" "$good/arch/x86/boot/bzImage" > "$scratch/good.config"
+cmp "$good/.config" "$scratch/good.config"
+grep -qx 'CONFIG_WAY_SAK=y' "$scratch/good.config"
+if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$scratch/good.config"; then
+    echo 'image guard fixture has test-only uinput' >&2; exit 1
+fi
+check_refusal() {
+    case_name=$1
+    source=$2
+    expected=$3
+    fixture=$scratch/$case_name
+    mkdir -p "$fixture/kernel/arch/x86/boot" "$fixture/scratch" "$fixture/out"
+    cp "$good/.config" "$fixture/kernel/.config"
+    ln -sfn "$source/arch/x86/boot/bzImage" "$fixture/kernel/arch/x86/boot/bzImage"
+    if WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-sak} WL_KERNEL_OUT="$fixture/kernel" \
+       WL_IMAGE_SCRATCH="$fixture/scratch" WL_IMAGE_OUT="$fixture/out" \
+       sh image/build.sh --stage-only > "$fixture/result.log" 2>&1; then
+        echo "image guard accepted $case_name kernel" >&2; exit 1
+    fi
+    grep -Fq "$expected" "$fixture/result.log" || {
+        cat "$fixture/result.log" >&2; exit 1;
+    }
+    printf 'way-image packed kernel %s: refused\n' "$case_name"
+}
+check_refusal no-sak "$no_sak" 'packed kernel lacks built-in secure attention'
+check_refusal uinput "$uinput" 'refusing packed test-only uinput driver'

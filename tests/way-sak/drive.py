@@ -4,12 +4,13 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 import uuid
 from PIL import Image, ImageChops
-from phrase_image import assert_phrase, assert_text
+from phrase_image import assert_phrase, assert_text, text_score
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -82,6 +83,12 @@ assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
                        '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card'}
 phrase = (run / 'results/expected-phrase').read_text().strip()
 assert 8 <= len(phrase) <= 40
+try:
+    assert_phrase(images['01-desktop'], phrase, card=False)
+except AssertionError:
+    print('way-sak glyphs 01-desktop: rejected ordinary desktop frame')
+else:
+    raise AssertionError('ordinary desktop frame passed the private phrase judge')
 for name in ('02-no-card', '04-stale', '06-inactive'):
     assert images[name].getpixel((20, 20)) == (21, 38, 56)
     expected, altered = assert_phrase(images[name], phrase, card=False)
@@ -91,10 +98,16 @@ for name in ('02-no-card', '04-stale', '06-inactive'):
 expected, altered = assert_phrase(images['08-real-card'], phrase, card=True)
 print(f'way-sak glyphs 08-real-card: expected={expected:.3f} altered={altered:.3f} '
       f'margin={expected - altered:.3f}')
-assert_text(images['04-stale'], 'Consent card unavailable. Do not approve.',
-            (100, 440, 1180, 495), range(28, 35), 180, .75)
+error = 'Consent card unavailable. Do not approve.'
+region = (100, 440, 1180, 495)
+error_score = assert_text(images['04-stale'], error, region, 30, 180, .94)
+normal_score = text_score(images['02-no-card'], error, region, 30, 180)
+assert normal_score < .94, f'normal no-card line matched trusted error: {normal_score:.3f}'
+print(f'way-sak error line: stale={error_score:.3f} normal={normal_score:.3f}')
 for name in ('03-restored', '05-stale-restored', '07-inactive-restored'):
     assert not ImageChops.difference(images['01-desktop'].crop((80, 100, 1100, 700)),
                                      images[name].crop((80, 100, 1100, 700))).getbbox()
-assert (run / 'results/sak-journal.log').read_text().count('WAY-SAK trusted input') == 4
+journal = (run / 'results/sak-journal.log').read_text()
+sequences = [int(value) for value in re.findall(r'WAY-SAK trusted input count=\d+ sequence=(\d+)', journal)]
+assert sequences and sequences[-1] == 4, f'unexpected listener sequence: {sequences}'
 print(f'way-sak outside judge: PASS ({run})')

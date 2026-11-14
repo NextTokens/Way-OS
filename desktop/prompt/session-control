@@ -8,10 +8,17 @@ mkdir -p "$state"
 exec 9>"$state/switch.lock"
 flock -x 9
 activate() {
-    busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"
+    attempt=0
+    until busctl --system --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$1"; do
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 3 ] || return 1
+        sleep .1
+    done
 }
 prompt_session() {
-    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { session = $1 } END { print session }'
+    # logind session ids increase; choose the newest matching kiosk session.
+    loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1 }' |
+        LC_ALL=C sort -V | tail -n 1
 }
 seat_active_session() {
     loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1 }' |

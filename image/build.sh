@@ -10,8 +10,14 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 PAYLOAD=$TMPDIR/builder
-repro_cflags="-ffile-prefix-map=$WL=/waylinux -ffile-prefix-map=$HOME=/home/build"
-repro_rustflags="--remap-path-prefix=$WL=/waylinux --remap-path-prefix=$HOME=/home/build"
+repro_cflags=
+repro_rustflags=
+if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
+    repro_cflags="-ffile-prefix-map=$HOME=/home/build"
+    repro_rustflags="--remap-path-prefix=$HOME=/home/build"
+fi
+repro_cflags="$repro_cflags -ffile-prefix-map=$WL=/waylinux"
+repro_rustflags="$repro_rustflags --remap-path-prefix=$WL=/waylinux"
 mkdir -p "$TMPDIR" "$OUT"
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
@@ -27,6 +33,22 @@ if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$WL_KERNEL_OUT/.config"; then
 fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a test kernel' >&2; exit 1
+fi
+packed_config=$TMPDIR/packed-kernel.config
+if ! "$WL_KERNEL_SRC/scripts/extract-ikconfig" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" > "$packed_config"; then
+    echo 'way-image: cannot read packed kernel configuration' >&2; exit 1
+fi
+if ! grep -qx 'CONFIG_WAY_SAK=y' "$packed_config"; then
+    echo 'way-image: packed kernel lacks built-in secure attention' >&2; exit 1
+fi
+if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$packed_config"; then
+    echo 'way-image: refusing packed test-only uinput driver' >&2; exit 1
+fi
+if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$packed_config"; then
+    echo 'way-image: refusing a packed test kernel' >&2; exit 1
+fi
+if ! cmp -s "$WL_KERNEL_OUT/.config" "$packed_config"; then
+    echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1
 fi
 rm -rf "$PAYLOAD"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"

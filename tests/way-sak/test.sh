@@ -55,7 +55,12 @@ sleep 1
 echo "WAY-SAK RUN $(cat /way/payload/run-id)"
 echo 'WAY-SAK STEP baseline'
 sleep .3
-count() { journalctl -b -u way-sak.service -o cat --no-pager | grep -c 'WAY-SAK trusted input' || :; }
+sequence() {
+    journalctl -b -u way-sak.service -o cat --no-pager |
+        awk '/^WAY-SAK trusted input count=[0-9]+ sequence=[0-9]+$/ {
+            sub(/^.* sequence=/, ""); last = $0
+        } END { print last + 0 }'
+}
 wait_kiosk() {
     n=0
     until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ]; do
@@ -68,13 +73,9 @@ wait_close() {
         n=$((n+1)); [ "$n" -lt 200 ] || fail 'trusted screen did not close'; sleep .05
     done
 }
-before=$(count)
+before=$(sequence)
 /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/synthetic.log" 2>&1 || fail 'root uinput injection did not execute'
 /usr/lib/way-w1/sak-inject evdev >> "$WAY_RESULTS/synthetic.log" 2>&1 || fail 'root evdev injection did not execute'
-wait_for 'WAY-SAK UINPUT COMPLETE' "$WAY_RESULTS/synthetic.log"
-wait_for 'WAY-SAK EVDEV COMPLETE' "$WAY_RESULTS/synthetic.log"
-journalctl --sync
-[ "$(count)" = "$before" ] || fail 'synthetic input raised SAK'
 [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ] || fail 'synthetic input opened trusted screen'
 # Ordinary desktop shortcuts may change VT; restore the test desktop as root.
 busctl --system call org.freedesktop.login1 /org/freedesktop/login1 \
@@ -98,6 +99,10 @@ until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; 
 done
 echo 'WAY-SAK STEP no-card-visible'
 wait_close
+journalctl --sync
+# The later hardware gesture is a positive listener-side barrier for both
+# completed synthetic injections. Only that gesture may advance the sequence.
+[ "$(sequence)" -eq "$((before + 1))" ] || fail 'synthetic input raised SAK'
 [ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored'
 systemctl stop way-sak-grab
 echo 'WAY-SAK STEP restored'
@@ -131,6 +136,7 @@ wait_for 'shown task=' /run/way-prompt/presenter.log
 echo 'WAY-SAK STEP card-visible'
 if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/outcome.log" || fail 'denial result'
-[ "$(count)" -ge 4 ] || fail 'physical gestures were not recorded'
+journalctl --sync
+[ "$(sequence)" -eq "$((before + 4))" ] || fail 'unexpected secure attention event count'
 echo 'WAY-SAK STEP done'
 echo 'WAY-SAK PASS physical input, synthetic rejection and trusted screens'

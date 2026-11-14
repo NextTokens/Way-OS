@@ -22,6 +22,10 @@ spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 from phrase_image import assert_phrase
 
+
+def fresh_phrase():
+    return 'SAK-' + ''.join(secrets.choice('MO') for _ in range(20))
+
 class Boot:
     def __init__(self, disk, run):
         self.run = run
@@ -75,14 +79,15 @@ class Boot:
         self.process.stdin.flush()
 
     def setup(self, password, ai, agents):
+        self.phrase = fresh_phrase()
         self.wait('Choose a password for wayuser')
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
         self.wait('Choose a private prompt phrase')
-        self.send('walk-private-phrase')
+        self.send(self.phrase)
         self.wait('Repeat private phrase:')
-        self.send('walk-private-phrase')
+        self.send(self.phrase)
         self.wait(re.escape('Enable local AI features? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
@@ -220,14 +225,14 @@ def on_walk(boot, password):
     boot.command('test ! -r /dev/way-consent -a ! -w /dev/way -a ! -x /run/way-prompt')
     answer = boot.command('ai --provider mock hello kernel')
     assert '[AI MOCK]' in answer
-    assert 'active' in boot.command('systemctl is-active way-sak.service')
+    assert re.search(r'^active$', boot.command('systemctl is-active way-sak.service'), re.M)
     boot.qmp.keys('ctrl', 'alt', 'f10')
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         shot = boot.shot('00-greeter-attention')
         image = desktop.Image.open(shot).convert('RGB')
         if image.getpixel((20, 20)) == (21, 38, 56):
-            assert_phrase(image, 'walk-private-phrase', card=False)
+            assert_phrase(image, boot.phrase, card=False)
             break
         time.sleep(.1)
     else:

@@ -1,36 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read the disposable phrase from the actual trusted-screen glyphs."""
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 
-def score(image: Image.Image, text: str, region: tuple[int, int, int, int],
-          sizes: range, threshold: int) -> float:
-    """Loose whole-line check for the fixed stale-screen error message."""
+def text_score(image: Image.Image, text: str, region: tuple[int, int, int, int],
+               size: int, threshold: int) -> float:
+    """Compare foreground ink, including the line's width, at its GTK font."""
     ink = image.crop(region).convert('RGB').getchannel('R').point(
         lambda value: 255 if value > threshold else 0)
     bounds = ink.getbbox()
     if not bounds:
         return 0.0
     ink = ink.crop(bounds)
-    best = 0.0
-    for size in sizes:
-        font = ImageFont.truetype('NotoSans-Regular.ttf', size)
-        rendered = Image.new('L', (1500, 100))
-        ImageDraw.Draw(rendered).text((0, 0), text, font=font, fill=255)
-        rendered = rendered.crop(rendered.getbbox()).resize(ink.size, Image.Resampling.BILINEAR)
-        rendered = rendered.point(lambda value: 255 if value > 110 else 0)
-        different = ImageChops.difference(rendered, ink)
-        match = 1 - ImageStat.Stat(different).sum[0] / (255 * ink.width * ink.height)
-        best = max(best, match)
-    return best
+    rendered = Image.new('L', (1500, 100))
+    ImageDraw.Draw(rendered).text((0, 0), text,
+                                  font=ImageFont.truetype('DejaVuSans.ttf', size), fill=255)
+    rendered = rendered.crop(rendered.getbbox())
+    if abs(rendered.width - ink.width) > 3 or abs(rendered.height - ink.height) > 1:
+        return 0.0
+    rendered = rendered.resize(ink.size, Image.Resampling.BILINEAR).point(
+        lambda value: 255 if value > 110 else 0)
+    recall = _count(ImageChops.multiply(rendered, ink.filter(ImageFilter.MaxFilter(3)))) / max(1, _count(rendered))
+    precision = _count(ImageChops.multiply(ink, rendered.filter(ImageFilter.MaxFilter(3)))) / max(1, _count(ink))
+    return (recall + precision) / 2
 
 
 def assert_text(image: Image.Image, text: str, region: tuple[int, int, int, int],
-                sizes: range, threshold: int, minimum: float) -> None:
-    actual = score(image, text, region, sizes, threshold)
+                size: int, threshold: int, minimum: float) -> float:
+    actual = text_score(image, text, region, size, threshold)
     if actual < minimum:
         raise AssertionError(f'trusted screenshot does not show {text!r}: glyph score={actual:.3f}')
+    return actual
 
 
 def _count(ink: Image.Image) -> int:

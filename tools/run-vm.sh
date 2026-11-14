@@ -9,6 +9,11 @@
 #   WL_VM_SECONDS   time limit for the whole run (default 180)
 #   WL_VM_APPEND    extra kernel command line (for example way.shell)
 #   WL_VM_TPM=1     attach a software TPM (state under local/tmp)
+#   WL_VM_CPU_QUOTA host CPU time the whole guest may use, in percent of one
+#                   CPU (default 100 per guest CPU). A guest that keeps every
+#                   CPU busy can reach the default, and the host then pauses
+#                   it for milliseconds at a time; a timing test asks for
+#                   headroom so that it does not measure those pauses.
 # Exit status: 0 when the guest printed WAY-DONE and no failure marker.
 set -eu
 
@@ -50,7 +55,7 @@ fi
 
 if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
     set -- systemd-run --user --scope --quiet -p MemoryMax="$((MEMORY + 1024))M" \
-        -p CPUQuota="$((CPUS * 100))%" timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
+        -p CPUQuota="${WL_VM_CPU_QUOTA:-$((CPUS * 100))}%" timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
 else
     set -- timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
 fi

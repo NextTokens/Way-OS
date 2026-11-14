@@ -34,10 +34,22 @@ def wait_greeter_users(boot, name):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
-        if image.getpixel((600, 300))[0] > 40 and image.getpixel((600, 395))[0] > 40:
+        background = image.getpixel((300, 500))
+        if max(background) - min(background) < 5 and 20 <= background[0] <= 45 and \
+                image.getpixel((600, 300))[0] > 40 and image.getpixel((600, 395))[0] > 40:
             return
         time.sleep(.2)
     raise AssertionError('two account choices did not appear in the greeter')
+
+
+def wait_menu(boot, name, point):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
+        if min(image.getpixel(point)) >= 180:
+            return
+        time.sleep(.2)
+    raise AssertionError(f'{name} did not open')
 
 
 def main():
@@ -86,6 +98,8 @@ def main():
         boot.cursor -= len('login:')
         boot.login(password_a)
         boot.command('id wayuser2')
+        assert re.search(r'^way-system-agent:[^:]*:61112:61112:',
+                         boot.command('getent passwd way-system-agent'), re.M)
         wait_greeter_users(boot, '01-two-user-greeter')
         boot.qmp.click(630, 300)
         time.sleep(1)
@@ -105,11 +119,9 @@ def main():
         assert uid_a != uid_b
         assert f'session uid={uid_a}' in boot.command('journalctl -b -u way-image-session --no-pager')
         boot.qmp.click(1240, 15)
-        time.sleep(.5)
-        boot.shot('03-system-menu')
+        wait_menu(boot, '03-system-menu', (1235, 75))
         boot.qmp.click(1235, 75)
-        time.sleep(.5)
-        boot.shot('04-power-menu')
+        wait_menu(boot, '04-power-menu', (1040, 350))
         boot.qmp.click(970, 355)
         time.sleep(2)
         wait_greeter_users(boot, '05-switch-greeter')

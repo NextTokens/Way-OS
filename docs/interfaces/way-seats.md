@@ -23,6 +23,10 @@ switch withdraws its waiting ticket. The root helper freezes the requester's
 slice before its final seat recheck and kiosk activation, and checks that the
 frozen desktop still matches the requester before paint or answer. A switch
 already queued in logind that completes before the final check is refused.
+If logind does not confirm a kiosk handoff before the start deadline, the
+helper thaws and reactivates the configured desktop only while that kiosk
+still owns the seat and the desktop's identity remains valid. It leaves a
+greeter takeover in place.
 There is no atomic handoff with logind: a privileged GDM or logind transition
 after that check remains in the trusted seat-management boundary.
 The kernel consent device, token and one-use redemption rules are unchanged.
@@ -64,7 +68,11 @@ so its event socket, single worker and root-owned runbook/rate directory remain
 system-wide. Its runbook child becomes a minted, Landlock-confined system agent
 with uid 61112, distinct from the generic interactive agent uid 61111. Landlock
 also scopes signals, and the worker verifies that reading world-readable
-`/etc/passwd` is refused by its file rules. System trigger requests are labelled
+`/etc/passwd` is refused by its file rules. The image reserves uid and gid
+61112 as `way-system-agent` in sysusers. This startup self-probe depends on
+`/etc` remaining outside the agent's Landlock read allow list; adding it would
+make the worker fail startup until the probe moves to another denied canary.
+System trigger requests are labelled
 as system work in audit;
 they do not borrow either login account's authority or card. An action that
 needs consent fails closed until an active account explicitly requests the
@@ -101,6 +109,11 @@ file read outside Landlock, cannot show that user's card or restart the target,
 and is
 recorded on the TPM-verified chain. The modelled switch is not a second
 physical-seat race walk; the image walk covers actual greeter switching.
+The system test's `step 2 refused (3)` reports the runbook command's process
+exit status 3: `wayagent-cli` returns it for any non-successful consent or gate
+reply. The accompanying reply status identifies the specific refusal; the
+system trigger has no eligible login session and receives consent unavailable
+(`-13`).
 
 The walk uses Linux 7.3.4-way+ and the normal image kernel configuration;
 no kernel source or branch is changed. The ordinary serial owner cannot power

@@ -22,7 +22,14 @@ fi
 case "$4" in
 User) case "$2" in 1|4) echo 50001;; 2) echo 50002;; 3) echo 60580;; 9) echo 61200;; esac ;;
 Seat) echo seat0 ;;
-Active) if [ "$(cat "$work/active")" = "$2" ]; then echo yes; else echo no; fi ;;
+Active)
+    if [ "$(cat "$work/mode")" = timeout ] && [ "$2" = 9 ]; then
+        count=$(cat "$work/active-polls" 2>/dev/null || echo 0)
+        count=$((count+1))
+        printf '%s\n' "$count" > "$work/active-polls"
+        if [ "$count" -le 60 ]; then echo no; exit 0; fi
+    fi
+    if [ "$(cat "$work/active")" = "$2" ]; then echo yes; else echo no; fi ;;
 esac
 MOCK
 cat >"$work/bin/systemctl" <<'MOCK'
@@ -53,11 +60,12 @@ esac
 MOCK
 cat >"$work/bin/busctl" <<'MOCK'
 #!/bin/sh
-printf 'activate\n' >> /run/way-seats-boundary/activations
-if [ "$(cat /run/way-seats-boundary/mode)" = attention ]; then
-    for arg in "$@"; do session=$arg; done
-    printf '%s\n' "$session" > /run/way-seats-boundary/active
-fi
+for arg in "$@"; do session=$arg; done
+printf '%s\n' "$session" >> /run/way-seats-boundary/activations
+case "$(cat /run/way-seats-boundary/mode)" in
+    attention|timeout) printf '%s\n' "$session" > /run/way-seats-boundary/active ;;
+    post-activate-greeter) printf '3\n' > /run/way-seats-boundary/active ;;
+esac
 MOCK
 cat >/usr/lib/way-w1/way-launch <<'MOCK'
 #!/bin/sh
@@ -114,6 +122,33 @@ fi
 [ ! -e "$work/activations" ] && [ ! -e /run/way-prompt/return ] &&
     grep -q '^thaw$' "$work/controls" &&
     grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'late race cleanup'
+: > "$work/activations"
+: > "$work/controls"
+: > "$work/stops"
+printf '1\n' > "$work/active"
+printf '0\n' > "$work/active-polls"
+printf 'timeout\n' > "$work/mode"
+if sh /way/payload/session-control start >"$WAY_RESULTS/timeout.log" 2>&1; then
+    fail 'unconfirmed kiosk activation accepted'
+fi
+[ "$(cat "$work/active")" = 1 ] &&
+    [ "$(tr '\n' ' ' < "$work/activations")" = '9 1 ' ] &&
+    [ ! -e /run/way-prompt/return ] &&
+    grep -q '^thaw$' "$work/controls" &&
+    grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'timed-out kiosk did not restore desktop'
+: > "$work/activations"
+: > "$work/controls"
+: > "$work/stops"
+printf '1\n' > "$work/active"
+printf 'post-activate-greeter\n' > "$work/mode"
+if sh /way/payload/session-control start >"$WAY_RESULTS/post-activate-greeter.log" 2>&1; then
+    fail 'greeter takeover after activation accepted'
+fi
+[ "$(cat "$work/active")" = 3 ] &&
+    [ "$(cat "$work/activations")" = 9 ] &&
+    [ ! -e /run/way-prompt/return ] &&
+    grep -q '^thaw$' "$work/controls" &&
+    grep -q 'way-prompt-kiosk.service' "$work/stops" || fail 'greeter takeover overwritten by desktop'
 printf '1 50001 fixed-invocation\n' > /run/way-prompt/return
 printf '9\n' > /run/way-prompt/session
 printf '9\n' > "$work/active"
@@ -138,4 +173,4 @@ attention=$!
 wait_for 'test -f /run/way-prompt/attention-error' 'missing phrase marker'
 [ ! -f /run/way-prompt/no-active-user ] || fail 'missing phrase called no user'
 wait "$attention" || fail 'missing phrase attention'
-echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, desktop binding, greeter and missing-phrase markers'
+echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, greeter and missing-phrase markers'

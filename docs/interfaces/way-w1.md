@@ -120,6 +120,11 @@ are scoped to the agent's Landlock domain. TCP and UDP are denied. The agent can
 systemd or D-Bus, the plane, a prompt input source, desktop devices, or the TPM. It receives
 no open authority descriptors from the launcher.
 
+The shared confinement helper now requests `LANDLOCK_SCOPE_SIGNAL` for every
+`way-launch agent`, including W1 agents and the desktop's agent probe. After
+that change, `sh tests/way-w1/run.sh` and `sh tests/way-desktop/run.sh` were
+rerun against the same kernel and passed in separate guest runs.
+
 The unit's ExecStopPost runs `way-quota-record` with only AUDIT_WRITE. It reads the real
 `memory.events` (`max`, `oom_kill`), `pids.events` (`max`) and `cpu.stat` (`nr_throttled`)
 counters for its own unit and writes `wayagent.quota` to the kernel chain. These are

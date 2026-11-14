@@ -101,6 +101,19 @@ start)
     # cannot initiate a new switch between the final seat check and activate.
     abort_start() {
         systemctl thaw "user-$uid.slice" || :
+        # Activation may have succeeded even when logind did not confirm the
+        # handoff in time. Restore only our still-active kiosk's desktop; a
+        # greeter or another login that won the seat must keep it.
+        configured_desktop= configured_uid=
+        if [ "$(seat_active_session)" = "$session" ] &&
+            [ -r /etc/way-prompt/desktop ] &&
+            read -r configured_desktop configured_uid < /etc/way-prompt/desktop &&
+            [ "$configured_desktop" = "$desktop" ] &&
+            [ "$configured_uid" = "$uid" ] &&
+            [ "$(loginctl show-session "$desktop" -p User --value 2>/dev/null)" = "$uid" ] &&
+            [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
+            activate "$desktop" || :
+        fi
         rm -f "$state/session" "$state/return"
         kiosk_job stop way-prompt-kiosk.service || :
         exit 1

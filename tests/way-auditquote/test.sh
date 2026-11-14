@@ -53,6 +53,9 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
         [ "$rc" -eq 1 ] || fail "$mode accepted"
         if [ "$mode" = other-key ]; then
             grep -q 'attestation key changed from live TPM' "$WAY_RESULTS/$mode.log" || fail 'foreign signed quote was not checked against live key'
+            rc=0
+            "$verify" verify "$WAY_RESULTS/$mode.wal" --ak-sha256 "$pin" > "$WAY_RESULTS/other-key-pinned.log" 2>&1 || rc=$?
+            [ "$rc" -eq 1 ] || fail 'foreign key accepted against offline pin'
         fi
         if [ "$mode" = wrong-nonce ]; then
             grep -q 'quote signature, nonce or PCR digest mismatch' "$WAY_RESULTS/$mode.log" || fail 'wrong nonce was not checked'

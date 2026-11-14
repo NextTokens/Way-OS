@@ -16,8 +16,8 @@ Credential activation is not implemented here. A release also needs a key rotati
 
 For each quote, the collector samples the selected SHA-256 PCRs, computes the pending PCRS
 frame digest, and uses SHA-256(`WAYQUOTE01` || that digest) as the quote nonce. It asks the TPM
-for the quote, rereads the selected PCRs and kernel status, then writes PCRS and QUOTE frames
-only if they stayed stable. The verifier checks RSASSA signature, attestation structure,
+for the quote, rereads the selected PCRs and kernel status, then writes CHECKPOINT, PCRS and
+QUOTE frames only if they stayed stable. The verifier checks RSASSA signature, attestation structure,
 nonce, selected-PCR digest and replayed audit PCR. Replayed quote frames, different keys and
 consistent edits to archived PCR observations are refused. Secure Boot selects boot-chain
 PCRs 0, 2, 4, 7, 8, 9, 11 and 12 as well as the audit PCR; the firmware event log remains a

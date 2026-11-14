@@ -1,9 +1,10 @@
 # Persistent Way audit journal
 
 `services/auditlog/` adds a Rust collector and verifier, with a small C adapter for
-Linux ioctls, signals, file locking and TPM2 PCR_Read. SHA-256 uses the existing
-independent implementation in `services/compat/sha256.c`. No crate downloads,
-external libraries, kernel changes, or test code in the kernel image are needed.
+Linux ioctls, signals, file locking and TPM2 PCR_Read/CreatePrimary/Quote. SHA-256
+for journal frames uses the existing independent implementation in
+`services/compat/sha256.c`; RSA quote verification links the distribution's static
+OpenSSL library. No crate downloads, kernel changes, or test code in the kernel image are needed.
 The first validated kernel is `way` at `dc080d59b0c51e0e78331a1c64f09a4e57ecd172`.
 
 ## Processes and authority
@@ -14,7 +15,7 @@ no Linux capabilities and a private `StateDirectory`. Its two processes are:
 | Process | Way rights | Purpose |
 |---|---|---|
 | `way-auditlog link LOG` (`ExecStartPre`) | AUDIT_READ + AUDIT_WRITE (`0x180`) | Once per boot, emit the previous boot's saved head as the first USER record. Read authority is needed to detect a previous successful EMIT after a crash. |
-| `way-auditlog collect LOG` (`ExecStart`) | AUDIT_READ only (`0x80`) | Continuously copy records and observe the guest TPM. It never calls EMIT. |
+| `way-auditlog collect LOG` (`ExecStart`) | AUDIT_READ only (`0x80`) | Continuously copy records, create the restricted TPM key and quote checkpoints. It never calls EMIT. |
 
 Both drop and check their exact rights before opening the archive. The short-lived
 helper exits before the daemon starts; its write right is not inherited by the
@@ -240,8 +241,8 @@ their weaker verdicts. The key's modulus hash is printed for pinning.
 
 ## Build and reproduce
 
-From the repository root, with the existing unpacked toolchain and prepared
-instance, no downloads or host installations:
+From the repository root, with the distribution libraries unpacked into the tool
+root and a prepared instance, no host installations:
 
 ```sh
 mkdir -p local/tmp/way-auditlog

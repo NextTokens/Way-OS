@@ -125,9 +125,14 @@ pub fn walk(
 }
 impl Journal {
     pub fn next_tip(&self, kind: u32, data: &[u8]) -> Result<[u8; 32]> {
-        let frame = encode(kind, self.frames, &self.tip, data)?;
-        Ok(frame[480..].try_into().unwrap())
+        frame_tip(kind, self.frames, &self.tip, data)
     }
+}
+pub fn frame_tip(kind: u32, index: u64, prev: &[u8; 32], data: &[u8]) -> Result<[u8; 32]> {
+        let frame = encode(kind, index, prev, data)?;
+        Ok(frame[480..].try_into().unwrap())
+}
+impl Journal {
     pub fn open(path: &str) -> Result<Self> {
         // The service manager creates this private directory before dropping uid.
         let parent = Path::new(path).parent().ok_or("log has no parent")?;

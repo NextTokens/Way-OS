@@ -101,16 +101,14 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
     data.extend_from_slice(&value);
     data.extend_from_slice(&rc.to_le_bytes());
     data.extend_from_slice(&(shutdown as u32).to_le_bytes());
-    put(j, h, CHECKPOINT, &data)?;
     if rc == 0 && u32at(&st.0, 12) == 2 {
         let mut pubkey = [0u8; 256];
         check(unsafe { al_ak_public(pubkey.as_mut_ptr()) })?;
+        let new_key = h.last().and_then(|b| b.ak).is_none();
         if let Some(saved) = h.last().and_then(|b| b.ak) {
             if saved != pubkey {
                 return Err("TPM attestation key changed from journal key".into());
             }
-        } else {
-            put(j, h, KEY, &pubkey)?;
         }
         let mut mask = 1u32 << audit_pcr;
         if unsafe { al_secure_boot() } == 1 {
@@ -125,14 +123,24 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
                 values.extend_from_slice(&pcr_value);
             }
         }
-        let tip = j.next_tip(PCRS, &values)?;
+        let audit_off = 4 + (mask & ((1u32 << audit_pcr) - 1)).count_ones() as usize * 32;
+        if values[audit_off..audit_off + 32] != st.0[160..192] {
+            return Ok(false);
+        }
+        let mut index = j.frames + 1;
+        let mut tip = j.next_tip(CHECKPOINT, &data)?;
+        if new_key {
+            tip = frame_tip(KEY, index, &tip, &pubkey)?;
+            index += 1;
+        }
+        let tip = frame_tip(PCRS, index, &tip, &values)?;
         let nonce = hash(b"WAYQUOTE01", &tip);
         let mut attest = [0u8; 160];
         let mut len = 0u16;
         let mut sig = [0u8; 256];
         check(unsafe { al_quote(nonce.as_ptr(), mask, attest.as_mut_ptr(), &mut len, sig.as_mut_ptr()) })?;
         if len as usize > attest.len() || Status::get(dev)? != st {
-            return Err("quote raced the audit head".into());
+            return Ok(false);
         }
         let mut off = 4;
         for i in 0..24 {
@@ -140,19 +148,23 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool) -> R
                 let (read_rc, pcr_value) = pcr(i);
                 check(read_rc)?;
                 if values[off..off + 32] != pcr_value {
-                    return Err("PCR moved during quote".into());
+                    return Ok(false);
                 }
                 off += 32;
             }
         }
         check(unsafe { al_verify_quote(pubkey.as_ptr(), attest.as_ptr(), len, sig.as_ptr(),
             nonce.as_ptr(), mask, values[4..].as_ptr(), mask.count_ones()) })?;
+        put(j, h, CHECKPOINT, &data)?;
+        if new_key { put(j, h, KEY, &pubkey)?; }
         put(j, h, PCRS, &values)?;
         let mut quote = mask.to_le_bytes().to_vec();
         quote.extend_from_slice(&len.to_le_bytes());
         quote.extend_from_slice(&attest[..len as usize]);
         quote.extend_from_slice(&sig);
         put(j, h, QUOTE, &quote)?;
+    } else {
+        put(j, h, CHECKPOINT, &data)?;
     }
     Ok(true)
 }

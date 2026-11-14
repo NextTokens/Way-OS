@@ -101,7 +101,8 @@ arguments, risk and verb all affect the hash. REDEEM supplies both the verb and 
 about to perform; copying the hash provided by the requester is not validation.
 
 Tokens are opaque sixteen-byte values: a little-endian ticket number and 96 random bits.
-Secrets and hashes are compared without stopping at the first differing byte. Ticket ids
+ISSUE waits interruptibly for the kernel random generator to initialize before creating
+a ticket. Secrets and hashes are compared without stopping at the first differing byte. Ticket ids
 are positive, increasing u32 values and never reused within a boot; exhaustion returns
 `EOVERFLOW`. They fit the existing services' 32-bit task-id wire field.
 

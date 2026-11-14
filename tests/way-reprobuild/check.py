@@ -475,9 +475,13 @@ def directory_entries(partition, inode):
         match = ENTRY.fullmatch(line)
         if not match:
             raise RuntimeError('malformed ext4 directory listing')
-        number, mode, _, _, name, size = match.groups()
+        number, mode, owner, group, name, size = match.groups()
+        # debugfs prints unused ext4 directory slots as zero-inode rows.
+        if (number, mode, owner, group, name, size) == ('0', '000000', '0', '0', '', '0'):
+            continue
         if '/' in name or '\0' in name or name in names:
-            raise RuntimeError('invalid or duplicate ext4 entry name')
+            raise RuntimeError(f'invalid or duplicate ext4 entry name in inode {inode}: '
+                               f'entry={ascii(name)} number={number} mode={mode}')
         names.add(name)
         entries.append((int(number), int(mode, 8), name, int(size or '0')))
     if not entries:

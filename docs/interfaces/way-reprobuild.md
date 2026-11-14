@@ -87,9 +87,11 @@ zstd and lz4 tools also come from the local tool root. The checker expands
 Each compressed input is limited to 256 MiB. Expanded output is limited to
 256 MiB per object and 2 GiB per check, including journal exports and modules
 inside initrds; IKCONFIG is limited to 4 MiB. An ext4 partition may be at most
-16 GiB, and the sparse copies may write at most 8 GiB in total. The checker
-stops if the shared drive reaches 85% full. All private copies are removed on
-success and failure. `TMPDIR` is honored when it resolves under `local/tmp/`;
+16 GiB, and the sparse copy loop may write at most 8 GiB of nonzero blocks in
+total. A host filesystem that forces preallocation can still allocate the
+partition's full size; the partition-size and 85% disk-use guards cover that
+case. All private copies are removed on success and failure. `TMPDIR` is honored
+when it resolves under `local/tmp/`;
 otherwise the default is `local/tmp/way-reprobuild`.
 
 This ext4 pass does not inspect the contents of vfat partitions. In particular,

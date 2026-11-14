@@ -1,0 +1,15 @@
+# Installed in the instance by install.sh. Runs only when the outside asked for
+# a payload on the kernel command line (way.payload or way.payload=<seconds>).
+[Unit]
+Description=waylinux: run the payload, report on the serial console, power off
+ConditionKernelCommandLine=way.payload
+
+[Service]
+# Counted as started at once: the script itself waits for the boot to finish,
+# which it could not do as a job the boot is waiting for.
+Type=exec
+ExecStart=/usr/local/sbin/way-payload
+StandardInput=null
+
+[Install]
+WantedBy=multi-user.target

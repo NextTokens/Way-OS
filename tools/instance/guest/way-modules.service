@@ -1,0 +1,18 @@
+# Installed in the instance by install.sh. The image carries modules for the
+# distribution's kernel only; the modules of the kernel that is running come
+# on a disk of their own (tools/instance/mk-modules.sh) and are mounted over
+# /lib/modules before anything asks for one.
+[Unit]
+Description=waylinux: modules of the running kernel
+DefaultDependencies=no
+ConditionKernelCommandLine=way.modules
+After=systemd-remount-fs.service
+Before=systemd-modules-load.service systemd-udev-trigger.service sysinit.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/mount -o ro LABEL=way-modules /lib/modules
+
+[Install]
+WantedBy=sysinit.target

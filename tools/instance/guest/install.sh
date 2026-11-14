@@ -1,0 +1,38 @@
+#!/bin/sh
+# Runs once inside the instance, as root, at the end of its first boot: the
+# seed's user-data mounts the seed disk and calls this script from it.
+#
+# It installs the units that fetch the running kernel's modules and run a
+# payload, gives the serial console a login that needs no password, and turns
+# cloud-init off for every later boot. tools/instance/prepare.sh judges the
+# first boot by the WAY-PREPARED line.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+say() { printf '\nWAY-%s\n' "$*" > /dev/console; }
+trap 'say "PREPARE FAILED install.sh stopped early"' EXIT
+
+install -m 755 "$here/way-payload" /usr/local/sbin/way-payload
+install -m 644 "$here/way-payload.service" "$here/way-modules.service" /etc/systemd/system/
+systemctl enable way-payload.service way-modules.service
+
+# The serial console belongs to whoever runs the virtual machine, so it logs
+# in as root without a password. Nothing else in the instance has a password.
+mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
+cat > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,57600,38400,9600 - $TERM
+EOF
+
+# Every later boot starts from this prepared disk: there is no first-boot work
+# left for cloud-init, so it does not run again.
+touch /etc/cloud/cloud-init.disabled
+
+# What the first boot cost, for the record in the serial log.
+read -r uptime _ < /proc/uptime
+say "PREPARE kernel=$(uname -r) uptime=$uptime"
+say "PREPARE root $(df -h --output=size,used,avail / | tail -1)"
+
+trap - EXIT
+say "PREPARED"

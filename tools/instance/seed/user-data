@@ -1,0 +1,24 @@
+#cloud-config
+# First boot of the waylinux instance. tools/instance/mk-seed.sh puts this file
+# on the seed disk as it is. It holds no secret: the only login is on the
+# serial console, which belongs to whoever runs the virtual machine.
+
+hostname: way-instance
+manage_etc_hosts: localhost
+
+# First boot needs no network and must not wait for one.
+package_update: false
+package_upgrade: false
+ssh_genkeytypes: [ed25519]
+ssh:
+  emit_keys_to_console: false
+
+# The rest of the setup is a script on the seed disk, next to this file.
+runcmd:
+  - mount -o ro LABEL=CIDATA /mnt
+  - sh /mnt/way/install.sh
+  - umount /mnt
+
+power_state:
+  mode: poweroff
+  condition: true

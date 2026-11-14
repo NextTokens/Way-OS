@@ -1,0 +1,42 @@
+#!/bin/sh
+# Put the built kernel's modules on a disk image for the instance.
+#
+# The distribution image carries modules for its own kernel only. This packs
+# the modules of our build, with the lists that tell modprobe what is built
+# in, into an ext4 image that the instance mounts read-only over /lib/modules
+# (way-modules.service). Nothing is installed on this machine: the tree is
+# staged under local/tmp and depmod is pointed at that directory.
+# Usage: sh tools/instance/mk-modules.sh
+#   WL_KERNEL_OUT   kernel build directory (default local/build/kernel-instance)
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+NAME=$(basename "$OUT")
+STAGE="$WL/local/tmp/way-instance/modules-$NAME"
+IMAGE="$WL/local/build/instance/modules-$NAME.img"
+
+fail() { echo "mk-modules: $*" >&2; exit 1; }
+PATH="$PATH:/usr/sbin:/sbin"
+[ -f "$OUT/modules.order" ] || fail "no built modules in $OUT (run tools/build-kernel.sh)"
+RELEASE=$(cat "$OUT/include/config/kernel.release")
+TREE="$STAGE/lib/modules/$RELEASE"
+
+rm -rf "$STAGE"
+mkdir -p "$TREE/kernel" "$(dirname "$IMAGE")"
+count=0
+while read -r object; do
+    module="${object%.o}.ko"
+    mkdir -p "$TREE/kernel/$(dirname "$module")"
+    cp "$OUT/$module" "$TREE/kernel/$module"
+    echo "kernel/$module" >> "$TREE/modules.order"
+    count=$((count + 1))
+done < "$OUT/modules.order"
+cp "$OUT/modules.builtin" "$OUT/modules.builtin.modinfo" "$TREE/"
+depmod -b "$STAGE" "$RELEASE"
+
+size=$(( $(du -sm "$STAGE/lib/modules" | cut -f1) * 5 / 4 + 8 ))
+rm -f "$IMAGE"
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$STAGE/lib/modules" . |
+    mkfs.ext4 -q -F -d - -L way-modules -O ^has_journal "$IMAGE" "${size}M"
+echo "mk-modules: $IMAGE ($count modules for $RELEASE)"

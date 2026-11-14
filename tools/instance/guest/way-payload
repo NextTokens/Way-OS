@@ -1,0 +1,59 @@
+#!/bin/sh
+# Runs inside the instance, as root, started by way-payload.service.
+#
+# Waits for the boot to finish, runs /way/payload/run.sh from the payload disk,
+# and powers the instance off. It prints one line per fact with a WAY- prefix
+# on the serial console, the convention of tools/guest/init, so the outside
+# can judge the run from the serial log alone. Whatever run.sh writes under
+# /way/results is on the results disk, which the outside reads back.
+
+# Each line starts on a line of its own, whatever was left on the console.
+say() { printf '\nWAY-%s\n' "$*" > /dev/console; }
+
+# Kernel messages are kept off the console from here on so they cannot cut a
+# line in two; a panic still gets through. They are saved to the results disk.
+dmesg -n 1
+
+limit=$(sed -n 's/.*way\.payload=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+
+state=$(timeout 300 systemctl is-system-running --wait 2>/dev/null)
+read -r uptime _ < /proc/uptime
+say "BOOT kernel=$(uname -r) state=${state:-unknown} uptime=$uptime"
+say "LSM $(cat /sys/kernel/security/lsm 2>/dev/null)"
+failed=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
+for unit in $failed; do
+    say "UNIT failed $unit"
+done
+say "UNITS failed=$(echo $failed | wc -w)"
+
+mkdir -p /way/payload /way/results
+mount -o ro LABEL=way-payload /way/payload 2>/dev/null || say "PAYLOAD FAILED no payload disk"
+mount LABEL=way-results /way/results 2>/dev/null || say "RESULTS none (no results disk)"
+
+if [ -x /way/payload/run.sh ]; then
+    say "PAYLOAD start"
+    WAY_RESULTS=/way/results
+    export WAY_RESULTS
+    (
+        cd /way/payload || exit 127
+        ${limit:+timeout --kill-after=10 "$limit"} ./run.sh < /dev/null
+        echo $? > /run/way-payload.status
+    ) 2>&1 | tee /way/results/output.log > /dev/console
+    read -r status < /run/way-payload.status || status=255
+    say "TEST exit=$status"
+else
+    say "PAYLOAD FAILED no executable run.sh on the payload disk"
+fi
+
+# The record of this boot, for whoever reads the results disk.
+if mountpoint -q /way/results; then
+    journalctl -b --no-pager > /way/results/journal.log 2>&1
+    dmesg > /way/results/dmesg.log 2>&1
+    systemctl list-units --failed --no-pager > /way/results/failed-units.log 2>&1
+    systemd-analyze blame --no-pager > /way/results/boot-blame.log 2>&1
+    umount /way/results
+fi
+
+say "DONE"
+sync
+systemctl poweroff

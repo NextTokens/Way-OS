@@ -1,0 +1,94 @@
+#!/bin/sh
+# Boot the instance once with a payload and judge the run from outside.
+#
+# The payload is a directory with an executable run.sh. It reaches the
+# instance as a read-only disk, run.sh runs there as root once the boot has
+# finished, and the instance powers itself off. The instance's disk is a
+# throwaway overlay of a prepared disk, so every run starts from the same
+# state and leaves nothing behind. What run.sh writes under $WAY_RESULTS comes
+# back in the run's results directory, next to the serial log.
+#
+# Usage: sh tools/instance/run-instance.sh <payload directory>
+#   WL_INSTANCE_BASE      prepared disk to start from, a name under
+#                         local/build/instance (default base)
+#   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
+#                         this name (how a layer with more packages is made)
+#   WL_INSTANCE_RESULTS_SIZE  size of the results disk (default 64M)
+#   WL_VM_SECONDS         time limit for the whole run (default 300); run.sh
+#                         itself is stopped 60 seconds earlier, so that a
+#                         payload that hangs still reports and powers off
+#   and what tools/instance/boot.sh reads
+# Exit status: 0 only when run.sh ran and exited 0, the instance printed
+# WAY-DONE and no failure marker, and it powered itself off.
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+HERE="$WL/tools/instance"
+OUT="$WL/local/build/instance"
+BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
+SECONDS_LIMIT="${WL_VM_SECONDS:-300}"
+ID="run-$(date +%Y%m%d-%H%M%S)-$$"
+DISKS="$OUT/$ID"
+RUN="$WL/local/tmp/way-instance/$ID"
+LOG="$RUN/serial.log"
+
+fail() { echo "run-instance: $*" >&2; exit 2; }
+PATH="$PATH:/usr/sbin:/sbin"
+[ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
+PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
+[ -x "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no executable run.sh"
+[ -f "$BASE" ] || fail "no prepared disk at $BASE (run tools/instance/prepare.sh)"
+KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+MODULES="$OUT/modules-$(basename "$KERNEL_OUT").img"
+if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
+    sh "$HERE/mk-modules.sh"
+fi
+
+mkdir -p "$DISKS" "$RUN/results"
+trap 'rm -rf "$DISKS"' EXIT
+
+# The payload as a read-only ext4 image, its files owned by root.
+size=$(( $(du -sm "$PAYLOAD" | cut -f1) * 5 / 4 + 8 ))
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$PAYLOAD" . |
+    mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
+mkfs.ext4 -q -F -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"
+qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"
+
+inner=""
+[ "$SECONDS_LIMIT" -gt 120 ] && inner="=$((SECONDS_LIMIT - 60))"
+started=$(date +%s)
+status=0
+WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner ${WL_VM_APPEND:-}" \
+    sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
+    -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
+    -drive "file=$DISKS/results.img,if=virtio,format=raw" || status=$?
+elapsed=$(( $(date +%s) - started ))
+
+# Read the results disk back without mounting it. A guest that was cut off
+# leaves a journal to replay first.
+e2fsck -p "$DISKS/results.img" >/dev/null 2>&1 || true
+debugfs -R "rdump / $RUN/results" "$DISKS/results.img" >/dev/null 2>&1 || true
+rmdir "$RUN/results/lost+found" 2>/dev/null || true
+
+tr -d '\r' < "$LOG" > "$RUN/serial.txt"
+verdict=FAIL
+if [ "$status" -eq 0 ] && grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" &&
+    grep -q '^WAY-DONE' "$RUN/serial.txt" &&
+    ! grep -q -E '^WAY-[A-Z]+ FAILED|Kernel panic|^WAY-TEST exit=[1-9]' "$RUN/serial.txt"; then
+    verdict=PASS
+fi
+
+if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
+    # The new disk names its backing disk relative to itself, like base.qcow2.
+    (cd "$OUT" && qemu-img rebase -q -u -F qcow2 -b "$(basename "$BASE")" "$ID/disk.qcow2")
+    mv "$DISKS/disk.qcow2" "$OUT/$WL_INSTANCE_COMMIT.qcow2"
+    echo "run-instance: kept the disk as $OUT/$WL_INSTANCE_COMMIT.qcow2"
+fi
+
+if [ "$verdict" = PASS ]; then
+    echo "run-instance: PASS in ${elapsed}s ($LOG, results in $RUN/results)"
+    exit 0
+fi
+[ "$status" -eq 124 ] && echo "run-instance: the time limit of ${SECONDS_LIMIT}s ended the run" >&2
+echo "run-instance: FAIL (QEMU status $status), see $LOG" >&2
+exit 1

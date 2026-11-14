@@ -1,0 +1,10 @@
+# A network card, when the instance is given one, gets its address by DHCP
+# from QEMU's user-mode network. It is optional, so a boot with no card does
+# not wait for the network.
+version: 2
+ethernets:
+  uplink:
+    match:
+      name: "en*"
+    dhcp4: true
+    optional: true

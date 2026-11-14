@@ -1,0 +1,92 @@
+#!/bin/sh
+# Boot one instance disk under QEMU/KVM with this project's kernel.
+#
+# The low-level step shared by prepare.sh and run-instance.sh: it starts the
+# guest and returns QEMU's exit status, and judges nothing. The guest is an
+# ordinary user process, bounded in memory, CPU and time. The kernel is given
+# to QEMU directly, so the image's own kernel and boot loader are not used and
+# not changed, and there is no initramfs: the root file system is found by the
+# partition identifier pinned in image.env.
+#
+# Usage: sh tools/instance/boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]
+#   WL_KERNEL_OUT        kernel build directory (default local/build/kernel-instance)
+#   WL_VM_MEMORY         guest memory in MiB (default 2048)
+#   WL_VM_CPUS           guest CPUs (default 4)
+#   WL_VM_SECONDS        time limit for the whole run (default 600)
+#   WL_VM_APPEND         extra kernel command line
+#   WL_INSTANCE_NET=1    give the guest a network card on QEMU's user-mode
+#                        network (outbound only, no host configuration)
+#   WL_INSTANCE_UNMASK=1 let the units listed in MASKED below start
+#   WL_INSTANCE_CONSOLE=1  serial console on this terminal (Ctrl-a x ends it)
+# Exit status: QEMU's own, or 124 when the time limit ended the run.
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+. "$WL/tools/instance/image.env"
+[ $# -ge 3 ] || { echo "usage: boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]" >&2; exit 2; }
+NAME="$1"; DISK="$2"; LOG="$3"
+shift 3
+OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+KERNEL="$OUT/arch/x86/boot/bzImage"
+MODULES="$WL/local/build/instance/modules-$(basename "$OUT").img"
+MEMORY="${WL_VM_MEMORY:-2048}"
+CPUS="${WL_VM_CPUS:-4}"
+SECONDS_LIMIT="${WL_VM_SECONDS:-600}"
+
+fail() { echo "boot: $*" >&2; exit 2; }
+[ -f "$KERNEL" ] || fail "no kernel image at $KERNEL (see docs/interfaces/way-instance.md)"
+[ -f "$DISK" ] || fail "no instance disk at $DISK"
+[ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
+
+# Units of the distribution that only cost time in a test instance, kept from
+# starting by systemd's own kernel command line switch; the disk is unchanged.
+# snapd seeds itself for most of a minute on a first boot; the others fetch
+# updates or news over a network the instance usually does not have.
+MASKED="snapd.service snapd.socket snapd.seeded.service
+    apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
+    motd-news.timer update-notifier-download.timer fwupd-refresh.timer"
+APPEND="root=PARTUUID=$WL_INSTANCE_ROOT_PARTUUID ro console=ttyS0 panic=-1 security=apparmor"
+if [ "${WL_INSTANCE_UNMASK:-0}" != 1 ]; then
+    for unit in $MASKED; do
+        APPEND="$APPEND systemd.mask=$unit"
+    done
+fi
+
+# The instance disk is first; other disks are found by label, not by order.
+set -- -drive "file=$DISK,if=virtio,format=qcow2,cache=unsafe,discard=unmap" "$@"
+if [ -f "$MODULES" ]; then
+    set -- "$@" -drive "file=$MODULES,if=virtio,format=raw,readonly=on"
+    APPEND="$APPEND way.modules"
+fi
+if [ "${WL_INSTANCE_NET:-0}" = 1 ]; then
+    set -- "$@" -nic user,model=virtio-net-pci
+fi
+
+LIMIT="timeout --kill-after=10s ${SECONDS_LIMIT}s"
+if [ "${WL_INSTANCE_CONSOLE:-0}" = 1 ]; then
+    LIMIT="timeout --foreground --kill-after=10s ${SECONDS_LIMIT}s"
+    set -- -chardev "stdio,id=console,mux=on,signal=off,logfile=$LOG" \
+        -serial chardev:console -mon chardev=console "$@"
+else
+    APPEND="$APPEND systemd.mask=serial-getty@ttyS0.service"
+    set -- -chardev "stdio,id=console,signal=off,logfile=$LOG" \
+        -serial chardev:console -monitor none "$@"
+fi
+
+set -- qemu-system-x86_64 -name "waylinux-instance-$NAME" -machine q35,accel=kvm -cpu host \
+    -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot -display none \
+    -kernel "$KERNEL" -append "$APPEND ${WL_VM_APPEND:-}" \
+    -device virtio-rng-pci "$@"
+
+# shellcheck disable=SC2086
+if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet true 2>/dev/null; then
+    set -- systemd-run --user --scope --quiet -p MemoryMax="$((MEMORY + 1024))M" \
+        -p CPUQuota="$((CPUS * 100))%" $LIMIT "$@"
+else
+    set -- $LIMIT "$@"
+fi
+
+if [ "${WL_INSTANCE_CONSOLE:-0}" = 1 ]; then
+    exec "$@"
+fi
+exec "$@" < /dev/null

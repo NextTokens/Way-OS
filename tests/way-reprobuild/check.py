@@ -659,6 +659,7 @@ class VfatReader:
         self.entries = 0
         self.metadata = 0
         self.claimed = set()
+        self.uki_directory = False
         with partition.open('rb') as stream:
             boot = stream.read(512)
         if len(boot) != 512 or boot[510:512] != b'\x55\xaa':
@@ -819,6 +820,8 @@ class VfatReader:
             for first, size, is_dir, name in self.directory(cluster, parent):
                 names = parents + (name,)
                 if is_dir:
+                    if tuple(part.casefold() for part in names) == ('efi', 'linux'):
+                        self.uki_directory = True
                     if first in queued:
                         raise RuntimeError('FAT directory cycle or cross-link')
                     stack.append((first, names, cluster))
@@ -1012,6 +1015,7 @@ def compressed_image_files(image, scratch, budget=None, metrics=None, require_ke
         fat_count = 0
         installed_kernels = 0
         uki_kernels = 0
+        uki_directory = False
         for index, start, size, partition_type in partitions:
             boot = nbd_bytes(image, scratch, start, 512)
             if partition_type == EFI_PARTITION and boot[82:90] != b'FAT32   ':
@@ -1044,6 +1048,7 @@ def compressed_image_files(image, scratch, budget=None, metrics=None, require_ke
                                 yield section_target, kind, f'{label} {section.decode()}', work
                             section_target.unlink()
                     target.unlink()
+                uki_directory |= reader.uki_directory
                 if metrics is not None:
                     metrics.setdefault('reader_margin_s', []).append(
                         reader.deadline - time.monotonic())
@@ -1080,10 +1085,10 @@ def compressed_image_files(image, scratch, budget=None, metrics=None, require_ke
         if metrics is not None:
             metrics['installed_kernels'] = installed_kernels
             metrics['uki_kernels'] = uki_kernels
-        if require_kernel == 'installed' and not installed_kernels:
-            raise RuntimeError('image has no installed vmlinuz kernel')
-        if require_kernel == 'uki' and not uki_kernels:
+        if (require_kernel == 'uki' or uki_directory) and not uki_kernels:
             raise RuntimeError('image has no UKI .linux kernel')
+        if require_kernel == 'installed' and not (uki_directory or uki_kernels or installed_kernels):
+            raise RuntimeError('image has no installed vmlinuz kernel')
 
 
 def scan_journal(path, label, patterns, work, failures, budget=None):

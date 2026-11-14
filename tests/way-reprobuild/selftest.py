@@ -338,6 +338,7 @@ def crafted_fat_test(check, work):
     assert any('kernel hidden' in failure for failure in failures)
     assert seen.count('vfat') == 1 and seen.count('raw') == 2 and seen.count('initrd') == 1 and seen.count('kernel') == 1
     assert len(list(check.compressed_image_files(image, work, require_kernel='uki'))) == 5
+    assert len(list(check.compressed_image_files(image, work, require_kernel='installed'))) == 5
 
     marker_stage = work / 'marker-stage'
     marker_output = work / 'marker-output'
@@ -358,11 +359,13 @@ def crafted_fat_test(check, work):
     plain = work / 'plain-file'
     plain.write_bytes(b'ordinary file')
     partition = volume('no-uki')
+    subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/EFI', '::/EFI/Linux'],
+                   check=True, stdout=subprocess.DEVNULL)
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(plain),
-                    '::/PLAIN.TXT'], check=True, stdout=subprocess.DEVNULL)
+                    '::/EFI/Linux/PLAIN.TXT'], check=True, stdout=subprocess.DEVNULL)
     try:
         list(check.compressed_image_files(fixture_disk(partition, work, 'no-uki'), work,
-                                          require_kernel='uki'))
+                                          require_kernel='installed'))
     except RuntimeError as error:
         assert 'no UKI .linux kernel' in str(error), str(error)
     else:
@@ -794,6 +797,8 @@ def compressed_test(check, work):
     shutil.copy2(initramfs, stage / 'boot/initrd.img-fixture')
     kernel_fixture = bytearray(fixture_bzimage(pattern))
     kernel_fixture[128:128 + len(b'RAW_SETUP_NEEDLE')] = b'RAW_SETUP_NEEDLE'
+    extent_needle = b'EXTENT_SPLIT_NEEDLE'
+    kernel_fixture[1018:1018 + len(extent_needle)] = extent_needle
     kernel_fixture.extend(b'RAW_TRAILER_NEEDLE')
     (stage / 'boot/vmlinuz-fixture').write_bytes(kernel_fixture)
     shutil.copy2(compressed_module, stage / 'usr/lib/modules/fixture.ko.zst')
@@ -801,11 +806,54 @@ def compressed_test(check, work):
     partition = work / 'partition.ext4'
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
-    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-b', '1024', '-d', str(stage),
+                    str(partition)], check=True)
+    reader = check.Ext4Reader(partition, check.ExpansionBudget(work))
+    boot = check.directory_inode(reader, ['boot'])
+    inodes = [number for number, _, name, _ in check.directory_entries(reader, boot)
+              if name == 'vmlinuz-fixture']
+    assert len(inodes) == 1
+    inode = inodes[0]
+
+    def physical_block(logical, allocate=False):
+        command = f'bmap {"-a " if allocate else ""}<{inode}> {logical}'
+        args = [str(DEBUGFS)]
+        if allocate:
+            args.append('-w')
+        args += ['-R', command, str(partition)]
+        return int(subprocess.check_output(
+            args, stderr=subprocess.DEVNULL, text=True).strip())
+
+    first = physical_block(0)
+    second = physical_block(1)
+    if second == first + 1:
+        # Move logical block 1 away from block 0; the disk scan must miss
+        # the split needle while debugfs reassembles the file.
+        with partition.open('rb') as stream:
+            stream.seek(second * 1024)
+            block_data = stream.read(1024)
+        subprocess.run([str(DEBUGFS), '-w', '-R', f'punch <{inode}> 1 1',
+                        str(partition)], check=True, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        filler = work / 'extent-filler'
+        filler.write_bytes(b'F' * 3072)
+        subprocess.run([str(DEBUGFS), '-w', '-R',
+                        f'write {filler} /extent-filler', str(partition)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        second = physical_block(1, allocate=True)
+        with partition.open('r+b') as stream:
+            stream.seek(second * 1024)
+            stream.write(block_data)
+    assert second != first + 1
+    assert subprocess.check_output([str(DEBUGFS), '-R', f'cat <{inode}>',
+                                    str(partition)], stderr=subprocess.DEVNULL) == kernel_fixture
+    assert 'extent split' not in check.hits(
+        check.file_chunks(partition), [('extent split', extent_needle, 'utf-8')])
     image = fixture_disk(partition, work, 'fixture')
     image_failures = []
     image_patterns = patterns + [('raw setup', b'RAW_SETUP_NEEDLE', 'utf-8'),
-                                 ('raw trailer', b'RAW_TRAILER_NEEDLE', 'utf-8')]
+                                 ('raw trailer', b'RAW_TRAILER_NEEDLE', 'utf-8'),
+                                 ('extent split', extent_needle, 'utf-8')]
     for path, kind, label, extracted_work in check.compressed_image_files(
             image, work, require_kernel='installed'):
         if kind == 'initrd':
@@ -820,7 +868,10 @@ def compressed_test(check, work):
     assert any('initrd.img-fixture' in item and 'hidden' in item for item in image_failures)
     assert any('vmlinuz-fixture' in item and 'expanded kernel' in item for item in image_failures)
     assert any('vmlinuz-fixture' in item and 'raw kernel' in item for item in image_failures)
+    assert any('vmlinuz-fixture' in item and 'raw setup' in item for item in image_failures)
     assert any('vmlinuz-fixture' in item and 'raw trailer' in item for item in image_failures)
+    assert any('vmlinuz-fixture' in item and 'extent split' in item and
+               'raw kernel' in item for item in image_failures)
     assert any('fixture.ko.zst' in item and 'hidden' in item for item in image_failures)
     assert any('fixture.journal' in item and 'hidden' in item for item in image_failures)
 

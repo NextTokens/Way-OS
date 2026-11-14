@@ -66,9 +66,10 @@ cross-linked clusters, a directory cycle, a bad long-name checksum and a
 non-FAT32 EFI partition. PE fixtures reject overlapping, out-of-file and
 oversized virtual sections. A UKI initrd bomb trips the normal 256 MiB limit.
 The self-test also checks that a missing installed or UKI kernel fails, raw
-`vmlinuz` setup and trailer bytes are scanned, unsupported kernel compression
-fails and
-the zstd frame walk stops at its block cap. Compressed bombs stop writes and
+`vmlinuz` setup and trailer bytes are scanned, and a needle split across two
+nonadjacent ext4 data extents is found by the extracted-file scan even though
+the physical partition scan cannot find it. Unsupported kernel compression
+fails, and the zstd frame walk stops at its block cap. Compressed bombs stop writes and
 clean up after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
@@ -127,10 +128,13 @@ The zstd frame walk has a 65,536-block cap and excludes relocation bytes after
 the frame from decompression. The image's kernel is checked directly, so a
 saved kernel output from a different image build cannot substitute for it.
 The standard variant must contain an installed `vmlinuz`; the Secure Boot
-variant must contain a UKI `.linux` section. The stage's
+variant must contain a UKI `.linux` section. The checker infers UKI coverage
+from the disk's `EFI/Linux` directory even when build markers are absent; a
+directory without a scanned `.linux` section fails. A complete UKI in another
+EFI location also selects UKI coverage. The stage's
 `secureboot-builder.sh` and the image output's `public-key-fingerprints`
-must agree to identify the Secure Boot variant. A missing required kernel or
-disagreement between those markers fails the scan.
+must agree and additionally require UKI coverage when present. A missing
+required kernel or disagreement between those markers fails the scan.
 
 Each selected guest file and compressed input is limited to 256 MiB. Extracted
 and expanded output share a 2 GiB per-check budget, with a 256 MiB per-object

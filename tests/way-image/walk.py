@@ -77,6 +77,10 @@ class Boot:
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
+        self.wait('Choose a private prompt phrase')
+        self.send('walk-private-phrase')
+        self.wait('Repeat private phrase:')
+        self.send('walk-private-phrase')
         self.wait(re.escape('Enable local AI features? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
@@ -263,8 +267,8 @@ def off_walk(boot, password):
     boot.poweroff()
 
 def main():
-    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'local/build/way-image/way-test.qcow2'
-    run = ROOT / 'local/tmp/way-image' / ('walk-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
+    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
+    run = Path(os.environ.get('WL_IMAGE_SCRATCH', ROOT / 'local/tmp/way-image')) / ('walk-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
     run.mkdir()
     print(f'way-image walk evidence: {run}', flush=True)
     start = time.monotonic()

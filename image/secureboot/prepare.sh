@@ -4,7 +4,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-secureboot
+export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR/tools/debs" "$TMPDIR/keys" "$TMPDIR/firmware"
 chmod 700 "$TMPDIR/keys"

@@ -47,6 +47,22 @@ fn password() -> io::Result<String> {
         println!("Use 12–128 printable characters, without spaces or colons, and repeat them exactly.");
     }
 }
+fn indicator() -> io::Result<String> {
+    command("/usr/bin/stty", &["-echo"])?;
+    let echo = Echo;
+    loop {
+        let first = question("Choose a private prompt phrase (8–40 printable ASCII characters): ")?;
+        println!();
+        let again = question("Repeat private phrase: ")?;
+        println!();
+        if (8..=40).contains(&first.len()) && first == again &&
+            first.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            drop(echo);
+            return Ok(first);
+        }
+        println!("Use 8–40 printable characters and repeat them exactly.");
+    }
+}
 fn run() -> io::Result<()> {
     if !fs::exists("/etc/way/image-version")? ||
         Command::new("/usr/bin/id").arg("-u").output()?.stdout != b"0\n" {
@@ -64,6 +80,8 @@ fn run() -> io::Result<()> {
     println!("Create the local login wayuser. No password is supplied with this image.");
     println!("This test image answers AI questions with a labelled mock provider.");
     let mut secret = password()?;
+    println!("Memorize a private phrase shown only in the trusted prompt session.");
+    let phrase = indicator()?;
     let ai = yes_no("Enable local AI features? [yes/no]: ")?;
     let agents = yes_no("Enable agent automation? [yes/no]: ")?;
     if !Command::new("/usr/bin/id").arg("wayuser").stdout(Stdio::null())
@@ -75,6 +93,19 @@ fn run() -> io::Result<()> {
         .write_all(format!("wayuser:{secret}\n").as_bytes())?;
     secret.clear();
     if !child.wait()?.success() { return Err(io::Error::other("password was not stored")); }
+    let phrase_path = "/etc/way-prompt/indicator.new";
+    match fs::remove_file(phrase_path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut indicator_file = OpenOptions::new().write(true).create_new(true).mode(0o640)
+        .open(phrase_path)?;
+    indicator_file.write_all(phrase.as_bytes())?;
+    indicator_file.sync_all()?;
+    command("/usr/bin/chown", &["root:way-prompt", phrase_path])?;
+    fs::rename(phrase_path, "/etc/way-prompt/indicator")?;
+    File::open("/etc/way-prompt")?.sync_all()?;
     let word = |yes| if yes { "enabled" } else { "disabled" };
     let record = format!("recorded=1\nai={}\nagents={}\n", word(ai), word(agents));
     match fs::remove_file("/etc/way/setup.new") {

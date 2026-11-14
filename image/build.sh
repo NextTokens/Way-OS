@@ -16,7 +16,7 @@ mkdir -p "$TMPDIR" "$OUT"
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
 [ -f "$WL_KERNEL_OUT/arch/x86/boot/bzImage" ] || {
-    WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config" \
+    WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config $WL/kernel/configs/way-sak.config" \
         sh tools/build-kernel.sh dev
 }
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
@@ -51,7 +51,11 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
     -L "$OUT/prompt" -l static=prompt desktop/prompt/main.rs -o "$PAYLOAD/bin/way-prompt"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     desktop/prompt/failure.c services/compat/way_audit_kernel.c -o "$PAYLOAD/bin/way-prompt-failure"
-cp desktop/prompt/card.js desktop/prompt/session-control desktop/prompt/way-prompt-kiosk.service "$PAYLOAD/prompt/"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
+    desktop/prompt/attention.rs -o "$PAYLOAD/bin/way-sak-listener"
+cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
+    desktop/prompt/way-prompt-kiosk.service desktop/prompt/way-sak-kiosk.service \
+    desktop/prompt/way-sak.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \

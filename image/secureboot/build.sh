@@ -3,11 +3,11 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-secureboot PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-secureboot}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
-export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=$WL/local/build/way-secureboot
+export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}
 mkdir -p "$TMPDIR" "$WL_IMAGE_OUT"
 exec 7>"$TMPDIR/image.lock"
 flock -n 7

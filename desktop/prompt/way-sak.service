@@ -13,3 +13,5 @@ ProtectSystem=strict
 ReadWritePaths=/run/way-prompt
 MemoryMax=32M
 TasksMax=8
+[Install]
+WantedBy=multi-user.target

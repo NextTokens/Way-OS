@@ -149,7 +149,7 @@ systemctl disable ssh.service ssh.socket 2>/dev/null || :
 systemctl mask snapd.service snapd.socket snapd.seeded.service apt-daily.timer apt-daily-upgrade.timer \
     unattended-upgrades.service motd-news.timer update-notifier-download.timer fwupd-refresh.timer
 systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service wayllm-broker.service \
-    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service
+    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service way-sak.service
 systemctl set-default graphical.target
 printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest

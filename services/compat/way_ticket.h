@@ -2,6 +2,10 @@
 /*
  * way_ticket: the kernel object behind a consent card.
  *
+ * The real backend uses way_kernel.h for requester-owned issuance and
+ * pidfd/token-bearing operations. These legacy calls remain for host tests;
+ * cancel/close also notify the real plane FSM (see way-w1.md).
+ *
  * In the old system every card was a kernel task that the consent plane
  * created and moved with SYS_TASK_CREATE, SYS_TASK_APPROVE, SYS_TASK_REJECT,
  * SYS_TASK_CANCEL and SYS_TASK_APPEND_EVENT; the task's id was the card's id.

@@ -189,7 +189,14 @@ static void records(void)
     CHECK(!ioctl(fd, WAY_IOC_AUDIT_STATUS, &status));
     CHECK(status.oldest_seq == 1 && status.dropped == 0);
     unsigned counts[0x101] = {0};
-    unsigned execute = 0, authority = 0;
+    unsigned execute = 0, authority = 0, quota = 0;
+    unsigned agent_steps[4] = {0};
+    uint32_t agent_ticket = 0;
+    uint64_t agent_principal = 0, agent_ident = 0;
+    struct way_consent_request expected;
+    uint8_t expected_hash[32];
+    CHECK(!way_kernel_request(&expected, "service.restart", 2, "way-w1-harmless", 15));
+    way_kernel_hash(&expected, expected_hash);
     uint64_t seq = 1;
     while (seq <= status.head_seq) {
         struct way_audit_entry entries[64];
@@ -199,11 +206,41 @@ static void records(void)
             struct way_audit_record *e = &entries[i].rec;
             unsigned kind = le32toh(e->kind);
             if (kind < sizeof counts / sizeof *counts) counts[kind]++;
+            if (kind >= WAY_AUDIT_CONSENT_ISSUED && kind <= WAY_AUDIT_CONSENT_REDEEMED &&
+                le16toh(e->payload_len) == sizeof(struct way_consent_record)) {
+                struct way_consent_record c;
+                memcpy(&c, e->payload, sizeof c);
+                if (le64toh(c.requester_principal)) {
+                    if (!agent_ticket) {
+                        CHECK(kind == WAY_AUDIT_CONSENT_ISSUED);
+                        agent_ticket = le32toh(c.ticket);
+                        agent_principal = le64toh(c.requester_principal);
+                        agent_ident = le64toh(c.requester_ident);
+                    }
+                    CHECK(le32toh(c.ticket) == agent_ticket);
+                    CHECK(le64toh(c.requester_principal) == agent_principal);
+                    CHECK(le64toh(c.requester_ident) == agent_ident && agent_ident);
+                    CHECK(le32toh(c.requester_acts_for) == 61111);
+                    CHECK(le32toh(c.requester_flags) == WAY_PRINCIPAL_AGENT);
+                    CHECK(c.risk == 2 && c.verb_len == 15 && !memcmp(c.verb, "service.restart", 15));
+                    CHECK(!memcmp(c.hash, expected_hash, sizeof expected_hash));
+                    agent_steps[kind - WAY_AUDIT_CONSENT_ISSUED]++;
+                }
+            }
             if (kind == WAY_AUDIT_USER && le16toh(e->payload_len) == 236) {
                 if (!strcmp((char *)e->payload + 12, "wayagent.consent.execute")) {
                     CHECK(strstr((char *)e->payload + 76, "status=0")); execute++;
                 }
                 if (!strcmp((char *)e->payload + 12, "trusted-controls")) authority++;
+                if (!strcmp((char *)e->payload + 12, "wayagent.quota") &&
+                    strstr((char *)e->payload + 76, "unit=way-w1-limits.service")) {
+                    char *value = (char *)e->payload + 76;
+                    unsigned long long mem, oom, tasks, cpu;
+                    CHECK(sscanf(value, "unit=way-w1-limits.service mem=%llu oom=%llu pids=%llu cpu=%llu",
+                                 &mem, &oom, &tasks, &cpu) == 4);
+                    CHECK(mem && oom && tasks && cpu);
+                    quota++;
+                }
             }
         }
         seq += r.count;
@@ -218,7 +255,8 @@ static void records(void)
     CHECK(counts[WAY_AUDIT_REFUSE_BPF]);
     CHECK(counts[WAY_AUDIT_REFUSE_SIGNAL]);
     CHECK(counts[WAY_AUDIT_REFUSE_TRACE]);
-    CHECK(execute == 1 && authority == 1);
+    CHECK(execute == 1 && authority == 1 && quota == 1);
+    for (unsigned i = 0; i < 4; i++) CHECK(agent_steps[i] == 1);
     printf("WAY-W1 PASS chain contains all transitions and refusal kinds; records=%llu\n",
            (unsigned long long)status.head_seq);
     close(fd);

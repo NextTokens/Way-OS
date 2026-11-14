@@ -12,5 +12,6 @@ exec systemd-run --quiet --wait --pipe --unit="$unit" \
     -p RestrictAddressFamilies=AF_UNIX -p RestrictNamespaces=yes \
     -p ProtectControlGroups=yes -p ProtectKernelTunables=yes \
     -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
+    -p 'ExecStopPost=/usr/lib/way-w1/way-launch monitor /usr/lib/way-w1/way-quota-record' \
     -p 'Environment=WAY_RUNTIME_DIR=/run/way-w1' \
     /usr/lib/way-w1/way-launch agent "$@"

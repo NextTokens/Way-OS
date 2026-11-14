@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "gate")) keep = WAY_RIGHT_CONSENT_REDEEM | WAY_RIGHT_AUDIT_WRITE;
     else if (!strcmp(argv[1], "session")) keep = WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_CONSENT_PRESENT;
     else if (!strcmp(argv[1], "presenter")) keep = WAY_RIGHT_CONSENT_PRESENT;
+    else if (!strcmp(argv[1], "monitor")) keep = WAY_RIGHT_AUDIT_WRITE;
     else if (!strcmp(argv[1], "reader")) keep = WAY_RIGHT_AUDIT_READ;
     else if (!strcmp(argv[1], "ordinary")) keep = 0;
     else if (agent) { keep = WAY_RIGHT_CONSENT_ISSUE; op = WAY_OP_MINT_AGENT; }

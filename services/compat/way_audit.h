@@ -4,8 +4,8 @@
  *
  * Ported interface: userland/libc/include/wayos/audit.h (wayos_audit_emit) of
  * the old tree at commit a581659e.  The old kernel kept the chain; here the
- * records will go to the kernel's audit chain, which stamps the emitter
- * itself.  Until then way_audit_file.c appends them to a file.
+ * records go to the kernel's audit chain in BACKEND=kernel builds, stamping the emitter
+ * itself. The host-test backend way_audit_file.c appends them to a file.
  *
  * The services depend on two properties and on nothing else:
  *   - a successful emit returns the record's own sequence number, greater

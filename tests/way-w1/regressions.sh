@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The existing suite scripts use fixed scratch/initramfs names. Run unchanged
+# copies in a private fixture so concurrent units cannot overwrite each other.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
+export TMPDIR=$WL/local/tmp/way-w1
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+stage=$TMPDIR/regressions-$$
+mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
+cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$stage/tools/"
+cp "$WL/tools/guest/init" "$stage/tools/guest/"
+cd "$stage"
+sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }
+sh tests/way-audit/run.sh notpm > "$stage/audit.log" 2>&1 || { cat "$stage/audit.log"; exit 1; }
+sh tests/way-consent/run.sh normal > "$stage/consent.log" 2>&1 || { cat "$stage/consent.log"; exit 1; }
+for log in lsm audit consent; do
+    echo "W1 regression $log:"
+    grep -E 'WAY-.*(PASS|passed|tests|UNANCHORED)|run-vm: PASS' "$stage/$log.log"
+done
+printf 'Regressions: PASS (%s)\n' "$stage"

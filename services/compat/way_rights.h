@@ -8,12 +8,12 @@
  * another process (SYS_ACCESS in its requester form).  Those three questions
  * are the whole interface.
  *
- * Today they are answered by way_rights_stub.c, which is a stand-in and no
+ * The default host build uses way_rights_stub.c, which is a stand-in and no
  * protection at all.  The real answers belong to the kernel's `way` security
  * module: each task carries a principal with rights that are inherited and
  * can only shrink, and a service asks the module about the principal behind a
  * process descriptor it holds (/dev/way, WAY_IOC_PEER).  A second
- * implementation of this header will ask it; no caller changes.
+ * implementation, way_rights_kernel.c, does so in BACKEND=kernel builds.
  */
 #ifndef WAY_RIGHTS_H
 #define WAY_RIGHTS_H

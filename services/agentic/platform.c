@@ -8,11 +8,11 @@
 #include "../compat/way_rights.h"
 #include <signal.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <grp.h>
 #include <sys/stat.h>
 #ifdef WAY_KERNEL
-#include <fcntl.h>
 #include <sys/ioctl.h>
 #endif
 
@@ -25,6 +25,7 @@ static void stop(int sig) { (void)sig; stopping = 1; }
 static void reload(int sig) { (void)sig; reloading = 1; }
 int ag_stopping(void) { return stopping; }
 int ag_take_reload(void) { int value = reloading; reloading = 0; return value; }
+int ag_open_flags(int nonblock) { return O_NOFOLLOW | (nonblock ? O_NONBLOCK : 0); }
 uint64_t ag_now(void) { return way_clock_ms(); }
 int ag_init(int role)
 {

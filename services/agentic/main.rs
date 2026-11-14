@@ -211,7 +211,7 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
                     Admission::Allowed => {}
                     Admission::Broken => {
                         audit("wayloop.state.refused", &format!("trigger={}", t.name))?;
-                        if status != 0 { status = -11; }
+                        if status != 0 { status = -74; }
                         continue;
                     }
                     Admission::Throttled => {

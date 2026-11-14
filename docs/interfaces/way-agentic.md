@@ -143,7 +143,7 @@ WAYEVENT1 audit.refusal-burst high
 ```
 
 Reply: native signed i32 status, 0 accepted, -13 unauthorized, -22 malformed,
--2 unmatched, -11 throttled, -16 worker busy. A request has no claimed sender
+-2 unmatched, -11 throttled, -74 rate state unavailable, -16 worker busy. A request has no claimed sender
 field and accepts no descriptor attachments. A successful response means at least one matching run
 was admitted, not that a runbook completed or consent was granted.
 
@@ -196,7 +196,9 @@ The root-running loop owns `/var/lib/way-agentic/rates.v1` (0600) in a
 root-owned 0700 directory. The file records each trigger's reservations and
 cooldown start, the boot ID and a SHA-256 checksum. It is written to a new
 0600 file, synced, renamed and directory-synced before an admission takes
-effect. A missing, damaged, replaced or unsafe file locks admission and emits
+effect. A stale temporary left by a crash is removed only after its type,
+owner, mode and link count are checked. A missing, damaged, replaced or unsafe
+file locks admission, returns -74 and emits
 `wayloop.state.refused`; an explicit administrative repair is required. The
 checksum detects damage, while directory and file ownership keep other
 accounts from replacing a valid checksum. Root is the trusted administrator
@@ -205,7 +207,8 @@ already assumed by the event source and config model.
 Within a boot, timestamps use `CLOCK_BOOTTIME`; wall-clock changes do not
 affect the window or cooldown. On a different boot ID, any trigger with past
 activity receives a fresh full cooldown before the listener opens. An unused
-trigger remains unused. This conservative rule does not need a trustworthy
+existing trigger remains unused; a newly named trigger receives a full cooldown
+on startup, as it does on reload. This conservative rule does not need a trustworthy
 wall clock and applies again after another reboot. A backwards monotonic
 timestamp in the same boot locks admission.
 
@@ -264,14 +267,14 @@ The ordinary image recipe
 remains unchanged; use this recipe to include automation. The image retains
 all existing branding, boot, provider and isolated-prompt limitations.
 
-Validation includes 126 checks in each plain/sanitizer host build; real
+Validation includes 142 checks in each plain/sanitizer host build; real
 question/action separation, hostile requests, root consent, a systemd failure
 and rate-limited runbook, unprivileged injection refusal, native refusal-burst
 telemetry, and a complete TPM-verified chain in the instance. Existing LSM
 19/19, audit notpm 16/16 (correctly UNANCHORED), consent 8/8 and W1 pass. Existing
 host Rust suites/Clippy, all service units and 13 scenarios, and broker 53 cases
 per build pass. Existing installed-image assertions run with private scratch
-paths and a full graphical-card arming interval, including first boot,
+paths and a checked wait for the visibly armed graphical card, including first boot,
 disabled settings and two-boot audit
 persistence. A separate installed-image QMP test enters the action through the
 actual GNOME Ask Bar and observes the isolated card, frozen desktop, successful

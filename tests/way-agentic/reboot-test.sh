@@ -20,5 +20,6 @@ if "$ag" event memory.pressure high >"$WAY_RESULTS/reboot-event.log" 2>&1; then
  fail 'reboot cleared rate limit'
 fi
 grep -q 'event refused (-11)' "$WAY_RESULTS/reboot-event.log" || fail 'wrong reboot refusal'
+if grep -q '^way-agentic: rate ' "$WAY_RESULTS/reboot-loop.log"; then fail 'rate state broke after reboot'; fi
 grep -q '^boot ' /var/lib/way-agentic/rates.v1 || fail 'boot linkage missing'
 echo 'WAY-AGENTIC PASS reboot retained rate limit with new boot linkage'

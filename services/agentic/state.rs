@@ -13,6 +13,7 @@ use std::{
 
 extern "C" {
     fn geteuid() -> u32;
+    fn ag_open_flags(nonblock: i32) -> i32;
     fn wa_sha256_pair(a: *const u8, an: usize, b: *const u8, bn: usize, out: *mut u8);
 }
 
@@ -124,7 +125,7 @@ fn decode(bytes: &[u8]) -> Result<(String, BTreeMap<String, Rate>)> {
 
 fn read_state(dir: &Path) -> Result<(String, BTreeMap<String, Rate>)> {
     private_dir(dir)?;
-    let mut file = OpenOptions::new().read(true).custom_flags(0x20000).open(file_path(dir))
+    let mut file = OpenOptions::new().read(true).custom_flags(unsafe { ag_open_flags(0) }).open(file_path(dir))
         .map_err(|e| e.to_string())?;
     let m = file.metadata().map_err(|e| e.to_string())?;
     if !m.is_file() || m.uid() != unsafe { geteuid() } || m.mode() & 0o777 != 0o600 || m.nlink() != 1 {
@@ -136,14 +137,29 @@ fn read_state(dir: &Path) -> Result<(String, BTreeMap<String, Rate>)> {
     decode(&bytes)
 }
 
+fn remove_stale_temp(path: &Path) -> Result<()> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !m.is_file() || m.uid() != unsafe { geteuid() } || m.mode() & 0o777 != 0o600 || m.nlink() != 1 {
+        return Err("unsafe stale rate temporary".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())
+}
+
 fn write_state(dir: &Path, boot: &str, rates: &BTreeMap<String, Rate>) -> Result<()> {
     private_dir(dir)?;
     let bytes = encode(boot, rates);
     if bytes.len() > 4096 { return Err("rate state too large".into()); }
     let tmp = dir.join(format!("rates.v1.{}.new", std::process::id()));
+    // A crash can leave this exact name behind until the PID is reused.
+    // Only our private, single-link regular temporary may be discarded.
+    remove_stale_temp(&tmp)?;
     let result = (|| -> Result<()> {
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600)
-            .custom_flags(0x20000).open(&tmp).map_err(|e| e.to_string())?;
+            .custom_flags(unsafe { ag_open_flags(0) }).open(&tmp).map_err(|e| e.to_string())?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&tmp, file_path(dir)).map_err(|e| e.to_string())?;
@@ -173,29 +189,31 @@ impl State {
         let loaded = read_state(&dir);
         let mut state = Self { dir, boot: String::new(), rates: BTreeMap::new(), broken: true };
         match (current, loaded) {
-            (Ok(boot), Ok((stored_boot, mut rates))) => {
-                if !triggers.iter().all(|t| rates.contains_key(&t.name)) {
-                    return (state, Some("rate state lacks configured trigger".into()));
-                }
-                if stored_boot != boot {
-                    for t in triggers {
-                        let r = rates.get_mut(&t.name).unwrap();
-                        // A new boot has a new monotonic epoch. Any prior use
-                        // receives a complete cooldown, regardless of wall time.
-                        if !r.recent.is_empty() || r.blocked.is_some() {
-                            r.recent.clear();
-                            r.blocked = Some(now);
-                        }
+            (Ok(boot), Ok((stored_boot, rates))) => {
+                let different_boot = stored_boot != boot;
+                let next: BTreeMap<_, _> = triggers.iter().map(|t| {
+                    let existing = rates.get(&t.name);
+                    let mut rate = existing.cloned().unwrap_or_else(|| Rate {
+                        recent: VecDeque::new(), blocked: Some(now),
+                    });
+                    // A new name has no history, so it starts with a full
+                    // cooldown. Existing activity on a new boot does too.
+                    if different_boot && existing.is_some()
+                        && (!rate.recent.is_empty() || rate.blocked.is_some()) {
+                        rate.recent.clear();
+                        rate.blocked = Some(now);
                     }
-                } else if rates.values().any(|r| r.blocked.is_some_and(|b| b > now)
+                    (t.name.clone(), rate)
+                }).collect();
+                if !different_boot && next.values().any(|r| r.blocked.is_some_and(|b| b > now)
                     || r.recent.iter().any(|n| *n > now)) {
                     return (state, Some("rate monotonic clock moved backwards".into()));
                 }
                 state.boot = boot;
-                state.rates = rates;
-                if stored_boot != state.boot {
+                state.rates = next;
+                if different_boot || state.rates != rates {
                     if let Err(e) = write_state(&state.dir, &state.boot, &state.rates) {
-                        return (state, Some(format!("rate boot transition: {e}")));
+                        return (state, Some(format!("rate startup transition: {e}")));
                     }
                 }
                 state.broken = false;

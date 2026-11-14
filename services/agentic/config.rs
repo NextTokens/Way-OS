@@ -14,6 +14,9 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
+extern "C" {
+    fn ag_open_flags(nonblock: i32) -> i32;
+}
 pub fn name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
@@ -23,7 +26,7 @@ pub fn name(s: &str) -> bool {
 pub fn fields(path: &Path) -> Result<BTreeMap<String, String>> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(0x20000 | 0x800)
+        .custom_flags(unsafe { ag_open_flags(1) })
         .open(path)
         .map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;

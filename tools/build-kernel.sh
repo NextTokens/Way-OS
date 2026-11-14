@@ -3,10 +3,15 @@
 #
 # Runs as an ordinary user, bounded in memory and CPU, and writes only under
 # local/build. Nothing is installed: the result is booted in a virtual machine
-# by tools/run-vm.sh. Usage: sh tools/build-kernel.sh [name] [make targets...]
-#   name     configuration fragment kernel/configs/way-<name>.config (default dev)
-#   WL_KERNEL_SRC   kernel tree to build (default linux/); a git worktree works
-#   WL_JOBS         parallel jobs (default 12)
+# by tools/run-vm.sh. At most two builds run at once on the machine; a third
+# waits for a slot.
+#
+# Usage: sh tools/build-kernel.sh [name] [make targets...]
+#   name                 base fragment kernel/configs/way-<name>.config (default dev)
+#   WL_KERNEL_SRC        kernel tree to build (default linux/); a git worktree works
+#   WL_KERNEL_OUT        output directory (default local/build/kernel-<name>)
+#   WL_KERNEL_FRAGMENTS  further configuration fragments, space separated
+#   WL_JOBS              parallel jobs (default 12)
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,12 +21,30 @@ NAME="${1:-dev}"
 [ $# -gt 0 ] && shift
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
 OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
-FRAGMENT="$WL/kernel/configs/way-$NAME.config"
+FRAGMENTS="$WL/kernel/configs/way-$NAME.config ${WL_KERNEL_FRAGMENTS:-}"
 JOBS="${WL_JOBS:-12}"
+
+# The image must not carry the builder's user or machine name.
+KBUILD_BUILD_USER="way"
+KBUILD_BUILD_HOST="waylinux"
+export KBUILD_BUILD_USER KBUILD_BUILD_HOST
 
 fail() { echo "build-kernel: $*" >&2; exit 1; }
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
-[ -f "$FRAGMENT" ] || fail "no configuration fragment $FRAGMENT"
+for fragment in $FRAGMENTS; do
+    [ -f "$fragment" ] || fail "no configuration fragment $fragment"
+done
+
+# One of two build slots, held until this script exits.
+mkdir -p "$WL/local/locks"
+exec 9>"$WL/local/locks/build.0"
+if ! flock -n 9; then
+    exec 9>"$WL/local/locks/build.1"
+    if ! flock -n 9; then
+        echo "build-kernel: two builds are already running; waiting for a slot" >&2
+        flock 9
+    fi
+fi
 
 # Keep the build inside limits on the shared host.
 bounded() {
@@ -36,23 +59,31 @@ bounded() {
 kmake() { bounded make -C "$SRC" O="$OUT" "$@"; }
 
 mkdir -p "$OUT"
-if [ ! -f "$OUT/.config" ] || [ "$FRAGMENT" -nt "$OUT/.config" ]; then
+stale=0
+[ -f "$OUT/.config" ] || stale=1
+for fragment in $FRAGMENTS; do
+    [ "$stale" -eq 0 ] && [ "$fragment" -nt "$OUT/.config" ] && stale=1
+done
+if [ "$stale" -eq 1 ]; then
     kmake defconfig kvm_guest.config >/dev/null
-    (cd "$OUT" && "$SRC/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$FRAGMENT" >/dev/null)
+    # shellcheck disable=SC2086
+    (cd "$OUT" && "$SRC/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" $FRAGMENTS >/dev/null)
     kmake olddefconfig >/dev/null
 fi
 
 kmake rustavailable
 
-# An option the fragment asks for must not be dropped silently.
+# An option a fragment asks for must not be dropped silently.
 missing=0
-for wanted in $(grep -E '^CONFIG_[A-Z0-9_]+=(y|m)$' "$FRAGMENT"); do
-    if ! grep -qx "$wanted" "$OUT/.config"; then
-        echo "build-kernel: configuration lost $wanted" >&2
-        missing=1
-    fi
+for fragment in $FRAGMENTS; do
+    for wanted in $(grep -E '^CONFIG_[A-Z0-9_]+=(y|m)$' "$fragment"); do
+        if ! grep -qx "$wanted" "$OUT/.config"; then
+            echo "build-kernel: configuration lost $wanted (from $(basename "$fragment"))" >&2
+            missing=1
+        fi
+    done
 done
-[ "$missing" -eq 0 ] || fail "the final configuration does not match $FRAGMENT"
+[ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
 
 if [ $# -eq 0 ]; then
     set -- bzImage modules

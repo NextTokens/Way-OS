@@ -3,10 +3,14 @@
 # initramfs by tools/mk-initramfs.sh and runs only inside the virtual machine.
 #
 # It prints one line per fact with a WAY- prefix, so the outside can judge the
-# boot from the serial log without parsing kernel messages.
+# boot from the serial log. Kernel messages are kept off the console while it
+# runs, so they cannot cut a line in two; a panic still gets through. Add
+# way.dmesg to the kernel command line to have the whole kernel log printed at
+# the end, and way.shell for a shell before power off.
 
 /bin/busybox mkdir -p /proc /sys /dev /tmp /run
 /bin/busybox mount -t proc proc /proc
+/bin/busybox dmesg -n 1
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox mount -t tmpfs tmpfs /tmp
@@ -36,6 +40,12 @@ fi
 if grep -q 'way\.shell' /proc/cmdline; then
     echo "WAY-SHELL (exit to power off)"
     sh
+fi
+
+if grep -q 'way\.dmesg' /proc/cmdline; then
+    echo "WAY-DMESG-BEGIN"
+    dmesg
+    echo "WAY-DMESG-END"
 fi
 
 echo "WAY-DONE"

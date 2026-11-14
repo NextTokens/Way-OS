@@ -1,0 +1,82 @@
+From a4cc50a9e9e4ced16e825d7d936e9cbeb910bc79 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 04:24:57 +0000
+Subject: [PATCH] way: add the drivers/way directory
+
+A home for this fork's kernel-side objects for governed AI workloads: the
+decision core, the small-model engine and the model store. Empty for now;
+each component adds its own option and object line.
+
+Tested: builds with CONFIG_WAY=y; the development guest boots and loads the
+Rust sample modules.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ drivers/Kconfig      |  2 ++
+ drivers/Makefile     |  1 +
+ drivers/way/Kconfig  | 20 ++++++++++++++++++++
+ drivers/way/Makefile |  4 ++++
+ 4 files changed, 27 insertions(+)
+ create mode 100644 drivers/way/Kconfig
+ create mode 100644 drivers/way/Makefile
+
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index f2bed2dde..8f3343926 100644
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -253,4 +253,6 @@ source "drivers/cdx/Kconfig"
+ 
+ source "drivers/resctrl/Kconfig"
+ 
++source "drivers/way/Kconfig"
++
+ endmenu
+diff --git a/drivers/Makefile b/drivers/Makefile
+index 0841ea851..63f56c887 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -197,4 +197,5 @@ obj-$(CONFIG_DPLL)		+= dpll/
+ obj-y				+= resctrl/
+ 
+ obj-$(CONFIG_DIBS)		+= dibs/
++obj-$(CONFIG_WAY)		+= way/
+ obj-$(CONFIG_S390)		+= s390/
+diff --git a/drivers/way/Kconfig b/drivers/way/Kconfig
+new file mode 100644
+index 000000000..d90c0458e
+--- /dev/null
++++ b/drivers/way/Kconfig
+@@ -0,0 +1,20 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Way: kernel-side objects for governed AI workloads.
++#
++
++menuconfig WAY
++	bool "Way AI governance devices"
++	help
++	  Kernel-side objects for governed AI workloads: the decision core,
++	  the small-model engine and the model store. Each has its own option
++	  below. The security side (principals, rights, consent and audit)
++	  is the Way security module under "Security options".
++
++	  If unsure, say N.
++
++if WAY
++
++# Each component adds one source line here.
++
++endif # WAY
+diff --git a/drivers/way/Makefile b/drivers/way/Makefile
+new file mode 100644
+index 000000000..b93b7adfb
+--- /dev/null
++++ b/drivers/way/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Way: kernel-side objects for governed AI workloads.
++# Each component adds one line here.
+-- 
+2.53.0
+

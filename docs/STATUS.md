@@ -1,0 +1,24 @@
+# Status
+
+Short and current. The plan is `PLAN.md`; this file says where the work stands.
+
+## Work packages
+
+| Id | State | Evidence or next step |
+|---|---|---|
+| W0 Base | **Done** 2026-11-13 | Linux 7.3.4 with our configuration builds in about five minutes and boots in a guest in under a second; three Rust sample modules load; `sh tools/run-vm.sh` reports PASS |
+| W1 Governance core | Starting | Security module skeleton with principals and rights; ported consent plane and agent gate next to it |
+| W2 Memory | Waiting | Starts with a measurement that needs a second machine with shared-memory graphics |
+| W3 Small model in the kernel | Starting | Integer engine and the old scorers, tested on the host first |
+| W4 Loadable policy | Not started | |
+| W5 Instance and desktop | Starting | A distribution guest that boots this kernel |
+| W6 Image | Not started | |
+
+## Notes that are not yet anyone's task
+
+- Rust debug strings in the kernel image carry the absolute source path of the build tree
+  (seen in the `rust_print` sample's output). Before any image is published, build from a
+  neutral path or add a path remap for Rust.
+- The base is 7.3.4. Review it when the next long-term kernel is named.
+- Host tools come from distribution packages unpacked under `local/toolroot`; `ccache` could
+  be added the same way if per-unit kernel builds become slow.

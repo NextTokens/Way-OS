@@ -1,0 +1,72 @@
+WAY-REGRESSION suite=lsm result=PASS
+WAY-BOOT kernel=7.3.4-way+
+WAY-LSM capability,landlock,yama,ipe,way,bpf,ima
+WAY-RUST 1
+WAY-LSMTEST ok no_test_code_in_image
+WAY-LSMTEST ok module_is_listed
+WAY-LSMTEST ok first_process_holds_every_right
+WAY-LSMTEST ok get_follows_the_lsm_calls
+WAY-LSMTEST ok set_refuses_malformed_requests
+WAY-LSMTEST ok drop_cannot_be_undone
+WAY-LSMTEST ok mint_needs_the_right
+WAY-LSMTEST ok mint_needs_a_single_thread
+WAY-LSMTEST ok mint_makes_distinct_agents_that_cannot_mint
+WAY-LSMTEST ok setuid_program_keeps_the_principal
+WAY-LSMTEST ok refusals_are_reported_routine_looks_are_not
+WAY-LSMTEST ok agent_cannot_load_modules
+WAY-LSMTEST ok agent_cannot_request_modules
+WAY-LSMTEST ok agent_cannot_use_bpf
+WAY-LSMTEST ok agent_cannot_trace_other_principals
+WAY-LSMTEST ok agent_cannot_signal_other_principals
+WAY-LSMTEST ok agent_cannot_signal_through_a_file
+WAY-LSMTEST ok peer_query_returns_the_peers_principal
+WAY-LSMTEST ok peer_query_works_for_a_socket_peer
+WAY-LSMTEST ok peer_query_fails_cleanly
+WAY-LSMTEST 19 tests, 0 failed
+WAY-TEST exit=0
+WAY-DONE
+WAY-REGRESSION suite=audit result=PASS
+WAY-BOOT kernel=7.3.4-way+
+WAY-LSM capability,landlock,yama,ipe,way,bpf,ima
+WAY-RUST 1
+WAY-AUDITTEST ok the_normal_image_has_no_way_to_tamper
+WAY-AUDITTEST ok chain_starts_with_a_start_record
+WAY-AUDITTEST ok mint_is_recorded
+WAY-AUDITTEST ok refused_mint_is_recorded
+WAY-AUDITTEST ok drop_is_recorded
+WAY-AUDITTEST ok each_refusal_is_recorded
+WAY-AUDITTEST ok user_record_carries_the_kernels_view_of_its_writer
+WAY-AUDITTEST ok user_record_of_an_agent_names_the_agent
+WAY-AUDITTEST ok writing_needs_the_right
+WAY-AUDITTEST ok reading_needs_the_right
+WAY-AUDITTEST ok malformed_requests_are_refused
+WAY-AUDITTEST ok chain_verifies
+WAY-AUDITTEST ok without_a_tpm_the_chain_says_unanchored
+WAY-AUDITTEST ok flood_is_bounded_and_counted
+WAY-AUDITTEST ok a_writer_over_its_limit_is_told
+WAY-AUDITTEST ok old_records_leave_the_ring_and_the_chain_goes_on
+WAY-AUDITTEST 16 tests, 0 failed
+WAY-AUDIT-VERIFY way-audit: boot bbe50d6ac882d1c23e7d4c7e4f84add1, records 683 to 4778, ring of 4096
+WAY-AUDIT-VERIFY way-audit: chain: every hash holds
+WAY-AUDIT-VERIFY way-audit: history: starts at record 683; older records have left the ring and are covered only by the hashes
+WAY-AUDIT-VERIFY way-audit: dropped: 0 events in 0 gap records, 0 not yet stated
+WAY-AUDIT-VERIFY way-audit: anchor: none (no TPM)
+WAY-AUDIT-VERIFY way-audit: UNANCHORED: the chain is whole, but only the kernel vouches for it
+WAY-TEST exit=0
+WAY-DONE
+WAY-REGRESSION suite=consent result=PASS
+WAY-BOOT kernel=7.3.4-way+
+WAY-LSM capability,landlock,yama,ipe,way,bpf,ima
+WAY-RUST 1
+WAY-CONSENT ok lifecycle_and_concurrent_single_use
+WAY-CONSENT ok verb_hash_secret_binding
+WAY-CONSENT ok identity_and_current_rights
+WAY-CONSENT ok per_user_wait_and_rate
+WAY-CONSENT ok deny_withdraw_last_close
+WAY-CONSENT ok expiry_waiting_and_approved
+WAY-CONSENT ok malformed_and_nonroot
+WAY-CONSENT ok delegated_peer_descriptors
+WAY-CONSENT ok real_chain_hashes (70 records)
+WAY-CONSENT 8 tests, 0 failed
+WAY-TEST exit=0
+WAY-DONE

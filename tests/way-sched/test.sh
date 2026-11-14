@@ -9,6 +9,11 @@ loader=
 cleanup() { if [ -n "$loader" ]; then kill -TERM "$loader" 2>/dev/null || true; wait "$loader" || true; fi; }
 trap cleanup EXIT
 state() { cat /sys/kernel/sched_ext/state; }
+task_state() {
+    actual=$(awk '$1=="ext.enabled" {print $3}' /proc/$$/sched)
+    [ "$actual" = "$1" ] || fail "task ext.enabled=$actual wanted=$1"
+    echo "WAY-TASK ext.enabled=$actual"
+}
 wait_state() {
     n=0
     while [ "$(state)" != "$1" ]; do
@@ -23,6 +28,7 @@ start() {
     loader=$!
     wait_state enabled
     [ "$(cat /sys/kernel/sched_ext/root/ops)" = "$expected" ] || fail 'wrong scheduler'
+    task_state 1
     echo "WAY-SWITCH ops=$expected state=enabled"
 }
 stop() {
@@ -30,6 +36,7 @@ stop() {
     wait "$loader" || { cat "$log"; fail 'loader exit'; }
     loader=
     wait_state disabled
+    task_state 0
     echo 'WAY-SWITCH state=disabled fair=restored'
 }
 workload() { ./workload "$1" "$2" "$3" || fail 'workload'; }
@@ -41,12 +48,19 @@ workload simple 0 1
 stop
 cat /tmp/simple.log
 if [ "$(cat mode)" = test ]; then
-    for mode in shadow active rank reverse; do
+    for invalid in '1 2 3' '1 2 3 4 5' '32768 0 0 0' '0 0 0 -32769' '1x 2 3 4' '999999999999999999999999999 0 0 0'; do
+        printf '%s\n' "$invalid" > /tmp/invalid-weights
+        if ./scx_way -w /tmp/invalid-weights > /tmp/invalid.log 2>&1; then fail 'invalid weights accepted'; fi
+        [ "$(state)" = disabled ] || fail 'invalid weights attached'
+    done
+    echo 'WAY-WEIGHTS invalid inputs refused'
+    for mode in shadow active rank reverse tied; do
         set -- ./scx_way
         case "$mode" in
         active) set -- "$@" -a ;;
         rank) echo '0 0 256 0' > /tmp/weights; set -- "$@" -w /tmp/weights ;;
         reverse) echo '0 0 -256 0' > /tmp/weights; set -- "$@" -w /tmp/weights ;;
+        tied) echo '0 0 0 0' > /tmp/weights; set -- "$@" -w /tmp/weights ;;
         esac
         start "/tmp/$mode.log" way "$@"
         workload "$mode" 0 2
@@ -63,7 +77,7 @@ if [ "$(cat mode)" = test ]; then
             }
         }
         END {exit !(d>0 && seen && (mode=="active" ? boost>0 : boost==0) &&
-            (mode!="rank" || c==0) && (mode!="reverse" || c==2))}' "/tmp/$mode.log" || fail "observations $mode"
+            ((mode!="rank" && mode!="tied") || c==0) && (mode!="reverse" || c==2))}' "/tmp/$mode.log" || fail "observations $mode"
     done
     for broken in error stall; do
         start "/tmp/$broken.log" way_broken ./scx_broken "$broken"
@@ -74,6 +88,7 @@ if [ "$(cat mode)" = test ]; then
         wait "$loader" || { cat "$log"; fail "containment kind $broken"; }
         loader=
         grep '^WAY-CONTAIN ' "$log" || fail 'no ejection record'
+        task_state 0
         echo "WAY-SWITCH mode=$broken state=disabled fair=restored"
         workload "recovered-$broken" 0 1
     done

@@ -4,7 +4,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <string.h>
-#include <limits.h>
+#include <ctype.h>
 #include <bpf/bpf.h>
 #include <scx/common.h>
 #include "way.h"
@@ -20,21 +20,28 @@ static int print_libbpf(enum libbpf_print_level level, const char *fmt, va_list 
 static int weights_read(const char *path, struct way_config *cfg)
 {
 	FILE *f = fopen(path, "r");
-	long long w[4];
-	char extra;
-	int n;
+	char buf[256], *p, *end;
+	size_t n;
 	if (!f)
 		return -1;
-	n = fscanf(f, "%lld %lld %lld %lld %c", &w[0], &w[1], &w[2], &w[3], &extra);
+	n = fread(buf, 1, sizeof(buf) - 1, f);
+	int bad = ferror(f) || !feof(f);
 	fclose(f);
-	if (n != 4)
+	if (bad || memchr(buf, 0, n))
 		return -1;
+	buf[n] = 0;
+	p = buf;
 	for (int i = 0; i < 4; i++) {
-		if (w[i] < -32768 || w[i] > 32767)
+		errno = 0;
+		long w = strtol(p, &end, 10);
+		if (errno || end == p || w < -32768 || w > 32767 ||
+		    (*end && !isspace((unsigned char)*end)))
 			return -1;
-		cfg->weights[i] = w[i];
+		cfg->weights[i] = w;
+		p = end;
 	}
-	return 0;
+	while (isspace((unsigned char)*p)) p++;
+	return *p ? -1 : 0;
 }
 
 static int report(struct scx_way *skel, const struct way_config *cfg)

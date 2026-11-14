@@ -1,0 +1,265 @@
+# Scheduling policy: scx_way
+
+W4's scheduling scorer is implemented and **stays in shadow**. On the recorded
+workload, active mode does not beat the kernel's default scheduler: median
+wake-up lateness rises from 63.49 us to 1320.38 us and the 99th percentile from
+2073.07 us to 2328.49 us. Throughput differences are small. Shadow itself is a
+simple BPF fair scheduler, and also has worse latency than the kernel default.
+Leave the kernel default running outside experiments; nothing installs or
+starts this scheduler automatically.
+
+All BPF execution and all scheduler tests take place in QEMU guests. No kernel
+patch is needed. The tested kernel is branch `way`, commit
+`ca281681149daf18c1c6fcb689535d629ba855c1` (Linux 7.3.4, including consent), built
+in the unit's own output directory. The product is under `kernel/bpf/sched/`;
+test-only fault injection is under `tests/way-sched/`.
+
+## Build and run
+
+From the repository root:
+
+```sh
+mkdir -p local/tmp/way-sched
+export TMPDIR=$PWD/local/tmp/way-sched
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/linux
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-sched
+export WL_JOBS=8
+sh tools/build-kernel.sh dev
+sh tools/build-bpf.sh
+sh tests/way-sched/run.sh test
+WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh measure
+```
+
+The development kernel already enables sched_ext, BPF, and BTF. Without a
+`WL_KERNEL_OUT` override, the BPF and test scripts use `local/build/kernel-dev`.
+`WL_BPF_OUT` defaults to `local/build/bpf-way-sched`. The build script:
+
+- Builds the kernel tree's bootstrap bpftool and libbpf, using distribution
+  tools already unpacked in `local/toolroot`. No new packages were needed.
+- Explicitly supplies the selected build's `vmlinux` to the in-tree sched_ext
+  Makefile. Generates `build/include/vmlinux.h` from that file, including when
+  switching to an older build. It never uses the host kernel's BTF.
+- Uses the in-tree Makefile and headers for `scx_simple`, then compiles
+  `scx_way`. Both loaders are static ELF binaries in `build/bin/`; their BPF
+  programs are embedded in their generated skeletons.
+- Uses a user scope capped at 8 GiB and eight CPUs by default. The fallback
+  bounds address space and make parallelism. The kernel build uses the
+  project's separate build-slot and resource limits.
+
+Only `WL_BPF_TEST=1` builds `build/test-bin/scx_broken`. It has its own source,
+BPF object, skeleton, and loader; no fault injection exists in `scx_way` or in
+the normal kernel image. The test payload adds this binary and a static Rust
+workload without external crates. The guest has four vCPUs and 2 GiB; the host
+scope allows 600% CPU time to avoid throttling four guest vCPUs. The runner's
+default wall-time limit is 240 seconds (`WL_VM_SECONDS` overrides it).
+
+`tests/way-sched/run.sh` packs `test.sh` and the binaries, then uses
+`tools/run-vm.sh` with separate `way-sched-test` / `way-sched-measure` images.
+The loaders `scx_way` and `scx_broken` check for the harness's
+`way.sched_guest=1` kernel-command-line token before opening a BPF object. This
+is an operational guard, not a security boundary. The unmodified `scx_simple`
+example has no such guard and must also only be run in the guest.
+
+Inside that guest, the interface is:
+
+```text
+/way/scx_way                      shadow, trained weights
+/way/scx_way -a                   explicit experimental active mode
+/way/scx_way -w /tmp/weights       shadow, four custom weights
+/way/scx_way -a -w /tmp/weights    active, custom weights
+```
+
+A weight file contains exactly four whitespace-separated signed 16-bit decimal
+integers, at most 254 bytes including whitespace, with no other content. The
+loader writes array map `way_cfg`, key 0, before attaching, then freezes it
+against further user-space writes. There is no pinned map or hot-update
+protocol: stop and restart to replace the weights. SIGTERM/SIGINT destroy the
+struct_ops link and restore the kernel fair class. Runtime kernel errors cause
+a nonzero loader exit; there is no automatic restart after an ejection.
+
+## Classification and scheduling
+
+Task names set with `prctl(PR_SET_NAME, ...)` are hints:
+
+| Class index | Prefix of task `comm` | Meaning |
+|---:|---|---|
+| 0 | `ws-ai` | CPU inference work |
+| 1 | `ws-ui` | Interactive work |
+| 2 | anything else | Batch, including unlabelled tasks |
+
+Classification is sampled when a task becomes runnable and retained until it
+becomes quiescent. Renaming an already runnable task takes effect on its next
+runnable episode. Labels are per thread; set each worker's name. A task can
+choose its own label, so this is not a trusted identity, entitlement, principal,
+or cgroup isolation mechanism.
+
+Shadow and active use one shared virtual-time priority queue and 2 ms slices.
+The virtual-time mechanism is adapted from in-tree
+`tools/sched_ext/scx_simple.bpf.c` at the kernel commit above. Runtime is charged
+inversely to the task's normal weight. An idling task can accumulate at most one
+slice of virtual-time credit. Actual elapsed execution is charged, so a yield
+does not count as consuming a whole slice. Each individual runtime observation
+is capped at one second before weight scaling.
+
+Shadow never uses the winner to change scheduling. Active divides the winner's
+virtual-time charge by two, giving that class at most a 2x effective weight
+multiplier relative to each task's normal weight. It never lowers anyone else's
+weight, changes scheduling class, or lengthens the 2 ms slice. This is a bounded
+priority adjustment, not a hard latency or bandwidth guarantee. RT/deadline
+classes retain their kernel semantics. Full sched_ext switching is used for the
+normal, batch, idle, and ext policies.
+
+## Scorer and observations
+
+Origin: WayOS commit `a581659e`,
+`kernel/core/scheduler.c:ai_sched_governor_run` and
+`kernel/ai/sched_trained_weights.h`. The integer dot product and trained weights
+are the same ones described in [way-engine.md](way-engine.md); the engine device
+is not called from scheduler context. The old weights were fitted to a synthetic
+hand-written oracle. This unit does not claim that they were trained on Linux
+workloads.
+
+The first enqueue after at least 100 ms since the previous decision computes
+one score per class. Idle time does not cause timer wake-ups. Features are a
+Linux mapping of the old inputs:
+
+| Feature | Value |
+|---|---|
+| Recent consumption | Sum of the class's completed running intervals since the last decision, in whole milliseconds, clamped to 1,000,000 |
+| Pending inference | Number of runnable **including running** inference-labelled tasks, clamped to 1,000,000; zero for other classes |
+| Urgency rank | `3 - class_index`: 3, 2, 1 |
+| Entitlement | Nominal 100 ms period cap shifted right by 6: `100 >> 6 = 1`, equal for all classes |
+
+```text
+score = -28 * consumption + 208 * pending + 836 * rank - 284 * entitlement
+winner = first class with the largest score
+```
+
+Weights are Q8.8, accumulated as a signed 64-bit integer without rescaling.
+The bounds above make overflow impossible. Ties choose the first class, even
+if the class is empty. The cap is a feature, not an enforced CPU quota; because
+it is equal for all classes, that weight does not affect their ranking here.
+Runnable tasks are only a stand-in for an application's actual request queue.
+These differences from the old six-class governor are intentional and are
+limits on transferring its learned weights.
+
+A BPF spinlock serializes counts, the three-row decision, and its snapshot.
+There are no allocations in the scorer. Per-task BPF storage is allocated by
+`init_task`; failure refuses initialization. `observation` is an array map, key
+0, holding the lock and `struct way_observation` from `way.h`: decision count,
+last features and scores, winner, decisions per class, runnable counts,
+runtime, enqueues, and applied boosts. The loader reads it with `BPF_F_LOCK`,
+prints `WAY-SCHED` and three `WAY-SCORE` lines once a second, and prints a final
+snapshot after detaching. Counters count all events; printed rows are sampled
+decisions, not an exhaustive decision trace. This is a local experimental map
+layout, not a stable kernel ABI.
+
+## Recorded workload and result
+
+Recorded on 2026-11-14 in the guest described above, with the kernel's normal
+1000 Hz tick and lazy preemption. No scheduler tuning or CPU-frequency setting
+was changed. All five measured workers are pinned to guest CPU 0 to create
+reproducible contention; the control thread is pinned to CPU 1:
+
+- One interactive thread wakes to an absolute deadline every 5 ms and does
+  1,000 integer recurrence steps. Lateness is measured with CLOCK_MONOTONIC.
+- Two batch threads each run fixed 16,384-step xorshift units continuously.
+- Two inference threads each run fixed 64-by-64 integer matrix-vector units
+  continuously, with fixed inputs and bounded outputs. These are a CPU-heavy
+  stand-in, not a language-model benchmark.
+
+Threads synchronize before a common start. CPU work warms up for half a second.
+Only complete units entirely within the common four-second window count toward
+throughput. Every interactive deadline is recorded, including missed deadlines
+and catch-up wakes. `workload.rs` is the exact workload specification.
+
+Each mode runs five times, rotating order between default/shadow/active. The
+table gives medians of the five per-pass statistics, not pooled percentiles.
+Each pass has 800 wake-ups; throughput is aggregate units/second across the two
+workers of that type. The gate requires no regression in any of the four
+aggregate metrics and at least a 5% improvement in one; a positive synthetic
+result would still need representative workloads before promotion.
+
+| Mode | Passes | Median lateness (us) | p99 lateness (us) | Batch units/s | Inference units/s |
+|---|---:|---:|---:|---:|---:|
+| Kernel default | 5 | 63.49 | 2073.07 | 22472.00 | 377995.25 |
+| scx_way shadow baseline | 5 | 1551.27 | 2560.45 | 22661.00 | 376967.75 |
+| scx_way active | 5 | 1320.38 | 2328.49 | 22684.25 | 382860.00 |
+
+Per-pass p99 lateness, microseconds:
+
+| Mode | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Pass 5 |
+|---|---:|---:|---:|---:|---:|
+| Default | 2071.48 | 2095.03 | 2073.07 | 2060.74 | 2113.34 |
+| Shadow | 2191.73 | 2560.45 | 2819.83 | 2654.49 | 2382.73 |
+| Active | 2232.61 | 2442.77 | 2328.49 | 2338.56 | 2181.07 |
+
+**Verdict: the active scorer fails the benefit gate and stays shadow.** Default
+wins latency. Active reduces the shadow baseline's median and p99, but is still
+about 20.8x worse than default at the median and 12.3% worse at p99. Its batch
+and inference throughput medians improve only about 0.9% and 1.3%. Those small
+throughput differences are not evidence of a win on this shared development
+machine. Some individual throughput passes were visibly disturbed; rotating
+order and taking five-pass medians does not eliminate host interference.
+
+The in-tree `scx_simple` smoke run also switched cleanly under load; its default
+longer slice produced about 10.17 ms median and 20.16 ms p99 lateness in the
+measurement run. It is not the 2 ms shadow baseline in the table.
+
+[The measurement record](../../tests/way-sched/results/20261114-measure.log)
+contains every wake-up sample, per-pass counts, and 70 sampled three-row scorer
+decisions. Recompute dot products, first-max choices, percentiles, throughputs,
+and the gate with:
+
+```sh
+python3 tests/way-sched/summarize.py tests/way-sched/results/20261114-measure.log
+```
+
+This verifies 12,200 wake-up samples, including the 200-sample scx_simple smoke
+run. The results do not establish multicore scalability, NUMA/cache behavior,
+cgroup fairness, real inference latency, or performance on representative
+applications or dedicated hardware. A shared global queue and spinlock will
+limit scalability. Elapsed runtime also includes guest descheduling, so host
+interference can affect accounting as well as the measurements.
+
+## Guest checks and integration
+
+`run.sh test` checks the unmodified example's switch and clean detach; all three
+classes; shadow with no applied boosts; active with boosts; rank-only, reversed
+rank, and tied weights; invalid weight files; and both containment cases. The
+shell's pre-existing task is checked through `/proc/<pid>/sched`:
+`ext.enabled=1` while attached and `0` after detachment or ejection. Sysfs
+independently checks the scheduler name and enabled/disabled transitions.
+
+The broken variant behaves normally for two seconds, then either dispatches to
+an uncreated DSQ or stops dispatching runnable tasks. The kernel ejects it with
+exit kind 1024 (runtime error) or 1026 (watchdog stall), respectively. Its timeout
+is 1,000 ms. No test signal stops that loader: it exits only after the kernel
+reports the ejection. Work already running survives; a fresh workload then
+completes on the default scheduler. The kernel log is checked for warnings,
+oopses, and panics. Expected sched_ext error dumps are retained inside the guest
+and their exit kinds are recorded.
+
+The functional record is
+[20261114-test.log](../../tests/way-sched/results/20261114-test.log), checked with
+the same `summarize.py`. Both functional and measurement runs report
+`run-vm: PASS`. The following required existing suites also report PASS on the
+same kernel source and build, with no kernel changes:
+
+```sh
+sh tests/way-lsm/run.sh normal       # 19 tests, 0 failed
+sh tests/way-audit/run.sh notpm      # 16 tests, 0 failed; unanchored verifier
+sh tests/way-consent/run.sh normal   # 8 tests, 0 failed
+```
+
+Their `WAY-` result lines are retained in
+[20261114-regressions.log](../../tests/way-sched/results/20261114-regressions.log).
+No tracked existing file was changed for this unit. No tool-root additions,
+external source downloads, host BPF loads, or kernel patches were needed.
+
+Next consumers should keep active mode experimental, use the documented label
+semantics only as scheduling hints, and replace the workload proxy and collect
+representative evidence before changing the default. Telemetry scoring is a
+separate W4 unit; this interface covers scheduling only.

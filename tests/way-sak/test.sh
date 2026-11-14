@@ -30,6 +30,7 @@ runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
+cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
 systemctl stop gdm3
 loginctl terminate-user ubuntu || :
 sleep 2
@@ -51,10 +52,24 @@ echo "WAY-SAK RUN $(cat /way/payload/run-id)"
 echo 'WAY-SAK STEP baseline'
 sleep .3
 count() { journalctl -b -u way-sak.service -o cat --no-pager | grep -c 'WAY-SAK trusted input' || :; }
+wait_kiosk() {
+    n=0
+    until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ]; do
+        n=$((n+1)); [ "$n" -lt 100 ] || fail 'hardware gesture did not show trusted screen'; sleep .03
+    done
+}
+wait_close() {
+    n=0
+    until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
+        n=$((n+1)); [ "$n" -lt 200 ] || fail 'trusted screen did not close'; sleep .05
+    done
+}
 before=$(count)
-/usr/lib/way-w1/sak-inject uinput || fail 'root uinput injection did not execute'
-/usr/lib/way-w1/sak-inject evdev || fail 'root evdev injection did not execute'
-sleep .3
+/usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/synthetic.log" 2>&1 || fail 'root uinput injection did not execute'
+/usr/lib/way-w1/sak-inject evdev >> "$WAY_RESULTS/synthetic.log" 2>&1 || fail 'root evdev injection did not execute'
+wait_for 'WAY-SAK UINPUT COMPLETE' "$WAY_RESULTS/synthetic.log"
+wait_for 'WAY-SAK EVDEV COMPLETE' "$WAY_RESULTS/synthetic.log"
+journalctl --sync
 [ "$(count)" = "$before" ] || fail 'synthetic input raised SAK'
 [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ] || fail 'synthetic input opened trusted screen'
 # Ordinary desktop shortcuts may change VT; restore the test desktop as root.
@@ -72,22 +87,37 @@ until journalctl -b -u way-sak-grab.service -o cat --no-pager | grep -q 'keyboar
     n=$((n+1)); [ "$n" -lt 60 ] || fail 'test keyboard grab failed'; sleep .05
 done
 echo 'WAY-SAK STEP trigger-no-card'
-n=0
-until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ]; do
-    n=$((n+1)); [ "$n" -lt 100 ] || fail 'hardware gesture did not show trusted screen'; sleep .03
-done
+wait_kiosk
 n=0
 until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop not frozen'; sleep .03
 done
 echo 'WAY-SAK STEP no-card-visible'
-n=0
-until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
-    n=$((n+1)); [ "$n" -lt 200 ] || fail 'trusted screen did not close'; sleep .05
-done
+wait_close
 [ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored'
 systemctl stop way-sak-grab
 echo 'WAY-SAK STEP restored'
+printf 'stale-prompt-session\n' > /run/way-prompt/session
+echo 'WAY-SAK STEP trigger-stale'
+wait_kiosk
+[ -f /run/way-prompt/attention-error ] || fail 'stale state did not select trusted error'
+echo 'WAY-SAK STEP stale-visible'
+wait_close
+n=0
+until [ ! -e /run/way-prompt/session ] && [ ! -e /run/way-prompt/attention-error ]; do
+    n=$((n+1)); [ "$n" -lt 60 ] || fail 'stale state was not cleared'; sleep .05
+done
+[ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored after stale state'
+echo 'WAY-SAK STEP stale-restored'
+cp /etc/way-prompt/desktop /run/way-prompt/desktop.saved
+printf 'inactive-desktop 1000\n' > /etc/way-prompt/desktop
+echo 'WAY-SAK STEP trigger-inactive'
+wait_kiosk
+echo 'WAY-SAK STEP inactive-visible'
+wait_close
+[ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored after inactive nomination'
+mv /run/way-prompt/desktop.saved /etc/way-prompt/desktop
+echo 'WAY-SAK STEP inactive-restored'
 export WAY_RUNTIME_DIR=/run/way-w1
 /usr/lib/way-w1/way-agent-run way-sak-request /usr/lib/way-w1/wayagent-cli ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/outcome.log" 2>&1 &
 request=$!
@@ -95,6 +125,6 @@ wait_for 'shown task=' /run/way-prompt/presenter.log
 echo 'WAY-SAK STEP card-visible'
 if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/outcome.log" || fail 'denial result'
-[ "$(count)" -ge 2 ] || fail 'physical gesture was not recorded twice'
+[ "$(count)" -ge 4 ] || fail 'physical gestures were not recorded'
 echo 'WAY-SAK STEP done'
 echo 'WAY-SAK PASS physical input, synthetic rejection and trusted screens'

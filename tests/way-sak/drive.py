@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 from PIL import Image, ImageChops
+from phrase_image import assert_phrase, assert_text
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,23 +39,27 @@ for line in process.stdout:
     step = line.strip().split()[-1]
     if step == 'baseline':
         qmp.shot(run, '01-desktop')
-    elif step == 'trigger-no-card':
+    elif step in ('trigger-no-card', 'trigger-stale', 'trigger-inactive'):
         qmp.keys('ctrl', 'alt', 'f10')
-    elif step == 'no-card-visible':
-        deadline = time.monotonic() + 2
+    elif step in ('no-card-visible', 'stale-visible', 'inactive-visible'):
+        name = {'no-card-visible': '02-no-card', 'stale-visible': '04-stale',
+                'inactive-visible': '06-inactive'}[step]
+        deadline = time.monotonic() + 4
         while True:
-            shot = qmp.shot(run, '02-no-card')
+            shot = qmp.shot(run, name)
             if Image.open(shot).convert('RGB').getpixel((20, 20)) == (21, 38, 56):
                 break
             if time.monotonic() >= deadline:
                 raise AssertionError('trusted no-card screen never painted')
             time.sleep(.1)
-    elif step == 'restored':
+    elif step in ('restored', 'stale-restored', 'inactive-restored'):
+        name = {'restored': '03-restored', 'stale-restored': '05-stale-restored',
+                'inactive-restored': '07-inactive-restored'}[step]
         baseline = Image.open(run / 'screenshots/01-desktop.png').convert('RGB')
         region = (80, 100, 1100, 700)
         deadline = time.monotonic() + 3
         while True:
-            shot = qmp.shot(run, '03-restored')
+            shot = qmp.shot(run, name)
             restored = Image.open(shot).convert('RGB')
             if not ImageChops.difference(baseline.crop(region), restored.crop(region)).getbbox():
                 break
@@ -63,7 +68,7 @@ for line in process.stdout:
             time.sleep(.1)
     elif step == 'card-visible':
         qmp.keys('ctrl', 'alt', 'f10')
-        qmp.shot(run, '04-real-card')
+        qmp.shot(run, '08-real-card')
         qmp.keys('ret')
     elif step == 'done':
         complete = True
@@ -73,11 +78,19 @@ if qmp:
 if rc or not complete:
     raise SystemExit(f'way-sak outside judge: FAIL (instance={rc}, completed={complete}, run={run})')
 images = {p.stem: Image.open(p).convert('RGB') for p in (run / 'screenshots').glob('*.png')}
-assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-real-card'}
-assert images['02-no-card'].getpixel((20, 20)) == (21, 38, 56)
-assert images['04-real-card'].getpixel((20, 20)) == (21, 38, 56)
-assert ImageChops.difference(images['01-desktop'], images['02-no-card']).getbbox()
-assert not ImageChops.difference(images['01-desktop'].crop((80, 100, 1100, 700)),
-                                 images['03-restored'].crop((80, 100, 1100, 700))).getbbox()
-assert (run / 'results/sak-journal.log').read_text().count('WAY-SAK trusted input') == 2
+assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
+                       '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card'}
+phrase = (run / 'results/expected-phrase').read_text().strip()
+assert 8 <= len(phrase) <= 40
+for name in ('02-no-card', '04-stale', '06-inactive'):
+    assert images[name].getpixel((20, 20)) == (21, 38, 56)
+    assert_phrase(images[name], phrase, card=False)
+    assert ImageChops.difference(images['01-desktop'], images[name]).getbbox()
+assert_phrase(images['08-real-card'], phrase, card=True)
+assert_text(images['04-stale'], 'Consent card unavailable. Do not approve.',
+            (100, 440, 1180, 495), range(28, 35), 180, .75)
+for name in ('03-restored', '05-stale-restored', '07-inactive-restored'):
+    assert not ImageChops.difference(images['01-desktop'].crop((80, 100, 1100, 700)),
+                                     images[name].crop((80, 100, 1100, 700))).getbbox()
+assert (run / 'results/sak-journal.log').read_text().count('WAY-SAK trusted input') == 4
 print(f'way-sak outside judge: PASS ({run})')

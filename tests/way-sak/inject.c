@@ -89,9 +89,19 @@ static int evdev(int grab)
 
 int main(int argc, char **argv)
 {
+	int rc;
+
 	if (argc != 2) return 2;
-	if (!strcmp(argv[1], "uinput")) return uinput();
-	if (!strcmp(argv[1], "evdev")) return evdev(0);
+	if (!strcmp(argv[1], "uinput")) {
+		rc = uinput();
+		if (!rc) puts("WAY-SAK UINPUT COMPLETE");
+		return rc;
+	}
+	if (!strcmp(argv[1], "evdev")) {
+		rc = evdev(0);
+		if (!rc) puts("WAY-SAK EVDEV COMPLETE");
+		return rc;
+	}
 	if (!strcmp(argv[1], "grab")) return evdev(1);
 	return 2;
 }

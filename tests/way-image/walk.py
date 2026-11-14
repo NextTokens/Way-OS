@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
+sys.path.insert(0, str(ROOT / 'tests/way-sak'))
+from phrase_image import assert_phrase
 
 class Boot:
     def __init__(self, disk, run):
@@ -88,6 +90,7 @@ class Boot:
         # getty can take over the serial TTY between bytes of the final line.
         self.wait('login:')
         self.cursor -= len('login:')
+        self.setup_choices = (ai, agents)
         print(f'first boot: account created, AI={ai}, agents={agents}', flush=True)
 
     def login(self, password):
@@ -99,6 +102,11 @@ class Boot:
         self.send('stty -echo')
         time.sleep(.1)
         self.command('id -u')
+        if hasattr(self, 'setup_choices'):
+            ai, agents = ('enabled' if value == 'yes' else 'disabled'
+                          for value in self.setup_choices)
+            setup = self.command('cat /etc/way/setup')
+            assert f'recorded=1\nai={ai}\nagents={agents}\n' in setup
         print('serial password login: PASS', flush=True)
 
     def command(self, command, expected=0, timeout=30):
@@ -212,6 +220,27 @@ def on_walk(boot, password):
     boot.command('test ! -r /dev/way-consent -a ! -w /dev/way -a ! -x /run/way-prompt')
     answer = boot.command('ai --provider mock hello kernel')
     assert '[AI MOCK]' in answer
+    assert 'active' in boot.command('systemctl is-active way-sak.service')
+    boot.qmp.keys('ctrl', 'alt', 'f10')
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        shot = boot.shot('00-greeter-attention')
+        image = desktop.Image.open(shot).convert('RGB')
+        if image.getpixel((20, 20)) == (21, 38, 56):
+            assert_phrase(image, 'walk-private-phrase', card=False)
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError('secure attention did not appear over the greeter')
+    deadline = time.monotonic() + 7
+    while time.monotonic() < deadline:
+        shot = boot.shot('00-greeter-return')
+        if desktop.Image.open(shot).convert('RGB').getpixel((20, 20)) != (21, 38, 56):
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError('secure attention did not return to the greeter')
+    print('greeter secure attention and private phrase: PASS', flush=True)
     boot.graphical_login(password)
     # Desktop terminal commands must affect the session and never the serial TTY.
     before = len(boot.text())

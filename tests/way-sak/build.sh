@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export WL_PROMPT_SCRATCH=$WL/local/tmp/way-sak
-export WL_PROMPT_OUT=$WL/local/build/way-sak-prompt
+export WL_PROMPT_SCRATCH=${WL_PROMPT_SCRATCH:-${TMPDIR:-$WL/local/tmp/way-sak}}
+export WL_PROMPT_OUT=${WL_PROMPT_OUT:-$WL/local/build/way-sak-prompt}
 mkdir -p "$WL_PROMPT_SCRATCH"
 payload=$(sh "$WL/tests/way-prompt/build.sh")
 cp "$WL/tests/way-sak/test.sh" "$payload/test.sh"

@@ -5,7 +5,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR=$WL/local/tmp/way-sak
+export TMPDIR=${TMPDIR:-$WL/local/tmp/way-sak}
 mkdir -p "$TMPDIR"
 good=${WL_IMAGE_KERNEL_OUT:-${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}}
 no_sak=${WL_NO_SAK_KERNEL_OUT:-$WL/local/build/kernel-way-image}

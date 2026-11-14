@@ -91,7 +91,7 @@ rows with the old scorer's integer weights; and checks each fallback. The
 guest reads the audit chain and checks the exact count, schema, shadow authority and rule
 choice on every admitted decision. It proves the in-flight unbind by checking
 that the decision names the old binding and is recorded after the unbind
-record. Each named phase unloads and reloads the hook after its trace arrives,
+record. Each hook-loaded named phase unloads and reloads the hook after its trace arrives,
 so its sample does not depend on a delay between phases. Four OOMs in a burst
 must finish inside 250 ms with exactly one shadow trace. Audit saturation is
 induced through the normal `/dev/way` emit request in the test guest and kept
@@ -154,14 +154,23 @@ per-pass "p99" is the largest of eight operations. The longer run occurred
 under substantially higher shared-host load; load readings were recorded
 alongside each run.
 
-| Passes | Statistic | Off | Unbound | On |
-|---:|---|---:|---:|---:|
-| 20 | OOM operation median | 5,032 | 5,079 | 5,254 |
-| 20 | OOM operation p99 | 5,473 | 5,539 | 6,636 |
-| 20 | Largest operation | 7,397 | 8,717 | 7,499 |
-| 50 | OOM operation median | 8,579 | 9,076 | 8,985 |
-| 50 | OOM operation p99 | 10,493 | 10,750 | 10,216 |
-| 50 | Largest operation | 18,495 | 14,631 | 16,453 |
+| Run | Statistic | Off | Unbound | On |
+|---|---|---:|---:|---:|
+| 20 passes | OOM operation median | 5,032 | 5,079 | 5,254 |
+| 20 passes | OOM operation p99 | 5,473 | 5,539 | 6,636 |
+| 20 passes | Largest operation | 7,397 | 8,717 | 7,499 |
+| 50 passes, high load | OOM operation median | 8,579 | 9,076 | 8,985 |
+| 50 passes, high load | OOM operation p99 | 10,493 | 10,750 | 10,216 |
+| 50 passes, high load | Largest operation | 18,495 | 14,631 | 16,453 |
+| 20-pass repeat, high load | OOM operation median | 6,601 | 6,456 | 6,400 |
+| 20-pass repeat, high load | OOM operation p99 | 7,488 | 7,656 | 7,382 |
+
+The repeat under elevated load reversed the small bound-versus-off median
+difference. This is consistent with load variation at the millisecond scale;
+it cannot establish a worst-case bound. In the 20-pass trace run, median
+`out_of_memory()` durations were 35.8, 39.6 and 44.0 microseconds for off,
+unbound and on. The callback may account for some of those few microseconds,
+but tracing changes the timings.
 
 With guest function-graph tracing over 20 further three-state passes, the
 largest full operation took 31.55 ms off, 31.72 ms unbound, and 32.22 ms on.
@@ -191,7 +200,8 @@ and 49 relocations. Both instruction sequences are byte-identical to
 three different string-table offsets, but each relocation resolves to the
 same string in both objects. The compiled-off behavior is unchanged.
 
-**Verdict:** the observed tail latency is in the broader victim-exit/wait
-operation and occurs with the hook off as well. No hook-code cause was found.
+**Verdict:** the observed millisecond tail latency is in the broader
+victim-exit/wait operation and occurs with the hook off as well. No hook-code
+cause for those large tails was found.
 The 95 ms event remains unaccounted for, so the hook remains experimental,
 off by default and in shadow authority.

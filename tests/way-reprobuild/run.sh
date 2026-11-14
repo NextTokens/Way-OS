@@ -3,11 +3,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-repro2
-mkdir -p "$TMPDIR"
-python3 tests/way-reprobuild/selftest.py
+export TMPDIR=${TMPDIR:-$WL/local/tmp/way-reprobuild}
+python3 -B tests/way-reprobuild/selftest.py
 kernel=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-reprobuild}
 stage=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-reprobuild/image}/builder
 image=${WL_REPRO_IMAGE:-${WL_IMAGE_OUT:-$WL/local/build/way-reprobuild}/way-test.qcow2}
 printf 'way-reprobuild: scanning kernel=%s stage=%s image=%s\n' "$kernel" "$stage" "$image"
-exec python3 tests/way-reprobuild/check.py "$kernel" "$stage" "$image"
+exec python3 -B tests/way-reprobuild/check.py "$kernel" "$stage" "$image"

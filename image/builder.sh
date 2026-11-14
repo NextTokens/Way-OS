@@ -119,9 +119,8 @@ install -m 644 kernel/config "/boot/config-$release"
 install -m 644 kernel/System.map "/boot/System.map-$release"
 SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
-export SOURCE_DATE_EPOCH
 printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
-update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
+SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
 GRUB_DEFAULT=0

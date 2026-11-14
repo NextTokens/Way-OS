@@ -9,12 +9,13 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRATCH = ROOT / 'local/tmp/way-repro2'
+SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild')).resolve()
 
 
 def scanner_test(work):
@@ -72,6 +73,70 @@ def cpio_entry(name, payload):
     return header + encoded + name_padding + payload + data_padding
 
 
+def fixture_disk(partition, work, name):
+    disk = work / f'{name}.raw'
+    with disk.open('wb') as stream:
+        stream.truncate(80 * 1024 * 1024)
+    subprocess.run(['sfdisk', '-q', '--label', 'gpt', str(disk)],
+                   input=b'start=2048,size=131072,type=linux\n', check=True,
+                   stdout=subprocess.DEVNULL)
+    with disk.open('r+b') as target, partition.open('rb') as source:
+        target.seek(2048 * 512)
+        shutil.copyfileobj(source, target)
+    image = work / f'{name}.qcow2'
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(disk), str(image)], check=True)
+    return image
+
+
+def change_boot_name(partition, old, new):
+    assert len(old) == len(new)
+    block = int(subprocess.check_output(
+        ['debugfs', '-R', 'bmap /boot 0', str(partition)],
+        stderr=subprocess.DEVNULL, text=True).strip())
+    with partition.open('r+b') as stream:
+        stream.seek(1024 + 24)
+        block_size = 1024 << struct.unpack('<I', stream.read(4))[0]
+        stream.seek(block * block_size)
+        data = stream.read(block_size)
+        assert data.count(old.encode()) == 1
+        stream.seek(block * block_size)
+        stream.write(data.replace(old.encode(), new.encode(), 1))
+
+
+def crafted_image_test(check, work, initramfs):
+    """Guest names and symlinks must never become host extraction paths."""
+    sentinel = work / 'escape-sentinel'
+    sentinel.write_text('unchanged\n')
+    stage = work / 'attack-files'
+    (stage / 'boot').mkdir(parents=True)
+    (stage / 'boot/initrd.img-evil').symlink_to(sentinel)
+    attacks = (
+        ('duplicate', 'initrd.img-good', 'initrd.img-evil', 'duplicate'),
+        ('traversal', 'x' * len('../../escape-sentinel'),
+         '../../escape-sentinel', 'invalid'),
+    )
+    for label, old, new, reason in attacks:
+        partition = work / f'attack-{label}.ext4'
+        with partition.open('wb') as stream:
+            stream.truncate(64 * 1024 * 1024)
+        subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
+                        '-d', str(stage), str(partition)], check=True)
+        subprocess.run(['debugfs', '-w', '-R',
+                        f'write {initramfs} /boot/{old}', str(partition)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        change_boot_name(partition, old, new)
+        image = fixture_disk(partition, work, f'attack-{label}')
+        try:
+            list(check.compressed_image_files(image, work))
+        except RuntimeError as error:
+            assert reason in str(error), str(error)
+        else:
+            raise AssertionError(f'crafted {label} image was accepted')
+        assert sentinel.read_text() == 'unchanged\n'
+        assert not list(work.glob('expanded-*')), 'crafted extraction left temporary files'
+    print('way-reprobuild: crafted ext4 path and symlink self-test PASS')
+
+
 def compressed_test(check, work):
     pattern = b'A' * 128
     patterns = [('hidden', pattern, 'utf-8')]
@@ -83,6 +148,15 @@ def compressed_test(check, work):
     config.write_bytes(b'ELF IKCFG_ST' + gzip.compress(b'CONFIG_NOTE=' + pattern + b'\n') + b'IKCFG_ED')
     assert check.hits([check.embedded_config(config)], patterns).get('hidden') is not None
     assert not check.hits(check.file_chunks(config), patterns)
+    config_bomb = work / 'config-bomb'
+    config_bomb.write_bytes(b'IKCFG_ST' + gzip.compress(b'X' * (4 * 1024 * 1024 + 1)) +
+                            b'IKCFG_ED')
+    try:
+        check.embedded_config(config_bomb)
+    except RuntimeError as error:
+        assert 'size limit' in str(error)
+    else:
+        raise AssertionError('embedded config exceeded the expansion limit')
 
     compressed_module = work / 'fixture.ko.zst'
     subprocess.run([str(zstd), '-q', '-f', '-o', str(compressed_module)],
@@ -101,6 +175,15 @@ def compressed_test(check, work):
     assert any(item.startswith('initramfs: hidden') for item in failures)
     assert any(item.startswith('initramfs module lib/modules/fixture.ko.zst: hidden')
                for item in failures)
+    early_archive = cpio_entry('early', pattern) + cpio_entry('TRAILER!!!', b'')
+    early_initramfs = work / 'initrd.img-early'
+    early_initramfs.write_bytes(early_archive + b'\0' * (-len(early_archive) % 512) +
+                                initramfs.read_bytes())
+    early_failures = []
+    check.scan_expanded(early_initramfs, 'early initramfs', patterns, work,
+                        early_failures, archive=True)
+    assert any('early cpio byte' in item for item in early_failures)
+    assert any('decompressed byte' in item for item in early_failures)
 
     remote = ROOT / 'local/toolroot/usr/lib/systemd/systemd-journal-remote'
     if not remote.is_file():
@@ -134,28 +217,19 @@ def compressed_test(check, work):
     with partition.open('wb') as stream:
         stream.truncate(64 * 1024 * 1024)
     subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
-    disk = work / 'disk.raw'
-    with disk.open('wb') as stream:
-        stream.truncate(80 * 1024 * 1024)
-    subprocess.run(['sfdisk', '-q', '--label', 'gpt', str(disk)],
-                   input=b'start=2048,size=131072,type=linux\n', check=True,
-                   stdout=subprocess.DEVNULL)
-    with disk.open('r+b') as target, partition.open('rb') as source:
-        target.seek(2048 * 512)
-        shutil.copyfileobj(source, target)
-    image = work / 'fixture.qcow2'
-    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(disk), str(image)], check=True)
+    image = fixture_disk(partition, work, 'fixture')
     image_failures = []
-    for path, label, extracted_work in check.compressed_image_files(image, work):
-        if path.name.startswith('initrd.img-'):
+    for path, kind, label, extracted_work in check.compressed_image_files(image, work):
+        if kind == 'initrd':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures, archive=True)
-        elif path.name.endswith(check.MODULE_SUFFIXES):
+        elif kind == 'module':
             check.scan_expanded(path, label, patterns, extracted_work, image_failures)
         else:
             check.scan_journal(path, label, patterns, extracted_work, image_failures)
-    assert any('initrd.img-fixture: hidden' in item for item in image_failures)
-    assert any('fixture.ko.zst: hidden' in item for item in image_failures)
-    assert any('fixture.journal: hidden' in item for item in image_failures)
+    assert any('initrd.img-fixture' in item and 'hidden' in item for item in image_failures)
+    assert any('fixture.ko.zst' in item and 'hidden' in item for item in image_failures)
+    assert any('fixture.journal' in item and 'hidden' in item for item in image_failures)
+    crafted_image_test(check, work, initramfs)
     broken = work / 'broken.ko.zst'
     broken.write_bytes(b'\x28\xb5\x2f\xfd\x00')
     try:
@@ -165,6 +239,36 @@ def compressed_test(check, work):
     else:
         raise AssertionError('truncated compressed module was accepted')
     assert not list(work.glob('decompress-*')), 'failed scan left temporary files'
+    bomb = work / 'bomb.ko.zst'
+    subprocess.run([str(zstd), '-q', '-f', '-o', str(bomb)],
+                   input=b'Z' * (1024 * 1024), check=True)
+    budget = check.ExpansionBudget(work, object_limit=64 * 1024, run_limit=128 * 1024)
+    try:
+        check.scan_expanded(bomb, 'bomb', patterns, work, [], budget)
+    except RuntimeError as error:
+        assert 'size limit' in str(error)
+    else:
+        raise AssertionError('compressed bomb exceeded the object limit')
+    assert not list(work.glob('decompress-*')), 'bomb left temporary files'
+    small = work / 'small.ko.zst'
+    subprocess.run([str(zstd), '-q', '-f', '-o', str(small)],
+                   input=b'Z' * (48 * 1024), check=True)
+    budget = check.ExpansionBudget(work, object_limit=64 * 1024, run_limit=64 * 1024)
+    check.scan_expanded(small, 'small', patterns, work, [], budget)
+    try:
+        check.scan_expanded(small, 'small again', patterns, work, [], budget)
+    except RuntimeError as error:
+        assert 'size limit' in str(error)
+    else:
+        raise AssertionError('two expansions exceeded the run limit')
+    budget = check.ExpansionBudget(work, object_limit=1024, run_limit=2048)
+    try:
+        check.scan_journal(journal, 'journal bomb', patterns, work, [], budget)
+    except RuntimeError as error:
+        assert 'size limit' in str(error)
+    else:
+        raise AssertionError('journal export exceeded the object limit')
+    assert not list(work.glob('journal-*')), 'journal failure left temporary files'
     print('way-reprobuild: compressed initramfs, module, journal and IKCONFIG self-test PASS')
 
 
@@ -238,6 +342,26 @@ for fragment do cat "$fragment" >> "$out/.config"; done
 
 
 def main():
+    if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
+        raise RuntimeError('TMPDIR must stay under local/tmp')
+    original = os.environ.get('TMPDIR')
+    os.environ['TMPDIR'] = str(ROOT.parent)
+    try:
+        try:
+            import_check = importlib.util.spec_from_file_location(
+                'way_repro_check_scratch', ROOT / 'tests/way-reprobuild/check.py')
+            check = importlib.util.module_from_spec(import_check)
+            import_check.loader.exec_module(check)
+            check.scratch_dir()
+        except RuntimeError as error:
+            assert 'TMPDIR' in str(error)
+        else:
+            raise AssertionError('scratch outside the repository was accepted')
+    finally:
+        if original is None:
+            os.environ.pop('TMPDIR', None)
+        else:
+            os.environ['TMPDIR'] = original
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)

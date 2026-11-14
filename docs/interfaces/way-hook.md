@@ -93,7 +93,9 @@ choice on every admitted decision. It proves the in-flight unbind by checking
 that the decision names the old binding and is recorded after the unbind
 record. Each hook-loaded named phase unloads and reloads the hook after its trace arrives,
 so its sample does not depend on a delay between phases. Four OOMs in a burst
-must finish inside 250 ms with exactly one shadow trace. Audit saturation is
+must finish inside 250 ms with exactly one shadow trace. That elapsed time also
+includes process spawning and teardown: heavy host load tends to make the
+test fail, not pass, when the burst exceeds its window. Audit saturation is
 induced through the normal `/dev/way` emit request in the test guest and kept
 full until the worker's trace arrives.
 
@@ -114,8 +116,15 @@ function-graph traces of `out_of_memory()`, `oom_kill_process()` and
 `way_hook_oom_work()`, with `/proc/pressure/memory` samples. Tracing itself
 slows the operation, so trace runs are diagnostic rather than a performance
 comparison. Run `python3 tests/way-hook/compare-off.py` after a kernel build,
-with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and `TMPDIR` set, to compare the two
-compiled-off OOM functions with `base-v7.3.4` using that build's compiler flags.
+with `WL_KERNEL_SRC`, `WL_KERNEL_OUT` and `TMPDIR` set. It takes the fork's
+`mm/oom_kill.o` compiler command, compiles both the fork's and `base-v7.3.4`'s
+`oom_kill.c` against the **fork's** generated configuration and headers, and
+injects `off.h` to undefine `CONFIG_WAY_HOOK` and `CONFIG_WAY_HOOK_MODULE`.
+The changed header both sources reach is `include/uapi/linux/lsm.h`, which
+adds `LSM_ID_WAY=200`; only the fork source includes the new
+`include/linux/way_hook.h`, which declares the hook callbacks. The comparison
+therefore proves equivalence in the fork's header and configuration context,
+not in a separate build of the unmodified base tree.
 
 ## Result on the unit branch
 
@@ -196,12 +205,18 @@ needed on this path.
 With `CONFIG_WAY_HOOK` disabled, `oom_evaluate_task()` has 594 instruction
 bytes and 12 relocations, and `out_of_memory()` has 1,330 instruction bytes
 and 49 relocations. Both instruction sequences are byte-identical to
-`base-v7.3.4` under the same build config and compiler flags. The latter has
-three different string-table offsets, but each relocation resolves to the
-same string in both objects. The compiled-off behavior is unchanged.
+`base-v7.3.4` in the comparison context above. `out_of_memory.cold` in
+`.text.unlikely` also matches: 120 instruction bytes and 12 relocations.
+`oom_evaluate_task()` has no split cold body. The main `out_of_memory()` body
+has three different string-table offsets, but each relocation resolves to the
+same string in both objects. The compared compiled-off functions are unchanged.
 
 **Verdict:** the observed millisecond tail latency is in the broader
 victim-exit/wait operation and occurs with the hook off as well. No hook-code
-cause for those large tails was found.
+cause for those large tails was found. Small on-state costs remain: the first
+20-pass operation p99 was 6,636 us on against 5,473 us off (+21.3%), and the
+traced `out_of_memory()` median was 44.0 us on against 35.8 us off (+8.2 us).
+Tracing perturbs those kernel timings, and the later high-load operation repeat
+reversed the on/off difference; neither result establishes zero cost.
 The 95 ms event remains unaccounted for, so the hook remains experimental,
 off by default and in shadow authority.

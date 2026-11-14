@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare the compiled-off OOM functions with base-v7.3.4 using one build config."""
+"""Compare compiled-off OOM code with base source, both using fork headers."""
 import os
 from pathlib import Path
 import re
@@ -20,13 +20,17 @@ def output(*args):
 
 def symbol(obj, name):
     matches = re.findall(
-        rf"^([0-9a-f]+) ([0-9a-f]+) [tT] {name}$",
-        output("nm", "-S", "--defined-only", str(obj)),
+        rf"^([0-9a-f]+)\s+\S+\s+F\s+(\.text(?:\.unlikely)?)\s+"
+        rf"([0-9a-f]+)\s+{re.escape(name)}$",
+        output("objdump", "-t", str(obj)),
         re.M,
     )
-    if len(matches) != 1:
-        raise RuntimeError(f"{name}: expected one text symbol, got {matches}")
-    return tuple(int(value, 16) for value in matches[0])
+    if len(matches) > 1:
+        raise RuntimeError(f"{name}: expected at most one text symbol, got {matches}")
+    if not matches:
+        return None
+    start, text_section, size = matches[0]
+    return text_section, int(start, 16), int(size, 16)
 
 
 def section(obj, name, temp):
@@ -35,9 +39,12 @@ def section(obj, name, temp):
     return path.read_bytes()
 
 
-def relocations(obj, start, size, temp):
+def relocations(obj, text_section, start, size, temp):
     dump = output("objdump", "-r", str(obj))
-    text = dump.split("RELOCATION RECORDS FOR [.text]:", 1)[1]
+    heading = f"RELOCATION RECORDS FOR [{text_section}]:"
+    if heading not in dump:
+        return []
+    text = dump.split(heading, 1)[1]
     text = text.split("RELOCATION RECORDS FOR [", 1)[0]
     rows = []
     for line in text.splitlines():
@@ -48,10 +55,15 @@ def relocations(obj, start, size, temp):
         if not start <= offset < start + size:
             continue
         target = match[3]
-        string = re.fullmatch(r"(\.rodata\.str1\.\d+)\+0x([0-9a-f]+)", target)
+        string = re.fullmatch(r"(\.rodata\.str1\.\d+)([+-]0x[0-9a-f]+)?", target)
         if string:
             data = section(obj, string[1], temp)
-            at = int(string[2], 16)
+            addend = int(string[2], 16) if string[2] else 0
+            # ELF PC32 points at S + A + 4; objdump reports A, not the
+            # string's address. Absolute relocations use A directly.
+            at = addend + (4 if match[2] == "R_X86_64_PC32" else 0)
+            if not 0 <= at < len(data):
+                raise RuntimeError(f"string relocation outside {string[1]}")
             target = (string[1], data[at:data.index(b"\0", at)])
         rows.append((offset - start, match[2], target))
     return rows
@@ -79,17 +91,25 @@ def main():
             args[args.index("-c"):args.index("-c")] = ["-include", str(off)]
             subprocess.run(args, cwd=OUT, check=True)
             objects[variant] = obj
-        for name in FUNCTIONS:
-            results = []
-            for variant in ("fork", "base"):
-                obj = objects[variant]
-                start, size = symbol(obj, name)
-                code = section(obj, ".text", temp)[start:start + size]
-                results.append((code, relocations(obj, start, size, temp)))
-            if results[0] != results[1]:
-                raise SystemExit(f"{name}: FAIL: instructions or relocation targets differ")
-            print(f"{name}: PASS ({len(results[0][0])} identical instruction bytes, "
-                  f"{len(results[0][1])} equivalent relocations)")
+        for function in FUNCTIONS:
+            for name in (function, f"{function}.cold"):
+                symbols = {variant: symbol(obj, name) for variant, obj in objects.items()}
+                if name.endswith(".cold") and all(found is None for found in symbols.values()):
+                    print(f"{name}: no split cold body")
+                    continue
+                if any(found is None for found in symbols.values()):
+                    raise SystemExit(f"{name}: FAIL: body present in only one object")
+                results = []
+                for variant in ("fork", "base"):
+                    obj = objects[variant]
+                    text_section, start, size = symbols[variant]
+                    code = section(obj, text_section, temp)[start:start + size]
+                    results.append((text_section, code,
+                                    relocations(obj, text_section, start, size, temp)))
+                if results[0] != results[1]:
+                    raise SystemExit(f"{name}: FAIL: instructions or relocation targets differ")
+                print(f"{name}: PASS ({len(results[0][1])} identical instruction bytes in "
+                      f"{results[0][0]}, {len(results[0][2])} equivalent relocations)")
 
 
 if __name__ == "__main__":

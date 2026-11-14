@@ -76,8 +76,10 @@ An incomplete final frame is preserved: a synced, private `.repair` intent recor
 its starting frame, predecessor digest, byte count and byte digest before any
 padding is appended. Zero-padding and a RECOVERY frame are then appended and
 synced. The intent is removed only after the descriptor is durable. On restart,
-an outstanding intent makes the collector preserve the whole unfinished suffix,
-including any torn repair; a new descriptor authenticates all those bytes.
+an outstanding intent makes the collector compare the durable suffix with the
+exact expected padding and descriptor, finish any missing bytes, sync, then remove
+the intent. If the descriptor was already complete, it only clears the intent.
+An impossible suffix is refused before it is loaded into memory.
 Recovery does not advance the kernel cursor. The verifier validates the saved
 partial bytes and reports the recovery. Even when padding happens to complete
 a valid hash, the intent prevents the collector from accepting it as a record.
@@ -131,14 +133,15 @@ Frame payloads:
 | 1 RECORD | 352 | Kernel record and its kernel hash, verbatim. Each normal boot starts with its CHAIN_START, preserving boot id, release and PCR index. |
 | 2 GAP | 200 | First missing sequence (u64), then kernel status (192 bytes). Last missing sequence is `status.oldest_seq - 1`; the status contains the next visible record's predecessor hash. |
 | 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
-| 4 RECOVERY | 36 | Original byte count of the preceding torn suffix (u32, at least 1), then SHA-256 of those original bytes. The suffix spans one or more slots after repeated interrupted repairs; only its final slot is zero padded. |
+| 4 RECOVERY | 40 | Preserved byte count (u32), original torn byte count (u32), then SHA-256 of the original bytes. Both counts must match and be 1..511; the preceding slot is zero padded. Earlier 36-byte single-slot descriptors remain readable. |
 | 5 KEY | 256 | RSA-2048 attestation public modulus, exponent 65537; written once per boot on first successful quote. |
 | 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE when the quote append completed; a crash may leave it orphaned. |
 | 7 QUOTE | 6 + attestation length + 256 | Little-endian PCR mask and u16 attestation length, TPM2 attestation bytes, RSA-2048 RSASSA/SHA-256 signature. |
 
-The torn suffix consumes physical indices but contains no accepted frames.
+The torn slot consumes a physical index but contains no accepted frame.
 RECOVERY chains from the valid frame before it. Its descriptor is checked
-against the retained bytes before a scanner interprets those slots.
+against the retained bytes before a scanner interprets that slot. A descriptor
+cannot wrap another complete frame.
 
 The **first USER payload** of each boot is 128 bytes:
 
@@ -204,14 +207,14 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Frame header, hash, index, padding, size, type; recovery descriptor | Produced by the journal encoder, which fixes these fields. A refusal means disk damage or a rewritten archive. A torn append or torn repair is retained through a recovery intent and reported; any missing records still make the verdict weak. |
 | Record header, kernel hash, sequence, boot reuse, CHAIN_START shape or PCR index | The kernel fixes these fields and starts each boot at sequence 1. A collector overrun is represented by GAP, so missing sequences are not silently refused. |
 | ANCHOR shape, target order, index, break arithmetic or covered hash | The kernel publishes these together under its audit lock. Missing targets behind a collector gap make the verdict partial. A nonzero first `before`, including an extend that reported failure after taking effect, is partial rather than a refusal. |
-| First USER link | An unexpected first USER, whether due to startup ordering or a swallowed link, sets `link_unknown=true` and a partial verdict. Collection continues. |
+| First USER link | An unexpected ordinary first USER, whether due to startup ordering or a swallowed link, sets `link_unknown=true` and a partial verdict. A `WALINK01`-shaped first USER that disagrees with the previous boot when no records are missing is refused; collection can still retain records up to that point. |
 | GAP interval/status, checkpoint head/counters, drop totals or reason | The collector makes GAP from STATUS and checkpoints only from settled STATUS/PCR/STATUS samples. A gap may hide anchors or drop records; later STATUS counters are adopted only for a partial boot. |
 | KEY, PCRS or QUOTE order, mask, signature, nonce, PCR digest, clock or firmware | The collector constructs and checks these before writing. An orphan PCRS after a crash is allowed before a later checkpoint or new boot. Permanent TPM changes stop quoting that boot and leave unquoted checkpoints. |
 | Live head, PCR, key or required quote policy | These are external checks, not record-shape refusals. An anchor in flight is retried, including the first anchor while status is UNANCHORED. A stable mismatch or strict missing quote fails verification without stopping collection. |
 
 | Exit | Meaning |
 |---|---|
-| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. `--require-quoted` additionally requires every boot to have the quoted verdict. |
+| 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. `--require-quoted` additionally requires every boot to have the quoted verdict. A key pin alone cannot identify which kernel extended the audit PCR: the permissive cross-boot replay test still returns 0 with forged history. Enroll and pin boot-chain measurements separately to constrain that path. |
 | 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
 

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Request Way consent for local user %i
+After=way-w1-gate.service way-image-session.service
+Requires=way-w1-gate.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/way-image/agent-request %i
+ExecStopPost=/usr/lib/way-w1/way-launch monitor /usr/lib/way-w1/way-quota-record
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+MemoryMax=48M
+MemorySwapMax=0
+TasksMax=12
+CPUQuota=20%
+RuntimeMaxSec=30
+TimeoutStartSec=30
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes

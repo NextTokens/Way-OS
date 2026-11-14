@@ -59,10 +59,23 @@ static void confine(void)
 }
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: way-launch ROLE PROGRAM [ARGS]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: way-launch ROLE [--uid UID] PROGRAM [ARGS]\n"); return 2; }
     uint64_t keep;
     unsigned op = WAY_OP_DROP;
     int agent = !strcmp(argv[1], "agent");
+    int program = 2;
+    uid_t agent_uid = 61111;
+    if (agent && argc >= 5 && !strcmp(argv[2], "--uid")) {
+        char *end;
+        unsigned long parsed = strtoul(argv[3], &end, 10);
+        if (!argv[3][0] || *end || parsed < 1000 || parsed > 60000 || geteuid() != 0) {
+            fprintf(stderr, "invalid agent uid\n");
+            return 2;
+        }
+        agent_uid = (uid_t)parsed;
+        program = 4;
+    }
+    if (argc <= program) return 2;
     if (!strcmp(argv[1], "plane")) keep = WAY_RIGHT_CONSENT_PRESENT | WAY_RIGHT_AUDIT_WRITE;
     else if (!strcmp(argv[1], "gate")) keep = WAY_RIGHT_CONSENT_REDEEM | WAY_RIGHT_AUDIT_WRITE;
     else if (!strcmp(argv[1], "session")) keep = WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_CONSENT_PRESENT;
@@ -77,7 +90,7 @@ int main(int argc, char **argv)
     if (syscall(SYS_close_range, 3u, ~0u, 0)) fail("close_range");
     if (agent) {
         if (setgroups(0, NULL) || setresgid(61111, 61111, 61111) ||
-            setresuid(61111, 61111, 61111)) fail("agent uid");
+            setresuid(agent_uid, agent_uid, agent_uid)) fail("agent uid");
     }
     int rc = way_kernel_set(op, keep);
     if (rc) { errno = -rc; fail("Way principal"); }
@@ -85,6 +98,6 @@ int main(int argc, char **argv)
     rc = way_kernel_self(&p);
     if (rc || p.rights != keep) { errno = EPERM; fail("role rights"); }
     if (agent) confine();
-    execv(argv[2], &argv[2]);
+    execv(argv[program], &argv[program]);
     fail("exec");
 }

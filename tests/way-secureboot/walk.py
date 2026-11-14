@@ -51,6 +51,8 @@ class Boot(walk.Boot):
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
         self.send(agents)
+        self.wait(re.escape('Add a second local user now? [yes/no]:'))
+        self.send('no')
         # The getty TTY reset can truncate the wizard's final printed line.
         # Login is ordered after successful setup; verify its durable record
         # after authentication instead of depending on that last console write.

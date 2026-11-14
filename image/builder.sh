@@ -29,7 +29,8 @@ install -m 755 guest/audit-check /usr/lib/way-image/
 cp -R ask/bin ask/lib /opt/way-ask/
 cp -R tpm /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
-chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /opt/way-ask/bin/*
+cp guest/agent-request /usr/lib/way-image/agent-request
+chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request /opt/way-ask/bin/*
 printf 'u way-ask - "Way answer service" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
@@ -55,7 +56,12 @@ chmod 755 /usr/lib/way-desktop/ask
 cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
 #!/bin/sh
 echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'
-exec systemctl start way-image-restart.service
+user=$(id -un)
+case "$user" in ''|*[!a-z0-9_-]*) exit 2 ;; esac
+if [ "$user" = wayuser ]; then
+    exec systemctl start way-image-restart.service
+fi
+exec systemctl start "way-seats-restart@$user.service"
 WRAPPER
 cat > /usr/local/bin/way-audit-check <<'WRAPPER'
 #!/bin/sh

@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Judge two accounts through serial setup and physical QMP display input."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
+walk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(walk)
+from phrase_image import assert_phrase
+
+
+def wait_screen(boot, name, color, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        shot = boot.shot(name)
+        image = walk.desktop.Image.open(shot).convert('RGB')
+        if image.getpixel((10, 10)) == color:
+            return image
+        time.sleep(.2)
+    raise AssertionError(f'{name} did not appear')
+
+
+def wait_greeter_users(boot, name):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
+        if image.getpixel((600, 300))[0] > 40 and image.getpixel((600, 395))[0] > 40:
+            return
+        time.sleep(.2)
+    raise AssertionError('two account choices did not appear in the greeter')
+
+
+def main():
+    medium = Path(sys.argv[1]).resolve()
+    run = Path(os.environ.get('WL_SEATS_SCRATCH', ROOT / 'local/tmp/way-seats')) / ('walk-' + secrets.token_hex(4))
+    run.mkdir(parents=True)
+    print(f'way-seats evidence: {run}', flush=True)
+    disk = run / 'installed.qcow2'
+    walk.install(medium, disk)
+    password_a = 'walk' + secrets.token_hex(8)
+    password_b = 'walk' + secrets.token_hex(8)
+    boot = walk.Boot(disk, run / 'users')
+    try:
+        boot.phrase = walk.fresh_phrase()
+        phrase_b = walk.fresh_phrase()
+        while phrase_b == boot.phrase:
+            phrase_b = walk.fresh_phrase()
+        boot.wait('Choose a password for wayuser')
+        boot.send(password_a)
+        boot.wait('Repeat password:')
+        boot.send(password_a)
+        boot.wait('Choose a private prompt phrase')
+        boot.send(boot.phrase)
+        boot.wait('Repeat private phrase:')
+        boot.send(boot.phrase)
+        boot.wait(re.escape('Enable local AI features? [yes/no]:'))
+        boot.send('yes')
+        boot.wait(re.escape('Enable agent automation? [yes/no]:'))
+        boot.send('yes')
+        boot.wait(re.escape('Add a second local user now? [yes/no]:'))
+        boot.send('yes')
+        boot.wait('Second local user name:')
+        boot.send('wayuser2')
+        boot.wait('Choose a password for wayuser2')
+        boot.send(password_b)
+        boot.wait('Repeat password:')
+        boot.send(password_b)
+        boot.wait('Choose a private prompt phrase')
+        boot.send(phrase_b)
+        boot.wait('Repeat private phrase:')
+        boot.send(phrase_b)
+        boot.wait('login:')
+        boot.cursor -= len('login:')
+        boot.login(password_a)
+        boot.command('id wayuser2')
+        wait_greeter_users(boot, '01-two-user-greeter')
+        boot.qmp.click(630, 300)
+        time.sleep(1)
+        boot.type(password_a)
+        boot.qmp.keys('ret')
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            if re.search(r'^\d+$', boot.command('pgrep -u wayuser -x gnome-shell', expected=None), re.M):
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError('first graphical account did not log in')
+        time.sleep(3)
+        boot.shot('02-user-a-desktop')
+        uid_a = re.search(r'^\d+$', boot.command('id -u wayuser'), re.M)[0]
+        uid_b = re.search(r'^\d+$', boot.command('id -u wayuser2'), re.M)[0]
+        assert uid_a != uid_b
+        assert f'session uid={uid_a}' in boot.command('journalctl -b -u way-image-session --no-pager')
+        boot.qmp.click(1240, 15)
+        time.sleep(.5)
+        boot.shot('03-system-menu')
+        boot.qmp.click(1235, 75)
+        time.sleep(.5)
+        boot.shot('04-power-menu')
+        boot.qmp.click(970, 355)
+        time.sleep(2)
+        wait_greeter_users(boot, '05-switch-greeter')
+        boot.qmp.click(630, 395)
+        time.sleep(1)
+        boot.type(password_b)
+        boot.qmp.keys('ret')
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if re.search(r'^\d+$', boot.command('pgrep -u wayuser2 -x gnome-shell', expected=None), re.M):
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError('second graphical account did not log in')
+        time.sleep(3)
+        boot.shot('06-user-b-desktop')
+        assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
+        deadline = time.monotonic() + 12
+        while True:
+            sessions = boot.command('loginctl list-sessions --no-legend')
+            match = re.search(rf'^(\S+)\s+{uid_b}\s+\S+\s+seat0\b', sessions, re.M)
+            if match and 'yes' in boot.command(f'loginctl show-session {match[1]} -p Active --value'):
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(f'second session did not become active: {sessions}')
+            time.sleep(.5)
+        assert re.search(rf'\b{uid_a}\b.*seat0', sessions) and re.search(rf'\b{uid_b}\b.*seat0', sessions)
+        # A's serial login is still alive, but cannot nominate or answer B's card.
+        boot.command('test ! -r /dev/way-consent -a ! -w /dev/way')
+        boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service', expected=None)
+        assert 'session uid=' + uid_b in boot.command('journalctl -b -u way-image-session --no-pager')
+        boot.qmp.keys('meta_l', 'slash')
+        time.sleep(.4)
+        boot.type('hello from second user\n')
+        time.sleep(1)
+        shot = boot.shot('07-user-b-ask')
+        im = walk.desktop.Image.open(shot).convert('RGB')
+        green = sum(g > r + 25 and b > r + 15 for r, g, b in
+                    (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765)))
+        assert green > 50, 'second user Ask Bar lacks labelled answer'
+        boot.qmp.keys('esc')
+        boot.command('systemctl --no-ask-password start --no-block way-image-restart.service')
+        time.sleep(2)
+        assert 'reply status=-13' in boot.command('journalctl -b -u way-image-restart --no-pager')
+        assert walk.desktop.Image.open(boot.shot('08-no-foreign-card')).convert('RGB').getpixel((10, 10)) != (21, 38, 56)
+        boot.qmp.keys('ctrl', 'alt', 'f10')
+        image = wait_screen(boot, '09-user-b-attention', (21, 38, 56))
+        assert_phrase(image, phrase_b, card=False)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if walk.desktop.Image.open(boot.shot('10-user-b-return')).convert('RGB').getpixel((10, 10)) != (21, 38, 56):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError('attention screen did not restore second user')
+        initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
+        boot.qmp.keys('ctrl', 'alt', 't')
+        time.sleep(1)
+        boot.type('way-restart-demo\n')
+        image = wait_screen(boot, '11-user-b-card', (21, 38, 56))
+        assert_phrase(image, phrase_b, card=True)
+        boot.command("python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"/run/way-prompt/ui.sock\")'", expected=None)
+        boot.qmp.keys('ctrl', 'alt', 'f10')
+        image = wait_screen(boot, '12-attention-keeps-b-card', (21, 38, 56))
+        assert_phrase(image, phrase_b, card=True)
+        boot.type('restart')
+        time.sleep(1)
+        boot.qmp.move(100, 100)
+        boot.qmp.click(850, 550)
+        time.sleep(2)
+        assert boot.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
+        assert 'outcome status=0' in boot.command('journalctl -b -u way-seats-restart@wayuser2 --no-pager')
+        audit = boot.command('way-audit-check')
+        assert 'VERIFIED' in audit
+        assert f'consent-issued subject=' in audit and f'/{uid_b}/agent' in audit
+        assert f'asker_uid={uid_b}' in audit
+        boot.qmp.click(1240, 15)
+        time.sleep(.3)
+        boot.qmp.click(1235, 75)
+        time.sleep(.3)
+        boot.qmp.click(970, 355)
+        time.sleep(2)
+        wait_greeter_users(boot, '13-return-greeter')
+        boot.qmp.click(630, 300)
+        time.sleep(1)
+        boot.type(password_a)
+        boot.qmp.keys('ret')
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            sessions = boot.command('loginctl list-sessions --no-legend')
+            match = re.search(rf'^(\S+)\s+{uid_a}\s+\S+\s+seat0\b', sessions, re.M)
+            if match and 'yes' in boot.command(f'loginctl show-session {match[1]} -p Active --value'):
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError('first desktop did not resume through greeter')
+        boot.shot('14-user-a-restored')
+        boot.qmp.keys('ctrl', 'alt', 'f10')
+        image = wait_screen(boot, '15-user-a-attention', (21, 38, 56))
+        assert_phrase(image, boot.phrase, card=False)
+        print('way-seats outside judge: PASS', flush=True)
+        (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'two_users': True,
+            'greeter_switch': True, 'cross_user_refused': True, 'per_user_attention': True,
+            'second_user_approval': True}, indent=2) + '\n')
+    finally:
+        boot.close()
+        disk.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    main()

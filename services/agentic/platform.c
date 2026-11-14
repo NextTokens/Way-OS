@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <grp.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #ifdef WAY_KERNEL
 #include <sys/ioctl.h>
@@ -32,10 +33,15 @@ int ag_init(int role)
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, reload); signal(SIGPIPE, SIG_IGN);
 #ifdef WAY_KERNEL
-    /* Single-seat image binding, supplied by the installed supervisor unit.
-     * Loading the immutable book happens before dropping Linux credentials. */
-    if (role == 4 && (setgroups(0, NULL) || setresgid(61111,61111,61111) ||
-                      setresuid(61111,61111,61111))) return -1;
+    /* A system trigger belongs to its configured local owner even when that
+     * person's session is inactive. The consent plane then refuses the card. */
+    if (role == 4) {
+        const char *owner = getenv("WAY_AGENTIC_OWNER");
+        struct passwd *account = owner ? getpwnam(owner) : NULL;
+        if (!account || account->pw_uid < 1000 || account->pw_uid > 60000 ||
+            setgroups(0, NULL) || setresgid(61111,61111,61111) ||
+            setresuid(account->pw_uid,account->pw_uid,account->pw_uid)) return -1;
+    }
     uint64_t rights = role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
                       role == 3 ? WAY_RIGHT_POLICY_ADMIN :
                       WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE;

@@ -12,7 +12,7 @@ const input = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
 const output = conn.get_output_stream();
 const encode = s => [...new TextEncoder().encode(s)].map(b => b.toString(16).padStart(2, '0')).join('') || '-';
 const decode = s => s === '-' ? '' : new TextDecoder().decode(Uint8Array.from(s.match(/../g).map(b => parseInt(b, 16))));
-const [indicatorOk, indicatorBytes] = GLib.file_get_contents('/etc/way-prompt/indicator');
+const [indicatorOk, indicatorBytes] = GLib.file_get_contents('/run/way-prompt/indicator');
 if (!indicatorOk) throw new Error('trusted phrase is unavailable');
 const phrase = new TextDecoder().decode(indicatorBytes).trim();
 let current = null;

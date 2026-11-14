@@ -6,6 +6,15 @@ set -eu
 umask 077
 state=/run/way-prompt
 mkdir -p "$state"
+select_indicator() {
+    rm -f "$state/indicator"
+    selected=/etc/way-prompt/indicators/$1
+    if [ ! -f "$selected" ] && [ ! -d /etc/way-prompt/indicators ]; then
+        selected=/etc/way-prompt/indicator
+    fi
+    [ -f "$selected" ] || return 1
+    install -m 640 -o root -g way-prompt "$selected" "$state/indicator"
+}
 # Keep helper calls serialized while the state lock is released for systemd
 # jobs: a kiosk's ExecStopPost must be able to acquire switch.lock.
 exec 8>"$state/operation.lock"
@@ -82,6 +91,7 @@ start)
     [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
     [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
     [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
+    select_indicator "$uid"
     kiosk_job start way-prompt-kiosk.service
     kiosk_invocation way-prompt-kiosk.service
     printf '%s %s %s\n' "$desktop" "$uid" "$invocation" > "$state/return"
@@ -106,7 +116,8 @@ attention)
             [ "$(loginctl show-session "$session" -p User --value 2>/dev/null)" = 61200 ] &&
             [ "$(loginctl show-session "$session" -p Seat --value 2>/dev/null)" = seat0 ] &&
             [ "$(prompt_session)" = "$session" ] &&
-            systemctl is-active --quiet way-prompt.service &&
+            { systemctl is-active --quiet way-prompt.service ||
+              systemctl is-active --quiet way-image-session.service; } &&
             systemctl is-active --quiet way-prompt-kiosk.service &&
             activate "$session"; then
             exit 0
@@ -137,6 +148,13 @@ attention)
     if [ -n "$return_session" ]; then
         return_uid=$(loginctl show-session "$return_session" -p User --value)
         case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
+        if [ "$return_uid" -ge 1000 ]; then
+            select_indicator "$return_uid" || stale=1
+        else
+            rm -f "$state/indicator"
+        fi
+    else
+        rm -f "$state/indicator"
     fi
     rm -f "$state/attention-error"
     if [ "$stale" = 1 ]; then

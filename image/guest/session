@@ -1,32 +1,50 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Refresh the trusted return-session binding at each graphical login. Never
-# accept a session id, uid or presenter program from a requesting agent.
+# The active seat session is the only session nominated for consent. A switch
+# revokes its nomination; an inactive user's request therefore fails closed.
 set -eu
 [ -c /dev/way-consent ] && [ -f /etc/way/image-version ] || exit 2
-uid=$(id -u wayuser)
 child=''
+bound=''
 cleanup() {
     if [ -n "$child" ]; then kill "$child" 2>/dev/null || :; wait "$child" || :; fi
     /usr/lib/way-w1/way-launch ordinary /usr/lib/way-prompt/session-control leave || :
+    rm -f /etc/way-prompt/desktop
+    child=''
+    bound=''
 }
 trap 'cleanup; exit 0' TERM INT
+active_user() {
+    loginctl list-sessions --no-legend | awk '$4 == "seat0" { print $1, $2 }' |
+        while read -r session uid; do
+            [ "$(loginctl show-session "$session" -p Active --value 2>/dev/null)" = yes ] || continue
+            case "$uid" in ''|*[!0-9]*) break ;; esac
+            [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || break
+            name=$(getent passwd "$uid" | cut -d: -f1)
+            [ -n "$name" ] || break
+            id -nG "$name" | tr ' ' '\n' | grep -qx way-prompt-desktop || break
+            printf '%s %s\n' "$session" "$uid"
+            break
+        done
+}
 while :; do
-    session=$(loginctl list-sessions --no-legend | awk -v uid="$uid" '$2 == uid && $4 == "seat0" {print $1; exit}')
-    if [ -z "$session" ] || [ "$(loginctl show-session "$session" -p Active --value)" != yes ]; then
-        sleep 1; continue
+    current=$(active_user)
+    if [ -n "$bound" ] && [ "$current" != "$bound" ]; then
+        # logind can report the old desktop active while the kiosk takes VT 8.
+        # Hold the nominee until the kiosk's own restore has completed.
+        if ! systemctl is-active --quiet way-prompt-kiosk.service; then cleanup; fi
     fi
-    printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
-    chmod 600 /etc/way-prompt/desktop
-    /usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- \
-        /usr/lib/way-prompt/way-prompt &
-    child=$!
-    while kill -0 "$child" 2>/dev/null; do
-        # A prompt temporarily makes the desktop inactive; only logout revokes it.
-        loginctl show-session "$session" -p User --value >/dev/null 2>&1 || break
-        sleep .5
-    done
-    cleanup
-    child=''
-    sleep 1
+    if [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then cleanup; fi
+    if [ -z "$child" ] && [ -n "$current" ]; then
+        read -r session uid <<END
+$current
+END
+        printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
+        chmod 600 /etc/way-prompt/desktop
+        /usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid "$uid" -- \
+            /usr/lib/way-prompt/way-prompt &
+        child=$!
+        bound=$current
+    fi
+    sleep .5
 done

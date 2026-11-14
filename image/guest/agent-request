@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# systemd supplies the user name; the caller cannot choose the agent uid.
+set -eu
+[ "$(id -u)" = 0 ] && [ "$#" = 1 ] || exit 2
+case "$1" in ''|*[!a-z0-9_-]* ) exit 2 ;; esac
+uid=$(id -u "$1")
+case "$uid" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || exit 2
+id -nG "$1" | tr ' ' '\n' | grep -qx way-prompt-desktop || exit 2
+exec /usr/lib/way-w1/way-launch agent --uid "$uid" \
+    /usr/lib/way-w1/wayagent-cli ask --budget 2 --repoll 2 service.restart way-w1-harmless

@@ -5,4 +5,9 @@
 set -eu
 [ "$#" = 3 ] && [ "$1" = action ] && [ "$2" = service.restart ] &&
     [ "$3" = way-w1-harmless ] || exit 2
-exec /usr/bin/systemctl --no-ask-password --wait start way-agentic-restart.service
+user=$(id -un)
+case "$user" in ''|*[!a-z0-9_-]*) exit 2 ;; esac
+if [ "$user" = wayuser ]; then
+    exec /usr/bin/systemctl --no-ask-password --wait start way-agentic-restart.service
+fi
+exec /usr/bin/systemctl --no-ask-password --wait start "way-agentic-restart@$user.service"

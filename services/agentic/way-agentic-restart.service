@@ -6,7 +6,7 @@ Requires=way-w1-gate.service
 [Service]
 Type=oneshot
 Environment=WAY_RUNTIME_DIR=/run/way-w1
-ExecStart=/usr/lib/way-w1/way-launch agent /usr/lib/way-w1/wayagent-cli ask --budget 2 service.restart way-w1-harmless
+ExecStart=/usr/lib/way-image/agent-request wayuser
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict

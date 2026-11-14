@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/wa
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
-from phrase_image import assert_phrase
+from phrase_image import assert_text
 
 
 def fresh_phrase():
@@ -92,6 +92,8 @@ class Boot:
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
         self.send(agents)
+        self.wait(re.escape('Add a second local user now? [yes/no]:'))
+        self.send('no')
         # getty can take over the serial TTY between bytes of the final line.
         self.wait('login:')
         self.cursor -= len('login:')
@@ -162,7 +164,8 @@ class Boot:
             if re.search(r'^\d+$', text, re.M):
                 time.sleep(4)
                 self.shot('02-desktop')
-                assert 'session uid=61111' in self.command('journalctl -b -u way-image-session --no-pager')
+                uid = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
+                assert f'session uid={uid}' in self.command('journalctl -b -u way-image-session --no-pager')
                 print('graphical password login and nominated presenter: PASS', flush=True)
                 return
             time.sleep(1)
@@ -232,7 +235,8 @@ def on_walk(boot, password):
         shot = boot.shot('00-greeter-attention')
         image = desktop.Image.open(shot).convert('RGB')
         if image.getpixel((20, 20)) == (21, 38, 56):
-            assert_phrase(image, boot.phrase, card=False)
+            # No account owns the greeter, so it must not disclose a user's phrase.
+            assert_text(image, 'No local user is active.', (180, 375, 1100, 430), 30, 180, .85)
             break
         time.sleep(.1)
     else:

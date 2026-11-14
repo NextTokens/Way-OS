@@ -10,4 +10,9 @@ polkit.addRule(function(action, subject) {
         ['way-image-restart.service', 'way-image-audit.service'].indexOf(action.lookup('unit')) >= 0 &&
         action.lookup('verb') === 'start')
         return polkit.Result.YES;
+    if (action.id === 'org.freedesktop.systemd1.manage-units' &&
+        action.lookup('verb') === 'start' &&
+        subject.isInGroup('way-prompt-desktop') &&
+        action.lookup('unit') === 'way-seats-restart@' + subject.user + '.service')
+        return polkit.Result.YES;
 });

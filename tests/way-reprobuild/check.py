@@ -3,6 +3,7 @@
 """Reject build-machine identifiers in deliverable binaries and disk contents."""
 import getpass
 import json
+import os
 from pathlib import Path
 import socket
 import struct
@@ -15,13 +16,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def needles():
-    values = {
-        'project path': str(ROOT),
-        'home path': str(Path.home()),
-        'user name': getpass.getuser(),
-        'host name': socket.gethostname(),
-    }
-    return [(label, value.encode(encoding), encoding) for label, value in values.items()
+    script_root = Path(__file__).absolute().parents[2]
+    kernel_source = Path(os.environ.get('WL_KERNEL_SRC',
+                                        script_root / '.worktrees/way-reprobuild'))
+    paths = {str(path) for base in (script_root, kernel_source)
+             for path in (base.absolute(), base.resolve())}
+    values = [('project path', path) for path in sorted(paths)]
+    values += [('home path', str(Path.home())),
+               ('user name', getpass.getuser()),
+               ('host name', socket.gethostname())]
+    return [(label, value.encode(encoding), encoding) for label, value in values
             for encoding in ('utf-8', 'utf-16le') if value]
 
 

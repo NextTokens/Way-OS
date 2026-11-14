@@ -40,14 +40,28 @@ done
 
 # Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or
 # Rust diagnostics. Map both trees before compiling built-in code and modules.
-for mapping in "$HOME=/home/build" "$WL=/waylinux" "$OUT=/build" "$SRC=/src"; do
+add_mapping() {
+    mapping=$1
     KCFLAGS="${KCFLAGS:-} -ffile-prefix-map=$mapping"
     KCPPFLAGS="${KCPPFLAGS:-} -ffile-prefix-map=$mapping"
     KRUSTFLAGS="${KRUSTFLAGS:-} --remap-path-prefix=$mapping"
-done
+}
+if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
+    add_mapping "$HOME=/home/build"
+fi
+add_mapping "$WL=/waylinux"
+add_mapping "$OUT=/build"
+add_mapping "$SRC=/src"
 KBUILD_BUILD_VERSION=1
-KBUILD_BUILD_TIMESTAMP=$(git -C "$SRC" show -s --format=%cD HEAD)
-SOURCE_DATE_EPOCH=$(git -C "$SRC" show -s --format=%ct HEAD)
+if [ -e "$SRC/.git" ] &&
+   KBUILD_BUILD_TIMESTAMP=$(git -C "$SRC" show -s --format=%cD HEAD 2>/dev/null) &&
+   SOURCE_DATE_EPOCH=$(git -C "$SRC" show -s --format=%ct HEAD 2>/dev/null) &&
+   [ -n "$KBUILD_BUILD_TIMESTAMP" ] && [ -n "$SOURCE_DATE_EPOCH" ]; then
+    :
+else
+    SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+    KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a, %d %b %Y %H:%M:%S +0000')
+fi
 export KCFLAGS KCPPFLAGS KRUSTFLAGS KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP SOURCE_DATE_EPOCH
 
 # One of two build slots, held until this script exits.

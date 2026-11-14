@@ -8,7 +8,10 @@ CFLAGS := -O2 -g -Wall -Wextra -Werror
 OPENSSL_ROOT := $(ROOT)/local/toolroot/usr
 CRYPTO := $(ROOT)/local/toolroot/usr/lib/x86_64-linux-gnu/libcrypto.a
 REPRO_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build -ffile-prefix-map=$(ROOT)=/waylinux
-REPRO_RUSTFLAGS := --remap-path-prefix=$(HOME)=/home/build --remap-path-prefix=$(ROOT)=/waylinux
+override REPRO_RUSTFLAGS := --remap-path-prefix=$(HOME)=/home/build --remap-path-prefix=$(ROOT)=/waylinux
+ifneq ($(findstring --remap-path-prefix,$(RUSTFLAGS)),)
+$(error RUSTFLAGS must not override the build path remapping)
+endif
 all: $(OUT)/way-auditlog
 $(OUT)/include/linux/way.h: $(KERNEL_SRC)/include/uapi/linux/way.h
 	mkdir -p $(OUT)/include/linux

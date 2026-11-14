@@ -9,7 +9,7 @@ work="$root/local/tmp/way-ask/regressions-$$"
 mkdir -p "$work"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$root/.worktrees/way-ask}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$root/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$root/local/build/kernel-way-ask}
 python3 - "$root" "$work" <<'PY'
 from pathlib import Path

@@ -33,7 +33,7 @@ mkdir -p local/tmp/way-reprobuild
 export TMPDIR=$PWD/local/tmp/way-reprobuild
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-reprobuild
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-reprobuild
 export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image
 export WL_IMAGE_OUT=$PWD/local/build/way-reprobuild

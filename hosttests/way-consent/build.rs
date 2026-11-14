@@ -5,7 +5,7 @@
 //! built from the same source.
 //!
 //! The kernel tree is `$WL_KERNEL_SRC` if set, otherwise `linux/` at the top
-//! of this repository, otherwise the unit's worktree under `.worktrees/`.
+//! of this repository.
 
 use std::{env, fs, path::PathBuf};
 
@@ -19,7 +19,6 @@ fn main() {
         candidates.push(PathBuf::from(src));
     }
     candidates.push(top.join("linux"));
-    candidates.push(top.join(".worktrees/way-consent"));
 
     let consent = candidates
         .iter()

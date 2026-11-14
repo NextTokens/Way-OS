@@ -4,7 +4,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 mkdir -p "$TMPDIR" "$OUT/obj" "$OUT/bin" "$OUT/include/linux"
 for h in way way_consent lsm landlock; do cp "$SRC/include/uapi/linux/$h.h" "$OUT/include/linux/"; done
 objects=""

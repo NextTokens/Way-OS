@@ -4,7 +4,7 @@
 #
 # Usage: sh hosttests/way-engine/run.sh [test|models|lint]   (default: all three)
 #   WL_KERNEL_SRC   kernel tree whose drivers/way/engine is tested
-#                   (default: linux/, then .worktrees/way-engine)
+#                   (default: linux/)
 # Build output goes to local/build/hosttests-way-engine, generated models to
 # local/build/way-engine/models, the old scorers to models/small (tracked).
 set -eu

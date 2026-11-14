@@ -10,7 +10,7 @@ mkdir -p "$TMPDIR"
 good=${WL_IMAGE_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}
 no_sak=${WL_NO_SAK_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 uinput=${WL_UINPUT_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
-extract=${WL_KERNEL_SRC:-$WL/.worktrees/way-sak}/scripts/extract-ikconfig
+extract=${WL_KERNEL_SRC:-$WL/linux}/scripts/extract-ikconfig
 scratch=$TMPDIR/image-guard-r3
 mkdir -p "$scratch"
 "$extract" "$good/arch/x86/boot/bzImage" > "$scratch/good.config"
@@ -27,7 +27,7 @@ check_refusal() {
     mkdir -p "$fixture/kernel/arch/x86/boot" "$fixture/scratch" "$fixture/out"
     cp "$good/.config" "$fixture/kernel/.config"
     ln -sfn "$source/arch/x86/boot/bzImage" "$fixture/kernel/arch/x86/boot/bzImage"
-    if WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-sak} WL_KERNEL_OUT="$fixture/kernel" \
+    if WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} WL_KERNEL_OUT="$fixture/kernel" \
        WL_IMAGE_SCRATCH="$fixture/scratch" WL_IMAGE_OUT="$fixture/out" \
        sh image/build.sh --stage-only > "$fixture/result.log" 2>&1; then
         echo "image guard accepted $case_name kernel" >&2; exit 1

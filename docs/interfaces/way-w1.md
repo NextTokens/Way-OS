@@ -5,7 +5,7 @@ links stand-ins and `sh tests/way-services/run.sh` still exercises those. The re
 never falls back to environment rights, file audit records, or in-memory tokens. Missing
 devices, unsupported Landlock, or missing rights stop startup or refuse the request.
 
-Kernel branch: `way-w1`, based on `way` with consent merged. Its changes record rejected
+Kernel branch: `main`. This unit's changes record rejected
 Way-device authority checks and raw writes to the audit device. No new rights were needed.
 The normal kernel contains no test code.
 
@@ -153,7 +153,7 @@ mkdir -p local/tmp/way-w1
 export TMPDIR=$PWD/local/tmp/way-w1
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-w1
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-w1 WL_JOBS=8
 export WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config"
 sh tools/build-kernel.sh dev
@@ -204,7 +204,7 @@ the instance run's `results/` directory. The instance's root disk is discarded a
 
 ## Verified result
 
-On the `way-w1` kernel branch, with the normal instance/W1 fragments (no test-only kernel
+At this unit's kernel tip, now an ancestor of `main`, with the normal instance/W1 fragments (no test-only kernel
 configuration), the instance gate passed twice, ending with `run-instance: PASS` and
 `TPM VERIFIED`. The final run checked the same ticket, requester principal, pidfs identity,
 user, risk, verb and canonical hash across ISSUE, SHOW, ANSWER and REDEEM. It recorded exactly

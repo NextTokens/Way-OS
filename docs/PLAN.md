@@ -145,10 +145,10 @@ terminal, toolkit) are replaced by the distribution's.
 
 | Path | What |
 |---|---|
-| `linux/` | The kernel tree, its own git repository (untracked here). Branch `upstream` is the release exactly as published; branch `way` is this project's work on top. |
+| `linux/` | The kernel tree, its own git repository (untracked here). `main` is this project's work; tag `base-v7.3.4` marks the published release. |
 | `kernel/base.env` | The upstream release and its hash, and the Rust toolchain. |
 | `kernel/configs/` | Configuration fragments merged over the kernel's defaults. |
-| `kernel/series/` | The `way` branch exported as patches, refreshed at each milestone, so the work survives the loss of `linux/` and can be reviewed and rebased. |
+| `kernel/series/` | `main` exported as patches against tag `base-v7.3.4`, refreshed at each milestone so the work survives the loss of `linux/` and can be reviewed and rebased. |
 | `tools/` | Fetch, build and guest scripts. |
 | `local/` | Tool root, downloads, build output, guest images, scratch (untracked). |
 
@@ -174,9 +174,11 @@ export, and it has no floating point. So:
 
 ### 5.4 Keeping up with upstream
 
-The base is a pinned stable release. Moving to a newer release is its own piece of work: update
-`upstream`, rebase `way`, rebuild, rerun the guest tests, re-export the series. The base is
-reviewed when the next long-term kernel is named.
+The base is a pinned stable release. Moving to a newer release is its own piece of work: create
+a new base tag, rebase `main`, rebuild, rerun the guest tests, and re-export the series. The base
+is reviewed when the next long-term kernel is named. Kernel units use temporary `tmp/<unit>`
+branches from `main` in `.worktrees/<unit>`; the lead merges each into `main`, then removes its
+worktree and branch.
 
 ## 6. Work packages
 

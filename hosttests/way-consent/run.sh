@@ -4,7 +4,7 @@
 #
 # Usage: sh hosttests/way-consent/run.sh [test|lint]   (default: both)
 #   WL_KERNEL_SRC   kernel tree whose security/way/consent is tested
-#                   (default: linux/, then .worktrees/way-consent)
+#                   (default: linux/)
 # Build output goes to local/build/hosttests-way-consent.
 set -eu
 

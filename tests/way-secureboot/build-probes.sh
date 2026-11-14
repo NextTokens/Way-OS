@@ -4,7 +4,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
-export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-secureboot}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
 mkdir -p "$TMPDIR/probes"
 case "$TMPDIR" in "$WL"/local/tmp/*) ;; *) echo 'private scratch must be under local/tmp' >&2; exit 2 ;; esac

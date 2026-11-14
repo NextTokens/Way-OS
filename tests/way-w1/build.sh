@@ -3,7 +3,7 @@
 # Builds only; never executes a guest binary on the host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
 PAYLOAD=$WL/local/tmp/way-w1/payload
 export TMPDIR=$WL/local/tmp/way-w1

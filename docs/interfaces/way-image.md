@@ -22,10 +22,8 @@ mkdir -p local/tmp/way-image
 export TMPDIR=$PWD/local/tmp/way-image
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-image
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-image
-# Once, if this branch/worktree does not already exist:
-git -C linux worktree add ../.worktrees/way-image -b way-image way
 WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config" \
     sh tools/build-kernel.sh dev
 sh image/build.sh
@@ -34,7 +32,7 @@ sh tests/way-image/regressions.sh
 sh tests/way-image/services.sh
 ```
 
-The kernel branch starts at `dc080d59b` on `way`. This unit makes no kernel
+The unit's kernel baseline was `dc080d59b`, now an ancestor of `main`. This unit makes no kernel
 source changes. The normal development and instance configurations include the
 store, engine, decision core, LSM and consent. `image/kernel.config` adds only
 the virtual TPM proxy. No Way test switch is accepted, sample modules are not

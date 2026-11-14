@@ -208,8 +208,8 @@ paid provider was contacted, and no desktop or production confinement claim is m
 
 ## Validation record
 
-Validated on branch `way-ask`, kernel tip `ca281681149daf18c1c6fcb689535d629ba855c1`
-(the existing `way` kernel; this unit requires no kernel changes), built with the development
+Validated at kernel tip `ca281681149daf18c1c6fcb689535d629ba855c1`
+(now an ancestor of `main`; this unit requires no kernel changes), built with the development
 and instance fragments into `local/build/kernel-way-ask`:
 
 - `sh tests/way-ask/run.sh`: 53 checks in plain and 53 in ASan/UBSan, no warnings or

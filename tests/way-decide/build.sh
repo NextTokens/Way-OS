@@ -4,7 +4,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-decide}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-decide}
 PAYLOAD="$TMPDIR/payload"
 HEADERS="$TMPDIR/include"

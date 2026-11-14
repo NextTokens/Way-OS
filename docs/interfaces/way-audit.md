@@ -1,6 +1,6 @@
 # The Way audit chain: interface as built
 
-Kernel branch `way-audit`. Code in `security/way/audit*.c`; the record layout and the user
+Kernel branch `main`. Code in `security/way/audit*.c`; the record layout and the user
 interface are in `include/uapi/linux/way.h`, the in-kernel entry point in
 `include/linux/way.h`. Where this page and the headers differ, the headers are right.
 

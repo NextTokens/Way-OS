@@ -52,11 +52,11 @@ Run from the outer repository with `TMPDIR` under `local/tmp/way-sak`,
 `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` set as in `RULES.md`:
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-sak \
+WL_KERNEL_SRC=$PWD/linux \
 WL_KERNEL_OUT=$PWD/local/build/kernel-way-sak \
 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-sak.config $PWD/tests/way-sak/kernel.config" WL_JOBS=8 \
     sh tools/build-kernel.sh dev
-WL_KERNEL_SRC=$PWD/.worktrees/way-sak \
+WL_KERNEL_SRC=$PWD/linux \
 WL_KERNEL_OUT=$PWD/local/build/kernel-way-sak \
     sh tests/way-sak/run.sh
 ```

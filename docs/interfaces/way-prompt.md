@@ -7,7 +7,7 @@ limitations and measurements below describe the earlier prompt build.
 `desktop/prompt/` moves the consent card off the user's GNOME Shell. The privileged
 nominee still uses the existing W1 plane, kernel tickets and `prompt_rules.[ch]`.
 A dedicated account runs distribution Cage and one GTK/GJS client on VT 8. No kernel
-change is needed. The tested kernel is the existing `way-w1` branch at
+change is needed. The tested kernel tip is
 `500f1f52f6b14cab846a0e8746a8b9b838fbaa79`, Linux 7.3.4-way+.
 
 ## Reproduce
@@ -19,7 +19,7 @@ mkdir -p local/tmp/way-prompt
 export TMPDIR=$PWD/local/tmp/way-prompt
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-w1
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-w1
 
 # Once: prepare a separate disk; package installation happens only in the guest.

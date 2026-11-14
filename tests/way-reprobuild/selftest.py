@@ -19,7 +19,7 @@ def scanner_test(work):
     linked_root = work / 'linked-root'
     linked_root.symlink_to(ROOT, target_is_directory=True)
     linked_kernel = work / 'linked-kernel'
-    linked_kernel.symlink_to(ROOT / '.worktrees/way-reprobuild',
+    linked_kernel.symlink_to(ROOT / 'linux',
                              target_is_directory=True)
     spec = importlib.util.spec_from_file_location(
         'way_repro_check', linked_root / 'tests/way-reprobuild/check.py')

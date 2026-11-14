@@ -97,7 +97,7 @@ class WritesStayInside(unittest.TestCase):
 
 class GitIsNotDestroyed(unittest.TestCase):
     def test_destructive_git_is_refused(self):
-        for command in ["git reset --hard HEAD~1", "git -C linux clean -fdx", "git push --force", "git branch -D way"]:
+        for command in ["git reset --hard HEAD~1", "git -C linux clean -fdx", "git push --force", "git branch -D main"]:
             self.assertIsNotNone(bash(command), command)
 
     def test_ordinary_git_is_allowed(self):

@@ -1,6 +1,6 @@
 # Verified model store and purgeable CPU buffers
 
-`CONFIG_WAY_STORE=y`, kernel branch `way-store`, code in `drivers/way/store/`.
+`CONFIG_WAY_STORE=y`, kernel branch `main`, code in `drivers/way/store/`.
 The authoritative interfaces are `include/uapi/linux/way_store.h` and
 `include/linux/way_store.h`. This is the CPU portion of W2. No GPU/NPU sharing,
 hardware import or performance benefit is claimed.
@@ -219,7 +219,7 @@ export TMPDIR="$PWD/local/tmp/way-store"
 mkdir -p "$TMPDIR"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC="$PWD/.worktrees/way-store"
+export WL_KERNEL_SRC="$PWD/linux"
 export WL_KERNEL_OUT="$PWD/local/build/kernel-way-store"
 sh hosttests/way-store/run.sh
 WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-store.config $PWD/kernel/configs/way-engine.config" \

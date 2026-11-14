@@ -6,7 +6,7 @@ WL=$(cd "$(dirname "$0")/.." && pwd)
 cd "$WL"
 export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 PAYLOAD=$TMPDIR/builder

@@ -3,7 +3,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-hook"
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-hook}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-hook}
 PAYLOAD="$TMPDIR/payload"
 mkdir -p "$PAYLOAD/include/linux"

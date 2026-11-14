@@ -1,6 +1,6 @@
 # The Way decision core
 
-`CONFIG_WAY_DECIDE`, code in `drivers/way/decide/`, branch `way-decide`.
+`CONFIG_WAY_DECIDE`, code in `drivers/way/decide/`, branch `main`.
 `include/uapi/linux/way_decide.h` and `include/linux/way_decide.h` are authoritative.
 The development fragment builds `way_decide.ko`, dependent on `way_engine.ko`.
 This matches the development engine's module configuration without changing the
@@ -210,7 +210,7 @@ From the repository root, with no installation or host kernel use:
 export TMPDIR="$PWD/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC="$PWD/.worktrees/way-decide"
+export WL_KERNEL_SRC="$PWD/linux"
 export WL_KERNEL_OUT="$PWD/local/build/kernel-way-decide"
 mkdir -p "$TMPDIR"
 sh hosttests/way-decide/run.sh
@@ -226,7 +226,7 @@ the exported function, then unload both product modules. No test code is part
 of a normal image or product module. Tests use a synthetic zero-weight wide
 model only to keep a real engine call in flight; no test switches are added.
 
-Verified on this unit's kernel branch: 12 host tests and clippy passed; kernel
+Verified at this unit's kernel tip, now an ancestor of `main`: 12 host tests and clippy passed; kernel
 and modules built without warnings; all 17 decision guest cases passed. Existing
 suite payloads also passed on this kernel: way-lsm normal 19/19, way-audit notpm
 16/16, way-consent normal 8/8. The regression runner copies only the harnesses,

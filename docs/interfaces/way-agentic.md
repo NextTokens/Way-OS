@@ -2,10 +2,9 @@
 
 `services/agentic/` carries W5's remaining action route and automation formats.
 `services/ask/ai.c` and `services/gate/` have small additive changes; the answer
-service, broker, kernel ABI and consent state machine are unchanged. The
-`way-agentic-state` kernel branch starts at
-`dc080d59b0c51e0e78331a1c64f09a4e57ecd172` and has no kernel source
-changes or test code added.
+service, broker, kernel ABI and consent state machine are unchanged. The unit's kernel baseline
+was `dc080d59b0c51e0e78331a1c64f09a4e57ecd172`, now an
+ancestor of `main`; this unit added no kernel source or test code.
 
 The formats and rate-window design originate in WayOS `a581659e`,
 `userland/servers/wayloop/{loop,trigger}.c` and
@@ -236,10 +235,8 @@ mkdir -p local/tmp/way-agentic
 export TMPDIR=$PWD/local/tmp/way-agentic
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-agentic-state
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-agentic-state WL_JOBS=8
-# First checkout only:
-git -C linux worktree add ../.worktrees/way-agentic-state -b way-agentic-state way
 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config" \
     sh tools/build-kernel.sh dev
 sh tests/way-agentic/host.sh

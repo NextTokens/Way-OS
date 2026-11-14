@@ -1,6 +1,6 @@
 # The small-model engine: interface as built
 
-Kernel branch `way-engine`. Code in `drivers/way/engine/`; the user-space interface is
+Kernel branch `main`. Code in `drivers/way/engine/`; the user-space interface is
 `include/uapi/linux/way_engine.h`, the in-kernel one `include/linux/way_engine.h`. This page is
 what the next units code against. Where it and the headers differ, the headers are right.
 
@@ -472,7 +472,7 @@ How far each is the old computation:
 
 ## Completion check, 2026-11-14
 
-Kernel tip `9b2a0ce9d` on `way-engine` includes `git merge way` through `8af8eddab`, including
+Kernel tip `9b2a0ce9d`, now an ancestor of `main`, includes the merge through `8af8eddab`, including
 the Way security module and audit chain. The merge had no conflicts. The current development
 configuration builds with `CONFIG_SECURITY_WAY=y` and both engine modules. The initial merge
 check at `a12f48842` was already up to date; the audit commits arrived during validation and
@@ -483,7 +483,7 @@ From the outer repository root, the checks used:
 ```sh
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-engine
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-engine
 export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-engine.config
 export WL_JOBS=8

@@ -5,7 +5,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 OUT=${WL_PROMPT_OUT:-$WL/local/build/way-prompt}
 PAYLOAD=$TMPDIR/payload
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-w1}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/systemd" "$PAYLOAD/prompt"
 sh "$WL/desktop/prompt/build.sh" >&2
 make -C "$WL/services" BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$SRC" >&2

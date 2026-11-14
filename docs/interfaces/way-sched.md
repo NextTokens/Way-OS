@@ -9,7 +9,7 @@ Leave the kernel default running outside experiments; nothing installs or
 starts this scheduler automatically.
 
 All BPF execution and all scheduler tests take place in QEMU guests. No kernel
-patch is needed. The tested kernel is branch `way`, commit
+patch is needed. The tested kernel is commit
 `ca281681149daf18c1c6fcb689535d629ba855c1` (Linux 7.3.4, including consent), built
 in the unit's own output directory. The product is under `kernel/bpf/sched/`;
 test-only fault injection is under `tests/way-sched/`.

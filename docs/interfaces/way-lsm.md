@@ -1,6 +1,6 @@
 # The `way` security module: interface as built
 
-Kernel branch `way-lsm`. Code in `security/way/`; the user-space interface is
+Kernel branch `main`. Code in `security/way/`; the user-space interface is
 `include/uapi/linux/way.h`, the in-kernel one `include/linux/way.h`. This page is what the next
 units code against. Where it and the headers differ, the headers are right.
 

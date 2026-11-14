@@ -6,7 +6,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export WAY_IMAGE_ROOT=$WL WAY_IMAGE_WORK=$WL/local/tmp/way-image/services-$$
 export TMPDIR=$WAY_IMAGE_WORK
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 mkdir -p "$TMPDIR"
 python3 - <<'PY'

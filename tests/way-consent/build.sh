@@ -3,7 +3,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE=${1:-normal}
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-consent}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 PAYLOAD="$WL/local/tmp/way-consent/payload-$MODE"
 HEADERS="$WL/local/tmp/way-consent/include"
 TMPDIR="$WL/local/tmp/way-consent"

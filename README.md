@@ -13,8 +13,8 @@ and small learned policies inside the kernel. The plan is `docs/PLAN.md`.
   programs loaded on it. The fork is built as an ordinary user and runs only in virtual
   machines. `.claude/hooks/guard.py` refuses the common mistakes.
 - Everything stays inside this folder. `local/` and `linux/` are untracked working areas.
-- The kernel tree in `linux/` is its own git repository: commit kernel work there, on branch
-  `way`.
+- The kernel tree in `linux/` is its own git repository. Its permanent branch is `main`;
+  unit branches under `tmp/` are merged into it and removed.
 
 ## Building and booting
 

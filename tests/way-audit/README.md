@@ -6,7 +6,7 @@ The host only builds files and starts the bounded guest scripts. No host TPM is 
 ```sh
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-audit
+export WL_KERNEL_SRC=$PWD/linux
 export WL_JOBS=8
 export TMPDIR=$PWD/local/tmp/way-audit
 mkdir -p "$TMPDIR"
@@ -55,7 +55,7 @@ covered by these commands.
 ## Static verifier
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-audit sh tests/way-audit/build.sh notpm
+WL_KERNEL_SRC=$PWD/linux sh tests/way-audit/build.sh notpm
 ```
 
 This builds `local/tmp/way-audit/payload-notpm/way-audit-verify` without requiring a TPM

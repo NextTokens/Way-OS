@@ -3,8 +3,7 @@
 # programs, the model files with their golden vectors, and test.sh.
 #
 # Usage: sh tests/way-engine/build.sh [test|measure]
-#   WL_KERNEL_SRC   kernel tree with the engine (default linux/, then
-#                   .worktrees/way-engine)
+#   WL_KERNEL_SRC   kernel tree with the engine (default linux/)
 #   WL_TEST_OUT     where to put the payload
 #                   (default local/tmp/way-engine/payload-<mode>)
 #   WL_HARM_PASSES  passes of the harm measurement (default 3)
@@ -21,11 +20,7 @@ test|measure) ;;
 esac
 
 fail() { echo "build: $*" >&2; exit 1; }
-SRC="${WL_KERNEL_SRC:-}"
-if [ -z "$SRC" ]; then
-    SRC="$WL/linux"
-    [ -f "$SRC/include/uapi/linux/way_engine.h" ] || SRC="$WL/.worktrees/way-engine"
-fi
+SRC="${WL_KERNEL_SRC:-$WL/linux}"
 [ -f "$SRC/include/uapi/linux/way_engine.h" ] ||
     fail "no include/uapi/linux/way_engine.h in $SRC (set WL_KERNEL_SRC)"
 WL_KERNEL_SRC="$SRC"

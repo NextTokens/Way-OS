@@ -8,17 +8,17 @@ static program and boots a virtual machine through `tools/run-vm.sh`.
 
 ## Run
 
-Build the kernel once (replace the source path with `linux/` once the branch is merged):
+Build the kernel from `main` in `linux/`:
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-lsm WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm \
+WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm \
 WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-lsm.config sh tools/build-kernel.sh dev
 ```
 
 then
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-lsm sh tests/way-lsm/run.sh normal
+WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh normal
 ```
 
 It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok <name>` or
@@ -27,17 +27,17 @@ It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok
 The KUnit suite needs its own build, with the test fragment added, in its own directory:
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-lsm WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm-test \
+WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm-test \
 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config $PWD/kernel/configs/way-lsm-test.config" \
     sh tools/build-kernel.sh dev
-WL_KERNEL_SRC=$PWD/.worktrees/way-lsm sh tests/way-lsm/run.sh kunit
+WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh kunit
 ```
 
 A third mode boots the normal image with an `lsm=` list that leaves `way` out and checks that
 the module is then absent (not listed, no `/dev/way`, no principal to read):
 
 ```sh
-WL_KERNEL_SRC=$PWD/.worktrees/way-lsm sh tests/way-lsm/run.sh off
+WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh off
 ```
 
 `run.sh` packs an initramfs named after the mode (`way-lsm`, `way-lsm-test`, `way-lsm-off`),

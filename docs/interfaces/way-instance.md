@@ -178,9 +178,10 @@ kernel built with another module list keeps it: with the Way module in the devel
 configuration the instance runs `landlock,yama,ipe,way,bpf,apparmor`.
 
 To boot the instance with a unit's kernel, build it with both fragments and name its output
-directory:
+directory. For new kernel work, start the temporary branch from `main` first:
 
 ```sh
+git -C linux worktree add ../.worktrees/<unit> -b tmp/<unit> main
 WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> \
 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/<unit>.config $PWD/kernel/configs/instance.config" \
     sh tools/build-kernel.sh dev

@@ -4,7 +4,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-store"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-store}
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-store}
 mkdir -p "$TMPDIR"
 PAYLOAD=$(sh "$WL/tests/way-store/build.sh")

@@ -1,6 +1,6 @@
 # Consent tickets and single-use tokens
 
-Kernel branch `way-consent`, built in with `CONFIG_WAY_CONSENT=y`, depending on Rust and
+Kernel branch `main`, built in with `CONFIG_WAY_CONSENT=y`, depending on Rust and
 `SECURITY_WAY`. The authoritative interface is `include/uapi/linux/way_consent.h`. Logic
 lives in `security/way/consent/`; the same seven pure Rust files are compiled by
 `hosttests/way-consent/`. The device is `/dev/way-consent`, mode 0666. Every ioctl checks the
@@ -274,7 +274,7 @@ mkdir -p local/tmp/way-consent
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export TMPDIR=$PWD/local/tmp/way-consent
-export WL_KERNEL_SRC=$PWD/.worktrees/way-consent WL_JOBS=8
+export WL_KERNEL_SRC=$PWD/linux WL_JOBS=8
 sh hosttests/way-consent/run.sh
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-consent
 export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-consent.config

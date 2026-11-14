@@ -3,8 +3,8 @@
 This additive image variant uses the existing GPT disk, its EFI system partition,
 the distribution's shim and signed GRUB, and a project-signed unified kernel image
 (UKI). Its scripts are in `image/secureboot/`; its outside judges are in
-`tests/way-secureboot/`. It makes no kernel source changes: branch
-`way-secureboot` starts at `dc080d59b`. The new kernel configuration fragment is
+`tests/way-secureboot/`. It makes no kernel source changes; its baseline was
+`dc080d59b`, now an ancestor of `main`. The new kernel configuration fragment is
 `image/secureboot/kernel.config`.
 
 All firmware, signing and TPM operations target private files or virtual devices.
@@ -23,10 +23,8 @@ mkdir -p local/tmp/way-secureboot
 export TMPDIR=$PWD/local/tmp/way-secureboot
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_SRC=$PWD/.worktrees/way-secureboot
+export WL_KERNEL_SRC=$PWD/linux
 export WL_KERNEL_OUT=$PWD/local/build/kernel-way-secureboot
-# Once:
-git -C linux worktree add ../.worktrees/way-secureboot -b way-secureboot way
 sh image/secureboot/prepare.sh
 sh image/secureboot/build-kernel.sh
 sh image/secureboot/build.sh

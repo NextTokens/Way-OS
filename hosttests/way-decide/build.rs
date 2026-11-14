@@ -4,7 +4,7 @@ fn main() {
     let top = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let tree = env::var("WL_KERNEL_SRC")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| top.join(".worktrees/way-decide"));
+        .unwrap_or_else(|_| top.join("linux"));
     let dir = tree.join("drivers/way/decide").canonicalize().unwrap();
     let mut modules = String::new();
     for name in ["logic", "queue"] {

@@ -70,7 +70,7 @@ guest boot. The normal kernel image has no delay.
 The service builds without source downloads. It links the distribution's static OpenSSL,
 zlib, zstd and jitterentropy libraries unpacked in `local/toolroot`; the fetch script includes
 `libjitterentropy3-dev`. RSA-2048 CreatePrimary on each collector start has hardware TPM
-latency cost. Run the test with `WL_KERNEL_SRC` set to the unit worktree and
+latency cost. Run the test with `WL_KERNEL_SRC` set to `linux/` and
 `WL_KERNEL_OUT` set to its guest kernel build.
 
 From the repository root, after exporting `TMPDIR`, `XDG_RUNTIME_DIR` and

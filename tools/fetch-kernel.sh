@@ -3,9 +3,11 @@
 #
 # The source is a pinned release tarball from kernel.org, checked against the
 # published SHA-256 list and against the hash pinned in kernel/base.env. The
-# unpacked tree becomes its own git repository: branch `upstream` holds the
-# release exactly as published, branch `way` holds this project's work.
+# unpacked tree becomes its own git repository: tag `base-v<version>` marks
+# the release exactly as published, and `main` is the only branch.
 # Run: sh tools/fetch-kernel.sh
+# WL_KERNEL_OFFLINE=1 uses the cached tarball and checksum list; WL_KERNEL_TREE
+# and WL_KERNEL_DOWNLOADS can select private paths for a fresh-clone check.
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -14,18 +16,23 @@ WL=$(cd "$(dirname "$0")/.." && pwd)
 VERSION="$WL_KERNEL_VERSION"
 TARBALL="linux-$VERSION.tar.xz"
 SITE="https://cdn.kernel.org/pub/linux/kernel/v${VERSION%%.*}.x"
-DOWNLOADS="$WL/local/downloads"
-TREE="$WL/linux"
+DOWNLOADS="${WL_KERNEL_DOWNLOADS:-$WL/local/downloads}"
+TREE="${WL_KERNEL_TREE:-$WL/linux}"
 
 fail() { echo "fetch-kernel: $*" >&2; exit 1; }
 
 mkdir -p "$DOWNLOADS"
 cd "$DOWNLOADS"
 if [ ! -f "$TARBALL" ]; then
+    [ "${WL_KERNEL_OFFLINE:-0}" != 1 ] || fail "offline tarball missing in $DOWNLOADS"
     curl -fL --retry 3 -o "$TARBALL.part" "$SITE/$TARBALL"
     mv "$TARBALL.part" "$TARBALL"
 fi
-curl -fsSL --retry 3 -o sha256sums.asc "$SITE/sha256sums.asc"
+if [ "${WL_KERNEL_OFFLINE:-0}" = 1 ]; then
+    [ -f sha256sums.asc ] || fail "offline checksum list missing in $DOWNLOADS"
+else
+    curl -fsSL --retry 3 -o sha256sums.asc "$SITE/sha256sums.asc"
+fi
 
 have=$(sha256sum "$TARBALL" | cut -d' ' -f1)
 published=$(awk -v name="$TARBALL" '$2 == name { print $1 }' sha256sums.asc)
@@ -47,12 +54,11 @@ fi
 mkdir -p "$TREE"
 echo "unpacking (this takes a few minutes)"
 tar -xf "$TARBALL" -C "$TREE" --strip-components=1
-git -C "$TREE" init -q -b upstream
+git -C "$TREE" init -q -b main
 git -C "$TREE" add -A
 git -C "$TREE" commit -q -m "Import Linux $VERSION
 
 Unmodified contents of $TARBALL from kernel.org.
 SHA-256: $have"
 git -C "$TREE" tag "base-v$VERSION"
-git -C "$TREE" checkout -q -b way
-echo "linux/ ready: branch way on top of base-v$VERSION"
+echo "$TREE ready: branch main on top of base-v$VERSION"

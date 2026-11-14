@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def needles():
     script_root = Path(__file__).absolute().parents[2]
     kernel_source = Path(os.environ.get('WL_KERNEL_SRC',
-                                        script_root / '.worktrees/way-reprobuild'))
+                                        script_root / 'linux'))
     paths = {str(path) for base in (script_root, kernel_source)
              for path in (base.absolute(), base.resolve())}
     values = [('project path', path) for path in sorted(paths)]

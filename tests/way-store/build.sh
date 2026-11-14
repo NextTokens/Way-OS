@@ -3,7 +3,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-store"
-SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-store}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-store}
 PAYLOAD="$TMPDIR/payload"
 FIXTURES="$TMPDIR/fixtures"

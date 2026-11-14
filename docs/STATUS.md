@@ -18,12 +18,14 @@ Done 2026-11-14: the audit chain is kept across boots (`services/auditlog`, `sh 
 
 Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `sh tests/way-agentic/run.sh`): `ai restart <service>` and the same words in the Ask Bar raise the consent card through an exact-grammar route, questions and hostile input execute nothing; triggers and runbooks react to a failing unit and to a burst of refusals on the audit chain, with authenticated events and rate limits, and SYSTEM or DESTRUCT actions need the card even for root (both gaps of the old project closed). Of the 15 old verbs, 10 have Linux handlers and 5 are refused explicitly with reasons (`fs.write`, `fs.mkdir`, `proc.kill`, `audit.read`, `llm.chat`). Not carried: the old model-driven planner. Since 2026-11-14 rate limits and cool-downs survive daemon restarts and reboots (damaged or missing state fails closed, code -74), sustained memory pressure triggers exactly once per window, and trigger files reload on SIGHUP without loosening the shipped minimums.
 
-## Waiting on the owner
+## Repository state
 
-- **Merge of wave 5.** The kernel work of `way-hook`, `way-sak` and `way-auditquote` is on branch
-  `way-wave5` (merges only, no other change); every suite passed on it from clean builds
-  (`local/tmp/way-wave5/RESULT.md`, not tracked). `way` moves with
-  `git -C linux merge --ff-only way-wave5` on branch `way`; then `kernel/series/` is refreshed.
+- **Wave 5 merged.** Kernel `main` is at `74626cdfd`; `kernel/series/` has 19 patches against
+  `base-v7.3.4` and reproduces that tree. Both repositories keep only `main`; temporary unit
+  branches and worktrees are removed after merge. The wave 5 result is in
+  `local/tmp/way-wave5/RESULT.md` (not tracked).
+
+## Waiting on the owner
 
 - **Red-team review of the governance core.** The plan's batch review after W1. Codex refused it
   (its safety filter flagged it). Options: run it on Claude now, or after the Fable limit resets.

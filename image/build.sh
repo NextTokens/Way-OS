@@ -4,11 +4,11 @@
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-image
+export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
-OUT=$WL/local/build/way-image
+OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 PAYLOAD=$TMPDIR/builder
 mkdir -p "$TMPDIR" "$OUT"
 exec 8>"$TMPDIR/build.lock"

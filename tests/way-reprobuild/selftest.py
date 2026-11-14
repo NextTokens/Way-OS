@@ -16,6 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-reprobuild')).resolve()
+DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
 
 
 def scanner_test(work):
@@ -91,7 +92,7 @@ def fixture_disk(partition, work, name):
 def change_boot_name(partition, old, new):
     assert len(old) == len(new)
     block = int(subprocess.check_output(
-        ['debugfs', '-R', 'bmap /boot 0', str(partition)],
+        [str(DEBUGFS), '-R', 'bmap /boot 0', str(partition)],
         stderr=subprocess.DEVNULL, text=True).strip())
     with partition.open('r+b') as stream:
         stream.seek(1024 + 24)
@@ -105,7 +106,7 @@ def change_boot_name(partition, old, new):
 
 def zero_boot_inode(partition, name):
     block = int(subprocess.check_output(
-        ['debugfs', '-R', 'bmap /boot 0', str(partition)],
+        [str(DEBUGFS), '-R', 'bmap /boot 0', str(partition)],
         stderr=subprocess.DEVNULL, text=True).strip())
     with partition.open('r+b') as stream:
         stream.seek(1024 + 24)
@@ -136,7 +137,7 @@ def crafted_image_test(check, work, initramfs):
             stream.truncate(64 * 1024 * 1024)
         subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
                         '-d', str(stage), str(partition)], check=True)
-        subprocess.run(['debugfs', '-w', '-R',
+        subprocess.run([str(DEBUGFS), '-w', '-R',
                         f'write {initramfs} /boot/{old}', str(partition)],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         change_boot_name(partition, old, new)
@@ -155,7 +156,7 @@ def crafted_image_test(check, work, initramfs):
         stream.truncate(64 * 1024 * 1024)
     subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
                     '-d', str(stage), str(partition)], check=True)
-    subprocess.run(['debugfs', '-w', '-R',
+    subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/initrd.img-good', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     zero_boot_inode(partition, 'initrd.img-good')
@@ -172,13 +173,13 @@ def crafted_image_test(check, work, initramfs):
         stream.truncate(64 * 1024 * 1024)
     subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
                     '-d', str(stage), str(partition)], check=True)
-    subprocess.run(['debugfs', '-w', '-R',
+    subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/oversized', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    listing = subprocess.check_output(['debugfs', '-R', 'stat /boot/oversized', str(partition)],
+    listing = subprocess.check_output([str(DEBUGFS), '-R', 'stat /boot/oversized', str(partition)],
                                       stderr=subprocess.DEVNULL, text=True)
     huge_inode = int(listing.splitlines()[0].split()[1])
-    subprocess.run(['debugfs', '-w', '-R',
+    subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'sif <{huge_inode}> size {512 * 1024 * 1024}', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     reader = check.Ext4Reader(partition, check.ExpansionBudget(work))
@@ -192,9 +193,18 @@ def crafted_image_test(check, work, initramfs):
     else:
         raise AssertionError('oversized inode was copied')
     assert not target.exists()
+    existing = work / 'existing-extraction'
+    existing.write_text('keep\n')
+    try:
+        check.dump_inode(reader, huge_inode, existing, huge_size)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('oversized ext4 inode was accepted')
+    assert existing.read_text() == 'keep\n'
     forged = f'a/0/\n/{huge_inode}/100644/0/0/initrd.img-z'
     old = 'x' * len(forged)
-    subprocess.run(['debugfs', '-w', '-R',
+    subprocess.run([str(DEBUGFS), '-w', '-R',
                     f'write {initramfs} /boot/{old}', str(partition)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     change_boot_name(partition, old, forged)
@@ -208,7 +218,202 @@ def crafted_image_test(check, work, initramfs):
     assert sentinel.read_text() == 'unchanged\n'
     assert not target.exists()
     assert not list(work.glob('expanded-*')), 'forged extraction left temporary files'
+    # A plain initrd name on the huge inode must fail before debugfs writes.
+    partition = work / 'attack-huge-name.ext4'
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(DEBUGFS), '-w', '-R',
+                    f'write {initramfs} /boot/initrd.img-huge', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    listing = subprocess.check_output([str(DEBUGFS), '-R', 'stat /boot/initrd.img-huge',
+                                       str(partition)], stderr=subprocess.DEVNULL, text=True)
+    huge_inode = int(listing.splitlines()[0].split()[1])
+    subprocess.run([str(DEBUGFS), '-w', '-R',
+                    f'sif <{huge_inode}> size {512 * 1024 * 1024}', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        list(check.compressed_image_files(fixture_disk(partition, work, 'attack-huge-name'), work))
+    except RuntimeError as error:
+        assert 'size limit' in str(error), str(error)
+    else:
+        raise AssertionError('huge initrd.img-* inode was accepted')
+    # A name containing only a newline cannot forge a debugfs listing row.
+    partition = work / 'attack-newline-only.ext4'
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    subprocess.run([str(DEBUGFS), '-w', '-R',
+                    f'write {initramfs} /boot/x', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    change_boot_name(partition, 'x', '\n')
+    try:
+        list(check.compressed_image_files(fixture_disk(partition, work, 'attack-newline-only'), work))
+    except RuntimeError as error:
+        assert 'invalid or duplicate ext4 entry name' in str(error), str(error)
+    else:
+        raise AssertionError('newline-only ext4 name was accepted')
     print('way-reprobuild: crafted ext4 traversal, symlink and newline self-test PASS')
+
+
+def crafted_fat_test(check, work):
+    """Exercise FAT names, chain lengths and a bomb in a UKI section."""
+    mtools = ROOT / 'local/toolroot/usr/bin'
+    def volume(label):
+        partition = work / f'{label}.fat'
+        with partition.open('wb') as stream:
+            stream.truncate(64 * 1024 * 1024)
+        subprocess.run(['mkfs.vfat', '-F', '32', str(partition)], check=True,
+                       stdout=subprocess.DEVNULL)
+        return partition
+
+    zstd = ROOT / 'local/toolroot/usr/bin/zstd'
+    archive = cpio_entry('bomb', b'Z' * (1024 * 1024)) + cpio_entry('TRAILER!!!', b'')
+    compressed = subprocess.check_output([str(zstd), '-q', '-c'], input=archive)
+    sections = ((b'.osrel', b'ID=way\n'), (b'.cmdline', b'UKI_SECTION_NEEDLE'),
+                (b'.linux', b'kernel'), (b'.initrd', compressed + b'\0' * 165))
+    pe = bytearray(512)
+    pe[:2] = b'MZ'
+    struct.pack_into('<I', pe, 60, 128)
+    pe[128:132] = b'PE\0\0'
+    struct.pack_into('<H', pe, 134, len(sections))
+    struct.pack_into('<H', pe, 148, 0)
+    for index, (name, data) in enumerate(sections):
+        start = len(pe)
+        pe += data
+        header = 152 + index * 40
+        pe[header:header + len(name)] = name
+        struct.pack_into('<I', pe, header + 8,
+                         len(compressed) if name == b'.initrd' else len(data))
+        struct.pack_into('<II', pe, header + 16, len(data), start)
+    uki = work / 'fixture.efi'
+    uki.write_bytes(pe)
+    partition = volume('uki')
+    subprocess.run([str(mtools / 'mmd'), '-i', str(partition), '::/EFI', '::/EFI/Linux'],
+                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(uki),
+                    '::/EFI/Linux/WAY.EFI'], check=True, stdout=subprocess.DEVNULL)
+    image = fixture_disk(partition, work, 'fat-uki')
+    seen = []
+    patterns = [('hidden', b'UKI_SECTION_NEEDLE', 'utf-8')]
+    failures = []
+    for path, kind, label, extracted_work in check.compressed_image_files(image, work):
+        seen.append(kind)
+        if kind == 'initrd':
+            budget = check.ExpansionBudget(work, object_limit=64 * 1024)
+            try:
+                check.scan_expanded(path, label, patterns, extracted_work, failures, budget,
+                                    archive=True)
+            except RuntimeError as error:
+                assert 'size limit' in str(error), str(error)
+            else:
+                raise AssertionError('UKI initrd bomb was accepted')
+        else:
+            assert check.hits(check.file_chunks(path), patterns) or kind != 'raw' or '.cmdline' not in label
+    assert seen.count('vfat') == 1 and seen.count('raw') == 3 and seen.count('initrd') == 1
+
+    partition = volume('traversal')
+    source = work / 'small'
+    source.write_bytes(b'x')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                    '::/TRAVEL.TXT'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    root_offset = reader.data_start + (reader.root - 2) * reader.cluster_size
+    with partition.open('r+b') as stream:
+        stream.seek(root_offset)
+        data = stream.read(reader.cluster_size)
+        assert b'TRAVEL  TXT' in data
+        stream.seek(root_offset)
+        stream.write(data.replace(b'TRAVEL  TXT', b'../BAD  TXT', 1))
+    try:
+        list(check.VfatReader(partition, check.ExpansionBudget(work)).files())
+    except RuntimeError as error:
+        assert 'invalid or duplicate FAT entry name' in str(error), str(error)
+    else:
+        raise AssertionError('traversal FAT name was accepted')
+
+    partition = volume('long-chain')
+    subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(source),
+                    '::/SMALL.TXT'], check=True, stdout=subprocess.DEVNULL)
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    first, size, _ = next(reader.files())
+    free = next(number for number in range(2, reader.clusters + 2)
+                if struct.unpack_from('<I', reader.fat, number * 4)[0] == 0)
+    with partition.open('r+b') as stream:
+        reserved = struct.unpack_from('<H', stream.read(512), 14)[0]
+        stream.seek(reserved * 512 + first * 4)
+        stream.write(struct.pack('<I', free))
+        stream.seek(reserved * 512 + free * 4)
+        stream.write(struct.pack('<I', 0x0fffffff))
+    reader = check.VfatReader(partition, check.ExpansionBudget(work))
+    target = work / 'fat-extraction'
+    try:
+        reader.copy_file(first, size, target)
+    except RuntimeError as error:
+        assert 'chain exceeds file size' in str(error), str(error)
+    else:
+        raise AssertionError('oversized FAT cluster chain was accepted')
+    assert not target.exists()
+    print('way-reprobuild: crafted FAT traversal, chain and UKI initrd bomb self-test PASS')
+
+
+def ext4_limits_test(check, work, initramfs):
+    partition = work / 'ext4-limits.ext4'
+    stage = work / 'ext4-limits-stage'
+    (stage / 'boot').mkdir(parents=True)
+    shutil.copy2(initramfs, stage / 'boot/initrd.img-small')
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(stage), str(partition)], check=True)
+    budget = check.ExpansionBudget(work)
+    reader = check.Ext4Reader(partition, budget)
+    boot = check.directory_inode(reader, ['boot'])
+    inode, _, _, size = next(entry for entry in check.directory_entries(reader, boot)
+                             if entry[2] == 'initrd.img-small')
+    existing = work / 'existing-file'
+    existing.write_text('keep\n')
+    try:
+        check.dump_inode(reader, inode, existing, size)
+    except FileExistsError:
+        pass
+    else:
+        raise AssertionError('existing extraction target was overwritten')
+    assert existing.read_text() == 'keep\n'
+    for flag in (0x10000000, 0x800, 0x40000000):
+        subprocess.run([str(DEBUGFS), '-w', '-R', f'sif /boot flags {flag}', str(partition)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        reader = check.Ext4Reader(partition, budget)
+        try:
+            check.directory_entries(reader, boot)
+        except RuntimeError as error:
+            assert 'unsupported ext4 directory flags' in str(error), str(error)
+        else:
+            raise AssertionError(f'ext4 directory flag {flag:x} was accepted')
+    subprocess.run([str(DEBUGFS), '-w', '-R', 'sif /boot flags 0', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    for field, value, message in (('deadline', 0, 'deadline'),
+                                  ('entries', check.MAX_ENTRIES, 'too many ext4 entries'),
+                                  ('metadata', check.MAX_METADATA, 'metadata budget')):
+        reader = check.Ext4Reader(partition, budget)
+        setattr(reader, field, value)
+        try:
+            check.directory_entries(reader, 2)
+        except RuntimeError as error:
+            assert message in str(error), str(error)
+        else:
+            raise AssertionError(f'ext4 {field} bound was not enforced')
+    with partition.open('r+b') as stream:
+        stream.seek(1024 + 96)
+        incompat = struct.unpack('<I', stream.read(4))[0]
+        stream.seek(1024 + 96)
+        stream.write(struct.pack('<I', incompat | 4))
+    try:
+        check.Ext4Reader(partition, budget)
+    except RuntimeError as error:
+        assert 'needs recovery' in str(error), str(error)
+    else:
+        raise AssertionError('ext4 needs-recovery superblock was accepted')
+    print('way-reprobuild: ext4 flags, recovery and existing target self-test PASS')
 
 
 def compressed_test(check, work):
@@ -441,6 +646,8 @@ def main():
         work = Path(name)
         check = scanner_test(work)
         compressed_test(check, work)
+        crafted_fat_test(check, work)
+        ext4_limits_test(check, work, work / 'initrd.img-fixture')
         kernel_fallback_test(work)
 
 

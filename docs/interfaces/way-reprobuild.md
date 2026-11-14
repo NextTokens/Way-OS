@@ -56,9 +56,13 @@ initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing the
 three guest files. Crafted ext4 fixtures include a traversal name, a
 symlink/regular-file collision and a newline name that forges a text listing
-row pointing to a huge sparse inode. All are rejected without an oversized
-host write. Compressed bombs prove the expansion limits stop writes and clean
-up after failure.
+row pointing to a huge sparse inode. A newline-only name and a real
+`initrd.img-*` entry pointing to a huge sparse inode are rejected too. The
+self-test checks unsafe directory flags, a needs-recovery superblock, metadata
+limits and preservation of an existing extraction target. A private FAT32
+fixture checks traversal names, an oversized cluster chain and an expansion
+bomb inside a UKI initrd. Compressed bombs stop writes and clean up after
+failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -73,18 +77,31 @@ identity. A hit fails with the artifact category and pattern
 label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 
-The second pass reads a checked GPT through NBD and copies ext4 partitions into
-private sparse files. It reads length-delimited directory entries by inode,
-checks each entry against its inode's type and size, then streams only selected
-regular files with `debugfs cat` to checker-chosen numeric filenames. Guest
-names are report data only; symlinks are never created on the host. Invalid,
-duplicate or control-character guest names fail the check. It scans the decompressed initrds,
+The second pass reads a checked GPT through NBD and copies ext4 and FAT32
+partitions into private sparse files. For ext4 it reads length-delimited
+directory entries by inode, checks each entry against its inode's type and
+size, then streams only selected regular files with the tool root's `debugfs`
+to checker-chosen numeric filenames. Directory traversal has a 100,000-entry
+cap, a 32 MiB metadata budget and a 180-second deadline. Inline-data,
+encrypted and casefold directories, and filesystems needing recovery, fail
+closed. The file's inode size limits its extraction stream. Guest names are
+report data only; symlinks are never created on the host. Invalid, duplicate
+or control-character guest names fail the check. It scans the decompressed initrds,
 including an uncompressed early cpio followed by a compressed archive, any
 compressed modules inside them, and installed `.ko.gz`, `.ko.xz`, `.ko.zst`
 and `.ko.lz4` files. `journalctl --output=export` expands compressed journal
 fields using the tool root's journal binary and shared library. The gzip, xz,
 zstd and lz4 tools also come from the local tool root. The checker expands
 `IKCONFIG` from `vmlinux` and scans the embedded configuration.
+
+The EFI FAT32 partition is traversed by numeric cluster chains. Each file is
+copied to a checker-chosen name using its directory-entry size, with the same
+object and run budgets; extra clusters, loops, duplicate or unsafe names fail.
+All FAT files are scanned. For EFI executables, a bounded PE parser finds the
+UKI's `.linux`, `.initrd`, `.cmdline` and `.osrel` sections. It uses PE
+`VirtualSize` to exclude alignment padding, scans each section, then expands
+and scans the UKI initrd and its compressed modules. An EFI partition with an
+unsupported filesystem fails instead of being skipped.
 
 Each selected guest file and compressed input is limited to 256 MiB. Extracted
 and expanded output share a 2 GiB per-check budget, with a 256 MiB per-object
@@ -96,10 +113,6 @@ partition's full size; the partition-size and 85% disk-use guards cover that
 case. All private copies are removed on success and failure. Unset `TMPDIR`
 defaults to `local/tmp/way-reprobuild`; a value resolving outside `local/tmp/`
 is an error.
-
-This ext4 pass does not inspect the contents of vfat partitions. In particular,
-a Secure Boot UKI and its embedded initrd on the EFI partition still need a
-separate check before that variant can use this as a complete publishing gate.
 
 For another variant, set `WL_KERNEL_OUT`, `WL_IMAGE_SCRATCH` and `WL_IMAGE_OUT`
 to that variant's build locations before invoking `run.sh`; set
@@ -133,3 +146,14 @@ read as an image-reproducibility claim.
 The fresh image passed `sh tests/way-reprobuild/run.sh`: two kernel images,
 17 modules, 70 staged ELFs and 6,905 expanded guest files were checked. The
 installed-image enabled, returning and disabled walk also passed in 79.5 s.
+
+## Expanded EFI scan, 2026-11-14
+
+The wave 6 standard image passed the complete path check with 17 modules,
+70 staged ELFs and 6,913 expanded files, including eight FAT files. The wave 6
+Secure Boot image passed with 16 modules, 70 staged ELFs and 6,919 expanded
+files, including nine FAT files, all four UKI sections and the UKI initrd's
+expanded archive. The checks used the saved wave 5 kernel outputs; the wave 6
+Secure Boot kernel output had already been removed. Both images and their
+staging trees were the current wave 6 artifacts. The checker still reports
+path hygiene, not bit-for-bit disk reproducibility.

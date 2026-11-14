@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,9 +28,13 @@ MAX_PARTITION_WRITTEN = 8 * 1024 ** 3
 MAX_ARTIFACT_FILE = 256 * 1024 ** 2
 MAX_DIRECTORY_OUTPUT = 2 * 1024 ** 2
 MAX_INODE_STAT_OUTPUT = 1024 ** 2
+MAX_METADATA = 32 * 1024 ** 2
+MAX_ENTRIES = 100000
+SCAN_SECONDS = 180
 MAX_EXPANDED_OBJECT = 256 * 1024 ** 2
 MAX_EXPANDED_RUN = 2 * 1024 ** 3
 ZERO_BLOCK = b'\0' * (64 * 1024)
+EFI_PARTITION = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b').bytes_le
 
 
 def scratch_dir():
@@ -211,10 +216,11 @@ class ExpansionBudget:
         self.run_limit = run_limit
         self.used = 0
 
-    def copy(self, source, target, object_limit=None):
+    def copy(self, source, target, object_limit=None, deadline=None):
         object_size = 0
         limit = self.object_limit if object_limit is None else min(self.object_limit, object_limit)
-        deadline = time.monotonic() + 120
+        deadline = min(time.monotonic() + 120,
+                       float('inf') if deadline is None else deadline)
         with selectors.DefaultSelector() as selector:
             selector.register(source, selectors.EVENT_READ)
             while True:
@@ -410,8 +416,8 @@ def gpt_partitions(image, scratch, disk_size):
         first, last = struct.unpack_from('<QQ', entry, 32)
         if last < first or (last + 1) * 512 > disk_size:
             raise RuntimeError('GPT partition lies outside image')
-        partitions.append((index, first * 512, (last - first + 1) * 512))
-    spans = sorted((start, start + size) for _, start, size in partitions)
+        partitions.append((index, first * 512, (last - first + 1) * 512, entry[:16]))
+    spans = sorted((start, start + size) for _, start, size, _ in partitions)
     if any(left[1] > right[0] for left, right in zip(spans, spans[1:])):
         raise RuntimeError('GPT partitions overlap')
     return partitions
@@ -453,10 +459,14 @@ DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR,
 
 
 def debugfs_stream(reader, command, target, limit):
-    process = subprocess.Popen(['debugfs', '-R', command, str(reader.partition)],
+    tool = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    if not tool.is_file():
+        raise RuntimeError('missing debugfs in tool root; unpack e2fsprogs there')
+    process = subprocess.Popen([str(tool), '-R', command, str(reader.partition)],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        amount = reader.budget.copy(process.stdout, target, object_limit=limit)
+        amount = reader.budget.copy(process.stdout, target, object_limit=limit,
+                                    deadline=reader.deadline)
         if process.wait(timeout=30):
             raise RuntimeError(f'debugfs failed for {command}')
         return amount
@@ -471,20 +481,27 @@ class Ext4Reader:
         self.partition = partition
         self.budget = budget
         self.inodes = {}
+        self.metadata = 0
+        self.entries = 0
+        self.deadline = time.monotonic() + SCAN_SECONDS
         with partition.open('rb') as stream:
-            stream.seek(1024 + 24)
-            data = stream.read(4)
-        if len(data) != 4:
+            stream.seek(1024)
+            data = stream.read(104)
+        if len(data) != 104:
             raise RuntimeError('truncated ext4 superblock')
-        block_shift = struct.unpack('<I', data)[0]
+        if struct.unpack_from('<I', data, 96)[0] & 0x4:
+            raise RuntimeError('ext4 superblock needs recovery')
+        block_shift = struct.unpack_from('<I', data, 24)[0]
         if block_shift > 6:
             raise RuntimeError('invalid ext4 block size')
         self.block_size = 1024 << block_shift
 
     def inode_stat(self, inode):
+        self.check_limits()
         if inode not in self.inodes:
             output = io.BytesIO()
             debugfs_stream(self, f'stat <{inode}>', output, MAX_INODE_STAT_OUTPUT)
+            self.charge(len(output.getbuffer()))
             lines = output.getvalue().decode('ascii', 'replace').splitlines()
             if len(lines) < 3:
                 raise RuntimeError(f'cannot stat ext4 inode {inode}')
@@ -495,40 +512,58 @@ class Ext4Reader:
             mode = TYPE_MODES.get(header[2].strip().lower())
             if mode is None:
                 raise RuntimeError(f'unknown ext4 inode type {inode}')
-            self.inodes[inode] = (mode, int(size[1]))
+            flags = int(header[0].split('Flags: 0x', 1)[1], 16)
+            self.inodes[inode] = (mode, int(size[1]), flags)
         return self.inodes[inode]
+
+    def check_limits(self):
+        if time.monotonic() > self.deadline:
+            raise RuntimeError('ext4 metadata deadline exceeded')
+
+    def charge(self, amount):
+        self.metadata += amount
+        if self.metadata > MAX_METADATA:
+            raise RuntimeError('ext4 metadata budget exceeded')
 
 
 def directory_entries(reader, inode):
     """Parse length-delimited ext4 dirents; no guest name is a command or path."""
-    mode, size = reader.inode_stat(inode)
+    mode, size, flags = reader.inode_stat(inode)
     if not stat.S_ISDIR(mode) or not size or size > MAX_DIRECTORY_OUTPUT:
         raise RuntimeError(f'invalid ext4 directory inode {inode}')
+    if flags & (0x10000000 | 0x800 | 0x40000000):
+        raise RuntimeError(f'unsupported ext4 directory flags in inode {inode}')
     output = io.BytesIO()
     if debugfs_stream(reader, f'cat <{inode}>', output, size) != size:
         raise RuntimeError(f'truncated ext4 directory inode {inode}')
     data = output.getvalue()
+    reader.charge(len(data))
     entries = []
     names = set()
     offset = 0
     while offset < size:
+        reader.check_limits()
         if size - offset < 8:
             raise RuntimeError(f'truncated ext4 directory entry in inode {inode}')
         number, record_size, name_size, file_type = struct.unpack_from('<IHBB', data, offset)
-        if record_size == 0 and reader.block_size == 65536:
-            record_size = 65536
+        if reader.block_size == 65536:
+            record_size = (65536 if record_size == 65535 else
+                           (record_size & 0xfffc) | ((record_size & 3) << 16))
         if (record_size < 8 or record_size % 4 or name_size > 255 or
                 name_size > record_size - 8 or offset + record_size > size or
                 offset % reader.block_size + record_size > reader.block_size):
             raise RuntimeError(f'malformed ext4 directory entry in inode {inode}')
         if number:
+            reader.entries += 1
+            if reader.entries > MAX_ENTRIES:
+                raise RuntimeError('too many ext4 entries')
             raw_name = data[offset + 8:offset + 8 + name_size]
             if (not raw_name or b'/' in raw_name or b'\0' in raw_name or
                     any(byte < 32 or byte == 127 for byte in raw_name) or
                     raw_name in names):
                 raise RuntimeError(f'invalid or duplicate ext4 entry name in inode {inode}')
             names.add(raw_name)
-            mode, file_size = reader.inode_stat(number)
+            mode, file_size, _ = reader.inode_stat(number)
             if DIRENT_TYPES.get(file_type) != mode:
                 raise RuntimeError(f'ext4 entry type disagrees with inode {number}')
             entries.append((number, mode, raw_name.decode('utf-8', 'surrogateescape'), file_size))
@@ -552,9 +587,11 @@ def directory_inode(reader, components):
 
 def artifact_entries(reader, root, kind):
     stack = [(directory_inode(reader, [part for part in root.split('/') if part]), ())]
+    queued = {stack[0][0]}
     visited = set()
     while stack:
         inode, names = stack.pop()
+        reader.check_limits()
         if inode in visited:
             continue
         visited.add(inode)
@@ -565,7 +602,9 @@ def artifact_entries(reader, root, kind):
                 continue
             next_names = names + (name,)
             if stat.S_ISDIR(mode):
-                stack.append((number, next_names))
+                if number not in visited and number not in queued:
+                    stack.append((number, next_names))
+                    queued.add(number)
             elif stat.S_ISREG(mode) and (
                 (kind == 'initrd' and name.startswith('initrd.img-')) or
                 (kind == 'module' and name.endswith(MODULE_SUFFIXES)) or
@@ -578,17 +617,263 @@ def artifact_entries(reader, root, kind):
 
 
 def dump_inode(reader, inode, destination, expected_size):
-    mode, size = reader.inode_stat(inode)
+    mode, size, _ = reader.inode_stat(inode)
     if not stat.S_ISREG(mode) or size != expected_size or size > MAX_ARTIFACT_FILE:
         raise RuntimeError(f'invalid or oversized ext4 file inode {inode}')
+    created = False
     try:
         with destination.open('xb') as target:
-            amount = debugfs_stream(reader, f'cat <{inode}>', target, MAX_ARTIFACT_FILE)
+            created = True
+            amount = debugfs_stream(reader, f'cat <{inode}>', target, size)
         if amount != size:
             raise RuntimeError(f'truncated ext4 file inode {inode}')
     except BaseException:
-        destination.unlink(missing_ok=True)
+        if created:
+            destination.unlink(missing_ok=True)
         raise
+
+
+class VfatReader:
+    """Read FAT32 by numeric clusters, never by a guest-supplied host path."""
+
+    def __init__(self, partition, budget):
+        self.partition = partition
+        self.budget = budget
+        self.deadline = time.monotonic() + SCAN_SECONDS
+        self.entries = 0
+        self.metadata = 0
+        with partition.open('rb') as stream:
+            boot = stream.read(512)
+        if len(boot) != 512 or boot[510:512] != b'\x55\xaa':
+            raise RuntimeError('invalid FAT boot sector')
+        sector = struct.unpack_from('<H', boot, 11)[0]
+        per_cluster = boot[13]
+        reserved = struct.unpack_from('<H', boot, 14)[0]
+        fats = boot[16]
+        total = struct.unpack_from('<I', boot, 32)[0]
+        fat_sectors = struct.unpack_from('<I', boot, 36)[0]
+        self.root = struct.unpack_from('<I', boot, 44)[0]
+        if (sector not in (512, 1024, 2048, 4096) or not per_cluster or
+                per_cluster & (per_cluster - 1) or per_cluster > 128 or
+                not reserved or not 1 <= fats <= 2 or not fat_sectors or
+                not total or total * sector > partition.stat().st_size):
+            raise RuntimeError('invalid FAT32 geometry')
+        self.cluster_size = sector * per_cluster
+        self.data_start = (reserved + fats * fat_sectors) * sector
+        self.clusters = (total * sector - self.data_start) // self.cluster_size
+        fat_size = fat_sectors * sector
+        if (self.data_start >= total * sector or self.clusters < 65525 or
+                fat_size > 16 * 1024 ** 2 or (self.clusters + 2) * 4 > fat_size):
+            raise RuntimeError('invalid FAT32 allocation table')
+        with partition.open('rb') as stream:
+            stream.seek(reserved * sector)
+            self.fat = stream.read(fat_size)
+        if len(self.fat) != fat_size:
+            raise RuntimeError('truncated FAT32 allocation table')
+        self.charge(fat_size)
+
+    def charge(self, amount):
+        self.metadata += amount
+        if self.metadata > MAX_METADATA:
+            raise RuntimeError('FAT metadata budget exceeded')
+        if self.budget.used + amount > self.budget.run_limit:
+            raise RuntimeError('FAT metadata exceeds run size limit')
+        self.budget.used += amount
+
+    def check_limits(self):
+        if time.monotonic() > self.deadline:
+            raise RuntimeError('FAT scan deadline exceeded')
+
+    def chain(self, first, max_clusters):
+        if not 2 <= first < self.clusters + 2:
+            raise RuntimeError('invalid FAT cluster')
+        seen = set()
+        current = first
+        while True:
+            self.check_limits()
+            if current in seen or len(seen) >= max_clusters:
+                raise RuntimeError('FAT cluster chain exceeds limit or loops')
+            seen.add(current)
+            yield current
+            following = struct.unpack_from('<I', self.fat, current * 4)[0] & 0x0fffffff
+            if following >= 0x0ffffff8:
+                break
+            if not 2 <= following < self.clusters + 2:
+                raise RuntimeError('invalid FAT cluster chain')
+            current = following
+
+    def cluster(self, stream, number):
+        stream.seek(self.data_start + (number - 2) * self.cluster_size)
+        data = stream.read(self.cluster_size)
+        if len(data) != self.cluster_size:
+            raise RuntimeError('truncated FAT cluster')
+        return data
+
+    def directory(self, first):
+        long_parts = []
+        names = set()
+        with self.partition.open('rb') as stream:
+            for number in self.chain(first, MAX_METADATA // self.cluster_size + 1):
+                data = self.cluster(stream, number)
+                self.charge(len(data))
+                for offset in range(0, len(data), 32):
+                    entry = data[offset:offset + 32]
+                    if entry[0] == 0:
+                        return
+                    if entry[0] == 0xe5:
+                        long_parts = []
+                        continue
+                    if entry[11] == 0x0f:
+                        long_parts.append(entry)
+                        if len(long_parts) > 20:
+                            raise RuntimeError('FAT long name exceeds limit')
+                        continue
+                    if entry[11] & 0x08:
+                        long_parts = []
+                        continue
+                    short = entry[:11]
+                    if long_parts:
+                        sequence = [part[0] & 0x1f for part in long_parts]
+                        checksum = 0
+                        for byte in short:
+                            checksum = ((checksum & 1) << 7) + (checksum >> 1) + byte
+                            checksum &= 255
+                        if (sequence != list(range(len(sequence), 0, -1)) or
+                                not long_parts[0][0] & 0x40 or
+                                any(part[13] != checksum for part in long_parts)):
+                            raise RuntimeError('invalid FAT long name')
+                        encoded = b''.join(part[1:11] + part[14:26] + part[28:32]
+                                           for part in reversed(long_parts))
+                        try:
+                            name = encoded.decode('utf-16le').split('\0', 1)[0]
+                        except UnicodeError as error:
+                            raise RuntimeError('invalid FAT long name') from error
+                    else:
+                        base = short[:8].decode('ascii', 'replace').rstrip()
+                        ext = short[8:].decode('ascii', 'replace').rstrip()
+                        name = base + ('.' + ext if ext else '')
+                    long_parts = []
+                    if name in ('.', '..'):
+                        continue
+                    if (not name or name.casefold() in names or name in ('.', '..') or
+                            any(ord(char) < 32 or ord(char) == 127 or char in '/\\' for char in name)):
+                        raise RuntimeError('invalid or duplicate FAT entry name')
+                    names.add(name.casefold())
+                    self.entries += 1
+                    if self.entries > MAX_ENTRIES:
+                        raise RuntimeError('too many FAT entries')
+                    cluster = (struct.unpack_from('<H', entry, 20)[0] << 16 |
+                               struct.unpack_from('<H', entry, 26)[0])
+                    size = struct.unpack_from('<I', entry, 28)[0]
+                    is_dir = bool(entry[11] & 0x10)
+                    if is_dir and (not cluster or size):
+                        raise RuntimeError('invalid FAT directory entry')
+                    if not is_dir and size and not cluster:
+                        raise RuntimeError('invalid FAT file entry')
+                    yield cluster, size, is_dir, name
+
+    def files(self):
+        stack = [(self.root, ())]
+        visited = set()
+        while stack:
+            cluster, parents = stack.pop()
+            if cluster in visited:
+                continue
+            visited.add(cluster)
+            if len(visited) > 20000:
+                raise RuntimeError('too many FAT directories')
+            for first, size, is_dir, name in self.directory(cluster):
+                names = parents + (name,)
+                if is_dir:
+                    if first not in visited:
+                        stack.append((first, names))
+                else:
+                    yield first, size, names
+
+    def copy_file(self, first, size, destination):
+        if size > min(MAX_ARTIFACT_FILE, self.budget.object_limit):
+            raise RuntimeError('FAT file exceeds size limit')
+        expected = (size + self.cluster_size - 1) // self.cluster_size
+        created = False
+        try:
+            with destination.open('xb') as target, self.partition.open('rb') as source:
+                created = True
+                if not size:
+                    if first:
+                        raise RuntimeError('empty FAT file has a cluster chain')
+                    return
+                count = 0
+                for number in self.chain(first, expected + 1):
+                    count += 1
+                    if count > expected:
+                        raise RuntimeError('FAT file chain exceeds file size')
+                    block = self.cluster(source, number)[:min(self.cluster_size, size - target.tell())]
+                    if self.budget.used + len(block) > self.budget.run_limit:
+                        raise RuntimeError('FAT extraction exceeds run size limit')
+                    check_disk_space(self.budget.scratch)
+                    target.write(block)
+                    self.budget.used += len(block)
+                if count != expected:
+                    raise RuntimeError('FAT file chain is shorter than file size')
+        except BaseException:
+            if created:
+                destination.unlink(missing_ok=True)
+            raise
+
+
+def pe_sections(path):
+    """Return bounded on-disk PE sections; section names never become paths."""
+    with path.open('rb') as stream:
+        head = stream.read(min(path.stat().st_size, 1024 * 1024))
+    if len(head) < 64 or head[:2] != b'MZ':
+        return {}
+    pe = struct.unpack_from('<I', head, 60)[0]
+    if pe + 24 > len(head) or head[pe:pe + 4] != b'PE\0\0':
+        raise RuntimeError('invalid PE header in EFI file')
+    count = struct.unpack_from('<H', head, pe + 6)[0]
+    optional = struct.unpack_from('<H', head, pe + 20)[0]
+    first = pe + 24 + optional
+    if not 1 <= count <= 96 or first + count * 40 > len(head):
+        raise RuntimeError('invalid PE section table')
+    sections = {}
+    spans = []
+    for index in range(count):
+        offset = first + index * 40
+        name = head[offset:offset + 8].rstrip(b'\0')
+        virtual_size = struct.unpack_from('<I', head, offset + 8)[0]
+        size, start = struct.unpack_from('<II', head, offset + 16)
+        if size > MAX_ARTIFACT_FILE or start + size > path.stat().st_size:
+            raise RuntimeError('PE section exceeds EFI file')
+        if size:
+            spans.append((start, start + size))
+        if name in (b'.linux', b'.initrd', b'.cmdline', b'.osrel'):
+            if name in sections:
+                raise RuntimeError('duplicate UKI section')
+            if not virtual_size or virtual_size > size:
+                raise RuntimeError('invalid UKI section size')
+            sections[name] = (start, virtual_size)
+    spans.sort()
+    if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        raise RuntimeError('overlapping PE sections')
+    if sections and set(sections) != {b'.linux', b'.initrd', b'.cmdline', b'.osrel'}:
+        raise RuntimeError('incomplete UKI section set')
+    return sections
+
+
+def copy_pe_section(path, start, size, destination, budget):
+    if size > budget.object_limit or budget.used + size > budget.run_limit:
+        raise RuntimeError('UKI section exceeds expansion limit')
+    with path.open('rb') as source, destination.open('xb') as target:
+        source.seek(start)
+        remaining = size
+        while remaining:
+            block = source.read(min(1024 * 1024, remaining))
+            if not block:
+                raise RuntimeError('truncated UKI section')
+            check_disk_space(budget.scratch)
+            target.write(block)
+            budget.used += len(block)
+            remaining -= len(block)
 
 
 def compressed_image_files(image, scratch, budget=None):
@@ -602,7 +887,34 @@ def compressed_image_files(image, scratch, budget=None):
         written = [0]
         count = 0
         ext4_count = 0
-        for index, start, size in partitions:
+        fat_count = 0
+        for index, start, size, partition_type in partitions:
+            boot = nbd_bytes(image, scratch, start, 512)
+            if partition_type == EFI_PARTITION and boot[82:90] != b'FAT32   ':
+                raise RuntimeError('EFI partition is not supported FAT32')
+            if boot[82:90] == b'FAT32   ':
+                fat_count += 1
+                partition = work / 'partition.fat'
+                ext4_partition(image, scratch, start, size, partition, written)
+                reader = VfatReader(partition, budget)
+                for first, file_size, names in reader.files():
+                    target = work / f'artifact-{count}'
+                    reader.copy_file(first, file_size, target)
+                    label = 'image EFI ' + '/'.join(ascii(part) for part in names)
+                    count += 1
+                    yield target, 'vfat', label, work
+                    if names[-1].lower().endswith('.efi'):
+                        for section, (section_start, section_size) in pe_sections(target).items():
+                            section_target = work / f'artifact-{count}'
+                            copy_pe_section(target, section_start, section_size,
+                                            section_target, budget)
+                            count += 1
+                            kind = 'initrd' if section == b'.initrd' else 'raw'
+                            yield section_target, kind, f'{label} {section.decode()}', work
+                            section_target.unlink()
+                    target.unlink()
+                partition.unlink()
+                continue
             if nbd_bytes(image, scratch, start + 1080, 2) != b'\x53\xef':
                 continue
             ext4_count += 1
@@ -622,7 +934,7 @@ def compressed_image_files(image, scratch, budget=None):
                     yield target, kind, label, work
                     target.unlink()
             partition.unlink()
-        if not ext4_count or not count:
+        if not (ext4_count or fat_count) or not count:
             raise RuntimeError('image has no inspectable initramfs, compressed module or journal')
 
 
@@ -704,8 +1016,11 @@ def main():
             scan_expanded(path, label, patterns, work, failures, budget, archive=True)
         elif kind == 'module':
             scan_expanded(path, label, patterns, work, failures, budget)
-        else:
+        elif kind == 'journal':
             scan_journal(path, label, patterns, work, failures, budget)
+        else:
+            for found, offset in sorted(hits(file_chunks(path), patterns).items()):
+                failures.append(f'{label}: {found} at file byte {offset}')
         expanded_count += 1
     for failure in failures:
         print(f'way-reprobuild: FAIL {failure}', file=sys.stderr)

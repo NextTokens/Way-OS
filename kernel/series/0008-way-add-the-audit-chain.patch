@@ -1,7 +1,7 @@
 From ddd6983153ccb22c4a5f6a09c77eb79d386788d4 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 05:28:17 +0000
-Subject: [PATCH 08/24] way: add the audit chain
+Subject: [PATCH 08/29] way: add the audit chain
 
 Minting, dropping rights and every refusal become records of fixed
 size on a SHA-256 hash chain. The newest records are kept in a ring;

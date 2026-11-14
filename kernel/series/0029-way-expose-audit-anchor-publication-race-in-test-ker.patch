@@ -1,0 +1,67 @@
+From 3a86b20e7f1ee53e0c4d1ed1af11548ca8aef9ad Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 14:09:23 +0000
+Subject: [PATCH 29/29] way: expose audit anchor publication race in test
+ kernels
+
+Verified: sh tests/way-auditquote/race.sh with the test fragment.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/Kconfig        | 10 ++++++++++
+ security/way/audit_anchor.c | 11 +++++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index 38cbc65ad..e8a7b9dec 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -58,6 +58,16 @@ config SECURITY_WAY_AUDIT_TEST
+ 
+ 	  If you are unsure how to answer this question, answer N.
+ 
++config SECURITY_WAY_AUDITQUOTE_TEST_DELAY
++	bool "Delay audit anchor publication for quote race tests"
++	depends on SECURITY_WAY && TCG_TPM=y
++	help
++	  In a test kernel only, pause after a successful TPM extend and before
++	  publishing the anchor record. This exposes the collector's sampling
++	  race. Never enable it in an image that is shipped.
++
++	  If you are unsure how to answer this question, answer N.
++
+ config SECURITY_WAY_KUNIT_TEST
+ 	bool "KUnit tests for the Way rights rules" if !KUNIT_ALL_TESTS
+ 	depends on KUNIT=y
+diff --git a/security/way/audit_anchor.c b/security/way/audit_anchor.c
+index 6b73d85dd..a4566bc9f 100644
+--- a/security/way/audit_anchor.c
++++ b/security/way/audit_anchor.c
+@@ -27,6 +27,9 @@
+ #define pr_fmt(fmt) "way: " fmt
+ 
+ #include <crypto/sha2.h>
++#ifdef CONFIG_SECURITY_WAY_AUDITQUOTE_TEST_DELAY
++#include <linux/delay.h>
++#endif
+ #include <linux/device.h>
+ #include <linux/init.h>
+ #include <linux/jiffies.h>
+@@ -238,6 +241,14 @@ static bool way_audit_anchor_once(void)
+ 		return false;
+ 	}
+ 
++#ifdef CONFIG_SECURITY_WAY_AUDITQUOTE_TEST_DELAY
++	/* Test image only: expose the extend-before-publish interval. */
++	if (way_audit_expecting) {
++		pr_info_once("audit quote test: delaying anchor publication\n");
++		msleep(1500);
++	}
++#endif
++
+ 	sha256_init(&ctx);
+ 	sha256_update(&ctx, before.digest, WAY_AUDIT_HASH_SIZE);
+ 	sha256_update(&ctx, hash, sizeof(hash));
+-- 
+2.53.0
+

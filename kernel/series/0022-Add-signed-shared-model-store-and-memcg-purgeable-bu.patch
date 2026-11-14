@@ -1,7 +1,7 @@
 From a25d4c4e88a0795beeb44e171691b3e7cfcdf5ac Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 09:21:08 +0000
-Subject: [PATCH 22/24] Add signed shared model store and memcg purgeable
+Subject: [PATCH 22/29] Add signed shared model store and memcg purgeable
  buffers
 
 Verify: shared Rust host tests and clippy; kernel build; QEMU signature, shared PSS, current-right and memcg-pressure tests pass.

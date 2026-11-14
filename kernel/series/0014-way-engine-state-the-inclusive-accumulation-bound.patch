@@ -1,7 +1,7 @@
 From 4971b157b8acee43f92a9b1b79bd06cd6a12d631 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:59:37 +0000
-Subject: [PATCH 14/24] way: engine: state the inclusive accumulation bound
+Subject: [PATCH 14/29] way: engine: state the inclusive accumulation bound
 
 The product of the minimum weight and activation is exactly 2^46. At maximum width the sum can reach 2^62; it still fits in i64. Correct the proof comments without changing arithmetic.
 

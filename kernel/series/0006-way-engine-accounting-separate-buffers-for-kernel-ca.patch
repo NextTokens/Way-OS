@@ -1,7 +1,7 @@
 From 46c88db4ce9d16d2f851102e7c9dfb1ba3b45922 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 05:05:12 +0000
-Subject: [PATCH 06/24] way: engine: accounting, separate buffers for kernel
+Subject: [PATCH 06/29] way: engine: accounting, separate buffers for kernel
  callers, small frames
 
 - A model's bytes and its buffers are allocated with GFP_KERNEL_ACCOUNT, so

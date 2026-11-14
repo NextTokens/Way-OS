@@ -1,0 +1,133 @@
+From 34e5c62830366f75c045d26a1b4b1fd2e5cc9bd4 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 12:37:08 +0000
+Subject: [PATCH 27/29] Bound shadow OOM sampling and preserve the disabled
+ path
+
+Rate-limit deferred decisions to four per second, publish slot completion with release ordering, and keep the original OOM condition in the disabled configuration.
+
+Verified: full dev build, hook functional and measured guests, targeted W=1, way-lsm, way-audit, way-consent, way-decide, and way-engine suites.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/way/hook/way_hook_oom.c | 19 ++++++++++++++-----
+ mm/oom_kill.c                   | 10 ++++++++++
+ 2 files changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/way/hook/way_hook_oom.c b/drivers/way/hook/way_hook_oom.c
+index 8fddc689f..f61a0f99b 100644
+--- a/drivers/way/hook/way_hook_oom.c
++++ b/drivers/way/hook/way_hook_oom.c
+@@ -2,6 +2,7 @@
+ /* OOM callback snapshots only; the sleeping decision runs after selection. */
+ #include <linux/atomic.h>
+ #include <linux/init.h>
++#include <linux/jiffies.h>
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/oom.h>
+@@ -14,6 +15,7 @@
+ #include <trace/events/way_hook.h>
+ 
+ #define WAY_HOOK_SLOTS 4
++#define WAY_HOOK_SAMPLE_MS 250
+ 
+ struct way_hook_oom_slot {
+ 	struct work_struct work;
+@@ -26,6 +28,8 @@ struct way_hook_oom_slot {
+ static struct way_hook_oom_slot way_hook_slots[WAY_HOOK_SLOTS];
+ /* Serialized by the OOM killer's lock until the work item owns the slot. */
+ static struct way_hook_oom_slot *way_hook_active;
++/* Protected by oom_lock; leave most root audit capacity for other writers. */
++static unsigned long way_hook_next_sample;
+ 
+ static void way_hook_oom_work(struct work_struct *work)
+ {
+@@ -44,7 +48,7 @@ static void way_hook_oom_work(struct work_struct *work)
+ 			   slot->request.count, slot->request.rule_choice,
+ 			   result.model_choice, result.choice, result.reason,
+ 			   result.audit_seq, error);
+-	atomic_set(&slot->busy, 0);
++	atomic_set_release(&slot->busy, 0);
+ }
+ 
+ static void way_hook_oom_begin(void)
+@@ -53,9 +57,11 @@ static void way_hook_oom_begin(void)
+ 	int i;
+ 
+ 	way_hook_active = NULL;
++	if (time_before(jiffies, way_hook_next_sample))
++		return;
+ 	for (i = 0; i < WAY_HOOK_SLOTS; i++) {
+ 		slot = &way_hook_slots[i];
+-		if (atomic_cmpxchg(&slot->busy, 0, 1))
++		if (atomic_cmpxchg_acquire(&slot->busy, 0, 1))
+ 			continue;
+ 		memset(&slot->request, 0, sizeof(slot->request));
+ 		memset(slot->pids, 0, sizeof(slot->pids));
+@@ -132,13 +138,16 @@ static void way_hook_oom_finish(bool selected)
+ 	if (!slot)
+ 		return;
+ 	if (!selected || !slot->selected || !slot->request.count) {
+-		atomic_set(&slot->busy, 0);
++		atomic_set_release(&slot->busy, 0);
+ 		return;
+ 	}
+ 	slot->request.approved = slot->request.count == 32 ? U32_MAX :
+ 		BIT(slot->request.count) - 1;
+-	if (!queue_work(system_unbound_wq, &slot->work))
+-		atomic_set(&slot->busy, 0);
++	if (!queue_work(system_unbound_wq, &slot->work)) {
++		atomic_set_release(&slot->busy, 0);
++		return;
++	}
++	way_hook_next_sample = jiffies + msecs_to_jiffies(WAY_HOOK_SAMPLE_MS);
+ }
+ 
+ static const struct way_hook_oom_ops way_hook_oom_callbacks = {
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+index 1dfe76189..47cadcc2e 100644
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -1142,7 +1142,9 @@ EXPORT_SYMBOL_GPL(unregister_oom_notifier);
+ bool out_of_memory(struct oom_control *oc)
+ {
+ 	unsigned long freed = 0;
++#if IS_ENABLED(CONFIG_WAY_HOOK)
+ 	bool victim_selected;
++#endif
+ 
+ 	if (oom_killer_disabled)
+ 		return false;
+@@ -1194,9 +1196,11 @@ bool out_of_memory(struct oom_control *oc)
+ 
+ 	way_hook_oom_call(begin);
+ 	select_bad_process(oc);
++#if IS_ENABLED(CONFIG_WAY_HOOK)
+ 	victim_selected = oc->chosen && oc->chosen != (void *)-1UL;
+ 	if (victim_selected)
+ 		way_hook_oom_call(selected, oc->chosen);
++#endif
+ 	/* Found nothing?!?! */
+ 	if (!oc->chosen) {
+ 		dump_header(oc);
+@@ -1209,10 +1213,16 @@ bool out_of_memory(struct oom_control *oc)
+ 		if (!is_sysrq_oom(oc) && !is_memcg_oom(oc))
+ 			panic("System is deadlocked on memory\n");
+ 	}
++#if IS_ENABLED(CONFIG_WAY_HOOK)
+ 	if (victim_selected)
+ 		oom_kill_process(oc, !is_memcg_oom(oc) ? "Out of memory" :
+ 				 "Memory cgroup out of memory");
+ 	way_hook_oom_call(finish, victim_selected);
++#else
++	if (oc->chosen && oc->chosen != (void *)-1UL)
++		oom_kill_process(oc, !is_memcg_oom(oc) ? "Out of memory" :
++				 "Memory cgroup out of memory");
++#endif
+ 	return !!oc->chosen;
+ }
+ 
+-- 
+2.53.0
+

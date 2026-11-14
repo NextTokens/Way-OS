@@ -1,7 +1,7 @@
 From 29e0798a58234fde89aad3269b1dd251e1ed8143 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 09:21:08 +0000
-Subject: [PATCH 23/24] Load engine models from verified store descriptors
+Subject: [PATCH 23/29] Load engine models from verified store descriptors
  without copying weights
 
 Check current model rights; retain unsigned fixtures only behind the engine test configuration and explicit opt-in. QEMU: ten signed models and 2000 golden cases match exactly; decision bindings retain verified snapshots.

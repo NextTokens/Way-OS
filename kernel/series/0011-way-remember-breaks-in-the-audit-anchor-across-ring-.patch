@@ -1,7 +1,7 @@
 From 054edf3164748878c18fddfcd5d1e5fc5f2d28a7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:57:25 +0000
-Subject: [PATCH 11/24] way: remember breaks in the audit anchor across ring
+Subject: [PATCH 11/29] way: remember breaks in the audit anchor across ring
  wrap
 
 Keep a cumulative break count in anchor records and status so a foreign TPM extension remains visible after its original record leaves the ring. Report anchor availability and failures in the kernel log.

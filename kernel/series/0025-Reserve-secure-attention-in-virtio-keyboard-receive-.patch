@@ -1,0 +1,241 @@
+From 3921c093bb2cefc8357dd4c25d42358a789a9111 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 11:37:30 +0000
+Subject: [PATCH 25/29] Reserve secure attention in virtio keyboard receive
+ path
+
+Verification: WL_KERNEL_FRAGMENTS=kernel/configs/way-sak.config sh tools/build-kernel.sh dev passed.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/virtio/Kconfig        |  9 ++++
+ drivers/virtio/Makefile       |  1 +
+ drivers/virtio/virtio_input.c | 52 +++++++++++++++++++++-
+ drivers/virtio/way_sak.c      | 82 +++++++++++++++++++++++++++++++++++
+ drivers/virtio/way_sak.h      |  7 +++
+ 5 files changed, 150 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/virtio/way_sak.c
+ create mode 100644 drivers/virtio/way_sak.h
+
+diff --git a/drivers/virtio/Kconfig b/drivers/virtio/Kconfig
+index ce5bc0d9e..7870b492a 100644
+--- a/drivers/virtio/Kconfig
++++ b/drivers/virtio/Kconfig
+@@ -150,6 +150,15 @@ config VIRTIO_INPUT
+ 
+ 	 If unsure, say M.
+ 
++config WAY_SAK
++	bool "Way secure attention for a virtio keyboard"
++	depends on VIRTIO_INPUT=y
++	help
++	 Reserve Ctrl+Alt+F10 in the virtio input receive path and notify a
++	 privileged supervisor through /dev/way-sak. The event cannot be made
++	 through uinput or evdev injection. Only use this in a guest where the
++	 virtio keyboard is a trusted physical-input boundary.
++
+ config VIRTIO_MMIO
+ 	tristate "Platform bus driver for memory mapped virtio devices"
+ 	depends on HAS_IOMEM && HAS_DMA
+diff --git a/drivers/virtio/Makefile b/drivers/virtio/Makefile
+index eefcfe90d..ff455a74b 100644
+--- a/drivers/virtio/Makefile
++++ b/drivers/virtio/Makefile
+@@ -10,6 +10,7 @@ virtio_pci-$(CONFIG_VIRTIO_PCI_LEGACY) += virtio_pci_legacy.o
+ virtio_pci-$(CONFIG_VIRTIO_PCI_ADMIN_LEGACY) += virtio_pci_admin_legacy_io.o
+ obj-$(CONFIG_VIRTIO_BALLOON) += virtio_balloon.o
+ obj-$(CONFIG_VIRTIO_INPUT) += virtio_input.o
++obj-$(CONFIG_WAY_SAK) += way_sak.o
+ obj-$(CONFIG_VIRTIO_VDPA) += virtio_vdpa.o
+ obj-$(CONFIG_VIRTIO_MEM) += virtio_mem.o
+ obj-$(CONFIG_VIRTIO_DMA_SHARED_BUFFER) += virtio_dma_buf.o
+diff --git a/drivers/virtio/virtio_input.c b/drivers/virtio/virtio_input.c
+index e3bd0b961..45fcb26f4 100644
+--- a/drivers/virtio/virtio_input.c
++++ b/drivers/virtio/virtio_input.c
+@@ -3,12 +3,14 @@
+ #include <linux/virtio.h>
+ #include <linux/virtio_config.h>
+ #include <linux/input.h>
++#include <linux/input-event-codes.h>
+ #include <linux/slab.h>
+ #include <linux/dma-mapping.h>
+ 
+ #include <uapi/linux/virtio_ids.h>
+ #include <uapi/linux/virtio_input.h>
+ #include <linux/input/mt.h>
++#include "way_sak.h"
+ 
+ struct virtio_input {
+ 	struct virtio_device       *vdev;
+@@ -22,8 +24,47 @@ struct virtio_input {
+ 	__dma_from_device_group_end();
+ 	spinlock_t                 lock;
+ 	bool                       ready;
++#ifdef CONFIG_WAY_SAK
++	unsigned int               sak_modifiers;
++	bool                       sak_down;
++#endif
+ };
+ 
++#ifdef CONFIG_WAY_SAK
++static bool virtinput_way_sak(struct virtio_input *vi, u16 type, u16 code, s32 value)
++{
++	unsigned int bit;
++
++	if (type != EV_KEY)
++		return false;
++	switch (code) {
++	case KEY_LEFTCTRL: bit = 1; break;
++	case KEY_RIGHTCTRL: bit = 2; break;
++	case KEY_LEFTALT: bit = 4; break;
++	case KEY_RIGHTALT: bit = 8; break;
++	case KEY_F10:
++		if (vi->sak_down) {
++			if (!value)
++				vi->sak_down = false;
++			return true;
++		}
++		if (value == 1 && (vi->sak_modifiers & 3) &&
++		    (vi->sak_modifiers & 12)) {
++			vi->sak_down = true;
++			way_sak_notify();
++			return true;
++		}
++		return false;
++	default: return false;
++	}
++	if (value == 1)
++		vi->sak_modifiers |= bit;
++	else if (!value)
++		vi->sak_modifiers &= ~bit;
++	return false;
++}
++#endif
++
+ static void virtinput_queue_evtbuf(struct virtio_input *vi,
+ 				   struct virtio_input_event *evtbuf)
+ {
+@@ -43,8 +84,17 @@ static void virtinput_recv_events(struct virtqueue *vq)
+ 	spin_lock_irqsave(&vi->lock, flags);
+ 	if (vi->ready) {
+ 		while ((event = virtqueue_get_buf(vi->evt, &len)) != NULL) {
++			bool consumed = false;
++
++#ifdef CONFIG_WAY_SAK
++			consumed = virtinput_way_sak(vi, le16_to_cpu(event->type),
++					le16_to_cpu(event->code),
++					le32_to_cpu(event->value));
++#endif
+ 			spin_unlock_irqrestore(&vi->lock, flags);
+-			input_event(vi->idev,
++			/* Before evdev grabs and before any user-injected input path. */
++			if (!consumed)
++				input_event(vi->idev,
+ 				    le16_to_cpu(event->type),
+ 				    le16_to_cpu(event->code),
+ 				    le32_to_cpu(event->value));
+diff --git a/drivers/virtio/way_sak.c b/drivers/virtio/way_sak.c
+new file mode 100644
+index 000000000..cc211db3b
+--- /dev/null
++++ b/drivers/virtio/way_sak.c
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* The virtio receive path is the only producer. The device is read-only. */
++#include <linux/atomic.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/poll.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++#include "way_sak.h"
++
++static atomic_t pending = ATOMIC_INIT(0);
++static atomic_t opened = ATOMIC_INIT(0);
++static DECLARE_WAIT_QUEUE_HEAD(sak_wait);
++
++void way_sak_notify(void)
++{
++	atomic_inc(&pending);
++	wake_up_interruptible(&sak_wait);
++}
++
++static int way_sak_open(struct inode *inode, struct file *file)
++{
++	if (atomic_cmpxchg(&opened, 0, 1))
++		return -EBUSY;
++	return nonseekable_open(inode, file);
++}
++
++static int way_sak_release(struct inode *inode, struct file *file)
++{
++	atomic_set(&opened, 0);
++	return 0;
++}
++
++static ssize_t way_sak_read(struct file *file, char __user *buf,
++			    size_t count, loff_t *pos)
++{
++	u64 value;
++	int ret;
++
++	if (count < sizeof(value))
++		return -EINVAL;
++	if (file->f_flags & O_NONBLOCK && !atomic_read(&pending))
++		return -EAGAIN;
++	ret = wait_event_interruptible(sak_wait, atomic_read(&pending));
++	if (ret)
++		return ret;
++	value = atomic_xchg(&pending, 0);
++	if (copy_to_user(buf, &value, sizeof(value))) {
++		atomic_add(value, &pending);
++		return -EFAULT;
++	}
++	return sizeof(value);
++}
++
++static __poll_t way_sak_poll(struct file *file, poll_table *wait)
++{
++	poll_wait(file, &sak_wait, wait);
++	return atomic_read(&pending) ? EPOLLIN | EPOLLRDNORM : 0;
++}
++
++static const struct file_operations way_sak_fops = {
++	.owner = THIS_MODULE,
++	.open = way_sak_open,
++	.release = way_sak_release,
++	.read = way_sak_read,
++	.poll = way_sak_poll,
++};
++
++static struct miscdevice way_sak_device = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "way-sak",
++	.fops = &way_sak_fops,
++	.mode = 0600,
++};
++
++static int __init way_sak_init(void)
++{
++	return misc_register(&way_sak_device);
++}
++device_initcall(way_sak_init);
+diff --git a/drivers/virtio/way_sak.h b/drivers/virtio/way_sak.h
+new file mode 100644
+index 000000000..7c3eef371
+--- /dev/null
++++ b/drivers/virtio/way_sak.h
+@@ -0,0 +1,7 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _VIRTIO_WAY_SAK_H
++#define _VIRTIO_WAY_SAK_H
++
++void way_sak_notify(void);
++
++#endif
+-- 
+2.53.0
+

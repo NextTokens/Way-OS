@@ -1,0 +1,549 @@
+From 82ee347ae20233f144c784bbb9dc88b2a251fd3c Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 12:04:56 +0000
+Subject: [PATCH 26/29] Observe OOM choices with a forced-shadow decision hook
+
+Snapshot bounded OOM candidates, defer inference until after the rule has acted, and export a kernel-only shadow entry point. The trace links each audited decision to the actual selected victim.
+
+Verified: full dev build, targeted W=1 and Clippy, hook guest and measurement, and the LSM, audit, consent, decision and engine guest suites.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/way/Kconfig                   |   1 +
+ drivers/way/Makefile                  |   1 +
+ drivers/way/decide/glue.c             |   1 +
+ drivers/way/decide/way_decide_main.rs |  36 +++++-
+ drivers/way/hook/Kconfig              |  11 ++
+ drivers/way/hook/Makefile             |   2 +
+ drivers/way/hook/way_hook_oom.c       | 172 ++++++++++++++++++++++++++
+ include/linux/way_decide.h            |   6 +
+ include/linux/way_hook.h              |  23 ++++
+ include/trace/events/way_hook.h       |  46 +++++++
+ mm/oom_kill.c                         |  49 +++++++-
+ 11 files changed, 340 insertions(+), 8 deletions(-)
+ create mode 100644 drivers/way/hook/Kconfig
+ create mode 100644 drivers/way/hook/Makefile
+ create mode 100644 drivers/way/hook/way_hook_oom.c
+ create mode 100644 include/linux/way_hook.h
+ create mode 100644 include/trace/events/way_hook.h
+
+diff --git a/drivers/way/Kconfig b/drivers/way/Kconfig
+index 1fe9dfcd9..f5d6ef083 100644
+--- a/drivers/way/Kconfig
++++ b/drivers/way/Kconfig
+@@ -18,6 +18,7 @@ if WAY
+ # Each component adds one source line here.
+ source "drivers/way/engine/Kconfig"
+ source "drivers/way/decide/Kconfig"
++source "drivers/way/hook/Kconfig"
+ 
+ source "drivers/way/store/Kconfig"
+ 
+diff --git a/drivers/way/Makefile b/drivers/way/Makefile
+index b333c8e7b..265370b49 100644
+--- a/drivers/way/Makefile
++++ b/drivers/way/Makefile
+@@ -4,4 +4,5 @@
+ # Each component adds one line here.
+ obj-$(CONFIG_WAY_ENGINE)	+= engine/
+ obj-$(CONFIG_WAY_DECIDE)	+= decide/
++obj-$(CONFIG_WAY_HOOK)	+= hook/
+ obj-$(CONFIG_WAY_STORE)	+= store/
+diff --git a/drivers/way/decide/glue.c b/drivers/way/decide/glue.c
+index 3dbef6b48..dcc8171b6 100644
+--- a/drivers/way/decide/glue.c
++++ b/drivers/way/decide/glue.c
+@@ -19,3 +19,4 @@ u64 way_decide_caller_id(void)
+ 	return task_tgid(current)->ino;
+ }
+ EXPORT_SYMBOL_GPL(way_decide);
++EXPORT_SYMBOL_GPL(way_decide_shadow);
+diff --git a/drivers/way/decide/way_decide_main.rs b/drivers/way/decide/way_decide_main.rs
+index 9a4c35851..45d2c7553 100644
+--- a/drivers/way/decide/way_decide_main.rs
++++ b/drivers/way/decide/way_decide_main.rs
+@@ -241,7 +241,7 @@ fn bind(args: Bind) -> Result {
+     drop(old);
+     Ok(())
+ }
+-fn decide(req: &Request, out: &mut Decision) -> Result {
++fn decide(req: &Request, out: &mut Decision, force_shadow: bool) -> Result {
+     let service = service()?;
+     let p = principal();
+     if p.rights & bindings::WAY_RIGHT_DECIDE == 0 {
+@@ -263,7 +263,11 @@ fn decide(req: &Request, out: &mut Decision) -> Result {
+     };
+     let mut state = service.state.lock();
+     let schema = state.schemas.get(req.schema as usize - 1).ok_or(EINVAL)?;
+-    let policy = schema.authority;
++    let policy = if force_shadow {
++        Authority::Shadow
++    } else {
++        schema.authority
++    };
+     let threshold = schema.threshold;
+     let binding = schema.binding.as_ref().map(|b| (b.model.clone(), b.id));
+     let ticket = if now() < req.deadline_ns && binding.is_some() {
+@@ -352,8 +356,7 @@ fn decide(req: &Request, out: &mut Decision) -> Result {
+ /// # Safety
+ /// Process context, preemption on. Request points to a stable readable snapshot;
+ /// output is exclusive and writable. Pointers cannot overlap. See the C header.
+-#[no_mangle]
+-pub unsafe extern "C" fn way_decide(req: *const Request, out: *mut Decision) -> c_int {
++unsafe fn kernel_call(req: *const Request, out: *mut Decision, force_shadow: bool) -> c_int {
+     if req.is_null() || out.is_null() {
+         return EINVAL.to_errno();
+     }
+@@ -361,7 +364,7 @@ fn decide(req: &Request, out: &mut Decision) -> Result {
+     // be initialized: write a local result only on documented result paths.
+     let req = unsafe { &*req };
+     let mut result = Decision::fallback(req, Authority::Shadow, Reason::NoModel);
+-    let ret = decide(req, &mut result);
++    let ret = decide(req, &mut result, force_shadow);
+     if ret.is_ok() || matches!(ret, Err(EAGAIN | EIO)) {
+         // SAFETY: Caller supplies exclusive writable output storage.
+         unsafe { out.write(result) };
+@@ -371,6 +374,26 @@ fn decide(req: &Request, out: &mut Decision) -> Result {
+         Err(e) => e.to_errno(),
+     }
+ }
++
++/// Kernel entry point with the schema's configured policy.
++///
++/// # Safety
++/// Same process-context and pointer requirements as `kernel_call`.
++#[no_mangle]
++pub unsafe extern "C" fn way_decide(req: *const Request, out: *mut Decision) -> c_int {
++    // SAFETY: The caller follows the exported C contract.
++    unsafe { kernel_call(req, out, false) }
++}
++
++/// Kernel entry point that never changes the caller's rule choice.
++///
++/// # Safety
++/// Same process-context and pointer requirements as `kernel_call`.
++#[no_mangle]
++pub unsafe extern "C" fn way_decide_shadow(req: *const Request, out: *mut Decision) -> c_int {
++    // SAFETY: The caller follows the exported C contract.
++    unsafe { kernel_call(req, out, true) }
++}
+ struct Handle;
+ #[vtable]
+ impl MiscDevice for Handle {
+@@ -383,7 +406,7 @@ fn ioctl(_handle: &Handle, _file: &File, cmd: u32, arg: usize) -> Result<isize>
+         match cmd {
+             c if c == _IOWR::<Call>(0xBF, 1) => {
+                 let mut call: Call = UserSlice::new(ptr, size_of::<Call>()).reader().read()?;
+-                let ret = decide(&call.request, &mut call.result);
++                let ret = decide(&call.request, &mut call.result, false);
+                 if ret.is_ok() || matches!(ret, Err(EAGAIN | EIO)) {
+                     UserSlice::new(ptr, size_of::<Call>())
+                         .writer()
+@@ -422,6 +445,7 @@ fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
+             _: {
+                 // SAFETY: Boot-time flag; initializes global lock once before use.
+                 if !unsafe { bindings::way_enabled() } { return Err(ENODEV); }
++                // SAFETY: Initialization runs once before the service is published.
+                 unsafe { SERVICE.init() };
+                 *SERVICE.lock() = Some(Arc::pin_init(pin_init!(Service {
+                     state <- new_mutex!(State { queue: queue::Queue::new(), schemas: [const { Schema::new() }; 4] }),
+diff --git a/drivers/way/hook/Kconfig b/drivers/way/hook/Kconfig
+new file mode 100644
+index 000000000..fb3c54b6e
+--- /dev/null
++++ b/drivers/way/hook/Kconfig
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config WAY_HOOK
++	tristate "Shadow Way decisions at the OOM victim selection"
++	depends on WAY_DECIDE && WAY_ENGINE
++	default n
++	help
++	  Snapshot bounded OOM candidates and ask the decision core from a
++	  work item after the kernel has selected its victim. The model never
++	  changes the OOM action. Inference and auditing cannot block reclaim.
++	  A tracepoint shows the rule, model and final choices. This is
++	  experimental and off by default.
+diff --git a/drivers/way/hook/Makefile b/drivers/way/hook/Makefile
+new file mode 100644
+index 000000000..230d7bcf0
+--- /dev/null
++++ b/drivers/way/hook/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_WAY_HOOK) += way_hook_oom.o
+diff --git a/drivers/way/hook/way_hook_oom.c b/drivers/way/hook/way_hook_oom.c
+new file mode 100644
+index 000000000..8fddc689f
+--- /dev/null
++++ b/drivers/way/hook/way_hook_oom.c
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* OOM callback snapshots only; the sleeping decision runs after selection. */
++#include <linux/atomic.h>
++#include <linux/init.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/oom.h>
++#include <linux/sched/signal.h>
++#include <linux/way_decide.h>
++#include <linux/way_hook.h>
++#include <linux/workqueue.h>
++
++#define CREATE_TRACE_POINTS
++#include <trace/events/way_hook.h>
++
++#define WAY_HOOK_SLOTS 4
++
++struct way_hook_oom_slot {
++	struct work_struct work;
++	atomic_t busy;
++	struct way_decide_request request;
++	u32 pids[WAY_DECIDE_MAX_CHOICES];
++	bool selected;
++};
++
++static struct way_hook_oom_slot way_hook_slots[WAY_HOOK_SLOTS];
++/* Serialized by the OOM killer's lock until the work item owns the slot. */
++static struct way_hook_oom_slot *way_hook_active;
++
++static void way_hook_oom_work(struct work_struct *work)
++{
++	struct way_hook_oom_slot *slot = container_of(work, struct way_hook_oom_slot, work);
++	struct way_decide_result result = {
++		.choice = slot->request.rule_choice,
++		.model_choice = WAY_DECIDE_NONE,
++		.reason = WAY_DECIDE_FAILED,
++	};
++	int error;
++
++	slot->request.deadline_ns = ktime_get_ns() + 50 * NSEC_PER_MSEC;
++	error = way_decide_shadow(&slot->request, &result);
++	/* This trace links the snapshot to the already completed OOM selection. */
++	trace_way_hook_oom(&slot->request.state[0][0], slot->pids,
++			   slot->request.count, slot->request.rule_choice,
++			   result.model_choice, result.choice, result.reason,
++			   result.audit_seq, error);
++	atomic_set(&slot->busy, 0);
++}
++
++static void way_hook_oom_begin(void)
++{
++	struct way_hook_oom_slot *slot;
++	int i;
++
++	way_hook_active = NULL;
++	for (i = 0; i < WAY_HOOK_SLOTS; i++) {
++		slot = &way_hook_slots[i];
++		if (atomic_cmpxchg(&slot->busy, 0, 1))
++			continue;
++		memset(&slot->request, 0, sizeof(slot->request));
++		memset(slot->pids, 0, sizeof(slot->pids));
++		slot->request.schema = WAY_DECIDE_OOM;
++		slot->request.version = 1;
++		slot->selected = false;
++		way_hook_active = slot;
++		return;
++	}
++}
++
++static void way_hook_capture(struct way_hook_oom_slot *slot,
++			     struct task_struct *task, u32 index)
++{
++	struct mm_struct *mm;
++	long adj;
++
++	task_lock(task);
++	mm = task->mm;
++	if (!mm) {
++		task_unlock(task);
++		return;
++	}
++	adj = task->signal->oom_score_adj;
++	slot->request.state[index][0] = min_t(unsigned int, get_nr_threads(task), INT_MAX);
++	/* Linux lacks Way classes; oom_score_adj supplies a protection order. */
++	slot->request.state[index][1] = 1 + (adj + 1000) * 49 / 2000;
++	slot->request.state[index][2] = min_t(unsigned long, get_mm_rss_sum(mm), INT_MAX);
++	slot->request.state[index][3] = max_t(int, READ_ONCE(mm->map_count), 0);
++	slot->pids[index] = task_tgid_nr(task);
++	task_unlock(task);
++}
++
++static void way_hook_oom_candidate(struct task_struct *task)
++{
++	struct way_hook_oom_slot *slot = way_hook_active;
++	u32 index;
++
++	if (!slot || slot->request.count == WAY_DECIDE_MAX_CHOICES - 1)
++		return;
++	index = slot->request.count;
++	way_hook_capture(slot, task, index);
++	if (slot->pids[index])
++		slot->request.count++;
++}
++
++static void way_hook_oom_selected(struct task_struct *task)
++{
++	struct way_hook_oom_slot *slot = way_hook_active;
++	u32 pid, index;
++
++	if (!slot)
++		return;
++	pid = task_tgid_nr(task);
++	for (index = 0; index < slot->request.count; index++) {
++		if (slot->pids[index] == pid)
++			goto found;
++	}
++	index = slot->request.count;
++	way_hook_capture(slot, task, index);
++	if (!slot->pids[index])
++		return;
++	slot->request.count++;
++found:
++	slot->request.rule_choice = index;
++	slot->selected = true;
++}
++
++static void way_hook_oom_finish(bool selected)
++{
++	struct way_hook_oom_slot *slot = way_hook_active;
++
++	way_hook_active = NULL;
++	if (!slot)
++		return;
++	if (!selected || !slot->selected || !slot->request.count) {
++		atomic_set(&slot->busy, 0);
++		return;
++	}
++	slot->request.approved = slot->request.count == 32 ? U32_MAX :
++		BIT(slot->request.count) - 1;
++	if (!queue_work(system_unbound_wq, &slot->work))
++		atomic_set(&slot->busy, 0);
++}
++
++static const struct way_hook_oom_ops way_hook_oom_callbacks = {
++	.begin = way_hook_oom_begin,
++	.candidate = way_hook_oom_candidate,
++	.selected = way_hook_oom_selected,
++	.finish = way_hook_oom_finish,
++};
++
++static int __init way_hook_init(void)
++{
++	int i;
++
++	for (i = 0; i < WAY_HOOK_SLOTS; i++)
++		INIT_WORK(&way_hook_slots[i].work, way_hook_oom_work);
++	return way_hook_oom_register(&way_hook_oom_callbacks);
++}
++
++static void __exit way_hook_exit(void)
++{
++	int i;
++
++	way_hook_oom_unregister(&way_hook_oom_callbacks);
++	for (i = 0; i < WAY_HOOK_SLOTS; i++)
++		flush_work(&way_hook_slots[i].work);
++}
++
++module_init(way_hook_init);
++module_exit(way_hook_exit);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Shadow OOM victim decision after the kernel acts");
+diff --git a/include/linux/way_decide.h b/include/linux/way_decide.h
+index 76e8044dd..5afd5ac63 100644
+--- a/include/linux/way_decide.h
++++ b/include/linux/way_decide.h
+@@ -15,4 +15,10 @@
+  */
+ int way_decide(const struct way_decide_request *request,
+                struct way_decide_result *result);
++
++/* Kernel call sites that must stay shadow regardless of schema policy.
++ * Same audit, credential, fallback and context contract as way_decide().
++ */
++int way_decide_shadow(const struct way_decide_request *request,
++		      struct way_decide_result *result);
+ #endif
+diff --git a/include/linux/way_hook.h b/include/linux/way_hook.h
+new file mode 100644
+index 000000000..741cd325f
+--- /dev/null
++++ b/include/linux/way_hook.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_WAY_HOOK_H
++#define _LINUX_WAY_HOOK_H
++
++#include <linux/kconfig.h>
++#include <linux/types.h>
++
++struct task_struct;
++
++/* Invoked under oom_lock. No callback may sleep or retain a task pointer. */
++struct way_hook_oom_ops {
++	void (*begin)(void);
++	void (*candidate)(struct task_struct *task);
++	void (*selected)(struct task_struct *task);
++	void (*finish)(bool selected);
++};
++
++#if IS_ENABLED(CONFIG_WAY_HOOK)
++int way_hook_oom_register(const struct way_hook_oom_ops *ops);
++void way_hook_oom_unregister(const struct way_hook_oom_ops *ops);
++#endif
++
++#endif
+diff --git a/include/trace/events/way_hook.h b/include/trace/events/way_hook.h
+new file mode 100644
+index 000000000..4bc0d1615
+--- /dev/null
++++ b/include/trace/events/way_hook.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#undef TRACE_SYSTEM
++#define TRACE_SYSTEM way_hook
++
++#if !defined(_TRACE_WAY_HOOK_H) || defined(TRACE_HEADER_MULTI_READ)
++#define _TRACE_WAY_HOOK_H
++
++#include <linux/tracepoint.h>
++
++TRACE_EVENT(way_hook_oom,
++	TP_PROTO(const s32 *state, const u32 *pids, u32 count, u32 rule,
++		 u32 model, u32 choice, u32 reason, u64 audit_seq, int error),
++	TP_ARGS(state, pids, count, rule, model, choice, reason, audit_seq, error),
++	TP_STRUCT__entry(
++		__field(u32, count)
++		__field(u32, rule)
++		__field(u32, model)
++		__field(u32, choice)
++		__field(u32, reason)
++		__field(u64, audit_seq)
++		__field(int, error)
++		__array(s32, state, 128)
++		__array(u32, pids, 32)
++	),
++	TP_fast_assign(
++		__entry->count = count;
++		__entry->rule = rule;
++		__entry->model = model;
++		__entry->choice = choice;
++		__entry->reason = reason;
++		__entry->audit_seq = audit_seq;
++		__entry->error = error;
++		memcpy(__entry->state, state, sizeof(__entry->state));
++		memcpy(__entry->pids, pids, sizeof(__entry->pids));
++	),
++	TP_printk("count=%u rule=%u model=%u choice=%u reason=%u audit=%llu error=%d pids=%s state=%s",
++		  __entry->count, __entry->rule, __entry->model,
++		  __entry->choice, __entry->reason, __entry->audit_seq,
++		  __entry->error,
++		  __print_array(__entry->pids, __entry->count, sizeof(u32)),
++		  __print_array(__entry->state, __entry->count * 4, sizeof(s32)))
++);
++
++#endif
++
++#include <trace/define_trace.h>
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+index 5f372f6e2..1dfe76189 100644
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -45,6 +45,7 @@
+ #include <linux/mmu_notifier.h>
+ #include <linux/cred.h>
+ #include <linux/nmi.h>
++#include <linux/way_hook.h>
+ 
+ #include <asm/tlb.h>
+ #include "internal.h"
+@@ -66,6 +67,41 @@ static int sysctl_oom_dump_tasks = 1;
+  * and mark_oom_victim
+  */
+ DEFINE_MUTEX(oom_lock);
++#if IS_ENABLED(CONFIG_WAY_HOOK)
++static const struct way_hook_oom_ops *way_hook_oom_ops;
++
++int way_hook_oom_register(const struct way_hook_oom_ops *ops)
++{
++	int ret = 0;
++
++	if (!ops || !ops->begin || !ops->candidate || !ops->selected || !ops->finish)
++		return -EINVAL;
++	mutex_lock(&oom_lock);
++	if (way_hook_oom_ops)
++		ret = -EBUSY;
++	else
++		way_hook_oom_ops = ops;
++	mutex_unlock(&oom_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(way_hook_oom_register);
++
++void way_hook_oom_unregister(const struct way_hook_oom_ops *ops)
++{
++	mutex_lock(&oom_lock);
++	if (way_hook_oom_ops == ops)
++		way_hook_oom_ops = NULL;
++	mutex_unlock(&oom_lock);
++}
++EXPORT_SYMBOL_GPL(way_hook_oom_unregister);
++
++#define way_hook_oom_call(member, ...) do { \
++	if (way_hook_oom_ops) \
++		way_hook_oom_ops->member(__VA_ARGS__); \
++} while (0)
++#else
++#define way_hook_oom_call(member, ...) ((void)sizeof(#member))
++#endif
+ /* Serializes oom_score_adj and oom_score_adj_min updates */
+ DEFINE_MUTEX(oom_adj_mutex);
+ 
+@@ -337,7 +373,10 @@ static int oom_evaluate_task(struct task_struct *task, void *arg)
+ 	}
+ 
+ 	points = oom_badness(task, oc->totalpages);
+-	if (points == LONG_MIN || points < oc->chosen_points)
++	if (points == LONG_MIN)
++		goto next;
++	way_hook_oom_call(candidate, task);
++	if (points < oc->chosen_points)
+ 		goto next;
+ 
+ select:
+@@ -1103,6 +1142,7 @@ EXPORT_SYMBOL_GPL(unregister_oom_notifier);
+ bool out_of_memory(struct oom_control *oc)
+ {
+ 	unsigned long freed = 0;
++	bool victim_selected;
+ 
+ 	if (oom_killer_disabled)
+ 		return false;
+@@ -1152,7 +1192,11 @@ bool out_of_memory(struct oom_control *oc)
+ 		return true;
+ 	}
+ 
++	way_hook_oom_call(begin);
+ 	select_bad_process(oc);
++	victim_selected = oc->chosen && oc->chosen != (void *)-1UL;
++	if (victim_selected)
++		way_hook_oom_call(selected, oc->chosen);
+ 	/* Found nothing?!?! */
+ 	if (!oc->chosen) {
+ 		dump_header(oc);
+@@ -1165,9 +1209,10 @@ bool out_of_memory(struct oom_control *oc)
+ 		if (!is_sysrq_oom(oc) && !is_memcg_oom(oc))
+ 			panic("System is deadlocked on memory\n");
+ 	}
+-	if (oc->chosen && oc->chosen != (void *)-1UL)
++	if (victim_selected)
+ 		oom_kill_process(oc, !is_memcg_oom(oc) ? "Out of memory" :
+ 				 "Memory cgroup out of memory");
++	way_hook_oom_call(finish, victim_selected);
+ 	return !!oc->chosen;
+ }
+ 
+-- 
+2.53.0
+

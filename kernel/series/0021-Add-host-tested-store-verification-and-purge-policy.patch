@@ -1,7 +1,7 @@
 From 3e86fe656f222ffbd176cfeb3cca20e39cc53d6c Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 09:07:00 +0000
-Subject: [PATCH 21/24] Add host-tested store verification and purge policy
+Subject: [PATCH 21/29] Add host-tested store verification and purge policy
 
 ---
  drivers/way/store/logic.rs | 72 ++++++++++++++++++++++++++++++++++++++

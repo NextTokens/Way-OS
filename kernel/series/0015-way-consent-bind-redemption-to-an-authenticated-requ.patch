@@ -1,7 +1,7 @@
 From 594979e535b017bb150de45ad74f8dfde1665066 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:04:03 +0000
-Subject: [PATCH 15/24] way: consent: bind redemption to an authenticated
+Subject: [PATCH 15/29] way: consent: bind redemption to an authenticated
  requester
 
 The recovered device allowed any token holder with CONSENT_REDEEM to spend an approval without checking its requester. Check the current caller, or the live pidfd peer of a trusted executor, before entering redemption. A wrong requester cannot consume the approval. Add checked presenter descriptors for the services answer seam; both proxy and presenter need CONSENT_PRESENT.

@@ -8,7 +8,7 @@ export WL_PROMPT_SCRATCH=$TMPDIR/prompt-regression
 export WL_PROMPT_OUT=$WL/local/build/way-sak-prompt-regression
 export WL_PROMPT_DESKTOP_OUT=local/build/way-sak-desktop-regression
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-sak}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
+export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$WL_PROMPT_SCRATCH"
 sh "$WL/tests/way-prompt/regressions.sh"

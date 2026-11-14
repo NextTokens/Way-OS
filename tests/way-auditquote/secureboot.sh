@@ -8,6 +8,7 @@ export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
+export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditharden/auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
 sh image/secureboot/prepare.sh
 TOOLS=$WL/local/toolroot
@@ -33,7 +34,7 @@ cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
     -o "$WL_SECUREBOOT_SCRATCH/test/secureboot-replay" \
     tests/way-auditquote/secureboot-replay.c tests/way-audit/verify/wa_tpm.c \
-    "$WL/local/build/way-auditquote/libauditlog.a" \
+    "$WL_AUDITQUOTE_OUT/libauditlog.a" \
     -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test/payload"
 ln -sfn ../test.sh "$WL_SECUREBOOT_SCRATCH/test/payload/test.sh"

@@ -20,6 +20,11 @@ if [ "$mode" = middle ]; then
     grep -a -q 'secure-forged' "$log" || fail 'forged event absent'
     pin=$(cat "$pinfile")
     bootpin=$(cat "$bootpinfile")
+    ./tpm-fault dump-boot-pcr > /tmp/replay-middle-pcrs || fail 'read permissive boot PCRs'
+    middlepin=$(sha256sum /tmp/replay-middle-pcrs | cut -d' ' -f1)
+    [ "$middlepin" != "$bootpin" ] || fail 'permissive UKI did not change boot measurements'
+    ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-pcr-sha256 "$middlepin" --require-quoted > /tmp/replay-middle-own-pin.log || fail 'fresh replay quote was not valid under its own measurements'
+    grep -q 'anchored=quoted' /tmp/replay-middle-own-pin.log || fail 'fresh replay quote lacked quoted verdict'
     rc=0
     ./way-auditlog verify "$log" --ak-sha256 "$pin" --boot-pcr-sha256 "$bootpin" > /tmp/replay-middle.log || rc=$?
     [ "$rc" -eq 2 ] || fail 'permissive boot was not weakened by boot pin'

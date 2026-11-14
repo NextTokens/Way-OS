@@ -290,7 +290,12 @@ CreatePrimary when no key is cached so it can write an unquoted stop checkpoint.
   attack remains possible with audit-only quotes; the verifier cannot infer
   which kernel extended PCR 13 from the quote. An independently enrolled boot
   measurement is required to constrain the permissive boot path, subject to
-  its own measurement coverage.
+  its own measurement coverage. `tests/way-auditquote/secureboot.sh` exercises
+  that constraint with three signed-UKI boots: a permissive middle command
+  line changes the boot PCR digest. Its replayed quote is valid with its own
+  measured digest, but the previously enrolled Way digest makes that boot
+  `anchored=recorded-unquoted`; strict verification refuses the forged history.
+  The returning Way boot still verifies as quoted under the original pin.
 - The endorsement primary key is stable only while the TPM endorsement seed is stable. A
   physical TPM binds that seed to its chip; enrollment with a verified EK certificate and
   credential activation, or an independently retained key pin, is still needed to bind it to

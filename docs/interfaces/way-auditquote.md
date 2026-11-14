@@ -69,8 +69,18 @@ walk deliberately omits it to exercise unchanged-reset refusal.
 `tests/way-auditquote/secureboot.sh` signs a test-only UKI, boots it with private
 Secure Boot firmware and TPM state, checks correct, missing and wrong boot PCR
 pins, extends PCR 11 between checkpoints, and confirms a weak but reloadable
-journal with an orderly-stop record. It uses the existing Secure Boot kernel
-and image artifacts as read-only inputs and leaves the normal image untouched.
+journal with an orderly-stop record. It also runs a three-boot replay walk on
+one private journal disk and TPM: signed Way, a separately signed UKI whose
+command line omits Way, then the original signed Way UKI. The permissive boot
+rewrites a USER event, replays PCR 13 and obtains fresh quotes over its own
+boot PCRs. Its quote verifies as `anchored=quoted` with its measured boot
+digest, while the first Way boot's independently saved digest makes it
+`anchored=recorded-unquoted` and strict verification refuses it. The returning
+Way boot remains quoted under the saved digest, while the forged predecessor
+remains weak. This tests the measurement pin's mitigation for a changed signed
+UKI; it does not establish coverage for unmeasured rootfs changes. The test
+uses the existing Secure Boot kernel and image as read-only inputs and leaves
+the normal image untouched.
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.

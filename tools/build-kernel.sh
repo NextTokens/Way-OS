@@ -31,9 +31,24 @@ export KBUILD_BUILD_USER KBUILD_BUILD_HOST
 
 fail() { echo "build-kernel: $*" >&2; exit 1; }
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
+SRC=$(cd "$SRC" && pwd)
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 for fragment in $FRAGMENTS; do
     [ -f "$fragment" ] || fail "no configuration fragment $fragment"
 done
+
+# Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or
+# Rust diagnostics. Map both trees before compiling built-in code and modules.
+for mapping in "$HOME=/home/build" "$WL=/waylinux" "$OUT=/build" "$SRC=/src"; do
+    KCFLAGS="${KCFLAGS:-} -ffile-prefix-map=$mapping"
+    KCPPFLAGS="${KCPPFLAGS:-} -ffile-prefix-map=$mapping"
+    KRUSTFLAGS="${KRUSTFLAGS:-} --remap-path-prefix=$mapping"
+done
+KBUILD_BUILD_VERSION=1
+KBUILD_BUILD_TIMESTAMP=$(git -C "$SRC" show -s --format=%cD HEAD)
+SOURCE_DATE_EPOCH=$(git -C "$SRC" show -s --format=%ct HEAD)
+export KCFLAGS KCPPFLAGS KRUSTFLAGS KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP SOURCE_DATE_EPOCH
 
 # One of two build slots, held until this script exits.
 mkdir -p "$WL/local/locks"
@@ -58,7 +73,6 @@ bounded() {
 }
 kmake() { bounded make -C "$SRC" O="$OUT" "$@"; }
 
-mkdir -p "$OUT"
 stale=0
 [ -f "$OUT/.config" ] || stale=1
 for fragment in $FRAGMENTS; do

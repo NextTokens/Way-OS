@@ -178,7 +178,8 @@ software TPM is evidence for these tests, not an anchor against that owner.
 The existing distribution branding, mock provider, single-seat restrictions and
 unsigned archived audit checkpoints remain as documented in
 [way-image.md](way-image.md). Kernel debug/configuration data can contain build
-paths; release builds still require neutral paths/remapping. No hardware or host
+paths; the path check in [way-reprobuild.md](way-reprobuild.md) is required
+before publication. No hardware or host
 Secure Boot enrollment is authorized by these scripts or tests.
 
 ## Verified result, 2026-11-14

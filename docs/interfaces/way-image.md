@@ -269,7 +269,8 @@ for the bootloader and Way kernel (or a signed unified kernel image), integrity
 coverage for the initramfs/command line, signed modules and an enforced module
 trust policy, plus rotation/revocation and tamper tests. Keys are not supplied
 or enrolled by this unit. Model-store signer provisioning is separate from
-boot signing. Before publication, neutralize Rust build-source paths too.
+boot signing. The build-path publishing check is in
+[way-reprobuild.md](way-reprobuild.md).
 
 This image is not published. Canonical's [intellectual-property policy](https://canonical.com/legal/intellectual-property-policy)
 allows internal modifications; for redistribution with its marks it calls for

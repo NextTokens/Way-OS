@@ -15,7 +15,8 @@ sh image/build.sh --stage-only
 sh services/agentic/build.sh kernel
 payload=$TMPDIR/builder
 mkdir -p "$payload/agentic/examples"
-cc -static -O2 -Wall -Wextra -Werror services/agentic/console-drain.c -o "$payload/agentic/console-drain"
+cc -static -O2 -Wall -Wextra -Werror -ffile-prefix-map="$WL=/waylinux" \
+    -ffile-prefix-map="$HOME=/home/build" services/agentic/console-drain.c -o "$payload/agentic/console-drain"
 cp local/build/way-agentic/kernel/bin/way-agentic "$payload/agentic/"
 cp services/agentic/way-action services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"

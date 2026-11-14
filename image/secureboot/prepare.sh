@@ -26,7 +26,7 @@ for name in pk kek project rogue model; do
         -keyout "$TMPDIR/keys/$name.key" -out "$TMPDIR/keys/$name.crt" 2>/dev/null
 done
 cat "$TMPDIR/keys/project.key" "$TMPDIR/keys/project.crt" > "$TMPDIR/keys/module.pem"
-printf 'CONFIG_MODULE_SIG_KEY="%s"\n' "$TMPDIR/keys/module.pem" > "$TMPDIR/signing.config"
+printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$TMPDIR/signing.config"
 cp /usr/share/OVMF/OVMF_CODE_4M.secboot.fd "$TMPDIR/firmware/code.fd"
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$TMPDIR/firmware/blank.fd"
 guid=9ee20b23-c64d-4cdb-a0b1-6db8c8510aad

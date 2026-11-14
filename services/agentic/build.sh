@@ -13,6 +13,8 @@ exec 9>"$out/build.lock"
 flock 9
 flags='-O2 -g -std=gnu11 -Wall -Wextra -Werror'
 rustflags='-Dwarnings -C opt-level=2'
+flags="$flags -ffile-prefix-map=$WL=/waylinux -ffile-prefix-map=$HOME=/home/build"
+rustflags="$rustflags --remap-path-prefix=$WL=/waylinux --remap-path-prefix=$HOME=/home/build"
 case $mode in
  plain|san)
  backend='services/compat/way_rights_stub.c services/compat/way_audit_file.c services/compat/way_ticket_stub.c'

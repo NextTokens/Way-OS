@@ -35,9 +35,6 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
 
 ## Notes that are not yet anyone's task
 
-- Rust debug strings in the kernel image carry the absolute source path of the build tree
-  (seen in the `rust_print` sample's output). Before any image is published, build from a
-  neutral path or add a path remap for Rust.
 - `tools/run-vm.sh` with `WL_VM_TPM=1` does not work: the host's software TPM is confined by its AppArmor profile to paths outside this folder. The audit tests run a TPM emulator inside the guest instead (`kernel/configs/way-audit-vtpm.config`).
 - The base is 7.3.4. Review it when the next long-term kernel is named.
 - Host tools come from distribution packages unpacked under `local/toolroot`; `ccache` could

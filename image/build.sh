@@ -10,6 +10,8 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/.worktrees/way-image}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
 OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 PAYLOAD=$TMPDIR/builder
+repro_cflags="-ffile-prefix-map=$WL=/waylinux -ffile-prefix-map=$HOME=/home/build"
+repro_rustflags="--remap-path-prefix=$WL=/waylinux --remap-path-prefix=$HOME=/home/build"
 mkdir -p "$TMPDIR" "$OUT"
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
@@ -31,28 +33,28 @@ cp services/tools/way-agent-run "$PAYLOAD/bin/"
 objects=''
 for src in desktop/helper/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/helper/$(basename "$src" .c).o
-    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
     objects="$objects $obj"
 done
 ar rcs "$OUT/helper/libdesktop.a" $objects
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     -L "$OUT/helper" -l static=desktop desktop/helper/main.rs -o "$PAYLOAD/bin/way-desktop-presenter"
 mkdir -p "$OUT/prompt" "$PAYLOAD/prompt"
 objects=''
 for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/prompt/$(basename "$src" .c).o
-    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -DWAY_KERNEL -I "$OUT/w1/include" -c "$src" -o "$obj"
     objects="$objects $obj"
 done
 ar rcs "$OUT/prompt/libprompt.a" $objects
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     -L "$OUT/prompt" -l static=prompt desktop/prompt/main.rs -o "$PAYLOAD/bin/way-prompt"
-cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/w1/include" \
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     desktop/prompt/failure.c services/compat/way_audit_kernel.c -o "$PAYLOAD/bin/way-prompt-failure"
 cp desktop/prompt/card.js desktop/prompt/session-control desktop/prompt/way-prompt-kiosk.service "$PAYLOAD/prompt/"
-rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
-cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$OUT/w1/include" \
+cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     -o "$PAYLOAD/bin/way-audit-verify" tests/way-audit/verify/*.c
 copy_libs() {
     ldd "$1" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |

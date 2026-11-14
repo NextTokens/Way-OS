@@ -13,7 +13,8 @@ OUT := $(OUT_ROOT)/$(VARIANT)
 CC ?= cc
 AR ?= ar
 CFLAGS ?= -O2 -g
-ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP
+REPRO_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build -ffile-prefix-map=$(abspath ..)=/waylinux
+ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP
 $(OUT)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<

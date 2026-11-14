@@ -118,6 +118,8 @@ wait_close
 [ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored after inactive nomination'
 mv /run/way-prompt/desktop.saved /etc/way-prompt/desktop
 echo 'WAY-SAK STEP inactive-restored'
+# Keep the desktop visible while the outside screenshot judge records it.
+sleep 4
 export WAY_RUNTIME_DIR=/run/way-w1
 /usr/lib/way-w1/way-agent-run way-sak-request /usr/lib/way-w1/wayagent-cli ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/outcome.log" 2>&1 &
 request=$!

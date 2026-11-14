@@ -1,7 +1,7 @@
 From bb5ad3978092c12fa68a6fa832b84c4cffb57593 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 04:46:05 +0000
-Subject: [PATCH 02/17] way: add the Way security module
+Subject: [PATCH 02/20] way: add the Way security module
 
 A built-in security module named "way" (CONFIG_SECURITY_WAY, LSM_ID_WAY 200).
 Every credential carries a principal: an id (0 for none, otherwise from a

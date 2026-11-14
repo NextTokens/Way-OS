@@ -1,0 +1,121 @@
+From 500f1f52f6b14cab846a0e8746a8b9b838fbaa79 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 08:42:40 +0000
+Subject: [PATCH 19/20] way: record refused device authority checks and raw
+ audit writes
+
+---
+ include/uapi/linux/way.h                 |  2 ++
+ security/way/consent/way_consent_main.rs | 31 +++++++++++++++--------
+ security/way/dev.c                       | 32 +++++++++++++++++++++++-
+ 3 files changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 35a158a4b..0b9e79075 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -158,6 +158,8 @@ struct way_principal_name {
+ #define WAY_AUDIT_REFUSE_TRACE		0x0023
+ #define WAY_AUDIT_REFUSE_SIGNAL		0x0024
+ #define WAY_AUDIT_REFUSE_IO_SIGNAL	0x0025
++/* Payload: little-endian u32 device (1 way, 2 consent), u32 ioctl (0 write). */
++#define WAY_AUDIT_REFUSE_DEVICE       0x0026
+ /* Consent: 0x0040 to 0x005f. The payloads belong to the consent code. */
+ #define WAY_AUDIT_CONSENT_ISSUED	0x0040
+ #define WAY_AUDIT_CONSENT_SHOWN		0x0041
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index a4a9ef58d..5ccc1f14f 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -656,16 +656,27 @@ fn release(handle: KBox<Handle>, _file: &File) {
+ 
+     fn ioctl(handle: &Handle, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+         let user = UserPtr::from_addr(arg);
+-        match cmd {
+-            IOC_ISSUE => issue(handle, user)?,
+-            IOC_LIST => list(user)?,
+-            IOC_READ => read(user)?,
+-            IOC_SHOW => show(user)?,
+-            IOC_ANSWER => answer(user)?,
+-            IOC_POLL => poll(user)?,
+-            IOC_REDEEM => redeem(user)?,
+-            IOC_WITHDRAW => withdraw(user)?,
+-            _ => return Err(ENOTTY),
++        let result = match cmd {
++            IOC_ISSUE => issue(handle, user),
++            IOC_LIST => list(user),
++            IOC_READ => read(user),
++            IOC_SHOW => show(user),
++            IOC_ANSWER => answer(user),
++            IOC_POLL => poll(user),
++            IOC_REDEEM => redeem(user),
++            IOC_WITHDRAW => withdraw(user),
++            _ => Err(ENOTTY),
++        };
++        if let Err(error) = result {
++            if error == EPERM || error == EACCES {
++                let mut payload = [0u8; 8];
++                payload[..4].copy_from_slice(&2u32.to_le_bytes());
++                payload[4..].copy_from_slice(&cmd.to_le_bytes());
++                // Admission failure never changes the authority decision.
++                let _ = lsm::audit(bindings::WAY_AUDIT_REFUSE_DEVICE,
++                                   &lsm::caller(), error.to_errno(), &payload);
++            }
++            return Err(error);
+         }
+         Ok(0)
+     }
+diff --git a/security/way/dev.c b/security/way/dev.c
+index f947aa487..122496d2a 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -46,7 +46,7 @@ static long way_ioc_peer(struct way_peer __user *uarg)
+ 	return 0;
+ }
+ 
+-static long way_dev_ioctl(struct file *file, unsigned int cmd,
++static long way_dev_dispatch(struct file *file, unsigned int cmd,
+ 			  unsigned long arg)
+ {
+ 	switch (cmd) {
+@@ -63,7 +63,37 @@ static long way_dev_ioctl(struct file *file, unsigned int cmd,
+ 	}
+ }
+ 
++/* Failed authority checks also belong on the chain. Flood admission must
++ * never turn a refusal into success. No user payload is trusted or copied. */
++static void way_dev_refused(unsigned int cmd, int result)
++{
++	struct way_kprincipal self;
++	__le32 payload[2] = { cpu_to_le32(1), cpu_to_le32(cmd) };
++
++	way_current_principal(&self);
++	way_audit_record(WAY_AUDIT_REFUSE_DEVICE, &self, result,
++			 payload, sizeof(payload));
++}
++
++static long way_dev_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	long ret = way_dev_dispatch(file, cmd, arg);
++
++	if (ret == -EPERM)
++		way_dev_refused(cmd, ret);
++	return ret;
++}
++
++/* Records have no overwrite interface, including for a trusted writer. */
++static ssize_t way_dev_write(struct file *file, const char __user *buf,
++			     size_t len, loff_t *ppos)
++{
++	way_dev_refused(0, -EPERM);
++	return -EPERM;
++}
++
+ static const struct file_operations way_dev_fops = {
++	.write = way_dev_write,
+ 	.unlocked_ioctl = way_dev_ioctl,
+ 	.compat_ioctl = compat_ptr_ioctl,
+ };
+-- 
+2.53.0
+

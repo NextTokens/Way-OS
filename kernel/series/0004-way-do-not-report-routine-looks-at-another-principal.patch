@@ -1,7 +1,7 @@
 From a12f48842d4aacb0ffccc8ad29433bb18f75a978 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 04:59:31 +0000
-Subject: [PATCH 04/17] way: do not report routine looks at another principal
+Subject: [PATCH 04/20] way: do not report routine looks at another principal
 
 Listing processes makes the kernel ask ptrace_may_access() for every process
 with PTRACE_MODE_NOAUDIT. An agent running ps was refused each time, which

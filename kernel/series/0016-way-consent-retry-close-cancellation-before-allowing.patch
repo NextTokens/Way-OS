@@ -1,7 +1,7 @@
 From 3cce1a693fc06e5e08af118cf3e6c6517afa96e3 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:06:54 +0000
-Subject: [PATCH 16/17] way: consent: retry close cancellation before allowing
+Subject: [PATCH 16/20] way: consent: retry close cancellation before allowing
  more transitions
 
 A refused close audit used to leave an approval usable until expiry. Keep bounded pending cancellations, settle them before subsequent device operations, and retry from the timer. Apply the same rule to failed issue copyout. Use the default workqueue instead of the deprecated system queue.

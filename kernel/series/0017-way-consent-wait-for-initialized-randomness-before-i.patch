@@ -1,7 +1,7 @@
 From 2b0a5bc4a9e5dd48793b4a90d105b79b4add2dc9 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:17:41 +0000
-Subject: [PATCH 17/17] way: consent: wait for initialized randomness before
+Subject: [PATCH 17/20] way: consent: wait for initialized randomness before
  issuing a token
 
 The misc device may be opened early in boot. Wait interruptibly for initialized randomness before taking the consent mutex or creating a ticket; an interrupted wait creates nothing. Keep the witness documentation accurate for authenticated presenter relays.

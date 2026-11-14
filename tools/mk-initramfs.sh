@@ -1,0 +1,41 @@
+#!/bin/sh
+# Pack the development guest's initramfs: a static BusyBox, tools/guest/init,
+# the modules to load, and an optional test payload.
+#
+# Usage: sh tools/mk-initramfs.sh [name]
+#   WL_GUEST_MODULES   module paths or globs relative to the kernel build
+#                      directory (default: samples/rust/*.ko)
+#   WL_GUEST_PAYLOAD   directory copied into the guest as /way; an executable
+#                      /way/test.sh is run by the guest's init
+set -eu
+
+WL=$(cd "$(dirname "$0")/.." && pwd)
+NAME="${1:-dev}"
+OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-$NAME}"
+STAGE="$WL/local/tmp/initramfs-$NAME"
+IMAGE="$WL/local/build/initramfs-$NAME.cpio.gz"
+BUSYBOX="${WL_BUSYBOX:-/usr/bin/busybox}"
+
+fail() { echo "mk-initramfs: $*" >&2; exit 1; }
+file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a static binary"
+
+rm -rf "$STAGE"
+mkdir -p "$STAGE/bin" "$STAGE/lib/modules" "$STAGE/way" "$STAGE/etc"
+cp "$BUSYBOX" "$STAGE/bin/busybox"
+cp "$WL/tools/guest/init" "$STAGE/init"
+chmod 755 "$STAGE/init" "$STAGE/bin/busybox"
+
+for pattern in ${WL_GUEST_MODULES:-samples/rust/*.ko}; do
+    for module in "$OUT"/$pattern; do
+        [ -f "$module" ] && cp "$module" "$STAGE/lib/modules/"
+    done
+done
+
+if [ -n "${WL_GUEST_PAYLOAD:-}" ]; then
+    [ -d "$WL_GUEST_PAYLOAD" ] || fail "payload directory $WL_GUEST_PAYLOAD does not exist"
+    cp -R "$WL_GUEST_PAYLOAD"/. "$STAGE/way/"
+fi
+
+mkdir -p "$(dirname "$IMAGE")"
+(cd "$STAGE" && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet | gzip -1) > "$IMAGE"
+echo "mk-initramfs: $IMAGE ($(ls "$STAGE/lib/modules" | wc -l) modules)"

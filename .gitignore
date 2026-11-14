@@ -1,0 +1,10 @@
+# Untracked working areas. Nothing here is a source of truth.
+/local/
+/.worktrees/
+
+# The kernel tree is its own git repository (see kernel/README.md). This
+# repository tracks the exported patch series and configuration instead.
+/linux/
+
+__pycache__/
+*.pyc

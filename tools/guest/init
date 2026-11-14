@@ -1,0 +1,43 @@
+#!/bin/busybox sh
+# First process of the development guest. This file is packed into the guest's
+# initramfs by tools/mk-initramfs.sh and runs only inside the virtual machine.
+#
+# It prints one line per fact with a WAY- prefix, so the outside can judge the
+# boot from the serial log without parsing kernel messages.
+
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t tmpfs tmpfs /tmp
+/bin/busybox mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
+/bin/busybox mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+/bin/busybox --install -s /bin
+export PATH=/bin
+
+echo "WAY-BOOT kernel=$(uname -r)"
+echo "WAY-LSM $(cat /sys/kernel/security/lsm 2>/dev/null)"
+echo "WAY-RUST $(zcat /proc/config.gz 2>/dev/null | grep -c '^CONFIG_RUST=y')"
+
+for module in /lib/modules/*.ko; do
+    [ -e "$module" ] || continue
+    if insmod "$module"; then
+        echo "WAY-MODULE loaded $(basename "$module")"
+    else
+        echo "WAY-MODULE FAILED $(basename "$module")"
+    fi
+done
+
+if [ -x /way/test.sh ]; then
+    /way/test.sh
+    echo "WAY-TEST exit=$?"
+fi
+
+if grep -q 'way\.shell' /proc/cmdline; then
+    echo "WAY-SHELL (exit to power off)"
+    sh
+fi
+
+echo "WAY-DONE"
+sync
+poweroff -f

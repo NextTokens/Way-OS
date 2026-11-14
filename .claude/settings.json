@@ -1,0 +1,20 @@
+{
+  "attribution": {
+    "sessionUrl": false
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null)}/.claude/hooks/guard.py\"; [ -f \"$f\" ] || { echo guard.py is missing >&2; exit 2; }; exec python3 \"$f\"",
+            "timeout": 10,
+            "statusMessage": "Checking the guard rules"
+          }
+        ]
+      }
+    ]
+  }
+}

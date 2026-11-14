@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Every test of the guest program. main.c runs them in this order. */
+#ifndef TESTS_H
+#define TESTS_H
+
+/* t_attr.c */
+void t_module_is_listed(void);
+void t_first_process_holds_every_right(void);
+void t_get_follows_the_lsm_calls(void);
+void t_set_refuses_malformed_requests(void);
+void t_drop_cannot_be_undone(void);
+void t_mint_needs_the_right(void);
+void t_mint_needs_a_single_thread(void);
+void t_mint_makes_distinct_agents_that_cannot_mint(void);
+
+/* t_enforce.c */
+void t_agent_cannot_load_modules(void);
+void t_agent_cannot_request_modules(void);
+void t_agent_cannot_use_bpf(void);
+void t_agent_cannot_trace_other_principals(void);
+void t_agent_cannot_signal_other_principals(void);
+void t_agent_cannot_signal_through_a_file(void);
+
+/* t_peer.c */
+void t_peer_query_returns_the_peers_principal(void);
+void t_peer_query_works_for_a_socket_peer(void);
+void t_peer_query_fails_cleanly(void);
+
+#endif /* TESTS_H */

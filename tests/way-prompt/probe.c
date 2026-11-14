@@ -14,7 +14,7 @@ int main(int argc, char **argv)
     if (argc < 3 || (getuid() != 1000 && getuid() != 61111)) return 2;
     for (int i=2; i<argc; i++) {
         int fd, rc;
-        if (!strcmp(argv[1], "socket")) {
+        if (!strcmp(argv[1], "socket") || !strcmp(argv[1], "reach")) {
             struct sockaddr_un a = {.sun_family=AF_UNIX};
             if (strlen(argv[i]) >= sizeof a.sun_path) return 2;
             strcpy(a.sun_path, argv[i]);
@@ -24,6 +24,10 @@ int main(int argc, char **argv)
         } else { fd = open(argv[i], O_RDWR | O_NONBLOCK); rc = fd; }
         int e = errno;
         if (fd >= 0) close(fd);
+        if (!strcmp(argv[1], "reach")) {
+            if (rc < 0) { perror(argv[i]); return 1; }
+            printf("REACHABLE %s\n", argv[i]); continue;
+        }
         if (rc >= 0 || (e != EACCES && e != EPERM && e != ENOENT)) {
             fprintf(stderr, "FAILED %s rc=%d errno=%d\n", argv[i], rc, e); return 1;
         }

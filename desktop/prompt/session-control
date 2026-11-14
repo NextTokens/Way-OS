@@ -13,6 +13,7 @@ start)
     read -r desktop uid < /etc/way-prompt/desktop
     [ "$(loginctl show-session "$desktop" -p Active --value)" = yes ]
     [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
+    [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
     printf '%s %s\n' "$desktop" "$uid" > "$state/return"
     systemctl start way-prompt-kiosk.service
     n=0

@@ -1,0 +1,19 @@
+{
+  "screenshots": 9,
+  "early_click_ms": 94,
+  "successful_approvals": 1,
+  "service_restarts": 1,
+  "repeat_polls": 2,
+  "kernel_denials": 2,
+  "audited_session_failures": 1,
+  "prompt_vt": 8,
+  "desktop_frozen": true,
+  "desktop_restored": true,
+  "unconfined_socket_denials": 4,
+  "unconfined_device_denials": 5,
+  "confined_socket_denials": 4,
+  "logind_pause_resume_observed": true,
+  "vt_shortcut_refused": true,
+  "lookalike_yields_no_token": true,
+  "chain": "whole, unanchored"
+}

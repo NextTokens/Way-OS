@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 import uuid
+sys.dont_write_bytecode = True
+from verify import verify
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('desktop_qmp', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
@@ -38,7 +40,9 @@ for line in process.stdout:
     if step == 'desktop':
         qmp.shot(run, '01-desktop')
     elif step == 'deny':
+        qmp.click(850, 550)
         qmp.shot(run, '02-prompt-deny')
+        time.sleep(.65)
         qmp.text('restart')
         qmp.keys('ret')
     elif step == 'restored':
@@ -46,9 +50,21 @@ for line in process.stdout:
     elif step == 'approve':
         time.sleep(.7)
         qmp.shot(run, '04-isolated')
+        qmp.keys('ctrl', 'alt', 'f2')
+        time.sleep(.15)
+        qmp.shot(run, '08-vt-switch-refused')
+        qmp.text('wrong')
+        qmp.move(100, 100)
+        time.sleep(.05)
+        qmp.click(850, 550)
+        time.sleep(.2)
+        qmp.shot(run, '09-wrong-noun')
+        qmp.keys('ctrl', 'a')
         qmp.text('restart')
         qmp.shot(run, '05-armed')
-        qmp.click(850, 580)
+        qmp.move(100, 100)
+        time.sleep(.05)
+        qmp.click(850, 550)
     elif step == 'lookalike':
         qmp.shot(run, '06-lookalike-no-token')
     elif step == 'done':
@@ -59,4 +75,5 @@ if qmp:
     qmp.file.close(); qmp.sock.close()
 if rc or not complete:
     raise SystemExit(f'prompt outside judge: FAIL (instance={rc}, completed={complete}, run={run})')
+verify(run)
 print(f'prompt outside judge: PASS ({run})')

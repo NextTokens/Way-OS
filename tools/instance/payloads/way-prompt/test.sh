@@ -5,7 +5,8 @@ set -eu
 fail() { echo "WAY-PROMPT FAILED $*"; exit 1; }
 finish() {
     rc=$?; trap - EXIT
-    systemctl stop way-prompt >/dev/null 2>&1 || :
+    [ -z "${monitor:-}" ] || { kill "$monitor" 2>/dev/null || :; wait "$monitor" 2>/dev/null || :; }
+    systemctl stop way-prompt-cover way-prompt >/dev/null 2>&1 || :
     journalctl -b --no-pager > "$WAY_RESULTS/journal-prompt.log"
     cp /run/way-prompt/presenter.log "$WAY_RESULTS/" 2>/dev/null || :
     cp /run/way-prompt/starts "$WAY_RESULTS/" 2>/dev/null || :
@@ -30,6 +31,18 @@ as_user gsettings set org.gnome.desktop.notifications show-banners false
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
+# Start the tested desktop only after device and bus policy exists. This removes
+# old descriptors and gives the session the new group membership.
+systemctl stop gdm3
+loginctl terminate-user ubuntu || :
+sleep 2
+systemctl start gdm3
+sleep 6
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+[ -n "$session" ] || fail 'new desktop session'
+printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+# No uinput driver in this kernel: test DAC on its standard node explicitly.
+[ -e /dev/uinput ] || mknod -m 600 /dev/uinput c 10 223
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'echo start >> /run/way-prompt/starts; exec /usr/bin/sleep infinity'
@@ -39,6 +52,10 @@ systemctl daemon-reload
 systemctl start way-w1-harmless way-w1-plane way-w1-gate way-prompt
 wait_for 'session uid=' /run/way-prompt/presenter.log
 sleep 2
+as_user gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress > "$WAY_RESULTS/desktop-a11y.txt"
+as_user /usr/lib/way-w1/prompt-probe reach /run/user/1000/bus /run/user/1000/at-spi/bus /run/user/1000/wayland-0 > "$WAY_RESULTS/baseline.log"
+busctl --system monitor org.freedesktop.login1 > "$WAY_RESULTS/logind-bus.txt" 2>&1 &
+monitor=$!
 echo "WAY-PROMPT RUN $(cat /way/payload/run-id)"
 echo 'WAY-PROMPT STEP desktop'
 sleep 1
@@ -52,6 +69,7 @@ echo 'WAY-PROMPT STEP deny'
 if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/denied.log" || fail 'denial result'
 wait_for 'action=DENY result=1' /run/way-prompt/presenter.log
+wait_for 'Wait for the approval to arm' /run/way-prompt/presenter.log
 sleep 1
 echo 'WAY-PROMPT STEP restored'
 sleep 1
@@ -71,13 +89,33 @@ wayland=$(find /run/user/61200 -maxdepth 1 -type s -name 'wayland-*' | head -1)
 [ -S "$wayland" ] || fail 'live prompt socket'
 runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/user/61200 WAYLAND_DISPLAY=$(basename "$wayland") wayland-info > "$WAY_RESULTS/protocols.txt"
 as_user "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/user/61200/bus /run/user/61200/at-spi/bus > "$WAY_RESULTS/unconfined-sockets.log"
+# The user's real session/accessibility buses are reachable before the switch;
+# their event loops cannot serve injection or screen capture while frozen.
+rc=0
+as_user timeout 1 gdbus call --session --dest org.gnome.Mutter.RemoteDesktop \
+    --object-path /org/gnome/Mutter/RemoteDesktop --method org.gnome.Mutter.RemoteDesktop.CreateSession > "$WAY_RESULTS/remote-attack.log" 2>&1 || rc=$?
+[ "$rc" = 124 ] || fail 'remote desktop API not paused'
+rc=0
+as_user timeout 1 gdbus call --address unix:path=/run/user/1000/at-spi/bus \
+    --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/registry/deviceeventcontroller \
+    --method org.a11y.atspi.DeviceEventController.GenerateKeyboardEvent 0 restart 3 > "$WAY_RESULTS/a11y-attack.log" 2>&1 || rc=$?
+[ "$rc" = 124 ] || fail 'accessibility API not paused'
+rc=0
+as_user timeout 1 gdbus call --session --dest org.gnome.Shell.Screenshot \
+    --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false /run/user/1000/attack.png > "$WAY_RESULTS/capture-attack.log" 2>&1 || rc=$?
+[ "$rc" = 124 ] || fail 'desktop capture API not paused'
+echo 'user remote, accessibility and capture bus requests timed out while frozen' > "$WAY_RESULTS/bus-attacks.txt"
+[ ! -S /run/user/61200/bus ] && [ ! -S /run/user/61200/at-spi/bus ] || fail 'unexpected prompt bus'
+kiosk=$(systemctl show way-prompt-kiosk -p MainPID --value)
+if as_user /usr/bin/kill -TERM "$kiosk" > "$WAY_RESULTS/signal-attack.log" 2>&1; then fail 'user killed compositor'; fi
 as_user "$probe" device /dev/way /dev/way-consent /dev/uinput /dev/tty8 /dev/dri/card0 > "$WAY_RESULTS/unconfined-devices.log"
 "$agent" way-prompt-injection "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/user/61200/bus /run/user/61200/at-spi/bus > "$WAY_RESULTS/confined.log" 2>&1
 if as_user busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > "$WAY_RESULTS/switch-attack.log" 2>&1; then fail 'user switched away'; fi
 # The user's compositor and accessibility services are frozen, not prompt peers.
 # A new unconfined process outside the slice can still try to create a look-alike.
-as_user gjs -m /way/payload/cover.js > "$WAY_RESULTS/cover.log" 2>&1 &
-cover=$!
+systemd-run --quiet --unit=way-prompt-cover -p User=ubuntu -p NoNewPrivileges=yes -p RuntimeMaxSec=40 \
+    -E XDG_RUNTIME_DIR=/run/user/1000 -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    -E WAYLAND_DISPLAY=wayland-0 /usr/bin/gjs -m /way/payload/cover.js
 sleep .3
 [ "$(wc -l < /run/way-prompt/starts)" = 1 ] || fail 'attack approved'
 echo 'WAY-PROMPT STEP approve'
@@ -88,14 +126,13 @@ sleep 1
 [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] || fail 'desktop thaw'
 echo 'WAY-PROMPT STEP lookalike'
 sleep 1
-kill "$cover" 2>/dev/null || :
-wait "$cover" 2>/dev/null || :
+systemctl stop way-prompt-cover
 # Fail the compositor executable for the third request. The nominee must deny.
 systemctl stop way-prompt-kiosk
 mkdir -p /run/systemd/system/way-prompt-kiosk.service.d
 printf '[Service]\nExecStart=\nExecStart=/bin/false\n' > /run/systemd/system/way-prompt-kiosk.service.d/failure.conf
 systemctl daemon-reload
-"$agent" way-prompt-failure "$cli" ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/fallback.log" 2>&1 &
+"$agent" way-prompt-fallback-request "$cli" ask --budget 2 service.restart way-w1-harmless > "$WAY_RESULTS/fallback.log" 2>&1 &
 request=$!
 if wait "$request"; then fail 'failed compositor approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/fallback.log" || fail 'fallback did not deny'
@@ -106,6 +143,8 @@ audit_rc=0
 /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --dump > "$WAY_RESULTS/audit.txt" 2>&1 || audit_rc=$?
 [ "$audit_rc" = 2 ] && grep -q 'UNANCHORED: the chain is whole' "$WAY_RESULTS/audit.txt" || fail 'audit verification'
 grep -q wayprompt.failure "$WAY_RESULTS/audit.txt" || fail 'missing audit failure'
+/usr/lib/way-w1/way-launch reader /usr/lib/way-w1/prompt-audit > "$WAY_RESULTS/audit-check.txt" || fail 'native audit transitions'
+cat "$WAY_RESULTS/audit-check.txt"
 echo 'WAY-PROMPT STEP done'
 sleep 1
 echo 'WAY-PROMPT PASS separate VT, denial, one approval, isolation, restore and audited fallback'

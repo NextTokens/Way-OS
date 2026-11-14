@@ -15,6 +15,7 @@ cp "$WL/desktop/prompt/"*.js "$WL/desktop/prompt/"*.sh "$WL/desktop/prompt/sessi
 cp "$WL/services/systemd/way-w1-plane.service" "$WL/services/systemd/way-w1-gate.service" "$PAYLOAD/systemd/"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/tests/way-prompt/probe.c" -o "$PAYLOAD/bin/prompt-probe"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -I "$OUT/include" -I "$WL/tests/way-audit/verify" "$WL/tests/way-audit/verify/"*.c -o "$PAYLOAD/bin/way-audit-verify"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/tests/way-prompt/audit.c" -o "$PAYLOAD/bin/prompt-audit"
 cp "$WL/tests/way-desktop/cover.js" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-prompt/"*.sh "$PAYLOAD/"
 printf '%s\n' "$PAYLOAD"

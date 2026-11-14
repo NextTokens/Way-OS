@@ -1,0 +1,225 @@
+# Way prompt: consent on a separate session and terminal
+
+`desktop/prompt/` moves the consent card off the user's GNOME Shell. The privileged
+nominee still uses the existing W1 plane, kernel tickets and `prompt_rules.[ch]`.
+A dedicated account runs distribution Cage and one GTK/GJS client on VT 8. No kernel
+change is needed. The tested kernel is the existing `way-w1` branch at
+`500f1f52f6b14cab846a0e8746a8b9b838fbaa79`, Linux 7.3.4-way+.
+
+## Reproduce
+
+Run from the repository root, with the existing toolchain, W1 kernel and desktop disk:
+
+```sh
+mkdir -p local/tmp/way-prompt
+export TMPDIR=$PWD/local/tmp/way-prompt
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+export WL_KERNEL_SRC=$PWD/.worktrees/way-w1
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-w1
+
+# Once: prepare a separate disk; package installation happens only in the guest.
+WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT=way-prompt WL_INSTANCE_NET=1 \
+    sh tools/instance/run-instance.sh tools/instance/payloads/way-prompt-prepare
+
+sh desktop/prompt/build.sh
+sh tests/way-prompt/run.sh
+sh tests/way-prompt/desktop-regression.sh
+sh tests/way-prompt/regressions.sh
+```
+
+The preparation installs Ubuntu's `cage` and `wayland-utils`, with no recommended
+packages. Tested versions: Cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 and
+wayland-utils 1.3.0-1. Cage was chosen because it runs one kiosk client, uses logind
+through libseat, and needs no desktop shell or extensions. Its default disables VT
+shortcuts; the service deliberately omits `-s`. See [Cage's distribution manual](https://manpages.debian.org/unstable/cage/cage.1.en.html).
+No third-party source or Rust crates are fetched. Rust handles the presenter lifecycle
+and framing; the C adapter reuses the existing desktop adapter and carried C rules.
+GJS is only the GTK presentation layer, using packages already in the desktop disk.
+
+The runner uses a throwaway overlay of `way-prompt.qcow2`, 2 GiB RAM, four guest CPUs,
+a 180-second deadline and private QMP/VNC sockets. The guest payload checks that it is
+inside the instance and has `/dev/way-consent`. Host work is ordinary builds and the
+project's bounded guest scripts. No host session or display interface is used.
+
+`desktop-regression.sh` runs copies of the existing `tests/way-desktop/run.sh`, build
+scripts and outside judge. Only root lookup and build/scratch paths change, to avoid
+other sessions' files; every test case and assertion is unchanged. `regressions.sh`
+runs unchanged copies of the LSM normal, audit notpm and consent normal suites with
+private scratch and initramfs images. All use the same kernel above.
+
+## Processes and authority
+
+| Process | Account / Way rights | Responsibility |
+|---|---|---|
+| Existing `way-session` | root / POLICY_ADMIN after fork | Bind the trusted session and nominate its exact presenter by pidfd |
+| `way-prompt` | root / PRESENT only, checked on startup | Poll the plane, enforce the old rules, authenticate the UI, relay its answer |
+| `session-control` | root / zero Way rights | Start the fixed kiosk unit, call logind, freeze/thaw the desktop slice and restore the session |
+| Cage and GTK/GJS client | system account `way-prompt`, uid 61200 / zero Way rights | Compose only the prompt session and collect its hardware input |
+| Failure recorder | root / AUDIT_WRITE only | Record a fixed `wayprompt.failure` event; no input or verb parameters |
+| Existing gate / plane / agents | unchanged W1 roles | Issue, authenticate, answer and redeem through the existing real backend |
+
+Way rights and Linux privilege are distinct. The nominee still has Linux root authority
+for its fixed session-control helper; root, PID 1 and the helper are trusted. This is not
+a claim that PRESENT confines an arbitrary root executable. The child commands drop
+Way rights before running. The failure recorder is a fixed systemd unit launched by
+PID 1, so the PRESENT-only nominee never acquires AUDIT_WRITE.
+
+The kiosk has its own PAM/logind `user-light` session on seat0 and tty8. That class avoids
+starting a user service manager. It runs no session bus, AT-SPI bridge or portal service.
+The account has a disabled login shell and no home directory. `GTK_A11Y=none`,
+`NO_AT_BRIDGE=1` and an unavailable session-bus address are set after PAM processing,
+so PAM cannot replace them with the desktop bus. The backend is forced to DRM/libinput,
+with libseat's logind backend; it cannot silently become a nested window on GNOME.
+
+The socket `/run/way-prompt/ui.sock` is in a root-owned directory, mode 0710, traversable
+only by the dedicated prompt group. The directory cannot be modified by the UI. A
+connection must also have uid 61200 in SO_PEERCRED and **zero** kernel Way rights,
+checked using SO_PEERPIDFD and WAY_IOC_PEER. This trusts the dedicated account's small
+process tree, rather than the desktop user's Shell. There is one connection per card;
+a disconnect fails closed. Root-owned installed UI code is the only normal client.
+
+## Session transition
+
+1. The nominated presenter fetches the immutable card from the existing plane. The
+   plane's NEXT operation records SHOW in the kernel, as in W1. This is an offer record;
+   it does not by itself prove that pixels have appeared.
+2. The root helper verifies the configured return session's uid, active state and seat0
+   binding, starts the fixed kiosk service, discovers its logind session and calls
+   `org.freedesktop.login1.Manager.ActivateSession` on the system bus.
+3. logind pauses the old session's devices and gives the new compositor control. The
+   helper waits for the prompt to be active and the desktop to be inactive, then freezes
+   the entire `user-<desktop uid>.slice`, including its session scope and user manager.
+   Freezing prevents a malicious desktop compositor or extension from continuing to use
+   old descriptors or attempting a terminal switch. The user's processes remain alive.
+4. The client paints the complete Risk, Verb, Args and Reason as plain text. Its first
+   frame-clock `after-paint` acknowledges SHOWN. Only then does the independent 600 ms
+   arming timer start. The presenter rechecks active session and frozen desktop before
+   acknowledging SHOWN, on each poll, and immediately before any answer.
+5. The old rules require the exact verb noun for SYSTEM/DESTRUCT and explicit mouse
+   approval. Enter, keypad Enter and Escape deny; Tab cannot focus APPROVE. Wrong noun,
+   early clicks, wrong task/correlation and malformed or oversized frames cannot approve.
+6. After an answer, expiry or failure, the helper thaws the original user's slice,
+   activates the original session and stops Cage. `ExecStopPost` also restores the
+   desktop if the nominee dies. The plane nomination remains alive after an ordinary
+   answer so the requester can claim and redeem its token. One successful REDEEM is
+   still required by the existing executor; repeated polls return the saved result.
+
+The switch uses documented [logind session/device interfaces](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html).
+The guest observer records actual PauseDevice and ResumeDevice signals. The normal
+compositor handles its device-pause handshake; the full desktop slice is additionally
+frozen. Linux is not asked to draw the card or take the compositor's display in kernel
+code.
+
+The UI frames retain the desktop helper's task/correlation and hex text convention:
+`CARD`, `SHOWN`, `ARMED`, `APPROVE`, `DENY`, `STATUS`, `CLOSED`. Input buffering is bounded
+to 512 bytes, the noun to 32 bytes, and stale ids are ignored. This socket protocol grants
+no kernel authority. The nominee still makes the real plane calls using the existing C
+adapter, not a second ticket state machine.
+
+## Input, capture and interference boundaries
+
+| Path / attempt | Real path and closure in the tested instance |
+|---|---|
+| Prompt Wayland drawing | A real Cage socket under `/run/user/61200`, mode 0700 directory. Both an unconfined desktop process and a confined W1 agent get EACCES. A same-account observer confirms the socket is live. |
+| Prompt capture | Cage actually advertises `zwlr_screencopy_manager_v1` and export-dmabuf. These are **not disabled**. The private socket prevents the desktop user reaching them. `/dev/dri/card0` and tty8 also refuse that user after the switch. |
+| Prompt synthetic input | Cage actually advertises virtual-keyboard and virtual-pointer protocols. These share the same inaccessible socket. They are part of the trusted dedicated account's boundary, not an absent-interface assumption. |
+| Prompt accessibility, session bus and portals | No prompt bus or AT-SPI socket exists; the GTK bridge is disabled. No Mutter or GNOME remote-desktop service runs in the kiosk. Probes also encounter the private runtime directory. |
+| Desktop accessibility / remote input / screenshot APIs | The user's real buses and Wayland socket are reachable before switching. While the user's slice is frozen, attempts to use Mutter CreateSession, AT-SPI GenerateKeyboardEvent and Shell Screenshot time out. They cannot become prompt-session input or capture. |
+| `/dev/uinput` | This kernel has CONFIG_INPUT_UINPUT unset. A standard 10:223 node, mode 0600, tests DAC refusal before driver lookup. The guest udev rule also removes `uaccess` and sets root:root 0600 for kernels with the driver. **No driver-backed uinput injection is claimed.** |
+| Direct consent answer / mint | Both `/dev/way` and `/dev/way-consent` are root:way-requesters 0660. The unconfined desktop user cannot open either. W1 agents use a separate non-login requester gid and retain only ISSUE. The nominee alone is nominated and has PRESENT. |
+| Direct UI answer | The private UI directory/socket and peer check reject the desktop user. The backend exposes no desktop bus method or accessible keyboard-input FIFO. |
+| Dismissal / reactivation | The desktop user cannot signal the dedicated compositor. A system-bus group policy denies ActivateSession, ActivateSessionOnSeat, Activate and seat switching methods, including messages without an interface header. The user's own compositor is frozen; Cage's VT keyboard switching is disabled and tested with QMP Ctrl+Alt+F2. |
+| A look-alike window | An unconfined process can request a fullscreen window in its own desktop. It becomes visible after restoration, and has no nomination or token. Its existence is explicitly shown in a retained screenshot. |
+
+The D-Bus rule uses `send_interface="*"`, which also matches interface-less messages,
+as specified by the [D-Bus daemon policy documentation](https://dbus.freedesktop.org/doc/dbus-daemon.1.html).
+It restricts explicit switching for the configured desktop group; production session
+switching must go through the trusted supervisor. It is installed before the tested login.
+
+Provisioning must precede login: changing device DAC does not revoke already-open Way
+descriptors. The test installs the policy, terminates the initial guest login, and starts
+a fresh one before any requests. It does not assume that distribution processes have zero
+Way rights. The unconfined attack runs as the actual desktop uid, **outside its frozen
+slice**, without the agent launcher or Landlock; its access failures are independently
+checked. The ordinary user's in-session processes and user services are frozen together.
+A privileged service must not delegate prompt device descriptors or create an untrusted
+process outside that boundary with such descriptors.
+
+Compared with [the original Shell dialog](way-desktop.md), the user's Shell, its extensions,
+its Wayland clients and its session/accessibility buses no longer render the card or
+supply its input. The trusted computing base becomes the kernel, logind, PID 1, PAM,
+Cage/wlroots/libseat/libinput, GTK/GJS and the installed presenter/helper, plus the existing
+plane and reviewed executor. Distribution root and the VM's QMP controller remain trusted.
+The requester cannot decide which session or uid the helper activates.
+
+## Failure and audit
+
+Failure to start the kiosk, failure to connect/paint within a deadline, lost active-session
+state, UI disconnect or malformed framing denies through the existing prompt rules and
+real plane. Audit still precedes the kernel's Denied transition. A fixed AUDIT_WRITE-only
+service records `wayprompt.failure` on the same chain. No Shell or terminal fallback can
+approve. If denial itself cannot be audited, approval remains unavailable and the ticket
+must expire or be cancelled; the nominee does not manufacture a successful denial.
+
+The failure test replaces only the guest kiosk unit's executable with `/bin/false` for the
+third request. The requester receives denial, no service restart occurs, and an independent
+reader requires exactly three ISSUE and SHOW records, two Denied ANSWER records, one
+Approved ANSWER, one REDEEM, and one later failure USER record. Requester identity and
+canonical hash must match across each ticket's transitions. The existing verifier re-walks
+the complete chain and checks for dropped records. This run has **no TPM**: the correct
+verdict is whole/UNANCHORED, not TPM VERIFIED.
+
+## Acceptance and limits
+
+Final measured results:
+
+| Command | Result |
+|---|---|
+| `sh desktop/prompt/build.sh` | PASS; static Rust/C presenter, compiler warnings are errors |
+| Guest package preparation | `run-instance: PASS`, 18 seconds |
+| `sh tests/way-prompt/run.sh` | `run-instance: PASS`, 43 seconds; outside pixel/outcome judge PASS, nine screenshots; early click rejected at 94 ms |
+| `sh tests/way-prompt/desktop-regression.sh` | Existing desktop suite PASS, 40 seconds, all ten screenshots |
+| LSM normal in private fixture | PASS, 19 tests |
+| Audit notpm in private fixture | PASS, 16 tests; intentionally UNANCHORED |
+| Consent normal in private fixture | PASS, 8 tests |
+| Shell/Python syntax and whitespace checks | PASS |
+
+`rustfmt` is not installed in the available Rust toolchain; no installation was attempted.
+This does not affect the warnings-as-errors compiler build or the runtime tests.
+
+
+`tests/way-prompt/run.sh` requires both `run-instance: PASS` and the outside pixel/outcome
+judge. QMP supplies virtual hardware keys and clicks; there is no UI testing action or
+accessibility backdoor. Screenshots and raw guest results remain in the run directory.
+The committed [outside result](../../tests/way-prompt/evidence/outside-judge.json) and
+[screenshots](../../tests/way-prompt/evidence/) come from the final passing run.
+
+The screenshots show the desktop, the prompt before denial, restored GNOME, the prompt
+surviving user interference and a VT shortcut, wrong-noun refusal, a correctly armed
+approval, the ordinary look-alike after return, and the desktop after startup failure.
+The test checks the service starts exactly twice (initial start plus one restart), both
+repeated polls succeed without executing again, and the failure produces no third start.
+
+This is a single-seat instance implementation. The existing W1 fixture binds requester
+acts_for 61111 to the default desktop uid 1000 through trusted configuration; general
+multiuser routing, concurrent seats, user authentication and reserved VT allocation remain
+supervisor work. The root-owned return-session configuration must be refreshed after a
+new login; a stale binding fails closed. VT 8 and uid 61200 must be reserved. No prompt
+user or desktop user may be in input/video groups that bypass seat access control.
+
+The prompt is visible on a separate session, but there is no secure-attention gesture or
+unforgeable visual indicator. A malicious desktop can draw a look-alike in its own session
+or lie about whether it submitted a request; it cannot obtain a token from that window.
+Availability is not guaranteed: requester withdrawal, expiry or loss of the return session
+can deny/cancel a card. A user who escalates to distribution root is outside this boundary. Root compromise,
+physical devices controlled by an attacker, GPU/device vulnerabilities and a privileged
+service leaking descriptors are not solved here. Accessibility in the privileged prompt
+is currently disabled, so an accessible trusted input design is still needed.
+
+Initial development failures included a Cage/wlroots assertion when GTK explicitly asked
+for fullscreen before initialization (Cage already sizes its client), a QMP tablet position
+that did not change across fresh compositors, and a test unit name collision. The runner
+now moves the virtual pointer before clicking in a new session, and all final assertions
+must pass. No existing tracked production or kernel file is modified; all product changes
+are additive under `desktop/prompt/`.

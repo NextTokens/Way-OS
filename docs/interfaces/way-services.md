@@ -478,6 +478,7 @@ must be writable only by the services.
 | s10 | The gate's order of checks |
 | s11 | An approved action that fails is a recorded failure |
 | s12 | The session ends: the waiting card is withdrawn |
+| s13 | The consent plane is replaced under a waiting card: the requester is told, nothing runs |
 
 A sanitizer report in any process ends it with status 97, and a scenario fails when a service
 ends with a status other than 0. On a very busy machine s01 skips its early-approval step with

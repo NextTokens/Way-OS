@@ -611,6 +611,28 @@ s12() {
     verb -13 "log in at the display to approve" --budget 2 service.restart netd
 }
 
+s13() {
+    start_plane; start_gate; start_session
+    ask --budget 2 service.restart netd
+    card_shown || return
+    # the plane goes away under the waiting card, and another takes its place
+    # that knows nothing of the card, the session or the prompt
+    kill "$PLANE"
+    wait "$PLANE" 2>/dev/null
+    same "$?" 0 "the first plane's exit status"
+    DAEMONS=$(echo " $DAEMONS " | sed "s/ $PLANE / /")
+    start_plane
+    wait_exit "$ASK"
+    same "$rc" 3 "the requester's exit status"
+    has cli.out "outcome status=-13" "the requester is told consent is unavailable"
+    has cli.out "consent service unavailable; nothing done" "the outcome text"
+    say "approve restart"
+    sleep 0.4
+    same "$("$RAW" approve "$T")" "status=-13" "approving a card the new plane never raised"
+    same "$(restarts)" "" "the executor"
+    verb -13 "log in at the display to approve" --budget 2 service.restart netd
+}
+
 scenario s01 "restart: asked, card raised, approved, claimed, executed once, done"
 scenario s02 "denial: Enter denies and nothing runs"
 scenario s03 "expiry: an unanswered card expires and cannot be approved late"
@@ -623,6 +645,7 @@ scenario s09 "OBSERVE verbs need no card and are audited"
 scenario s10 "the gate's order of checks"
 scenario s11 "an approved action that fails is a recorded failure"
 scenario s12 "the session ends: the waiting card is withdrawn"
+scenario s13 "the consent plane is replaced: the requester is told, nothing runs"
 
 printf '  scenarios: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = 0 ]

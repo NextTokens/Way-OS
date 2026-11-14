@@ -19,4 +19,4 @@ pin=$(cat /var/lib/way-auditquote/ak-pin)
 }
 grep -q 'anchored=quoted' "$WAY_RESULTS/replay-middle.log"
 /way/payload/bin/tpm-fault shutdown
-echo 'WAY-AUDITQUOTE PASS permissive boot replay received quoted verdict'
+echo 'WAY-AUDITQUOTE GAP permissive boot replay received quoted verdict'

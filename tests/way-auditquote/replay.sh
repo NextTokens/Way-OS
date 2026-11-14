@@ -20,4 +20,4 @@ WL_INSTANCE_BASE=$source_disk WL_INSTANCE_COMMIT=$forged_disk \
     sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'replay-verify\n' > "$payload/mode"
 WL_INSTANCE_BASE=$forged_disk sh "$WL/tools/instance/run-instance.sh" "$payload"
-echo 'way-auditquote: PASS cross-boot permissive replay demonstration'
+echo 'WAY-AUDITQUOTE GAP permissive cross-boot replay remains accepted as quoted'

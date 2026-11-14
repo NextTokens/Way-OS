@@ -56,6 +56,20 @@ class Log:
 
 checks = 0
 
+def signed_quote(log, key, public, reset=1):
+    log.frame(5, public)
+    log.frame(6, struct.pack('<I', 1 << 13) + log.pcr)
+    nonce = hashlib.sha256(b'WAYQUOTE01' + log.tip).digest()
+    attest = (bytes.fromhex('ff5443478018') + bytes(2) + struct.pack('>H', 32) + nonce +
+              bytes(8) + struct.pack('>I', reset) + bytes(5) + bytes(8) +
+              struct.pack('>IH', 1, 11) + bytes([3, 0, 0x20, 0]) +
+              struct.pack('>H', 32) + hashlib.sha256(log.pcr).digest())
+    body = work / 'quote-attest.bin'
+    body.write_bytes(attest)
+    signature = subprocess.check_output(['openssl', 'dgst', '-sha256', '-sign', str(key), str(body)])
+    assert len(signature) == 256
+    log.frame(7, struct.pack('<IH', 1 << 13, len(attest)) + attest + signature)
+
 def check(name, raw, expected, phrase, *options):
     global checks
     path = work / (name + '.wal')
@@ -71,10 +85,28 @@ l.add_boot(b'B'*16)
 check('two-boots', l.raw(), 2, 'boots=2')
 q = Log()
 q.add_boot(b'K'*16)
-q.frame(5, bytes([1])*256)
+keys = []
+publics = []
+for i in range(2):
+    key = work / f'rotated-key-{i}.pem'
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048',
+                    '-out', str(key)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    modulus = subprocess.check_output(['openssl', 'rsa', '-in', str(key), '-modulus', '-noout'],
+                                      stderr=subprocess.DEVNULL)
+    keys.append(key)
+    publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
+signed_quote(q, keys[0], publics[0])
+check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
 q.add_boot(b'R'*16)
-q.frame(5, bytes([2])*256)
-check('rotated-key-pin', q.raw(), 2, 'boots=2', '--ak-sha256', hashlib.sha256(bytes([1])*256).hexdigest())
+signed_quote(q, keys[1], publics[1])
+for i in range(2):
+    pin = hashlib.sha256(publics[i]).hexdigest()
+    check(f'rotated-key-pin-{i}', q.raw(), 2, 'boots=2', '--ak-sha256', pin)
+    result = subprocess.run([str(binary), 'verify', str(work / f'rotated-key-pin-{i}.wal'),
+                             '--ak-sha256', pin], capture_output=True, text=True)
+    boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
+    assert len(boots) == 2 and 'anchored=quoted' in boots[i] and \
+        'anchored=recorded-unquoted' in boots[1-i], result.stdout
 q = Log()
 q.add_boot(b'N'*16, bytes([7])*32)
 check('nonzero-first-anchor-base', q.raw(), 2, 'intact=partial')
@@ -144,7 +176,19 @@ for f in fs:
     f[24:56] = prev
     prev = hashlib.sha256(f[:480]).digest()
     f[480:] = prev
-check('alter-previous-checkpoint', b''.join(fs), 2, 'link_unknown=true')
+check('alter-previous-checkpoint', b''.join(fs), 1, 'first USER link disagrees')
+# A RECOVERY cannot consume a torn slot and a complete frame after it.
+q = Log()
+q.add_boot(b'W'*16)
+before = q.tip
+torn = bytes([0xA5])*100 + bytes(412)
+q.frames.append(bytearray(torn))
+q.frame(3, q.frames[-2][56:288])
+middle = bytes(q.frames[-1])
+q.frame(4, struct.pack('<II', 1024, 100) + hashlib.sha256(torn + middle).digest())
+q.frames[-1][24:56] = before
+q.frames[-1][480:] = hashlib.sha256(q.frames[-1][:480]).digest()
+check('recovery-wraps-valid-frame', q.raw(), 1, 'break')
 # Torn-slot recovery including the rare case where zero-padding completes a
 # valid frame hash. The recovery pair must take precedence over that frame.
 for n in (1, 8, 56, 320, 480, 511):

@@ -6,17 +6,33 @@ use std::{
 };
 const EAGAIN: i32 = 11;
 const EBUSY: i32 = 16;
+#[derive(Debug)]
+enum QuoteRefusal {
+    KeyChanged,
+    SelectionChanged,
+    BootPcrMoved,
+    ClockChanged,
+    ResetNotAdvanced,
+    WrongAuditPcr,
+}
+impl std::fmt::Display for QuoteRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::KeyChanged => "TPM attestation key changed from journal key",
+            Self::SelectionChanged => "quote PCR selection changed within boot",
+            Self::BootPcrMoved => "boot-chain PCRs moved within boot",
+            Self::ClockChanged => "quote TPM clock changed within boot",
+            Self::ResetNotAdvanced => "quote reset count did not advance across boots",
+            Self::WrongAuditPcr => "Secure Boot audit PCR must be 13",
+        })
+    }
+}
+impl std::error::Error for QuoteRefusal {}
 pub(crate) fn anchor_in_flight(state: u32, pending: u64, anchored: u64) -> bool {
     matches!(state, 0 | 2) && pending > anchored
 }
-fn permanent_quote_refusal(e: &dyn std::error::Error) -> bool {
-    matches!(e.to_string().as_str(),
-        "TPM attestation key changed from journal key" |
-        "quote PCR selection changed within boot" |
-        "boot-chain PCRs moved within boot" |
-        "quote TPM clock changed within boot" |
-        "quote reset count did not advance across boots" |
-        "Secure Boot audit PCR must be 13")
+fn permanent_quote_refusal(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<QuoteRefusal>().is_some()
 }
 fn read(dev: &File, seq: u64) -> Result<(u64, Vec<[u8; 352]>)> {
     let mut data = [[0; 352]; 64];
@@ -147,17 +163,17 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
             let new_key = h.last().and_then(|b| b.ak).is_none();
             if let Some(saved) = h.last().and_then(|b| b.ak) {
                 if saved != pubkey {
-                    return Err("TPM attestation key changed from journal key".into());
+                    return Err(QuoteRefusal::KeyChanged.into());
                 }
             }
             let mut mask = 1u32 << audit_pcr;
             let secure = check(unsafe { al_secure_boot() })?;
             if secure == 1 {
-                if audit_pcr != 13 { return Err("Secure Boot audit PCR must be 13".into()); }
+                if audit_pcr != 13 { return Err(QuoteRefusal::WrongAuditPcr.into()); }
                 for i in [0, 2, 4, 7, 8, 9, 11, 12] { mask |= 1 << i; }
             }
             if h.last().and_then(|b| b.quote_mask).is_some_and(|old| old != mask) {
-                return Err("quote PCR selection changed within boot".into());
+                return Err(QuoteRefusal::SelectionChanged.into());
             }
             let mut values = Vec::with_capacity(4 + mask.count_ones() as usize * 32);
             values.extend_from_slice(&mask.to_le_bytes());
@@ -171,7 +187,7 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
             if let (Some(old), Some(current)) =
                 (h.last().and_then(|b| b.boot_pcr_digest), boot_pcr_digest(mask, &values[4..])) {
                 if old != current {
-                    return Err("boot-chain PCRs moved within boot".into());
+                    return Err(QuoteRefusal::BootPcrMoved.into());
                 }
             }
             let audit_off = 4 + (mask & ((1u32 << audit_pcr) - 1)).count_ones() as usize * 32;
@@ -209,12 +225,12 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
             let (reset, firmware) = quote_clock(&attest[..len as usize])?;
             if h.last().and_then(|b| b.reset_count).is_some_and(|old| old != reset) ||
                h.last().and_then(|b| b.firmware_version).is_some_and(|old| old != firmware) {
-                return Err("quote TPM clock changed within boot".into());
+                return Err(QuoteRefusal::ClockChanged.into());
             }
             if h.last().and_then(|b| b.reset_count).is_none() && h.boots[..h.boots.len()-1]
                 .iter().rev().filter(|old| old.ak == Some(pubkey))
                 .find_map(|old| old.reset_count).is_some_and(|old| reset <= old) {
-                return Err("quote reset count did not advance across boots".into());
+                return Err(QuoteRefusal::ResetNotAdvanced.into());
             }
             let mut quote = mask.to_le_bytes().to_vec();
             quote.extend_from_slice(&len.to_le_bytes());
@@ -380,10 +396,24 @@ mod tests {
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         let path = base.join("journal.wal");
         let mut j = Journal::open(path.to_str().unwrap()).unwrap();
-        let mut h = History::default();
-        let before = fs::read(&path).unwrap();
-        assert!(put(&mut j, &mut h, CHECKPOINT, &[0; 232]).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
+        for populated in [false, true] {
+            if populated {
+                let mut record = [0; 352];
+                record[0..2].copy_from_slice(&1u16.to_le_bytes());
+                record[2..4].copy_from_slice(&320u16.to_le_bytes());
+                record[4..8].copy_from_slice(&1u32.to_le_bytes());
+                record[8..16].copy_from_slice(&1u64.to_le_bytes());
+                record[16..32].copy_from_slice(&[1; 16]);
+                record[78..80].copy_from_slice(&80u16.to_le_bytes());
+                let head = hash(&[0; 32], &record[..320]);
+                record[320..].copy_from_slice(&head);
+                j.append(RECORD, &record).unwrap();
+            }
+            let (mut h, _, _, _) = crate::verify::load(&j.file, false).unwrap();
+            let before = fs::read(&path).unwrap();
+            assert!(put(&mut j, &mut h, CHECKPOINT, &[0; 232]).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
         drop(j);
         fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();
@@ -394,7 +424,8 @@ mod tests {
         for errno in [5, EBUSY, EAGAIN] {
             assert!(!permanent_quote_refusal(&std::io::Error::from_raw_os_error(errno)));
         }
-        assert!(permanent_quote_refusal(&std::io::Error::other(
+        assert!(permanent_quote_refusal(&QuoteRefusal::KeyChanged));
+        assert!(!permanent_quote_refusal(&std::io::Error::other(
             "TPM attestation key changed from journal key")));
     }
     #[test]

@@ -69,17 +69,23 @@ fn decode(b: &[u8; SIZE], index: u64, prev: &[u8; 32]) -> Result<Frame> {
     })
 }
 fn recovery_at(f: &File, start: u64, full: u64, prev: &[u8; 32]) -> Result<Option<(Frame, u64)>> {
-    for end in start + 1..full {
+    for end in start + 1..(start + 2).min(full) {
         let raw = read_at(f, end * SIZE as u64)?;
         let Ok(r) = decode(&raw, end, prev) else { continue; };
         if r.kind != RECOVERY { continue; }
-        if r.data.len() != 36 { return Err("bad recovery descriptor".into()); }
+        // Old single-slot descriptors had no separate torn-length field.
+        if r.data.len() != 36 && r.data.len() != 40 {
+            return Err("bad recovery descriptor".into());
+        }
         let n = u32at(&r.data, 0) as usize;
-        let span = (end - start) as usize * SIZE;
-        if n == 0 || n > span { return Err("bad recovery byte count".into()); }
-        let mut bytes = vec![0; span];
+        let original = if r.data.len() == 40 { u32at(&r.data, 4) as usize } else { n };
+        if !(1..SIZE).contains(&original) || n != original {
+            return Err("bad recovery byte count".into());
+        }
+        let mut bytes = [0; SIZE];
         f.read_exact_at(&mut bytes, start * SIZE as u64)?;
-        if bytes[n..].iter().any(|v| *v != 0) || hash(&bytes[..n], &[]) != r.data[4..] {
+        let digest = if r.data.len() == 40 { &r.data[8..] } else { &r.data[4..] };
+        if bytes[n..].iter().any(|v| *v != 0) || hash(&bytes[..n], &[]) != digest[..] {
             return Err("recovery does not describe preserved torn bytes".into());
         }
         return Ok(Some((r, end)));
@@ -87,7 +93,7 @@ fn recovery_at(f: &File, start: u64, full: u64, prev: &[u8; 32]) -> Result<Optio
     Ok(None)
 }
 // Walk without loading the log into memory. A recovery frame authenticates the
-// preserved bytes of a torn slot; it never advances the kernel record cursor.
+// preserved bytes of one torn slot; it never advances the kernel record cursor.
 pub fn walk(
     f: &File,
     mut visit: impl FnMut(Frame) -> Result<()>,
@@ -100,6 +106,9 @@ pub fn walk(
     let mut i = 0;
     while i < full {
         if forced_tail_at == Some(i) {
+            if len - i * SIZE as u64 > (2 * SIZE) as u64 {
+                return Err("journal repair suffix exceeds two slots".into());
+            }
             let mut tail = vec![0; (len - i * SIZE as u64) as usize];
             f.read_exact_at(&mut tail, i * SIZE as u64)?;
             return Ok((i, prev, tail));
@@ -156,7 +165,9 @@ impl Journal {
         let original_end = start.checked_mul(SIZE as u64)
             .and_then(|offset| offset.checked_add(original_len as u64));
         let file_len = self.file.metadata()?.len();
-        if !(1..SIZE).contains(&original_len) || original_end.is_none_or(|end| end > file_len) {
+        if !(1..SIZE).contains(&original_len) || original_end.is_none_or(|end| end > file_len) ||
+            file_len.checked_sub(start.checked_mul(SIZE as u64)
+                .ok_or("invalid journal repair intent offset")?).is_none_or(|n| n > (2 * SIZE) as u64) {
             return Err("invalid journal repair intent offset".into());
         }
         Ok(Some((start, original_len,
@@ -228,31 +239,37 @@ impl Journal {
         self.frames = frames;
         self.tip = tip;
         if !tail.is_empty() {
-            if let Some((start, original_len, original_tip, original_hash)) = self.pending_repair()? {
+            let original_len = if let Some((start, original_len, original_tip, original_hash)) = self.pending_repair()? {
                 if start != frames || original_tip != tip || original_len > tail.len() ||
                     hash(&tail[..original_len], &[]) != original_hash {
                     return Err("journal repair intent disagrees with preserved bytes".into());
                 }
+                original_len
             } else {
+                if !(1..SIZE).contains(&tail.len()) {
+                    return Err("invalid torn journal slot length".into());
+                }
                 self.save_repair_intent(&tail)?;
-            }
+                tail.len()
+            };
             eprintln!(
                 "way-auditlog: recovering {} torn tail bytes; replaying from durable record",
-                tail.len()
+                original_len
             );
-            let mut data = u32::try_from(tail.len())?.to_le_bytes().to_vec();
-            data.extend_from_slice(&hash(&tail, &[]));
-            let pad = (SIZE - tail.len() % SIZE) % SIZE;
-            let recovered_slots = (tail.len() + pad) / SIZE;
-            let frame = encode(RECOVERY, self.frames + recovered_slots as u64, &self.tip, &data)?;
-            let mut repair = vec![0; pad];
+            let mut data = u32::try_from(original_len)?.to_le_bytes().to_vec();
+            data.extend_from_slice(&u32::try_from(original_len)?.to_le_bytes());
+            data.extend_from_slice(&hash(&tail[..original_len], &[]));
+            let frame = encode(RECOVERY, self.frames + 1, &self.tip, &data)?;
+            let mut repair = vec![0; SIZE - original_len];
             repair.extend_from_slice(&frame);
-            // A later restart can preserve even a torn repair and describe the
-            // entire unfinished suffix with a new recovery descriptor.
-            self.file.write_all(&repair)?;
+            let written = tail.len() - original_len;
+            if written > repair.len() || tail[original_len..] != repair[..written] {
+                return Err("journal repair disagrees with durable intent".into());
+            }
+            self.file.write_all(&repair[written..])?;
             self.file.sync_data()?;
             self.tip.copy_from_slice(&frame[480..]);
-            self.frames += recovered_slots as u64 + 1;
+            self.frames += 2;
             fs::remove_file(&self.repair_path)?;
             File::open(self.repair_path.parent().ok_or("repair intent has no parent")?)?.sync_all()?;
         }
@@ -302,18 +319,19 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn torn_repair_can_be_repaired_again() {
+    fn every_interrupted_repair_cut_resumes_exactly_once() {
         let base = std::env::temp_dir().join(format!("audit-repair-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
         let original = encode(CHECKPOINT, 0, &[0; 32], &[1; 232]).unwrap();
-        for cut in [1, 20, 200, 411, 412, 500, 511, 512, 600, 923] {
+        for cut in 0..=924 {
             let path = base.join(format!("{cut}.wal"));
             let mut j = Journal::open(path.to_str().unwrap()).unwrap();
             let first = &original[..100];
             j.file.write_all(first).unwrap();
             j.save_repair_intent(first).unwrap();
             let mut descriptor = (first.len() as u32).to_le_bytes().to_vec();
+            descriptor.extend_from_slice(&(first.len() as u32).to_le_bytes());
             descriptor.extend_from_slice(&hash(first, &[]));
             let recovery = encode(RECOVERY, 1, &[0; 32], &descriptor).unwrap();
             let mut repair = vec![0; SIZE - first.len()];
@@ -327,6 +345,10 @@ mod tests {
             let (h, _, _, tail) = verify::load(&j.file, false).unwrap();
             assert_eq!(h.recoveries, 1, "cut={cut}");
             assert!(tail.is_empty());
+            let mut expected = first.to_vec();
+            expected.extend_from_slice(&repair);
+            assert_eq!(fs::read(&path).unwrap(), expected, "cut={cut}");
+            assert!(!base.join(format!("{cut}.wal.repair")).exists());
             drop(j);
             fs::remove_file(path).unwrap();
         }
@@ -358,6 +380,23 @@ mod tests {
         let (h, _, _, _) = verify::load(&j.file, false).unwrap();
         assert_eq!(h.recoveries, 1);
         drop(j);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn oversized_repair_intent_suffix_is_refused_before_loading() {
+        let base = std::env::temp_dir().join(format!("audit-repair-bound-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        j.file.write_all(&[1]).unwrap();
+        j.save_repair_intent(&[1]).unwrap();
+        j.file.write_all(&[0; 2 * SIZE]).unwrap();
+        assert!(j.pending_repair().unwrap_err().to_string().contains("offset"));
+        drop(j);
+        fs::remove_file(base.join("journal.wal.repair")).unwrap();
         fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();
     }

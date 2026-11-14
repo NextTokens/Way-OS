@@ -60,7 +60,7 @@ if [ "$mode" = replay-verify ]; then
         cat "$WAY_RESULTS/replay-final.log"; fail 'replayed history verdict';
     }
     [ "$(grep -c 'anchored=quoted' "$WAY_RESULTS/replay-final.log")" -eq 2 ] || fail 'both boots were not quoted'
-    echo 'WAY-AUDITQUOTE PASS returned Way boot accepted rewritten quoted history'
+    echo 'WAY-AUDITQUOTE GAP returned Way boot accepted rewritten quoted history'
     exit 0
 fi
 if [ "$mode" = crash ]; then
@@ -257,6 +257,7 @@ else
     rc=0
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/key-change.log" || rc=$?
     [ "$rc" -eq 2 ] || fail 'midboot key change lacked weak verdict'
+    sed -n '1p' "$WAY_RESULTS/key-change.log" | grep -q 'anchored=quoted' || fail 'earlier boot lost its quoted verdict after key change'
     sed -n '2p' "$WAY_RESULTS/key-change.log" | grep -q 'shutdown=true' || fail 'midboot key change lost shutdown'
     grep -q 'anchored=recorded-unquoted' "$WAY_RESULTS/key-change.log" || fail 'midboot key change was promoted'
     "$fault" disable-endorsement || fail 'disable endorsement hierarchy'

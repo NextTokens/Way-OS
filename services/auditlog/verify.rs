@@ -242,6 +242,9 @@ impl History {
                     256 => {
                         if !b.first_user {
                             if p != b.link {
+                                if b.missing == 0 && p.len() == 128 && p.starts_with(LINK) {
+                                    return Err("first USER link disagrees with previous boot".into());
+                                }
                                 b.link_unknown = true;
                             }
                             b.first_user = true;

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way test session and nominated presenter
+After=way-w1-plane.service
+Requires=way-w1-plane.service
+[Service]
+Type=exec
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+ExecStart=/usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- /usr/lib/way-w1/wayconsent
+StandardInput=file:/run/way-w1/prompt-input
+StandardOutput=append:/run/way-w1/prompt.log
+StandardError=append:/run/way-w1/prompt.log
+NoNewPrivileges=yes
+MemoryMax=64M
+TasksMax=16
+CPUQuota=50%

@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installed and executed only INSIDE the instance. systemd creates the cgroup
+# before the launcher mints an agent and closes its inherited descriptors.
+set -eu
+[ $# -ge 2 ] || { echo 'usage: way-agent-run UNIT PROGRAM [ARGS]' >&2; exit 2; }
+unit=$1
+shift
+exec systemd-run --quiet --wait --pipe --unit="$unit" \
+    -p MemoryMax=48M -p MemorySwapMax=0 -p TasksMax=12 -p CPUQuota=20% \
+    -p OOMPolicy=continue -p RuntimeMaxSec=30 -p KillMode=control-group -p NoNewPrivileges=yes \
+    -p RestrictAddressFamilies=AF_UNIX -p RestrictNamespaces=yes \
+    -p ProtectControlGroups=yes -p ProtectKernelTunables=yes \
+    -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
+    -p 'Environment=WAY_RUNTIME_DIR=/run/way-w1' \
+    /usr/lib/way-w1/way-launch agent "$@"

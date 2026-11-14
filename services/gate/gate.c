@@ -38,6 +38,9 @@
 #include "wayagent_setup.h"
 #include "../compat/way_audit.h"
 #include "../compat/way_proc.h"
+#ifdef WAY_KERNEL
+#include "../compat/way_kernel.h"
+#endif
 #include "../compat/way_rights.h"
 #include "../consent/agentd_consent.h"
 #include "../consent/consent_audit.h"
@@ -482,7 +485,7 @@ static int32_t wa_consent_raise_registry(const verb_t *v, const char *arg,
                                          uint32_t arg_len, uint32_t budget,
                                          wa_verb_entry_t entry,
                                          const char *reason,
-                                         uint32_t *task_id, uint32_t *corr)
+                                         uint32_t ticket, uint32_t *task_id, uint32_t *corr)
 {
     if (!v || !arg || arg_len == 0 || arg_len > CONSENT_CARD_FIELD_MAX ||
         arg_len > WAYAGENT_ARG_MAX || entry != WA_VERB_ENTRY_DIRECT ||
@@ -520,6 +523,11 @@ static int32_t wa_consent_raise_registry(const verb_t *v, const char *arg,
     req.asker_uid = asker.uid;
     req.asker_pid = asker.pid;
     req.wait_ms = s_consent_wait_ms;
+#ifdef WAY_KERNEL
+    req.reserved = ticket;
+#else
+    (void)ticket;
+#endif
     int n = consent_card_format(req.card, v->risk_class, v->name, shown,
                                 reason);
     if (n < 0) return WAYAGENT_ERR_BAD_REQUEST;
@@ -838,7 +846,12 @@ static void respond_consent_poll(const wayagent_consent_poll_req_t *req,
                                            &result, sizeof(result), -1);
         if (checked != 0 || result.corr != slot->corr) {
             wa_consent_outcome(slot, 0, 0);
-        } else if (result.state == CS_WAITING) {
+        } else if (result.state == CS_WAITING
+#ifdef WAY_KERNEL
+                   || (result.state == CS_APPROVED &&
+                       !memcmp(req->token, (uint8_t[16]){0}, 16))
+#endif
+                  ) {
             resp->status = WAYAGENT_OK;
             resp->hdr.flags = WAYAGENT_REPLY_CONSENT_WAITING;
             resp->consent.task_id = slot->task_id;
@@ -860,9 +873,18 @@ static void respond_consent_poll(const wayagent_consent_poll_req_t *req,
             verb_result_t action;
             memset(&action, 0, sizeof(action));
             s_consent_executing = slot;
-            int32_t done_status = wayagent_execute_verb(slot->entry, slot->verb,
+            int32_t done_status = 0;
+#ifdef WAY_KERNEL
+            done_status = way_restart_authorize(asker.pidfd, req->token,
+                                                slot->arg, slot->task_id);
+            if (!done_status)
+#endif
+                done_status = wayagent_execute_verb(slot->entry, slot->verb,
                     slot->arg, slot->arg_len, slot->budget,
                     slot->provenance, &action);
+#ifdef WAY_KERNEL
+            way_restart_disarm();
+#endif
             s_consent_executing = 0;
             /* Resent until the plane acknowledges it (0), refuses it for
              * good (<0), or it is left pending for the sweep
@@ -984,7 +1006,7 @@ static uint32_t respond_dispatch(const wayagent_dispatch_req_t *req,
                                             restart
                                             ? "Restart a service requested by this session"
                                             : "Requested registered action",
-                                            &task_id, &corr);
+                                            req->_pad[0], &task_id, &corr);
         memset(&result, 0, sizeof(result));
         result.status = status;
         if (status == WAYAGENT_OK) {

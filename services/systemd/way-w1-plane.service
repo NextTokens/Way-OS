@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way consent plane
+[Service]
+Type=exec
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+UMask=0077
+ExecStart=/usr/lib/way-w1/way-launch plane /usr/lib/way-w1/agentd
+NoNewPrivileges=yes
+MemoryMax=64M
+TasksMax=16
+CPUQuota=50%

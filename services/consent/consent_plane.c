@@ -26,6 +26,9 @@
 #include "consent_card.h"
 #include "../compat/way_audit.h"
 #include "../compat/way_proc.h"
+#ifdef WAY_KERNEL
+#include "../compat/way_kernel.h"
+#endif
 #include "../compat/way_rights.h"
 #include "../compat/way_ticket.h"
 
@@ -527,7 +530,13 @@ int32_t consent_begin(const consent_begin_req_t *r, const way_peer_t *sender,
                      0) != CA_WRITTEN) {
             rc = CONSENT_BEGIN_E_AGAIN; /* no unaudited claim */
         } else {
+#ifdef WAY_KERNEL
+            /* Claim is the session veto. The executor still MUST redeem the
+             * requester's token after this claim, immediately before acting. */
+            int redeemed = way_kernel_approved(e->task_id);
+#else
             int redeemed = way_ticket_redeem(e->task_id);
+#endif
             if (redeemed == 0) {
                 e->state = CS_RUNNING;
                 e->began_ms = now;
@@ -615,7 +624,11 @@ static int32_t consent_approve(consent_entry_t *ce, const way_peer_t *actor)
                      0) != CA_WRITTEN) {
             result = -11; /* no unaudited approval */
         } else {
+#ifdef WAY_KERNEL
+            result = way_kernel_answer(ce->task_id, actor->pidfd, 1);
+#else
             result = way_ticket_approve(ce->task_id);
+#endif
             if (result == 0) {
                 ce->state = CS_APPROVED;
                 ce->approved_ms = way_clock_ms();
@@ -661,7 +674,11 @@ static int32_t consent_deny(consent_entry_t *ce, const way_peer_t *actor)
                      0) != CA_WRITTEN) {
             result = -11;
         } else {
+#ifdef WAY_KERNEL
+            result = way_kernel_answer(ce->task_id, actor->pidfd, 2);
+#else
             result = way_ticket_reject(ce->task_id);
+#endif
             if (result == 0) {
                 ce->state = CS_DENIED;
                 ce->decided_ms = now;
@@ -752,7 +769,10 @@ int32_t consent_raise(const consent_raise_req_t *r, const way_peer_t *raiser,
      * of a call that has ended names nobody, and a producer's own handle
      * cannot impersonate another uid. */
     if (!asker || asker_ids != 0) asker = &nobody;
-    if (asker_ids != 0 || !asker->proc || r->reserved != 0 ||
+    if (asker_ids != 0 || !asker->proc ||
+#ifndef WAY_KERNEL
+        r->reserved != 0 ||
+#endif
         asker->pid != r->asker_pid || asker->uid != r->asker_uid) {
         char denied[160];
         snprintf(denied, sizeof denied,
@@ -805,7 +825,15 @@ int32_t consent_raise(const consent_raise_req_t *r, const way_peer_t *raiser,
             ticket.args = r->card;
             ticket.args_len = r->card_len;
         }
+#ifdef WAY_KERNEL
+        struct way_consent_request request;
+        int valid = way_kernel_request(&request, ticket.verb, info.tier,
+                                       ticket.args, ticket.args_len);
+        if (!valid) valid = way_kernel_validate(r->reserved, asker, &request);
+        task_id = valid ? valid : (int64_t)r->reserved;
+#else
         task_id = way_ticket_create(&ticket);
+#endif
         if (task_id <= 0 || task_id > INT32_MAX) task_id = -5;
     }
     if (task_id <= 0) {
@@ -864,6 +892,10 @@ int32_t consent_next(const way_peer_t *sender, uint32_t after,
             if (ad_audit(CA_INTENT, WAUD_INFO, "agentd.consent.offered",
                          value, 0) != CA_WRITTEN)
                 return -11;
+#ifdef WAY_KERNEL
+            int shown = way_kernel_show(e->task_id);
+            if (shown) return shown;
+#endif
             e->offered = 1;
         }
         memset(out, 0, sizeof(*out));

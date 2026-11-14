@@ -1,3 +1,6 @@
+ifeq ($(BACKEND),kernel)
+include kernel.mk
+else
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The services that run next to the kernel: the consent plane (agentd), its
@@ -74,3 +77,6 @@ clean:
 
 .PHONY: all clean
 -include $(OBJS:.o=.d)
+
+endif
+

@@ -20,7 +20,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-work="$root/local/tmp/way-services/run-$$"
+work="${WL_SERVICE_TEST_ROOT:-$root/local/tmp/way-services}/run-$$"
 
 builds=
 only=

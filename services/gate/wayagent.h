@@ -28,7 +28,11 @@
 #include <stdint.h>
 
 #define WAYAGENT_ENDPOINT         "wayagent"
+#ifdef WAY_KERNEL
+#define WAYAGENT_VERSION          2u /* DISPATCH._pad[0] = ticket; POLL has token */
+#else
 #define WAYAGENT_VERSION          1u
+#endif
 
 #define WAYAGENT_VERB_MAX         32     /* verb name length cap */
 #define WAYAGENT_ARG_MAX          160    /* inline arg payload */
@@ -130,6 +134,9 @@ typedef struct {
     wayagent_hdr_t hdr;
     uint32_t task_id;
     uint32_t corr;
+#ifdef WAY_KERNEL
+    uint8_t token[16];
+#endif
 } wayagent_consent_poll_req_t;
 
 #define WAYAGENT_OUTPUT_INLINE 80

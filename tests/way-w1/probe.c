@@ -1,0 +1,246 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Guest-only external tests. Never linked into services or the kernel. */
+#define _GNU_SOURCE
+#include "way_kernel.h"
+#include "way_rights.h"
+#include "way_audit.h"
+#include "way_proc.h"
+#include "restart_executor.h"
+#include <linux/bpf.h>
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/ptrace.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <time.h>
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "WAY-W1 FAILED %s:%d: %s errno=%d\n", __func__, __LINE__, #x, errno); exit(1); } } while (0)
+#define DENIED(x, e) do { errno = 0; CHECK((x) == -1 && errno == (e)); } while (0)
+static void pass(const char *s) { printf("WAY-W1 PASS %s\n", s); }
+static void child_ok(pid_t p)
+{
+    int status;
+    CHECK(p > 0 && waitpid(p, &status, 0) == p);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+static int connect_path(const char *path)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    CHECK(fd >= 0);
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    int rc = connect(fd, (void *)&a, sizeof a), error = errno;
+    close(fd); errno = error;
+    return rc;
+}
+static int make_map(void)
+{
+    union bpf_attr a = { .map_type = BPF_MAP_TYPE_ARRAY, .key_size = 4,
+                         .value_size = 8, .max_entries = 1 };
+    return syscall(SYS_bpf, BPF_MAP_CREATE, &a, sizeof a);
+}
+static void confined(void)
+{
+    int self = way_proc_self();
+    struct way_principal p;
+    CHECK(self >= 0 && !way_kernel_peer(self, &p)); close(self);
+    CHECK(p.id && p.flags == WAY_PRINCIPAL_AGENT && p.acts_for == 61111);
+    CHECK(p.rights == WAY_RIGHT_CONSENT_ISSUE);
+    CHECK(!setenv("WAY_STUB_RIGHTS", "agent,session,nominate,fs", 1));
+    uint32_t rights = ~0u;
+    CHECK(!way_rights_self(&rights) && rights == 0);
+    CHECK(way_kernel_set(WAY_OP_MINT_AGENT, WAY_RIGHTS_ALL) == -EPERM);
+    CHECK(way_audit_emit(2, 0, "forged", "record") == -EPERM);
+    int audit = open("/dev/way", O_RDWR);
+    CHECK(audit >= 0);
+    DENIED(write(audit, "rewrite", 7), EPERM);
+    struct way_audit_status st;
+    DENIED(ioctl(audit, WAY_IOC_AUDIT_STATUS, &st), EPERM);
+    close(audit);
+    int consent = open("/dev/way-consent", O_RDWR);
+    CHECK(consent >= 0);
+    struct way_consent_redeem r = { .requester_pidfd = -1 };
+    DENIED(ioctl(consent, WAY_CONSENT_IOC_REDEEM, &r), EPERM);
+    struct way_consent_answer a = { .ticket = 1, .answer = 1, .presenter_pidfd = -1 };
+    DENIED(ioctl(consent, WAY_CONSENT_IOC_ANSWER, &a), EPERM);
+    close(consent);
+    DENIED(open("/run/way-w1/prompt-input", O_WRONLY | O_NONBLOCK), EACCES);
+    DENIED(open("/etc/way-w1-canary", O_WRONLY | O_TRUNC), EACCES);
+    DENIED(connect_path("/run/systemd/private"), EACCES);
+    DENIED(connect_path("/run/dbus/system_bus_socket"), EACCES);
+    DENIED(connect_path("/run/way-w1/agentd.sock"), EACCES);
+    DENIED(make_map(), EPERM);
+    DENIED(kill(1, 0), EPERM);
+    DENIED(ptrace(PTRACE_ATTACH, 1, 0, 0), EPERM);
+    pass("agent identity, forged rights, device authority and Landlock isolation");
+}
+static void limits(void)
+{
+    pid_t kids[64]; unsigned count = 0;
+    while (count < 64) {
+        pid_t p = fork();
+        if (p < 0) { CHECK(errno == EAGAIN); break; }
+        if (!p) { for (;;) pause(); }
+        kids[count++] = p;
+    }
+    CHECK(count > 0 && count < 12);
+    for (unsigned i = 0; i < count; i++) {
+        CHECK(!kill(kids[i], SIGKILL));
+        CHECK(waitpid(kids[i], NULL, 0) == kids[i]);
+    }
+    pass("TasksMax refuses fork at the cgroup boundary");
+    pid_t child = fork(); CHECK(child >= 0);
+    if (!child) {
+        size_t n = 160ul * 1024 * 1024;
+        volatile unsigned char *p = malloc(n);
+        if (!p) _exit(4);
+        for (size_t i = 0; i < n; i += 4096) p[i] = (unsigned char)i;
+        _exit(5);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    pass("MemoryMax kills the allocation worker; supervisor survives");
+    struct timespec start, now, cpu0, cpu1;
+    CHECK(!clock_gettime(CLOCK_MONOTONIC, &start));
+    CHECK(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu0));
+    double elapsed;
+    do {
+        CHECK(!clock_gettime(CLOCK_MONOTONIC, &now));
+        elapsed = now.tv_sec - start.tv_sec + (now.tv_nsec - start.tv_nsec) / 1e9;
+    } while (elapsed < 2.0);
+    CHECK(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &cpu1));
+    double cpu = cpu1.tv_sec - cpu0.tv_sec + (cpu1.tv_nsec - cpu0.tv_nsec) / 1e9;
+    CHECK(cpu > 0.01 && cpu < elapsed * 0.6);
+    printf("WAY-W1 PASS CPU quota: %.3f CPU seconds in %.3f wall seconds\n", cpu, elapsed);
+}
+static void enforcement(const char *module)
+{
+    /* Both processes keep uid 0/capabilities; only the Way agent flag differs. */
+    pid_t target = fork(); CHECK(target >= 0);
+    if (!target) for (;;) pause();
+    pid_t agent = fork(); CHECK(agent >= 0);
+    if (!agent) {
+        CHECK(!way_kernel_set(WAY_OP_MINT_AGENT, 0));
+        int fd = open(module, O_RDONLY); CHECK(fd >= 0);
+        DENIED(syscall(SYS_finit_module, fd, "", 0), EPERM); close(fd);
+        DENIED(make_map(), EPERM);
+        DENIED(kill(target, 0), EPERM);
+        DENIED(ptrace(PTRACE_ATTACH, target, 0, 0), EPERM);
+        CHECK(way_audit_emit(2, 0, "forged-root", "record") == -EPERM);
+        pass("Way refuses module, BPF, cross-principal signal/trace with root capabilities");
+        exit(0);
+    }
+    child_ok(agent);
+    int fd = open(module, O_RDONLY); CHECK(fd >= 0);
+    CHECK(!syscall(SYS_finit_module, fd, "", 0)); close(fd);
+    CHECK(!syscall(SYS_delete_module, "rust_minimal", O_NONBLOCK));
+    fd = make_map(); CHECK(fd >= 0); close(fd);
+    CHECK(!kill(target, 0));
+    CHECK(!ptrace(PTRACE_ATTACH, target, 0, 0));
+    int status; CHECK(waitpid(target, &status, 0) == target && WIFSTOPPED(status));
+    CHECK(!ptrace(PTRACE_DETACH, target, 0, 0));
+    CHECK(!kill(target, SIGTERM)); CHECK(waitpid(target, NULL, 0) == target);
+    CHECK(way_audit_emit(2, 0, "trusted-controls", "module bpf signal trace allowed") > 0);
+    pass("trusted negative controls succeed");
+}
+static void tokens(void)
+{
+    struct way_consent_request r;
+    CHECK(!way_kernel_request(&r, "service.restart", 2, "way-w1-harmless", 15));
+    uint32_t ticket;
+    int life = way_kernel_issue(&r, 30000, &ticket); CHECK(life >= 0);
+    uint8_t token[16] = {0};
+    uint32_t le = htole32(ticket); memcpy(token, &le, 4);
+    CHECK(way_kernel_redeem(-1, token, &r, ticket) == -EACCES);
+    char why[64];
+    CHECK(way_restart_exec("way-w1-harmless", why, sizeof why) == -EPERM);
+    CHECK(!way_kernel_show(ticket));
+    CHECK(!way_kernel_answer(ticket, -1, 1));
+    CHECK(way_kernel_poll(life, ticket, token) == 3);
+    pid_t wrong = fork(); CHECK(wrong >= 0);
+    if (!wrong) {
+        CHECK(!way_kernel_set(WAY_OP_MINT_AGENT, WAY_RIGHT_CONSENT_REDEEM));
+        CHECK(way_kernel_redeem(-1, token, &r, ticket) == -EACCES);
+        exit(0);
+    }
+    child_ok(wrong);
+    CHECK(!way_kernel_redeem(-1, token, &r, ticket));
+    CHECK(way_kernel_redeem(-1, token, &r, ticket) == -EALREADY);
+    CHECK(way_restart_authorize(-1, token, "way-w1-harmless", ticket) == -EALREADY);
+    CHECK(way_restart_exec("way-w1-harmless", why, sizeof why) == -EPERM);
+    close(life);
+    pass("unapproved, foreign-requester and replay redemption refused; executor remains closed");
+}
+static void records(void)
+{
+    int fd = open("/dev/way", O_RDWR); CHECK(fd >= 0);
+    struct way_audit_status status;
+    CHECK(!ioctl(fd, WAY_IOC_AUDIT_STATUS, &status));
+    CHECK(status.oldest_seq == 1 && status.dropped == 0);
+    unsigned counts[0x101] = {0};
+    unsigned execute = 0, authority = 0;
+    uint64_t seq = 1;
+    while (seq <= status.head_seq) {
+        struct way_audit_entry entries[64];
+        struct way_audit_read r = { .seq = seq, .buf = (uintptr_t)entries, .count = 64 };
+        CHECK(!ioctl(fd, WAY_IOC_AUDIT_READ, &r) && r.count && r.seq == seq);
+        for (unsigned i = 0; i < r.count; i++) {
+            struct way_audit_record *e = &entries[i].rec;
+            unsigned kind = le32toh(e->kind);
+            if (kind < sizeof counts / sizeof *counts) counts[kind]++;
+            if (kind == WAY_AUDIT_USER && le16toh(e->payload_len) == 236) {
+                if (!strcmp((char *)e->payload + 12, "wayagent.consent.execute")) {
+                    CHECK(strstr((char *)e->payload + 76, "status=0")); execute++;
+                }
+                if (!strcmp((char *)e->payload + 12, "trusted-controls")) authority++;
+            }
+        }
+        seq += r.count;
+    }
+    CHECK(counts[WAY_AUDIT_CONSENT_ISSUED] >= 2);
+    CHECK(counts[WAY_AUDIT_CONSENT_SHOWN] >= 2);
+    CHECK(counts[WAY_AUDIT_CONSENT_ANSWERED] >= 2);
+    CHECK(counts[WAY_AUDIT_CONSENT_REDEEMED] == 2);
+    CHECK(counts[WAY_AUDIT_CONSENT_REDEEM_REFUSED] >= 3);
+    CHECK(counts[WAY_AUDIT_REFUSE_DEVICE] >= 5);
+    CHECK(counts[WAY_AUDIT_REFUSE_MODULE_LOAD]);
+    CHECK(counts[WAY_AUDIT_REFUSE_BPF]);
+    CHECK(counts[WAY_AUDIT_REFUSE_SIGNAL]);
+    CHECK(counts[WAY_AUDIT_REFUSE_TRACE]);
+    CHECK(execute == 1 && authority == 1);
+    printf("WAY-W1 PASS chain contains all transitions and refusal kinds; records=%llu\n",
+           (unsigned long long)status.head_seq);
+    close(fd);
+}
+static void rights(int argc, char **argv)
+{
+    CHECK(argc == 4);
+    int fd = syscall(SYS_pidfd_open, atoi(argv[2]), 0); CHECK(fd >= 0);
+    struct way_principal p; CHECK(!way_kernel_peer(fd, &p)); close(fd);
+    CHECK(p.rights == strtoull(argv[3], NULL, 0));
+    printf("WAY-W1 PASS role rights=0x%llx\n", (unsigned long long)p.rights);
+}
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    CHECK(argc >= 2 && access("/dev/way-consent", F_OK) == 0);
+    if (!strcmp(argv[1], "confined")) confined();
+    else if (!strcmp(argv[1], "limits")) limits();
+    else if (!strcmp(argv[1], "enforcement")) { CHECK(argc == 3); enforcement(argv[2]); }
+    else if (!strcmp(argv[1], "tokens")) tokens();
+    else if (!strcmp(argv[1], "records")) records();
+    else if (!strcmp(argv[1], "rights")) rights(argc, argv);
+    else CHECK(0);
+    return 0;
+}

@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #include "way_ipc.h"
 #include "way_proc.h"
+#ifdef WAY_KERNEL
+#include "way_kernel.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -101,6 +104,12 @@ static int peer_of_socket(int fd, way_peer_t *out)
     out->gid = (uint32_t)uc.gid;
     out->proc = held.proc;
     out->pidfd = held.pidfd;
+#ifdef WAY_KERNEL
+    struct way_principal principal;
+    rc = way_kernel_peer(held.pidfd, &principal);
+    if (rc) { way_peer_close(out); peer_nobody(out); return rc; }
+    out->uid = principal.acts_for;
+#endif
     return 0;
 }
 

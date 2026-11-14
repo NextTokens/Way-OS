@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way action gate
+After=way-w1-plane.service
+Requires=way-w1-plane.service
+[Service]
+Type=exec
+Environment=WAY_RUNTIME_DIR=/run/way-w1
+UMask=0000
+ExecStart=/usr/lib/way-w1/way-launch gate /usr/lib/way-w1/wayagent
+NoNewPrivileges=yes
+MemoryMax=64M
+TasksMax=16
+CPUQuota=50%

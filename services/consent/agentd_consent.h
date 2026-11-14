@@ -32,7 +32,11 @@
 #define AGENTD_TASK_APPROVE     14
 #define AGENTD_TASK_REJECT      15
 #define AGENTD_CONSENT_NOMINATE 24
+#ifdef WAY_KERNEL
+#define AGENTD_CONSENT_RAISE    31 /* v2: reserved carries the requester ticket */
+#else
 #define AGENTD_CONSENT_RAISE    25
+#endif
 #define AGENTD_CONSENT_NEXT     26
 #define AGENTD_CONSENT_POLL     27
 #define AGENTD_CONSENT_DONE     28

@@ -20,6 +20,9 @@
 #include "../consent/agentd_consent.h"
 #include "../compat/way_ipc.h"
 #include "../compat/way_proc.h"
+#ifdef WAY_KERNEL
+#include "../compat/way_kernel.h"
+#endif
 #include "../compat/way_rights.h"
 
 #include <errno.h>
@@ -127,11 +130,22 @@ int main(int argc, char **argv)
     }
     if (child == 0) {
         /* the prompt decides by nomination, not by a right of its own */
+#ifdef WAY_KERNEL
+        if (way_kernel_set(WAY_OP_DROP, WAY_RIGHT_CONSENT_PRESENT) != 0)
+#else
         if (way_rights_shrink(0) != 0)
+#endif
             _exit(126);
         execv(argv[i + 1], &argv[i + 1]);
         _exit(127);
     }
+#ifdef WAY_KERNEL
+    if (way_kernel_set(WAY_OP_DROP, WAY_RIGHT_POLICY_ADMIN) != 0) {
+        kill(child, SIGTERM);
+        waitpid(child, NULL, 0);
+        return 1;
+    }
+#endif
     /* An unreaped child of this process: its pid cannot have been reused. */
     int child_fd = (int)syscall(SYS_pidfd_open, child, 0);
     int32_t rc = child_fd < 0 ? -errno : announce(1, uid, serial, self_fd);

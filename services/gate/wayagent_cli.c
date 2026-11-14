@@ -21,12 +21,18 @@
 #include "wayagent.h"
 #include "../compat/way_ipc.h"
 #include "../compat/way_proc.h"
+#ifdef WAY_KERNEL
+#include "../compat/way_kernel.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#ifdef WAY_KERNEL
+static int ticket_fd = -1;
+#endif
 #define POLL_EVERY_MS 500u
 #define POLL_FOR_MS   150000u   /* past the consent plane's longest wait */
 
@@ -89,6 +95,12 @@ static int poll_once(uint32_t task_id, uint32_t corr,
     req.hdr.req_id = next_req_id();
     req.task_id = task_id;
     req.corr = corr;
+#ifdef WAY_KERNEL
+    if (ticket_fd >= 0) {
+        int state = way_kernel_poll(ticket_fd, task_id, req.token);
+        if (state < 0) return state;
+    }
+#endif
     return exchange(&req, sizeof req, resp, NULL, 0);
 }
 
@@ -157,6 +169,16 @@ static int cmd_ask(uint32_t budget, int hold, unsigned repoll, const char *verb,
     memcpy(req.verb, verb, strlen(verb));
     memcpy(req.arg, arg, arg_len);
     req.arg_len = (uint32_t)arg_len;
+#ifdef WAY_KERNEL
+    if (!strcmp(verb, "service.restart")) {
+        struct way_consent_request request;
+        int rc = way_kernel_request(&request, verb, WAYAGENT_RISK_SYSTEM,
+                                     arg, arg_len);
+        if (rc) return transport_failed(rc);
+        ticket_fd = way_kernel_issue(&request, 120000, &req._pad[0]);
+        if (ticket_fd < 0) return transport_failed(ticket_fd);
+    }
+#endif
 
     int rc = exchange(&req, sizeof req, &resp, tail, sizeof tail);
     if (rc != 0)

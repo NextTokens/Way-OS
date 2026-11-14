@@ -31,6 +31,7 @@ WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/ke
 sh image/build.sh
 sh tests/way-image/run.sh
 sh tests/way-image/regressions.sh
+sh tests/way-image/services.sh
 ```
 
 The kernel branch starts at `dc080d59b` on `way`. This unit makes no kernel
@@ -219,7 +220,8 @@ directory. Screenshots show actual guest pixels, not generated illustrations.
 
 All 17 restated rows passed in the complete walk, including the isolated
 presenter's actual seat transition and `frozen=yes` observation. The enabled,
-returning and disabled runs together took about 70 s. The returning run reported
+returning and disabled runs together took **72.9 s** with guest flushes honored.
+The returning run reported
 two intact linked audit boots; the disabled run rejected both `ai` and a direct
 broker-protocol request, and the gate reported status -14 without a restart.
 The precise final image hash and path-neutral evidence are retained under
@@ -228,7 +230,10 @@ The precise final image hash and path-neutral evidence are retained under
 Required existing guest suites passed on the same kernel branch/build: LSM
 19/19, audit notpm 16/16 (correctly UNANCHORED), and consent 8/8. The unchanged
 broker suite passed all 53 checks in plain and ASan/UBSan builds, with private
-build and scratch directories. The guest image itself verifies a TPM-anchored
+build and scratch directories. `services.sh` also ran the unchanged real W1
+instance gate with the updated launcher: PASS in 10 s, TPM VERIFIED, including
+exact role rights, confinement, quotas, hostile root-capability agent probes
+and token replay/foreign-requester refusal. The guest image itself verifies a TPM-anchored
 chain and the cross-boot journal; the notpm regression does not claim anchoring.
 
 Development runs found and fixed a busy transient modules mount, the minimal

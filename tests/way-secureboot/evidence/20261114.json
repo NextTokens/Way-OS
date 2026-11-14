@@ -1,0 +1,121 @@
+{
+  "date": "2026-11-14",
+  "verdict": "PASS",
+  "kernel_branch": "way-secureboot",
+  "kernel_tip": "dc080d59b0c51e0e78331a1c64f09a4e57ecd172",
+  "kernel_source_changes": false,
+  "image_recipe_staging_commit": "9427cdbdd8a106e0e3e637816abec3b7198fff53",
+  "image": "local/build/way-secureboot/way-test.qcow2",
+  "image_sha256": "01a8c7af1b81234976ab64422fb389a2cb8b2eb45d7587902e4ec4a516a0431a",
+  "signed_built_modules": 16,
+  "lockdown": "integrity (compiled-in, including BIOS)",
+  "walks": {
+    "secure": {
+      "verdict": "PASS",
+      "mode": "secure",
+      "seconds": 86.2,
+      "payload_disks": 0,
+      "returning_boot": true,
+      "disabled_choices": true,
+      "evidence": "local/tmp/way-secureboot/w-<id>"
+    },
+    "uefi": {
+      "verdict": "PASS",
+      "mode": "uefi",
+      "seconds": 91.5,
+      "payload_disks": 0,
+      "returning_boot": true,
+      "disabled_choices": true,
+      "evidence": "local/tmp/way-secureboot/w-<id>"
+    },
+    "bios": {
+      "verdict": "PASS",
+      "mode": "bios",
+      "seconds": 80.7,
+      "payload_disks": 0,
+      "returning_boot": true,
+      "disabled_choices": true,
+      "evidence": "local/tmp/way-secureboot/w-<id>"
+    }
+  },
+  "refusals": {
+    "verdict": "PASS",
+    "probes": "PASS",
+    "altered-kernel": "REFUSED",
+    "altered-initrd": "REFUSED",
+    "altered-cmdline": "REFUSED",
+    "wrong-key": "REFUSED",
+    "unsigned": "REFUSED"
+  },
+  "refusal_evidence": "local/tmp/way-secureboot/r-<id>",
+  "module_results": {
+    "unsigned": "EKEYREJECTED (129)",
+    "unrelated_key": "EKEYREJECTED (129)",
+    "project_key": "loaded"
+  },
+  "store": {
+    "suite": "PASS",
+    "golden_cases": 2000,
+    "mismatches": 0,
+    "shared_PSS_KiB": 4096,
+    "summed_RSS_KiB": 16384
+  },
+  "measured_boot": {
+    "replayed_pcrs": [
+      0,
+      2,
+      4,
+      7,
+      8,
+      9,
+      11,
+      12
+    ],
+    "sha256_observations": {
+      "0": "1278a060c8530f949884964b48821e83ab0f257d2483ed1eac43d45a367fb8ee",
+      "1": "9d7723d8e556844c1758a552ffbf7c7a41408f515907eecd3f370ee6a5e6e239",
+      "2": "3d458cfe55cc03ea1f443f1562beec8df51c75e14a9fcf9a7234a13f198e7969",
+      "3": "3d458cfe55cc03ea1f443f1562beec8df51c75e14a9fcf9a7234a13f198e7969",
+      "4": "45a33b57d9ebf608b490f3bd4da03c00d96b4d42a7f24ade77bb1e4755c86dfb",
+      "5": "50eb72671ed56d156caece537d41bedec926374bc4cc4209e56a56c20aa59d03",
+      "6": "3d458cfe55cc03ea1f443f1562beec8df51c75e14a9fcf9a7234a13f198e7969",
+      "7": "92adac033c6ca8ca04fbdd7ed70d93370751d0079791ab0ac646fcd7c0438594",
+      "8": "1454b3f4da9e4c25fadbf4e49a893f4eb133808a94f570de561e35598dc69d12",
+      "9": "bb0374a2fd277489fa22d26883857892454625b665a79d67854414757cec19b6",
+      "10": "cf5efc71523a506974634a1190ca3b379855abf56f86e61e46b1d287a0435fdd",
+      "11": "69a9b6594a95c6b4a29eb0e722669ba9cd25690fdb021055ba275168f6736922",
+      "12": "0000000000000000000000000000000000000000000000000000000000000000",
+      "13": "885b752fc2b277cf58b6a66594f62c1a7d60a83c43d0665fc22815140dd39891",
+      "14": "306f9d8b94f17d93dc6e7cf8f5c79d652eb4c6c4d13de2dddc24af416e13ecaf",
+      "15": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "boot_events_in_pcr_13": 0,
+    "audit_verdict": "VERIFIED",
+    "audit_base": "zero"
+  },
+  "regressions": {
+    "way-lsm normal": "19/19 PASS",
+    "way-audit notpm": "16/16 PASS; explicitly UNANCHORED",
+    "way-consent normal": "8/8 PASS",
+    "way-image run.sh": "PASS; enabled, returning and disabled; 75.7 s"
+  },
+  "resolved_development_failures": [
+    "The first kernel build completed, but editing its running shell wrapper caused a parse error; the unchanged kernel and final wrapper were rerun successfully.",
+    "systemctl mask refused an existing unit file in the builder; remove that guest-only proxy unit before masking.",
+    "The inherited EFI fallback helper reset the guest; remove it for the explicit removable-media chain.",
+    "The cloud image has a separate boot partition; discover its UUID and GRUB-relative path.",
+    "BusyBox od seeking did not skip efivarfs attributes; read the complete SecureBoot value.",
+    "The GRUB rejection wording is bad shim lock signature; the outside judge now recognizes it.",
+    "A busy presenter can still be in its 600 ms guard interval; observe the visibly armed button before clicking.",
+    "A getty reset can truncate the last wizard line; verify successful login and exact durable setup choices.",
+    "systemctl job completion can precede journal delivery; wait for the exact required protocol record."
+  ],
+  "remaining_scope": [
+    "VM testing only",
+    "test keys only",
+    "mutable root filesystem and pre-seal model provisioning",
+    "vendor trust retained in shim",
+    "no release revocation or anti-rollback workflow",
+    "no TPM remote attestation"
+  ]
+}

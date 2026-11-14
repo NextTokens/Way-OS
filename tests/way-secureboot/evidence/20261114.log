@@ -1,0 +1,28 @@
+WAY-SECUREBOOT SecureBoot=1 lockdown=none [integrity] confidentiality
+WAY-STORE PASS sealed trust set rejects root additions and altered signature
+WAY-STORE PASS signature and immutable mappings
+WAY-STORE sharing processes=4 RSS_sum_kB=16384 PSS_sum_kB=4096 resident_bytes=4194304
+WAY-STORE PASS shared physical pages and lifetime
+WAY-STORE PASS current rights on inherited descriptors
+WAY-STORE PASS agent without MODEL_USE
+WAY-STORE golden models=10 cases=2000 mismatches=0
+WAY-STORE PASS store engine golden vectors
+WAY-STORE PASS decision binding uses verified model
+WAY-STORE PASS altered disk block refused
+WAY-STORE PASS pin state machine
+WAY-STORE pressure purges=2 order=91,92 charged_refill_bytes=16777216
+WAY-STORE PASS memcg pressure and ordered purge
+WAY-STORE limiter purged=96 dropped_during_pressure=96 GAP_events=97
+WAY-STORE PASS purge audit limiter and GAP
+WAY-STORE PASS removed owner reclaims in ancestor
+WAY-STORE audit hash_chain=valid load=16 refuse=25 release=44 purge=4
+WAY-STORE PASS all cases
+WAY-SECUREBOOT module=unsigned.ko errno=129 PASS
+WAY-SECUREBOOT module=rogue.ko errno=129 PASS
+WAY-SECUREBOOT module=trusted.ko errno=0 PASS
+way-audit: history: complete since boot
+way-audit: anchor: register 13, 23 extensions, the newest covers record 279
+way-audit: register: matches (sha256:885b752fc2b277cf58b6a66594f62c1a7d60a83c43d0665fc22815140dd39891)
+way-audit: base: zero: nothing but this chain is in the register
+way-audit: VERIFIED
+WAY-SECUREBOOT PASS modules, sealed model trust, audit and measured boot

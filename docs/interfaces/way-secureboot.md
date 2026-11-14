@@ -180,3 +180,30 @@ unsigned archived audit checkpoints remain as documented in
 [way-image.md](way-image.md). Kernel debug/configuration data can contain build
 paths; release builds still require neutral paths/remapping. No hardware or host
 Secure Boot enrollment is authorized by these scripts or tests.
+
+## Verified result, 2026-11-14
+
+The final standalone image passed the complete enabled, returning and disabled
+walk in all three modes: Secure Boot **86.2 s**, UEFI without Secure Boot
+**91.5 s**, and BIOS **80.7 s**. Each checked the real desktop, consent/restart,
+persisted choices and TPM-backed audit history. All 16 built modules are signed;
+the diagnostic guest loaded the project-signed sample and refused both unsigned
+and unrelated-key copies with `EKEYREJECTED` (129).
+
+GRUB explicitly refused all five negative images: altered kernel, altered
+initramfs, altered command line, unsigned UKI and wrong-key UKI. The full store
+suite passed under Secure Boot, including 2,000 golden cases with no mismatch
+and four mappings sharing 4 MiB of physical model pages. The boot event-log
+replay matched the checked PCRs; the audit verifier reported VERIFIED, complete
+history and a zero initial PCR 13 base.
+
+Required existing suites on this kernel passed: LSM 19/19, audit notpm 16/16
+(correctly UNANCHORED), and consent 8/8. The unchanged default
+`tests/way-image/run.sh` also passed its complete BIOS walk in 75.7 s.
+
+The final image SHA-256, evidence directories, exact verdicts and resolved
+development failures are recorded in
+[`tests/way-secureboot/evidence/20261114.json`](../../tests/way-secureboot/evidence/20261114.json);
+the signed guest's concise results are in
+[`20261114.log`](../../tests/way-secureboot/evidence/20261114.log).
+All final checks passed. The limits above are deployment work, not skipped tests.

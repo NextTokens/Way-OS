@@ -263,7 +263,8 @@ def crafted_fat_test(check, work):
         partition = work / f'{label}.fat'
         with partition.open('wb') as stream:
             stream.truncate(64 * 1024 * 1024)
-        subprocess.run(['mkfs.vfat', '-F', '32', str(partition)], check=True,
+        subprocess.run([str(ROOT / 'local/toolroot/usr/sbin/mkfs.vfat'), '-F', '32',
+                        str(partition)], check=True,
                        stdout=subprocess.DEVNULL)
         return partition
 

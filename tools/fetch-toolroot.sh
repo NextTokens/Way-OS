@@ -22,6 +22,7 @@ bindgen
 clang-21 libclang-common-21-dev llvm-21 llvm-21-linker-tools
 systemd-ukify systemd-boot-efi
 gzip xz-utils zstd lz4 systemd libsystemd-shared systemd-journal-remote libmicrohttpd12t64
+e2fsprogs mtools dosfstools
 "
 
 mkdir -p "$DEBS" "$ROOT"

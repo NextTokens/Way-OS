@@ -93,6 +93,8 @@ and `.ko.lz4` files. `journalctl --output=export` expands compressed journal
 fields using the tool root's journal binary and shared library. The gzip, xz,
 zstd and lz4 tools also come from the local tool root. The checker expands
 `IKCONFIG` from `vmlinux` and scans the embedded configuration.
+`tools/fetch-toolroot.sh` unpacks e2fsprogs, mtools and dosfstools into that
+tool root for the scanner and its private fixtures.
 
 The EFI FAT32 partition is traversed by numeric cluster chains. Each file is
 copied to a checker-chosen name using its directory-entry size, with the same

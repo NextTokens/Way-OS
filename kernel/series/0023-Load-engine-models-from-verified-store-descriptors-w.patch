@@ -1,0 +1,263 @@
+From 29e0798a58234fde89aad3269b1dd251e1ed8143 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 09:21:08 +0000
+Subject: [PATCH 23/24] Load engine models from verified store descriptors
+ without copying weights
+
+Check current model rights; retain unsigned fixtures only behind the engine test configuration and explicit opt-in. QEMU: ten signed models and 2000 golden cases match exactly; decision bindings retain verified snapshots.
+---
+ drivers/way/engine/glue.c             | 52 +++++++++++++++++++
+ drivers/way/engine/glue.h             |  4 ++
+ drivers/way/engine/way_engine_main.rs | 73 +++++++++++++++++++++++++--
+ include/uapi/linux/way_engine.h       |  4 ++
+ security/way/cred.c                   |  3 ++
+ 5 files changed, 133 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/way/engine/glue.c b/drivers/way/engine/glue.c
+index b21774d36..d24298b54 100644
+--- a/drivers/way/engine/glue.c
++++ b/drivers/way/engine/glue.c
+@@ -9,6 +9,10 @@
+ #include <linux/build_bug.h>
+ #include <linux/export.h>
+ #include <linux/kernel.h>
++#include <linux/file.h>
++#include <linux/module.h>
++#include <linux/way.h>
++#include <linux/way_store.h>
+ #include <linux/sched.h>
+ #include <linux/thread_info.h>
+ #include <linux/way_engine.h>
+@@ -44,3 +48,51 @@ EXPORT_SYMBOL_GPL(way_engine_run_file);
+ EXPORT_SYMBOL_GPL(way_engine_model_get);
+ EXPORT_SYMBOL_GPL(way_engine_model_put);
+ EXPORT_SYMBOL_GPL(way_engine_model_run_until);
++
++/* Legacy user-buffer loads are only available on a store kernel when the
++ * separately selected engine test configuration explicitly opts into them.
++ * Normal store kernels have no switch that bypasses signed registration. */
++#if IS_ENABLED(CONFIG_WAY_ENGINE_TEST)
++static bool allow_unverified;
++module_param(allow_unverified, bool, 0400);
++MODULE_PARM_DESC(allow_unverified, "TEST ONLY: permit unsigned engine fixtures");
++#endif
++int way_engine_access(bool admin, bool raw)
++{
++	struct way_kprincipal p;
++	struct way_store_record record = {
++		.operation = cpu_to_le32(raw ? WAY_ENGINE_LOAD :
++					 admin ? WAY_ENGINE_LOAD_STORE : WAY_ENGINE_RUN),
++	};
++	bool reject_raw = raw;
++
++	if (!IS_ENABLED(CONFIG_WAY_STORE))
++		return 0;
++#if IS_ENABLED(CONFIG_WAY_ENGINE_TEST)
++	if (allow_unverified)
++		reject_raw = false;
++#endif
++	if (!reject_raw && way_current_has_right(admin ? WAY_RIGHT_MODEL_ADMIN : WAY_RIGHT_MODEL_USE))
++		return 0;
++	way_current_principal(&p);
++	way_audit_record_seq(WAY_AUDIT_STORE_REFUSE, &p, -EPERM,
++			     &record, sizeof(record), NULL);
++	return -EPERM;
++}
++
++int way_engine_store_get(int fd, void **object, const void **bytes, size_t *len)
++{
++	struct file *file = fget(fd);
++	int ret;
++
++	if (!file)
++		return -EBADF;
++	ret = way_store_model_get(file, (struct way_store_object **)object, bytes, len);
++	fput(file);
++	return ret;
++}
++
++void way_engine_store_put(void *object)
++{
++	way_store_model_put(object);
++}
+diff --git a/drivers/way/engine/glue.h b/drivers/way/engine/glue.h
+index 799fd7c20..a24b75312 100644
+--- a/drivers/way/engine/glue.h
++++ b/drivers/way/engine/glue.h
+@@ -4,4 +4,8 @@
+ 
+ void way_engine_relax(void);
+ 
++int way_engine_store_get(int fd, void **object, const void **bytes, size_t *len);
++void way_engine_store_put(void *object);
++int way_engine_access(bool admin, bool raw);
++
+ #endif /* _WAY_ENGINE_GLUE_H */
+diff --git a/drivers/way/engine/way_engine_main.rs b/drivers/way/engine/way_engine_main.rs
+index 546187723..ced3fe390 100644
+--- a/drivers/way/engine/way_engine_main.rs
++++ b/drivers/way/engine/way_engine_main.rs
+@@ -58,6 +58,13 @@
+ const WAY_ENGINE_RUN: u32 = _IOWR::<RunArgs>(IOC_MAGIC, 2);
+ const WAY_ENGINE_QUERY: u32 = _IOR::<Info>(IOC_MAGIC, 3);
+ const WAY_ENGINE_UNLOAD: u32 = _IO(IOC_MAGIC, 4);
++const WAY_ENGINE_LOAD_STORE: u32 = _IOW::<StoreArgs>(IOC_MAGIC, 5);
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct StoreArgs { fd: i32, flags: u32 }
++// SAFETY: All integer fields, no padding.
++unsafe impl FromBytes for StoreArgs {}
++
+ 
+ /// `struct way_engine_load` of `include/uapi/linux/way_engine.h`.
+ #[repr(C)]
+@@ -122,6 +129,10 @@ unsafe impl AsBytes for Info {}
+ extern "C" {
+     /// The reschedule point in `glue.c`.
+     fn way_engine_relax();
++    fn way_engine_access(admin: bool, raw: bool) -> c_int;
++    fn way_engine_store_get(fd: i32, object: *mut *mut core::ffi::c_void,
++                           bytes: *mut *const u8, len: *mut usize) -> c_int;
++    fn way_engine_store_put(object: *mut core::ffi::c_void);
+ }
+ 
+ /// Lets the scheduler in. Must be called where sleeping is allowed.
+@@ -172,6 +183,37 @@ struct KernelBuffers {
+     scratch_b: KVVec<i32>,
+ }
+ 
++/// Store bytes are immutable; the owning reference outlives every slice.
++struct StoreBytes { object: *mut core::ffi::c_void, bytes: *const u8, len: usize }
++// SAFETY: The store reference pins immutable pages until Drop, on any thread.
++unsafe impl Send for StoreBytes {}
++// SAFETY: All access is read-only and the backing allocation never moves.
++unsafe impl Sync for StoreBytes {}
++impl Drop for StoreBytes {
++    fn drop(&mut self) {
++        // SAFETY: This consumes the single reference returned by store_get.
++        unsafe { way_engine_store_put(self.object) };
++    }
++}
++enum ModelBytes { User(KVVec<u8>), Store(StoreBytes) }
++impl core::ops::Deref for ModelBytes {
++    type Target = [u8];
++    fn deref(&self) -> &[u8] {
++        match self {
++            Self::User(v) => v,
++            Self::Store(s) => {
++                // SAFETY: StoreBytes owns immutable backing for this lifetime.
++                unsafe { core::slice::from_raw_parts(s.bytes, s.len) }
++            }
++        }
++    }
++}
++fn access(admin: bool, raw: bool) -> Result {
++    // SAFETY: Reads current credentials and immutable test configuration only.
++    let ret = unsafe { way_engine_access(admin, raw) };
++    if ret < 0 { Err(Error::from_errno(ret)) } else { Ok(()) }
++}
++
+ /// A loaded model and the buffers an inference on it needs.
+ ///
+ /// The model never changes. Each way of running it has its own buffers under
+@@ -180,7 +222,7 @@ struct KernelBuffers {
+ /// makes them.
+ #[pin_data]
+ struct Loaded {
+-    model: Model<KVVec<u8>>,
++    model: Model<ModelBytes>,
+     #[pin]
+     device: Mutex<DeviceBuffers>,
+     #[pin]
+@@ -188,7 +230,7 @@ struct Loaded {
+ }
+ 
+ impl Loaded {
+-    fn new(bytes: KVVec<u8>) -> Result<Arc<Self>> {
++    fn new(bytes: ModelBytes) -> Result<Arc<Self>> {
+         let model = Model::new(bytes, &mut || relax()).map_err(format_errno)?;
+         let hidden = model.hidden_width();
+         let in_dim = model.in_dim();
+@@ -266,7 +308,7 @@ fn load(&self, arg: UserPtr, size: usize) -> Result<isize> {
+         let mut bytes = KVVec::new();
+         UserSlice::new(UserPtr::from_addr(args.data as usize), len)
+             .read_all(&mut bytes, GFP_KERNEL_ACCOUNT)?;
+-        let loaded = Loaded::new(bytes)?;
++        let loaded = Loaded::new(ModelBytes::User(bytes))?;
+ 
+         let mut slot = self.slot.lock();
+         if slot.is_some() {
+@@ -276,6 +318,26 @@ fn load(&self, arg: UserPtr, size: usize) -> Result<isize> {
+         Ok(0)
+     }
+ 
++    fn load_store(&self, arg: UserPtr, size: usize) -> Result<isize> {
++        access(false, false)?;
++        let args: StoreArgs = UserSlice::new(arg, size).reader().read()?;
++        if args.flags != 0 { return Err(EINVAL); }
++        if self.slot.lock().is_some() { return Err(EBUSY); }
++        let mut store = StoreBytes { object: core::ptr::null_mut(), bytes: core::ptr::null(), len: 0 };
++        // SAFETY: The helper validates the fd and initializes all outputs on success.
++        let ret = unsafe { way_engine_store_get(args.fd, &mut store.object, &mut store.bytes, &mut store.len) };
++        if ret < 0 {
++            // No reference was transferred; do not call put on the null pointer.
++            core::mem::forget(store);
++            return Err(Error::from_errno(ret));
++        }
++        let loaded = Loaded::new(ModelBytes::Store(store))?;
++        let mut slot = self.slot.lock();
++        if slot.is_some() { return Err(EBUSY); }
++        *slot = Some(loaded);
++        Ok(0)
++    }
++
+     fn unload(&self) -> Result<isize> {
+         // Drop the model after the lock is released.
+         let old = self.slot.lock().take();
+@@ -385,7 +447,11 @@ fn open(_file: &File, misc: &MiscDeviceRegistration<Self>) -> Result<Pin<KBox<Se
+     fn ioctl(me: Pin<&EngineFile>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+         let arg = UserPtr::from_addr(arg);
+         let size = _IOC_SIZE(cmd);
++        if matches!(cmd, WAY_ENGINE_LOAD | WAY_ENGINE_LOAD_STORE | WAY_ENGINE_RUN | WAY_ENGINE_QUERY) {
++            access(matches!(cmd, WAY_ENGINE_LOAD | WAY_ENGINE_LOAD_STORE), cmd == WAY_ENGINE_LOAD)?;
++        }
+         match cmd {
++            WAY_ENGINE_LOAD_STORE => me.load_store(arg, size),
+             WAY_ENGINE_LOAD => me.load(arg, size),
+             WAY_ENGINE_RUN => me.run(arg, size),
+             WAY_ENGINE_QUERY => me.query(arg, size),
+@@ -464,6 +530,7 @@ unsafe fn engine_of<'a>(file: *mut bindings::file) -> Result<Pin<&'a EngineFile>
+ ) -> c_int {
+     // SAFETY: The caller keeps the file and buffers valid for the call.
+     let run = || -> Result {
++        access(false, false)?;
+         let engine = unsafe { engine_of(file) }?;
+         let loaded = engine.model()?;
+         unsafe { run_loaded(&loaded, input, input_len, rows, output, output_len, result, None) }
+diff --git a/include/uapi/linux/way_engine.h b/include/uapi/linux/way_engine.h
+index 7303dd43a..82486956f 100644
+--- a/include/uapi/linux/way_engine.h
++++ b/include/uapi/linux/way_engine.h
+@@ -84,4 +84,8 @@ struct way_engine_info {
+ /* Free the loaded model. */
+ #define WAY_ENGINE_UNLOAD	_IO(WAY_ENGINE_IOC_MAGIC, 4)
+ 
++/* An immutable verified store descriptor, not a source filesystem fd. */
++struct way_engine_load_store { __s32 fd; __u32 flags; };
++#define WAY_ENGINE_LOAD_STORE _IOW(WAY_ENGINE_IOC_MAGIC, 5, struct way_engine_load_store)
++
+ #endif /* _UAPI_LINUX_WAY_ENGINE_H */
+diff --git a/security/way/cred.c b/security/way/cred.c
+index d41f2c4ff..3cebe50cc 100644
+--- a/security/way/cred.c
++++ b/security/way/cred.c
+@@ -98,3 +98,6 @@ bool way_cred_has_right(const struct cred *cred, u64 rights)
+ 
+ /* Read-only principal availability for governed Way modules. */
+ EXPORT_SYMBOL_GPL(way_enabled);
++/* Model loaders also enforce current credentials from loadable modules. */
++EXPORT_SYMBOL_GPL(way_cred_principal);
++EXPORT_SYMBOL_GPL(way_cred_has_right);
+-- 
+2.53.0
+

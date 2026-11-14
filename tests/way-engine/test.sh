@@ -12,10 +12,20 @@ fail=0
 
 log_lines() { dmesg | wc -l; }
 
+# With the model store in the kernel, the engine refuses models handed over in
+# a user buffer, as a product must. These tests load their fixtures that way,
+# so on a test kernel (CONFIG_WAY_ENGINE_TEST) the engine is loaded with its
+# test-only allow_unverified switch. Without the store the switch does not
+# exist, the parameter is refused, and the engine is loaded plainly.
+load_engine() {
+    insmod /lib/modules/way_engine.ko allow_unverified=1 "$@" 2>/dev/null ||
+        insmod /lib/modules/way_engine.ko "$@"
+}
+
 # Load the engine again with another slice length (0: no reschedule points).
 reload() {
     rmmod way_engine_test && rmmod way_engine &&
-        insmod /lib/modules/way_engine.ko "slice=$1" &&
+        load_engine "slice=$1" &&
         insmod /lib/modules/way_engine_test.ko && return 0
     echo "WAY-ENGINE FAILED reload with slice=$1"
     fail=1
@@ -57,7 +67,7 @@ run_tests() {
     fi
     exec 3>&-
     rmmod way_engine || fail=1
-    insmod /lib/modules/way_engine.ko slice=0 || fail=1
+    load_engine slice=0 || fail=1
     insmod /lib/modules/way_engine_test.ko || fail=1
 
     # The same answers without reschedule points, and with one after every
@@ -111,6 +121,13 @@ run_measurements() {
     done
     reload 4096
 }
+
+# The guest's init loaded the modules without parameters: load the engine again
+# the way these tests need it.
+rmmod way_engine_test 2>/dev/null
+rmmod way_engine 2>/dev/null
+load_engine || fail=1
+insmod /lib/modules/way_engine_test.ko || fail=1
 
 case "$mode" in
 test) run_tests || fail=1 ;;

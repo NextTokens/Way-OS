@@ -1,0 +1,91 @@
+From 3e86fe656f222ffbd176cfeb3cca20e39cc53d6c Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 09:07:00 +0000
+Subject: [PATCH 21/24] Add host-tested store verification and purge policy
+
+---
+ drivers/way/store/logic.rs | 72 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+ create mode 100644 drivers/way/store/logic.rs
+
+diff --git a/drivers/way/store/logic.rs b/drivers/way/store/logic.rs
+new file mode 100644
+index 000000000..dac600a0a
+--- /dev/null
++++ b/drivers/way/store/logic.rs
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//! Store policy, shared unchanged with the host tests.
++//!
++//! Victim rules adapted from WayOS kernel/ai/kv_cache.c at a581659e:
++//! never reclaim an active or recently touched buffer; oldest touch wins,
++//! with object identity breaking ties. Owned objects replace stale ID slots.
++#![forbid(unsafe_code)]
++
++pub const IN_USE: u32 = 1;
++pub const IDLE: u32 = 2;
++pub const PURGED: u32 = 3;
++pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct State {
++    pub touched: u64,
++    pub pins: u32,
++    pub state: u32,
++}
++
++impl State {
++    pub fn new(now: u64) -> Self {
++        Self { touched: now, pins: 1, state: IN_USE }
++    }
++
++    /// Returns 1 if backing must be recreated, 0 if it survived.
++    /// Allocation failure must restore the previous state before unlocking.
++    pub fn pin(&mut self, now: u64) -> i32 {
++        let lost = self.state == PURGED;
++        let Some(pins) = self.pins.checked_add(1) else { return -75; };
++        self.pins = pins;
++        self.state = IN_USE;
++        self.touched = now;
++        i32::from(lost)
++    }
++
++    pub fn unpin(&mut self, now: u64) -> i32 {
++        if self.pins == 0 { return -22; }
++        self.pins -= 1;
++        self.touched = now;
++        if self.pins == 0 { self.state = IDLE; }
++        0
++    }
++
++    pub fn eligible(&self, now: u64, guard: u64) -> bool {
++        self.state == IDLE && self.pins == 0
++            && now.checked_sub(self.touched).is_some_and(|age| age >= guard)
++    }
++
++    pub fn purge(&mut self, now: u64, guard: u64) -> bool {
++        if !self.eligible(now, guard) { return false; }
++        self.state = PURGED;
++        true
++    }
++}
++
++pub fn older(touch: u64, id: u64, best_touch: u64, best_id: u64) -> bool {
++    (touch, id) < (best_touch, best_id)
++}
++
++/// Authentication is supplied by fs-verity and PKCS#7, never by a user flag.
++/// Check every prerequisite independently, even when root disabled the global
++/// fs-verity signature requirement. Only SHA-256 is accepted in ABI version 1.
++pub fn verified(sealed: bool, algorithm: u32, digest_len: u32,
++                signature_len: u32, signature_result: i32, bytes: u64) -> i32 {
++    if !sealed { return -1; }
++    if algorithm != 1 || digest_len != 32 || signature_len == 0 { return -129; }
++    if signature_result != 0 { return signature_result; }
++    if bytes == 0 || bytes > MAX_BYTES { return -27; }
++    0
++}
+-- 
+2.53.0
+

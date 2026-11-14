@@ -1,7 +1,7 @@
 From 8af8eddaba8c82c15946c1dbbeb246164a02f280 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:57:25 +0000
-Subject: [PATCH 12/20] way: freeze audit gap work alongside the anchor worker
+Subject: [PATCH 12/24] way: freeze audit gap work alongside the anchor worker
 
 Use the freezable workqueue for gap records so suspend does not leave it producing records while the anchor worker is frozen.
 

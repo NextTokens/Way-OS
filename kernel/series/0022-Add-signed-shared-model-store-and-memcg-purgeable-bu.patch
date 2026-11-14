@@ -1,0 +1,1131 @@
+From a25d4c4e88a0795beeb44e171691b3e7cfcdf5ac Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 09:21:08 +0000
+Subject: [PATCH 22/24] Add signed shared model store and memcg purgeable
+ buffers
+
+Verify: shared Rust host tests and clippy; kernel build; QEMU signature, shared PSS, current-right and memcg-pressure tests pass.
+---
+ drivers/way/Kconfig                 |   2 +
+ drivers/way/Makefile                |   1 +
+ drivers/way/store/Kconfig           |   8 +
+ drivers/way/store/Makefile          |   3 +
+ drivers/way/store/logic.rs          |  13 +
+ drivers/way/store/objects.c         | 514 ++++++++++++++++++++++++++++
+ drivers/way/store/pages.c           |  47 +++
+ drivers/way/store/store.h           |  52 +++
+ drivers/way/store/verify.c          |  95 +++++
+ drivers/way/store/way_store_main.rs | 170 +++++++++
+ include/linux/way_store.h           |  26 ++
+ include/uapi/linux/way_store.h      |  44 +++
+ 12 files changed, 975 insertions(+)
+ create mode 100644 drivers/way/store/Kconfig
+ create mode 100644 drivers/way/store/Makefile
+ create mode 100644 drivers/way/store/objects.c
+ create mode 100644 drivers/way/store/pages.c
+ create mode 100644 drivers/way/store/store.h
+ create mode 100644 drivers/way/store/verify.c
+ create mode 100644 drivers/way/store/way_store_main.rs
+ create mode 100644 include/linux/way_store.h
+ create mode 100644 include/uapi/linux/way_store.h
+
+diff --git a/drivers/way/Kconfig b/drivers/way/Kconfig
+index a1add828c..1fe9dfcd9 100644
+--- a/drivers/way/Kconfig
++++ b/drivers/way/Kconfig
+@@ -19,4 +19,6 @@ if WAY
+ source "drivers/way/engine/Kconfig"
+ source "drivers/way/decide/Kconfig"
+ 
++source "drivers/way/store/Kconfig"
++
+ endif # WAY
+diff --git a/drivers/way/Makefile b/drivers/way/Makefile
+index c5de21765..b333c8e7b 100644
+--- a/drivers/way/Makefile
++++ b/drivers/way/Makefile
+@@ -4,3 +4,4 @@
+ # Each component adds one line here.
+ obj-$(CONFIG_WAY_ENGINE)	+= engine/
+ obj-$(CONFIG_WAY_DECIDE)	+= decide/
++obj-$(CONFIG_WAY_STORE)	+= store/
+diff --git a/drivers/way/store/Kconfig b/drivers/way/store/Kconfig
+new file mode 100644
+index 000000000..692a8bfe4
+--- /dev/null
++++ b/drivers/way/store/Kconfig
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config WAY_STORE
++	bool "Way verified model store and purgeable buffers"
++	depends on RUST && SECURITY_WAY && FS_VERITY_BUILTIN_SIGNATURES && MEMCG
++	help
++	  Signed fs-verity model files shared by read-only descriptors, and
++	  cgroup-charged, coldest-first purgeable CPU buffers. Provision the
++	  .way-store keyring and seal it before registering any model.
+diff --git a/drivers/way/store/Makefile b/drivers/way/store/Makefile
+new file mode 100644
+index 000000000..14b30454a
+--- /dev/null
++++ b/drivers/way/store/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_WAY_STORE) += way_store.o
++way_store-y := way_store_main.o objects.o pages.o verify.o
+diff --git a/drivers/way/store/logic.rs b/drivers/way/store/logic.rs
+index dac600a0a..6dfc68cd7 100644
+--- a/drivers/way/store/logic.rs
++++ b/drivers/way/store/logic.rs
+@@ -6,20 +6,29 @@
+ //! with object identity breaking ties. Owned objects replace stale ID slots.
+ #![forbid(unsafe_code)]
+ 
++/// At least one pin protects the backing pages.
+ pub const IN_USE: u32 = 1;
++/// Resident with no pins; eligible after the guard interval.
+ pub const IDLE: u32 = 2;
++/// No backing remains; the next pin must allocate zeroed pages.
+ pub const PURGED: u32 = 3;
++/// Per-object limit in ABI version 1.
+ pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+ 
++/// State protected by the backing object mutex.
+ #[repr(C)]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct State {
++    /// Last pin or unpin in monotonic nanoseconds.
+     pub touched: u64,
++    /// Counted, cooperative pins shared by descriptor holders.
+     pub pins: u32,
++    /// One of IN_USE, IDLE or PURGED.
+     pub state: u32,
+ }
+ 
+ impl State {
++    /// A newly created buffer starts with one pin.
+     pub fn new(now: u64) -> Self {
+         Self { touched: now, pins: 1, state: IN_USE }
+     }
+@@ -35,6 +44,7 @@ pub fn pin(&mut self, now: u64) -> i32 {
+         i32::from(lost)
+     }
+ 
++    /// Release one pin; underflow leaves state unchanged.
+     pub fn unpin(&mut self, now: u64) -> i32 {
+         if self.pins == 0 { return -22; }
+         self.pins -= 1;
+@@ -43,11 +53,13 @@ pub fn unpin(&mut self, now: u64) -> i32 {
+         0
+     }
+ 
++    /// Future timestamps and recent use are both protected.
+     pub fn eligible(&self, now: u64, guard: u64) -> bool {
+         self.state == IDLE && self.pins == 0
+             && now.checked_sub(self.touched).is_some_and(|age| age >= guard)
+     }
+ 
++    /// Transition only an eligible idle object to purged.
+     pub fn purge(&mut self, now: u64, guard: u64) -> bool {
+         if !self.eligible(now, guard) { return false; }
+         self.state = PURGED;
+@@ -55,6 +67,7 @@ pub fn purge(&mut self, now: u64, guard: u64) -> bool {
+     }
+ }
+ 
++/// Total oldest-first order with stable object ID tie breaking.
+ pub fn older(touch: u64, id: u64, best_touch: u64, best_id: u64) -> bool {
+     (touch, id) < (best_touch, best_id)
+ }
+diff --git a/drivers/way/store/objects.c b/drivers/way/store/objects.c
+new file mode 100644
+index 000000000..5c405f042
+--- /dev/null
++++ b/drivers/way/store/objects.c
+@@ -0,0 +1,514 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Descriptor-backed page arrays, faults and memcg shrinker registration have
++ * no complete Rust interfaces here. Policy and ioctl decoding are Rust. */
++#include <linux/anon_inodes.h>
++#include <linux/file.h>
++#include <linux/ktime.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/shrinker.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include "store.h"
++
++static LIST_HEAD(objects);
++static DEFINE_MUTEX(registry_lock);
++static DEFINE_MUTEX(load_lock);
++static u64 next_id = 1;
++static unsigned int object_count;
++static struct shrinker *reclaimer;
++static unsigned int idle_ms = 3000;
++module_param(idle_ms, uint, 0444);
++MODULE_PARM_DESC(idle_ms, "Minimum idle age before KV purge in milliseconds");
++static const struct file_operations object_fops;
++
++int ws_audit(u32 kind, const struct way_store_object *o, int result, u32 op)
++{
++	struct way_kprincipal p;
++	struct way_store_record record = { .operation = cpu_to_le32(op) };
++	u64 seq;
++
++	way_current_principal(&p);
++	if (o) {
++		record.id = cpu_to_le64(o->id);
++		record.bytes = cpu_to_le64(o->bytes);
++		record.purges = cpu_to_le64(o->purges);
++		memcpy(record.digest, o->digest, sizeof(record.digest));
++		if (kind == WAY_AUDIT_STORE_PURGE || kind == WAY_AUDIT_STORE_RELEASE)
++			p = o->owner;
++	}
++	return way_audit_record_seq(kind, &p, result, &record, sizeof(record), &seq);
++}
++
++int ws_right(u64 right, u32 operation)
++{
++	if (way_current_has_right(right))
++		return 0;
++	ws_audit(WAY_AUDIT_STORE_REFUSE, NULL, -EPERM, operation);
++	return -EPERM;
++}
++
++static void destroy(struct way_store_object *o)
++{
++	ws_pages_free(o);
++	mem_cgroup_put(o->memcg);
++	kfree(o);
++}
++
++void way_store_model_put(struct way_store_object *o)
++{
++	bool last;
++
++	mutex_lock(&registry_lock);
++	last = refcount_dec_and_test(&o->refs);
++	if (last) {
++		list_del(&o->list);
++		object_count--;
++	}
++	mutex_unlock(&registry_lock);
++	if (last) {
++		ws_audit(WAY_AUDIT_STORE_RELEASE, o, 0, 0);
++		destroy(o);
++	}
++}
++EXPORT_SYMBOL_GPL(way_store_model_put);
++
++static struct way_store_object *allocate(u64 bytes, bool model)
++{
++	struct way_store_object *o;
++
++	if (!bytes || bytes > WS_MAX_BYTES)
++		return ERR_PTR(-EFBIG);
++	o = kzalloc(sizeof(*o), GFP_KERNEL_ACCOUNT);
++	if (!o)
++		return ERR_PTR(-ENOMEM);
++	mutex_init(&o->lock);
++	refcount_set(&o->refs, 1);
++	o->bytes = bytes;
++	o->model = model;
++	o->state.state = model ? WAY_STORE_MODEL : WAY_STORE_IN_USE;
++	o->state.pins = model ? 0 : 1;
++	o->state.touched = ktime_get_ns();
++	way_current_principal(&o->owner);
++	o->memcg = get_mem_cgroup_from_current();
++	if (ws_pages_alloc(o)) {
++		destroy(o);
++		return ERR_PTR(-ENOMEM);
++	}
++	return o;
++}
++
++static void mark_reclaimable(struct way_store_object *o)
++{
++	if (o->memcg && !o->model)
++		set_shrinker_bit(o->memcg, 0, reclaimer->id);
++}
++
++static int insert(struct way_store_object *o, u32 kind)
++{
++	int ret;
++
++	mutex_lock(&registry_lock);
++	if (object_count >= WS_MAX_OBJECTS || !next_id) {
++		ret = -ENOSPC;
++		goto out;
++	}
++	o->id = next_id++;
++	ret = ws_audit(kind, o, 0, 0);
++	if (ret)
++		goto out;
++	list_add_tail(&o->list, &objects);
++	object_count++;
++	mark_reclaimable(o);
++out:
++	mutex_unlock(&registry_lock);
++	return ret;
++}
++
++static int descriptor(struct way_store_object *o)
++{
++	struct file *file;
++	int fd = get_unused_fd_flags(O_CLOEXEC);
++
++	if (fd < 0) {
++		way_store_model_put(o);
++		return fd;
++	}
++	file = anon_inode_create_getfile(o->model ? "way-model" : "way-kv",
++			&object_fops, o, o->model ? O_RDONLY : O_RDWR, NULL);
++	if (IS_ERR(file)) {
++		put_unused_fd(fd);
++		way_store_model_put(o);
++		return PTR_ERR(file);
++	}
++	file->f_mode |= FMODE_PREAD | FMODE_PWRITE | FMODE_ATOMIC_POS;
++	i_size_write(file_inode(file), o->bytes);
++	fd_install(fd, file);
++	return fd;
++}
++
++int ws_create(u64 bytes)
++{
++	struct way_store_object *o = allocate(bytes, false);
++	int ret;
++
++	if (IS_ERR(o))
++		return PTR_ERR(o);
++	ret = insert(o, WAY_AUDIT_STORE_CREATE);
++	if (ret) {
++		destroy(o);
++		return ret;
++	}
++	return descriptor(o);
++}
++
++/* Read through the filesystem's verified read path, including for duplicate
++ * registrations. A cached store object must not hide corruption in a new fd. */
++static int read_model(struct file *file, struct way_store_object *o, bool duplicate)
++{
++	loff_t pos = 0;
++	void *scratch = duplicate ? kmalloc(PAGE_SIZE, GFP_KERNEL) : NULL;
++	int ret = 0;
++
++	if (duplicate && !scratch)
++		return -ENOMEM;
++	while (pos < o->bytes) {
++		size_t len = min_t(u64, PAGE_SIZE, o->bytes - pos);
++		ssize_t got = kernel_read(file, duplicate ? scratch : o->data + pos, len, &pos);
++
++		if (got != len) {
++			ret = got < 0 ? got : -EIO;
++			break;
++		}
++		cond_resched();
++	}
++	kfree(scratch);
++	return ret;
++}
++
++int ws_register(int fd)
++{
++	struct file *file = fget(fd);
++	struct way_store_object *o, *found = NULL;
++	u8 digest[32];
++	int ret;
++
++	if (!file)
++		return -EBADF;
++	ret = ws_verify(file, digest);
++	if (ret)
++		goto out;
++	mutex_lock(&load_lock);
++	mutex_lock(&registry_lock);
++	list_for_each_entry(o, &objects, list) {
++		if (o->model && o->bytes == i_size_read(file_inode(file)) &&
++		    !memcmp(o->digest, digest, sizeof(digest))) {
++			refcount_inc(&o->refs);
++			found = o;
++			break;
++		}
++	}
++	mutex_unlock(&registry_lock);
++	if (found) {
++		ret = read_model(file, found, true);
++		if (!ret)
++			ret = ws_audit(WAY_AUDIT_STORE_LOAD, found, 0, WAY_STORE_REGISTER);
++		if (ret)
++			way_store_model_put(found);
++		else
++			ret = descriptor(found);
++		goto unlock;
++	}
++	o = allocate(i_size_read(file_inode(file)), true);
++	if (IS_ERR(o)) {
++		ret = PTR_ERR(o);
++		goto unlock;
++	}
++	memcpy(o->digest, digest, sizeof(digest));
++	ret = read_model(file, o, false);
++	if (!ret)
++		ret = insert(o, WAY_AUDIT_STORE_LOAD);
++	if (ret)
++		destroy(o);
++	else
++		ret = descriptor(o);
++unlock:
++	mutex_unlock(&load_lock);
++out:
++	fput(file);
++	if (ret < 0)
++		ws_audit(WAY_AUDIT_STORE_REFUSE, NULL, ret, WAY_STORE_REGISTER);
++	return ret;
++}
++
++int ws_get(u64 id)
++{
++	struct way_store_object *o, *found = NULL;
++
++	mutex_lock(&registry_lock);
++	list_for_each_entry(o, &objects, list) {
++		if (o->model && o->id == id) {
++			refcount_inc(&o->refs);
++			found = o;
++			break;
++		}
++	}
++	mutex_unlock(&registry_lock);
++	return found ? descriptor(found) : -ENOENT;
++}
++
++int way_store_model_get(struct file *file, struct way_store_object **object,
++		       const void **bytes, size_t *len)
++{
++	struct way_store_object *o;
++	int ret = ws_right(WAY_RIGHT_MODEL_USE, WAY_STORE_GET);
++
++	if (ret)
++		return ret;
++	if (!file || file->f_op != &object_fops)
++		return -EBADF;
++	o = file->private_data;
++	if (!o->model)
++		return -EINVAL;
++	mutex_lock(&registry_lock);
++	refcount_inc(&o->refs);
++	mutex_unlock(&registry_lock);
++	*object = o;
++	*bytes = o->data;
++	*len = o->bytes;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(way_store_model_get);
++
++int ws_pin(struct way_store_object *o)
++{
++	struct ws_state before;
++	int ret;
++
++	if (o->model)
++		return -EINVAL;
++	mutex_lock(&o->lock);
++	before = o->state;
++	ret = ws_policy_pin(&o->state, ktime_get_ns());
++	if (ret == 1 && ws_pages_alloc(o)) {
++		o->state = before;
++		ret = -ENOMEM;
++	}
++	mark_reclaimable(o);
++	mutex_unlock(&o->lock);
++	return ret;
++}
++
++int ws_unpin(struct way_store_object *o)
++{
++	int ret;
++
++	if (o->model)
++		return -EINVAL;
++	mutex_lock(&o->lock);
++	ret = ws_policy_unpin(&o->state, ktime_get_ns());
++	mark_reclaimable(o);
++	mutex_unlock(&o->lock);
++	return ret;
++}
++
++void ws_info(struct way_store_object *o, struct way_store_info *info)
++{
++	mutex_lock(&o->lock);
++	memset(info, 0, sizeof(*info));
++	info->id = o->id;
++	info->bytes = o->bytes;
++	info->resident = o->pages ? PAGE_ALIGN(o->bytes) : 0;
++	info->purges = o->purges;
++	info->state = o->state.state;
++	info->pins = o->state.pins;
++	memcpy(info->digest, o->digest, sizeof(info->digest));
++	mutex_unlock(&o->lock);
++}
++
++static int release(struct inode *inode, struct file *file)
++{
++	way_store_model_put(file->private_data);
++	return 0;
++}
++
++static long object_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	return way_store_object_ioctl(file->private_data, cmd, arg);
++}
++
++static ssize_t object_read(struct file *file, char __user *buf, size_t len, loff_t *pos)
++{
++	struct way_store_object *o = file->private_data;
++	ssize_t ret = ws_right(WAY_RIGHT_MODEL_USE, 0);
++
++	if (ret)
++		return ret;
++	mutex_lock(&o->lock);
++	if (!o->model && !o->state.pins)
++		ret = -EBUSY;
++	else
++		ret = simple_read_from_buffer(buf, len, pos, o->data, o->bytes);
++	mutex_unlock(&o->lock);
++	return ret;
++}
++
++static ssize_t object_write(struct file *file, const char __user *buf, size_t len, loff_t *pos)
++{
++	struct way_store_object *o = file->private_data;
++	ssize_t ret = ws_right(WAY_RIGHT_MODEL_USE, 0);
++
++	if (ret)
++		return ret;
++	mutex_lock(&o->lock);
++	if (o->model)
++		ret = -EPERM;
++	else if (!o->state.pins)
++		ret = -EBUSY;
++	else
++		ret = simple_write_to_buffer(o->data, o->bytes, pos, buf, len);
++	mutex_unlock(&o->lock);
++	return ret;
++}
++
++static vm_fault_t model_fault(struct vm_fault *vmf)
++{
++	struct way_store_object *o = vmf->vma->vm_file->private_data;
++
++	if (ws_right(WAY_RIGHT_MODEL_USE, 0) || vmf->pgoff >= DIV_ROUND_UP(o->bytes, PAGE_SIZE))
++		return VM_FAULT_SIGBUS;
++	get_page(o->pages[vmf->pgoff]);
++	vmf->page = o->pages[vmf->pgoff];
++	return 0;
++}
++
++static const struct vm_operations_struct model_vm_ops = { .fault = model_fault };
++
++static int object_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct way_store_object *o = file->private_data;
++	int ret = ws_right(WAY_RIGHT_MODEL_USE, 0);
++
++	if (ret)
++		return ret;
++	if (!o->model)
++		return -EOPNOTSUPP; /* KV uses pinned I/O; no stale mappings after purge. */
++	if (vma->vm_flags & (VM_WRITE | VM_EXEC))
++		return -EPERM;
++	if (vma->vm_pgoff >= DIV_ROUND_UP(o->bytes, PAGE_SIZE) ||
++	    vma_pages(vma) > DIV_ROUND_UP(o->bytes, PAGE_SIZE) - vma->vm_pgoff)
++		return -EINVAL;
++	vm_flags_clear(vma, VM_MAYWRITE | VM_MAYEXEC);
++	vm_flags_set(vma, VM_DONTEXPAND | VM_DONTDUMP);
++	vma->vm_ops = &model_vm_ops;
++	return 0;
++}
++
++static const struct file_operations object_fops = {
++	.owner = THIS_MODULE,
++	.release = release,
++	.unlocked_ioctl = object_ioctl,
++	.read = object_read,
++	.write = object_write,
++	.mmap = object_mmap,
++	.llseek = default_llseek,
++};
++
++static bool in_scope(struct way_store_object *o, struct shrink_control *sc)
++{
++	return !o->model && (!sc->memcg || sc->memcg == o->memcg);
++}
++
++static unsigned long count(struct shrinker *shrinker, struct shrink_control *sc)
++{
++	struct way_store_object *o;
++	unsigned long pages = 0;
++	u64 now = ktime_get_ns(), guard = (u64)idle_ms * NSEC_PER_MSEC;
++
++	if (!mutex_trylock(&registry_lock))
++		return 0;
++	list_for_each_entry(o, &objects, list) {
++		if (in_scope(o, sc) && mutex_trylock(&o->lock)) {
++			if (ws_policy_eligible(&o->state, now, guard))
++				pages += DIV_ROUND_UP(o->bytes, PAGE_SIZE);
++			mutex_unlock(&o->lock);
++		}
++	}
++	mutex_unlock(&registry_lock);
++	/* Return 0, not SHRINK_EMPTY: warm objects must be revisited after aging. */
++	return pages;
++}
++
++static unsigned long scan(struct shrinker *shrinker, struct shrink_control *sc)
++{
++	struct way_store_object *o, *best;
++	unsigned long freed = 0;
++	u64 now = ktime_get_ns(), guard = (u64)idle_ms * NSEC_PER_MSEC;
++
++	sc->nr_scanned = 0;
++	if (!mutex_trylock(&registry_lock))
++		return SHRINK_STOP;
++	while (freed < sc->nr_to_scan) {
++		best = NULL;
++		/* Keep the best candidate locked. A concurrent pin cannot race the
++		 * selection or its transition; other objects are only try-locked. */
++		list_for_each_entry(o, &objects, list) {
++			if (!in_scope(o, sc) || !mutex_trylock(&o->lock))
++				continue;
++			if (ws_policy_eligible(&o->state, now, guard) &&
++			    (!best || ws_policy_older(o->state.touched, o->id,
++						     best->state.touched, best->id))) {
++				if (best)
++					mutex_unlock(&best->lock);
++				best = o;
++			} else {
++				mutex_unlock(&o->lock);
++			}
++		}
++		if (!best)
++			break;
++		if (ws_policy_purge(&best->state, now, guard)) {
++			ws_pages_free(best);
++			best->purges++;
++			freed += DIV_ROUND_UP(best->bytes, PAGE_SIZE);
++			/* Reclaim cannot fail on audit throttling. The chain records
++			 * the loss in its per-principal GAP account. */
++			ws_audit(WAY_AUDIT_STORE_PURGE, best, 0, 0);
++		}
++		mutex_unlock(&best->lock);
++	}
++	mutex_unlock(&registry_lock);
++	sc->nr_scanned = freed;
++	return freed;
++}
++
++int ws_objects_init(void);
++void ws_objects_exit(void);
++
++int ws_objects_init(void)
++{
++	int ret;
++
++	if (!way_enabled())
++		return -ENODEV;
++	ret = ws_init();
++	if (ret)
++		return ret;
++	reclaimer = shrinker_alloc(SHRINKER_MEMCG_AWARE | SHRINKER_NONSLAB, "way-store");
++	if (!reclaimer) {
++		ws_exit();
++		return -ENOMEM;
++	}
++	reclaimer->count_objects = count;
++	reclaimer->scan_objects = scan;
++	reclaimer->seeks = DEFAULT_SEEKS;
++	reclaimer->batch = 1;
++	shrinker_register(reclaimer);
++	return 0;
++}
++
++void ws_objects_exit(void)
++{
++	shrinker_free(reclaimer);
++	ws_exit();
++}
+diff --git a/drivers/way/store/pages.c b/drivers/way/store/pages.c
+new file mode 100644
+index 000000000..33d9564cb
+--- /dev/null
++++ b/drivers/way/store/pages.c
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Explicit memcg charges and vmap of page arrays await Rust interfaces. */
++#include <linux/highmem.h>
++#include <linux/sched/mm.h>
++#include <linux/vmalloc.h>
++#include "store.h"
++
++int ws_pages_alloc(struct way_store_object *o)
++{
++	struct mem_cgroup *previous;
++	unsigned long i, n = DIV_ROUND_UP(o->bytes, PAGE_SIZE);
++
++	previous = set_active_memcg(o->memcg);
++	o->pages = kvcalloc(n, sizeof(*o->pages), GFP_KERNEL_ACCOUNT);
++	if (!o->pages)
++		goto fail;
++	for (i = 0; i < n; i++) {
++		o->pages[i] = alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
++		if (!o->pages[i])
++			goto fail;
++		cond_resched();
++	}
++	o->data = vmap(o->pages, n, VM_MAP, PAGE_KERNEL);
++	if (!o->data)
++		goto fail;
++	set_active_memcg(previous);
++	return 0;
++fail:
++	set_active_memcg(previous);
++	ws_pages_free(o);
++	return -ENOMEM;
++}
++
++void ws_pages_free(struct way_store_object *o)
++{
++	unsigned long i, n = DIV_ROUND_UP(o->bytes, PAGE_SIZE);
++
++	if (!o->pages)
++		return;
++	vunmap(o->data);
++	o->data = NULL;
++	for (i = 0; i < n; i++)
++		if (o->pages[i])
++			__free_page(o->pages[i]);
++	kvfree(o->pages);
++	o->pages = NULL;
++}
+diff --git a/drivers/way/store/store.h b/drivers/way/store/store.h
+new file mode 100644
+index 000000000..f8e609dd5
+--- /dev/null
++++ b/drivers/way/store/store.h
+@@ -0,0 +1,52 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef WAY_STORE_PRIVATE_H
++#define WAY_STORE_PRIVATE_H
++#include <linux/fs.h>
++#include <linux/key.h>
++#include <linux/list.h>
++#include <linux/memcontrol.h>
++#include <linux/mutex.h>
++#include <linux/refcount.h>
++#include <linux/way.h>
++#include <linux/way_store.h>
++
++#define WS_MAX_BYTES (256UL * 1024 * 1024)
++#define WS_MAX_OBJECTS 1024
++struct ws_state { u64 touched; u32 pins; u32 state; };
++struct way_store_object {
++	struct list_head list;
++	struct mutex lock;
++	refcount_t refs; /* all gets/puts serialized by the registry lock */
++	struct way_kprincipal owner;
++	struct mem_cgroup *memcg;
++	u64 id, bytes, purges;
++	struct ws_state state;
++	struct page **pages;
++	void *data;
++	u8 digest[32];
++	bool model;
++};
++
++int ws_init(void);
++void ws_exit(void);
++int ws_seal(void);
++int ws_verify(struct file *file, u8 digest[32]);
++int ws_right(u64 right, u32 operation);
++int ws_register(int fd);
++int ws_get(u64 id);
++int ws_create(u64 bytes);
++int ws_pin(struct way_store_object *object);
++int ws_unpin(struct way_store_object *object);
++void ws_info(struct way_store_object *object, struct way_store_info *info);
++int ws_pages_alloc(struct way_store_object *object);
++void ws_pages_free(struct way_store_object *object);
++int ws_audit(u32 kind, const struct way_store_object *object, int result, u32 op);
++long way_store_object_ioctl(struct way_store_object *object, u32 cmd, unsigned long arg);
++/* Rust policy functions. C owns each pointer for the entire call, under lock. */
++int ws_policy_verify(bool sealed, u32 alg, u32 digest_len, u32 sig_len, int ret, u64 bytes);
++int ws_policy_pin(struct ws_state *state, u64 now);
++int ws_policy_unpin(struct ws_state *state, u64 now);
++bool ws_policy_eligible(const struct ws_state *state, u64 now, u64 guard);
++bool ws_policy_purge(struct ws_state *state, u64 now, u64 guard);
++bool ws_policy_older(u64 touch, u64 id, u64 best_touch, u64 best_id);
++#endif
+diff --git a/drivers/way/store/verify.c b/drivers/way/store/verify.c
+new file mode 100644
+index 000000000..9387a70f9
+--- /dev/null
++++ b/drivers/way/store/verify.c
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* fs-verity, PKCS#7 and keyring APIs have no Rust wrappers in this base. */
++#include <linux/fsverity.h>
++#include <linux/slab.h>
++#include <linux/verification.h>
++#include "store.h"
++
++static struct key *trusted;
++static DEFINE_MUTEX(trust_lock);
++static bool sealed;
++
++int ws_seal(void)
++{
++	int ret = 0;
++
++	mutex_lock(&trust_lock);
++	if (!sealed) {
++		ret = keyring_restrict(make_key_ref(trusted, true), NULL, NULL);
++		if (!ret)
++			sealed = true;
++	}
++	mutex_unlock(&trust_lock);
++	return ret;
++}
++
++int ws_verify(struct file *file, u8 digest[32])
++{
++	struct inode *inode = file_inode(file);
++	struct fsverity_descriptor *desc;
++	u8 raw[FS_VERITY_MAX_DIGEST_SIZE], alg = 0;
++	struct {
++		char magic[8];
++		__le16 algorithm, size;
++		u8 digest[32];
++	} __packed formatted = { .magic = "FSVerity" };
++	int len, dlen, ret;
++	u32 siglen;
++
++	if (!(file->f_mode & FMODE_READ) || !S_ISREG(inode->i_mode))
++		return -EBADF;
++	if (!READ_ONCE(sealed))
++		return -EPERM;
++	/* An fd opened before FS_IOC_ENABLE_VERITY also needs its info loaded. */
++	ret = fsverity_file_open(inode, file);
++	if (ret)
++		return ret;
++	dlen = fsverity_get_digest(inode, raw, &alg, NULL);
++	ret = ws_policy_verify(true, alg, dlen, 1, 0, i_size_read(inode));
++	if (ret)
++		return ret;
++	len = inode->i_sb->s_vop->get_verity_descriptor(inode, NULL, 0);
++	if (len < (int)sizeof(*desc) || len > FS_VERITY_MAX_DESCRIPTOR_SIZE)
++		return -EKEYREJECTED;
++	desc = kzalloc(len, GFP_KERNEL);
++	if (!desc)
++		return -ENOMEM;
++	ret = inode->i_sb->s_vop->get_verity_descriptor(inode, desc, len);
++	if (ret != len) {
++		ret = -EKEYREJECTED;
++		goto out;
++	}
++	siglen = le32_to_cpu(desc->sig_size);
++	if (siglen != len - sizeof(*desc)) {
++		ret = -EKEYREJECTED;
++		goto out;
++	}
++	formatted.algorithm = cpu_to_le16(alg);
++	formatted.size = cpu_to_le16(dlen);
++	memcpy(formatted.digest, raw, 32);
++	/* Recheck the builtin signature against our sealed trust set. This does
++	 * not depend on fs.verity.require_signatures or a cached LSM decision. */
++	ret = siglen ? verify_pkcs7_signature(&formatted, sizeof(formatted),
++			desc->signature, siglen, trusted,
++			VERIFYING_UNSPECIFIED_SIGNATURE, NULL, NULL) : 0;
++	ret = ws_policy_verify(true, alg, dlen, siglen, ret, i_size_read(inode));
++	if (!ret)
++		memcpy(digest, raw, 32);
++out:
++	kfree(desc);
++	return ret;
++}
++
++int ws_init(void)
++{
++	trusted = keyring_alloc(".way-store", GLOBAL_ROOT_UID, GLOBAL_ROOT_GID,
++			current_cred(), KEY_POS_SEARCH | KEY_USR_VIEW | KEY_USR_READ |
++			KEY_USR_WRITE | KEY_USR_SEARCH,
++			KEY_ALLOC_NOT_IN_QUOTA, NULL, NULL);
++	return PTR_ERR_OR_ZERO(trusted);
++}
++
++void ws_exit(void)
++{
++	key_put(trusted);
++}
+diff --git a/drivers/way/store/way_store_main.rs b/drivers/way/store/way_store_main.rs
+new file mode 100644
+index 000000000..1ff835949
+--- /dev/null
++++ b/drivers/way/store/way_store_main.rs
+@@ -0,0 +1,170 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//! Rust device front end; raw callbacks are limited to the C-owned objects.
++use kernel::{
++    ffi::{c_int, c_long, c_void}, fs::File,
++    ioctl::{_IO, _IOC_SIZE, _IOR, _IOW},
++    miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
++    prelude::*, transmute::{AsBytes, FromBytes}, uaccess::{UserPtr, UserSlice},
++};
++pub mod logic;
++
++module! {
++    type: StoreModule,
++    name: "way_store",
++    authors: ["The waylinux authors"],
++    description: "Verified shared models and purgeable CPU buffers",
++    license: "GPL",
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Register { fd: i32, flags: u32 }
++#[repr(C)]
++#[derive(Clone, Copy, Default)]
++struct Info { id: u64, bytes: u64, resident: u64, purges: u64, state: u32, pins: u32, digest: [u8; 32] }
++// SAFETY: Integer fields, every bit pattern valid; no padding in either layout.
++unsafe impl FromBytes for Register {}
++// SAFETY: All bytes are initialized fields with no padding.
++unsafe impl AsBytes for Info {}
++const _: () = assert!(size_of::<Info>() == 72);
++const SEAL: u32 = _IO(0xBD, 1);
++const REGISTER: u32 = _IOW::<Register>(0xBD, 2);
++const GET: u32 = _IOW::<u64>(0xBD, 3);
++const CREATE: u32 = _IOW::<u64>(0xBD, 4);
++const INFO: u32 = _IOR::<Info>(0xBD, 5);
++const PIN: u32 = _IO(0xBD, 6);
++const UNPIN: u32 = _IO(0xBD, 7);
++
++extern "C" {
++    fn ws_objects_init() -> c_int;
++    fn ws_objects_exit();
++    fn ws_right(right: u64, op: u32) -> c_int;
++    fn ws_seal() -> c_int;
++    fn ws_register(fd: i32) -> c_int;
++    fn ws_get(id: u64) -> c_int;
++    fn ws_create(bytes: u64) -> c_int;
++    fn ws_pin(o: *mut c_void) -> c_int;
++    fn ws_unpin(o: *mut c_void) -> c_int;
++    fn ws_info(o: *mut c_void, info: *mut Info);
++}
++fn result(ret: c_int) -> Result<isize> {
++    if ret < 0 { Err(Error::from_errno(ret)) } else { Ok(ret as isize) }
++}
++
++/// C retains the object reference across the callback; null is the control device.
++unsafe fn dispatch(o: *mut c_void, cmd: u32, arg: usize) -> Result<isize> {
++    let mut reader = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd)).reader();
++    let admin = o.is_null() && matches!(cmd, SEAL | REGISTER);
++    // SAFETY: This helper reads the current credential and records refusals.
++    result(unsafe { ws_right(if admin { 1 << 1 } else { 1 << 2 }, cmd) })?;
++    if o.is_null() {
++        match cmd {
++            SEAL => result(unsafe { ws_seal() }),
++            REGISTER => {
++                let r: Register = reader.read()?;
++                if r.flags != 0 { return Err(EINVAL); }
++                result(unsafe { ws_register(r.fd) })
++            }
++            GET => result(unsafe { ws_get(reader.read()?) }),
++            CREATE => result(unsafe { ws_create(reader.read()?) }),
++            _ => Err(ENOTTY),
++        }
++    } else {
++        // SAFETY: C's file callback holds a reference to this exact object.
++        match cmd {
++            INFO => {
++                let mut info = Info::default();
++                unsafe { ws_info(o, &mut info) };
++                UserSlice::new(UserPtr::from_addr(arg), size_of::<Info>()).writer().write(&info)?;
++                Ok(0)
++            }
++            PIN => result(unsafe { ws_pin(o) }),
++            UNPIN => result(unsafe { ws_unpin(o) }),
++            _ => Err(ENOTTY),
++        }
++    }
++}
++
++struct Control;
++#[vtable]
++impl MiscDevice for Control {
++    type Ptr = KBox<Self>;
++    fn open(_file: &File, _misc: &MiscDeviceRegistration<Self>) -> Result<Self::Ptr> {
++        Ok(KBox::new(Self, GFP_KERNEL)?)
++    }
++    fn ioctl(_me: &Control, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
++        // SAFETY: Null selects the control path, which dereferences no object.
++        unsafe { dispatch(core::ptr::null_mut(), cmd, arg) }
++    }
++}
++struct Backend;
++impl Drop for Backend {
++    fn drop(&mut self) {
++        // SAFETY: Registration is gone; failed init cannot have open objects.
++        unsafe { ws_objects_exit() };
++    }
++}
++#[pin_data]
++struct StoreModule {
++    #[pin]
++    device: MiscDeviceRegistration<Control>,
++    backend: Backend,
++}
++impl kernel::InPlaceModule for StoreModule {
++    fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
++        try_pin_init!(Self {
++            backend: {
++                // SAFETY: Called once during module initialization.
++                result(unsafe { ws_objects_init() })?;
++                Backend
++            },
++            device <- MiscDeviceRegistration::register_with_mode(MiscDeviceOptions { name: c"way-store" }, 0o666),
++        })
++    }
++}
++
++/// # Safety
++/// C holds the live object's file reference for the entire callback.
++#[no_mangle]
++pub unsafe extern "C" fn way_store_object_ioctl(o: *mut c_void, cmd: u32, arg: usize) -> c_long {
++    // SAFETY: Forward the C file-operation contract.
++    match unsafe { dispatch(o, cmd, arg) } { Ok(v) => v as c_long, Err(e) => e.to_errno() as c_long }
++}
++/// Verification prerequisite decision for the C fs-verity adapter.
++#[no_mangle]
++pub extern "C" fn ws_policy_verify(sealed: bool, alg: u32, dlen: u32, slen: u32, ret: i32, bytes: u64) -> i32 {
++    logic::verified(sealed, alg, dlen, slen, ret, bytes)
++}
++/// Victim ordering for the C shrinker adapter.
++#[no_mangle]
++pub extern "C" fn ws_policy_older(t: u64, id: u64, bt: u64, bid: u64) -> bool {
++    logic::older(t, id, bt, bid)
++}
++/// # Safety
++/// `s` is a live exclusively locked state supplied by C.
++#[no_mangle]
++pub unsafe extern "C" fn ws_policy_pin(s: *mut logic::State, now: u64) -> i32 {
++    // SAFETY: C owns and locks the state across the call.
++    unsafe { &mut *s }.pin(now)
++}
++/// # Safety
++/// `s` is a live exclusively locked state supplied by C.
++#[no_mangle]
++pub unsafe extern "C" fn ws_policy_unpin(s: *mut logic::State, now: u64) -> i32 {
++    // SAFETY: C owns and locks the state across the call.
++    unsafe { &mut *s }.unpin(now)
++}
++/// # Safety
++/// `s` is a live locked state supplied by C.
++#[no_mangle]
++pub unsafe extern "C" fn ws_policy_eligible(s: *const logic::State, now: u64, guard: u64) -> bool {
++    // SAFETY: C owns and locks the state across the call.
++    unsafe { &*s }.eligible(now, guard)
++}
++/// # Safety
++/// `s` is a live exclusively locked state supplied by C.
++#[no_mangle]
++pub unsafe extern "C" fn ws_policy_purge(s: *mut logic::State, now: u64, guard: u64) -> bool {
++    // SAFETY: C owns and locks the state across the call.
++    unsafe { &mut *s }.purge(now, guard)
++}
+diff --git a/include/linux/way_store.h b/include/linux/way_store.h
+new file mode 100644
+index 000000000..f2b507ad5
+--- /dev/null
++++ b/include/linux/way_store.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_WAY_STORE_H
++#define _LINUX_WAY_STORE_H
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++#include <linux/types.h>
++#include <uapi/linux/way_store.h>
++struct file;
++struct way_store_object;
++/* Immutable bytes. Success gives one reference, consumed by put. Process
++ * context only; get tests current MODEL_USE and the descriptor's provenance.
++ * No reference to the source filesystem or user mapping is needed afterwards.
++ */
++#if IS_ENABLED(CONFIG_WAY_STORE)
++int way_store_model_get(struct file *file, struct way_store_object **object,
++			const void **bytes, size_t *len);
++void way_store_model_put(struct way_store_object *object);
++#else
++static inline int way_store_model_get(struct file *file,
++		struct way_store_object **object, const void **bytes, size_t *len)
++{
++	return -EOPNOTSUPP;
++}
++static inline void way_store_model_put(struct way_store_object *object) {}
++#endif
++#endif
+diff --git a/include/uapi/linux/way_store.h b/include/uapi/linux/way_store.h
+new file mode 100644
+index 000000000..ec5426109
+--- /dev/null
++++ b/include/uapi/linux/way_store.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++#ifndef _UAPI_LINUX_WAY_STORE_H
++#define _UAPI_LINUX_WAY_STORE_H
++#include <linux/types.h>
++#include <linux/ioctl.h>
++
++#define WAY_STORE_MODEL 0
++#define WAY_STORE_IN_USE 1
++#define WAY_STORE_IDLE 2
++#define WAY_STORE_PURGED 3
++/* Store control ioctls return new O_CLOEXEC descriptors as the syscall result. */
++struct way_store_register { __s32 fd; __u32 flags; };
++struct way_store_info {
++	__aligned_u64 id;
++	__aligned_u64 bytes;
++	__aligned_u64 resident;
++	__aligned_u64 purges;
++	__u32 state;
++	__u32 pins;
++	__u8 digest[32];
++};
++#define WAY_STORE_SEAL _IO(0xBD, 1)
++#define WAY_STORE_REGISTER _IOW(0xBD, 2, struct way_store_register)
++#define WAY_STORE_GET _IOW(0xBD, 3, __u64)
++#define WAY_STORE_CREATE _IOW(0xBD, 4, __u64)
++/* Object ioctls; PIN returns 1 after purge (zero-filled), otherwise 0. */
++#define WAY_STORE_INFO _IOR(0xBD, 5, struct way_store_info)
++#define WAY_STORE_PIN _IO(0xBD, 6)
++#define WAY_STORE_UNPIN _IO(0xBD, 7)
++
++#define WAY_AUDIT_STORE_LOAD 0x0080
++#define WAY_AUDIT_STORE_REFUSE 0x0081
++#define WAY_AUDIT_STORE_RELEASE 0x0082
++#define WAY_AUDIT_STORE_PURGE 0x0083
++#define WAY_AUDIT_STORE_CREATE 0x0084
++struct way_store_record {
++	__le64 id;
++	__le64 bytes;
++	__le64 purges;
++	__le32 operation;
++	__le32 reserved;
++	__u8 digest[32];
++};
++#endif
+-- 
+2.53.0
+

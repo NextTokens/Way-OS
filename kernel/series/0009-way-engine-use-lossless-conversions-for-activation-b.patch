@@ -1,7 +1,7 @@
 From e057852e400b164702ff2e4a3467f7e57210bcdb Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:56:45 +0000
-Subject: [PATCH 09/20] way: engine: use lossless conversions for activation
+Subject: [PATCH 09/24] way: engine: use lossless conversions for activation
  bounds
 
 Keep the saved Clippy fix. The conversion preserves the i32 saturation bounds without casts.

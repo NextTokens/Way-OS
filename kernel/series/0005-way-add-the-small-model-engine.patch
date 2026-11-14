@@ -1,7 +1,7 @@
 From aa296b0a01fc289066d84ce690c0c7f1f02e0dd4 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 04:55:20 +0000
-Subject: [PATCH 05/20] way: add the small-model engine
+Subject: [PATCH 05/24] way: add the small-model engine
 
 An integer-only inference engine for small models, in Rust, behind
 CONFIG_WAY_ENGINE (tristate).

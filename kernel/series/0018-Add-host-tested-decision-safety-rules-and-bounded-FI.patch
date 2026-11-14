@@ -1,7 +1,7 @@
 From fe0d098ac46978a2429e7986d93249b3f57705d4 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:38:50 +0000
-Subject: [PATCH 18/20] Add host-tested decision safety rules and bounded FIFO
+Subject: [PATCH 18/24] Add host-tested decision safety rules and bounded FIFO
 
 ---
  drivers/way/decide/logic.rs | 142 ++++++++++++++++++++++++++++++++++++

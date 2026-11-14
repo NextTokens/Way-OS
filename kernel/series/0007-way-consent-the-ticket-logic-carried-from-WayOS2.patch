@@ -1,7 +1,7 @@
 From dc09d3038585c6eb1a36d0f12c5e23a3777bfa63 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 05:25:22 +0000
-Subject: [PATCH 07/20] way: consent: the ticket logic, carried from WayOS2
+Subject: [PATCH 07/24] way: consent: the ticket logic, carried from WayOS2
 
 The table of tickets, the token, the request rules and canonical bytes,
 the audit record and the per-user rate limit, as plain Rust with no

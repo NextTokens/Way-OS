@@ -1,7 +1,7 @@
 From 2f63f7bb92fa0fe5bb67b5be5fe03c0141d315bf Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:57:40 +0000
-Subject: [PATCH 13/20] way: consent: add the built-in device and audit
+Subject: [PATCH 13/24] way: consent: add the built-in device and audit
  stand-in
 
 Preserve the recovered implementation: Rust ioctl front end, kernel identity, boottime expiry, SHA-256 glue and the temporary audit seam. The stand-in failure switch is test-only. Requester binding at redemption and close-failure recovery still need tightening.

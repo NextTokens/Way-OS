@@ -1,7 +1,7 @@
 From 69beb7ef52788e34177513a4497750a6fcb5cec7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 07:57:03 +0000
-Subject: [PATCH 10/20] rust: miscdevice: allow a device to choose its node
+Subject: [PATCH 10/24] rust: miscdevice: allow a device to choose its node
  permissions
 
 The consent device checks current credentials on each ioctl and must be openable by non-root requesters without a privileged setup helper. The existing abstraction only creates mode 0600 nodes. Add one registration entry point, leaving existing callers unchanged.

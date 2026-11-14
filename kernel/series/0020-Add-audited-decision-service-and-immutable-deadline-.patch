@@ -1,7 +1,7 @@
 From 6399f520cecbc7e90204faa01f0a2d84a99b1f98 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 08:51:49 +0000
-Subject: [PATCH 20/20] Add audited decision service and immutable
+Subject: [PATCH 20/24] Add audited decision service and immutable
  deadline-aware model bindings
 
 ---

@@ -1,0 +1,55 @@
+From dc080d59b0c51e0e78331a1c64f09a4e57ecd172 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sat, 14 Nov 2026 09:27:09 +0000
+Subject: [PATCH 24/24] Keep purgeable buffers reclaimable after owner cgroup
+ removal
+
+Mark ancestor and node shrinker scopes; match removed owners to their online ancestor and include all owners in global reclaim. QEMU verifies removed-owner pressure, owner-charged refill, and limited purge records with GAP accounting.
+---
+ drivers/way/store/objects.c | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/way/store/objects.c b/drivers/way/store/objects.c
+index 5c405f042..5466f3a9d 100644
+--- a/drivers/way/store/objects.c
++++ b/drivers/way/store/objects.c
+@@ -100,8 +100,17 @@ static struct way_store_object *allocate(u64 bytes, bool model)
+ 
+ static void mark_reclaimable(struct way_store_object *o)
+ {
+-	if (o->memcg && !o->model)
+-		set_shrinker_bit(o->memcg, 0, reclaimer->id);
++	struct mem_cgroup *memcg;
++	int nid;
++
++	if (o->model)
++		return;
++	/* Kmem charges move to an online ancestor when an owner is removed.
++	 * Keep ancestor bits set too: count returns 0 until there is eligible
++	 * backing in that scope, never SHRINK_EMPTY. All nodes may reclaim. */
++	for (memcg = o->memcg; memcg; memcg = parent_mem_cgroup(memcg))
++		for_each_node_state(nid, N_MEMORY)
++			set_shrinker_bit(memcg, nid, reclaimer->id);
+ }
+ 
+ static int insert(struct way_store_object *o, u32 kind)
+@@ -416,7 +425,15 @@ static const struct file_operations object_fops = {
+ 
+ static bool in_scope(struct way_store_object *o, struct shrink_control *sc)
+ {
+-	return !o->model && (!sc->memcg || sc->memcg == o->memcg);
++	struct mem_cgroup *owner = o->memcg;
++
++	if (o->model)
++		return false;
++	if (!sc->memcg || mem_cgroup_is_root(sc->memcg))
++		return true;
++	while (owner && !mem_cgroup_online(owner))
++		owner = parent_mem_cgroup(owner);
++	return owner == sc->memcg;
+ }
+ 
+ static unsigned long count(struct shrinker *shrinker, struct shrink_control *sc)
+-- 
+2.53.0
+

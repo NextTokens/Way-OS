@@ -636,8 +636,7 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
         raise RuntimeError('missing journalctl or its shared library in tool root')
     env = dict(os.environ)
     multiarch = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
-    env['LD_LIBRARY_PATH'] = os.pathsep.join(
-        part for part in (str(shared), str(multiarch), env.get('LD_LIBRARY_PATH')) if part)
+    env['LD_LIBRARY_PATH'] = os.pathsep.join((str(shared), str(multiarch)))
     with tempfile.TemporaryDirectory(prefix='journal-', dir=work) as temporary:
         export = Path(temporary) / 'journal.export'
         command = [str(tool), f'--file={path}', '--output=export', '--no-pager']

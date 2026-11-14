@@ -134,7 +134,50 @@ def crafted_image_test(check, work, initramfs):
             raise AssertionError(f'crafted {label} image was accepted')
         assert sentinel.read_text() == 'unchanged\n'
         assert not list(work.glob('expanded-*')), 'crafted extraction left temporary files'
-    print('way-reprobuild: crafted ext4 path and symlink self-test PASS')
+
+    # The raw name would forge a second ls -p row for the sparse inode below.
+    partition = work / 'attack-newline.ext4'
+    with partition.open('wb') as stream:
+        stream.truncate(64 * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-O', '^metadata_csum',
+                    '-d', str(stage), str(partition)], check=True)
+    subprocess.run(['debugfs', '-w', '-R',
+                    f'write {initramfs} /boot/oversized', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    listing = subprocess.check_output(['debugfs', '-R', 'stat /boot/oversized', str(partition)],
+                                      stderr=subprocess.DEVNULL, text=True)
+    huge_inode = int(listing.splitlines()[0].split()[1])
+    subprocess.run(['debugfs', '-w', '-R',
+                    f'sif <{huge_inode}> size {512 * 1024 * 1024}', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    reader = check.Ext4Reader(partition, check.ExpansionBudget(work))
+    huge_size = reader.inode_stat(huge_inode)[1]
+    assert huge_size == 512 * 1024 * 1024
+    target = work / 'oversized-extraction'
+    try:
+        check.dump_inode(reader, huge_inode, target, huge_size)
+    except RuntimeError as error:
+        assert 'oversized' in str(error)
+    else:
+        raise AssertionError('oversized inode was copied')
+    assert not target.exists()
+    forged = f'a/0/\n/{huge_inode}/100644/0/0/initrd.img-z'
+    old = 'x' * len(forged)
+    subprocess.run(['debugfs', '-w', '-R',
+                    f'write {initramfs} /boot/{old}', str(partition)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    change_boot_name(partition, old, forged)
+    image = fixture_disk(partition, work, 'attack-newline')
+    try:
+        list(check.compressed_image_files(image, work))
+    except RuntimeError as error:
+        assert 'invalid or duplicate ext4 entry name' in str(error)
+    else:
+        raise AssertionError('newline-forged ext4 image was accepted')
+    assert sentinel.read_text() == 'unchanged\n'
+    assert not target.exists()
+    assert not list(work.glob('expanded-*')), 'forged extraction left temporary files'
+    print('way-reprobuild: crafted ext4 traversal, symlink and newline self-test PASS')
 
 
 def compressed_test(check, work):

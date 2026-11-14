@@ -54,10 +54,11 @@ files and exercises the non-Git timestamp and fragment-set fallback with a
 stub kernel tree. The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing the
-three guest files. A second crafted ext4 fixture has a traversal name and a
-symlink/regular-file name collision; both are rejected without writing outside
-scratch. Compressed bombs prove the expansion limits stop writes and clean up
-after failure.
+three guest files. Crafted ext4 fixtures include a traversal name, a
+symlink/regular-file collision and a newline name that forges a text listing
+row pointing to a huge sparse inode. All are rejected without an oversized
+host write. Compressed bombs prove the expansion limits stop writes and clean
+up after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
@@ -73,10 +74,11 @@ label; a missing artifact or disk read error also fails. The QEMU NBD process
 is stopped by its exact PID at the end.
 
 The second pass reads a checked GPT through NBD and copies ext4 partitions into
-private sparse files. It lists directories by inode with `debugfs`, then dumps
-only selected regular-file inodes to checker-chosen numeric filenames. Guest
-names are report data only; symlinks are never created on the host. Invalid or
-duplicate guest entry names fail the check. It scans the decompressed initrds,
+private sparse files. It reads length-delimited directory entries by inode,
+checks each entry against its inode's type and size, then streams only selected
+regular files with `debugfs cat` to checker-chosen numeric filenames. Guest
+names are report data only; symlinks are never created on the host. Invalid,
+duplicate or control-character guest names fail the check. It scans the decompressed initrds,
 including an uncompressed early cpio followed by a compressed archive, any
 compressed modules inside them, and installed `.ko.gz`, `.ko.xz`, `.ko.zst`
 and `.ko.lz4` files. `journalctl --output=export` expands compressed journal
@@ -84,15 +86,16 @@ fields using the tool root's journal binary and shared library. The gzip, xz,
 zstd and lz4 tools also come from the local tool root. The checker expands
 `IKCONFIG` from `vmlinux` and scans the embedded configuration.
 
-Each compressed input is limited to 256 MiB. Expanded output is limited to
-256 MiB per object and 2 GiB per check, including journal exports and modules
-inside initrds; IKCONFIG is limited to 4 MiB. An ext4 partition may be at most
+Each selected guest file and compressed input is limited to 256 MiB. Extracted
+and expanded output share a 2 GiB per-check budget, with a 256 MiB per-object
+limit; this includes journal exports and modules inside initrds. IKCONFIG is
+limited to 4 MiB. An ext4 partition may be at most
 16 GiB, and the sparse copy loop may write at most 8 GiB of nonzero blocks in
 total. A host filesystem that forces preallocation can still allocate the
 partition's full size; the partition-size and 85% disk-use guards cover that
-case. All private copies are removed on success and failure. `TMPDIR` is honored
-when it resolves under `local/tmp/`;
-otherwise the default is `local/tmp/way-reprobuild`.
+case. All private copies are removed on success and failure. Unset `TMPDIR`
+defaults to `local/tmp/way-reprobuild`; a value resolving outside `local/tmp/`
+is an error.
 
 This ext4 pass does not inspect the contents of vfat partitions. In particular,
 a Secure Boot UKI and its embedded initrd on the EFI partition still need a

@@ -26,6 +26,7 @@ MAX_PARTITION_SIZE = 16 * 1024 ** 3
 MAX_PARTITION_WRITTEN = 8 * 1024 ** 3
 MAX_ARTIFACT_FILE = 256 * 1024 ** 2
 MAX_DIRECTORY_OUTPUT = 2 * 1024 ** 2
+MAX_INODE_STAT_OUTPUT = 1024 ** 2
 MAX_EXPANDED_OBJECT = 256 * 1024 ** 2
 MAX_EXPANDED_RUN = 2 * 1024 ** 3
 ZERO_BLOCK = b'\0' * (64 * 1024)
@@ -210,24 +211,26 @@ class ExpansionBudget:
         self.run_limit = run_limit
         self.used = 0
 
-    def copy(self, source, target):
+    def copy(self, source, target, object_limit=None):
         object_size = 0
+        limit = self.object_limit if object_limit is None else min(self.object_limit, object_limit)
         deadline = time.monotonic() + 120
         with selectors.DefaultSelector() as selector:
             selector.register(source, selectors.EVENT_READ)
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not selector.select(remaining):
-                    raise RuntimeError('decompression timed out')
+                    raise RuntimeError('bounded stream timed out')
                 block = os.read(source.fileno(), 1024 * 1024)
                 if not block:
                     break
                 object_size += len(block)
-                if object_size > self.object_limit or self.used + len(block) > self.run_limit:
-                    raise RuntimeError('decompression exceeds object or run size limit')
+                if object_size > limit or self.used + len(block) > self.run_limit:
+                    raise RuntimeError('bounded stream exceeds object or run size limit')
                 check_disk_space(self.scratch)
                 target.write(block)
                 self.used += len(block)
+        return object_size
 
 
 def decompress(path, output, budget, offset=0):
@@ -437,62 +440,107 @@ def ext4_partition(image, scratch, start, size, output, written):
             raise RuntimeError('truncated ext4 partition')
 
 
-ENTRY = re.compile(r'/([0-9]+)/([0-7]+)/([0-9]+)/([0-9]+)/(.*)/([0-9]*)/')
+STAT_HEADER = re.compile(r'Inode:\s+(\d+)\s+Type:\s+([A-Za-z ]+?)\s+Mode:\s+[0-7]+\s+Flags:\s+0x[0-9a-fA-F]+')
+STAT_SIZE = re.compile(r'User:\s+\d+\s+Group:\s+\d+\s+Project:\s+\d+\s+Size:\s+(\d+)')
+TYPE_MODES = {
+    'regular': stat.S_IFREG, 'directory': stat.S_IFDIR, 'symlink': stat.S_IFLNK,
+    'character': stat.S_IFCHR, 'block': stat.S_IFBLK, 'fifo': stat.S_IFIFO,
+    'socket': stat.S_IFSOCK,
+}
+DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR,
+                4: stat.S_IFBLK, 5: stat.S_IFIFO, 6: stat.S_IFSOCK,
+                7: stat.S_IFLNK}
 
 
-def directory_entries(partition, inode):
-    """Names remain data; only numeric inode references reach later commands."""
-    process = subprocess.Popen(['debugfs', '-R', f'ls -p <{inode}>', str(partition)],
+def debugfs_stream(reader, command, target, limit):
+    process = subprocess.Popen(['debugfs', '-R', command, str(reader.partition)],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        chunks = []
-        size = 0
-        deadline = time.monotonic() + 30
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise RuntimeError('ext4 directory listing timed out')
-                block = os.read(process.stdout.fileno(), 65536)
-                if not block:
-                    break
-                size += len(block)
-                if size > MAX_DIRECTORY_OUTPUT:
-                    raise RuntimeError('ext4 directory listing exceeds limit')
-                chunks.append(block)
-        if process.wait(timeout=max(0.1, deadline - time.monotonic())):
-            raise RuntimeError('cannot list image ext4 directory')
+        amount = reader.budget.copy(process.stdout, target, object_limit=limit)
+        if process.wait(timeout=30):
+            raise RuntimeError(f'debugfs failed for {command}')
+        return amount
     finally:
         if process.poll() is None:
             process.kill()
         process.wait()
+
+
+class Ext4Reader:
+    def __init__(self, partition, budget):
+        self.partition = partition
+        self.budget = budget
+        self.inodes = {}
+        with partition.open('rb') as stream:
+            stream.seek(1024 + 24)
+            data = stream.read(4)
+        if len(data) != 4:
+            raise RuntimeError('truncated ext4 superblock')
+        block_shift = struct.unpack('<I', data)[0]
+        if block_shift > 6:
+            raise RuntimeError('invalid ext4 block size')
+        self.block_size = 1024 << block_shift
+
+    def inode_stat(self, inode):
+        if inode not in self.inodes:
+            output = io.BytesIO()
+            debugfs_stream(self, f'stat <{inode}>', output, MAX_INODE_STAT_OUTPUT)
+            lines = output.getvalue().decode('ascii', 'replace').splitlines()
+            if len(lines) < 3:
+                raise RuntimeError(f'cannot stat ext4 inode {inode}')
+            header = STAT_HEADER.fullmatch(lines[0])
+            size = STAT_SIZE.fullmatch(lines[2])
+            if not header or not size or int(header[1]) != inode:
+                raise RuntimeError(f'malformed ext4 inode stat {inode}')
+            mode = TYPE_MODES.get(header[2].strip().lower())
+            if mode is None:
+                raise RuntimeError(f'unknown ext4 inode type {inode}')
+            self.inodes[inode] = (mode, int(size[1]))
+        return self.inodes[inode]
+
+
+def directory_entries(reader, inode):
+    """Parse length-delimited ext4 dirents; no guest name is a command or path."""
+    mode, size = reader.inode_stat(inode)
+    if not stat.S_ISDIR(mode) or not size or size > MAX_DIRECTORY_OUTPUT:
+        raise RuntimeError(f'invalid ext4 directory inode {inode}')
+    output = io.BytesIO()
+    if debugfs_stream(reader, f'cat <{inode}>', output, size) != size:
+        raise RuntimeError(f'truncated ext4 directory inode {inode}')
+    data = output.getvalue()
     entries = []
     names = set()
-    for line in b''.join(chunks).decode('utf-8', 'surrogateescape').splitlines():
-        if not line:
-            continue
-        match = ENTRY.fullmatch(line)
-        if not match:
-            raise RuntimeError('malformed ext4 directory listing')
-        number, mode, owner, group, name, size = match.groups()
-        # debugfs prints unused ext4 directory slots as zero-inode rows.
-        if (number, mode, owner, group, name, size) == ('0', '000000', '0', '0', '', '0'):
-            continue
-        if '/' in name or '\0' in name or name in names:
-            raise RuntimeError(f'invalid or duplicate ext4 entry name in inode {inode}: '
-                               f'entry={ascii(name)} number={number} mode={mode}')
-        names.add(name)
-        entries.append((int(number), int(mode, 8), name, int(size or '0')))
+    offset = 0
+    while offset < size:
+        if size - offset < 8:
+            raise RuntimeError(f'truncated ext4 directory entry in inode {inode}')
+        number, record_size, name_size, file_type = struct.unpack_from('<IHBB', data, offset)
+        if (record_size < 8 or record_size % 4 or name_size > 255 or
+                name_size > record_size - 8 or offset + record_size > size or
+                offset % reader.block_size + record_size > reader.block_size):
+            raise RuntimeError(f'malformed ext4 directory entry in inode {inode}')
+        if number:
+            raw_name = data[offset + 8:offset + 8 + name_size]
+            if (not raw_name or b'/' in raw_name or b'\0' in raw_name or
+                    any(byte < 32 or byte == 127 for byte in raw_name) or
+                    raw_name in names):
+                raise RuntimeError(f'invalid or duplicate ext4 entry name in inode {inode}')
+            names.add(raw_name)
+            mode, file_size = reader.inode_stat(number)
+            if DIRENT_TYPES.get(file_type) != mode:
+                raise RuntimeError(f'ext4 entry type disagrees with inode {number}')
+            entries.append((number, mode, raw_name.decode('utf-8', 'surrogateescape'), file_size))
+        # Inode zero marks an unused slot, regardless of the old name bytes.
+        offset += record_size
     if not entries:
         raise RuntimeError('empty or unreadable ext4 directory')
     return entries
 
 
-def directory_inode(partition, components):
+def directory_inode(reader, components):
     inode = 2
     for component in components:
-        matches = [(number, mode) for number, mode, name, _ in directory_entries(partition, inode)
+        matches = [(number, mode) for number, mode, name, _ in directory_entries(reader, inode)
                    if name == component]
         if len(matches) != 1 or not stat.S_ISDIR(matches[0][1]):
             raise RuntimeError(f'image is missing directory {component}')
@@ -500,8 +548,8 @@ def directory_inode(partition, components):
     return inode
 
 
-def artifact_entries(partition, root, kind):
-    stack = [(directory_inode(partition, [part for part in root.split('/') if part]), ())]
+def artifact_entries(reader, root, kind):
+    stack = [(directory_inode(reader, [part for part in root.split('/') if part]), ())]
     visited = set()
     while stack:
         inode, names = stack.pop()
@@ -510,7 +558,7 @@ def artifact_entries(partition, root, kind):
         visited.add(inode)
         if len(visited) > 20000:
             raise RuntimeError('too many ext4 directories')
-        for number, mode, name, size in directory_entries(partition, inode):
+        for number, mode, name, size in directory_entries(reader, inode):
             if name in ('.', '..'):
                 continue
             next_names = names + (name,)
@@ -527,19 +575,23 @@ def artifact_entries(partition, root, kind):
                        '/'.join(ascii(part) for part in next_names), size)
 
 
-def dump_inode(partition, inode, destination, expected_size):
-    if destination.exists():
-        raise RuntimeError('image extraction output already exists')
-    result = subprocess.run(['debugfs', '-R', f'dump <{inode}> {destination}', str(partition)],
-                            capture_output=True, text=True, timeout=60)
-    if result.returncode or 'failed' in result.stderr.lower() or not destination.is_file():
-        raise RuntimeError(f'cannot dump image inode {inode}')
-    if destination.stat().st_size != expected_size:
-        raise RuntimeError('dumped image inode has an unexpected size')
+def dump_inode(reader, inode, destination, expected_size):
+    mode, size = reader.inode_stat(inode)
+    if not stat.S_ISREG(mode) or size != expected_size or size > MAX_ARTIFACT_FILE:
+        raise RuntimeError(f'invalid or oversized ext4 file inode {inode}')
+    try:
+        with destination.open('xb') as target:
+            amount = debugfs_stream(reader, f'cat <{inode}>', target, MAX_ARTIFACT_FILE)
+        if amount != size:
+            raise RuntimeError(f'truncated ext4 file inode {inode}')
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
-def compressed_image_files(image, scratch):
+def compressed_image_files(image, scratch, budget=None):
     """Yield inode-selected compressed files; no guest name becomes a host path."""
+    budget = budget or ExpansionBudget(scratch)
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
     disk_size = info['virtual-size']
     partitions = gpt_partitions(image, scratch, disk_size)
@@ -554,15 +606,16 @@ def compressed_image_files(image, scratch):
             ext4_count += 1
             partition = work / 'partition.ext4'
             ext4_partition(image, scratch, start, size, partition, written)
-            root_names = {name for _, mode, name, _ in directory_entries(partition, 2)
+            reader = Ext4Reader(partition, budget)
+            root_names = {name for _, mode, name, _ in directory_entries(reader, 2)
                           if stat.S_ISDIR(mode)}
             roots = (('/boot', 'initrd'), ('/usr/lib/modules', 'module'),
                      ('/var/log/journal', 'journal')) if {'etc', 'usr'} <= root_names else (
                          ('/', 'initrd'),)
             for root, kind in roots:
-                for inode, _, label, expected_size in artifact_entries(partition, root, kind):
+                for inode, _, label, expected_size in artifact_entries(reader, root, kind):
                     target = work / f'artifact-{count}'
-                    dump_inode(partition, inode, target, expected_size)
+                    dump_inode(reader, inode, target, expected_size)
                     count += 1
                     yield target, kind, label, work
                     target.unlink()
@@ -581,8 +634,8 @@ def scan_journal(path, label, patterns, work, failures, budget=None):
         raise RuntimeError('missing journalctl or its shared library in tool root')
     env = dict(os.environ)
     multiarch = ROOT / 'local/toolroot/usr/lib/x86_64-linux-gnu'
-    env['LD_LIBRARY_PATH'] = os.pathsep.join((str(shared), str(multiarch),
-                                               env.get('LD_LIBRARY_PATH', '')))
+    env['LD_LIBRARY_PATH'] = os.pathsep.join(
+        part for part in (str(shared), str(multiarch), env.get('LD_LIBRARY_PATH')) if part)
     with tempfile.TemporaryDirectory(prefix='journal-', dir=work) as temporary:
         export = Path(temporary) / 'journal.export'
         command = [str(tool), f'--file={path}', '--output=export', '--no-pager']
@@ -645,7 +698,7 @@ def main():
         failures.append(f'image disk: {found} at byte {offset}')
     expanded_count = 0
     budget = ExpansionBudget(scratch)
-    for path, kind, label, work in compressed_image_files(image, scratch):
+    for path, kind, label, work in compressed_image_files(image, scratch, budget):
         if kind == 'initrd':
             scan_expanded(path, label, patterns, work, failures, budget, archive=True)
         elif kind == 'module':
@@ -665,6 +718,7 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, RuntimeError, subprocess.CalledProcessError,
+            subprocess.TimeoutExpired) as error:
         print(f'way-reprobuild: ERROR {error}', file=sys.stderr)
         sys.exit(2)

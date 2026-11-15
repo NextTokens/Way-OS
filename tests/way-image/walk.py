@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from PIL import ImageOps
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -252,6 +253,82 @@ class Boot:
         return self.wait_command(f'journalctl -b -u {shlex.quote(unit)} --no-pager',
                                  ready, description, timeout)
 
+    @staticmethod
+    def ask_visible(image):
+        return text_score(image, 'Answers only · Super+/ opens · Esc closes',
+                          (118, 487, 560, 514), 14, 120) > .9
+
+    def extension_info(self, command=None):
+        command = command or ('XDG_RUNTIME_DIR=/run/user/1000 '
+                              'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
+                              'gnome-extensions info way-desktop@waylinux')
+        info = self.command(command, expected=None)
+        if not re.search(r'(?im)^\s*State:\s*ACTIVE\s*$', info):
+            raise AssertionError(f'way-desktop extension is not active: {info}')
+        return info
+
+    def ask_diagnostics(self, info_command):
+        info = self.command(info_command, expected=None)
+        journal = self.command('journalctl -b /usr/bin/gnome-shell --no-pager', expected=None)
+        print(f'Ask Bar extension info:\n{info}\nGNOME Shell journal:\n{journal}', flush=True)
+
+    def open_ask(self, name, info_command=None):
+        info_command = info_command or ('XDG_RUNTIME_DIR=/run/user/1000 '
+            'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
+            'gnome-extensions info way-desktop@waylinux')
+        self.extension_info(info_command)
+        for attempt in range(2):
+            self.qmp.keys('meta_l', 'slash')
+            try:
+                return self.wait_screen(name, self.ask_visible, timeout=6 if attempt == 0 else 20)
+            except AssertionError:
+                self.ask_diagnostics(info_command)
+                if attempt == 0:
+                    print(f'{name}: Ask Bar absent after hotkey; retrying once', flush=True)
+        raise AssertionError(f'{name}: Ask Bar absent after one logged retry; see {self.run}')
+
+    @staticmethod
+    def noun_visible(image, noun):
+        # The entry has dark ink on white. This crop excludes its border and
+        # the instruction above; text_score also checks the glyph width.
+        return text_score(ImageOps.invert(image), noun,
+                          (249, 470, 380, 495), 22, 140) > .9
+
+    def wait_noun_armed(self, name, noun='restart'):
+        return self.wait_screen(name, lambda im: self.noun_visible(im, noun) and
+            (lambda r, g, b: g > r + 20 and g > b + 15)(*im.getpixel((670, 535))), timeout=8)
+
+    def wait_decision(self, previous, result, description):
+        needle = f'action=APPROVE result={result}'
+        try:
+            return self.wait_journal('way-image-session',
+                lambda data: data.count(needle) > previous, description, timeout=10)
+        except AssertionError:
+            journal = self.command('journalctl -b -u way-image-session --no-pager', expected=None)
+            print(f'way-image-session journal after {description}:\n{journal}', flush=True)
+            raise
+
+    def hold_ask_hotkey(self):
+        key = lambda name, down: {'type': 'key', 'data': {
+            'key': {'type': 'qcode', 'data': name}, 'down': down}}
+        self.qmp.call('input-send-event', events=[key('meta_l', True), key('slash', True)])
+        try:
+            try:
+                self.wait_screen('04-hold-open', self.ask_visible, timeout=5)
+            except AssertionError:
+                self.ask_diagnostics('XDG_RUNTIME_DIR=/run/user/1000 '
+                    'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
+                    'gnome-extensions info way-desktop@waylinux')
+                raise
+            for index in range(20):
+                time.sleep(.1)
+                image = desktop.Image.open(self.shot(f'04-hold-{index:02d}')).convert('RGB')
+                if not self.ask_visible(image):
+                    raise AssertionError(f'Ask Bar closed during held hotkey at frame {index}; see {self.run}')
+        finally:
+            self.qmp.call('input-send-event', events=[key('slash', False), key('meta_l', False)])
+        print('held Super+/ for two seconds: Ask Bar stayed open', flush=True)
+
     def graphical_login(self, password):
         # The first-boot account can appear in GDM after its greeter starts.
         self.wait_screen('01-login', lambda im: text_score(
@@ -410,9 +487,8 @@ def on_walk(boot, password):
     assert 'way-image-terminal' not in boot.text()[before:]
     boot.type('exit\n')
     boot.wait_desktop('04-before-ask')
-    boot.qmp.keys('meta_l', 'slash')
-    boot.wait_screen('04-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
-                     and im.getpixel((640, 600))[0] < 50)
+    boot.extension_info()
+    boot.hold_ask_hotkey()
     boot.type('hello kernel\n')
     def labelled_answer(im):
         return sum(g > r + 25 and b > r + 15 for r, g, b in
@@ -433,18 +509,24 @@ def on_walk(boot, password):
         time.sleep(.25)
     else:
         raise AssertionError('consent card did not appear after VT switch')
-    boot.type('restart')
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        shot = boot.shot('06-armed')
-        r, g, b = desktop.Image.open(shot).convert('RGB').getpixel((670, 535))
-        if g > r + 20 and g > b + 15:
-            break
-        time.sleep(.2)
-    else:
-        raise AssertionError('consent button never became visibly armed')
+    # A short noun must be refused without consuming the card. This also
+    # proves the success path waits for the last key to reach the kiosk.
+    boot.type('restar')
+    boot.wait_noun_armed('06-short-noun-armed', 'restar')
+    before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=0')
     boot.qmp.move(100, 100)
     boot.qmp.click(850, 550)
+    refused = boot.wait_decision(before, 0, 'short noun refusal')
+    assert 'No approval sent; type the verb noun to approve.' in refused
+    boot.wait_noun_armed('06-noun-refused', 'restar')
+    print('noun refused: PASS', flush=True)
+    boot.qmp.click(330, 483)
+    boot.type('t')
+    boot.wait_noun_armed('06-armed')
+    before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
+    boot.qmp.move(100, 100)
+    boot.qmp.click(850, 550)
+    boot.wait_decision(before, 1, 'approved presenter result')
     boot.wait_desktop('07-approved')
     result = boot.wait_journal('way-image-restart',
         lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,

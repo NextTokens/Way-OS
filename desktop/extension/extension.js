@@ -5,6 +5,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -19,7 +20,7 @@ export default class WayDesktop extends Extension {
         this._alive = true;
         this._cancel = new Gio.Cancellable();
         this._settings = this.getSettings();
-        Main.wm.addKeybinding('toggle-ask', this._settings, 0, Shell.ActionMode.NORMAL,
+        Main.wm.addKeybinding('toggle-ask', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT, Shell.ActionMode.NORMAL,
             () => this._bar ? this._closeAsk() : this._openAsk());
         this._capture = global.stage.connect('captured-event', (_a, event) => {
             if (event.type() !== Clutter.EventType.KEY_PRESS)

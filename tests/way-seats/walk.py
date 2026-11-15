@@ -75,8 +75,9 @@ def wait_password_prompt(boot, name, label):
     boot.wait_screen(name, ready)
 
 
-def wait_armed(boot, name):
-    boot.wait_screen(name, lambda im: (lambda r, g, b: g > r + 20 and g > b + 15)
+def wait_armed(boot, name, noun=None):
+    boot.wait_screen(name, lambda im: (noun is None or boot.noun_visible(im, noun)) and
+                     (lambda r, g, b: g > r + 20 and g > b + 15)
                      (*im.getpixel((670, 535))), timeout=8)
 
 
@@ -197,10 +198,18 @@ def main():
         boot.command('systemctl show way-ask.service wayllm-broker.service '
                      '-p ActiveState -p SubState -p Result -p NRestarts -p InvocationID '
                      '-p ExecMainStatus -p MemoryCurrent', expected=None)
-        boot.qmp.keys('meta_l', 'slash')
-        boot.wait_screen('07-user-b-ask-open', lambda im: text_score(
-            im, 'Answers only · Super+/ opens · Esc closes',
-            (118, 487, 560, 514), 14, 120) > .9)
+        # The serial account is A; ask B's actual graphical session for its
+        # extension state and read the result back through the serial login.
+        boot.qmp.keys('ctrl', 'alt', 't')
+        boot.wait_terminal('wayuser2', '07-user-b-extension-terminal')
+        boot.type('gnome-extensions info way-desktop@waylinux >/tmp/way-walkfix-b-extension-info 2>&1\n')
+        info_command = 'cat /tmp/way-walkfix-b-extension-info'
+        boot.wait_command(info_command,
+            lambda data: re.search(r'(?im)^\s*State:\s*ACTIVE\s*$', data) is not None,
+            'second account active desktop extension')
+        boot.type('exit\n')
+        boot.wait_desktop('07-user-b-before-ask')
+        boot.open_ask('07-user-b-ask-open', info_command)
         boot.type('hello from second user\n')
         try:
             boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
@@ -263,9 +272,11 @@ def main():
         image = wait_screen(boot, '12-attention-keeps-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
         boot.type('restart')
-        wait_armed(boot, '12-user-b-armed')
+        wait_armed(boot, '12-user-b-armed', 'restart')
+        approvals_before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
         boot.qmp.move(100, 100)
         boot.qmp.click(850, 550)
+        boot.wait_decision(approvals_before, 1, 'second account approval')
         boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
                           lambda data: invocation_id(data) not in (None, initial),
                           'second account harmless start')

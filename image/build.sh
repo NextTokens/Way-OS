@@ -43,6 +43,9 @@ cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/include/config/kernel.release" "$PAYLOAD/kernel/"
 git -C "$WL_KERNEL_SRC" show -s --format=%ct HEAD > "$PAYLOAD/kernel/source-date-epoch"
+outer_commit=$(git rev-parse HEAD)
+kernel_commit=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)
+python3 image/reproducible.py identities "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/repro-ids"
 packed_config=$TMPDIR/packed-kernel.config
 if ! "$WL_KERNEL_SRC/scripts/extract-ikconfig" "$PAYLOAD/kernel/bzImage" > "$packed_config"; then
     echo 'way-image: cannot read packed kernel configuration' >&2; exit 1
@@ -113,23 +116,33 @@ cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysuser
 cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"
 cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads/way-ask/way-ask.service "$PAYLOAD/guest/"
 cp image/builder.sh "$PAYLOAD/test.sh"
+cp image/archive.sh "$PAYLOAD/archive.sh"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
     printf 'format=1\n'
-    printf 'outer_commit=%s\n' "$(git rev-parse HEAD)"
-    printf 'kernel_commit=%s\n' "$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)"
+    printf 'outer_commit=%s\n' "$outer_commit"
+    printf 'kernel_commit=%s\n' "$kernel_commit"
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
-    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch bin/* ask/bin/* guest/* prompt/* test.sh)
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh test.sh)
 } > "$PAYLOAD/manifest"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
-WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
-qemu-img convert -O qcow2 "$WL/local/build/instance/$name.qcow2" "$OUT/way-test.new.qcow2"
+qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
+    echo 'way-image: deterministic archives missing' >&2; exit 1;
+}
+python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
+    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
+    "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit"
+qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 qemu-img check "$OUT/way-test.new.qcow2"
+rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)

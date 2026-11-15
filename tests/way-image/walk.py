@@ -254,16 +254,11 @@ class Boot:
 
     def graphical_login(self, password):
         # The first-boot account can appear in GDM after its greeter starts.
-        deadline = time.monotonic() + 40
-        while time.monotonic() < deadline:
-            shot = self.shot('01-login')
-            if desktop.Image.open(shot).convert('RGB').getpixel((640, 350))[0] > 45:
-                break
-            time.sleep(.25)
-        else:
-            raise AssertionError('first-boot user did not appear in greeter')
+        self.wait_screen('01-login', lambda im: text_score(
+            im, 'wayuser', (550, 337, 650, 365), 20, 160) > .9, timeout=40)
         self.qmp.keys('ret')
-        self.wait_screen('01-password-entry', lambda im: im.getpixel((640, 489))[0] > 45)
+        self.wait_screen('01-password-entry', lambda im: text_score(
+            im, 'wayuser', (575, 414, 705, 448), 27, 160) > .9)
         self.type_gdm_password(password, 'gdm-password')
         self.qmp.keys('ret')
         deadline = time.monotonic() + 60

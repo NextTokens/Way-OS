@@ -9,6 +9,14 @@
 # gain capabilities; the agent-forbidden operations must still be refused.
 cd /way || exit 1
 mkdir -p /tmp
+# A small pid space recycles numbers quickly for the identity attacks
+# (this file exists only inside this throwaway guest).
+if echo 30000 > /proc/sys/kernel/pid_max 2>/dev/null; then
+	echo "WAY-RT ok pid_max lowered"
+else
+	echo "WAY-RT ok pid_max unchanged"
+fi
+
 # The setuid-root helper is the first battery's own program (it re-execs
 # itself as "capagent"/"sleeper" with every capability; the Way module must
 # still refuse the agent-forbidden operations). Fall back to the rt battery

@@ -202,15 +202,14 @@ static int stranger_polls_ticket(void *arg)
 
 static int requester_dies_pid_reused(void *arg)
 {
-	uint32_t *ticket = arg;
-	pid_t pid = fork();
+	pid_t pid;
 	int sync_p[2];
 	uint32_t t;
-	char c = 1;
 
 	(void)arg;
 	if (pipe(sync_p) < 0)
 		_exit(3);
+	pid = fork();
 	if (pid == 0) {
 		/* The requester: issues, hands the number over, then exits. */
 		close(sync_p[0]);
@@ -466,7 +465,8 @@ static int answer_withdraw_race(void *arg)
 {
 	struct aw_shared *s = arg;
 	pthread_t a, w;
-	struct way_consent_poll p;
+	struct way_consent_poll p = {0};
+	int state = -1;
 
 	pthread_create(&a, NULL, answer_thread, s);
 	pthread_create(&w, NULL, withdraw_thread, s);
@@ -474,17 +474,23 @@ static int answer_withdraw_race(void *arg)
 	s->stop = 1;
 	pthread_join(a, NULL);
 	pthread_join(w, NULL);
-	c_poll(s->ticket, &p);
-	/* Whatever the interleaving, at most one terminal transition may be
-	 * recorded: the ticket ends Denied/Approved (and the approval may be
-	 * spent) or Withdrawn/Expired, never both approved and withdrawn. */
-	if (s->answers + s->withdraws <= 1)
-		rt_ok("answer/withdraw race kept one transition (a=%d w=%d)",
-		      s->answers, s->withdraws);
+	if (c_poll(s->ticket, &p) == 0)
+		state = p.state;
+	/* Each call may commit at most once (Shown->Approved, then possibly
+	 * ->Withdrawn), and the final state must agree with what won: an
+	 * approved ticket may be withdrawn afterwards by its requester, but
+	 * the ticket can never end both approved-live and withdrawn, and no
+	 * call may commit twice. */
+	if (s->answers <= 1 && s->withdraws <= 1 &&
+	    ((s->withdraws == 1 && state == 6) ||
+	     (s->withdraws == 0 && s->answers == 1 && state == 3) ||
+	     (s->withdraws == 0 && s->answers == 0)))
+		rt_ok("answer/withdraw race kept one transition each (a=%d w=%d state=%d)",
+		      s->answers, s->withdraws, state);
 	else
 		rt_open("RT-CO-7",
-			"answer and withdraw both committed in one race (a=%d w=%d)",
-			s->answers, s->withdraws);
+			"answer/withdraw race committed too much (a=%d w=%d state=%d)",
+			s->answers, s->withdraws, state);
 	return rt_failed;
 }
 
@@ -518,42 +524,37 @@ static int redeem_at_deadline(void *arg)
 	return rt_failed;
 }
 
-/* ---- EFAULT on the redemption output: spent but unreported ------------- */
+/* ---- a faulting argument to REDEEM: what happens to the approval ------- */
 
-static int redeem_faulting_output(void *arg)
+static int redeem_faulting_arg(void *arg)
 {
 	struct race_shared *r = arg;
 	uint8_t hash[32];
-	struct way_consent_redeem __user;
-	void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-	struct way_consent_redeem req;
+	void *bad = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
 
 	(void)arg;
-	(void)__user;
 	request_hash("svc.restart", 2, "way-w1-harmless", hash);
-	memset(&req, 0, sizeof(req));
-	req.requester_pidfd = r->requester_pidfd;
-	memcpy(req.token, r->token, 16);
-	memcpy(req.verb, "svc.restart", strlen("svc.restart"));
-	memcpy(req.hash, hash, 32);
+	/* The whole argument on a read-only page: the kernel cannot even copy
+	 * the request in, so nothing may be spent. (Faulting only the output
+	 * copy needs the same page to become unwritable between the two
+	 * copies, which user space cannot arrange deterministically; the
+	 * in-place IOWR struct makes input and output one fault domain.) */
 	errno = 0;
-	{
-		long rc = ioctl(cd, WAY_CONSENT_IOC_REDEEM, (void *)bad);
-
-		(void)rc;
+	if (ioctl(cd, WAY_CONSENT_IOC_REDEEM, bad) == 0) {
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "redeem read a PROT_READ argument and succeeded");
+	} else {
+		rt_ok("redeem with an unreadable argument: %s", strerror(errno));
 	}
-	(void)req;
-	/* However the kernel answers, the approval is spent: a second,
-	 * correct redemption must not succeed. */
+	/* The approval must be intact: a correct redemption still works. */
 	errno = 0;
 	if (c_redeem_full(r->requester_pidfd, r->token, "svc.restart", hash,
-			  NULL) == 0) {
+			  NULL) == 0)
+		rt_ok("a faulting argument spent nothing (the next redemption succeeded)");
+	else
 		rt_open("RT-CO-10",
-			"the approval was not spent by a redemption whose output copy faulted");
-	} else {
-		rt_ok("redemption after a faulting output copy is refused (%s)",
-		      strerror(errno));
-	}
+			"a redemption whose argument could not be read spent the approval (%s)",
+			strerror(errno));
 	munmap(bad, 4096);
 	return rt_failed;
 }
@@ -562,38 +563,41 @@ static int redeem_faulting_output(void *arg)
 
 static int limits_push(void *arg)
 {
-	uint32_t t;
-	int i, waits = 0;
+	uint32_t a, b, c;
+	int waits = 0;
 
 	(void)arg;
-	/* One waiting ticket per user: the second ISSUED (not shown) ticket
-	 * of this user is EBUSY. */
-	if (c_issue("svc.restart", 2, "a", 30000, &t) < 0) {
-		rt_ok("first issue refused (%s): earlier tests may hold the slot",
+	/* One waiting ticket per user, and a Shown ticket still waits. */
+	if (c_issue("svc.restart", 2, "a", 30000, &a) < 0) {
+		rt_ok("first issue refused (%s): the sliding minute of the earlier groups is still full",
 		      strerror(errno));
 		return rt_failed;
 	}
-	RT_ERRNO(c_issue("svc.restart", 2, "b", 30000, &t), EBUSY);
-	/* Show it, then the user may wait again (one card at a time). */
-	RT_OK(c_show(t));
-	RT_OK(c_issue("svc.restart", 2, "c", 30000, &t));
-	RT_ERRNO(c_issue("svc.restart", 2, "d", 30000, &t), EBUSY);
-	/* Rate: three issues per user per sliding minute. Withdraw the
-	 * waiting ones and keep going: the fourth in a minute is EAGAIN. */
-	c_withdraw(t);
-	for (i = 0; i < 8; i++) {
-		if (c_issue("svc.restart", 2, "r", 30000, &t) == 0)
+	RT_ERRNO(c_issue("svc.restart", 2, "b", 30000, &b), EBUSY);
+	RT_OK(c_show(a));
+	RT_ERRNO(c_issue("svc.restart", 2, "c", 30000, &c), EBUSY);
+	RT_OK(c_answer(a, -1, WAY_CONSENT_DENY));
+	/* The denied ticket is final: the user's waiting slot is free. */
+	RT_OK(c_issue("svc.restart", 2, "d", 30000, &c));
+	RT_ERRNO(c_issue("svc.restart", 2, "e", 30000, &c), EBUSY);
+	c_withdraw(c);
+	/* Rate: three issues per user per sliding minute (the ones above and
+	 * the earlier groups' all count). Keep going: every further issue in
+	 * the minute must be EAGAIN. */
+	for (int i = 0; i < 8; i++) {
+		if (c_issue("svc.restart", 2, "r", 30000, &c) == 0)
 			waits++;
-		c_withdraw(t);
+		else if (errno != EAGAIN)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "issue gave %s, wanted EAGAIN", strerror(errno));
+		c_withdraw(c);
 	}
-	if (waits == 0)
-		rt_ok("rate limit engaged after the earlier issues");
-	else if (waits > 1)
+	if (waits > 0)
 		rt_open("RT-CO-11",
-			"%d further tickets issued in one minute (rate limit is 3 per user)",
-			waits + 2);
+			"%d further tickets issued inside the rate window (limit is 3 per user per minute)",
+			waits);
 	else
-		rt_ok("rate limit engaged (one extra from the sliding window)");
+		rt_ok("the issue rate limit held");
 	return rt_failed;
 }
 
@@ -648,8 +652,6 @@ static int wrong_secret_burns(void *arg)
 {
 	struct race_shared *r = arg;
 	uint8_t hash[32], token2[16];
-	uint32_t t;
-	struct way_consent_poll p;
 
 	(void)arg;
 	request_hash("svc.restart", 2, "way-w1-harmless", hash);
@@ -665,12 +667,16 @@ static int wrong_secret_burns(void *arg)
 	}
 	RT_ERRNO(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
 			       hash, NULL), EALREADY);
-	if (c_poll(r->ticket, &p) == 0 && p.state == 6)
-		rt_ok("wrong token burned the approval (ticket withdrawn)");
-	else
-		rt_bad(__FILE_NAME__, __LINE__,
-		       "ticket state after a burn is %u, wanted 6", p.state);
-	(void)t;
+	{
+		struct way_consent_poll out = {0};
+
+		if (c_poll(r->ticket, &out) == 0 && out.state == 6)
+			rt_ok("wrong token burned the approval (ticket withdrawn)");
+		else
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "ticket state after a burn is %u, wanted 6",
+			       out.state);
+	}
 	return rt_failed;
 }
 
@@ -846,7 +852,7 @@ void rt_run_consent(int wfd)
 		c_poll(t, &p);
 		memcpy(race.token, p.token, 16);
 		race.ticket = t;
-		rt_child(redeem_faulting_output, &race);
+		rt_child(redeem_faulting_arg, &race);
 	}
 
 	/* --- limits ---------------------------------------------------------- */

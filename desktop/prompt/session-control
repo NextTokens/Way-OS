@@ -11,9 +11,10 @@ if [ "${1-}" = check-loop ]; then
     # check inherits that ceiling; no new rights drop is audited per poll.
     while IFS= read -r request; do
         [ "$request" = CHECK ] || exit 2
-        if /usr/bin/timeout -k 1 12 /usr/lib/way-prompt/session-control check </dev/null >/dev/null 2>&1; then
+        if /usr/bin/timeout -k 1 12 /usr/lib/way-prompt/session-control check </dev/null >/dev/null; then
             printf 'OK\n'
         else
+            printf 'way-prompt: session check failed or timed out\n' >&2
             printf 'NO\n'
             exit 1
         fi
@@ -288,18 +289,19 @@ attention)
     fi
     ;;
 check)
-    read -r session < "$state/session"
-    read -r desktop uid invocation < "$state/return"
-    read -r expected_desktop expected_uid < /etc/way-prompt/desktop
-    [ "$desktop" = "$expected_desktop" ]
-    [ "$uid" = "$expected_uid" ]
-    [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
-    [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
-    [ "$(loginctl show-session "$session" -p User --value)" = 61200 ]
-    [ "$(systemctl show way-prompt-kiosk.service -p InvocationID --value)" = "$invocation" ]
-    [ "$(loginctl show-session "$session" -p Active --value)" = yes ]
-    [ "$(loginctl show-session "$desktop" -p Active --value)" = no ]
-    [ "$(systemctl show "user-$uid.slice" -p FreezerState --value)" = frozen ]
+    checked() { [ "$1" = "$2" ] || { printf 'way-prompt: session check failed: %s\n' "$3" >&2; exit 1; }; }
+    read -r session < "$state/session" || { echo 'way-prompt: session check failed: session file' >&2; exit 1; }
+    read -r desktop uid invocation < "$state/return" || { echo 'way-prompt: session check failed: return file' >&2; exit 1; }
+    read -r expected_desktop expected_uid < /etc/way-prompt/desktop || { echo 'way-prompt: session check failed: desktop file' >&2; exit 1; }
+    checked "$desktop" "$expected_desktop" desktop
+    checked "$uid" "$expected_uid" desktop-uid
+    checked "$(loginctl show-session "$desktop" -p User --value)" "$uid" desktop-owner
+    checked "$(loginctl show-session "$desktop" -p Seat --value)" seat0 desktop-seat
+    checked "$(loginctl show-session "$session" -p User --value)" 61200 prompt-owner
+    checked "$(systemctl show way-prompt-kiosk.service -p InvocationID --value)" "$invocation" kiosk-invocation
+    checked "$(loginctl show-session "$session" -p Active --value)" yes prompt-active
+    checked "$(loginctl show-session "$desktop" -p Active --value)" no desktop-inactive
+    checked "$(systemctl show "user-$uid.slice" -p FreezerState --value)" frozen desktop-frozen
     ;;
 leave)
     if [ -f "$state/return" ]; then

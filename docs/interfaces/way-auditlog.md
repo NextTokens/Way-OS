@@ -77,10 +77,21 @@ leaves its checkpoint unquoted. The collector validates a frame against its
 in-memory verifier before appending it, so its own rejected transitions are
 never made durable.
 
-After a crash within a batch, complete surviving frames are replayed once.
-An incomplete last frame follows the repair intent path below. A crash at a
-64-record batch boundary is covered with both an exact boundary and a
-surviving complete frame plus torn successor.
+After a process crash within a batch, complete surviving frames are replayed
+once. After power loss, the unsynced write may leave a truncated prefix, or
+zero-filled slots at the end of the file. The collector accepts only a zero-only
+tail after the last surviving checkpoint, bounded to 64 record slots and four
+checkpoint slots (or the first batch before any checkpoint). A durable repair
+intent is written before the zero tail is replaced with a `WALZERO1` RECOVERY
+frame. That frame records the WAL slot interval that may have held lost records;
+the collector starts again from the last surviving kernel record. A nonzero
+suffix after a zero slot or a larger zero region fails closed. Power loss can
+permanently lose up to one unsynced batch of records and the last second's
+unquoted records; a new boot has no way to reread the old kernel ring. The
+RECOVERY marker preserves this uncertainty for verification. Truncated frames
+follow the separate torn-tail repair intent path below. Tests cut every slot
+boundary and several byte offsets, zero-fill four points inside a batch, and
+interrupt zero-tail repair at each durable step.
 
 The guest load walk (`python3 tests/way-auditload/run.py baseline` and
 `current`) sampled a shown card for ten seconds. The old per-frame sync
@@ -91,6 +102,14 @@ a 2,048-event bulk producer grew the WAL by 2,083 frames in 3.048 seconds
 consecutive cards, its journal reached kernel sequence 2,156 with zero GAPs.
 This fixture has no TPM: structural verification reported `intact=yes`,
 `gaps=0`, `anchored=none` and exit 2 as expected.
+
+The follow-up matched 128-event sample used the same guest harness for both
+variants: the old per-frame-sync collector appended 131 frames in 221 ms
+(593 frames/s); the batched collector appended 133 in 226 ms (588 frames/s).
+This instance boots its root disk with QEMU `cache=unsafe`, so these are harness
+throughput observations, not measurements of durable flush latency. The current
+follow-up stress sample appended 2,081 frames in 3.045 seconds (683 frames/s)
+and caught up at kernel sequence 2,286 with no GAP.
 
 An incomplete final frame is preserved: a synced, private `.repair` intent records
 its starting frame, predecessor digest, byte count and byte digest before any
@@ -154,15 +173,20 @@ Frame payloads:
 | 1 RECORD | 352 | Kernel record and its kernel hash, verbatim. Each normal boot starts with its CHAIN_START, preserving boot id, release and PCR index. |
 | 2 GAP | 200 | First missing sequence (u64), then kernel status (192 bytes). Last missing sequence is `status.oldest_seq - 1`; the status contains the next visible record's predecessor hash. |
 | 3 CHECKPOINT | 232 | Kernel status, PCR_Read result (32 bytes), negative errno or zero (i32), reason (u32: 0 periodic, 1 orderly stop). |
-| 4 RECOVERY | 40 | Preserved byte count (u32), original torn byte count (u32), then SHA-256 of the original bytes. Both counts must match and be 1..511; the preceding slot is zero padded. Earlier 36-byte single-slot descriptors remain readable. |
+| 4 RECOVERY | 24, 40 or 36 | A 24-byte zero-tail descriptor is `WALZERO1`, start frame index (u64), zero-filled byte count (u32), and ceiling of that count in 512-byte record slots (u32). Torn-tail descriptors are preserved byte count (u32), original torn byte count (u32), then SHA-256 of the original bytes; both counts match and are 1..511. Earlier 36-byte single-slot torn descriptors remain readable. |
 | 5 KEY | 256 | RSA-2048 attestation public modulus, exponent 65537; written once per boot on first successful quote. |
 | 6 PCRS | 4 + 32 per selected PCR | Little-endian u32 PCR mask, then SHA-256 PCR values in ascending index order. Immediately precedes its QUOTE when the quote append completed; a crash may leave it orphaned. |
 | 7 QUOTE | 6 + attestation length + 256 | Little-endian PCR mask and u16 attestation length, TPM2 attestation bytes, RSA-2048 RSASSA/SHA-256 signature. |
 
 The torn slot consumes a physical index but contains no accepted frame.
-RECOVERY chains from the valid frame before it. Its descriptor is checked
-against the retained bytes before a scanner interprets that slot. A descriptor
-cannot wrap another complete frame.
+Its RECOVERY chains from the valid frame before it and is checked against the
+retained bytes before a scanner interprets that slot. A descriptor cannot wrap
+another complete frame. Zero-tail repair instead truncates only the verified
+zero suffix after a durable intent, then puts its RECOVERY at the first lost
+slot. The descriptor reports an upper bound because zero bytes cannot reveal
+which slots held RECORD frames. The verifier reports this in `recoveries`;
+unrecovered kernel records can be counted as a GAP only if the old ring is
+still available.
 
 The **first USER payload** of each boot is 128 bytes:
 

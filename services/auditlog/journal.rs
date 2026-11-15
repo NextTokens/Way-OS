@@ -18,6 +18,8 @@ pub const KEY: u32 = 5;
 pub const PCRS: u32 = 6;
 pub const QUOTE: u32 = 7;
 const MAGIC: &[u8; 8] = b"WAYLOG01";
+// A read drains at most 64 records; a checkpoint adds at most four frames.
+const MAX_UNSYNCED_BYTES: usize = (64 + 4) * SIZE;
 pub struct Journal {
     pub file: File,
     pub frames: u64,
@@ -68,6 +70,20 @@ fn decode(b: &[u8; SIZE], index: u64, prev: &[u8; 32]) -> Result<Frame> {
         index,
     })
 }
+fn zero_recovery_data(start: u64, bytes: usize) -> Result<Vec<u8>> {
+    let mut data = b"WALZERO1".to_vec();
+    data.extend_from_slice(&start.to_le_bytes());
+    data.extend_from_slice(&u32::try_from(bytes)?.to_le_bytes());
+    data.extend_from_slice(&u32::try_from(bytes.div_ceil(SIZE))?.to_le_bytes());
+    Ok(data)
+}
+fn is_zero_recovery(frame: &Frame) -> bool {
+    let d = &frame.data;
+    d.len() == 24 && &d[..8] == b"WALZERO1" &&
+        u64at(d, 8) == frame.index &&
+        (1..=MAX_UNSYNCED_BYTES).contains(&(u32at(d, 16) as usize)) &&
+        u32at(d, 20) as usize == (u32at(d, 16) as usize).div_ceil(SIZE)
+}
 fn recovery_at(f: &File, start: u64, full: u64, prev: &[u8; 32]) -> Result<Option<(Frame, u64)>> {
     for end in start + 1..(start + 2).min(full) {
         let raw = read_at(f, end * SIZE as u64)?;
@@ -104,10 +120,11 @@ pub fn walk(
     let full = len / SIZE as u64;
     let mut prev = [0; 32];
     let mut i = 0;
+    let mut checkpoint = None;
     while i < full {
         if forced_tail_at == Some(i) {
-            if len - i * SIZE as u64 > (2 * SIZE) as u64 {
-                return Err("journal repair suffix exceeds two slots".into());
+            if len - i * SIZE as u64 > (MAX_UNSYNCED_BYTES + SIZE) as u64 {
+                return Err("journal repair suffix exceeds bounded batch".into());
             }
             let mut tail = vec![0; (len - i * SIZE as u64) as usize];
             f.read_exact_at(&mut tail, i * SIZE as u64)?;
@@ -127,23 +144,43 @@ pub fn walk(
             i = end;
             r
         } else if let Ok(r) = decoded {
-            if r.kind == RECOVERY { return Err("recovery without a torn slot".into()); }
+            if r.kind == RECOVERY && !is_zero_recovery(&r) {
+                return Err("recovery without a torn slot".into());
+            }
             r
-        } else { return Err(format!("journal frame {i}: header/hash/sequence break").into()); };
+        } else {
+            // A power cut can leave allocated, zero-filled slots after the
+            // last synced prefix. Never discard nonzero or valid-looking data.
+            let remaining = (len - i * SIZE as u64) as usize;
+            if allow_tail && raw.iter().all(|v| *v == 0) &&
+                remaining <= MAX_UNSYNCED_BYTES &&
+                (checkpoint.is_some() || i < 64)
+            {
+                let mut tail = vec![0; remaining];
+                f.read_exact_at(&mut tail, i * SIZE as u64)?;
+                if tail.iter().all(|v| *v == 0) { return Ok((i, prev, tail)); }
+            }
+            return Err(format!("journal frame {i}: header/hash/sequence break").into());
+        };
         prev = frame.tip;
+        if frame.kind == CHECKPOINT { checkpoint = Some(i); }
         visit(frame)?;
         i += 1;
     }
     let mut tail = vec![0; (len % SIZE as u64) as usize];
     f.read_exact_at(&mut tail, full * SIZE as u64)?;
     if forced_tail_at == Some(full) { return Ok((full, prev, tail)); }
+    if !tail.is_empty() && tail.iter().all(|v| *v == 0) &&
+        checkpoint.is_none() && full >= 64 {
+        return Err("zero tail is not after a durable checkpoint".into());
+    }
     if !allow_tail && !tail.is_empty() {
         return Err("incomplete final journal frame".into());
     }
     Ok((full, prev, tail))
 }
 impl Journal {
-    pub fn pending_repair(&self) -> Result<Option<(u64, usize, [u8; 32], [u8; 32])>> {
+    fn repair_intent(&self) -> Result<Option<[u8; 116]>> {
         let mut intent = match OpenOptions::new().read(true).custom_flags(0x20000 /* O_NOFOLLOW */)
             .open(&self.repair_path) {
             Ok(file) => file,
@@ -157,9 +194,15 @@ impl Journal {
         }
         let mut bytes = [0; 116];
         intent.read_exact(&mut bytes)?;
-        if &bytes[..8] != b"WAYREP01" || hash(&bytes[..84], &[]) != bytes[84..] {
+        if !matches!(&bytes[..8], b"WAYREP01" | b"WAYREP02") ||
+            hash(&bytes[..84], &[]) != bytes[84..] {
             return Err("invalid journal repair intent".into());
         }
+        Ok(Some(bytes))
+    }
+    pub fn pending_repair(&self) -> Result<Option<(u64, usize, [u8; 32], [u8; 32])>> {
+        let Some(bytes) = self.repair_intent()? else { return Ok(None); };
+        if &bytes[..8] == b"WAYREP02" { return Ok(None); }
         let start = u64at(&bytes, 8);
         let original_len = u32at(&bytes, 16) as usize;
         let original_end = start.checked_mul(SIZE as u64)
@@ -173,8 +216,22 @@ impl Journal {
         Ok(Some((start, original_len,
             bytes[20..52].try_into().unwrap(), bytes[52..84].try_into().unwrap())))
     }
-    fn save_repair_intent(&self, tail: &[u8]) -> Result<()> {
-        let mut bytes = b"WAYREP01".to_vec();
+    pub fn pending_zero_repair(&self) -> Result<Option<(u64, usize, [u8; 32])>> {
+        let Some(bytes) = self.repair_intent()? else { return Ok(None); };
+        if &bytes[..8] == b"WAYREP01" { return Ok(None); }
+        let start = u64at(&bytes, 8);
+        let original_len = u32at(&bytes, 16) as usize;
+        let offset = start.checked_mul(SIZE as u64).ok_or("invalid zero repair offset")?;
+        let file_len = self.file.metadata()?.len();
+        if original_len == 0 || original_len > MAX_UNSYNCED_BYTES ||
+            offset > file_len || file_len - offset > original_len.max(SIZE) as u64 ||
+            hash(&vec![0; original_len], &[]) != bytes[52..84] {
+            return Err("invalid zero repair intent".into());
+        }
+        Ok(Some((start, original_len, bytes[20..52].try_into().unwrap())))
+    }
+    fn save_intent(&self, magic: &[u8; 8], tail: &[u8]) -> Result<()> {
+        let mut bytes = magic.to_vec();
         bytes.extend_from_slice(&self.frames.to_le_bytes());
         bytes.extend_from_slice(&u32::try_from(tail.len())?.to_le_bytes());
         bytes.extend_from_slice(&self.tip);
@@ -194,6 +251,12 @@ impl Journal {
         fs::rename(staging, &self.repair_path)?;
         File::open(self.repair_path.parent().ok_or("repair intent has no parent")?)?.sync_all()?;
         Ok(())
+    }
+    fn save_repair_intent(&self, tail: &[u8]) -> Result<()> {
+        self.save_intent(b"WAYREP01", tail)
+    }
+    fn save_zero_repair_intent(&self, tail: &[u8]) -> Result<()> {
+        self.save_intent(b"WAYREP02", tail)
     }
     pub fn next_tip(&self, kind: u32, data: &[u8]) -> Result<[u8; 32]> {
         frame_tip(kind, self.frames, &self.tip, data)
@@ -238,6 +301,44 @@ impl Journal {
     pub fn resume(&mut self, frames: u64, tip: [u8; 32], tail: Vec<u8>) -> Result<()> {
         self.frames = frames;
         self.tip = tip;
+        let pending_zero = self.pending_zero_repair()?;
+        if pending_zero.is_some() || (!tail.is_empty() && tail.iter().all(|v| *v == 0)) {
+            let (start, original_len, original_tip) = if let Some(intent) = pending_zero {
+                intent
+            } else {
+                if tail.len() > MAX_UNSYNCED_BYTES {
+                    return Err("zero tail exceeds one unsynced batch".into());
+                }
+                self.save_zero_repair_intent(&tail)?;
+                (frames, tail.len(), tip)
+            };
+            if start != frames || original_tip != tip {
+                return Err("zero repair intent disagrees with journal prefix".into());
+            }
+            let data = zero_recovery_data(start, original_len)?;
+            let frame = encode(RECOVERY, frames, &tip, &data)?;
+            if tail == frame {
+                self.file.sync_data()?;
+            } else if (tail.len() <= original_len && tail.iter().all(|v| *v == 0)) ||
+                (tail.len() < SIZE && frame.starts_with(&tail)) {
+                // The intent survives a cut before truncation, after it, or
+                // during the replacement frame. Retry only that suffix.
+                self.file.set_len(frames.checked_mul(SIZE as u64)
+                    .ok_or("zero repair offset overflow")?)?;
+                self.file.sync_data()?;
+                self.file.write_all(&frame)?;
+                self.file.sync_data()?;
+            } else {
+                return Err("zero repair intent disagrees with preserved suffix".into());
+            }
+            self.tip.copy_from_slice(&frame[480..]);
+            self.frames += 1;
+            fs::remove_file(&self.repair_path)?;
+            File::open(self.repair_path.parent().ok_or("repair intent has no parent")?)?.sync_all()?;
+            eprintln!("way-auditlog: recovered {} zero-filled WAL bytes (up to {} record slots); replaying from durable record",
+                original_len, original_len.div_ceil(SIZE));
+            return Ok(());
+        }
         if !tail.is_empty() {
             let pending = self.pending_repair()?;
             let original_len = if let Some((start, original_len, original_tip, original_hash)) = pending {
@@ -332,11 +433,7 @@ mod tests {
     use crate::verify;
     use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn crash_at_batch_boundary_replays_only_surviving_records() {
-        let base = std::env::temp_dir().join(format!("audit-batch-{}", std::process::id()));
-        fs::create_dir_all(&base).unwrap();
-        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+    fn batch_records() -> Vec<[u8; 352]> {
         let mut records = Vec::new();
         let mut head = [0; 32];
         for seq in 1u64..=128 {
@@ -357,6 +454,15 @@ mod tests {
             record[320..].copy_from_slice(&head);
             records.push(record);
         }
+        records
+    }
+
+    #[test]
+    fn crash_at_batch_boundary_replays_only_surviving_records() {
+        let base = std::env::temp_dir().join(format!("audit-batch-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let records = batch_records();
         for torn in [false, true] {
             let path = base.join(if torn { "torn.wal" } else { "boundary.wal" });
             let mut j = Journal::open(path.to_str().unwrap()).unwrap();
@@ -389,6 +495,134 @@ mod tests {
             drop(j);
             fs::remove_file(path).unwrap();
         }
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
+    fn power_cut_in_unsynced_batch_recovers_only_bounded_zero_suffix() {
+        let base = std::env::temp_dir().join(format!("audit-power-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let records = batch_records();
+        let source = base.join("source.wal");
+        let mut j = Journal::open(source.to_str().unwrap()).unwrap();
+        for record in &records[..64] { j.append(RECORD, record).unwrap(); }
+        let mut checkpoint = vec![0; 232];
+        checkpoint[0..4].copy_from_slice(&1u32.to_le_bytes());
+        checkpoint[4..8].copy_from_slice(&320u32.to_le_bytes());
+        checkpoint[16..20].copy_from_slice(&13u32.to_le_bytes());
+        checkpoint[24..40].copy_from_slice(&[9; 16]);
+        checkpoint[40..48].copy_from_slice(&64u64.to_le_bytes());
+        checkpoint[48..56].copy_from_slice(&1u64.to_le_bytes());
+        checkpoint[96..128].copy_from_slice(&records[63][320..352]);
+        checkpoint[224..228].copy_from_slice(&(-11i32).to_le_bytes());
+        j.append(CHECKPOINT, &checkpoint).unwrap();
+        j.sync().unwrap();
+        for record in &records[64..] { j.append(RECORD, record).unwrap(); }
+        let complete = fs::read(&source).unwrap();
+        drop(j);
+        fs::remove_file(&source).unwrap();
+        let durable = 65 * SIZE;
+        let mut cuts = (0..=64).map(|slot| durable + slot * SIZE).collect::<Vec<_>>();
+        for slot in [0, 1, 31, 63] {
+            for byte in [1, 37, 255, 511] { cuts.push(durable + slot * SIZE + byte); }
+        }
+        for (case, cut) in cuts.into_iter().enumerate() {
+            let path = base.join(format!("truncate-{case}.wal"));
+            fs::write(&path, &complete[..cut]).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let (h, n, tip, tail) = verify::load(&j.file, true).unwrap();
+            let survived = h.last().unwrap().seq;
+            j.resume(n, tip, tail).unwrap();
+            for record in &records[survived as usize..] { j.append(RECORD, record).unwrap(); }
+            j.sync().unwrap();
+            let (replayed, _, _, tail) = verify::load(&j.file, false).unwrap();
+            assert!(tail.is_empty());
+            assert_eq!(replayed.last().unwrap().seq, 128, "cut {cut}");
+            assert_eq!(replayed.last().unwrap().missing, 0, "cut {cut}");
+            drop(j);
+            fs::remove_file(path).unwrap();
+        }
+        for start in [65, 66, 96, 128] {
+            let path = base.join(format!("zero-{start}.wal"));
+            let mut image = complete.clone();
+            image[start * SIZE..].fill(0);
+            fs::write(&path, image).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let (h, n, tip, tail) = verify::load(&j.file, true).unwrap();
+            assert_eq!(h.last().unwrap().seq, (start - 1) as u64);
+            assert_eq!(tail.len(), (129 - start) * SIZE);
+            let lost_bytes = tail.len();
+            j.resume(n, tip, tail).unwrap();
+            let mut descriptor = None;
+            walk(&j.file, |frame| {
+                if frame.kind == RECOVERY { descriptor = Some(frame.data); }
+                Ok(())
+            }, false, None).unwrap();
+            assert_eq!(descriptor.unwrap(), zero_recovery_data(n, lost_bytes).unwrap());
+            for record in &records[start - 1..] { j.append(RECORD, record).unwrap(); }
+            j.sync().unwrap();
+            let (replayed, _, _, tail) = verify::load(&j.file, false).unwrap();
+            assert!(tail.is_empty());
+            assert_eq!(replayed.last().unwrap().seq, 128);
+            assert_eq!(replayed.last().unwrap().missing, 0);
+            assert_eq!(replayed.recoveries, 1);
+            drop(j);
+            fs::remove_file(path).unwrap();
+        }
+        for stage in 0..4 {
+            let path = base.join(format!("repair-stage-{stage}.wal"));
+            let mut image = complete.clone();
+            image[96 * SIZE..].fill(0);
+            fs::write(&path, image).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let (_, n, tip, tail) = verify::load(&j.file, true).unwrap();
+            j.frames = n;
+            j.tip = tip;
+            j.save_zero_repair_intent(&tail).unwrap();
+            if stage > 0 {
+                j.file.set_len(n * SIZE as u64).unwrap();
+                j.sync().unwrap();
+            }
+            if stage > 1 {
+                let frame = encode(RECOVERY, n, &tip, &zero_recovery_data(n, tail.len()).unwrap()).unwrap();
+                j.file.write_all(&frame[..if stage == 2 { 91 } else { SIZE }]).unwrap();
+            }
+            drop(j);
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let forced = j.pending_zero_repair().unwrap().map(|(start, _, _)| start);
+            let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, forced).unwrap();
+            assert_eq!(h.last().unwrap().seq, 95);
+            j.resume(n, tip, tail).unwrap();
+            let (replayed, _, _, _) = verify::load(&j.file, false).unwrap();
+            assert_eq!(replayed.recoveries, 1);
+            for record in &records[95..] { j.append(RECORD, record).unwrap(); }
+            j.sync().unwrap();
+            assert_eq!(verify::load(&j.file, false).unwrap().0.last().unwrap().seq, 128);
+            drop(j);
+            fs::remove_file(path).unwrap();
+        }
+        let path = base.join("nonprefix.wal");
+        let mut image = complete.clone();
+        image[96 * SIZE..97 * SIZE].fill(0);
+        fs::write(&path, image).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let j = Journal::open(path.to_str().unwrap()).unwrap();
+        assert!(verify::load(&j.file, true).is_err());
+        drop(j);
+        fs::remove_file(path).unwrap();
+        let path = base.join("unbounded.wal");
+        let mut image = complete;
+        image.extend(vec![0; MAX_UNSYNCED_BYTES + SIZE]);
+        fs::write(&path, image).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let j = Journal::open(path.to_str().unwrap()).unwrap();
+        assert!(verify::load(&j.file, true).is_err());
+        drop(j);
+        fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();
     }
 

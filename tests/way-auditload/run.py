@@ -47,7 +47,7 @@ if variant == "baseline":
     baseline = scratch / "baseline"
     baseline.mkdir(exist_ok=True)
     # The parent of this unit's change has the per-poll launcher and per-frame sync.
-    commit = "120c13d"
+    commit = "5811e39"
     for source, target in (("desktop/prompt/main.rs", "prompt-main.rs"),
                            ("services/auditlog/main.rs", "main.rs"),
                            ("services/auditlog/collect.rs", "collect.rs"),

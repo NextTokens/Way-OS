@@ -59,15 +59,18 @@ fn put(j: &mut Journal, h: &mut History, kind: u32, data: &[u8]) -> Result<()> {
 }
 fn resume(path: &str) -> Result<(Journal, History)> {
     let mut j = Journal::open(path)?;
-    let forced = j.pending_repair()?.map(|(start, _, _, _)| start);
-    let (mut h, n, tip, tail) = load_with_repair(&j.file, true, forced)?;
-    let recovered = !tail.is_empty();
+    let forced = j.pending_repair()?.map(|(start, _, _, _)| start)
+        .or(j.pending_zero_repair()?.map(|(start, _, _)| start));
+    let (h, n, tip, tail) = load_with_repair(&j.file, true, forced)?;
     j.resume(n, tip, tail)?;
-    h.tip = j.tip;
-    if recovered {
-        h.recoveries += 1;
+    // Recovery is rare. Re-walk it so the verifier sees the descriptor and
+    // clears any pending quote state exactly as it does on a later restart.
+    if j.frames != n {
+        let (replayed, _, _, _) = load(&j.file, false)?;
+        Ok((j, replayed))
+    } else {
+        Ok((j, h))
     }
-    Ok((j, h))
 }
 fn drain(dev: &File, j: &mut Journal, h: &mut History) -> Result<()> {
     for _ in 0..256 {

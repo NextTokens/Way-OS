@@ -5,6 +5,7 @@ import struct
 import sys
 
 raw = pathlib.Path(sys.argv[1]).read_bytes()
+assert len(raw) >= 16, "empty journal"
 assert len(raw) % 512 == 0, "partial journal frame"
 last = gaps = records = 0
 for offset in range(0, len(raw), 512):

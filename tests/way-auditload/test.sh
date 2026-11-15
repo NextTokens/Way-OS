@@ -27,6 +27,23 @@ wait_restored() {
 }
 head() { /usr/lib/way-auditlog/probe status | sed -n 's/.*head=\([0-9]*\).*/\1/p'; }
 frames() { echo $(( $(stat -c %s /var/lib/way-auditlog/audit.wal) / 512 )); }
+sample_bulk() {
+    label=$1 count=$2
+    bulk_before=$(frames)
+    bulk_start=$(date +%s%N)
+    /usr/lib/way-auditlog/probe many "$count" > "$WAY_RESULTS/$label-producer.txt" || fail "$label producer"
+    n=0
+    while :; do
+        current=$(head)
+        if python3 /way/payload/check.py "$log" "$current" > "$WAY_RESULTS/$label-catchup.txt" 2>&1; then break; fi
+        n=$((n+1)); [ "$n" -lt 300 ] || { cat "$WAY_RESULTS/$label-catchup.txt"; fail "$label journal did not catch up"; }
+        sleep .1
+    done
+    bulk_elapsed_ms=$((($(date +%s%N)-bulk_start)/1000000))
+    bulk_frames=$(($(frames)-bulk_before))
+    printf '%s_frames=%s %s_elapsed_ms=%s %s_frames_per_s_x10=%s\n' \
+        "$label" "$bulk_frames" "$label" "$bulk_elapsed_ms" "$label" "$((bulk_frames*10000/bulk_elapsed_ms))" >> "$WAY_RESULTS/rates.txt"
+}
 mkdir -p /usr/lib/way-w1 /usr/lib/way-auditlog /run/way-w1 /run/way-prompt
 cp /way/payload/bin/* /usr/lib/way-w1/
 cp /way/payload/audit-bin/* /usr/lib/way-auditlog/
@@ -84,6 +101,7 @@ elapsed=$(($(date +%s)-start))
 [ "$elapsed" -ge 118 ] && [ "$elapsed" -le 135 ] || fail "long card lasted $elapsed seconds"
 wait_restored
 if [ -f /way/payload/measurement-only ]; then
+    sample_bulk bulk 128
     cat "$WAY_RESULTS/rates.txt"
     echo "WAY-AUDITLOAD PASS baseline_long_card_s=$elapsed"
     exit 0
@@ -96,20 +114,8 @@ for card in 1 2 3; do
     if wait "$request"; then fail "card $card approved"; fi
     wait_restored
 done
-bulk_before=$(frames)
-bulk_start=$(date +%s%N)
-/usr/lib/way-auditlog/probe many 2048 > "$WAY_RESULTS/bulk-producer.txt" || fail 'bulk producer'
-n=0
-while :; do
-    current=$(head)
-    if python3 /way/payload/check.py "$log" "$current" > "$WAY_RESULTS/catchup.txt" 2>&1; then break; fi
-    n=$((n+1)); [ "$n" -lt 300 ] || { cat "$WAY_RESULTS/catchup.txt"; fail 'journal did not catch up'; }
-    sleep .1
-done
-bulk_elapsed_ms=$((($(date +%s%N)-bulk_start)/1000000))
-bulk_frames=$(($(frames)-bulk_before))
-printf 'bulk_frames=%s bulk_elapsed_ms=%s bulk_frames_per_s_x10=%s\n' \
-    "$bulk_frames" "$bulk_elapsed_ms" "$((bulk_frames*10000/bulk_elapsed_ms))" >> "$WAY_RESULTS/rates.txt"
+sample_bulk matched 128
+sample_bulk bulk 2048
 systemctl stop way-auditlog
 final=$(head)
 python3 /way/payload/check.py "$log" "$final" > "$WAY_RESULTS/final.txt" || fail 'final GAP or lag'

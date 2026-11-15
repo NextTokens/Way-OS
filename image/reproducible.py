@@ -78,16 +78,33 @@ def crc32c(data):
 def clamp_superblock(image, epoch):
     with image.open('r+b') as stream:
         stream.seek(1024)
-        block = bytearray(stream.read(1024))
-        if block[56:58] != b'\x53\xef':
+        primary = bytearray(stream.read(1024))
+        if primary[56:58] != b'\x53\xef':
             raise ValueError('rebuilt partition has no ext4 superblock')
-        for offset in (0x2c, 0x30, 0x40, 0x108):
-            struct.pack_into('<I', block, offset, epoch)
-        struct.pack_into('<H', block, 0x34, 0)
-        struct.pack_into('<Q', block, 0x168, 0)
-        struct.pack_into('<I', block, 1020, crc32c(block[:1020]))
-        stream.seek(1024)
-        stream.write(block)
+        blocks = (struct.unpack_from('<I', primary, 0x04)[0] |
+                  struct.unpack_from('<I', primary, 0x150)[0] << 32)
+        per_group = struct.unpack_from('<I', primary, 0x20)[0]
+        block_size = 1024 << struct.unpack_from('<I', primary, 0x18)[0]
+        if not per_group or block_size != 4096 or blocks * block_size > image.stat().st_size:
+            raise ValueError('invalid rebuilt ext4 geometry')
+        for group in range((blocks + per_group - 1) // per_group):
+            location = 1024 if group == 0 else group * per_group * block_size
+            if location + 1024 > image.stat().st_size:
+                break
+            stream.seek(location)
+            block = bytearray(stream.read(1024))
+            if block[56:58] != b'\x53\xef' or block[0x68:0x78] != primary[0x68:0x78]:
+                if group == 0:
+                    raise ValueError('rebuilt primary superblock changed')
+                continue
+            for offset in (0x2c, 0x30, 0x40, 0x108):
+                struct.pack_into('<I', block, offset, epoch)
+            struct.pack_into('<H', block, 0x34, 0)
+            struct.pack_into('<Q', block, 0x168, 0)
+            block[0xec:0xfc] = primary[0xec:0xfc]
+            struct.pack_into('<I', block, 1020, crc32c(block[:1020]))
+            stream.seek(location)
+            stream.write(block)
 
 
 def source_geometry(raw, extent):

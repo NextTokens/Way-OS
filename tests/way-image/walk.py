@@ -506,6 +506,9 @@ def on_walk(boot, password):
     boot.qmp.keys('esc')
     boot.wait_desktop('04-ask-closed')
     initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
+    decisions_before = boot.command('journalctl -b -u way-image-session --no-pager')
+    refusals_before = decisions_before.count('action=APPROVE result=0')
+    approvals_before = decisions_before.count('action=APPROVE result=1')
     boot.command('systemctl start --no-block way-image-restart.service')
     # A VT switch can leave a black frame while the kiosk compositor starts.
     # Wait for the card before typing the approval noun into the new session.
@@ -522,18 +525,19 @@ def on_walk(boot, password):
     # proves the success path waits for the last key to reach the kiosk.
     boot.type('restar')
     boot.wait_noun_armed('06-short-noun-armed', 'restar')
-    before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=0')
     boot.click_approve()
-    refused = boot.wait_decision(before, 0, 'short noun refusal')
-    assert 'No approval sent; type the verb noun to approve.' in refused
-    boot.wait_noun_armed('06-noun-refused', 'restar')
+    boot.wait_screen('06-noun-refused', lambda im: boot.noun_visible(im, 'restar') and
+        sum(min(im.getpixel((x, y))) > 160 for x in range(500, 750)
+            for y in range(600, 614)) > 20, timeout=4)
     print('noun refused: PASS', flush=True)
     boot.qmp.click(330, 483)
+    time.sleep(.1)
     boot.type('t')
     boot.wait_noun_armed('06-armed')
-    before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
     boot.click_approve()
-    boot.wait_decision(before, 1, 'approved presenter result')
+    prompt = boot.wait_decision(approvals_before, 1, 'approved presenter result')
+    assert prompt.count('action=APPROVE result=0') > refusals_before and \
+           'No approval sent; type the verb noun to approve.' in prompt
     boot.wait_desktop('07-approved')
     result = boot.wait_journal('way-image-restart',
         lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,

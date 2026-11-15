@@ -265,6 +265,7 @@ def main():
             'systemctl show way-w1-harmless -p InvocationID --value'))
         boot.qmp.keys('ctrl', 'alt', 't')
         boot.wait_terminal('wayuser2', '11-user-b-terminal')
+        approvals_before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '11-user-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
@@ -273,7 +274,6 @@ def main():
         assert_phrase(image, phrase_b, card=True)
         boot.type('restart')
         wait_armed(boot, '12-user-b-armed', 'restart')
-        approvals_before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
         boot.click_approve()
         boot.wait_decision(approvals_before, 1, 'second account approval')
         boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',

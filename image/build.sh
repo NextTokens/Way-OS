@@ -141,6 +141,8 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
 python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
 rm "$WL/local/build/instance/$name.qcow2"
+set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+old_root_uuid=$1 old_boot_uuid=$2
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
 [ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
     echo 'way-image: deterministic archives missing' >&2; exit 1;
@@ -153,6 +155,7 @@ rm "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
+python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)

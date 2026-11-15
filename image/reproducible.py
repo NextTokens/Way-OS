@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
 BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')
 ESP_TYPE = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
+BIOS_TYPE = uuid.UUID('21686148-6449-6e6f-744e-656564454649')
 FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
             'extent,64bit,flex_bg,metadata_csum_seed,sparse_super,large_file,'
             'huge_file,dir_nlink,extra_isize,metadata_csum')
@@ -284,36 +285,206 @@ def reject_old_uuids(raw, old_uuids, new_uuids):
             tail = block[-80:]
 
 
-def rewrite_uuid_references(raw, old_uuids, new_uuids):
+def uuid_matches(raw, pairs, chunk_size=1024 * 1024):
+    """Yield complete UUID matches, including a match crossing a read boundary."""
+    overlap = max(map(lambda pair: len(pair[0]), pairs)) - 1
+    with raw.open('rb') as stream:
+        tail = b''
+        base = 0
+        while data := stream.read(chunk_size):
+            block = tail + data
+            limit = max(0, len(block) - overlap)
+            for old, new in pairs:
+                cursor = 0
+                while (at := block.find(old, cursor)) >= 0:
+                    if at >= limit:
+                        break
+                    yield base - len(tail) + at, old, new
+                    cursor = at + len(old)
+            tail = block[limit:]
+            base += len(data)
+        for old, new in pairs:
+            cursor = 0
+            while (at := tail.find(old, cursor)) >= 0:
+                yield base - len(tail) + at, old, new
+                cursor = at + len(old)
+
+
+def bios_extent(raw):
+    with raw.open('rb') as stream:
+        stream.seek(512)
+        header = stream.read(512)
+        if header[:8] != b'EFI PART':
+            raise ValueError('builder disk has no GPT')
+        table, count, size = struct.unpack_from('<QII', header, 72)
+        if count > 4096 or size != 128:
+            raise ValueError('unsupported GPT table')
+        stream.seek(table * 512)
+        found = []
+        for _ in range(count):
+            entry = stream.read(size)
+            if uuid.UUID(bytes_le=entry[:16]) == BIOS_TYPE:
+                first, last = struct.unpack_from('<QQ', entry, 32)
+                if first < 34 or last < first or (last + 1) * 512 > raw.stat().st_size:
+                    raise ValueError('invalid BIOS partition extent')
+                found.append((first * 512, (last + 1 - first) * 512))
+    if len(found) != 1:
+        raise ValueError('disk must have one BIOS boot partition')
+    return found[0]
+
+
+def ext4_owner(part, block):
+    icheck = subprocess.run([str(E2FSPROGS / 'debugfs'), '-R', f'icheck {block}', str(part)],
+                            capture_output=True, text=True, check=True)
+    matches = re.findall(r'^' + str(block) + r'\s+(\d+)\s*$', icheck.stdout, re.M)
+    if len(matches) != 1:
+        raise ValueError(f'UUID byte in unowned ext4 block {block}')
+    inode = int(matches[0])
+    ncheck = subprocess.run([str(E2FSPROGS / 'debugfs'), '-R', f'ncheck {inode}', str(part)],
+                            capture_output=True, text=True, check=True)
+    names = [name.lstrip('/') for name in re.findall(r'^' + str(inode) + r'\s+(/\S+)\s*$',
+                                                      ncheck.stdout, re.M)]
+    if not names:
+        raise ValueError(f'UUID byte in unnamed ext4 inode {inode}')
+    return inode, names
+
+
+def fat_owners(esp, work):
+    # Reuse the bounded FAT reader used by the independent image path scanner.
+    sys.path.insert(0, str(ROOT / 'tests/way-reprobuild'))
+    import check as scanner  # pylint: disable=import-outside-toplevel
+    reader = scanner.VfatReader(esp, scanner.ExpansionBudget(work))
+    owners = {}
+    for first, size, names in reader.files():
+        if not size:
+            continue
+        remaining = size
+        for cluster in reader.chain(first, (size + reader.cluster_size - 1) // reader.cluster_size + 1):
+            base = reader.data_start + (cluster - 2) * reader.cluster_size
+            owners[cluster] = ('/'.join(names), min(reader.cluster_size, remaining))
+            remaining -= min(reader.cluster_size, remaining)
+        if remaining:
+            raise ValueError('truncated EFI file chain')
+    return reader, owners
+
+
+def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
     pairs = [(old.encode('ascii'), new.encode('ascii'))
              for old, new in zip(old_uuids, new_uuids) if old != new]
     if not pairs:
         return
-    # GRUB's uncompressed BIOS core is present both in the BIOS boot partition
-    # and in /boot/grub/i386-pc/core.img. Rewrite both copies, plus EFI loader
-    # payloads, without depending on their ext4 or FAT directory locations.
-    with raw.open('r+b') as stream:
-        offset = 0
-        tail = b''
-        while data := stream.read(1024 * 1024):
-            block = tail + data
-            keep = 80 if len(data) == 1024 * 1024 else 0
-            output = block[:-keep] if keep else block
-            for old, new in pairs:
-                output = output.replace(old, new)
-            if output != block[:len(output)]:
-                stream.seek(offset)
-                stream.write(output)
-                stream.seek(offset + len(output) + keep)
-            offset += len(output)
-            tail = block[-keep:] if keep else b''
-        if tail:
-            output = tail
-            for old, new in pairs:
-                output = output.replace(old, new)
-            if output != tail:
-                stream.seek(offset)
-                stream.write(output)
+    bios_start, bios_size = bios_extent(raw)
+    reader, fat = fat_owners(esp, raw.parent)
+    allowed_ext4 = {
+        'root': {'etc/fstab', 'etc/default/grub', 'etc/kernel/cmdline'},
+        'boot': {'grub/grub.cfg', 'grub/grubenv', 'grub/i386-pc/core.img',
+                 'grub/x86_64-efi/core.efi', 'grub/x86_64-efi/grub.efi',
+                 'grub/x86_64-efi/load.cfg'},
+    }
+    allowed_fat = {'efi/ubuntu/grub.cfg', 'efi/ubuntu/grubx64.efi',
+                   'efi/boot/grub.cfg', 'efi/boot/grubx64.efi',
+                   'efi/boot/bootx64.efi', 'efi/linux/way.efi'}
+    owned = {}
+
+    def owner(offset, length):
+        for name in ('root', 'boot'):
+            start, size = layout[name]
+            if start <= offset and offset + length <= start + size:
+                relative = offset - start
+                if relative // 4096 != (relative + length - 1) // 4096:
+                    raise ValueError('UUID crosses an ext4 block boundary')
+                block = relative // 4096
+                if (name, block) not in owned:
+                    owned[name, block] = ext4_owner(parts[name], block)
+                inode, names = owned[name, block]
+                if not any(path in allowed_ext4[name] for path in names):
+                    raise ValueError(f'UUID in undeclared {name} inode {inode}: {names}')
+                return f'{name}:inode={inode}:{names[0]}', name, relative
+        start, size = layout['esp']
+        if start <= offset and offset + length <= start + size:
+            relative = offset - start
+            cluster = (relative - reader.data_start) // reader.cluster_size + 2
+            if relative < reader.data_start or cluster not in fat:
+                raise ValueError('UUID in FAT metadata or unowned cluster')
+            path, used = fat[cluster]
+            within = (relative - reader.data_start) % reader.cluster_size
+            if within + length > used or path.casefold() not in allowed_fat:
+                raise ValueError(f'UUID in undeclared EFI file: {path}')
+            return f'esp:{path}', 'esp', relative
+        if bios_start <= offset and offset + length <= bios_start + bios_size:
+            return 'bios:core.img', 'bios', offset - bios_start
+        raise ValueError(f'UUID in undeclared disk sector at {offset}')
+
+    edits = []
+    for offset, old, new in uuid_matches(raw, pairs):
+        label, partition, relative = owner(offset, len(old))
+        edits.append((offset, old, new, label, partition, relative))
+        if len(edits) > 10000:
+            raise ValueError('too many UUID references')
+    with raw.open('r+b') as disk:
+        for offset, old, new, label, partition, relative in sorted(edits):
+            disk.seek(offset)
+            if disk.read(len(old)) != old:
+                raise ValueError('overlapping UUID references')
+            disk.seek(offset)
+            disk.write(new)
+            if partition in parts or partition == 'esp':
+                target = parts[partition] if partition in parts else esp
+                with target.open('r+b') as stream:
+                    stream.seek(relative)
+                    if stream.read(len(old)) != old:
+                        raise ValueError('UUID reference differs from partition copy')
+                    stream.seek(relative)
+                    stream.write(new)
+            print(f'way-image: UUID rewrite offset={offset} file={label}')
+
+
+def check_rewritten_filesystems(parts, esp):
+    for name, part in parts.items():
+        checked = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fn', str(part)],
+                                 capture_output=True, text=True)
+        if checked.returncode:
+            raise RuntimeError(f'{name} ext4 failed post-UUID e2fsck: {checked.stderr[:400]}')
+        print(f'way-image: {name} ext4 post-UUID e2fsck PASS')
+    checked = subprocess.run(['fsck.fat', '-n', str(esp)], capture_output=True, text=True)
+    if checked.returncode:
+        raise RuntimeError(f'EFI FAT failed post-UUID fsck: {checked.stdout[:400]} '
+                           f'{checked.stderr[:400]}')
+    print('way-image: EFI FAT post-UUID fsck PASS')
+
+
+def scan_expanded_uuids(qcow2, old_uuids):
+    # The raw-sector gate cannot see references in compressed initrds, modules,
+    # journals or UKI sections. Use the bounded image reader and expanders from
+    # the independently run path-leak scanner on the final converted medium.
+    sys.path.insert(0, str(ROOT / 'tests/way-reprobuild'))
+    import check as scanner  # pylint: disable=import-outside-toplevel
+    qcow2 = private(qcow2)
+    scratch = scanner.scratch_dir()
+    scanner.check_disk_space(scratch)
+    patterns = [(f'old UUID {index} {encoding}', value.encode(encoding), encoding)
+                for index, value in enumerate(old_uuids)
+                for encoding in ('utf-8', 'utf-16le')]
+    failures = []
+    budget = scanner.ExpansionBudget(scratch)
+    count = 0
+    for path, kind, label, work in scanner.compressed_image_files(qcow2, scratch, budget):
+        if kind == 'initrd':
+            scanner.scan_expanded(path, label, patterns, work, failures, budget, archive=True)
+        elif kind == 'kernel':
+            scanner.scan_image_kernel(path, label, patterns, work, failures, budget)
+        elif kind == 'module':
+            scanner.scan_expanded(path, label, patterns, work, failures, budget)
+        elif kind == 'journal':
+            scanner.scan_journal(path, label, patterns, work, failures, budget)
+        else:
+            for found, offset in scanner.hits(scanner.file_chunks(path), patterns).items():
+                failures.append(f'{label}: {found} at file byte {offset}')
+        count += 1
+    if failures:
+        raise RuntimeError('builder filesystem UUID remains in expanded image: '
+                           + '; '.join(failures[:5]))
+    print(f'way-image: expanded old-UUID scan PASS files={count}')
 
 
 def canonicalize_fat(raw, extent, epoch, outer, kernel):
@@ -532,6 +703,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
     layout = partitions(raw)
     parts = {name: output.with_name(output.name + '.' + name)
              for name in ('root', 'boot')}
+    esp = output.with_name(output.name + '.esp')
     complete = False
     try:
         for name, archive in (('root', root_archive), ('boot', boot_archive)):
@@ -558,15 +730,17 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         old_uuids = (source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
         new_uuids = (identity(outer, kernel, 'root-uuid'),
                      identity(outer, kernel, 'boot-uuid'))
-        patch_esp_boot_uuid(output, layout['esp'], old_uuids[1],
-                            identity(outer, kernel, 'boot-uuid'))
         canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
-        rewrite_uuid_references(output, old_uuids, new_uuids)
+        sized_file(esp, layout['esp'][1])
+        copy_sparse(output, esp, layout['esp'][0], layout['esp'][1], 0)
+        rewrite_uuid_references(output, layout, parts, esp, old_uuids, new_uuids)
+        check_rewritten_filesystems(parts, esp)
         reject_old_uuids(output, old_uuids, new_uuids)
         complete = True
     finally:
         for part in parts.values():
             part.unlink(missing_ok=True)
+        esp.unlink(missing_ok=True)
         if not complete:
             output.unlink(missing_ok=True)
 
@@ -591,5 +765,7 @@ if __name__ == '__main__':
         reject_old_uuids(private(sys.argv[2]), (sys.argv[3], sys.argv[4]),
                          (identity(sys.argv[5], sys.argv[6], 'root-uuid'),
                           identity(sys.argv[5], sys.argv[6], 'boot-uuid')))
+    elif len(sys.argv) == 5 and sys.argv[1] == 'scan-expanded':
+        scan_expanded_uuids(sys.argv[2], (sys.argv[3], sys.argv[4]))
     else:
         raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')

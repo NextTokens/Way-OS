@@ -65,6 +65,8 @@ outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
 kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
 python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
 rm "$WL/local/build/instance/$name.qcow2"
+set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+old_root_uuid=$1 old_boot_uuid=$2
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
     "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
@@ -73,6 +75,7 @@ rm "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

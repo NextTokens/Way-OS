@@ -105,7 +105,7 @@ def excluded(path, mode, excludes):
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
 
 
-def attributes(image, records, work):
+def attributes(image, records, work, reject_internal=False):
     inodes = sorted({item[0] for item in records.values()})
     result = {}
     internal_count = 0
@@ -130,6 +130,9 @@ def attributes(image, records, work):
                 if match[1].startswith('$LX'):
                     # NTFS3 compatibility attributes can appear when mke2fs
                     # imports a staged tree. They do not belong to the guest.
+                    if reject_internal:
+                        raise RuntimeError(f'rebuilt ext4 has NTFS attribute {match[1]} '
+                                           f'on inode {current}')
                     internal_count += 1
                 else:
                     result[current][match[1]] = (int(match[2]), None)
@@ -332,7 +335,7 @@ def compare(source, rebuilt, label, work, excludes, epoch):
                 raise RuntimeError(f'{label} ext4 mtime differs at {name}: '
                                    f'source={left["mtime"]} rebuilt={right["mtime"]} epoch={epoch}')
         before_x, ignored_before = attributes(source, before, scratch)
-        after_x, ignored_after = attributes(rebuilt, after, scratch)
+        after_x, ignored_after = attributes(rebuilt, after, scratch, reject_internal=True)
         for name in before:
             if before_x[before[name][0]] != after_x[after[name][0]]:
                 raise RuntimeError(f'{label} ext4 xattrs or ACL differ at {name}')

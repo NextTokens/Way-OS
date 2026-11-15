@@ -8,11 +8,14 @@ import shutil
 import struct
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image'))
 from compare_ext4 import compare, load_excludes  # noqa: E402
-from reproducible import restore_fractional_mtimes, sized_file  # noqa: E402
+from reproducible import restore_fractional_mtimes, sized_file, uuid_matches  # noqa: E402
+import disk_peak  # noqa: E402
 
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
 MKE2FS = ROOT / 'local/toolroot/usr/sbin/mke2fs'
@@ -89,13 +92,13 @@ def fixture():
     return base
 
 
-def expect_failure(base, name, change, message):
+def expect_failure(base, name, change, message, label='root', excludes=()):
     changed = WORK / 'changed.img'
     shutil.copyfile(base, changed)
     try:
         change(changed)
         try:
-            compare(base, changed, 'root', WORK, (), EPOCH)
+            compare(base, changed, label, WORK, excludes, EPOCH)
         except RuntimeError as error:
             if message not in str(error):
                 raise AssertionError(f'{name}: wrong rejection: {error}') from error
@@ -115,6 +118,7 @@ def main():
              'metadata differs'),
             ('mode', lambda p: debugfs(p, 'set_inode_field /regular mode 0x81ed'), 'metadata differs'),
             ('owner', lambda p: debugfs(p, 'set_inode_field /regular uid 42'), 'metadata differs'),
+            ('group', lambda p: debugfs(p, 'set_inode_field /regular gid 42'), 'metadata differs'),
             ('size', lambda p: debugfs(p, 'set_inode_field /regular size 11'), 'metadata differs'),
             ('content', lambda p: patch_regular(p, b'HELLO WORLD\n'), 'file content'),
             ('user xattr', lambda p: set_attribute(p, '/regular', 'user.test', b'xyz'), 'xattrs or ACL'),
@@ -153,6 +157,54 @@ def main():
         )
         for name, change, message in cases:
             expect_failure(base, name, change, message)
+        expect_failure(base, 'boot label', lambda p: patch_super(p, 0x78, b'boot-new\0'),
+                       'boot ext4 filesystem label differs', label='boot')
+        expect_failure(base, 'rebuilt NTFS xattr',
+                       lambda p: set_attribute(p, '/regular', '$LXUID', b'1234'),
+                       'rebuilt ext4 has NTFS attribute')
+        expect_failure(base, 'var/log package directory',
+                       lambda p: debugfs(p, 'set_inode_field /var/log/journal mode 0x41c0'),
+                       'metadata differs', excludes=('./var/log/*',))
+        changed = WORK / 'changed.img'
+        shutil.copyfile(base, changed)
+        try:
+            debugfs(changed, f'write {WORK / "payload"} /var/log/journal/runtime.log')
+            compare(base, changed, 'root', WORK, ('./var/log/*',), EPOCH)
+        finally:
+            changed.unlink(missing_ok=True)
+        print('compare_ext4 self-test var/log nested runtime exclusion: PASS')
+        boundary = WORK / 'boundary.raw'
+        sized_file(boundary, 2 * 1024 * 1024)
+        try:
+            old = b'12345678-1234-1234-1234-123456789abc'
+            new = b'abcdefab-1234-1234-1234-123456789abc'
+            with boundary.open('r+b') as stream:
+                stream.seek(1024 * 1024 - 17)
+                stream.write(old)
+            assert list(uuid_matches(boundary, [(old, new)])) == [
+                (1024 * 1024 - 17, old, new)]
+        finally:
+            boundary.unlink(missing_ok=True)
+        print('compare_ext4 self-test split UUID boundary: PASS')
+        usage = [SimpleNamespace(total=100, used=value) for value in (0, 85, 85)]
+        monitor_log = WORK / 'disk-peak-test.log'
+        with (mock.patch.object(disk_peak.shutil, 'disk_usage', side_effect=usage),
+              mock.patch.object(disk_peak.subprocess, 'Popen') as popen,
+              mock.patch.object(disk_peak.os, 'killpg') as killpg,
+              mock.patch.object(sys, 'argv', ['disk_peak.py', str(monitor_log), '--', 'true'])):
+            popen.return_value.pid = 12345
+            popen.return_value.poll.return_value = None
+            popen.return_value.wait.return_value = -15
+            try:
+                disk_peak.main()
+            except SystemExit as error:
+                assert error.code == 1
+            else:
+                raise AssertionError('disk monitor accepted 85%')
+            killpg.assert_called_once_with(12345, disk_peak.signal.SIGTERM)
+            assert popen.call_args.kwargs['start_new_session'] is True
+        assert 'peak_percent=85.0' in monitor_log.read_text()
+        print('compare_ext4 self-test disk 85% stop: PASS')
         fractional = WORK / 'fractional.img'
         shutil.copyfile(base, fractional)
         try:

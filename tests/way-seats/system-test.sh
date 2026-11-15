@@ -15,7 +15,7 @@ chmod 755 /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
 cp /way/payload/systemd/* /run/systemd/system/
 sh /way/payload/agentic/install-guest.sh
-cat >/run/systemd/system/way-auditlog.service <<'UNIT'
+cat >/etc/systemd/system/way-auditlog.service <<'UNIT'
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/true

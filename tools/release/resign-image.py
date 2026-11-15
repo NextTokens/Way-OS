@@ -31,8 +31,13 @@ try:
             subprocess.run(['sbattach', '--remove', unsigned], check=True)
         else:
             raise ValueError('too many pre-existing EFI signatures')
+        manifest = scratch / (role + '.manifest')
+        manifest.unlink(missing_ok=True)
+        Path(str(manifest) + '.sig').unlink(missing_ok=True)
+        subprocess.run(['python3', 'tools/release/release.py', 'manifest-create',
+                        str(keys), str(manifest), str(unsigned)], check=True)
         subprocess.run(['python3', 'tools/release/release.py', 'sign-efi', keys,
-                        role, unsigned, signed], check=True)
+                        role, unsigned, signed, '--manifest', manifest], check=True)
         copy_in(raw, signed, part)
     subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', raw, target], check=True)
     subprocess.run(['qemu-img', 'check', target], check=True)

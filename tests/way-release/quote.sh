@@ -20,6 +20,14 @@ test_payload=$TMPDIR/quote-payload
 mkdir -p "$test_payload"
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$test_payload/"
 cp tests/way-release/quote-test.sh "$test_payload/test.sh"
+cp tests/way-release/permissive-test.sh "$test_payload/"
+cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
+    -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
+    -o "$test_payload/secureboot-replay" \
+    tests/way-auditquote/secureboot-replay.c tests/way-audit/verify/wa_tpm.c \
+    "$WL_AUDITQUOTE_OUT/libauditlog.a" \
+    -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -lcrypto -lz -lzstd -ljitterentropy
 WL_GUEST_PAYLOAD=$test_payload WL_GUEST_MODULES=none sh tools/mk-initramfs.sh way-releasekeys-quote
 tools_root=$WL/local/toolroot
 python3 "$tools_root/usr/lib/systemd/ukify" build \
@@ -30,6 +38,10 @@ python3 "$tools_root/usr/lib/systemd/ukify" build \
     --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-release-test' \
     --output="$TMPDIR/quote.unsigned.efi"
+rm -f "$TMPDIR/quote.manifest" "$TMPDIR/quote.manifest.sig"
+python3 tools/release/release.py manifest-create "$TMPDIR/release" \
+    "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
-    "$TMPDIR/quote.unsigned.efi" "$TMPDIR/quote.signed.efi"
-exec python3 tests/way-release/quote.py
+    "$TMPDIR/quote.unsigned.efi" "$TMPDIR/quote.signed.efi" --manifest "$TMPDIR/quote.manifest"
+python3 tests/way-release/quote.py
+exec python3 tests/way-release/permissive.py

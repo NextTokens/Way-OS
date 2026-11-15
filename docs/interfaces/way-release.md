@@ -48,7 +48,12 @@ test uses `dbx`; it does not claim to have exercised an authenticated SBAT updat
 
 ## Offline signing and enrolment
 
-The signer checks artifact hashes against a release manifest before signing.
+`manifest-create` records SHA-256 hashes of staged artifacts and signs the manifest
+with the test release root. Each signing command requires `--manifest`, verifies its
+root signature and the exact input hash before signing, and refuses changed inputs.
+In production, the build publishes this manifest to the offline release authority
+for approval and signature; the test fixture combines those steps with disposable
+keys. Generated manifest signatures and all private keys stay under unit scratch.
 `sign-efi` uses the kernel or boot role and verifies the resulting PE signature.
 `sign-module` appends a kernel module signature using the module role and checks
 its signer. `sign-model` signs the exact fs-verity formatted digest and verifies
@@ -62,12 +67,17 @@ SHA-256 digest of the 256 raw bytes for SHA-256 PCRs **0, 2, 4, 7, 8, 9, 11,
 release kernel certificate, records hashes of its measured `.osrel`, `.cmdline`,
 `.uname`, `.sbat`, `.linux` and `.initrd` sections, and asks `systemd-measure`
 for the initial PCR 11 prediction. It accepts the 256-byte PCR input only from
-an independently checked known-good boot: check the OVMF policy, loader path,
-signed UKI and replayed firmware event log first. It then writes the enrolment
-and a JSON evidence report. PCRs 0, 2, 4, 7, 8, 9 and 12 cannot be calculated
-from the signed UKI alone because they include firmware, policy, shim, GRUB and
-load-path events. PCR 11 can later gain phase measurements, so the initial
-prediction does not replace the actual PCR read.
+an independently checked known-good boot. `enrol` requires a measured event log,
+replays it against all eight PCR values, checks PCR 4 contains the signed UKI's
+Authenticode hash and shim/GRUB loads, and checks PCR 11's UKI section events
+against the signed section contents. The signed UKI alone does not determine
+PCRs 4, 7, 8, 9 or 12; complete release inputs and their load events do. PCRs
+0 and 2 depend on platform firmware. PCR 11 can gain later phase measurements,
+so the initial `systemd-measure` prediction is reported, while the complete
+event-log replay is compared to the live PCR read. The operator still checks
+firmware policy, the complete loader path, and the provenance of the PCR read
+and event log. The explicit `--test-only-unverified` switch accepts synthetic
+PCRs solely for the host fixture.
 
 `ship-enrolment.py` places that approved file into the ext4 root partition of
 a private qcow2 release image as root-owned mode `0600`, using a temporary
@@ -96,11 +106,14 @@ The build creates a signed image with separate kernel, module and boot test
 certificates. The judge boots that image under Secure Boot, adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit
 bootloader refusal, and boots the same UKI re-signed by a pre-enrolled next
-kernel certificate. The `tests/way-auditquote/secureboot.sh` guest suite checks
-quoted enrolment and a permissive replay's weak verdict on the same kernel.
-The quote test independently replays the firmware event log against eight live
-PCRs, invokes the offline enrolment tool while that guest waits, and requires
-the guest's strict `enrolled-quoted` verdict.
+kernel certificate. The quote test independently replays the firmware event log
+against eight live PCRs, invokes the release enrolment tool while that guest
+waits, and requires the guest's strict `enrolled-quoted` verdict. It also ships
+the approved file into a private image and reads it back. A second two-boot
+QEMU walk uses the release-produced enrolment with a persistent private TPM and
+state disk: the clean source is quoted; a permissive boot forges a fresh valid
+quote but gets `recorded-unquoted` under that same enrolment, and strict
+verification rejects it. Every walk copies OVMF firmware into its run directory.
 
 The VM owner can replace virtual firmware, TPM state and disk, so the test is
 evidence of the protocol, not physical anti-rollback. The root filesystem and

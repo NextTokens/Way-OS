@@ -27,6 +27,7 @@ if (not lines or lines[0] != 'WAYBOOT01' or not 1 <= len(lines[1:]) <= 64 or
         any(not re.fullmatch(r'[0-9a-f]{64}', line) for line in lines[1:])):
     raise SystemExit('invalid approved boot enrolment')
 raw, root = SCRATCH / 'shipping.raw', SCRATCH / 'shipping-root.ext4'
+readback = SCRATCH / 'shipping-readback.enrolment'
 
 
 def command(*args, **kwargs):
@@ -74,6 +75,9 @@ try:
                                    text=True, stderr=subprocess.STDOUT)
     if 'Mode:  0600' not in stat or 'User:     0' not in stat:
         raise ValueError('enrolment ownership or mode is wrong')
+    command('debugfs', '-R', f'dump /etc/way/boot.enrolment {readback}', root)
+    if readback.read_bytes() != ENROLMENT.read_bytes():
+        raise ValueError('enrolment readback does not match approved bytes')
     command('e2fsck', '-fn', root, stdout=subprocess.DEVNULL)
     with raw.open('r+b') as image_dst, root.open('rb') as partition_src2:
         image_dst.seek(offset)
@@ -88,3 +92,4 @@ try:
 finally:
     raw.unlink(missing_ok=True)
     root.unlink(missing_ok=True)
+    readback.unlink(missing_ok=True)

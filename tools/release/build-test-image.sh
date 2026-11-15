@@ -28,13 +28,16 @@ sh image/secureboot/prepare.sh
     python3 tools/release/release.py init "$WL_SECUREBOOT_SCRATCH/release"
 [ -e "$WL_SECUREBOOT_SCRATCH/release/kernel-next.key" ] || \
     python3 tools/release/release.py issue "$WL_SECUREBOOT_SCRATCH/release" kernel-next
-cp "$WL_SECUREBOOT_SCRATCH/release/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
-chmod 600 "$WL_KERNEL_OUT/way-module-signing.pem"
+# Kbuild needs a key path in its output tree. A symlink keeps the key bytes in
+# unit scratch; remove even the symlink after a failed build.
+ln -sfn "$WL_SECUREBOOT_SCRATCH/release/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
+trap 'rm -f "$WL_KERNEL_OUT/way-module-signing.pem"' EXIT HUP INT TERM
 printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$WL_SECUREBOOT_SCRATCH/signing.config"
 export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/secureboot/kernel.config $WL/kernel/configs/way-sak.config $WL_SECUREBOOT_SCRATCH/signing.config"
 df -h .
 [ "$(df -P . | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')" -le 85 ] || exit 1
 sh tools/build-kernel.sh dev
+module_index=0
 while read -r obj; do
     ko=$WL_KERNEL_OUT/${obj%.o}.ko
     python3 - "$ko" <<'PY'
@@ -49,8 +52,12 @@ while data.endswith(marker):
     data = data[:-len(marker)-12-length]
 p.write_bytes(data)
 PY
+    module_index=$((module_index + 1))
+    manifest="$WL_SECUREBOOT_SCRATCH/module-$module_index.manifest"
+    rm -f "$manifest" "$manifest.sig"
+    python3 tools/release/release.py manifest-create "$WL_SECUREBOOT_SCRATCH/release" "$manifest" "$ko"
     python3 tools/release/release.py sign-module "$WL_SECUREBOOT_SCRATCH/release" \
-        "$WL_KERNEL_OUT/scripts/sign-file" "$ko"
+        "$WL_KERNEL_OUT/scripts/sign-file" "$ko" --manifest "$manifest"
 done < "$WL_KERNEL_OUT/modules.order"
 rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
 # The image builder signs the standalone kernel and UKI with this key. Its

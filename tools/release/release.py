@@ -70,8 +70,55 @@ def require_role(keys, role, name=None):
     return keys / (name + '.key'), keys / (name + '.crt')
 
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def make_manifest(args):
+    keys = private(args.keys)
+    manifest = private(args.manifest)
+    if not args.artifacts or manifest.exists() or Path(str(manifest) + '.sig').exists():
+        raise ValueError('manifest needs artifacts and a fresh destination')
+    entries = {}
+    for artifact in args.artifacts:
+        path = Path(artifact).absolute()
+        if not path.is_file() or path.is_symlink() or str(path) in entries:
+            raise ValueError('manifest artifact must be a unique regular file')
+        entries[str(path)] = file_hash(path)
+    manifest.write_text(json.dumps({'format': 'WAYRELEASE01', 'files': entries},
+                                   sort_keys=True) + '\n')
+    run('openssl', 'dgst', '-sha256', '-sign', keys / 'root.key',
+        '-out', str(manifest) + '.sig', manifest)
+
+
+def check_manifest(keys, manifest, artifact):
+    keys = private(keys)
+    manifest = private(manifest)
+    artifact = Path(artifact).absolute()
+    if artifact.is_symlink() or not artifact.is_file():
+        raise ValueError('manifest artifact must be a regular file')
+    with tempfile.TemporaryDirectory(dir=manifest.parent) as directory:
+        public = Path(directory) / 'root.pub'
+        with public.open('wb') as output:
+            run('openssl', 'x509', '-pubkey', '-noout', '-in', keys / 'root.crt',
+                stdout=output)
+        run('openssl', 'dgst', '-sha256', '-verify', public, '-signature',
+            str(manifest) + '.sig', manifest, stdout=subprocess.DEVNULL)
+    record = json.loads(manifest.read_text())
+    if record.get('format') != 'WAYRELEASE01' or not isinstance(record.get('files'), dict):
+        raise ValueError('invalid release manifest')
+    expected = record['files'].get(str(artifact))
+    if expected is None or expected != file_hash(artifact):
+        raise ValueError('release manifest artifact hash mismatch')
+
+
 def sign_efi(args):
     key, cert = require_role(args.keys, args.role, args.name)
+    check_manifest(args.keys, args.manifest, args.input)
     if args.role not in ('kernel', 'boot'):
         raise ValueError('EFI signing needs kernel or boot role')
     run('sbsign', '--key', key, '--cert', cert, '--output', args.output, args.input)
@@ -80,6 +127,7 @@ def sign_efi(args):
 
 def sign_module(args):
     key, cert = require_role(args.keys, 'module')
+    check_manifest(args.keys, args.manifest, args.module)
     run(args.sign_file, 'sha256', key, cert, args.module)
     # modinfo's signer field names the certificate issuer for a CA-issued
     # subkey; its sig_key field carries the leaf certificate's serial.
@@ -107,6 +155,7 @@ def verity_digest(data):
 
 def sign_model(args):
     key, cert = require_role(args.keys, 'model')
+    check_manifest(args.keys, args.manifest, args.model)
     formatted = private(args.work) / 'model-digest.bin'
     formatted.write_bytes(verity_digest(Path(args.model).read_bytes()))
     try:
@@ -169,6 +218,12 @@ def enrol(args):
         raise ValueError('expected 256 raw bytes for PCRs 0,2,4,7,8,9,11,12')
     if raw == bytes(256):
         raise ValueError('empty boot measurements')
+    if args.event_log:
+        from eventlog import replay
+        replay(Path(args.event_log).read_text(errors='replace').replace('\r', ''),
+               raw, args.uki)
+    elif not args.test_only_unverified:
+        raise ValueError('measured event log is required for release enrolment')
     digest = hashlib.sha256(raw).hexdigest()
     Path(args.output).write_text('WAYBOOT01\n' + digest + '\n')
     Path(args.output).chmod(0o600)
@@ -179,8 +234,10 @@ def enrol(args):
                   if name in ('.osrel', '.cmdline', '.uname', '.sbat', '.linux', '.initrd')},
               'predicted_pcr11_enter_initrd': predicted[0],
               'observed_pcr11': raw[PCRS.index(11)*32:(PCRS.index(11)+1)*32].hex(),
-              'offline_unknown': [0, 2, 4, 7, 8, 9, 12],
-              'reason': 'firmware, Secure Boot policy, shim, GRUB and load events depend on the boot path; PCR 11 can gain later phase measurements'}
+              'platform_required': [0, 2],
+              'replayed_from_full_boot_event_log': [4, 7, 8, 9, 11, 12] if args.event_log else [],
+              'test_only_unverified': args.test_only_unverified,
+              'reason': 'The event log is replayed against all eight PCRs and its UKI load and section events are checked against the signed UKI. PCRs 4,7,8,9,11,12 can be derived from complete release inputs and load events; 0 and 2 depend on platform firmware. The operator must still verify firmware policy, the complete loader path, and trusted provenance of the PCR read and event log.'}
     Path(args.report).write_text(json.dumps(report, indent=2) + '\n')
     print('release boot enrolment', digest)
 
@@ -196,7 +253,7 @@ def revoke(args):
     run(args.virt_fw_vars, '-i', args.vars, '--add-dbx-cert', args.owner_guid,
         cert, '-o', out)
     Path(args.sbat).write_text('sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim\n'
-                                f'way,1,Way test release,way,{args.generation},https://example.invalid/way\n')
+                                f'way,{args.generation},Way test release,way,{args.generation},https://example.invalid/way\n')
     print('private dbx revocation and next SBAT generation prepared')
 
 
@@ -205,10 +262,11 @@ def main():
     sub = p.add_subparsers(dest='command', required=True)
     init = sub.add_parser('init'); init.add_argument('out'); init.set_defaults(func=lambda a: new_keys(a.out))
     issue = sub.add_parser('issue'); issue.add_argument('keys'); issue.add_argument('name'); issue.set_defaults(func=lambda a: issue_leaf(private(a.keys), a.name))
-    efi = sub.add_parser('sign-efi'); efi.add_argument('keys'); efi.add_argument('role', choices=('kernel', 'boot')); efi.add_argument('input'); efi.add_argument('output'); efi.add_argument('--name'); efi.set_defaults(func=sign_efi)
-    module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.set_defaults(func=sign_module)
-    model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.set_defaults(func=sign_model)
-    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
+    manifest = sub.add_parser('manifest-create'); manifest.add_argument('keys'); manifest.add_argument('manifest'); manifest.add_argument('artifacts', nargs='+'); manifest.set_defaults(func=make_manifest)
+    efi = sub.add_parser('sign-efi'); efi.add_argument('keys'); efi.add_argument('role', choices=('kernel', 'boot')); efi.add_argument('input'); efi.add_argument('output'); efi.add_argument('--manifest', required=True); efi.add_argument('--name'); efi.set_defaults(func=sign_efi)
+    module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.add_argument('--manifest', required=True); module.set_defaults(func=sign_module)
+    model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
+    boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
     rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
     try:
         args = p.parse_args()

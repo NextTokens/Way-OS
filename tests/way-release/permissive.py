@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check release-produced enrolment against a forged permissive boot in QEMU."""
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+from quote import replay
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
+OUT = Path(os.environ['WL_SECUREBOOT_OUT'])
+KERNEL = Path(os.environ['WL_KERNEL_OUT'])
+sys.path.insert(0, str(ROOT / 'image/secureboot'))
+from disk import copy_in  # noqa: E402
+
+
+def command(*args, **kwargs):
+    subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def measured_log(serial):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        text = serial.read_text(errors='replace').replace('\r', '') if serial.exists() else ''
+        if ('WAY-RELEASE-EVENTLOG-END' in text and
+                re.search(r'WAY-RELEASE-PCRS [0-9a-f]{512}', text)):
+            return text
+        time.sleep(.1)
+    raise RuntimeError('timed out waiting for source boot measurements: ' + str(serial))
+
+
+def main():
+    run = SCRATCH / ('permissive-run-' + secrets.token_hex(4))
+    run.mkdir(mode=0o700)
+    state = run / 'state.img'
+    raw = run / 'disk.raw'
+    disks = {mode: run / (mode + '.qcow2') for mode in ('source', 'middle')}
+    vars_file = run / 'vars.fd'
+    code = run / 'code.fd'
+    shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
+    shutil.copyfile(SCRATCH / 'firmware/code.fd', code)
+    tpm_state = run / 'tpm-state'
+    tpm_state.mkdir()
+    command('mkfs.ext4', '-q', '-F', '-L', 'way-release-replay', state, '64M')
+    medium = OUT / 'way-release.qcow2'
+    uki = {}
+    for mode in disks:
+        unsigned = run / (mode + '.unsigned.efi')
+        signed = run / (mode + '.signed.efi')
+        manifest = run / (mode + '.manifest')
+        cmdline = 'console=ttyS0,115200 panic=-1 way.release-permissive=' + mode
+        if mode == 'middle':
+            cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
+        command('python3', ROOT / 'local/toolroot/usr/lib/systemd/ukify', 'build',
+                '--stub=' + str(ROOT / 'local/toolroot/usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
+                '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),
+                '--initrd=' + str(ROOT / 'local/build/initramfs-way-releasekeys-quote.cpio.gz'),
+                '--cmdline=' + cmdline,
+                '--uname=' + (KERNEL / 'include/config/kernel.release').read_text().strip(),
+                '--os-release=ID=way-release-test', '--output=' + str(unsigned))
+        command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
+                SCRATCH / 'release', manifest, unsigned)
+        command('python3', ROOT / 'tools/release/release.py', 'sign-efi',
+                SCRATCH / 'release', 'kernel', unsigned, signed, '--manifest', manifest)
+        command('qemu-img', 'convert', '-O', 'raw', medium, raw)
+        copy_in(raw, signed, '/EFI/Linux/way.efi')
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, disks[mode])
+        raw.unlink()
+        uki[mode] = signed
+    env = {**os.environ, 'WL_INSTANCE_DISK_BOOT': '1', 'WL_VM_SECONDS': '240'}
+    try:
+        for mode in disks:
+            socket = run / 'tpm.sock'
+            with (run / (mode + '-tpm.log')).open('wb') as tpm_output:
+                tpm = subprocess.Popen([str(SCRATCH / 'tools/swtpm'), 'socket', '--tpm2',
+                                        '--tpmstate', 'dir=' + str(tpm_state), '--ctrl',
+                                        'type=unixio,path=' + str(socket), '--flags', 'not-need-init',
+                                        '--seccomp', 'action=none'], stdout=tpm_output,
+                                       stderr=subprocess.STDOUT)
+                boot = None
+                try:
+                    for _ in range(100):
+                        if socket.exists():
+                            break
+                        if tpm.poll() is not None:
+                            raise RuntimeError('private swtpm stopped')
+                        time.sleep(.05)
+                    else:
+                        raise RuntimeError('private swtpm socket timeout')
+                    serial = run / (mode + '-serial.log')
+                    args = ['sh', str(ROOT / 'tools/instance/boot.sh'),
+                            'way-release-permissive-' + mode, str(disks[mode]), str(serial),
+                            '-machine', 'smm=on', '-global',
+                            'driver=cfi.pflash01,property=secure,value=on',
+                            '-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=' + str(code),
+                            '-drive', 'if=pflash,format=raw,unit=1,file=' + str(vars_file),
+                            '-chardev', 'socket,id=waytpm,path=' + str(socket),
+                            '-tpmdev', 'emulator,id=waytpm,chardev=waytpm',
+                            '-device', 'tpm-tis,tpmdev=waytpm',
+                            '-drive', 'file=' + str(state) + ',if=virtio,format=raw,cache=writeback']
+                    with (run / (mode + '-boot.log')).open('wb') as boot_output:
+                        boot = subprocess.Popen(args, stdin=subprocess.PIPE,
+                                                stdout=boot_output, stderr=subprocess.STDOUT,
+                                                env={**env, 'WL_INSTANCE_CONSOLE': '1'})
+                        if mode == 'source':
+                            text = measured_log(serial)
+                            if boot.poll() is not None:
+                                raise RuntimeError('source guest exited before offline enrolment')
+                            match = re.search(r'WAY-RELEASE-PCRS ([0-9a-f]{512})', text)
+                            assert match is not None
+                            raw_pcr = bytes.fromhex(match[1])
+                            replayed = replay(text, raw_pcr, uki[mode])
+                            (run / 'trusted-pcrs.bin').write_bytes(raw_pcr)
+                            assert replayed == raw_pcr
+                            enrol = run / 'boot.enrolment'
+                            command('python3', ROOT / 'tools/release/release.py', 'enrol',
+                                    SCRATCH / 'release', uki[mode], run / 'trusted-pcrs.bin',
+                                    enrol, run / 'enrolment.json', '--work', run,
+                                    '--event-log', serial)
+                            assert boot.stdin is not None
+                            boot.stdin.write((enrol.read_text().splitlines()[1] + '\n').encode())
+                            boot.stdin.flush()
+                        if boot.wait(timeout=270):
+                            raise RuntimeError(mode + ' QEMU boot failed: ' + str(serial))
+                    text = serial.read_text(errors='replace')
+                    expected = ('WAY-RELEASE PASS release enrolment quotes clean source' if mode == 'source'
+                                else 'WAY-RELEASE PASS release enrolment keeps permissive replay weak')
+                    if 'WAY-TEST exit=0' not in text or expected not in text:
+                        raise RuntimeError(mode + ' verdict failed: ' + str(serial))
+                    print('way-release permissive', mode, 'PASS', serial, flush=True)
+                finally:
+                    if boot is not None and boot.poll() is None:
+                        boot.terminate()
+                        boot.wait(timeout=10)
+                    tpm.terminate()
+                    tpm.wait(timeout=10)
+                    socket.unlink(missing_ok=True)
+    finally:
+        for disk in (*disks.values(), state, raw):
+            disk.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    main()

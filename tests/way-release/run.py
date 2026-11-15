@@ -35,13 +35,18 @@ def main():
     raw = run / 'installed.raw'
     old_disk = run / 'old.qcow2'
     next_disk = run / 'next.qcow2'
-    vars_file = SCRATCH / 'firmware/enrolled.fd'
-    original_vars = run / 'original-vars.fd'
-    shutil.copyfile(vars_file, original_vars)
+    runtime = run / 'firmware-runtime'
+    (runtime / 'firmware').mkdir(parents=True)
+    (runtime / 'tools').mkdir()
+    for name in ('code.fd', 'blank.fd', 'enrolled.fd'):
+        shutil.copyfile(SCRATCH / 'firmware' / name, runtime / 'firmware' / name)
+    shutil.copyfile(SCRATCH / 'tools/swtpm', runtime / 'tools/swtpm')
+    vars_file = runtime / 'firmware/enrolled.fd'
+    os.environ['WL_SECUREBOOT_SCRATCH'] = str(runtime)
     try:
         secure_walk.walk.install(medium, installed)
         password = 'release' + secrets.token_hex(9)
-        boot = secure_walk.Boot(installed, run / 'first')
+        boot = secure_walk.Boot(installed, runtime / 'first')
         try:
             boot.setup(password, 'yes', 'yes')
             boot.login(password)
@@ -59,23 +64,32 @@ def main():
         next_signed = run / 'next.signed.efi'
         shutil.copyfile(old_uki, next_unsigned)
         command('sbattach', '--remove', next_unsigned)
+        next_manifest = run / 'next.manifest'
+        command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
+                next_manifest, next_unsigned)
         command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
-                'kernel', next_unsigned, next_signed, '--name', 'kernel-next')
+                'kernel', next_unsigned, next_signed, '--name', 'kernel-next',
+                '--manifest', next_manifest)
         copy_in(raw, next_signed, '/EFI/Linux/way.efi')
         command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
         revoked = run / 'revoked.fd'
         command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
                 vars_file, revoked, run / 'next.sbat',
                 SCRATCH / 'tools/usr/bin/virt-fw-vars', '--generation', '2')
+        sbat_line = next(line for line in (run / 'next.sbat').read_text().splitlines()
+                         if line.startswith('way,'))
+        assert sbat_line.split(',')[1] == '2', 'SBAT component_generation did not advance'
         shutil.copyfile(revoked, vars_file)
-        boot = secure_walk.Boot(old_disk, run / 'revoked-old')
+        boot = secure_walk.Boot(old_disk, runtime / 'revoked-old')
         try:
             boot.wait(r'(?i)(bad shim(?: lock)? signature|security violation|verification failed|prohibited by secure boot policy)', timeout=90)
+            assert 'BdsDxe: starting' in boot.text(), 'firmware did not start signed shim'
+            assert 'GNU GRUB' in boot.text(), 'signed GRUB did not reach the UKI refusal'
             assert not re.search(r'Linux version|Choose a password|way-instance login:', boot.text())
         finally:
             boot.close()
         print('revoked kernel subkey: old UKI explicitly refused PASS', flush=True)
-        boot = secure_walk.Boot(next_disk, run / 'rotated')
+        boot = secure_walk.Boot(next_disk, runtime / 'rotated')
         try:
             boot.login(password)
             assert '7.3.4-way' in boot.command('uname -r')
@@ -86,7 +100,6 @@ def main():
         (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'old_key_boot': True,
             'revoked_key_refused': True, 'new_key_boot': True}, indent=2) + '\n')
     finally:
-        shutil.copyfile(original_vars, vars_file)
         for disk in (installed, raw, old_disk, next_disk):
             disk.unlink(missing_ok=True)
     print('way-release outside judge: PASS', run, flush=True)

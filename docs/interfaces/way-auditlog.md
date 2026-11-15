@@ -25,7 +25,8 @@ distribution root remain trusted administrators, as in W1.
 The default file is `/var/lib/way-auditlog/audit.wal`, owned by the service user,
 mode 0600, in a 0700 directory. The program rejects a symlink, a non-regular file,
 a hard-linked file, wrong ownership, or wrong permissions. An exclusive `flock`
-prevents two writers. All journal writes use `O_APPEND`; there is no truncate,
+prevents two writers. Collector startup retries that lock for at most 100 ms so
+a verifier's brief shared-lock probe cannot abort a restart. All journal writes use `O_APPEND`; there is no truncate,
 rewrite, rotation, or record removal operation. The systemd unit uses `ProtectSystem=strict` with its state directory writable
 and a private temporary directory. Root can bypass these permissions; detection is described
 below, rather than claiming root cannot edit a disk.
@@ -184,6 +185,12 @@ or quiesce producers and the collector before a final live check; otherwise a
 moving live head can produce an explicit stale/busy result. Do not launch a fresh
 rights-dropping wrapper after stopping collection: that DROP itself adds a record.
 The instance test controller already holds AUDIT_READ and reads without dropping.
+Live verification reloads the journal and samples STATUS/PCR/STATUS for up to five
+seconds while the collector's exclusive lock shows it is running and either the
+kernel head is ahead of the journal or journal anchor coverage remains pending. It also retries
+a moving sample or an in-flight anchor with a differing PCR. A stopped collector
+is judged without waiting. Live weak and strict verdicts report the journal
+sequence, kernel head, pending/anchored counts, and expected and observed PCRs.
 
 The verifier checks frame hashes, kernel hashes and sequence order, boot ids,
 CHAIN_START, first USER links, all available PCR extension targets, anchor indices,

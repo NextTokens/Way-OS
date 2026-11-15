@@ -357,7 +357,7 @@ try:
         if extra is not None:
             extra.close()
         check(bool(request) and extra is None and client.returncode == 1 and
-              f'answer service connection failed (errno={errno.EPIPE})'.encode() in output,
+              f'answer route connection failed (errno={errno.EPIPE})'.encode() in output,
               'closed admitted call is not replayed')
     # Startup rejects complete malformed tables rather than activating a prefix.
     for content in ['unknown=field\n', 'name=x\nname=y\n', (CONFIG/'remote.conf').read_text().replace('256','4294967296'),

@@ -3,7 +3,7 @@
 # Stage artifacts as files; installation and service changes happen only in QEMU.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-work="$root/local/tmp/way-ask/instance-$$"
+work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/instance-$$"
 mkdir -p "$work/payload/bin" "$work/payload/lib"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

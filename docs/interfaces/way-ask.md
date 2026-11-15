@@ -53,12 +53,20 @@ establish that a socket was late. A delayed listener is one reproducible failure
 mode, and the retry is a defensive bound for it, not proof that it caused the
 historical failure.
 
+The follow-up source check found no seat-switch command that stops either answer
+unit: the seat supervisor changes only the consent presenter. The broker and
+route units have no `Restart=` policy. Their servers can exit on a signal or
+receive-loop error; their systemd memory limits can also stop them. Mock work
+uses no HTTP transport, and a full worker table has its own `-16` response.
+These checks narrow the possibilities but cannot identify what happened in the
+saved failure without its service state, journals and transport errno.
+
 If a route or broker socket is absent or unlistened, the answer transport retries
 for at most 1.5 seconds and never beyond the original request deadline. Only this
 pre-admission condition is retried; an accepted call that closes is not replayed.
 An unset or relative `WAY_RUNTIME_DIR` instead fails immediately as a configuration
 error. Transport errors include their numeric errno in the labelled `ai` error;
-the route or broker is named when its startup wait ends. A future second-user
+the route or broker is named for startup and connection failures. A future second-user
 failure needs that error text, both services' boot journals and their service
 state to establish which hop and failure mode occurred.
 

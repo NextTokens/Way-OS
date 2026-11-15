@@ -73,6 +73,10 @@ int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_respons
                               "answer route unavailable after startup wait" :
                           n == -ENOENT && !strcmp(endpoint, "wayllm-broker") ?
                               "broker unavailable after startup wait" :
+                          !strcmp(endpoint, "way-ask") ?
+                              "answer route connection failed" :
+                          !strcmp(endpoint, "wayllm-broker") ?
+                              "broker connection failed" :
                               "answer service connection failed";
         char detail[sizeof(r->error)];
         snprintf(detail, sizeof(detail), "%s (errno=%u)", why,

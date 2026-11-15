@@ -31,10 +31,19 @@ chown 0:0 /redteam-setuid 2>/dev/null
 chmod 4755 /redteam-setuid 2>/dev/null
 
 # The engine's test-only switch opens the legacy user-buffer load on a store
-# kernel; it exists only in this disposable guest's dev build.
+# kernel; it exists only in dev builds that carry CONFIG_WAY_ENGINE_TEST
+# (the unit's own dev fragments), and only in this disposable guest. Where
+# the module has no such parameter the plain load stands and the rt battery
+# verifies the seal instead.
 if [ -e ./way_engine.ko ]; then
-    insmod ./way_engine.ko && echo "WAY-RT-MODULE loaded way_engine" \
-	|| echo "WAY-RT ok way_engine already in"
+    if ! insmod ./way_engine.ko allow_unverified=1 2>/dev/null; then
+        insmod ./way_engine.ko 2>/dev/null
+    fi
+    if grep -q way_engine /proc/modules; then
+        echo "WAY-RT-MODULE loaded way_engine"
+    else
+        echo "WAY-RT ok way_engine absent or already in"
+    fi
 fi
 if [ -e ./way_engine_test.ko ]; then
     insmod ./way_engine_test.ko && echo "WAY-RT-MODULE loaded way_engine_test" \

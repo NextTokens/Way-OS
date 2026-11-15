@@ -6,6 +6,7 @@
 #include "../compat/way_proc.h"
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 void way_ask_error(way_ask_response *r, int status, const char *why)
 {
@@ -38,14 +39,19 @@ int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_respons
 {
     memset(r, 0, sizeof(*r));
     r->version = WAY_ASK_VERSION; r->type = q->type; r->req_id = q->req_id;
+    const char *runtime = getenv("WAY_RUNTIME_DIR");
+    if (!runtime || runtime[0] != '/') {
+        way_ask_error(r, WAYLLM_ERR_BAD_REQUEST, "answer runtime directory must be absolute");
+        return -1;
+    }
     uint64_t now = way_clock_ms();
     if (q->deadline_ms <= now) {
         way_ask_error(r, WAYLLM_ERR_TIMEOUT, "wait nearly over on arrival");
         return -1;
     }
-    /* A newly logged-in desktop can ask before systemd has bound the route or
-     * broker socket. ENOENT also covers a stale socket with no listener. No
-     * request was admitted in either case, so this is the only safe retry. */
+    /* The historical -2 report did not retain its transport errno, so a
+     * missing listener is unconfirmed. ENOENT from connect means no request
+     * was admitted; retry only that case, within the original deadline. */
     uint64_t startup_end = now + 1500;
     if (startup_end > q->deadline_ms) startup_end = q->deadline_ms;
     int n;
@@ -62,13 +68,17 @@ int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_respons
         way_sleep_ms((uint32_t)(left < 50 ? left : 50));
     }
     if (n < 0) {
+        const char *why = n == -ETIMEDOUT ? "time limit reached" :
+                          n == -ENOENT && !strcmp(endpoint, "way-ask") ?
+                              "answer route unavailable after startup wait" :
+                          n == -ENOENT && !strcmp(endpoint, "wayllm-broker") ?
+                              "broker unavailable after startup wait" :
+                              "answer service connection failed";
+        char detail[sizeof(r->error)];
+        snprintf(detail, sizeof(detail), "%s (errno=%u)", why,
+                 (unsigned)(-(int64_t)n));
         way_ask_error(r, n == -ETIMEDOUT ? WAYLLM_ERR_TIMEOUT : WAYLLM_ERR_PROVIDER,
-                      n == -ETIMEDOUT ? "time limit reached" :
-                      n == -ENOENT && !strcmp(endpoint, "way-ask") ?
-                          "answer route unavailable after startup wait" :
-                      n == -ENOENT && !strcmp(endpoint, "wayllm-broker") ?
-                          "provider broker unavailable after startup wait" :
-                          "answer service connection failed");
+                      detail);
         return -1;
     }
     if (!way_ask_response_valid(q, r, n)) {

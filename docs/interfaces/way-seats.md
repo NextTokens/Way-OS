@@ -104,8 +104,10 @@ distinct trusted phrase set through SAK, the added account's forced GDM password
 change, SAK on a pending card,
 one approved second-account restart and a TPM-verified audit chain. The test
 leaves logs and screenshots but removes its installed virtual disk.
-If the second account's Ask answer is absent, the outside walk records both answer
-service statuses, their boot journals and the shared socket directory before failing.
+The outside walk records both answer services' state after the first account's
+session and before the second account asks. If that answer is absent, it keeps a
+screenshot with the transport errno, both services' full boot journals, service
+status and restart counters, kernel OOM entries and the shared socket directory.
 The answer transport's bounded startup wait and host regression are specified in
 [way-ask.md](way-ask.md).
 

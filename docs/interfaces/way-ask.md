@@ -44,13 +44,23 @@ may allow other users to ask questions; neither configuration nor credentials be
 that directory. The instance payload creates a dedicated service user and permits ordinary
 users to connect while keeping endpoint replacement restricted to that service user.
 
-An Ask Bar can open while either shared service is still binding its socket. On an absent
-or unlistened route or broker socket, the answer transport retries for at most 1.5 seconds
-and never beyond the request's original deadline. Only this pre-admission condition is
-retried; a dropped connection after admission is not replayed. If the socket remains
-unavailable, `ai` displays a labelled `status=-2` error identifying the route or broker
-and saying that its startup wait ended. This applies equally to either login account;
-the services and their sockets remain shared, not per-user instances.
+The cause of the reported second-account `status=-2` is **unconfirmed**. The saved
+failure has a screenshot but no answer-service journals or transport errno. Both
+services start at boot, are shared by the accounts, and have no automatic restart;
+the second account asked minutes after boot. The old `status=-2: answer service
+unavailable` covered any non-timeout transport error at either hop, so it cannot
+establish that a socket was late. A delayed listener is one reproducible failure
+mode, and the retry is a defensive bound for it, not proof that it caused the
+historical failure.
+
+If a route or broker socket is absent or unlistened, the answer transport retries
+for at most 1.5 seconds and never beyond the original request deadline. Only this
+pre-admission condition is retried; an accepted call that closes is not replayed.
+An unset or relative `WAY_RUNTIME_DIR` instead fails immediately as a configuration
+error. Transport errors include their numeric errno in the labelled `ai` error;
+the route or broker is named when its startup wait ends. A future second-user
+failure needs that error text, both services' boot journals and their service
+state to establish which hop and failure mode occurred.
 
 Identity comes from `SO_PEERCRED` and `SO_PEERPIDFD`/pidfs through the shim. Requests
 contain no user or process identity fields. The answer route attaches the original
@@ -191,7 +201,9 @@ requests, malformed IPC, forged attachments, terminal controls, PTY wrapping, ca
 configuration rejection and clean process exits. Logs remain under the printed private run
 directory. Services and server are stopped at the end. Sanitizer reports fail the run.
 The host test also starts the route and broker 250 ms after a pending `ai` request, in
-both orders, and checks a bounded labelled error when neither service starts.
+both orders. It checks the broker and route absent labels with errno, a 1.5-second
+bound for a 3-second request, immediate configuration refusal, and no replay after
+an accepted connection closes.
 
 `tests/way-ask/instance.sh` stages the executables and their shared libraries as files and
 uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload

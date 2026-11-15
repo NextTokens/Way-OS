@@ -19,6 +19,13 @@ spec.loader.exec_module(walk)
 from phrase_image import assert_phrase, text_score
 
 
+def nominated_uid(journal):
+    # An old nomination does not prove the account still owns the seat.
+    # Include session-end records so a withdrawn nomination also fails.
+    events = re.findall(r'\[way-session\] session (?:uid=(\d+)\b|ended\b)', journal)
+    return events[-1] if events else None
+
+
 def wait_screen(boot, name, color, seconds=20):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -129,6 +136,9 @@ def main():
         assert uid_a != uid_b
         boot.wait_journal('way-image-session', lambda data: f'session uid={uid_a}' in data,
                           'first account session nomination')
+        boot.command('systemctl show way-ask.service wayllm-broker.service '
+                     '-p ActiveState -p SubState -p Result -p NRestarts -p InvocationID '
+                     '-p ExecMainStatus -p MemoryCurrent', expected=None)
         boot.qmp.click(1240, 15)
         wait_menu(boot, '03-system-menu', (1235, 75))
         boot.qmp.click(1235, 75)
@@ -177,19 +187,32 @@ def main():
         boot.command('test -z "$(systemctl show way-seats-restart@wayuser2.service -p InvocationID --value)"')
         denied_uid = boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; rc=$?; printf "agent_rc=%s\\n" "$rc"; test "$rc" -eq 2')
         assert 'invalid agent uid' in denied_uid and 'agent_rc=2' in denied_uid
-        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,
+        boot.wait_journal('way-image-session', lambda data: nominated_uid(data) == uid_b,
                           'second account remains nominated after denied agent launch')
+        boot.command('systemctl show way-ask.service wayllm-broker.service '
+                     '-p ActiveState -p SubState -p Result -p NRestarts -p InvocationID '
+                     '-p ExecMainStatus -p MemoryCurrent', expected=None)
         boot.qmp.keys('meta_l', 'slash')
-        boot.wait_screen('07-user-b-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
-                         and im.getpixel((640, 600))[0] < 50)
+        boot.wait_screen('07-user-b-ask-open', lambda im: text_score(
+            im, 'Answers only · Super+/ opens · Esc closes',
+            (118, 487, 560, 514), 14, 120) > .9)
         boot.type('hello from second user\n')
         try:
             boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
                 for r, g, b in (im.getpixel((x, y)) for x in range(115, 210)
                                 for y in range(530, 765))) > 50)
         except AssertionError:
+            # The visible error now includes the exact transport errno. Keep
+            # the screenshot beside service state and complete boot journals.
+            boot.shot('07-user-b-ask-error')
             boot.command('systemctl status way-ask.service wayllm-broker.service --no-pager', expected=None)
-            boot.command('journalctl -b -u way-ask.service -u wayllm-broker.service --no-pager', expected=None)
+            boot.command('systemctl show way-ask.service wayllm-broker.service '
+                         '-p ActiveState -p SubState -p Result -p NRestarts -p InvocationID '
+                         '-p ExecMainStatus -p MemoryCurrent', expected=None)
+            boot.command('journalctl -b -u way-ask.service -u wayllm-broker.service '
+                         '--no-pager -o short-monotonic', expected=None)
+            boot.command("journalctl -b -k --no-pager -g 'Out of memory|oom-kill|Killed process'",
+                         expected=None)
             boot.command('ls -l /run/way-ask', expected=None)
             raise
         boot.qmp.keys('esc')
@@ -200,7 +223,7 @@ def main():
         boot.wait_journal('way-image-restart', lambda data: 'reply status=-13' in data,
                           'inactive account restart refusal')
         boot.command('systemctl is-active --quiet way-image-session.service')
-        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,
+        boot.wait_journal('way-image-session', lambda data: nominated_uid(data) == uid_b,
                           'second account remains nominated after inactive restart')
         plane_after = boot.wait_journal('way-w1-plane',
             lambda data: data.count('consent raise refused: rc=-6') >= refusals_before + 1,

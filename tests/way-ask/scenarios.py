@@ -3,6 +3,7 @@
 """External tests: real shim sockets, real processes, private HTTPS with an ephemeral CA."""
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import http.server
 import json
@@ -289,8 +290,8 @@ try:
     result = ai('--provider','mock','touch','should-never-exist')
     check(result.returncode==0 and not (WORK/'should-never-exist').exists(), 'answer route never executes text')
     stopped(ask); stopped(broker)
-    # The desktop can become usable before systemd has bound either shared
-    # answer socket. One request must survive both startup orderings.
+    # A delayed listener is one possible source of the old transport error;
+    # the historical guest did not retain enough evidence to identify it.
     client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '2000', 'late route'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     processes.append(client)
@@ -312,11 +313,52 @@ try:
           'answer waits for broker startup')
     stopped(ask); stopped(broker)
     begin = time.monotonic()
-    result = ai('--timeout-ms', '700', 'absent service')
+    result = ai('--timeout-ms', '3000', 'absent route')
     elapsed = time.monotonic() - begin
     check(result.returncode == 1 and b'[AI ERROR] status=-2:' in result.stdout and
-          b'answer route unavailable after startup wait' in result.stdout and .5 <= elapsed < 1.5,
-          'absent service has bounded labelled error')
+          b'answer route unavailable after startup wait (errno=2)' in result.stdout and
+          1.3 <= elapsed < 2.5, 'absent route has bounded labelled errno')
+    ask = start('way-askd')
+    begin = time.monotonic()
+    result = ai('--timeout-ms', '3000', 'absent broker')
+    elapsed = time.monotonic() - begin
+    check(result.returncode == 1 and b'[AI ERROR] status=-2:' in result.stdout and
+          b'broker unavailable after startup wait (errno=2)' in result.stdout and
+          1.3 <= elapsed < 2.5, 'absent broker has bounded labelled errno')
+    stopped(ask)
+    for runtime in (None, 'relative/answer'):
+        env = os.environ.copy()
+        if runtime is None:
+            env.pop('WAY_RUNTIME_DIR')
+        else:
+            env['WAY_RUNTIME_DIR'] = runtime
+        begin = time.monotonic()
+        result = subprocess.run([str(BIN/'ai'), 'invalid runtime'], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2)
+        elapsed = time.monotonic() - begin
+        check(result.returncode == 1 and b'[AI ERROR] status=-1: answer runtime directory must be absolute' in result.stdout
+              and elapsed < 1, 'invalid answer runtime fails before retry')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind(str(WORK/'way-ask.sock'))
+        listener.listen(2)
+        listener.settimeout(2)
+        client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '3000', 'closed route'],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        processes.append(client)
+        conn, _ = listener.accept()
+        with conn:
+            request = conn.recv(4096)
+        output, _ = client.communicate(timeout=4)
+        listener.settimeout(.3)
+        try:
+            extra, _ = listener.accept()
+        except socket.timeout:
+            extra = None
+        if extra is not None:
+            extra.close()
+        check(bool(request) and extra is None and client.returncode == 1 and
+              f'answer service connection failed (errno={errno.EPIPE})'.encode() in output,
+              'closed admitted call is not replayed')
     # Startup rejects complete malformed tables rather than activating a prefix.
     for content in ['unknown=field\n', 'name=x\nname=y\n', (CONFIG/'remote.conf').read_text().replace('256','4294967296'),
                     (CONFIG/'remote.conf').read_text().replace('remote','mock'),

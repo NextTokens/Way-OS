@@ -129,6 +129,23 @@ a disconnect fails closed. Root-owned installed UI code is the only normal clien
    answer so the requester can claim and redeem its token. One successful REDEEM is
    still required by the existing executor; repeated polls return the saved result.
 
+For each card the presenter starts one long-lived `way-launch ordinary` session
+checker. The launcher drops all Way rights once, then its children perform the
+same active-session, desktop-session, kiosk-invocation and freezer checks every
+100 ms over a private socket pair. The checker also runs immediately before
+SHOWN and each answer. A failed or timed-out check denies the card; the checker
+is stopped before `leave`. Its descendants inherit zero Way rights, so polling
+does not add DROP and ANCHOR records to the audit chain. The presenter itself
+continues to hold only PRESENT, which is required for the nominated answer.
+
+In the guest load walk (`python3 tests/way-auditload/run.py baseline` and
+`current`), the old presenter generated 95 kernel records in a ten-second
+shown-card sample; the new presenter generated zero. The 120-second ticket
+kept its card visible at 105 seconds, then expired. Three subsequent cards
+were denied in sequence, and the collector caught up with no GAP. The test
+extends only its confined requester's 30-second service runtime limit so the
+kernel ticket can reach its own deadline.
+
 The switch uses documented [logind session/device interfaces](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html).
 The guest observer records actual PauseDevice and ResumeDevice signals. The normal
 compositor handles its device-pause handshake; the full desktop slice is additionally

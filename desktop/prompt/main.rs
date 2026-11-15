@@ -2,7 +2,7 @@
 // Session lifecycle and bounded wire handling; no fetched crates.
 use std::{ffi::{c_char, CStr, CString}, fs, io::{self, Read, Write},
     os::{fd::AsRawFd, unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}}},
-    process::Command, thread, time::{Duration, Instant}};
+    process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
 #[repr(C)]
 struct Card { task: u32, corr: u32, tier: u32, remaining: u32, noun: [u8; 33], text: [u8; 225] }
 impl Default for Card {
@@ -32,6 +32,33 @@ fn control(action: &str) -> bool {
     Command::new("/usr/lib/way-w1/way-launch").args(["ordinary", "/usr/bin/timeout", "-k", "1", "12",
         "/usr/lib/way-prompt/session-control", action]).status().is_ok_and(|s| s.success())
 }
+struct SessionChecker { child: Child, stream: UnixStream }
+impl SessionChecker {
+    fn start() -> io::Result<Self> {
+        let (stream, helper) = UnixStream::pair()?;
+        stream.set_read_timeout(Some(Duration::from_secs(14)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+        // The launcher drops to zero Way rights once. Its descendants inherit
+        // that ceiling for every check while the presenter keeps PRESENT only.
+        let child = Command::new("/usr/lib/way-w1/way-launch")
+            .args(["ordinary", "/usr/lib/way-prompt/session-control", "check-loop"])
+            .stdin(Stdio::from(std::os::fd::OwnedFd::from(helper.try_clone()?)))
+            .stdout(Stdio::from(std::os::fd::OwnedFd::from(helper)))
+            .spawn()?;
+        Ok(Self { child, stream })
+    }
+    fn check(&mut self) -> bool {
+        if self.stream.write_all(b"CHECK\n").is_err() { return false; }
+        let mut reply = [0; 3];
+        self.stream.read_exact(&mut reply).is_ok() && reply == *b"OK\n"
+    }
+}
+impl Drop for SessionChecker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 fn answer(yes: bool, noun: &CStr, c: &Card) -> i32 {
     let mut status = [0 as c_char; 160];
     let rc = unsafe { wd_answer(i32::from(yes), noun.as_ptr(), status.as_mut_ptr()) };
@@ -40,7 +67,7 @@ fn answer(yes: bool, noun: &CStr, c: &Card) -> i32 {
         unsafe { CStr::from_ptr(status.as_ptr()) }.to_string_lossy());
     rc
 }
-fn attend(mut s: UnixStream, c: &Card) -> io::Result<()> {
+fn attend(mut s: UnixStream, c: &Card, checker: &mut SessionChecker) -> io::Result<()> {
     s.set_nonblocking(true)?;
     writeln!(s, "CARD {} {} {} {} {} {}", c.task, c.corr, c.tier, c.remaining, hex(&c.noun), hex(&c.text))?;
     let mut input = Vec::new();
@@ -52,7 +79,7 @@ fn attend(mut s: UnixStream, c: &Card) -> io::Result<()> {
         if check.elapsed() >= Duration::from_millis(100) {
             check = Instant::now();
             if unsafe { wd_tick() } != 0 { return Ok(()); }
-            if !control("check") { return Err(io::Error::other("prompt session lost display")); }
+            if !checker.check() { return Err(io::Error::other("prompt session lost display")); }
         }
         if !shown && start.elapsed() > Duration::from_secs(5) {
             return Err(io::Error::other("UI did not paint"));
@@ -74,7 +101,7 @@ fn attend(mut s: UnixStream, c: &Card) -> io::Result<()> {
             let p: Vec<&str> = std::str::from_utf8(&line).map_err(io::Error::other)?.split_whitespace().collect();
             if p.len() < 3 || p[1].parse::<u32>() != Ok(c.task) || p[2].parse::<u32>() != Ok(c.corr) { continue; }
             if p[0] == "SHOWN" && p.len() == 3 && !shown {
-                if !control("check") { return Err(io::Error::other("inactive at SHOWN")); }
+                if !checker.check() { return Err(io::Error::other("inactive at SHOWN")); }
                 unsafe { wd_shown() }; shown = true;
                 println!("shown task={} corr={}", c.task, c.corr);
                 continue;
@@ -84,7 +111,7 @@ fn attend(mut s: UnixStream, c: &Card) -> io::Result<()> {
                 else if yes && p.len() == 4 && shown {
                     let Some(n) = unhex(p[3]) else { continue; }; n
                 } else { continue; };
-            if !control("check") { return Err(io::Error::other("inactive at ANSWER")); }
+            if !checker.check() { return Err(io::Error::other("inactive at ANSWER")); }
             if answer(yes, &noun, c) != 0 {
                 let _ = writeln!(s, "CLOSED {} {}", c.task, c.corr);
                 return Ok(());
@@ -102,10 +129,11 @@ fn present(c: &Card) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
     listener.set_nonblocking(true)?;
     if !control("start") { return Err(io::Error::other("prompt session failed to start")); }
+    let mut checker = SessionChecker::start()?;
     let start = Instant::now();
     loop {
         match listener.accept() {
-            Ok((s, _)) if unsafe { wp_auth(s.as_raw_fd()) } != 0 => return attend(s, c),
+            Ok((s, _)) if unsafe { wp_auth(s.as_raw_fd()) } != 0 => return attend(s, c, &mut checker),
             Ok(_) => eprintln!("refused non-prompt peer"),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
             Err(e) => return Err(e),

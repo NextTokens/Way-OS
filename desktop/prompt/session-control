@@ -6,6 +6,20 @@ set -eu
 umask 077
 state=/run/way-prompt
 mkdir -p "$state"
+if [ "${1-}" = check-loop ]; then
+    # way-launch has already dropped this process to zero Way rights. Each
+    # check inherits that ceiling; no new rights drop is audited per poll.
+    while IFS= read -r request; do
+        [ "$request" = CHECK ] || exit 2
+        if /usr/bin/timeout -k 1 12 /usr/lib/way-prompt/session-control check </dev/null >/dev/null 2>&1; then
+            printf 'OK\n'
+        else
+            printf 'NO\n'
+            exit 1
+        fi
+    done
+    exit 0
+fi
 select_indicator() {
     rm -f "$state/indicator"
     # -L keeps dangling links distinct from a missing phrase. GNU stat then

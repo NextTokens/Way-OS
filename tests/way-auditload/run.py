@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run the long-card load walk with virtual display input only."""
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+sys.dont_write_bytecode = True
+root = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("desktop_qmp", root / "tests/way-desktop/drive.py")
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
+variant = sys.argv[1] if len(sys.argv) > 1 else "current"
+if variant not in ("baseline", "current"):
+    raise SystemExit("usage: run.py [baseline|current]")
+scratch = root / "local/tmp/way-auditload"
+scratch.mkdir(parents=True, exist_ok=True)
+env = dict(os.environ, TMPDIR=str(scratch),
+           XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
+           DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus",
+           WL_PROMPT_SCRATCH=str(scratch / "prompt"),
+           WL_PROMPT_OUT=str(root / "local/build/way-auditload-prompt"),
+           WL_AUDITLOG_OUT=str(root / "local/build/way-auditload-auditlog"))
+source = Path(subprocess.check_output(["sh", str(root / "tests/way-prompt/build.sh")],
+                                      env=env, text=True).strip())
+subprocess.run(["make", "-C", str(root / "services/auditlog"),
+                f"OUT={env['WL_AUDITLOG_OUT']}"], env=env, check=True)
+payload = scratch / f"payload-{variant}"
+if payload.exists():
+    shutil.rmtree(payload)
+shutil.copytree(source, payload)
+(payload / "audit-bin").mkdir()
+shutil.copy2(Path(env["WL_AUDITLOG_OUT"]) / "way-auditlog", payload / "audit-bin")
+subprocess.run(["cc", "-static", "-O2", "-Wall", "-Wextra", "-Werror",
+                "-I", str(Path(env["WL_AUDITLOG_OUT"]) / "include"),
+                str(root / "tests/way-auditlog/probe.c"), "-o", str(payload / "audit-bin/probe")], check=True)
+shutil.copy2(root / "services/auditlog/way-auditlog.sysusers", payload)
+shutil.copy2(root / "services/auditlog/way-auditlog.service", payload / "systemd")
+shutil.copy2(root / "tests/way-auditload/test.sh", payload / "test.sh")
+shutil.copy2(root / "tests/way-auditload/check.py", payload / "check.py")
+if variant == "baseline":
+    baseline = scratch / "baseline"
+    baseline.mkdir(exist_ok=True)
+    # The parent of this unit's change has the per-poll launcher and per-frame sync.
+    commit = "120c13d"
+    for source, target in (("desktop/prompt/main.rs", "prompt-main.rs"),
+                           ("services/auditlog/main.rs", "main.rs"),
+                           ("services/auditlog/collect.rs", "collect.rs"),
+                           ("services/auditlog/journal.rs", "journal.rs"),
+                           ("services/auditlog/verify.rs", "verify.rs")):
+        with (baseline / target).open("wb") as output:
+            subprocess.run(["git", "show", f"{commit}:{source}"], cwd=root, stdout=output, check=True)
+    subprocess.run(["rustc", "--edition=2024", "-D", "warnings", "-C", "opt-level=2",
+                    "-C", "target-feature=+crt-static", "-L", env["WL_PROMPT_OUT"],
+                    "-l", "static=prompt", str(baseline / "prompt-main.rs"),
+                    "-o", str(baseline / "way-prompt")], env=env, check=True)
+    library = Path(env["WL_AUDITLOG_OUT"])
+    subprocess.run(["rustc", "--edition=2021", "-D", "warnings", "-O",
+                    "-C", "target-feature=+crt-static", "-L", f"native={library}",
+                    "-l", "static=auditlog", "-L", f"native={root / 'local/toolroot/usr/lib/x86_64-linux-gnu'}",
+                    "-l", "static=crypto", "-l", "static=z", "-l", "static=zstd",
+                    "-l", "static=jitterentropy", str(baseline / "main.rs"),
+                    "-o", str(baseline / "way-auditlog")], env=env, check=True)
+    shutil.copy2(baseline / "way-prompt", payload / "bin/way-prompt")
+    shutil.copy2(baseline / "way-auditlog", payload / "audit-bin/way-auditlog")
+    (payload / "measurement-only").touch()
+token = uuid.uuid4().hex
+(payload / "run-id").write_text(token + "\n")
+env.update(WL_INSTANCE_BASE="way-prompt", WL_INSTANCE_DISPLAY="1",
+           WL_INSTANCE_RESULTS_SIZE="128M", WL_VM_MEMORY="2048", WL_VM_SECONDS="400")
+process = subprocess.Popen(["sh", str(root / "tools/instance/run-instance.sh"), str(payload)],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+run = qmp = None
+complete = False
+for line in process.stdout:
+    print(line, end="", flush=True)
+    if "WAY-AUDITLOAD PASS " in line:
+        complete = True
+    if f"WAY-AUDITLOAD RUN {token}" in line:
+        for path in (root / "local/tmp/way-instance").glob("run-*/serial.log"):
+            if token in path.read_text(errors="replace"):
+                run = path.parent
+                break
+        assert run is not None
+        qmp = desktop.QMP(run / "qmp.sock")
+    if "WAY-AUDITLOAD STEP " not in line:
+        continue
+    step = line.strip().split()[-1]
+    if step == "long":
+        qmp.shot(run, "long-start")
+        time.sleep(105)
+        qmp.shot(run, "long-105s")
+    elif step.startswith("card-"):
+        qmp.shot(run, step)
+        qmp.keys("ret")
+rc = process.wait()
+if qmp:
+    qmp.file.close()
+    qmp.sock.close()
+if rc or not complete:
+    raise SystemExit(f"audit load walk failed: instance={rc}, complete={complete}, run={run}")
+print(f"audit load {variant}: PASS ({run})")

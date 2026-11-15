@@ -290,10 +290,12 @@ impl Journal {
     pub fn append(&mut self, kind: u32, data: &[u8]) -> Result<()> {
         let b = encode(kind, self.frames, &self.tip, data)?;
         self.file.write_all(&b)?;
-        // A checkpoint/cursor is never advanced ahead of durable kernel records.
-        self.file.sync_data()?;
         self.tip.copy_from_slice(&b[480..]);
         self.frames += 1;
+        Ok(())
+    }
+    pub fn sync(&self) -> Result<()> {
+        self.file.sync_data()?;
         Ok(())
     }
 }
@@ -329,6 +331,66 @@ mod tests {
     use super::*;
     use crate::verify;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn crash_at_batch_boundary_replays_only_surviving_records() {
+        let base = std::env::temp_dir().join(format!("audit-batch-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut records = Vec::new();
+        let mut head = [0; 32];
+        for seq in 1u64..=128 {
+            let mut record = [0; 352];
+            record[0..2].copy_from_slice(&1u16.to_le_bytes());
+            record[2..4].copy_from_slice(&320u16.to_le_bytes());
+            record[4..8].copy_from_slice(&(if seq == 1 { 1u32 } else { 256u32 }).to_le_bytes());
+            record[8..16].copy_from_slice(&seq.to_le_bytes());
+            record[16..32].copy_from_slice(&[9; 16]);
+            if seq == 1 {
+                record[78..80].copy_from_slice(&80u16.to_le_bytes());
+                record[92..96].copy_from_slice(&13u32.to_le_bytes());
+            } else {
+                record[78..80].copy_from_slice(&1u16.to_le_bytes());
+                record[80] = b'x';
+            }
+            head = hash(&head, &record[..320]);
+            record[320..].copy_from_slice(&head);
+            records.push(record);
+        }
+        for torn in [false, true] {
+            let path = base.join(if torn { "torn.wal" } else { "boundary.wal" });
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            for record in &records[..64] { j.append(RECORD, record).unwrap(); }
+            j.sync().unwrap();
+            if torn {
+                j.append(RECORD, &records[64]).unwrap();
+                let partial = encode(RECORD, j.frames, &j.tip, &records[65]).unwrap();
+                j.file.write_all(&partial[..211]).unwrap();
+            }
+            drop(j); // process crash, including a possible partial next batch
+            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+            let forced = j.pending_repair().unwrap().map(|(start, _, _, _)| start);
+            let (mut h, frames, tip, tail) = verify::load_with_repair(&j.file, true, forced).unwrap();
+            assert_eq!(h.last().unwrap().seq, if torn { 65 } else { 64 });
+            j.resume(frames, tip, tail).unwrap();
+            h.tip = j.tip;
+            for record in &records[if torn { 65 } else { 64 }..] {
+                let index = j.frames;
+                let tip = j.next_tip(RECORD, record).unwrap();
+                h.accept(&j.file, Frame { kind: RECORD, data: record.to_vec(), tip, index }).unwrap();
+                j.append(RECORD, record).unwrap();
+            }
+            j.sync().unwrap();
+            let (replayed, _, _, tail) = verify::load(&j.file, false).unwrap();
+            assert!(tail.is_empty());
+            assert_eq!(replayed.last().unwrap().seq, 128);
+            assert_eq!(replayed.last().unwrap().missing, 0);
+            assert_eq!(replayed.recoveries, u64::from(torn));
+            drop(j);
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn collector_retries_a_verifier_lock_and_opens_after_release() {

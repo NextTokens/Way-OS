@@ -94,6 +94,7 @@ fn drain(dev: &File, j: &mut Journal, h: &mut History) -> Result<()> {
                 u64at(&st.0, 88)
             );
             put(j, h, GAP, &data)?;
+            j.sync()?;
             continue;
         }
         let (first, records) = read(dev, next)?;
@@ -106,6 +107,8 @@ fn drain(dev: &File, j: &mut Journal, h: &mut History) -> Result<()> {
         for r in records {
             put(j, h, RECORD, &r)?;
         }
+        // The next checkpoint can only follow a durable drained batch.
+        j.sync()?;
     }
     Ok(())
 }
@@ -282,6 +285,9 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
         }
         put(j, h, CHECKPOINT, &data)?;
     }
+    // A quote may leave an orphan PCRS after a crash. Complete frames from
+    // either side of this sync are replayed and validated on restart.
+    j.sync()?;
     Ok(true)
 }
 pub fn run(path: &str) -> Result<()> {

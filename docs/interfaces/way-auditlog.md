@@ -65,7 +65,10 @@ first USER has left the ring records a collector gap and a partial boot; their
 contents cannot be reconstructed by a reader.
 
 The daemon reads up to 64 kernel entries at a time and polls every 10 ms when
-caught up. Every frame is followed by `fdatasync`. On restart it verifies the
+caught up. It validates and appends each frame, then calls `fdatasync` once
+for that drained batch; a collector GAP is synced before it continues. A
+checkpoint follows only durable drained records. Its CHECKPOINT, optional KEY,
+PCRS and QUOTE frames are synced together after validation. On restart it verifies the
 journal and resumes at the last stored kernel sequence plus one, in the same
 boot. There is no separate cursor that could get ahead of the file. Complete
 frames surviving a process crash are accepted once; records from an unfinished
@@ -73,6 +76,21 @@ frame are read again from the kernel. A complete PCRS without a following QUOTE
 leaves its checkpoint unquoted. The collector validates a frame against its
 in-memory verifier before appending it, so its own rejected transitions are
 never made durable.
+
+After a crash within a batch, complete surviving frames are replayed once.
+An incomplete last frame follows the repair intent path below. A crash at a
+64-record batch boundary is covered with both an exact boundary and a
+surviving complete frame plus torn successor.
+
+The guest load walk (`python3 tests/way-auditload/run.py baseline` and
+`current`) sampled a shown card for ten seconds. The old per-frame sync
+collector appended 105 frames; the batched collector appended 10 checkpoint
+frames while the new presenter produced no poll records. In the current run,
+a 2,048-event bulk producer grew the WAL by 2,083 frames in 3.048 seconds
+(683 frames/s over producer and catch-up). After a 120-second ticket and three
+consecutive cards, its journal reached kernel sequence 2,156 with zero GAPs.
+This fixture has no TPM: structural verification reported `intact=yes`,
+`gaps=0`, `anchored=none` and exit 2 as expected.
 
 An incomplete final frame is preserved: a synced, private `.repair` intent records
 its starting frame, predecessor digest, byte count and byte digest before any

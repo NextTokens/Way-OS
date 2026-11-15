@@ -66,12 +66,12 @@ n=0; until grep -q 'session uid=2001' /run/way-w1/prompt.log; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A session nomination'; sleep .1
 done
 cards=$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)
-runuser -u waytestb -- "$ag" user-event 2002 service.failed way-w1-harmless || fail 'B own event'
+runuser -u waytestb -- /usr/lib/way-agentic/user-failed way-w1-harmless || fail 'B own failure helper'
 n=0; until journalctl -b -u way-user-loop@waytestb.service -o cat --no-pager | grep -q 'step 1 refused'; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'B worker refusal'; sleep .1
 done
 [ "$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)" = "$cards" ] || fail 'B raised A card'
-runuser -u waytesta -- "$ag" user-event 2001 service.failed way-w1-harmless || fail 'A own event'
+runuser -u waytesta -- /usr/lib/way-agentic/user-failed way-w1-harmless || fail 'A own failure helper'
 n=0; until [ "$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)" -gt "$cards" ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A card'; sleep .1
 done

@@ -34,8 +34,9 @@
     "ask_broker": "53/53 in both builds"
   },
   "image": {
-    "sha256": "bee5ccc6b948b69d02c46e937991b6079d13fa7dd83f12caea212d37cd605998",
-    "existing_walk": "PASS, 123.3 seconds",
+    "sha256": "996ccb90a1d334b93cffa8b5cae4089bedf90002a4f19fb805d05647a265992a",
+    "build": "guest stage PASS; direct root and boot comparison PASS after transient normalizer EINVAL; qcow2 check PASS",
+    "existing_walk": "PASS, 106.6 seconds on retry",
     "ask_bar_action": "PASS, isolated card, exactly one restart, TPM VERIFIED",
     "two_user_walk": "PASS"
   },

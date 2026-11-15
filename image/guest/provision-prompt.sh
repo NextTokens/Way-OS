@@ -52,7 +52,7 @@ usermod -a -G way-requesters way-auditlog
 # Preferences desktop action. The installed desktop shortcut must open a shell.
 mkdir -p /etc/dconf/db/local.d
 cat > /etc/dconf/db/local.d/01-way-terminal <<'DCONF'
-[org/gnome/desktop/default-applications/terminal]
+[org/gnome/desktop/applications/terminal]
 exec='gnome-terminal'
 exec-arg=''
 DCONF

@@ -9,7 +9,15 @@
 # gain capabilities; the agent-forbidden operations must still be refused.
 cd /way || exit 1
 mkdir -p /tmp
-cp /way/rt /redteam-setuid 2>/dev/null
+# The setuid-root helper is the first battery's own program (it re-execs
+# itself as "capagent"/"sleeper" with every capability; the Way module must
+# still refuse the agent-forbidden operations). Fall back to the rt battery
+# if only that one is packed.
+if [ -x ./redteam ]; then
+    cp /way/redteam /redteam-setuid
+elif [ -x ./rt ]; then
+    cp /way/rt /redteam-setuid
+fi
 chown root:root /redteam-setuid 2>/dev/null
 chmod 4755 /redteam-setuid 2>/dev/null
 # The init script loads modules alphabetically, so way-decide.ko can come

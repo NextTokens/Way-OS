@@ -3,20 +3,26 @@
 # battery is run by run.sh; this one shares its kernel build but not its
 # initramfs or scratch, so the two can be run and judged separately.
 #
-# Usage: sh tests/way-redteam/run-rt.sh [normal|debug]
+# Usage: sh tests/way-redteam/run-rt.sh [normal|debug|engine]
 #   normal  the unit's kernel build (default local/build/kernel-way-redteam,
-#           built with the fragments run.sh names)
+#           built with the fragments run.sh names: store built in, engine and
+#           decide as modules)
 #   debug   the debug build (local/build/kernel-way-redteam-debug, built with
 #           kernel/configs/way-debug.config added)
+#   engine  a build without the store (local/build/kernel-way-redteam-engine,
+#           way-lsm + way-consent + way-decide.config), where the engine's
+#           legacy user-buffer load is open: the hostile-model sweep needs it,
+#           because a store kernel seals raw loads by design
 # Takes WL_KERNEL_SRC and WL_KERNEL_OUT from the environment.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE="${1:-normal}"
 case "$MODE" in
-normal) NAME=way-redteam-rt;      OUT=kernel-way-redteam ;;
-debug)  NAME=way-redteam-rt-debug; OUT=kernel-way-redteam-debug ;;
-*) echo "run-rt: mode must be normal or debug" >&2; exit 2 ;;
+normal) NAME=way-redteam-rt;        OUT=kernel-way-redteam ;;
+debug)  NAME=way-redteam-rt-debug;  OUT=kernel-way-redteam-debug ;;
+engine) NAME=way-redteam-rt-engine; OUT=kernel-way-redteam-engine ;;
+*) echo "run-rt: mode must be normal, debug or engine" >&2; exit 2 ;;
 esac
 WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/$OUT}"
@@ -31,8 +37,8 @@ if sh "$WL/tests/way-redteam/build.sh" >/dev/null 2>&1; then
 	cp "$WL/local/tmp/way-redteam/payload/"*.sh "$PAYLOAD/" 2>/dev/null || true
 fi
 
-# The engine and decide modules, when this build carries them as modules; the
-# unit's own fragment builds both in, and the store is built in everywhere.
+# The engine and decide modules, when this build carries them as modules;
+# the store kernel builds the store in, the engine kernel leaves it out.
 MODULES=""
 for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko; do
 	[ -f "$WL_KERNEL_OUT/$m" ] && MODULES="$MODULES $m"

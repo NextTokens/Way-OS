@@ -17,6 +17,10 @@
 #ifndef SO_PEERPIDFD
 #define SO_PEERPIDFD 77
 #endif
+#ifndef PIDFD_SELF_THREAD
+#define PIDFD_SELF_THREAD (-10000)
+#define PIDFD_SELF_THREAD_GROUP (-10001)
+#endif
 
 static int open_way(void)
 {
@@ -171,6 +175,10 @@ void t_peer_query_fails_cleanly(void)
 	EXPECT_ERRNO(ioctl(way_fd, WAY_IOC_PEER, &peer), EBADF);
 	peer.pidfd = way_fd;
 	EXPECT_ERRNO(ioctl(way_fd, WAY_IOC_PEER, &peer), EBADF);
+	peer.pidfd = PIDFD_SELF_THREAD;
+	EXPECT_ERRNO(ioctl(way_fd, WAY_IOC_PEER, &peer), EINVAL);
+	peer.pidfd = PIDFD_SELF_THREAD_GROUP;
+	EXPECT_ERRNO(ioctl(way_fd, WAY_IOC_PEER, &peer), EINVAL);
 
 	/* A process that is gone. */
 	gone = spawn(exit_at_once, NULL);

@@ -13,6 +13,7 @@ void t_each_refusal_is_recorded(void);
 /* t_user.c */
 void t_user_record_carries_the_kernels_view_of_its_writer(void);
 void t_user_record_of_an_agent_names_the_agent(void);
+void t_unprivileged_agent_emits_with_its_way_right(void);
 void t_writing_needs_the_right(void);
 void t_reading_needs_the_right(void);
 void t_malformed_requests_are_refused(void);

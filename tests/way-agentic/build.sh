@@ -3,11 +3,12 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-agentic
+export TMPDIR=${WL_AGENTIC_TEST_SCRATCH:-$WL/local/tmp/way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 payload=$TMPDIR/payload
-out=$WL/local/build/way-agentic
+out=${WL_AGENTIC_TEST_OUT:-$WL/local/build/way-agentic}
+export WL_AGENTIC_SCRATCH=$TMPDIR WL_AGENTIC_OUT=$out/kernel
 mkdir -p "$payload/bin" "$payload/agentic/examples" "$payload/systemd" "$payload/swtpm/lib"
 sh services/agentic/build.sh kernel >&2
 make -s -C services/auditlog OUT="$out/auditlog" KERNEL_SRC="$WL_KERNEL_SRC" >&2

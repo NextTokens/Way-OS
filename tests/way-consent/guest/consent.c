@@ -221,9 +221,9 @@ static void identity_rights(void)
     struct way_consent_redeem r = { .requester_pidfd = -1 };
     struct way_consent_list list;
     /* An agent can request consent but cannot present its own card. */
-    ERR(ioctl(fd, WAY_CONSENT_IOC_READ, &own), EACCES);
-    ERR(show(id), EACCES);
-    ERR(answer(id, WAY_CONSENT_DENY), EACCES);
+    ERR(ioctl(fd, WAY_CONSENT_IOC_READ, &own), ENOENT);
+    ERR(show(id), ENOENT);
+    ERR(answer(id, WAY_CONSENT_DENY), ENOENT);
     OK(ioctl(fd, WAY_CONSENT_IOC_LIST, &list));
     CHECK(list.count == 0);
     pid_t child = fork();

@@ -41,6 +41,7 @@ static const struct {
 	TEST(t_each_refusal_is_recorded, ALL),
 	TEST(t_user_record_carries_the_kernels_view_of_its_writer, ALL),
 	TEST(t_user_record_of_an_agent_names_the_agent, ALL),
+	TEST(t_unprivileged_agent_emits_with_its_way_right, ALL),
 	TEST(t_writing_needs_the_right, ALL),
 	TEST(t_reading_needs_the_right, ALL),
 	TEST(t_malformed_requests_are_refused, ALL),

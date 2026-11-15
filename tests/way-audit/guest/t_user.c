@@ -107,6 +107,39 @@ void t_user_record_of_an_agent_names_the_agent(void)
 	wa_free(&view);
 }
 
+static void unprivileged_agent_writes(void *arg)
+{
+	struct wrote wrote = { .pid = getpid() };
+
+	EXPECT_OK(setresuid(4321, 4321, 4321));
+	EXPECT_OK(way_mint_agent(WAY_RIGHT_AUDIT_WRITE));
+	EXPECT_OK(way_get(&wrote.principal));
+	EXPECT_OK(au_emit("runbook", 7, &wrote.seq));
+	tell(&wrote, sizeof(wrote));
+}
+
+void t_unprivileged_agent_emits_with_its_way_right(void)
+{
+	const struct way_audit_entry *e;
+	struct wa_view view;
+	struct wrote wrote;
+
+	ask_child(unprivileged_agent_writes, NULL, &wrote, sizeof(wrote));
+	EXPECT(wrote.seq != 0);
+	au_load(&view);
+	e = wa_find(&view, wrote.seq);
+	EXPECT(e != NULL);
+	if (e) {
+		EXPECT_EQ(wa_kind(e), WAY_AUDIT_USER);
+		EXPECT_EQ(le32toh(e->rec.uid), 4321);
+		EXPECT_EQ(le32toh(e->rec.euid), 4321);
+		EXPECT_EQ(le32toh(e->rec.subject.acts_for), 4321);
+		EXPECT_EQ(le64toh(e->rec.subject.id), wrote.principal.id);
+		EXPECT_EQ(le32toh(e->rec.subject.flags), WAY_PRINCIPAL_AGENT);
+	}
+	wa_free(&view);
+}
+
 /* ---- rights ------------------------------------------------------------ */
 
 static void writes_without_the_right(void *arg)

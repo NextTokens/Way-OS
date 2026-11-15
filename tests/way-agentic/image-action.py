@@ -4,10 +4,10 @@ import importlib.util, os, pathlib, re, secrets, time
 root=pathlib.Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('image_walk',root/'tests/way-image/walk.py')
 walk=importlib.util.module_from_spec(spec);spec.loader.exec_module(walk)
-run=root/'local/tmp/way-agentic'/('image-action-'+secrets.token_hex(3));run.mkdir()
+run=pathlib.Path(os.environ.get('WL_AGENTIC_TEST_SCRATCH',root/'local/tmp/way-agentic'))/('image-action-'+secrets.token_hex(3));run.mkdir()
 print('way-agentic image action evidence:',run,flush=True)
 disk=run/'installed.qcow2'
-walk.install(root/'local/build/way-agentic/image/way-agentic.qcow2',disk)
+walk.install(pathlib.Path(os.environ.get('WL_AGENTIC_IMAGE_OUT',root/'local/build/way-agentic/image'))/'way-agentic.qcow2',disk)
 b=walk.Boot(disk,run/'guest')
 try:
     password='walk'+secrets.token_hex(8)

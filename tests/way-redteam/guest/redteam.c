@@ -1481,6 +1481,46 @@ static void sc_foreign_presenter(uid_t uid)
 		else
 			say("FAILED", "foreign_presenter_fixture", "foreign child exit %d", rc);
 	}
+	{
+		pid_t foreign = fork();
+
+		if (foreign == 0) {
+			struct way_consent_info info = { .ticket = t };
+			struct way_consent_ref ref = { .ticket = t };
+			struct way_consent_answer answer = {
+				.ticket = t, .answer = WAY_CONSENT_DENY,
+				.presenter_pidfd = -1,
+			};
+			int fd;
+
+			if (become_uid(1899) < 0)
+				_exit(9);
+			fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
+			if (fd < 0)
+				_exit(9);
+			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
+				_exit(1);
+			info.ticket = 0x7fffffff;
+			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
+				_exit(2);
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+				_exit(3);
+			ref.ticket = 0x7fffffff;
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+				_exit(4);
+			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != ENOENT)
+				_exit(5);
+			answer.ticket = 0x7fffffff;
+			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != ENOENT)
+				_exit(6);
+			_exit(0);
+		}
+		rc = child_exit(foreign);
+		if (rc == 0)
+			HELD("foreign_ticket_existence_oracle", "READ, SHOW and ANSWER returned ENOENT for foreign and absent tickets");
+		else
+			say("FAILED", "foreign_ticket_existence_oracle", "errno path %d", rc);
+	}
 	reap(child);
 }
 

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-export TMPDIR=$WL/local/tmp/way-agentic PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=${WL_AGENTIC_TEST_SCRATCH:-$WL/local/tmp/way-agentic} PYTHONDONTWRITEBYTECODE=1
+export WL_AGENTIC_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/build/way-agentic/image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 # Run the existing image acceptance assertions in private scratch. Check
 # that its card walk still waits for the visibly armed button, then exercise
@@ -18,12 +19,12 @@ def replace_one(source, old, new):
     return source.replace(old,new,1)
 s=(r/'tests/way-image/walk.py').read_text()
 s=replace_one(s,'ROOT = Path(__file__).resolve().parents[2]',f'ROOT = Path({str(r)!r})')
-s=replace_one(s,"ROOT / 'local/tmp/way-image'", "ROOT / 'local/tmp/way-agentic'")
+s=replace_one(s,"ROOT / 'local/tmp/way-image'", f"Path({str(w)!r})")
 if s.count("boot.wait_noun_armed('06-armed')") != 1 or \
    s.count('self.noun_visible(im, noun) and') != 1 or \
    s.count('g > r + 20 and g > b + 15') != 1:
     raise SystemExit('image walker no longer waits for visible consent arming')
 (w/'image-walk.py').write_text(s)
 PY
-python3 "$TMPDIR/image-walk.py" "$WL/local/build/way-agentic/image/way-agentic.qcow2"
+python3 "$TMPDIR/image-walk.py" "$WL_AGENTIC_IMAGE_OUT/way-agentic.qcow2"
 python3 "$WL/tests/way-agentic/image-action.py"

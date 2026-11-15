@@ -4,12 +4,12 @@ import os, pathlib, shutil, subprocess as sp, sys, time
 root=pathlib.Path(__file__).resolve().parents[2]
 os.umask(0o077)
 variant=sys.argv[1]
-work=root/'local/tmp/way-agentic'/f'h-{variant}-{os.getpid()}'
+work=pathlib.Path(os.environ.get('WL_AGENTIC_TEST_SCRATCH', root/'local/tmp/way-agentic'))/f'h-{variant}-{os.getpid()}'
 work.mkdir(mode=0o700)
 conf=work/'config'; conf.mkdir(mode=0o700)
 state=work/'state'; state.mkdir(mode=0o700)
 for f in (root/'services/agentic/examples').iterdir(): shutil.copyfile(f,conf/f.name)
-build=root/'local/build/way-agentic'
+build=pathlib.Path(os.environ.get('WL_AGENTIC_TEST_OUT', root/'local/build/way-agentic'))
 agent=build/variant/'bin/way-agentic'; gate=build/'gate'/variant; ask=build/'ask'/variant/'bin'
 env={**os.environ,'WAY_RUNTIME_DIR':str(work),'WAY_ACTION_CLIENT':str(agent),
      'WAY_AGENTIC_STATE_DIR':str(state),

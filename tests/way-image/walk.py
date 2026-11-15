@@ -210,11 +210,14 @@ class Boot:
 
     @staticmethod
     def desktop_visible(image):
-        # The GNOME dock's Files icon proves the user VT has returned. A black
-        # transition frame also differs from the trusted screen's blue pixel.
-        r, g, b = image.getpixel((33, 65))
-        return b > 90 and b > r + 25 and image.getpixel((640, 600))[0] > 60 \
-            and image.getpixel((20, 20)) != (21, 38, 56)
+        # The desktop's Home label and unobscured central wallpaper emblem
+        # distinguish the ready desktop from an open terminal or Ask Bar.
+        if text_score(image, 'Home', (1175, 745, 1250, 770), 14, 160) < .9:
+            return False
+        emblem = image.crop((480, 240, 800, 560))
+        visible = sum(r > 130 and g > 95 and b > 110 and r > g + 20
+                      for r, g, b in emblem.get_flattened_data())
+        return visible > 18000
 
     def wait_desktop(self, name='desktop-ready', timeout=20):
         return self.wait_screen(name, self.desktop_visible, timeout)
@@ -228,9 +231,8 @@ class Boot:
                 return image
             # A GNOME Terminal Preferences window is a different application
             # state and cannot receive the shell command.
-            r, g, b = image.getpixel((270, 218))
-            if b > r + 30 and b > g + 20 \
-                    and image.getpixel((640, 400))[0] < 60:
+            if text_score(image, 'General', (260, 200, 365, 230), 15, 150) > .9 \
+                    and text_score(image, 'Preferences', (570, 110, 680, 140), 16, 130) > .8:
                 raise AssertionError(f'{name} opened Terminal Preferences instead of a shell; '
                                      f'see {self.run}')
             time.sleep(.2)

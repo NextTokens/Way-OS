@@ -56,3 +56,4 @@ cat > /etc/dconf/db/local.d/01-way-terminal <<'DCONF'
 exec='gnome-terminal'
 exec-arg=''
 DCONF
+dconf update

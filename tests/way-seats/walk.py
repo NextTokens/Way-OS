@@ -127,7 +127,8 @@ def main():
         uid_a = re.search(r'^\d+$', boot.command('id -u wayuser'), re.M)[0]
         uid_b = re.search(r'^\d+$', boot.command('id -u wayuser2'), re.M)[0]
         assert uid_a != uid_b
-        assert f'session uid={uid_a}' in boot.command('journalctl -b -u way-image-session --no-pager')
+        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_a}' in data,
+                          'first account session nomination')
         boot.qmp.click(1240, 15)
         wait_menu(boot, '03-system-menu', (1235, 75))
         boot.qmp.click(1235, 75)
@@ -157,7 +158,8 @@ def main():
         boot.wait_desktop('06-user-b-desktop')
         boot.set_phrase(password_b_new, phrase_b)
         boot.shot('06-user-b-desktop')
-        assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
+        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,
+                          'second account session nomination')
         deadline = time.monotonic() + 12
         while True:
             sessions = boot.command('loginctl list-sessions --no-legend')
@@ -175,7 +177,8 @@ def main():
         boot.command('test -z "$(systemctl show way-seats-restart@wayuser2.service -p InvocationID --value)"')
         denied_uid = boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; rc=$?; printf "agent_rc=%s\\n" "$rc"; test "$rc" -eq 2')
         assert 'invalid agent uid' in denied_uid and 'agent_rc=2' in denied_uid
-        assert 'session uid=' + uid_b in boot.command('journalctl -b -u way-image-session --no-pager')
+        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,
+                          'second account remains nominated after denied agent launch')
         boot.qmp.keys('meta_l', 'slash')
         boot.wait_screen('07-user-b-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
                          and im.getpixel((640, 600))[0] < 50)
@@ -191,8 +194,11 @@ def main():
         boot.wait_journal('way-image-restart', lambda data: 'reply status=-13' in data,
                           'inactive account restart refusal')
         boot.command('systemctl is-active --quiet way-image-session.service')
-        assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
-        plane_after = boot.command('journalctl -b -u way-w1-plane --no-pager')
+        boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,
+                          'second account remains nominated after inactive restart')
+        plane_after = boot.wait_journal('way-w1-plane',
+            lambda data: data.count('consent raise refused: rc=-6') >= refusals_before + 1,
+            'fresh inactive-session refusal')
         assert plane_after.count('consent raise refused: rc=-6') == refusals_before + 1, \
             'inactive A request lacked a fresh session-mismatch refusal'
         assert not re.search(rf'asker_uid={uid_a}\b', plane_after)

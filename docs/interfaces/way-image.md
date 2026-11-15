@@ -211,6 +211,14 @@ qualification, a real local language model, VMware or hardware acceptance.
 | D6 | Type `restart` and click the armed graphical consent button; exactly one restart |
 | D7 | Open GNOME's power-off dialog from the desktop terminal and confirm with a pointer click |
 
+The first reported terminal failure appeared in a signed image: the shortcut opened
+GNOME Terminal's Preferences window. Guest diagnostics found the distribution's
+`xdg-terminal-exec` default choosing the `gnome-terminal --preferences` desktop
+action. A later clean standard image reproduced the same failure, so the observed
+split between the earlier passing standard artifact and the signed artifact was
+not caused by Secure Boot. Image provisioning now selects `gnome-terminal` and
+compiles that dconf default when it is written, independently of builder script order.
+
 The test prints `way-image outside judge: PASS` only after the enabled,
 returning and disabled boots all pass. Logs, commands, screenshots and the
 machine-readable verdict are kept under its printed `local/tmp/way-image/walk-*`

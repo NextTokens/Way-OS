@@ -38,15 +38,10 @@ class Boot(walk.Boot):
         self.qmp = walk.desktop.QMP(run / 'qmp.sock')
 
     def setup(self, password, ai, agents):
-        self.phrase = walk.fresh_phrase()
         self.wait('Choose a password for wayuser')
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
-        self.wait('Choose a private prompt phrase')
-        self.send(self.phrase)
-        self.wait('Repeat private phrase:')
-        self.send(self.phrase)
         self.wait(re.escape('Enable local AI features? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))

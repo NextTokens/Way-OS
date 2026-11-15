@@ -1,8 +1,7 @@
 # Two local users on one seat
 
 `way-seats` extends the installed test image's one-seat supervisor. First boot
-can create a second local account, with a separate password and private prompt
-phrase. A guest administrator can later run `way-firstboot --add-user NAME` as
+can create a second local account with a separate initial password. A guest administrator can later run `way-firstboot --add-user NAME` as
 root inside the guest. The image itself keeps root login locked; the first-boot
 path is the tested path. Invalid or occupied names are re-prompted, and a
 failed second-account setup removes the newly created partial account. Names
@@ -31,21 +30,19 @@ There is no atomic handoff with logind: a privileged GDM or logind transition
 after that check remains in the trusted seat-management boundary.
 The kernel consent device, token and one-use redemption rules are unchanged.
 
-The first-boot operator chooses the second account's initial password and
-private phrase and therefore knows both until the account holder changes them.
-This test image has no trusted self-service phrase rotation path; the second
-account must treat its initial phrase as shared with that operator. The
-root-owned `/etc/way-prompt/indicators/UID` files hold separate phrases,
-mode 0640 and group `way-prompt`. The trusted helper selects the active login
-uid's phrase into `/run/way-prompt/indicator` before either kiosk starts; a
-missing phrase prevents a card. A greeter with no local user gets a generic
-trusted no-card screen without disclosing either phrase. The legacy single
-user prompt fixture still uses `/etc/way-prompt/indicator` when no indicator
+The operator chooses an added account's initial password. `chage -d 0` forces
+its holder to change that password at first GDM login. No phrase is chosen by
+the operator: each account holder presses Ctrl+Alt+F10 and enters a phrase on
+the trusted VT 8 screen. The same screen permits rotation only after PAM
+authenticates the holder's current password. The root-owned
+`/etc/way-prompt/indicators/UID` files hold separate phrases, mode 0640 and
+group `way-prompt`; the directory is root-only. The trusted helper selects the
+active login uid's phrase into `/run/way-prompt/indicator`. A missing phrase
+denies cards and displays “No phrase set. Do not approve.” on the attention
+screen. A greeter with no local user stays generic. The legacy single-user
+prompt fixture still uses `/etc/way-prompt/indicator` when no indicator
 directory exists. The prompt account, distribution root, logind, PID 1 and QEMU
 controller remain trusted as described in [way-prompt.md](way-prompt.md).
-The attention helper records the no-user state only when the active seat
-belongs to no eligible local account; a missing phrase for an eligible account
-instead produces the explicit private-phrase error.
 
 ## Agents and automation
 
@@ -100,13 +97,15 @@ second Ask Bar, an inactive first account's denied request, a refused attempt
 to start the second account's unit with no instance created and a successful
 start by its owner, inability to open the consent device or prompt socket from
 the other account's still-running session while a card is pending, each account's
-distinct trusted phrase, SAK on a pending card,
+distinct trusted phrase set through SAK, the added account's forced GDM password
+change, SAK on a pending card,
 one approved second-account restart and a TPM-verified audit chain. The test
 leaves logs and screenshots but removes its installed virtual disk.
 
 `sh tests/way-seats/admin-run.sh` exercises the root-only post-setup add-user
 command in a disposable guest, including an invalid name and a forced failure
-after `useradd` to verify account and phrase cleanup. Its deterministic
+after `useradd` to verify account cleanup, forced password expiry and absence
+of an operator-set phrase. Its deterministic
 session model checks nomination withdrawal on a switch, the secure-attention
 hold, refusal when the greeter wins kiosk startup or the freeze race, a
 same-uid wrong-desktop check refusal, and the distinct

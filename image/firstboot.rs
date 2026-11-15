@@ -47,41 +47,6 @@ fn password(user: &str) -> io::Result<String> {
         println!("Use 12–128 printable characters, without spaces or colons, and repeat them exactly.");
     }
 }
-fn indicator() -> io::Result<String> {
-    command("/usr/bin/stty", &["-echo"])?;
-    let echo = Echo;
-    loop {
-        let first = question("Choose a private prompt phrase (8–40 printable ASCII characters): ")?;
-        println!();
-        let again = question("Repeat private phrase: ")?;
-        println!();
-        if (8..=40).contains(&first.len()) && first == again &&
-            first.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-            drop(echo);
-            return Ok(first);
-        }
-        println!("Use 8–40 printable characters and repeat them exactly.");
-    }
-}
-fn save_indicator(uid: &str, phrase: &str, legacy: bool) -> io::Result<()> {
-    fs::create_dir_all("/etc/way-prompt/indicators")?;
-    let path = format!("/etc/way-prompt/indicators/{uid}");
-    let tmp = format!("{path}.new");
-    let _ = fs::remove_file(&tmp);
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o640).open(&tmp)?;
-    file.write_all(phrase.as_bytes())?;
-    file.sync_all()?;
-    command("/usr/bin/chown", &["root:way-prompt", &tmp])?;
-    fs::rename(&tmp, &path)?;
-    File::open("/etc/way-prompt/indicators")?.sync_all()?;
-    if legacy {
-        // Retain the original owner's file for the existing prompt/SAK walk.
-        fs::copy(&path, "/etc/way-prompt/indicator")?;
-        command("/usr/bin/chown", &["root:way-prompt", "/etc/way-prompt/indicator"])?;
-        command("/usr/bin/chmod", &["640", "/etc/way-prompt/indicator"])?;
-    }
-    Ok(())
-}
 fn set_password(user: &str, secret: &mut String) -> io::Result<()> {
     let mut child = Command::new("/usr/sbin/chpasswd").stdin(Stdio::piped()).spawn()?;
     child.stdin.take().ok_or_else(|| io::Error::other("password pipe"))?
@@ -89,14 +54,6 @@ fn set_password(user: &str, secret: &mut String) -> io::Result<()> {
     secret.clear();
     if !child.wait()?.success() { return Err(io::Error::other("password was not stored")); }
     Ok(())
-}
-fn uid(user: &str) -> io::Result<String> {
-    let output = Command::new("/usr/bin/id").args(["-u", user]).output()?;
-    if !output.status.success() { return Err(io::Error::other("account lookup failed")); }
-    let value = String::from_utf8(output.stdout).map_err(io::Error::other)?;
-    let value = value.trim();
-    if value.parse::<u32>().is_err() { return Err(io::Error::other("invalid account uid")); }
-    Ok(value.to_owned())
 }
 fn valid_user(user: &str) -> bool {
     !user.is_empty() && user.len() <= 32 &&
@@ -114,25 +71,23 @@ fn add_user(user: &str) -> io::Result<()> {
         return Err(io::Error::other("account already exists"));
     }
     let mut secret = password(user)?;
-    let phrase = indicator()?;
     if let Err(error) = command("/usr/sbin/useradd", &["--create-home", "--shell", "/bin/bash", user]) {
-        if uid(user).is_ok() { command("/usr/sbin/userdel", &["--remove", user])?; }
+        if Command::new("/usr/bin/id").arg(user).stdout(Stdio::null())
+            .stderr(Stdio::null()).status()?.success() {
+            command("/usr/sbin/userdel", &["--remove", user])?;
+        }
         return Err(error);
     }
     let created = (|| -> io::Result<()> {
         set_password(user, &mut secret)?;
-        save_indicator(&uid(user)?, &phrase, false)?;
+        command("/usr/bin/chage", &["-d", "0", user])?;
         command("/usr/sbin/usermod", &["-a", "-G", "way-prompt-desktop", user])
     })();
     if let Err(error) = created {
-        if let Ok(value) = uid(user) {
-            let _ = fs::remove_file(format!("/etc/way-prompt/indicators/{value}"));
-            let _ = fs::remove_file(format!("/etc/way-prompt/indicators/{value}.new"));
-        }
         command("/usr/sbin/userdel", &["--remove", user])?;
         return Err(error);
     }
-    println!("Local user {user} is ready for the greeter.");
+    println!("Local user {user} must change the password at first login, then set a private phrase with Ctrl+Alt+F10.");
     Ok(())
 }
 fn run() -> io::Result<()> {
@@ -156,8 +111,6 @@ fn run() -> io::Result<()> {
     println!("This test image answers AI questions with a labelled mock provider.");
     if std::env::args().len() != 1 { return Err(io::Error::other("setup is incomplete")); }
     let mut secret = password("wayuser")?;
-    println!("Memorize a private phrase shown only in the trusted prompt session.");
-    let phrase = indicator()?;
     let ai = yes_no("Enable local AI features? [yes/no]: ")?;
     let agents = yes_no("Enable agent automation? [yes/no]: ")?;
     let second = yes_no("Add a second local user now? [yes/no]: ")?;
@@ -166,7 +119,6 @@ fn run() -> io::Result<()> {
         command("/usr/sbin/useradd", &["--create-home", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", "wayuser"])?;
     }
     set_password("wayuser", &mut secret)?;
-    save_indicator(&uid("wayuser")?, &phrase, true)?;
     if second {
         let name = loop {
             let candidate = question("Second local user name: ")?;

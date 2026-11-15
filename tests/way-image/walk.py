@@ -79,15 +79,10 @@ class Boot:
         self.process.stdin.flush()
 
     def setup(self, password, ai, agents):
-        self.phrase = fresh_phrase()
         self.wait('Choose a password for wayuser')
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
-        self.wait('Choose a private prompt phrase')
-        self.send(self.phrase)
-        self.wait('Repeat private phrase:')
-        self.send(self.phrase)
         self.wait(re.escape('Enable local AI features? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
@@ -171,6 +166,55 @@ class Boot:
             time.sleep(1)
         raise AssertionError('graphical login failed')
 
+    def set_phrase(self, password, phrase):
+        self.qmp.keys('ctrl', 'alt', 'f10')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            image = desktop.Image.open(self.shot('00-no-phrase')).convert('RGB')
+            if image.getpixel((20, 20)) == (21, 38, 56):
+                assert_text(image, 'No phrase set. Do not approve.',
+                            (180, 375, 1100, 430), 30, 180, .8)
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('trusted no-phrase screen did not appear')
+        self.qmp.click(640, 725)
+        time.sleep(.3)
+        self.shot('00-phrase-form')
+        self.type(password)
+        time.sleep(.5)
+        self.qmp.keys('tab')
+        self.type(phrase)
+        time.sleep(.5)
+        self.qmp.keys('tab')
+        self.type(phrase)
+        time.sleep(1)
+        self.qmp.keys('tab')
+        self.qmp.keys('ret')
+        time.sleep(1)
+        self.shot('00-phrase-result')
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if desktop.Image.open(self.shot('00-phrase-return')).convert('RGB').getpixel((20, 20)) != (21, 38, 56):
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError('phrase screen did not restore desktop')
+        self.command('test ! -x /run/way-prompt -a ! -r /etc/way-prompt/indicators/$(id -u)')
+        self.command('journalctl -b -u way-sak.service --no-pager')
+        self.qmp.keys('ctrl', 'alt', 'f10')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            image = desktop.Image.open(self.shot('00-phrase-check')).convert('RGB')
+            if image.getpixel((20, 20)) == (21, 38, 56):
+                from phrase_image import assert_phrase
+                assert_phrase(image, phrase, card=False)
+                break
+            time.sleep(.2)
+        else:
+            raise AssertionError('trusted phrase check did not appear')
+        time.sleep(6)
+
     def poweroff(self):
         self.send('systemctl poweroff')
         rc = self.process.wait(timeout=30)
@@ -251,6 +295,8 @@ def on_walk(boot, password):
         raise AssertionError('secure attention did not return to the greeter')
     print('greeter secure attention and private phrase: PASS', flush=True)
     boot.graphical_login(password)
+    boot.phrase = fresh_phrase()
+    boot.set_phrase(password, boot.phrase)
     # Desktop terminal commands must affect the session and never the serial TTY.
     before = len(boot.text())
     boot.qmp.keys('ctrl', 'alt', 't')

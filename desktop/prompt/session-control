@@ -169,6 +169,7 @@ attention)
         [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
         freeze_uid=$uid
     fi
+    rm -f "$state/no-phrase"
     if [ -n "$return_session" ]; then
         return_uid=$(loginctl show-session "$return_session" -p User --value)
         case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
@@ -177,7 +178,11 @@ attention)
             [ -n "$name" ] &&
             id -nG "$name" | tr ' ' '\n' | grep -qx way-prompt-desktop; then
             local_user=1
-            select_indicator "$return_uid" || stale=1
+            if ! select_indicator "$return_uid"; then
+                printf 'No private phrase set\n' > "$state/no-phrase"
+                chown root:way-prompt "$state/no-phrase"
+                chmod 640 "$state/no-phrase"
+            fi
         else
             rm -f "$state/indicator"
         fi
@@ -186,6 +191,7 @@ attention)
     fi
     rm -f "$state/attention-error"
     rm -f "$state/no-active-user"
+    [ "$local_user" = 1 ] || rm -f "$state/no-phrase"
     if [ "$local_user" = 0 ]; then
         printf 'no active local user\n' > "$state/no-active-user"
         chown root:way-prompt "$state/no-active-user"
@@ -197,6 +203,9 @@ attention)
         chmod 640 "$state/attention-error"
     fi
     attention_cleanup() {
+        if [ "${phrase_started:-0}" = 1 ]; then systemctl stop way-phrase.service || :; fi
+        rm -f "$state/phrase.sock" "$state/phrase-active"
+        rm -f "$state/phrase-target"
         if [ -n "$freeze_uid" ]; then systemctl thaw "user-$freeze_uid.slice" || :; fi
         if [ -n "$return_session" ] &&
             [ "$(loginctl show-session "$return_session" -p Seat --value 2>/dev/null)" = seat0 ]; then
@@ -207,9 +216,21 @@ attention)
         fi
         rm -f "$state/attention-error"
         rm -f "$state/no-active-user"
+        rm -f "$state/no-phrase"
     }
     trap attention_cleanup EXIT
     trap 'exit 1' INT TERM
+    phrase_started=0
+    if [ "$local_user" = 1 ] && [ -x /usr/lib/way-prompt/way-phrase ]; then
+        rm -f "$state/phrase.sock" "$state/phrase-active"
+        printf '%s\n' "$return_uid" > "$state/phrase-target"
+        systemctl start way-phrase.service
+        phrase_started=1
+        n=0
+        until [ -S "$state/phrase.sock" ]; do
+            n=$((n+1)); [ "$n" -lt 20 ] || exit 1; sleep .05
+        done
+    fi
     kiosk_job start way-sak-kiosk.service
     kiosk_invocation way-sak-kiosk.service
     if [ -n "$return_session" ]; then
@@ -223,6 +244,12 @@ attention)
     done
     if [ -n "$freeze_uid" ]; then systemctl freeze "user-$freeze_uid.slice"; fi
     sleep 5
+    if [ -f "$state/phrase-active" ]; then
+        n=0
+        while [ -f "$state/phrase-active" ] && [ "$n" -lt 90 ]; do
+            n=$((n+1)); sleep 1
+        done
+    fi
     ;;
 check)
     read -r session < "$state/session"

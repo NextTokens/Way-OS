@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export WL_PHRASE_SCRATCH=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
+export TMPDIR=$WL_PHRASE_SCRATCH PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$TMPDIR"
+image=${1:-$WL/local/build/way-image/way-test.qcow2}
+python3 tests/way-phrase/change.py "$image"
+WL_SEATS_SCRATCH=$WL_PHRASE_SCRATCH sh tests/way-seats/run.sh "$image"

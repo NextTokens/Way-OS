@@ -4,6 +4,16 @@ The secure-attention gesture and private phrase added after this original
 acceptance run are specified in [way-sak.md](way-sak.md). The historical
 limitations and measurements below describe the earlier prompt build.
 
+On the installed image, the attention kiosk also holds the only phrase editor.
+Its short-lived `/run/way-prompt/phrase.sock` accepts only the dedicated prompt
+uid while the physical attention screen is active; the user's session and
+agents cannot traverse the directory. A separate root `way-phrase.service`
+checks the account password through PAM and atomically replaces that uid's
+root:`way-prompt` 0640 phrase file. It removes the old runtime copy. No phrase
+backup is created. An unset phrase prevents a consent card from starting and
+is announced plainly on the attention screen. The original fixture's static
+phrase behavior below remains a separate test setup.
+
 `desktop/prompt/` moves the consent card off the user's GNOME Shell. The privileged
 nominee still uses the existing W1 plane, kernel tickets and `prompt_rules.[ch]`.
 A dedicated account runs distribution Cage and one GTK/GJS client on VT 8. No kernel

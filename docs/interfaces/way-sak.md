@@ -6,10 +6,12 @@ It consumes F10 while the chord is held and increments a read-only event on
 `/dev/way-sak` (root, 0600). The root `way-sak` listener invokes a fixed
 session-control action. If the consent card is active, that action activates
 its existing VT 8 logind session. Otherwise it starts a dedicated VT 8 kiosk
-that returns to the previously active seat session after five seconds. It
+that normally returns to the previously active seat session after five seconds;
+opening the phrase editor holds the screen until its request completes or the
+kiosk deadline expires. It
 pauses the nominated desktop slice when that desktop is active. A stale card
-session produces a trusted error screen. The same private phrase appears on
-the trusted screens.
+session produces a trusted error screen. Once set, the same private phrase
+appears on the trusted screens.
 
 This placement is deliberate. Linux VT SAK is a terminal process-kill
 facility, not a route to this graphical prompt. An evdev grab cannot stop the
@@ -21,14 +23,19 @@ Guest root, QEMU's controller and a compromised virtio driver remain trusted
 or out of scope. A user with other physical keyboard models needs a reviewed
 receive-path implementation for that driver before this claim applies there.
 
-The first-boot wizard asks the person to choose and repeat a private phrase
-of 8–40 printable ASCII characters before the two existing AI and agent
-consent questions. It
-stores the phrase as `/etc/way-prompt/indicator`, root-owned, group
-`way-prompt`, mode 0640. The desktop user and confined agents cannot read it.
-The kiosk client reads it directly from that file; the presenter does not send
-it through the card protocol. A look-alike in the user's own session lacks the
-phrase unless the person reveals it. The person should use Ctrl+Alt+F10 when
+The installed image starts with no phrase. After login, the holder presses
+Ctrl+Alt+F10 and sets 8–40 printable ASCII characters on the trusted no-card
+screen. The screen requires the current login password both for the first set
+and for every change; the root verifier uses PAM in its own bounded service.
+The desktop and agents cannot traverse the private phrase socket directory.
+The phrase is stored per uid under `/etc/way-prompt/indicators/`, root-owned,
+group `way-prompt`, mode 0640. The root helper copies only the active uid's
+phrase into the kiosk's private runtime directory. Without a phrase, cards
+are denied and the attention screen says “No phrase set. Do not approve.”
+The older standalone SAK fixture still installs a disposable phrase at
+`/etc/way-prompt/indicator` to exercise its original glyph checks. A look-alike
+in the user's own session lacks the phrase unless the person reveals it. The
+person should use Ctrl+Alt+F10 when
 unsure, then compare the phrase and screen. Shoulder observation, a person
 typing the phrase into an ordinary window, compromise of the privileged kiosk
 account, and root compromise can reveal or defeat it. The phrase does not
@@ -121,9 +128,10 @@ uinput-enabled bzImage; set `WL_IMAGE_KERNEL_OUT`, `WL_NO_SAK_KERNEL_OUT` and
 `WL_UINPUT_KERNEL_OUT` to their build directories when their defaults are not
 present. The guard gives the bad kernels a misleading good `.config` and
 requires the copied-kernel check to refuse each. The Secure Boot
-kernel build includes the SAK fragment too. Both first-boot walks enter a disposable test
-phrase while keeping the two original yes/no questions unchanged. The image
-provisions the listener and kiosk before the first desktop login.
+kernel build includes the SAK fragment too. Both first-boot walks keep the two
+original yes/no questions unchanged; a holder sets a phrase after login through
+the trusted attention screen. The image provisions the listener and kiosk before
+the first desktop login.
 
 ## Two-user image binding
 

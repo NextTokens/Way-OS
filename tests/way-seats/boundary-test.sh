@@ -170,7 +170,8 @@ rm -f /etc/way-prompt/indicators/50001
 printf '1\n' > "$work/active"
 sh /way/payload/session-control attention >"$WAY_RESULTS/missing-phrase.log" 2>&1 &
 attention=$!
-wait_for 'test -f /run/way-prompt/attention-error' 'missing phrase marker'
+wait_for 'test -f /run/way-prompt/no-phrase' 'missing phrase marker'
+[ ! -f /run/way-prompt/attention-error ] || fail 'missing phrase called kiosk failure'
 [ ! -f /run/way-prompt/no-active-user ] || fail 'missing phrase called no user'
 wait "$attention" || fail 'missing phrase attention'
 echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, greeter and missing-phrase markers'

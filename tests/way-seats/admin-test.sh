@@ -13,21 +13,18 @@ if "$firstboot" --add-user 'Invalid Name' >"$WAY_RESULTS/invalid.log" 2>&1; then
     echo 'WAY-SEATS FAILED invalid name accepted'; exit 1
 fi
 secret='testpasswordlong'
-phrase='separate private phrase'
-printf '%s\n%s\n%s\n%s\n' "$secret" "$secret" "$phrase" "$phrase" |
+printf '%s\n%s\n' "$secret" "$secret" |
     script -q -e -c "$firstboot --add-user waysecond" /dev/null >"$WAY_RESULTS/admin.log"
 uid=$(id -u waysecond)
-[ -f "/etc/way-prompt/indicators/$uid" ] &&
-    [ "$(cat "/etc/way-prompt/indicators/$uid")" = "$phrase" ] &&
-    [ "$(stat -c '%a %U:%G' "/etc/way-prompt/indicators/$uid")" = '640 root:way-prompt' ] || {
+[ ! -e "/etc/way-prompt/indicators/$uid" ] &&
+    [ "$(getent shadow waysecond | cut -d: -f3)" = 0 ] || {
         echo 'WAY-SEATS FAILED admin add-user state'; exit 1;
     }
 userdel --remove waysecond
-rm "/etc/way-prompt/indicators/$uid"
 mv /usr/sbin/usermod /usr/sbin/usermod.way-seats-backup
 restore() { mv /usr/sbin/usermod.way-seats-backup /usr/sbin/usermod; }
 trap restore EXIT
-if printf '%s\n%s\n%s\n%s\n' "$secret" "$secret" "$phrase" "$phrase" |
+if printf '%s\n%s\n' "$secret" "$secret" |
     script -q -e -c "$firstboot --add-user waypartial" /dev/null >"$WAY_RESULTS/rollback.log" 2>&1; then
     echo 'WAY-SEATS FAILED missing usermod accepted'; exit 1
 fi

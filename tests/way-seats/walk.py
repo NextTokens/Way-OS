@@ -61,6 +61,7 @@ def main():
     walk.install(medium, disk)
     password_a = 'walk' + secrets.token_hex(8)
     password_b = 'walk' + secrets.token_hex(8)
+    password_b_new = 'changed' + secrets.token_hex(8)
     boot = walk.Boot(disk, run / 'users')
     try:
         boot.phrase = walk.fresh_phrase()
@@ -71,10 +72,6 @@ def main():
         boot.send(password_a)
         boot.wait('Repeat password:')
         boot.send(password_a)
-        boot.wait('Choose a private prompt phrase')
-        boot.send(boot.phrase)
-        boot.wait('Repeat private phrase:')
-        boot.send(boot.phrase)
         boot.wait(re.escape('Enable local AI features? [yes/no]:'))
         boot.send('yes')
         boot.wait(re.escape('Enable agent automation? [yes/no]:'))
@@ -90,10 +87,6 @@ def main():
         boot.send(password_b)
         boot.wait('Repeat password:')
         boot.send(password_b)
-        boot.wait('Choose a private prompt phrase')
-        boot.send(phrase_b)
-        boot.wait('Repeat private phrase:')
-        boot.send(phrase_b)
         boot.wait('login:')
         boot.cursor -= len('login:')
         boot.login(password_a)
@@ -113,6 +106,7 @@ def main():
         else:
             raise AssertionError('first graphical account did not log in')
         time.sleep(3)
+        boot.set_phrase(password_a, boot.phrase)
         boot.shot('02-user-a-desktop')
         uid_a = re.search(r'^\d+$', boot.command('id -u wayuser'), re.M)[0]
         uid_b = re.search(r'^\d+$', boot.command('id -u wayuser2'), re.M)[0]
@@ -129,6 +123,18 @@ def main():
         time.sleep(1)
         boot.type(password_b)
         boot.qmp.keys('ret')
+        time.sleep(2)
+        boot.shot('06-password-change')
+        boot.type(password_b)
+        boot.qmp.keys('ret')
+        time.sleep(5)
+        boot.shot('06-new-password')
+        boot.type(password_b_new)
+        boot.qmp.keys('ret')
+        time.sleep(5)
+        boot.shot('06-repeat-password')
+        boot.type(password_b_new)
+        boot.qmp.keys('ret')
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if re.search(r'^\d+$', boot.command('pgrep -u wayuser2 -x gnome-shell', expected=None), re.M):
@@ -137,6 +143,7 @@ def main():
         else:
             raise AssertionError('second graphical account did not log in')
         time.sleep(3)
+        boot.set_phrase(password_b_new, phrase_b)
         boot.shot('06-user-b-desktop')
         assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
         deadline = time.monotonic() + 12
@@ -182,6 +189,11 @@ def main():
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '09-user-b-attention', (21, 38, 56))
         assert_phrase(image, phrase_b, card=False)
+        boot.command(f'test ! -r /etc/way-prompt/indicators/{uid_b} -a ! -x /run/way-prompt')
+        refused_phrase = boot.command(f'cat /etc/way-prompt/indicators/{uid_b}', expected=1)
+        assert 'Permission denied' in refused_phrase
+        refused_socket = boot.command('python3 -c "import socket; s=socket.socket(socket.AF_UNIX); s.connect(\'/run/way-prompt/phrase.sock\')"', expected=1)
+        assert 'PermissionError' in refused_socket
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if walk.desktop.Image.open(boot.shot('10-user-b-return')).convert('RGB').getpixel((10, 10)) != (21, 38, 56):

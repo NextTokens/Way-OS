@@ -38,13 +38,15 @@ uses MOK, retire the old certificate or hash from MOK and verify the removal on
 that machine's owner-controlled maintenance path. A `dbx` certificate entry blocks
 that signer at firmware/shim level; an image hash entry is narrower.
 
-The UKI carries an `.sbat` section and release builds should include a project
-component generation (for example `way,1,...`). A response to a loader or UKI
+The UKI carries an `.sbat` section with a project component generation
+(`way,1,...` in the initial test image). `sbat-set` updates the unsigned UKI
+section before manifest creation and signing. A response to a loader or UKI
 vulnerability increments the generation, publishes an SBAT revocation level to
 the applicable shim through its authenticated update channel, and ships a
 new-generation UKI signed by a nonrevoked key. `release.py revoke` writes a next
 generation SBAT template and a private OVMF `dbx` copy. The automated refusal
-test uses `dbx`; it does not claim to have exercised an authenticated SBAT update.
+test uses `dbx` and checks the replacement UKI contains generation 2; it does
+not claim to have exercised an authenticated SBAT update.
 
 ## Offline signing and enrolment
 

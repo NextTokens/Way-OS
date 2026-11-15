@@ -31,6 +31,9 @@ try:
             subprocess.run(['sbattach', '--remove', unsigned], check=True)
         else:
             raise ValueError('too many pre-existing EFI signatures')
+        if role == 'kernel':
+            subprocess.run(['python3', 'tools/release/release.py', 'sbat-set',
+                            unsigned, unsigned, '--generation', '1'], check=True)
         manifest = scratch / (role + '.manifest')
         manifest.unlink(missing_ok=True)
         Path(str(manifest) + '.sig').unlink(missing_ok=True)

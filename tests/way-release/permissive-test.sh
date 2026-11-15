@@ -3,6 +3,8 @@
 # Guest-only release enrolment replay test, on a private QEMU TPM and disk.
 set -eu
 cd /way
+mkdir -p /way/payload
+ln -s ../test.sh /way/payload/test.sh
 fail() { echo "WAY-RELEASE FAILED permissive: $*"; exit 1; }
 [ -d /sys/firmware/efi ] || fail 'UEFI missing'
 mkdir -p /sys/firmware/efi/efivars
@@ -14,7 +16,9 @@ mode=$(sed -n 's/.*way.release-permissive=\([^ ]*\).*/\1/p' /proc/cmdline)
 [ -b /dev/vdb ] || fail 'state disk'
 mkdir -p /tmp/release-state
 mount -t ext4 /dev/vdb /tmp/release-state || fail 'state mount'
-log=/tmp/release-state/audit.wal
+mkdir -p /tmp/release-state/journal
+chmod 700 /tmp/release-state/journal
+log=/tmp/release-state/journal/audit.wal
 enrol=/tmp/release-state/boot.enrolment
 pinfile=/tmp/release-state/ak-pin
 if [ "$mode" = middle ]; then

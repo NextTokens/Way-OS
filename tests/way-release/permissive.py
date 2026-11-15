@@ -64,6 +64,8 @@ def main():
                 '--cmdline=' + cmdline,
                 '--uname=' + (KERNEL / 'include/config/kernel.release').read_text().strip(),
                 '--os-release=ID=way-release-test', '--output=' + str(unsigned))
+        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
+                unsigned, unsigned, '--generation', '1')
         command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
                 SCRATCH / 'release', manifest, unsigned)
         command('python3', ROOT / 'tools/release/release.py', 'sign-efi',

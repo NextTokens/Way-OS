@@ -38,6 +38,8 @@ python3 "$tools_root/usr/lib/systemd/ukify" build \
     --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-release-test' \
     --output="$TMPDIR/quote.unsigned.efi"
+python3 tools/release/release.py sbat-set "$TMPDIR/quote.unsigned.efi" \
+    "$TMPDIR/quote.unsigned.efi" --generation 1
 rm -f "$TMPDIR/quote.manifest" "$TMPDIR/quote.manifest.sig"
 python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"

@@ -35,12 +35,13 @@ def main():
     raw = run / 'installed.raw'
     old_disk = run / 'old.qcow2'
     next_disk = run / 'next.qcow2'
-    runtime = run / 'firmware-runtime'
+    # swtpm's AF_UNIX path limit requires a short per-run firmware directory.
+    runtime = SCRATCH / ('fw-' + secrets.token_hex(3))
     (runtime / 'firmware').mkdir(parents=True)
     (runtime / 'tools').mkdir()
     for name in ('code.fd', 'blank.fd', 'enrolled.fd'):
         shutil.copyfile(SCRATCH / 'firmware' / name, runtime / 'firmware' / name)
-    shutil.copyfile(SCRATCH / 'tools/swtpm', runtime / 'tools/swtpm')
+    shutil.copy2(SCRATCH / 'tools/swtpm', runtime / 'tools/swtpm')
     vars_file = runtime / 'firmware/enrolled.fd'
     os.environ['WL_SECUREBOOT_SCRATCH'] = str(runtime)
     try:
@@ -64,6 +65,10 @@ def main():
         next_signed = run / 'next.signed.efi'
         shutil.copyfile(old_uki, next_unsigned)
         command('sbattach', '--remove', next_unsigned)
+        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
+                next_unsigned, next_unsigned, '--generation', '2')
+        assert b'way,2,Way test release,way,2,' in next_unsigned.read_bytes(), \
+            'rotated UKI did not carry the new SBAT component generation'
         next_manifest = run / 'next.manifest'
         command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
                 next_manifest, next_unsigned)

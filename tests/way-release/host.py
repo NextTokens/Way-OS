@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 work = ROOT / 'local/tmp/way-releasekeys' / ('host-' + secrets.token_hex(4))
@@ -76,6 +77,10 @@ source_uki = Path(os.environ.get('WL_SECUREBOOT_SCRATCH',
 if source_uki.exists():
     unsigned = work / 'unsigned.efi'
     shutil.copyfile(source_uki, unsigned)
+    command('python3', tool, 'sbat-set', unsigned, unsigned, '--generation', '1')
+    sys.path.insert(0, str(ROOT / 'tools/release'))
+    from release import sections
+    assert b'way,1,Way test release,way,1,' in sections(unsigned)['.sbat']
     manifest = work / 'uki.manifest'
     command('python3', tool, 'manifest-create', keys, manifest, unsigned)
     signed = work / 'kernel.efi'
@@ -116,6 +121,9 @@ if source_uki.exists():
         way_line = next(line for line in sbat.read_text().splitlines()
                         if line.startswith('way,'))
         assert way_line.split(',')[1] == '2'
+        rotated = work / 'rotated.efi'
+        command('python3', tool, 'sbat-set', unsigned, rotated, '--generation', '2')
+        assert b'way,2,Way test release,way,2,' in sections(rotated)['.sbat']
 else:
     raise AssertionError('signed test UKI is required; build the release image first')
 

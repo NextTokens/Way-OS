@@ -193,6 +193,42 @@ def sections(path):
     return result
 
 
+def set_sbat(args):
+    """Put the release component generation in an unsigned UKI's SBAT section."""
+    source = Path(args.input)
+    data = bytearray(source.read_bytes())
+    if data[:2] != b'MZ':
+        raise ValueError('not a PE image')
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    if data[pe:pe+4] != b'PE\0\0':
+        raise ValueError('not a PE image')
+    count, optional = struct.unpack_from('<H', data, pe+6)[0], struct.unpack_from('<H', data, pe+20)[0]
+    if args.generation < 1:
+        raise ValueError('SBAT generation must be positive')
+    for i in range(count):
+        header = pe + 24 + optional + 40*i
+        if data[header:header+8].rstrip(b'\0') != b'.sbat':
+            continue
+        size, _, capacity, start = struct.unpack_from('<IIII', data, header+8)
+        if size > capacity or start + capacity > len(data):
+            raise ValueError('invalid SBAT section')
+        old = bytes(data[start:start+size])
+        lines = [line for line in old.splitlines(keepends=True) if not line.startswith(b'way,')]
+        if not lines or not lines[0].startswith(b'sbat,'):
+            raise ValueError('invalid SBAT header')
+        line = f'way,{args.generation},Way test release,way,{args.generation},https://example.invalid/way\n'.encode()
+        new = b''.join(lines) + line
+        if len(new) > capacity:
+            raise ValueError('SBAT section has no room for release component')
+        data[start:start+capacity] = new.ljust(capacity, b'\0')
+        struct.pack_into('<I', data, header+8, len(new))
+        Path(args.output).write_bytes(data)
+        if line not in sections(args.output)['.sbat']:
+            raise ValueError('SBAT component verification failed')
+        return
+    raise ValueError('UKI lacks SBAT section')
+
+
 def enrol(args):
     _, cert = require_role(args.keys, 'kernel', args.name)
     run('sbverify', '--cert', cert, args.uki, stdout=subprocess.DEVNULL)
@@ -268,6 +304,7 @@ def main():
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
     boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
     rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
+    sbat = sub.add_parser('sbat-set'); sbat.add_argument('input'); sbat.add_argument('output'); sbat.add_argument('--generation', type=int, required=True); sbat.set_defaults(func=set_sbat)
     try:
         args = p.parse_args()
         args.func(args)

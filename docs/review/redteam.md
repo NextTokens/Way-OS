@@ -14,12 +14,14 @@ Everything attacked ran inside QEMU guests started by the project's scripts
 
 * Static review findings below are from reading `security/way/`,
   `drivers/way/`, `services/`, `desktop/prompt/` and `image/guest/`.
-* Guest runs: **pending** — the wave-8 integration gate
+* Guest runs: **not made** — the wave-8 integration gate
   (`local/tmp/lead/integration-running`) was up for this unit's whole
-  session so far, and the phasing rule forbids building kernels or starting
-  guests while it exists. The attack batteries are built (host compile
-  check only) and the run commands are ready; the table marks each finding
-  `confirmed in guest` or `static only` accordingly.
+  session (polled continuously from about 11:35 to past 14:18), and the
+  phasing rule forbids building kernels or starting guests while it
+  exists. Both attack batteries are built (host compile check only) and
+  every run command is ready; the kernel build and the three runs below
+  are all that remains. Until then every finding is marked *static only*:
+  the code says what will happen, the guest has not said it.
 * The debug-kernel section reports what `kernel/configs/way-debug.config`
   prints over the existing suites once that run could be made.
 
@@ -171,6 +173,8 @@ print will be listed here verbatim.
 
 ## Reproduction
 
+Everything below is ready; only the gate kept it from running this session.
+
 ```sh
 # kernel (once the integration gate is down)
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -180,16 +184,19 @@ WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config \
   $PWD/kernel/configs/way-sak.config $PWD/tests/way-redteam/kernel.config" \
 WL_JOBS=8 sh tools/build-kernel.sh dev
 
-# both attack batteries in one guest
+# both attack batteries in one guest (rt first, then redteam)
 sh tests/way-redteam/run-rt.sh normal
 # the first battery alone, and the existing suites on this kernel
 sh tests/way-redteam/run.sh normal
 sh tests/way-redteam/run.sh suites
 
 # debug kernel: add kernel/configs/way-debug.config before the test fragment
-WL_KERNEL_OUT=$PWD/local/build/kernel-way-redteam-debug
-WL_KERNEL_FRAGMENTS="... $PWD/kernel/configs/way-debug.config \
-  $PWD/tests/way-redteam/kernel.config" sh tools/build-kernel.sh dev
+WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-redteam-debug \
+WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config \
+  $PWD/kernel/configs/way-consent.config $PWD/kernel/configs/way-store.config \
+  $PWD/kernel/configs/way-sak.config $PWD/kernel/configs/way-debug.config \
+  $PWD/tests/way-redteam/kernel.config" \
+WL_JOBS=8 sh tools/build-kernel.sh dev
 sh tests/way-redteam/run-rt.sh debug
 ```
 
@@ -198,3 +205,20 @@ weaknesses (the run still passes; the finding is the product) and
 `WAY-RT FAILED` for harness trouble. The first battery prints
 `WAY-REDTEAM HELD/ok/FINDING` lines the same way. Both suites exit zero
 unless the harness itself breaks or the guest kernel log carries a splat.
+
+## Session record
+
+* Outer commits (branch `main`): the two batteries, the debug fragment,
+  this report. Kernel source: **unchanged** (no branch, no worktree).
+* Host checks run: `sh tests/way-redteam/build.sh` and
+  `sh tests/way-redteam/build-rt.sh` (both compile; the rt battery with
+  known warnings only, none on the attack paths).
+* Not run, and why: every guest step above — the wave-8 integration gate.
+  The existing suites (`way-lsm` normal, `way-audit` notpm, `way-consent`
+  normal) could not be re-run either, for the same reason; no product code
+  changed, so their last passing state on `main` stands.
+* What the next unit needs to know: the batteries are ready to run as
+  above; expect the `mint_flood_unthrottled` attack to confirm RT-1 and
+  `foreign_presenter_default_rights` to confirm RT-2 within minutes of
+  boot. The debug kernel cannot carry KASAN (see above); if KASAN is
+  wanted, someone must first get a clang toolchain approved.

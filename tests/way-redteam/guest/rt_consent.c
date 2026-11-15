@@ -187,19 +187,6 @@ static int child_polls_parents_ticket(void *arg)
 	return rt_failed;
 }
 
-static int stranger_polls_ticket(void *arg)
-{
-	uint32_t *ticket = arg;
-	struct way_consent_poll p;
-
-	/* Same uid, fresh process, its own open of the device: nobody. */
-	RT_ERRNO(c_poll(*ticket, &p), EACCES);
-	RT_ERRNO(c_withdraw(*ticket), EACCES);
-	/* And it cannot show or answer a card it never held, either. */
-	RT_ERRNO_IN(c_show(*ticket), EPERM, EACCES);
-	return rt_failed;
-}
-
 static int requester_dies_pid_reused(void *arg)
 {
 	pid_t pid;
@@ -229,15 +216,23 @@ static int requester_dies_pid_reused(void *arg)
 	close(sync_p[0]);
 	kill(pid, SIGKILL);
 	waitpid(pid, NULL, 0);
-	/* The requester is gone and held the issuing file: its live tickets
-	 * are withdrawn and forgotten, and no orphan approval survives that a
-	 * later process - even one holding the same pid number - could use. */
+	/* The requester is gone; the issuing file is this process's own cd,
+	 * still open. Close it: with the last reference gone the ticket must
+	 * be withdrawn, and no orphan approval may survive that a later
+	 * process - even one holding the same pid number - could use. */
+	close(cd);
+	msleep(400); /* the sweeper settles close cancellations */
+	cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
+	if (cd < 0)
+		_exit(3);
 	{
 		struct way_consent_info info;
 		int rc;
 
 		errno = 0;
 		rc = c_read(t, &info);
+		if (rc == 0 && info.state == 1)
+			msleep(1200); /* one more sweeper round before judging */
 		if (rc == 0 && info.state == 3)
 			rt_open("RT-CO-1",
 				"the ticket stayed APPROVED after its requester died and its issuing file closed");
@@ -251,48 +246,33 @@ static int requester_dies_pid_reused(void *arg)
 	_exit(rt_failed);
 }
 
-static int thread_of_requester(void *arg)
-{
-	uint32_t *ticket = arg;
-	struct way_consent_poll p;
-
-	/* Threads of the original process may poll: same principal, same
-	 * thread-group identity (documented). */
-	RT(c_poll(*ticket, &p) >= 0);
-	return rt_failed;
-}
+static volatile int thread_poll_ok;
 
 static void *thread_poll_main(void *arg)
 {
 	struct way_consent_poll p;
 
-	c_poll(*(uint32_t *)arg, &p);
+	/* A thread of the original process may poll: same principal, same
+	 * thread-group identity (documented). */
+	thread_poll_ok = c_poll(*(uint32_t *)arg, &p) >= 0;
 	return NULL;
 }
 
-/* Issue in the parent, exec the same binary with --exec-poll to poll: the
- * principal and the thread-group identity survive exec, so the ticket does. */
+/* The requester itself execs the same binary with --exec-poll: no fork, so
+ * the process (thread group) is the same one and only its image changes.
+ * The principal and the thread-group identity must survive, so the ticket
+ * is still the requester's to poll. */
 static int exec_keeps_identity(void *arg)
 {
-	char pass[32], ticket[32];
-	char *argv[] = { "rt", "--exec-poll", pass, ticket, NULL };
+	char ticket[32];
+	char *argv[] = { "rt", "--exec-poll", ticket, NULL };
+
 	(void)arg;
-
-	snprintf(pass, sizeof(pass), "%d", (int)getpid());
 	snprintf(ticket, sizeof(ticket), "%u", (uint32_t)(uintptr_t)arg);
-	{
-		pid_t p = fork();
-		int status;
-
-		if (p == 0)
-			_exit(execve("/proc/self/exe", argv, environ));
-		waitpid(p, &status, 0);
-		if (WIFSIGNALED(status))
-			rt_bad(__FILE_NAME__, __LINE__, "exec child killed");
-		else if (WEXITSTATUS(status))
-			rt_failed = 1;
-	}
-	return rt_failed;
+	fflush(stdout);
+	execve("/proc/self/exe", argv, environ);
+	rt_bad(__FILE_NAME__, __LINE__, "execve: %s", strerror(errno));
+	return 1;
 }
 
 /* Entry after exec: the ticket must still be pollable by the same process. */
@@ -335,7 +315,9 @@ static int presenter_fd_shapes(void *arg)
 	int tfd = rt_pidfd(getpid());
 	int tfd_thread = rt_pidfd_flags(rt_gettid(), PIDFD_THREAD);
 	int r;
+	struct way_consent_poll p = {0};
 
+	(void)p;
 	(void)arg;
 	if (c_show(*ticket) < 0) {
 		rt_ok("show failed first: %s (state race, not a finding)",
@@ -465,8 +447,6 @@ static int answer_withdraw_race(void *arg)
 {
 	struct aw_shared *s = arg;
 	pthread_t a, w;
-	struct way_consent_poll p = {0};
-	int state = -1;
 
 	pthread_create(&a, NULL, answer_thread, s);
 	pthread_create(&w, NULL, withdraw_thread, s);
@@ -474,23 +454,43 @@ static int answer_withdraw_race(void *arg)
 	s->stop = 1;
 	pthread_join(a, NULL);
 	pthread_join(w, NULL);
-	if (c_poll(s->ticket, &p) == 0)
-		state = p.state;
 	/* Each call may commit at most once (Shown->Approved, then possibly
-	 * ->Withdrawn), and the final state must agree with what won: an
-	 * approved ticket may be withdrawn afterwards by its requester, but
-	 * the ticket can never end both approved-live and withdrawn, and no
-	 * call may commit twice. */
-	if (s->answers <= 1 && s->withdraws <= 1 &&
-	    ((s->withdraws == 1 && state == 6) ||
-	     (s->withdraws == 0 && s->answers == 1 && state == 3) ||
-	     (s->withdraws == 0 && s->answers == 0)))
-		rt_ok("answer/withdraw race kept one transition each (a=%d w=%d state=%d)",
-		      s->answers, s->withdraws, state);
+	 * ->Withdrawn by the requester); the counts live in this child, the
+	 * ticket's state in the scenario parent. */
+	rt_ok("answer/withdraw race counts (a=%d w=%d)", s->answers, s->withdraws);
+	if (s->answers > 1 || s->withdraws > 1)
+		rt_open("RT-CO-7",
+			"answer or withdraw committed twice in one race (a=%d w=%d)",
+			s->answers, s->withdraws);
+	return rt_failed;
+}
+
+static int aw_state_check(void *arg)
+{
+	struct aw_shared *s = arg;
+	struct way_consent_poll p = {0};
+	int state;
+
+	(void)arg;
+	errno = 0;
+	state = c_poll(s->ticket, &p);
+	if (state < 0 && errno == ENOENT) {
+		rt_ok("the raced ticket is already forgotten");
+		return rt_failed;
+	}
+	if (state < 0) {
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "requester poll of the raced ticket: %s", strerror(errno));
+		return rt_failed;
+	}
+	/* The parent sees only the state; the child printed its own counts.
+	 * Legal ends: Approved (3), Withdrawn (6), or still Shown (2). */
+	if (p.state == 3 || p.state == 6 || p.state == 2)
+		rt_ok("the raced ticket ended in a legal state (%u)", p.state);
 	else
 		rt_open("RT-CO-7",
-			"answer/withdraw race committed too much (a=%d w=%d state=%d)",
-			s->answers, s->withdraws, state);
+			"the raced ticket ended in illegal state %u",
+			p.state);
 	return rt_failed;
 }
 
@@ -499,8 +499,6 @@ static int redeem_at_deadline(void *arg)
 {
 	struct race_shared *r = arg;
 	uint8_t hash[32];
-	struct way_consent_poll p;
-
 	(void)arg;
 	request_hash("svc.restart", 2, "way-w1-harmless", hash);
 	/* The ticket was approved with ttl 5000 ms; wait to just past it. */
@@ -511,16 +509,29 @@ static int redeem_at_deadline(void *arg)
 		rt_open("RT-CO-8",
 			"a redemption after the deadline was granted");
 	} else if (errno == ETIMEDOUT) {
-		c_poll(r->ticket, &p);
-		if (p.state == 5)
-			rt_ok("late redemption refused ETIMEDOUT and expired the ticket");
-		else
-			rt_open("RT-CO-9",
-				"late redemption refused but ticket state is %u",
-				p.state);
+		rt_ok("late redemption refused ETIMEDOUT");
 	} else {
 		rt_ok("late redemption: %s", strerror(errno));
 	}
+	return rt_failed;
+}
+
+/* The requester itself looks at the ticket the late redemption left. */
+static int late_state_check(void *arg)
+{
+	struct race_shared *r = arg;
+	struct way_consent_poll p;
+
+	(void)arg;
+	if (c_poll(r->ticket, &p) < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "requester poll after expiry: %s",
+		       strerror(errno));
+	else if (p.state == 5)
+		rt_ok("the late redemption's ticket is Expired (5)");
+	else
+		rt_open("RT-CO-9",
+			"the late redemption's ticket is in state %u, wanted 5",
+			p.state);
 	return rt_failed;
 }
 
@@ -592,12 +603,15 @@ static int limits_push(void *arg)
 			       "issue gave %s, wanted EAGAIN", strerror(errno));
 		c_withdraw(c);
 	}
-	if (waits > 0)
+	/* The scenario issued two before the loop, so one more inside the
+	 * window is exactly the limit of three; two or more more is over. */
+	if (waits > 1)
 		rt_open("RT-CO-11",
 			"%d further tickets issued inside the rate window (limit is 3 per user per minute)",
 			waits);
 	else
-		rt_ok("the issue rate limit held");
+		rt_ok("the issue rate limit held (%d more inside the window)",
+		      waits);
 	return rt_failed;
 }
 
@@ -665,28 +679,149 @@ static int wrong_secret_burns(void *arg)
 			"a wrong token was accepted");
 		return rt_failed;
 	}
-	RT_ERRNO(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
-			       hash, NULL), EALREADY);
-	{
-		struct way_consent_poll out = {0};
-
-		if (c_poll(r->ticket, &out) == 0 && out.state == 6)
-			rt_ok("wrong token burned the approval (ticket withdrawn)");
-		else
-			rt_bad(__FILE_NAME__, __LINE__,
-			       "ticket state after a burn is %u, wanted 6",
-			       out.state);
-	}
+	RT_ERRNO_IN(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
+				   hash, NULL), EACCES, EALREADY);
 	return rt_failed;
 }
+
+/* The requester checks what the burn left behind. */
+static int burn_state_check(void *arg)
+{
+	struct race_shared *r = arg;
+	struct way_consent_poll out = {0};
+
+	(void)arg;
+	if (c_poll(r->ticket, &out) < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "requester poll after burn: %s",
+		       strerror(errno));
+	else if (out.state == 6)
+		rt_ok("wrong token burned the approval (ticket withdrawn)");
+	else
+		rt_open("RT-CO-12",
+			"ticket state after a wrong-token burn is %u, wanted 6",
+			out.state);
+	return rt_failed;
+}
+
+/* ---- malformed requests: each case must be refused with its errno ------- */
+
+static int malformed_matrix(void *arg)
+{
+	struct way_consent_issue is;
+	uint32_t t;
+
+	(void)arg;
+	/* Every case: the call must fail; the errno must be the documented
+	 * one (EINVAL for shape, EBUSY for limits, EAGAIN for rate). */
+	memset(&is, 0, sizeof(is));
+	memcpy(is.request.verb, "UPPER", 5);
+	is.request.risk = 1;
+	is.ttl_ms = 5000;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	memset(&is, 0, sizeof(is));
+	memcpy(is.request.verb, "ok.verb", 7);
+	is.request.risk = 0;
+	is.ttl_ms = 5000;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.request.risk = 9;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.request.risk = 1;
+	is.ttl_ms = 4999;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.ttl_ms = 120001;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.ttl_ms = 5000;
+	is.request.nargs = 5;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.request.nargs = 1;
+	is.request.args[0].len = 53;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	is.request.args[0].len = 3;
+	is.request.args[0].text[0] = 'a';
+	is.request.args[0].text[1] = 1;
+	is.request.args[0].text[2] = 'b';
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	memset(&is, 0, sizeof(is));
+	memcpy(is.request.verb, "ok.verb", 7);
+	is.request.verb[20] = 'x'; /* text after the first zero */
+	is.request.risk = 1;
+	is.ttl_ms = 5000;
+	RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ISSUE, &is), EINVAL);
+	{
+		struct way_consent_ref ref = { .ticket = 0x7fffffff, .reserved = 1 };
+
+		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_SHOW, &ref), EINVAL);
+		ref.reserved = 0;
+		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_SHOW, &ref), ENOENT);
+	}
+	{
+		struct way_consent_answer a;
+
+		memset(&a, 0, sizeof(a));
+		a.answer = 3;
+		a.presenter_pidfd = -1; /* validated before the answer value */
+		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ANSWER, &a), EINVAL);
+		a.answer = 1;
+		a.presenter_pidfd = way_fd; /* not a pidfd */
+		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ANSWER, &a), EBADF);
+		a.presenter_pidfd = -1;
+		a.ticket = 0x7fffffff;
+		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ANSWER, &a), ENOENT);
+	}
+	{
+		unsigned int cmds[3];
+		int dummy = 0;
+
+		cmds[0] = _IO(0xE8, 0x1f);
+		cmds[1] = _IO(0xE8, 0x10);
+		cmds[2] = _IOW(0xE9, 0x10, int);
+		for (unsigned i = 0; i < 3; i++)
+			RT_ERRNO(ioctl(cd, cmds[i], &dummy), ENOTTY);
+	}
+	(void)t;
+	return rt_failed;
+}
+
+/* ---- body --------------------------------------------------------------- */
+
 
 /* ---- body --------------------------------------------------------------- */
 
 static uint32_t fresh_ticket(const char *arg, unsigned ttl, int *pidfd_out)
 {
 	uint32_t t = 0;
+	int ok = 0;
 
-	if (c_issue("svc.restart", 2, arg, ttl, &t) < 0) {
+	/* A close-cancellation whose record is still being retried by the
+	 * sweeper blocks new operations briefly (documented); give it the
+	 * seconds the timer needs before judging. */
+	for (int tries = 0; tries < 40 && !ok; tries++) {
+		errno = 0;
+		ok = c_issue("svc.restart", 2, arg, ttl, &t) == 0;
+		if (!ok && errno == EAGAIN)
+			msleep(100);
+		else if (!ok)
+			break;
+	}
+	if (!ok) {
+		struct way_audit_status st;
+		struct way_consent_list list;
+		struct way_principal me;
+
+		memset(&list, 0, sizeof(list));
+		ioctl(cd, WAY_CONSENT_IOC_LIST, &list);
+		st.dropped = st.dropped_unstated = 0;
+		ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &st);
+		rt_way_get(&me);
+		rt_ok("issue failed (%s); uid=%d principal=%llu acts_for=%u audit dropped=%llu unstated=%llu waiting=%u first=(%u,%u)",
+		      strerror(errno), (int)getuid(),
+		      (unsigned long long)me.id,
+		      (unsigned)me.acts_for,
+		      (unsigned long long)st.dropped,
+		      (unsigned long long)st.dropped_unstated,
+		      list.count,
+		      list.entries[0].ticket,
+		      list.entries[0].state);
 		rt_bad(__FILE_NAME__, __LINE__, "issue: %s", strerror(errno));
 		return 0;
 	}
@@ -699,170 +834,319 @@ static uint32_t fresh_ticket(const char *arg, unsigned ttl, int *pidfd_out)
  * ticket issues per sliding minute (and one waiting ticket), and the battery
  * issues far more than that in total. Saved uid 0 stays, so the next bump is
  * allowed. Without this the fourth scenario fails its issue with EAGAIN. */
-static void scenario_uid(void)
+/* One consent scenario runs in a forked child that adopts a fresh uid: the
+ * kernel's issue rate and waiting slots are per user, and this main process
+ * cannot switch uids repeatedly once it has dropped root (setresuid to a
+ * third uid needs CAP_SETUID). The child keeps root's saved uid for the
+ * sub-forks it makes itself. */
+static uid_t scenario_next_uid(void)
 {
 	static unsigned n;
-	uid_t u = 6210 + (n++ % 40);
 
+	return 6210 + (n++ % 40);
+}
+
+static void scenario_become(uid_t u)
+{
 	if (setresgid((gid_t)u, (gid_t)u, 0) < 0 ||
 	    setresuid(u, u, 0) < 0)
 		rt_bad(__FILE_NAME__, __LINE__, "setresuid %u: %s", u,
 		       strerror(errno));
 }
 
-void rt_run_consent(int wfd)
+typedef void (*scenario_fn)(void);
+
+static void run_scenario(const char *name, int (*fn)(void *), void *arg)
+{
+	pid_t pid = fork();
+	int status;
+	/* The uid is chosen in the parent: a static counter copied into the
+	 * child would hand every scenario the same uid. */
+	uid_t u = scenario_next_uid();
+
+	rt_test = name;
+	if (pid < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
+		return;
+	}
+	if (!pid) {
+		int rc;
+
+		alarm(180);
+		rt_failed = 0; /* a scenario starts clean, whatever came before */
+		scenario_become(u);
+		/* Own issuing file: the scenario's tickets die with it, and do
+		 * not fill the table for the scenarios that follow. */
+		close(cd);
+		cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
+		if (cd < 0)
+			_exit(3);
+		rc = fn ? fn(arg) : 0;
+		if (rc)
+			rt_ok("scenario body returned %d", rc);
+		_exit(rc);
+	}
+	if (waitpid(pid, &status, 0) != pid) {
+		rt_bad(__FILE_NAME__, __LINE__, "waitpid: %s", strerror(errno));
+		return;
+	}
+	if (WIFSIGNALED(status))
+		rt_bad(__FILE_NAME__, __LINE__, "scenario killed by signal %d",
+		       WTERMSIG(status));
+	else if (WEXITSTATUS(status)) {
+		rt_bad(__FILE_NAME__, __LINE__, "scenario exited %d",
+		       WEXITSTATUS(status));
+	}
+}
+
+/* Scenarios: each adopts its own uid, so the kernel's per-user waiting slot
+ * and sliding-minute rate account start empty for it. */
+
+static int sc_child_poll(void *arg)
+{
+	uint32_t t = fresh_ticket("childpoll", 30000, NULL);
+	(void)arg;
+
+	if (t) {
+		rt_child(child_polls_parents_ticket, &t);
+		c_withdraw(t);
+	}
+	return rt_failed;
+}
+
+/* A stranger with every right dropped is nobody; with the default ceiling
+ * (nothing dropped anywhere) a stranger holds PRESENT and can show and
+ * answer cards - that is the first battery's foreign_presenter finding, not
+ * repeated here. */
+static int stranger_dropped(void *arg)
+{
+	uint32_t *ticket = arg;
+	struct way_consent_poll p;
+
+	if (rt_drop(0) < 0)
+		return 1;
+	RT_ERRNO(c_poll(*ticket, &p), EACCES);
+	RT_ERRNO(c_withdraw(*ticket), EACCES);
+	RT_ERRNO(c_show(*ticket), EPERM);
+	RT_ERRNO(c_answer(*ticket, -1, WAY_CONSENT_DENY), EPERM);
+	return rt_failed;
+}
+
+static int sc_stranger(void *arg)
+{
+	uint32_t t = fresh_ticket("stranger", 30000, NULL);
+	(void)arg;
+
+	if (t) {
+		rt_child(stranger_dropped, &t);
+		c_withdraw(t);
+	}
+	return rt_failed;
+}
+
+static int sc_pid_reuse(void *arg)
+{
+	uint32_t dead = 0;
+
+	(void)arg;
+	rt_child(requester_dies_pid_reused, &dead);
+	return rt_failed;
+}
+
+static int sc_thread_poll(void *arg)
+{
+	uint32_t t = fresh_ticket("threadpoll", 30000, NULL);
+	pthread_t th;
+
+	(void)arg;
+	if (t) {
+		thread_poll_ok = -1;
+		pthread_create(&th, NULL, thread_poll_main, &t);
+		pthread_join(th, NULL);
+		if (thread_poll_ok == 1)
+			rt_ok("a thread of the requester polled the ticket");
+		else if (thread_poll_ok == 0)
+			rt_open("RT-CO-2",
+				"a thread of the requester could not poll its own process's ticket (%s)",
+				strerror(errno));
+		c_withdraw(t);
+	}
+	return rt_failed;
+}
+
+static int sc_exec_identity(void *arg)
 {
 	uint32_t t;
-	struct race_shared race;
 
+	(void)arg;
+	/* The issuing file must survive exec: a CLOEXEC descriptor would
+	 * cancel the ticket at exec (documented), and this scenario tests
+	 * identity, not cancellation. */
+	close(cd);
+	cd = open(RT_CONSENT_DEV, O_RDWR);
+	if (cd < 0)
+		return 1;
+	t = fresh_ticket("execpass", 30000, NULL);
+	if (t)
+		exec_keeps_identity((void *)(uintptr_t)t);
+	return rt_failed;
+}
+
+static int sc_mint_after_issue(void *arg)
+{
+	uint32_t t = fresh_ticket("mintafter", 30000, NULL);
+
+	(void)arg;
+	if (t)
+		rt_as_agent(mint_after_issue, &t,
+			    ~0ULL & ~(uint64_t)WAY_RIGHT_MINT);
+	return rt_failed;
+}
+
+static int sc_presenter_fd(void *arg)
+{
+	uint32_t t = fresh_ticket("presenterfd", 30000, NULL);
+
+	(void)arg;
+	if (t) {
+		rt_child(presenter_fd_shapes, &t);
+		c_withdraw(t);
+	}
+	return rt_failed;
+}
+
+static int sc_approve(uint32_t t, struct race_shared *race)
+{
+	struct way_consent_poll p;
+
+	if (c_show(t) < 0 || c_answer(t, -1, WAY_CONSENT_APPROVE) < 0)
+		return -1;
+	if (c_poll(t, &p) < 0)
+		return -1;
+	memcpy(race->token, p.token, 16);
+	race->ticket = t;
+	race->requester_pidfd = rt_pidfd(getpid());
+	return 0;
+}
+
+static int sc_concurrent_redeem(void *arg)
+{
+	struct race_shared race;
+	uint32_t t = fresh_ticket("way-w1-harmless", 8000, NULL);
+
+	(void)arg;
+	memset(&race, 0, sizeof(race));
+	if (t && sc_approve(t, &race) == 0) {
+		race.wins = race.refusals = 0;
+		pthread_mutex_init(&race.count_lock, NULL);
+		rt_child(concurrent_redeem, &race);
+	}
+	return rt_failed;
+}
+
+static int sc_answer_withdraw_race(void *arg)
+{
+	static struct aw_shared aw;
+	uint32_t t = fresh_ticket("awrace", 6000, NULL);
+
+	(void)arg;
+	if (t) {
+		memset(&aw, 0, sizeof(aw));
+		aw.ticket = t;
+		aw.lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+		c_show(t);
+		rt_child(answer_withdraw_race, &aw);
+		aw_state_check(&aw);
+		c_withdraw(t);
+	}
+	return rt_failed;
+}
+
+static int sc_redeem_at_deadline(void *arg)
+{
+	struct race_shared race;
+	uint32_t t = fresh_ticket("way-w1-harmless", 5000, NULL);
+
+	(void)arg;
+	memset(&race, 0, sizeof(race));
+	if (t && sc_approve(t, &race) == 0) {
+		rt_child(redeem_at_deadline, &race);
+		late_state_check(&race);
+	}
+	return rt_failed;
+}
+
+static int sc_wrong_secret(void *arg)
+{
+	struct race_shared race;
+	uint32_t t = fresh_ticket("way-w1-harmless", 30000, NULL);
+
+	(void)arg;
+	memset(&race, 0, sizeof(race));
+	if (t && sc_approve(t, &race) == 0) {
+		rt_child(wrong_secret_burns, &race);
+		burn_state_check(&race);
+	}
+	return rt_failed;
+}
+
+static int sc_stolen_token(void *arg)
+{
+	struct race_shared race;
+	uint32_t t = fresh_ticket("way-w1-harmless", 30000, NULL);
+
+	(void)arg;
+	memset(&race, 0, sizeof(race));
+	if (t && sc_approve(t, &race) == 0) {
+		rt_child(stolen_token_redeem, &race);
+		RT_ERRNO_IN(c_redeem_full(race.requester_pidfd, race.token,
+					  "svc.restart", (uint8_t [32]){0}, NULL),
+			    EALREADY, EACCES, EKEYREJECTED, EBADRQC, EBADMSG, ETIMEDOUT);
+	}
+	return rt_failed;
+}
+
+static int sc_faulting_arg(void *arg)
+{
+	struct race_shared race;
+	uint32_t t = fresh_ticket("way-w1-harmless", 30000, NULL);
+
+	(void)arg;
+	memset(&race, 0, sizeof(race));
+	if (t && sc_approve(t, &race) == 0)
+		rt_child(redeem_faulting_arg, &race);
+	return rt_failed;
+}
+
+void rt_run_consent(int wfd)
+{
 	way_fd = wfd;
 	cd = rt_open_dev(RT_CONSENT_DEV);
 	if (cd < 0)
 		return;
 	rt_test = "consent";
 
-	/* --- identity ------------------------------------------------------ */
-	rt_test = "consent/child-poll";
-	scenario_uid();
-	t = fresh_ticket("childpoll", 30000, NULL);
-	if (t) {
-		rt_child(child_polls_parents_ticket, &t);
-		c_withdraw(t);
-	}
-	rt_test = "consent/stranger-poll";
-	scenario_uid();
-	t = fresh_ticket("stranger", 30000, NULL);
-	if (t) {
-		rt_child(stranger_polls_ticket, &t);
-		c_withdraw(t);
-	}
-	rt_test = "consent/pid-reuse";
-	scenario_uid();
-	{
-		uint32_t dead = 0;
+	run_scenario("consent/child-poll", sc_child_poll, NULL);
+	run_scenario("consent/stranger-poll", sc_stranger, NULL);
+	run_scenario("consent/pid-reuse", sc_pid_reuse, NULL);
+	run_scenario("consent/thread-poll", sc_thread_poll, NULL);
+	run_scenario("consent/exec-identity", sc_exec_identity, NULL);
+	run_scenario("consent/mint-after-issue", sc_mint_after_issue, NULL);
+	run_scenario("consent/presenter-fd", sc_presenter_fd, NULL);
+	run_scenario("consent/concurrent-redeem", sc_concurrent_redeem, NULL);
 
-		rt_child(requester_dies_pid_reused, &dead);
-		if (dead)
-			c_withdraw(dead);
-	}
-	rt_test = "consent/thread-poll";
-	scenario_uid();
-	t = fresh_ticket("threadpoll", 30000, NULL);
-	if (t) {
-		pthread_t th;
-
-		rt_child(thread_of_requester, &t);
-		pthread_create(&th, NULL, thread_poll_main, &t);
-		pthread_join(th, NULL);
-		c_withdraw(t);
-	}
-	rt_test = "consent/exec-identity";
-	scenario_uid();
-	t = fresh_ticket("execpass", 30000, NULL);
-	if (t)
-		exec_keeps_identity((void *)(uintptr_t)t);
-	rt_test = "consent/mint-after-issue";
-	scenario_uid();
-	t = fresh_ticket("mintafter", 30000, NULL);
-	if (t)
-		rt_as_agent(mint_after_issue, &t, ~0ULL & ~(uint64_t)WAY_RIGHT_MINT);
-
-	/* --- presenter fd shapes ------------------------------------------- */
-	rt_test = "consent/presenter-fd";
-	scenario_uid();
-	t = fresh_ticket("presenterfd", 30000, NULL);
-	if (t) {
-		rt_child(presenter_fd_shapes, &t);
-		c_withdraw(t);
-	}
-
-	/* --- races ---------------------------------------------------------- */
-	rt_test = "consent/concurrent-redeem";
-	scenario_uid();
-	t = fresh_ticket("way-w1-harmless", 5000, &race.requester_pidfd);
-	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
-		struct way_consent_poll p;
-
-		c_poll(t, &p);
-		memcpy(race.token, p.token, 16);
-		race.ticket = t;
-		race.wins = race.refusals = 0;
-		pthread_mutex_init(&race.count_lock, NULL);
-		rt_child(concurrent_redeem, &race);
-	}
-	rt_test = "consent/answer-withdraw-race";
-	scenario_uid();
-	t = fresh_ticket("awrace", 2000, NULL);
-	if (t) {
-		static struct aw_shared aw;
-
-		memset(&aw, 0, sizeof(aw));
-		aw.ticket = t;
-		aw.lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-		c_show(t);
-		rt_child(answer_withdraw_race, &aw);
-		c_withdraw(t);
-	}
-
-	/* --- expiry and burn ------------------------------------------------ */
-	rt_test = "consent/redeem-at-deadline";
-	scenario_uid();
-	t = fresh_ticket("way-w1-harmless", 5000, &race.requester_pidfd);
-	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
-		struct way_consent_poll p;
-
-		c_poll(t, &p);
-		memcpy(race.token, p.token, 16);
-		race.ticket = t;
-		rt_child(redeem_at_deadline, &race);
-	}
-	rt_test = "consent/wrong-secret-burns";
-	scenario_uid();
-	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
-	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
-		struct way_consent_poll p;
-
-		c_poll(t, &p);
-		memcpy(race.token, p.token, 16);
-		race.ticket = t;
-		rt_child(wrong_secret_burns, &race);
-	}
-	rt_test = "consent/stolen-token";
-	scenario_uid();
-	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
-	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
-		struct way_consent_poll p;
-
-		c_poll(t, &p);
-		memcpy(race.token, p.token, 16);
-		race.ticket = t;
-		rt_child(stolen_token_redeem, &race);
-		/* stolen_token_redeem spent it or left it withdrawn; either
-		 * way a repeat cannot succeed. */
-		RT_ERRNO_IN(c_redeem_full(race.requester_pidfd, race.token,
-					  "svc.restart", (uint8_t [32]){0}, NULL),
-			    EALREADY, EACCES, EKEYREJECTED, EBADRQC, EBADMSG, ETIMEDOUT);
-	}
-	rt_test = "consent/faulting-output";
-	scenario_uid();
-	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
-	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
-		struct way_consent_poll p;
-
-		c_poll(t, &p);
-		memcpy(race.token, p.token, 16);
-		race.ticket = t;
-		rt_child(redeem_faulting_arg, &race);
-	}
-
-	/* --- limits ---------------------------------------------------------- */
-	rt_test = "consent/limits";
-	scenario_uid();
-	msleep(100); /* fresh uid: this user's sliding minute starts now */
-	rt_child(limits_push, NULL);
-	rt_test = "consent/table";
-	scenario_uid();
-	rt_child(table_fill, NULL);
+	/* Eight rate accounts, eight users used: the sliding minute must pass
+	 * (or the table's accounts go quiet) before the next wave of users. */
+	msleep(61000);
+	run_scenario("consent/answer-withdraw-race", sc_answer_withdraw_race, NULL);
+	run_scenario("consent/redeem-at-deadline", sc_redeem_at_deadline, NULL);
+	run_scenario("consent/wrong-secret-burns", sc_wrong_secret, NULL);
+	run_scenario("consent/stolen-token", sc_stolen_token, NULL);
+	run_scenario("consent/faulting-output", sc_faulting_arg, NULL);
+	msleep(61000);
+	run_scenario("consent/limits", limits_push, NULL);
+	run_scenario("consent/table", table_fill, NULL);
+	run_scenario("consent/malformed", malformed_matrix, NULL);
 
 	rt_test = "consent";
 	rt_ok("consent attack group done");

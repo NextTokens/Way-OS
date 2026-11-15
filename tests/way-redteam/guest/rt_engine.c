@@ -380,14 +380,61 @@ static int nobody_engine(void *arg)
 
 /* ---- body --------------------------------------------------------------- */
 
+static int raw_load_sealed(void)
+{
+	uint8_t m[512];
+
+	if (load_bytes(m, tiny_model(m)) == 0) {
+		ioctl(ed, WAY_ENGINE_UNLOAD, 0);
+		return 0;
+	}
+	if (errno != EPERM) {
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "a valid model load gave %s", strerror(errno));
+		return -1;
+	}
+	return 1;
+}
+
 void rt_run_engine(void)
 {
 	static struct eng_shared shared;
+	int sealed;
 
 	ed = rt_open_dev(RT_ENGINE_DEV);
 	if (ed < 0)
 		return;
 	rt_test = "engine";
+	sealed = raw_load_sealed();
+	if (sealed < 0)
+		return;
+	if (sealed) {
+		/* A store kernel seals the legacy user-buffer load by design:
+		 * that seal is itself a guarantee under attack, and the
+		 * hostile-model sweep runs on the engine kernel instead. */
+		rt_test = "engine/sealed";
+		rt_ok("raw model load refused EPERM by the store kernel");
+		{
+			struct way_engine_info i;
+			int32_t in = 0;
+			uint64_t out;
+
+			RT_ERRNO(ioctl(ed, WAY_ENGINE_QUERY, &i), ENODATA);
+			RT_ERRNO(run_rows(&in, 1, &out, 0, NULL), ENODATA);
+			RT_ERRNO(ioctl(ed, WAY_ENGINE_UNLOAD, 0), ENODATA);
+			{
+				struct way_engine_load l = {
+					.data = (uint64_t)(uintptr_t)&in,
+					.len = 16,
+				};
+
+				RT_ERRNO(ioctl(ed, WAY_ENGINE_LOAD, &l), EPERM);
+			}
+			rt_test = "engine";
+			rt_ok("engine attack group done (sealed kernel)");
+		}
+		return;
+	}
 	rt_test = "engine/hostile-files";
 	rt_child(hostile_files, NULL);
 	rt_test = "engine/run-edges";

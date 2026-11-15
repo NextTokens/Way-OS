@@ -283,11 +283,15 @@ static int emit_edges(void *arg)
 	e.reserved = 1;
 	RT_ERRNO(ioctl(way_fd, WAY_IOC_AUDIT_EMIT, &e), EINVAL);
 
-	memset(&req, 0, sizeof(req));
-	req.count = 0;
-	RT(a_read(&req, &one) == 0);
-	req.count = 1000; /* clamped to 64 */
-	RT(a_read(&req, &one) >= 0 && req.count <= 64);
+	{
+		struct way_audit_entry many[64];
+
+		memset(&req, 0, sizeof(req));
+		req.count = 0;
+		RT(a_read(&req, many) == 0 && req.count == 0);
+		req.count = 1000; /* clamped to 64 */
+		RT(a_read(&req, many) >= 0 && req.count <= 64);
+	}
 	req.buf = (uint64_t)(uintptr_t)bad;
 	req.count = 8;
 	RT_ERRNO(ioctl(way_fd, WAY_IOC_AUDIT_READ, &req), EFAULT);

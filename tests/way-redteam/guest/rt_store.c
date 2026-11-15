@@ -53,8 +53,20 @@ static int lifecycle(void *arg)
 	RT_ERRNO_IN(s_create(0), EFBIG, EINVAL);
 	RT_ERRNO_IN(s_create((uint64_t)256 * 1024 * 1024 + 1), EFBIG, EINVAL);
 
+	/* A minted child gets a fresh audit account: the earlier groups may
+	 * have exhausted the shared unminted one, and a create whose record
+	 * cannot be written must fail closed (that is its own check). */
 	fd = s_create(4096);
+	if (fd < 0 && (errno == EAGAIN || errno == EIO)) {
+		rt_ok("create refused on audit backpressure (%s): fails closed",
+		      strerror(errno));
+		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
+			return 1;
+		fd = s_create(4096);
+	}
 	RT(fd >= 0);
+	if (fd < 0)
+		return rt_failed;
 	RT(s_info(fd, &info) == 0);
 	RT(info.state == WAY_STORE_IN_USE && info.pins == 1);
 
@@ -106,6 +118,9 @@ static int lifecycle(void *arg)
 		if (m == MAP_FAILED && (errno == EOPNOTSUPP || errno == ENODEV ||
 					errno == EACCES || errno == ENOSYS))
 			rt_ok("KV mapping refused (%s)", strerror(errno));
+		else if (m == MAP_FAILED)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "KV mapping refused with %s", strerror(errno));
 		else {
 			munmap(m, 4096);
 			rt_open("RT-ST-5",

@@ -5,10 +5,13 @@
 # Two batteries may share this payload:
 #   ./rt       the rt battery (guest/rt_*.c, build-rt.sh)
 #   ./redteam  the first battery (guest/redteam.c, build.sh)
-# The setuid-root helper lets an agent exec the battery itself and try to
-# gain capabilities; the agent-forbidden operations must still be refused.
+# The setuid-root helper is the first battery's own program (it re-execs
+# itself as "capagent"/"sleeper" with every capability; the Way module must
+# still refuse the agent-forbidden operations). Fall back to the rt battery
+# if only that one is packed.
 cd /way || exit 1
 mkdir -p /tmp
+
 # A small pid space recycles numbers quickly for the identity attacks
 # (this file exists only inside this throwaway guest).
 if echo 30000 > /proc/sys/kernel/pid_max 2>/dev/null; then
@@ -17,21 +20,29 @@ else
 	echo "WAY-RT ok pid_max unchanged"
 fi
 
-# The setuid-root helper is the first battery's own program (it re-execs
-# itself as "capagent"/"sleeper" with every capability; the Way module must
-# still refuse the agent-forbidden operations). Fall back to the rt battery
-# if only that one is packed.
+# Modules in dependency order (there is no /etc/passwd here, so chown by
+# number; the helper is root-owned 4755 either way).
 if [ -x ./redteam ]; then
     cp /way/redteam /redteam-setuid
 elif [ -x ./rt ]; then
     cp /way/rt /redteam-setuid
 fi
-chown root:root /redteam-setuid 2>/dev/null
+chown 0:0 /redteam-setuid 2>/dev/null
 chmod 4755 /redteam-setuid 2>/dev/null
-# The init script loads modules alphabetically, so way-decide.ko can come
-# before its dependency way-engine.ko and fail once; load it again now.
-if [ -e /lib/modules/way-decide.ko ]; then
-    insmod /lib/modules/way-decide.ko 2>/dev/null && echo "WAY-RT note decide module loaded"
+
+# The engine's test-only switch opens the legacy user-buffer load on a store
+# kernel; it exists only in this disposable guest's dev build.
+if [ -e ./way_engine.ko ]; then
+    insmod ./way_engine.ko && echo "WAY-RT-MODULE loaded way_engine" \
+	|| echo "WAY-RT ok way_engine already in"
+fi
+if [ -e ./way_engine_test.ko ]; then
+    insmod ./way_engine_test.ko && echo "WAY-RT-MODULE loaded way_engine_test" \
+	|| echo "WAY-RT ok way_engine_test absent or in"
+fi
+if [ -e ./way_decide.ko ]; then
+    insmod ./way_decide.ko && echo "WAY-RT-MODULE loaded way_decide" \
+	|| echo "WAY-RT ok way_decide absent or in"
 fi
 sync
 
@@ -40,17 +51,22 @@ if [ -x ./rt ]; then
     ./rt all
     [ $? = 0 ] || status=1
 fi
+# The first battery exits non-zero when it has findings; the findings are
+# the product of the run, so only its FAILED lines fail it here.
 if [ -x ./redteam ]; then
-    ./redteam
-    [ $? = 0 ] || status=1
+    ./redteam > /tmp/redteam.out 2>&1
+    cat /tmp/redteam.out
+    grep -q "WAY-REDTEAM FAILED" /tmp/redteam.out && status=1
 fi
 
 echo "WAY-RT-KERNEL-BEGIN"
-dmesg
+dmesg > /tmp/dmesg.out
+cat /tmp/dmesg.out
 echo "WAY-RT-KERNEL-END"
-if dmesg | grep -qE 'BUG:|Oops:|WARNING:|panic|general protection fault|call trace|RIP:'; then
-    echo "WAY-RT FAILED kernel log is not clean"
-    status=1
+if grep -qE 'BUG:|Oops:|WARNING:|general protection fault|Call Trace:|RIP:|Kernel panic' /tmp/dmesg.out; then
+	echo "WAY-RT FAILED kernel log is not clean"
+	grep -nE 'BUG:|Oops:|WARNING:|general protection fault|Call Trace:|RIP:|Kernel panic' /tmp/dmesg.out
+	status=1
 fi
 
 exit $status

@@ -31,9 +31,9 @@ int main(int argc, char **argv)
 	int fd;
 
 	if (!strcmp(which, "--exec-poll")) {
-		if (argc != 4)
+		if (argc != 3 && argc != 4)
 			return usage();
-		return rt_exec_poll_main(argv[2], argv[3]);
+		return rt_exec_poll_main(argv[2], argc == 4 ? argv[3] : argv[2]);
 	}
 	if (argc != 2)
 		return usage();

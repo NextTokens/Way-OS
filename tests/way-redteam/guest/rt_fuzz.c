@@ -134,13 +134,13 @@ static void *fuzz_thread(void *arg)
 			memset(buf, 0, size);
 			break;
 		case 3: /* wild user pointer inside the structure */
-			if (size >= 8)
+			if (size > 8)
 				*(uint64_t *)(buf + (rt_next(&c->rng) %
 						     (size - 8))) =
 					(uint64_t)(uintptr_t)none;
 			break;
 		case 4: /* kernel-ish pointer */
-			if (size >= 8)
+			if (size > 8)
 				*(uint64_t *)(buf + (rt_next(&c->rng) %
 						     (size - 8))) =
 					0xffff880000000000ull | (rt_next(&c->rng) >> 8);

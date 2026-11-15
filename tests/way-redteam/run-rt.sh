@@ -31,24 +31,26 @@ export WL_KERNEL_SRC WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-redteam/build-rt.sh")
 cp "$WL/tests/way-redteam/test.sh" "$PAYLOAD/"
 
-# The first battery rides along when its build works, so one guest runs both.
+# The first battery's binary rides along when its build works, so one guest
+# runs both. Only the binary: its payload directory carries an older
+# test.sh that must not replace this one.
 if sh "$WL/tests/way-redteam/build.sh" >/dev/null 2>&1; then
 	cp "$WL/local/tmp/way-redteam/payload/redteam" "$PAYLOAD/" 2>/dev/null || true
-	cp "$WL/local/tmp/way-redteam/payload/"*.sh "$PAYLOAD/" 2>/dev/null || true
 fi
 
-# The engine and decide modules, when this build carries them as modules;
-# the store kernel builds the store in, the engine kernel leaves it out.
-MODULES=""
+# Modules are packed into the payload and loaded by test.sh in dependency
+# order: the init script loads /lib/modules/*.ko alphabetically, and
+# way_decide would come before way_engine and print a failure line the
+# outside judge counts as a failed test.
 # way_engine_test.ko exists in dev builds (CONFIG_WAY_ENGINE_TEST=m) and
 # switches the engine to accept user-buffer models: without it the store
 # refusal blocks the parser attacks, with it they run against the real
 # inference paths. It loads only in this disposable guest.
+MODULES=none
 for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
 	 drivers/way/engine/way_engine_test.ko; do
-	[ -f "$WL_KERNEL_OUT/$m" ] && MODULES="$MODULES $m"
+	[ -f "$WL_KERNEL_OUT/$m" ] && cp "$WL_KERNEL_OUT/$m" "$PAYLOAD/"
 done
-[ -n "$MODULES" ] || MODULES=none
 
 TMPDIR="$WL/local/tmp/way-redteam-rt" \
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES="$MODULES" \

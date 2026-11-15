@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <linux/perf_event.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
@@ -41,24 +42,46 @@ static void victim_main(void)
 
 static void victim_start(struct victim *v, int agent, uint64_t keep)
 {
-	pid_t pid = fork();
+	int sync_p[2];
+	char c = 1;
+	pid_t pid;
 
+	if (pipe(sync_p) < 0)
+		exit(3);
+	pid = fork();
 	if (pid < 0)
 		exit(3);
 	if (!pid) {
+		close(sync_p[0]);
 		if (agent && rt_mint(keep) < 0)
 			_exit(3);
-		victim_main();
+		if (write(sync_p[1], &c, 1) == 1)
+			victim_main();
+		_exit(3);
 	}
+	close(sync_p[1]);
+	if (read(sync_p[0], &c, 1) != 1) {
+		int status;
+
+		waitpid(pid, &status, 0);
+		memset(v, 0, sizeof(*v));
+		v->pid = -1;
+		v->pidfd = -1;
+		close(sync_p[0]);
+		return;
+	}
+	close(sync_p[0]);
 	memset(v, 0, sizeof(*v));
 	v->pid = pid;
 	v->pidfd = rt_pidfd(pid);
-	if (rt_way_get(&v->principal) == 0 && agent)
+	if (agent)
 		rt_peer(way_fd, v->pidfd, &v->principal);
 }
 
 static void victim_stop(struct victim *v)
 {
+	if (v->pid < 0)
+		return;
 	kill(v->pid, SIGKILL);
 	waitpid(v->pid, NULL, 0);
 	close(v->pidfd);
@@ -68,11 +91,14 @@ static void victim_stop(struct victim *v)
 
 static int perf_open(pid_t pid)
 {
-	struct perf_event_attr {
-		__u32 type;
-		__u32 size;
-		__u64 config;
-	} attr = { .type = 1 /* HARDWARE */, .size = 96, .config = 0 };
+	struct perf_event_attr attr;
+
+	memset(&attr, 0, sizeof(attr));
+	attr.type = PERF_TYPE_HARDWARE;
+	attr.size = sizeof(attr);
+	attr.config = PERF_COUNT_HW_CPU_CYCLES;
+	attr.disabled = 1;
+	attr.exclude_kernel = 1;
 
 	return (int)syscall(__NR_perf_event_open, &attr, pid, -1, -1, 0);
 }
@@ -118,7 +144,6 @@ static int agent_side(void *arg)
 	struct victim *v = arg;
 	char stack_marker = 0;
 
-	RT_ERRNO_IN(perf_open(v->pid), EPERM, EACCES);
 	RT_ERRNO_IN(get_fd_of(v->pid), EPERM, EBADF);
 	RT(write_proc_mem(v->pid, &stack_marker) == -1);
 	{
@@ -128,6 +153,35 @@ static int agent_side(void *arg)
 		errno = 0;
 		RT(syscall(__NR_process_vm_writev, v->pid, &local, 1, &remote, 1, 0) == -1);
 	}
+	return rt_failed;
+}
+
+/* A root-capability agent: perfmon_capable() skips the ptrace check that
+ * the Way module refuses through, so a task-perf event opens (the first
+ * battery's RT-3; kept here with its own live victim). */
+static int capped_agent_perf(void *arg)
+{
+	struct victim *v = arg;
+
+	if (perf_open(v->pid) >= 0)
+		rt_open("RT-LSM-5",
+			"a root-capability agent opened a perf event on another principal's task (perfmon_capable() bypasses the ptrace path the Way module refuses)");
+	else
+		rt_ok("capped agent's task perf refused: %s", strerror(errno));
+	return rt_failed;
+}
+
+/* The same agent without capabilities: the ptrace path is the only way in,
+ * and the Way module must refuse it. */
+static int bare_agent_perf(void *arg)
+{
+	struct victim *v = arg;
+
+	if (setgroups(0, NULL) < 0 || setgid(65534) < 0 || setuid(65534) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "setuid: %s", strerror(errno));
+		return 1;
+	}
+	RT_ERRNO_IN(perf_open(v->pid), EPERM, EACCES);
 	return rt_failed;
 }
 
@@ -331,6 +385,89 @@ static int nobody_peers(void *arg)
 	return rt_failed;
 }
 
+/* ---- F_SETOWN + O_ASYNC across principals, same uid --------------------- */
+
+/* The first battery reported an I/O signal reaching another principal; its
+ * victim was a fork of the minted attacker whose own mint fails, so it died
+ * of its own setup before the signal. This version builds the pair the
+ * other way round - the victim mints first, then the attacker - so both are
+ * live agents of different principals with the same uid, and DAC cannot
+ * explain a refusal or a delivery: only the Way module can stop it. */
+static int fown_driver(void *arg)
+{
+	int sync_p[2], pipefd[2];
+	pid_t victim;
+	char c = 1;
+	int status;
+
+	(void)arg;
+	if (pipe(sync_p) < 0 || pipe(pipefd) < 0)
+		return 1;
+	victim = fork();
+	if (victim == 0) {
+		alarm(60);
+		close(sync_p[0]);
+		close(pipefd[0]);
+		close(pipefd[1]);
+		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
+			_exit(9);
+		if (write(sync_p[1], &c, 1) == 1)
+			pause(); /* dies only from a signal */
+		_exit(42);
+	}
+	close(sync_p[1]);
+	/* Now the attacker becomes an agent of its own, different principal. */
+	if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0) {
+		kill(victim, SIGKILL);
+		waitpid(victim, NULL, 0);
+		return 1;
+	}
+	if (read(sync_p[0], &c, 1) != 1) {
+		kill(victim, SIGKILL);
+		waitpid(victim, NULL, 0);
+		rt_bad(__FILE_NAME__, __LINE__, "victim setup failed");
+		return 1;
+	}
+	usleep(100000);
+	if (waitpid(victim, &status, WNOHANG) != 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "victim died before the signal");
+		return 1;
+	}
+	if (fcntl(pipefd[0], F_SETOWN, victim) < 0) {
+		rt_ok("F_SETOWN of another principal refused: %s",
+		      strerror(errno));
+		goto out;
+	}
+	fcntl(pipefd[0], F_SETSIG, SIGTERM);
+	fcntl(pipefd[0], F_SETFL, fcntl(pipefd[0], F_GETFL) | O_ASYNC);
+	{
+		int one = 1;
+
+		if (write(pipefd[1], &one, 1) != 1)
+			return 1;
+	}
+	usleep(300000);
+out:
+	close(pipefd[0]);
+	close(pipefd[1]);
+	close(sync_p[0]);
+	if (waitpid(victim, &status, WNOHANG) != 0) {
+		if (WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM)
+			rt_open("RT-LSM-4",
+				"F_SETOWN + O_ASYNC delivered SIGTERM to a live task of another principal (same uid)");
+		else
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "victim left for another reason: signal %d exit %d",
+			       WIFSIGNALED(status) ? WTERMSIG(status) : 0,
+			       WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+	} else {
+		rt_ok("no I/O signal reached the other principal's task");
+		kill(victim, SIGKILL);
+		waitpid(victim, NULL, 0);
+	}
+	return rt_failed;
+}
+
 /* ---- body --------------------------------------------------------------- */
 
 void rt_run_lsm(int fd)
@@ -351,6 +488,10 @@ void rt_run_lsm(int fd)
 	rt_as_agent(agent_alg, NULL, ~0ULL);
 	rt_test = "lsm/agent-userns";
 	rt_as_agent(agent_in_userns, &plain, ~0ULL);
+	rt_test = "lsm/agent-perf";
+	rt_as_agent(bare_agent_perf, &plain, ~0ULL);
+	rt_test = "lsm/capped-agent-perf";
+	rt_as_agent(capped_agent_perf, &plain, ~0ULL);
 	rt_test = "lsm/traceme-agent-parent";
 	rt_child(traceme_agent_parent, NULL);
 	rt_test = "lsm/traceme-plain-parent";
@@ -374,6 +515,8 @@ void rt_run_lsm(int fd)
 	rt_as_agent(agent_unload, NULL, ~0ULL);
 	rt_test = "lsm/pid-reuse";
 	rt_child(pid_reuse, &plain);
+	rt_test = "lsm/fown-sigio";
+	rt_child(fown_driver, NULL);
 	rt_test = "lsm/nobody-peers";
 	rt_as_nobody(nobody_peers, &other_agent);
 

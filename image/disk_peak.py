@@ -3,6 +3,7 @@
 """Record the shared volume's observed peak while one image build runs."""
 import os
 from pathlib import Path
+import re
 import signal
 import shutil
 import subprocess
@@ -53,6 +54,8 @@ def stop_job(child):
     session = child.pid
     deadline = time.monotonic() + 10
     signal_session(session, signal.SIGTERM)
+    # A child can fork between enumerating /proc and the first signal sweep.
+    signal_session(session, signal.SIGTERM)
     while session_processes(session) and time.monotonic() < deadline:
         time.sleep(0.1)
     if session_processes(session):
@@ -61,51 +64,117 @@ def stop_job(child):
         child.wait(timeout=2)
     except subprocess.TimeoutExpired:
         signal_session(session, signal.SIGKILL)
-        child.wait(timeout=2)
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return False
+    deadline = time.monotonic() + 2
+    while session_processes(session) and time.monotonic() < deadline:
+        signal_session(session, signal.SIGKILL)
+        time.sleep(0.05)
+    return child.poll() is not None and not session_processes(session)
 
 
-def cleanup_scratch(report):
+def private_directory(value, root, label):
+    path = Path(value).resolve()
+    allowed = (ROOT / 'local' / root).resolve()
+    if path == allowed or not path.is_relative_to(allowed):
+        raise ValueError(f'{label} must resolve under local/{root}/ in a private directory')
+    return path
+
+
+def validated_paths(report):
+    scratch = private_directory(report.parent, 'tmp', 'build scratch')
+    if report.resolve().parent != scratch:
+        raise ValueError('disk peak report must resolve inside build scratch')
+    for variable in ('TMPDIR', 'WL_IMAGE_SCRATCH'):
+        value = os.environ.get(variable)
+        if value and private_directory(value, 'tmp', variable) != scratch:
+            raise ValueError(f'{variable} must match build scratch')
+    output = os.environ.get('WL_IMAGE_OUT')
+    if output:
+        output = private_directory(output, 'build', 'WL_IMAGE_OUT')
+    return scratch, output
+
+
+def marker_target(marker, path):
+    target = Path(path.read_text().strip())
+    instance = ROOT / 'local/build/instance'
+    if not target.is_absolute() or target.parent != instance or target.is_symlink():
+        raise ValueError(f'{marker} must name a private instance disk')
+    private_directory(instance, 'build', 'instance disk directory')
+    if target.resolve().parent != instance.resolve():
+        raise ValueError(f'{marker} must resolve inside the instance disk directory')
+    stamp = r'\d{8}-\d{6}-\d+'
+    if marker == 'active-instance-disks':
+        if not re.fullmatch(rf'run-{stamp}', target.name):
+            raise ValueError('active-instance-disks must name a run-YYYYmmdd-HHMMSS-PID folder')
+    elif not re.fullmatch(
+            rf'(?:way-image-builder|way-secureboot-builder|way-agentic-image)-{stamp}\.qcow2',
+            target.name):
+        raise ValueError('active-builder-disk must name a declared image builder qcow2')
+    return target
+
+
+def cleanup_scratch(report, expanded_before=()):
     """Remove this build's large private files after all its writers stop."""
-    scratch = report.parent
+    scratch, output = validated_paths(report)
     for marker in ('active-builder-disk', 'active-instance-disks'):
         path = scratch / marker
         if path.is_file():
-            target = Path(path.read_text().strip())
-            allowed = ROOT / 'local/build/instance'
-            if target.parent == allowed and target.name.startswith('way-'):
-                if marker == 'active-instance-disks':
-                    shutil.rmtree(target, ignore_errors=True)
-                else:
-                    target.unlink(missing_ok=True)
+            target = marker_target(marker, path)
+            if marker == 'active-instance-disks':
+                if target.exists():
+                    shutil.rmtree(target)
+            else:
+                target.unlink(missing_ok=True)
             path.unlink(missing_ok=True)
     for name in ('image.raw', 'canonical.raw', 'canonical.raw.root',
                  'canonical.raw.boot', 'canonical.raw.esp',
                  'canonical.raw.source-root', 'canonical.raw.source-boot'):
         (scratch / name).unlink(missing_ok=True)
-    shutil.rmtree(scratch / 'builder', ignore_errors=True)
-    output = os.environ.get('WL_IMAGE_OUT')
+    builder = scratch / 'builder'
+    if builder.exists():
+        shutil.rmtree(builder)
+    # scan-expanded uses TemporaryDirectory(prefix='expanded-', dir=TMPDIR).
+    # Only remove directories created after this monitored build started.
+    for work in scratch.glob('expanded-*'):
+        if work.name not in expanded_before and work.is_dir() and not work.is_symlink():
+            shutil.rmtree(work)
     if output:
         for name in ('way-test.new.qcow2', 'way-agentic.new.qcow2'):
-            (Path(output) / name).unlink(missing_ok=True)
+            (output / name).unlink(missing_ok=True)
+
+
+def stop_and_cleanup(child, report, expanded_before):
+    if not stop_job(child):
+        return 'private session is still running; scratch was retained'
+    try:
+        cleanup_scratch(report, expanded_before)
+    except (OSError, ValueError) as error:
+        return f'private scratch cleanup failed: {error}'
+    return None
 
 
 def main():
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         raise SystemExit('usage: disk_peak.py LOG -- COMMAND ...')
     report = Path(sys.argv[1])
+    scratch, _ = validated_paths(report)
     baseline = shutil.disk_usage(ROOT)
     if over_limit(baseline):
         raise SystemExit('way-image: drive is at or above 85%; build not started')
     peak = baseline.used
+    expanded_before = {path.name for path in scratch.glob('expanded-*')}
     child = subprocess.Popen(sys.argv[3:], start_new_session=True)
     stopped = False
+    stop_error = None
     try:
         while True:
             usage = shutil.disk_usage(ROOT)
             peak = max(peak, usage.used)
             if over_limit(usage):
-                stop_job(child)
-                cleanup_scratch(report)
+                stop_error = stop_and_cleanup(child, report, expanded_before)
                 stopped = True
                 status = 1
                 break
@@ -115,19 +184,20 @@ def main():
             except subprocess.TimeoutExpired:
                 pass
     except BaseException:
-        stop_job(child)
-        cleanup_scratch(report)
+        issue = stop_and_cleanup(child, report, expanded_before)
+        if issue:
+            print(f'way-image: {issue}', file=sys.stderr, flush=True)
         raise
     final = shutil.disk_usage(ROOT)
     peak = max(peak, final.used)
     line = (f'way-image disk peak: baseline_bytes={baseline.used} '
             f'peak_bytes={peak} delta_bytes={peak - baseline.used} '
-            f'peak_percent={100 * peak / baseline.total:.1f}\n')
+            f'peak_percent={100 * peak / baseline.total:.1f} status={status}\n')
     report.write_text(line)
     print(line, end='', flush=True)
     if stopped:
-        print('way-image: drive reached 85%; stopped private session and removed build scratch',
-              file=sys.stderr, flush=True)
+        detail = stop_error or 'private session stopped and build scratch removed'
+        print(f'way-image: drive reached 85%; {detail}', file=sys.stderr, flush=True)
     raise SystemExit(status)
 
 

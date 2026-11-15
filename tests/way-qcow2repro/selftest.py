@@ -274,11 +274,13 @@ def main():
                         with part.open('rb') as part_stream:
                             shutil.copyfileobj(part_stream, disk_stream)
 
-            for label, change in (
+            for label, change, expected in (
                     ('directory-entry name',
-                     lambda: debugfs(root_real, f'write {WORK / "payload"} /{old_text}')),
+                     lambda: debugfs(root_real, f'write {WORK / "payload"} /{old_text}'),
+                     'UUID byte in unnamed ext4 inode 2'),
                     ('xattr value',
-                     lambda: set_attribute(root_real, '/regular', 'user.uuid', old))):
+                     lambda: set_attribute(root_real, '/regular', 'user.uuid', old),
+                     "UUID in undeclared root inode 18: ['regular']")):
                 shutil.copyfile(base, root_real)
                 change()
                 place_parts()
@@ -286,7 +288,7 @@ def main():
                     rewrite_uuid_references(raw_real, real_layout, real_parts, fat_real,
                                             (old_text,), (new.decode(),))
                 except ValueError as error:
-                    assert 'ext4' in str(error) or 'undeclared root inode' in str(error), error
+                    assert str(error) == expected, error
                 else:
                     raise AssertionError(f'UUID in {label} accepted')
                 print(f'compare_ext4 self-test real UUID {label} refusal: PASS')
@@ -324,13 +326,20 @@ def main():
         shell_pid = monitor_work / 'shell.pid'
         instance_root = ROOT / 'local/build/instance'
         instance_root.mkdir(parents=True, exist_ok=True)
-        overlay = instance_root / f'way-qcow2repro-selftest-{os.getpid()}'
+        stamp = f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+        overlay = instance_root / f'run-{stamp}'
         overlay.mkdir(exist_ok=True)
         (overlay / 'results.img').write_bytes(b'scratch')
-        builder_disk = instance_root / f'way-qcow2repro-selftest-{os.getpid()}.qcow2'
+        builder_disk = instance_root / f'way-image-builder-{stamp}.qcow2'
         builder_disk.write_bytes(b'scratch')
         (monitor_work / 'active-instance-disks').write_text(str(overlay))
         (monitor_work / 'active-builder-disk').write_text(str(builder_disk))
+        output_root = ROOT / 'local/build/way-qcow2repro-selftest'
+        output_root.mkdir(exist_ok=True)
+        partial_output = output_root / 'way-test.new.qcow2'
+        partial_output.write_bytes(b'scratch')
+        preexisting_expansion = monitor_work / 'expanded-existing'
+        preexisting_expansion.mkdir(exist_ok=True)
         started = time.monotonic()
 
         def usage(_root):
@@ -346,11 +355,16 @@ def main():
                 raise AssertionError('real timeout/sleep process did not start')
             return SimpleNamespace(total=100, used=0)
 
-        command = 'printf %s "$$" > "$1/shell.pid"; touch "$1/image.raw"; timeout 60 sleep 60'
+        command = ('printf %s "$$" > "$1/shell.pid"; touch "$1/image.raw"; '
+                   'mkdir "$1/expanded-child"; touch "$1/expanded-child/partition.ext4"; '
+                   'timeout 60 sleep 60')
         argv = ['disk_peak.py', str(monitor_log), '--', 'sh', '-c', command,
                 'sh', str(monitor_work)]
         with (mock.patch.object(disk_peak.shutil, 'disk_usage', side_effect=usage),
-              mock.patch.object(sys, 'argv', argv)):
+              mock.patch.object(sys, 'argv', argv),
+              mock.patch.dict(os.environ, {'TMPDIR': str(monitor_work),
+                                           'WL_IMAGE_SCRATCH': str(monitor_work),
+                                           'WL_IMAGE_OUT': str(output_root)})):
             try:
                 disk_peak.main()
             except SystemExit as error:
@@ -360,14 +374,93 @@ def main():
         session = int(shell_pid.read_text())
         assert not disk_peak.session_processes(session), 'timeout/sleep survived disk stop'
         assert not (monitor_work / 'image.raw').exists(), 'build scratch survived disk stop'
+        assert not (monitor_work / 'expanded-child').exists(), 'expanded scan scratch survived stop'
+        assert preexisting_expansion.is_dir(), 'older scan scratch was removed'
         assert not overlay.exists() and not builder_disk.exists(), 'instance scratch survived disk stop'
+        assert not partial_output.exists(), 'partial output survived disk stop'
         assert 'peak_percent=85.0' in monitor_log.read_text()
         shell_pid.unlink()
+        preexisting_expansion.rmdir()
+        output_root.rmdir()
         print('compare_ext4 self-test real timeout/sleep 85% stop and scratch cleanup: PASS')
+        marker = monitor_work / 'marker-shape-test'
+        for prefix in ('way-image-builder', 'way-secureboot-builder', 'way-agentic-image'):
+            expected = instance_root / f'{prefix}-{stamp}.qcow2'
+            marker.write_text(str(expected))
+            assert disk_peak.marker_target('active-builder-disk', marker) == expected
+        marker.write_text(str(instance_root / f'way-qcow2repro-selftest-{stamp}'))
+        try:
+            disk_peak.marker_target('active-instance-disks', marker)
+        except ValueError as error:
+            assert str(error) == ('active-instance-disks must name a '
+                                  'run-YYYYmmdd-HHMMSS-PID folder')
+        else:
+            raise AssertionError('invented overlay folder name accepted')
+        marker.unlink()
+        print('compare_ext4 self-test exact instance marker names: PASS')
+
+        safe_env = {'TMPDIR': str(monitor_work), 'WL_IMAGE_SCRATCH': str(monitor_work),
+                    'WL_IMAGE_OUT': str(ROOT / 'local/build/way-qcow2repro-selftest')}
+
+        def expect_path_refusal(report_path, env, expected):
+            with (mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch.object(sys, 'argv', ['disk_peak.py', str(report_path), '--', 'true']),
+                  mock.patch.object(disk_peak.subprocess, 'Popen') as popen):
+                try:
+                    disk_peak.main()
+                except ValueError as error:
+                    assert str(error) == expected, error
+                else:
+                    raise AssertionError(f'unsafe disk monitor path accepted: {report_path}')
+                popen.assert_not_called()
+
+        expect_path_refusal(ROOT / 'docs/disk-peak-test.log',
+                            dict(safe_env, TMPDIR=str(ROOT / 'docs')),
+                            'build scratch must resolve under local/tmp/ in a private directory')
+        expect_path_refusal(monitor_log, dict(safe_env, TMPDIR=str(ROOT / 'docs')),
+                            'TMPDIR must resolve under local/tmp/ in a private directory')
+        expect_path_refusal(monitor_log, dict(safe_env, WL_IMAGE_SCRATCH=str(ROOT / 'docs')),
+                            'WL_IMAGE_SCRATCH must resolve under local/tmp/ in a private directory')
+        expect_path_refusal(monitor_log, dict(safe_env, WL_IMAGE_OUT=str(ROOT / 'docs')),
+                            'WL_IMAGE_OUT must resolve under local/build/ in a private directory')
+        output_link = ROOT / f'local/build/way-qcow2repro-link-{os.getpid()}'
+        output_link.symlink_to(ROOT / 'docs', target_is_directory=True)
+        try:
+            expect_path_refusal(monitor_log, dict(safe_env, WL_IMAGE_OUT=str(output_link)),
+                                'WL_IMAGE_OUT must resolve under local/build/ in a private directory')
+        finally:
+            output_link.unlink()
+        print('compare_ext4 self-test scratch and output path bounds: PASS')
+
+        incomplete_log = monitor_work / 'incomplete-stop.log'
+        usage_sequence = [SimpleNamespace(total=100, used=used) for used in (0, 85, 85)]
+        with (mock.patch.dict(os.environ, safe_env),
+              mock.patch.object(sys, 'argv', ['disk_peak.py', str(incomplete_log), '--', 'true']),
+              mock.patch.object(disk_peak.shutil, 'disk_usage', side_effect=usage_sequence),
+              mock.patch.object(disk_peak.subprocess, 'Popen') as popen,
+              mock.patch.object(disk_peak, 'session_processes', return_value={}),
+              mock.patch.object(disk_peak, 'signal_session') as signalled,
+              mock.patch.object(disk_peak, 'cleanup_scratch') as cleaned):
+            popen.return_value.pid = 12345
+            popen.return_value.poll.return_value = None
+            popen.return_value.wait.side_effect = [
+                subprocess.TimeoutExpired('true', 2), subprocess.TimeoutExpired('true', 2)]
+            try:
+                disk_peak.main()
+            except SystemExit as error:
+                assert error.code == 1
+            else:
+                raise AssertionError('incomplete disk stop accepted')
+            assert popen.return_value.wait.call_count == 2
+            assert [call.args[1] for call in signalled.call_args_list] == [
+                disk_peak.signal.SIGTERM, disk_peak.signal.SIGTERM, disk_peak.signal.SIGKILL]
+            cleaned.assert_not_called()
+        assert 'status=1' in incomplete_log.read_text()
+        print('compare_ext4 self-test incomplete stop reports status 1 without cleanup: PASS')
         if subprocess.run(['systemd-run', '--user', '--scope', '--quiet', 'true'],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            scoped = subprocess.Popen(['systemd-run', '--user', '--scope', '--quiet',
-                                       'timeout', '60', 'sleep', '60'],
+            scoped = subprocess.Popen(['sh', '-c',
+                                       'systemd-run --user --scope --quiet timeout 60 sleep 60; :'],
                                       start_new_session=True)
             try:
                 deadline = time.monotonic() + 5
@@ -377,7 +470,7 @@ def main():
                         raise AssertionError('scoped timeout/sleep did not start')
                     time.sleep(.05)
             finally:
-                disk_peak.stop_job(scoped)
+                assert disk_peak.stop_job(scoped)
             assert not disk_peak.session_processes(scoped.pid)
             print('compare_ext4 self-test systemd user scope timeout/sleep stop: PASS')
         fractional = WORK / 'fractional.img'

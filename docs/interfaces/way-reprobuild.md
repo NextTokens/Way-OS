@@ -462,7 +462,12 @@ walk, release revocation walk and signed-image path scan.
 The image monitor samples the shared volume during each build and signals
 exact PIDs in the private session it started at 85%, including QEMU beneath
 `timeout`'s separate process group. It removes the private builder disk,
-overlay and large scratch files after their writers stop. Raw and checked partition
+the `run-YYYYmmdd-HHMMSS-PID` overlay folder, expanded-scan scratch and large
+build files after their writers stop. The builder-disk marker accepts only the
+standard, Secure Boot and agentic image-builder names. The monitor refuses
+scratch or output paths resolving outside `local/tmp/` and `local/build/`
+respectively; it reports status 1 and retains scratch if a process remains.
+Raw and checked partition
 work files are deleted at their last use. The two standard proof runs observed
 69.3% and 66.9% shared-volume peaks; other units' allocations affect these
 figures. A three-attempt 10 GiB sparse-file probe on the NTFS3 volume consumed

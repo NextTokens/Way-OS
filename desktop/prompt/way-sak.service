@@ -11,8 +11,8 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/run/way-prompt
-# Guest cgroup peaks across attention paths: 7 tasks and 3,620,864 bytes.
-# Keep 9 task slots and over 12 MiB of memory headroom for command bursts.
+# Guest peaks: 7 tasks in the SAK fixture; 11,120,640 bytes while a real
+# phrase editor is open. Leave 9 task slots and 5,656,576 bytes of headroom.
 MemoryMax=16M
 TasksMax=16
 [Install]

@@ -56,8 +56,10 @@ historical failure.
 The follow-up source check found no seat-switch command that stops either answer
 unit: the seat supervisor changes only the consent presenter. The broker and
 route units have no `Restart=` policy. Their servers can exit on a signal or
-receive-loop error; their systemd memory limits can also stop them. Mock work
-uses no HTTP transport, and a full worker table has its own `-16` response.
+receive-loop error; their systemd memory limits can also stop them. The mock
+provider does not emit `-2` or use HTTP, and a full worker table has its own
+`-16` response. The observed label therefore points to a transport failure at
+one of the two service calls, without identifying its errno or exact hop.
 These checks narrow the possibilities but cannot identify what happened in the
 saved failure without its service state, journals and transport errno.
 

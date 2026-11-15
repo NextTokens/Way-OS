@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reject build-machine identifiers in deliverable binaries and disk contents."""
 import getpass
+import errno
 import gzip
 import io
 import json
@@ -440,7 +441,20 @@ def ext4_partition(image, scratch, start, size, output, written):
         raise RuntimeError('ext4 partition exceeds size limit')
     check_disk_space(scratch)
     with output.open('wb') as target:
-        target.truncate(size)
+        try:
+            target.truncate(size)
+        except OSError as error:
+            if error.errno != errno.EINVAL:
+                raise
+            # NTFS3 can reject a large sparse resize; the image builder uses
+            # sequential zero writes for the same filesystem limitation.
+            zero = b'\0' * (4 * 1024 * 1024)
+            remaining = size
+            while remaining:
+                check_disk_space(scratch)
+                length = min(remaining, len(zero))
+                target.write(zero[:length])
+                remaining -= length
         offset = 0
         for chunk in nbd_chunks(image, scratch, start, start + size):
             for place in range(0, len(chunk), len(ZERO_BLOCK)):

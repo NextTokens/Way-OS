@@ -1,0 +1,9 @@
+./var/log/*
+./var/cache/ldconfig/aux-cache
+./var/lib/NetworkManager/timestamps
+./var/lib/chrony/*
+./var/lib/systemd/random-seed
+./var/lib/systemd/timers/*
+./var/lib/ubuntu-advantage/apt-esm/var/cache/apt/*
+./var/lib/ubuntu-advantage/apt-esm/var/lib/apt/lists/*
+./var/tmp/systemd-private-*

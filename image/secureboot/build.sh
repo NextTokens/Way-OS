@@ -21,11 +21,12 @@ sh image/secureboot/sign.sh --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/key
 mv "$payload/kernel/signed" "$payload/kernel/bzImage"
 mv "$payload/test.sh" "$payload/base-builder.sh"
 cp image/secureboot/builder.sh "$payload/secureboot-builder.sh"
+sed -i '/^bash \.\/archive\.sh$/d' "$payload/base-builder.sh"
 printf '#!/bin/sh\nset -eu\nsh ./base-builder.sh\nsh ./secureboot-builder.sh\n' > "$payload/test.sh"
 {
     printf 'format=1\nouter_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit"
     printf 'kernel_release=%s\nbase=desktop\n' "$(cat "$payload/kernel/kernel.release")"
-    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh *builder.sh test.sh)
+    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh archive-excludes *builder.sh test.sh)
 } > "$payload/manifest"
 name=way-secureboot-builder-$(date +%Y%m%d-%H%M%S)-$$
 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \

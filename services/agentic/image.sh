@@ -23,12 +23,12 @@ fi
 cc -static -O2 -Wall -Wextra -Werror $home_map -ffile-prefix-map="$WL=/waylinux" \
     services/agentic/console-drain.c -o "$payload/agentic/console-drain"
 cp local/build/way-agentic/kernel/bin/way-agentic "$payload/agentic/"
-cp services/agentic/way-action services/agentic/user-start services/agentic/user-failed services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
+cp services/agentic/way-action services/agentic/user-start services/agentic/user-runtime-clean services/agentic/user-failed services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"
 # The base builder captures its deterministic archives at the end. Move that
 # capture after this package's installation in the private staged payload.
-if grep -qx 'sh ./archive.sh' "$payload/test.sh"; then
-    sed -i '/^sh \.\/archive\.sh$/d' "$payload/test.sh"
+if grep -qx 'bash ./archive.sh' "$payload/test.sh"; then
+    sed -i '/^bash \.\/archive\.sh$/d' "$payload/test.sh"
 fi
 cat >> "$payload/test.sh" <<'GUEST'
 sh /way/payload/agentic/install-guest.sh
@@ -40,9 +40,9 @@ systemctl enable way-loop.service way-agentic-watch.service
 cp /way/payload/agentic.manifest /etc/way/agentic-manifest
 sync
 echo 'WAY-AGENTIC image package installed'
-if [ -f /way/payload/archive.sh ]; then sh ./archive.sh; fi
+if [ -f /way/payload/archive.sh ]; then bash ./archive.sh; fi
 GUEST
-(cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/user-start agentic/user-failed agentic/console-drain agentic/examples/*) >"$payload/agentic.manifest"
+(cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/console-drain agentic/examples/*) >"$payload/agentic.manifest"
 # Include the modified builder in the original image's exact binary manifest.
 sed -i '/  test.sh$/d' "$payload/manifest"
 (cd "$payload" && sha256sum test.sh agentic.manifest) >>"$payload/manifest"

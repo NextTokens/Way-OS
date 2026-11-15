@@ -169,15 +169,31 @@ printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest
 dpkg-query -W -f='${Package}\t${Version}\n' > /etc/way/distribution-packages
 rm -f /etc/way/setup /etc/way/setup.new
-# The empty journal directory is retained for inspection, but this test image
-# keeps the distribution journal volatile as it was before normalization.
-install -d /etc/systemd/journald.conf.d
-printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/way-image.conf
+# The distribution's persistent journal behavior remains in force.
+rm -f /etc/systemd/journald.conf.d/way-image.conf
 # Each clone receives its own identity at its next boot; no copied login keys.
 rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
 rm -f /var/lib/dbus/machine-id
 ln -s /etc/machine-id /var/lib/dbus/machine-id
 truncate -s 0 /etc/machine-id
+# The empty machine-id is completed by systemd on each installed boot. SSH is
+# disabled, but provision distinct host keys before anyone later enables it.
+cat > /etc/systemd/system/way-image-identity.service <<'UNIT'
+[Unit]
+Description=Create this image clone's SSH host keys
+After=local-fs.target
+Before=ssh.service ssh.socket
+ConditionPathExists=/usr/bin/ssh-keygen
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl enable way-image-identity.service
 apt-get clean
 sync
 fstrim / || :

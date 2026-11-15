@@ -91,7 +91,7 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/includ
     desktop/prompt/failure.c services/compat/way_audit_kernel.c -o "$PAYLOAD/bin/way-prompt-failure"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     desktop/prompt/attention.rs -o "$PAYLOAD/bin/way-sak-listener"
-cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags \
+cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$WL/local/toolroot/usr/include" \
     desktop/prompt/phrase.c -Wl,-l:libpam.so.0 -o "$PAYLOAD/bin/way-phrase"
 cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
     desktop/prompt/restore-session \
@@ -119,6 +119,7 @@ cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$
 cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads/way-ask/way-ask.service "$PAYLOAD/guest/"
 cp image/builder.sh "$PAYLOAD/test.sh"
 cp image/archive.sh "$PAYLOAD/archive.sh"
+cp image/archive-excludes "$PAYLOAD/archive-excludes"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
     printf 'format=1\n'
@@ -126,7 +127,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     printf 'kernel_commit=%s\n' "$kernel_commit"
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
-    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh test.sh)
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh archive-excludes test.sh)
 } > "$PAYLOAD/manifest"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$

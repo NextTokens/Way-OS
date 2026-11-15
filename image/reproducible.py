@@ -12,6 +12,7 @@ import sys
 import tarfile
 import time
 import uuid
+from compare_ext4 import compare as compare_ext4
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
@@ -20,6 +21,8 @@ ESP_TYPE = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
 FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
             'extent,64bit,flex_bg,metadata_csum_seed,sparse_super,large_file,'
             'huge_file,dir_nlink,extra_isize,metadata_csum')
+E2FSPROGS = ROOT / 'local/toolroot/usr/sbin'
+E2FSPROGS_CONFIG = ROOT / 'image/mke2fs.conf'
 
 
 def identity(outer, kernel, label):
@@ -114,8 +117,12 @@ def source_geometry(raw, extent):
     if block[56:58] != b'\x53\xef' or struct.unpack_from('<I', block, 0x18)[0] != 2:
         raise ValueError('source is not 4 KiB ext4')
     inodes = struct.unpack_from('<I', block, 0)[0]
+    reserved = struct.unpack_from('<I', block, 8)[0]
+    blocks = struct.unpack_from('<I', block, 4)[0]
+    if not blocks or reserved > blocks:
+        raise ValueError('invalid source reserved block count')
     label = block[0x78:0x88].split(b'\0', 1)[0].decode('ascii')
-    return inodes, label
+    return inodes, label, reserved, blocks
 
 
 def source_uuid(raw, extent):
@@ -125,13 +132,106 @@ def source_uuid(raw, extent):
 
 
 def patch_esp_boot_uuid(raw, extent, old, new):
+    if old == new:
+        return
     with raw.open('r+b') as stream:
         stream.seek(extent[0])
-        data = stream.read(extent[1])
-        changed = data.replace(old.encode('ascii'), new.encode('ascii'))
-        if changed != data:
+        volume = bytearray(stream.read(extent[1]))
+        sector = struct.unpack_from('<H', volume, 11)[0]
+        per_cluster = volume[13]
+        reserved = struct.unpack_from('<H', volume, 14)[0]
+        fats = volume[16]
+        fat_sectors = struct.unpack_from('<I', volume, 36)[0]
+        total_sectors = struct.unpack_from('<I', volume, 32)[0]
+        root_cluster = struct.unpack_from('<I', volume, 44)[0]
+        if (sector != 512 or not per_cluster or per_cluster & (per_cluster - 1) or
+                fats not in (1, 2) or total_sectors * sector > len(volume)):
+            raise ValueError('unsupported EFI FAT32 geometry')
+        cluster_size = sector * per_cluster
+        data_start = (reserved + fats * fat_sectors) * sector
+        count = (total_sectors - reserved - fats * fat_sectors) // per_cluster
+
+        def chain(first):
+            seen = set()
+            cluster = first
+            while True:
+                if cluster < 2 or cluster >= count + 2 or cluster in seen:
+                    raise ValueError('invalid EFI FAT file chain')
+                seen.add(cluster)
+                yield data_start + (cluster - 2) * cluster_size
+                following = struct.unpack_from('<I', volume, reserved * sector + cluster * 4)[0] & 0x0fffffff
+                if following >= 0x0ffffff8:
+                    return
+                cluster = following
+
+        def find(directory, short_name):
+            for base in chain(directory):
+                for pos in range(base, base + cluster_size, 32):
+                    first, attribute = volume[pos], volume[pos + 11]
+                    if first == 0:
+                        return None
+                    if first == 0xe5 or attribute == 0x0f or attribute & 0x08:
+                        continue
+                    if volume[pos:pos + 11] == short_name:
+                        first_cluster = (struct.unpack_from('<H', volume, pos + 20)[0] << 16 |
+                                         struct.unpack_from('<H', volume, pos + 26)[0])
+                        return first_cluster, struct.unpack_from('<I', volume, pos + 28)[0], attribute
+            return None
+
+        efi = find(root_cluster, b'EFI        ')
+        if efi is None or not efi[2] & 0x10:
+            raise ValueError('EFI FAT lacks EFI directory')
+        changed = False
+        for folder in (b'UBUNTU     ', b'BOOT       '):
+            directory = find(efi[0], folder)
+            if directory is None:
+                continue
+            if not directory[2] & 0x10:
+                raise ValueError('EFI FAT boot folder is not a directory')
+            config = find(directory[0], b'GRUB    CFG')
+            if config is None:
+                continue
+            if config[2] & 0x10 or config[1] > 1024 * 1024:
+                raise ValueError('invalid EFI GRUB config')
+            locations = list(chain(config[0]))
+            if len(locations) * cluster_size < config[1]:
+                raise ValueError('truncated EFI GRUB config')
+            data = bytearray().join(volume[base:base + cluster_size] for base in locations)[:config[1]]
+            replaced = data.replace(old.encode('ascii'), new.encode('ascii'))
+            if replaced != data:
+                for index, base in enumerate(locations):
+                    start = index * cluster_size
+                    if start >= len(replaced):
+                        break
+                    length = min(cluster_size, len(replaced) - start)
+                    volume[base:base + length] = replaced[start:start + length]
+                changed = True
+        if changed:
             stream.seek(extent[0])
-            stream.write(changed)
+            stream.write(volume)
+
+
+def reject_old_uuids(raw, layout, old_uuids, new_uuids):
+    needles = set()
+    for value in old_uuids:
+        if value in new_uuids:
+            continue
+        for text in (value.lower(), value.upper()):
+            needles.add(text.encode('ascii'))
+            needles.add(text.encode('utf-16le'))
+    with raw.open('rb') as stream:
+        for name in ('root', 'boot', 'esp'):
+            start, length = layout[name]
+            stream.seek(start)
+            tail = b''
+            for _ in range(0, length, 1024 * 1024):
+                data = stream.read(min(1024 * 1024, length - stream.tell() + start))
+                if not data:
+                    raise ValueError('short canonical partition')
+                block = tail + data
+                if any(needle in block for needle in needles):
+                    raise ValueError(f'builder filesystem UUID remains in {name}')
+                tail = block[-80:]
 
 
 def canonicalize_fat(raw, extent, epoch, outer, kernel):
@@ -211,16 +311,28 @@ def canonicalize_fat(raw, extent, epoch, outer, kernel):
             offset = info_sector * sector
             if info_sector < reserved and volume[offset:offset + 4] == b'RRaA':
                 struct.pack_into('<II', volume, offset + 488, 0xffffffff, 0xffffffff)
+        for cluster in range(2, cluster_count + 2):
+            if struct.unpack_from('<I', volume, fat_start + cluster * 4)[0] & 0x0fffffff == 0:
+                base = data_start + (cluster - 2) * cluster_size
+                volume[base:base + cluster_size] = b'\0' * cluster_size
         stream.seek(extent[0])
         stream.write(volume)
 
 
 def restore_attributes(archive, image):
     value_file = image.with_name(image.name + '.attribute')
+    modes = []
     try:
         with tarfile.open(archive, 'r|gz') as source:
             for member in source:
                 name = member.name.removeprefix('./')
+                if member.mode & 0o7000:
+                    kind = (stat.S_IFDIR if member.isdir() else
+                            stat.S_IFREG if member.isfile() or member.islnk() else
+                            stat.S_IFLNK if member.issym() else 0)
+                    if not kind or not re.fullmatch(r'[A-Za-z0-9_./+@-]+', name):
+                        raise ValueError('unsupported special-mode archive entry')
+                    modes.append(f'set_inode_field /{name} mode 0x{kind | member.mode:x}')
                 for key, value in member.pax_headers.items():
                     if not key.startswith('SCHILY.xattr.') or key.startswith('SCHILY.xattr.$LX'):
                         continue
@@ -231,22 +343,30 @@ def restore_attributes(archive, image):
                         raise ValueError('unsafe archive attribute')
                     value_file.write_bytes(value.encode('utf-8', 'surrogateescape'))
                     command = f'ea_set -f {value_file} /{name} {attribute}'
-                    done = subprocess.run(['debugfs', '-w', '-R', command, str(image)],
+                    done = subprocess.run([str(E2FSPROGS / 'debugfs'), '-w', '-R', command, str(image)],
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                     if done.returncode or b'error' in done.stderr.lower():
                         raise RuntimeError(f'cannot restore ext4 attribute for {name}')
+        if modes:
+            commands = image.with_name(image.name + '.modes')
+            try:
+                commands.write_text('\n'.join(modes) + '\n')
+                subprocess.run([str(E2FSPROGS / 'debugfs'), '-w', '-f', str(commands),
+                                str(image)], stdout=subprocess.DEVNULL, check=True)
+            finally:
+                commands.unlink(missing_ok=True)
     finally:
         value_file.unlink(missing_ok=True)
 
 
 def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
-    inodes, label = source_geometry(raw, extent)
+    inodes, label, reserved, blocks = source_geometry(raw, extent)
     with image.open('wb') as stream:
         stream.truncate(extent[1])
     env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(epoch), SOURCE_DATE_EPOCH=str(epoch),
-               TZ='UTC', LC_ALL='C.UTF-8')
-    command = ['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
-               '-N', str(inodes), '-m', '0', '-L', label, '-U', fs_uuid,
+               TZ='UTC', LC_ALL='C.UTF-8', MKE2FS_CONFIG=str(E2FSPROGS_CONFIG))
+    command = [str(E2FSPROGS / 'mke2fs'), '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
+               '-N', str(inodes), '-m', str(round(100 * reserved / blocks)), '-L', label, '-U', fs_uuid,
                '-O', FEATURES,
                '-E', 'lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0',
                '-d', '-', str(image)]
@@ -257,15 +377,17 @@ def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
         unzip.stdout.close()
     if unzip.wait() != 0:
         raise RuntimeError('cannot decompress deterministic archive')
+    subprocess.run([str(E2FSPROGS / 'tune2fs'), '-r', str(reserved), str(image)],
+                   stdout=subprocess.DEVNULL, check=True, env=env)
     restore_attributes(archive, image)
-    subprocess.run(['debugfs', '-w', '-R', f'set_super_value hash_seed {hash_seed}',
+    subprocess.run([str(E2FSPROGS / 'debugfs'), '-w', '-R', f'set_super_value hash_seed {hash_seed}',
                     str(image)], stdout=subprocess.DEVNULL, check=True)
-    checked = subprocess.run(['e2fsck', '-fyD', str(image)], stdout=subprocess.DEVNULL,
+    checked = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fyD', str(image)], stdout=subprocess.DEVNULL,
                              stderr=subprocess.PIPE, env=env)
     if checked.returncode not in (0, 1):
         raise RuntimeError(f'e2fsck failed: {checked.stderr.decode(errors="replace")}')
     clamp_superblock(image, epoch)
-    verified = subprocess.run(['e2fsck', '-fn', str(image)], stdout=subprocess.DEVNULL,
+    verified = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fn', str(image)], stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE, env=env)
     if verified.returncode != 0:
         raise RuntimeError(f'rebuilt ext4 is not clean: {verified.stderr.decode(errors="replace")}')
@@ -300,6 +422,14 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
             rebuild(raw, layout[name], archive, parts[name], epoch,
                     identity(outer, kernel, name + '-uuid'),
                     identity(outer, kernel, name + '-hash'))
+            source_part = output.with_name(output.name + '.source-' + name)
+            try:
+                with source_part.open('wb') as stream:
+                    stream.truncate(layout[name][1])
+                copy_sparse(raw, source_part, layout[name][0], layout[name][1], 0)
+                compare_ext4(source_part, parts[name], name, output.parent)
+            finally:
+                source_part.unlink(missing_ok=True)
         with output.open('wb') as stream:
             stream.truncate(raw.stat().st_size)
         boundaries = sorted((start, start + length) for name, (start, length)
@@ -314,6 +444,10 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
         patch_esp_boot_uuid(output, layout['esp'], source_uuid(raw, layout['boot']),
                             identity(outer, kernel, 'boot-uuid'))
         canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
+        reject_old_uuids(output, layout,
+                         {source_uuid(raw, layout['root']), source_uuid(raw, layout['boot'])},
+                         {identity(outer, kernel, 'root-uuid'),
+                          identity(outer, kernel, 'boot-uuid')})
         complete = True
     finally:
         for part in parts.values():

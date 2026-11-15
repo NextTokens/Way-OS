@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image'))
 from compare_ext4 import compare, load_excludes  # noqa: E402
-from reproducible import sized_file  # noqa: E402
+from reproducible import restore_fractional_mtimes, sized_file  # noqa: E402
 
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
 MKE2FS = ROOT / 'local/toolroot/usr/sbin/mke2fs'
@@ -140,6 +140,7 @@ def main():
             ('reserved blocks', lambda p: subprocess.run([str(TUNE2FS), '-r', '0', str(p)],
                                                           capture_output=True, check=True), 'reserved'),
             ('mtime', lambda p: debugfs(p, 'set_inode_field /regular mtime 1700000001'), 'mtime'),
+            ('mtime nanoseconds', lambda p: debugfs(p, 'set_inode_field /regular mtime_extra 4'), 'mtime'),
             ('inode flags', lambda p: debugfs(p, 'set_inode_field /regular flags 0x80010'), 'inode flags'),
             ('project ID', lambda p: debugfs(p, 'set_inode_field /regular projid 7'), 'project ID'),
             ('features', lambda p: patch_super(p, 0x5c, b'\x00\x00\x00\x00'), 'filesystem features'),
@@ -150,6 +151,17 @@ def main():
         )
         for name, change, message in cases:
             expect_failure(base, name, change, message)
+        fractional = WORK / 'fractional.img'
+        shutil.copyfile(base, fractional)
+        try:
+            restore_fractional_mtimes(fractional, {'regular': (FIXED_MTIME, 4)})
+            detail = subprocess.run([str(DEBUGFS), '-R', 'stat /regular', str(fractional)],
+                                    capture_output=True, text=True, check=True).stdout
+            assert f'mtime: 0x{FIXED_MTIME:x}:00000004' in detail
+            compare(fractional, fractional, 'root', WORK, (), EPOCH)
+        finally:
+            fractional.unlink(missing_ok=True)
+        print('compare_ext4 self-test fractional mtime restoration: PASS')
         volatile = WORK / 'volatile.img'
         shutil.copyfile(base, volatile)
         try:

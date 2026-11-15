@@ -326,8 +326,8 @@ def compare(source, rebuilt, label, work, excludes, epoch):
                 raise RuntimeError(f'{label} ext4 inode flags differ at {name}')
             if left['project'] != right['project']:
                 raise RuntimeError(f'{label} ext4 project ID differs at {name}')
-            expected_time = min(left['mtime'][0], epoch)
-            if right['mtime'][0] != expected_time:
+            expected_time = min(left['mtime'], (epoch, 0))
+            if right['mtime'] != expected_time:
                 raise RuntimeError(f'{label} ext4 mtime differs at {name}: '
                                    f'source={left["mtime"]} rebuilt={right["mtime"]} epoch={epoch}')
         before_x, ignored_before = attributes(source, before, scratch)

@@ -11,9 +11,10 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
-from compare_ext4 import compare as compare_ext4, load_excludes
+from compare_ext4 import compare as compare_ext4, entries as ext4_entries, load_excludes
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
@@ -403,10 +404,17 @@ def canonicalize_fat(raw, extent, epoch, outer, kernel):
 def restore_attributes(archive, image):
     value_file = image.with_name(image.name + '.attribute')
     modes = []
+    fractional_mtimes = {}
     try:
         with tarfile.open(archive, 'r|gz') as source:
             for member in source:
                 name = member.name.removeprefix('./')
+                stamped = member.pax_headers.get('mtime', '')
+                match = re.fullmatch(r'([0-9]+)\.([0-9]{1,9})', stamped)
+                if match and int(match[2]):
+                    path = '' if name in ('', '.') else name
+                    fractional_mtimes[path] = (int(match[1]),
+                                               int(match[2].ljust(9, '0')) << 2)
                 if member.mode & 0o7000:
                     kind = (stat.S_IFDIR if member.isdir() else
                             stat.S_IFREG if member.isfile() or member.islnk() else
@@ -438,6 +446,31 @@ def restore_attributes(archive, image):
                 commands.unlink(missing_ok=True)
     finally:
         value_file.unlink(missing_ok=True)
+    return fractional_mtimes
+
+
+def restore_fractional_mtimes(image, times):
+    if not times:
+        return
+    with tempfile.TemporaryDirectory(prefix='way-mtimes-', dir=image.parent) as temporary:
+        work = Path(temporary)
+        records = ext4_entries(image, work)
+        by_inode = {}
+        for name, timestamp in times.items():
+            if name not in records:
+                raise RuntimeError(f'archive mtime path missing from ext4: {name}')
+            inode = records[name][0]
+            if inode in by_inode and by_inode[inode] != timestamp:
+                raise RuntimeError(f'conflicting hardlink mtimes at {name}')
+            by_inode[inode] = timestamp
+        commands = work / 'set-mtimes'
+        commands.write_text(''.join(
+            f'set_inode_field <{inode}> mtime_extra {extra}\n'
+            for inode, (_, extra) in sorted(by_inode.items())))
+        done = subprocess.run([str(E2FSPROGS / 'debugfs'), '-w', '-f', str(commands), str(image)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if done.returncode or b'error' in done.stderr.lower():
+            raise RuntimeError('cannot restore fractional ext4 mtimes')
 
 
 def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
@@ -459,13 +492,14 @@ def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
         raise RuntimeError('cannot decompress deterministic archive')
     subprocess.run([str(E2FSPROGS / 'tune2fs'), '-r', str(reserved), str(image)],
                    stdout=subprocess.DEVNULL, check=True, env=env)
-    restore_attributes(archive, image)
+    fractional_mtimes = restore_attributes(archive, image)
     subprocess.run([str(E2FSPROGS / 'debugfs'), '-w', '-R', f'set_super_value hash_seed {hash_seed}',
                     str(image)], stdout=subprocess.DEVNULL, check=True)
     checked = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fyD', str(image)], stdout=subprocess.DEVNULL,
                              stderr=subprocess.PIPE, env=env)
     if checked.returncode not in (0, 1):
         raise RuntimeError(f'e2fsck failed: {checked.stderr.decode(errors="replace")}')
+    restore_fractional_mtimes(image, fractional_mtimes)
     clamp_superblock(image, epoch)
     verified = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fn', str(image)], stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE, env=env)

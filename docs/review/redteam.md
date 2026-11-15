@@ -50,8 +50,9 @@ The combined run reported `WAY-RT done all failed=0`, no `WAY-RT-OPEN`, no
 1.5-second flood, 115 mints succeeded, 131 records were added, and the audit
 drop count rose; a second uid then minted successfully. The root-capability
 perf and other trace paths were refused, and foreign ticket presentation was
-refused at READ. A clocksource watchdog timeout again appeared in the combined
-guest log and recovered without a splat or failed test.
+refused at READ. An earlier combined guest had a clocksource watchdog timeout
+and recovered without a splat or failed test; the final combined log did not
+show one.
 
 The fixed branch also passed the LSM, audit, consent, decide, engine, store,
 W1, hook and SAK suites. A clean instance kernel built from that branch passed

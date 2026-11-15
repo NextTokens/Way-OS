@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -33,7 +34,8 @@ signature = work / 'sample.waym.sig'
 command('python3', tool, 'sign-model', keys, model, signature, '--work', work)
 assert signature.stat().st_size > 100
 
-source_uki = ROOT / 'local/tmp/way-releasekeys/build/kernel.unsigned.efi'
+source_uki = Path(os.environ.get('WL_SECUREBOOT_SCRATCH',
+                                ROOT / 'local/tmp/way-releasekeys/build')) / 'kernel.unsigned.efi'
 if source_uki.exists():
     signed = work / 'kernel.efi'
     command('python3', tool, 'sign-efi', keys, 'kernel', source_uki, signed)

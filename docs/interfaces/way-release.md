@@ -89,7 +89,9 @@ From the repository root, export the user-scope DBus variables in `RULES.md`,
 then run `sh tools/release/build-test-image.sh`,
 `python3 tests/way-release/host.py`, `sh tests/way-release/quote.sh`, and
 `sh tests/way-release/run.sh`, in that order. For a fresh build, use a fresh
-unit scratch directory; a failed build may resume with its same ephemeral keys.
+unit scratch directory via `WL_SECUREBOOT_SCRATCH` under
+`local/tmp/way-releasekeys/`; a failed build may resume with its same ephemeral
+keys. Once private keys are retired, that scratch directory cannot be resumed.
 The build creates a signed image with separate kernel, module and boot test
 certificates. The judge boots that image under Secure Boot, adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit

@@ -6,7 +6,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-export WL_SECUREBOOT_SCRATCH=$WL/local/tmp/way-releasekeys/build
+export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-releasekeys/build}
 export TMPDIR=$WL_SECUREBOOT_SCRATCH
 export WL_KERNEL_SRC=$WL/.worktrees/way-releasekeys
 export WL_KERNEL_OUT=$WL/local/build/kernel-way-releasekeys
@@ -18,6 +18,10 @@ df -h .
     echo 'drive above 85%; stopping' >&2; exit 1;
 }
 mkdir -p "$WL_SECUREBOOT_SCRATCH" "$WL_SECUREBOOT_OUT" "$WL_KERNEL_OUT"
+if [ -d "$WL_SECUREBOOT_SCRATCH/release" ] && [ ! -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ]; then
+    echo 'test keys were retired; choose a fresh WL_SECUREBOOT_SCRATCH under local/tmp/way-releasekeys' >&2
+    exit 1
+fi
 sh image/secureboot/prepare.sh
 [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ] || \
     python3 tools/release/release.py init "$WL_SECUREBOOT_SCRATCH/release"

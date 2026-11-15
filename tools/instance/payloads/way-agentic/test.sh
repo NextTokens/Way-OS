@@ -163,6 +163,8 @@ echo 'WAY-AGENTIC PASS real PSI held above 10.0 for 65 s; one effect; cooldown; 
 kill "$watch"; wait "$watch" || fail 'watch stop'
 kill "$loop"; wait "$loop" || fail 'loop stop'
 systemctl start way-loop.service || fail 'system loop service'
+systemctl start way-agentic-watch.service || fail 'system watcher before user loops'
+systemctl is-active --quiet way-agentic-watch.service || fail 'system watcher inactive before user loops'
 sh /way/payload/user-test.sh
 systemctl is-active --quiet way-auditlog || fail 'collector stopped during user cases'
 test -s /var/lib/way-auditlog/audit.wal || fail 'collector wrote no audit records'

@@ -331,7 +331,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn collector_waits_for_a_brief_verifier_lock() {
+    fn collector_retries_a_verifier_lock_and_opens_after_release() {
         extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
         let base = std::env::temp_dir().join(format!("audit-lock-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
@@ -340,13 +340,16 @@ mod tests {
         let held = OpenOptions::new().read(true).write(true).create_new(true)
             .mode(0o600).open(&path).unwrap();
         assert_eq!(unsafe { flock(held.as_raw_fd(), 1 /* LOCK_SH */) }, 0);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            drop(held);
-        });
+        let contender = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let start = std::time::Instant::now();
+        let rc = unsafe { al_lock(contender.as_raw_fd()) };
+        assert!(rc < 0);
+        assert_eq!(std::io::Error::from_raw_os_error(-rc).kind(), std::io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= std::time::Duration::from_millis(50));
+        drop(held);
         let journal = Journal::open(path.to_str().unwrap()).unwrap();
         drop(journal);
-        release.join().unwrap();
+        drop(contender);
         fs::remove_file(path).unwrap();
         fs::remove_dir(base).unwrap();
     }

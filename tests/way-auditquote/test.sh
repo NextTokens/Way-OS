@@ -190,7 +190,7 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     rc=0
     "$verify" verify "$log" --live --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
     [ "$rc" -eq 2 ] || fail 'wrong boot PCR pin did not weaken verdict'
-    grep -q 'live verification incomplete/unattested; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin.log" || fail 'weak live verdict lacked snapshot'
+    grep -q 'live verification incomplete/unattested: boot PCR digest is absent from supplied enrolment; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin.log" || fail 'weak live verdict lacked enrolment reason and snapshot'
     rc=0
     "$verify" verify "$log" --live --require-enrolled --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin passed strict policy'

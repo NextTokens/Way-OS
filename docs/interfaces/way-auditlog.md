@@ -192,7 +192,8 @@ seconds while the collector's exclusive lock shows it is running and either the
 kernel head is ahead of the journal or journal anchor coverage remains pending.
 It also retries a moving sample or an in-flight anchor with a differing PCR.
 A stopped collector's stale journal is judged without waiting unless a kernel
-anchor itself is in flight. Live weak and strict verdicts report the journal
+anchor itself is in flight. Live weak verdicts name the conditions that made
+them incomplete or unattested. Live weak and strict verdicts report the journal
 sequence, kernel head, pending/anchored counts, and expected and observed PCRs.
 
 The verifier checks frame hashes, kernel hashes and sequence order, boot ids,

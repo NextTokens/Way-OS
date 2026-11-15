@@ -622,6 +622,9 @@ fn verdict_error(reason: &str, live_sample: Option<&(Status, i32, [u8; 32], Live
         reason.into()
     }
 }
+fn note_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
+    if !reasons.contains(&reason) { reasons.push(reason); }
+}
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
            enrolment_path: Option<&str>, require_quoted: bool, require_enrolled: bool) -> Result<i32> {
     let enrolment = enrolment_path.map(read_boot_enrolment).transpose()?;
@@ -688,6 +691,16 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         }
     }
     let mut degraded = live && !live_ok;
+    let mut degraded_reasons = Vec::new();
+    if live && !live_ok {
+        if last.anchors == 0 { note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint"); }
+        if last.anchors > 0 && !live_matches {
+            note_reason(&mut degraded_reasons, "live PCR does not match journal");
+        }
+        if last.pending > last.anchored {
+            note_reason(&mut degraded_reasons, "journal anchor confirmation is pending");
+        }
+    }
     let mut quote_required_missing = false;
     let mut enrolled_required_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
@@ -700,8 +713,16 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         // across boots. Offline archives and explicitly wrong files remain weak.
         if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
             degraded = true;
+            if b.boot_pcr_digest.is_some() {
+                note_reason(&mut degraded_reasons, "boot PCR digest is absent from supplied enrolment");
+            } else {
+                note_reason(&mut degraded_reasons, "quoted boot has no boot PCR digest");
+            }
         }
-        if pin.is_some() && b.ak.is_some() && !key_trusted { degraded = true; }
+        if pin.is_some() && b.ak.is_some() && !key_trusted {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "attestation key does not match supplied pin");
+        }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
             !b.pcr_mismatch && !b.boot_pcr_moved &&
@@ -743,6 +764,14 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             || !b.complete()
         {
             degraded = true;
+            if b.missing > 0 { note_reason(&mut degraded_reasons, "journal has missing records"); }
+            if b.kernel_dropped > 0 || b.dropped > 0 || b.unstated > 0 {
+                note_reason(&mut degraded_reasons, "journal has dropped or unstated records");
+            }
+            if b.breaks > 0 { note_reason(&mut degraded_reasons, "journal has chain breaks"); }
+            if b.pcr_mismatch { note_reason(&mut degraded_reasons, "journal records a PCR mismatch"); }
+            if b.boot_pcr_moved { note_reason(&mut degraded_reasons, "boot PCRs moved during verification"); }
+            if !b.complete() { note_reason(&mut degraded_reasons, "journal chain or boot link is incomplete"); }
         }
     }
     println!(
@@ -758,7 +787,8 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     );
     if live && degraded {
         let (before, rc, value, _) = sample.as_ref().ok_or("missing live sample")?;
-        eprintln!("way-auditlog: {}", live_error("live verification incomplete/unattested",
+        let reason = format!("live verification incomplete/unattested: {}", degraded_reasons.join("; "));
+        eprintln!("way-auditlog: {}", live_error(&reason,
             last, before, *rc, value));
     }
     if require_quoted && quote_required_missing {

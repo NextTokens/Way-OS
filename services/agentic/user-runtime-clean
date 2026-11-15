@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ExecStopPost for one stopped user loop. Never traverse an unsafe directory.
+set -eu
+[ "$(id -u)" = 0 ] && [ "$#" = 1 ] || exit 2
+case "$1" in ''|*[!a-z0-9_-]*) exit 2 ;; esac
+uid=$(awk -F: -v name="$1" '$1 == name { print $3 }' /etc/passwd)
+case "$uid" in ''|*[!0-9]*) exit 0 ;; esac
+[ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || exit 0
+dir=/run/way-agentic/users/$uid
+[ -d "$dir" ] && [ ! -L "$dir" ] || exit 0
+[ "$(stat -c '%u %a' "$dir")" = '0 711' ] || exit 1
+socket=$dir/way-events.sock
+lock=$dir/way-events.lock
+if [ -e "$socket" ] || [ -L "$socket" ]; then
+    [ -S "$socket" ] && [ ! -L "$socket" ] && [ "$(stat -c '%u' "$socket")" = "$uid" ] || exit 1
+    rm "$socket"
+fi
+if [ -e "$lock" ] || [ -L "$lock" ]; then
+    [ -f "$lock" ] && [ ! -L "$lock" ] && [ "$(stat -c '%u' "$lock")" = 0 ] || exit 1
+    rm "$lock"
+fi
+rmdir "$dir" 2>/dev/null || :

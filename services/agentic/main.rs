@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod config;
 mod state;
+mod account;
 use config::{Book, Result, Trigger};
 use state::{Admission, State};
 use std::{
@@ -127,31 +128,42 @@ fn user_event(uid: u32, kind: &str, value: &str) -> Result<()> {
     else { env::remove_var("WAY_RUNTIME_DIR"); }
     result
 }
-fn active_user_loops() -> Result<Vec<u32>> {
+fn active_user_loops() -> (Vec<u32>, usize) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let base = Path::new("/run/way-agentic/users");
     let meta = match fs::symlink_metadata(base) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), 0),
+        Err(_) => return (Vec::new(), 1),
     };
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
-        return Err("unsafe user event directory".into());
+        return (Vec::new(), 1);
     }
     let mut out = Vec::new();
-    for (i, entry) in fs::read_dir(base).map_err(|e| e.to_string())?.enumerate() {
-        if i >= 64 { return Err("too many user event directories".into()); }
-        let entry = entry.map_err(|e| e.to_string())?;
+    let mut bad = 0;
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(_) => return (out, 1),
+    };
+    for entry in entries {
+        let entry = match entry { Ok(entry) => entry, Err(_) => { bad += 1; continue } };
         let name = entry.file_name();
-        let Some(uid) = name.to_str().and_then(|s| user_uid(s).ok()) else { continue };
-        let m = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 { continue; }
+        let Some(uid) = name.to_str().and_then(|s| user_uid(s).ok()) else { bad += 1; continue };
+        let m = match fs::symlink_metadata(entry.path()) {
+            Ok(m) => m,
+            Err(_) => { bad += 1; continue },
+        };
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 { bad += 1; continue; }
         let socket = fs::symlink_metadata(entry.path().join("way-events.sock"));
         if socket.is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid) {
-            out.push(uid);
+            if out.len() < 64 { out.push(uid); } else { bad += 1; }
+        } else {
+            // A stopped loop leaves an empty directory; never remove a socket
+            // here because it may belong to a concurrently starting loop.
+            if fs::remove_dir(entry.path()).is_err() { bad += 1; }
         }
     }
-    Ok(out)
+    (out, bad)
 }
 fn load_triggers(dir: &Path, owner: u32) -> Result<Vec<Trigger>> {
     use std::os::unix::fs::MetadataExt;
@@ -329,6 +341,7 @@ fn watch() -> Result<()> {
     let mut user_refusals: BTreeMap<u32, (VecDeque<u64>, bool)> = BTreeMap::new();
     let mut pressure_high = false;
     let mut audit_high = false;
+    let mut last_user_directory_errors = 0;
     while unsafe { ag_stopping() } == 0 {
         let now = unsafe { ag_now() };
         let psi = fs::read_to_string("/proc/pressure/memory").map_err(|e| e.to_string())?;
@@ -339,12 +352,19 @@ fn watch() -> Result<()> {
             .and_then(|s| s.parse::<f64>().ok())
             .ok_or("invalid memory pressure data")?;
         let high = avg >= 10.0;
+        let (active, directory_errors) = active_user_loops();
+        if directory_errors != last_user_directory_errors {
+            if directory_errors != 0 {
+                eprintln!("way-agentic: skipped {directory_errors} unsafe, stale or excess user event directories");
+            }
+            last_user_directory_errors = directory_errors;
+        }
         if high && !pressure_high {
             if let Err(e) = send("memory.pressure", "high") {
                 eprintln!("{e}");
             }
-            for uid in active_user_loops()? {
-                if let Err(e) = user_event(uid, "memory.pressure", "high") {
+            for uid in &active {
+                if let Err(e) = user_event(*uid, "memory.pressure", "high") {
                     eprintln!("user {uid} pressure event: {e}");
                 }
             }
@@ -374,7 +394,6 @@ fn watch() -> Result<()> {
             }
         }
         audit_high = high;
-        let active = active_user_loops()?;
         user_refusals.retain(|uid, (times, was_high)| {
             while times.front().is_some_and(|t| now.saturating_sub(*t) > 10000) {
                 times.pop_front();
@@ -439,6 +458,10 @@ fn main_work(args: &[String]) -> Result<()> {
                 return Err("state provision requires trusted supervisor".into());
             }
             State::provision(&load_triggers(Path::new(&args[2]),owner)?)
+        },
+        Some("account-bind") if args.len()==6 => {
+            if unsafe { geteuid() } != 0 { return Err("account bind requires root".into()); }
+            account::bind(&args[2], user_uid(&args[3])?, Path::new(&args[4]), Path::new(&args[5]))
         },
         Some("event") if args.len()==4 => {init(3,0,0)?; send(&args[2],&args[3])},
         Some("user-event") if args.len()==5 => user_event(user_uid(&args[2])?,&args[3],&args[4]),

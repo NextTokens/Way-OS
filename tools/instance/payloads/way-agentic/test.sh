@@ -22,6 +22,10 @@ cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
 cp /way/payload/systemd/* /run/systemd/system/
 sh /way/payload/agentic/install-guest.sh
+install -d -m 755 /usr/lib/way-auditlog
+install -m 755 /way/payload/agentic/way-auditlog /usr/lib/way-auditlog/
+systemd-sysusers /way/payload/agentic/way-auditlog.sysusers
+cp /way/payload/agentic/way-auditlog.service /run/systemd/system/
 export WAY_RUNTIME_DIR=/run/way-w1 WAY_ACTION_CLIENT=/usr/lib/way-agentic/way-agentic
 ag=/usr/lib/way-agentic/way-agentic
 ai=/usr/lib/way-w1/ai
@@ -46,7 +50,11 @@ UNIT
  --seccomp action=none >"$WAY_RESULTS/tpm.log" 2>&1 &
 pids="$! $pids"
 n=0; while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail TPM; sleep .1; done
+chgrp way-auditlog /dev/tpmrm0
+chmod 660 /dev/tpmrm0
 systemctl daemon-reload
+systemctl start way-auditlog
+systemctl is-active --quiet way-auditlog || fail 'real audit collector'
 mkfifo -m 600 /run/way-w1/prompt-input
 exec 3<>/run/way-w1/prompt-input
 systemctl start way-w1-harmless way-w1-plane way-w1-gate way-w1-session
@@ -154,6 +162,8 @@ pressure_stop
 echo 'WAY-AGENTIC PASS real PSI held above 10.0 for 65 s; one effect; cooldown; fall and rise re-armed once'
 kill "$watch"; wait "$watch" || fail 'watch stop'
 sh /way/payload/user-test.sh
+systemctl is-active --quiet way-auditlog || fail 'collector stopped during user cases'
+test -s /var/lib/way-auditlog/audit.wal || fail 'collector wrote no audit records'
 # Stop producers before taking the complete TPM-anchored snapshot.
 kill "$loop"; wait "$loop" || fail 'loop stop'
 systemctl stop way-w1-session way-w1-gate way-w1-plane

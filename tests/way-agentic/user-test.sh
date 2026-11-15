@@ -5,16 +5,24 @@ set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
 fail() { echo "WAY-AGENTIC FAILED users: $*"; exit 1; }
 ag=/usr/lib/way-agentic/way-agentic
-cat >/run/systemd/system/way-auditlog.service <<'UNIT'
+systemctl is-active --quiet way-auditlog || fail 'real audit collector missing'
+cat >/etc/systemd/user/way-w1-harmless.service <<'UNIT'
+[Unit]
+Description=Guest user failure stimulus
+OnFailure=way-user-failed@way-w1-harmless.service
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/true
-RemainAfterExit=yes
+ExecStart=/usr/bin/false
 UNIT
-systemctl daemon-reload
+user_systemctl() {
+    name=$1 uid=$2; shift 2
+    runuser -u "$name" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" systemctl --user "$@"
+}
 for spec in waytesta:2001 waytestb:2002; do
     name=${spec%:*} uid=${spec#*:}
-    useradd --uid "$uid" --user-group --no-create-home --shell /usr/sbin/nologin "$name"
+    useradd --uid "$uid" --user-group --create-home --shell /bin/bash "$name"
+    loginctl enable-linger "$name"
     conf=/etc/way-agentic/users/$uid
     install -d -m 755 /etc/way-agentic/users
     install -d -o "$uid" -g "$uid" -m 700 "$conf"
@@ -39,6 +47,12 @@ BOOK
     install -o "$uid" -g "$uid" -m 600 /usr/lib/way-agentic/examples/record-pressure.run "$conf/"
     chown "$uid:$uid" "$conf/local-fault.trigger" "$conf/restart-failed-service.run"
     chmod 600 "$conf/local-fault.trigger" "$conf/restart-failed-service.run"
+done
+for spec in waytesta:2001 waytestb:2002; do
+    name=${spec%:*} uid=${spec#*:}
+    n=0; until user_systemctl "$name" "$uid" daemon-reload >/dev/null 2>&1; do
+        n=$((n+1)); [ "$n" -lt 100 ] || fail "$name user manager"; sleep .1
+    done
 done
 systemctl start way-user-loop@waytesta.service
 systemctl start way-user-loop@waytestb.service
@@ -66,12 +80,13 @@ n=0; until grep -q 'session uid=2001' /run/way-w1/prompt.log; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A session nomination'; sleep .1
 done
 cards=$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)
-runuser -u waytestb -- /usr/lib/way-agentic/user-failed way-w1-harmless || fail 'B own failure helper'
+if runuser -u waytestb -- /usr/lib/way-agentic/user-failed way-w1-harmless >"$WAY_RESULTS/user-unfailed.log" 2>&1; then fail 'unfailed unit accepted'; fi
+user_systemctl waytestb 2002 start way-w1-harmless.service >/dev/null 2>&1 && fail 'B failure stimulus succeeded'
 n=0; until journalctl -b -u way-user-loop@waytestb.service -o cat --no-pager | grep -q 'step 1 refused'; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'B worker refusal'; sleep .1
 done
 [ "$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)" = "$cards" ] || fail 'B raised A card'
-runuser -u waytesta -- /usr/lib/way-agentic/user-failed way-w1-harmless || fail 'A own failure helper'
+user_systemctl waytesta 2001 start way-w1-harmless.service >/dev/null 2>&1 && fail 'A failure stimulus succeeded'
 n=0; until [ "$(grep -c 'prompt task=' /run/way-w1/prompt.log || :)" -gt "$cards" ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A card'; sleep .1
 done
@@ -143,6 +158,12 @@ systemctl reload way-user-loop@waytesta.service
 "$ag" watch >"$WAY_RESULTS/user-watch.log" 2>&1 &
 watch=$!
 sleep .4
+# More than 64 stale user directories must not terminate the system source.
+for uid in $(seq 3000 3070); do install -d -m 711 "/run/way-agentic/users/$uid"; done
+n=0; until [ ! -d /run/way-agentic/users/3070 ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'stale user directories not pruned'; sleep .1
+done
+kill -0 "$watch" || fail 'watch died on stale user directories'
 runuser -u waytesta -- /usr/lib/way-w1/agentic-refusals || fail 'A native refusals'
 n=0; until ! grep -q '^trigger refusal-burst - -$' /var/lib/way-agentic/users/2001/rates.v1; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A refusal burst'; sleep .1
@@ -179,4 +200,14 @@ for uid in 2001 2002; do
 done
 kill "$watch"; wait "$watch" || fail 'user watcher stop'
 systemctl stop way-user-loop@waytesta.service way-user-loop@waytestb.service
+useradd --uid 2003 --user-group --create-home --shell /bin/bash waytestreuse
+systemctl start way-user-loop@waytestreuse.service
+systemctl stop way-user-loop@waytestreuse.service
+userdel --remove waytestreuse
+useradd --uid 2003 --user-group --create-home --shell /bin/bash waytestreuse
+if systemctl start way-user-loop@waytestreuse.service >"$WAY_RESULTS/user-reuse.log" 2>&1; then
+    fail 'reused UID inherited private rate state'
+fi
+grep -q 'account identity changed' "$WAY_RESULTS/user-reuse.log" || \
+    journalctl -b -u way-user-loop@waytestreuse.service -o cat --no-pager | grep -q 'account identity changed' || fail 'reused UID refusal reason'
 echo 'WAY-AGENTIC PASS two private triggers, cross-user denial, own card, confinement, durable rates and scoped native/PSI events'

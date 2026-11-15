@@ -3,31 +3,44 @@
 # Trusted systemd template entry point. The account may edit only its own
 # configuration; rate state and the event socket directory remain root-owned.
 set -eu
+provision=0
+if [ "${1:-}" = --provision ]; then
+    provision=1
+    shift
+fi
 [ "$(id -u)" = 0 ] && [ "$#" = 1 ] || exit 2
 case "$1" in ''|*[!a-z0-9_-]*) exit 2 ;; esac
-entry=$(awk -F: -v name="$1" '$1 == name { print $3 " " $4 }' /etc/passwd)
+name=$1
+entry=$(awk -F: -v name="$name" '$1 == name { print $3 " " $4 " " $6 }' /etc/passwd)
 [ -n "$entry" ] || exit 2
 set -- $entry
-uid=$1 gid=$2
+uid=$1 gid=$2 home=$3
 case "$uid:$gid" in *[!0-9:]*|:*|*:) exit 2 ;; esac
 [ "$uid" -ge 1000 ] && [ "$uid" -le 60000 ] || exit 2
 conf=/etc/way-agentic/users/$uid
 state=/var/lib/way-agentic/users/$uid
 runtime=/run/way-agentic/users/$uid
-install -d -m 755 /etc/way-agentic/users
-install -d -m 700 /var/lib/way-agentic/users
-install -d -m 711 /run/way-agentic /run/way-agentic/users "$runtime"
-if [ ! -e "$conf" ]; then
-    install -d -o "$uid" -g "$gid" -m 700 "$conf"
-    install -o "$uid" -g "$gid" -m 600 /usr/lib/way-agentic/examples/memory-pressure.trigger "$conf/"
-    install -o "$uid" -g "$gid" -m 600 /usr/lib/way-agentic/examples/record-pressure.run "$conf/"
-fi
-export WAY_AGENTIC_STATE_DIR=$state WAY_RUNTIME_DIR=$runtime WAY_AGENTIC_USER_GID=$gid
-if [ ! -e "$state" ]; then
-    install -d -m 700 "$state"
-    if ! /usr/lib/way-agentic/way-agentic state-init "$conf" --owner "$uid"; then
-        rmdir "$state" 2>/dev/null || :
-        exit 1
+if [ "$provision" = 1 ]; then
+    install -d -m 755 /etc/way-agentic/users
+    install -d -m 700 /var/lib/way-agentic/users
+    if [ ! -e "$conf" ]; then
+        install -d -o "$uid" -g "$gid" -m 700 "$conf"
+        install -o "$uid" -g "$gid" -m 600 /usr/lib/way-agentic/examples/memory-pressure.trigger "$conf/"
+        install -o "$uid" -g "$gid" -m 600 /usr/lib/way-agentic/examples/record-pressure.run "$conf/"
     fi
+    export WAY_AGENTIC_STATE_DIR=$state
+    fresh=0
+    if [ ! -e "$state" ]; then
+        install -d -m 700 "$state"
+        fresh=1
+    fi
+    /usr/lib/way-agentic/way-agentic account-bind "$name" "$uid" "$home" "$state"
+    if [ "$fresh" = 1 ]; then
+        /usr/lib/way-agentic/way-agentic state-init "$conf" --owner "$uid"
+    fi
+    exit 0
 fi
+[ -d "$conf" ] && [ -f "$state/rates.v1" ] || exit 1
+install -d -m 711 /run/way-agentic /run/way-agentic/users "$runtime"
+export WAY_AGENTIC_STATE_DIR=$state WAY_RUNTIME_DIR=$runtime WAY_AGENTIC_USER_GID=$gid
 exec /usr/lib/way-agentic/way-agentic loop "$conf" --user "$uid"

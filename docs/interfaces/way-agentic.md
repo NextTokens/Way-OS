@@ -338,13 +338,26 @@ use the system agent's UID 61112 or show a card in another session. The
 kernel consent plane binds a card to the worker's `acts_for` and the active
 session UID; no matching session means refusal.
 
+The root process parses the account's user-owned trigger and runbook files.
+This is an intentional attack surface: the bounded Rust parser rejects
+oversized, malformed and unsafe files before opening the event endpoint, and
+an invalid reload leaves the previous configuration in force. Account startup
+binds rate state to a root-owned marker in that account's home and a matching
+root-owned marker beside the rates. Removing and recreating a home, even with
+the same name and UID, does not carry the marker forward; old state then
+fails closed until an administrator removes the obsolete private state and
+configuration. Account removal should stop the template unit and remove
+`/etc/way-agentic/users/UID` and `/var/lib/way-agentic/users/UID`; the
+first-boot add-user rollback runs before either exists.
+
 Each user loop has a separate `way-events` socket under
 `/run/way-agentic/users/UID`. The directory is root-owned, and the socket
 accepts a non-agent peer only when SO_PEERCRED UID and the kernel principal's
 `acts_for` both match the loop's UID; root with POLICY_ADMIN may also send.
 `way-user-failed@NAME.service` is a systemd **user** unit for
 `OnFailure=` on that account's own user units. It calls `user-failed NAME`,
-which sends `service.failed NAME` without a claimed sender field. A user may
+which checks the named unit's failed result in that account's user manager
+before sending `service.failed NAME`. A user may
 also invoke `way-agentic user-event UID KIND VALUE` directly; it can reach
 only their own loop. The privileged watcher fans out a rising system memory
 pressure signal to the active user loops, each with independent rate state.
@@ -353,6 +366,13 @@ each five-in-ten-seconds burst only to that UID. System service failures and
 the aggregate system refusal burst remain on the root system loop only;
 user-sent frames cannot enter it. Event acceptance still means reservation,
 not completion or approval.
+
+The user loop trusts `user-event` KIND and VALUE as statements by that
+account, so a user can claim their own unit failures, memory pressure or
+refusal bursts. The possible harm is limited to that account's agent, rights
+and rate state. Only the system loop has verified event origins. The watcher
+skips and logs unsafe user directories, prunes empty stale directories and
+restarts within a bounded service limit if a genuine source error ends it.
 
 The instance test `sh tests/way-agentic/run.sh` starts two account loops,
 checks cross-user socket and file refusal, a card for the matching account

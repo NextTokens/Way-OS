@@ -7,7 +7,7 @@ base=/way/payload/agentic
 install -d -m 755 /usr/lib/way-agentic /etc/way-agentic /etc/way-agentic/users /etc/polkit-1/rules.d
 install -d -m 700 /var/lib/way-agentic
 install -m 755 "$base/way-agentic" "$base/way-action" /usr/lib/way-agentic/
-install -m 755 "$base/user-start" "$base/user-failed" /usr/lib/way-agentic/
+install -m 755 "$base/user-start" "$base/user-runtime-clean" "$base/user-failed" /usr/lib/way-agentic/
 install -d -m 755 /usr/lib/way-agentic/examples
 install -m 644 "$base/examples"/* /usr/lib/way-agentic/examples/
 for unit in "$base"/*.service; do

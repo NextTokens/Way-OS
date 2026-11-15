@@ -10,15 +10,18 @@ payload=$TMPDIR/payload
 out=$WL/local/build/way-agentic
 mkdir -p "$payload/bin" "$payload/agentic/examples" "$payload/systemd" "$payload/swtpm/lib"
 sh services/agentic/build.sh kernel >&2
+make -s -C services/auditlog OUT="$out/auditlog" KERNEL_SRC="$WL_KERNEL_SRC" >&2
 make -s -C services BACKEND=kernel KERNEL_SRC="$WL_KERNEL_SRC" OUT="$out/gate-kernel" >&2
 # The CLI itself is static and needs no provider transport library.
 cc -static -O2 -g -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/ai" \
  services/ask/ai.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
 cp "$out/kernel/bin/way-agentic" "$payload/agentic/"
+cp "$out/auditlog/way-auditlog" "$payload/agentic/"
+cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers "$payload/agentic/"
 cp "$out/gate-kernel/bin/"* "$payload/bin/"
 cp services/tools/way-agent-run "$payload/bin/"
 cp services/systemd/way-w1-*.service "$payload/systemd/"
-cp services/agentic/*.service services/agentic/way-action services/agentic/user-start services/agentic/user-failed services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
+cp services/agentic/*.service services/agentic/way-action services/agentic/user-start services/agentic/user-runtime-clean services/agentic/user-failed services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$out/gate-kernel/include" \
  -o "$payload/bin/way-audit-verify" tests/way-audit/verify/*.c

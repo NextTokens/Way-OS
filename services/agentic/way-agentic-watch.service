@@ -3,9 +3,13 @@
 Description=Way memory pressure and native audit refusal event source
 Requires=way-loop.service
 After=way-loop.service way-auditlog.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 [Service]
 Environment=WAY_RUNTIME_DIR=/run/way-w1
 ExecStart=/usr/lib/way-agentic/way-agentic watch
+Restart=on-failure
+RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

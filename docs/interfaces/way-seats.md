@@ -33,13 +33,16 @@ The kernel consent device, token and one-use redemption rules are unchanged.
 The operator chooses an added account's initial password. `chage -d 0` forces
 its holder to change that password at first GDM login. No phrase is chosen by
 the operator: each account holder presses Ctrl+Alt+F10 and enters a phrase on
-the trusted VT 8 screen. The same screen permits rotation only after PAM
+the trusted VT 8 screen that they opened themselves, after changing the expired
+password. The same screen permits rotation only after PAM
 authenticates the holder's current password. The root-owned
 `/etc/way-prompt/indicators/UID` files hold separate phrases, mode 0640 and
 group `way-prompt`; the directory is root-only. The trusted helper selects the
 active login uid's phrase into `/run/way-prompt/indicator`. A missing phrase
 denies cards and displays “No phrase set. Do not approve.” on the attention
-screen. A greeter with no local user stays generic. The legacy single-user
+screen because there is no holder-chosen indicator to distinguish a genuine
+card from a look-alike. An unreadable file is shown as unavailable. A greeter
+with no local user stays generic. The legacy single-user
 prompt fixture still uses `/etc/way-prompt/indicator` when no indicator
 directory exists. The prompt account, distribution root, logind, PID 1 and QEMU
 controller remain trusted as described in [way-prompt.md](way-prompt.md).

@@ -11,7 +11,12 @@ agents cannot traverse the directory. A separate root `way-phrase.service`
 checks the account password through PAM and atomically replaces that uid's
 root:`way-prompt` 0640 phrase file. It removes the old runtime copy. No phrase
 backup is created. An unset phrase prevents a consent card from starting and
-is announced plainly on the attention screen. The original fixture's static
+is announced plainly on the attention screen: without a holder-chosen phrase,
+the card has no private indicator for the holder to compare against a look-alike.
+An unreadable phrase is reported as unavailable. If the password verifier is
+late or fails, the trusted attention screen still opens, but its editor is
+unavailable for that gesture. The verifier has a five-attempt PAM lockout for
+ten minutes, including across restarts of its short-lived service. The original fixture's static
 phrase behavior below remains a separate test setup.
 
 `desktop/prompt/` moves the consent card off the user's GNOME Shell. The privileged

@@ -15,6 +15,7 @@ cp prompt/way-sak-kiosk.service prompt/way-sak.service prompt/way-phrase.service
 mkdir -p /etc/systemd/system/way-prompt-kiosk.service.d
 printf '[Service]\nSupplementaryGroups=way-requesters\n' > /etc/systemd/system/way-prompt-kiosk.service.d/devices.conf
 printf 'd /run/way-prompt 0710 root way-prompt -\n' > /etc/tmpfiles.d/way-prompt.conf
+printf 'd /run/faillock 0700 root root -\n' > /etc/tmpfiles.d/way-phrase.conf
 cat > /etc/pam.d/way-prompt <<'PAM'
 auth required pam_permit.so
 account required pam_permit.so
@@ -22,7 +23,11 @@ session required pam_unix.so
 session required pam_systemd.so
 PAM
 cat > /etc/pam.d/way-phrase <<'PAM'
-auth required pam_unix.so
+auth required pam_faillock.so preauth silent deny=5 unlock_time=600
+auth [success=1 default=bad] pam_unix.so
+auth [default=die] pam_faillock.so authfail deny=5 unlock_time=600
+auth sufficient pam_faillock.so authsucc deny=5 unlock_time=600
+auth required pam_deny.so
 account required pam_unix.so
 PAM
 cat > /etc/udev/rules.d/99-way-prompt.rules <<'RULE'

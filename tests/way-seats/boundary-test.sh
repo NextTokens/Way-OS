@@ -49,8 +49,10 @@ show)
       FreezerState) echo frozen;;
     esac ;;
 start)
+    for unit in "$@"; do :; done
+    printf '%s\n' "$unit" >> "$work/starts"
     if [ "$(cat "$work/mode")" = race ]; then printf '3\n' > "$work/active"; fi ;;
-stop) printf '%s\n' "$2" >> "$work/stops" ;;
+stop) for unit in "$@"; do :; done; printf '%s\n' "$unit" >> "$work/stops" ;;
 freeze)
     printf 'freeze\n' >> "$work/controls"
     if [ "$(cat "$work/mode")" = late-race ]; then printf '3\n' > "$work/active"; fi ;;
@@ -174,4 +176,22 @@ wait_for 'test -f /run/way-prompt/no-phrase' 'missing phrase marker'
 [ ! -f /run/way-prompt/attention-error ] || fail 'missing phrase called kiosk failure'
 [ ! -f /run/way-prompt/no-active-user ] || fail 'missing phrase called no user'
 wait "$attention" || fail 'missing phrase attention'
-echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, greeter and missing-phrase markers'
+mkdir /etc/way-prompt/indicators/50001
+: > "$work/starts"
+sh /way/payload/session-control attention >"$WAY_RESULTS/unavailable-phrase.log" 2>&1 &
+attention=$!
+wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'unavailable phrase screen'
+[ ! -f /run/way-prompt/no-phrase ] || fail 'unreadable phrase called unset'
+wait "$attention" || fail 'unavailable phrase attention'
+rmdir /etc/way-prompt/indicators/50001
+printf '#!/bin/sh\nexit 0\n' > /usr/lib/way-prompt/way-phrase
+chmod 755 /usr/lib/way-prompt/way-phrase
+: > "$work/starts"
+sh /way/payload/session-control attention >"$WAY_RESULTS/slow-phrase-helper.log" 2>&1 &
+attention=$!
+wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'slow phrase helper screen'
+[ -f /run/way-prompt/phrase-helper-unavailable ] || fail 'slow phrase helper had no notice'
+[ ! -e /run/way-prompt/phrase.sock ] || fail 'slow phrase helper exposed an editor'
+wait "$attention" || fail 'slow phrase helper removed the trusted screen'
+rm /usr/lib/way-prompt/way-phrase
+echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, and distinct missing/unavailable/slow phrase states'

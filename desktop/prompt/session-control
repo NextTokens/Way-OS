@@ -12,8 +12,9 @@ select_indicator() {
     if [ ! -f "$selected" ] && [ ! -d /etc/way-prompt/indicators ]; then
         selected=/etc/way-prompt/indicator
     fi
-    [ -f "$selected" ] || return 1
-    install -m 640 -o root -g way-prompt "$selected" "$state/indicator"
+    if [ ! -e "$selected" ] && [ ! -L "$selected" ]; then return 1; fi
+    [ -f "$selected" ] && [ -r "$selected" ] || return 2
+    install -m 640 -o root -g way-prompt "$selected" "$state/indicator" || return 2
 }
 # Keep helper calls serialized while the state lock is released for systemd
 # jobs: a kiosk's ExecStopPost must be able to acquire switch.lock.
@@ -169,7 +170,7 @@ attention)
         [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
         freeze_uid=$uid
     fi
-    rm -f "$state/no-phrase"
+    rm -f "$state/no-phrase" "$state/phrase-helper-unavailable"
     if [ -n "$return_session" ]; then
         return_uid=$(loginctl show-session "$return_session" -p User --value)
         case "$return_uid" in ''|*[!0-9]*) exit 1 ;; esac
@@ -178,10 +179,14 @@ attention)
             [ -n "$name" ] &&
             id -nG "$name" | tr ' ' '\n' | grep -qx way-prompt-desktop; then
             local_user=1
-            if ! select_indicator "$return_uid"; then
-                printf 'No private phrase set\n' > "$state/no-phrase"
-                chown root:way-prompt "$state/no-phrase"
-                chmod 640 "$state/no-phrase"
+            if select_indicator "$return_uid"; then :
+            else
+                indicator_status=$?
+                if [ "$indicator_status" = 1 ]; then
+                    printf 'No private phrase set\n' > "$state/no-phrase"
+                    chown root:way-prompt "$state/no-phrase"
+                    chmod 640 "$state/no-phrase"
+                fi
             fi
         else
             rm -f "$state/indicator"
@@ -204,7 +209,7 @@ attention)
     fi
     attention_cleanup() {
         if [ "${phrase_started:-0}" = 1 ]; then systemctl stop way-phrase.service || :; fi
-        rm -f "$state/phrase.sock" "$state/phrase-active"
+        rm -f "$state/phrase.sock" "$state/phrase-active" "$state/phrase-used"
         rm -f "$state/phrase-target"
         if [ -n "$freeze_uid" ]; then systemctl thaw "user-$freeze_uid.slice" || :; fi
         if [ -n "$return_session" ] &&
@@ -216,20 +221,29 @@ attention)
         fi
         rm -f "$state/attention-error"
         rm -f "$state/no-active-user"
-        rm -f "$state/no-phrase"
+        rm -f "$state/no-phrase" "$state/phrase-helper-unavailable"
     }
     trap attention_cleanup EXIT
     trap 'exit 1' INT TERM
     phrase_started=0
+    phrase_editor=0
     if [ "$local_user" = 1 ] && [ -x /usr/lib/way-prompt/way-phrase ]; then
-        rm -f "$state/phrase.sock" "$state/phrase-active"
+        rm -f "$state/phrase.sock" "$state/phrase-active" "$state/phrase-used"
         printf '%s\n' "$return_uid" > "$state/phrase-target"
-        systemctl start way-phrase.service
         phrase_started=1
-        n=0
-        until [ -S "$state/phrase.sock" ]; do
-            n=$((n+1)); [ "$n" -lt 20 ] || exit 1; sleep .05
-        done
+        if systemctl start --no-block way-phrase.service; then
+            n=0
+            until [ -S "$state/phrase.sock" ] || [ "$n" -ge 20 ]; do
+                n=$((n+1)); sleep .05
+            done
+            if [ -S "$state/phrase.sock" ]; then phrase_editor=1; fi
+        fi
+    fi
+    if [ "$local_user" = 1 ] && [ "$phrase_editor" = 0 ]; then
+        printf 'Phrase editor unavailable\n' > "$state/phrase-helper-unavailable"
+        chown root:way-prompt "$state/phrase-helper-unavailable"
+        chmod 640 "$state/phrase-helper-unavailable"
+        if [ "$phrase_started" = 1 ]; then systemctl stop --no-block way-phrase.service || :; fi
     fi
     kiosk_job start way-sak-kiosk.service
     kiosk_invocation way-sak-kiosk.service
@@ -250,6 +264,7 @@ attention)
             n=$((n+1)); sleep 1
         done
     fi
+    if [ -f "$state/phrase-used" ]; then sleep 2; fi
     ;;
 check)
     read -r session < "$state/session"

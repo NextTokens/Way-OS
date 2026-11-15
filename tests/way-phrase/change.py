@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
 walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walk)
-from phrase_image import assert_phrase
+from phrase_image import assert_phrase, assert_text, text_score
 
 
 def trusted_screen(boot, name, phrase):
@@ -66,6 +66,18 @@ def edit(boot, current, desired, password, name):
     boot.qmp.click(640, 465)
     time.sleep(.5)
     boot.shot(name + '-submitted')
+    if password == 'wrongpassword':
+        message = 'Password refused. Press Ctrl+Alt+F10 to try again.'
+        region = (100, 560, 1180, 630)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            image = walk.desktop.Image.open(boot.shot(name + '-refused')).convert('RGB')
+            if text_score(image, message, region, 30, 180) >= .8:
+                assert_text(image, message, region, 30, 180, .8)
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError('wrong password refusal was not visible on the trusted screen')
     restore(boot, name + '-return')
     boot.command('journalctl -b -u way-phrase.service --no-pager')
 

@@ -3,10 +3,12 @@
 // /run/way-prompt; only the dedicated prompt uid may reach this short-lived socket.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
 #include <pwd.h>
+#include <security/pam_appl.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,40 +19,33 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-typedef struct pam_handle pam_handle_t;
-struct pam_message { int msg_style; const char *msg; };
-struct pam_response { char *resp; int resp_retcode; };
-struct pam_conv { int (*conv)(int, const struct pam_message **,
-                             struct pam_response **, void *); void *appdata_ptr; };
-extern int pam_start(const char *, const char *, const struct pam_conv *, pam_handle_t **);
-extern int pam_authenticate(pam_handle_t *, int);
-extern int pam_acct_mgmt(pam_handle_t *, int);
-extern int pam_end(pam_handle_t *, int);
-
 static const char *const socket_path = "/run/way-prompt/phrase.sock";
 static const char *const active_path = "/run/way-prompt/phrase-active";
+static const char *const used_path = "/run/way-prompt/phrase-used";
 
 static int converse(int count, const struct pam_message **messages,
                     struct pam_response **result, void *data)
 {
+    if (count <= 0) return PAM_CONV_ERR;
     struct pam_response *answers = calloc((size_t)count, sizeof(*answers));
-    if (!answers) return 5;
+    if (!answers) return PAM_BUF_ERR;
     for (int i = 0; i < count; i++) {
-        if (messages[i]->msg_style == 1) {
+        if (messages[i]->msg_style == PAM_PROMPT_ECHO_OFF) {
             answers[i].resp = strdup(data);
             if (!answers[i].resp) {
                 for (int j = 0; j < i; j++) free(answers[j].resp);
                 free(answers);
-                return 5;
+                return PAM_BUF_ERR;
             }
-        } else if (messages[i]->msg_style != 3 && messages[i]->msg_style != 4) {
+        } else if (messages[i]->msg_style != PAM_ERROR_MSG &&
+                   messages[i]->msg_style != PAM_TEXT_INFO) {
             for (int j = 0; j < i; j++) free(answers[j].resp);
             free(answers);
-            return 19;
+            return PAM_CONV_ERR;
         }
     }
     *result = answers;
-    return 0;
+    return PAM_SUCCESS;
 }
 
 static int authenticate(const char *name, const char *password)
@@ -58,20 +53,47 @@ static int authenticate(const char *name, const char *password)
     pam_handle_t *handle = NULL;
     struct pam_conv conv = { converse, (void *)password };
     int rc = pam_start("way-phrase", name, &conv, &handle);
-    if (rc == 0) rc = pam_authenticate(handle, 0);
-    if (rc == 0) rc = pam_acct_mgmt(handle, 0);
+    if (rc == PAM_SUCCESS) rc = pam_authenticate(handle, 0);
+    if (rc == PAM_SUCCESS) rc = pam_acct_mgmt(handle, 0);
     if (handle) pam_end(handle, rc);
-    return rc == 0;
+    return rc == PAM_SUCCESS;
+}
+
+static int remove_stale(int dir, const char *prefix)
+{
+    int copy = dup(dir);
+    if (copy < 0) return -1;
+    DIR *entries = fdopendir(copy);
+    if (!entries) { close(copy); return -1; }
+    size_t prefix_size = strlen(prefix);
+    struct dirent *entry;
+    int ok = 1;
+    errno = 0;
+    while ((entry = readdir(entries))) {
+        if (strncmp(entry->d_name, prefix, prefix_size)) continue;
+        const char *suffix = entry->d_name + prefix_size;
+        if (!*suffix) continue;
+        for (const char *p = suffix; *p; p++) {
+            if (*p < '0' || *p > '9') { suffix = NULL; break; }
+        }
+        if (suffix && unlinkat(dir, entry->d_name, 0)) ok = 0;
+        errno = 0;
+    }
+    if (errno) ok = 0;
+    closedir(entries);
+    return ok ? 0 : -1;
 }
 
 static int write_phrase(uid_t uid, gid_t group, const char *phrase)
 {
-    char name[24], temporary[40];
+    char name[24], prefix[26], temporary[40];
     if (snprintf(name, sizeof(name), "%u", uid) >= (int)sizeof(name) ||
+        snprintf(prefix, sizeof(prefix), ".%u-", uid) >= (int)sizeof(prefix) ||
         snprintf(temporary, sizeof(temporary), ".%u-%ld", uid, (long)getpid()) >=
             (int)sizeof(temporary)) return -1;
     int dir = open("/etc/way-prompt/indicators", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
     if (dir < 0) return -1;
+    if (remove_stale(dir, prefix)) { close(dir); return -1; }
     int file = openat(dir, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (file < 0) { close(dir); return -1; }
     size_t size = strlen(phrase);
@@ -144,6 +166,9 @@ int main(int argc, char **argv)
     if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &peer_size) ||
         peer_size != sizeof(peer) || peer.uid != 61200) goto done;
     int marker = open(active_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (marker < 0) goto done;
+    close(marker);
+    marker = open(used_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (marker < 0) goto done;
     close(marker);
     if (write(client, "READY\n", 6) != 6 || read_request(client, request, sizeof(request))) goto done;

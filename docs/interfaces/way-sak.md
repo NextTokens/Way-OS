@@ -27,11 +27,18 @@ The installed image starts with no phrase. After login, the holder presses
 Ctrl+Alt+F10 and sets 8–40 printable ASCII characters on the trusted no-card
 screen. The screen requires the current login password both for the first set
 and for every change; the root verifier uses PAM in its own bounded service.
+An added account must first change its expired initial password in GDM. Set a
+first phrase only on a trusted screen that you opened yourself with Ctrl+Alt+F10;
+the phrase is not a secret if it is entered into a look-alike desktop window.
 The desktop and agents cannot traverse the private phrase socket directory.
 The phrase is stored per uid under `/etc/way-prompt/indicators/`, root-owned,
 group `way-prompt`, mode 0640. The root helper copies only the active uid's
 phrase into the kiosk's private runtime directory. Without a phrase, cards
 are denied and the attention screen says “No phrase set. Do not approve.”
+Without a holder-chosen phrase, a card has no private indicator to compare
+against a desktop look-alike. A phrase that exists but cannot be read is shown
+as unavailable; a slow or failed verifier leaves the trusted screen available
+with its editor disabled for that gesture.
 The older standalone SAK fixture still installs a disposable phrase at
 `/etc/way-prompt/indicator` to exercise its original glyph checks. A look-alike
 in the user's own session lacks the phrase unless the person reveals it. The

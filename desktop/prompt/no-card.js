@@ -12,6 +12,7 @@ try {
 const failed = GLib.file_test('/run/way-prompt/attention-error', GLib.FileTest.EXISTS);
 const noUser = GLib.file_test('/run/way-prompt/no-active-user', GLib.FileTest.EXISTS);
 const noPhrase = GLib.file_test('/run/way-prompt/no-phrase', GLib.FileTest.EXISTS);
+const editorUnavailable = GLib.file_test('/run/way-prompt/phrase-helper-unavailable', GLib.FileTest.EXISTS);
 const css = new Gtk.CssProvider();
 css.load_from_string('window { background: #152638; color: #ffffff; } label { font-size: 30px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -27,7 +28,10 @@ const phraseLabel = new Gtk.Label({label: phrase ? `Your private phrase: ${phras
 box.append(phraseLabel);
 box.append(new Gtk.Label({label: failed ? 'Consent card unavailable. Do not approve.' :
     'No consent card is pending. Your desktop will return shortly.', wrap: true}));
-if (!noUser && GLib.file_test('/run/way-prompt/phrase.sock', GLib.FileTest.EXISTS)) {
+if (editorUnavailable)
+    overlay.add_overlay(new Gtk.Label({label: 'Phrase editor unavailable. Press Ctrl+Alt+F10 to try again.',
+        halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 80, wrap: true}));
+if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock', GLib.FileTest.EXISTS)) {
     const button = new Gtk.Button({label: phrase ? 'Change private phrase' : 'Set private phrase',
         halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 45});
     overlay.add_overlay(button);

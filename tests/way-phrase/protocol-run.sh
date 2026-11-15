@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export TMPDIR=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
+export WL_KERNEL_SRC=$WL/linux WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+payload=$TMPDIR/protocol-payload
+out=$WL/local/build/way-phrase/w1
+mkdir -p "$payload" "$out"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -I "$WL/local/toolroot/usr/include" \
+    desktop/prompt/phrase.c -Wl,-l:libpam.so.0 -o "$payload/way-phrase"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror \
+    tests/way-phrase/agent-probe.c -o "$payload/phrase-agent-probe"
+make -C services BACKEND=kernel OUT="$out" KERNEL_SRC="$WL_KERNEL_SRC" >/dev/null
+cp "$out/bin/way-launch" "$payload/way-launch"
+awk '/^auth required pam_faillock.so preauth/{copy=1} copy {if ($0=="PAM") exit; print}' \
+    image/guest/provision-prompt.sh > "$payload/way-phrase.pam"
+test -s "$payload/way-phrase.pam"
+cp tests/way-phrase/protocol.py tests/way-phrase/protocol-test.sh "$payload/"
+cp "$payload/protocol-test.sh" "$payload/test.sh"
+printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
+WL_INSTANCE_BASE=desktop WL_VM_SECONDS=180 sh tools/instance/run-instance.sh "$payload"

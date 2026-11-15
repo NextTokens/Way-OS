@@ -10,7 +10,7 @@ if ! getent passwd way-prompt >/dev/null; then
 fi
 useradd --uid 50003 --no-create-home --shell /bin/sh wayphrasetest
 useradd --system --gid way-prompt --no-create-home --shell /usr/sbin/nologin wayphrasepeer
-mkdir -p /run/way-prompt /run/way-w1 /run/faillock /etc/way-prompt/indicators /usr/lib/way-w1
+mkdir -p /run/way-prompt /run/way-w1 /run/faillock /etc/way-prompt/indicators /usr/lib/way-w1 /usr/lib/way-prompt
 python3 - <<'PY'
 import socket
 with socket.socket(socket.AF_UNIX) as endpoint:
@@ -20,6 +20,13 @@ chown root:way-prompt /run/way-prompt
 chmod 0710 /run/way-prompt
 chmod 0700 /run/faillock /etc/way-prompt/indicators
 cp /way/payload/way-phrase.pam /etc/pam.d/way-phrase
+cp /way/payload/way-phrase /usr/lib/way-prompt/way-phrase
+cp /way/payload/way-phrase.service /run/systemd/system/way-phrase.service
+systemctl daemon-reload
+[ "$(systemctl show way-phrase.service -p ProtectSystem --value)" = strict ]
+[ "$(systemctl show way-phrase.service -p PrivateNetwork --value)" = yes ]
+systemctl cat way-phrase.service | grep -qx 'RestrictAddressFamilies=AF_UNIX'
+systemctl cat way-phrase.service | grep -qx 'CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE'
 cp /way/payload/way-launch /way/payload/phrase-agent-probe /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/way-launch /usr/lib/way-w1/phrase-agent-probe
 python3 /way/payload/protocol.py

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the installed verifier protocol across real guest credentials."""
-import os
 from pathlib import Path
 import secrets
 import socket
@@ -30,16 +29,16 @@ def client():
 def start():
     Path(SOCKET).unlink(missing_ok=True)
     Path('/run/way-prompt/phrase-used').unlink(missing_ok=True)
-    process = subprocess.Popen(['/way/payload/way-phrase'], stderr=subprocess.PIPE)
+    if unit_state() == 'failed':
+        subprocess.run(['systemctl', 'reset-failed', 'way-phrase.service'], check=True)
+    subprocess.run(['systemctl', 'start', '--no-block', 'way-phrase.service'], check=True)
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         if Path(SOCKET).is_socket():
-            return process
-        if process.poll() is not None:
-            raise AssertionError(f'verifier exited early: {process.stderr.read()!r}')
+            return
+        if unit_state() == 'failed':
+            raise AssertionError('hardened verifier unit exited before opening its socket')
         time.sleep(.05)
-    process.terminate()
-    process.wait(timeout=5)
     raise AssertionError('verifier socket never opened')
 
 
@@ -51,14 +50,20 @@ def request(uid, gid, payload=b''):
     return done.stdout.decode().splitlines()
 
 
-def finish(process, successful):
-    try:
-        code = process.wait(timeout=7)
-    except subprocess.TimeoutExpired:
-        process.terminate()
-        process.wait(timeout=5)
-        raise AssertionError('verifier did not exit')
-    assert (code == 0) == successful, (code, process.stderr.read())
+def unit_state():
+    return subprocess.check_output(['systemctl', 'show', 'way-phrase.service',
+                                    '-p', 'ActiveState', '--value'], text=True).strip()
+
+
+def finish(successful):
+    deadline = time.monotonic() + 7
+    while unit_state() not in ('inactive', 'failed'):
+        if time.monotonic() >= deadline:
+            raise AssertionError('hardened verifier unit did not exit')
+        time.sleep(.05)
+    code = int(subprocess.check_output(['systemctl', 'show', 'way-phrase.service',
+                                        '-p', 'ExecMainStatus', '--value'], text=True).strip())
+    assert (code == 0) == successful, (code, unit_state())
     assert not Path(SOCKET).exists()
 
 
@@ -71,16 +76,16 @@ def main():
     stale = Path('/etc/way-prompt/indicators/.50003-999999')
     stale.write_text('crashed temporary phrase\n')
     first = b'First private phrase'
-    process = start()
+    start()
     assert request(61200, group, password.encode() + b'\t' + first + b'\t' + first + b'\n') == \
         ['CONNECTED', 'READY', 'SAVED']
-    finish(process, True)
+    finish(True)
     assert not stale.exists(), 'crashed temporary file survived'
     assert INDICATOR.read_bytes() == first + b'\n'
     meta = INDICATOR.stat()
     assert meta.st_uid == 0 and meta.st_gid == group and meta.st_mode & 0o777 == 0o640
 
-    process = start()
+    start()
     agent = subprocess.run(['/usr/lib/way-w1/way-launch', 'agent', '--uid', '50003',
                             '/usr/lib/way-w1/phrase-agent-probe'],
                            capture_output=True, timeout=7)
@@ -89,28 +94,28 @@ def main():
     # This peer has the socket's group and can traverse the directory. The
     # connection reaches accept(), where SO_PEERCRED must refuse its uid.
     assert request(peer, group) == ['CONNECTED', 'EOF']
-    finish(process, False)
+    finish(False)
     assert INDICATOR.read_bytes() == first + b'\n'
 
-    process = start()
+    start()
     assert request(61200, group, b'\tSecond private phrase\tSecond private phrase\n') == \
         ['CONNECTED', 'READY', 'INVALID']
-    finish(process, False)
+    finish(False)
     assert INDICATOR.read_bytes() == first + b'\n'
 
     for _ in range(5):
-        process = start()
+        start()
         assert request(61200, group,
                        b'not-the-password\tSecond private phrase\tSecond private phrase\n') == \
             ['CONNECTED', 'READY', 'DENIED']
-        finish(process, False)
-    process = start()
+        finish(False)
+    start()
     assert request(61200, group, password.encode() +
                    b'\tSecond private phrase\tSecond private phrase\n') == \
         ['CONNECTED', 'READY', 'DENIED'], 'PAM did not lock out repeated attempts'
-    finish(process, False)
+    finish(False)
     assert INDICATOR.read_bytes() == first + b'\n'
-    print('WAY-PHRASE PASS direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout')
+    print('WAY-PHRASE PASS hardened unit, direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout')
 
 
 if __name__ == '__main__':

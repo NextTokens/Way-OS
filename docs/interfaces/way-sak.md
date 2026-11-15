@@ -56,10 +56,11 @@ destination, including the greeter. It freezes the user's slice when the
 nominated desktop is active, and thaws and restores the prior session on exit.
 A single `awk` process selects the highest numeric logind kiosk session ID;
 the trusted switch path no longer starts the threaded `sort -V | tail` tools.
-The guest measured `way-sak.service`'s cgroup `pids.peak=7` and
-`memory.peak=3,620,864` bytes across its attention paths, including the
-helper's `loginctl`, `awk` and `busctl` children. `TasksMax=16` leaves nine
-task slots; `MemoryMax=16M` leaves over 12 MiB above that peak. The guest
+After phrase selection changed to GNU `stat` rather than Python, the guest
+measured `way-sak.service`'s cgroup `pids.peak=6` and
+`memory.peak=5,042,176` bytes across the complete SAK walk, including the
+helper's `stat`, `loginctl`, `awk` and `busctl` children. `TasksMax=16` leaves
+ten task slots; `MemoryMax=16M` leaves 11,735,040 bytes above that peak. The guest
 test stubs `busctl` to fail once and then succeed, and to fail on every
 attempt; the latter must deny the pending card. Equal numeric session IDs
 with different prefixes use a lexical tie-break, independent of list order.

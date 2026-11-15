@@ -183,6 +183,10 @@ attention=$!
 wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'unavailable phrase screen'
 [ ! -f /run/way-prompt/no-phrase ] || fail 'unreadable phrase called unset'
 wait "$attention" || fail 'unavailable phrase attention'
+if sh /way/payload/session-control start >"$WAY_RESULTS/unavailable-card.log" 2>&1; then
+    fail 'unavailable phrase allowed a card'
+fi
+if grep -q '^way-prompt-kiosk.service$' "$work/starts"; then fail 'unavailable card kiosk started'; fi
 rmdir /etc/way-prompt/indicators/50001
 rmdir /etc/way-prompt/indicators
 ln -s indicators /etc/way-prompt/indicators
@@ -192,6 +196,10 @@ attention=$!
 wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'invalid indicator directory screen'
 [ ! -f /run/way-prompt/no-phrase ] || fail 'invalid indicator directory called unset'
 wait "$attention" || fail 'invalid indicator directory attention'
+if sh /way/payload/session-control start >"$WAY_RESULTS/invalid-indicator-card.log" 2>&1; then
+    fail 'invalid indicator directory allowed a card'
+fi
+if grep -q '^way-prompt-kiosk.service$' "$work/starts"; then fail 'invalid directory card kiosk started'; fi
 rm /etc/way-prompt/indicators
 mkdir /etc/way-prompt/indicators
 printf '#!/bin/sh\nexit 0\n' > /usr/lib/way-prompt/way-phrase

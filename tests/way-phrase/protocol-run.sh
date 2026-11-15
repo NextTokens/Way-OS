@@ -19,6 +19,7 @@ awk '/^auth required pam_faillock.so preauth/{copy=1} copy {if ($0=="PAM") exit;
     image/guest/provision-prompt.sh > "$payload/way-phrase.pam"
 test -s "$payload/way-phrase.pam"
 cp tests/way-phrase/protocol.py tests/way-phrase/protocol-test.sh "$payload/"
+cp desktop/prompt/way-phrase.service "$payload/"
 cp "$payload/protocol-test.sh" "$payload/test.sh"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
 WL_INSTANCE_BASE=desktop WL_VM_SECONDS=180 sh tools/instance/run-instance.sh "$payload"

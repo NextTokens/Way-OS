@@ -9,5 +9,6 @@ export TMPDIR=$WL_PHRASE_SCRATCH PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR"
 image=${1:-$WL/local/build/way-image/way-test.qcow2}
 sh tests/way-phrase/protocol-run.sh
+sh tests/way-phrase/unavailable-run.sh
 python3 tests/way-phrase/change.py "$image"
 WL_SEATS_SCRATCH=$WL_PHRASE_SCRATCH sh tests/way-seats/run.sh "$image"

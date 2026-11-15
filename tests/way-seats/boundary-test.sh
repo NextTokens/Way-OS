@@ -44,7 +44,20 @@ is-active)
     esac ;;
 show)
     case "$4" in
-      ActiveState) echo inactive;;
+      ActiveState)
+          if [ "$2" = way-phrase.service ] && [ "$(cat "$work/mode")" = helper-transition ]; then
+              count=$(cat "$work/phrase-polls" 2>/dev/null || echo 0)
+              count=$((count+1))
+              printf '%s\n' "$count" > "$work/phrase-polls"
+              case "$count" in
+                  1) echo activating;;
+                  2) echo active;;
+                  3) echo deactivating;;
+                  *) echo inactive;;
+              esac
+          else
+              echo inactive
+          fi;;
       InvocationID) echo fixed-invocation;;
       FreezerState) echo frozen;;
     esac ;;
@@ -65,7 +78,7 @@ cat >"$work/bin/busctl" <<'MOCK'
 for arg in "$@"; do session=$arg; done
 printf '%s\n' "$session" >> /run/way-seats-boundary/activations
 case "$(cat /run/way-seats-boundary/mode)" in
-    attention|timeout) printf '%s\n' "$session" > /run/way-seats-boundary/active ;;
+    attention|timeout|helper-transition) printf '%s\n' "$session" > /run/way-seats-boundary/active ;;
     post-activate-greeter) printf '3\n' > /run/way-seats-boundary/active ;;
 esac
 MOCK
@@ -211,5 +224,15 @@ wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'slow ph
 [ -f /run/way-prompt/phrase-helper-unavailable ] || fail 'slow phrase helper had no notice'
 [ ! -e /run/way-prompt/phrase.sock ] || fail 'slow phrase helper exposed an editor'
 wait "$attention" || fail 'slow phrase helper removed the trusted screen'
+printf 'helper-transition\n' > "$work/mode"
+printf '1\n' > "$work/active"
+: > "$work/starts"
+sh /way/payload/session-control attention >"$WAY_RESULTS/helper-transition.log" 2>&1 &
+attention=$!
+wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'helper transition screen'
+# Model a used editor while the unit passes through systemd's transitional states.
+: > /run/way-prompt/phrase-used
+wait "$attention" || fail 'helper transition removed the trusted screen'
+[ "$(cat "$work/phrase-polls")" -eq 4 ] || fail 'helper wait skipped a transitional state'
 rm /usr/lib/way-prompt/way-phrase
-echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, and distinct missing/unavailable/slow phrase states'
+echo 'WAY-SEATS PASS nomination switch, SAK hold, kiosk races, timeout restore, greeter takeover, desktop binding, and distinct missing/unavailable/slow phrase states plus helper transitions'

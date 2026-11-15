@@ -40,6 +40,7 @@ def focus_field(boot, name, x, y):
 
 
 def edit(boot, current, desired, password, name):
+    opened_at = time.monotonic()
     trusted_screen(boot, name + '-before', current)
     boot.qmp.click(640, 725)
     boot.wait_screen(name + '-form', lambda im: min(im.getpixel((200, 318))) > 220)
@@ -57,6 +58,10 @@ def edit(boot, current, desired, password, name):
     boot.type_masked(desired, 365, name + '-phrase')
     focus_field(boot, name + '-repeat-focus', 400, 413)
     boot.type_masked(desired, 413, name + '-repeat')
+    # Keep the real editor connected past the SAK helper's first five seconds.
+    remaining = 6 - (time.monotonic() - opened_at)
+    if remaining > 0:
+        time.sleep(remaining)
     boot.shot(name + '-filled')
     boot.qmp.click(640, 465)
     boot.shot(name + '-submitted')
@@ -117,6 +122,16 @@ def main():
         trusted_screen(boot, '06-after-change', second)
         restore(boot, '06-after-change-return')
         boot.command('test ! -r /etc/way-prompt/indicators/$(id -u) -a ! -x /run/way-prompt')
+        cgroup = '/sys/fs/cgroup/system.slice/way-sak.service'
+        resource = boot.command(
+            f'printf "WAY-SAK-RESOURCE %s %s\\n" '
+            f'"$(cat {cgroup}/pids.peak)" "$(cat {cgroup}/memory.peak)"')
+        peak = re.search(r'(?m)^WAY-SAK-RESOURCE (\d+) (\d+)$', resource)
+        assert peak, 'installed SAK cgroup peak counters missing'
+        tasks, memory = map(int, peak.groups())
+        assert tasks < 16 and memory < 16 * 1024 * 1024, (tasks, memory)
+        print(f'way-phrase installed SAK peak during phrase entry: '
+              f'tasks={tasks} memory_bytes={memory}', flush=True)
         print('way-phrase outside judge: PASS', flush=True)
     finally:
         boot.close()

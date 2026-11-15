@@ -8,25 +8,17 @@ state=/run/way-prompt
 mkdir -p "$state"
 select_indicator() {
     rm -f "$state/indicator"
-    # GNU stat leaves symlinks unresolved. Only ENOENT means no phrase;
-    # unreadable, malformed and I/O-error paths remain unavailable.
-    indicator_type=$(LC_ALL=C stat -c %F -- /etc/way-prompt/indicators 2>&1) || {
-        case "$indicator_type" in
-            *': No such file or directory') indicator_type=missing ;;
-            *) return 2 ;;
-        esac
-    }
-    case "$indicator_type" in
-        missing) selected=/etc/way-prompt/indicator ;;
-        directory) selected=/etc/way-prompt/indicators/$1 ;;
-        *) return 2 ;;
-    esac
-    indicator_type=$(LC_ALL=C stat -c %F -- "$selected" 2>&1) || {
-        case "$indicator_type" in
-            *': No such file or directory') return 1 ;;
-            *) return 2 ;;
-        esac
-    }
+    # -L keeps dangling links distinct from a missing phrase. GNU stat then
+    # checks the entry itself, without following a link into another file.
+    if [ -e /etc/way-prompt/indicators ] || [ -L /etc/way-prompt/indicators ]; then
+        indicator_type=$(LC_ALL=C stat -c %F -- /etc/way-prompt/indicators) || return 2
+        [ "$indicator_type" = directory ] || return 2
+        selected=/etc/way-prompt/indicators/$1
+    else
+        selected=/etc/way-prompt/indicator
+    fi
+    if [ ! -e "$selected" ] && [ ! -L "$selected" ]; then return 1; fi
+    indicator_type=$(LC_ALL=C stat -c %F -- "$selected") || return 2
     [ "$indicator_type" = 'regular file' ] || return 2
     install -m 640 -o root -g way-prompt "$selected" "$state/indicator" || return 2
 }
@@ -274,7 +266,9 @@ attention)
     sleep 5
     if [ -f "$state/phrase-active" ] || [ -f "$state/phrase-used" ]; then
         n=0
-        while systemctl is-active --quiet way-phrase.service && [ "$n" -lt 90 ]; do
+        while [ "$n" -lt 90 ]; do
+            helper_state=$(systemctl show way-phrase.service -p ActiveState --value 2>/dev/null) || helper_state=
+            case "$helper_state" in inactive|failed) break ;; esac
             n=$((n+1)); sleep 1
         done
     fi

@@ -13,29 +13,41 @@ exec 7>"$TMPDIR/image.lock"
 flock -n 7
 sh image/build.sh --stage-only
 payload=$TMPDIR/builder
-sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
+outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
+kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
+export SOURCE_DATE_EPOCH=$(cat "$payload/kernel/source-date-epoch")
+sh image/secureboot/sign.sh --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
     --output "$payload/kernel/signed" "$payload/kernel/bzImage"
 mv "$payload/kernel/signed" "$payload/kernel/bzImage"
 mv "$payload/test.sh" "$payload/base-builder.sh"
 cp image/secureboot/builder.sh "$payload/secureboot-builder.sh"
 printf '#!/bin/sh\nset -eu\nsh ./base-builder.sh\nsh ./secureboot-builder.sh\n' > "$payload/test.sh"
 {
-    printf 'format=1\nouter_commit=%s\nkernel_commit=%s\n' "$(git rev-parse HEAD)" "$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)"
+    printf 'format=1\nouter_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit"
     printf 'kernel_release=%s\nbase=desktop\n' "$(cat "$payload/kernel/kernel.release")"
-    (cd "$payload" && sha256sum kernel/bzImage kernel/config bin/* ask/bin/* guest/* prompt/* *builder.sh test.sh)
+    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh *builder.sh test.sh)
 } > "$payload/manifest"
 name=way-secureboot-builder-$(date +%Y%m%d-%H%M%S)-$$
-WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$payload" > "$TMPDIR/build-instance.log" 2>&1 || {
         cat "$TMPDIR/build-instance.log"; exit 1;
     }
 cat "$TMPDIR/build-instance.log"
-qemu-img convert -O raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
-python3 image/secureboot/sign-disk.py "$TMPDIR/image.raw"
-qemu-img convert -O qcow2 "$TMPDIR/image.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
+qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+epoch=$(cat "$payload/kernel/source-date-epoch")
+[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
+    echo 'way-secureboot: deterministic archives missing' >&2; exit 1;
+}
+python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
+    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
+    "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
+python3 image/secureboot/sign-disk.py "$TMPDIR/canonical.raw"
+python3 image/reproducible.py fat "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
+qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
 qemu-img check "$WL_IMAGE_OUT/way-test.new.qcow2"
 mv "$WL_IMAGE_OUT/way-test.new.qcow2" "$WL_IMAGE_OUT/way-test.qcow2"
-rm "$TMPDIR/image.raw"
+rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
 cp "$payload/manifest" "$WL_IMAGE_OUT/manifest"
 for name in pk kek project; do
     openssl x509 -in "$TMPDIR/keys/$name.crt" -noout -subject -fingerprint -sha256

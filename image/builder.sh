@@ -126,6 +126,8 @@ install -m 644 kernel/System.map "/boot/System.map-$release"
 SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
 printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
+install -d /etc/dracut.conf.d
+printf 'hostonly_cmdline="no"\n' > /etc/dracut.conf.d/way-image.conf
 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
@@ -141,6 +143,10 @@ GRUB_DISABLE_RECOVERY=true
 GRUB
 grub-install --target=i386-pc /dev/vda > "$WAY_RESULTS/grub-install.log" 2>&1
 update-grub > "$WAY_RESULTS/update-grub.log" 2>&1
+. kernel/repro-ids
+old_root_uuid=$(blkid -s UUID -o value /dev/vda1)
+old_boot_uuid=$(grub-probe --target=fs_uuid /boot/grub)
+sed -i "s/$old_root_uuid/$root_uuid/g; s/$old_boot_uuid/$boot_uuid/g" /boot/grub/grub.cfg
 grep -q "vmlinuz-$release" /boot/grub/grub.cfg || fail 'Way boot entry absent'
 first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' /boot/grub/grub.cfg | head -1)
 [ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
@@ -173,3 +179,4 @@ sync
 fstrim / || :
 df -BM --output=size,used,avail / | tail -1 | sed 's/^/WAY-IMAGE root MiB: /'
 echo "WAY-IMAGE installed kernel=$release seconds=$(( $(date +%s) - started ))"
+bash ./archive.sh

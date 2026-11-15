@@ -6,6 +6,7 @@ set -eu
     grep -q 'way.payload' /proc/cmdline && [ -c /dev/way-store ] &&
     [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] || exit 2
 export DEBIAN_FRONTEND=noninteractive
+export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 apt-get update > "$WAY_RESULTS/secureboot-apt-update.log" 2>&1
 apt-get install -y --no-install-recommends shim-signed grub-efi-amd64-signed \
     systemd-ukify systemd-boot-efi tpm2-tools > "$WAY_RESULTS/secureboot-apt.log" 2>&1
@@ -23,12 +24,11 @@ rm -f /boot/efi/EFI/BOOT/fbx64.efi /boot/efi/EFI/ubuntu/BOOTX64.CSV
 cp /usr/lib/shim/shimx64.efi.signed /boot/efi/EFI/BOOT/BOOTX64.EFI
 cp /usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed /boot/efi/EFI/BOOT/grubx64.efi
 cp /usr/lib/shim/mmx64.efi /boot/efi/EFI/BOOT/mmx64.efi
-uuid=$(blkid -s UUID -o value /dev/vda1)
-boot_uuid=$(grub-probe --target=fs_uuid /boot/grub)
+. kernel/repro-ids
 boot_path=$(grub-mkrelpath /boot/grub)
 printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)%s\nconfigfile $prefix/grub.cfg\n' "$boot_uuid" "$boot_path" > /boot/efi/EFI/ubuntu/grub.cfg
 cp /boot/efi/EFI/ubuntu/grub.cfg /boot/efi/EFI/BOOT/grub.cfg
-printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 quiet\n' "$uuid" > /var/tmp/way-cmdline
+printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 quiet\n' "$root_uuid" > /var/tmp/way-cmdline
 /usr/lib/systemd/ukify build --linux="/boot/vmlinuz-$release" \
     --initrd="/boot/initrd.img-$release" --cmdline=@/var/tmp/way-cmdline \
     --uname="$release" --os-release=@/etc/os-release \
@@ -63,3 +63,4 @@ rm -f /var/tmp/way-cmdline
 apt-get clean
 sync
 echo 'WAY-SECUREBOOT unsigned EFI staging complete; host signing still required'
+bash ./archive.sh

@@ -271,7 +271,8 @@ def copy_sparse(source, target, start, length, destination=None):
 def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
     raw, root_archive, boot_archive = map(private, (raw, root_archive, boot_archive))
     output = Path(output).absolute()
-    if not output.is_relative_to(ROOT / 'local') or output.exists():
+    if (output != output.parent.resolve(strict=True) / output.name or
+            not output.is_relative_to(ROOT / 'local') or output.exists()):
         raise ValueError('output must be a new path under local/')
     layout = partitions(raw)
     parts = {name: output.with_name(output.name + '.' + name)

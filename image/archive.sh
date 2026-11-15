@@ -17,6 +17,8 @@ tar --one-file-system --sort=name --numeric-owner --format=gnu \
     --exclude='./var/lib/NetworkManager/timestamps' \
     --exclude='./var/lib/chrony/*' \
     --exclude='./var/lib/systemd/random-seed' \
+    --exclude='./var/lib/systemd/timers/*' \
+    --exclude='./var/tmp/systemd-private-*' \
     -C / -cf - . | gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
 tar --one-file-system --sort=name --numeric-owner --format=gnu \
     --pax-option=delete=atime,delete=ctime \

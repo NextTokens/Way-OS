@@ -31,6 +31,11 @@ PY
 # Keep package-owned log directories with their ownership and modes.
 # Ubuntu Pro APT indexes are fetched independently on each builder run.
 mkdir -p /var/log/journal
+# Logrotate may create its excluded runtime status during the builder boot.
+# Give its containing directory the same archive time either way.
+if [ -d /var/lib/logrotate ]; then
+    touch -m -d "@$epoch" /var/lib/logrotate
+fi
 archive_mount=$(mktemp -d /run/way-archive.XXXXXX)
 mkdir "$archive_mount/root" "$archive_mount/boot"
 mount --bind / "$archive_mount/root"

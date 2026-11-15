@@ -229,10 +229,24 @@ fi
 test -f /home/waytestretry/.way-agentic-account || fail 'failed provision lost home binding'
 test -f /var/lib/way-agentic/users/2004/account.v1 || fail 'failed provision lost state binding'
 test ! -e /var/lib/way-agentic/users/2004/rates.v1 || fail 'failed provision wrote rates'
+test -f /var/lib/way-agentic/users/2004/provisioning.v1 || fail 'failed provision lost retry marker'
+test ! -e /var/lib/way-agentic/users/2004/provisioned.v1 || fail 'failed provision was sealed'
 install -o 2004 -g 2004 -m 600 /usr/lib/way-agentic/examples/memory-pressure.trigger /etc/way-agentic/users/2004/
 install -o 2004 -g 2004 -m 600 /usr/lib/way-agentic/examples/record-pressure.run /etc/way-agentic/users/2004/
 systemctl start way-user-loop@waytestretry.service || fail 'provision retry did not start'
 test -f /var/lib/way-agentic/users/2004/rates.v1 || fail 'provision retry omitted rates'
+test "$(stat -c '%u %a' /var/lib/way-agentic/users/2004/provisioned.v1)" = '0 600' || fail 'provision marker not root-only'
 systemctl is-active --quiet way-user-loop@waytestretry.service || fail 'retried user loop inactive'
+systemctl stop way-user-loop@waytestretry.service
+rm /var/lib/way-agentic/users/2004/rates.v1
+systemctl start way-user-loop@waytestretry.service || fail 'lost rate file stopped loop'
+n=0; until [ -S /run/way-agentic/users/2004/way-events.sock ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'locked user endpoint'; sleep .1
+done
+if runuser -u waytestretry -- "$ag" user-event 2004 memory.pressure high >"$WAY_RESULTS/user-lost-rate.log" 2>&1; then
+    fail 'lost rate file admitted an event'
+fi
+grep -q 'event refused (-74)' "$WAY_RESULTS/user-lost-rate.log" || fail 'lost rate file refusal code'
+test ! -e /var/lib/way-agentic/users/2004/rates.v1 || fail 'lost rate file silently recreated'
 systemctl stop way-user-loop@waytestretry.service
 echo 'WAY-AGENTIC PASS two private triggers, cross-user denial, own card, confinement, durable rates and scoped native/PSI events'

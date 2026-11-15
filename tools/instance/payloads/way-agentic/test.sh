@@ -175,8 +175,7 @@ grep -q 'way-audit: VERIFIED' "$WAY_RESULTS/chain.log" || fail 'chain not verifi
 for key in wayloop.event.refused wayloop.event wayloop.fire wayloop.throttle wayloop.step.begin wayloop.step.end wayloop.run.end wayagent.consent.execute; do
  grep -q "$key" "$WAY_RESULTS/chain.log" || fail "missing chain event $key"
 done
-for uid in 2001 2002; do
- grep -E 'wayloop\.event\.refused.*uid='"$uid"' refused' "$WAY_RESULTS/chain.log" >/dev/null || fail "missing cross-user refusal $uid on verified chain"
-done
+grep -E 'wayloop\.event\.refused.*uid=2002 loop_uid=2001 refused' "$WAY_RESULTS/chain.log" >/dev/null || fail 'missing B to A refusal on verified chain'
+grep -E 'wayloop\.event\.refused.*uid=2001 loop_uid=2002 refused' "$WAY_RESULTS/chain.log" >/dev/null || fail 'missing A to B refusal on verified chain'
 tail -8 "$WAY_RESULTS/chain.log"
 echo 'WAY-AGENTIC PASS all steps and refusals on kernel chain; TPM VERIFIED'

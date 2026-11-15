@@ -125,7 +125,9 @@ int ag_receive(char *text, unsigned cap)
 #endif
     if (!allowed || event.attached >= 0) {
         char value[80];
-        snprintf(value, sizeof value, "proc=%llu uid=%u refused", (unsigned long long)event.sender.proc, event.sender.uid);
+        snprintf(value, sizeof value, "proc=%llu uid=%u loop_uid=%u refused",
+                 (unsigned long long)event.sender.proc, event.sender.uid,
+                 event_uid < 0 ? 0u : (unsigned)event_uid);
         ag_audit("wayloop.event.refused", value);
         ag_reply(-13); return 0;
     }

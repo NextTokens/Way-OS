@@ -31,16 +31,25 @@ if [ "$provision" = 1 ]; then
     export WAY_AGENTIC_STATE_DIR=$state
     if [ ! -e "$state" ]; then
         install -d -m 700 "$state"
+        # Only a newly created state directory may retry a failed first init.
+        (umask 077; printf 'WAYPENDING1\n' >"$state/provisioning.v1"; sync -f "$state/provisioning.v1")
     fi
     /usr/lib/way-agentic/way-agentic account-bind "$name" "$uid" "$home" "$state"
-    # A failed first state-init leaves the bound directory behind. Retry until
-    # its durable rate file exists, without resetting an existing rate file.
-    if [ ! -f "$state/rates.v1" ]; then
-        /usr/lib/way-agentic/way-agentic state-init "$conf" --owner "$uid"
+    if [ ! -e "$state/provisioned.v1" ]; then
+        if [ ! -e "$state/rates.v1" ] && [ -f "$state/provisioning.v1" ]; then
+            /usr/lib/way-agentic/way-agentic state-init "$conf" --owner "$uid"
+        fi
+        # Seal a successful first init, or an existing pre-marker rate file.
+        # A missing rate file without pending state belongs to a locked account.
+        if [ -f "$state/rates.v1" ]; then
+            (umask 077; printf 'WAYPROVISIONED1\n' >"$state/provisioned.v1"; sync -f "$state/provisioned.v1")
+            rm -f "$state/provisioning.v1"
+        fi
     fi
     exit 0
 fi
-[ -d "$conf" ] && [ -f "$state/rates.v1" ] || exit 1
+[ -d "$conf" ] && [ -f "$state/provisioned.v1" ] || exit 1
 install -d -m 711 /run/way-agentic /run/way-agentic/users "$runtime"
+touch "$runtime"
 export WAY_AGENTIC_STATE_DIR=$state WAY_RUNTIME_DIR=$runtime WAY_AGENTIC_USER_GID=$gid
 exec /usr/lib/way-agentic/way-agentic loop "$conf" --user "$uid"

@@ -48,3 +48,11 @@ usermod -a -G way-requesters way-auditlog
     done
     echo '</policy></busconfig>'
 } > /etc/dbus-1/system.d/way-prompt.conf
+# The distribution's xdg-terminal-exec default selects GNOME Terminal's
+# Preferences desktop action. The installed desktop shortcut must open a shell.
+mkdir -p /etc/dconf/db/local.d
+cat > /etc/dconf/db/local.d/01-way-terminal <<'DCONF'
+[org/gnome/desktop/default-applications/terminal]
+exec='gnome-terminal'
+exec-arg=''
+DCONF

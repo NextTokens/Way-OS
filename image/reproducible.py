@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rebuild the builder's two ext4 filesystems without guest write history."""
 import hashlib
-import errno
 import os
 from pathlib import Path
 import re
@@ -53,20 +52,16 @@ def private(path):
     return path
 
 
-def sparse_file(path, size):
+def sized_file(path, size):
     if size <= 0:
-        raise ValueError('invalid sparse file size')
-    for attempt in range(8):
-        try:
-            with path.open('wb') as stream:
-                stream.seek(size - 1)
-                stream.write(b'\0')
-            return
-        except OSError as error:
-            if error.errno != errno.EINVAL or attempt == 7:
-                raise
-            path.unlink(missing_ok=True)
-            time.sleep(min(0.05 * (2 ** attempt), 0.5))
+        raise ValueError('invalid file size')
+    # NTFS3 with prealloc intermittently rejects a large seek followed by a
+    # one-byte write. ftruncate sets the length without that write or retries.
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.ftruncate(fd, size)
+    finally:
+        os.close(fd)
 
 
 def partitions(raw):
@@ -390,7 +385,7 @@ def restore_attributes(archive, image):
 
 def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
     inodes, label, reserved, blocks = source_geometry(raw, extent)
-    sparse_file(image, extent[1])
+    sized_file(image, extent[1])
     env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(epoch), SOURCE_DATE_EPOCH=str(epoch),
                TZ='UTC', LC_ALL='C.UTF-8', MKE2FS_CONFIG=str(E2FSPROGS_CONFIG))
     command = [str(E2FSPROGS / 'mke2fs'), '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
@@ -453,12 +448,12 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
                     identity(outer, kernel, name + '-hash'))
             source_part = output.with_name(output.name + '.source-' + name)
             try:
-                sparse_file(source_part, layout[name][1])
+                sized_file(source_part, layout[name][1])
                 copy_sparse(raw, source_part, layout[name][0], layout[name][1], 0)
                 compare_ext4(source_part, parts[name], name, output.parent)
             finally:
                 source_part.unlink(missing_ok=True)
-        sparse_file(output, raw.stat().st_size)
+        sized_file(output, raw.stat().st_size)
         boundaries = sorted((start, start + length) for name, (start, length)
                             in layout.items() if name != 'esp')
         cursor = 0

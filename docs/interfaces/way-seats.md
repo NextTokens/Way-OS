@@ -78,9 +78,17 @@ they do not borrow either login account's authority or card. An action that
 needs consent fails closed until an active account explicitly requests the
 reviewed action through its own agent; the resulting card identifies that
 account's request. The second account can make its own interactive agent request and
-Ask Bar request; per-account automation configuration and multiple concurrent
-seats remain future work. The gate, plane and audit collector are system
-services because they mediate and record both accounts, not personal agents.
+Ask Bar request. Each local account can also start its own `way-user-loop@ACCOUNT`
+service, edit only its private trigger and runbook directory, and receive a
+worker minted under its own uid and primary gid. The account's rate file is
+separate and durable; a worker's card follows the kernel `acts_for` uid and
+the currently nominated session. A user failure event cannot enter another
+account's loop. System PSI is shared as a signal but reserved against each
+user's own rate state; native refusal bursts use the audit subject uid.
+System service failures and aggregate system refusals stay with `way-loop`.
+Multiple concurrent seats remain future work. The gate, plane and audit
+collector are system services because they mediate and record both accounts,
+not personal agents. See [way-agentic.md](way-agentic.md) for paths and limits.
 
 ## Outside evidence
 

@@ -117,7 +117,7 @@ for completion/consent before the next. A failure stops the chain.
 Bounds: 4096 bytes/file, 255 bytes/line, 8 steps, 52 printable bytes/argument,
 32 bytes/name. Unknown/duplicate fields, gaps in step numbers, overflow,
 excess steps, unsafe files, missing bindings and steps above the declared risk
-budget fail whole. Files must be regular, owned by the process loading them,
+budget fail whole. Files must be regular, owned by their configured account,
 not hardlinked, symlinked or group/world writable. Their immediate directory
 must be a non-symlink directory not writable by group/others. The configured
 root and its ancestors must be administrator-controlled; image deployment
@@ -187,7 +187,7 @@ after loading its book, so a later file edit cannot increase it.
 
 The rolling window counts all reservations, including denied or failed runs.
 Exhaustion starts the cooldown; attempts during it do not extend it. Busy
-admissions also consume a reservation. There is one worker globally and no
+admissions also consume a reservation. There is one worker per loop and no
 unbounded queue. It is reaped before another starts, and stopped/reaped if the
 loop exits.
 
@@ -299,3 +299,56 @@ unit can adopt the same `tcdrain` before releasing its terminal.
 ## Two-user image binding
 
 The installed action wrapper selects only the caller’s own systemd request unit. Its confined agent is minted under the caller’s uid. The shipped system event loop retains its global event source, worker, root-owned runbooks and durable rate file; its runbook child is a separate confined system agent. See [way-seats.md](way-seats.md).
+
+## Private automation for each account
+
+An active local account in `way-prompt-desktop` can start, stop or reload only
+`way-user-loop@ACCOUNT.service` for its own account through polkit. The account
+uses `systemctl start way-user-loop@$(id -un).service`; an administrator can
+enable that template instance to start again at boot. Reload uses the same
+unit name with `systemctl reload`. The first start creates
+`/etc/way-agentic/users/UID` with that account as owner, mode 0700,
+and starter trigger and runbook files mode 0600. The user can edit or add
+`NAME.trigger`, `NAME.run` and `NAME.tool` files there. Root can also write
+them. Other users cannot enter the directory. Reload validates the complete
+new set before it replaces the running set; an invalid file keeps the old
+set. A newly named trigger starts with a full cooldown. The same 4096-byte
+file limit, 16-trigger and 128-entry caps, one invocation per window,
+60-second minimum window and cooldown, and risk ceilings apply to user files.
+Symlinks, hardlinks, wrong owners, group/world-writable files, oversized
+files and non-literal recursive steps are refused.
+
+The root-owned supervisor reads and validates those user-owned files, holds
+MINT only to create workers, and keeps each account's checksum-protected
+rate file at `/var/lib/way-agentic/users/UID/rates.v1` in a root-owned 0700
+directory. A missing or damaged file after first provisioning locks that
+account's admissions with -74; it is never silently recreated. Each UID has
+its own window and cooldown across daemon restart and reboot. A worker loads
+its book, drops to its account UID and GID, mints an ISSUE + AUDIT_WRITE agent
+whose kernel `acts_for` is that UID, then enters the existing Landlock file,
+socket and signal boundary. It cannot read another user's config or files,
+use the system agent's UID 61112 or show a card in another session. The
+kernel consent plane binds a card to the worker's `acts_for` and the active
+session UID; no matching session means refusal.
+
+Each user loop has a separate `way-events` socket under
+`/run/way-agentic/users/UID`. The directory is root-owned, and the socket
+accepts a non-agent peer only when SO_PEERCRED UID and the kernel principal's
+`acts_for` both match the loop's UID; root with POLICY_ADMIN may also send.
+`way-user-failed@NAME.service` is a systemd **user** unit for
+`OnFailure=` on that account's own user units. It calls `user-failed NAME`,
+which sends `service.failed NAME` without a claimed sender field. A user may
+also invoke `way-agentic user-event UID KIND VALUE` directly; it can reach
+only their own loop. The privileged watcher fans out a rising system memory
+pressure signal to the active user loops, each with independent rate state.
+It counts native audit refusals by the kernel-stamped subject UID and sends
+each five-in-ten-seconds burst only to that UID. System service failures and
+the aggregate system refusal burst remain on the root system loop only;
+user-sent frames cannot enter it. Event acceptance still means reservation,
+not completion or approval.
+
+The instance test `sh tests/way-agentic/run.sh` starts two account loops,
+checks cross-user socket and file refusal, a card for the matching account
+and none for the other, Landlock confinement, separate durable reservations
+after both service restart and reboot, and a native refusal burst delivered
+only to its kernel-stamped owner. Its final audit chain is TPM-verified.

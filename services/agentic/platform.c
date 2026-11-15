@@ -12,8 +12,10 @@
 #include <sys/socket.h>
 #include <grp.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #ifdef WAY_KERNEL
 #include <sys/ioctl.h>
+#include <endian.h>
 #endif
 
 static volatile sig_atomic_t stopping;
@@ -21,6 +23,7 @@ static volatile sig_atomic_t reloading;
 static way_endpoint_t *events;
 static way_msg_t event;
 static int pending;
+static int event_uid = -1;
 #ifdef WAY_KERNEL
 static void fail(const char *what) { perror(what); _exit(126); }
 #include "../tools/way_agent_confine.h"
@@ -31,35 +34,41 @@ int ag_stopping(void) { return stopping; }
 int ag_take_reload(void) { int value = reloading; reloading = 0; return value; }
 int ag_open_flags(int nonblock) { return O_NOFOLLOW | (nonblock ? O_NONBLOCK : 0); }
 uint64_t ag_now(void) { return way_clock_ms(); }
-int ag_init(int role)
+int ag_init(int role, unsigned uid, unsigned gid)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, stop); signal(SIGINT, stop); signal(SIGHUP, reload); signal(SIGPIPE, SIG_IGN);
 #ifdef WAY_KERNEL
     /* System events never borrow a login account or the generic agent uid. */
-    if (role == 4) {
-        if (setgroups(0, NULL) || setresgid(61112,61112,61112) ||
-            setresuid(61112,61112,61112)) return -1;
+    if (role == 4 || role == 6) {
+        uid_t worker = role == 4 ? 61112 : uid;
+        gid_t group = role == 4 ? 61112 : gid;
+        if (role == 6 && (uid < 1000 || uid > 60000 || geteuid() != 0)) return -1;
+        if (role == 6 && (!gid || gid > 60000)) return -1;
+        if (setgroups(0, NULL) || setresgid(group,group,group) ||
+            setresuid(worker,worker,worker)) return -1;
     }
     uint64_t rights = role == 5 ? WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE :
                       role == 2 ? WAY_RIGHT_POLICY_ADMIN | WAY_RIGHT_AUDIT_READ :
                       role == 3 ? WAY_RIGHT_POLICY_ADMIN :
                       WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_AUDIT_WRITE;
-    if (way_kernel_set(role == 4 ? WAY_OP_MINT_AGENT : WAY_OP_DROP, rights)) return -1;
+    if (way_kernel_set(role == 4 || role == 6 ? WAY_OP_MINT_AGENT : WAY_OP_DROP, rights)) return -1;
     struct way_principal p;
     if (way_kernel_self(&p) || p.rights != rights ||
-        p.flags != (role == 4 ? WAY_PRINCIPAL_AGENT : 0)) return -1;
-    if (role == 4) {
+        p.flags != (role == 4 || role == 6 ? WAY_PRINCIPAL_AGENT : 0) ||
+        ((role == 4 || role == 6) && p.acts_for != (role == 4 ? 61112u : uid))) return -1;
+    if (role == 4 || role == 6) {
         way_agent_confine();
         /* /etc/passwd is world-readable, so EACCES here proves the worker's
          * Landlock read boundary, independently of its systemd sandbox. */
         int probe = open("/etc/passwd", O_RDONLY | O_CLOEXEC);
         if (probe >= 0) { close(probe); return -1; }
         if (errno != EACCES) return -1;
-        fprintf(stderr, "way-agentic: system worker Landlock refused /etc/passwd (EACCES)\n");
+        fprintf(stderr, "way-agentic: %s worker Landlock refused /etc/passwd (EACCES)\n",
+                role == 4 ? "system" : "user");
     }
 #else
-    (void)role;
+    (void)role; (void)uid; (void)gid;
 #endif
     return 0;
 }
@@ -75,7 +84,19 @@ int ag_dispatch(const char *verb, const char *arg, unsigned budget)
 #endif
     return rc;
 }
-int ag_listen(void) { return way_endpoint_create("way-events", &events); }
+int ag_listen(int uid)
+{
+    int rc = way_endpoint_create("way-events", &events);
+    if (rc || uid < 0) { event_uid = uid; return rc; }
+    const char *dir = getenv("WAY_RUNTIME_DIR");
+    char path[108];
+    if (!dir || snprintf(path, sizeof path, "%s/way-events.sock", dir) >= (int)sizeof path ||
+        chown(path, uid, uid) || chmod(path, 0600)) {
+        way_endpoint_close(events); events = NULL; return -1;
+    }
+    event_uid = uid;
+    return 0;
+}
 void ag_reply(int status)
 {
     if (pending) { way_reply(&event, &status, sizeof status); way_msg_done(&event); pending = 0; }
@@ -93,8 +114,10 @@ int ag_receive(char *text, unsigned cap)
     struct way_principal p;
     struct ucred cred; socklen_t size = sizeof cred;
     if (!getsockopt(event.reply.fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) &&
-        cred.uid == 0 && !way_kernel_peer(event.sender.pidfd, &p) &&
-        !p.flags && (p.rights & WAY_RIGHT_POLICY_ADMIN)) allowed = 1;
+        !way_kernel_peer(event.sender.pidfd, &p) && !p.flags &&
+        ((cred.uid == 0 && (p.rights & WAY_RIGHT_POLICY_ADMIN)) ||
+         (event_uid >= 1000 && cred.uid == (uid_t)event_uid &&
+          p.acts_for == (unsigned)event_uid))) allowed = 1;
 #else
     uint32_t rights = 0;
     allowed = event.sender.uid == (uint32_t)geteuid() &&
@@ -120,7 +143,7 @@ int ag_event(const char *text)
 }
 /* A bounded cursor through native refusal records, never through USER text.
  * Overrun is an error, not a fabricated refusal count. */
-int ag_refusals(void)
+int ag_refusals(uint32_t *uids, unsigned cap)
 {
 #ifdef WAY_KERNEL
     static uint64_t next;
@@ -138,11 +161,14 @@ int ag_refusals(void)
     int count = 0;
     for (unsigned i = 0; i < rd.count; ++i) {
         unsigned kind = entries[i].rec.kind;
-        if (kind >= WAY_AUDIT_REFUSE_MODULE_LOAD && kind <= WAY_AUDIT_REFUSE_DEVICE) ++count;
+        if (kind >= WAY_AUDIT_REFUSE_MODULE_LOAD && kind <= WAY_AUDIT_REFUSE_DEVICE) {
+            if ((unsigned)count >= cap) return -75;
+            uids[count++] = le32toh(entries[i].rec.subject.acts_for);
+        }
         next = entries[i].rec.seq + 1;
     }
     return count;
 #else
-    return -95;
+    (void)uids; (void)cap; return -95;
 #endif
 }

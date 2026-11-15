@@ -23,18 +23,15 @@ pub fn name(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
-pub fn fields(path: &Path) -> Result<BTreeMap<String, String>> {
+pub fn fields(path: &Path, owner: u32) -> Result<BTreeMap<String, String>> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(unsafe { ag_open_flags(1) })
         .open(path)
         .map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    extern "C" {
-        fn geteuid() -> u32;
-    }
     if !meta.is_file()
-        || meta.uid() != unsafe { geteuid() }
+        || meta.uid() != owner
         || meta.mode() & 0o022 != 0
         || meta.nlink() != 1
     {
@@ -46,7 +43,7 @@ pub fn fields(path: &Path) -> Result<BTreeMap<String, String>> {
             continue;
         }
         let m = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
-        if !m.is_dir() || m.mode() & 0o022 != 0 {
+        if !m.is_dir() || m.uid() != owner || m.mode() & 0o022 != 0 {
             return Err("unsafe configuration directory".into());
         }
     }
@@ -118,8 +115,8 @@ pub struct Book {
     pub steps: Vec<Step>,
 }
 impl Book {
-    pub fn load(path: &Path, binding: Option<(&str, &str)>) -> Result<Self> {
-        let mut f = fields(path)?;
+    pub fn load(path: &Path, binding: Option<(&str, &str)>, owner: u32) -> Result<Self> {
+        let mut f = fields(path, owner)?;
         let name = named(&mut f, "name")?;
         f.remove("summary");
         let budget = number(&mut f, "risk_budget", 1, 3)? as u32;
@@ -201,8 +198,8 @@ pub struct Trigger {
     pub cooldown: u64,
 }
 impl Trigger {
-    pub fn load(path: &Path) -> Result<Self> {
-        let mut f = fields(path)?;
+    pub fn load(path: &Path, owner: u32) -> Result<Self> {
+        let mut f = fields(path, owner)?;
         let name = named(&mut f, "name")?;
         let event = f.remove("event").ok_or("missing event")?;
         if !["service.failed", "memory.pressure", "audit.refusal-burst"].contains(&event.as_str()) {

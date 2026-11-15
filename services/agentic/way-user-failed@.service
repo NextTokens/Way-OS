@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Send local unit failure %i to Way private automation
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/way-agentic/user-failed %i
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=16M
+TasksMax=4

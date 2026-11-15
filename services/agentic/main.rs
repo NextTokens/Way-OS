@@ -4,6 +4,7 @@ mod state;
 use config::{Book, Result, Trigger};
 use state::{Admission, State};
 use std::{
+    collections::{BTreeMap, VecDeque},
     env,
     ffi::{CStr, CString},
     fs,
@@ -13,18 +14,19 @@ use std::{
     time::Duration,
 };
 extern "C" {
-    fn ag_init(role: i32) -> i32;
+    fn geteuid() -> u32;
+    fn ag_init(role: i32, uid: u32, gid: u32) -> i32;
     fn ag_stopping() -> i32;
     fn ag_take_reload() -> i32;
     fn ag_now() -> u64;
     fn ag_audit(k: *const i8, v: *const i8) -> i32;
     fn ag_dispatch(v: *const i8, a: *const i8, b: u32) -> i32;
-    fn ag_listen() -> i32;
+    fn ag_listen(uid: i32) -> i32;
     fn ag_receive(b: *mut i8, n: u32) -> i32;
     fn ag_reply(status: i32);
     fn ag_close();
     fn ag_event(s: *const i8) -> i32;
-    fn ag_refusals() -> i32;
+    fn ag_refusals(uids: *mut u32, cap: u32) -> i32;
 }
 fn cs(s: &str) -> Result<CString> {
     CString::new(s).map_err(|_| "NUL refused".into())
@@ -38,8 +40,8 @@ fn audit(k: &str, v: &str) -> Result<()> {
     }
     Ok(())
 }
-fn init(role: i32) -> Result<()> {
-    if unsafe { ag_init(role) } != 0 {
+fn init(role: i32, uid: u32, gid: u32) -> Result<()> {
+    if unsafe { ag_init(role, uid, gid) } != 0 {
         Err("required kernel rights unavailable".into())
     } else {
         Ok(())
@@ -103,12 +105,60 @@ fn send(kind: &str, value: &str) -> Result<()> {
         Ok(())
     }
 }
-fn load_triggers(dir: &Path) -> Result<Vec<Trigger>> {
+fn user_uid(s: &str) -> Result<u32> {
+    let uid = s.parse::<u32>().map_err(|_| "invalid user uid")?;
+    if !(1000..=60000).contains(&uid) || s != uid.to_string() {
+        return Err("invalid user uid".into());
+    }
+    Ok(uid)
+}
+fn user_gid(s: &str) -> Result<u32> {
+    let gid = s.parse::<u32>().map_err(|_| "invalid user gid")?;
+    if gid == 0 || gid > 60000 || s != gid.to_string() {
+        return Err("invalid user gid".into());
+    }
+    Ok(gid)
+}
+fn user_event(uid: u32, kind: &str, value: &str) -> Result<()> {
+    let previous = env::var_os("WAY_RUNTIME_DIR");
+    env::set_var("WAY_RUNTIME_DIR", format!("/run/way-agentic/users/{uid}"));
+    let result = send(kind, value);
+    if let Some(value) = previous { env::set_var("WAY_RUNTIME_DIR", value); }
+    else { env::remove_var("WAY_RUNTIME_DIR"); }
+    result
+}
+fn active_user_loops() -> Result<Vec<u32>> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let base = Path::new("/run/way-agentic/users");
+    let meta = match fs::symlink_metadata(base) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+        return Err("unsafe user event directory".into());
+    }
+    let mut out = Vec::new();
+    for (i, entry) in fs::read_dir(base).map_err(|e| e.to_string())?.enumerate() {
+        if i >= 64 { return Err("too many user event directories".into()); }
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let Some(uid) = name.to_str().and_then(|s| user_uid(s).ok()) else { continue };
+        let m = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 { continue; }
+        let socket = fs::symlink_metadata(entry.path().join("way-events.sock"));
+        if socket.is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid) {
+            out.push(uid);
+        }
+    }
+    Ok(out)
+}
+fn load_triggers(dir: &Path, owner: u32) -> Result<Vec<Trigger>> {
     use std::os::unix::fs::MetadataExt;
-    extern "C" { fn geteuid() -> u32; }
     let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
-    if !meta.is_dir() || meta.uid() != unsafe { geteuid() } || meta.mode() & 0o022 != 0 {
-        return Err("trigger directory must be owned by daemon and not writable by others".into());
+    if !meta.is_dir() || meta.uid() != owner || meta.mode() & 0o022 != 0
+        || (owner != 0 && meta.mode() & 0o777 != 0o700) {
+        return Err("trigger directory must be private to its owner".into());
     }
     let mut triggers = Vec::new();
     let mut files = fs::read_dir(dir)
@@ -125,14 +175,14 @@ fn load_triggers(dir: &Path) -> Result<Vec<Trigger>> {
             if triggers.len() >= 16 {
                 return Err("too many triggers".into());
             }
-            let t = Trigger::load(&f.path())?;
+            let t = Trigger::load(&f.path(), owner)?;
             if triggers.iter().any(|old: &Trigger| old.name == t.name) {
                 return Err("duplicate trigger name".into());
             }
             // Validate every downstream file before opening the event endpoint.
             let b = Book::load(
                 &config_path(dir, &t.action, t.tool)?,
-                t.key.as_deref().map(|k| (k, "way-w1-harmless")),
+                t.key.as_deref().map(|k| (k, "way-w1-harmless")), owner,
             )?;
             if b.budget > t.budget {
                 return Err("runbook exceeds trigger risk budget".into());
@@ -145,22 +195,23 @@ fn load_triggers(dir: &Path) -> Result<Vec<Trigger>> {
     }
     Ok(triggers)
 }
-fn serve(dir: &Path, image_session: bool) -> Result<()> {
-    let mut triggers = load_triggers(dir)?;
+fn serve(dir: &Path, image_session: bool, user_uid: Option<u32>) -> Result<()> {
+    let owner = user_uid.unwrap_or_else(|| unsafe { geteuid() });
+    let mut triggers = load_triggers(dir, owner)?;
     let (mut rates, state_error) = State::open(&triggers, unsafe { ag_now() });
     if let Some(error) = state_error {
         eprintln!("way-agentic: {error}");
         audit("wayloop.state.refused", &error.chars().take(150).collect::<String>())?;
     }
     audit("wayloop.start", &format!("triggers={}", triggers.len()))?;
-    if unsafe { ag_listen() } != 0 {
+    if unsafe { ag_listen(user_uid.map_or(-1, |uid| uid as i32)) } != 0 {
         return Err("event endpoint unavailable".into());
     }
     let mut worker: Option<Child> = None;
     let result = (|| -> Result<()> {
         while unsafe { ag_stopping() } == 0 {
             if unsafe { ag_take_reload() } != 0 {
-                match load_triggers(dir).and_then(|next| {
+                match load_triggers(dir, owner).and_then(|next| {
                     rates.reconcile(&next, unsafe { ag_now() })?;
                     Ok(next)
                 }) {
@@ -232,12 +283,18 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
                 audit(
                     "wayloop.fire",
                     &format!("trigger={} action={} origin={}", t.name, t.action,
-                        if image_session { "system-trigger" } else { "local-trigger" }),
+                        if user_uid.is_some() { "user-trigger" } else if image_session { "system-trigger" } else { "local-trigger" }),
                 )?;
                 let mut command = Command::new(env::current_exe().map_err(|e| e.to_string())?);
                 command.env("WAY_TRIGGER_BUDGET", t.budget.to_string());
+                if let Some(uid) = user_uid {
+                    command.env("WAY_RUNTIME_DIR", "/run/way-w1");
+                    command.env("WAY_AGENTIC_USER_UID", uid.to_string());
+                }
                 command
-                    .arg(if image_session {
+                    .arg(if user_uid.is_some() {
+                        if t.tool { "user-tool" } else { "user-runbook" }
+                    } else if image_session {
                         if t.tool {
                             "session-tool"
                         } else {
@@ -268,7 +325,8 @@ fn serve(dir: &Path, image_session: bool) -> Result<()> {
     result
 }
 fn watch() -> Result<()> {
-    let mut refusal_times = std::collections::VecDeque::new();
+    let mut refusal_times = VecDeque::new();
+    let mut user_refusals: BTreeMap<u32, (VecDeque<u64>, bool)> = BTreeMap::new();
     let mut pressure_high = false;
     let mut audit_high = false;
     while unsafe { ag_stopping() } == 0 {
@@ -285,14 +343,23 @@ fn watch() -> Result<()> {
             if let Err(e) = send("memory.pressure", "high") {
                 eprintln!("{e}");
             }
+            for uid in active_user_loops()? {
+                if let Err(e) = user_event(uid, "memory.pressure", "high") {
+                    eprintln!("user {uid} pressure event: {e}");
+                }
+            }
         }
         pressure_high = high;
-        let n = unsafe { ag_refusals() };
+        let mut uids = [0u32; 64];
+        let n = unsafe { ag_refusals(uids.as_mut_ptr(), uids.len() as u32) };
         if n < 0 {
             return Err(format!("audit source failed ({n})"));
         }
-        for _ in 0..n {
+        for uid in uids.into_iter().take(n as usize) {
             refusal_times.push_back(now);
+            if (1000..=60000).contains(&uid) {
+                user_refusals.entry(uid).or_default().0.push_back(now);
+            }
         }
         while refusal_times
             .front()
@@ -307,6 +374,20 @@ fn watch() -> Result<()> {
             }
         }
         audit_high = high;
+        let active = active_user_loops()?;
+        user_refusals.retain(|uid, (times, was_high)| {
+            while times.front().is_some_and(|t| now.saturating_sub(*t) > 10000) {
+                times.pop_front();
+            }
+            let high = times.len() >= 5;
+            if high && !*was_high && active.contains(uid) {
+                if let Err(e) = user_event(*uid, "audit.refusal-burst", "high") {
+                    eprintln!("user {uid} refusal event: {e}");
+                }
+            }
+            *was_high = high;
+            !times.is_empty()
+        });
         thread::sleep(Duration::from_millis(250));
     }
     Ok(())
@@ -321,8 +402,14 @@ fn main_work(args: &[String]) -> Result<()> {
             let rc=unsafe {ag_dispatch(cs(&args[2])?.as_ptr(),cs(&args[3])?.as_ptr(),risk)};
             if rc==0 {Ok(())} else {Err(format!("action refused ({rc})"))}
         },
-        Some("runbook"|"tool"|"session-runbook"|"session-tool"|"check") if (4..=5).contains(&args.len()) => {
-            let b=Book::load(&config_path(Path::new(&args[2]),&args[3],args[1].ends_with("tool"))?,binding(args.get(4))?)?;
+        Some("runbook"|"tool"|"session-runbook"|"session-tool"|"user-runbook"|"user-tool"|"check") if (4..=5).contains(&args.len()) => {
+            let owner = if args[1].starts_with("user-") {
+                user_uid(&env::var("WAY_AGENTIC_USER_UID").map_err(|_| "missing worker uid")?)?
+            } else { unsafe { geteuid() } };
+            if args[1].starts_with("user-") && unsafe { geteuid() } != 0 {
+                return Err("user worker requires trusted supervisor".into());
+            }
+            let b=Book::load(&config_path(Path::new(&args[2]),&args[3],args[1].ends_with("tool"))?,binding(args.get(4))?,owner)?;
             // A file edit after startup cannot raise the admitted risk ceiling.
             if let Ok(value) = env::var("WAY_TRIGGER_BUDGET") {
                 let ceiling = value.parse::<u32>().map_err(|_| "invalid trigger budget")?;
@@ -330,12 +417,32 @@ fn main_work(args: &[String]) -> Result<()> {
                     return Err("book exceeds admitted trigger budget".into());
                 }
             }
-            if args[1]=="check" { println!("valid {} steps={}",b.name,b.steps.len()); Ok(()) } else { init(if args[1].starts_with("session-") {4} else {1})?; run(b) }
+            if args[1]=="check" { println!("valid {} steps={}",b.name,b.steps.len()); Ok(()) }
+            else {
+                let role = if args[1].starts_with("user-") {6} else if args[1].starts_with("session-") {4} else {1};
+                let gid = if role == 6 {
+                    user_gid(&env::var("WAY_AGENTIC_USER_GID").map_err(|_| "missing worker gid")?)?
+                } else { 0 };
+                init(role,owner,gid)?; run(b)
+            }
         },
-        Some("loop") if args.len()==3 || (args.len()==4 && args[3]=="--image-session") => {init(if args.len()==4 {5} else {1})?; serve(Path::new(&args[2]),args.len()==4)},
-        Some("state-init") if args.len()==3 => State::provision(&load_triggers(Path::new(&args[2]))?),
-        Some("event") if args.len()==4 => {init(3)?; send(&args[2],&args[3])},
-        Some("watch") if args.len()==2 => {init(2)?; watch()},
+        Some("loop") if args.len()==3 || (args.len()==4 && args[3]=="--image-session") ||
+                (args.len()==5 && args[3]=="--user") => {
+            let uid = if args.len()==5 { Some(user_uid(&args[4])?) } else { None };
+            if uid.is_some() && unsafe { geteuid() } != 0 { return Err("user loop requires trusted supervisor".into()); }
+            init(if args.len()>3 {5} else {1},0,0)?;
+            serve(Path::new(&args[2]),args.get(3).is_some_and(|s| s=="--image-session"),uid)
+        },
+        Some("state-init") if args.len()==3 || (args.len()==5 && args[3]=="--owner") => {
+            let owner = if args.len()==5 { user_uid(&args[4])? } else { unsafe { geteuid() } };
+            if owner != unsafe { geteuid() } && unsafe { geteuid() } != 0 {
+                return Err("state provision requires trusted supervisor".into());
+            }
+            State::provision(&load_triggers(Path::new(&args[2]),owner)?)
+        },
+        Some("event") if args.len()==4 => {init(3,0,0)?; send(&args[2],&args[3])},
+        Some("user-event") if args.len()==5 => user_event(user_uid(&args[2])?,&args[3],&args[4]),
+        Some("watch") if args.len()==2 => {init(2,0,0)?; watch()},
         _=>Err("usage: way-agentic action VERB ARG | runbook|tool|check DIR NAME [SERVICE=value] | loop DIR | state-init DIR | event KIND VALUE | watch".into())
     }
 }

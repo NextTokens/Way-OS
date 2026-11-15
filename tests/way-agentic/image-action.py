@@ -12,6 +12,7 @@ b=walk.Boot(disk,run/'guest')
 try:
     password='walk'+secrets.token_hex(8)
     b.setup(password,'yes','yes');b.login(password);b.graphical_login(password)
+    b.phrase=walk.fresh_phrase();b.set_phrase(password,b.phrase)
     assert 'active' in b.command('systemctl is-active way-loop way-agentic-watch')
     initial=b.command('systemctl show way-w1-harmless -p InvocationID --value')
     # The actual installed extension launches the ordinary ai client. The fixed

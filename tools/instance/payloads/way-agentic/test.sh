@@ -153,6 +153,7 @@ done
 pressure_stop
 echo 'WAY-AGENTIC PASS real PSI held above 10.0 for 65 s; one effect; cooldown; fall and rise re-armed once'
 kill "$watch"; wait "$watch" || fail 'watch stop'
+sh /way/payload/user-test.sh
 # Stop producers before taking the complete TPM-anchored snapshot.
 kill "$loop"; wait "$loop" || fail 'loop stop'
 systemctl stop way-w1-session way-w1-gate way-w1-plane

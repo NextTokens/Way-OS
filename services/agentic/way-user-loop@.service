@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[Unit]
+Description=Way private automation for local account %i
+Requires=way-w1-gate.service way-auditlog.service
+After=way-w1-gate.service way-auditlog.service
+[Service]
+ExecStart=/usr/lib/way-agentic/user-start %i
+ExecReload=/bin/kill -HUP $MAINPID
+StateDirectory=way-agentic
+StateDirectoryMode=0700
+RuntimeDirectory=way-agentic
+RuntimeDirectoryMode=0711
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/run/user
+ReadWritePaths=/run/way-w1 /run/way-agentic /var/lib/way-agentic /etc/way-agentic/users
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+TasksMax=8
+CPUQuota=20%
+TimeoutStopSec=5
+[Install]
+WantedBy=multi-user.target

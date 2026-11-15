@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Use in a user unit's OnFailure=way-user-failed@NAME.service.
+set -eu
+[ "$#" = 1 ] || exit 2
+case "$1" in ''|*[!a-zA-Z0-9_-]*) exit 2 ;; esac
+exec /usr/lib/way-agentic/way-agentic user-event "$(id -u)" service.failed "$1"

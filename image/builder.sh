@@ -169,6 +169,10 @@ printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest
 dpkg-query -W -f='${Package}\t${Version}\n' > /etc/way/distribution-packages
 rm -f /etc/way/setup /etc/way/setup.new
+# The empty journal directory is retained for inspection, but this test image
+# keeps the distribution journal volatile as it was before normalization.
+install -d /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\n' > /etc/systemd/journald.conf.d/way-image.conf
 # Each clone receives its own identity at its next boot; no copied login keys.
 rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
 rm -f /var/lib/dbus/machine-id

@@ -27,9 +27,10 @@ cp services/agentic/way-action services/agentic/user-start services/agentic/user
 cp services/agentic/examples/* "$payload/agentic/examples/"
 # The base builder captures its deterministic archives at the end. Move that
 # capture after this package's installation in the private staged payload.
-if grep -qx 'bash ./archive.sh' "$payload/test.sh"; then
-    sed -i '/^bash \.\/archive\.sh$/d' "$payload/test.sh"
-fi
+grep -qx 'bash ./archive.sh' "$payload/test.sh" || {
+    echo 'way-agentic: base archive hook missing' >&2; exit 1;
+}
+sed -i '/^bash \.\/archive\.sh$/d' "$payload/test.sh"
 cat >> "$payload/test.sh" <<'GUEST'
 sh /way/payload/agentic/install-guest.sh
 # Use the already reviewed target's OnFailure event; there is no event socket
@@ -40,7 +41,7 @@ systemctl enable way-loop.service way-agentic-watch.service
 cp /way/payload/agentic.manifest /etc/way/agentic-manifest
 sync
 echo 'WAY-AGENTIC image package installed'
-if [ -f /way/payload/archive.sh ]; then bash ./archive.sh; fi
+bash ./archive.sh
 GUEST
 (cd "$payload" && sha256sum agentic/*service agentic/way-agentic agentic/way-action agentic/user-start agentic/user-runtime-clean agentic/user-failed agentic/console-drain agentic/examples/*) >"$payload/agentic.manifest"
 # Include the modified builder in the original image's exact binary manifest.
@@ -50,22 +51,18 @@ name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
  sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
 grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
-if [ -f "$payload/archive.sh" ]; then
-    results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
-    [ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
-        echo 'way-agentic: deterministic archives missing' >&2; exit 1;
-    }
-    outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
-    kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
-    qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
-    python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
-        "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
-        "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit"
-    qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-    rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
-else
-    qemu-img convert -O qcow2 "$WL/local/build/instance/$name.qcow2" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-fi
+results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
+[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
+    echo 'way-agentic: deterministic archives missing' >&2; exit 1;
+}
+outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
+kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
+qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
+    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
+    "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit"
+qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
+rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 rm "$WL/local/build/instance/$name.qcow2"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"

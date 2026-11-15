@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rebuild the builder's two ext4 filesystems without guest write history."""
 import hashlib
+import errno
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,18 @@ FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
             'huge_file,dir_nlink,extra_isize,metadata_csum')
 E2FSPROGS = ROOT / 'local/toolroot/usr/sbin'
 E2FSPROGS_CONFIG = ROOT / 'image/mke2fs.conf'
+E2FSPROGS_VERSION = '1.47.2'
+
+
+def require_e2fsprogs():
+    for name in ('mke2fs', 'debugfs', 'e2fsck'):
+        result = subprocess.run([str(E2FSPROGS / name), '-V'],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, check=True)
+        if f'{name} {E2FSPROGS_VERSION} ' not in result.stdout:
+            raise RuntimeError(f'{name} must be e2fsprogs {E2FSPROGS_VERSION}')
+    if not E2FSPROGS_CONFIG.is_file() or not (E2FSPROGS / 'tune2fs').is_file():
+        raise RuntimeError('pinned e2fsprogs tools or configuration missing')
 
 
 def identity(outer, kernel, label):
@@ -38,6 +51,21 @@ def private(path):
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError('image files must be private regular files')
     return path
+
+
+def sparse_file(path, size):
+    if size <= 0:
+        raise ValueError('invalid sparse file size')
+    for attempt in range(3):
+        try:
+            with path.open('wb') as stream:
+                stream.seek(size - 1)
+                stream.write(b'\0')
+            return
+        except OSError as error:
+            if error.errno != errno.EINVAL or attempt == 2:
+                raise
+            path.unlink(missing_ok=True)
 
 
 def partitions(raw):
@@ -216,9 +244,8 @@ def reject_old_uuids(raw, layout, old_uuids, new_uuids):
     for value in old_uuids:
         if value in new_uuids:
             continue
-        for text in (value.lower(), value.upper()):
-            needles.add(text.encode('ascii'))
-            needles.add(text.encode('utf-16le'))
+        needles.add(value.lower().encode('ascii'))
+        needles.add(value.lower().encode('utf-16le'))
     with raw.open('rb') as stream:
         for name in ('root', 'boot', 'esp'):
             start, length = layout[name]
@@ -229,7 +256,8 @@ def reject_old_uuids(raw, layout, old_uuids, new_uuids):
                 if not data:
                     raise ValueError('short canonical partition')
                 block = tail + data
-                if any(needle in block for needle in needles):
+                folded = block.lower()
+                if any(needle in folded for needle in needles):
                     raise ValueError(f'builder filesystem UUID remains in {name}')
                 tail = block[-80:]
 
@@ -361,8 +389,7 @@ def restore_attributes(archive, image):
 
 def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
     inodes, label, reserved, blocks = source_geometry(raw, extent)
-    with image.open('wb') as stream:
-        stream.truncate(extent[1])
+    sparse_file(image, extent[1])
     env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(epoch), SOURCE_DATE_EPOCH=str(epoch),
                TZ='UTC', LC_ALL='C.UTF-8', MKE2FS_CONFIG=str(E2FSPROGS_CONFIG))
     command = [str(E2FSPROGS / 'mke2fs'), '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
@@ -408,6 +435,7 @@ def copy_sparse(source, target, start, length, destination=None):
 
 
 def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
+    require_e2fsprogs()
     raw, root_archive, boot_archive = map(private, (raw, root_archive, boot_archive))
     output = Path(output).absolute()
     if (output != output.parent.resolve(strict=True) / output.name or
@@ -424,14 +452,12 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
                     identity(outer, kernel, name + '-hash'))
             source_part = output.with_name(output.name + '.source-' + name)
             try:
-                with source_part.open('wb') as stream:
-                    stream.truncate(layout[name][1])
+                sparse_file(source_part, layout[name][1])
                 copy_sparse(raw, source_part, layout[name][0], layout[name][1], 0)
                 compare_ext4(source_part, parts[name], name, output.parent)
             finally:
                 source_part.unlink(missing_ok=True)
-        with output.open('wb') as stream:
-            stream.truncate(raw.stat().st_size)
+        sparse_file(output, raw.stat().st_size)
         boundaries = sorted((start, start + length) for name, (start, length)
                             in layout.items() if name != 'esp')
         cursor = 0

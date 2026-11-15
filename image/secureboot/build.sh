@@ -21,6 +21,9 @@ sh image/secureboot/sign.sh --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/key
 mv "$payload/kernel/signed" "$payload/kernel/bzImage"
 mv "$payload/test.sh" "$payload/base-builder.sh"
 cp image/secureboot/builder.sh "$payload/secureboot-builder.sh"
+grep -qx 'bash ./archive.sh' "$payload/base-builder.sh" || {
+    echo 'way-secureboot: base archive hook missing' >&2; exit 1;
+}
 sed -i '/^bash \.\/archive\.sh$/d' "$payload/base-builder.sh"
 printf '#!/bin/sh\nset -eu\nsh ./base-builder.sh\nsh ./secureboot-builder.sh\n' > "$payload/test.sh"
 {

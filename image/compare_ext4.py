@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 
@@ -195,9 +196,21 @@ def hardlinks(records):
     return {frozenset(paths) for paths in groups.values() if len(paths) > 1}
 
 
+def reserved_blocks(image):
+    with image.open('rb') as stream:
+        stream.seek(1024)
+        block = stream.read(1024)
+    if len(block) != 1024 or block[56:58] != b'\x53\xef':
+        raise RuntimeError('comparison input is not ext4')
+    return (struct.unpack_from('<I', block, 8)[0] |
+            struct.unpack_from('<I', block, 0x154)[0] << 32)
+
+
 def compare(source, rebuilt, label, work):
     with tempfile.TemporaryDirectory(prefix=f'compare-{label}-', dir=work) as temporary:
         scratch = Path(temporary)
+        if reserved_blocks(source) != reserved_blocks(rebuilt):
+            raise RuntimeError(f'{label} ext4 reserved blocks differ')
         before, after = entries(source, scratch), entries(rebuilt, scratch)
         before = {name: value for name, value in before.items()
                   if not excluded(name, value[1])}

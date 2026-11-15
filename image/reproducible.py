@@ -189,86 +189,6 @@ def source_uuid(raw, extent):
         return str(uuid.UUID(bytes=stream.read(16)))
 
 
-def patch_esp_boot_uuid(raw, extent, old, new):
-    if old == new:
-        return
-    with raw.open('r+b') as stream:
-        stream.seek(extent[0])
-        volume = bytearray(stream.read(extent[1]))
-        sector = struct.unpack_from('<H', volume, 11)[0]
-        per_cluster = volume[13]
-        reserved = struct.unpack_from('<H', volume, 14)[0]
-        fats = volume[16]
-        fat_sectors = struct.unpack_from('<I', volume, 36)[0]
-        total_sectors = struct.unpack_from('<I', volume, 32)[0]
-        root_cluster = struct.unpack_from('<I', volume, 44)[0]
-        if (sector != 512 or not per_cluster or per_cluster & (per_cluster - 1) or
-                fats not in (1, 2) or total_sectors * sector > len(volume)):
-            raise ValueError('unsupported EFI FAT32 geometry')
-        cluster_size = sector * per_cluster
-        data_start = (reserved + fats * fat_sectors) * sector
-        count = (total_sectors - reserved - fats * fat_sectors) // per_cluster
-
-        def chain(first):
-            seen = set()
-            cluster = first
-            while True:
-                if cluster < 2 or cluster >= count + 2 or cluster in seen:
-                    raise ValueError('invalid EFI FAT file chain')
-                seen.add(cluster)
-                yield data_start + (cluster - 2) * cluster_size
-                following = struct.unpack_from('<I', volume, reserved * sector + cluster * 4)[0] & 0x0fffffff
-                if following >= 0x0ffffff8:
-                    return
-                cluster = following
-
-        def find(directory, short_name):
-            for base in chain(directory):
-                for pos in range(base, base + cluster_size, 32):
-                    first, attribute = volume[pos], volume[pos + 11]
-                    if first == 0:
-                        return None
-                    if first == 0xe5 or attribute == 0x0f or attribute & 0x08:
-                        continue
-                    if volume[pos:pos + 11] == short_name:
-                        first_cluster = (struct.unpack_from('<H', volume, pos + 20)[0] << 16 |
-                                         struct.unpack_from('<H', volume, pos + 26)[0])
-                        return first_cluster, struct.unpack_from('<I', volume, pos + 28)[0], attribute
-            return None
-
-        efi = find(root_cluster, b'EFI        ')
-        if efi is None or not efi[2] & 0x10:
-            raise ValueError('EFI FAT lacks EFI directory')
-        changed = False
-        for folder in (b'UBUNTU     ', b'BOOT       '):
-            directory = find(efi[0], folder)
-            if directory is None:
-                continue
-            if not directory[2] & 0x10:
-                raise ValueError('EFI FAT boot folder is not a directory')
-            config = find(directory[0], b'GRUB    CFG')
-            if config is None:
-                continue
-            if config[2] & 0x10 or config[1] > 1024 * 1024:
-                raise ValueError('invalid EFI GRUB config')
-            locations = list(chain(config[0]))
-            if len(locations) * cluster_size < config[1]:
-                raise ValueError('truncated EFI GRUB config')
-            data = bytearray().join(volume[base:base + cluster_size] for base in locations)[:config[1]]
-            replaced = data.replace(old.encode('ascii'), new.encode('ascii'))
-            if replaced != data:
-                for index, base in enumerate(locations):
-                    start = index * cluster_size
-                    if start >= len(replaced):
-                        break
-                    length = min(cluster_size, len(replaced) - start)
-                    volume[base:base + length] = replaced[start:start + length]
-                changed = True
-        if changed:
-            stream.seek(extent[0])
-            stream.write(volume)
-
-
 def reject_old_uuids(raw, old_uuids, new_uuids):
     needles = set()
     for value in old_uuids:
@@ -706,6 +626,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
     esp = output.with_name(output.name + '.esp')
     complete = False
     try:
+        old_uuids = (source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
         for name, archive in (('root', root_archive), ('boot', boot_archive)):
             rebuild(raw, layout[name], archive, parts[name], epoch,
                     identity(outer, kernel, name + '-uuid'),
@@ -725,9 +646,9 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
             copy_sparse(raw, output, cursor, start - cursor)
             cursor = end
         copy_sparse(raw, output, cursor, raw.stat().st_size - cursor)
+        raw.unlink()
         for name, part in parts.items():
             copy_sparse(part, output, 0, layout[name][1], layout[name][0])
-        old_uuids = (source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
         new_uuids = (identity(outer, kernel, 'root-uuid'),
                      identity(outer, kernel, 'boot-uuid'))
         canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
@@ -735,6 +656,11 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         copy_sparse(output, esp, layout['esp'][0], layout['esp'][1], 0)
         rewrite_uuid_references(output, layout, parts, esp, old_uuids, new_uuids)
         check_rewritten_filesystems(parts, esp)
+        # These checked partition copies are no longer needed for the final
+        # whole-disk scan. Release their allocated blocks before conversion.
+        for part in parts.values():
+            part.unlink()
+        esp.unlink()
         reject_old_uuids(output, old_uuids, new_uuids)
         complete = True
     finally:

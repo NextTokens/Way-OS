@@ -151,7 +151,7 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
     "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$PAYLOAD/archive-excludes"
-rm "$TMPDIR/image.raw"
+rm -f "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"

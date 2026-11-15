@@ -309,6 +309,9 @@ def compare(source, rebuilt, label, work, excludes, epoch):
         if label == 'root':
             assert_no_clone_secrets(before)
             assert_no_clone_secrets(after)
+        # Inspect every rebuilt inode, including files excluded as runtime
+        # state, so no NTFS compatibility attribute can ship in the image.
+        after_x, ignored_after = attributes(rebuilt, after, scratch, reject_internal=True)
         before = {name: value for name, value in before.items()
                   if not excluded(name, value[1], excludes)}
         after = {name: value for name, value in after.items()
@@ -335,7 +338,6 @@ def compare(source, rebuilt, label, work, excludes, epoch):
                 raise RuntimeError(f'{label} ext4 mtime differs at {name}: '
                                    f'source={left["mtime"]} rebuilt={right["mtime"]} epoch={epoch}')
         before_x, ignored_before = attributes(source, before, scratch)
-        after_x, ignored_after = attributes(rebuilt, after, scratch, reject_internal=True)
         for name in before:
             if before_x[before[name][0]] != after_x[after[name][0]]:
                 raise RuntimeError(f'{label} ext4 xattrs or ACL differ at {name}')

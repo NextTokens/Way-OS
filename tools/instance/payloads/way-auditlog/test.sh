@@ -119,15 +119,21 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     systemctl start way-auditlog
     sleep 1
     systemctl stop way-auditlog
-    "$verify" verify "$log" --live > "$WAY_RESULTS/recovery.log" || fail 'torn tail recovery'
+    rc=0
+    "$verify" verify "$log" --live > "$WAY_RESULTS/recovery.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'torn tail recovery verdict'
     grep -q 'recoveries=1' "$WAY_RESULTS/recovery.log" || fail 'recovery not reported'
+    grep -q 'torn WAL tail recovered' "$WAY_RESULTS/recovery.log" || fail 'recovery reason not reported'
     touch /var/lib/way-auditlog/first-boot-done
     echo 'WAY-AUDITLOG PASS wrap, restart, tamper, permissions and torn append; ready for second boot'
 else
     "$probe" emit second-boot
     sleep 2
     systemctl stop way-auditlog
-    "$verify" verify "$log" --live > "$WAY_RESULTS/two-boots.log" || { cat "$WAY_RESULTS/two-boots.log"; fail 'two boot verification'; }
+    rc=0
+    "$verify" verify "$log" --live > "$WAY_RESULTS/two-boots.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || { cat "$WAY_RESULTS/two-boots.log"; fail 'two boot recovery verdict'; }
+    grep -q 'torn WAL tail recovered' "$WAY_RESULTS/two-boots.log" || fail 'prior boot recovery reason lost'
     cat "$WAY_RESULTS/two-boots.log"
     python3 /way/payload/check.py check "$log" 2
     echo 'WAY-AUDITLOG PASS prior records survived power cycle and new boot linked them'

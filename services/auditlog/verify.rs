@@ -164,6 +164,7 @@ pub struct Boot {
     pub closed: bool,
     pub anchor_unknown: bool,
     pub power_loss_tail: bool,
+    pub torn_tail: bool,
     pub ak: Option<[u8; 256]>,
     pub quoted: u64,
     pub needs_quote: bool,
@@ -205,6 +206,7 @@ impl Boot {
             closed: false,
             anchor_unknown: false,
             power_loss_tail: false,
+            torn_tail: false,
             ak: None,
             quoted: 0,
             needs_quote: false,
@@ -219,7 +221,7 @@ impl Boot {
     }
     pub fn complete(&self) -> bool {
         self.start && self.missing == 0 && self.first_user && !self.link_unknown &&
-            !self.link_mismatch && !self.anchor_unknown && !self.power_loss_tail
+            !self.link_mismatch && !self.anchor_unknown && !self.power_loss_tail && !self.torn_tail
     }
 }
 #[derive(Default)]
@@ -230,6 +232,7 @@ pub struct History {
     pub ak: Option<[u8; 256]>,
     zero_tail_replay: Option<([u8; 16], u64)>,
     zero_tail_before_boot: bool,
+    torn_tail_before_boot: bool,
 }
 impl History {
     pub fn last(&self) -> Option<&Boot> {
@@ -260,6 +263,10 @@ impl History {
         if self.zero_tail_before_boot {
             boot.power_loss_tail = true;
             self.zero_tail_before_boot = false;
+        }
+        if self.torn_tail_before_boot {
+            boot.torn_tail = true;
+            self.torn_tail_before_boot = false;
         }
         self.boots.push(boot);
         Ok(())
@@ -573,6 +580,12 @@ impl History {
                         // Attribute that uncertainty to the next visible boot.
                         self.zero_tail_before_boot = true;
                     }
+                } else if matches!(d.len(), 36 | 40) {
+                    if let Some(b) = self.boots.last_mut() {
+                        b.torn_tail = true;
+                    } else {
+                        self.torn_tail_before_boot = true;
+                    }
                 }
             }
             _ => return Err("unknown journal frame type".into()),
@@ -813,7 +826,10 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             b.ak.map_or_else(|| "none".to_string(), |key| hex(&hash(&key, &[]))),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
             b.closed, link);
-        if !live && !fully_quoted { degraded = true; }
+        if !live && !fully_quoted {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "trusted quoted coverage is missing");
+        }
         if b.missing > 0
             || b.kernel_dropped > 0
             || b.dropped > 0
@@ -832,6 +848,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             if b.pcr_mismatch { note_reason(&mut degraded_reasons, "journal records a PCR mismatch"); }
             if b.boot_pcr_moved { note_reason(&mut degraded_reasons, "boot PCRs moved during verification"); }
             if b.power_loss_tail { note_reason(&mut degraded_reasons, "power-loss tail recovered"); }
+            if b.torn_tail { note_reason(&mut degraded_reasons, "torn WAL tail recovered"); }
             if !b.complete() { note_reason(&mut degraded_reasons, "journal chain or boot link is incomplete"); }
         }
     }
@@ -846,11 +863,15 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         h.recoveries,
         h.ak.map(|key| hex(&hash(&key, &[]))).unwrap_or_else(|| "none".to_string())
     );
-    if live && degraded {
-        let (before, rc, value, _) = sample.as_ref().ok_or("missing live sample")?;
-        let reason = format!("live verification incomplete/unattested: {}", degraded_reasons.join("; "));
-        eprintln!("way-auditlog: {}", live_error(&reason,
-            last, before, *rc, value));
+    if degraded && !degraded_reasons.is_empty() {
+        let reason = format!("verification incomplete/unattested: {}", degraded_reasons.join("; "));
+        if live {
+            let (before, rc, value, _) = sample.as_ref().ok_or("missing live sample")?;
+            eprintln!("way-auditlog: {}", live_error(&format!("live {reason}"),
+                last, before, *rc, value));
+        } else {
+            eprintln!("way-auditlog: {reason}");
+        }
     }
     if require_quoted && quote_required_missing {
         return Err(verdict_error("required quoted coverage is missing",

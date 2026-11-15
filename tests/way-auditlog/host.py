@@ -136,6 +136,9 @@ zeroed.add_boot(b'Y'*16)
 signed_quote(zeroed, keys[0], publics[0], reset=2)
 pin = hashlib.sha256(publics[0]).hexdigest()
 check('zero-tail-next-boot', zeroed.raw(), 2, 'INCOMPLETE/UNATTESTED', '--ak-sha256', pin)
+check('zero-tail-offline-reason', zeroed.raw(), 2, 'power-loss tail recovered', '--ak-sha256', pin)
+check('zero-tail-strict-reason', zeroed.raw(), 1, 'power-loss tail recovered',
+      '--ak-sha256', pin, '--require-quoted')
 result = subprocess.run([str(binary), 'verify', str(work / 'zero-tail-next-boot.wal'),
                          '--ak-sha256', pin], capture_output=True, text=True)
 boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
@@ -147,6 +150,13 @@ resumed.frame(4, b'WALZERO1' + struct.pack('<QII', len(resumed.frames), 512, 1))
 resumed.record(256, b'continuous')
 check('zero-tail-same-boot-replayed', resumed.raw(), 2, 'intact=yes')
 check('zero-tail-same-boot-recovery-count', resumed.raw(), 2, 'recoveries=1')
+interposed = Log()
+interposed.add_boot(b'I'*16)
+interposed.frame(4, b'WALZERO1' + struct.pack('<QII', len(interposed.frames), 512, 1))
+interposed.frame(3, bytes(interposed.frames[-2][56:288]))
+interposed.record(256, b'late-continuation')
+check('zero-tail-interposed-checkpoint', interposed.raw(), 2, 'intact=partial')
+check('zero-tail-interposed-reason', interposed.raw(), 2, 'power-loss tail recovered')
 audit_only_enrolment = work / 'audit-only-enrolment.txt'
 audit_only_enrolment.write_text('WAYBOOT01\n' + '0' * 64 + '\n')
 check('audit-only-not-enrolled', q.raw(), 1, 'required enrolled quoted coverage is missing',
@@ -349,6 +359,9 @@ for n in (1, 8, 56, 320, 480, 511):
     q.frame(4, struct.pack('<I', n) + hashlib.sha256(partial).digest())
     q.frame(3, data)
     check('recovered-%d' % n, q.raw(), 2, 'recoveries=1')
+    if n == 1:
+        check('recovered-torn-partial', q.raw(), 2, 'intact=partial')
+        check('recovered-torn-reason', q.raw(), 2, 'torn WAL tail recovered')
     broken = bytearray(q.raw())
     broken[5*512] ^= 1
     check('recovery-wrong-bytes-%d' % n, broken, 1, 'preserved torn bytes')

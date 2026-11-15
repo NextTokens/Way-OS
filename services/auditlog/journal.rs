@@ -317,12 +317,17 @@ impl Journal {
             }
             let data = zero_recovery_data(start, original_len)?;
             let frame = encode(RECOVERY, frames, &tip, &data)?;
+            let repair_limit = original_len.max(SIZE);
+            let frame_prefix = tail.iter().take(SIZE).zip(frame.iter())
+                .take_while(|(saved, expected)| saved == expected).count();
             if tail == frame {
                 self.file.sync_data()?;
-            } else if (tail.len() <= original_len && tail.iter().all(|v| *v == 0)) ||
-                (tail.len() < SIZE && frame.starts_with(&tail)) {
+            } else if tail.len() <= repair_limit &&
+                (tail.iter().all(|v| *v == 0) ||
+                    (frame_prefix > 0 && tail[frame_prefix..].iter().all(|v| *v == 0))) {
                 // The intent survives a cut before truncation, after it, or
-                // during the replacement frame. Retry only that suffix.
+                // during the replacement frame, including a torn sector.
+                // Retry only that bounded suffix.
                 self.file.set_len(frames.checked_mul(SIZE as u64)
                     .ok_or("zero repair offset overflow")?)?;
                 self.file.sync_data()?;
@@ -573,7 +578,7 @@ mod tests {
             fs::remove_file(path).unwrap();
         }
         for zero_len in [91, (129 - 96) * SIZE] {
-            for stage in 0..4 {
+            for stage in 0..6 {
                 let path = base.join(format!("repair-stage-{zero_len}-{stage}.wal"));
                 let mut image = complete.clone();
                 image.truncate(96 * SIZE + zero_len);
@@ -589,12 +594,22 @@ mod tests {
                     j.file.set_len(n * SIZE as u64).unwrap();
                     j.sync().unwrap();
                 }
-                if stage > 1 {
+                if stage > 1 && stage != 4 {
                     let frame = encode(RECOVERY, n, &tip, &zero_recovery_data(n, tail.len()).unwrap()).unwrap();
                     // The interrupted descriptor is longer than a 91-byte
                     // original tail, exercising the minimum one-slot bound.
-                    j.file.write_all(&frame[..if stage == 2 { 211 } else { SIZE }]).unwrap();
+                    match stage {
+                        2 => j.file.write_all(&frame[..211]).unwrap(),
+                        3 => j.file.write_all(&frame).unwrap(),
+                        5 => {
+                            let mut torn = vec![0; zero_len.max(SIZE)];
+                            torn[..211].copy_from_slice(&frame[..211]);
+                            j.file.write_all(&torn).unwrap();
+                        }
+                        _ => unreachable!(),
+                    }
                 }
+                if stage == 4 { j.file.write_all(&[0; SIZE]).unwrap(); }
                 drop(j);
                 let mut j = Journal::open(path.to_str().unwrap()).unwrap();
                 let forced = j.pending_zero_repair().unwrap().map(|(start, _, _)| start);

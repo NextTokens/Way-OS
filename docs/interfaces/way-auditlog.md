@@ -92,8 +92,9 @@ restore a trusted backup or use a separately reviewed manual recovery procedure.
 Do not discard the surviving frames automatically. Power loss can
 permanently lose up to one unsynced batch of records and the last second's
 unquoted records; a new boot has no way to reread the old kernel ring. The
-RECOVERY marker preserves this uncertainty for verification. Truncated frames
-follow the separate torn-tail repair intent path below. Tests cut every slot
+zero-tail RECOVERY marker makes that boot partial until a contiguous same-boot
+record immediately follows it. Truncated frames follow the separate torn-tail
+repair intent path below and leave their boot partial. Tests cut every slot
 boundary and several byte offsets, zero-fill four points inside a batch, and
 interrupt zero-tail repair at each durable step.
 
@@ -102,6 +103,11 @@ when the immediately following frame is a record from that same boot with the
 next kernel sequence and a valid hash chain, proving that collection replayed
 the full interval from the ring. A later boot retains the earlier boot's partial
 verdict, including when both boots have valid quotes.
+An exactly slot-aligned cut leaves no recovery marker, so the retained prefix
+alone cannot show how many later records were lost. The verifier may report
+`intact=yes` for that prefix; a missing orderly stop, a live head/PCR comparison,
+or a later trusted reference supplies separate evidence, but cannot count an
+unobserved previous-boot tail.
 
 The guest load walk (`python3 tests/way-auditload/run.py baseline` and
 `current`) sampled a shown card for ten seconds. The old per-frame sync
@@ -277,6 +283,8 @@ Each boot reports `intact=yes|partial`, `link=ok|mismatch|unknown`,
 last sequence, missing records, the kernel's cumulative dropped count, unstated
 count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
 presence. A collector gap or kernel drop cannot produce a clean verdict.
+Incomplete verdicts print their named reasons for offline, live, and strict
+`--require-quoted` checks.
 
 The collector validates each frame before writing it. This table covers every
 verifier refusal class and its relationship to records the Way kernel can emit:
@@ -458,7 +466,7 @@ most 64 distinct lowercase SHA-256 digests.
   kexec retain the limitations documented in `way-audit.md`. A live partial suffix
   is never promoted to proof of missing history.
 - No capacity management or log rotation is provided. Operators must provision and
-  monitor storage. Per-frame sync prioritizes durability over throughput; excessive
+  monitor storage. Batched sync leaves an unsynced interval; excessive
   input produces explicit gaps if collection cannot keep up.
 
 ## Build and reproduce

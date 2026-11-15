@@ -12,6 +12,7 @@ Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
+ReadWritePaths=/run/way-agentic
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX
 MemoryMax=32M

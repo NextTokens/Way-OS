@@ -70,7 +70,10 @@ if runuser -u waytestb -- "$ag" user-event 2001 service.failed way-w1-harmless >
 grep -q 'event refused (-13)' "$WAY_RESULTS/user-cross.log" || fail 'wrong cross-user event result'
 chmod 600 /run/way-agentic/users/2001/way-events.sock
 if runuser -u waytesta -- cat /etc/way-agentic/users/2002/restart-failed-service.run >"$WAY_RESULTS/user-file.log" 2>&1; then fail 'A read B config'; fi
+chmod 666 /run/way-agentic/users/2002/way-events.sock
 if runuser -u waytesta -- "$ag" user-event 2002 service.failed way-w1-harmless >"$WAY_RESULTS/user-cross.log" 2>&1; then fail 'A sent B event'; fi
+grep -q 'event refused (-13)' "$WAY_RESULTS/user-cross.log" || fail 'wrong reverse cross-user event result'
+chmod 600 /run/way-agentic/users/2002/way-events.sock
 # The nominated prompt belongs to A. B's action cannot raise a card there.
 systemctl stop way-w1-session.service
 sed -i 's/--uid 0/--uid 2001/' /run/systemd/system/way-w1-session.service
@@ -155,8 +158,8 @@ reload_refused recursive
 rm "$conf/bad.run" "$conf/bad.trigger"
 systemctl reload way-user-loop@waytesta.service
 # Native refusals are attributed by the kernel to A, never to B.
-"$ag" watch >"$WAY_RESULTS/user-watch.log" 2>&1 &
-watch=$!
+systemctl start way-agentic-watch.service
+systemctl is-active --quiet way-agentic-watch.service || fail 'system watcher not active'
 sleep .4
 # A new loop has a brief interval between directory creation and bind.
 install -d -m 711 /run/way-agentic/users/3080
@@ -171,7 +174,7 @@ done
 n=0; until [ ! -d /run/way-agentic/users/3070 ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'stale user directories not pruned'; sleep .1
 done
-kill -0 "$watch" || fail 'watch died on stale user directories'
+systemctl is-active --quiet way-agentic-watch.service || fail 'system watcher died on stale user directories'
 runuser -u waytesta -- /usr/lib/way-w1/agentic-refusals || fail 'A native refusals'
 n=0; until ! grep -q '^trigger refusal-burst - -$' /var/lib/way-agentic/users/2001/rates.v1; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'A refusal burst'; sleep .1
@@ -206,7 +209,7 @@ fi
 for uid in 2001 2002; do
     grep -q '^trigger memory-pressure - -$' "/var/lib/way-agentic/users/$uid/rates.v1" && fail "$uid missed pressure"
 done
-kill "$watch"; wait "$watch" || fail 'user watcher stop'
+systemctl stop way-agentic-watch.service
 systemctl stop way-user-loop@waytesta.service way-user-loop@waytestb.service
 useradd --uid 2003 --user-group --create-home --shell /bin/bash waytestreuse
 systemctl start way-user-loop@waytestreuse.service
@@ -218,4 +221,18 @@ if systemctl start way-user-loop@waytestreuse.service >"$WAY_RESULTS/user-reuse.
 fi
 grep -q 'account identity changed' "$WAY_RESULTS/user-reuse.log" || \
     journalctl -b -u way-user-loop@waytestreuse.service -o cat --no-pager | grep -q 'account identity changed' || fail 'reused UID refusal reason'
+useradd --uid 2004 --user-group --create-home --shell /bin/bash waytestretry
+install -d -o 2004 -g 2004 -m 700 /etc/way-agentic/users/2004
+if systemctl start way-user-loop@waytestretry.service >"$WAY_RESULTS/user-retry-first.log" 2>&1; then
+    fail 'empty config unexpectedly provisioned'
+fi
+test -f /home/waytestretry/.way-agentic-account || fail 'failed provision lost home binding'
+test -f /var/lib/way-agentic/users/2004/account.v1 || fail 'failed provision lost state binding'
+test ! -e /var/lib/way-agentic/users/2004/rates.v1 || fail 'failed provision wrote rates'
+install -o 2004 -g 2004 -m 600 /usr/lib/way-agentic/examples/memory-pressure.trigger /etc/way-agentic/users/2004/
+install -o 2004 -g 2004 -m 600 /usr/lib/way-agentic/examples/record-pressure.run /etc/way-agentic/users/2004/
+systemctl start way-user-loop@waytestretry.service || fail 'provision retry did not start'
+test -f /var/lib/way-agentic/users/2004/rates.v1 || fail 'provision retry omitted rates'
+systemctl is-active --quiet way-user-loop@waytestretry.service || fail 'retried user loop inactive'
+systemctl stop way-user-loop@waytestretry.service
 echo 'WAY-AGENTIC PASS two private triggers, cross-user denial, own card, confinement, durable rates and scoped native/PSI events'

@@ -29,13 +29,13 @@ if [ "$provision" = 1 ]; then
         install -o "$uid" -g "$gid" -m 600 /usr/lib/way-agentic/examples/record-pressure.run "$conf/"
     fi
     export WAY_AGENTIC_STATE_DIR=$state
-    fresh=0
     if [ ! -e "$state" ]; then
         install -d -m 700 "$state"
-        fresh=1
     fi
     /usr/lib/way-agentic/way-agentic account-bind "$name" "$uid" "$home" "$state"
-    if [ "$fresh" = 1 ]; then
+    # A failed first state-init leaves the bound directory behind. Retry until
+    # its durable rate file exists, without resetting an existing rate file.
+    if [ ! -f "$state/rates.v1" ]; then
         /usr/lib/way-agentic/way-agentic state-init "$conf" --owner "$uid"
     fi
     exit 0

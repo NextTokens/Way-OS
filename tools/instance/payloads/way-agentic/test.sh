@@ -8,7 +8,7 @@ pids=
 finish() {
     rc=$?
     trap - EXIT
-    systemctl stop way-w1-session way-w1-gate way-w1-plane >/dev/null 2>&1 || :
+    systemctl stop way-agentic-watch way-loop way-w1-session way-w1-gate way-w1-plane >/dev/null 2>&1 || :
     for p in $pids; do kill "$p" 2>/dev/null || :; done
     for p in $pids; do wait "$p" 2>/dev/null || :; done
     cp /run/way-w1/prompt.log "$WAY_RESULTS/prompt.log" 2>/dev/null || :
@@ -161,15 +161,20 @@ done
 pressure_stop
 echo 'WAY-AGENTIC PASS real PSI held above 10.0 for 65 s; one effect; cooldown; fall and rise re-armed once'
 kill "$watch"; wait "$watch" || fail 'watch stop'
+kill "$loop"; wait "$loop" || fail 'loop stop'
+systemctl start way-loop.service || fail 'system loop service'
 sh /way/payload/user-test.sh
 systemctl is-active --quiet way-auditlog || fail 'collector stopped during user cases'
 test -s /var/lib/way-auditlog/audit.wal || fail 'collector wrote no audit records'
 # Stop producers before taking the complete TPM-anchored snapshot.
-kill "$loop"; wait "$loop" || fail 'loop stop'
-systemctl stop way-w1-session way-w1-gate way-w1-plane
+systemctl stop way-loop way-w1-session way-w1-gate way-w1-plane
 /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --dump --wait 5000 >"$WAY_RESULTS/chain.log" || { tail -20 "$WAY_RESULTS/chain.log"; fail chain; }
+grep -q 'way-audit: VERIFIED' "$WAY_RESULTS/chain.log" || fail 'chain not verified'
 for key in wayloop.event.refused wayloop.event wayloop.fire wayloop.throttle wayloop.step.begin wayloop.step.end wayloop.run.end wayagent.consent.execute; do
  grep -q "$key" "$WAY_RESULTS/chain.log" || fail "missing chain event $key"
+done
+for uid in 2001 2002; do
+ grep -E 'wayloop\.event\.refused.*uid='"$uid"' refused' "$WAY_RESULTS/chain.log" >/dev/null || fail "missing cross-user refusal $uid on verified chain"
 done
 tail -8 "$WAY_RESULTS/chain.log"
 echo 'WAY-AGENTIC PASS all steps and refusals on kernel chain; TPM VERIFIED'

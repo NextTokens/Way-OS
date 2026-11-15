@@ -40,7 +40,12 @@ fi
 # The engine and decide modules, when this build carries them as modules;
 # the store kernel builds the store in, the engine kernel leaves it out.
 MODULES=""
-for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko; do
+# way_engine_test.ko exists in dev builds (CONFIG_WAY_ENGINE_TEST=m) and
+# switches the engine to accept user-buffer models: without it the store
+# refusal blocks the parser attacks, with it they run against the real
+# inference paths. It loads only in this disposable guest.
+for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
+	 drivers/way/engine/way_engine_test.ko; do
 	[ -f "$WL_KERNEL_OUT/$m" ] && MODULES="$MODULES $m"
 done
 [ -n "$MODULES" ] || MODULES=none

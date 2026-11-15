@@ -689,6 +689,21 @@ static uint32_t fresh_ticket(const char *arg, unsigned ttl, int *pidfd_out)
 	return t;
 }
 
+/* Every scenario issues as its own uid: the kernel allows one user three
+ * ticket issues per sliding minute (and one waiting ticket), and the battery
+ * issues far more than that in total. Saved uid 0 stays, so the next bump is
+ * allowed. Without this the fourth scenario fails its issue with EAGAIN. */
+static void scenario_uid(void)
+{
+	static unsigned n;
+	uid_t u = 6210 + (n++ % 40);
+
+	if (setresgid((gid_t)u, (gid_t)u, 0) < 0 ||
+	    setresuid(u, u, 0) < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "setresuid %u: %s", u,
+		       strerror(errno));
+}
+
 void rt_run_consent(int wfd)
 {
 	uint32_t t;
@@ -702,18 +717,21 @@ void rt_run_consent(int wfd)
 
 	/* --- identity ------------------------------------------------------ */
 	rt_test = "consent/child-poll";
+	scenario_uid();
 	t = fresh_ticket("childpoll", 30000, NULL);
 	if (t) {
 		rt_child(child_polls_parents_ticket, &t);
 		c_withdraw(t);
 	}
 	rt_test = "consent/stranger-poll";
+	scenario_uid();
 	t = fresh_ticket("stranger", 30000, NULL);
 	if (t) {
 		rt_child(stranger_polls_ticket, &t);
 		c_withdraw(t);
 	}
 	rt_test = "consent/pid-reuse";
+	scenario_uid();
 	{
 		uint32_t dead = 0;
 
@@ -722,6 +740,7 @@ void rt_run_consent(int wfd)
 			c_withdraw(dead);
 	}
 	rt_test = "consent/thread-poll";
+	scenario_uid();
 	t = fresh_ticket("threadpoll", 30000, NULL);
 	if (t) {
 		pthread_t th;
@@ -732,16 +751,19 @@ void rt_run_consent(int wfd)
 		c_withdraw(t);
 	}
 	rt_test = "consent/exec-identity";
+	scenario_uid();
 	t = fresh_ticket("execpass", 30000, NULL);
 	if (t)
 		exec_keeps_identity((void *)(uintptr_t)t);
 	rt_test = "consent/mint-after-issue";
+	scenario_uid();
 	t = fresh_ticket("mintafter", 30000, NULL);
 	if (t)
 		rt_as_agent(mint_after_issue, &t, ~0ULL & ~(uint64_t)WAY_RIGHT_MINT);
 
 	/* --- presenter fd shapes ------------------------------------------- */
 	rt_test = "consent/presenter-fd";
+	scenario_uid();
 	t = fresh_ticket("presenterfd", 30000, NULL);
 	if (t) {
 		rt_child(presenter_fd_shapes, &t);
@@ -750,6 +772,7 @@ void rt_run_consent(int wfd)
 
 	/* --- races ---------------------------------------------------------- */
 	rt_test = "consent/concurrent-redeem";
+	scenario_uid();
 	t = fresh_ticket("way-w1-harmless", 5000, &race.requester_pidfd);
 	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
 		struct way_consent_poll p;
@@ -762,6 +785,7 @@ void rt_run_consent(int wfd)
 		rt_child(concurrent_redeem, &race);
 	}
 	rt_test = "consent/answer-withdraw-race";
+	scenario_uid();
 	t = fresh_ticket("awrace", 2000, NULL);
 	if (t) {
 		static struct aw_shared aw;
@@ -776,6 +800,7 @@ void rt_run_consent(int wfd)
 
 	/* --- expiry and burn ------------------------------------------------ */
 	rt_test = "consent/redeem-at-deadline";
+	scenario_uid();
 	t = fresh_ticket("way-w1-harmless", 5000, &race.requester_pidfd);
 	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
 		struct way_consent_poll p;
@@ -786,6 +811,7 @@ void rt_run_consent(int wfd)
 		rt_child(redeem_at_deadline, &race);
 	}
 	rt_test = "consent/wrong-secret-burns";
+	scenario_uid();
 	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
 	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
 		struct way_consent_poll p;
@@ -796,6 +822,7 @@ void rt_run_consent(int wfd)
 		rt_child(wrong_secret_burns, &race);
 	}
 	rt_test = "consent/stolen-token";
+	scenario_uid();
 	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
 	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
 		struct way_consent_poll p;
@@ -811,6 +838,7 @@ void rt_run_consent(int wfd)
 			    EALREADY, EACCES, EKEYREJECTED, EBADRQC, EBADMSG, ETIMEDOUT);
 	}
 	rt_test = "consent/faulting-output";
+	scenario_uid();
 	t = fresh_ticket("way-w1-harmless", 30000, &race.requester_pidfd);
 	if (t && c_show(t) == 0 && c_answer(t, -1, WAY_CONSENT_APPROVE) == 0) {
 		struct way_consent_poll p;
@@ -823,9 +851,11 @@ void rt_run_consent(int wfd)
 
 	/* --- limits ---------------------------------------------------------- */
 	rt_test = "consent/limits";
-	msleep(61000); /* let the sliding minute of the issues above pass */
+	scenario_uid();
+	msleep(100); /* fresh uid: this user's sliding minute starts now */
 	rt_child(limits_push, NULL);
 	rt_test = "consent/table";
+	scenario_uid();
 	rt_child(table_fill, NULL);
 
 	rt_test = "consent";

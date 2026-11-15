@@ -568,6 +568,34 @@ enum LiveDecision {
     Fail(&'static str),
     Ready { matches: bool, ok: bool },
 }
+const LIVE_IDLE: Duration = Duration::from_secs(5);
+const LIVE_MAX: Duration = Duration::from_secs(60);
+type LiveProgress = ([u8; 16], u64, u64);
+struct LiveWait {
+    started: Instant,
+    last_progress: Instant,
+    previous: Option<LiveProgress>,
+}
+impl LiveWait {
+    fn new(now: Instant) -> Self {
+        Self { started: now, last_progress: now, previous: None }
+    }
+    fn can_retry(&mut self, now: Instant, progress: Option<LiveProgress>) -> bool {
+        if now.saturating_duration_since(self.started) >= LIVE_MAX { return false; }
+        if let Some(current) = progress {
+            if self.previous.is_some_and(|previous|
+                current.0 != previous.0 || current.1 > previous.1 || current.2 > previous.2) {
+                self.last_progress = now;
+            }
+            self.previous = Some(current);
+        }
+        now.saturating_duration_since(self.last_progress) < LIVE_IDLE
+    }
+    fn remaining(&self, now: Instant) -> Duration {
+        LIVE_MAX.saturating_sub(now.saturating_duration_since(self.started))
+            .min(LIVE_IDLE.saturating_sub(now.saturating_duration_since(self.last_progress)))
+    }
+}
 fn live_decision(last: &Boot, before: &Status, after: &Status,
                  pcr_rc: i32, value: &[u8; 32], collector_running: bool,
                  can_retry: bool) -> LiveDecision {
@@ -577,6 +605,9 @@ fn live_decision(last: &Boot, before: &Status, after: &Status,
         };
     }
     if before.boot() != last.id { return LiveDecision::Fail("log is from another boot"); }
+    if !can_retry && collector_running && before.head() > last.seq {
+        return LiveDecision::Fail("collector did not catch up with the kernel head");
+    }
     // These are transient only while the journal writer still owns its lock.
     if can_retry && before.head() > last.seq && collector_running {
         return LiveDecision::Retry;
@@ -635,7 +666,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     }
     let file = File::open(path)?;
     let dev = if live { Some(File::open("/dev/way")?) } else { None };
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut wait = LiveWait::new(Instant::now());
     let mut backoff = Duration::from_millis(20);
     let (h, sample) = loop {
         let (h, _, _, _) = load(&file, false)?;
@@ -644,8 +675,8 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let before = Status::get(dev)?;
         let (rc, value) = pcr(last.pcr);
         let after = Status::get(dev)?;
-        let running = if before == after && before.boot() == last.id &&
-            (before.head() > last.seq || last.pending > last.anchored) {
+        let running = if before.boot() == last.id && after.boot() == last.id &&
+            (before.head().max(after.head()) > last.seq || last.pending > last.anchored) {
             let result = unsafe { al_collector_running(file.as_raw_fd()) };
             if result < 0 {
                 return Err(live_error(&format!("collector lock probe failed: {}",
@@ -653,12 +684,13 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             }
             result == 1
         } else { false };
+        let progress = running.then_some((last.id, last.seq, last.anchored));
         let decision = live_decision(last, &before, &after, rc, &value, running,
-            Instant::now() < deadline);
+            wait.can_retry(Instant::now(), progress));
         if decision != LiveDecision::Retry { break (h, Some((before, rc, value, decision))); }
         eprintln!("way-auditlog: live check retrying; journal_seq={} kernel_head={} pending={} anchored={}",
             last.seq, before.head(), last.pending, last.anchored);
-        sleep(backoff.min(deadline.saturating_duration_since(Instant::now())));
+        sleep(backoff.min(wait.remaining(Instant::now())));
         backoff = (backoff * 2).min(Duration::from_millis(500));
     };
     let last = h.last().ok_or("empty log")?;
@@ -840,6 +872,45 @@ mod live_tests {
         status.0[40..48].copy_from_slice(&11u64.to_le_bytes());
         assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true),
             LiveDecision::Fail("live TPM mismatch: truncation or rewritten history"));
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, false),
+            LiveDecision::Fail("live TPM mismatch: truncation or rewritten history"));
+    }
+
+    #[test]
+    fn progressing_collector_extends_idle_window_but_not_hard_cap() {
+        let start = Instant::now();
+        let id = [1; 16];
+        let mut wait = LiveWait::new(start);
+        assert!(wait.can_retry(start, Some((id, 10, 8))));
+        for step in 1..=23 {
+            assert!(wait.can_retry(start + Duration::from_millis(step * 400),
+                Some((id, 10 + step, 8))));
+        }
+        // Anchor confirmation alone also counts as collector progress.
+        assert!(wait.can_retry(start + Duration::from_secs(13), Some((id, 33, 9))));
+        assert!(!wait.can_retry(start + Duration::from_secs(18), Some((id, 33, 9))));
+
+        let mut wait = LiveWait::new(start);
+        assert!(wait.can_retry(start, Some((id, 10, 8))));
+        for step in 1..150 {
+            assert!(wait.can_retry(start + Duration::from_millis(step * 400),
+                Some((id, 10 + step, 8))));
+        }
+        assert!(!wait.can_retry(start + Duration::from_secs(60), Some((id, 160, 8))));
+    }
+
+    #[test]
+    fn running_collector_lag_expires_as_lag_even_with_an_anchor_race() {
+        let (mut boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&12u64.to_le_bytes());
+        for pending in [10, 11] {
+            boot.pending = pending;
+            assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
+                LiveDecision::Fail("collector did not catch up with the kernel head"));
+        }
+        status.0[12..16].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
+            LiveDecision::Fail("collector did not catch up with the kernel head"));
     }
 
     #[test]

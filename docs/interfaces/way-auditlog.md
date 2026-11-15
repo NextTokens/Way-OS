@@ -187,14 +187,19 @@ moving live head can produce an explicit stale/busy result. Do not launch a fres
 rights-dropping wrapper after stopping collection: that DROP itself adds a record.
 The instance test controller already holds AUDIT_READ and reads without dropping.
 
-Live verification reloads the journal and samples STATUS/PCR/STATUS for up to five
-seconds while the collector's exclusive lock shows it is running and either the
-kernel head is ahead of the journal or journal anchor coverage remains pending.
-It also retries a moving sample or an in-flight anchor with a differing PCR.
+Live verification reloads the journal and samples STATUS/PCR/STATUS. It allows
+five seconds without journal progress, extending that window when the collector's
+exclusive lock shows it is running and the journal boot, sequence, or anchored
+count advances. A 60-second hard cap bounds steady catch-up. While the collector
+runs, a kernel head still ahead when the wait expires is reported as collector
+lag, not a TPM mismatch. It also retries a moving sample or an in-flight anchor
+with a differing PCR.
 A stopped collector's stale journal is judged without waiting unless a kernel
 anchor itself is in flight. Live weak verdicts name the conditions that made
 them incomplete or unattested. Live weak and strict verdicts report the journal
 sequence, kernel head, pending/anchored counts, and expected and observed PCRs.
+The image and seat walks check the `way-audit-check` exit status as well as its
+`VERIFIED` text: a summary line alone can precede a later verification error.
 
 The verifier checks frame hashes, kernel hashes and sequence order, boot ids,
 CHAIN_START, first USER links, all available PCR extension targets, anchor indices,

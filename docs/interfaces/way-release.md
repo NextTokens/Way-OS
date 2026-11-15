@@ -11,11 +11,12 @@ keys and performs the artifact operations; `tools/release/build-test-image.sh` a
 
 | Key | Custody | Use | Rotation and revocation |
 |---|---|---|---|
-| Offline release root | Kept offline, with separately held recovery material | Certifies the four release subkeys; does not sign artifacts | Replace through an explicit trust-store transition and recovery image. Compromise requires replacing every descendant and re-establishing the trust root. |
+| Offline release root | Kept offline, with separately held recovery material | Certifies the five release subkeys; does not sign artifacts or manifests | Replace through an explicit trust-store transition and recovery image. Compromise requires replacing every descendant and re-establishing the trust root. |
+| Manifest approval signer | Separate offline release authority | Signs a reviewed manifest of artifact names and SHA-256 hashes | Rotate its certificate under the release root; refuse manifests signed by retired approval certificates. |
 | Kernel/UKI signer | Offline signing workstation or tightly controlled signer | Signs the standalone PE kernel and the UKI, including its kernel, initrd, command line and metadata | Enrol next certificate in firmware `db` before publishing its image. Revoke the old certificate through a KEK-authorized `dbx` update, and retire its boot enrolment digest. |
 | Module signer | Separate signing workstation | Signs each module from `modules.order`; the public certificate is compiled into the kernel | Build a kernel with the new public module certificate before changing module signatures. Old signed modules remain valid to an old kernel, so the old kernel's boot path must also be revoked. |
 | Model-store signer | Separate signing workstation | Signs the SHA-256 fs-verity digest in a PKCS#7 signature | Provision the public certificate into `.fs-verity` and `.way-store` before sealing. A sealed ring cannot accept a replacement: a new trusted boot must provision it before seal. Revocation does not evict already registered immutable model snapshots. |
-| Boot/enrolment signer | Separate signing workstation | Signs shim or a future first-stage loader and authenticates the release manifest/enrolment distribution channel | Add its replacement to `db` before deploying it, then use `dbx` for the old certificate. Enrolment files must be delivered through a channel authenticated by this key or the release root; a local root filesystem alone is mutable. |
+| Boot/enrolment signer | Separate signing workstation | Signs shim or a future first-stage loader and authenticates the enrolment distribution channel | Add its replacement to `db` before deploying it, then use `dbx` for the old certificate. Enrolment files must be delivered through a channel authenticated by this key or the release root; a local root filesystem alone is mutable. |
 
 Production PK and KEK are separate offline platform keys. PK authorizes KEK changes; KEK
 authorizes authenticated `db`/`dbx` updates. Daily signing jobs receive neither. The
@@ -50,12 +51,13 @@ not claim to have exercised an authenticated SBAT update.
 
 ## Offline signing and enrolment
 
-`manifest-create` records SHA-256 hashes of staged artifacts and signs the manifest
-with the test release root. Each signing command requires `--manifest`, verifies its
-root signature and the exact input hash before signing, and refuses changed inputs.
-In production, the build publishes this manifest to the offline release authority
-for approval and signature; the test fixture combines those steps with disposable
-keys. Generated manifest signatures and all private keys stay under unit scratch.
+`manifest-create` records artifact basenames and SHA-256 hashes and signs the manifest
+with the approval subkey. Each signing command requires `--manifest`, verifies the
+approval certificate under the release root and the exact input hash, then signs a
+private snapshot of those bytes. Changed inputs are refused. In production, the build
+publishes this manifest to the separate offline approval authority for review and
+signature; the test fixture combines those steps with disposable keys. Generated
+manifest signatures and all private keys stay under unit scratch.
 `sign-efi` uses the kernel or boot role and verifies the resulting PE signature.
 `sign-module` appends a kernel module signature using the module role and checks
 its signer. `sign-model` signs the exact fs-verity formatted digest and verifies
@@ -98,14 +100,22 @@ measurement, not release approval.
 ## Test recipe and limits
 
 From the repository root, export the user-scope DBus variables in `RULES.md`,
-then run `sh tools/release/build-test-image.sh`,
+then run `WL_RELEASE_KEEP_TEST_KEYS=1 sh tools/release/build-test-image.sh`,
 `python3 tests/way-release/host.py`, `sh tests/way-release/quote.sh`, and
 `sh tests/way-release/run.sh`, in that order. For a fresh build, use a fresh
 unit scratch directory via `WL_SECUREBOOT_SCRATCH` under
-`local/tmp/way-releasekeys/`; a failed build may resume with its same ephemeral
-keys. Once private keys are retired, that scratch directory cannot be resumed.
+`local/tmp/way-releasekeys/`. The build defaults to retiring its private test
+keys on exit; the documented flag retains them through the host, quote and
+revocation tests. `tests/way-release/run.sh` retires them on exit. Once private
+keys are retired, that scratch directory cannot be resumed.
 The build creates a signed image with separate kernel, module and boot test
-certificates. The judge boots that image under Secure Boot, adds the old kernel
+certificates. The image builder uses its distinct staging project key; the release
+tool replaces the staging signatures on shim, UKI, and `/boot/vmlinuz-*` only after
+the manifest gate. It replaces the nested `.linux` PE payload with the release
+signed standalone kernel. The build and host check independently extract all three
+artifacts, verify the release certificate and approved unsigned hash, and reject
+the staging signature. Distribution signed GRUB and other distribution binaries
+retain their vendor signatures. The judge boots that image under Secure Boot, adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit
 bootloader refusal, and boots the same UKI re-signed by a pre-enrolled next
 kernel certificate. The quote test independently replays the firmware event log

@@ -13,4 +13,16 @@ export TMPDIR="$WL_SECUREBOOT_SCRATCH"
 export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages"
 df -h .
 [ "$(df -P . | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')" -le 85 ] || exit 1
-exec python3 tests/way-release/run.py
+retire_keys() {
+    for key in "$WL_SECUREBOOT_SCRATCH/release/"*.key \
+        "$WL_SECUREBOOT_SCRATCH/release/module.pem" \
+        "$WL_SECUREBOOT_SCRATCH/keys/"*.key \
+        "$WL_SECUREBOOT_SCRATCH/keys/module.pem"; do
+        [ ! -f "$key" ] || rm -f "$key"
+    done
+}
+trap retire_keys EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+python3 tests/way-release/run.py

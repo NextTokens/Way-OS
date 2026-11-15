@@ -3,6 +3,8 @@
 """Host checks for role separation, fs-verity signatures and enrolment format."""
 import hashlib
 import atexit
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -35,10 +37,18 @@ def command(*args, success=True, env=None):
     return result
 
 
+def way_generation(data):
+    if isinstance(data, bytes):
+        data = data.decode('utf-8').rstrip('\0')
+    rows = [row for row in csv.reader(io.StringIO(data)) if row and row[0] == 'way']
+    assert len(rows) == 1 and len(rows[0]) >= 2
+    return int(rows[0][1])
+
+
 command('python3', tool, 'init', keys)
 command('python3', tool, 'issue', keys, 'kernel-next')
 command('python3', tool, 'issue', keys, 'kernel-next', success=False)
-for role in ('kernel', 'module', 'model', 'boot'):
+for role in ('kernel', 'module', 'model', 'boot', 'approval'):
     command('openssl', 'verify', '-CAfile', keys / 'root.crt', keys / (role + '.crt'))
 
 model = work / 'sample.waym'
@@ -50,15 +60,10 @@ command('python3', tool, 'sign-model', keys, model, signature, '--work', work,
         '--manifest', model_manifest)
 assert signature.stat().st_size > 100
 verified_digest = work / 'verified-digest.bin'
-fsverity = ROOT / 'local/tmp/way-releasekeys/tools/usr/bin/fsverity'
+fsverity = ROOT / 'local/toolroot/usr/bin/fsverity'
 if not fsverity.exists():
-    debs = fsverity.parents[2] / 'debs'
-    debs.mkdir(parents=True, exist_ok=True)
-    for package in ('fsverity', 'libfsverity0'):
-        subprocess.run(['apt-get', 'download', package], cwd=debs, check=True)
-    for deb_path in debs.glob('*.deb'):
-        subprocess.run(['dpkg-deb', '-x', str(deb_path), str(fsverity.parents[2])],
-                       check=True)
+    command('sh', ROOT / 'tools/fetch-toolroot.sh')
+assert fsverity.is_file()
 env = dict(os.environ, LD_LIBRARY_PATH=str(fsverity.parents[1] / 'lib/x86_64-linux-gnu'))
 external = subprocess.check_output([str(fsverity), 'digest', '--for-builtin-sig',
                                     str(model)], text=True, env=env).split()[0]
@@ -80,7 +85,7 @@ if source_uki.exists():
     command('python3', tool, 'sbat-set', unsigned, unsigned, '--generation', '1')
     sys.path.insert(0, str(ROOT / 'tools/release'))
     from release import sections
-    assert b'way,1,Way test release,way,1,' in sections(unsigned)['.sbat']
+    assert way_generation(sections(unsigned)['.sbat']) == 1
     manifest = work / 'uki.manifest'
     command('python3', tool, 'manifest-create', keys, manifest, unsigned)
     signed = work / 'kernel.efi'
@@ -112,18 +117,31 @@ if source_uki.exists():
             '--work', work, '--test-only-unverified', success=False)
     scratch = Path(os.environ.get('WL_SECUREBOOT_SCRATCH',
                                   ROOT / 'local/tmp/way-releasekeys/build'))
+    project_key = scratch / 'keys/project.key'
+    assert project_key.is_file() and (scratch / 'release/kernel.key').is_file()
+    project_public = subprocess.check_output(['openssl', 'pkey', '-in', str(project_key),
+                                              '-pubout', '-outform', 'DER'])
+    for release_key in (scratch / 'release').glob('*.key'):
+        release_public = subprocess.check_output(['openssl', 'pkey', '-in', str(release_key),
+                                                  '-pubout', '-outform', 'DER'])
+        assert project_public != release_public, 'staging project key is a release key'
     vars_file = scratch / 'firmware/enrolled.fd'
     if vars_file.exists():
         sbat = work / 'next.sbat'
         command('python3', tool, 'revoke', keys, vars_file, work / 'revoked.fd',
                 sbat, scratch / 'tools/usr/bin/virt-fw-vars', '--generation', '2',
                 env={**os.environ, 'PYTHONPATH': str(scratch / 'tools/usr/lib/python3/dist-packages')})
-        way_line = next(line for line in sbat.read_text().splitlines()
-                        if line.startswith('way,'))
-        assert way_line.split(',')[1] == '2'
+        assert way_generation(sbat.read_text()) == 2
         rotated = work / 'rotated.efi'
         command('python3', tool, 'sbat-set', unsigned, rotated, '--generation', '2')
-        assert b'way,2,Way test release,way,2,' in sections(rotated)['.sbat']
+        assert way_generation(sections(rotated)['.sbat']) == 2
+        command('python3', tool, 'sbat-set', rotated, work / 'downgrade.efi',
+                '--generation', '1', success=False)
+    image = ROOT / 'local/build/way-releasekeys/way-release.qcow2'
+    assert image.is_file(), 'release image is required for host signature audit'
+    command('python3', ROOT / 'tools/release/resign-image.py', 'verify',
+            image, scratch / 'release', scratch / 'keys/project.crt',
+            env={**os.environ, 'TMPDIR': str(scratch)})
 else:
     raise AssertionError('signed test UKI is required; build the release image first')
 

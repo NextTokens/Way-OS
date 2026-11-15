@@ -24,6 +24,7 @@ systemd-ukify systemd-boot-efi
 libpam0g-dev
 gzip xz-utils zstd lz4 systemd libsystemd-shared systemd-journal-remote libmicrohttpd12t64
 e2fsprogs mtools dosfstools
+fsverity libfsverity0
 "
 
 mkdir -p "$DEBS" "$ROOT"

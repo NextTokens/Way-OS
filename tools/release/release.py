@@ -2,17 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline release signing fixture. All private keys stay in a caller-owned directory."""
 import argparse
+import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 
-ROLES = ('kernel', 'module', 'model', 'boot')
+ROLES = ('kernel', 'module', 'model', 'boot', 'approval')
 PCRS = (0, 2, 4, 7, 8, 9, 11, 12)
 
 
@@ -28,7 +31,7 @@ def private(path):
 
 
 def issue_leaf(out, name):
-    if not re.fullmatch(r'(kernel|module|model|boot)(-[a-z0-9]+)?', name):
+    if not re.fullmatch(r'(kernel|module|model|boot|approval)(-[a-z0-9]+)?', name):
         raise ValueError('invalid subkey name')
     key, cert, csr = (out / (name + suffix) for suffix in ('.key', '.crt', '.csr'))
     if key.exists() or cert.exists():
@@ -86,49 +89,64 @@ def make_manifest(args):
     entries = {}
     for artifact in args.artifacts:
         path = Path(artifact).absolute()
-        if not path.is_file() or path.is_symlink() or str(path) in entries:
+        if not path.is_file() or path.is_symlink() or path.name in entries:
             raise ValueError('manifest artifact must be a unique regular file')
-        entries[str(path)] = file_hash(path)
+        entries[path.name] = file_hash(path)
     manifest.write_text(json.dumps({'format': 'WAYRELEASE01', 'files': entries},
                                    sort_keys=True) + '\n')
-    run('openssl', 'dgst', '-sha256', '-sign', keys / 'root.key',
+    run('openssl', 'dgst', '-sha256', '-sign', keys / 'approval.key',
         '-out', str(manifest) + '.sig', manifest)
 
 
-def check_manifest(keys, manifest, artifact):
+def check_manifest(keys, manifest, artifact, artifact_name=None):
     keys = private(keys)
     manifest = private(manifest)
     artifact = Path(artifact).absolute()
     if artifact.is_symlink() or not artifact.is_file():
         raise ValueError('manifest artifact must be a regular file')
+    run('openssl', 'verify', '-CAfile', keys / 'root.crt',
+        keys / 'approval.crt', stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(dir=manifest.parent) as directory:
-        public = Path(directory) / 'root.pub'
+        public = Path(directory) / 'approval.pub'
         with public.open('wb') as output:
-            run('openssl', 'x509', '-pubkey', '-noout', '-in', keys / 'root.crt',
+            run('openssl', 'x509', '-pubkey', '-noout', '-in', keys / 'approval.crt',
                 stdout=output)
         run('openssl', 'dgst', '-sha256', '-verify', public, '-signature',
             str(manifest) + '.sig', manifest, stdout=subprocess.DEVNULL)
     record = json.loads(manifest.read_text())
     if record.get('format') != 'WAYRELEASE01' or not isinstance(record.get('files'), dict):
         raise ValueError('invalid release manifest')
-    expected = record['files'].get(str(artifact))
+    expected = record['files'].get(artifact_name or artifact.name)
     if expected is None or expected != file_hash(artifact):
         raise ValueError('release manifest artifact hash mismatch')
 
 
 def sign_efi(args):
     key, cert = require_role(args.keys, args.role, args.name)
-    check_manifest(args.keys, args.manifest, args.input)
     if args.role not in ('kernel', 'boot'):
         raise ValueError('EFI signing needs kernel or boot role')
-    run('sbsign', '--key', key, '--cert', cert, '--output', args.output, args.input)
+    source = Path(args.input).absolute()
+    if source.is_symlink() or not source.is_file():
+        raise ValueError('signing input must be a regular file')
+    with tempfile.TemporaryDirectory(dir=private(args.manifest).parent) as folder:
+        snapshot = Path(folder) / source.name
+        shutil.copyfile(source, snapshot)
+        check_manifest(args.keys, args.manifest, snapshot)
+        run('sbsign', '--key', key, '--cert', cert, '--output', args.output, snapshot)
     run('sbverify', '--cert', cert, args.output)
 
 
 def sign_module(args):
     key, cert = require_role(args.keys, 'module')
-    check_manifest(args.keys, args.manifest, args.module)
-    run(args.sign_file, 'sha256', key, cert, args.module)
+    source = Path(args.module).absolute()
+    if source.is_symlink() or not source.is_file():
+        raise ValueError('signing input must be a regular file')
+    with tempfile.TemporaryDirectory(dir=private(args.manifest).parent) as folder:
+        snapshot = Path(folder) / source.name
+        shutil.copy2(source, snapshot)
+        check_manifest(args.keys, args.manifest, snapshot)
+        run(args.sign_file, 'sha256', key, cert, snapshot)
+        os.replace(snapshot, source)
     # modinfo's signer field names the certificate issuer for a CA-issued
     # subkey; its sig_key field carries the leaf certificate's serial.
     serial = subprocess.check_output(['openssl', 'x509', '-in', str(cert),
@@ -155,9 +173,16 @@ def verity_digest(data):
 
 def sign_model(args):
     key, cert = require_role(args.keys, 'model')
-    check_manifest(args.keys, args.manifest, args.model)
+    source = Path(args.model).absolute()
+    if source.is_symlink() or not source.is_file():
+        raise ValueError('signing input must be a regular file')
+    model = source.read_bytes()
+    with tempfile.TemporaryDirectory(dir=private(args.manifest).parent) as folder:
+        snapshot = Path(folder) / source.name
+        snapshot.write_bytes(model)
+        check_manifest(args.keys, args.manifest, snapshot)
     formatted = private(args.work) / 'model-digest.bin'
-    formatted.write_bytes(verity_digest(Path(args.model).read_bytes()))
+    formatted.write_bytes(verity_digest(model))
     try:
         run('openssl', 'smime', '-sign', '-binary', '-noattr', '-in', formatted,
             '-signer', cert, '-inkey', key, '-outform', 'DER', '-md', 'sha256',
@@ -212,18 +237,25 @@ def set_sbat(args):
         size, _, capacity, start = struct.unpack_from('<IIII', data, header+8)
         if size > capacity or start + capacity > len(data):
             raise ValueError('invalid SBAT section')
-        old = bytes(data[start:start+size])
-        lines = [line for line in old.splitlines(keepends=True) if not line.startswith(b'way,')]
-        if not lines or not lines[0].startswith(b'sbat,'):
+        old = bytes(data[start:start+size]).rstrip(b'\0')
+        rows = list(csv.reader(io.StringIO(old.decode('utf-8'))))
+        if not rows or len(rows[0]) < 2 or rows[0][0] != 'sbat':
             raise ValueError('invalid SBAT header')
-        line = f'way,{args.generation},Way test release,way,{args.generation},https://example.invalid/way\n'.encode()
-        new = b''.join(lines) + line
+        old_generation = [int(row[1]) for row in rows if len(row) >= 2 and row[0] == 'way']
+        if len(old_generation) > 1 or (old_generation and args.generation < old_generation[0]):
+            raise ValueError('SBAT generation cannot decrease')
+        rows = [row for row in rows if row[0] != 'way']
+        rows.append(['way', str(args.generation), 'Way test release', 'way',
+                     str(args.generation), 'https://example.invalid/way'])
+        output = io.StringIO()
+        csv.writer(output, lineterminator='\n').writerows(rows)
+        new = output.getvalue().encode('utf-8')
         if len(new) > capacity:
             raise ValueError('SBAT section has no room for release component')
         data[start:start+capacity] = new.ljust(capacity, b'\0')
         struct.pack_into('<I', data, header+8, len(new))
         Path(args.output).write_bytes(data)
-        if line not in sections(args.output)['.sbat']:
+        if list(csv.reader(io.StringIO(sections(args.output)['.sbat'].decode('utf-8')))) != rows:
             raise ValueError('SBAT component verification failed')
         return
     raise ValueError('UKI lacks SBAT section')

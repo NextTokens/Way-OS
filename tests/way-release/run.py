@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Outside judge for release key boot, dbx revocation and key rotation."""
 import importlib.util
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,8 @@ SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 KEYS = SCRATCH / 'release'
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools/release'))
+from release import sections  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-secureboot/walk.py')
 assert spec is not None and spec.loader is not None
@@ -25,6 +29,14 @@ spec.loader.exec_module(secure_walk)
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def way_generation(data):
+    if isinstance(data, bytes):
+        data = data.decode('utf-8').rstrip('\0')
+    rows = [row for row in csv.reader(io.StringIO(data)) if row and row[0] == 'way']
+    assert len(rows) == 1 and len(rows[0]) >= 2
+    return int(rows[0][1])
 
 
 def main():
@@ -67,7 +79,7 @@ def main():
         command('sbattach', '--remove', next_unsigned)
         command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
                 next_unsigned, next_unsigned, '--generation', '2')
-        assert b'way,2,Way test release,way,2,' in next_unsigned.read_bytes(), \
+        assert way_generation(sections(next_unsigned)['.sbat']) == 2, \
             'rotated UKI did not carry the new SBAT component generation'
         next_manifest = run / 'next.manifest'
         command('python3', ROOT / 'tools/release/release.py', 'manifest-create', KEYS,
@@ -81,9 +93,8 @@ def main():
         command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
                 vars_file, revoked, run / 'next.sbat',
                 SCRATCH / 'tools/usr/bin/virt-fw-vars', '--generation', '2')
-        sbat_line = next(line for line in (run / 'next.sbat').read_text().splitlines()
-                         if line.startswith('way,'))
-        assert sbat_line.split(',')[1] == '2', 'SBAT component_generation did not advance'
+        assert way_generation((run / 'next.sbat').read_text()) == 2, \
+            'SBAT component_generation did not advance'
         shutil.copyfile(revoked, vars_file)
         boot = secure_walk.Boot(old_disk, runtime / 'revoked-old')
         try:

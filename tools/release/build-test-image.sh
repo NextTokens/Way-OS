@@ -19,6 +19,22 @@ df -h .
     echo 'drive above 85%; stopping' >&2; exit 1;
 }
 mkdir -p "$WL_SECUREBOOT_SCRATCH" "$WL_SECUREBOOT_OUT" "$WL_KERNEL_OUT"
+retire_keys() {
+    for key in "$WL_SECUREBOOT_SCRATCH/release/"*.key \
+        "$WL_SECUREBOOT_SCRATCH/release/module.pem" \
+        "$WL_SECUREBOOT_SCRATCH/keys/"*.key \
+        "$WL_SECUREBOOT_SCRATCH/keys/module.pem"; do
+        [ ! -f "$key" ] || rm -f "$key"
+    done
+}
+cleanup() {
+    rm -f "$WL_KERNEL_OUT/way-module-signing.pem"
+    [ "${WL_RELEASE_KEEP_TEST_KEYS:-0}" = 1 ] || retire_keys
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ -d "$WL_SECUREBOOT_SCRATCH/release" ] && [ ! -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ]; then
     echo 'test keys were retired; choose a fresh WL_SECUREBOOT_SCRATCH under local/tmp/way-releasekeys' >&2
     exit 1
@@ -31,7 +47,6 @@ sh image/secureboot/prepare.sh
 # Kbuild needs a key path in its output tree. A symlink keeps the key bytes in
 # unit scratch; remove even the symlink after a failed build.
 ln -sfn "$WL_SECUREBOOT_SCRATCH/release/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
-trap 'rm -f "$WL_KERNEL_OUT/way-module-signing.pem"' EXIT HUP INT TERM
 printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$WL_SECUREBOOT_SCRATCH/signing.config"
 export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/secureboot/kernel.config $WL/kernel/configs/way-sak.config $WL_SECUREBOOT_SCRATCH/signing.config"
 df -h .
@@ -60,10 +75,15 @@ PY
         "$WL_KERNEL_OUT/scripts/sign-file" "$ko" --manifest "$manifest"
 done < "$WL_KERNEL_OUT/modules.order"
 rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
-# The image builder signs the standalone kernel and UKI with this key. Its
-# firmware shim signature is replaced with the separate boot role below.
-cp "$WL_SECUREBOOT_SCRATCH/release/kernel.key" "$WL_SECUREBOOT_SCRATCH/keys/project.key"
-cp "$WL_SECUREBOOT_SCRATCH/release/kernel.crt" "$WL_SECUREBOOT_SCRATCH/keys/project.crt"
+# The image builder signs only with its own disposable staging identity. Its
+# signatures are replaced after the release signer checks each input manifest.
+project_public=$(openssl pkey -in "$WL_SECUREBOOT_SCRATCH/keys/project.key" -pubout -outform DER | sha256sum | cut -d' ' -f1)
+for release_key in "$WL_SECUREBOOT_SCRATCH/release/"*.key; do
+    release_public=$(openssl pkey -in "$release_key" -pubout -outform DER | sha256sum | cut -d' ' -f1)
+    [ "$project_public" != "$release_public" ] || {
+        echo 'staging project key equals a release key' >&2; exit 1;
+    }
+done
 df -h .
 [ "$(df -P . | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')" -le 85 ] || exit 1
 sh image/secureboot/build.sh
@@ -78,4 +98,6 @@ PYTHONPATH=$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages \
     --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
 python3 tools/release/resign-image.py "$WL_SECUREBOOT_OUT/way-test.qcow2" \
     "$WL_SECUREBOOT_SCRATCH/release" "$WL_SECUREBOOT_OUT/way-release.qcow2"
+python3 tools/release/resign-image.py verify "$WL_SECUREBOOT_OUT/way-release.qcow2" \
+    "$WL_SECUREBOOT_SCRATCH/release" "$WL_SECUREBOOT_SCRATCH/keys/project.crt"
 echo 'way-releasekeys: test image signed with separate boot and kernel subkeys'

@@ -73,6 +73,24 @@ def require_role(keys, role, name=None):
     return keys / (name + '.key'), keys / (name + '.crt')
 
 
+def check_project_key(keys, project_key):
+    if Path(project_key).is_symlink():
+        raise ValueError('staging project key must be a regular file')
+    keys, project_key = private(keys), private(project_key)
+    if not project_key.is_file():
+        raise ValueError('staging project key is missing')
+    project_public = subprocess.check_output(
+        ['openssl', 'pkey', '-in', str(project_key), '-pubout', '-outform', 'DER'])
+    release_keys = sorted(keys.glob('*.key'))
+    if not release_keys:
+        raise ValueError('release keys are missing')
+    for release_key in release_keys:
+        release_public = subprocess.check_output(
+            ['openssl', 'pkey', '-in', str(release_key), '-pubout', '-outform', 'DER'])
+        if project_public == release_public:
+            raise ValueError('staging project key equals a release key')
+
+
 def file_hash(path):
     digest = hashlib.sha256()
     with Path(path).open('rb') as source:
@@ -330,6 +348,7 @@ def main():
     sub = p.add_subparsers(dest='command', required=True)
     init = sub.add_parser('init'); init.add_argument('out'); init.set_defaults(func=lambda a: new_keys(a.out))
     issue = sub.add_parser('issue'); issue.add_argument('keys'); issue.add_argument('name'); issue.set_defaults(func=lambda a: issue_leaf(private(a.keys), a.name))
+    project = sub.add_parser('check-project-key'); project.add_argument('keys'); project.add_argument('project_key'); project.set_defaults(func=lambda a: check_project_key(a.keys, a.project_key))
     manifest = sub.add_parser('manifest-create'); manifest.add_argument('keys'); manifest.add_argument('manifest'); manifest.add_argument('artifacts', nargs='+'); manifest.set_defaults(func=make_manifest)
     efi = sub.add_parser('sign-efi'); efi.add_argument('keys'); efi.add_argument('role', choices=('kernel', 'boot')); efi.add_argument('input'); efi.add_argument('output'); efi.add_argument('--manifest', required=True); efi.add_argument('--name'); efi.set_defaults(func=sign_efi)
     module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.add_argument('--manifest', required=True); module.set_defaults(func=sign_module)

@@ -173,12 +173,12 @@ def sign_image(source, keys, target):
 def verify_artifact(name, role, signed, keys, project_cert):
     unsigned, signed_by_gate, manifest = artifact_paths(name)
     cert = keys / (role + '.crt')
-    command('sbverify', '--cert', cert, signed, stdout=subprocess.DEVNULL)
-    if not filecmp.cmp(signed, signed_by_gate, shallow=False):
-        raise ValueError('shipped artifact differs from manifest-gated signature: ' + name)
     if subprocess.run(['sbverify', '--cert', str(project_cert), str(signed)],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         raise ValueError('staging project signature ships on ' + name)
+    command('sbverify', '--cert', cert, signed, stdout=subprocess.DEVNULL)
+    if not filecmp.cmp(signed, signed_by_gate, shallow=False):
+        raise ValueError('shipped artifact differs from manifest-gated signature: ' + name)
     copy = SCRATCH / (name + '.verify-unsigned.efi')
     shutil.copyfile(signed, copy)
     strip_signatures(copy)

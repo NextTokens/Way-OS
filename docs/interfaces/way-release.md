@@ -104,8 +104,9 @@ then run `WL_RELEASE_KEEP_TEST_KEYS=1 sh tools/release/build-test-image.sh`,
 `python3 tests/way-release/host.py`, `sh tests/way-release/quote.sh`, and
 `sh tests/way-release/run.sh`, in that order. For a fresh build, use a fresh
 unit scratch directory via `WL_SECUREBOOT_SCRATCH` under
-`local/tmp/way-releasekeys/`. The build defaults to retiring its private test
-keys on exit; the documented flag retains them through the host, quote and
+`local/tmp/way-releasekeys/`. The build uses kernel `linux/main` by default;
+`WL_KERNEL_SRC` may select an existing kernel tree. The build defaults to retiring
+its private test keys on exit; the documented flag retains them through the host, quote and
 revocation tests. `tests/way-release/run.sh` retires them on exit. Once private
 keys are retired, that scratch directory cannot be resumed.
 The build creates a signed image with separate kernel, module and boot test
@@ -114,8 +115,10 @@ tool replaces the staging signatures on shim, UKI, and `/boot/vmlinuz-*` only af
 the manifest gate. It replaces the nested `.linux` PE payload with the release
 signed standalone kernel. The build and host check independently extract all three
 artifacts, require an exact match to each gated signing output, verify the release
-certificate and approved unsigned hash, and reject
-the staging signature. Distribution signed GRUB and other distribution binaries
+certificate and approved unsigned hash, and reject the staging signature.
+Host refusal cases add a staging signature to a private copy of the image,
+substitute a release key for the project key, and sign a manifest with the root key.
+Distribution signed GRUB and other distribution binaries
 retain their vendor signatures. The judge boots that image under Secure Boot, adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit
 bootloader refusal, and boots the same UKI re-signed by a pre-enrolled next

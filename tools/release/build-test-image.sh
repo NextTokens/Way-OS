@@ -9,7 +9,7 @@ export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export WL_SECUREBOOT_SCRATCH="${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-releasekeys/build}"
 export TMPDIR="$WL_SECUREBOOT_SCRATCH"
-export WL_KERNEL_SRC="$WL/.worktrees/way-releasekeys"
+export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export WL_KERNEL_OUT="$WL/local/build/kernel-way-releasekeys"
 export WL_SECUREBOOT_OUT="$WL/local/build/way-releasekeys"
 export WL_INSTANCE_RESULTS_SIZE=4096M
@@ -77,13 +77,8 @@ done < "$WL_KERNEL_OUT/modules.order"
 rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
 # The image builder signs only with its own disposable staging identity. Its
 # signatures are replaced after the release signer checks each input manifest.
-project_public=$(openssl pkey -in "$WL_SECUREBOOT_SCRATCH/keys/project.key" -pubout -outform DER | sha256sum | cut -d' ' -f1)
-for release_key in "$WL_SECUREBOOT_SCRATCH/release/"*.key; do
-    release_public=$(openssl pkey -in "$release_key" -pubout -outform DER | sha256sum | cut -d' ' -f1)
-    [ "$project_public" != "$release_public" ] || {
-        echo 'staging project key equals a release key' >&2; exit 1;
-    }
-done
+python3 tools/release/release.py check-project-key \
+    "$WL_SECUREBOOT_SCRATCH/release" "$WL_SECUREBOOT_SCRATCH/keys/project.key"
 df -h .
 [ "$(df -P . | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')" -le 85 ] || exit 1
 sh image/secureboot/build.sh

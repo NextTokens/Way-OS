@@ -99,6 +99,12 @@ if source_uki.exists():
     Path(str(manifest) + '.sig').write_bytes(b'corrupt')
     command('python3', tool, 'sign-efi', keys, 'kernel', unsigned,
             work / 'bad-manifest.efi', '--manifest', manifest, success=False)
+    root_manifest = work / 'root.manifest'
+    command('python3', tool, 'manifest-create', keys, root_manifest, unsigned)
+    command('openssl', 'dgst', '-sha256', '-sign', keys / 'root.key',
+            '-out', str(root_manifest) + '.sig', root_manifest)
+    command('python3', tool, 'sign-efi', keys, 'kernel', unsigned,
+            work / 'root-approved.efi', '--manifest', root_manifest, success=False)
     command('sbverify', '--cert', keys / 'kernel.crt', signed)
     command('sbverify', '--cert', keys / 'boot.crt', signed, success=False)
     pcrs = work / 'synthetic-pcrs.bin'
@@ -119,12 +125,12 @@ if source_uki.exists():
                                   ROOT / 'local/tmp/way-releasekeys/build'))
     project_key = scratch / 'keys/project.key'
     assert project_key.is_file() and (scratch / 'release/kernel.key').is_file()
-    project_public = subprocess.check_output(['openssl', 'pkey', '-in', str(project_key),
-                                              '-pubout', '-outform', 'DER'])
-    for release_key in (scratch / 'release').glob('*.key'):
-        release_public = subprocess.check_output(['openssl', 'pkey', '-in', str(release_key),
-                                                  '-pubout', '-outform', 'DER'])
-        assert project_public != release_public, 'staging project key is a release key'
+    command('python3', tool, 'check-project-key', scratch / 'release', project_key)
+    copied_project_key = keys / 'project.key'
+    shutil.copyfile(scratch / 'release/kernel.key', copied_project_key)
+    refusal = command('python3', tool, 'check-project-key', scratch / 'release',
+                      copied_project_key, success=False)
+    assert 'staging project key equals a release key' in refusal.stderr
     vars_file = scratch / 'firmware/enrolled.fd'
     if vars_file.exists():
         sbat = work / 'next.sbat'
@@ -142,7 +148,28 @@ if source_uki.exists():
     command('python3', ROOT / 'tools/release/resign-image.py', 'verify',
             image, scratch / 'release', scratch / 'keys/project.crt',
             env={**os.environ, 'TMPDIR': str(scratch)})
+    sys.path.insert(0, str(ROOT / 'image/secureboot'))
+    from disk import copy_in, copy_out
+    raw = work / 'staging-signature.raw'
+    altered = work / 'staging-signature.qcow2'
+    try:
+        command('python3', ROOT / 'image/reproducible.py', 'convert-raw', image, raw)
+        shipped_shim = work / 'shipped-shim.efi'
+        staged_shim = work / 'staged-shim.efi'
+        copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shipped_shim)
+        command('sbsign', '--key', project_key, '--cert', scratch / 'keys/project.crt',
+                '--output', staged_shim, shipped_shim)
+        command('sbverify', '--cert', scratch / 'keys/project.crt', staged_shim)
+        copy_in(raw, staged_shim, '/EFI/BOOT/BOOTX64.EFI')
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, altered)
+        refusal = command('python3', ROOT / 'tools/release/resign-image.py', 'verify',
+                          altered, scratch / 'release', scratch / 'keys/project.crt',
+                          env={**os.environ, 'TMPDIR': str(scratch)}, success=False)
+        assert 'staging project signature ships on boot' in refusal.stderr
+    finally:
+        raw.unlink(missing_ok=True)
+        altered.unlink(missing_ok=True)
 else:
     raise AssertionError('signed test UKI is required; build the release image first')
 
-print('way-release host: PASS (hierarchy, signed manifest refusal, fsverity digest, SBAT generation, enrolment)')
+print('way-release host: PASS (hierarchy, manifest and staging signature refusals, fsverity digest, SBAT generation, enrolment)')

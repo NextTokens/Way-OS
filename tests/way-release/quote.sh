@@ -8,7 +8,7 @@ export XDG_RUNTIME_DIR
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export WL_SECUREBOOT_SCRATCH="${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-releasekeys/build}"
 export WL_SECUREBOOT_OUT="$WL/local/build/way-releasekeys"
-export WL_KERNEL_SRC="$WL/.worktrees/way-releasekeys"
+export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export WL_KERNEL_OUT="$WL/local/build/kernel-way-releasekeys"
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"
 export TMPDIR="$WL_SECUREBOOT_SCRATCH"

@@ -131,7 +131,8 @@ class Boot:
     def type(self, value, hold=30):
         keys = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', '=': 'equal',
                 '\n': 'ret', ';': 'semicolon', ',': 'comma'}
-        shifted = {'_': 'minus', '>': 'dot', ':': 'semicolon', '"': 'apostrophe'}
+        shifted = {'_': 'minus', '>': 'dot', ':': 'semicolon', '"': 'apostrophe',
+                   '@': '2', '&': '7'}
         for char in value:
             if char in shifted:
                 self.qmp.keys('shift', shifted[char], hold=hold)

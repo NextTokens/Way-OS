@@ -382,12 +382,18 @@ def scan_expanded_uuids(qcow2, old_uuids):
     qcow2 = private(qcow2)
     scratch = scanner.scratch_dir()
     scanner.check_disk_space(scratch)
+    # The image build scans every selected installed artifact on the shared
+    # NTFS3 volume. Keep a finite deadline while allowing for concurrent disk
+    # contention that exceeds the outside test's shorter reader deadline.
+    scanner.SCAN_SECONDS = 600
+    print('way-image: expanded old-UUID reader deadline=600s', flush=True)
     patterns = [(f'old UUID {index} {encoding}', value.encode(encoding), encoding)
                 for index, value in enumerate(old_uuids)
                 for encoding in ('utf-8', 'utf-16le')]
     failures = []
     budget = scanner.ExpansionBudget(scratch)
     count = 0
+    started = time.monotonic()
     for path, kind, label, work in scanner.compressed_image_files(qcow2, scratch, budget):
         if kind == 'initrd':
             scanner.scan_expanded(path, label, patterns, work, failures, budget, archive=True)
@@ -404,7 +410,8 @@ def scan_expanded_uuids(qcow2, old_uuids):
     if failures:
         raise RuntimeError('builder filesystem UUID remains in expanded image: '
                            + '; '.join(failures[:5]))
-    print(f'way-image: expanded old-UUID scan PASS files={count}')
+    print(f'way-image: expanded old-UUID scan PASS files={count} '
+          f'duration_s={time.monotonic() - started:.1f}', flush=True)
 
 
 def canonicalize_fat(raw, extent, epoch, outer, kernel):

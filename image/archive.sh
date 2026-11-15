@@ -10,6 +10,8 @@ case "$epoch" in ''|*[!0-9]*) exit 2;; esac
 export SOURCE_DATE_EPOCH=$epoch
 # The guest writes these records from boot and shutdown activity. They contain
 # no installed program state and are recreated on the first installed boot.
+# Keep the empty journal directory for the installed service and path scanner.
+mkdir -p /var/log/journal
 tar --one-file-system --sort=name --numeric-owner --format=gnu \
     --pax-option=delete=atime,delete=ctime \
     --mtime="@$epoch" --clamp-mtime --xattrs --acls \
@@ -19,7 +21,8 @@ tar --one-file-system --sort=name --numeric-owner --format=gnu \
     --exclude='./var/lib/systemd/random-seed' \
     --exclude='./var/lib/systemd/timers/*' \
     --exclude='./var/tmp/systemd-private-*' \
-    -C / -cf - . | gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
+    -C / -cf - . --no-recursion var/log/journal |
+    gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
 tar --one-file-system --sort=name --numeric-owner --format=gnu \
     --pax-option=delete=atime,delete=ctime \
     --mtime="@$epoch" --clamp-mtime --xattrs --acls \

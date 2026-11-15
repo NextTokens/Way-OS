@@ -113,7 +113,8 @@ certificates. The image builder uses its distinct staging project key; the relea
 tool replaces the staging signatures on shim, UKI, and `/boot/vmlinuz-*` only after
 the manifest gate. It replaces the nested `.linux` PE payload with the release
 signed standalone kernel. The build and host check independently extract all three
-artifacts, verify the release certificate and approved unsigned hash, and reject
+artifacts, require an exact match to each gated signing output, verify the release
+certificate and approved unsigned hash, and reject
 the staging signature. Distribution signed GRUB and other distribution binaries
 retain their vendor signatures. The judge boots that image under Secure Boot, adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit

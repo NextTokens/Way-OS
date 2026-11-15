@@ -69,7 +69,7 @@ def main():
         finally:
             boot.close()
         print('release kernel subkey: authenticated Secure Boot guest PASS', flush=True)
-        command('qemu-img', 'convert', '-O', 'raw', installed, raw)
+        command('python3', ROOT / 'image/reproducible.py', 'convert-raw', installed, raw)
         old_uki = run / 'old.efi'
         copy_out(raw, '/EFI/Linux/way.efi', old_uki)
         command('qemu-img', 'convert', '-O', 'qcow2', raw, old_disk)

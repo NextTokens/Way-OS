@@ -35,7 +35,7 @@ def command(*args, **kwargs):
 
 
 try:
-    command('qemu-img', 'convert', '-O', 'raw', SOURCE, raw)
+    command('python3', ROOT / 'image/reproducible.py', 'convert-raw', SOURCE, raw)
     with raw.open('rb') as f:
         f.seek(512)
         header = f.read(512)

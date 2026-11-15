@@ -25,7 +25,8 @@ def main():
     disk = run / 'disk.qcow2'
     shipped = run / 'shipped.qcow2'
     medium = Path(os.environ['WL_SECUREBOOT_OUT']) / 'way-release.qcow2'
-    subprocess.run(['qemu-img', 'convert', '-O', 'raw', medium, raw], check=True)
+    subprocess.run(['python3', str(ROOT / 'image/reproducible.py'),
+                    'convert-raw', str(medium), str(raw)], check=True)
     copy_in(raw, SCRATCH / 'quote.signed.efi', '/EFI/Linux/way.efi')
     subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', raw, disk], check=True)
     raw.unlink()

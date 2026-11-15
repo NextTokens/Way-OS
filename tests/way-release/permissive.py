@@ -70,7 +70,7 @@ def main():
                 SCRATCH / 'release', manifest, unsigned)
         command('python3', ROOT / 'tools/release/release.py', 'sign-efi',
                 SCRATCH / 'release', 'kernel', unsigned, signed, '--manifest', manifest)
-        command('qemu-img', 'convert', '-O', 'raw', medium, raw)
+        command('python3', ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
         copy_in(raw, signed, '/EFI/Linux/way.efi')
         command('qemu-img', 'convert', '-O', 'qcow2', raw, disks[mode])
         raw.unlink()

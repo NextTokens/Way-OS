@@ -3,6 +3,7 @@
 """Replace and audit all project EFI signatures on a private release image."""
 import os
 from pathlib import Path
+import filecmp
 import shutil
 import struct
 import subprocess
@@ -134,7 +135,7 @@ def replace_embedded_kernel(uki, signed_kernel):
 def sign_image(source, keys, target):
     raw = SCRATCH / 'release-sign.raw'
     partition = SCRATCH / 'release-boot.ext4'
-    command('qemu-img', 'convert', '-O', 'raw', private(source), raw)
+    command('python3', ROOT / 'image/reproducible.py', 'convert-raw', private(source), raw)
     try:
         staged = SCRATCH / 'boot.staged.efi'
         copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', staged)
@@ -170,9 +171,11 @@ def sign_image(source, keys, target):
 
 
 def verify_artifact(name, role, signed, keys, project_cert):
-    unsigned, _, manifest = artifact_paths(name)
+    unsigned, signed_by_gate, manifest = artifact_paths(name)
     cert = keys / (role + '.crt')
     command('sbverify', '--cert', cert, signed, stdout=subprocess.DEVNULL)
+    if not filecmp.cmp(signed, signed_by_gate, shallow=False):
+        raise ValueError('shipped artifact differs from manifest-gated signature: ' + name)
     if subprocess.run(['sbverify', '--cert', str(project_cert), str(signed)],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
         raise ValueError('staging project signature ships on ' + name)
@@ -186,7 +189,7 @@ def verify_artifact(name, role, signed, keys, project_cert):
 def verify_image(image, keys, project_cert):
     raw = SCRATCH / 'release-verify.raw'
     partition = SCRATCH / 'release-verify-boot.ext4'
-    command('qemu-img', 'convert', '-O', 'raw', private(image), raw)
+    command('python3', ROOT / 'image/reproducible.py', 'convert-raw', private(image), raw)
     try:
         for name, role, guest in (('boot', 'boot', '/EFI/BOOT/BOOTX64.EFI'),
                                   ('kernel', 'kernel', '/EFI/Linux/way.efi')):

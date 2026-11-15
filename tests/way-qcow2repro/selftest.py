@@ -14,7 +14,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image'))
 from compare_ext4 import compare, load_excludes  # noqa: E402
-from reproducible import restore_fractional_mtimes, sized_file, uuid_matches  # noqa: E402
+from reproducible import (restore_fractional_mtimes, rewrite_uuid_references,
+                          sized_file, uuid_matches)  # noqa: E402
 import disk_peak  # noqa: E402
 
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
@@ -186,6 +187,53 @@ def main():
         finally:
             boundary.unlink(missing_ok=True)
         print('compare_ext4 self-test split UUID boundary: PASS')
+        disk = WORK / 'rewrite.raw'
+        root_part = WORK / 'rewrite-root.img'
+        boot_part = WORK / 'rewrite-boot.img'
+        esp_part = WORK / 'rewrite-esp.img'
+        layout = {'root': (4096, 8192), 'boot': (12288, 8192),
+                  'esp': (20480, 8192)}
+        parts = {'root': root_part, 'boot': boot_part}
+        for path, size in ((disk, 32768), (root_part, 8192),
+                           (boot_part, 8192), (esp_part, 8192)):
+            sized_file(path, size)
+        try:
+            offset = layout['root'][0] + 4096 + 100
+            with disk.open('r+b') as stream:
+                stream.seek(offset)
+                stream.write(old)
+            with root_part.open('r+b') as stream:
+                stream.seek(4096 + 100)
+                stream.write(old)
+            mapper = (mock.patch('reproducible.bios_extent', return_value=(28672, 4096)),
+                      mock.patch('reproducible.fat_owners',
+                                 return_value=(SimpleNamespace(data_start=0, cluster_size=4096), {})))
+            with mapper[0], mapper[1], mock.patch('reproducible.ext4_owner',
+                                                   return_value=(13, ['unlisted/file'])):
+                try:
+                    rewrite_uuid_references(disk, layout, parts, esp_part,
+                                            (old.decode(),), (new.decode(),))
+                except ValueError as error:
+                    assert 'undeclared root inode' in str(error)
+                else:
+                    raise AssertionError('undeclared UUID file accepted')
+            with disk.open('rb') as stream:
+                stream.seek(offset)
+                assert stream.read(len(old)) == old
+            with mapper[0], mapper[1], mock.patch('reproducible.ext4_owner',
+                                                   return_value=(13, ['etc/fstab'])):
+                rewrite_uuid_references(disk, layout, parts, esp_part,
+                                        (old.decode(),), (new.decode(),))
+            with disk.open('rb') as stream:
+                stream.seek(offset)
+                assert stream.read(len(new)) == new
+            with root_part.open('rb') as stream:
+                stream.seek(4096 + 100)
+                assert stream.read(len(new)) == new
+        finally:
+            for path in (disk, root_part, boot_part, esp_part):
+                path.unlink(missing_ok=True)
+        print('compare_ext4 self-test UUID rewrite allowlist: PASS')
         usage = [SimpleNamespace(total=100, used=value) for value in (0, 85, 85)]
         monitor_log = WORK / 'disk-peak-test.log'
         with (mock.patch.object(disk_peak.shutil, 'disk_usage', side_effect=usage),

@@ -258,11 +258,12 @@ conversion still omits zero clusters.
 The standard and Secure Boot recipes retain the pinned GPT layout and
 partition identifiers. The final EFI FAT32 volume has a commit-derived serial
 number, fixed directory entry times, zeroed free-cluster data and unknown
-free-cluster hints. Only the EFI GRUB configuration files are rewritten for
-the new boot UUID; the normalizer then rejects either builder UUID anywhere in
-the rebuilt root, boot or EFI partitions. The guest archive hook also rewrites
-the old UUID embedded in the base image's `core.efi`, `grub.efi` and `load.cfg`
-under `/boot/grub/x86_64-efi`. Both recipes convert
+free-cluster hints. The BIOS builder generates an uncompressed GRUB core so
+its embedded filesystem UUID can be replaced after the source comparison.
+The normalizer rewrites old UUID references across the final raw disk,
+including both copies of `core.img`, EFI GRUB binaries and configuration,
+then scans the whole disk for either old UUID. The Secure Boot path repeats
+that scan after UKI signing and FAT canonicalization. Both recipes convert
 the canonical sparse raw disk to standalone qcow2 with the same conversion
 options. Secure Boot signs the fixed UKI and kernel with a fixed **test** key
 for repeatability; changing that key changes the signed image. Its signing
@@ -307,12 +308,31 @@ one UKI kernel, 16 modules, 71 staged ELF files, and 6,920 expanded image files.
 The offline ext4 comparator now gates every image variant against the live
 builder's source partitions. It compares the complete path set, file type,
 owner, group, mode, content and size, xattrs and ACLs, hardlink groups, link
-targets, device numbers and reserved blocks, with only the documented runtime
-exclusions ignored. It preserves the package-owned `/var/log` directories,
+targets, device numbers, reserved blocks, clamped modification times including
+nanoseconds, product inode flags, project IDs, filesystem features, inode size,
+label and default mount options. NTFS compatibility `$LX*` attributes and
+ext4 allocation flags are declared layout metadata and are excluded. The
+comparison reads the exclusion list from the staged copy used by the guest,
+and uses `debugfs` for content hashes and symlink targets. A host self-test
+changes each compared attribute in turn and requires rejection, including
+empty xattrs, capabilities and both ACL forms. Only the documented runtime
+exclusions are ignored. It preserves the package-owned `/var/log` directories,
 the underlying mount-point directories and their hidden contents, and the
 persistent journal's ACL and setgid mode. It also removes logrotate's optional
 runtime status file and fixes the containing directory's archive time. The
-standard builder's root and boot comparisons passed at 118,716 and 640 paths.
+standard builder's root and boot comparisons passed at 118,712 and 640 paths.
+The gate also checks that `/var/log/journal` exists without `Storage=volatile`
+or `Storage=none`, and rejects a builder NetworkManager secret, systemd
+credential secret or snakeoil private key in either source or rebuilt tree.
+The NetworkManager runtime state files are excluded; that service rewrites them
+after the guest archive is captured. Immediate package-owned log directories
+are archived in sorted order.
+
+Temporary raw files and the builder qcow2 are removed after their last use.
+The image scripts record the observed shared-volume peak for each build in
+`disk-peak.log`; the figure may include other units using the same volume.
+Raw conversion uses a checked sequentially allocated destination and writes
+all blocks without sparse resize or hole punching on NTFS3.
 
 Three consecutive standard builds from outer commit
 `9a99816931e22c8ab8ba25ea9686c2d2216149f1` and kernel commit
@@ -343,3 +363,46 @@ expanded image files.
 The agentic variant archives only after its package is installed. Its source
 root and boot comparisons passed at 118,755 and 640 paths; the fresh artifact
 passed both the installed-image outside walk and the Ask Bar action walk.
+
+## Round-3 exact fidelity and boot proof, 2026-11-15
+
+`python3 tests/way-qcow2repro/selftest.py` checks one baseline ext4 fixture and
+requires rejection after separately changing a path, type, mode, owner, size,
+content, xattr (including an empty value and `security.capability`), both ACL
+forms, hardlink group, symlink target, device number, reserved blocks, mtime
+seconds and nanoseconds, product inode flags, project ID, features, inode size,
+label and mount options. It also checks staged exclusions, clamped times,
+persistent journal policy and absence of clone secrets. The test passed.
+
+Three consecutive standard builds from outer commit
+`571254063847dae0b7a718935a34cd5473427d23` and kernel commit
+`74626cdfdb6e1bbd6985b1a54fe4212b69c1d239` produced matching manifests
+and byte-identical qcow2 files, SHA-256
+`b8619e11fca9e656f6a05ec7e96289217bac4667b42ce9a5cd013e38893de14b`.
+`cmp` and `qemu-img compare` both agreed. Each build's root and boot comparison
+passed at 118,712 and 640 paths. The observed shared-volume peak was 71.3%,
+71.8% and 70.3% for those three runs; these figures include concurrent users
+of the volume. The retained normal artifact passed the image, two-user and
+phrase-change outside walks. Its path scan passed across 17 modules, 71 staged
+ELFs, two installed kernels and 6,915 expanded files.
+
+Two Secure Boot builds from outer commit
+`bd1716fe9e1198c31255fca8d137ba4d5f8790e3` and the same kernel commit,
+using fixed test keys, produced matching manifests and byte-identical project-
+signed images, SHA-256
+`625d60075a5788f08fccc71f8f318749cde6df5acf52ac5be1935c132e4e270f`.
+Both source comparisons passed at 119,145 root and 641 boot paths, and both
+post-signing UUID scans passed. The Secure Boot outside walk passed with
+lockdown enforced when run with the matching project-key firmware template.
+The ordinary release test-image path and its outside walk passed, including
+revocation of the old UKI and boot of the new signer. The signed image path
+scan passed across 16 modules, 71 staged ELFs, one UKI kernel, two installed
+kernels and 6,920 expanded files. The observed shared-volume peaks for the
+two signed builds were 71.7% and 73.9%.
+
+The agentic variant also passed its source comparison at 118,751 root and 640
+boot paths after its package was installed. Its action outside judge passed.
+The generic installed-image walk passed on the required retry after one
+consent approval was withdrawn in a timed-out run; that run's journal
+and screenshots remain in test scratch. Its observed shared-volume build peak
+was 72.0%.

@@ -13,8 +13,6 @@
 #include "audit_util.h"
 #include "tests.h"
 
-#define SERVICE_USER 4321
-
 struct wrote {
 	struct way_principal principal;
 	pid_t pid;
@@ -34,14 +32,13 @@ static void *emit_claim(void *arg)
 	return NULL;
 }
 
-/* An ordinary user's process, writing from a thread that is not its first. */
+/* A trusted agent writes from a thread that is not its first. */
 static void service_writes(void *arg)
 {
 	struct wrote wrote = { .pid = getpid() };
 	pthread_t thread;
 
-	EXPECT_OK(setresgid(SERVICE_USER, SERVICE_USER, SERVICE_USER));
-	EXPECT_OK(setresuid(SERVICE_USER, SERVICE_USER, SERVICE_USER));
+	EXPECT_OK(way_mint_agent(WAY_RIGHT_AUDIT_WRITE));
 	EXPECT_OK(way_get(&wrote.principal));
 	EXPECT(pthread_create(&thread, NULL, emit_claim, &wrote) == 0);
 	EXPECT(pthread_join(thread, NULL) == 0);
@@ -71,11 +68,11 @@ void t_user_record_carries_the_kernels_view_of_its_writer(void)
 		EXPECT_EQ(le16toh(e->rec.flags), 0);
 		EXPECT_EQ(le32toh(e->rec.pid), wrote.pid);
 		EXPECT_EQ(le32toh(e->rec.tid), wrote.tid);
-		EXPECT_EQ(le32toh(e->rec.uid), SERVICE_USER);
-		EXPECT_EQ(le32toh(e->rec.euid), SERVICE_USER);
-		EXPECT_EQ(le64toh(e->rec.subject.id), 0);
-		EXPECT_EQ(le32toh(e->rec.subject.acts_for), SERVICE_USER);
-		EXPECT_EQ(le32toh(e->rec.subject.flags), 0);
+		EXPECT_EQ(le32toh(e->rec.uid), 0);
+		EXPECT_EQ(le32toh(e->rec.euid), 0);
+		EXPECT_EQ(le64toh(e->rec.subject.id), wrote.principal.id);
+		EXPECT_EQ(le32toh(e->rec.subject.acts_for), 0);
+		EXPECT_EQ(le32toh(e->rec.subject.flags), WAY_PRINCIPAL_AGENT);
 		EXPECT_EQ((int32_t)le32toh(e->rec.result), 0);
 	}
 	wa_free(&view);
@@ -136,6 +133,12 @@ static void agent_writes_without_the_right(void *arg)
 	EXPECT_ERRNO(au_emit("agent", 5, NULL), EPERM);
 }
 
+static void ordinary_user_cannot_emit(void *arg)
+{
+	EXPECT_OK(setresuid(4321, 4321, 4321));
+	EXPECT_ERRNO(au_emit("ordinary", 8, NULL), EPERM);
+}
+
 void t_writing_needs_the_right(void)
 {
 	uint64_t before = au_head(), last = 0;
@@ -143,7 +146,8 @@ void t_writing_needs_the_right(void)
 
 	ask_child(writes_without_the_right, NULL, &last, sizeof(last));
 	run(agent_writes_without_the_right, NULL);
-	/* Of four attempts only the one made with the right left a record. */
+	run(ordinary_user_cannot_emit, NULL);
+	/* Of five attempts only the one made with the right left a record. */
 	au_load(&view);
 	EXPECT(last > before);
 	EXPECT_EQ(au_count(&view, before, WAY_AUDIT_USER, ANY_ID), 1);

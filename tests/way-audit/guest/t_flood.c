@@ -140,16 +140,15 @@ void t_flood_is_bounded_and_counted(void)
 	idler_stop(other);
 }
 
-/* A principal of its own, so that the tests' own account is left alone. */
-#define WRITER_USER 7777
-
 static void writer_floods(void *arg)
 {
 	struct flood flood = { 0 };
 	double start;
 	int i;
 
-	EXPECT_OK(setresuid(WRITER_USER, WRITER_USER, WRITER_USER));
+	/* This writer has a fresh principal and Linux audit capability; the
+	 * ordinary non-root writer is refused at the device boundary. */
+	EXPECT_OK(way_mint_agent(WAY_RIGHT_AUDIT_WRITE));
 	EXPECT_OK(way_get(&flood.principal));
 	start = now();
 	for (i = 0; i < 5 * BURST; i++) {
@@ -190,7 +189,7 @@ void t_a_writer_over_its_limit_is_told(void)
 		const struct way_audit_gap *gap = (const void *)e->rec.payload;
 
 		if (wa_seq(e) <= before ||
-		    le32toh(e->rec.subject.acts_for) != WRITER_USER)
+		    le64toh(e->rec.subject.id) != flood.principal.id)
 			continue;
 		if (wa_kind(e) == WAY_AUDIT_USER) {
 			recorded++;

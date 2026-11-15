@@ -216,18 +216,23 @@ static void binding(void)
 static void identity_rights(void)
 {
     OK(way_mint_agent(WAY_RIGHTS_ALL));
-    uint32_t id = approve();
-    CHECK(info(id).requester.principal != 0);
-    struct way_consent_redeem r = redemption(id);
+    uint32_t id = issue(60000);
+    struct way_consent_info own = { .ticket = id };
+    struct way_consent_redeem r = { .requester_pidfd = -1 };
+    struct way_consent_list list;
+    /* An agent can request consent but cannot present its own card. */
+    ERR(ioctl(fd, WAY_CONSENT_IOC_READ, &own), EACCES);
+    ERR(show(id), EACCES);
+    ERR(answer(id, WAY_CONSENT_DENY), EACCES);
+    OK(ioctl(fd, WAY_CONSENT_IOC_LIST, &list));
+    CHECK(list.count == 0);
     pid_t child = fork();
     OK(child);
     if (!child) {
         struct way_consent_poll p = { .ticket = id };
         ERR(ioctl(fd, WAY_CONSENT_IOC_POLL, &p), EACCES);
         ERR(withdraw(id), EACCES);
-        ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EACCES);
         OK(way_drop(WAY_RIGHTS_ALL & ~WAY_RIGHT_CONSENT_PRESENT));
-        struct way_consent_list list;
         struct way_consent_info i = { .ticket = id };
         ERR(ioctl(fd, WAY_CONSENT_IOC_LIST, &list), EPERM);
         ERR(ioctl(fd, WAY_CONSENT_IOC_READ, &i), EPERM);
@@ -241,8 +246,8 @@ static void identity_rights(void)
         _exit(0);
     }
     reap(child);
-    CHECK(outcome(id).state == WAY_CONSENT_APPROVED);
-    OK(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r));
+    CHECK(outcome(id).state == WAY_CONSENT_ISSUED);
+    OK(withdraw(id));
 }
 static void limits(void)
 {

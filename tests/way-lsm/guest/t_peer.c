@@ -28,17 +28,24 @@ static int open_way(void)
 
 static void ask_as_unprivileged_agent(void *arg)
 {
-	struct way_principal p = { 0 };
-	int way_fd, pidfd;
+	struct way_principal p = { 0 }, self;
+	int way_fd, pidfd, self_fd;
 
-	/* No right and no privilege is needed to ask. */
+	/* A copied descriptor grants no authority over a foreign uid. */
 	EXPECT_OK(way_drop(0));
 	EXPECT_OK(setresuid(1000, 1000, 1000));
 	way_fd = open_way();
 	pidfd = sys_pidfd_open(*(pid_t *)arg);
 	EXPECT(pidfd >= 0);
-	EXPECT_OK(way_peer(way_fd, pidfd, &p));
-	EXPECT(p.id == 0 && p.rights == WAY_RIGHTS_ALL);
+	EXPECT_ERRNO(way_peer(way_fd, pidfd, &p), EACCES);
+	self_fd = sys_pidfd_open(getpid());
+	EXPECT(self_fd >= 0);
+	EXPECT_OK(way_get(&self));
+	EXPECT_OK(way_peer(way_fd, self_fd, &p));
+	EXPECT(same_principal(&p, &self) && p.rights == 0);
+	close(self_fd);
+	close(pidfd);
+	close(way_fd);
 }
 
 void t_peer_query_returns_the_peers_principal(void)

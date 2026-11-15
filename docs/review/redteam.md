@@ -42,6 +42,17 @@ the original baseline; the updated batteries require the corrected behavior.
 RT-4 (module unloading), RT-clock and the debug-toolchain limitations remain as
 documented. They are outside this unit's numbered fixes.
 
+On the `way-rtfix` test kernel (the LSM, consent, store, SAK and hook fragments),
+`sh tests/way-redteam/run.sh normal` and
+`sh tests/way-redteam/run-rt.sh normal` both returned `run-vm: PASS`.
+The combined run reported `WAY-RT done all failed=0`, no `WAY-RT-OPEN`, no
+`WAY-REDTEAM FINDING`, and no `WAY-REDTEAM FAILED`. In the first battery's
+1.5-second flood, 115 mints succeeded, 131 records were added, and the audit
+drop count rose; a second uid then minted successfully. The root-capability
+perf and other trace paths were refused, and foreign ticket presentation was
+refused at READ. A clocksource watchdog timeout again appeared in the combined
+guest log and recovered without a splat or failed test.
+
 ## Findings
 
 Severity: **S1** breaks a stated guarantee, or crashes/wedges the kernel or

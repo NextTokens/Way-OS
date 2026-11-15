@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Outside judge for release key boot, dbx revocation and key rotation."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
+KEYS = SCRATCH / 'release'
+sys.path.insert(0, str(ROOT / 'image/secureboot'))
+from disk import copy_in, copy_out  # noqa: E402
+
+spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-secureboot/walk.py')
+secure_walk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(secure_walk)
+
+
+def command(*args, **kwargs):
+    subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def main():
+    run = SCRATCH / ('release-run-' + secrets.token_hex(4))
+    run.mkdir(mode=0o700)
+    medium = Path(os.environ['WL_SECUREBOOT_OUT']) / 'way-release.qcow2'
+    installed = run / 'installed.qcow2'
+    raw = run / 'installed.raw'
+    old_disk = run / 'old.qcow2'
+    next_disk = run / 'next.qcow2'
+    vars_file = SCRATCH / 'firmware/enrolled.fd'
+    original_vars = run / 'original-vars.fd'
+    shutil.copyfile(vars_file, original_vars)
+    try:
+        secure_walk.walk.install(medium, installed)
+        password = 'release' + secrets.token_hex(9)
+        boot = secure_walk.Boot(installed, run / 'first')
+        try:
+            boot.setup(password, 'yes', 'yes')
+            boot.login(password)
+            assert '7.3.4-way' in boot.command('uname -r')
+            assert 'SecureBoot' in boot.command('dmesg | grep -i secure | head', expected=None) or 'Secure boot enabled' in boot.text()
+            boot.poweroff()
+        finally:
+            boot.close()
+        print('release kernel subkey: authenticated Secure Boot guest PASS', flush=True)
+        command('qemu-img', 'convert', '-O', 'raw', installed, raw)
+        old_uki = run / 'old.efi'
+        copy_out(raw, '/EFI/Linux/way.efi', old_uki)
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, old_disk)
+        next_unsigned = run / 'next.unsigned.efi'
+        next_signed = run / 'next.signed.efi'
+        shutil.copyfile(old_uki, next_unsigned)
+        command('sbattach', '--remove', next_unsigned)
+        command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
+                'kernel', next_unsigned, next_signed, '--name', 'kernel-next')
+        copy_in(raw, next_signed, '/EFI/Linux/way.efi')
+        command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
+        revoked = run / 'revoked.fd'
+        command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
+                vars_file, revoked, run / 'next.sbat',
+                SCRATCH / 'tools/usr/bin/virt-fw-vars', '--generation', '2')
+        shutil.copyfile(revoked, vars_file)
+        boot = secure_walk.Boot(old_disk, run / 'revoked-old')
+        try:
+            boot.wait(r'(?i)(bad shim(?: lock)? signature|security violation|verification failed|prohibited by secure boot policy)', timeout=90)
+            assert not re.search(r'Linux version|Choose a password|way-instance login:', boot.text())
+        finally:
+            boot.close()
+        print('revoked kernel subkey: old UKI explicitly refused PASS', flush=True)
+        boot = secure_walk.Boot(next_disk, run / 'rotated')
+        try:
+            boot.login(password)
+            assert '7.3.4-way' in boot.command('uname -r')
+            boot.poweroff()
+        finally:
+            boot.close()
+        print('new kernel subkey: re-signed UKI booted PASS', flush=True)
+        (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'old_key_boot': True,
+            'revoked_key_refused': True, 'new_key_boot': True}, indent=2) + '\n')
+    finally:
+        shutil.copyfile(original_vars, vars_file)
+        for disk in (installed, raw, old_disk, next_disk):
+            disk.unlink(missing_ok=True)
+    print('way-release outside judge: PASS', run, flush=True)
+
+
+if __name__ == '__main__':
+    main()

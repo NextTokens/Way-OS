@@ -293,6 +293,7 @@ try:
     # answer socket. One request must survive both startup orderings.
     client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '2000', 'late route'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    processes.append(client)
     time.sleep(.25)
     broker = start('wayllm-broker', ['--config', str(CONFIG)])
     ask = start('way-askd')
@@ -303,6 +304,7 @@ try:
     ask = start('way-askd')
     client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '2000', 'late broker'],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    processes.append(client)
     time.sleep(.25)
     broker = start('wayllm-broker', ['--config', str(CONFIG)])
     output, _ = client.communicate(timeout=4)

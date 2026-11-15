@@ -3,7 +3,7 @@
 # Ordinary-user host tests. All fixtures, credentials, sockets and logs are private.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-work="$root/local/tmp/way-ask/run-$$"
+work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/run-$$"
 mkdir -p "$work"
 chmod 700 "$work"
 export TMPDIR="$work"

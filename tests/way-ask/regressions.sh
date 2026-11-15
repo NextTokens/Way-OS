@@ -5,7 +5,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export WAY_ASK_ROOT="$root"
-work="$root/local/tmp/way-ask/regressions-$$"
+work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/regressions-$$"
 mkdir -p "$work"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -29,7 +29,15 @@ for unit in ('way-lsm', 'way-audit', 'way-consent'):
         text = text.replace('"way-consent-$MODE"', '"way-ask-consent-$MODE"')
         (out/name).write_text(text)
 PY
+check_space() {
+    df -h "$root"
+    used=$(df -P "$root" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+    [ "$used" -le 85 ] || { echo 'regressions: disk above 85%; stopping' >&2; exit 1; }
+}
+check_space
 sh "$work/way-lsm/run.sh" normal
+check_space
 sh "$work/way-audit/run.sh" notpm
+check_space
 sh "$work/way-consent/run.sh" normal
 echo "PASS existing suites on way-ask (isolated drivers: $work)"

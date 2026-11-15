@@ -53,6 +53,12 @@ perf and other trace paths were refused, and foreign ticket presentation was
 refused at READ. A clocksource watchdog timeout again appeared in the combined
 guest log and recovered without a splat or failed test.
 
+The fixed branch also passed the LSM, audit, consent, decide, engine, store,
+W1, hook and SAK suites. A clean instance kernel built from that branch passed
+the image walk, including enabled and disabled AI boots, and the two-user walk.
+The SAK suite used a separate instance test kernel with `INPUT_UINPUT=y`; the
+shipped image kernel excluded that test-only driver.
+
 ## Findings
 
 Severity: **S1** breaks a stated guarantee, or crashes/wedges the kernel or
@@ -342,6 +348,11 @@ run.
 
 ## Reproduction
 
+The commands below reproduce the original review on kernel `main` at
+`74626cdfd`. To validate the fixes, use `WL_KERNEL_SRC=$PWD/.worktrees/way-rtfix`
+and the fixed-branch test binaries, then require zero open findings from the
+combined battery.
+
 ```sh
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$PWD/local/tmp/way-redteam-rt WL_KERNEL_SRC=$PWD/linux
@@ -353,7 +364,7 @@ WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config \
   $PWD/kernel/configs/way-sak.config $PWD/tests/way-redteam/kernel.config" \
 WL_JOBS=8 sh tools/build-kernel.sh dev
 
-# both batteries in one guest (open findings are the product, the run passes)
+# both batteries in one guest
 sh tests/way-redteam/run-rt.sh normal
 # the first battery alone, and the existing suites on this kernel
 sh tests/way-redteam/run.sh normal

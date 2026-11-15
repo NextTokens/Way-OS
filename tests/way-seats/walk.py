@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
 walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walk)
-from phrase_image import assert_phrase
+from phrase_image import assert_phrase, text_score
 
 
 def wait_screen(boot, name, color, seconds=20):
@@ -31,7 +31,7 @@ def wait_screen(boot, name, color, seconds=20):
 
 
 def wait_greeter_users(boot, name):
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
         background = image.getpixel((300, 500))
@@ -50,6 +50,22 @@ def wait_menu(boot, name, point):
             return
         time.sleep(.2)
     raise AssertionError(f'{name} did not open')
+
+
+def wait_password_prompt(boot, name, label):
+    if label == 'Password':
+        # GDM's generic placeholder has different glyph metrics from the
+        # password-change prompts; its orange entry border is the stable cue.
+        ready = lambda im: im.getpixel((503, 489))[0] > 150 and \
+                           45 < im.getpixel((640, 489))[0] < 80
+    else:
+        ready = lambda im: text_score(im, label, (510, 475, 720, 502), 15, 150) > .8
+    boot.wait_screen(name, ready)
+
+
+def wait_armed(boot, name):
+    boot.wait_screen(name, lambda im: (lambda r, g, b: g > r + 20 and g > b + 15)
+                     (*im.getpixel((670, 535))), timeout=8)
 
 
 def main():
@@ -95,17 +111,17 @@ def main():
                          boot.command('getent passwd way-system-agent'), re.M)
         wait_greeter_users(boot, '01-two-user-greeter')
         boot.qmp.click(630, 300)
-        time.sleep(1)
-        boot.type(password_a)
+        wait_password_prompt(boot, '01-user-a-password', 'Password')
+        boot.type_gdm_password(password_a, 'user-a-password')
         boot.qmp.keys('ret')
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if re.search(r'^\d+$', boot.command('pgrep -u wayuser -x gnome-shell', expected=None), re.M):
                 break
             time.sleep(1)
         else:
             raise AssertionError('first graphical account did not log in')
-        time.sleep(3)
+        boot.wait_desktop('02-user-a-desktop')
         boot.set_phrase(password_a, boot.phrase)
         boot.shot('02-user-a-desktop')
         uid_a = re.search(r'^\d+$', boot.command('id -u wayuser'), re.M)[0]
@@ -117,32 +133,28 @@ def main():
         boot.qmp.click(1235, 75)
         wait_menu(boot, '04-power-menu', (1040, 350))
         boot.qmp.click(970, 355)
-        time.sleep(2)
         wait_greeter_users(boot, '05-switch-greeter')
         boot.qmp.click(630, 395)
-        time.sleep(1)
-        boot.type(password_b)
+        wait_password_prompt(boot, '05-user-b-password', 'Password')
+        boot.type_gdm_password(password_b, 'user-b-password')
         boot.qmp.keys('ret')
-        time.sleep(2)
-        boot.shot('06-password-change')
-        boot.type(password_b)
+        wait_password_prompt(boot, '06-password-change', 'Current password')
+        boot.type_gdm_password(password_b, 'user-b-current')
         boot.qmp.keys('ret')
-        time.sleep(5)
-        boot.shot('06-new-password')
-        boot.type(password_b_new)
+        wait_password_prompt(boot, '06-new-password', 'New password')
+        boot.type_gdm_password(password_b_new, 'user-b-new')
         boot.qmp.keys('ret')
-        time.sleep(5)
-        boot.shot('06-repeat-password')
-        boot.type(password_b_new)
+        wait_password_prompt(boot, '06-repeat-password', 'Retype new password')
+        boot.type_gdm_password(password_b_new, 'user-b-repeat')
         boot.qmp.keys('ret')
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if re.search(r'^\d+$', boot.command('pgrep -u wayuser2 -x gnome-shell', expected=None), re.M):
                 break
             time.sleep(1)
         else:
             raise AssertionError('second graphical account did not log in')
-        time.sleep(3)
+        boot.wait_desktop('06-user-b-desktop')
         boot.set_phrase(password_b_new, phrase_b)
         boot.shot('06-user-b-desktop')
         assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
@@ -165,20 +177,19 @@ def main():
         assert 'invalid agent uid' in denied_uid and 'agent_rc=2' in denied_uid
         assert 'session uid=' + uid_b in boot.command('journalctl -b -u way-image-session --no-pager')
         boot.qmp.keys('meta_l', 'slash')
-        time.sleep(.4)
+        boot.wait_screen('07-user-b-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
+                         and im.getpixel((640, 600))[0] < 50)
         boot.type('hello from second user\n')
-        time.sleep(1)
-        shot = boot.shot('07-user-b-ask')
-        im = walk.desktop.Image.open(shot).convert('RGB')
-        green = sum(g > r + 25 and b > r + 15 for r, g, b in
-                    (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765)))
-        assert green > 50, 'second user Ask Bar lacks labelled answer'
+        boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
+            for r, g, b in (im.getpixel((x, y)) for x in range(115, 210)
+                            for y in range(530, 765))) > 50)
         boot.qmp.keys('esc')
+        boot.wait_desktop('07-user-b-ask-closed')
         plane_before = boot.command('journalctl -b -u way-w1-plane --no-pager')
         refusals_before = plane_before.count('consent raise refused: rc=-6')
         boot.command('systemctl --no-ask-password start --no-block way-image-restart.service')
-        time.sleep(2)
-        assert 'reply status=-13' in boot.command('journalctl -b -u way-image-restart --no-pager')
+        boot.wait_journal('way-image-restart', lambda data: 'reply status=-13' in data,
+                          'inactive account restart refusal')
         boot.command('systemctl is-active --quiet way-image-session.service')
         assert f'session uid={uid_b}' in boot.command('journalctl -b -u way-image-session --no-pager')
         plane_after = boot.command('journalctl -b -u way-w1-plane --no-pager')
@@ -203,7 +214,7 @@ def main():
             raise AssertionError('attention screen did not restore second user')
         initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
         boot.qmp.keys('ctrl', 'alt', 't')
-        time.sleep(1)
+        boot.wait_terminal('wayuser2', '11-user-b-terminal')
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '11-user-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
@@ -211,12 +222,15 @@ def main():
         image = wait_screen(boot, '12-attention-keeps-b-card', (21, 38, 56))
         assert_phrase(image, phrase_b, card=True)
         boot.type('restart')
-        time.sleep(1)
+        wait_armed(boot, '12-user-b-armed')
         boot.qmp.move(100, 100)
         boot.qmp.click(850, 550)
-        time.sleep(2)
-        assert boot.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
-        own_unit = boot.command('journalctl -b -u way-seats-restart@wayuser2 --no-pager')
+        boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
+                          lambda data: data != initial, 'second account harmless start')
+        own_unit = boot.wait_journal('way-seats-restart@wayuser2',
+            lambda data: 'outcome status=0' in data and
+                         'Finished way-seats-restart@wayuser2.service' in data,
+            'second account approved restart')
         assert 'Starting way-seats-restart@wayuser2.service' in own_unit
         assert 'outcome status=0' in own_unit and 'Finished way-seats-restart@wayuser2.service' in own_unit
         # A positive control: B's own unit really started under the same policy
@@ -234,11 +248,11 @@ echo probe-complete
 '''
         encoded = base64.b64encode(probe.encode()).decode()
         boot.command(f'printf %s {encoded} | base64 -d >/tmp/way-seats-b-probe.sh; chmod 755 /tmp/way-seats-b-probe.sh')
-        boot.qmp.keys('ctrl', 'alt', 't')
-        time.sleep(1)
+        boot.wait_terminal('wayuser2', '12-user-b-probe-terminal')
         boot.type('sh /tmp/way-seats-b-probe.sh\n')
-        time.sleep(.5)
-        probe_process = boot.command('pgrep -a -u wayuser2 -f way-seats-b-probe.sh')
+        probe_process = boot.wait_command('pgrep -a -u wayuser2 -f way-seats-b-probe.sh',
+                                          lambda data: 'sh /tmp/way-seats-b-probe.sh' in data,
+                                          'second account probe process')
         assert 'sh /tmp/way-seats-b-probe.sh' in probe_process, probe_process
         probe_cgroup = boot.command('cat /proc/$(pgrep -u wayuser2 -f way-seats-b-probe.sh | head -n 1)/cgroup')
         assert f'user-{uid_b}.slice' in probe_cgroup, probe_cgroup
@@ -249,15 +263,14 @@ echo probe-complete
         assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_b}/agent\b[^\n]* uid={uid_b}\b', audit, re.M)
         assert re.search(rf'^\d+ [^\n]* asker_uid={uid_b}\b', audit, re.M)
         boot.qmp.click(1240, 15)
-        time.sleep(.3)
+        wait_menu(boot, '13-system-menu', (1235, 75))
         boot.qmp.click(1235, 75)
-        time.sleep(.3)
+        wait_menu(boot, '13-power-menu', (1040, 350))
         boot.qmp.click(970, 355)
-        time.sleep(2)
         wait_greeter_users(boot, '13-return-greeter')
         boot.qmp.click(630, 300)
-        time.sleep(1)
-        boot.type(password_a)
+        wait_password_prompt(boot, '13-user-a-password', 'Password')
+        boot.type_gdm_password(password_a, 'user-a-return')
         boot.qmp.keys('ret')
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
@@ -268,7 +281,7 @@ echo probe-complete
             time.sleep(.5)
         else:
             raise AssertionError('first desktop did not resume through greeter')
-        boot.shot('14-user-a-restored')
+        boot.wait_desktop('14-user-a-restored')
         boot.qmp.keys('ctrl', 'alt', 'f10')
         image = wait_screen(boot, '15-user-a-attention', (21, 38, 56))
         assert_phrase(image, boot.phrase, card=False)
@@ -282,14 +295,14 @@ echo probe-complete
         # A owns this card. B's still-running graphical-session process tries
         # the socket while the kiosk is active and A's serial slice is frozen.
         boot.qmp.keys('ctrl', 'alt', 't')
-        time.sleep(1)
+        boot.wait_terminal('wayuser', '16-user-a-terminal')
         boot.type('way-restart-demo\n')
         image = wait_screen(boot, '16-user-a-card', (21, 38, 56))
         assert_phrase(image, boot.phrase, card=True)
-        time.sleep(1)
+        wait_armed(boot, '16-user-a-armed')
         boot.qmp.keys('ret')
-        time.sleep(2)
-        denied = boot.command('cat /tmp/way-seats-b-probe.log')
+        denied = boot.wait_command('cat /tmp/way-seats-b-probe.log',
+            lambda data: 'probe-complete' in data, 'cross-account probe result')
         assert re.search(rf'(?m)^{uid_b}$', denied) and f'user-{uid_b}.slice' in denied, denied
         assert 'card-active' in denied and 'PermissionError: [Errno 13]' in denied \
             and 'probe-complete' in denied, denied

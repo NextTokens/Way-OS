@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +21,7 @@ spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/wa
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
-from phrase_image import assert_text
+from phrase_image import assert_text, text_score
 
 
 def fresh_phrase():
@@ -30,6 +31,8 @@ class Boot:
     def __init__(self, disk, run):
         self.run = run
         run.mkdir()
+        if len(os.fsencode(run / 'qmp.sock')) >= 108:
+            raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')
         self.log = run / 'serial.log'
         self.output = (run / 'boot.log').open('wb')
         env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',
@@ -124,24 +127,132 @@ class Boot:
             file.write(f'$ {command}\n{data}\n')
         return data
 
-    def type(self, value):
+    def type(self, value, hold=30):
         keys = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', '=': 'equal',
                 '\n': 'ret', ';': 'semicolon', ',': 'comma'}
         shifted = {'_': 'minus', '>': 'dot', ':': 'semicolon', '"': 'apostrophe'}
         for char in value:
             if char in shifted:
-                self.qmp.keys('shift', shifted[char], hold=12)
+                self.qmp.keys('shift', shifted[char], hold=hold)
             elif char.isupper():
-                self.qmp.keys('shift', char.lower(), hold=12)
+                self.qmp.keys('shift', char.lower(), hold=hold)
             else:
-                self.qmp.keys(keys.get(char, char), hold=12)
+                self.qmp.keys(keys.get(char, char), hold=hold)
+
+    def masked_count(self, name, y, start=145, end=700, bright=False):
+        path = self.run / 'screenshots' / f'{name}-input.png'
+        path.parent.mkdir(exist_ok=True)
+        self.qmp.call('screendump', filename=str(path), format='png')
+        image = desktop.Image.open(path).convert('RGB')
+        count = 0
+        width = 0
+        for x in range(start, end):
+            pixel = image.getpixel((x, y))
+            if min(pixel) > 180 if bright else max(pixel) < 80:
+                width += 1
+            else:
+                count += width >= 4
+                width = 0
+        return count + (width >= 4), path
+
+    def type_masked(self, value, y, name, start=145, end=700):
+        count, _ = self.masked_count(name, y, start, end)
+        if count:
+            raise AssertionError(f'{name} was not empty before typing: {count} bullets')
+        for index, char in enumerate(value):
+            for attempt in range(2):
+                self.type(char)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    count, shot = self.masked_count(name, y, start, end)
+                    if count == index + 1:
+                        break
+                    if count > index + 1:
+                        raise AssertionError(f'{name} received extra input at position {index}')
+                    time.sleep(.05)
+                else:
+                    if attempt:
+                        raise AssertionError(f'{name} missed input at position {index}; see {shot}')
+                    evidence = shot.with_name(f'{name}-missed-{index}.png')
+                    shutil.copyfile(shot, evidence)
+                    with (self.run / 'commands.log').open('a') as file:
+                        file.write(f'GUI input not received: {name} position={index}; '
+                                   f'repeat one key after screenshot {evidence.name}\n')
+                    continue
+                break
+
+    def type_gdm_password(self, value, name):
+        # GDM scrolls the masked entry after 17 bullets, so its pixels cannot
+        # acknowledge later characters individually. Hold each virtual key
+        # long enough for the greeter and require the visible entry to fill.
+        self.type(value, hold=70)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            count, shot = self.masked_count(name, 489, 513, 745, bright=True)
+            if count >= min(len(value), 17):
+                return
+            time.sleep(.1)
+        raise AssertionError(f'{name} lacks visible password input; see {shot}')
 
     def shot(self, name):
         return self.qmp.shot(self.run, name)
 
+    def wait_screen(self, name, ready, timeout=20):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            image = desktop.Image.open(self.shot(name)).convert('RGB')
+            if ready(image):
+                return image
+            if self.process.poll() is not None:
+                break
+            time.sleep(.2)
+        raise AssertionError(f'{name} did not reach its expected screen; see {self.run}')
+
+    @staticmethod
+    def desktop_visible(image):
+        # The GNOME dock's Files icon proves the user VT has returned. A black
+        # transition frame also differs from the trusted screen's blue pixel.
+        r, g, b = image.getpixel((33, 65))
+        return b > 90 and b > r + 25 and image.getpixel((640, 600))[0] > 60 \
+            and image.getpixel((20, 20)) != (21, 38, 56)
+
+    def wait_desktop(self, name='desktop-ready', timeout=20):
+        return self.wait_screen(name, self.desktop_visible, timeout)
+
+    def wait_terminal(self, user='wayuser', name='terminal-ready', timeout=12):
+        title = f'{user}@way-instance: ~'
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            image = desktop.Image.open(self.shot(name)).convert('RGB')
+            if text_score(image, title, (530, 188, 820, 211), 16, 160) > .9:
+                return image
+            # A GNOME Terminal Preferences window is a different application
+            # state and cannot receive the shell command.
+            r, g, b = image.getpixel((270, 218))
+            if b > r + 30 and b > g + 20 \
+                    and image.getpixel((640, 400))[0] < 60:
+                raise AssertionError(f'{name} opened Terminal Preferences instead of a shell; '
+                                     f'see {self.run}')
+            time.sleep(.2)
+        raise AssertionError(f'{name} did not show a shell title; see {self.run}')
+
+    def wait_command(self, command, ready, description, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = max(1, min(5, deadline - time.monotonic()))
+            result = self.command(command, expected=None, timeout=remaining)
+            if ready(result):
+                return result
+            time.sleep(.2)
+        raise AssertionError(f'timed out waiting for {description}; see {self.run / "commands.log"}')
+
+    def wait_journal(self, unit, ready, description, timeout=10):
+        return self.wait_command(f'journalctl -b -u {shlex.quote(unit)} --no-pager',
+                                 ready, description, timeout)
+
     def graphical_login(self, password):
         # The first-boot account can appear in GDM after its greeter starts.
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 40
         while time.monotonic() < deadline:
             shot = self.shot('01-login')
             if desktop.Image.open(shot).convert('RGB').getpixel((640, 350))[0] > 45:
@@ -150,17 +261,17 @@ class Boot:
         else:
             raise AssertionError('first-boot user did not appear in greeter')
         self.qmp.keys('ret')
-        time.sleep(2)
-        self.type(password)
+        self.wait_screen('01-password-entry', lambda im: im.getpixel((640, 489))[0] > 45)
+        self.type_gdm_password(password, 'gdm-password')
         self.qmp.keys('ret')
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             text = self.command('pgrep -u wayuser -x gnome-shell', expected=None)
             if re.search(r'^\d+$', text, re.M):
-                time.sleep(4)
-                self.shot('02-desktop')
+                self.wait_desktop('02-desktop')
                 uid = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
-                assert f'session uid={uid}' in self.command('journalctl -b -u way-image-session --no-pager')
+                self.wait_journal('way-image-session', lambda data: f'session uid={uid}' in data,
+                                  'nominated graphical session')
                 print('graphical password login and nominated presenter: PASS', flush=True)
                 return
             time.sleep(1)
@@ -179,29 +290,19 @@ class Boot:
         else:
             raise AssertionError('trusted no-phrase screen did not appear')
         self.qmp.click(640, 725)
-        time.sleep(.3)
-        self.shot('00-phrase-form')
-        self.type(password)
-        time.sleep(.5)
-        self.qmp.keys('tab')
-        self.type(phrase)
-        time.sleep(.5)
-        self.qmp.keys('tab')
-        self.type(phrase)
-        time.sleep(1)
-        self.qmp.keys('tab')
-        self.qmp.keys('ret')
-        time.sleep(1)
+        self.wait_screen('00-phrase-form', lambda im: min(im.getpixel((200, 318))) > 220)
+        for label, y, value in (('password', 318, password),
+                                ('phrase', 366, phrase), ('repeat', 414, phrase)):
+            self.qmp.click(400, y)
+            self.wait_screen(f'00-{label}-focus', lambda im: im.getpixel((138, y - 16))[2] >
+                             im.getpixel((138, y - 16))[0] + 30)
+            self.type_masked(value, y, f'00-{label}')
+        self.qmp.click(640, 465)
         self.shot('00-phrase-result')
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if desktop.Image.open(self.shot('00-phrase-return')).convert('RGB').getpixel((20, 20)) != (21, 38, 56):
-                break
-            time.sleep(.2)
-        else:
-            raise AssertionError('phrase screen did not restore desktop')
+        self.wait_desktop('00-phrase-return')
         self.command('test ! -x /run/way-prompt -a ! -r /etc/way-prompt/indicators/$(id -u)')
-        self.command('journalctl -b -u way-sak.service --no-pager')
+        self.wait_journal('way-sak.service', lambda data: 'way-sak' in data,
+                          'secure attention journal')
         self.qmp.keys('ctrl', 'alt', 'f10')
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
@@ -213,7 +314,7 @@ class Boot:
             time.sleep(.2)
         else:
             raise AssertionError('trusted phrase check did not appear')
-        time.sleep(6)
+        self.wait_desktop('00-phrase-check-return', timeout=20)
 
     def poweroff(self):
         self.send('systemctl poweroff')
@@ -226,12 +327,14 @@ class Boot:
         # terminate another session. The remaining input is virtual hardware.
         self.send('exit')
         self.wait('login:')
+        self.wait_desktop('08-desktop-before-poweroff')
         self.qmp.keys('ctrl', 'alt', 't')
-        time.sleep(1)
+        self.wait_terminal(name='08-power-terminal')
         self.type('gnome-session-quit --power-off\n')
-        time.sleep(1)
-        shot = self.shot('08-power-dialog')
-        im = desktop.Image.open(shot).convert('RGB')
+        def power_dialog(im):
+            return min(im.getpixel((450, 315))) > 220 and \
+                   min(im.getpixel((830, 485))) > 220
+        im = self.wait_screen('08-power-dialog', power_dialog)
         bottom = max(y for y in range(300, 650) if min(im.getpixel((640, y))) > 220)
         self.qmp.click(730, bottom - 44)
         try:
@@ -299,25 +402,27 @@ def on_walk(boot, password):
     boot.set_phrase(password, boot.phrase)
     # Desktop terminal commands must affect the session and never the serial TTY.
     before = len(boot.text())
+    boot.wait_desktop('03-before-terminal')
     boot.qmp.keys('ctrl', 'alt', 't')
-    time.sleep(2)
+    boot.wait_terminal(name='03-terminal-ready')
     boot.type('echo way-image-terminal; echo way-image-terminal > /home/wayuser/terminal-witness\n')
-    time.sleep(.5)
+    boot.wait_command('test "$(cat /home/wayuser/terminal-witness)" = way-image-terminal && echo witness-ready',
+                      lambda data: 'witness-ready' in data,
+                      'desktop terminal witness', timeout=10)
     boot.shot('03-terminal')
     assert 'way-image-terminal' not in boot.text()[before:]
-    assert 'way-image-terminal' in boot.command('cat /home/wayuser/terminal-witness')
     boot.type('exit\n')
-    time.sleep(.4)
+    boot.wait_desktop('04-before-ask')
     boot.qmp.keys('meta_l', 'slash')
-    time.sleep(.4)
+    boot.wait_screen('04-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
+                     and im.getpixel((640, 600))[0] < 50)
     boot.type('hello kernel\n')
-    time.sleep(1.5)
-    shot = boot.shot('04-ask')
-    im = desktop.Image.open(shot).convert('RGB')
-    green = sum(g > r + 25 and b > r + 15 for r, g, b in
-                (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765)))
-    assert green > 50, 'labelled mock answer not visible in the Ask Bar'
+    def labelled_answer(im):
+        return sum(g > r + 25 and b > r + 15 for r, g, b in
+                   (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765))) > 50
+    boot.wait_screen('04-ask', labelled_answer)
     boot.qmp.keys('esc')
+    boot.wait_desktop('04-ask-closed')
     initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
     boot.command('systemctl start --no-block way-image-restart.service')
     # A VT switch can leave a black frame while the kiosk compositor starts.
@@ -342,16 +447,19 @@ def on_walk(boot, password):
     else:
         raise AssertionError('consent button never became visibly armed')
     boot.qmp.move(100, 100)
-    time.sleep(.05)
     boot.qmp.click(850, 550)
-    time.sleep(2)
-    boot.shot('07-approved')
-    result = boot.command('journalctl -b -u way-image-restart --no-pager')
+    boot.wait_desktop('07-approved')
+    result = boot.wait_journal('way-image-restart',
+        lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,
+        'approved restart and both repolls')
     assert 'outcome status=0' in result and result.count('repoll status=0') == 2
-    prompt = boot.command('journalctl -b -u way-image-session --no-pager')
+    prompt = boot.wait_journal('way-image-session',
+        lambda data: 'frozen=yes' in data and 'action=APPROVE result=1' in data,
+        'approved presenter result')
     assert 'frozen=yes' in prompt and 'action=APPROVE result=1' in prompt
     assert boot.command('systemctl show way-w1-harmless -p InvocationID --value') != initial
-    starts = boot.command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'")
+    starts = boot.wait_command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'",
+                               lambda data: bool(re.search(r'^2$', data, re.M)), 'second harmless start')
     assert re.search(r'^2$', starts, re.M), starts
     audit = boot.command('way-audit-check')
     assert 'VERIFIED' in audit and 'UNANCHORED' not in audit and 'FAILED' not in audit
@@ -371,8 +479,11 @@ def off_walk(boot, password):
     code = "import socket,struct;s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET);s.connect('/run/way-ask/wayllm-broker.sock');s.send(struct.pack('<HHIQIIII16s48s',3,17,1,0,32,0,0,5,b'mock',b'')+b'hello');r=s.recv(4096);print('direct-broker-status='+str(struct.unpack_from('<i',r,8)[0]));assert struct.unpack_from('<i',r,8)[0]==-11"
     assert 'direct-broker-status=-11' in boot.command('python3 -c ' + shlex.quote(code))
     boot.command('way-restart-demo', expected=1)
-    assert 'reply status=-14' in boot.command('journalctl -b -u way-image-restart --no-pager')
-    assert re.search(r'^1$', boot.command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'"), re.M)
+    boot.wait_journal('way-image-restart', lambda data: 'reply status=-14' in data,
+                      'disabled agent refusal')
+    boot.wait_command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'",
+                      lambda data: bool(re.search(r'^1$', data, re.M)),
+                      'one harmless start with agents disabled')
     print('disabled AI and direct broker refused; disabled agent gate refused: PASS', flush=True)
     boot.poweroff()
 

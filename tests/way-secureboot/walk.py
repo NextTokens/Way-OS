@@ -24,6 +24,8 @@ class Boot(walk.Boot):
         # project boot wrapper and private evidence directory differ.
         self.run = run
         run.mkdir()
+        if len(os.fsencode(run / 'qmp.sock')) >= 108:
+            raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')
         self.log = run / 'serial.log'
         self.output = (run / 'boot.log').open('wb')
         env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',

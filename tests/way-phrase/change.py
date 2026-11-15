@@ -30,41 +30,35 @@ def trusted_screen(boot, name, phrase):
 
 
 def restore(boot, name):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
-        if image.getpixel((20, 20)) != (21, 38, 56) and image.getpixel((640, 400))[0] > 35:
-            time.sleep(1)
-            return
-        time.sleep(.2)
-    raise AssertionError('trusted screen did not restore the desktop')
+    boot.wait_desktop(name)
+
+
+def focus_field(boot, name, x, y):
+    boot.qmp.click(x, y)
+    boot.wait_screen(name, lambda im: im.getpixel((138, y - 16))[2] >
+                     im.getpixel((138, y - 16))[0] + 30)
 
 
 def edit(boot, current, desired, password, name):
     trusted_screen(boot, name + '-before', current)
     boot.qmp.click(640, 725)
-    time.sleep(.3)
-    boot.shot(name + '-form')
+    boot.wait_screen(name + '-form', lambda im: min(im.getpixel((200, 318))) > 220)
     if not password:
         boot.qmp.click(640, 470)
-        time.sleep(.3)
-        boot.shot(name + '-submitted')
+        boot.wait_screen(name + '-submitted', lambda im: text_score(
+            im, 'Check the password and matching 8–40 character phrase.',
+            (100, 560, 1180, 620), 30, 180) > .9)
         boot.qmp.click(640, 525)
         restore(boot, name + '-return')
         return
-    time.sleep(.5)
-    boot.qmp.click(400, 318)
-    boot.type(password)
-    time.sleep(1)
-    boot.qmp.click(400, 365)
-    boot.type(desired)
-    time.sleep(1)
-    boot.qmp.click(400, 413)
-    boot.type(desired)
-    time.sleep(1)
+    focus_field(boot, name + '-password-focus', 400, 318)
+    boot.type_masked(password, 318, name + '-password')
+    focus_field(boot, name + '-phrase-focus', 400, 365)
+    boot.type_masked(desired, 365, name + '-phrase')
+    focus_field(boot, name + '-repeat-focus', 400, 413)
+    boot.type_masked(desired, 413, name + '-repeat')
     boot.shot(name + '-filled')
     boot.qmp.click(640, 465)
-    time.sleep(.5)
     boot.shot(name + '-submitted')
     if password == 'wrongpassword':
         message = 'Password refused. Press Ctrl+Alt+F10 to try again.'
@@ -79,7 +73,8 @@ def edit(boot, current, desired, password, name):
         else:
             raise AssertionError('wrong password refusal was not visible on the trusted screen')
     restore(boot, name + '-return')
-    boot.command('journalctl -b -u way-phrase.service --no-pager')
+    boot.wait_journal('way-phrase.service', lambda data: 'way-phrase' in data,
+                      'phrase service journal')
 
 
 def main():
@@ -106,7 +101,8 @@ def main():
                              boot.command('systemctl show way-w1-harmless -p InvocationID --value'))[0]
         before = invocation()
         boot.command('systemctl start --no-block way-image-restart.service')
-        time.sleep(6)
+        boot.wait_journal('way-image-restart', lambda data: 'outcome status=-11' in data,
+                          'card denied without a phrase', timeout=15)
         assert invocation() == before, 'card without a phrase executed'
         no_phrase_card = boot.command('journalctl -b -u way-image-restart --no-pager')
         assert 'outcome status=-11' in no_phrase_card, 'card without a phrase was not denied'

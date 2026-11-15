@@ -152,6 +152,7 @@ def file_digest(path):
 
 
 def make_writable(root):
+    root.chmod(root.stat().st_mode | stat.S_IRWXU)
     for directory, names, _ in os.walk(root, topdown=True, followlinks=False):
         for name in names:
             path = Path(directory) / name

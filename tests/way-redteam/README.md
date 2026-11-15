@@ -1,7 +1,7 @@
 # way-redteam: the red-team attack suite
 
-The project's red-team pass over the governance core. It does not block
-anything; its findings are fixed in the next batch. The report is
+The project's red-team pass over the governance core. The `way-rtfix` unit
+turns the targeted open findings into regressions. The report is
 `docs/review/redteam.md`.
 
 Two batteries share this directory. They were written in parallel against
@@ -12,8 +12,9 @@ the same brief and both run in the guest; neither deletes the other.
 | first | `build.sh` | `redteam` | `guest/redteam.c`: principals, enforcement, cross-principal consent (single use, burn, wrong requester, answer/withdraw/redeem races, expiry, pidfd games, fork identity, foreign presenter, limits), audit, its own device fuzz, SAK, peer, kmsg |
 | rt | `build-rt.sh` | `rt` | `guest/rt_*.c`: trace-adjacent calls (perf_event_open, pidfd_getfd, /proc/pid/mem, process_vm_writev), module autoload via AF_ALG, delete_module by an agent, TRACEME both ways, user namespaces, pid recycling vs pidfd identity, peer disclosure; consent identity games (exec, mint-after-issue, presenter fd shapes PIDFD_THREAD/PIDFD_SELF_*, concurrent redemption, deadline redemption, EFAULT output, stolen token); audit flood/wrap/gap plus an independent recompute of the visible chain; engine hostile-model sweep (every bit flip of a valid model, every truncation) and run/churn/interrupt edges; decide hostile requests, queue exhaustion, bind checks; store lifecycle and seal-then-junk; the fixed-seed fuzzer over every device from root and uid 65534 |
 
-`run-rt.sh [normal|debug]` packs both batteries into one guest and runs
-them. `run.sh` remains the first battery's runner (it is kept as found).
+`run-rt.sh [normal|debug|engine]` packs both batteries into one guest and runs
+them. `run.sh` remains the first battery's runner. Both accept private scratch
+and guest-name overrides for a unit run.
 The normal kernel is built once with the fragments `run.sh` names (plus the
 unit fragment `kernel/config` here); the debug kernel adds
 `kernel/configs/way-debug.config` (lockdep, DEBUG_ATOMIC_SLEEP, UBSAN and

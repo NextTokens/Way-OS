@@ -66,7 +66,7 @@ struct way_op {             /* 16 bytes */
 | Operation | Effect | Errors |
 |---|---|---|
 | `WAY_OP_DROP` | `rights &= op.rights`. Always allowed. Unknown bits are ignored | |
-| `WAY_OP_MINT_AGENT` | Fresh `id`; `AGENT` set; `acts_for` = caller's real uid; `rights &= op.rights & ~MINT` | `EPERM` without `MINT` or if already an agent; `EBUSY` if the process has more than one thread or shares its memory |
+| `WAY_OP_MINT_AGENT` | Fresh `id`; `AGENT` set; `acts_for` = caller's real uid; `rights &= op.rights & ~MINT` | `EPERM` without `MINT` or if already an agent; `EBUSY` if the process has more than one thread or shares its memory; `EAGAIN` when the minter's audit account is exhausted |
 
 Anything malformed (unknown `op`, non-zero `reserved` or `flags`, wrong `ctx_len`): `EINVAL`.
 
@@ -79,7 +79,7 @@ an agent can never mint.
 
 ## Asking who a peer is: `/dev/way`
 
-A misc device, mode 0666, no right needed. One ioctl:
+A misc device, mode 0666, no right needed to query one's own principal. One ioctl:
 
 ```c
 struct way_peer {           /* 32 bytes */
@@ -95,9 +95,13 @@ struct way_peer {           /* 32 bytes */
 credentials) **at the time of the call**, with `acts_for` in the caller's user namespace.
 A process has one minted principal (minting needs a single thread and later threads inherit);
 only `rights` can differ between its threads, and the leader's are reported.
+Initial-namespace root services may query a peer. Other callers may query only a process
+whose principal id **and** `acts_for` uid match their own; a foreign peer returns `EACCES`.
+The device's global audit ioctls additionally require Linux `CAP_AUDIT_READ` or
+`CAP_AUDIT_WRITE` as appropriate. The dedicated collector receives only the read capability.
 
 Errors: `EBADF` not an open descriptor or not a process descriptor; `ESRCH` the process is
-gone; `EINVAL` `reserved` not 0; `EFAULT`; `ENOTTY` any other request. Nothing is written on
+gone; `EINVAL` `reserved` not 0; `EACCES` foreign principal; `EFAULT`; `ENOTTY` any other request. Nothing is written on
 failure.
 
 ## In-kernel interface (`#include <linux/way.h>`)
@@ -158,6 +162,7 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Making the kernel ask for a module (for example a socket of a family with no code loaded) | `kernel_module_request` |
 | The `bpf(2)` system call, every command | `bpf` |
 | Tracing a task whose principal id differs: `ptrace` attach and everything else decided by `ptrace_may_access()` (`process_vm_readv`, `/proc/<pid>/mem`, `pidfd_getfd`, ...) | `ptrace_access_check`, `ptrace_traceme` |
+| Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
 | Signalling a task whose principal id differs, signal 0 included; also through a file's I/O signal owner (`F_SETOWN`), where the signal is silently not delivered | `task_kill`, `file_set_fowner`, `file_send_sigiotask` |
 
 A task that is not an agent is never refused by this module, also when its target is an agent:

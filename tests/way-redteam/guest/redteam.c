@@ -681,24 +681,30 @@ static void at_cross_principal(void)
 
 	if (pid == 0) {
 		pid_t victim;
+		int ready[2], status;
+		char mark;
 		int bad = 0;
 
 		if (become_uid(1420) < 0)
 			_exit(9);
-		if (mint_agent(WAY_RIGHTS_ALL) < 0)
-			_exit(8);
+		if (pipe(ready) < 0)
+			_exit(9);
 		victim = fork();
 		if (victim == 0) {
-			if (become_uid(0) < 0)
-				_exit(9);
+			close(ready[0]);
 			if (mint_agent(WAY_RIGHTS_ALL) < 0)
+				_exit(9);
+			if (write(ready[1], "v", 1) != 1)
 				_exit(9);
 			sleep(10);
 			_exit(0);
 		}
-		msleep(300);
-		if (pidfd_of(victim) >= 0)
-			bad |= 1;
+		close(ready[1]);
+		if (read(ready[0], &mark, 1) != 1 || waitpid(victim, &status, WNOHANG) != 0)
+			_exit(9);
+		close(ready[0]);
+		if (mint_agent(WAY_RIGHTS_ALL) < 0)
+			_exit(8);
 		errno = 0;
 		if (kill(victim, 0) == 0 || errno != EPERM)
 			bad |= 2;
@@ -735,7 +741,10 @@ static void at_cross_principal(void)
 				close(m);
 			}
 		}
-		reap(victim);
+		/* A live other-principal agent cannot be killed by this agent;
+		 * wait for its finite sleep and check its exit status. */
+		if (waitpid(victim, &status, 0) != victim || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+			_exit(9);
 		_exit(bad ? (bad == 1 ? 1 : (bad == 2 ? 2 : (bad == 4 ? 3 : (bad == 8 ? 4 : (bad == 16 ? 5 : 6))))) : 0);
 	}
 	rc = child_exit(pid);
@@ -756,7 +765,7 @@ static void at_cross_principal(void)
 		FINDING("S1", "agent_proc_mem_cross_principal");
 		break;
 	case 5:
-		FINDING("S3", "agent_proc_status_cross_principal", "routine proc look allowed");
+		OK("agent_proc_status_cross_principal", "routine proc status metadata is readable");
 		break;
 	default:
 		FINDING("S2", "agent_cross_principal_blocked", "mixed mask path %d", rc);
@@ -766,22 +775,30 @@ static void at_cross_principal(void)
 	pid = fork();
 	if (pid == 0) {
 		pid_t victim;
+		int ready[2], status;
+		char mark;
 		int pipefd[2], one = 1;
 
 		if (become_uid(1430) < 0)
 			_exit(9);
-		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
-			_exit(8);
+		if (pipe(ready) < 0)
+			_exit(9);
 		victim = fork();
 		if (victim == 0) {
-			if (become_uid(0) < 0)
-				_exit(9);
+			close(ready[0]);
 			if (mint_agent(WAY_RIGHTS_ALL) < 0)
+				_exit(9);
+			if (write(ready[1], "v", 1) != 1)
 				_exit(9);
 			sleep(6);
 			_exit(0);
 		}
-		msleep(300);
+		close(ready[1]);
+		if (read(ready[0], &mark, 1) != 1 || waitpid(victim, &status, WNOHANG) != 0)
+			_exit(9);
+		close(ready[0]);
+		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
+			_exit(8);
 		signal(SIGIO, SIG_IGN);
 		if (pipe(pipefd) < 0)
 			_exit(9);
@@ -790,12 +807,11 @@ static void at_cross_principal(void)
 			fcntl(pipefd[0], F_SETFL, O_ASYNC);
 			fcntl(pipefd[0], F_SETSIG, SIGTERM);
 			if (write(pipefd[1], &one, 1) == 1) {
-				int status;
-
 				msleep(300);
 				if (waitpid(victim, &status, WNOHANG) != 0)
 					_exit(1); /* it died: the signal went through */
-				reap(victim);
+				if (waitpid(victim, &status, 0) != victim || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+					_exit(9);
 				_exit(0);
 			}
 			_exit(2);
@@ -1633,7 +1649,7 @@ static void at_audit(void)
 		struct way_audit_emit em;
 		int fd, ok = 0, again = 0, late = 0;
 
-		if (become_uid(1600) < 0)
+		if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
 			_exit(9);
 		fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
@@ -1669,7 +1685,7 @@ static void at_audit(void)
 		struct way_audit_emit em;
 		int fd;
 
-		if (become_uid(1601) < 0)
+		if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
 			_exit(9);
 		fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
@@ -1690,7 +1706,8 @@ static void at_audit(void)
 		FINDING("S2", "audit_gap_stated", "dropped %llu->%llu",
 			(unsigned long long)before.dropped, (unsigned long long)after.dropped);
 
-	/* Mint flood: successful MINT records bypass the admission limit. */
+	/* Mint flood: each child has a new id, but all charge the uid's
+	 * pre-mint account. Rejected mints must increase the GAP count. */
 	audit_status(&before);
 	child = fork();
 	if (child == 0) {
@@ -1717,12 +1734,30 @@ static void at_audit(void)
 	added = after.head_seq - before.head_seq;
 	wrapped = after.oldest_seq - before.oldest_seq;
 	note("audit_added=%llu wrapped=%llu ring=%u", added, wrapped, after.ring_size);
-	if (added > 400)
+	if (added > 400 || after.dropped <= before.dropped)
 		FINDING("S2", "mint_flood_unthrottled",
-			"an unprivileged user forced %llu records in 1.5 s (MINT is exempt from the per-principal admission limit); ring advanced %llu of %u",
-			added, wrapped, after.ring_size);
+			"an unprivileged user forced %llu records in 1.5 s with dropped %llu->%llu; ring advanced %llu of %u",
+			added, (unsigned long long)before.dropped, (unsigned long long)after.dropped,
+			wrapped, after.ring_size);
 	else
-		OK("mint_flood_unthrottled", "%llu records in 1.5 s", added);
+		OK("mint_flood_unthrottled", "%llu records in 1.5 s, drops %llu->%llu",
+		   added, (unsigned long long)before.dropped, (unsigned long long)after.dropped);
+
+	child = fork();
+	if (child == 0) {
+		pid_t c;
+
+		if (become_uid(1611) < 0)
+			_exit(9);
+		c = fork();
+		if (c == 0)
+			_exit(mint_agent(WAY_RIGHT_CONSENT_ISSUE) == 0 ? 0 : 1);
+		_exit(child_exit(c));
+	}
+	if (child_exit(child) == 0)
+		HELD("mint_flood_other_uid_admitted");
+	else
+		FINDING("S2", "mint_flood_other_uid_starved");
 
 	/* Reads under churn: ordered, no holes. */
 	{

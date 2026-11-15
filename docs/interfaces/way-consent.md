@@ -36,6 +36,14 @@ also authenticates the requester before it can spend or burn a token:
   must equal the ticket's requester. The descriptor should come from `SO_PEERPIDFD` on the
   authenticated request connection, not from a numeric pid supplied in a message.
 
+For a non-root session, LIST includes only tickets for the caller's `acts_for` uid; READ, SHOW and ANSWER also
+require the presenter to have non-agent session principal id 0 with the requester's
+`acts_for` uid. A trusted root service with principal id 0 may present across users
+to relay its session's prompt.
+For ANSWER the nominated presenter must satisfy the same user binding. A user with an
+inherited PRESENT bit cannot inspect or answer another user's ticket. The image's udev
+permissions and launcher right drops remain additional protection.
+
 ANSWER checks `CONSENT_PRESENT` on the caller. With `presenter_pidfd = -1` the caller is
 the presenter; otherwise the nominated live peer must also hold `CONSENT_PRESENT`. This
 supports a consent plane relaying the nominated prompt's answer. A descriptor does not
@@ -45,7 +53,10 @@ the enclosing audit header stamps the actual ioctl caller.
 
 Peer descriptors are snapshots of liveness and credentials during the call, as with
 `WAY_IOC_PEER`. Non-pidfds return `EBADF`, dead peers `ESRCH`, and thread-specific pidfds
-`EINVAL`. Holding a descriptor never borrows its rights for the caller. The session
+`EINVAL`. The self-constants `PIDFD_SELF_THREAD` and `PIDFD_SELF_THREAD_GROUP` also return
+`EINVAL`; use `-1` for direct presentation. ANSWER checks reserved and answer value before
+it resolves the presenter pidfd, so an invalid answer takes precedence over `EBADF`.
+Holding a descriptor never borrows its rights for the caller. The session
 supervisor must remove PRESENT and REDEEM from untrusted programs; all rights are inherited
 until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
 
@@ -68,10 +79,10 @@ separate from `/dev/way` peer query (0x01) and audit (0x40–0x42).
 | Name | Number / direction | Structure / bytes | Inputs and outputs | Authority |
 |---|---|---|---|---|
 | ISSUE | 0x10 / IOWR | `way_consent_issue` / 272 | request, `u32 ttl_ms`; output `u32 ticket` | ISSUE |
-| LIST | 0x11 / IOR | `way_consent_list` / 72 | output count, reserved, eight `{u32 ticket, state}` entries, oldest first | PRESENT |
-| READ | 0x12 / IOWR | `way_consent_info` / 344 | input ticket, reserved; output state, remaining_ms, requester, hash[32], request | PRESENT |
-| SHOW | 0x13 / IOW | `way_consent_ref` / 8 | `u32 ticket, reserved` | PRESENT |
-| ANSWER | 0x14 / IOW | `way_consent_answer` / 16 | `u32 ticket, answer; s32 presenter_pidfd; u32 reserved`; answer 1 approves, 2 denies | PRESENT on caller and presenter |
+| LIST | 0x11 / IOR | `way_consent_list` / 72 | output count, reserved, eight `{u32 ticket, state}` entries, oldest first | PRESENT and session binding |
+| READ | 0x12 / IOWR | `way_consent_info` / 344 | input ticket, reserved; output state, remaining_ms, requester, hash[32], request | PRESENT and session binding |
+| SHOW | 0x13 / IOW | `way_consent_ref` / 8 | `u32 ticket, reserved` | PRESENT and session binding |
+| ANSWER | 0x14 / IOW | `way_consent_answer` / 16 | `u32 ticket, answer; s32 presenter_pidfd; u32 reserved`; answer 1 approves, 2 denies | PRESENT and session binding on caller and presenter |
 | POLL | 0x15 / IOWR | `way_consent_poll` / 32 | input ticket, reserved; output state, remaining_ms, token[16] | original requester |
 | REDEEM | 0x16 / IOWR | `way_consent_redeem` / 128 | input `s32 requester_pidfd; u32 reserved; token[16], verb[32], hash[32]`; output ticket, risk, requester | REDEEM and matching requester |
 | WITHDRAW | 0x17 / IOW | `way_consent_ref` / 8 | ticket, reserved | original requester |
@@ -207,7 +218,7 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 | Error | Meaning |
 |---|---|
 | EPERM | caller or nominated presenter lacks the required right |
-| EACCES | wrong requester, or ticket not approved |
+| EACCES | wrong requester or presenter user, or ticket not approved |
 | EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
 | EBUSY | one waiting ticket per user, or another card is already shown |
 | ENOSPC | waiting or retained-ticket cap |

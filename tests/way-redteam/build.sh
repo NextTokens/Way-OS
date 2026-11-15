@@ -6,9 +6,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-PAYLOAD="$WL/local/tmp/way-redteam/payload"
-HEADERS="$WL/local/tmp/way-redteam/include"
-TMPDIR="$WL/local/tmp/way-redteam"
+SCRATCH="${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}"
+PAYLOAD="$SCRATCH/payload"
+HEADERS="$SCRATCH/include"
+TMPDIR="$SCRATCH"
 export TMPDIR
 mkdir -p "$PAYLOAD" "$HEADERS/linux"
 for h in way.h lsm.h way_consent.h way_store.h way_engine.h way_decide.h; do

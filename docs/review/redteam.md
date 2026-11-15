@@ -4,7 +4,7 @@ Unit `way-redteam`, 2026-11-15. The attacker is an unprivileged local user or
 a confined agent inside the project's own guests; the target is the
 governance core as `main` carries it (kernel `74626cdfd`). Every attack ran
 inside a QEMU/KVM guest started by the project's scripts; nothing ran on the
-development machine. No product code was changed.
+development machine. No product code was changed in that review.
 
 Two attack batteries share `tests/way-redteam/`, written in parallel against
 the same brief: the first (`guest/redteam.c`, `build.sh`, `run.sh`) and the
@@ -12,13 +12,13 @@ rt battery (`guest/rt_*.c`, `build-rt.sh`, `run-rt.sh`). `run-rt.sh` runs
 both in one guest. Every S1/S2 below has a reproduction that runs in a
 guest.
 
-## Verdict in one paragraph
+## Original verdict and fix status
 
-No S1 stands: nothing an unprivileged user or agent did crashed, wedged or
+At the reviewed `74626cdfd` baseline, no S1 stood: nothing an unprivileged user or agent did crashed, wedged or
 splatted the kernel, forged a consent grant, redeemed twice, or altered the
-audit chain unnoticed. Two S2 findings stand (audit-retention flooding
+audit chain unnoticed. Two S2 findings stood (audit-retention flooding
 through unthrottled MINT records; a capability-holding agent tracing other
-principals through `perf_event_open`'s capability bypass). The rest is S3:
+principals through `perf_event_open`'s capability bypass). The rest was S3:
 the rights-ceiling model means the kernel layer alone does not keep one user
 away from another's card - the shipped image's DAC and right-drops carry
 that guarantee alone - plus documentation nits and one availability note.
@@ -26,13 +26,29 @@ An earlier S1 from the first battery (an I/O signal reaching another
 principal) was refuted by a corrected probe and by reading the delivery
 path: it does not reproduce.
 
+The `tmp/way-rtfix` branch closes RT-1, RT-2 and RT-3. MINT admission is charged to
+the minter's uid account and rejected mints increment the audit drop count. Agent
+perf opens are refused at the LSM hook even with root capabilities; the battery also
+checks proc-memory, process-vm and ptrace with those capabilities. Non-root callers
+can query only their own principal through `/dev/way`; callers without audit capabilities
+cannot read or write the global
+audit chain, and cannot present another user's consent ticket even if they inherited
+PRESENT. The prompt relay remains a trusted non-agent root service. The presenter
+self-constants return `EINVAL`, and ANSWER checks its value before resolving the
+presenter pidfd. The first battery now synchronizes with live victims before making
+cross-principal and I/O-signal judgments. The historical reproductions below describe
+the original baseline; the updated batteries require the corrected behavior.
+
+RT-4 (module unloading), RT-clock and the debug-toolchain limitations remain as
+documented. They are outside this unit's numbered fixes.
+
 ## Findings
 
 Severity: **S1** breaks a stated guarantee, or crashes/wedges the kernel or
 a privileged service from an unprivileged user or agent; **S2** only with
 unusual setup or root; **S3** weaker than stated, or documentation wrong.
 
-### RT-1 (S2, confirmed in guest) — an unprivileged user can flood the audit
+### RT-1 (S2, fixed in way-rtfix) — an unprivileged user could flood the audit
 chain without an admission limit, through agent minting
 
 * **What.** A successful `WAY_OP_MINT_AGENT` writes a `MINT` audit record
@@ -65,7 +81,7 @@ chain without an admission limit, through agent minting
   principal's admission account, or give minting its own per-uid rate
   (legitimate use is one record per agent start).
 
-### RT-3 (S2, confirmed in guest) — a capability-holding agent can trace
+### RT-3 (S2, fixed in way-rtfix) — a capability-holding agent could trace
 other principals through system perf events
 
 * **What.** The Way module refuses `ptrace_may_access`-mediated access
@@ -95,7 +111,7 @@ other principals through system perf events
   tasks), capability or not; or document that CAP_PERFMON must never reach
   an agent, next to the module-unloading note.
 
-### RT-2 (S3, confirmed in guest) — the rights ceiling: on the kernel
+### RT-2 (S3, fixed in way-rtfix) — the rights ceiling: on the kernel
 interface alone, one user's session can read, show and answer another
 user's card
 
@@ -142,7 +158,7 @@ outside the enforcement matrix
   documentation; recorded so the next batch decides, alongside RT-3's
   capability theme.
 
-### RT-CO-3..5 (S3, documentation) — presenter pidfd shapes the interface
+### RT-CO-3..5 (S3, fixed in way-rtfix) — presenter pidfd shapes the interface
 does not name
 
 * `way-consent.md` says "thread-specific pidfds return EINVAL". True for a
@@ -174,7 +190,7 @@ the fuzz load
   debug kernel's lockdep, and no `hung task` or soft-lockup accompanied
   it.
 
-### Refuted: the first battery's S1 `agent_f_setown_sigio`
+### Refuted and harness fixed: the first battery's S1 `agent_f_setown_sigio`
 
 * The first battery reported "I/O signal reached another principal". Its
   victim was a fork of the minted attacker, and a fork of an agent is
@@ -357,7 +373,7 @@ findings (the run still passes; on the debug kernel the strict log check
 fails the run so the warnings are noticed). Only `WAY-RT FAILED` /
 `WAY-REDTEAM FAILED` / a kernel splat fails a normal run.
 
-## Notes for the next batch
+## Notes from the original review
 
 1. Fix RT-1 (charge MINT records) first: it is one line of policy and it
    is the only finding that degrades a guarantee's *evidence* rather than

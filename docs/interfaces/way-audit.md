@@ -126,7 +126,7 @@ int way_audit_record_seq(u32 kind, const struct way_kprincipal *subject, int res
 | Return | Meaning |
 |---|---|
 | 0 | the record is on the chain |
-| `-EAGAIN` | the subject is over its limit (below); the event was counted and the count will be stated in a `GAP` record |
+| `-EAGAIN` | the admission account is over its limit (below); the event was counted and the count will be stated in a `GAP` record |
 | `-EINVAL` | bad `kind`, NULL `subject`, `len` too large, or called from a non-maskable interrupt |
 | `-ENODEV` | the `way` module is not in force on this boot, or the kernel was built without it |
 
@@ -148,11 +148,12 @@ event can also flush one `GAP`, and the worker flushes remaining counts about on
 The number of events that were not recorded is on the chain. The
 refusal itself is never affected: an agent over its limit is refused all the same.
 
-Two exceptions, both decided in `security/way/attr.c`:
+Minting and dropping have different transition behavior:
 
-- a successful `MINT` is not charged to any account (only a task that is not an agent gets
-  there, and each such record names a new principal), and minting fails if its record cannot
-  be written;
+- a successful `MINT` record names the new agent but is charged to the minter's pre-mint
+  principal (id 0 and its real uid for an ordinary caller). Minting fails with `EAGAIN`
+  when that account is exhausted; the rejected attempt is counted in a `GAP`. This keeps
+  fork-and-mint loops within one uid's budget without consuming another uid's account;
 - a `DROP` is charged, but dropping rights never fails for it: over the limit the rights are
   dropped and the event is counted.
 
@@ -243,17 +244,20 @@ Requests on the existing device and not files in the security file system, becau
   file system is not mounted;
 - writing a record needs an answer (its sequence number), and reading needs a position.
 
-The device stays mode 0666; each request checks the caller's rights itself. Magic `0xE8`,
+The device stays mode 0666; each request checks the caller's Way right and
+Linux audit capability for the global chain. Magic `0xE8`,
 numbers `0x40` to `0x4f` are the audit chain's.
 
 | Request | Right | Argument |
 |---|---|---|
-| `WAY_IOC_AUDIT_STATUS` 0x40 | `AUDIT_READ` | out: `struct way_audit_status` |
-| `WAY_IOC_AUDIT_READ` 0x41 | `AUDIT_READ` | in/out: `struct way_audit_read` |
-| `WAY_IOC_AUDIT_EMIT` 0x42 | `AUDIT_WRITE` | in/out: `struct way_audit_emit` |
+| `WAY_IOC_AUDIT_STATUS` 0x40 | `AUDIT_READ` and `CAP_AUDIT_READ` | out: `struct way_audit_status` |
+| `WAY_IOC_AUDIT_READ` 0x41 | `AUDIT_READ` and `CAP_AUDIT_READ` | in/out: `struct way_audit_read` |
+| `WAY_IOC_AUDIT_EMIT` 0x42 | `AUDIT_WRITE` and `CAP_AUDIT_WRITE` | in/out: `struct way_audit_emit` |
 
-Without the right: `EPERM`. Every task holds both rights until an ancestor drops them (see
-`way-lsm.md`); nothing drops them yet.
+Without either the right or capability: `EPERM`. The inherited rights remain
+ceilings for trusted services; an ordinary caller without audit capabilities cannot read
+global records or emit `USER` records. The image grants only `CAP_AUDIT_READ` to its
+dedicated collector, which keeps its non-root account.
 
 **Status** (192 bytes): record version and size, ring size, the anchor's state and last
 error, the register, `boot_id`, `head_seq` and `head_hash`, `oldest_seq` and
@@ -315,7 +319,7 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   agents away from the TPM device is the supervisor's job (Landlock), and the kernel could
   refuse user-space extensions of this one register; neither is done here.
 - **Root can make history leave the ring** by causing more than 4096 records, which takes
-  many principals because of the limit, and which is itself recorded up to the point where it
+  many principals or uids because of the limit, and which is itself recorded up to the point where it
   leaves the ring. Without a collector that keeps the records, what has left the ring is gone:
   the hashes still cover it, but nobody can read it.
 - **Kernel can stop recording.** Code that patches out the calls records nothing from then on.

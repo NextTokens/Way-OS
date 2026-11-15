@@ -25,16 +25,17 @@ debug)  DEFAULT=kernel-way-redteam-debug ;;
 suites) DEFAULT=kernel-way-redteam ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR=$WL/local/tmp/way-redteam
+export TMPDIR=${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}
 WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/$DEFAULT}
 export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-redteam/build.sh")
 case "$MODE" in
 normal|debug)
+    NAME=${WL_RT_NAME:-way-redteam-$MODE}
     WL_GUEST_PAYLOAD="$PAYLOAD" \
     WL_GUEST_MODULES="drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko" \
-        sh "$WL/tools/mk-initramfs.sh" "way-redteam-$MODE"
-    WL_VM_SECONDS=300 WL_VM_MEMORY=2048 sh "$WL/tools/run-vm.sh" "way-redteam-$MODE"
+        sh "$WL/tools/mk-initramfs.sh" "$NAME"
+    WL_VM_SECONDS=300 WL_VM_MEMORY=2048 sh "$WL/tools/run-vm.sh" "$NAME"
     ;;
 suites)
     WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} \

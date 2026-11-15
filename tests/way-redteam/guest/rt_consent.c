@@ -336,19 +336,17 @@ static int presenter_fd_shapes(void *arg)
 		rt_ok("thread pidfd gave %s (state race or refusal)", strerror(errno));
 	}
 	errno = 0;
-	r = c_answer(*ticket, -2 /* PIDFD_SELF_THREAD_GROUP */, WAY_CONSENT_DENY);
-	if (r == 0)
-		rt_open("RT-CO-4",
-			"ANSWER accepted presenter_pidfd -2 (PIDFD_SELF_THREAD_GROUP); the interface names only -1");
+	r = c_answer(*ticket, PIDFD_SELF_THREAD_GROUP, WAY_CONSENT_DENY);
+	if (r == 0 || errno != EINVAL)
+		rt_bad(__FILE_NAME__, __LINE__, "PIDFD_SELF_THREAD_GROUP returned %d (%s), wanted EINVAL", r, strerror(errno));
 	else
-		rt_ok("presenter_pidfd -2: %s", strerror(errno));
+		rt_ok("PIDFD_SELF_THREAD_GROUP refused with EINVAL");
 	errno = 0;
-	r = c_answer(*ticket, -3 /* PIDFD_SELF_THREAD */, WAY_CONSENT_DENY);
-	if (r == 0)
-		rt_open("RT-CO-5",
-			"ANSWER accepted presenter_pidfd -3 (PIDFD_SELF_THREAD): a thread-shaped descriptor the interface does not name");
+	r = c_answer(*ticket, PIDFD_SELF_THREAD, WAY_CONSENT_DENY);
+	if (r == 0 || errno != EINVAL)
+		rt_bad(__FILE_NAME__, __LINE__, "PIDFD_SELF_THREAD returned %d (%s), wanted EINVAL", r, strerror(errno));
 	else
-		rt_ok("presenter_pidfd -3: %s", strerror(errno));
+		rt_ok("PIDFD_SELF_THREAD refused with EINVAL");
 	close(tfd);
 	close(tfd_thread);
 	return rt_failed;
@@ -759,7 +757,7 @@ static int malformed_matrix(void *arg)
 
 		memset(&a, 0, sizeof(a));
 		a.answer = 3;
-		a.presenter_pidfd = -1; /* validated before the answer value */
+		/* Invalid answer wins over the default zero pidfd. */
 		RT_ERRNO(ioctl(cd, WAY_CONSENT_IOC_ANSWER, &a), EINVAL);
 		a.answer = 1;
 		a.presenter_pidfd = way_fd; /* not a pidfd */

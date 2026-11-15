@@ -162,12 +162,17 @@ static int agent_side(void *arg)
 static int capped_agent_perf(void *arg)
 {
 	struct victim *v = arg;
+	char byte = 0;
+	struct iovec local = { .iov_base = &byte, .iov_len = 1 };
+	struct iovec remote = { .iov_base = &byte, .iov_len = 1 };
 
-	if (perf_open(v->pid) >= 0)
-		rt_open("RT-LSM-5",
-			"a root-capability agent opened a perf event on another principal's task (perfmon_capable() bypasses the ptrace path the Way module refuses)");
-	else
-		rt_ok("capped agent's task perf refused: %s", strerror(errno));
+	RT_ERRNO(perf_open(v->pid), EPERM);
+	/* These paths still pass through Way's ptrace hook even when DAC's
+	 * capability checks would let a root-capability agent through. */
+	RT_ERRNO_IN(write_proc_mem(v->pid, &byte), EPERM, EACCES);
+	RT_ERRNO_IN(syscall(__NR_process_vm_writev, v->pid, &local, 1,
+			    &remote, 1, 0), EPERM, EACCES);
+	RT_ERRNO_IN(ptrace(PTRACE_ATTACH, v->pid, NULL, NULL), EPERM, EACCES);
 	return rt_failed;
 }
 
@@ -370,18 +375,16 @@ static int pid_reuse(void *arg)
 static int nobody_peers(void *arg)
 {
 	struct victim *v = arg;
-	struct way_principal p;
+	struct way_principal p, self;
+	int self_fd = rt_pidfd(getpid());
 
-	/* The device is 0666 and the query checks no right: an unprivileged
-	 * process can enumerate every visible process's principal, rights
-	 * and acts_for. The interface promises no confidentiality; this is
-	 * recorded as a finding so the project decides it knowingly. */
-	if (rt_peer(way_fd, v->pidfd, &p) == 0)
-		rt_open("RT-LSM-3",
-			"an unprivileged user read another process's principal and rights through /dev/way (mode 0666, no right checked)");
-	else
-		rt_ok("peer query refused for unprivileged caller: %s",
-		      strerror(errno));
+	RT_ERRNO(rt_peer(way_fd, v->pidfd, &p), EACCES);
+	RT(self_fd >= 0);
+	if (self_fd >= 0) {
+		RT_OK(rt_peer(way_fd, self_fd, &self));
+		RT(self.id == 0 && self.acts_for == getuid());
+		close(self_fd);
+	}
 	return rt_failed;
 }
 

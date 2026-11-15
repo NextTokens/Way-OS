@@ -349,19 +349,14 @@ static int nobody_emits(void *arg)
 	fd = rt_open_dev(RT_WAY_DEV);
 	if (fd < 0)
 		return 1;
-	/* Nothing drops AUDIT_WRITE on this system yet: an unprivileged user
-	 * can put USER records on the chain in its own name. If that is not
-	 * the intent, it is a finding for the report. */
+	/* A rights bit inherited from PID 1 is not enough for a non-root task
+	 * to read the global chain or write records into it. */
 	memset(&e, 0, sizeof(e));
 	e.len = 6;
 	memcpy(e.payload, "nobody!", 6);
 	errno = 0;
-	if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &e) == 0)
-		rt_open("RT-AU-4",
-			"an unprivileged user wrote a USER record (AUDIT_WRITE is inherited by every task until a supervisor drops it)");
-	else
-		rt_ok("unprivileged emit refused: %s", strerror(errno));
-	RT(ioctl(fd, WAY_IOC_AUDIT_STATUS, &st) == 0);
+	RT_ERRNO(ioctl(fd, WAY_IOC_AUDIT_EMIT, &e), EPERM);
+	RT_ERRNO(ioctl(fd, WAY_IOC_AUDIT_STATUS, &st), EPERM);
 	close(fd);
 	return rt_failed;
 }

@@ -10,7 +10,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tests/way-redteam"
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
-SCRATCH="$WL/local/tmp/way-redteam-rt"
+SCRATCH="${WL_RT_RT_SCRATCH:-$WL/local/tmp/way-redteam-rt}"
 PAYLOAD="$SCRATCH/payload"
 HEADERS="$SCRATCH/include"
 

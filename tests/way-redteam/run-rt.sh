@@ -24,6 +24,8 @@ debug)  NAME=way-redteam-rt-debug;  OUT=kernel-way-redteam-debug ;;
 engine) NAME=way-redteam-rt-engine; OUT=kernel-way-redteam-engine ;;
 *) echo "run-rt: mode must be normal, debug or engine" >&2; exit 2 ;;
 esac
+NAME="${WL_RT_NAME:-$NAME}"
+SCRATCH="${WL_RT_RT_SCRATCH:-$WL/local/tmp/way-redteam-rt}"
 WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/$OUT}"
 export WL_KERNEL_SRC WL_KERNEL_OUT
@@ -31,12 +33,10 @@ export WL_KERNEL_SRC WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-redteam/build-rt.sh")
 cp "$WL/tests/way-redteam/test.sh" "$PAYLOAD/"
 
-# The first battery's binary rides along when its build works, so one guest
-# runs both. Only the binary: its payload directory carries an older
-# test.sh that must not replace this one.
-if sh "$WL/tests/way-redteam/build.sh" >/dev/null 2>&1; then
-	cp "$WL/local/tmp/way-redteam/payload/redteam" "$PAYLOAD/" 2>/dev/null || true
-fi
+# Both batteries are required. Only copy the first binary: its payload
+# directory carries a different test.sh that must not replace this one.
+FIRST_PAYLOAD=$(sh "$WL/tests/way-redteam/build.sh")
+cp "$FIRST_PAYLOAD/redteam" "$PAYLOAD/"
 
 # Modules are packed into the payload and loaded by test.sh in dependency
 # order: the init script loads /lib/modules/*.ko alphabetically, and
@@ -52,9 +52,9 @@ for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
 	[ -f "$WL_KERNEL_OUT/$m" ] && cp "$WL_KERNEL_OUT/$m" "$PAYLOAD/"
 done
 
-TMPDIR="$WL/local/tmp/way-redteam-rt" \
+TMPDIR="$SCRATCH" \
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES="$MODULES" \
 	WL_VM_SECONDS=1500 \
 	sh "$WL/tools/mk-initramfs.sh" "$NAME"
-TMPDIR="$WL/local/tmp/way-redteam-rt" WL_VM_SECONDS=1500 \
+TMPDIR="$SCRATCH" WL_VM_SECONDS=1500 \
 	sh "$WL/tools/run-vm.sh" "$NAME"

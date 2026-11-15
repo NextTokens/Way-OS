@@ -26,6 +26,11 @@ def nominated_uid(journal):
     return events[-1] if events else None
 
 
+def invocation_id(output):
+    match = re.search(r'(?m)^([0-9a-f]{32})$', output)
+    return match[1] if match else None
+
+
 def wait_screen(boot, name, color, seconds=20):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -247,7 +252,8 @@ def main():
             time.sleep(.2)
         else:
             raise AssertionError('attention screen did not restore second user')
-        initial = boot.command('systemctl show way-w1-harmless -p InvocationID --value')
+        initial = invocation_id(boot.command(
+            'systemctl show way-w1-harmless -p InvocationID --value'))
         boot.qmp.keys('ctrl', 'alt', 't')
         boot.wait_terminal('wayuser2', '11-user-b-terminal')
         boot.type('way-restart-demo\n')
@@ -261,7 +267,8 @@ def main():
         boot.qmp.move(100, 100)
         boot.qmp.click(850, 550)
         boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
-                          lambda data: data != initial, 'second account harmless start')
+                          lambda data: invocation_id(data) not in (None, initial),
+                          'second account harmless start')
         own_unit = boot.wait_journal('way-seats-restart@wayuser2',
             lambda data: 'outcome status=0' in data and
                          'Finished way-seats-restart@wayuser2.service' in data,

@@ -1,0 +1,41 @@
+#!/bin/sh
+# Build the second attack battery (the rt program: guest/rt_*.c). The first
+# battery is guest/redteam.c with its own build.sh; this one keeps a private
+# scratch and payload name so the two never overwrite each other's files.
+#
+# Usage: sh tests/way-redteam/build-rt.sh
+#   WL_KERNEL_SRC   kernel tree with the Way headers (default linux/)
+set -eu
+
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+HERE="$WL/tests/way-redteam"
+SRC="${WL_KERNEL_SRC:-$WL/linux}"
+SCRATCH="$WL/local/tmp/way-redteam-rt"
+PAYLOAD="$SCRATCH/payload"
+HEADERS="$SCRATCH/include"
+
+fail() { echo "build-rt: $*" >&2; exit 1; }
+[ -f "$SRC/include/uapi/linux/way.h" ] ||
+	fail "no include/uapi/linux/way.h in $SRC (set WL_KERNEL_SRC)"
+
+mkdir -p "$PAYLOAD" "$HEADERS/linux"
+rm -f "$PAYLOAD/rt"
+for h in way.h lsm.h pidfd.h fcntl.h way_consent.h way_engine.h \
+	 way_decide.h way_store.h; do
+	if [ -f "$SRC/include/uapi/linux/$h" ]; then
+		cp "$SRC/include/uapi/linux/$h" "$HEADERS/linux/"
+	elif [ -f "/usr/include/linux/$h" ]; then
+		cp "/usr/include/linux/$h" "$HEADERS/linux/"
+	fi
+done
+[ -f "$HEADERS/linux/way.h" ] || fail "no way.h anywhere"
+
+CFLAGS="-static -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -pthread"
+# shellcheck disable=SC2086
+gcc $CFLAGS -I "$HEADERS" -o "$PAYLOAD/rt" "$HERE"/guest/rt_main.c \
+	"$HERE"/guest/rt_state.c \
+	"$HERE"/guest/rt_lsm.c "$HERE"/guest/rt_consent.c "$HERE"/guest/rt_audit.c \
+	"$HERE"/guest/rt_engine.c "$HERE"/guest/rt_decide.c \
+	"$HERE"/guest/rt_store.c "$HERE"/guest/rt_fuzz.c
+chmod 755 "$PAYLOAD/rt"
+echo "$PAYLOAD"

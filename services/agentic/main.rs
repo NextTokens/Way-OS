@@ -158,9 +158,12 @@ fn active_user_loops() -> (Vec<u32>, usize) {
         if socket.is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid) {
             if out.len() < 64 { out.push(uid); } else { bad += 1; }
         } else {
-            // A stopped loop leaves an empty directory; never remove a socket
-            // here because it may belong to a concurrently starting loop.
-            if fs::remove_dir(entry.path()).is_err() { bad += 1; }
+            // Startup creates the directory before binding its socket. Give
+            // that short window a full minute before pruning an empty orphan.
+            let old = m.modified().ok().and_then(|then| {
+                std::time::SystemTime::now().duration_since(then).ok()
+            }).is_some_and(|age| age >= Duration::from_secs(60));
+            if old && fs::remove_dir(entry.path()).is_err() { bad += 1; }
         }
     }
     (out, bad)

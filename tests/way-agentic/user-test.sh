@@ -158,8 +158,16 @@ systemctl reload way-user-loop@waytesta.service
 "$ag" watch >"$WAY_RESULTS/user-watch.log" 2>&1 &
 watch=$!
 sleep .4
+# A new loop has a brief interval between directory creation and bind.
+install -d -m 711 /run/way-agentic/users/3080
+sleep .5
+[ -d /run/way-agentic/users/3080 ] || fail 'fresh user directory pruned'
+touch -d '2 minutes ago' /run/way-agentic/users/3080
 # More than 64 stale user directories must not terminate the system source.
-for uid in $(seq 3000 3070); do install -d -m 711 "/run/way-agentic/users/$uid"; done
+for uid in $(seq 3000 3070); do
+    install -d -m 711 "/run/way-agentic/users/$uid"
+    touch -d '2 minutes ago' "/run/way-agentic/users/$uid"
+done
 n=0; until [ ! -d /run/way-agentic/users/3070 ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'stale user directories not pruned'; sleep .1
 done

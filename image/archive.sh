@@ -1,0 +1,25 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GUEST ONLY. Capture the installed files before the builder powers off.
+set -euo pipefail
+[ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] &&
+    grep -q 'way.payload' /proc/cmdline &&
+    [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] || exit 2
+epoch=$(cat kernel/source-date-epoch)
+case "$epoch" in ''|*[!0-9]*) exit 2;; esac
+export SOURCE_DATE_EPOCH=$epoch
+# The guest writes these records from boot and shutdown activity. They contain
+# no installed program state and are recreated on the first installed boot.
+tar --one-file-system --sort=name --numeric-owner --format=gnu \
+    --pax-option=delete=atime,delete=ctime \
+    --mtime="@$epoch" --clamp-mtime --xattrs --acls \
+    --exclude='./var/log/*' --exclude='./var/cache/ldconfig/aux-cache' \
+    --exclude='./var/lib/NetworkManager/timestamps' \
+    --exclude='./var/lib/chrony/*' \
+    --exclude='./var/lib/systemd/random-seed' \
+    -C / -cf - . | gzip -n -1 > "$WAY_RESULTS/root.tar.gz"
+tar --one-file-system --sort=name --numeric-owner --format=gnu \
+    --pax-option=delete=atime,delete=ctime \
+    --mtime="@$epoch" --clamp-mtime --xattrs --acls \
+    -C /boot -cf - . | gzip -n -1 > "$WAY_RESULTS/boot.tar.gz"
+echo 'WAY-IMAGE deterministic archives complete'

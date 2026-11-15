@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Rebuild the builder's two ext4 filesystems without guest write history."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parent.parent
+ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
+BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')
+ESP_TYPE = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
+FEATURES = ('has_journal,ext_attr,resize_inode,dir_index,orphan_file,filetype,'
+            'extent,64bit,flex_bg,metadata_csum_seed,sparse_super,large_file,'
+            'huge_file,dir_nlink,extra_isize,metadata_csum')
+
+
+def identity(outer, kernel, label):
+    value = hashlib.sha256(f'waylinux-image-v1:{outer}:{kernel}:{label}'.encode()).digest()
+    return str(uuid.UUID(bytes=value[:16], version=5))
+
+
+def private(path):
+    path = Path(path).absolute()
+    if path != path.resolve(strict=True) or not path.is_relative_to(ROOT / 'local'):
+        raise ValueError('image files must be real paths under local/')
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError('image files must be private regular files')
+    return path
+
+
+def partitions(raw):
+    result = {}
+    with raw.open('rb') as stream:
+        stream.seek(512)
+        header = stream.read(512)
+        if header[:8] != b'EFI PART':
+            raise ValueError('builder disk has no GPT')
+        table, count, size = struct.unpack_from('<QII', header, 72)
+        if count > 4096 or size != 128:
+            raise ValueError('unsupported GPT table')
+        stream.seek(table * 512)
+        for _ in range(count):
+            entry = stream.read(size)
+            kind = uuid.UUID(bytes_le=entry[:16])
+            if kind not in (ROOT_TYPE, BOOT_TYPE, ESP_TYPE):
+                continue
+            first, last = struct.unpack_from('<QQ', entry, 32)
+            if first < 34 or last < first or (last + 1) * 512 > raw.stat().st_size:
+                raise ValueError('invalid ext4 partition extent')
+            label = ('root' if kind == ROOT_TYPE else
+                     'boot' if kind == BOOT_TYPE else 'esp')
+            if label in result:
+                raise ValueError('duplicate ext4 partition')
+            result[label] = (first * 512, (last + 1 - first) * 512)
+    if set(result) != {'root', 'boot', 'esp'}:
+        raise ValueError('builder disk lacks root, boot or EFI partition')
+    return result
+
+
+def crc32c(data):
+    crc = 0xffffffff
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82f63b78 if crc & 1 else 0)
+    return crc
+
+
+def clamp_superblock(image, epoch):
+    with image.open('r+b') as stream:
+        stream.seek(1024)
+        block = bytearray(stream.read(1024))
+        if block[56:58] != b'\x53\xef':
+            raise ValueError('rebuilt partition has no ext4 superblock')
+        for offset in (0x2c, 0x30, 0x40, 0x108):
+            struct.pack_into('<I', block, offset, epoch)
+        struct.pack_into('<H', block, 0x34, 0)
+        struct.pack_into('<Q', block, 0x168, 0)
+        struct.pack_into('<I', block, 1020, crc32c(block[:1020]))
+        stream.seek(1024)
+        stream.write(block)
+
+
+def source_geometry(raw, extent):
+    with raw.open('rb') as stream:
+        stream.seek(extent[0] + 1024)
+        block = stream.read(1024)
+    if block[56:58] != b'\x53\xef' or struct.unpack_from('<I', block, 0x18)[0] != 2:
+        raise ValueError('source is not 4 KiB ext4')
+    inodes = struct.unpack_from('<I', block, 0)[0]
+    label = block[0x78:0x88].split(b'\0', 1)[0].decode('ascii')
+    return inodes, label
+
+
+def source_uuid(raw, extent):
+    with raw.open('rb') as stream:
+        stream.seek(extent[0] + 1024 + 0x68)
+        return str(uuid.UUID(bytes=stream.read(16)))
+
+
+def patch_esp_boot_uuid(raw, extent, old, new):
+    with raw.open('r+b') as stream:
+        stream.seek(extent[0])
+        data = stream.read(extent[1])
+        changed = data.replace(old.encode('ascii'), new.encode('ascii'))
+        if changed != data:
+            stream.seek(extent[0])
+            stream.write(changed)
+
+
+def canonicalize_fat(raw, extent, epoch, outer, kernel):
+    with raw.open('r+b') as stream:
+        stream.seek(extent[0])
+        volume = bytearray(stream.read(extent[1]))
+        if len(volume) != extent[1] or volume[510:512] != b'\x55\xaa':
+            raise ValueError('invalid EFI FAT boot sector')
+        sector, per_cluster, reserved, fats = (struct.unpack_from('<H', volume, 11)[0],
+                                                volume[13],
+                                                struct.unpack_from('<H', volume, 14)[0],
+                                                volume[16])
+        fat_sectors = struct.unpack_from('<I', volume, 36)[0]
+        total_sectors = struct.unpack_from('<I', volume, 32)[0]
+        root_cluster = struct.unpack_from('<I', volume, 44)[0]
+        if (sector != 512 or per_cluster == 0 or per_cluster & (per_cluster - 1) or
+                fats not in (1, 2) or total_sectors * sector > len(volume) or
+                fat_sectors == 0):
+            raise ValueError('unsupported EFI FAT32 geometry')
+        data_sector = reserved + fats * fat_sectors
+        cluster_count = (total_sectors - data_sector) // per_cluster
+        fat_start = reserved * sector
+        cluster_size = sector * per_cluster
+        data_start = data_sector * sector
+        stamp = time.gmtime(epoch)
+        dos_date = ((max(1980, min(2107, stamp.tm_year)) - 1980) << 9 |
+                    stamp.tm_mon << 5 | stamp.tm_mday)
+        dos_time = stamp.tm_hour << 11 | stamp.tm_min << 5 | stamp.tm_sec // 2
+        visited_dirs = set()
+        stack = [root_cluster]
+        while stack:
+            directory = stack.pop()
+            if directory in visited_dirs:
+                raise ValueError('EFI FAT directory cycle')
+            visited_dirs.add(directory)
+            chain = set()
+            cluster = directory
+            end = False
+            while True:
+                if cluster < 2 or cluster >= cluster_count + 2 or cluster in chain:
+                    raise ValueError('invalid EFI FAT cluster chain')
+                chain.add(cluster)
+                base = data_start + (cluster - 2) * cluster_size
+                if base + cluster_size > len(volume):
+                    raise ValueError('EFI FAT cluster exceeds partition')
+                for pos in range(base, base + cluster_size, 32):
+                    first = volume[pos]
+                    if first == 0:
+                        end = True
+                        break
+                    attr = volume[pos + 11]
+                    if attr == 0x0f or attr & 0x08:
+                        continue
+                    volume[pos + 13] = 0
+                    struct.pack_into('<HHH', volume, pos + 14,
+                                     dos_time, dos_date, dos_date)
+                    struct.pack_into('<HH', volume, pos + 22, dos_time, dos_date)
+                    if first != 0xe5 and attr & 0x10 and volume[pos:pos + 11] not in (
+                            b'.          ', b'..         '):
+                        child = (struct.unpack_from('<H', volume, pos + 20)[0] << 16 |
+                                 struct.unpack_from('<H', volume, pos + 26)[0])
+                        stack.append(child)
+                if end:
+                    break
+                next_cluster = struct.unpack_from('<I', volume, fat_start + cluster * 4)[0] & 0x0fffffff
+                if next_cluster >= 0x0ffffff8:
+                    break
+                cluster = next_cluster
+        volume_id = hashlib.sha256(
+            f'waylinux-image-v1:{outer}:{kernel}:efi-volume'.encode()).digest()[:4]
+        backup = struct.unpack_from('<H', volume, 50)[0]
+        fsinfo = struct.unpack_from('<H', volume, 48)[0]
+        for boot_sector in (0, backup):
+            if boot_sector < reserved:
+                volume[boot_sector * sector + 67:boot_sector * sector + 71] = volume_id
+        for info_sector in (fsinfo, backup + fsinfo):
+            offset = info_sector * sector
+            if info_sector < reserved and volume[offset:offset + 4] == b'RRaA':
+                struct.pack_into('<II', volume, offset + 488, 0xffffffff, 0xffffffff)
+        stream.seek(extent[0])
+        stream.write(volume)
+
+
+def restore_attributes(archive, image):
+    value_file = image.with_name(image.name + '.attribute')
+    try:
+        with tarfile.open(archive, 'r|gz') as source:
+            for member in source:
+                name = member.name.removeprefix('./')
+                for key, value in member.pax_headers.items():
+                    if not key.startswith('SCHILY.xattr.') or key.startswith('SCHILY.xattr.$LX'):
+                        continue
+                    if not re.fullmatch(r'[A-Za-z0-9_./+@-]+', name) or '..' in name.split('/'):
+                        raise ValueError('unsafe archive attribute path')
+                    attribute = key.removeprefix('SCHILY.xattr.')
+                    if not re.fullmatch(r'[A-Za-z0-9_.-]+', attribute):
+                        raise ValueError('unsafe archive attribute')
+                    value_file.write_bytes(value.encode('utf-8', 'surrogateescape'))
+                    command = f'ea_set -f {value_file} /{name} {attribute}'
+                    done = subprocess.run(['debugfs', '-w', '-R', command, str(image)],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    if done.returncode or b'error' in done.stderr.lower():
+                        raise RuntimeError(f'cannot restore ext4 attribute for {name}')
+    finally:
+        value_file.unlink(missing_ok=True)
+
+
+def rebuild(raw, extent, archive, image, epoch, fs_uuid, hash_seed):
+    inodes, label = source_geometry(raw, extent)
+    with image.open('wb') as stream:
+        stream.truncate(extent[1])
+    env = dict(os.environ, E2FSPROGS_FAKE_TIME=str(epoch), SOURCE_DATE_EPOCH=str(epoch),
+               TZ='UTC', LC_ALL='C.UTF-8')
+    command = ['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', '256',
+               '-N', str(inodes), '-m', '0', '-L', label, '-U', fs_uuid,
+               '-O', FEATURES,
+               '-E', 'lazy_itable_init=0,lazy_journal_init=0,root_owner=0:0',
+               '-d', '-', str(image)]
+    unzip = subprocess.Popen(['gzip', '-dc', str(archive)], stdout=subprocess.PIPE)
+    try:
+        subprocess.run(command, stdin=unzip.stdout, env=env, check=True)
+    finally:
+        unzip.stdout.close()
+    if unzip.wait() != 0:
+        raise RuntimeError('cannot decompress deterministic archive')
+    restore_attributes(archive, image)
+    subprocess.run(['debugfs', '-w', '-R', f'set_super_value hash_seed {hash_seed}',
+                    str(image)], stdout=subprocess.DEVNULL, check=True)
+    checked = subprocess.run(['e2fsck', '-fyD', str(image)], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, env=env)
+    if checked.returncode not in (0, 1):
+        raise RuntimeError(f'e2fsck failed: {checked.stderr.decode(errors="replace")}')
+    clamp_superblock(image, epoch)
+    verified = subprocess.run(['e2fsck', '-fn', str(image)], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, env=env)
+    if verified.returncode != 0:
+        raise RuntimeError(f'rebuilt ext4 is not clean: {verified.stderr.decode(errors="replace")}')
+
+
+def copy_sparse(source, target, start, length, destination=None):
+    if destination is None:
+        destination = start
+    with source.open('rb') as src, target.open('r+b') as dst:
+        src.seek(start)
+        for position in range(0, length, 1024 * 1024):
+            data = src.read(min(1024 * 1024, length - position))
+            if len(data) != min(1024 * 1024, length - position):
+                raise ValueError('short raw disk read')
+            if data.count(0) != len(data):
+                dst.seek(destination + position)
+                dst.write(data)
+
+
+def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
+    raw, root_archive, boot_archive = map(private, (raw, root_archive, boot_archive))
+    output = Path(output).absolute()
+    if not output.is_relative_to(ROOT / 'local') or output.exists():
+        raise ValueError('output must be a new path under local/')
+    layout = partitions(raw)
+    parts = {name: output.with_name(output.name + '.' + name)
+             for name in ('root', 'boot')}
+    complete = False
+    try:
+        for name, archive in (('root', root_archive), ('boot', boot_archive)):
+            rebuild(raw, layout[name], archive, parts[name], epoch,
+                    identity(outer, kernel, name + '-uuid'),
+                    identity(outer, kernel, name + '-hash'))
+        with output.open('wb') as stream:
+            stream.truncate(raw.stat().st_size)
+        boundaries = sorted((start, start + length) for name, (start, length)
+                            in layout.items() if name != 'esp')
+        cursor = 0
+        for start, end in boundaries:
+            copy_sparse(raw, output, cursor, start - cursor)
+            cursor = end
+        copy_sparse(raw, output, cursor, raw.stat().st_size - cursor)
+        for name, part in parts.items():
+            copy_sparse(part, output, 0, layout[name][1], layout[name][0])
+        patch_esp_boot_uuid(output, layout['esp'], source_uuid(raw, layout['boot']),
+                            identity(outer, kernel, 'boot-uuid'))
+        canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
+        complete = True
+    finally:
+        for part in parts.values():
+            part.unlink(missing_ok=True)
+        if not complete:
+            output.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] == 'identities':
+        for key in ('root_uuid', 'boot_uuid'):
+            print(f'{key}={identity(sys.argv[2], sys.argv[3], key.replace("_", "-"))}')
+    elif len(sys.argv) == 9 and sys.argv[1] == 'normalize':
+        normalize(*sys.argv[2:6], int(sys.argv[6]), sys.argv[7], sys.argv[8])
+    elif len(sys.argv) == 6 and sys.argv[1] == 'fat':
+        raw = private(sys.argv[2])
+        canonicalize_fat(raw, partitions(raw)['esp'], int(sys.argv[3]),
+                         sys.argv[4], sys.argv[5])
+    else:
+        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL | fat RAW EPOCH OUTER KERNEL')

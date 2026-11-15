@@ -183,9 +183,15 @@ def main():
         boot.wait_screen('07-user-b-ask-open', lambda im: min(im.getpixel((130, 545))) > 180
                          and im.getpixel((640, 600))[0] < 50)
         boot.type('hello from second user\n')
-        boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
-            for r, g, b in (im.getpixel((x, y)) for x in range(115, 210)
-                            for y in range(530, 765))) > 50)
+        try:
+            boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
+                for r, g, b in (im.getpixel((x, y)) for x in range(115, 210)
+                                for y in range(530, 765))) > 50)
+        except AssertionError:
+            boot.command('systemctl status way-ask.service wayllm-broker.service --no-pager', expected=None)
+            boot.command('journalctl -b -u way-ask.service -u wayllm-broker.service --no-pager', expected=None)
+            boot.command('ls -l /run/way-ask', expected=None)
+            raise
         boot.qmp.keys('esc')
         boot.wait_desktop('07-user-b-ask-closed')
         plane_before = boot.command('journalctl -b -u way-w1-plane --no-pager')

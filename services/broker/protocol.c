@@ -43,13 +43,32 @@ int way_ask_call(const char *endpoint, const way_ask_request *q, way_ask_respons
         way_ask_error(r, WAYLLM_ERR_TIMEOUT, "wait nearly over on arrival");
         return -1;
     }
-    uint64_t wait = q->deadline_ms - now + 1000;
-    if (wait > WAY_ASK_WAIT_MS) wait = WAY_ASK_WAIT_MS;
-    int n = way_call_bounded(endpoint, q, WAY_ASK_REQUEST_HEAD + q->prompt_len,
-                            r, sizeof(*r), attached, wait);
+    /* A newly logged-in desktop can ask before systemd has bound the route or
+     * broker socket. ENOENT also covers a stale socket with no listener. No
+     * request was admitted in either case, so this is the only safe retry. */
+    uint64_t startup_end = now + 1500;
+    if (startup_end > q->deadline_ms) startup_end = q->deadline_ms;
+    int n;
+    for (;;) {
+        now = way_clock_ms();
+        uint64_t wait = q->deadline_ms > now ? q->deadline_ms - now + 1000 : 1;
+        if (wait > WAY_ASK_WAIT_MS) wait = WAY_ASK_WAIT_MS;
+        n = way_call_bounded(endpoint, q, WAY_ASK_REQUEST_HEAD + q->prompt_len,
+                             r, sizeof(*r), attached, (uint32_t)wait);
+        if (n != -ENOENT || now >= startup_end) break;
+        uint64_t after = way_clock_ms();
+        if (after >= startup_end) break;
+        uint64_t left = startup_end - after;
+        way_sleep_ms((uint32_t)(left < 50 ? left : 50));
+    }
     if (n < 0) {
         way_ask_error(r, n == -ETIMEDOUT ? WAYLLM_ERR_TIMEOUT : WAYLLM_ERR_PROVIDER,
-                      n == -ETIMEDOUT ? "time limit reached" : "answer service unavailable");
+                      n == -ETIMEDOUT ? "time limit reached" :
+                      n == -ENOENT && !strcmp(endpoint, "way-ask") ?
+                          "answer route unavailable after startup wait" :
+                      n == -ENOENT && !strcmp(endpoint, "wayllm-broker") ?
+                          "provider broker unavailable after startup wait" :
+                          "answer service connection failed");
         return -1;
     }
     if (!way_ask_response_valid(q, r, n)) {

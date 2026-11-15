@@ -289,6 +289,32 @@ try:
     result = ai('--provider','mock','touch','should-never-exist')
     check(result.returncode==0 and not (WORK/'should-never-exist').exists(), 'answer route never executes text')
     stopped(ask); stopped(broker)
+    # The desktop can become usable before systemd has bound either shared
+    # answer socket. One request must survive both startup orderings.
+    client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '2000', 'late route'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(.25)
+    broker = start('wayllm-broker', ['--config', str(CONFIG)])
+    ask = start('way-askd')
+    output, _ = client.communicate(timeout=4)
+    check(client.returncode == 0 and b'[AI MOCK] [mock] reverse=etuor etal' in output,
+          'answer waits for route startup')
+    stopped(ask); stopped(broker)
+    ask = start('way-askd')
+    client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '2000', 'late broker'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    time.sleep(.25)
+    broker = start('wayllm-broker', ['--config', str(CONFIG)])
+    output, _ = client.communicate(timeout=4)
+    check(client.returncode == 0 and b'[AI MOCK] [mock] reverse=rekorb etal' in output,
+          'answer waits for broker startup')
+    stopped(ask); stopped(broker)
+    begin = time.monotonic()
+    result = ai('--timeout-ms', '700', 'absent service')
+    elapsed = time.monotonic() - begin
+    check(result.returncode == 1 and b'[AI ERROR] status=-2:' in result.stdout and
+          b'answer route unavailable after startup wait' in result.stdout and .5 <= elapsed < 1.5,
+          'absent service has bounded labelled error')
     # Startup rejects complete malformed tables rather than activating a prefix.
     for content in ['unknown=field\n', 'name=x\nname=y\n', (CONFIG/'remote.conf').read_text().replace('256','4294967296'),
                     (CONFIG/'remote.conf').read_text().replace('remote','mock'),

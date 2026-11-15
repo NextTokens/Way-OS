@@ -34,6 +34,13 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   kernel bundle and the kernels inside both images, and the prompt's remaining edges. Every suite,
   the four images (standard, Secure Boot, agentic, two-user) and both full path scans pass from
   fresh kernel builds (`local/tmp/way-wave7/RESULT.md`, not tracked).
+- **Wave 8 proved on `main`** (outer repository only; kernel unchanged): release keys with
+  manifest-gated signing and revocation, per-account automation, each person sets their own phrase
+  through the trusted path, a live audit check that waits for a lagging collector and never reports
+  lag as tampering, the consent card no longer floods the audit chain (batched collector), byte-
+  identical images with an ext4 fidelity comparison and a disk guard, the Ask Bar hotkey fix, and
+  walks that judge real states. Every suite and all images passed from fresh builds
+  (`local/tmp/way-wave8/RESULT.md`, not tracked).
 
 ## Waiting on the owner
 

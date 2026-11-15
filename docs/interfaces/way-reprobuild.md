@@ -222,14 +222,24 @@ installed product.
 
 The builder now captures sorted, numeric-owner root and boot tar streams with
 file modification times clamped to the kernel commit's `SOURCE_DATE_EPOCH`.
-It omits the runtime records above. Access and change times are omitted from
-tar headers; extended attributes and ACLs are retained. `image/reproducible.py`
+It omits the runtime records above and generated Ubuntu Pro APT cache and index
+files, whose contents changed between otherwise identical guest runs. Access
+and change times are omitted from tar headers; extended attributes and ACLs
+are retained. `image/reproducible.py`
 recreates both ext4 partitions offline with `mke2fs -d` and a fixed e2fsprogs
 clock. Filesystem UUIDs and directory hash seeds come from the outer and
 kernel commit IDs. It restores attributes that `mke2fs` does not import from
 tar, rebuilds indexed directories with `e2fsck -D`, and leaves initialized,
-clean journals. The primary superblocks have fixed mount, write, check and
-creation times and zeroed mount/write counters with a recomputed CRC32C.
+clean journals. The primary and backup superblocks have fixed mount, write,
+check and creation times and zeroed mount/write counters with a recomputed
+CRC32C. An intermediate comparison had byte-identical root and boot archives
+but differed at the first backup ext4 superblock: `debugfs` had changed the
+primary directory hash seed while the backups kept `mke2fs`'s random seed.
+The normalizer now copies the fixed seed to every backup superblock. With
+that repair, both raw disks and qcow2 files converted from them matched byte
+for byte. A later pair captured another unit's concurrent audit-collector
+source edit between staging runs, so its staged manifests and images differed.
+Compare manifests before attributing an image difference to filesystem code.
 
 The standard and Secure Boot recipes retain the pinned GPT layout and
 partition identifiers. The final EFI FAT32 volume has a commit-derived serial
@@ -237,8 +247,30 @@ number, fixed directory entry times and unknown free-cluster hints; the
 builder's EFI boot UUID reference is rewritten in place. Both recipes convert
 the canonical sparse raw disk to standalone qcow2 with the same conversion
 options. Secure Boot signs the fixed UKI and kernel with a fixed **test** key
-for repeatability; changing that key changes the signed image. The initramfs
-does not embed the builder disk's old root UUID: its root device comes from
-the installed GRUB or UKI command line, which names the rebuilt filesystem.
-This keeps the ordinary installed boot and the signed boot in agreement with
-the offline filesystem UUID.
+for repeatability; changing that key changes the signed image. Its signing
+path fixes `sbsign`'s authenticated `signingTime` to the kernel commit time;
+otherwise identical input and key produce different signatures seconds
+apart. The builder sets journald to volatile storage while retaining the
+empty `/var/log/journal` directory required by the image path scanner. The
+initramfs does not embed the builder disk's old root UUID: its root device
+comes from the installed GRUB or UKI command line, which names the rebuilt
+filesystem. The standard builder rewrites both the GRUB filesystem search and
+`root=UUID=` references before archiving. This keeps the ordinary installed
+boot and the signed boot in agreement with the offline filesystem UUID.
+
+Two clean standard builds from outer commit
+`7af34a62f3107e6be70558bd1ed2993b9beb2343` and kernel commit
+`74626cdfdb6e1bbd6985b1a54fe4212b69c1d239`, in separate scratch and
+output folders, had identical staged manifests. Their qcow2 SHA-256 was
+`f258b22b1084d045e7b75d0e983398746cb0dd08e3a1de1b17c2dc80b411c3ad`;
+both `cmp` and `qemu-img compare` reported equality. Two Secure Boot builds
+from those same commits and the same fixed test key also had identical staged
+manifests, valid signatures, and matching qcow2 files. Their SHA-256 was
+`826d97fa5c4c46142b54c5cd20476a7c57450fb533d86d621e4f0e4bf3875bf6`.
+The default-path normal BIOS artifact passed `tests/way-image/run.sh`,
+`tests/way-seats/run.sh`, and `tests/way-phrase/run.sh`; the Secure Boot artifact
+passed `tests/way-secureboot/run.sh` with lockdown enforced. The final normal
+artifact also passed `tests/way-reprobuild/run.sh`: two extracted kernels, 17
+modules, 71 staged ELF files, and 6,915 expanded image files were scanned.
+The final Secure Boot artifact passed the same scan with two extracted kernels,
+one UKI kernel, 16 modules, 71 staged ELF files, and 6,920 expanded image files.

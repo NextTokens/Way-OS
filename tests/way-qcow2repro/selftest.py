@@ -142,6 +142,8 @@ def main():
             ('mtime', lambda p: debugfs(p, 'set_inode_field /regular mtime 1700000001'), 'mtime'),
             ('mtime nanoseconds', lambda p: debugfs(p, 'set_inode_field /regular mtime_extra 4'), 'mtime'),
             ('inode flags', lambda p: debugfs(p, 'set_inode_field /regular flags 0x80010'), 'inode flags'),
+            ('compression inode flag', lambda p: debugfs(p, 'set_inode_field /regular flags 0x80004'),
+             'inode flags'),
             ('project ID', lambda p: debugfs(p, 'set_inode_field /regular projid 7'), 'project ID'),
             ('features', lambda p: patch_super(p, 0x5c, b'\x00\x00\x00\x00'), 'filesystem features'),
             ('inode size', lambda p: patch_super(p, 0x58, struct.pack('<H', 128)), 'filesystem inode_size'),

@@ -18,11 +18,12 @@ COMMAND = re.compile(r'^debugfs: (ls -p|ea_list|ea_get|stat) <(\d+)>(?: (.*))?$'
 STAT_FLAGS = re.compile(r'^Inode: \d+\s+Type: .*Flags: 0x([0-9a-fA-F]+)$')
 STAT_PROJECT = re.compile(r'^User:\s+\d+\s+Group:\s+\d+\s+Project:\s+(\d+)\s+Size:')
 STAT_MTIME = re.compile(r'^ mtime: 0x([0-9a-fA-F]+):([0-9a-fA-F]+) --')
-# Allocation/layout flags (extent, index, huge-file) belong to the rebuilt
-# filesystem. These chattr-visible policy flags belong to the installed file.
-PRODUCT_FLAGS = (0x00000008 | 0x00000010 | 0x00000020 | 0x00000040 |
-                 0x00000080 | 0x00004000 | 0x00010000 | 0x00020000 |
-                 0x00800000 | 0x20000000)
+# Index, huge-file, extent, external-xattr-inode and end-of-file block flags
+# describe ext4 allocation/layout. Every other flag, including all chattr
+# policy flags, belongs to the installed file and must survive the rebuild.
+LAYOUT_FLAGS = (0x00001000 | 0x00040000 | 0x00080000 |
+                0x00200000 | 0x00400000)
+PRODUCT_FLAGS = 0xffffffff & ~LAYOUT_FLAGS
 
 
 def load_excludes(path):

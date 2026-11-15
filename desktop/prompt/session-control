@@ -8,12 +8,34 @@ state=/run/way-prompt
 mkdir -p "$state"
 select_indicator() {
     rm -f "$state/indicator"
-    selected=/etc/way-prompt/indicators/$1
-    if [ ! -f "$selected" ] && [ ! -d /etc/way-prompt/indicators ]; then
-        selected=/etc/way-prompt/indicator
-    fi
-    if [ ! -e "$selected" ] && [ ! -L "$selected" ]; then return 1; fi
-    [ -f "$selected" ] && [ -r "$selected" ] || return 2
+    selected=$(python3 - "$1" <<'PY'
+import os
+import stat
+import sys
+
+def metadata(path):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        sys.exit(2)
+
+directory = metadata('/etc/way-prompt/indicators')
+if directory is None:
+    path = '/etc/way-prompt/indicator'
+elif stat.S_ISDIR(directory.st_mode):
+    path = '/etc/way-prompt/indicators/' + sys.argv[1]
+else:
+    sys.exit(2)
+entry = metadata(path)
+if entry is None:
+    sys.exit(1)
+if not stat.S_ISREG(entry.st_mode):
+    sys.exit(2)
+print(path)
+PY
+    ) || return $?
     install -m 640 -o root -g way-prompt "$selected" "$state/indicator" || return 2
 }
 # Keep helper calls serialized while the state lock is released for systemd

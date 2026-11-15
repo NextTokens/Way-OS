@@ -184,6 +184,16 @@ wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'unavail
 [ ! -f /run/way-prompt/no-phrase ] || fail 'unreadable phrase called unset'
 wait "$attention" || fail 'unavailable phrase attention'
 rmdir /etc/way-prompt/indicators/50001
+rmdir /etc/way-prompt/indicators
+ln -s indicators /etc/way-prompt/indicators
+: > "$work/starts"
+sh /way/payload/session-control attention >"$WAY_RESULTS/invalid-indicator-directory.log" 2>&1 &
+attention=$!
+wait_for "grep -q '^way-sak-kiosk.service$' '$work/starts' 2>/dev/null" 'invalid indicator directory screen'
+[ ! -f /run/way-prompt/no-phrase ] || fail 'invalid indicator directory called unset'
+wait "$attention" || fail 'invalid indicator directory attention'
+rm /etc/way-prompt/indicators
+mkdir /etc/way-prompt/indicators
 printf '#!/bin/sh\nexit 0\n' > /usr/lib/way-prompt/way-phrase
 chmod 755 /usr/lib/way-prompt/way-phrase
 : > "$work/starts"

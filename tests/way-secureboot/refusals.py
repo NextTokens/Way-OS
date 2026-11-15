@@ -70,7 +70,8 @@ def run():
     run.mkdir()
     print(f'way-secureboot refusal evidence: {run}', flush=True)
     raw = run / 'disk.raw'
-    subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(medium), str(raw)], check=True)
+    subprocess.run([sys.executable, str(ROOT / 'image/reproducible.py'),
+                    'convert-raw', str(medium), str(raw)], check=True)
     product = run / 'product.efi'
     copy_out(raw, '/EFI/Linux/way.efi', product)
     results = {}

@@ -38,7 +38,7 @@ shutil.copyfile(SCRATCH / 'firmware/enrolled.fd', vars_file)
 shim = run / 'shim.efi'
 signed_shim = run / 'shim.signed.efi'
 medium = Path(os.environ.get('WL_SECUREBOOT_OUT', ROOT / 'local/build/way-secureboot')) / 'way-test.qcow2'
-command('qemu-img', 'convert', '-O', 'raw', medium, raw)
+command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', shim)
 command('sbsign', '--key', SCRATCH / 'keys/project.key', '--cert', SCRATCH / 'keys/project.crt',
         '--output', signed_shim, shim)
@@ -64,7 +64,7 @@ for mode, disk in [('source', source_disk), ('middle', middle_disk)]:
     command('qemu-img', 'convert', '-O', 'qcow2', raw, disk)
     raw.unlink()
     if mode == 'source':
-        command('qemu-img', 'convert', '-O', 'raw', medium, raw)
+        command(sys.executable, ROOT / 'image/reproducible.py', 'convert-raw', medium, raw)
 
 source_ok = 'WAY-AUDITQUOTE PASS Secure Boot source quoted and boot PCRs pinned'
 middle_ok = 'WAY-AUDITQUOTE PASS pinned Secure Boot measurements caught permissive replay'

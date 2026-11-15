@@ -246,8 +246,13 @@ sh tests/way-agentic/run.sh
 sh tests/way-agentic/regressions.sh
 sh tests/way-agentic/host-regressions.sh
 sh tests/way-agentic/w1.sh
+export WL_KERNEL_OUT=$PWD/local/build/kernel-way-agentic-image
+WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config $PWD/kernel/configs/way-sak.config" \
+    sh tools/build-kernel.sh dev
 sh services/agentic/image.sh
 sh tests/way-agentic/image.sh
+WL_SEATS_SCRATCH=$PWD/local/tmp/way-agentic/seats \
+    sh tests/way-seats/run.sh "$PWD/local/build/way-agentic/image/way-agentic.qcow2"
 ```
 
 The build scripts use only the existing toolchain. Host processes run as the
@@ -256,9 +261,11 @@ sanitizer build and safe Rust parsers. Guests use the real kernel backend.
 All payloads contain `test.sh`. No host service, setting, module, BPF program,
 TPM or package installation is used.
 
-The private image recipe stages the unchanged image builder, appends this
-unit's guest installation and manifests, boots through the project instance
-runner, and flattens the successful overlay under
+The private image recipe stages the image builder, appends this unit's guest
+installation and manifests, and boots through the project instance runner.
+When the builder supplies deterministic filesystem archives, this recipe
+captures them after installing automation and applies the builder's UUID and
+filesystem normalization before writing
 `local/build/way-agentic/image/way-agentic.qcow2`. A small first-boot wrapper calls `tcdrain` before releasing the console: an
 observed getty transition otherwise truncated the completion line mid-word.
 This fixes the output race without relaxing the existing outside assertions.

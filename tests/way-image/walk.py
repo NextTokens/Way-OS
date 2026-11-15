@@ -305,9 +305,17 @@ class Boot:
             return self.wait_journal('way-image-session',
                 lambda data: data.count(needle) > previous, description, timeout=10)
         except AssertionError:
+            self.shot('approval-decision-missing')
             journal = self.command('journalctl -b -u way-image-session --no-pager', expected=None)
             print(f'way-image-session journal after {description}:\n{journal}', flush=True)
             raise
+
+    def click_approve(self):
+        # QMP acknowledges queued input before the compositor consumes it.
+        # Put the pointer over the button before sending the press.
+        self.qmp.move(850, 550)
+        time.sleep(.15)
+        self.qmp.click(850, 550)
 
     def hold_ask_hotkey(self):
         key = lambda name, down: {'type': 'key', 'data': {
@@ -515,8 +523,7 @@ def on_walk(boot, password):
     boot.type('restar')
     boot.wait_noun_armed('06-short-noun-armed', 'restar')
     before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=0')
-    boot.qmp.move(100, 100)
-    boot.qmp.click(850, 550)
+    boot.click_approve()
     refused = boot.wait_decision(before, 0, 'short noun refusal')
     assert 'No approval sent; type the verb noun to approve.' in refused
     boot.wait_noun_armed('06-noun-refused', 'restar')
@@ -525,8 +532,7 @@ def on_walk(boot, password):
     boot.type('t')
     boot.wait_noun_armed('06-armed')
     before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
-    boot.qmp.move(100, 100)
-    boot.qmp.click(850, 550)
+    boot.click_approve()
     boot.wait_decision(before, 1, 'approved presenter result')
     boot.wait_desktop('07-approved')
     result = boot.wait_journal('way-image-restart',

@@ -274,8 +274,7 @@ def main():
         boot.type('restart')
         wait_armed(boot, '12-user-b-armed', 'restart')
         approvals_before = boot.command('journalctl -b -u way-image-session --no-pager').count('action=APPROVE result=1')
-        boot.qmp.move(100, 100)
-        boot.qmp.click(850, 550)
+        boot.click_approve()
         boot.wait_decision(approvals_before, 1, 'second account approval')
         boot.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
                           lambda data: invocation_id(data) not in (None, initial),

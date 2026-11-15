@@ -9,6 +9,10 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}
 mkdir -p "$TMPDIR" "$WL_IMAGE_OUT"
+if [ "${WL_PEAK_MONITOR:-0}" != 1 ]; then
+    export WL_PEAK_MONITOR=1
+    exec python3 image/disk_peak.py "$TMPDIR/disk-peak.log" -- sh image/secureboot/build.sh "$@"
+fi
 exec 7>"$TMPDIR/image.lock"
 flock -n 7
 sh image/build.sh --stage-only
@@ -38,6 +42,9 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
     }
 cat "$TMPDIR/build-instance.log"
 qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+rm "$WL/local/build/instance/$name.qcow2"
+set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+old_root_uuid=$1 old_boot_uuid=$2
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
 epoch=$(cat "$payload/kernel/source-date-epoch")
 [ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
@@ -45,13 +52,16 @@ epoch=$(cat "$payload/kernel/source-date-epoch")
 }
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
-    "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
+    "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit" \
+    "$payload/archive-excludes"
+rm "$TMPDIR/image.raw"
 python3 image/secureboot/sign-disk.py "$TMPDIR/canonical.raw"
 python3 image/reproducible.py fat "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
+python3 image/reproducible.py scan "$TMPDIR/canonical.raw" "$old_root_uuid" "$old_boot_uuid" "$outer_commit" "$kernel_commit"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
+rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-test.new.qcow2"
 mv "$WL_IMAGE_OUT/way-test.new.qcow2" "$WL_IMAGE_OUT/way-test.qcow2"
-rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
 cp "$payload/manifest" "$WL_IMAGE_OUT/manifest"
 for name in pk kek project; do
     openssl x509 -in "$TMPDIR/keys/$name.crt" -noout -subject -fingerprint -sha256

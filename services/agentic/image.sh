@@ -11,6 +11,10 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
+if [ "${WL_PEAK_MONITOR:-0}" != 1 ]; then
+    export WL_PEAK_MONITOR=1
+    exec python3 image/disk_peak.py "$TMPDIR/disk-peak.log" -- sh services/agentic/image.sh "$@"
+fi
 sh image/build.sh --stage-only
 sh services/agentic/build.sh kernel
 payload=$TMPDIR/builder
@@ -58,13 +62,15 @@ results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR
 outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
 kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
 qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+rm "$WL/local/build/instance/$name.qcow2"
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
-    "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit"
+    "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
+    "$payload/archive-excludes"
+rm "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
+rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
-rm "$WL/local/build/instance/$name.qcow2"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

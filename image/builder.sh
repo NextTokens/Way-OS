@@ -141,7 +141,7 @@ GRUB_CMDLINE_LINUX_DEFAULT='quiet'
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
 GRUB
-grub-install --target=i386-pc /dev/vda > "$WAY_RESULTS/grub-install.log" 2>&1
+grub-install --target=i386-pc --core-compress=none /dev/vda > "$WAY_RESULTS/grub-install.log" 2>&1
 update-grub > "$WAY_RESULTS/update-grub.log" 2>&1
 . kernel/repro-ids
 old_root_uuid=$(blkid -s UUID -o value /dev/vda1)

@@ -1,6 +1,6 @@
 ./var/log/*
 ./var/cache/ldconfig/aux-cache
-./var/lib/NetworkManager/timestamps
+./var/lib/NetworkManager/*
 ./var/lib/logrotate/status
 ./var/lib/chrony/*
 ./var/lib/systemd/random-seed

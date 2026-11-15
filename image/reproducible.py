@@ -12,7 +12,7 @@ import sys
 import tarfile
 import time
 import uuid
-from compare_ext4 import compare as compare_ext4
+from compare_ext4 import compare as compare_ext4, load_excludes
 
 ROOT = Path(__file__).resolve().parent.parent
 ROOT_TYPE = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
@@ -244,7 +244,7 @@ def patch_esp_boot_uuid(raw, extent, old, new):
             stream.write(volume)
 
 
-def reject_old_uuids(raw, layout, old_uuids, new_uuids):
+def reject_old_uuids(raw, old_uuids, new_uuids):
     needles = set()
     for value in old_uuids:
         if value in new_uuids:
@@ -252,19 +252,44 @@ def reject_old_uuids(raw, layout, old_uuids, new_uuids):
         needles.add(value.lower().encode('ascii'))
         needles.add(value.lower().encode('utf-16le'))
     with raw.open('rb') as stream:
-        for name in ('root', 'boot', 'esp'):
-            start, length = layout[name]
-            stream.seek(start)
-            tail = b''
-            for _ in range(0, length, 1024 * 1024):
-                data = stream.read(min(1024 * 1024, length - stream.tell() + start))
-                if not data:
-                    raise ValueError('short canonical partition')
-                block = tail + data
-                folded = block.lower()
-                if any(needle in folded for needle in needles):
-                    raise ValueError(f'builder filesystem UUID remains in {name}')
-                tail = block[-80:]
+        tail = b''
+        while data := stream.read(1024 * 1024):
+            block = tail + data
+            if any(needle in block.lower() for needle in needles):
+                raise ValueError('builder filesystem UUID remains in final disk')
+            tail = block[-80:]
+
+
+def rewrite_uuid_references(raw, old_uuids, new_uuids):
+    pairs = [(old.encode('ascii'), new.encode('ascii'))
+             for old, new in zip(old_uuids, new_uuids) if old != new]
+    if not pairs:
+        return
+    # GRUB's uncompressed BIOS core is present both in the BIOS boot partition
+    # and in /boot/grub/i386-pc/core.img. Rewrite both copies, plus EFI loader
+    # payloads, without depending on their ext4 or FAT directory locations.
+    with raw.open('r+b') as stream:
+        offset = 0
+        tail = b''
+        while data := stream.read(1024 * 1024):
+            block = tail + data
+            keep = 80 if len(data) == 1024 * 1024 else 0
+            output = block[:-keep] if keep else block
+            for old, new in pairs:
+                output = output.replace(old, new)
+            if output != block[:len(output)]:
+                stream.seek(offset)
+                stream.write(output)
+                stream.seek(offset + len(output) + keep)
+            offset += len(output)
+            tail = block[-keep:] if keep else b''
+        if tail:
+            output = tail
+            for old, new in pairs:
+                output = output.replace(old, new)
+            if output != tail:
+                stream.seek(offset)
+                stream.write(output)
 
 
 def canonicalize_fat(raw, extent, epoch, outer, kernel):
@@ -439,9 +464,10 @@ def copy_sparse(source, target, start, length, destination=None):
                 dst.write(data)
 
 
-def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
+def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exclusions):
     require_e2fsprogs()
     raw, root_archive, boot_archive = map(private, (raw, root_archive, boot_archive))
+    patterns = load_excludes(private(exclusions))
     output = Path(output).absolute()
     if (output != output.parent.resolve(strict=True) / output.name or
             not output.is_relative_to(ROOT / 'local') or output.exists()):
@@ -459,7 +485,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
             try:
                 sized_file(source_part, layout[name][1])
                 copy_sparse(raw, source_part, layout[name][0], layout[name][1], 0)
-                compare_ext4(source_part, parts[name], name, output.parent)
+                compare_ext4(source_part, parts[name], name, output.parent, patterns, epoch)
             finally:
                 source_part.unlink(missing_ok=True)
         sized_file(output, raw.stat().st_size)
@@ -472,13 +498,14 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel):
         copy_sparse(raw, output, cursor, raw.stat().st_size - cursor)
         for name, part in parts.items():
             copy_sparse(part, output, 0, layout[name][1], layout[name][0])
-        patch_esp_boot_uuid(output, layout['esp'], source_uuid(raw, layout['boot']),
+        old_uuids = (source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
+        new_uuids = (identity(outer, kernel, 'root-uuid'),
+                     identity(outer, kernel, 'boot-uuid'))
+        patch_esp_boot_uuid(output, layout['esp'], old_uuids[1],
                             identity(outer, kernel, 'boot-uuid'))
         canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
-        reject_old_uuids(output, layout,
-                         {source_uuid(raw, layout['root']), source_uuid(raw, layout['boot'])},
-                         {identity(outer, kernel, 'root-uuid'),
-                          identity(outer, kernel, 'boot-uuid')})
+        rewrite_uuid_references(output, old_uuids, new_uuids)
+        reject_old_uuids(output, old_uuids, new_uuids)
         complete = True
     finally:
         for part in parts.values():
@@ -491,11 +518,19 @@ if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'identities':
         for key in ('root_uuid', 'boot_uuid'):
             print(f'{key}={identity(sys.argv[2], sys.argv[3], key.replace("_", "-"))}')
-    elif len(sys.argv) == 9 and sys.argv[1] == 'normalize':
-        normalize(*sys.argv[2:6], int(sys.argv[6]), sys.argv[7], sys.argv[8])
+    elif len(sys.argv) == 10 and sys.argv[1] == 'normalize':
+        normalize(*sys.argv[2:6], int(sys.argv[6]), sys.argv[7], sys.argv[8], sys.argv[9])
     elif len(sys.argv) == 6 and sys.argv[1] == 'fat':
         raw = private(sys.argv[2])
         canonicalize_fat(raw, partitions(raw)['esp'], int(sys.argv[3]),
                          sys.argv[4], sys.argv[5])
+    elif len(sys.argv) == 3 and sys.argv[1] == 'uuids':
+        raw = private(sys.argv[2])
+        layout = partitions(raw)
+        print(source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
+    elif len(sys.argv) == 7 and sys.argv[1] == 'scan':
+        reject_old_uuids(private(sys.argv[2]), (sys.argv[3], sys.argv[4]),
+                         (identity(sys.argv[5], sys.argv[6], 'root-uuid'),
+                          identity(sys.argv[5], sys.argv[6], 'boot-uuid')))
     else:
-        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL | fat RAW EPOCH OUTER KERNEL')
+        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')

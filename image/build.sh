@@ -21,6 +21,10 @@ repro_rustflags="$repro_rustflags --remap-path-prefix=$WL=/waylinux"
 repro_cflags="$repro_cflags -ffile-prefix-map=$OUT=/build/image"
 repro_rustflags="$repro_rustflags --remap-path-prefix=$OUT=/build/image"
 mkdir -p "$TMPDIR" "$OUT"
+if [ "${WL_PEAK_MONITOR:-0}" != 1 ] && [ "${1:-}" != --stage-only ]; then
+    export WL_PEAK_MONITOR=1
+    exec python3 image/disk_peak.py "$TMPDIR/disk-peak.log" -- sh image/build.sh "$@"
+fi
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
 [ -f "$WL_KERNEL_OUT/arch/x86/boot/bzImage" ] || {
@@ -136,16 +140,19 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
 qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+rm "$WL/local/build/instance/$name.qcow2"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
 [ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
     echo 'way-image: deterministic archives missing' >&2; exit 1;
 }
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
-    "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit"
+    "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
+    "$PAYLOAD/archive-excludes"
+rm "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
+rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
-rm "$TMPDIR/image.raw" "$TMPDIR/canonical.raw"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)

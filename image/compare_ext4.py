@@ -3,10 +3,8 @@
 """Compare the builder and rebuilt ext4 trees without mounting either disk."""
 import fnmatch
 import hashlib
-import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import struct
 import subprocess
@@ -14,11 +12,26 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
-EXCLUDES = tuple(line.strip() for line in
-                 (ROOT / 'image/archive-excludes').read_text().splitlines() if line.strip())
 ENTRY = re.compile(r'^/(\d+)/([0-7]{6})/(\d+)/(\d+)/(.*)/(\d*)/$')
 ATTRIBUTE = re.compile(r'^  (\S+) \((\d+)\)(?: = (.*))?$')
 COMMAND = re.compile(r'^debugfs: (ls -p|ea_list|ea_get|stat) <(\d+)>(?: (.*))?$')
+STAT_FLAGS = re.compile(r'^Inode: \d+\s+Type: .*Flags: 0x([0-9a-fA-F]+)$')
+STAT_PROJECT = re.compile(r'^User:\s+\d+\s+Group:\s+\d+\s+Project:\s+(\d+)\s+Size:')
+STAT_MTIME = re.compile(r'^ mtime: 0x([0-9a-fA-F]+):([0-9a-fA-F]+) --')
+# Allocation/layout flags (extent, index, huge-file) belong to the rebuilt
+# filesystem. These chattr-visible policy flags belong to the installed file.
+PRODUCT_FLAGS = (0x00000008 | 0x00000010 | 0x00000020 | 0x00000040 |
+                 0x00000080 | 0x00004000 | 0x00010000 | 0x00020000 |
+                 0x00800000 | 0x20000000)
+
+
+def load_excludes(path):
+    value = Path(path).read_text().splitlines()
+    patterns = tuple(line.strip() for line in value if line.strip())
+    if not patterns or any(not pattern.startswith('./') or '\0' in pattern
+                           for pattern in patterns):
+        raise ValueError('invalid staged archive exclusions')
+    return patterns
 
 
 def debugfs(image, lines, work):
@@ -83,17 +96,18 @@ def entries(image, work):
     return found
 
 
-def excluded(path, mode):
-    if path.startswith('var/log/'):
+def excluded(path, mode, excludes):
+    if './var/log/*' in excludes and path.startswith('var/log/'):
         # Empty immediate package-owned directories are part of the product.
         return not (path.count('/') == 2 and stat.S_ISDIR(mode))
     name = './' + path
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in EXCLUDES)
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in excludes)
 
 
 def attributes(image, records, work):
     inodes = sorted({item[0] for item in records.values()})
     result = {}
+    internal_count = 0
     # Keep each debugfs transcript bounded while avoiding one process per inode.
     for start in range(0, len(inodes), 4000):
         batch = inodes[start:start + 4000]
@@ -112,22 +126,28 @@ def attributes(image, records, work):
                 match = ATTRIBUTE.fullmatch(line)
                 if not match or current is None:
                     raise RuntimeError(f'malformed ext4 attribute: {line[:160]}')
-                if not match[1].startswith('$LX'):
-                    result[current][match[1]] = (int(match[2]), match[3])
+                if match[1].startswith('$LX'):
+                    # NTFS3 compatibility attributes can appear when mke2fs
+                    # imports a staged tree. They do not belong to the guest.
+                    internal_count += 1
+                else:
+                    result[current][match[1]] = (int(match[2]), None)
             elif line and line != 'Extended attributes:':
                 raise RuntimeError(f'unexpected ext4 attribute output: {line[:160]}')
         if pending:
             raise RuntimeError('missing ext4 attribute response')
-    # debugfs abbreviates long values in ea_list; ask for their full value.
+    # ea_list truncates binary values and prints no value at all for an empty
+    # attribute. ea_get -f returns the exact bytes for both cases.
     for inode, attrs in result.items():
-        for name, (size, value) in list(attrs.items()):
-            if value is None:
-                lines = debugfs(image, [f'ea_get <{inode}> {name}'], work)
-                complete = [line for line in lines if line.startswith(name + ' (')]
-                if len(complete) != 1 or ' = ' not in complete[0]:
-                    raise RuntimeError(f'cannot read ext4 attribute {name}')
-                attrs[name] = (size, complete[0].split(' = ', 1)[1])
-    return result
+        for index, (name, (size, _)) in enumerate(attrs.items()):
+            target = work / f'attribute-{inode}-{index}'
+            debugfs(image, [f'ea_get -f {target} <{inode}> {name}'], work)
+            if (not target.is_file() or
+                    (not name.startswith('system.posix_acl_') and target.stat().st_size != size)):
+                raise RuntimeError(f'cannot read ext4 attribute {name} on inode {inode}')
+            attrs[name] = target.read_bytes()
+            target.unlink()
+    return result, internal_count
 
 
 def device_numbers(image, records, work):
@@ -151,72 +171,144 @@ def file_digest(path):
     return digest.digest()
 
 
-def make_writable(root):
-    root.chmod(root.stat().st_mode | stat.S_IRWXU)
-    for directory, names, _ in os.walk(root, topdown=True, followlinks=False):
-        for name in names:
-            path = Path(directory) / name
-            if path.is_dir() and not path.is_symlink():
-                path.chmod(path.stat().st_mode | stat.S_IRWXU)
-
-
-def contents(image, records, work):
-    target = work / 'tree'
-    target.mkdir()
-    try:
-        command = f'rdump / {target}'
-        done = subprocess.run([str(DEBUGFS), '-R', command, str(image)],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        if done.returncode:
-            raise RuntimeError('cannot extract ext4 comparison tree')
-        make_writable(target)
-        result = {}
-        for name, (_, mode, _, _, size) in records.items():
-            if not name or excluded(name, mode):
+def inode_details(image, records, work):
+    result = {}
+    inodes = sorted({item[0] for item in records.values()})
+    for start in range(0, len(inodes), 2000):
+        batch = inodes[start:start + 2000]
+        lines = debugfs(image, [f'stat <{inode}>' for inode in batch], work)
+        pending = set(batch)
+        current = None
+        for line in lines:
+            if line.startswith('debugfs: '):
+                match = COMMAND.fullmatch(line)
+                if not match or match[1] != 'stat' or int(match[2]) not in pending:
+                    raise RuntimeError(f'unexpected ext4 stat command: {line[:160]}')
+                current = int(match[2])
+                pending.remove(current)
+                result[current] = {'flags': None, 'project': None,
+                                   'mtime': None, 'fast_link': None}
                 continue
-            path = target / name
-            if stat.S_ISREG(mode):
-                if not path.is_file() or path.is_symlink() or path.stat().st_size != size:
-                    raise RuntimeError(f'ext4 extraction omitted file {name}')
-                result[name] = file_digest(path)
-            elif stat.S_ISLNK(mode):
-                if not path.is_symlink():
-                    raise RuntimeError(f'ext4 extraction omitted symlink {name}')
-                result[name] = path.readlink().as_posix()
-        return result
-    finally:
-        make_writable(target)
-        shutil.rmtree(target)
+            if current is None:
+                continue
+            flags = STAT_FLAGS.match(line)
+            project = STAT_PROJECT.match(line)
+            mtime = STAT_MTIME.match(line)
+            if flags:
+                result[current]['flags'] = int(flags[1], 16)
+            elif project:
+                result[current]['project'] = int(project[1])
+            elif mtime:
+                result[current]['mtime'] = (int(mtime[1], 16), int(mtime[2], 16))
+            elif line.startswith('Fast link dest: '):
+                result[current]['fast_link'] = line.removeprefix('Fast link dest: ')
+        if pending or any(result[inode][key] is None for inode in batch
+                          for key in ('flags', 'project', 'mtime')):
+            raise RuntimeError('incomplete ext4 inode stat')
+    return result
+
+
+def contents(image, records, details, work):
+    by_inode = {}
+    for name, (inode, mode, _, _, size) in records.items():
+        if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+            by_inode.setdefault(inode, (mode, size))
+    result = {}
+    items = list(by_inode.items())
+    for start in range(0, len(items), 500):
+        batch = items[start:start + 500]
+        targets = {}
+        commands = []
+        for inode, (mode, size) in batch:
+            if stat.S_ISLNK(mode) and details[inode]['fast_link'] is not None:
+                result[inode] = details[inode]['fast_link']
+                continue
+            target = work / f'content-{inode}'
+            targets[inode] = (target, size)
+            commands.append(f'dump <{inode}> {target}')
+        if commands:
+            debugfs(image, commands, work)
+        for inode, (target, size) in targets.items():
+            if not target.is_file() or target.is_symlink() or target.stat().st_size != size:
+                raise RuntimeError(f'ext4 dump omitted inode {inode}')
+            result[inode] = file_digest(target)
+            target.unlink()
+    return {name: result[inode] for name, (inode, mode, _, _, _) in records.items()
+            if stat.S_ISREG(mode) or stat.S_ISLNK(mode)}
 
 
 def hardlinks(records):
     groups = {}
     for path, (inode, mode, _, _, _) in records.items():
-        if path and not excluded(path, mode) and not stat.S_ISDIR(mode):
+        if path and not stat.S_ISDIR(mode):
             groups.setdefault(inode, set()).add(path)
     return {frozenset(paths) for paths in groups.values() if len(paths) > 1}
 
 
-def reserved_blocks(image):
+def filesystem_metadata(image):
     with image.open('rb') as stream:
         stream.seek(1024)
         block = stream.read(1024)
     if len(block) != 1024 or block[56:58] != b'\x53\xef':
         raise RuntimeError('comparison input is not ext4')
-    return (struct.unpack_from('<I', block, 8)[0] |
-            struct.unpack_from('<I', block, 0x154)[0] << 32)
+    return {
+        'reserved': (struct.unpack_from('<I', block, 8)[0] |
+                     struct.unpack_from('<I', block, 0x154)[0] << 32),
+        'features': struct.unpack_from('<III', block, 0x5c),
+        'inode_size': struct.unpack_from('<H', block, 0x58)[0],
+        'label': block[0x78:0x88],
+        'mount_options': struct.unpack_from('<I', block, 0x100)[0],
+    }
 
 
-def compare(source, rebuilt, label, work):
+CLONE_SECRETS = ('var/lib/NetworkManager/secret_key',
+                 'var/lib/systemd/credential.secret',
+                 'etc/ssl/private/ssl-cert-snakeoil.key')
+
+
+def assert_no_clone_secrets(records):
+    for name in CLONE_SECRETS:
+        if name in records:
+            raise RuntimeError(f'builder identity secret remains at {name}')
+
+
+def assert_persistent_journal(image, records, work):
+    journal = records.get('var/log/journal')
+    if journal is None or not stat.S_ISDIR(journal[1]):
+        raise RuntimeError('installed journal directory is missing')
+    for name, (inode, mode, _, _, size) in records.items():
+        if not stat.S_ISREG(mode) or not (
+                name == 'etc/systemd/journald.conf' or
+                name.startswith(('etc/systemd/journald.conf.d/',
+                                 'usr/lib/systemd/journald.conf.d/'))):
+            continue
+        if size > 1024 * 1024:
+            raise RuntimeError(f'oversized journald configuration: {name}')
+        target = work / f'journal-config-{inode}'
+        debugfs(image, [f'dump <{inode}> {target}'], work)
+        if not target.is_file() or target.stat().st_size != size:
+            raise RuntimeError(f'cannot inspect journald configuration: {name}')
+        data = target.read_bytes()
+        target.unlink()
+        if re.search(rb'(?im)^\s*Storage\s*=\s*(?:volatile|none)\s*(?:#.*)?$', data):
+            raise RuntimeError(f'installed journal is not persistent: {name}')
+
+
+def compare(source, rebuilt, label, work, excludes, epoch):
     with tempfile.TemporaryDirectory(prefix=f'compare-{label}-', dir=work) as temporary:
         scratch = Path(temporary)
-        if reserved_blocks(source) != reserved_blocks(rebuilt):
-            raise RuntimeError(f'{label} ext4 reserved blocks differ')
+        before_fs, after_fs = filesystem_metadata(source), filesystem_metadata(rebuilt)
+        for key in before_fs:
+            if before_fs[key] != after_fs[key]:
+                raise RuntimeError(f'{label} ext4 filesystem {key} differs')
         before, after = entries(source, scratch), entries(rebuilt, scratch)
+        if label == 'root':
+            assert_no_clone_secrets(before)
+            assert_no_clone_secrets(after)
         before = {name: value for name, value in before.items()
-                  if not excluded(name, value[1])}
+                  if not excluded(name, value[1], excludes)}
         after = {name: value for name, value in after.items()
-                 if not excluded(name, value[1])}
+                 if not excluded(name, value[1], excludes)}
         if before.keys() != after.keys():
             missing = sorted(before.keys() - after.keys())[:5]
             extra = sorted(after.keys() - before.keys())[:5]
@@ -227,7 +319,19 @@ def compare(source, rebuilt, label, work):
                 raise RuntimeError(f'{label} ext4 metadata differs at {name}')
         if hardlinks(before) != hardlinks(after):
             raise RuntimeError(f'{label} ext4 hardlinks differ')
-        before_x, after_x = attributes(source, before, scratch), attributes(rebuilt, after, scratch)
+        before_meta, after_meta = inode_details(source, before, scratch), inode_details(rebuilt, after, scratch)
+        for name in before:
+            left, right = before_meta[before[name][0]], after_meta[after[name][0]]
+            if (left['flags'] & PRODUCT_FLAGS) != (right['flags'] & PRODUCT_FLAGS):
+                raise RuntimeError(f'{label} ext4 inode flags differ at {name}')
+            if left['project'] != right['project']:
+                raise RuntimeError(f'{label} ext4 project ID differs at {name}')
+            expected_time = min(left['mtime'][0], epoch)
+            if right['mtime'][0] != expected_time:
+                raise RuntimeError(f'{label} ext4 mtime differs at {name}: '
+                                   f'source={left["mtime"]} rebuilt={right["mtime"]} epoch={epoch}')
+        before_x, ignored_before = attributes(source, before, scratch)
+        after_x, ignored_after = attributes(rebuilt, after, scratch)
         for name in before:
             if before_x[before[name][0]] != after_x[after[name][0]]:
                 raise RuntimeError(f'{label} ext4 xattrs or ACL differ at {name}')
@@ -235,6 +339,9 @@ def compare(source, rebuilt, label, work):
         for name in before:
             if before[name][0] in before_d and before_d[before[name][0]] != after_d.get(after[name][0]):
                 raise RuntimeError(f'{label} ext4 device number differs at {name}')
-        if contents(source, before, scratch) != contents(rebuilt, after, scratch):
+        if contents(source, before, before_meta, scratch) != contents(rebuilt, after, after_meta, scratch):
             raise RuntimeError(f'{label} ext4 file content or symlink target differs')
-        print(f'way-image: {label} ext4 source comparison PASS paths={len(before)}')
+        if label == 'root':
+            assert_persistent_journal(rebuilt, after, scratch)
+        print(f'way-image: {label} ext4 source comparison PASS paths={len(before)} '
+              f'internal_ntfs_xattrs_ignored={ignored_before + ignored_after}')

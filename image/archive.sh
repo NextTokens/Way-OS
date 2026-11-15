@@ -11,21 +11,8 @@ export SOURCE_DATE_EPOCH=$epoch
 . kernel/repro-ids
 old_root_uuid=$(blkid -s UUID -o value /dev/vda1)
 old_boot_uuid=$(grub-probe --target=fs_uuid /boot/grub)
-# The base image also carries old EFI GRUB modules in /boot. Their embedded
-# load.cfg UUID must follow the rebuilt boot filesystem even in the BIOS image.
-python3 - "$old_root_uuid" "$root_uuid" "$old_boot_uuid" "$boot_uuid" <<'PY'
-from pathlib import Path
-import sys
-
-old_root, new_root, old_boot, new_boot = (value.encode('ascii') for value in sys.argv[1:])
-for name in ('core.efi', 'grub.efi', 'load.cfg'):
-    path = Path('/boot/grub/x86_64-efi') / name
-    if path.is_file():
-        data = path.read_bytes()
-        replaced = data.replace(old_root, new_root).replace(old_boot, new_boot)
-        if replaced != data:
-            path.write_bytes(replaced)
-PY
+# Keep the guest's original files for the fidelity comparison. The offline
+# normalizer updates UUID references in GRUB binaries after that comparison.
 # The guest writes these records from boot and shutdown activity. They contain
 # no installed program state and are recreated on the first installed boot.
 # Keep package-owned log directories with their ownership and modes.
@@ -50,7 +37,7 @@ trap finish EXIT
 # A non-recursive bind exposes the source directories hidden by /boot, /run,
 # /tmp and the EFI mount, without changing the installed filesystems.
 find "$archive_mount/root/var/log" -mindepth 1 -maxdepth 1 -type d \
-    -printf 'var/log/%P\0' > "$archive_mount/log-dirs"
+    -printf 'var/log/%P\0' | LC_ALL=C sort -z > "$archive_mount/log-dirs"
 tar --one-file-system --sort=name --numeric-owner --format=posix \
     --pax-option=delete=atime,delete=ctime \
     --mtime="@$epoch" --clamp-mtime --xattrs --acls \

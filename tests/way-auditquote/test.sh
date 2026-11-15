@@ -188,13 +188,13 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     grep -q 'required quoted coverage is missing; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/stripped-strict.log" || fail 'required quote failure lacked live snapshot'
     printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > "$WAY_RESULTS/wrong-enrolment"
     rc=0
-    "$verify" verify "$log" --live --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
-    [ "$rc" -eq 2 ] || fail 'wrong boot PCR pin did not weaken verdict'
-    grep -q 'live verification incomplete/unattested: quoted boot has no boot PCR digest; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin.log" || fail 'weak live verdict lacked missing-digest reason and snapshot'
+    "$verify" verify "$log" --live --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/missing-boot-pcr.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'quoted boot without boot PCR digest was not weakened by enrolment'
+    grep -q 'live verification incomplete/unattested: quoted boot has no boot PCR digest; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/missing-boot-pcr.log" || fail 'weak live verdict lacked missing-digest reason and snapshot'
     rc=0
-    "$verify" verify "$log" --live --require-enrolled --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
-    [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin passed strict policy'
-    grep -q 'required enrolled quoted coverage is missing; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin-strict.log" || fail 'required enrolment failure lacked live snapshot'
+    "$verify" verify "$log" --live --require-enrolled --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/missing-boot-pcr-strict.log" 2>&1 || rc=$?
+    [ "$rc" -eq 1 ] || fail 'boot without boot PCR digest passed strict enrolment policy'
+    grep -q 'required enrolled quoted coverage is missing; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/missing-boot-pcr-strict.log" || fail 'required enrolment failure lacked live snapshot'
     python3 /way/payload/tamper.py signed-boot-move "$log" "$WAY_RESULTS/signed-boot-move.wal"
     rc=0
     "$verify" verify "$WAY_RESULTS/signed-boot-move.wal" > "$WAY_RESULTS/signed-boot-move.log" 2>&1 || rc=$?
@@ -261,6 +261,10 @@ else
     rc=0
     "$verify" verify "$log" --ak-sha256 "$pin" > "$WAY_RESULTS/key-change.log" || rc=$?
     [ "$rc" -eq 2 ] || fail 'midboot key change lacked weak verdict'
+    rc=0
+    "$verify" verify "$log" --live --ak-sha256 0000000000000000000000000000000000000000000000000000000000000000 > "$WAY_RESULTS/key-change-wrong-pin.log" 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || fail 'changed attestation key with wrong pin lacked weak live verdict'
+    grep -q 'live verification incomplete/unattested: .*attestation key does not match supplied pin; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/key-change-wrong-pin.log" || fail 'wrong attestation key pin lacked reason and snapshot'
     sed -n '1p' "$WAY_RESULTS/key-change.log" | grep -q 'anchored=quoted' || fail 'earlier boot lost its quoted verdict after key change'
     sed -n '2p' "$WAY_RESULTS/key-change.log" | grep -q 'shutdown=true' || fail 'midboot key change lost shutdown'
     grep -q 'anchored=recorded-unquoted' "$WAY_RESULTS/key-change.log" || fail 'midboot key change was promoted'

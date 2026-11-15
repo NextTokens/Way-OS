@@ -125,6 +125,7 @@ rc=0
 ./way-auditlog verify "$log" --live --boot-enrolment /tmp/auditquote/wrong-enrolment > /tmp/auditquote/wrong-pin.log 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail 'wrong Secure Boot pin did not weaken verdict'
 grep -q 'anchored=live' /tmp/auditquote/wrong-pin.log || fail 'wrong pin had quoted verdict'
+grep -q 'live verification incomplete/unattested: boot PCR digest is absent from supplied enrolment; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' /tmp/auditquote/wrong-pin.log || fail 'wrong Secure Boot enrolment lacked mismatch reason and snapshot'
 rc=0
 ./way-auditlog verify "$log" --live --require-enrolled --boot-enrolment /tmp/auditquote/wrong-enrolment > /tmp/auditquote/wrong-pin-strict.log 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail 'wrong Secure Boot pin passed strict policy'

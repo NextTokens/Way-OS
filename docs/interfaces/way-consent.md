@@ -43,6 +43,8 @@ to relay its session's prompt.
 For ANSWER the nominated presenter must satisfy the same user binding. A user with an
 inherited PRESENT bit cannot inspect or answer another user's ticket. The image's udev
 permissions and launcher right drops remain additional protection.
+READ, SHOW and ANSWER return `ENOENT` for both a foreign ticket and a missing
+ticket, and record the refusal, so the errno cannot reveal ticket existence.
 
 ANSWER checks `CONSENT_PRESENT` on the caller. With `presenter_pidfd = -1` the caller is
 the presenter; otherwise the nominated live peer must also hold `CONSENT_PRESENT`. This
@@ -218,12 +220,12 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 | Error | Meaning |
 |---|---|
 | EPERM | caller or nominated presenter lacks the required right |
-| EACCES | wrong requester or presenter user, or ticket not approved |
+| EACCES | wrong requester for POLL, WITHDRAW or REDEEM, or ticket not approved |
 | EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
 | EBUSY | one waiting ticket per user, or another card is already shown |
 | ENOSPC | waiting or retained-ticket cap |
 | EAGAIN | issue rate/account limit, or real audit throttling |
-| ENOENT | unknown or forgotten ticket |
+| ENOENT | unknown or forgotten ticket; foreign ticket on READ, SHOW or ANSWER |
 | ESTALE | SHOW or ANSWER does not match the stored state |
 | EALREADY | withdrawal of a final ticket or a replayed redemption |
 | ETIMEDOUT | redemption of an expired ticket |

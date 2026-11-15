@@ -244,21 +244,24 @@ Requests on the existing device and not files in the security file system, becau
   file system is not mounted;
 - writing a record needs an answer (its sequence number), and reading needs a position.
 
-The device stays mode 0666; each request checks the caller's Way right and
-Linux audit capability for the global chain. Magic `0xE8`,
+The device stays mode 0666; each request checks the caller's Way right.
+Global chain reads also require a Linux audit capability. Magic `0xE8`,
 numbers `0x40` to `0x4f` are the audit chain's.
 
 | Request | Right | Argument |
 |---|---|---|
 | `WAY_IOC_AUDIT_STATUS` 0x40 | `AUDIT_READ` and `CAP_AUDIT_READ` | out: `struct way_audit_status` |
 | `WAY_IOC_AUDIT_READ` 0x41 | `AUDIT_READ` and `CAP_AUDIT_READ` | in/out: `struct way_audit_read` |
-| `WAY_IOC_AUDIT_EMIT` 0x42 | `AUDIT_WRITE` and `CAP_AUDIT_WRITE` | in/out: `struct way_audit_emit` |
+| `WAY_IOC_AUDIT_EMIT` 0x42 | `AUDIT_WRITE`; non-agents also need `CAP_AUDIT_WRITE` | in/out: `struct way_audit_emit` |
 
-Without either the right or capability: `EPERM`. The inherited rights remain
-ceilings for trusted services; an ordinary caller without audit capabilities cannot read
-global records or emit `USER` records. The image grants the dedicated collector both
-Linux audit capabilities for its startup boot-link record. Its long-running process
-drops the Way `AUDIT_WRITE` right and keeps its non-root account.
+Missing authority returns `EPERM`. A minted agent uses its narrowed Way
+`AUDIT_WRITE` right to emit its own `USER` telemetry after dropping Linux
+capabilities; the kernel stamps the caller's identity. A non-agent also needs
+`CAP_AUDIT_WRITE`, so an ordinary user cannot emit merely by inheriting a
+right. Global reads require both `AUDIT_READ` and `CAP_AUDIT_READ`. The image
+grants its dedicated collector both Linux audit capabilities for its startup
+boot-link record. Its long-running process drops the Way `AUDIT_WRITE` right
+and keeps its non-root account.
 
 **Status** (192 bytes): record version and size, ring size, the anchor's state and last
 error, the register, `boot_id`, `head_seq` and `head_hash`, `oldest_seq` and

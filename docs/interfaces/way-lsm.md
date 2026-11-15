@@ -97,14 +97,16 @@ A process has one minted principal (minting needs a single thread and later thre
 only `rights` can differ between its threads, and the leader's are reported.
 Initial-namespace root services may query a peer. Other callers may query only a process
 whose principal id **and** `acts_for` uid match their own; a foreign peer returns `EACCES`.
-The device's global audit ioctls additionally require Linux `CAP_AUDIT_READ` or
-`CAP_AUDIT_WRITE` as appropriate. The dedicated collector needs both Linux audit
-capabilities for its startup boot-link record, then retains only the Way `AUDIT_READ`
-right while collecting.
+Global audit reads require Linux `CAP_AUDIT_READ` as well as the Way right.
+For `USER` emission, an agent's narrowed `AUDIT_WRITE` right suffices without
+Linux capabilities; non-agent emitters also need `CAP_AUDIT_WRITE`. The
+dedicated collector needs both Linux audit capabilities for its startup
+boot-link record, then retains only the Way `AUDIT_READ` right while collecting.
 
 Errors: `EBADF` not an open descriptor or not a process descriptor; `ESRCH` the process is
-gone; `EINVAL` `reserved` not 0; `EACCES` foreign principal; `EFAULT`; `ENOTTY` any other request. Nothing is written on
-failure.
+gone; `EINVAL` `reserved` not 0 or `PIDFD_SELF_THREAD` /
+`PIDFD_SELF_THREAD_GROUP` used; `EACCES` foreign principal; `EFAULT`;
+`ENOTTY` any other request. Nothing is written on failure.
 
 ## In-kernel interface (`#include <linux/way.h>`)
 

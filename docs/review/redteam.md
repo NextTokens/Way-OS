@@ -30,10 +30,13 @@ The `tmp/way-rtfix` branch closes RT-1, RT-2 and RT-3. MINT admission is charged
 the minter's uid account and rejected mints increment the audit drop count. Agent
 perf opens are refused at the LSM hook even with root capabilities; the battery also
 checks proc-memory, process-vm and ptrace with those capabilities. Non-root callers
-can query only their own principal through `/dev/way`; callers without audit capabilities
-cannot read or write the global
-audit chain, and cannot present another user's consent ticket even if they inherited
-PRESENT. The prompt relay remains a trusted non-agent root service. The presenter
+can query only their own principal through `/dev/way`; global audit reads need
+`CAP_AUDIT_READ`, while minted agents can emit their own `USER` records with
+the narrowed Way `AUDIT_WRITE` right and no Linux capability. Non-agent
+emitters also need `CAP_AUDIT_WRITE`. A caller cannot present another user's
+consent ticket even if they inherited PRESENT. Foreign and absent tickets have
+the same READ, SHOW and ANSWER errno. The prompt relay remains a trusted
+non-agent root service. The presenter
 self-constants return `EINVAL`, and ANSWER checks its value before resolving the
 presenter pidfd. The first battery now synchronizes with live victims before making
 cross-principal and I/O-signal judgments. The historical reproductions below describe
@@ -41,6 +44,9 @@ the original baseline; the updated batteries require the corrected behavior.
 
 RT-4 (module unloading), RT-clock and the debug-toolchain limitations remain as
 documented. They are outside this unit's numbered fixes.
+Capability-gated observation routes outside the Way module also remain for
+the next batch to assess: fanotify, tracefs and `/proc/kcore`. The current
+agent restrictions do not claim to mediate those interfaces.
 
 On the `way-rtfix` test kernel (the LSM, consent, store, SAK and hook fragments),
 `sh tests/way-redteam/run.sh normal` and
@@ -50,9 +56,13 @@ The combined run reported `WAY-RT done all failed=0`, no `WAY-RT-OPEN`, no
 1.5-second flood, 115 mints succeeded, 131 records were added, and the audit
 drop count rose; a second uid then minted successfully. The root-capability
 perf and other trace paths were refused, and foreign ticket presentation was
-refused at READ. An earlier combined guest had a clocksource watchdog timeout
-and recovered without a splat or failed test; the final combined log did not
-show one.
+refused at READ. The later combined regression also passed its new foreign
+ticket existence check. That guest logged a clocksource watchdog timeout and
+recovered without a splat or failed test.
+
+The agentic host builds and the instance run, including private user runbooks,
+passed after restoring Way-right USER emission and giving the privileged
+watcher `CAP_AUDIT_READ`. Its workers retain no Linux audit capability.
 
 The fixed branch also passed the LSM, audit, consent, decide, engine, store,
 W1, hook and SAK suites. A clean instance kernel built from that branch passed

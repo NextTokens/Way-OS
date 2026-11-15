@@ -167,10 +167,12 @@ Sources installed only inside guests/images:
   USER payload text cannot spoof a native refusal. It starts at the current
   head, checks cursor continuity and fails visibly on overrun/read error.
 
-The watcher holds AUDIT_READ + POLICY_ADMIN (`0x280`); event-only helpers hold
-POLICY_ADMIN (`0x200`). Neither may issue, present or redeem consent. The loop
-has ISSUE/AUDIT_WRITE and cannot present or redeem. Units order after the audit
-collector and the gate; the image's first-boot ordering is inherited through
+The watcher holds AUDIT_READ + POLICY_ADMIN (`0x280`) and Linux
+`CAP_AUDIT_READ` for the global chain; event-only helpers hold POLICY_ADMIN
+(`0x200`). Neither may issue, present or redeem consent. The loop has
+ISSUE/AUDIT_WRITE and cannot present or redeem. Its minted runbook workers use
+Way AUDIT_WRITE for USER records without Linux audit capabilities. Units order
+after the audit collector and the gate; the image's first-boot ordering is inherited through
 those dependencies.
 
 Triggers (`NAME.trigger`) contain `name`, `event`, `action_kind = runbook|tool`,

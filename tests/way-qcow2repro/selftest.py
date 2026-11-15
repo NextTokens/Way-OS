@@ -364,6 +364,22 @@ def main():
         assert 'peak_percent=85.0' in monitor_log.read_text()
         shell_pid.unlink()
         print('compare_ext4 self-test real timeout/sleep 85% stop and scratch cleanup: PASS')
+        if subprocess.run(['systemd-run', '--user', '--scope', '--quiet', 'true'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            scoped = subprocess.Popen(['systemd-run', '--user', '--scope', '--quiet',
+                                       'timeout', '60', 'sleep', '60'],
+                                      start_new_session=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not any(Path(f'/proc/{pid}/comm').read_text().strip() == 'sleep'
+                              for pid in disk_peak.session_processes(scoped.pid)):
+                    if time.monotonic() > deadline:
+                        raise AssertionError('scoped timeout/sleep did not start')
+                    time.sleep(.05)
+            finally:
+                disk_peak.stop_job(scoped)
+            assert not disk_peak.session_processes(scoped.pid)
+            print('compare_ext4 self-test systemd user scope timeout/sleep stop: PASS')
         fractional = WORK / 'fractional.img'
         shutil.copyfile(base, fractional)
         try:

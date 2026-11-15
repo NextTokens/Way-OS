@@ -72,6 +72,9 @@ implementation in Shell. One St.Label is used for each physical `ai` output line
 markup, ellipsizing or wrapping. The CLI's UTF-8/control escaping and 79-column output are
 preserved exactly; the answer area scrolls. The question is bounded to the service's 3072
 bytes by the client. Shell errors are displayed as client-owned `[AI ERROR]` lines.
+The shared answer transport waits up to 1.5 seconds for a route or broker socket that has
+not yet accepted the request, within the original answer deadline. If startup does not
+complete, the bar shows the CLI's labelled route or broker unavailable error.
 
 - `[AI MOCK]` rows are green; `[AI MODEL/UNVALIDATED]` rows are amber.
 - `[AI ERROR]` is red; `[AI NOTICE]` is neutral.

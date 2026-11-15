@@ -104,6 +104,10 @@ distinct trusted phrase set through SAK, the added account's forced GDM password
 change, SAK on a pending card,
 one approved second-account restart and a TPM-verified audit chain. The test
 leaves logs and screenshots but removes its installed virtual disk.
+If the second account's Ask answer is absent, the outside walk records both answer
+service statuses, their boot journals and the shared socket directory before failing.
+The answer transport's bounded startup wait and host regression are specified in
+[way-ask.md](way-ask.md).
 
 `sh tests/way-seats/admin-run.sh` exercises the root-only post-setup add-user
 command in a disposable guest, including an invalid name and a forced failure

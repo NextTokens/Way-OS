@@ -44,6 +44,14 @@ may allow other users to ask questions; neither configuration nor credentials be
 that directory. The instance payload creates a dedicated service user and permits ordinary
 users to connect while keeping endpoint replacement restricted to that service user.
 
+An Ask Bar can open while either shared service is still binding its socket. On an absent
+or unlistened route or broker socket, the answer transport retries for at most 1.5 seconds
+and never beyond the request's original deadline. Only this pre-admission condition is
+retried; a dropped connection after admission is not replayed. If the socket remains
+unavailable, `ai` displays a labelled `status=-2` error identifying the route or broker
+and saying that its startup wait ended. This applies equally to either login account;
+the services and their sockets remain shared, not per-user instances.
+
 Identity comes from `SO_PEERCRED` and `SO_PEERPIDFD`/pidfs through the shim. Requests
 contain no user or process identity fields. The answer route attaches the original
 request's accepted reply socket to its broker call; the broker uses `way_handle_owner`
@@ -182,6 +190,8 @@ missing/unsafe keys, token refusal before dispatch, chunked HTTP, maximum answer
 requests, malformed IPC, forged attachments, terminal controls, PTY wrapping, cause messages,
 configuration rejection and clean process exits. Logs remain under the printed private run
 directory. Services and server are stopped at the end. Sanitizer reports fail the run.
+The host test also starts the route and broker 250 ms after a pending `ai` request, in
+both orders, and checks a bounded labelled error when neither service starts.
 
 `tests/way-ask/instance.sh` stages the executables and their shared libraries as files and
 uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload

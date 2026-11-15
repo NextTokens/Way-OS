@@ -128,6 +128,25 @@ for i in range(2):
     publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
 signed_quote(q, keys[0], publics[0])
 check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
+zeroed = Log()
+zeroed.add_boot(b'Z'*16)
+signed_quote(zeroed, keys[0], publics[0])
+zeroed.frame(4, b'WALZERO1' + struct.pack('<QII', len(zeroed.frames), 512, 1))
+zeroed.add_boot(b'Y'*16)
+signed_quote(zeroed, keys[0], publics[0], reset=2)
+pin = hashlib.sha256(publics[0]).hexdigest()
+check('zero-tail-next-boot', zeroed.raw(), 2, 'INCOMPLETE/UNATTESTED', '--ak-sha256', pin)
+result = subprocess.run([str(binary), 'verify', str(work / 'zero-tail-next-boot.wal'),
+                         '--ak-sha256', pin], capture_output=True, text=True)
+boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
+assert len(boots) == 2 and 'intact=partial' in boots[0] and \
+    'intact=yes' in boots[1] and 'anchored=quoted' in boots[1], result.stdout
+resumed = Log()
+resumed.add_boot(b'X'*16)
+resumed.frame(4, b'WALZERO1' + struct.pack('<QII', len(resumed.frames), 512, 1))
+resumed.record(256, b'continuous')
+check('zero-tail-same-boot-replayed', resumed.raw(), 2, 'intact=yes')
+check('zero-tail-same-boot-recovery-count', resumed.raw(), 2, 'recoveries=1')
 audit_only_enrolment = work / 'audit-only-enrolment.txt'
 audit_only_enrolment.write_text('WAYBOOT01\n' + '0' * 64 + '\n')
 check('audit-only-not-enrolled', q.raw(), 1, 'required enrolled quoted coverage is missing',

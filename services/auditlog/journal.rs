@@ -572,38 +572,43 @@ mod tests {
             drop(j);
             fs::remove_file(path).unwrap();
         }
-        for stage in 0..4 {
-            let path = base.join(format!("repair-stage-{stage}.wal"));
-            let mut image = complete.clone();
-            image[96 * SIZE..].fill(0);
-            fs::write(&path, image).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
-            let (_, n, tip, tail) = verify::load(&j.file, true).unwrap();
-            j.frames = n;
-            j.tip = tip;
-            j.save_zero_repair_intent(&tail).unwrap();
-            if stage > 0 {
-                j.file.set_len(n * SIZE as u64).unwrap();
+        for zero_len in [91, (129 - 96) * SIZE] {
+            for stage in 0..4 {
+                let path = base.join(format!("repair-stage-{zero_len}-{stage}.wal"));
+                let mut image = complete.clone();
+                image.truncate(96 * SIZE + zero_len);
+                image[96 * SIZE..].fill(0);
+                fs::write(&path, image).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+                let (_, n, tip, tail) = verify::load(&j.file, true).unwrap();
+                j.frames = n;
+                j.tip = tip;
+                j.save_zero_repair_intent(&tail).unwrap();
+                if stage > 0 {
+                    j.file.set_len(n * SIZE as u64).unwrap();
+                    j.sync().unwrap();
+                }
+                if stage > 1 {
+                    let frame = encode(RECOVERY, n, &tip, &zero_recovery_data(n, tail.len()).unwrap()).unwrap();
+                    // The interrupted descriptor is longer than a 91-byte
+                    // original tail, exercising the minimum one-slot bound.
+                    j.file.write_all(&frame[..if stage == 2 { 211 } else { SIZE }]).unwrap();
+                }
+                drop(j);
+                let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+                let forced = j.pending_zero_repair().unwrap().map(|(start, _, _)| start);
+                let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, forced).unwrap();
+                assert_eq!(h.last().unwrap().seq, 95);
+                j.resume(n, tip, tail).unwrap();
+                let (replayed, _, _, _) = verify::load(&j.file, false).unwrap();
+                assert_eq!(replayed.recoveries, 1, "zero_len={zero_len} stage={stage}");
+                for record in &records[95..] { j.append(RECORD, record).unwrap(); }
                 j.sync().unwrap();
+                assert_eq!(verify::load(&j.file, false).unwrap().0.last().unwrap().seq, 128);
+                drop(j);
+                fs::remove_file(path).unwrap();
             }
-            if stage > 1 {
-                let frame = encode(RECOVERY, n, &tip, &zero_recovery_data(n, tail.len()).unwrap()).unwrap();
-                j.file.write_all(&frame[..if stage == 2 { 91 } else { SIZE }]).unwrap();
-            }
-            drop(j);
-            let mut j = Journal::open(path.to_str().unwrap()).unwrap();
-            let forced = j.pending_zero_repair().unwrap().map(|(start, _, _)| start);
-            let (h, n, tip, tail) = verify::load_with_repair(&j.file, true, forced).unwrap();
-            assert_eq!(h.last().unwrap().seq, 95);
-            j.resume(n, tip, tail).unwrap();
-            let (replayed, _, _, _) = verify::load(&j.file, false).unwrap();
-            assert_eq!(replayed.recoveries, 1);
-            for record in &records[95..] { j.append(RECORD, record).unwrap(); }
-            j.sync().unwrap();
-            assert_eq!(verify::load(&j.file, false).unwrap().0.last().unwrap().seq, 128);
-            drop(j);
-            fs::remove_file(path).unwrap();
         }
         let path = base.join("nonprefix.wal");
         let mut image = complete.clone();

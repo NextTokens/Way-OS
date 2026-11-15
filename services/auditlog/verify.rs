@@ -163,6 +163,7 @@ pub struct Boot {
     pub start: bool,
     pub closed: bool,
     pub anchor_unknown: bool,
+    pub power_loss_tail: bool,
     pub ak: Option<[u8; 256]>,
     pub quoted: u64,
     pub needs_quote: bool,
@@ -203,6 +204,7 @@ impl Boot {
             start: false,
             closed: false,
             anchor_unknown: false,
+            power_loss_tail: false,
             ak: None,
             quoted: 0,
             needs_quote: false,
@@ -217,7 +219,7 @@ impl Boot {
     }
     pub fn complete(&self) -> bool {
         self.start && self.missing == 0 && self.first_user && !self.link_unknown &&
-            !self.link_mismatch && !self.anchor_unknown
+            !self.link_mismatch && !self.anchor_unknown && !self.power_loss_tail
     }
 }
 #[derive(Default)]
@@ -226,6 +228,8 @@ pub struct History {
     pub tip: [u8; 32],
     pub recoveries: u64,
     pub ak: Option<[u8; 256]>,
+    zero_tail_replay: Option<([u8; 16], u64)>,
+    zero_tail_before_boot: bool,
 }
 impl History {
     pub fn last(&self) -> Option<&Boot> {
@@ -252,11 +256,19 @@ impl History {
             return Err("boot appears twice out of order".into());
         }
         let link = self.next_link();
-        self.boots.push(Boot::new(id, link));
+        let mut boot = Boot::new(id, link);
+        if self.zero_tail_before_boot {
+            boot.power_loss_tail = true;
+            self.zero_tail_before_boot = false;
+        }
+        self.boots.push(boot);
         Ok(())
     }
     pub fn accept(&mut self, f: &File, frame: Frame) -> Result<()> {
         let d = &frame.data;
+        // Only the immediately following record can prove that the recovered
+        // slots lost no kernel records from this boot.
+        let zero_tail_replay = self.zero_tail_replay.take();
         // A complete PCRS can survive a crash before QUOTE. Its checkpoint
         // remains unquoted; the next frame starts an independent transition.
         if frame.kind != QUOTE {
@@ -279,6 +291,9 @@ impl History {
                     return Err(
                         format!("boot {} record {seq}: kernel chain break", hex(&id)).into(),
                     );
+                }
+                if zero_tail_replay == Some((id, seq)) {
+                    b.power_loss_tail = false;
                 }
                 let kind = u32at(d, 4);
                 let p = &d[80..80 + u16at(d, 78) as usize];
@@ -546,7 +561,20 @@ impl History {
                 b.quoted += 1;
                 b.needs_quote = false;
             }
-            RECOVERY => self.recoveries += 1,
+            RECOVERY => {
+                self.recoveries += 1;
+                if d.len() == 24 && d.starts_with(b"WALZERO1") {
+                    if let Some(b) = self.boots.last_mut() {
+                        b.power_loss_tail = true;
+                        self.zero_tail_replay = Some((b.id, b.seq.checked_add(1)
+                            .ok_or("sequence overflow")?));
+                    } else {
+                        // A first batch can be lost before CHAIN_START survives.
+                        // Attribute that uncertainty to the next visible boot.
+                        self.zero_tail_before_boot = true;
+                    }
+                }
+            }
             _ => return Err("unknown journal frame type".into()),
         }
         self.tip = frame.tip;
@@ -803,6 +831,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             if b.breaks > 0 { note_reason(&mut degraded_reasons, "journal has chain breaks"); }
             if b.pcr_mismatch { note_reason(&mut degraded_reasons, "journal records a PCR mismatch"); }
             if b.boot_pcr_moved { note_reason(&mut degraded_reasons, "boot PCRs moved during verification"); }
+            if b.power_loss_tail { note_reason(&mut degraded_reasons, "power-loss tail recovered"); }
             if !b.complete() { note_reason(&mut degraded_reasons, "journal chain or boot link is incomplete"); }
         }
     }

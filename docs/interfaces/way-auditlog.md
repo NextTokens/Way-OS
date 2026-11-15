@@ -80,18 +80,28 @@ never made durable.
 After a process crash within a batch, complete surviving frames are replayed
 once. After power loss, the unsynced write may leave a truncated prefix, or
 zero-filled slots at the end of the file. The collector accepts only a zero-only
-tail after the last surviving checkpoint, bounded to 64 record slots and four
-checkpoint slots (or the first batch before any checkpoint). A durable repair
-intent is written before the zero tail is replaced with a `WALZERO1` RECOVERY
+suffix of at most 68 slots before the file's end. If no checkpoint exists earlier,
+the first zero slot must also be within the first 64 slots of the journal.
+The scanner cannot prove which checkpoint was the last durable flush. A durable
+repair intent is written before the zero tail is replaced with a `WALZERO1` RECOVERY
 frame. That frame records the WAL slot interval that may have held lost records;
 the collector starts again from the last surviving kernel record. A nonzero
-suffix after a zero slot or a larger zero region fails closed. Power loss can
+suffix after a zero slot or a larger zero region fails closed. For a zero gap
+followed by valid frames, preserve the WAL and its `.repair` file for diagnosis;
+restore a trusted backup or use a separately reviewed manual recovery procedure.
+Do not discard the surviving frames automatically. Power loss can
 permanently lose up to one unsynced batch of records and the last second's
 unquoted records; a new boot has no way to reread the old kernel ring. The
 RECOVERY marker preserves this uncertainty for verification. Truncated frames
 follow the separate torn-tail repair intent path below. Tests cut every slot
 boundary and several byte offsets, zero-fill four points inside a batch, and
 interrupt zero-tail repair at each durable step.
+
+`WALZERO1` makes the boot preceding the marker partial. The mark clears only
+when the immediately following frame is a record from that same boot with the
+next kernel sequence and a valid hash chain, proving that collection replayed
+the full interval from the ring. A later boot retains the earlier boot's partial
+verdict, including when both boots have valid quotes.
 
 The guest load walk (`python3 tests/way-auditload/run.py baseline` and
 `current`) sampled a shown card for ten seconds. The old per-frame sync
@@ -107,8 +117,8 @@ The follow-up matched 128-event sample used the same guest harness for both
 variants: the old per-frame-sync collector appended 131 frames in 221 ms
 (593 frames/s); the batched collector appended 133 in 226 ms (588 frames/s).
 This instance boots its root disk with QEMU `cache=unsafe`, so these are harness
-throughput observations, not measurements of durable flush latency. The current
-follow-up stress sample appended 2,081 frames in 3.045 seconds (683 frames/s)
+throughput observations. Batching throughput with a real flush remains unmeasured.
+The current follow-up stress sample appended 2,081 frames in 3.045 seconds (683 frames/s)
 and caught up at kernel sequence 2,286 with no GAP.
 
 An incomplete final frame is preserved: a synced, private `.repair` intent records

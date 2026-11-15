@@ -396,7 +396,42 @@ pub fn link(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{fs, io::Write, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn resume_keeps_a_zero_tail_mark_across_restarts() {
+        let base = std::env::temp_dir().join(format!("audit-zero-resume-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        let mut record = [0; 352];
+        record[0..2].copy_from_slice(&1u16.to_le_bytes());
+        record[2..4].copy_from_slice(&320u16.to_le_bytes());
+        record[4..8].copy_from_slice(&1u32.to_le_bytes());
+        record[8..16].copy_from_slice(&1u64.to_le_bytes());
+        record[16..32].copy_from_slice(&[8; 16]);
+        record[78..80].copy_from_slice(&80u16.to_le_bytes());
+        record[92..96].copy_from_slice(&13u32.to_le_bytes());
+        let head = hash(&[0; 32], &record[..320]);
+        record[320..].copy_from_slice(&head);
+        j.append(RECORD, &record).unwrap();
+        j.sync().unwrap();
+        j.file.write_all(&[0; SIZE]).unwrap();
+        drop(j);
+        let (j, h) = resume(path.to_str().unwrap()).unwrap();
+        assert_eq!(j.frames, 2);
+        assert_eq!(h.recoveries, 1);
+        assert!(h.last().unwrap().power_loss_tail);
+        assert_eq!(h.last().unwrap().seq, 1);
+        drop(j);
+        let (j, h) = resume(path.to_str().unwrap()).unwrap();
+        assert_eq!(h.recoveries, 1);
+        assert!(h.last().unwrap().power_loss_tail);
+        drop(j);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn refused_put_does_not_change_journal() {

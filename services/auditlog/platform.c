@@ -11,6 +11,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 _Static_assert(sizeof(struct way_audit_status) == 192, "status ABI");
@@ -24,7 +25,17 @@ int al_signals(void)
     sigemptyset(&sa.sa_mask);
     return sigaction(SIGTERM, &sa, NULL) || sigaction(SIGINT, &sa, NULL) ? -errno : 0;
 }
-int al_lock(int fd) { return flock(fd, LOCK_EX | LOCK_NB) ? -errno : 0; }
+int al_lock(int fd)
+{
+    const struct timespec pause = { .tv_nsec = 1000000 };
+    /* A verifier briefly holds LOCK_SH while probing for the collector. */
+    for (int attempt = 0; attempt < 100; attempt++) {
+        if (!flock(fd, LOCK_EX | LOCK_NB)) return 0;
+        if (errno != EWOULDBLOCK) return -errno;
+        nanosleep(&pause, NULL);
+    }
+    return -EWOULDBLOCK;
+}
 int al_collector_running(int fd)
 {
     if (flock(fd, LOCK_SH | LOCK_NB))

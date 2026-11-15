@@ -185,13 +185,16 @@ if [ ! -f /var/lib/way-auditquote/first-boot-done ]; then
     rc=0
     "$verify" verify "$WAY_RESULTS/stripped.wal" --live --require-quoted > "$WAY_RESULTS/stripped-strict.log" 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'stripped quotes accepted by strict policy'
+    grep -q 'required quoted coverage is missing; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/stripped-strict.log" || fail 'required quote failure lacked live snapshot'
     printf 'WAYBOOT01\n%s\n' '0000000000000000000000000000000000000000000000000000000000000000' > "$WAY_RESULTS/wrong-enrolment"
     rc=0
     "$verify" verify "$log" --live --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin.log" 2>&1 || rc=$?
     [ "$rc" -eq 2 ] || fail 'wrong boot PCR pin did not weaken verdict'
+    grep -q 'live verification incomplete/unattested; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin.log" || fail 'weak live verdict lacked snapshot'
     rc=0
     "$verify" verify "$log" --live --require-enrolled --boot-enrolment "$WAY_RESULTS/wrong-enrolment" > "$WAY_RESULTS/wrong-boot-pin-strict.log" 2>&1 || rc=$?
     [ "$rc" -eq 1 ] || fail 'wrong boot PCR pin passed strict policy'
+    grep -q 'required enrolled quoted coverage is missing; journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/wrong-boot-pin-strict.log" || fail 'required enrolment failure lacked live snapshot'
     python3 /way/payload/tamper.py signed-boot-move "$log" "$WAY_RESULTS/signed-boot-move.wal"
     rc=0
     "$verify" verify "$WAY_RESULTS/signed-boot-move.wal" > "$WAY_RESULTS/signed-boot-move.log" 2>&1 || rc=$?

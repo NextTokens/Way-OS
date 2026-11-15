@@ -62,6 +62,7 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     kill -CONT "$paused_pid"
     paused_pid=
     wait "$verify_pid" || { cat "$WAY_RESULTS/paused-resume.log"; fail 'live verifier did not wait for collector'; }
+    grep -q 'way-auditlog: live check retrying;' "$WAY_RESULTS/paused-resume.log" || fail 'live verifier did not enter retry loop'
     grep -q 'way-auditlog: VERIFIED' "$WAY_RESULTS/paused-resume.log" || fail 'resumed collector verdict'
     paused_pid=$(systemctl show -p MainPID --value way-auditlog)
     second_anchor=$(anchor_count)

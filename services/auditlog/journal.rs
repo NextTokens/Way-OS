@@ -331,6 +331,27 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn collector_waits_for_a_brief_verifier_lock() {
+        extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
+        let base = std::env::temp_dir().join(format!("audit-lock-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let held = OpenOptions::new().read(true).write(true).create_new(true)
+            .mode(0o600).open(&path).unwrap();
+        assert_eq!(unsafe { flock(held.as_raw_fd(), 1 /* LOCK_SH */) }, 0);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(held);
+        });
+        let journal = Journal::open(path.to_str().unwrap()).unwrap();
+        drop(journal);
+        release.join().unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
+
+    #[test]
     fn every_interrupted_repair_cut_resumes_exactly_once() {
         let base = std::env::temp_dir().join(format!("audit-repair-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();

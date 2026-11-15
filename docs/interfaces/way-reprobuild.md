@@ -431,12 +431,13 @@ partition copies pass `e2fsck -fn` after the rewrite; the copied EFI partition
 passes `fsck.fat -n`. Rebuilt `$LX*` attributes are rejected even on runtime
 files excluded from the source comparison. The committed host runner checks
 each comparison attribute, a split UUID match, an undeclared rewrite target,
-the log-directory exception, and SIGTERM at the 85% disk limit.
+the log-directory exception, and a real timeout/sleep process tree stopped at
+the 85% disk limit with its scratch removed.
 
 The final qcow2 is scanned again for the old UUID inside compressed initrds,
 modules, journals and UKI sections with the independent bounded image reader.
 Shared-drive contention made its former 180-second reader deadline time out
-nondeterministically. The image-build reader bound is now 600 seconds, is
+nondeterministically. The image-build bound is now 600 seconds per reader, is
 logged explicitly, and keeps the same expansion and size limits. Four full
 standard builds passed this scan on their first attempt in 133.1, 89.9,
 103.0 and 103.6 seconds, leaving at least 466.9 seconds of measured reader
@@ -458,8 +459,10 @@ failed at a short-noun assertion and their logs and screenshots remain in
 scratch. The release test-image path passed its build, Secure Boot outside
 walk, release revocation walk and signed-image path scan.
 
-The image monitor samples the shared volume during each build and sends
-SIGTERM to its private build process group at 85%. Raw and checked partition
+The image monitor samples the shared volume during each build and signals
+exact PIDs in the private session it started at 85%, including QEMU beneath
+`timeout`'s separate process group. It removes the private builder disk,
+overlay and large scratch files after their writers stop. Raw and checked partition
 work files are deleted at their last use. The two standard proof runs observed
 69.3% and 66.9% shared-volume peaks; other units' allocations affect these
 figures. A three-attempt 10 GiB sparse-file probe on the NTFS3 volume consumed

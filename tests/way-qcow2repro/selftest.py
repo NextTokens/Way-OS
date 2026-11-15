@@ -8,6 +8,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
+import uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -15,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image'))
 from compare_ext4 import compare, load_excludes  # noqa: E402
 from reproducible import (restore_fractional_mtimes, rewrite_uuid_references,
-                          sized_file, uuid_matches)  # noqa: E402
+                          same_extent, sized_file, uuid_matches, fat_owners)  # noqa: E402
 import disk_peak  # noqa: E402
 
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
@@ -234,25 +236,134 @@ def main():
             for path in (disk, root_part, boot_part, esp_part):
                 path.unlink(missing_ok=True)
         print('compare_ext4 self-test UUID rewrite allowlist: PASS')
-        usage = [SimpleNamespace(total=100, used=value) for value in (0, 85, 85)]
-        monitor_log = WORK / 'disk-peak-test.log'
+        # Use real ext4 directory and EA bytes and a real FAT32 root directory.
+        # These bytes are outside file data and must never be rewritten.
+        old_text = old.decode()
+        root_real = WORK / 'uuid-root.img'
+        boot_real = WORK / 'uuid-boot.img'
+        fat_real = WORK / 'uuid-fat.img'
+        raw_real = WORK / 'uuid-disk.raw'
+        mib = 1024 * 1024
+        real_layout = {'root': (4 * mib, 32 * mib), 'boot': (36 * mib, 32 * mib),
+                       'esp': (68 * mib, 64 * mib)}
+        real_parts = {'root': root_real, 'boot': boot_real}
+        try:
+            shutil.copyfile(base, root_real)
+            shutil.copyfile(base, boot_real)
+            sized_file(fat_real, 64 * mib)
+            subprocess.run(['mkfs.fat', '-F', '32', '-s', '1', str(fat_real)],
+                           check=True, capture_output=True)
+            sized_file(raw_real, 133 * mib)
+            with raw_real.open('r+b') as stream:
+                header = bytearray(512)
+                header[:8] = b'EFI PART'
+                struct.pack_into('<QII', header, 72, 2, 1, 128)
+                stream.seek(512)
+                stream.write(header)
+                entry = bytearray(128)
+                entry[:16] = uuid.UUID('21686148-6449-6e6f-744e-656564454649').bytes_le
+                first = 132 * mib // 512
+                struct.pack_into('<QQ', entry, 32, first, first + mib // 512 - 1)
+                stream.seek(1024)
+                stream.write(entry)
+
+            def place_parts():
+                with raw_real.open('r+b') as disk_stream:
+                    for name, part in (*real_parts.items(), ('esp', fat_real)):
+                        disk_stream.seek(real_layout[name][0])
+                        with part.open('rb') as part_stream:
+                            shutil.copyfileobj(part_stream, disk_stream)
+
+            for label, change in (
+                    ('directory-entry name',
+                     lambda: debugfs(root_real, f'write {WORK / "payload"} /{old_text}')),
+                    ('xattr value',
+                     lambda: set_attribute(root_real, '/regular', 'user.uuid', old))):
+                shutil.copyfile(base, root_real)
+                change()
+                place_parts()
+                try:
+                    rewrite_uuid_references(raw_real, real_layout, real_parts, fat_real,
+                                            (old_text,), (new.decode(),))
+                except ValueError as error:
+                    assert 'ext4' in str(error) or 'undeclared root inode' in str(error), error
+                else:
+                    raise AssertionError(f'UUID in {label} accepted')
+                print(f'compare_ext4 self-test real UUID {label} refusal: PASS')
+            shutil.copyfile(base, root_real)
+            reader, _ = fat_owners(fat_real, WORK)
+            with fat_real.open('r+b') as stream:
+                stream.seek(reader.data_start + 128)
+                stream.write(old)
+            place_parts()
+            try:
+                rewrite_uuid_references(raw_real, real_layout, real_parts, fat_real,
+                                        (old_text,), (new.decode(),))
+            except ValueError as error:
+                assert 'FAT metadata or unowned cluster' in str(error), error
+            else:
+                raise AssertionError('UUID in FAT directory cluster accepted')
+            print('compare_ext4 self-test real UUID FAT directory cluster refusal: PASS')
+            same_extent(root_real, raw_real, real_layout['root'])
+            with raw_real.open('r+b') as stream:
+                stream.seek(real_layout['root'][0] + 8192)
+                stream.write(b'changed')
+            try:
+                same_extent(root_real, raw_real, real_layout['root'])
+            except RuntimeError as error:
+                assert 'differs from canonical disk extent' in str(error)
+            else:
+                raise AssertionError('partition copy mismatch accepted')
+            print('compare_ext4 self-test partition extent hash: PASS')
+        finally:
+            for path in (root_real, boot_real, fat_real, raw_real):
+                path.unlink(missing_ok=True)
+        monitor_work = WORK / 'disk-peak-real'
+        monitor_work.mkdir(exist_ok=True)
+        monitor_log = monitor_work / 'disk-peak-test.log'
+        shell_pid = monitor_work / 'shell.pid'
+        instance_root = ROOT / 'local/build/instance'
+        instance_root.mkdir(parents=True, exist_ok=True)
+        overlay = instance_root / f'way-qcow2repro-selftest-{os.getpid()}'
+        overlay.mkdir(exist_ok=True)
+        (overlay / 'results.img').write_bytes(b'scratch')
+        builder_disk = instance_root / f'way-qcow2repro-selftest-{os.getpid()}.qcow2'
+        builder_disk.write_bytes(b'scratch')
+        (monitor_work / 'active-instance-disks').write_text(str(overlay))
+        (monitor_work / 'active-builder-disk').write_text(str(builder_disk))
+        started = time.monotonic()
+
+        def usage(_root):
+            if shell_pid.exists():
+                session = int(shell_pid.read_text())
+                for pid in disk_peak.session_processes(session):
+                    try:
+                        if Path(f'/proc/{pid}/comm').read_text().strip() == 'sleep':
+                            return SimpleNamespace(total=100, used=85)
+                    except FileNotFoundError:
+                        pass
+            if time.monotonic() - started > 10:
+                raise AssertionError('real timeout/sleep process did not start')
+            return SimpleNamespace(total=100, used=0)
+
+        command = 'printf %s "$$" > "$1/shell.pid"; touch "$1/image.raw"; timeout 60 sleep 60'
+        argv = ['disk_peak.py', str(monitor_log), '--', 'sh', '-c', command,
+                'sh', str(monitor_work)]
         with (mock.patch.object(disk_peak.shutil, 'disk_usage', side_effect=usage),
-              mock.patch.object(disk_peak.subprocess, 'Popen') as popen,
-              mock.patch.object(disk_peak.os, 'killpg') as killpg,
-              mock.patch.object(sys, 'argv', ['disk_peak.py', str(monitor_log), '--', 'true'])):
-            popen.return_value.pid = 12345
-            popen.return_value.poll.return_value = None
-            popen.return_value.wait.return_value = -15
+              mock.patch.object(sys, 'argv', argv)):
             try:
                 disk_peak.main()
             except SystemExit as error:
                 assert error.code == 1
             else:
                 raise AssertionError('disk monitor accepted 85%')
-            killpg.assert_called_once_with(12345, disk_peak.signal.SIGTERM)
-            assert popen.call_args.kwargs['start_new_session'] is True
+        session = int(shell_pid.read_text())
+        assert not disk_peak.session_processes(session), 'timeout/sleep survived disk stop'
+        assert not (monitor_work / 'image.raw').exists(), 'build scratch survived disk stop'
+        assert not overlay.exists() and not builder_disk.exists(), 'instance scratch survived disk stop'
         assert 'peak_percent=85.0' in monitor_log.read_text()
-        print('compare_ext4 self-test disk 85% stop: PASS')
+        shell_pid.unlink()
+        print('compare_ext4 self-test real timeout/sleep 85% stop and scratch cleanup: PASS')
         fractional = WORK / 'fractional.img'
         shutil.copyfile(base, fractional)
         try:

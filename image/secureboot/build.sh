@@ -9,6 +9,7 @@ export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}
 mkdir -p "$TMPDIR" "$WL_IMAGE_OUT"
+export WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks
 if [ "${WL_PEAK_MONITOR:-0}" != 1 ]; then
     export WL_PEAK_MONITOR=1
     exec python3 image/disk_peak.py "$TMPDIR/disk-peak.log" -- sh image/secureboot/build.sh "$@"
@@ -36,6 +37,7 @@ printf '#!/bin/sh\nset -eu\nsh ./base-builder.sh\nsh ./secureboot-builder.sh\n' 
     (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh archive-excludes *builder.sh test.sh)
 } > "$payload/manifest"
 name=way-secureboot-builder-$(date +%Y%m%d-%H%M%S)-$$
+printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"
 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$payload" > "$TMPDIR/build-instance.log" 2>&1 || {
         cat "$TMPDIR/build-instance.log"; exit 1;
@@ -43,6 +45,7 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
 cat "$TMPDIR/build-instance.log"
 python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
 rm "$WL/local/build/instance/$name.qcow2"
+rm -f "$TMPDIR/active-builder-disk"
 set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
 old_root_uuid=$1 old_boot_uuid=$2
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)

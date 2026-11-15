@@ -50,7 +50,11 @@ if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]
 fi
 
 mkdir -p "$DISKS" "$RUN/results"
-trap 'rm -rf "$DISKS"' EXIT
+if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then
+    printf '%s\n' "$DISKS" > "$WL_PEAK_OVERLAY_MARKER"
+fi
+trap 'exit 143' TERM
+trap 'rm -rf "$DISKS"; if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then rm -f "$WL_PEAK_OVERLAY_MARKER"; fi' EXIT
 
 # The payload as a read-only ext4 image, its files owned by root. It is made
 # from a copy in which run.sh is executable: a checkout that does not keep

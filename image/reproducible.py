@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import struct
 import subprocess
@@ -289,8 +290,9 @@ def fat_owners(esp, work):
 
 
 def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
-    pairs = [(old.encode('ascii'), new.encode('ascii'))
-             for old, new in zip(old_uuids, new_uuids) if old != new]
+    pairs = [(a.encode('ascii'), b.encode('ascii'))
+             for old, new in zip(old_uuids, new_uuids) if old != new
+             for a, b in ((old, new), (old.upper(), new.upper()))]
     if not pairs:
         return
     bios_start, bios_size = bios_extent(raw)
@@ -305,15 +307,21 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
                    'efi/boot/grub.cfg', 'efi/boot/grubx64.efi',
                    'efi/boot/bootx64.efi', 'efi/linux/way.efi'}
     owned = {}
+    block_sizes = {}
+    for name, part in parts.items():
+        with part.open('rb') as stream:
+            stream.seek(1024 + 0x18)
+            block_sizes[name] = 1024 << struct.unpack('<I', stream.read(4))[0]
 
     def owner(offset, length):
         for name in ('root', 'boot'):
             start, size = layout[name]
             if start <= offset and offset + length <= start + size:
                 relative = offset - start
-                if relative // 4096 != (relative + length - 1) // 4096:
+                block_size = block_sizes[name]
+                if relative // block_size != (relative + length - 1) // block_size:
                     raise ValueError('UUID crosses an ext4 block boundary')
-                block = relative // 4096
+                block = relative // block_size
                 if (name, block) not in owned:
                     owned[name, block] = ext4_owner(parts[name], block)
                 inode, names = owned[name, block]
@@ -359,17 +367,38 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
             print(f'way-image: UUID rewrite offset={offset} file={label}')
 
 
-def check_rewritten_filesystems(parts, esp):
+def same_extent(part, raw, extent):
+    """Hash the checked copy and the bytes that will be published."""
+    digests = []
+    for path, offset in ((part, 0), (raw, extent[0])):
+        digest = hashlib.sha256()
+        remaining = extent[1]
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            while remaining:
+                data = stream.read(min(1024 * 1024, remaining))
+                if not data:
+                    raise RuntimeError('partition extent truncated during comparison')
+                digest.update(data)
+                remaining -= len(data)
+        digests.append(digest.digest())
+    if digests[0] != digests[1]:
+        raise RuntimeError(f'{part.name} differs from canonical disk extent')
+
+
+def check_rewritten_filesystems(parts, esp, raw, layout):
     for name, part in parts.items():
         checked = subprocess.run([str(E2FSPROGS / 'e2fsck'), '-fn', str(part)],
                                  capture_output=True, text=True)
         if checked.returncode:
             raise RuntimeError(f'{name} ext4 failed post-UUID e2fsck: {checked.stderr[:400]}')
+        same_extent(part, raw, layout[name])
         print(f'way-image: {name} ext4 post-UUID e2fsck PASS')
     checked = subprocess.run(['fsck.fat', '-n', str(esp)], capture_output=True, text=True)
     if checked.returncode:
         raise RuntimeError(f'EFI FAT failed post-UUID fsck: {checked.stdout[:400]} '
                            f'{checked.stderr[:400]}')
+    same_extent(esp, raw, layout['esp'])
     print('way-image: EFI FAT post-UUID fsck PASS')
 
 
@@ -386,9 +415,10 @@ def scan_expanded_uuids(qcow2, old_uuids):
     # NTFS3 volume. Keep a finite deadline while allowing for concurrent disk
     # contention that exceeds the outside test's shorter reader deadline.
     scanner.SCAN_SECONDS = 600
-    print('way-image: expanded old-UUID reader deadline=600s', flush=True)
-    patterns = [(f'old UUID {index} {encoding}', value.encode(encoding), encoding)
+    print('way-image: expanded old-UUID per-reader deadline=600s', flush=True)
+    patterns = [(f'old UUID {index} {case} {encoding}', candidate.encode(encoding), encoding)
                 for index, value in enumerate(old_uuids)
+                for case, candidate in (('lower', value.lower()), ('upper', value.upper()))
                 for encoding in ('utf-8', 'utf-16le')]
     failures = []
     budget = scanner.ExpansionBudget(scratch)
@@ -662,7 +692,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         sized_file(esp, layout['esp'][1])
         copy_sparse(output, esp, layout['esp'][0], layout['esp'][1], 0)
         rewrite_uuid_references(output, layout, parts, esp, old_uuids, new_uuids)
-        check_rewritten_filesystems(parts, esp)
+        check_rewritten_filesystems(parts, esp, output, layout)
         # These checked partition copies are no longer needed for the final
         # whole-disk scan. Release their allocated blocks before conversion.
         for part in parts.values():
@@ -679,6 +709,9 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
 
 
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == 'normalize':
+        # Let normalize's finally remove partial ext4 and raw images on TERM.
+        signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(143))
     if len(sys.argv) == 4 and sys.argv[1] == 'identities':
         for key in ('root_uuid', 'boot_uuid'):
             print(f'{key}={identity(sys.argv[2], sys.argv[3], key.replace("_", "-"))}')

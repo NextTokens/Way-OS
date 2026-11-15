@@ -5,8 +5,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=$WL/local/tmp/way-agentic/image
-export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=$WL/local/build/way-agentic/image
+export TMPDIR=${WL_AGENTIC_IMAGE_SCRATCH:-$WL/local/tmp/way-agentic/image}
+export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/build/way-agentic/image}
+export WL_AGENTIC_SCRATCH=${WL_AGENTIC_SCRATCH:-$TMPDIR/agentic-build}
+export WL_AGENTIC_OUT=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/kernel}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
@@ -26,7 +28,7 @@ fi
 # shellcheck disable=SC2086
 cc -static -O2 -Wall -Wextra -Werror $home_map -ffile-prefix-map="$WL=/waylinux" \
     services/agentic/console-drain.c -o "$payload/agentic/console-drain"
-cp local/build/way-agentic/kernel/bin/way-agentic "$payload/agentic/"
+cp "$WL_AGENTIC_OUT/bin/way-agentic" "$payload/agentic/"
 cp services/agentic/way-action services/agentic/user-start services/agentic/user-runtime-clean services/agentic/user-failed services/agentic/*.service services/agentic/50-way-agentic.rules services/agentic/install-guest.sh "$payload/agentic/"
 cp services/agentic/examples/* "$payload/agentic/examples/"
 # The base builder captures its deterministic archives at the end. Move that

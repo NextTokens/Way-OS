@@ -63,6 +63,10 @@ recovered without a splat or failed test.
 The agentic host builds and the instance run, including private user runbooks,
 passed after restoring Way-right USER emission and giving the privileged
 watcher `CAP_AUDIT_READ`. Its workers retain no Linux audit capability.
+The agentic image build and installed-image walk passed with enabled and
+disabled AI boots. The separate installed Ask Bar action passed with one
+approved restart, an isolated card, a confined requester and verified TPM
+audit. The agentic image also passed the two-user seats walk.
 
 The fixed branch also passed the LSM, audit, consent, decide, engine, store,
 W1, hook and SAK suites. A clean instance kernel built from that branch passed

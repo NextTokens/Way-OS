@@ -55,11 +55,20 @@ def private(path):
 def sized_file(path, size):
     if size <= 0:
         raise ValueError('invalid file size')
-    # NTFS3 with prealloc intermittently rejects a large seek followed by a
-    # one-byte write. ftruncate sets the length without that write or retries.
+    # NTFS3 with prealloc intermittently rejects both a large seek/write and
+    # ftruncate to the partition size. Grow the file with sequential writes.
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        os.ftruncate(fd, size)
+        zero = b'\0' * (4 * 1024 * 1024)
+        remaining = size
+        while remaining:
+            block = memoryview(zero)[:min(remaining, len(zero))]
+            while block:
+                written = os.write(fd, block)
+                if written <= 0:
+                    raise OSError('short zero-fill write')
+                block = block[written:]
+                remaining -= written
     finally:
         os.close(fd)
 

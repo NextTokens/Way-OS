@@ -256,8 +256,9 @@ numbers `0x40` to `0x4f` are the audit chain's.
 
 Without either the right or capability: `EPERM`. The inherited rights remain
 ceilings for trusted services; an ordinary caller without audit capabilities cannot read
-global records or emit `USER` records. The image grants only `CAP_AUDIT_READ` to its
-dedicated collector, which keeps its non-root account.
+global records or emit `USER` records. The image grants the dedicated collector both
+Linux audit capabilities for its startup boot-link record. Its long-running process
+drops the Way `AUDIT_WRITE` right and keeps its non-root account.
 
 **Status** (192 bytes): record version and size, ring size, the anchor's state and last
 error, the register, `boot_id`, `head_seq` and `head_hash`, `oldest_seq` and

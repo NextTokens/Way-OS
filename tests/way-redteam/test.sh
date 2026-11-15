@@ -60,6 +60,12 @@ if [ -x ./rt ]; then
     ./rt all
     [ $? = 0 ] || status=1
 fi
+# The rt battery fills the consent core's eight sliding-minute issue accounts.
+# Give them their documented minute before the first battery uses fresh uids;
+# otherwise its fixture failures can masquerade as malformed-ioctl findings.
+if [ -x ./rt ] && [ -x ./redteam ]; then
+    sleep 61
+fi
 # The first battery exits non-zero when it has findings; the findings are
 # the product of the run, so only its FAILED lines fail it here.
 if [ -x ./redteam ]; then

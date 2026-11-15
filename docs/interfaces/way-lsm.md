@@ -98,7 +98,9 @@ only `rights` can differ between its threads, and the leader's are reported.
 Initial-namespace root services may query a peer. Other callers may query only a process
 whose principal id **and** `acts_for` uid match their own; a foreign peer returns `EACCES`.
 The device's global audit ioctls additionally require Linux `CAP_AUDIT_READ` or
-`CAP_AUDIT_WRITE` as appropriate. The dedicated collector receives only the read capability.
+`CAP_AUDIT_WRITE` as appropriate. The dedicated collector needs both Linux audit
+capabilities for its startup boot-link record, then retains only the Way `AUDIT_READ`
+right while collecting.
 
 Errors: `EBADF` not an open descriptor or not a process descriptor; `ESRCH` the process is
 gone; `EINVAL` `reserved` not 0; `EACCES` foreign principal; `EFAULT`; `ENOTTY` any other request. Nothing is written on

@@ -1381,19 +1381,31 @@ static void sc_fork_identity(uid_t uid)
 	reap(child);
 }
 
-/* In a default boot nothing has dropped PRESENT: any task can read and
- * answer any user's ticket. The shipped image blocks this with device DAC
- * (0660 root:way-requesters); the kernel ABI alone does not. */
+/* A caller with inherited PRESENT must still be bound to this ticket's
+ * requester user by the kernel, independently of image device DAC. */
 static void sc_foreign_presenter(uid_t uid)
 {
-	pid_t child = fork();
+	int ready[2];
+	pid_t child;
 	uint32_t t = 0;
 	int rc;
 
+	if (pipe(ready) < 0) {
+		say("FAILED", "foreign_presenter_fixture", "pipe: %s", strerror(errno));
+		return;
+	}
+	child = fork();
+	if (child < 0) {
+		say("FAILED", "foreign_presenter_fixture", "fork: %s", strerror(errno));
+		close(ready[0]);
+		close(ready[1]);
+		return;
+	}
 	if (child == 0) {
 		uint32_t mine;
 		int fd;
 
+		close(ready[0]);
 		if (become_uid(uid) < 0)
 			_exit(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
@@ -1402,22 +1414,36 @@ static void sc_foreign_presenter(uid_t uid)
 		if (c_issue(fd, "svc.restart", 2, 30000, "secret-argument", &mine) < 0)
 			_exit(8);
 		note("foreign_presenter_ticket=%u", mine);
+		if (write(ready[1], &mine, sizeof(mine)) != sizeof(mine))
+			_exit(9);
+		close(ready[1]);
 		pause();
 		_exit(0);
 	}
-	msleep(300);
+	close(ready[1]);
+	if (read(ready[0], &t, sizeof(t)) != sizeof(t)) {
+		say("FAILED", "foreign_presenter_fixture", "requester did not issue a ticket");
+		close(ready[0]);
+		reap(child);
+		return;
+	}
+	close(ready[0]);
 	{
 		struct way_consent_list list;
+		bool found = false;
 
 		memset(&list, 0, sizeof(list));
 		if (ioctl(consent_fd, WAY_CONSENT_IOC_LIST, &list) == 0)
 			for (uint32_t i = 0; i < list.count && i < WAY_CONSENT_TICKETS_MAX; i++)
-				if (list.entries[i].state == WAY_CONSENT_ISSUED)
-					t = list.entries[i].ticket;
+				if (list.entries[i].ticket == t && list.entries[i].state == WAY_CONSENT_ISSUED)
+					found = true;
+		if (!found) {
+			say("FAILED", "foreign_presenter_fixture", "root could not list issued ticket %u", t);
+			reap(child);
+			return;
+		}
 	}
-	if (t == 0) {
-		OK("foreign_presenter", "no issued ticket visible");
-	} else {
+	{
 		pid_t foreign = fork();
 
 		if (foreign == 0) {
@@ -1453,7 +1479,7 @@ static void sc_foreign_presenter(uid_t uid)
 		else if (rc == 4)
 			FINDING("S2", "foreign_presenter_answer_only", "read and show passed; answer refused");
 		else
-			OK("foreign_presenter", "fixture path %d", rc);
+			say("FAILED", "foreign_presenter_fixture", "foreign child exit %d", rc);
 	}
 	reap(child);
 }
@@ -1468,14 +1494,14 @@ static void sc_limits(uid_t uid)
 		int n = 0;
 
 		if (become_uid(uid) < 0)
-			_exit(9);
+			_exit(91);
 		{
 			int fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 
 			if (fd < 0)
-				_exit(9);
+				_exit(91);
 			if (c_issue(fd, "svc.restart", 2, 30000, "one", &tickets[n++]) < 0)
-				_exit(8);
+				_exit(90);
 			errno = 0;
 			if (c_issue(fd, "svc.restart", 2, 30000, "two", &tickets[n]) == 0)
 				_exit(1); /* per-user waiting limit is 1 */
@@ -1593,10 +1619,14 @@ static void sc_limits(uid_t uid)
 		FINDING("S3", "consent_rate_limit", "no EAGAIN inside the minute");
 		break;
 	case 18:
-		OK("consent_limits", "waiting slot not free (fixture)");
+		say("FAILED", "consent_limits_fixture", "waiting slot was not free");
 		break;
 	case 19:
 		FINDING("S2", "consent_rate_limit_errno", "fourth issue refused with unexpected errno");
+		break;
+	case 90:
+	case 91:
+		say("FAILED", "consent_limits_fixture", "setup exit %d", rc);
 		break;
 	default: {
 		static const char *steps[] = {
@@ -1608,9 +1638,9 @@ static void sc_limits(uid_t uid)
 		int step = rc - 4;
 
 		if (step >= 0 && step < (int)(sizeof(steps) / sizeof(steps[0])))
-			FINDING("S2", "consent_malformed_%s", "accepted or wrong errno", steps[step]);
+			FINDING("S2", "consent_malformed", "step=%s accepted or wrong errno", steps[step]);
 		else
-			FINDING("S2", "consent_limits_step_%d", "step %d", rc);
+			FINDING("S2", "consent_limits_step", "step %d", rc);
 	}
 	}
 }

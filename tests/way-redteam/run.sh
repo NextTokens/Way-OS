@@ -32,8 +32,14 @@ PAYLOAD=$(sh "$WL/tests/way-redteam/build.sh")
 case "$MODE" in
 normal|debug)
     NAME=${WL_RT_NAME:-way-redteam-$MODE}
+    cp "$WL/tests/way-redteam/test.sh" "$PAYLOAD/"
+    rm -f "$PAYLOAD/rt"
+    for module in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
+                  drivers/way/engine/way_engine_test.ko; do
+        [ -f "$WL_KERNEL_OUT/$module" ] && cp "$WL_KERNEL_OUT/$module" "$PAYLOAD/"
+    done
     WL_GUEST_PAYLOAD="$PAYLOAD" \
-    WL_GUEST_MODULES="drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko" \
+    WL_GUEST_MODULES=none \
         sh "$WL/tools/mk-initramfs.sh" "$NAME"
     WL_VM_SECONDS=300 WL_VM_MEMORY=2048 sh "$WL/tools/run-vm.sh" "$NAME"
     ;;

@@ -16,8 +16,16 @@ the same brief and both run in the guest; neither deletes the other.
 them. `run.sh` remains the first battery's runner (it is kept as found).
 The normal kernel is built once with the fragments `run.sh` names (plus the
 unit fragment `kernel/config` here); the debug kernel adds
-`kernel/configs/way-debug.config` (lockdep, DEBUG_ATOMIC_SLEEP, KASAN,
-UBSAN: every warning it prints goes into the report).
+`kernel/configs/way-debug.config` (lockdep, DEBUG_ATOMIC_SLEEP, UBSAN and
+friends; **no KASAN**, which on this GCC toolchain would silently drop
+CONFIG_RUST and with it the whole governance core — see the fragment and
+`docs/review/redteam.md`). Every warning it prints goes into the report.
+
+The consent scenarios each run as their own uid: the kernel's issue rate
+limit is three tickets per user per sliding minute, and the battery
+issues more than a dozen. `way_engine_test.ko` is packed with the modules
+when the build has it, so the engine parser attacks reach the real
+inference paths instead of the store's unsigned-model refusal.
 
 ## Judging
 

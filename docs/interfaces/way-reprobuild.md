@@ -419,3 +419,48 @@ installed kernels, 17 modules, 71 staged ELF files and 6,915 expanded files.
 The two observed shared-volume peaks were 63.9% and 64.4%, each about 40.1 GB
 above its starting allocation. This is a shared-volume measure; temporary
 source partitions, raw disks and the builder qcow2 are removed after use.
+
+## Round-4 guarded UUID rewrite and disk limit, 2026-11-15
+
+The final-disk UUID rewrite now locates every match across read boundaries,
+maps ext4 data blocks through `debugfs icheck` and `ncheck`, maps EFI FAT
+clusters to file paths with the bounded FAT reader, and recognizes the BIOS
+core partition. It refuses matches outside declared boot-reference files and
+logs each changed disk offset with its inode or EFI path. The root and boot
+partition copies pass `e2fsck -fn` after the rewrite; the copied EFI partition
+passes `fsck.fat -n`. Rebuilt `$LX*` attributes are rejected even on runtime
+files excluded from the source comparison. The committed host runner checks
+each comparison attribute, a split UUID match, an undeclared rewrite target,
+the log-directory exception, and SIGTERM at the 85% disk limit.
+
+The final qcow2 is scanned again for the old UUID inside compressed initrds,
+modules, journals and UKI sections with the independent bounded image reader.
+Shared-drive contention made its former 180-second reader deadline time out
+nondeterministically. The image-build reader bound is now 600 seconds, is
+logged explicitly, and keeps the same expansion and size limits. Four full
+standard builds passed this scan on their first attempt in 133.1, 89.9,
+103.0 and 103.6 seconds, leaving at least 466.9 seconds of measured reader
+margin. A signed release build passed it in 104.0 seconds across 6,920 files.
+An earlier build with the 180-second bound timed out; its diagnostic rescan
+with the new bound passed. No scan retries are part of the publishing path.
+
+Two standard builds from outer commit
+`245cc52a119c31966644d93b32d0b92a7e450855` and kernel commit
+`74626cdfdb6e1bbd6985b1a54fe4212b69c1d239` passed root and boot
+fidelity checks at 118,712 and 640 paths, mapped four UUID changes to GRUB
+files, passed the post-rewrite checks, and produced identical manifests and
+qcow2 bytes. Both `cmp` and `qemu-img compare` passed; SHA-256 was
+`ebbcbcdc61a3e1d6cc015fff12ba51f602a84477b26d79a0ef7d2d1e37a6c952`.
+The normal artifact passed the image, two-user and phrase outside walks and
+the independent image path scan across 6,915 expanded files. The current
+image walk passed after concurrent prompt-walk changes; two preceding attempts
+failed at a short-noun assertion and their logs and screenshots remain in
+scratch. The release test-image path passed its build, Secure Boot outside
+walk, release revocation walk and signed-image path scan.
+
+The image monitor samples the shared volume during each build and sends
+SIGTERM to its private build process group at 85%. Raw and checked partition
+work files are deleted at their last use. The two standard proof runs observed
+69.3% and 66.9% shared-volume peaks; other units' allocations affect these
+figures. A three-attempt 10 GiB sparse-file probe on the NTFS3 volume consumed
+the full 10 GiB each time, so sparse targets did not reduce its allocation.

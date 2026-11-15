@@ -249,4 +249,16 @@ fi
 grep -q 'event refused (-74)' "$WAY_RESULTS/user-lost-rate.log" || fail 'lost rate file refusal code'
 test ! -e /var/lib/way-agentic/users/2004/rates.v1 || fail 'lost rate file silently recreated'
 systemctl stop way-user-loop@waytestretry.service
+# A pre-marker account with a lost rate file also reaches the locked loop.
+rm /var/lib/way-agentic/users/2004/provisioned.v1
+systemctl start way-user-loop@waytestretry.service || fail 'legacy lost rate file stopped loop'
+n=0; until [ -S /run/way-agentic/users/2004/way-events.sock ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'legacy locked endpoint'; sleep .1
+done
+if runuser -u waytestretry -- "$ag" user-event 2004 memory.pressure high >"$WAY_RESULTS/user-legacy-lost-rate.log" 2>&1; then
+    fail 'legacy lost rate file admitted an event'
+fi
+grep -q 'event refused (-74)' "$WAY_RESULTS/user-legacy-lost-rate.log" || fail 'legacy lost rate refusal code'
+test ! -e /var/lib/way-agentic/users/2004/rates.v1 || fail 'legacy lost rate file silently recreated'
+systemctl stop way-user-loop@waytestretry.service
 echo 'WAY-AGENTIC PASS two private triggers, cross-user denial, own card, confinement, durable rates and scoped native/PSI events'

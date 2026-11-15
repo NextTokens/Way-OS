@@ -48,7 +48,7 @@ if [ "$provision" = 1 ]; then
     fi
     exit 0
 fi
-[ -d "$conf" ] && [ -f "$state/provisioned.v1" ] || exit 1
+[ -d "$conf" ] && [ -d "$state" ] || exit 1
 install -d -m 711 /run/way-agentic /run/way-agentic/users "$runtime"
 touch "$runtime"
 export WAY_AGENTIC_STATE_DIR=$state WAY_RUNTIME_DIR=$runtime WAY_AGENTIC_USER_GID=$gid

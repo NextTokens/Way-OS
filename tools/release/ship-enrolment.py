@@ -55,14 +55,14 @@ try:
         if extent is None:
             raise ValueError('root partition missing')
     offset, length = extent
-    with raw.open('rb') as src, root.open('wb') as dst:
-        src.seek(offset)
+    with raw.open('rb') as partition_src, root.open('wb') as partition_dst:
+        partition_src.seek(offset)
         remaining = length
         while remaining:
-            chunk = src.read(min(4 * 1024 * 1024, remaining))
+            chunk = partition_src.read(min(4 * 1024 * 1024, remaining))
             if not chunk:
                 raise ValueError('short root partition')
-            dst.write(chunk)
+            partition_dst.write(chunk)
             remaining -= len(chunk)
     listing = subprocess.check_output(['debugfs', '-R', 'ls /etc/way', str(root)],
                                       text=True, stderr=subprocess.STDOUT)
@@ -75,13 +75,13 @@ try:
     if 'Mode:  0600' not in stat or 'User:     0' not in stat:
         raise ValueError('enrolment ownership or mode is wrong')
     command('e2fsck', '-fn', root, stdout=subprocess.DEVNULL)
-    with raw.open('r+b') as dst, root.open('rb') as src:
-        dst.seek(offset)
+    with raw.open('r+b') as image_dst, root.open('rb') as partition_src2:
+        image_dst.seek(offset)
         while True:
-            chunk = src.read(4 * 1024 * 1024)
+            chunk = partition_src2.read(4 * 1024 * 1024)
             if not chunk:
                 break
-            dst.write(chunk)
+            image_dst.write(chunk)
     command('qemu-img', 'convert', '-O', 'qcow2', raw, TARGET)
     command('qemu-img', 'check', TARGET)
     print('approved boot enrolment shipped in private image', TARGET)

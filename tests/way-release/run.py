@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-secureboot/walk.py')
+assert spec is not None and spec.loader is not None
 secure_walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(secure_walk)
 

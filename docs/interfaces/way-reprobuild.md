@@ -406,3 +406,16 @@ The generic installed-image walk passed on the required retry after one
 consent approval was withdrawn in a timed-out run; that run's journal
 and screenshots remain in test scratch. Its observed shared-volume build peak
 was 72.0%.
+
+After broadening the inode gate to compare every flag except documented ext4
+allocation flags, two more clean standard builds from outer commit
+`d20d36b40bf41fc09dfc792f6f8356a29b727c5b` and the same kernel commit
+produced identical manifests and qcow2 bytes, SHA-256
+`3efe1a938464e1a1a26826c48b1bf3b1d969bd30d68d26e292f406a1f3c85e73`.
+Both `cmp` and `qemu-img compare` passed. Each source comparison passed at
+118,712 root and 640 boot paths. The final normal image passed the outside
+image, two-user and phrase-change walks, and its path scan covered two
+installed kernels, 17 modules, 71 staged ELF files and 6,915 expanded files.
+The two observed shared-volume peaks were 63.9% and 64.4%, each about 40.1 GB
+above its starting allocation. This is a shared-volume measure; temporary
+source partitions, raw disks and the builder qcow2 are removed after use.

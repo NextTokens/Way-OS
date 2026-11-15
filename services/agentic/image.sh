@@ -61,7 +61,7 @@ results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR
 }
 outer_commit=$(sed -n 's/^outer_commit=//p' "$payload/manifest")
 kernel_commit=$(sed -n 's/^kernel_commit=//p' "$payload/manifest")
-qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
 rm "$WL/local/build/instance/$name.qcow2"
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Rebuild the builder's two ext4 filesystems without guest write history."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -71,6 +72,28 @@ def sized_file(path, size):
                 remaining -= written
     finally:
         os.close(fd)
+
+
+def convert_raw(qcow2, raw):
+    qcow2 = private(qcow2)
+    raw = Path(raw).absolute()
+    if (raw != raw.parent.resolve(strict=True) / raw.name or
+            not raw.is_relative_to(ROOT / 'local') or raw.exists()):
+        raise ValueError('raw output must be a new path under local/')
+    info = subprocess.run(['qemu-img', 'info', '--output=json', str(qcow2)],
+                          capture_output=True, text=True, check=True)
+    size = json.loads(info.stdout)['virtual-size']
+    if not isinstance(size, int) or size <= 0 or size > 64 * 1024**3:
+        raise ValueError('invalid builder virtual size')
+    try:
+        sized_file(raw, size)
+        # -n keeps qemu-img off NTFS3's intermittently unsupported resize path;
+        # -S 0 writes every block without punch-hole or sparse seeks.
+        subprocess.run(['qemu-img', 'convert', '-n', '-O', 'raw', '-S', '0',
+                        str(qcow2), str(raw)], check=True)
+    except BaseException:
+        raw.unlink(missing_ok=True)
+        raise
 
 
 def partitions(raw):
@@ -528,9 +551,11 @@ if __name__ == '__main__':
         raw = private(sys.argv[2])
         layout = partitions(raw)
         print(source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'convert-raw':
+        convert_raw(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 7 and sys.argv[1] == 'scan':
         reject_old_uuids(private(sys.argv[2]), (sys.argv[3], sys.argv[4]),
                          (identity(sys.argv[5], sys.argv[6], 'root-uuid'),
                           identity(sys.argv[5], sys.argv[6], 'boot-uuid')))
     else:
-        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')
+        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')

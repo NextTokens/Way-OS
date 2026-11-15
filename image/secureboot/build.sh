@@ -41,7 +41,7 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
         cat "$TMPDIR/build-instance.log"; exit 1;
     }
 cat "$TMPDIR/build-instance.log"
-qemu-img convert -O raw -S 4k "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
+python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
 rm "$WL/local/build/instance/$name.qcow2"
 set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
 old_root_uuid=$1 old_boot_uuid=$2

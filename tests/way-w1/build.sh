@@ -5,8 +5,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 SRC=${WL_KERNEL_SRC:-$WL/linux}
 OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
-PAYLOAD=$WL/local/tmp/way-w1/payload
-export TMPDIR=$WL/local/tmp/way-w1
+export TMPDIR=${WL_W1_SCRATCH:-$WL/local/tmp/way-w1}
+PAYLOAD=$TMPDIR/payload
 mkdir -p "$TMPDIR" "$PAYLOAD/bin" "$PAYLOAD/systemd" "$PAYLOAD/swtpm/lib"
 make -C "$WL/services" BACKEND=kernel KERNEL_SRC="$SRC" >&2
 cp "$WL"/local/build/way-services/kernel/bin/* "$PAYLOAD/bin/"

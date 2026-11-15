@@ -462,9 +462,11 @@ walk, release revocation walk and signed-image path scan.
 The image monitor samples the shared volume during each build and signals
 exact PIDs in the private session it started at 85%, including QEMU beneath
 `timeout`'s separate process group. It removes the private builder disk,
-the `run-YYYYmmdd-HHMMSS-PID` overlay folder, expanded-scan scratch and large
-build files after their writers stop. The builder-disk marker accepts only the
-standard, Secure Boot and agentic image-builder names. The monitor refuses
+the `run-YYYYmmdd-HHMMSS-PID` overlay folder, expanded-scan and NBD scratch,
+and large build files after their writers stop. A bad marker or scratch entry
+is reported without preventing cleanup of the other private files. The
+builder-disk marker accepts only the standard, Secure Boot and agentic
+image-builder names. The monitor refuses
 scratch or output paths resolving outside `local/tmp/` and `local/build/`
 respectively; it reports status 1 and retains scratch if a process remains.
 Raw and checked partition

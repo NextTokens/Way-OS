@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Host-only negative fixtures for the offline ext4 product comparison."""
+import io
 import os
 from pathlib import Path
 import re
@@ -340,6 +341,8 @@ def main():
         partial_output.write_bytes(b'scratch')
         preexisting_expansion = monitor_work / 'expanded-existing'
         preexisting_expansion.mkdir(exist_ok=True)
+        preexisting_nbd = monitor_work / 'nbd-existing'
+        preexisting_nbd.mkdir(exist_ok=True)
         started = time.monotonic()
 
         def usage(_root):
@@ -357,6 +360,7 @@ def main():
 
         command = ('printf %s "$$" > "$1/shell.pid"; touch "$1/image.raw"; '
                    'mkdir "$1/expanded-child"; touch "$1/expanded-child/partition.ext4"; '
+                   'mkdir "$1/nbd-child"; touch "$1/nbd-child/disk.sock"; '
                    'timeout 60 sleep 60')
         argv = ['disk_peak.py', str(monitor_log), '--', 'sh', '-c', command,
                 'sh', str(monitor_work)]
@@ -375,12 +379,15 @@ def main():
         assert not disk_peak.session_processes(session), 'timeout/sleep survived disk stop'
         assert not (monitor_work / 'image.raw').exists(), 'build scratch survived disk stop'
         assert not (monitor_work / 'expanded-child').exists(), 'expanded scan scratch survived stop'
+        assert not (monitor_work / 'nbd-child').exists(), 'NBD scan scratch survived stop'
         assert preexisting_expansion.is_dir(), 'older scan scratch was removed'
+        assert preexisting_nbd.is_dir(), 'older NBD scratch was removed'
         assert not overlay.exists() and not builder_disk.exists(), 'instance scratch survived disk stop'
         assert not partial_output.exists(), 'partial output survived disk stop'
         assert 'peak_percent=85.0' in monitor_log.read_text()
         shell_pid.unlink()
         preexisting_expansion.rmdir()
+        preexisting_nbd.rmdir()
         output_root.rmdir()
         print('compare_ext4 self-test real timeout/sleep 85% stop and scratch cleanup: PASS')
         marker = monitor_work / 'marker-shape-test'
@@ -396,6 +403,14 @@ def main():
                                   'run-YYYYmmdd-HHMMSS-PID folder')
         else:
             raise AssertionError('invented overlay folder name accepted')
+        alias = ROOT / f'local/build/way-qcow2repro-instance-alias-{os.getpid()}'
+        alias.symlink_to(instance_root, target_is_directory=True)
+        try:
+            marker.write_text(str(alias / f'run-{stamp}'))
+            assert (disk_peak.marker_target('active-instance-disks', marker)
+                    == instance_root / f'run-{stamp}')
+        finally:
+            alias.unlink()
         marker.unlink()
         print('compare_ext4 self-test exact instance marker names: PASS')
 
@@ -430,7 +445,106 @@ def main():
                                 'WL_IMAGE_OUT must resolve under local/build/ in a private directory')
         finally:
             output_link.unlink()
+        scratch_link = ROOT / f'local/tmp/way-qcow2repro-scratch-link-{os.getpid()}'
+        scratch_link.symlink_to(ROOT / 'docs', target_is_directory=True)
+        try:
+            expect_path_refusal(scratch_link / 'disk-peak-test.log',
+                                dict(safe_env, TMPDIR=str(scratch_link),
+                                     WL_IMAGE_SCRATCH=str(scratch_link)),
+                                'build scratch must resolve under local/tmp/ in a private directory')
+        finally:
+            scratch_link.unlink()
+        fake_root = WORK / 'symlinked-project'
+        outside = WORK / 'outside-project'
+        fake_root.mkdir(exist_ok=True)
+        (outside / 'tmp/work').mkdir(parents=True, exist_ok=True)
+        (fake_root / 'local').symlink_to(outside, target_is_directory=True)
+        try:
+            with mock.patch.object(disk_peak, 'ROOT', fake_root):
+                try:
+                    disk_peak.private_directory(fake_root / 'local/tmp/work', 'tmp', 'build scratch')
+                except ValueError as error:
+                    assert str(error) == ('build scratch must resolve under local/tmp/ '
+                                          'in a private directory')
+                else:
+                    raise AssertionError('symlinked project local directory accepted')
+        finally:
+            (fake_root / 'local').unlink()
+            fake_root.rmdir()
+            shutil.rmtree(outside)
         print('compare_ext4 self-test scratch and output path bounds: PASS')
+
+        bad_work = WORK / f'disk-peak-bad-entry-{os.getpid()}'
+        bad_work.mkdir(exist_ok=True)
+        bad_output = ROOT / f'local/build/way-qcow2repro-bad-entry-{os.getpid()}'
+        bad_output.mkdir(exist_ok=True)
+        untouched = WORK / f'untouched-builder-{os.getpid()}'
+        untouched.mkdir(exist_ok=True)
+        (untouched / 'sentinel').write_bytes(b'keep')
+        bad_report = bad_work / 'disk-peak.log'
+        try:
+            marker_source = bad_work / 'marker-source'
+            marker_source.write_text(str(builder_disk))
+            (bad_work / 'active-builder-disk').symlink_to(marker_source)
+            (bad_work / 'active-instance-disks').write_text('malformed marker')
+            (bad_work / 'builder').symlink_to(untouched, target_is_directory=True)
+            raw_names = ('image.raw', 'canonical.raw', 'canonical.raw.root',
+                         'canonical.raw.boot', 'canonical.raw.esp',
+                         'canonical.raw.source-root', 'canonical.raw.source-boot')
+            for name in raw_names:
+                if name == 'canonical.raw.boot':
+                    (bad_work / name).mkdir()
+                else:
+                    (bad_work / name).write_bytes(b'large scratch')
+            for name in ('way-test.new.qcow2', 'way-agentic.new.qcow2'):
+                (bad_output / name).write_bytes(b'partial image')
+            (bad_work / 'nbd-existing').mkdir()
+
+            def start_scanner(*_args, **_kwargs):
+                (bad_work / 'nbd-child').mkdir()
+                (bad_work / 'expanded-child').mkdir()
+                (bad_work / 'nbd-link').symlink_to(untouched, target_is_directory=True)
+                return mock.Mock()
+
+            error_output = io.StringIO()
+            bad_env = {'TMPDIR': str(bad_work), 'WL_IMAGE_SCRATCH': str(bad_work),
+                       'WL_IMAGE_OUT': str(bad_output)}
+            with (mock.patch.dict(os.environ, bad_env),
+                  mock.patch.object(sys, 'argv', ['disk_peak.py', str(bad_report), '--', 'true']),
+                  mock.patch.object(disk_peak.shutil, 'disk_usage',
+                                    side_effect=[SimpleNamespace(total=100, used=0),
+                                                 SimpleNamespace(total=100, used=85),
+                                                 SimpleNamespace(total=100, used=85)]),
+                  mock.patch.object(disk_peak.subprocess, 'Popen', side_effect=start_scanner),
+                  mock.patch.object(disk_peak, 'stop_job', return_value=True),
+                  mock.patch.object(sys, 'stderr', error_output)):
+                try:
+                    disk_peak.main()
+                except SystemExit as error:
+                    assert error.code == 1
+                else:
+                    raise AssertionError('bad-entry cleanup accepted 85%')
+            assert 'status=1' in bad_report.read_text()
+            detail = error_output.getvalue()
+            for failure in ('active-builder-disk: marker is not a regular file',
+                            'active-instance-disks: active-instance-disks must name a private instance disk',
+                            'canonical.raw.boot:', 'builder: builder is a symlink',
+                            'nbd-link: scanner scratch is a symlink'):
+                assert failure in detail, detail
+            assert all(not (bad_work / name).exists() for name in raw_names
+                       if name != 'canonical.raw.boot')
+            assert (bad_work / 'canonical.raw.boot').is_dir()
+            assert all(not (bad_output / name).exists()
+                       for name in ('way-test.new.qcow2', 'way-agentic.new.qcow2'))
+            assert not (bad_work / 'nbd-child').exists()
+            assert not (bad_work / 'expanded-child').exists()
+            assert (bad_work / 'nbd-existing').is_dir()
+            assert (untouched / 'sentinel').read_bytes() == b'keep'
+        finally:
+            shutil.rmtree(bad_work)
+            shutil.rmtree(bad_output)
+            shutil.rmtree(untouched)
+        print('compare_ext4 self-test bad entries do not block large-file cleanup: PASS')
 
         incomplete_log = monitor_work / 'incomplete-stop.log'
         usage_sequence = [SimpleNamespace(total=100, used=used) for used in (0, 85, 85)]

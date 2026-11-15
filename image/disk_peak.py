@@ -77,8 +77,12 @@ def stop_job(child):
 
 def private_directory(value, root, label):
     path = Path(value).resolve()
+    project = ROOT.resolve()
+    local = (project / 'local').resolve()
     allowed = (ROOT / 'local' / root).resolve()
-    if path == allowed or not path.is_relative_to(allowed):
+    if (local == project or not local.is_relative_to(project)
+            or allowed == local or not allowed.is_relative_to(local)
+            or path == allowed or not path.is_relative_to(allowed)):
         raise ValueError(f'{label} must resolve under local/{root}/ in a private directory')
     return path
 
@@ -99,11 +103,12 @@ def validated_paths(report):
 
 def marker_target(marker, path):
     target = Path(path.read_text().strip())
-    instance = ROOT / 'local/build/instance'
-    if not target.is_absolute() or target.parent != instance or target.is_symlink():
+    instance = private_directory(ROOT / 'local/build/instance', 'build',
+                                 'instance disk directory')
+    if not target.is_absolute() or target.is_symlink():
         raise ValueError(f'{marker} must name a private instance disk')
-    private_directory(instance, 'build', 'instance disk directory')
-    if target.resolve().parent != instance.resolve():
+    resolved = target.resolve()
+    if resolved.parent != instance:
         raise ValueError(f'{marker} must resolve inside the instance disk directory')
     stamp = r'\d{8}-\d{6}-\d+'
     if marker == 'active-instance-disks':
@@ -113,46 +118,83 @@ def marker_target(marker, path):
             rf'(?:way-image-builder|way-secureboot-builder|way-agentic-image)-{stamp}\.qcow2',
             target.name):
         raise ValueError('active-builder-disk must name a declared image builder qcow2')
-    return target
+    return resolved
 
 
-def cleanup_scratch(report, expanded_before=()):
+def cleanup_scratch(report, scan_before=()):
     """Remove this build's large private files after all its writers stop."""
     scratch, output = validated_paths(report)
-    for marker in ('active-builder-disk', 'active-instance-disks'):
+    errors = []
+
+    def attempt(label, action):
+        try:
+            action()
+        except (OSError, ValueError) as error:
+            errors.append(f'{label}: {error}')
+
+    def remove_marker(marker):
         path = scratch / marker
-        if path.is_file():
-            target = marker_target(marker, path)
-            if marker == 'active-instance-disks':
-                if target.exists():
-                    shutil.rmtree(target)
-            else:
-                target.unlink(missing_ok=True)
-            path.unlink(missing_ok=True)
+        if not path.exists() and not path.is_symlink():
+            return
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('marker is not a regular file')
+        target = marker_target(marker, path)
+        if marker == 'active-instance-disks':
+            if target.exists():
+                shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
+        path.unlink()
+
+    for marker in ('active-builder-disk', 'active-instance-disks'):
+        attempt(marker, lambda marker=marker: remove_marker(marker))
     for name in ('image.raw', 'canonical.raw', 'canonical.raw.root',
                  'canonical.raw.boot', 'canonical.raw.esp',
                  'canonical.raw.source-root', 'canonical.raw.source-boot'):
-        (scratch / name).unlink(missing_ok=True)
+        attempt(name, lambda name=name: (scratch / name).unlink(missing_ok=True))
     builder = scratch / 'builder'
-    if builder.exists():
-        shutil.rmtree(builder)
-    # scan-expanded uses TemporaryDirectory(prefix='expanded-', dir=TMPDIR).
-    # Only remove directories created after this monitored build started.
-    for work in scratch.glob('expanded-*'):
-        if work.name not in expanded_before and work.is_dir() and not work.is_symlink():
-            shutil.rmtree(work)
+
+    def remove_builder():
+        if builder.is_symlink():
+            raise ValueError('builder is a symlink')
+        if builder.exists():
+            shutil.rmtree(builder)
+    attempt('builder', remove_builder)
+
+    # Both scanners use TemporaryDirectory under TMPDIR. Preserve older work.
+    for pattern in ('expanded-*', 'nbd-*'):
+        try:
+            entries = list(scratch.glob(pattern))
+        except OSError as error:
+            errors.append(f'{pattern}: {error}')
+            continue
+        for work in entries:
+            if work.name in scan_before:
+                continue
+
+            def remove_scan_work(work=work):
+                if work.is_symlink():
+                    raise ValueError('scanner scratch is a symlink')
+                if work.is_dir():
+                    shutil.rmtree(work)
+                elif work.exists():
+                    raise ValueError('scanner scratch is not a directory')
+            attempt(work.name, remove_scan_work)
     if output:
         for name in ('way-test.new.qcow2', 'way-agentic.new.qcow2'):
-            (output / name).unlink(missing_ok=True)
+            attempt(name, lambda name=name: (output / name).unlink(missing_ok=True))
+    return errors
 
 
-def stop_and_cleanup(child, report, expanded_before):
+def stop_and_cleanup(child, report, scan_before):
     if not stop_job(child):
         return 'private session is still running; scratch was retained'
     try:
-        cleanup_scratch(report, expanded_before)
+        errors = cleanup_scratch(report, scan_before)
     except (OSError, ValueError) as error:
         return f'private scratch cleanup failed: {error}'
+    if errors:
+        return 'private scratch cleanup failed: ' + '; '.join(errors)
     return None
 
 
@@ -165,7 +207,8 @@ def main():
     if over_limit(baseline):
         raise SystemExit('way-image: drive is at or above 85%; build not started')
     peak = baseline.used
-    expanded_before = {path.name for path in scratch.glob('expanded-*')}
+    scan_before = {path.name for pattern in ('expanded-*', 'nbd-*')
+                   for path in scratch.glob(pattern)}
     child = subprocess.Popen(sys.argv[3:], start_new_session=True)
     stopped = False
     stop_error = None
@@ -174,7 +217,7 @@ def main():
             usage = shutil.disk_usage(ROOT)
             peak = max(peak, usage.used)
             if over_limit(usage):
-                stop_error = stop_and_cleanup(child, report, expanded_before)
+                stop_error = stop_and_cleanup(child, report, scan_before)
                 stopped = True
                 status = 1
                 break
@@ -184,7 +227,7 @@ def main():
             except subprocess.TimeoutExpired:
                 pass
     except BaseException:
-        issue = stop_and_cleanup(child, report, expanded_before)
+        issue = stop_and_cleanup(child, report, scan_before)
         if issue:
             print(f'way-image: {issue}', file=sys.stderr, flush=True)
         raise

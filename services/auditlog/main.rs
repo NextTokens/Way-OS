@@ -12,6 +12,7 @@ extern "C" {
     fn al_emit(fd: i32, data: *const u8, len: u32) -> i32;
     fn al_pcr(index: u32, out: *mut u8) -> i32;
     fn al_lock(fd: i32) -> i32;
+    fn al_collector_running(fd: i32) -> i32;
     fn al_signals() -> i32;
     fn al_stopped() -> i32;
     fn al_ak_public(out: *mut u8) -> i32;

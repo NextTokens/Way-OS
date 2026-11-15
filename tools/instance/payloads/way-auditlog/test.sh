@@ -7,6 +7,7 @@ fail() { echo "WAY-AUDITLOG FAILED $*"; exit 1; }
 finish() {
     rc=$?
     trap - EXIT
+    [ -z "${paused_pid:-}" ] || kill -CONT "$paused_pid" 2>/dev/null || :
     systemctl stop way-auditlog >/dev/null 2>&1 || :
     journalctl -b -u way-auditlog --no-pager > "$WAY_RESULTS/collector.log"
     cp /var/lib/way-auditlog/audit.wal "$WAY_RESULTS/audit.wal" 2>/dev/null || :
@@ -36,6 +37,47 @@ log=/var/lib/way-auditlog/audit.wal
 verify=/usr/lib/way-auditlog/way-auditlog
 "$probe" rights "$(systemctl show -p MainPID --value way-auditlog)"
 if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
+    # A stopped collector keeps its journal lock while the kernel advances.
+    # The first verifier must wait for collection; the second reaches its bound.
+    "$verify" verify "$log" --live > "$WAY_RESULTS/pre-pause.log" || fail 'pre-pause verification'
+    anchor_count() {
+        "$probe" status | sed -n 's/.* anchors=\([0-9]*\) .*/\1/p'
+    }
+    wait_for_anchor() {
+        old=$1
+        n=0
+        while [ "$(anchor_count)" -le "$old" ]; do
+            n=$((n+1)); [ "$n" -lt 100 ] || fail 'kernel anchor while collector stopped'
+            sleep .05
+        done
+    }
+    paused_pid=$(systemctl show -p MainPID --value way-auditlog)
+    first_anchor=$(anchor_count)
+    kill -STOP "$paused_pid"
+    "$probe" emit collector-paused-resume
+    wait_for_anchor "$first_anchor"
+    "$verify" verify "$log" --live > "$WAY_RESULTS/paused-resume.log" 2>&1 &
+    verify_pid=$!
+    sleep .3
+    kill -CONT "$paused_pid"
+    paused_pid=
+    wait "$verify_pid" || { cat "$WAY_RESULTS/paused-resume.log"; fail 'live verifier did not wait for collector'; }
+    grep -q 'way-auditlog: VERIFIED' "$WAY_RESULTS/paused-resume.log" || fail 'resumed collector verdict'
+    paused_pid=$(systemctl show -p MainPID --value way-auditlog)
+    second_anchor=$(anchor_count)
+    kill -STOP "$paused_pid"
+    "$probe" emit collector-paused-timeout
+    wait_for_anchor "$second_anchor"
+    rc=0
+    started=$(date +%s)
+    "$verify" verify "$log" --live > "$WAY_RESULTS/paused-timeout.log" 2>&1 || rc=$?
+    elapsed=$(($(date +%s) - started))
+    kill -CONT "$paused_pid"
+    paused_pid=
+    [ "$rc" -eq 1 ] || { cat "$WAY_RESULTS/paused-timeout.log"; fail 'paused collector deadline verdict'; }
+    [ "$elapsed" -ge 4 ] || fail 'paused collector failed before retry deadline'
+    grep -q 'journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/paused-timeout.log" || fail 'live failure lacked snapshot numbers'
+    echo 'WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped'
     "$probe" emit before-restart
     sleep 1
     # Abrupt death while the service is collecting; explicit stop avoids a

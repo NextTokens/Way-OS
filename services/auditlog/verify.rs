@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
-use std::{ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, thread::sleep, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 pub const LINK: &[u8; 8] = b"WALINK01";
 fn open_nofollow(path: &str, writable: bool) -> Result<File> {
     let name = CString::new(path)?;
@@ -562,6 +562,55 @@ pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
     let (n, tip, tail) = walk(f, |r| h.accept(f, r), allow_tail, forced_tail_at)?;
     Ok((h, n, tip, tail))
 }
+#[derive(Debug, PartialEq)]
+enum LiveDecision {
+    Retry,
+    Fail(&'static str),
+    Ready { matches: bool, ok: bool },
+}
+fn live_decision(last: &Boot, before: &Status, after: &Status,
+                 pcr_rc: i32, value: &[u8; 32], collector_running: bool,
+                 can_retry: bool) -> LiveDecision {
+    if before != after {
+        return if can_retry { LiveDecision::Retry } else {
+            LiveDecision::Fail("live chain moved during verification; quiesce writers and retry")
+        };
+    }
+    if before.boot() != last.id { return LiveDecision::Fail("log is from another boot"); }
+    // A stale journal is a transient state only while its writer still owns the lock.
+    if can_retry && before.head() > last.seq && collector_running {
+        return LiveDecision::Retry;
+    }
+    if can_retry && pcr_rc == 0 && value != &last.expected &&
+        crate::collect::anchor_in_flight(u32at(&before.0, 12), last.pending, last.anchored) {
+        return LiveDecision::Retry;
+    }
+    let mut matches = false;
+    let mut ok = false;
+    if last.anchors > 0 {
+        if pcr_rc < 0 { return LiveDecision::Fail("live TPM read failed"); }
+        if value != &last.expected && !last.pcr_mismatch {
+            if crate::collect::anchor_in_flight(u32at(&before.0, 12), last.pending, last.anchored) {
+                return if can_retry { LiveDecision::Retry } else {
+                    LiveDecision::Fail("live chain moved while an anchor is pending; retry")
+                };
+            }
+            return LiveDecision::Fail("live TPM mismatch: truncation or rewritten history");
+        }
+        matches = value == &last.expected;
+        ok = matches && last.complete() && last.breaks == 0 &&
+            last.pending <= last.anchored && !last.pcr_mismatch;
+    }
+    if before.head() != last.seq || before.0[96..128] != last.head {
+        return LiveDecision::Fail("live head mismatch: log truncated or stale (including unanchored suffix)");
+    }
+    LiveDecision::Ready { matches, ok }
+}
+fn live_error(reason: &str, last: &Boot, before: &Status, pcr_rc: i32,
+              value: &[u8; 32]) -> Box<dyn std::error::Error> {
+    format!("{reason}; journal_seq={} kernel_head={} pending={} anchored={} expected_pcr={} live_pcr={} pcr_rc={}",
+        last.seq, before.head(), last.pending, last.anchored, hex(&last.expected), hex(value), pcr_rc).into()
+}
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
            enrolment_path: Option<&str>, require_quoted: bool, require_enrolled: bool) -> Result<i32> {
     let enrolment = enrolment_path.map(read_boot_enrolment).transpose()?;
@@ -571,7 +620,30 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         Err(e) => return Err(e.into()),
     }
     let file = File::open(path)?;
-    let (h, _, _, _) = load(&file, false)?;
+    let dev = if live { Some(File::open("/dev/way")?) } else { None };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut backoff = Duration::from_millis(20);
+    let (h, sample) = loop {
+        let (h, _, _, _) = load(&file, false)?;
+        let last = h.last().ok_or("empty log")?;
+        let Some(dev) = dev.as_ref() else { break (h, None); };
+        let before = Status::get(dev)?;
+        let (rc, value) = pcr(last.pcr);
+        let after = Status::get(dev)?;
+        let running = if before == after && before.boot() == last.id && before.head() > last.seq {
+            let result = unsafe { al_collector_running(file.as_raw_fd()) };
+            if result < 0 {
+                return Err(live_error(&format!("collector lock probe failed: {}",
+                    std::io::Error::from_raw_os_error(-result)), last, &before, rc, &value));
+            }
+            result == 1
+        } else { false };
+        let decision = live_decision(last, &before, &after, rc, &value, running,
+            Instant::now() < deadline);
+        if decision != LiveDecision::Retry { break (h, Some((before, rc, value, decision))); }
+        sleep(backoff.min(deadline.saturating_duration_since(Instant::now())));
+        backoff = (backoff * 2).min(Duration::from_millis(500));
+    };
     let last = h.last().ok_or("empty log")?;
     let mut live_ok = false;
     let mut live_matches = false;
@@ -579,42 +651,26 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     let mut secure_boot = false;
     if live {
         secure_boot = check(unsafe { al_secure_boot() })? == 1;
-        let dev = File::open("/dev/way")?;
-        let before = Status::get(&dev)?;
-        let (rc, value) = pcr(last.pcr);
-        let after = Status::get(&dev)?;
-        if before != after {
-            return Err("live chain moved during verification; quiesce writers and retry".into());
-        }
-        if before.boot() != last.id {
-            return Err("log is from another boot".into());
+        let (before, rc, value, decision) = sample.ok_or("missing live sample")?;
+        if let LiveDecision::Fail(reason) = decision {
+            return Err(live_error(reason, last, &before, rc, &value));
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
             let key_rc = unsafe { al_ak_public(current.as_mut_ptr()) };
             if key_rc < 0 || current != saved {
                 if last.quoted == last.checkpoints {
-                    check(key_rc)?;
-                    return Err("attestation key changed from live TPM".into());
+                    if key_rc < 0 {
+                        return Err(live_error(&format!("live attestation key read failed: {}",
+                            std::io::Error::from_raw_os_error(-key_rc)), last, &before, rc, &value));
+                    }
+                    return Err(live_error("attestation key changed from live TPM", last, &before, rc, &value));
                 }
             } else { live_key = Some(current); }
         }
-        if last.anchors > 0 {
-            check(rc)?;
-            if value != last.expected && !last.pcr_mismatch {
-                if crate::collect::anchor_in_flight(u32at(&before.0, 12), last.pending, last.anchored) {
-                    return Err("live chain moved while an anchor is pending; retry".into());
-                }
-                return Err("live TPM mismatch: truncation or rewritten history".into());
-            }
-            live_matches = value == last.expected;
-            live_ok = live_matches && last.complete() && last.breaks == 0 &&
-                last.pending <= last.anchored && !last.pcr_mismatch;
-        }
-        if before.head() != last.seq || before.0[96..128] != last.head {
-            return Err(
-                "live head mismatch: log truncated or stale (including unanchored suffix)".into(),
-            );
+        if let LiveDecision::Ready { matches, ok } = decision {
+            live_matches = matches;
+            live_ok = ok;
         }
     }
     let mut degraded = live && !live_ok;
@@ -693,4 +749,72 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         return Err("required enrolled quoted coverage is missing".into());
     }
     Ok(if degraded { 2 } else { 0 })
+}
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    fn fixture() -> (Boot, Status) {
+        let mut boot = Boot::new([1; 16], Vec::new());
+        boot.seq = 10;
+        boot.head = [3; 32];
+        boot.expected = [2; 32];
+        boot.anchors = 1;
+        boot.pending = 10;
+        boot.anchored = 10;
+        boot.start = true;
+        boot.first_user = true;
+        let mut status = Status([0; 192]);
+        status.0[12..16].copy_from_slice(&1u32.to_le_bytes());
+        status.0[24..40].copy_from_slice(&boot.id);
+        status.0[40..48].copy_from_slice(&boot.seq.to_le_bytes());
+        status.0[96..128].copy_from_slice(&boot.head);
+        (boot, status)
+    }
+
+    #[test]
+    fn stale_running_collector_waits_then_verifies() {
+        let (mut boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&11u64.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, true), LiveDecision::Retry);
+        boot.seq = 11;
+        status.0[40..48].copy_from_slice(&boot.seq.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &boot.expected, true, true),
+            LiveDecision::Ready { matches: true, ok: true });
+    }
+
+    #[test]
+    fn stale_stopped_collector_gets_existing_failure() {
+        let (boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&11u64.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true),
+            LiveDecision::Fail("live TPM mismatch: truncation or rewritten history"));
+    }
+
+    #[test]
+    fn caught_up_anchor_in_flight_waits() {
+        let (mut boot, mut status) = fixture();
+        boot.pending = 11;
+        status.0[12..16].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true), LiveDecision::Retry);
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, false),
+            LiveDecision::Fail("live chain moved while an anchor is pending; retry"));
+    }
+
+    #[test]
+    fn first_anchor_in_flight_waits_even_without_recorded_anchor() {
+        let (mut boot, mut status) = fixture();
+        boot.anchors = 0;
+        boot.pending = 1;
+        boot.anchored = 0;
+        status.0[12..16].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true), LiveDecision::Retry);
+    }
+
+    #[test]
+    fn plain_truncation_fails_without_waiting() {
+        let (boot, status) = fixture();
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true),
+            LiveDecision::Fail("live TPM mismatch: truncation or rewritten history"));
+    }
 }

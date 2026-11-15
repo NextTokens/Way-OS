@@ -73,7 +73,7 @@ int main(int argc,char **argv)
     } else if(!strcmp(argv[1],"status")) {
         struct way_audit_status s;
         if(ioctl(device(),WAY_IOC_AUDIT_STATUS,&s))die("status");
-        printf("head=%llu oldest=%llu dropped=%llu unstated=%llu\n",(unsigned long long)s.head_seq,(unsigned long long)s.oldest_seq,(unsigned long long)s.dropped,(unsigned long long)s.dropped_unstated);
+        printf("head=%llu oldest=%llu anchored=%llu anchors=%llu dropped=%llu unstated=%llu\n",(unsigned long long)s.head_seq,(unsigned long long)s.oldest_seq,(unsigned long long)s.anchored_seq,(unsigned long long)s.anchor_count,(unsigned long long)s.dropped,(unsigned long long)s.dropped_unstated);
     } else return 2;
     return 0;
 }

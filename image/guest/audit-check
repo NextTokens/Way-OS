@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 /usr/lib/way-image/way-audit-verify --dump --wait 5000
-# Allow the rights drop above to reach the collector's next durable checkpoint.
-sleep 1
 for variable in /sys/firmware/efi/efivars/SecureBoot-*; do
     [ -r "$variable" ] || continue
     state=$(od -An -tu1 "$variable" | awk 'NF == 5 {print $5}')

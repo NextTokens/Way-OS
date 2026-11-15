@@ -25,6 +25,13 @@ int al_signals(void)
     return sigaction(SIGTERM, &sa, NULL) || sigaction(SIGINT, &sa, NULL) ? -errno : 0;
 }
 int al_lock(int fd) { return flock(fd, LOCK_EX | LOCK_NB) ? -errno : 0; }
+int al_collector_running(int fd)
+{
+    if (flock(fd, LOCK_SH | LOCK_NB))
+        return errno == EWOULDBLOCK ? 1 : -errno;
+    if (flock(fd, LOCK_UN)) return -errno;
+    return 0;
+}
 int al_lock_wait(int fd) { return flock(fd, LOCK_EX) ? -errno : 0; }
 int al_open_enrolment(const char *path, int writable)
 {

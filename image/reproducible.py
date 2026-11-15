@@ -56,16 +56,17 @@ def private(path):
 def sparse_file(path, size):
     if size <= 0:
         raise ValueError('invalid sparse file size')
-    for attempt in range(3):
+    for attempt in range(8):
         try:
             with path.open('wb') as stream:
                 stream.seek(size - 1)
                 stream.write(b'\0')
             return
         except OSError as error:
-            if error.errno != errno.EINVAL or attempt == 2:
+            if error.errno != errno.EINVAL or attempt == 7:
                 raise
             path.unlink(missing_ok=True)
+            time.sleep(min(0.05 * (2 ** attempt), 0.5))
 
 
 def partitions(raw):

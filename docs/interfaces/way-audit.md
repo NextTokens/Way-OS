@@ -24,8 +24,8 @@ a register of the TPM**, and that extension is itself written down as a record. 
 can be extended but not set, so it holds a value that only this sequence of hashes leads to:
 kernel memory can be rewritten, the register cannot be made to agree.
 
-Nothing here writes to disk. A service that wants history beyond the ring reads the records
-and keeps them; no such collector exists yet.
+Nothing in the kernel audit path writes to disk. The image's dedicated
+`way-auditlog` service reads and persists records beyond the ring.
 
 ## The record
 

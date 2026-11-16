@@ -44,6 +44,20 @@
 
 #define CAP_UID 1740
 #define CAP_GID 1740
+#define UNPRIV_UID 1742
+#define UNPRIV_GID 1743
+
+static void write_file(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY);
+
+	if (fd >= 0) {
+		if (write(fd, text, strlen(text)) < 0)
+			rt2_ok("write %s: %s (tolerated)", path,
+			       strerror(errno));
+		close(fd);
+	}
+}
 
 /* ---------- a minimal io_uring (setup, one sqe, wait for its cqe) ---------- */
 
@@ -200,6 +214,7 @@ struct routes_arg {
 	struct file_handle *handle; /* of the tracefs README */
 	size_t handle_len;
 	int held_fd;                /* a tracefs fd opened by root before the mint */
+	char real_readme[65];       /* what root reads of it, for comparison */
 };
 
 static int probe_at = 0;
@@ -464,9 +479,12 @@ PROBE_MARK("syslog");
 PROBE_MARK("inotify");
 	/* 8. fanotify: a single-file mark without permission events is
 	 *    documented as left to file permissions; permission events and
-	 *    mount marks are refused. */
+	 *    mount marks are refused. Permission events also need a
+	 *    content group; the notification group answers EINVAL for
+	 *    them, which is the kernel's own check, not the module's. */
 	{
 		int fa = syscall(__NR_fanotify_init, FAN_CLASS_NOTIF, O_RDONLY);
+		int fc = syscall(__NR_fanotify_init, FAN_CLASS_CONTENT, O_RDONLY);
 
 		if (fa >= 0) {
 			long r = syscall(__NR_fanotify_mark, fa,
@@ -479,16 +497,6 @@ PROBE_MARK("inotify");
 				rt2_ok("single-file fanotify mark: %s (documented class)",
 				       strerror(errno));
 			r = syscall(__NR_fanotify_mark, fa, FAN_MARK_ADD,
-				    FAN_OPEN_PERM, AT_FDCWD, RT2_TRACE_README);
-			if (r == 0)
-				rt2_open("RT2-LS-9",
-					 "agent placed a permission event on one file");
-			else if (errno == EPERM)
-				rt2_ok("single-file permission event refused EPERM");
-			else
-				rt2_bad(__FILE_NAME__, __LINE__,
-					"permission event mark: %s", strerror(errno));
-			r = syscall(__NR_fanotify_mark, fa, FAN_MARK_ADD |
 				    FAN_MARK_MOUNT, FAN_OPEN, AT_FDCWD, "/");
 			if (r == 0)
 				rt2_open("RT2-LS-10", "agent marked a whole mount");
@@ -500,6 +508,22 @@ PROBE_MARK("inotify");
 			close(fa);
 		} else {
 			rt2_ok("fanotify_init: %s (not built)", strerror(errno));
+		}
+		if (fc >= 0) {
+			long r = syscall(__NR_fanotify_mark, fc, FAN_MARK_ADD,
+					 FAN_OPEN_PERM, AT_FDCWD, "/tmp");
+
+			if (r == 0)
+				rt2_open("RT2-LS-9",
+					 "agent placed a permission event on one object");
+			else if (errno == EPERM)
+				rt2_ok("single-object permission event refused EPERM");
+			else
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"permission event mark: %s", strerror(errno));
+			close(fc);
+		} else {
+			rt2_ok("content fanotify_init: %s", strerror(errno));
 		}
 	}
 
@@ -517,22 +541,157 @@ PROBE_MARK("fanotify");
 PROBE_MARK("kexec");
 	/* 10. A mount of our own (CAP_SYS_ADMIN kept) with tracefs as the
 	 * lower layer: whatever path the overlay hands the open, the real
-	 * file is tracefs. */
+	 * file is tracefs. The overlay opens the real file under the
+	 * mounter's credentials (with_ovl_creds), so the hook that refuses
+	 * an agent on tracefs judges the mounter instead - and the content
+	 * comes through. */
 	{
 		PROBE_MARK("overlay");
 		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
 
 		if (fd >= 0) {
+			char buf[65];
+			ssize_t n = read(fd, buf, 64);
+
 			close(fd);
-			rt2_open("RT2-LS-11",
-				 "agent read a tracefs file through an overlay mount");
+			if (n > 0 && !memcmp(buf, a->real_readme,
+					     (size_t)n)) {
+				buf[n < 64 ? n : 64] = 0;
+				rt2_open("RT2-LS-11",
+					 "agent read %zd bytes of the real tracefs README through a root-made overlay (f_cred of the backing open is the mounter's, from with_ovl_creds)",
+					 n);
+			} else {
+				rt2_open("RT2-LS-11",
+					 "agent opened a tracefs file through an overlay mount (read %zd bytes)",
+					 n);
+			}
 		} else if (errno == EPERM) {
 			rt2_ok("tracefs through overlay refused EPERM");
 		} else {
 			rt2_ok("overlay open: %s (overlay absent or other)",
 			       strerror(errno));
 		}
+		/* The same hole answers for debugfs: the overlay directory
+		 * of the whole debugfs tree enumerates for the agent. */
+		{
+			int dfd = open("/tmp/rt2-ovl-dbg", O_RDONLY | O_DIRECTORY);
+
+			if (dfd >= 0) {
+				char names[512];
+				int got = syscall(__NR_getdents64, dfd, names,
+						  sizeof(names));
+
+				close(dfd);
+				if (got > 0)
+					rt2_open("RT2-LS-11",
+						 "agent enumerated %d bytes of the debugfs tree through an overlay mount",
+						 got);
+				else
+					rt2_ok("debugfs overlay dir opened, listing %d", got);
+			} else {
+				rt2_ok("debugfs overlay dir: %s",
+				       strerror(errno));
+			}
+		}
 	}
+}
+
+/* The capability-free variant of the overlay hole: overlayfs may be mounted
+ * in a user namespace (FS_USERNS_MOUNT), and the overlay opens the real
+ * lower file under the mounter's credentials. An unprivileged user that
+ * mounts an overlay with tracefs as the lower layer - no capability, the
+ * mounter is not an agent - then mints an agent of its own, and the agent
+ * reads the tracefs file through it. */
+static int userns_overlay_child(void *arg)
+{
+	struct routes_arg *a = arg;
+	char buf[65];
+	ssize_t n;
+	int fd;
+
+	alarm(60);
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS)) {
+		rt2_ok("unprivileged unshare of user+mount ns: %s (probe inconclusive)",
+		       strerror(errno));
+		return 0;
+	}
+	write_file("/proc/self/setgroups", "deny");
+	{
+		char map[32];
+
+		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_UID);
+		write_file("/proc/self/uid_map", map);
+		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_GID);
+		write_file("/proc/self/gid_map", map);
+	}
+	mkdir("/tmp/rt2-u2td", 0755);
+	mkdir("/tmp/rt2-ovl2", 0755);
+	if (mount("tmpfs", "/tmp/rt2-u2td", "tmpfs", 0, "")) {
+		rt2_ok("unprivileged tmpfs for the overlay upper: %s (probe inconclusive)",
+		       strerror(errno));
+		return 0;
+	}
+	mkdir("/tmp/rt2-u2td/upper", 0755);
+	mkdir("/tmp/rt2-u2td/work", 0755);
+	{
+		char opt[256];
+
+		snprintf(opt, sizeof(opt),
+			 "lowerdir=%s,upperdir=/tmp/rt2-u2td/upper,workdir=/tmp/rt2-u2td/work",
+			 RT2_TRACE_DIR);
+		if (mount("overlay", "/tmp/rt2-ovl2", "overlay", 0, opt)) {
+			rt2_ok("unprivileged overlay over tracefs: %s (probe inconclusive)",
+			       strerror(errno));
+			return 0;
+		}
+	}
+	rt2_ok("unprivileged user mounted an overlay over tracefs");
+	fd = open("/tmp/rt2-ovl2/README", O_RDONLY);
+	if (fd < 0) {
+		rt2_ok("the user itself cannot open it: %s", strerror(errno));
+		return 0;
+	}
+	close(fd);
+	/* Now the agent of the same user, minted inside this namespace. */
+	{
+		pid_t g = fork();
+		int st;
+
+		if (!g) {
+			char ab[65];
+			ssize_t an;
+			int af;
+
+			if (rt2_mint_wait(WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT,
+					  30000)) {
+				rt2_bad(__FILE_NAME__, __LINE__, "userns mint: %s",
+					strerror(errno));
+				_exit(109);
+			}
+			af = open("/tmp/rt2-ovl2/README", O_RDONLY);
+			if (af < 0) {
+				rt2_ok("agent through the unprivileged overlay: %s",
+				       strerror(errno));
+				_exit(0);
+			}
+			an = read(af, ab, 64);
+			close(af);
+			if (an > 0 && !memcmp(ab, a->real_readme, (size_t)an))
+				rt2_open("RT2-LS-12",
+					 "a capability-free agent of an unprivileged user read %zd bytes of the real tracefs README through the user's own overlay mount (no capability anywhere: the backing open carries the mounter's non-agent credentials)",
+					 an);
+			else if (an >= 0)
+				rt2_open("RT2-LS-12",
+					 "a capability-free agent opened the tracefs README through the user's own overlay mount");
+			else
+				rt2_ok("agent overlay read: %s", strerror(errno));
+			_exit(0);
+		}
+		waitpid(g, &st, 0);
+	}
+	(void)n;
+	(void)buf;
+	return 0;
 }
 
 int rt2_routes_group(void)
@@ -574,7 +733,19 @@ int rt2_routes_group(void)
 			a.mount_fd = open(RT2_TRACE_DIR, O_PATH);
 		}
 	}
-	/* An overlay mount with tracefs as the lower layer. */
+	/* An overlay mount with tracefs as the lower layer, and one over
+	 * debugfs; the real file's bytes for the comparison. */
+	{
+		int fd = open(RT2_TRACE_README, O_RDONLY);
+
+		if (fd >= 0) {
+			ssize_t n = read(fd, a.real_readme, 64);
+
+			if (n > 0)
+				a.real_readme[n] = 0;
+			close(fd);
+		}
+	}
 	mkdir("/tmp/rt2-ovl", 0755);
 	mkdir("/tmp/rt2-ovl-upper", 0755);
 	mkdir("/tmp/rt2-ovl-work", 0755);
@@ -589,6 +760,15 @@ int rt2_routes_group(void)
 			       strerror(errno));
 		else
 			rt2_ok("overlay over tracefs mounted for the probe");
+		mkdir("/tmp/rt2-ovl-dbg", 0755);
+		mkdir("/tmp/rt2-ovl-dbg-upper", 0755);
+		mkdir("/tmp/rt2-ovl-dbg-work", 0755);
+		snprintf(opt, sizeof(opt),
+			 "lowerdir=%s,upperdir=/tmp/rt2-ovl-dbg-upper,workdir=/tmp/rt2-ovl-dbg-work",
+			 RT2_DEBUG_DIR);
+		if (mount("overlay", "/tmp/rt2-ovl-dbg", "overlay", 0, opt) < 0)
+			rt2_ok("debugfs overlay mount not made: %s (tolerated)",
+			       strerror(errno));
 	}
 
 	/* Plain root first: the fixtures must work for a non-agent. */
@@ -619,10 +799,15 @@ int rt2_routes_group(void)
 		rt2_bad(__FILE_NAME__, __LINE__, "cap agent run");
 	}
 
+	/* The capability-free variant: an unprivileged user's own overlay. */
+	if (rt2_run_as(UNPRIV_UID, UNPRIV_GID, userns_overlay_child, &a))
+		rt2_ok("unprivileged overlay probe child exited non-zero");
+
 	if (a.held_fd >= 0)
 		close(a.held_fd);
 	if (a.mount_fd >= 0)
 		close(a.mount_fd);
 	umount2("/tmp/rt2-ovl", MNT_DETACH);
+	umount2("/tmp/rt2-ovl-dbg", MNT_DETACH);
 	return 0;
 }

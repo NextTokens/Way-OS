@@ -7,6 +7,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 extern "C" {
     fn wa_sha256_pair(a: *const u8, an: usize, b: *const u8, bn: usize, out: *mut u8);
     fn al_drop(rights: u64) -> i32;
+    fn al_drop_audit_write() -> i32;
     fn al_status(fd: i32, out: *mut u8) -> i32;
     fn al_read(fd: i32, seq: u64, out: *mut u8, first: *mut u64) -> i32;
     fn al_emit(fd: i32, data: *const u8, len: u32) -> i32;

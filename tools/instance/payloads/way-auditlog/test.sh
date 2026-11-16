@@ -36,6 +36,15 @@ probe=/usr/lib/way-auditlog/probe
 log=/var/lib/way-auditlog/audit.wal
 verify=/usr/lib/way-auditlog/way-auditlog
 "$probe" rights "$(systemctl show -p MainPID --value way-auditlog)"
+# The collector keeps CAP_AUDIT_READ (37) and has given up CAP_AUDIT_WRITE (29).
+collector=$(systemctl show -p MainPID --value way-auditlog)
+for set in CapInh CapPrm CapEff CapAmb; do
+    caps=$(sed -n "s/^$set:[[:space:]]*//p" "/proc/$collector/status")
+    [ $(( 0x$caps >> 29 & 1 )) = 0 ] || fail "collector $set still has CAP_AUDIT_WRITE"
+done
+caps=$(sed -n 's/^CapEff:[[:space:]]*//p' "/proc/$collector/status")
+[ $(( 0x$caps >> 37 & 1 )) = 1 ] || fail 'collector lost CAP_AUDIT_READ'
+echo 'WAY-AUDITLOG ok collector holds CAP_AUDIT_READ only'
 if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     # A stopped collector keeps its journal lock while the kernel advances.
     # The first verifier must wait for collection; the second reaches its bound.

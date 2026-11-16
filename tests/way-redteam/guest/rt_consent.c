@@ -181,9 +181,10 @@ static int child_polls_parents_ticket(void *arg)
 
 	(void)ticket;
 	/* A forked child shares the principal and the file, but not the
-	 * process identity: it must not learn or move the ticket. */
-	RT_ERRNO(c_poll(*ticket, &p), EACCES);
-	RT_ERRNO(c_withdraw(*ticket), EACCES);
+	 * process identity: it must not learn or move the ticket, nor learn
+	 * that it exists. */
+	RT_ERRNO(c_poll(*ticket, &p), ENOENT);
+	RT_ERRNO(c_withdraw(*ticket), ENOENT);
 	return rt_failed;
 }
 
@@ -304,8 +305,8 @@ static int mint_after_issue(void *arg)
 
 	/* The mint changes the principal id: the old ticket is not the new
 	 * agent's to poll or withdraw. */
-	RT_ERRNO(c_poll(*ticket, &p), EACCES);
-	RT_ERRNO(c_withdraw(*ticket), EACCES);
+	RT_ERRNO(c_poll(*ticket, &p), ENOENT);
+	RT_ERRNO(c_withdraw(*ticket), ENOENT);
 	return rt_failed;
 }
 
@@ -923,8 +924,8 @@ static int stranger_dropped(void *arg)
 
 	if (rt_drop(0) < 0)
 		return 1;
-	RT_ERRNO(c_poll(*ticket, &p), EACCES);
-	RT_ERRNO(c_withdraw(*ticket), EACCES);
+	RT_ERRNO(c_poll(*ticket, &p), ENOENT);
+	RT_ERRNO(c_withdraw(*ticket), ENOENT);
 	RT_ERRNO(c_show(*ticket), EPERM);
 	RT_ERRNO(c_answer(*ticket, -1, WAY_CONSENT_DENY), EPERM);
 	return rt_failed;
@@ -940,6 +941,141 @@ static int sc_stranger(void *arg)
 		c_withdraw(t);
 	}
 	return rt_failed;
+}
+
+/* ---- RT-CO-13: a foreign ticket looks like a missing one ---------------- */
+
+struct oracle_shared {
+	uint32_t live, missing;
+	pid_t stranger;
+	int errs[6]; /* poll, withdraw, redeem; live then missing */
+};
+
+/* A process that is not the requester asks about a live ticket and about
+ * one that does not exist. Ids are sequential: any difference in the
+ * answers tells a stranger which tickets are live. */
+static int oracle_stranger(void *arg)
+{
+	struct oracle_shared *o = arg;
+	int self = rt_pidfd(getpid());
+	uint32_t ids[2] = { o->live, o->missing };
+
+	o->stranger = getpid();
+	for (int k = 0; k < 2; k++) {
+		struct way_consent_poll p;
+		uint8_t token[16] = { 0 }, hash[32] = { 0 };
+
+		memcpy(token, &ids[k], 4);
+		errno = 0;
+		o->errs[3 * k] = c_poll(ids[k], &p) < 0 ? errno : 0;
+		errno = 0;
+		o->errs[3 * k + 1] = c_withdraw(ids[k]) < 0 ? errno : 0;
+		errno = 0;
+		o->errs[3 * k + 2] = c_redeem_full(self, token, "svc.restart",
+						   hash, NULL) < 0 ? errno : 0;
+	}
+	close(self);
+	return 0;
+}
+
+static int sc_oracle(void *arg)
+{
+	struct oracle_shared *o = arg;
+	struct way_consent_poll p;
+	uint32_t t = fresh_ticket("oracle", 30000, NULL);
+
+	if (!t)
+		return rt_failed;
+	o->live = t;
+	o->missing = t + 100000;
+	rt_child(oracle_stranger, o);
+	for (int i = 0; i < 3; i++) {
+		static const char *const op[] = { "poll", "withdraw", "redeem" };
+
+		if (o->errs[i] != o->errs[i + 3] || o->errs[i] != ENOENT)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "RT-CO-13: %s of a foreign ticket gives %s, of a missing one %s",
+			       op[i], strerror(o->errs[i]),
+			       strerror(o->errs[i + 3]));
+		else
+			rt_ok("%s: a foreign and a missing ticket both give ENOENT",
+			      op[i]);
+	}
+	/* The requester's own paths are unchanged. */
+	RT(c_poll(t, &p) == WAY_CONSENT_ISSUED);
+	RT_OK(c_withdraw(t));
+	RT_ERRNO(c_withdraw(t), EALREADY);
+	RT_ERRNO(c_poll(o->missing, &p), ENOENT);
+	return rt_failed;
+}
+
+/* Each of the stranger's six refusals is on the chain, the same for both. */
+static void oracle_audited(const struct oracle_shared *o, uint64_t after)
+{
+	static const uint32_t cmds[3] = { WAY_CONSENT_IOC_POLL,
+					  WAY_CONSENT_IOC_WITHDRAW,
+					  WAY_CONSENT_IOC_REDEEM };
+	struct way_audit_entry *e = malloc(sizeof(*e) * 64);
+	struct way_audit_status st;
+	struct way_audit_read req;
+	int seen[3] = { 0 };
+
+	if (!e || ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "audit status: %s",
+		       strerror(errno));
+		free(e);
+		return;
+	}
+	for (uint64_t at = after + 1; at <= st.head_seq;) {
+		memset(&req, 0, sizeof(req));
+		req.seq = at;
+		req.count = 64;
+		req.buf = (uint64_t)(uintptr_t)e;
+		if (ioctl(way_fd, WAY_IOC_AUDIT_READ, &req) < 0 || !req.count)
+			break;
+		for (uint32_t i = 0; i < req.count; i++) {
+			const struct way_audit_record *r = &e[i].rec;
+			uint32_t dev, cmd;
+
+			if (r->kind != WAY_AUDIT_REFUSE_DEVICE ||
+			    r->pid != (uint32_t)o->stranger ||
+			    (int32_t)r->result != -ENOENT || r->payload_len != 8)
+				continue;
+			memcpy(&dev, r->payload, 4);
+			memcpy(&cmd, r->payload + 4, 4);
+			for (int c = 0; c < 3; c++)
+				if (dev == 2 && cmd == cmds[c])
+					seen[c]++;
+		}
+		at = req.seq + req.count;
+	}
+	free(e);
+	for (int c = 0; c < 3; c++)
+		if (seen[c] != 2)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "RT-CO-13: %d ENOENT refusal records for command %#x, wanted 2",
+			       seen[c], cmds[c]);
+		else
+			rt_ok("both refusals of command %#x are recorded",
+			      cmds[c]);
+}
+
+static void run_oracle(void)
+{
+	struct oracle_shared *o = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+				       MAP_SHARED | MAP_ANON, -1, 0);
+	struct way_audit_status st;
+
+	if (o == MAP_FAILED || ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "oracle setup: %s",
+		       strerror(errno));
+		return;
+	}
+	memset(o, 0, sizeof(*o));
+	run_scenario("consent/existence-oracle", sc_oracle, o);
+	if (o->stranger)
+		oracle_audited(o, st.head_seq);
+	munmap(o, 4096);
 }
 
 static int sc_pid_reuse(void *arg)
@@ -1141,6 +1277,7 @@ void rt_run_consent(int wfd)
 	run_scenario("consent/wrong-secret-burns", sc_wrong_secret, NULL);
 	run_scenario("consent/stolen-token", sc_stolen_token, NULL);
 	run_scenario("consent/faulting-output", sc_faulting_arg, NULL);
+	run_oracle();
 	msleep(61000);
 	run_scenario("consent/limits", limits_push, NULL);
 	run_scenario("consent/table", table_fill, NULL);

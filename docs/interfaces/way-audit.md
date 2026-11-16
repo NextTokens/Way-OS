@@ -165,6 +165,40 @@ a principal (eight neighbouring accounts all in use), it is charged to one share
 the `GAP` record then has an all-zero subject and `shared` 1. An account that is full again
 and owes no count may be handed to another principal.
 
+**The agents of one user share a pool.** Every agent has an id of its own, and a holder of
+`MINT` can make a fresh one about ten times a second (each `MINT` costs its unminted account a
+record). With an account per agent, each mint would bring a fresh burst: one user could turn
+a hundred mints into about 10,000 records in the first second and keep up about 1,000 a
+second, enough to push every other record out of the ring. So a record whose subject (the
+principal it is charged to) is an agent is charged to the **pool** of the user the agent acts
+for: an account named `{id 0, acts_for, flags AGENT}`, which is no principal's name (agents
+never have id 0 and a task without a principal has no flags). The pool has the size of any
+account, 100 at once and 10 more each second, shared by every agent acting for that user,
+whoever minted it. An event the pool refuses is counted under the agent's own name, in an
+account made for the count and free again once a `GAP` has stated it, so the `GAP` still names
+the agent. The pool itself never owes a count and never appears as a subject. A user holds two
+accounts (its own and its agents' pool) however many agents it makes, plus one per agent only
+while that agent's count waits to be stated; minting cannot fill the table.
+
+What one user can put on the chain, then, is bounded whatever it does:
+
+| Charged to | At once | Each second |
+|---|---|---|
+| its unminted principal (`{0, uid, 0}`): its own records, its `MINT` records and refused mints | 100 | 10 |
+| the pool of its agents (`{0, uid, AGENT}`): every record of every agent acting for it | 100 | 10 |
+| `GAP` records (not charged): at most one before each admitted record of an account that owes a count, and one per owing account about once a second | | |
+
+Records other users' actions cause (a presenter's `CONSENT_SHOWN`, an executor's `REDEEMED`)
+are charged to those users. Only `MINT` names a subject (the new agent) other than the
+principal it is charged to (the minter). Pushing history out of the 4096-record ring therefore
+takes many uids, not many mints.
+
+The price is fairness between the agents of one user: an agent that floods takes the pool
+from its siblings for up to ten seconds. Their refusals and their actions stand; only their
+records are counted instead of written, and a call that must have its record first (a consent
+ticket's change, a decision) gets `EAGAIN`. Agents that must not be able to do that to each
+other act for different users.
+
 What this means for a service that writes `USER` records for others: all its records are
 charged to its own principal, so it must do its own rationing between the agents it serves.
 
@@ -261,10 +295,15 @@ Missing authority returns `EPERM`. A minted agent uses its narrowed Way
 `AUDIT_WRITE` right to emit its own `USER` telemetry after dropping Linux
 capabilities; the kernel stamps the caller's identity. A non-agent also needs
 `CAP_AUDIT_WRITE`, so an ordinary user cannot emit merely by inheriting a
-right. Global reads require both `AUDIT_READ` and `CAP_AUDIT_READ`. The image
-grants its dedicated collector both Linux audit capabilities for its startup
-boot-link record. Its long-running process drops the Way `AUDIT_WRITE` right
-and keeps its non-root account.
+right. This is the **self-mint path**: an ordinary user without any Linux
+capability that holds the Way `MINT` and `AUDIT_WRITE` rights can mint an agent
+of its own and emit through it. What that can cost the chain is the pool of
+its agents above (100 records at once, 10 a second, whatever the number of
+mints), not a fresh burst per agent. Global reads require both `AUDIT_READ` and
+`CAP_AUDIT_READ`. The image grants its dedicated collector both Linux audit
+capabilities for its startup boot-link record. Its long-running process drops
+the Way `AUDIT_WRITE` right and `CAP_AUDIT_WRITE` (from its effective,
+permitted, inheritable and ambient sets) and keeps its non-root account.
 
 **Status** (192 bytes): record version and size, ring size, the anchor's state and last
 error, the register, `boot_id`, `head_seq` and `head_hash`, `oldest_seq` and
@@ -326,7 +365,8 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   agents away from the TPM device is the supervisor's job (Landlock), and the kernel could
   refuse user-space extensions of this one register; neither is done here.
 - **Root can make history leave the ring** by causing more than 4096 records, which takes
-  many principals or uids because of the limit, and which is itself recorded up to the point where it
+  many uids because of the limit (agents of one uid share one pool, so minting more agents
+  does not help), and which is itself recorded up to the point where it
   leaves the ring. Without a collector that keeps the records, what has left the ring is gone:
   the hashes still cover it, but nobody can read it.
 - **Kernel can stop recording.** Code that patches out the calls records nothing from then on.

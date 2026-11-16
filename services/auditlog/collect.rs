@@ -295,6 +295,8 @@ fn checkpoint(dev: &File, j: &mut Journal, h: &mut History, shutdown: bool,
 }
 pub fn run(path: &str) -> Result<()> {
     check(unsafe { al_drop(0x80) })?;
+    // Only the link helper writes; the collector keeps CAP_AUDIT_READ alone.
+    check(unsafe { al_drop_audit_write() })?;
     check(unsafe { al_signals() })?;
     let dev = File::open("/dev/way")?;
     let (mut j, mut h) = resume(path)?;

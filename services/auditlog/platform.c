@@ -3,8 +3,10 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/capability.h>
 #include <linux/lsm.h>
 #include <linux/way.h>
+#include <sys/prctl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <string.h>
@@ -66,6 +68,28 @@ int al_drop(uint64_t keep)
     int rc = ioctl(fd, WAY_IOC_PEER, &p) ? -errno : 0;
     close(fd); close(pidfd);
     return rc ? rc : p.principal.rights == keep && !p.principal.flags ? 0 : -EPERM;
+}
+/* The unit grants CAP_AUDIT_WRITE for the boot-link helper only. The
+ * collector gives it up for good before it reads anything: without
+ * CAP_SETPCAP the bounding set stays, but NoNewPrivileges and a non-root
+ * account mean a cleared permitted set cannot be refilled. */
+int al_drop_audit_write(void)
+{
+    struct __user_cap_header_struct h = { .version = _LINUX_CAPABILITY_VERSION_3 };
+    struct __user_cap_data_struct d[2];
+    const unsigned word = CAP_AUDIT_WRITE / 32;
+    const uint32_t bit = 1u << (CAP_AUDIT_WRITE % 32);
+
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_AUDIT_WRITE, 0, 0)) return -errno;
+    if (syscall(SYS_capget, &h, d)) return -errno;
+    d[word].effective &= ~bit;
+    d[word].permitted &= ~bit;
+    d[word].inheritable &= ~bit;
+    if (syscall(SYS_capset, &h, d)) return -errno;
+    if (syscall(SYS_capget, &h, d)) return -errno;
+    if ((d[word].effective | d[word].permitted | d[word].inheritable) & bit) return -EPERM;
+    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_AUDIT_WRITE, 0, 0) != 0) return -EPERM;
+    return 0;
 }
 int al_status(int fd, uint8_t out[192])
 {

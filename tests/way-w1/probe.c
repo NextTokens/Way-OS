@@ -171,7 +171,8 @@ static void tokens(void)
     pid_t wrong = fork(); CHECK(wrong >= 0);
     if (!wrong) {
         CHECK(!way_kernel_set(WAY_OP_MINT_AGENT, WAY_RIGHT_CONSENT_REDEEM));
-        CHECK(way_kernel_redeem(-1, token, &r, ticket) == -EACCES);
+        /* Not the requester: the ticket is answered as a missing one. */
+        CHECK(way_kernel_redeem(-1, token, &r, ticket) == -ENOENT);
         exit(0);
     }
     child_ok(wrong);

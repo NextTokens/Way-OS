@@ -31,7 +31,7 @@ POLL and WITHDRAW accept only the original requester. REDEEM checks `CONSENT_RED
 also authenticates the requester before it can spend or burn a token:
 
 - `requester_pidfd = -1`: the caller acts for itself. Another process with a copied token
-  is refused with `EACCES`, without consuming the approval.
+  is refused with `ENOENT`, without consuming the approval.
 - A process descriptor: a trusted executor acts for that live peer. Its kernel identity
   must equal the ticket's requester. The descriptor should come from `SO_PEERPIDFD` on the
   authenticated request connection, not from a numeric pid supplied in a message.
@@ -45,6 +45,16 @@ inherited PRESENT bit cannot inspect or answer another user's ticket. The image'
 permissions and launcher right drops remain additional protection.
 READ, SHOW and ANSWER return `ENOENT` for both a foreign ticket and a missing
 ticket, and record the refusal, so the errno cannot reveal ticket existence.
+POLL, WITHDRAW and REDEEM do the same for a caller (or, for REDEEM, a named
+requester) that is not the ticket's requester: ticket numbers are sequential, so
+`EACCES` for a live ticket of someone else against `ENOENT` for a missing one
+told any process which tickets were live. Each such `ENOENT` is recorded as
+`REFUSE_DEVICE` (device 2, the command), the same record for a foreign and a
+missing ticket. The requester's own calls answer as before, including `EACCES`
+for redeeming its own ticket that is not approved.
+LIST copies at most one entry per table slot, so its fixed array of eight cannot
+overflow; a build-time assertion keeps that true, and its `EIO` fallback is
+unreachable.
 
 ANSWER checks `CONSENT_PRESENT` on the caller. With `presenter_pidfd = -1` the caller is
 the presenter; otherwise the nominated live peer must also hold `CONSENT_PRESENT`. This
@@ -220,12 +230,12 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 | Error | Meaning |
 |---|---|
 | EPERM | caller or nominated presenter lacks the required right |
-| EACCES | wrong requester for POLL, WITHDRAW or REDEEM, or ticket not approved |
+| EACCES | the requester redeems its own ticket that is not approved |
 | EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
 | EBUSY | one waiting ticket per user, or another card is already shown |
 | ENOSPC | waiting or retained-ticket cap |
 | EAGAIN | issue rate/account limit, or real audit throttling |
-| ENOENT | unknown or forgotten ticket; foreign ticket on READ, SHOW or ANSWER |
+| ENOENT | unknown or forgotten ticket; another requester's ticket on any call that names one |
 | ESTALE | SHOW or ANSWER does not match the stored state |
 | EALREADY | withdrawal of a final ticket or a replayed redemption |
 | ETIMEDOUT | redemption of an expired ticket |

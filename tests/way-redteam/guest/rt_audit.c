@@ -14,6 +14,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "rt_common.h"
@@ -234,13 +235,14 @@ static int wrap_the_ring(void *arg)
 		int status;
 
 		if (p == 0) {
-			/* Each child is its own principal? No: unminted, they
-			 * all share uid 0's account, so the flood is the same
-			 * one; the point here is volume, so mint fresh
-			 * principals with full bursts. */
+			/* The point here is volume. Agents acting for one user
+			 * share one pool, so each child acts for a user of its
+			 * own (real uid; the agents of root are left alone for
+			 * the groups that follow) and brings a full burst. */
 			uint64_t seq;
 
-			if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) == 0) {
+			if (setresuid(7000 + round, 0, 0) == 0 &&
+			    rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) == 0) {
 				for (int i = 0; i < 120; i++)
 					if (a_emit("wrap", 4, &seq) != 0 &&
 					    errno != EAGAIN)
@@ -262,6 +264,182 @@ static int wrap_the_ring(void *arg)
 	else
 		rt_ok("ring not yet wrapped in this run (%llu of %u)",
 		      (unsigned long long)st.head_seq, st.ring_size);
+	return rt_failed;
+}
+
+/* ---- fork, mint, emit: one user's agents share one pool ------------------ */
+
+#define RT_AU_BURST	100
+#define RT_AU_PER_SEC	10
+#define RT_AU_AGENTS	12
+#define RT_AU_EMITS	100
+#define RT_AU_USER	6301	/* the minting user; nothing else acts for it */
+#define RT_AU_OTHER	6302	/* a user that did not flood */
+
+struct amplify {
+	int ok, again, other;
+	int minted, mint_again;
+};
+
+static double rt_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* A process of @user that mints an agent and writes @n USER records. */
+static void agent_of_user_emits(uid_t user, int n, struct amplify *out)
+{
+	pid_t p = fork();
+
+	if (p < 0) {
+		out->other++;
+		return;
+	}
+	if (p == 0) {
+		struct amplify mine = { 0 };
+
+		if (setgroups(0, NULL) < 0 || setresgid(user, user, user) < 0 ||
+		    setresuid(user, user, user) < 0)
+			_exit(3);
+		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0) {
+			mine.mint_again = errno == EAGAIN;
+			_exit(mine.mint_again ? 4 : 5);
+		}
+		for (int i = 0; i < n; i++) {
+			errno = 0;
+			if (a_emit("amplify", 7, NULL) == 0)
+				mine.ok++;
+			else if (errno == EAGAIN)
+				mine.again++;
+			else
+				mine.other++;
+		}
+		/* The counts fit in an exit status only as a pipe would; keep
+		 * them in the shared page the parent mapped. */
+		__atomic_add_fetch(&out->ok, mine.ok, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&out->again, mine.again, __ATOMIC_SEQ_CST);
+		__atomic_add_fetch(&out->other, mine.other, __ATOMIC_SEQ_CST);
+		_exit(0);
+	}
+	{
+		int status;
+
+		waitpid(p, &status, 0);
+		if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+			out->minted++;
+		else if (WIFEXITED(status) && WEXITSTATUS(status) == 4)
+			out->mint_again++;
+		else
+			out->other++;
+	}
+}
+
+/* USER records and GAP counts on the ring after @after for agents of @user. */
+static void count_for_user(uint64_t after, uint32_t user, uint64_t *users,
+			   uint64_t *dropped)
+{
+	struct way_audit_entry *entries = malloc(sizeof(*entries) * 64);
+	struct way_audit_status st;
+	struct way_audit_read req;
+
+	*users = *dropped = 0;
+	if (!entries || a_status(&st) < 0) {
+		free(entries);
+		return;
+	}
+	for (uint64_t at = after + 1; at <= st.head_seq;) {
+		uint32_t n;
+
+		memset(&req, 0, sizeof(req));
+		req.seq = at;
+		req.count = 64;
+		n = a_read(&req, entries);
+		if (!n)
+			break;
+		for (uint32_t i = 0; i < n; i++) {
+			const struct way_audit_record *r = &entries[i].rec;
+			const struct way_audit_gap *g = (const void *)r->payload;
+
+			if (r->subject.acts_for != user ||
+			    !(r->subject.flags & WAY_PRINCIPAL_AGENT))
+				continue;
+			if (r->kind == WAY_AUDIT_USER)
+				(*users)++;
+			else if (r->kind == WAY_AUDIT_GAP)
+				*dropped += g->dropped;
+		}
+		at = req.seq + n;
+	}
+	free(entries);
+}
+
+/*
+ * RT-AU-5: each successful mint used to open a fresh full account, so one
+ * user holding the mint right turned its mint budget into a hundred records
+ * per agent: twelve agents, 1,200 records in well under a second. All agents
+ * acting for one user now share one pool: the burst and the refill of one
+ * principal, with every refused event still counted, and nobody else held
+ * back.
+ */
+static int mint_emit_amplify(void *arg)
+{
+	struct amplify *flood = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+				     MAP_SHARED | MAP_ANON, -1, 0);
+	struct amplify other_user = { 0 }, after = { 0 };
+	struct way_audit_status st;
+	uint64_t before, users, dropped;
+	double start, seconds;
+
+	(void)arg;
+	if (flood == MAP_FAILED || a_status(&st) < 0)
+		return 1;
+	memset(flood, 0, sizeof(*flood));
+	before = st.head_seq;
+	start = rt_now();
+	for (int i = 0; i < RT_AU_AGENTS; i++)
+		agent_of_user_emits(RT_AU_USER, RT_AU_EMITS, flood);
+	seconds = rt_now() - start;
+	rt_ok("fork-mint-emit x%d as uid %d: %d minted, %d written, %d EAGAIN, %d other in %.2fs",
+	      RT_AU_AGENTS, RT_AU_USER, flood->minted, flood->ok, flood->again,
+	      flood->other, seconds);
+	if (flood->other)
+		rt_bad(__FILE_NAME__, __LINE__, "%d unexpected errors",
+		       flood->other);
+	if (flood->minted != RT_AU_AGENTS)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "only %d of %d mints succeeded (%d EAGAIN)",
+		       flood->minted, RT_AU_AGENTS, flood->mint_again);
+	if (flood->ok > RT_AU_BURST + RT_AU_PER_SEC * (seconds + 1))
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "RT-AU-5: %d agents of one user wrote %d records in %.2fs; one pool allows %d",
+		       RT_AU_AGENTS, flood->ok, seconds,
+		       (int)(RT_AU_BURST + RT_AU_PER_SEC * (seconds + 1)));
+	else
+		rt_ok("the agents of one user shared one burst (%d records)",
+		      flood->ok);
+
+	/* Nobody else is held back: another user's agent, root itself, and the
+	 * flooding user's own next mint (charged to its unminted account). */
+	agent_of_user_emits(RT_AU_OTHER, 50, &other_user);
+	RT(other_user.minted == 1 && other_user.ok == 50 && !other_user.again);
+	RT_OK(a_emit("after-amplify", 13, NULL));
+	agent_of_user_emits(RT_AU_USER, 0, &after);
+	RT(after.minted == 1);
+
+	/* Every refused emit is counted, under the agent that made it. */
+	for (int i = 0; i < 50; i++) {
+		if (a_status(&st) == 0 && !st.dropped_unstated)
+			break;
+		usleep(100000);
+	}
+	count_for_user(before, RT_AU_USER, &users, &dropped);
+	RT(users == (uint64_t)flood->ok);
+	RT(dropped == (uint64_t)flood->again);
+	RT(flood->ok + flood->again == RT_AU_AGENTS * RT_AU_EMITS);
+	munmap(flood, 4096);
 	return rt_failed;
 }
 
@@ -436,6 +614,8 @@ void rt_run_audit(int fd)
 	sleep(2); /* the gap worker runs about once a second */
 	rt_test = "audit/gap";
 	rt_child(gap_is_stated, NULL);
+	rt_test = "audit/mint-emit";
+	rt_child(mint_emit_amplify, NULL);
 	rt_test = "audit/wrap";
 	rt_child(wrap_the_ring, NULL);
 	rt_test = "audit/verify";

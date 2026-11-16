@@ -18,6 +18,8 @@ Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15
 NoNewPrivileges=yes
+# CAP_AUDIT_WRITE is for the ExecStartPre link record; the collector drops it
+# from every set it can before it reads the chain.
 CapabilityBoundingSet=CAP_AUDIT_READ CAP_AUDIT_WRITE
 AmbientCapabilities=CAP_AUDIT_READ CAP_AUDIT_WRITE
 ProtectSystem=strict

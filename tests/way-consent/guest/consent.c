@@ -230,8 +230,9 @@ static void identity_rights(void)
     OK(child);
     if (!child) {
         struct way_consent_poll p = { .ticket = id };
-        ERR(ioctl(fd, WAY_CONSENT_IOC_POLL, &p), EACCES);
-        ERR(withdraw(id), EACCES);
+        /* Another process's ticket is answered as a missing one. */
+        ERR(ioctl(fd, WAY_CONSENT_IOC_POLL, &p), ENOENT);
+        ERR(withdraw(id), ENOENT);
         OK(way_drop(WAY_RIGHTS_ALL & ~WAY_RIGHT_CONSENT_PRESENT));
         struct way_consent_info i = { .ticket = id };
         ERR(ioctl(fd, WAY_CONSENT_IOC_LIST, &list), EPERM);
@@ -359,7 +360,7 @@ static void delegated(void)
     if (!child) {
         int own = sys_pidfd_open(getpid()); OK(own);
         r.requester_pidfd = own;
-        ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EACCES);
+        ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), ENOENT);
         r.requester_pidfd = fd;
         ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EBADF);
         r.requester_pidfd = self;

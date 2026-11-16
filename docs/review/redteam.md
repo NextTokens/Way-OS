@@ -42,6 +42,13 @@ presenter pidfd. The first battery now synchronizes with live victims before mak
 cross-principal and I/O-signal judgments. The historical reproductions below describe
 the original baseline; the updated batteries require the corrected behavior.
 
+The `tmp/way-auditmint` branch closes the two residuals the wave 9 governance
+review left (RT-5, RT-6 below): all agents acting for one user share one audit
+admission pool, and POLL, WITHDRAW and REDEEM answer a foreign ticket as a
+missing one. The battery cases `audit/mint-emit` (`RT-AU-5`) and
+`consent/existence-oracle` (`RT-CO-13`) fail on the wave 9 kernel and pass on the
+fixed one.
+
 RT-clock and the debug-toolchain limitations remain as documented.
 
 The `tmp/way-observe` branch closes RT-4 and the capability-gated observation
@@ -205,6 +212,53 @@ operations) were outside the enforcement matrix
   root gets `ENOENT` for the first and still loads and unloads modules
   (`tests/way-lsm`, `tests/way-w1`). On the wave 9 kernel the agent gets
   `ENOENT`, having passed every check (`WAY-RT-FAILED ... RT-4`).
+
+### RT-5 (S3, fixed in way-auditmint) — mint and emit: each agent brought a
+fresh audit burst
+
+* **What.** RT-1's fix charged each `MINT` record to the minter, but each
+  successful mint still opened a fresh admission account for the new agent
+  (`linux/security/way/audit_limit.c`, the account lookup), and an agent
+  emits `USER` records with its Way `AUDIT_WRITE` right alone. One user
+  holding `MINT` could fork, mint and emit a hundred records per agent:
+  about 10,000 records in the first second (its 100-mint burst) and about
+  1,000 a second sustained (10 mints a second), enough to push every other
+  record out of the 4096-record ring from one uid. `way-audit.md` priced
+  that as needing many principals or uids.
+* **Fix.** A record whose subject is an agent is charged to the pool of
+  the user it acts for (`{id 0, acts_for, AGENT}`, 100 at once and 10 a
+  second, shared by every agent of that user) instead of an account of its
+  own. Refused events are still counted under the agent's own name, so the
+  `GAP` names the agent; a user holds two accounts however many agents it
+  makes.
+  The minter's unminted account and other users' agents are unaffected.
+  One user's total is bounded and stated in `way-audit.md` ("The agents of
+  one user share a pool"), with the self-mint path named.
+* **Regression.** `run-rt.sh normal` → `audit/mint-emit`: twelve agents of
+  one fresh uid emit a hundred records each. The wave 9 kernel admits all
+  1,200 (`WAY-RT-FAILED ... RT-AU-5`); the fixed one admits about one burst,
+  every refused emit is stated in a `GAP` for its agent, and another uid's
+  agent, root and the flooding user's next mint all go through at once.
+  The rt battery's ring wrap and the audit suite's flood and ring tests now
+  give each flooding agent a user of its own.
+
+### RT-6 (S3, fixed in way-auditmint) — ticket existence through POLL,
+WITHDRAW and REDEEM
+
+* **What.** Wave 9 made READ, SHOW and ANSWER answer a foreign ticket as a
+  missing one. POLL, WITHDRAW and REDEEM still answered `EACCES` for another
+  requester's live ticket and `ENOENT` for a missing one, over sequential
+  ticket numbers (`way_consent_main.rs`, `errno()`; `table.rs`, the requester
+  checks in `poll()` and `withdraw()`). Any process could list the live tickets.
+* **Fix.** `NotRequester` maps to `ENOENT`, like an unknown ticket, and every
+  `ENOENT` of a call that names a ticket is recorded as `REFUSE_DEVICE` (device
+  2, the command), the same record for both. The requester's own calls are
+  unchanged, including `EACCES` for redeeming its own unapproved ticket.
+* **Regression.** `run-rt.sh normal` → `consent/existence-oracle`: a stranger
+  polls, withdraws and redeems a live ticket and a missing one and must get
+  `ENOENT` six times and six refusal records; the requester then polls and
+  withdraws its ticket as before. On the wave 9 kernel the three live-ticket
+  answers are `EACCES` (`WAY-RT-FAILED ... RT-CO-13`).
 
 ### RT-7 (S2, fixed in way-observe) — an agent that kept root capabilities
 could watch every principal through interfaces outside the module

@@ -40,6 +40,7 @@ export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-redteam2/build.sh")
 cp "$WL/tests/way-redteam2/test.sh" "$PAYLOAD/"
+rm -f "$PAYLOAD/rt2-groups"
 [ -z "${WL_RT2_GROUPS:-}" ] || printf '%s\n' "$WL_RT2_GROUPS" > "$PAYLOAD/rt2-groups"
 
 # The engine and decide modules are packed like the first battery's runner:

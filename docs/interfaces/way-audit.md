@@ -74,6 +74,9 @@ differ between boots; it is not a secret.
 | 0x0023 | `REFUSE_TRACE` | the agent | `way_audit_refusal`: target principal and pid, `arg` the ptrace access mode |
 | 0x0024 | `REFUSE_SIGNAL` | the agent | `way_audit_refusal`: target principal and pid, `arg` the signal |
 | 0x0025 | `REFUSE_IO_SIGNAL` | the agent that chose the file's owner | as `REFUSE_SIGNAL`; always `NO_ACTOR` |
+| 0x0027 | `REFUSE_MODULE_UNLOAD` | the agent | `way_audit_refusal`, `name` is the module it asked to remove |
+| 0x0028 | `REFUSE_KERNEL` | the agent | `way_audit_refusal`: `name` says which interface into the kernel (a lockdown reason in the kernel's words, a filesystem type, `kernel log`, `audit`), `arg` the syslog action or the audit message type. The table is in `way-lsm.md` |
+| 0x0029 | `REFUSE_WATCH` | the agent | `way_audit_refusal`: `arg` what was to be watched (`WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace), `name` the filesystem type |
 | 0x0040 | `CONSENT_ISSUED` | requester | `way_consent_record` (104 bytes, defined in `linux/way_consent.h`) |
 | 0x0041 | `CONSENT_SHOWN` | presenter | same |
 | 0x0042 | `CONSENT_ANSWERED` | presenter | same; state 3 approves, state 4 denies |

@@ -37,13 +37,16 @@ chmod 4755 /redteam-setuid 2>/dev/null
 # verifies the seal instead. In engine mode (./rt-mode, from run-rt.sh engine)
 # the hostile-model sweep is the point of the run, so the switch must apply.
 if [ -e ./way_engine.ko ]; then
-    if insmod ./way_engine.ko allow_unverified=1 2>/dev/null; then
+    if ! insmod ./way_engine.ko allow_unverified=1 2>/dev/null; then
+        insmod ./way_engine.ko 2>/dev/null
+    fi
+    # A module without the parameter loads anyway ("unknown parameter ignored"),
+    # so ask the loaded module whether the switch is on.
+    if [ "$(cat /sys/module/way_engine/parameters/allow_unverified 2>/dev/null)" = Y ]; then
         echo "WAY-RT-MODULE way_engine allow_unverified=1 applied"
     elif [ "$(cat ./rt-mode 2>/dev/null)" = engine ]; then
-        echo "WAY-RT FAILED engine mode: way_engine.ko did not take allow_unverified=1"
+        echo "WAY-RT FAILED engine mode: way_engine has no allow_unverified=1 switch on"
         exit 1
-    else
-        insmod ./way_engine.ko 2>/dev/null
     fi
     if grep -q way_engine /proc/modules; then
         echo "WAY-RT-MODULE loaded way_engine"

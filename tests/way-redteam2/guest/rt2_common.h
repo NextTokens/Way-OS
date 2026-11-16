@@ -198,20 +198,18 @@ static inline int rt2_audit_read(int wayfd, uint64_t from, uint64_t to,
 
 	while (from <= to && n < room) {
 		struct way_audit_read req;
-		struct way_audit_entry chunk[64];
+		static struct way_audit_entry chunk[64];
 		int want = (int)((to - from + 1) < 64 ? (to - from + 1) : 64);
-		int got;
 
 		memset(&req, 0, sizeof(req));
 		req.seq = from;
 		req.count = want;
 		req.buf = (uint64_t)(uintptr_t)chunk;
-		got = ioctl(wayfd, WAY_IOC_AUDIT_READ, &req);
-		if (got < 0)
+		if (ioctl(wayfd, WAY_IOC_AUDIT_READ, &req) < 0)
 			return -1;
-		if (got == 0)
+		if (req.count == 0)
 			break;
-		for (int i = 0; i < got && n < room; i++)
+		for (unsigned i = 0; i < req.count && n < room; i++)
 			out[n++] = chunk[i];
 		from = req.seq + req.count;
 	}

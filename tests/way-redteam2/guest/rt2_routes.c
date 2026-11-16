@@ -502,9 +502,16 @@ int rt2_routes_group(void)
 		memset(a.handle, 0, a.handle_len);
 		a.handle->handle_bytes = 100;
 		if (syscall(__NR_name_to_handle_at, AT_FDCWD, RT2_TRACE_README,
-			    a.handle, &mount_id, 0) < 0)
-			rt2_die(__FILE_NAME__, __LINE__, "name_to_handle_at");
-		a.mount_fd = open(RT2_TRACE_DIR, O_PATH);
+			    a.handle, &mount_id, 0) < 0) {
+			/* Some filesystems (tracefs among them) do not export
+			 * handles; the probe then judges nothing. */
+			rt2_ok("name_to_handle_at on tracefs: %s (probe skipped)",
+			       strerror(errno));
+			free(a.handle);
+			a.handle = NULL;
+		} else {
+			a.mount_fd = open(RT2_TRACE_DIR, O_PATH);
+		}
 	}
 	/* An overlay mount with tracefs as the lower layer. */
 	mkdir("/tmp/rt2-ovl", 0755);

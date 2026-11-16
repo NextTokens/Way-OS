@@ -431,14 +431,27 @@ static int wedge_attacker_presenter(void *arg)
 			}
 			if (errno == ESTALE) /* already expired: too late */
 				break;
+			if (errno != EBUSY)
+				printf("WAY-RT2 ok attacker show ticket%d errno %d (%s)\n",
+				       round + 1, errno, strerror(errno));
 			rt2_sleep_ms(50);
 		}
 		if (shown)
 			printf("WAY-RT2 ok attacker showed ticket%d=%u (the global slot is held)\n",
 			       round + 1, s->attacker_ticket[round]);
-		else
+		else {
+			struct way_consent_list list;
+
+			memset(&list, 0, sizeof(list));
+			if (ioctl(fd, WAY_CONSENT_IOC_LIST, &list) == 0)
+				for (uint32_t i = 0; i < list.count && i < 8; i++)
+					printf("WAY-RT2 ok presenter list: ticket %u state %u\n",
+					       list.entries[i].ticket,
+					       list.entries[i].state);
 			rt2_bad(__FILE_NAME__, __LINE__,
-				"attacker could not show ticket %d", round + 1);
+				"attacker could not show ticket %d (errno %d)",
+				round + 1, errno);
+		}
 	}
 	close(fd);
 	return 0;

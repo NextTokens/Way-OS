@@ -68,7 +68,8 @@ if grep -q '^WAY-RT2-FAILED' "$LOG.lines"; then
 	echo "run-rt2: FAIL (WAY-RT2-FAILED in $LOG)" >&2
 	exit 1
 fi
-if ! grep -q '^WAY-RT2 done all failed=0' "$LOG.lines"; then
+# rt2_main.c names the groups it ran on its last line.
+if ! grep -qF "WAY-RT2 done ${WL_RT2_GROUPS:-all} failed=0" "$LOG.lines"; then
 	echo "run-rt2: FAIL (the battery did not finish; see $LOG)" >&2
 	exit 1
 fi

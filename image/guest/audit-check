@@ -1,17 +1,25 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Run by way-image-audit.service. The last line states the journal verifier's
+# exit status for way-audit-check: 0, 2 (incomplete) or 3 (collector lag) end
+# the unit successfully; anything else fails it.
 set -eu
 /usr/lib/way-image/way-audit-verify --dump --wait 5000
+log=/var/lib/way-auditlog/audit.wal
+enrolment=
 for variable in /sys/firmware/efi/efivars/SecureBoot-*; do
     [ -r "$variable" ] || continue
     state=$(od -An -tu1 "$variable" | awk 'NF == 5 {print $5}')
-    if [ "$state" = 1 ]; then
+    if [ "$state" = 1 ] && { [ -e /etc/way/boot.enrolment ] || [ -L /etc/way/boot.enrolment ]; }; then
         enrolment=/etc/way/boot.enrolment
-        if [ -e "$enrolment" ] || [ -L "$enrolment" ]; then
-            exec /usr/lib/way-auditlog/way-auditlog verify /var/lib/way-auditlog/audit.wal \
-                --live --boot-enrolment "$enrolment"
-        fi
     fi
     break
 done
-exec /usr/lib/way-auditlog/way-auditlog verify /var/lib/way-auditlog/audit.wal --live
+rc=0
+if [ -n "$enrolment" ]; then
+    /usr/lib/way-auditlog/way-auditlog verify "$log" --live --boot-enrolment "$enrolment" || rc=$?
+else
+    /usr/lib/way-auditlog/way-auditlog verify "$log" --live || rc=$?
+fi
+echo "way-audit-check: exit=$rc"
+exit "$rc"

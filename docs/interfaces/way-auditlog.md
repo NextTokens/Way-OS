@@ -248,12 +248,25 @@ The instance test controller already holds AUDIT_READ and reads without dropping
 Live verification reloads the journal and samples STATUS/PCR/STATUS. It allows
 five seconds without journal progress, extending that window when the collector's
 exclusive lock shows it is running and the journal boot, sequence, or anchored
-count advances. A 60-second hard cap bounds steady catch-up. While the collector
-runs, a kernel head still ahead when the wait expires is reported as
-`inconclusive: collector lag` with exit status 3: never a pass and never a TPM
-mismatch. It also retries a moving sample or an in-flight anchor with a
-differing PCR. Each retry reloads the whole journal, so the cap is 60 seconds
-plus the time of one load.
+count advances. A 60-second hard cap bounds steady catch-up. It also retries a
+moving sample or an in-flight anchor with a differing PCR. Each retry reloads the
+whole journal, so the cap is 60 seconds plus the time of one load.
+
+While the collector runs, a kernel head still ahead when the wait expires is
+collector lag. The journal is then a prefix of the kernel's history, so its head
+and PCR cannot be compared with the live ones; what the kernel itself reports
+still must agree with it. The kernel's anchor count must not be below the
+journal's; with equal counts, the kernel's expected PCR must be the journal's;
+with the kernel anchored, the register must hold the kernel's expected value (an
+extension between the two status reads looks like a difference for a moment, so
+a differing register is sampled ten more times, 100 ms apart, before it is
+refused). Any disagreement is a refusal (exit 1). Every other check then runs as
+without lag: a structural refusal stays exit 1 and anything that weakens the
+journal (missing or dropped records, breaks, an incomplete boot link, no anchor
+this boot, a failing kernel extension, an untrusted quote) stays exit 2, its
+reasons followed by `collector lag`. Only when lag is the sole reason the check
+did not verify does it end `INCONCLUSIVE` with `inconclusive: collector lag` on
+stdout and exit status 3: never a pass and never a TPM mismatch.
 
 Anyone whose actions add records to the chain (an emit, or any governed
 operation the module records, such as a refusal) can keep the chain moving or
@@ -263,10 +276,16 @@ failed (`live chain moved during verification`, exit 1) or inconclusive (exit
 non-pass, and the walks treat both as failures.
 
 Exit status of `verify`: 0 `VERIFIED`; 2 `INCOMPLETE/UNATTESTED`, with its named
-reasons on stderr; 3 live check inconclusive because of collector lag; 1 any
-refusal or other live failure (`FAILED`); 64 a usage error. The image's
-`way-audit-check` passes the status on, and the image, seat, Secure Boot and
-agentic walks report exit 3 as a failure named collector lag.
+reasons on stderr; 3 `INCONCLUSIVE`, live check inconclusive because of collector
+lag alone; 1 any refusal or other live failure (`FAILED`); 64 a usage error. In
+the image, `way-image-audit.service` runs `audit-check`, which ends its output
+with `way-audit-check: exit=<status>`; the unit treats 2 and 3 as completed runs
+and writes stdout and stderr to `/run/way-image/audit.txt`. `way-audit-check`
+starts the unit, prints that file and exits with the verifier's status (1 when
+the unit could not run). The image, seat, Secure Boot and agentic walks report
+exit 3 as a failure named collector lag (`tests/way-image/audit_check_test.py`);
+the auditlog suite runs the wrapper chain against a paused collector and
+requires exit 3 with the lag verdict.
 A stopped collector's stale journal is judged without waiting unless a kernel
 anchor itself is in flight. Live weak verdicts name the conditions that made
 them incomplete or unattested. Live weak and strict verdicts report the journal

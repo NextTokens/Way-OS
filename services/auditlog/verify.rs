@@ -607,9 +607,15 @@ pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
 enum LiveDecision {
     Retry,
     Fail(&'static str),
-    // The running collector stayed behind the kernel head for the whole wait.
-    // Neither a pass nor evidence of tampering: exit status LIVE_LAG_EXIT.
-    Lag,
+    // The running collector stayed behind the kernel head for the whole wait and
+    // the kernel's own state shows nothing wrong. Never a pass: exit LIVE_LAG_EXIT
+    // when nothing else weakens or refuses the journal. `anchored`: the kernel has
+    // extended the register this boot; `failing`: its last extension failed.
+    Lag { anchored: bool, failing: bool },
+    // As Lag, but the register differs from what the kernel expects. An extension
+    // between the two status reads looks like this for a moment; run() samples
+    // again and refuses if it stays.
+    LagMismatch,
     Ready { matches: bool, ok: bool },
 }
 const LIVE_IDLE: Duration = Duration::from_secs(5);
@@ -618,6 +624,26 @@ const LIVE_MAX: Duration = Duration::from_secs(60);
 /// can add audit records can cause it, or a moving-chain failure, until LIVE_MAX; never a pass.
 pub const LIVE_LAG_EXIT: i32 = 3;
 pub const LIVE_LAG_REASON: &str = "inconclusive: collector lag: the collector did not catch up with the kernel head";
+const LIVE_MISMATCH_SAMPLES: u32 = 10;
+const WAY_AUDIT_ANCHORED: u32 = 2;
+const WAY_AUDIT_ANCHOR_FAILING: u32 = 3;
+/// A lagging journal is a prefix of the kernel's history, so its own head and PCR cannot be
+/// compared. The kernel's anchor count and expected register value still must agree with it.
+fn lag_decision(last: &Boot, st: &Status, pcr_rc: i32, value: &[u8; 32]) -> LiveDecision {
+    let kernel_anchors = u64at(&st.0, 64);
+    let state = u32at(&st.0, 12);
+    if kernel_anchors < u64::from(last.anchors) {
+        return LiveDecision::Fail("live anchor count is below the journal's: log is not this boot's history");
+    }
+    if last.anchors > 0 && kernel_anchors == u64::from(last.anchors) && st.0[160..192] != last.expected {
+        return LiveDecision::Fail("journal anchor disagrees with the kernel's expected PCR: rewritten history");
+    }
+    if state == WAY_AUDIT_ANCHORED {
+        if pcr_rc < 0 { return LiveDecision::Fail("live TPM read failed"); }
+        if value[..] != st.0[160..192] { return LiveDecision::LagMismatch; }
+    }
+    LiveDecision::Lag { anchored: kernel_anchors > 0, failing: state == WAY_AUDIT_ANCHOR_FAILING }
+}
 type LiveProgress = ([u8; 16], u64, u64);
 struct LiveWait {
     started: Instant,
@@ -654,7 +680,7 @@ fn live_decision(last: &Boot, before: &Status, after: &Status,
     }
     if before.boot() != last.id { return LiveDecision::Fail("log is from another boot"); }
     if !can_retry && collector_running && before.head() > last.seq {
-        return LiveDecision::Lag;
+        return lag_decision(last, before, pcr_rc, value);
     }
     // These are transient only while the journal writer still owns its lock.
     if can_retry && before.head() > last.seq && collector_running {
@@ -704,6 +730,27 @@ fn verdict_error(reason: &str, live_sample: Option<&(Status, i32, [u8; 32], Live
 fn note_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
     if !reasons.contains(&reason) { reasons.push(reason); }
 }
+/// What a live check reads from the running system. Tests supply their own.
+pub(crate) trait LiveSource {
+    fn status(&self) -> Result<Status>;
+    fn pcr(&self, index: u32) -> (i32, [u8; 32]);
+    /// 1 running, 0 not, a negative errno when the probe failed.
+    fn collector_running(&self, journal: &File) -> i32;
+    fn ak_public(&self, out: &mut [u8; 256]) -> i32;
+    fn secure_boot(&self) -> Result<bool>;
+    fn now(&self) -> Instant { Instant::now() }
+    fn sleep(&self, d: Duration) { sleep(d) }
+}
+struct KernelLive(File);
+impl LiveSource for KernelLive {
+    fn status(&self) -> Result<Status> { Status::get(&self.0) }
+    fn pcr(&self, index: u32) -> (i32, [u8; 32]) { pcr(index) }
+    fn collector_running(&self, journal: &File) -> i32 {
+        unsafe { al_collector_running(journal.as_raw_fd()) }
+    }
+    fn ak_public(&self, out: &mut [u8; 256]) -> i32 { unsafe { al_ak_public(out.as_mut_ptr()) } }
+    fn secure_boot(&self) -> Result<bool> { Ok(check(unsafe { al_secure_boot() })? == 1) }
+}
 pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
            enrolment_path: Option<&str>, require_quoted: bool, require_enrolled: bool) -> Result<i32> {
     let enrolment = enrolment_path.map(read_boot_enrolment).transpose()?;
@@ -713,19 +760,29 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         Err(e) => return Err(e.into()),
     }
     let file = File::open(path)?;
-    let dev = if live { Some(File::open("/dev/way")?) } else { None };
-    let mut wait = LiveWait::new(Instant::now());
+    let source = if live { Some(KernelLive(File::open("/dev/way")?)) } else { None };
+    run_with(&file, source.as_ref().map(|s| s as &dyn LiveSource), pin, enrolment.as_ref(),
+             require_quoted, require_enrolled)
+}
+/// Exit statuses: 0 verified, 2 incomplete or unattested, LIVE_LAG_EXIT when collector lag is
+/// the only reason the live check did not verify; an error (exit 1) for every refusal.
+pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option<[u8; 32]>,
+                       enrolment: Option<&Vec<[u8; 32]>>, require_quoted: bool,
+                       require_enrolled: bool) -> Result<i32> {
+    let live = source.is_some();
+    let mut wait = LiveWait::new(source.map_or_else(Instant::now, |s| s.now()));
     let mut backoff = Duration::from_millis(20);
+    let mut mismatch_samples = 0;
     let (h, sample) = loop {
-        let (h, _, _, _) = load(&file, false)?;
+        let (h, _, _, _) = load(file, false)?;
         let last = h.last().ok_or("empty log")?;
-        let Some(dev) = dev.as_ref() else { break (h, None); };
-        let before = Status::get(dev)?;
-        let (rc, value) = pcr(last.pcr);
-        let after = Status::get(dev)?;
+        let Some(dev) = source else { break (h, None); };
+        let before = dev.status()?;
+        let (rc, value) = dev.pcr(last.pcr);
+        let after = dev.status()?;
         let running = if before.boot() == last.id && after.boot() == last.id &&
             (before.head().max(after.head()) > last.seq || last.pending > last.anchored) {
-            let result = unsafe { al_collector_running(file.as_raw_fd()) };
+            let result = dev.collector_running(file);
             if result < 0 {
                 return Err(live_error(&format!("collector lock probe failed: {}",
                     std::io::Error::from_raw_os_error(-result)), last, &before, rc, &value));
@@ -733,12 +790,21 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             result == 1
         } else { false };
         let progress = running.then_some((last.id, last.seq, last.anchored));
-        let decision = live_decision(last, &before, &after, rc, &value, running,
-            wait.can_retry(Instant::now(), progress));
+        let mut decision = live_decision(last, &before, &after, rc, &value, running,
+            wait.can_retry(dev.now(), progress));
+        if decision == LiveDecision::LagMismatch {
+            mismatch_samples += 1;
+            if mismatch_samples < LIVE_MISMATCH_SAMPLES {
+                dev.sleep(Duration::from_millis(100));
+                continue;
+            }
+            decision = LiveDecision::Fail(
+                "live TPM mismatch: the register holds what the kernel's chain did not extend");
+        }
         if decision != LiveDecision::Retry { break (h, Some((before, rc, value, decision))); }
         eprintln!("way-auditlog: live check retrying; journal_seq={} kernel_head={} pending={} anchored={}",
             last.seq, before.head(), last.pending, last.anchored);
-        sleep(backoff.min(wait.remaining(Instant::now())));
+        dev.sleep(backoff.min(wait.remaining(dev.now())));
         backoff = (backoff * 2).min(Duration::from_millis(500));
     };
     let last = h.last().ok_or("empty log")?;
@@ -746,19 +812,19 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     let mut live_matches = false;
     let mut live_key: Option<[u8; 256]> = None;
     let mut secure_boot = false;
-    if live {
-        secure_boot = check(unsafe { al_secure_boot() })? == 1;
+    let mut lag = None;
+    if let Some(dev) = source {
+        secure_boot = dev.secure_boot()?;
         let (before, rc, value, decision) = sample.as_ref().ok_or("missing live sample")?;
         if let LiveDecision::Fail(reason) = decision {
             return Err(live_error(reason, last, before, *rc, value));
         }
-        if *decision == LiveDecision::Lag {
-            eprintln!("way-auditlog: {}", live_error(LIVE_LAG_REASON, last, before, *rc, value));
-            return Ok(LIVE_LAG_EXIT);
+        if let LiveDecision::Lag { anchored, failing } = decision {
+            lag = Some((*anchored, *failing));
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
-            let key_rc = unsafe { al_ak_public(current.as_mut_ptr()) };
+            let key_rc = dev.ak_public(&mut current);
             if key_rc < 0 || current != saved {
                 if last.quoted == last.checkpoints {
                     if key_rc < 0 {
@@ -774,9 +840,20 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
             live_ok = *ok;
         }
     }
-    let mut degraded = live && !live_ok;
+    // Lag explains only what a caught-up collector would have recorded. Everything that would
+    // weaken or refuse the journal without lag is judged first.
+    let mut degraded = live && !live_ok && lag.is_none();
     let mut degraded_reasons = Vec::new();
-    if live && !live_ok {
+    if let Some((anchored, failing)) = lag {
+        if !anchored {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint");
+        }
+        if failing {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "the kernel's last TPM extension failed");
+        }
+    } else if live && !live_ok {
         if last.anchors == 0 { note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint"); }
         if last.anchors > 0 && !live_matches {
             note_reason(&mut degraded_reasons, "live PCR does not match journal");
@@ -823,8 +900,11 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         } else {
             "none"
         };
-        if anchored != "quoted" { quote_required_missing = true; }
-        if anchored != "quoted" || b.boot_pcr_digest.is_none() || !boot_pcr_trusted {
+        // Under lag the journal is a prefix: a fully quoted active prefix is missing nothing
+        // but the records the collector has not written yet.
+        let quoted = anchored == "quoted" || (lag.is_some() && active && fully_quoted);
+        if !quoted { quote_required_missing = true; }
+        if !quoted || b.boot_pcr_digest.is_none() || !boot_pcr_trusted {
             enrolled_required_missing = true;
         }
         let link = if !b.first_user || b.link_unknown { "unknown" }
@@ -867,6 +947,8 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         "way-auditlog: {} boots={} recoveries={} ak_sha256={}",
         if degraded {
             "INCOMPLETE/UNATTESTED"
+        } else if lag.is_some() {
+            "INCONCLUSIVE"
         } else {
             "VERIFIED"
         },
@@ -874,6 +956,12 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         h.recoveries,
         h.ak.map(|key| hex(&hash(&key, &[]))).unwrap_or_else(|| "none".to_string())
     );
+    if degraded && lag.is_some() { note_reason(&mut degraded_reasons, "collector lag"); }
+    if lag.is_some() && !degraded {
+        // The verdict itself, on stdout with the summary line it explains.
+        let (before, rc, value, _) = sample.as_ref().ok_or("missing live sample")?;
+        println!("way-auditlog: {}", live_error(LIVE_LAG_REASON, last, before, *rc, value));
+    }
     if degraded && !degraded_reasons.is_empty() {
         let reason = format!("verification incomplete/unattested: {}", degraded_reasons.join("; "));
         if live {
@@ -892,7 +980,7 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         return Err(verdict_error("required enrolled quoted coverage is missing",
             sample.as_ref(), last));
     }
-    Ok(if degraded { 2 } else { 0 })
+    Ok(if degraded { 2 } else if lag.is_some() { LIVE_LAG_EXIT } else { 0 })
 }
 #[cfg(test)]
 mod live_tests {
@@ -964,14 +1052,43 @@ mod live_tests {
     fn running_collector_lag_expires_as_lag_even_with_an_anchor_race() {
         let (mut boot, mut status) = fixture();
         status.0[40..48].copy_from_slice(&12u64.to_le_bytes());
+        status.0[64..72].copy_from_slice(&1u64.to_le_bytes());
+        status.0[160..192].copy_from_slice(&boot.expected);
         for pending in [10, 11] {
             boot.pending = pending;
             assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
-                LiveDecision::Lag);
+                LiveDecision::Lag { anchored: true, failing: false });
         }
-        status.0[12..16].copy_from_slice(&2u32.to_le_bytes());
+        // Anchored: the register must hold what the kernel expects.
+        status.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHORED.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Lag { anchored: true, failing: false });
         assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
-            LiveDecision::Lag);
+            LiveDecision::LagMismatch);
+        // The kernel extended past the journal: its own expected value is what counts.
+        status.0[64..72].copy_from_slice(&2u64.to_le_bytes());
+        status.0[160..192].copy_from_slice(&[9; 32]);
+        assert_eq!(live_decision(&boot, &status, &status, 0, &[9; 32], true, false),
+            LiveDecision::Lag { anchored: true, failing: false });
+    }
+
+    #[test]
+    fn lag_does_not_hide_a_journal_that_disagrees_with_the_kernel() {
+        let (boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&12u64.to_le_bytes());
+        status.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHORED.to_le_bytes());
+        // Fewer kernel anchors than the journal has: not this boot's history.
+        assert!(matches!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Fail(_)));
+        // Same anchor count, different expected value: rewritten.
+        status.0[64..72].copy_from_slice(&1u64.to_le_bytes());
+        status.0[160..192].copy_from_slice(&[9; 32]);
+        assert!(matches!(live_decision(&boot, &status, &status, 0, &[9; 32], true, false),
+            LiveDecision::Fail(_)));
+        // A failed TPM read with an anchored kernel is a failure, not lag.
+        status.0[160..192].copy_from_slice(&boot.expected);
+        assert!(matches!(live_decision(&boot, &status, &status, -5, &boot.expected, true, false),
+            LiveDecision::Fail(_)));
     }
 
     #[test]
@@ -1014,5 +1131,166 @@ mod live_tests {
         let (boot, status) = fixture();
         assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], false, true),
             LiveDecision::Fail("live TPM mismatch: truncation or rewritten history"));
+    }
+
+    struct FakeLive {
+        status: std::cell::RefCell<Status>,
+        value: std::cell::Cell<[u8; 32]>,
+        clock: std::cell::Cell<Instant>,
+        // After this many status reads the register is set to `value_later`.
+        settle_after: Option<(u32, [u8; 32])>,
+        reads: std::cell::Cell<u32>,
+    }
+    impl FakeLive {
+        fn new(status: Status, value: [u8; 32]) -> Self {
+            Self { status: std::cell::RefCell::new(status), value: std::cell::Cell::new(value),
+                   clock: std::cell::Cell::new(Instant::now()), settle_after: None,
+                   reads: std::cell::Cell::new(0) }
+        }
+    }
+    impl LiveSource for FakeLive {
+        fn status(&self) -> Result<Status> {
+            self.reads.set(self.reads.get() + 1);
+            if let Some((n, later)) = self.settle_after {
+                if self.reads.get() > n { self.value.set(later); }
+            }
+            Ok(self.status.borrow().clone())
+        }
+        fn pcr(&self, _index: u32) -> (i32, [u8; 32]) { (0, self.value.get()) }
+        fn collector_running(&self, _journal: &File) -> i32 { 1 }
+        fn ak_public(&self, _out: &mut [u8; 256]) -> i32 { -2 }
+        fn secure_boot(&self) -> Result<bool> { Ok(false) }
+        fn now(&self) -> Instant { self.clock.get() }
+        fn sleep(&self, d: Duration) { self.clock.set(self.clock.get() + d) }
+    }
+
+    const ID: [u8; 16] = [3; 16];
+    fn record(seq: u64, kind: u32, payload: &[u8], prev: &[u8; 32]) -> ([u8; 352], [u8; 32]) {
+        let mut r = [0; 352];
+        r[0..2].copy_from_slice(&1u16.to_le_bytes());
+        r[2..4].copy_from_slice(&320u16.to_le_bytes());
+        r[4..8].copy_from_slice(&kind.to_le_bytes());
+        r[8..16].copy_from_slice(&seq.to_le_bytes());
+        r[16..32].copy_from_slice(&ID);
+        r[78..80].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        r[80..80 + payload.len()].copy_from_slice(payload);
+        let head = hash(prev, &r[..320]);
+        r[320..].copy_from_slice(&head);
+        (r, head)
+    }
+    /// CHAIN_START, the first USER record, and an ANCHOR covering it. `link` false writes a
+    /// first USER that is not the boot link (an incomplete boot); `break_chain` writes the
+    /// anchor on a wrong previous hash.
+    fn journal(name: &str, link: bool, break_chain: bool) -> (std::path::PathBuf, File, [u8; 32]) {
+        journal_with(name, link, break_chain, true)
+    }
+    fn journal_with(name: &str, link: bool, break_chain: bool, anchor_it: bool)
+        -> (std::path::PathBuf, File, [u8; 32]) {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("audit-lag-{name}-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = base.join("journal.wal");
+        let _ = fs::remove_file(&path);
+        let mut j = Journal::open(path.to_str().unwrap()).unwrap();
+        let mut start = [0; 80];
+        start[12..16].copy_from_slice(&13u32.to_le_bytes());
+        let (first, head) = record(1, 1, &start, &[0; 32]);
+        j.append(RECORD, &first).unwrap();
+        let mut user = LINK.to_vec();
+        user.resize(128, 0);
+        if !link { user = b"not the boot link".to_vec(); }
+        let (second, covered) = record(2, 256, &user, &head);
+        j.append(RECORD, &second).unwrap();
+        let after = hash(&[0; 32], &covered);
+        let mut anchor = [0; 88];
+        anchor[0..8].copy_from_slice(&2u64.to_le_bytes());
+        anchor[8..12].copy_from_slice(&1u32.to_le_bytes());
+        anchor[12..16].copy_from_slice(&13u32.to_le_bytes());
+        anchor[16..20].copy_from_slice(&1u32.to_le_bytes());
+        anchor[56..88].copy_from_slice(&after);
+        let prev = if break_chain { [0xee; 32] } else { covered };
+        if anchor_it {
+            let (third, _) = record(3, 2, &anchor, &prev);
+            j.append(RECORD, &third).unwrap();
+        }
+        j.sync().unwrap();
+        drop(j);
+        let file = File::open(&path).unwrap();
+        (base, file, after)
+    }
+    /// The kernel is two records ahead of the journal, with `anchors` extensions made and
+    /// `expected` in the register.
+    fn kernel(anchors: u64, expected: &[u8; 32]) -> Status {
+        let mut st = Status([0; 192]);
+        st.0[0..4].copy_from_slice(&1u32.to_le_bytes());
+        st.0[4..8].copy_from_slice(&320u32.to_le_bytes());
+        st.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHORED.to_le_bytes());
+        st.0[16..20].copy_from_slice(&13u32.to_le_bytes());
+        st.0[24..40].copy_from_slice(&ID);
+        st.0[40..48].copy_from_slice(&5u64.to_le_bytes());
+        st.0[48..56].copy_from_slice(&1u64.to_le_bytes());
+        st.0[64..72].copy_from_slice(&anchors.to_le_bytes());
+        st.0[160..192].copy_from_slice(expected);
+        st
+    }
+    fn cleanup(base: std::path::PathBuf) { fs::remove_dir_all(base).unwrap(); }
+
+    #[test]
+    fn lag_alone_is_inconclusive() {
+        let (base, file, expected) = journal("alone", true, false);
+        let live = FakeLive::new(kernel(1, &expected), expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), LIVE_LAG_EXIT);
+        // A kernel that extended once more: the register holds its newer value.
+        let live = FakeLive::new(kernel(2, &[9; 32]), [9; 32]);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), LIVE_LAG_EXIT);
+        // An extension caught between status reads settles; still only lag.
+        let mut live = FakeLive::new(kernel(1, &expected), [7; 32]);
+        live.settle_after = Some((40, expected));
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), LIVE_LAG_EXIT);
+        cleanup(base);
+    }
+
+    #[test]
+    fn lag_with_an_incomplete_journal_is_incomplete() {
+        let (base, file, expected) = journal("incomplete", false, false);
+        let live = FakeLive::new(kernel(1, &expected), expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        // The kernel's last extension failed: weak whatever the collector does.
+        let (base2, file2, expected2) = journal("failing", true, false);
+        let mut st = kernel(1, &expected2);
+        st.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHOR_FAILING.to_le_bytes());
+        let live = FakeLive::new(st, [0; 32]);
+        assert_eq!(run_with(&file2, Some(&live), None, None, false, false).unwrap(), 2);
+        // No TPM, so nothing anchored this boot: weak whatever the collector does.
+        let (base3, file3, _) = journal_with("unanchored", true, false, false);
+        let mut st = kernel(0, &[0; 32]);
+        st.0[12..16].copy_from_slice(&0u32.to_le_bytes());
+        let live = FakeLive::new(st, [0; 32]);
+        assert_eq!(run_with(&file3, Some(&live), None, None, false, false).unwrap(), 2);
+        cleanup(base);
+        cleanup(base2);
+        cleanup(base3);
+    }
+
+    #[test]
+    fn lag_with_tampering_is_a_failure() {
+        // A broken hash chain is refused before the live check.
+        let (base, file, expected) = journal("break", true, true);
+        let live = FakeLive::new(kernel(1, &expected), expected);
+        assert!(run_with(&file, Some(&live), None, None, false, false).is_err());
+        cleanup(base);
+        // A register extended outside the chain, stable across every resample.
+        let (base, file, expected) = journal("foreign", true, false);
+        let live = FakeLive::new(kernel(1, &expected), [7; 32]);
+        let error = run_with(&file, Some(&live), None, None, false, false).unwrap_err();
+        assert!(error.to_string().contains("live TPM mismatch"), "{error}");
+        // The kernel's expected value for the journal's last anchor differs: rewritten.
+        let live = FakeLive::new(kernel(1, &[9; 32]), [9; 32]);
+        assert!(run_with(&file, Some(&live), None, None, false, false).is_err());
+        // The kernel has fewer anchors than the journal.
+        let live = FakeLive::new(kernel(0, &expected), expected);
+        assert!(run_with(&file, Some(&live), None, None, false, false).is_err());
+        cleanup(base);
     }
 }

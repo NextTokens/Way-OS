@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installed as /usr/local/bin/way-audit-check. Runs the audit check unit, shows
+# its whole output (verdict and reasons) and exits with the verifier's status:
+# 0 verified, 2 incomplete or unattested, 3 inconclusive because of collector
+# lag, 1 any refusal or failure, including a unit that could not be started.
+started=0
+systemctl start way-image-audit.service || started=$?
+cat /run/way-image/audit.txt
+[ "$started" -eq 0 ] || exit 1
+# The unit ran now, so the file is this run's; audit-check ends it with its status.
+status=$(sed -n 's/^way-audit-check: exit=\([0-9][0-9]*\)$/\1/p' /run/way-image/audit.txt | tail -n 1)
+case "$status" in 0|2|3) exit "$status" ;; esac
+exit 1

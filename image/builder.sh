@@ -63,14 +63,8 @@ if [ "$user" = wayuser ]; then
 fi
 exec systemctl start "way-seats-restart@$user.service"
 WRAPPER
-cat > /usr/local/bin/way-audit-check <<'WRAPPER'
-#!/bin/sh
-systemctl start way-image-audit.service
-status=$?
-cat /run/way-image/audit.txt
-exit "$status"
-WRAPPER
-chmod 755 /usr/local/bin/way-restart-demo /usr/local/bin/way-audit-check
+install -m 755 guest/way-audit-check /usr/local/bin/way-audit-check
+chmod 755 /usr/local/bin/way-restart-demo
 cp -R extension/* /usr/share/gnome-shell/extensions/way-desktop@waylinux/
 glib-compile-schemas /usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas
 mkdir -p /etc/dconf/db/local.d /etc/dconf/profile

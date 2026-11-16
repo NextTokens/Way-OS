@@ -91,6 +91,36 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     [ "$elapsed" -ge 4 ] || fail 'paused collector failed before retry deadline'
     grep -q 'journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/paused-timeout.log" || fail 'live failure lacked snapshot numbers'
     echo 'WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped'
+    # The image's way-audit-check, its unit and audit-check, unchanged but for the
+    # unit's privilege drop (way-launch is not in this guest) and a no-op chain dump:
+    # the walks must see the verifier's exit 3 and the lag verdict through them.
+    mkdir -p /usr/lib/way-image /run/way-image /run/systemd/system/way-image-audit.service.d
+    cp /way/payload/image/audit-check /usr/lib/way-image/
+    printf '#!/bin/sh\n# The kernel chain dump is not under test here.\nexit 0\n' > /usr/lib/way-image/way-audit-verify
+    chmod 755 /usr/lib/way-image/audit-check /usr/lib/way-image/way-audit-verify
+    cp /way/payload/image/way-image-audit.service /run/systemd/system/
+    printf '[Unit]\nAfter=\n[Service]\nExecStart=\nExecStart=/usr/lib/way-image/audit-check\n' \
+        > /run/systemd/system/way-image-audit.service.d/test.conf
+    systemctl daemon-reload
+    sh /way/payload/image/way-audit-check > "$WAY_RESULTS/wrapper-verified.log" 2>&1 ||
+        { cat "$WAY_RESULTS/wrapper-verified.log"; fail 'way-audit-check on a caught-up collector'; }
+    grep -q 'way-auditlog: VERIFIED' "$WAY_RESULTS/wrapper-verified.log" || fail 'way-audit-check verdict'
+    paused_pid=$(systemctl show -p MainPID --value way-auditlog)
+    third_anchor=$(anchor_count)
+    kill -STOP "$paused_pid"
+    "$probe" emit collector-paused-wrapper
+    wait_for_anchor "$third_anchor"
+    rc=0
+    sh /way/payload/image/way-audit-check > "$WAY_RESULTS/wrapper-lag.log" 2>&1 || rc=$?
+    kill -CONT "$paused_pid"
+    paused_pid=
+    [ "$rc" -eq 3 ] || { cat "$WAY_RESULTS/wrapper-lag.log"; fail "way-audit-check lag status $rc"; }
+    grep -q 'way-auditlog: INCONCLUSIVE' "$WAY_RESULTS/wrapper-lag.log" &&
+        grep -q 'inconclusive: collector lag' "$WAY_RESULTS/wrapper-lag.log" ||
+        { cat "$WAY_RESULTS/wrapper-lag.log"; fail 'way-audit-check did not show the lag verdict'; }
+    rm -rf /run/systemd/system/way-image-audit.service.d /run/systemd/system/way-image-audit.service
+    systemctl daemon-reload
+    echo 'WAY-AUDITLOG PASS way-audit-check returns the verifier status and shows collector lag'
     "$probe" emit before-restart
     sleep 1
     # Abrupt death while the service is collecting; explicit stop avoids a

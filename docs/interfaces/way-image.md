@@ -125,8 +125,10 @@ gets a fresh binding. No Shell presenter fallback is started. The Ask Bar still
 runs in GNOME and uses the ordinary answer-only CLI.
 
 `way-audit-check` re-walks the kernel chain, compares PCR 13 in the guest TPM,
-then verifies the persistent journal against the live chain. Its output is
-readable at `/run/way-image/audit.txt`. The software TPM runs **inside** the
+then verifies the persistent journal against the live chain. Its output, verdict
+and reasons, is readable at `/run/way-image/audit.txt`, and it exits with the
+journal verifier's status (0, 2 incomplete, 3 collector lag, 1 otherwise; see
+[way-auditlog.md](way-auditlog.md)). The software TPM runs **inside** the
 guest, via `/dev/vtpmx`, with fresh state each boot. It is useful test evidence,
 not a physical trust anchor against guest root. Archived journal checkpoints
 are recorded PCR observations, not signed TPM quotes.

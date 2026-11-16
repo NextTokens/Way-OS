@@ -13,6 +13,10 @@ cp "$WL/services/auditlog/way-auditlog.service" "$PAYLOAD/systemd/"
 cp "$WL/services/auditlog/way-auditlog.sysusers" "$PAYLOAD/systemd/"
 cp "$WL/tests/way-auditlog/check.py" "$PAYLOAD/"
 cp "$WL"/tools/instance/payloads/way-auditlog/*.sh "$PAYLOAD/"
+# The image's audit check chain, run by test.sh against a paused collector.
+mkdir -p "$PAYLOAD/image"
+cp "$WL/image/guest/way-audit-check" "$WL/image/guest/audit-check" \
+    "$WL/image/guest/way-image-audit.service" "$PAYLOAD/image/"
 SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
 cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
 ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\/.*ld-linux/ { print $1 }' |

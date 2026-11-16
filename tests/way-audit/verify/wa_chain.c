@@ -134,6 +134,7 @@ const char *wa_kind_name(uint32_t kind)
 	case WAY_AUDIT_REFUSE_TRACE:		return "refuse-trace";
 	case WAY_AUDIT_REFUSE_SIGNAL:		return "refuse-signal";
 	case WAY_AUDIT_REFUSE_IO_SIGNAL:	return "refuse-io-signal";
+	case WAY_AUDIT_REFUSE_DEVICE:		return "refuse-device";
 	case WAY_AUDIT_REFUSE_MODULE_UNLOAD:	return "refuse-module-unload";
 	case WAY_AUDIT_REFUSE_KERNEL:		return "refuse-kernel";
 	case WAY_AUDIT_REFUSE_WATCH:		return "refuse-watch";
@@ -142,6 +143,11 @@ const char *wa_kind_name(uint32_t kind)
 	case WAY_AUDIT_CONSENT_ANSWERED:	return "consent-answered";
 	case WAY_AUDIT_CONSENT_REDEEMED:	return "consent-redeemed";
 	case WAY_AUDIT_CONSENT_EXPIRED:		return "consent-expired";
+	case WAY_AUDIT_CONSENT_WITHDRAWN:	return "consent-withdrawn";
+	case WAY_AUDIT_CONSENT_REDEEM_REFUSED:	return "consent-redeem-refused";
+	case WAY_AUDIT_DECISION:		return "decision";
+	case WAY_AUDIT_DECIDE_BIND:		return "decide-bind";
+	case WAY_AUDIT_DECIDE_REFUSED:		return "decide-refused";
 	case WAY_AUDIT_USER:			return "user";
 	default:				return "unknown";
 	}

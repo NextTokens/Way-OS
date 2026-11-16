@@ -27,6 +27,20 @@ static void print_refusal(const struct way_audit_refusal *p)
 		printf(" name=%.*s", (int)sizeof(p->name), p->name);
 }
 
+/* Two words with no struct of their own: the device (1 way, 2 consent), the call. */
+static void print_device(const uint8_t *bytes, size_t len)
+{
+	uint32_t word[2];
+
+	if (len != sizeof(word)) {
+		print_bytes(bytes, len > WAY_AUDIT_PAYLOAD_MAX ?
+			    WAY_AUDIT_PAYLOAD_MAX : len);
+		return;
+	}
+	memcpy(word, bytes, sizeof(word));
+	printf(" device=%u ioctl=%#x", le32toh(word[0]), le32toh(word[1]));
+}
+
 static void print_anchor(const struct way_audit_anchor *p)
 {
 	char after[2 * WA_HASH_SIZE + 1];
@@ -86,6 +100,9 @@ static void print_payload(const struct way_audit_entry *e)
 	case WAY_AUDIT_REFUSE_KERNEL:
 	case WAY_AUDIT_REFUSE_WATCH:
 		print_refusal(p);
+		break;
+	case WAY_AUDIT_REFUSE_DEVICE:
+		print_device(p, len);
 		break;
 	default:
 		/* --dump also shows damaged records, before printing the verdict. */

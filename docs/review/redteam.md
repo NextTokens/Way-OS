@@ -239,8 +239,21 @@ fresh audit burst
   1,200 (`WAY-RT-FAILED ... RT-AU-5`); the fixed one admits about one burst,
   every refused emit is stated in a `GAP` for its agent, and another uid's
   agent, root and the flooding user's next mint all go through at once.
-  The rt battery's ring wrap and the audit suite's flood and ring tests now
-  give each flooding agent a user of its own.
+  The rt battery's ring wrap, the audit suite's flood and ring tests, the
+  store suite's purge-limiter case and the auditlog probe's ring wrap all
+  relied on a fresh burst per mint; each flooding agent now acts for a user
+  of its own (its real uid). `rt_run_audit` also ignored its children's exit
+  status, so an audit case could print `WAY-RT-FAILED` and still pass; each
+  child's failure is now the battery's.
+* **Found on the way.** The account table was indexed by a multiplicative
+  hash of `id ^ (acts_for << 32)`, which puts consecutive uids about one slot
+  apart per two uids: 46 agents of consecutive uids overflowed their probe
+  windows into the shared account, whose exhaustion then refused a mint. The
+  index is now `jhash2` over the whole 16-byte name.
+* **Measured.** On the unit's redteam kernel: twelve agents of one uid wrote
+  100 of 1,200 records (1,100 counted in their `GAP`s), an agent of another
+  uid then wrote 50 of 50 at once. On kernel main (`adcff2541`): 1,200 of
+  1,200 in 0.02 s, and the audit group exits 1.
 
 ### RT-6 (S3, fixed in way-auditmint) — ticket existence through POLL,
 WITHDRAW and REDEEM
@@ -259,6 +272,10 @@ WITHDRAW and REDEEM
   `ENOENT` six times and six refusal records; the requester then polls and
   withdraws its ticket as before. On the wave 9 kernel the three live-ticket
   answers are `EACCES` (`WAY-RT-FAILED ... RT-CO-13`).
+* **Measured.** Kernel main (`adcff2541`): poll, withdraw and redeem of the
+  live foreign ticket gave `EACCES`, of the missing one `ENOENT`, and none of
+  the six refusals was recorded. Unit kernel: six `ENOENT` and six
+  `REFUSE_DEVICE` records (two per command).
 
 ### RT-7 (S2, fixed in way-observe) — an agent that kept root capabilities
 could watch every principal through interfaces outside the module

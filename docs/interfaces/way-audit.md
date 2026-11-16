@@ -160,7 +160,10 @@ Minting and dropping have different transition behavior:
 - a `DROP` is charged, but dropping rights never fails for it: over the limit the rights are
   dropped and the event is counted.
 
-Accounts are a fixed table of 256, found by the principal's name. When no account is free for
+Accounts are a fixed table of 256, found by a hash (`jhash2`) of the principal's whole
+16-byte name. (Until wave 10 it was a multiplicative hash of the id and the uid shifted into
+the high word, which put consecutive uids about one slot apart per two uids, so a run of
+users crowded each other's probe windows.) When no account is free for
 a principal (eight neighbouring accounts all in use), it is charged to one shared account and
 the `GAP` record then has an all-zero subject and `shared` 1. An account that is full again
 and owes no count may be handed to another principal.

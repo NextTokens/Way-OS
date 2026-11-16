@@ -145,6 +145,9 @@ const char *wa_kind_name(uint32_t kind)
 	case WAY_AUDIT_CONSENT_EXPIRED:		return "consent-expired";
 	case WAY_AUDIT_CONSENT_WITHDRAWN:	return "consent-withdrawn";
 	case WAY_AUDIT_CONSENT_REDEEM_REFUSED:	return "consent-redeem-refused";
+#ifdef WAY_AUDIT_CONSENT_DISPLACED	/* kernel trees with turns for the shown card */
+	case WAY_AUDIT_CONSENT_DISPLACED:	return "consent-displaced";
+#endif
 	case WAY_AUDIT_DECISION:		return "decision";
 	case WAY_AUDIT_DECIDE_BIND:		return "decide-bind";
 	case WAY_AUDIT_DECIDE_REFUSED:		return "decide-refused";

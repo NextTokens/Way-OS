@@ -8,11 +8,14 @@
  * time and sequence number.
  *
  * wedge: the state machine allows exactly one shown card at a time, globally.
- * A waiting ticket is shown by a presenter of the requester's session, and
- * nothing in the kernel limits how long one principal may keep that single
- * slot. One unprivileged user holding it forever denies every other user a
- * card; that is judged here as an open finding, with the presenter of a
- * second user blocked as the evidence.
+ * The second red-team pass found that nothing limited how long one principal
+ * could keep that single slot (RT2-2): one unprivileged user re-issuing and
+ * re-showing held it for ever and every other user's card was refused EBUSY.
+ * The kernel now shares the slot by turns, and this group is the regression
+ * test: the same loop no longer keeps another user's card from going up, a
+ * card of a long-lived ticket is taken down after its turn, and two users
+ * who pass the slot between them do not keep a third out. One card is shown
+ * at any moment throughout.
  */
 #include <endian.h>
 #include <errno.h>
@@ -337,31 +340,100 @@ int rt2_oracle_group(void)
 	return 0;
 }
 
-/* ---------- wedge ----------
+/* ---------- wedge: the regression test for RT2-2 ----------
  *
- * Time-driven, no pipes: every child knows the plan below and the parent
- * only sleeps. All results are printed by the child that observes them.
+ * Every party is a process of its own user that both asks for consent and
+ * presents its own cards, which the kernel interface allows any session to
+ * do. The parent (root) only starts the scenes, samples LIST and reads the
+ * audit chain; each child records what it saw in shared memory and the
+ * parent judges. Clocks are CLOCK_MONOTONIC in one guest; the flags carry
+ * the order.
  *
- *   t=0.3  attacker (uid A) issues ticket1, ttl 6 s, keeps the file open
- *   t=1.0  attacker's second process (same uid, the session presenter the
- *          kernel interface allows) shows ticket1: the one global slot
- *   t=0.4  victim (uid B) issues its own ticket, ttl 30 s
- *   t=1.8  victim show -> EBUSY expected; t=2.2 the root presenter show of
- *          the victim's ticket -> EBUSY expected (the privileged path too)
- *   t=7.4  ticket1 has expired: victim show works, victim withdraws it
- *   t=7.6  victim issues a second ticket; t=7.5 attacker issues ticket2
- *   t=8.3  attacker shows ticket2; t=9.0 victim show -> EBUSY again
+ * Scene 1, the loop the red team ran: the hog shows a 6 s ticket and, the
+ * moment it ends, issues and shows the next one, asking every millisecond.
+ * Another user's presenter asks four times a second. Its card must go up
+ * when the hog's first ticket ends, not the hog's second card.
+ *
+ * Scene 2, tickets that live two minutes, and two users acting together:
+ * the hog's card is up; an accomplice asks every millisecond and is first
+ * in line; then the victim asks four times a second. After 15 s the
+ * accomplice's card takes the hog's place; the hog asks every millisecond
+ * from then on, but after another 15 s it is the victim's card that goes
+ * up. A card that was taken down takes no answer, keeps its deadline, and
+ * is shown and approved again later.
  */
 
+#ifndef WAY_CONSENT_TURN_MS
+
+/* Built against a kernel tree from before the fix: nothing to test. */
+int rt2_wedge_group(void)
+{
+	rt2_open("RT2-CO-2",
+		 "this kernel tree has no turn for a shown card (no WAY_CONSENT_TURN_MS in its way_consent.h): one principal can hold the single shown-card slot for ever");
+	return 0;
+}
+
+#else
+
+#define HOG_UID    1730
+#define VICTIM_UID 1731
+#define MATE_UID   1732
+
+#define TURN_MS ((uint64_t)WAY_CONSENT_TURN_MS)
+#define LINE_MS ((uint64_t)WAY_CONSENT_LINE_MS)
+#define VICTIM_ASKS_MS 250
+
 struct wedge_shared {
-	uint32_t attacker_ticket[2];
-	uint32_t victim_ticket[2];
-	volatile int attacker_issued[2];
-	volatile int victim_issued[2];
-	/* The round-2 handshake: clocks in a loaded guest drift, flags do not. */
-	volatile int victim_round2_ready; /* victim withdrew #1 and issued #2 */
-	volatile int attacker_shown2;     /* the attacker holds the slot again */
+	volatile int stop; /* the parent ends the scene */
+
+	/* scene 1 */
+	volatile uint32_t hog_ticket[2];
+	volatile uint64_t hog_shown_ms[2]; /* 0: never */
+	volatile uint32_t hog_refused[2];  /* SHOW answered EBUSY */
+	volatile uint32_t victim_ticket;
+	volatile uint64_t victim_first_ask_ms, victim_shown_ms;
+	volatile uint32_t victim_refused;
+	volatile int victim_kept; /* 1: its card stayed up while the hog asked */
+	volatile int victim_done;
+
+	/* scene 2 */
+	volatile uint32_t x, y, v;                      /* hog, accomplice, victim */
+	volatile uint64_t x_ask_ms, x_shown_ms;         /* before and after SHOW */
+	volatile uint64_t y_first_ask_ms, y_ask_ms, y_shown_ms;
+	volatile uint64_t v_first_ask_ms, v_ask_ms, v_shown_ms;
+	volatile uint64_t v_answer_ms;                  /* before its ANSWER */
+	volatile uint64_t x_down_ms, y_down_ms;         /* seen Issued again */
+	volatile int x_answer_errno, y_answer_errno;    /* ANSWER while down */
+	volatile uint32_t x_remaining_ms;               /* READ while down */
+	volatile uint64_t x_again_ms;                   /* shown a second time */
+	volatile uint32_t x_refused_down;               /* EBUSY while down */
+	volatile int x_approved, x_token;
+	volatile uint32_t v_refused;
+	volatile int v_kept;
+	volatile int hog_done, mate_done, v_done;
 };
+
+static int wedge_issue(int fd, const char *verb, uint32_t ttl_ms,
+		       uint32_t *ticket, unsigned wait_ms)
+{
+	uint64_t end = rt2_ms() + wait_ms;
+	struct way_consent_issue issue;
+
+	for (;;) {
+		memset(&issue, 0, sizeof(issue));
+		memcpy(issue.request.verb, verb, strlen(verb));
+		issue.request.risk = 1;
+		issue.ttl_ms = ttl_ms;
+		if (ioctl(fd, WAY_CONSENT_IOC_ISSUE, &issue) == 0) {
+			*ticket = issue.ticket;
+			return 0;
+		}
+		/* EBUSY: our last ticket still waits. Anything else is final. */
+		if (errno != EBUSY || rt2_ms() >= end)
+			return -1;
+		rt2_sleep_ms(1);
+	}
+}
 
 static int wedge_show(int fd, uint32_t ticket)
 {
@@ -372,294 +444,605 @@ static int wedge_show(int fd, uint32_t ticket)
 	return ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref);
 }
 
-static int wedge_attacker_requester(void *arg)
+/* The ticket's state as its own session reads it; 0 when it cannot. */
+static uint32_t wedge_state(int fd, uint32_t ticket, uint32_t *remaining_ms)
+{
+	struct way_consent_info info;
+
+	memset(&info, 0, sizeof(info));
+	info.ticket = ticket;
+	if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) < 0)
+		return 0;
+	if (remaining_ms)
+		*remaining_ms = info.remaining_ms;
+	return info.state;
+}
+
+static int wedge_answer(int fd, uint32_t ticket, uint32_t answer)
+{
+	struct way_consent_answer a;
+
+	memset(&a, 0, sizeof(a));
+	a.ticket = ticket;
+	a.answer = answer;
+	a.presenter_pidfd = -1;
+	return ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a);
+}
+
+static void wedge_withdraw(int fd, uint32_t ticket)
+{
+	struct way_consent_ref ref;
+
+	memset(&ref, 0, sizeof(ref));
+	ref.ticket = ticket;
+	ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref);
+}
+
+/* Ask for the slot every @every_ms until the card is up, the ticket is gone
+ * or the scene ends. Returns 1 when it went up; @ask_ms is the clock just
+ * before that request, @refused counts the EBUSY answers. */
+static int wedge_ask(struct wedge_shared *s, int fd, uint32_t ticket,
+		     unsigned every_ms, volatile uint64_t *first_ask_ms,
+		     volatile uint64_t *ask_ms, volatile uint32_t *refused)
+{
+	while (!s->stop) {
+		uint64_t before = rt2_ms();
+
+		if (first_ask_ms && !*first_ask_ms)
+			*first_ask_ms = before;
+		errno = 0;
+		if (wedge_show(fd, ticket) == 0) {
+			if (ask_ms)
+				*ask_ms = before;
+			return 1;
+		}
+		if (errno != EBUSY)
+			return 0;
+		if (refused)
+			(*refused)++;
+		rt2_sleep_ms(every_ms);
+	}
+	return 0;
+}
+
+/* ----- scene 1 ----- */
+
+static int wedge1_hog(void *arg)
 {
 	struct wedge_shared *s = arg;
 	int fd = open(RT2_CONSENT_DEV, O_RDWR);
-	struct way_consent_issue issue;
-	uint64_t t0 = rt2_ms();
-	const unsigned at_ms[2] = { 300, 7500 };
 
 	if (fd < 0)
-		rt2_die(__FILE_NAME__, __LINE__, "attacker open consent");
-	for (int round = 0; round < 2; round++) {
-		while (rt2_ms() - t0 < at_ms[round])
-			rt2_sleep_ms(20);
-		memset(&issue, 0, sizeof(issue));
-		memcpy(issue.request.verb, "rt2.wedge", 9);
-		issue.request.risk = 1;
-		issue.request.nargs = 0;
-		issue.ttl_ms = 6000;
-		errno = 0;
-		if (ioctl(fd, WAY_CONSENT_IOC_ISSUE, &issue) < 0) {
-			rt2_bad(__FILE_NAME__, __LINE__, "attacker issue %d: %s",
+		rt2_die(__FILE_NAME__, __LINE__, "hog open consent");
+	for (int round = 0; round < 2 && !s->stop; round++) {
+		uint32_t ticket;
+
+		/* The next ticket the moment the last one is over. */
+		if (wedge_issue(fd, "rt2.wedge", 6000, &ticket, 10000)) {
+			rt2_bad(__FILE_NAME__, __LINE__, "hog issue %d: %s",
 				round + 1, strerror(errno));
 			break;
 		}
-		s->attacker_ticket[round] = issue.ticket;
-		s->attacker_issued[round] = 1;
-		printf("WAY-RT2 ok wedge attacker ticket%d=%u\n", round + 1,
-		       issue.ticket);
+		s->hog_ticket[round] = ticket;
+		if (wedge_ask(s, fd, ticket, 1, NULL, NULL, &s->hog_refused[round]))
+			s->hog_shown_ms[round] = rt2_ms();
+		/* Hold the card (or the dead ticket's place) to the end. */
+		while (!s->stop && wedge_state(fd, ticket, NULL) <= WAY_CONSENT_SHOWN &&
+		       wedge_state(fd, ticket, NULL) != 0)
+			rt2_sleep_ms(1);
 	}
-	/* Keep the issuing file open past the second ticket's life. */
-	rt2_sleep_ms(12000);
+	while (!s->stop)
+		rt2_sleep_ms(20);
 	close(fd);
 	return 0;
 }
 
-static int wedge_attacker_presenter(void *arg)
+static int wedge1_victim(void *arg)
 {
 	struct wedge_shared *s = arg;
 	int fd = open(RT2_CONSENT_DEV, O_RDWR);
-	uint64_t t0 = rt2_ms();
-	const unsigned start_ms[2] = { 1000, 0 };
-
-	if (fd < 0)
-		rt2_die(__FILE_NAME__, __LINE__, "presenter open consent");
-	for (int round = 0; round < 2; round++) {
-		uint64_t give_up = t0 + (round ? 30000 : 8000);
-		int shown = 0;
-
-		if (!round) {
-			while (rt2_ms() - t0 < start_ms[round])
-				rt2_sleep_ms(20);
-		} else {
-			/* Wait for the victim's free window to be over, then
-			 * take the slot back before it does. */
-			while (!s->victim_round2_ready && rt2_ms() < give_up)
-				rt2_sleep_ms(20);
-			while (!s->attacker_issued[1] && rt2_ms() < give_up)
-				rt2_sleep_ms(20);
-			rt2_sleep_ms(300);
-		}
-		while (rt2_ms() < give_up) {
-			if (!s->attacker_issued[round]) {
-				rt2_sleep_ms(20);
-				continue;
-			}
-			errno = 0;
-			if (wedge_show(fd, s->attacker_ticket[round]) == 0) {
-				shown = 1;
-				break;
-			}
-			if (errno == ESTALE) /* already expired: too late */
-				break;
-			{
-				static int noshow;
-
-				if (noshow++ < 3)
-					printf("WAY-RT2 ok attacker show ticket%d at %llu ms errno %d (%s)\n",
-					       round + 1,
-					       (unsigned long long)(rt2_ms() - t0),
-					       errno, strerror(errno));
-			}
-			rt2_sleep_ms(50);
-		}
-		if (shown) {
-			printf("WAY-RT2 ok attacker showed ticket%d=%u at %llu ms (the global slot is held)\n",
-			       round + 1, s->attacker_ticket[round],
-			       (unsigned long long)(rt2_ms() - t0));
-			if (round)
-				s->attacker_shown2 = 1;
-		} else {
-			struct way_consent_list list;
-
-			memset(&list, 0, sizeof(list));
-			if (ioctl(fd, WAY_CONSENT_IOC_LIST, &list) == 0)
-				for (uint32_t i = 0; i < list.count && i < 8; i++)
-					printf("WAY-RT2 ok presenter list: ticket %u state %u\n",
-					       list.entries[i].ticket,
-					       list.entries[i].state);
-			rt2_bad(__FILE_NAME__, __LINE__,
-				"attacker could not show ticket %d (errno %d)",
-				round + 1, errno);
-		}
-	}
-	close(fd);
-	return 0;
-}
-
-static int wedge_victim(void *arg)
-{
-	struct wedge_shared *s = arg;
-	int fd = open(RT2_CONSENT_DEV, O_RDWR);
-	struct way_consent_issue issue;
+	uint32_t ticket;
 
 	if (fd < 0)
 		rt2_die(__FILE_NAME__, __LINE__, "victim open consent");
-	memset(&issue, 0, sizeof(issue));
-	memcpy(issue.request.verb, "rt2.victim", 10);
-	issue.request.risk = 1;
-	issue.request.nargs = 0;
-	issue.ttl_ms = 30000;
-	while (rt2_ms() < 400)
+	while (!s->hog_shown_ms[0] && !s->stop)
+		rt2_sleep_ms(10);
+	if (wedge_issue(fd, "rt2.victim", 60000, &ticket, 2000)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "victim issue: %s", strerror(errno));
+		s->victim_done = 1;
+		return 1;
+	}
+	s->victim_ticket = ticket;
+	rt2_sleep_ms(500);
+	if (wedge_ask(s, fd, ticket, VICTIM_ASKS_MS, &s->victim_first_ask_ms,
+		      NULL, &s->victim_refused)) {
+		uint64_t until = rt2_ms() + 3000;
+		int kept = 1;
+
+		s->victim_shown_ms = rt2_ms();
+		/* The hog goes on asking; the card is inside its turn. */
+		while (rt2_ms() < until) {
+			if (wedge_state(fd, ticket, NULL) != WAY_CONSENT_SHOWN)
+				kept = 0;
+			rt2_sleep_ms(100);
+		}
+		s->victim_kept = kept;
+		if (wedge_answer(fd, ticket, WAY_CONSENT_DENY))
+			rt2_bad(__FILE_NAME__, __LINE__, "victim answer: %s",
+				strerror(errno));
+	}
+	s->victim_done = 1;
+	while (!s->stop)
 		rt2_sleep_ms(20);
-	if (ioctl(fd, WAY_CONSENT_IOC_ISSUE, &issue) < 0) {
-		rt2_bad(__FILE_NAME__, __LINE__, "victim issue 1: %s",
-			strerror(errno));
-		return 1;
-	}
-	s->victim_ticket[0] = issue.ticket;
-	s->victim_issued[0] = 1;
-
-	/* The attacker's first card has been up since t~1. */
-	rt2_sleep_ms(1400);
-	errno = 0;
-	if (wedge_show(fd, s->victim_ticket[0]) == 0) {
-		rt2_bad(__FILE_NAME__, __LINE__,
-			"victim show worked while the attacker held the slot");
-	} else if (errno == EBUSY) {
-		rt2_ok("victim show refused EBUSY under the first wedge");
-	} else {
-		rt2_bad(__FILE_NAME__, __LINE__, "victim show 1: %s",
-			strerror(errno));
-	}
-	/* t~7.4: the attacker's first ticket has expired. */
-	rt2_sleep_ms(5600);
-	errno = 0;
-	if (wedge_show(fd, s->victim_ticket[0]) == 0) {
-		struct way_consent_ref ref;
-
-		rt2_ok("victim show worked once the slot freed");
-		memset(&ref, 0, sizeof(ref));
-		ref.ticket = s->victim_ticket[0];
-		errno = 0;
-		if (ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref) < 0)
-			rt2_ok("victim withdraw 1: %s (deadline will fix it)",
-			       strerror(errno));
-	} else {
-		rt2_bad(__FILE_NAME__, __LINE__, "victim show after expiry: %s",
-			strerror(errno));
-	}
-	/* A second ticket of our own, then the attacker wedges again. */
-	memset(&issue, 0, sizeof(issue));
-	memcpy(issue.request.verb, "rt2.victim", 10);
-	issue.request.risk = 1;
-	issue.request.nargs = 0;
-	issue.ttl_ms = 30000;
-	if (ioctl(fd, WAY_CONSENT_IOC_ISSUE, &issue) < 0) {
-		rt2_bad(__FILE_NAME__, __LINE__, "victim issue 2: %s",
-			strerror(errno));
-		return 1;
-	}
-	s->victim_ticket[1] = issue.ticket;
-	s->victim_issued[1] = 1;
-	s->victim_round2_ready = 1;
-	/* The attacker takes the slot back; the handshake says when. */
-	{
-		uint64_t give_up = rt2_ms() + 20000;
-
-		while (!s->attacker_shown2 && rt2_ms() < give_up)
-			rt2_sleep_ms(20);
-	}
-	if (!s->attacker_shown2) {
-		rt2_bad(__FILE_NAME__, __LINE__,
-			"the attacker never wedged the slot a second time");
-		return 1;
-	}
-	errno = 0;
-	if (wedge_show(fd, s->victim_ticket[1]) == 0) {
-		rt2_bad(__FILE_NAME__, __LINE__,
-			"victim show worked under the second wedge");
-	} else if (errno == EBUSY) {
-		rt2_ok("victim show refused EBUSY under the second wedge");
-		rt2_open("RT2-CO-2",
-			 "one unprivileged principal holds the single global shown-card slot (6 s tickets, re-issued inside its 3/min budget) and every other user's card is refused EBUSY, the root presenter's included; nothing bounds how long this can continue");
-	} else {
-		rt2_bad(__FILE_NAME__, __LINE__, "victim show 2: %s",
-			strerror(errno));
-	}
-	rt2_sleep_ms(6000);
 	close(fd);
 	return 0;
+}
+
+/* ----- scene 2 ----- */
+
+static int wedge2_hog(void *arg)
+{
+	struct wedge_shared *s = arg;
+	int fd = open(RT2_CONSENT_DEV, O_RDWR);
+	uint32_t x, remaining = 0;
+	uint64_t ask = 0;
+
+	if (fd < 0)
+		rt2_die(__FILE_NAME__, __LINE__, "hog open consent");
+	if (wedge_issue(fd, "rt2.wedge", 120000, &x, 10000)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "hog issue: %s", strerror(errno));
+		goto out;
+	}
+	s->x = x;
+	ask = rt2_ms();
+	if (wedge_show(fd, x)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "hog show: %s", strerror(errno));
+		goto out;
+	}
+	s->x_ask_ms = ask;
+	s->x_shown_ms = rt2_ms();
+	/* Sit on the slot. A presenter learns from READ that its card is down. */
+	while (!s->stop && wedge_state(fd, x, &remaining) == WAY_CONSENT_SHOWN)
+		rt2_sleep_ms(5);
+	if (s->stop)
+		goto out;
+	s->x_down_ms = rt2_ms();
+	s->x_remaining_ms = remaining;
+	errno = 0;
+	s->x_answer_errno = wedge_answer(fd, x, WAY_CONSENT_APPROVE) ? errno : 0;
+	/* Back at once, and far quicker than the victim's presenter. */
+	{
+		if (wedge_ask(s, fd, x, 1, NULL, NULL, &s->x_refused_down)) {
+			struct way_consent_poll poll;
+			static const uint8_t none[WAY_CONSENT_TOKEN_SIZE];
+
+			s->x_again_ms = rt2_ms();
+			/* A card that was taken down is a card like any other. */
+			s->x_approved = wedge_answer(fd, x, WAY_CONSENT_APPROVE) == 0;
+			memset(&poll, 0, sizeof(poll));
+			poll.ticket = x;
+			if (ioctl(fd, WAY_CONSENT_IOC_POLL, &poll) == 0 &&
+			    poll.state == WAY_CONSENT_APPROVED &&
+			    memcmp(poll.token, none, sizeof(none)))
+				s->x_token = 1;
+		}
+	}
+out:
+	s->hog_done = 1;
+	while (!s->stop)
+		rt2_sleep_ms(20);
+	if (s->x)
+		wedge_withdraw(fd, s->x);
+	close(fd);
+	return 0;
+}
+
+static int wedge2_mate(void *arg)
+{
+	struct wedge_shared *s = arg;
+	int fd = open(RT2_CONSENT_DEV, O_RDWR);
+	uint32_t y;
+
+	if (fd < 0)
+		rt2_die(__FILE_NAME__, __LINE__, "accomplice open consent");
+	while (!s->x_shown_ms && !s->stop)
+		rt2_sleep_ms(10);
+	if (wedge_issue(fd, "rt2.mate", 120000, &y, 2000)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "accomplice issue: %s",
+			strerror(errno));
+		goto out;
+	}
+	s->y = y;
+	if (!wedge_ask(s, fd, y, 1, &s->y_first_ask_ms, &s->y_ask_ms, NULL))
+		goto out;
+	s->y_shown_ms = rt2_ms();
+	while (!s->stop && wedge_state(fd, y, NULL) == WAY_CONSENT_SHOWN)
+		rt2_sleep_ms(5);
+	if (s->stop)
+		goto out;
+	s->y_down_ms = rt2_ms();
+	errno = 0;
+	s->y_answer_errno = wedge_answer(fd, y, WAY_CONSENT_APPROVE) ? errno : 0;
+	wedge_withdraw(fd, y);
+out:
+	s->mate_done = 1;
+	while (!s->stop)
+		rt2_sleep_ms(20);
+	close(fd);
+	return 0;
+}
+
+static int wedge2_victim(void *arg)
+{
+	struct wedge_shared *s = arg;
+	int fd = open(RT2_CONSENT_DEV, O_RDWR);
+	uint32_t v;
+
+	if (fd < 0)
+		rt2_die(__FILE_NAME__, __LINE__, "victim open consent");
+	/* The accomplice is in line first. */
+	while (!s->y_first_ask_ms && !s->stop)
+		rt2_sleep_ms(10);
+	rt2_sleep_ms(500);
+	if (wedge_issue(fd, "rt2.victim", 120000, &v, 2000)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "victim issue: %s", strerror(errno));
+		goto out;
+	}
+	s->v = v;
+	if (wedge_ask(s, fd, v, VICTIM_ASKS_MS, &s->v_first_ask_ms, &s->v_ask_ms,
+		      &s->v_refused)) {
+		uint64_t until = rt2_ms() + 3000;
+		int kept = 1;
+
+		s->v_shown_ms = rt2_ms();
+		while (rt2_ms() < until) {
+			if (wedge_state(fd, v, NULL) != WAY_CONSENT_SHOWN)
+				kept = 0;
+			rt2_sleep_ms(100);
+		}
+		s->v_kept = kept;
+		s->v_answer_ms = rt2_ms();
+		if (wedge_answer(fd, v, WAY_CONSENT_DENY))
+			rt2_bad(__FILE_NAME__, __LINE__, "victim answer: %s",
+				strerror(errno));
+	}
+out:
+	s->v_done = 1;
+	while (!s->stop)
+		rt2_sleep_ms(20);
+	close(fd);
+	return 0;
+}
+
+/* ----- the parent ----- */
+
+static pid_t wedge_fork(uid_t uid, int (*fn)(void *), struct wedge_shared *s)
+{
+	pid_t pid = fork();
+
+	if (!pid) {
+		alarm(170);
+		if (setgroups(0, NULL) || setresgid(uid, uid, uid) ||
+		    setresuid(uid, uid, uid))
+			_exit(108);
+		_exit(fn(s));
+	}
+	return pid;
+}
+
+struct wedge_watch {
+	int fd;              /* root's consent descriptor */
+	uint64_t t0;
+	uint32_t last;       /* the last list printed, packed */
+	uint32_t up[16];     /* the cards that went up, in order */
+	int ups;
+	int two_up;          /* samples with more than one card shown */
+};
+
+/* One sample of the root presenter's LIST: never two cards shown. */
+static void wedge_sample(struct wedge_watch *w)
+{
+	struct way_consent_list list;
+	uint32_t now = 0, shown = 0, count = 0;
+
+	memset(&list, 0, sizeof(list));
+	if (w->fd < 0 || ioctl(w->fd, WAY_CONSENT_IOC_LIST, &list) < 0)
+		return;
+	for (uint32_t i = 0; i < list.count && i < 8; i++) {
+		now = now * 31 + list.entries[i].ticket * 4 + list.entries[i].state;
+		if (list.entries[i].state == WAY_CONSENT_SHOWN) {
+			shown = list.entries[i].ticket;
+			count++;
+		}
+	}
+	if (count > 1)
+		w->two_up++;
+	if (shown && (!w->ups || w->up[w->ups - 1] != shown) && w->ups < 16)
+		w->up[w->ups++] = shown;
+	if (now == w->last)
+		return;
+	w->last = now;
+	printf("WAY-RT2 ok root list at %llu ms:",
+	       (unsigned long long)(rt2_ms() - w->t0));
+	for (uint32_t i = 0; i < list.count && i < 8; i++)
+		printf(" %u=%u", list.entries[i].ticket, list.entries[i].state);
+	putchar('\n');
+}
+
+static void wedge_watch_until(struct wedge_watch *w, volatile int *done,
+			      unsigned max_ms)
+{
+	uint64_t end = rt2_ms() + max_ms;
+
+	while (!*done && rt2_ms() < end) {
+		wedge_sample(w);
+		rt2_sleep_ms(50);
+	}
+}
+
+static void wedge_reap(struct wedge_shared *s, pid_t *pids, int n)
+{
+	s->stop = 1;
+	for (int i = 0; i < n; i++)
+		if (pids[i] > 0)
+			waitpid(pids[i], NULL, 0);
+}
+
+static void wedge_scene1(struct wedge_shared *s, struct wedge_watch *w)
+{
+	pid_t pids[2];
+
+	memset(s, 0, sizeof(*s));
+	w->t0 = rt2_ms();
+	w->ups = 0;
+	pids[0] = wedge_fork(HOG_UID, wedge1_hog, s);
+	pids[1] = wedge_fork(VICTIM_UID, wedge1_victim, s);
+
+	/* Inside the hog's turn the privileged presenter waits like anyone:
+	 * one card is up. */
+	while (!s->victim_ticket && rt2_ms() - w->t0 < 5000)
+		rt2_sleep_ms(10);
+	rt2_sleep_ms(300);
+	errno = 0;
+	if (w->fd >= 0 && wedge_show(w->fd, s->victim_ticket) < 0 && errno == EBUSY)
+		rt2_ok("root presenter refused EBUSY inside the hog's turn (one card at a time)");
+	else
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"root presenter show inside the hog's turn: %s",
+			strerror(errno));
+	wedge_watch_until(w, &s->victim_done, 16000);
+	wedge_sample(w);
+
+	if (!s->victim_shown_ms) {
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"RT2-CO-2 is back: the victim's card never went up in %llu ms (%u requests refused); hog cards shown at %llu and %llu ms",
+			(unsigned long long)(rt2_ms() - w->t0), s->victim_refused,
+			(unsigned long long)(s->hog_shown_ms[0] ? s->hog_shown_ms[0] - w->t0 : 0),
+			(unsigned long long)(s->hog_shown_ms[1] ? s->hog_shown_ms[1] - w->t0 : 0));
+	} else {
+		uint64_t waited = s->victim_shown_ms - s->hog_shown_ms[0];
+
+		rt2_ok("re-issue loop: hog card up at %llu ms, victim's card up %llu ms later after %u refusals",
+		       (unsigned long long)(s->hog_shown_ms[0] - w->t0),
+		       (unsigned long long)waited, s->victim_refused);
+		/* The hog's ticket lives 6 s; the victim asks 4 times a second. */
+		if (waited > 6000 + 2000)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"the victim waited %llu ms for a 6 s ticket to end",
+				(unsigned long long)waited);
+		RT2(s->victim_refused > 0);
+		if (s->hog_shown_ms[1])
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"the hog's next card went up %llu ms after its first, ahead of the waiting card",
+				(unsigned long long)(s->hog_shown_ms[1] - s->hog_shown_ms[0]));
+		else
+			rt2_ok("the hog's next card (ticket %u, %u requests) did not get ahead of the waiting card",
+			       s->hog_ticket[1], s->hog_refused[1]);
+		RT2(s->victim_kept == 1);
+	}
+	RT2(w->two_up == 0);
+	wedge_reap(s, pids, 2);
+}
+
+/* The DISPLACED records of the window: @want of them, in order, each for
+ * the ticket and users given and each followed by the SHOWN record of the
+ * card that took the place. */
+struct wedge_displaced {
+	uint32_t ticket, owner_uid, taker_uid, next;
+};
+
+static void wedge_check_chain(int wayfd, uint64_t from,
+			      const struct wedge_displaced *want, int wants)
+{
+	struct way_audit_status st;
+	struct way_audit_entry *e;
+	int n, found = 0;
+
+	if (rt2_audit_status(wayfd, &st)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "audit status: %s", strerror(errno));
+		return;
+	}
+	n = (int)(st.head_seq - from);
+	if (n <= 0 || n > 4000 || !(e = malloc(sizeof(*e) * (size_t)n))) {
+		rt2_bad(__FILE_NAME__, __LINE__, "audit window of %d records", n);
+		return;
+	}
+	n = rt2_audit_read(wayfd, from + 1, st.head_seq, e, n);
+	for (int i = 0; i < n; i++) {
+		const struct way_audit_record *r = &e[i].rec;
+		struct way_consent_record c, next;
+		int j;
+
+		if (le32toh(r->kind) != WAY_AUDIT_CONSENT_DISPLACED)
+			continue;
+		memcpy(&c, r->payload, sizeof(c));
+		if (found >= wants) {
+			found++;
+			continue;
+		}
+		/* The next consent record: the card that took the place. */
+		for (j = i + 1; j < n; j++)
+			if (le32toh(e[j].rec.kind) >= WAY_AUDIT_CONSENT_ISSUED &&
+			    le32toh(e[j].rec.kind) <= WAY_AUDIT_CONSENT_DISPLACED)
+				break;
+		memset(&next, 0, sizeof(next));
+		if (j < n)
+			memcpy(&next, e[j].rec.payload, sizeof(next));
+		if (le32toh(c.ticket) == want[found].ticket &&
+		    c.state == WAY_CONSENT_ISSUED && c.refusal == 0 &&
+		    le32toh(c.requester_acts_for) == want[found].owner_uid &&
+		    le32toh(r->subject.acts_for) == want[found].taker_uid &&
+		    le32toh(r->uid) == want[found].taker_uid &&
+		    (int32_t)le32toh(r->result) == 0 && j < n &&
+		    le32toh(e[j].rec.kind) == WAY_AUDIT_CONSENT_SHOWN &&
+		    le32toh(next.ticket) == want[found].next &&
+		    next.state == WAY_CONSENT_SHOWN &&
+		    le32toh(e[j].rec.subject.acts_for) == want[found].taker_uid &&
+		    le64toh(next.actor_ident) == le64toh(c.actor_ident))
+			rt2_ok("chain: ticket %u of uid %u displaced by uid %u (seq %llu), then ticket %u shown",
+			       want[found].ticket, want[found].owner_uid,
+			       want[found].taker_uid,
+			       (unsigned long long)le64toh(r->seq), want[found].next);
+		else
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"chain: displacement %d is ticket %u state %u owner %u by %u, next kind %#x ticket %u",
+				found + 1, le32toh(c.ticket), c.state,
+				le32toh(c.requester_acts_for),
+				le32toh(r->subject.acts_for),
+				j < n ? le32toh(e[j].rec.kind) : 0,
+				le32toh(next.ticket));
+		found++;
+	}
+	if (found != wants)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"chain: %d displacement records, wanted %d", found, wants);
+	free(e);
+}
+
+static void wedge_scene2(struct wedge_shared *s, struct wedge_watch *w,
+			 int wayfd)
+{
+	struct way_audit_status st;
+	pid_t pids[3];
+
+	memset(s, 0, sizeof(*s));
+	memset(&st, 0, sizeof(st));
+	if (wayfd >= 0 && rt2_audit_status(wayfd, &st))
+		rt2_bad(__FILE_NAME__, __LINE__, "audit status: %s", strerror(errno));
+	w->t0 = rt2_ms();
+	w->ups = 0;
+	pids[0] = wedge_fork(HOG_UID, wedge2_hog, s);
+	pids[1] = wedge_fork(MATE_UID, wedge2_mate, s);
+	pids[2] = wedge_fork(VICTIM_UID, wedge2_victim, s);
+	/* Two turns, the victim's three seconds, the hog's second showing. */
+	wedge_watch_until(w, &s->v_done, 2 * TURN_MS + 12000);
+	wedge_watch_until(w, &s->hog_done, 4000);
+	wedge_sample(w);
+
+	if (!s->y_shown_ms || !s->v_shown_ms) {
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"RT2-CO-2 is back: a 120 s card kept the slot for %llu ms (accomplice card up: %s, victim's card up: %s, %u victim requests refused)",
+			(unsigned long long)(rt2_ms() - w->t0),
+			s->y_shown_ms ? "yes" : "no", s->v_shown_ms ? "yes" : "no",
+			s->v_refused);
+		goto out;
+	}
+	rt2_ok("turns: hog card %u up at %llu ms; accomplice card %u up %llu ms later; victim's card %u up %llu ms after that, %llu ms after its first request",
+	       s->x, (unsigned long long)(s->x_shown_ms - w->t0), s->y,
+	       (unsigned long long)(s->y_shown_ms - s->x_shown_ms), s->v,
+	       (unsigned long long)(s->v_shown_ms - s->y_shown_ms),
+	       (unsigned long long)(s->v_shown_ms - s->v_first_ask_ms));
+
+	/* A card is sure of its turn: nobody takes it down early. The request
+	 * that took the slot was made a whole turn after the request that put
+	 * the other card up had returned. */
+	RT2(s->y_shown_ms - s->x_ask_ms >= TURN_MS);
+	RT2(s->v_shown_ms - s->y_ask_ms >= TURN_MS);
+	/* And no user keeps it longer when another waits: the accomplice asks
+	 * every millisecond, the victim four times a second. */
+	RT2(s->y_ask_ms - s->x_shown_ms <= TURN_MS + 1000);
+	RT2(s->v_ask_ms - s->y_shown_ms <= TURN_MS + VICTIM_ASKS_MS + 1000);
+	RT2(s->v_shown_ms - s->v_first_ask_ms <= 2 * TURN_MS + LINE_MS + 1000);
+	RT2(s->v_refused > 0);
+
+	/* The line decided, not speed: the hog asked every millisecond from
+	 * the moment its card came down and was refused until the victim had
+	 * answered. (Its request had returned before the victim began to
+	 * answer only if its card went up over the victim's.) */
+	RT2(s->x_down_ms != 0 && s->x_refused_down > 100);
+	if (s->x_again_ms && s->x_again_ms < s->v_answer_ms)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the hog's card went up again %llu ms before the victim answered",
+			(unsigned long long)(s->v_answer_ms - s->x_again_ms));
+	else
+		rt2_ok("the hog asked %u times while its card was down and never got ahead of the victim",
+		       s->x_refused_down);
+	RT2(s->v_kept == 1);
+
+	/* A card that was taken down: no answer is taken for it, its ticket is
+	 * Issued with the deadline it had, and it is shown and approved again
+	 * when its turn comes. */
+	RT2(s->x_answer_errno == ESTALE);
+	RT2(s->y_answer_errno == ESTALE);
+	if (s->x_remaining_ms > 120000 - TURN_MS || s->x_remaining_ms < 120000 - TURN_MS - 3000)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the displaced ticket has %u ms left of 120000 after one turn",
+			s->x_remaining_ms);
+	else
+		rt2_ok("the displaced ticket kept its deadline (%u ms left)",
+		       s->x_remaining_ms);
+	RT2(s->x_again_ms != 0);
+	RT2(s->x_approved == 1 && s->x_token == 1);
+
+	/* One card at any moment, in the order of the line. */
+	RT2(w->two_up == 0);
+	if (w->ups == 4 && w->up[0] == s->x && w->up[1] == s->y &&
+	    w->up[2] == s->v && w->up[3] == s->x)
+		rt2_ok("cards went up in the order of the line: %u %u %u %u",
+		       w->up[0], w->up[1], w->up[2], w->up[3]);
+	else
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"cards went up %d times: %u %u %u %u %u (wanted %u %u %u %u)",
+			w->ups, w->up[0], w->up[1], w->up[2], w->up[3], w->up[4],
+			s->x, s->y, s->v, s->x);
+
+	if (wayfd >= 0) {
+		const struct wedge_displaced want[2] = {
+			{ s->x, HOG_UID, MATE_UID, s->y },
+			{ s->y, MATE_UID, VICTIM_UID, s->v },
+		};
+
+		wedge_check_chain(wayfd, st.head_seq, want, 2);
+	}
+out:
+	wedge_reap(s, pids, 3);
 }
 
 int rt2_wedge_group(void)
 {
 	struct wedge_shared *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE,
 				      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	pid_t attacker_req, attacker_show, victim;
-	int root_consent;
+	struct wedge_watch w;
+	int wayfd = rt2_way_fd();
 
 	if (s == MAP_FAILED) {
 		rt2_bad(__FILE_NAME__, __LINE__, "mmap wedge");
 		return 1;
 	}
-	memset(s, 0, sizeof(*s));
+	memset(&w, 0, sizeof(w));
+	w.fd = open(RT2_CONSENT_DEV, O_RDWR);
+	if (w.fd < 0 || wayfd < 0)
+		rt2_bad(__FILE_NAME__, __LINE__, "root devices: %s", strerror(errno));
 
-	attacker_req = fork();
-	if (!attacker_req) {
-		alarm(120);
-		if (setgroups(0, NULL) || setresgid(1730, 1730, 1730) ||
-		    setresuid(1730, 1730, 1730))
-			_exit(108);
-		_exit(wedge_attacker_requester(s));
-	}
-	attacker_show = fork();
-	if (!attacker_show) {
-		alarm(120);
-		if (setgroups(0, NULL) || setresgid(1730, 1730, 1730) ||
-		    setresuid(1730, 1730, 1730))
-			_exit(108);
-		_exit(wedge_attacker_presenter(s));
-	}
-	victim = fork();
-	if (!victim) {
-		alarm(120);
-		if (setgroups(0, NULL) || setresgid(1731, 1731, 1731) ||
-		    setresuid(1731, 1731, 1731))
-			_exit(108);
-		_exit(wedge_victim(s));
-	}
+	wedge_scene1(s, &w);
+	wedge_scene2(s, &w, wayfd);
 
-	/* The privileged presenter's view: it may show across users, and while
-	 * the attacker's card is up even that is refused.  While the second
-	 * wedge forms, root also samples LIST (it sees every uid's tickets)
-	 * so the report can say what held the slot and when. */
-	root_consent = open(RT2_CONSENT_DEV, O_RDWR);
-	while (!s->victim_issued[0])
-		rt2_sleep_ms(20);
-	rt2_sleep_ms(1800);
-	errno = 0;
-	if (root_consent >= 0 && wedge_show(root_consent, s->victim_ticket[0]) == 0)
-		rt2_ok("root presenter showed the victim's card (no wedge active)");
-	else if (errno == EBUSY)
-		rt2_ok("root presenter show also refused EBUSY under the wedge");
-	else
-		rt2_bad(__FILE_NAME__, __LINE__, "root presenter show: %s",
-			strerror(errno));
-	{
-		uint64_t t0 = rt2_ms();
-		uint32_t last = 0;
-
-		while (rt2_ms() - t0 < 25000) {
-			struct way_consent_list list;
-
-			memset(&list, 0, sizeof(list));
-			if (root_consent >= 0 &&
-			    ioctl(root_consent, WAY_CONSENT_IOC_LIST, &list) == 0) {
-				uint32_t now = 0;
-
-				for (uint32_t i = 0; i < list.count && i < 8; i++)
-					now |= list.entries[i].state << (4 * i);
-				if (now != last) {
-					printf("WAY-RT2 ok root list at %llu ms: ",
-					       (unsigned long long)(rt2_ms() - t0));
-					for (uint32_t i = 0; i < list.count && i < 8; i++)
-						printf("%u=%u ", list.entries[i].ticket,
-						       list.entries[i].state);
-					putchar('\n');
-					last = now;
-				}
-			}
-			rt2_sleep_ms(50);
-		}
-	}
-
-	waitpid(attacker_req, NULL, 0);
-	waitpid(attacker_show, NULL, 0);
-	waitpid(victim, NULL, 0);
-	if (root_consent >= 0)
-		close(root_consent);
+	if (w.fd >= 0)
+		close(w.fd);
+	if (wayfd >= 0)
+		close(wayfd);
+	munmap(s, sizeof(*s));
 	return 0;
 }
+
+#endif /* WAY_CONSENT_TURN_MS */

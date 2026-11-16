@@ -39,7 +39,9 @@ int main(int argc,char **argv)
 {
     if(argc<2 || access("/way/payload/test.sh",R_OK)) return 2; /* guest only */
     if(!strcmp(argv[1],"many") || !strcmp(argv[1],"flood")) {
-        unsigned remaining=strtoul(argv[2],NULL,10), batch=0;
+        /* many <count> [first batch]: a later call in the same boot names the
+         * batch to start at, so it acts for users the earlier ones did not use. */
+        unsigned remaining=strtoul(argv[2],NULL,10), batch=argc>3?strtoul(argv[3],NULL,10):0;
         int flood=!strcmp(argv[1],"flood");
         while(remaining) {
             unsigned n=flood?remaining:(remaining<70?remaining:70);

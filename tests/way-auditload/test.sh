@@ -27,11 +27,17 @@ wait_restored() {
 }
 head() { /usr/lib/way-auditlog/probe status | sed -n 's/.*head=\([0-9]*\).*/\1/p'; }
 frames() { echo $(( $(stat -c %s /var/lib/way-auditlog/audit.wal) / 512 )); }
+# The agents of one user share one audit pool (100 records at once, then 10 a
+# second) and each batch of 70 from the producer acts for a user of its own. A
+# later sample starts at the next batch: the users of an earlier one have just
+# drawn on their pools and would be refused (EAGAIN) until those refill.
+bulk_batch=0
 sample_bulk() {
     label=$1 count=$2
     bulk_before=$(frames)
     bulk_start=$(date +%s%N)
-    /usr/lib/way-auditlog/probe many "$count" > "$WAY_RESULTS/$label-producer.txt" || fail "$label producer"
+    /usr/lib/way-auditlog/probe many "$count" "$bulk_batch" > "$WAY_RESULTS/$label-producer.txt" || fail "$label producer"
+    bulk_batch=$((bulk_batch + (count + 69) / 70))
     n=0
     while :; do
         current=$(head)

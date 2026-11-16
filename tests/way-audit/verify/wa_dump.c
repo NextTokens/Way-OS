@@ -82,6 +82,9 @@ static void print_payload(const struct way_audit_entry *e)
 	case WAY_AUDIT_REFUSE_TRACE:
 	case WAY_AUDIT_REFUSE_SIGNAL:
 	case WAY_AUDIT_REFUSE_IO_SIGNAL:
+	case WAY_AUDIT_REFUSE_MODULE_UNLOAD:
+	case WAY_AUDIT_REFUSE_KERNEL:
+	case WAY_AUDIT_REFUSE_WATCH:
 		print_refusal(p);
 		break;
 	default:

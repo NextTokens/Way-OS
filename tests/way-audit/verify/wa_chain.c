@@ -134,6 +134,9 @@ const char *wa_kind_name(uint32_t kind)
 	case WAY_AUDIT_REFUSE_TRACE:		return "refuse-trace";
 	case WAY_AUDIT_REFUSE_SIGNAL:		return "refuse-signal";
 	case WAY_AUDIT_REFUSE_IO_SIGNAL:	return "refuse-io-signal";
+	case WAY_AUDIT_REFUSE_MODULE_UNLOAD:	return "refuse-module-unload";
+	case WAY_AUDIT_REFUSE_KERNEL:		return "refuse-kernel";
+	case WAY_AUDIT_REFUSE_WATCH:		return "refuse-watch";
 	case WAY_AUDIT_CONSENT_ISSUED:		return "consent-issued";
 	case WAY_AUDIT_CONSENT_SHOWN:		return "consent-shown";
 	case WAY_AUDIT_CONSENT_ANSWERED:	return "consent-answered";

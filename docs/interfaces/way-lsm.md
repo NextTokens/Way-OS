@@ -204,8 +204,9 @@ kinds. The payload is `struct way_audit_refusal`.
 
 A capability-free agent mostly meets the kernel's own check first (`EPERM` or `EACCES` with no
 Way record), as it does for module loading. The exceptions are the kernel log where it is not
-restricted (`dmesg_restrict` 0) and world-readable files of a debugfs or bpf mount an agent can
-reach: there the Way refusal is the first check, so an agent can no longer run `dmesg`.
+restricted (`dmesg_restrict` 0), world-readable files of a debugfs or bpf mount an agent can
+reach, and Linux audit requests, which are refused at `sendmsg` before the kernel's own check
+would answer: there the Way refusal comes first. So no agent can run `dmesg`.
 
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
@@ -229,7 +230,8 @@ mechanism named, on purpose:
 | Files under root-only modes: `/proc/kpageflags`, `/proc/kpagecount`, `/proc/kpagecgroup`, the addresses in `/proc/kallsyms`, the IMA measurement list and TPM event log in securityfs, pstore | File modes, Landlock | Plain files to the kernel, with no hook that tells them from others. An agent with uid 0 or `CAP_DAC_OVERRIDE` and no Landlock domain reads them as it reads every file. pstore (kernel logs of earlier boots) is not built; if it is, add its type to the `file_open` list |
 | Device nodes: disks, `/dev/input/*`, `/dev/vcs*`, `/dev/uinput` | File modes, Landlock (which the launcher sets up; see `way-desktop.md`) | Same reason: files |
 | `/proc/<pid>` entries that are not behind `ptrace_may_access()` (`cmdline`, `stat`, `status`, `comm`, `cgroup`) | The supervisor: a pid namespace, or `hidepid=` on the mount, which asks the trace check the module refuses | World-readable by upstream design |
-| Packet and raw sockets, netfilter logging and queueing, traffic control, socket diagnostics of other users | `CAP_NET_RAW`, `CAP_NET_ADMIN` and the network namespace | The module does not look at the network and Landlock mediates TCP only. An agent that keeps these capabilities in the host's network namespace can capture other principals' traffic; nothing in the kernel layer stops it |
+| The process-event connector (`NETLINK_CONNECTOR`: fork, exec and exit of every process) | Nothing in the host's network namespace: upstream opened it to every user. The supervisor: a network namespace of the agent's own, where the connector does not exist | Not gated by a capability, so no worse with one; it tells what listing `/proc` tells. Named here because it needs no capability at all |
+| Packet and raw sockets, netfilter logging and queueing, traffic control; taskstats (accounting of every task, built in) | `CAP_NET_RAW`, `CAP_NET_ADMIN` and the network namespace | The module does not look at the network and Landlock mediates TCP only. An agent that keeps these capabilities in the host's network namespace can capture other principals' traffic and read every task's accounting; nothing else in the kernel layer stops it |
 | The Way audit chain itself (`WAY_IOC_AUDIT_READ`) | `WAY_RIGHT_AUDIT_READ` together with `CAP_AUDIT_READ` (`way-audit.md`) | Mediated by a right, which the supervisor drops |
 | A descriptor or mapping the caller held before minting (an open trace file, a fanotify group with its marks, a mapping of `/dev/mem`) | Whoever mints: close before `WAY_OP_MINT_AGENT` | Minting takes nothing away. Checks made at use still hold through an old descriptor: registering a kprobe, reading `/proc/kmsg` |
 

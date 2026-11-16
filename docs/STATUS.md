@@ -20,8 +20,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
 
 ## Repository state
 
-- **Wave 5 merged.** Kernel `main` is at `74626cdfd`; `kernel/series/` has 19 patches against
-  `base-v7.3.4` and reproduces that tree. Both repositories keep only `main`; temporary unit
+- **Wave 5 merged.** Kernel `main` was at `74626cdfd` until wave 9, with 19 patches in
+  `kernel/series/` against `base-v7.3.4`. Both repositories keep only `main`; temporary unit
   branches and worktrees are removed after merge. The wave 5 result is in
   `local/tmp/way-wave5/RESULT.md` (not tracked).
 - **Wave 6 proved on `main`** (outer repository only; kernel unchanged): every suite, the image,
@@ -41,6 +41,17 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   identical images with an ext4 fidelity comparison and a disk guard, the Ask Bar hotkey fix, and
   walks that judge real states. Every suite and all images passed from fresh builds
   (`local/tmp/way-wave8/RESULT.md`, not tracked).
+- **Wave 9 (red-team fixes) on `main`.** Kernel `main` is at `adcff2541`, the reviewed fix branch
+  merged by fast-forward. RT-1: a mint flood is charged to the minter and counted as drops. RT-3:
+  perf events are refused for agents regardless of capabilities. A ticket can be read, shown and
+  answered only from its requester's session, enforced in the kernel, and a foreign ticket gets the
+  same `ENOENT` as a missing one. `/dev/way` tells a caller only its own principal. Agents emit
+  USER audit records with their Way right alone; they hold no Linux audit capability.
+  `kernel/series/` has 22 patches against `base-v7.3.4`; applied to the published tarball they give
+  the tree of `main`. On a fresh build of `main`, `tests/way-lsm/run.sh normal`,
+  `tests/way-audit/run.sh notpm`, `tests/way-consent/run.sh normal` and both red-team batteries
+  (`tests/way-redteam/run-rt.sh normal`: no open finding, no failure) pass. Open items are under
+  "Wave 9 leftovers" in `local/tmp/review/FOLLOWUPS.md` (not tracked).
 
 ## Waiting on the owner
 

@@ -43,7 +43,7 @@ class Log:
         self.frame(1, r)
 
     def add_boot(self, boot, base=bytes(32), first_user=None, helper=False,
-                 first_actor=123, first_subject=0, extra_drop=None):
+                 first_actor=123, first_subject=0, extra_drop=None, failed_anchor=False):
         previous = b'WALINK01' + self.boot + struct.pack('<Q', self.seq) + self.head + self.pcr + self.tip
         self.seq, self.head, self.pcr, self.boot = 0, bytes(32), bytes(32), boot
         self.record(1, struct.pack('<QII64s', 0, 4096, 13, b'test-kernel'))
@@ -58,6 +58,9 @@ class Log:
         self.record(256, b'fixture')
         self.pcr = hashlib.sha256(base + self.head).digest()
         target = self.seq
+        if failed_anchor:
+            # The first extension failed (ANCHOR_FAILED); the next one succeeded, so no break.
+            self.record(3, struct.pack('<QQ', target, 0))
         self.record(2, struct.pack('<QIIII', target, 1, 13, 1, 0) + base + self.pcr)
         status = struct.pack('<IIII Ii16s QQQQQQQ', 1,320,4096,2,13,0,self.boot,
                              self.seq,1,target,1,0,0,0)
@@ -128,6 +131,18 @@ for i in range(2):
     publics.append(bytes.fromhex(modulus.split(b'=')[1].strip().decode()))
 signed_quote(q, keys[0], publics[0])
 check('first-key-quoted', q.raw(), 0, 'anchored=quoted', '--ak-sha256', hashlib.sha256(publics[0]).hexdigest())
+# A failed first anchor followed by a good one leaves no break; it is never quoted coverage.
+failed = Log()
+failed.add_boot(b'F'*16, failed_anchor=True)
+signed_quote(failed, keys[0], publics[0])
+failed_pin = hashlib.sha256(publics[0]).hexdigest()
+check('failed-anchor-quoted', failed.raw(), 2, 'journal records failed TPM anchor extensions',
+      '--ak-sha256', failed_pin)
+check('failed-anchor-unquoted', failed.raw(), 2, 'anchor_failures=1', '--ak-sha256', failed_pin)
+check('failed-anchor-require-quoted', failed.raw(), 1, 'required quoted coverage is missing',
+      '--ak-sha256', failed_pin, '--require-quoted')
+check('failed-anchor-require-quoted-reason', failed.raw(), 1,
+      'journal records failed TPM anchor extensions', '--ak-sha256', failed_pin, '--require-quoted')
 zeroed = Log()
 zeroed.add_boot(b'Z'*16)
 signed_quote(zeroed, keys[0], publics[0])

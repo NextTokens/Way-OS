@@ -1,0 +1,65 @@
+From 4278712802452c24946bb70f038ca5f9320d06f6 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 00:53:57 +0000
+Subject: [PATCH 25/28] Hash the whole principal name for audit accounts
+
+The account index was a multiplicative hash of id ^ (acts_for << 32), which
+puts consecutive uids about one slot apart per two uids: a run of users
+(sequential uids are the common case) filled each other's eight-slot probe
+windows and fell into the shared account. jhash2 over the 16-byte name
+spreads them, and with the flags in the key a user's agent pool no longer
+probes beside its own account.
+
+Run: tests/way-audit/run.sh notpm on the dev variant, 17 tests, 0 failed.
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index 73144eb98..1b3646ada 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -24,7 +24,7 @@
+  * no account can be had, the principal is charged to one that is shared.
+  */
+ 
+-#include <linux/hash.h>
++#include <linux/jhash.h>
+ #include <linux/math64.h>
+ #include <linux/sched.h>
+ #include <linux/spinlock.h>
+@@ -37,8 +37,9 @@
+ 
+ #define WAY_AUDIT_BURST		100
+ #define WAY_AUDIT_REFILL_NS	(NSEC_PER_SEC / 10)
+-#define WAY_AUDIT_ACCOUNT_BITS	8
+-#define WAY_AUDIT_ACCOUNTS	(1U << WAY_AUDIT_ACCOUNT_BITS)
++#define WAY_AUDIT_ACCOUNTS	256
++static_assert(!(WAY_AUDIT_ACCOUNTS & (WAY_AUDIT_ACCOUNTS - 1)));
++static_assert(sizeof(struct way_principal_name) % sizeof(u32) == 0);
+ /* Accounts looked at for one principal, from where its name hashes to. */
+ #define WAY_AUDIT_PROBE		8
+ /* How long a count may wait for the principal's next record. */
+@@ -93,10 +94,14 @@ static struct way_audit_account *
+ way_audit_account_of(const struct way_principal_name *who, u64 now,
+ 		     const struct way_audit_account *keep, bool make)
+ {
+-	/* The flags too: a user's pool is not looked for beside its account. */
+-	u64 key = le64_to_cpu(who->id) ^ ((u64)le32_to_cpu(who->acts_for) << 32) ^
+-		  (u64)le32_to_cpu(who->flags) * GOLDEN_RATIO_64;
+-	u32 at = hash_64(key, WAY_AUDIT_ACCOUNT_BITS);
++	/*
++	 * All of the name: a multiplicative hash of the uid in the high word
++	 * put consecutive uids one slot apart per two uids, so a run of users
++	 * filled each other's probe windows; and the flags keep a user's pool
++	 * from being looked for beside its own account.
++	 */
++	u32 at = jhash2((const u32 *)who, sizeof(*who) / sizeof(u32), 0) &
++		 (WAY_AUDIT_ACCOUNTS - 1);
+ 	struct way_audit_account *a, *spare = NULL;
+ 	int i;
+ 
+-- 
+2.53.0
+

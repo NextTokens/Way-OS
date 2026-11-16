@@ -1,0 +1,162 @@
+From 8e18b3754abfd57fc1b32a1d0edf8a65da49a21e Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 00:39:22 +0000
+Subject: [PATCH 24/28] Charge agents to their user's pool alone; count their
+ drops by name
+
+With an account per agent plus the pool, a run of 46 agents of different
+users held two exhausted accounts each and pushed later principals into the
+shared account, whose exhaustion then refused mints. An agent's own account
+only limited what the pool already limited, so an agent is now charged to
+the pool alone; an account in its name is made only to count its refused
+events and is free again once the gap is stated. The flags join the hash
+key so a user's pool is not probed beside its own account.
+
+Built: dev variant.
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c | 78 ++++++++++++++++++++++----------------
+ 1 file changed, 46 insertions(+), 32 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index c50cd7c71..73144eb98 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -10,11 +10,13 @@
+  * a principal can cost is bounded and nothing is dropped without a trace.
+  *
+  * Every agent has an id of its own, and a holder of the mint right can make
+- * a fresh agent about ten times a second. Per agent accounts alone would let
+- * one user turn each mint into a fresh burst. So the agents acting for one
+- * user also draw on a pool they share: a record of an agent needs a token
+- * from its own account and from the pool of its user. A refused event is
+- * still counted on the agent's own account, so the gap names the agent.
++ * a fresh agent about ten times a second. An account per agent would let one
++ * user turn each mint into a fresh burst. So the agents acting for one user
++ * are charged to one account, the pool of that user. A refused event is
++ * still counted under the agent's own name, in an account made for the
++ * count, so the gap names the agent; once stated it is free again. However
++ * many agents a user makes, it holds two accounts, and one more for each
++ * agent only while that agent's count waits to be stated.
+  *
+  * A principal is a value, not an object, so the accounts are a fixed table
+  * found by the principal's name. An account that is full again and owes no
+@@ -83,14 +85,17 @@ static void way_audit_top_up(struct way_audit_account *a, u64 now)
+ }
+ 
+ /*
+- * @keep is an account the caller already holds for this event: it is not
+- * handed to another principal, even when it is full.
++ * The account of @who. Without @make, NULL when it has none. @keep is an
++ * account the caller already holds for this event: it is not handed to
++ * another principal, even when it is full.
+  */
+ static struct way_audit_account *
+ way_audit_account_of(const struct way_principal_name *who, u64 now,
+-		     const struct way_audit_account *keep)
++		     const struct way_audit_account *keep, bool make)
+ {
+-	u64 key = le64_to_cpu(who->id) ^ ((u64)le32_to_cpu(who->acts_for) << 32);
++	/* The flags too: a user's pool is not looked for beside its account. */
++	u64 key = le64_to_cpu(who->id) ^ ((u64)le32_to_cpu(who->acts_for) << 32) ^
++		  (u64)le32_to_cpu(who->flags) * GOLDEN_RATIO_64;
+ 	u32 at = hash_64(key, WAY_AUDIT_ACCOUNT_BITS);
+ 	struct way_audit_account *a, *spare = NULL;
+ 	int i;
+@@ -108,6 +113,8 @@ way_audit_account_of(const struct way_principal_name *who, u64 now,
+ 		    !a->dropped)
+ 			spare = a;
+ 	}
++	if (!make)
++		return NULL;
+ 	if (!spare) {
+ 		way_audit_top_up(way_audit_shared, now);
+ 		return way_audit_shared;
+@@ -142,20 +149,26 @@ static void way_audit_state_gap(struct way_audit_account *a, u64 now)
+  * agents have an id that is never 0, and a task without one has no flags.
+  */
+ static struct way_audit_account *
+-way_audit_pool_of(const struct way_principal_name *who, u64 now,
+-		  const struct way_audit_account *own)
++way_audit_pool_of(const struct way_principal_name *who, u64 now)
+ {
+ 	struct way_principal_name pool = {
+ 		.acts_for = who->acts_for,
+ 		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
+ 	};
+-	struct way_audit_account *p;
+ 
+-	if (!(le32_to_cpu(who->flags) & WAY_PRINCIPAL_AGENT))
+-		return NULL;
+-	p = way_audit_account_of(&pool, now, own);
+-	/* Both charged to the shared account: one token, not two. */
+-	return p == own ? NULL : p;
++	return way_audit_account_of(&pool, now, NULL, true);
++}
++
++/* Count an event that is not recorded. */
++static void way_audit_count(struct way_audit_account *a, u64 now,
++			    bool *first_drop)
++{
++	*first_drop = !a->dropped;
++	if (!a->dropped++)
++		a->first_ns = now;
++	a->last_ns = now;
++	way_audit.dropped++;
++	way_audit.dropped_unstated++;
+ }
+ 
+ /**
+@@ -166,33 +179,34 @@ way_audit_pool_of(const struct way_principal_name *who, u64 now,
+  *
+  * Called with the chain's lock held. A count the principal owes is stated
+  * first, so the gap is on the chain before the record that follows it. An
+- * agent is also charged to the pool of the user it acts for; when either is
+- * empty the event is counted on the agent's own account.
++ * agent is charged to the pool of the user it acts for, and its count is
++ * kept under its own name.
+  *
+  * Return: 0, or -EAGAIN after adding the event to the principal's count.
+  */
+ int way_audit_admit(const struct way_principal_name *who, u64 now,
+ 		    bool *first_drop)
+ {
+-	struct way_audit_account *a = way_audit_account_of(who, now, NULL);
+-	struct way_audit_account *pool = way_audit_pool_of(who, now, a);
++	struct way_audit_account *a, *pool;
+ 
+ 	lockdep_assert_held(&way_audit.lock);
+ 
+-	if (!a->tokens || (pool && !pool->tokens)) {
+-		*first_drop = !a->dropped;
+-		if (!a->dropped++)
+-			a->first_ns = now;
+-		a->last_ns = now;
+-		way_audit.dropped++;
+-		way_audit.dropped_unstated++;
++	if (!(le32_to_cpu(who->flags) & WAY_PRINCIPAL_AGENT)) {
++		a = way_audit_account_of(who, now, NULL, true);
++		pool = a;
++	} else {
++		pool = way_audit_pool_of(who, now);
++		a = way_audit_account_of(who, now, pool, false);
++	}
++
++	if (!pool->tokens) {
++		way_audit_count(a ?: way_audit_account_of(who, now, pool, true),
++				now, first_drop);
+ 		return -EAGAIN;
+ 	}
+-	if (a->dropped)
++	if (a && a->dropped)
+ 		way_audit_state_gap(a, now);
+-	a->tokens--;
+-	if (pool)
+-		pool->tokens--;
++	pool->tokens--;
+ 	return 0;
+ }
+ 
+-- 
+2.53.0
+

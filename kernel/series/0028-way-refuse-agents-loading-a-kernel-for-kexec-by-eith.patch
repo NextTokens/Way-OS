@@ -1,0 +1,153 @@
+From 02ffc9e59cacb15aa8102a2b9ed6952c73efb3fb Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 04:25:18 +0000
+Subject: [PATCH 28/28] way: refuse agents loading a kernel for kexec, by
+ either call
+
+An agent that kept CAP_SYS_BOOT was refused kexec_load by the lockdown
+answer alone. kexec_file_load is asked the lockdown question only where
+CONFIG_KEXEC_SIG is built and the image's signature fails to verify, so
+a correctly signed image would have loaded for the agent, and without
+CONFIG_KEXEC_SIG any image would.
+
+The module now refuses an agent where the image is taken in:
+kernel_read_file for READING_KEXEC_IMAGE and READING_KEXEC_INITRAMFS,
+kernel_load_data for LOADING_KEXEC_IMAGE and LOADING_KEXEC_INITRAMFS.
+Each is EPERM and a REFUSE_KERNEL record that names "kexec". kexec_load
+is therefore refused one step earlier than before, with that name in
+place of the lockdown reason. Tasks that are not agents are answered as
+before, and the module refusals are unchanged.
+
+Not covered: kexec_file_load with KEXEC_FILE_UNLOAD reads no file and
+asks no hook, so an agent with CAP_SYS_BOOT can still take a loaded
+image away through it.
+
+Run in guests, on a test kernel that builds CONFIG_KEXEC_FILE: the rt
+battery's lsm group. Before this change the agent got through
+kexec_file_load; with it 26 routes are refused with a record each and
+plain root gets through all 26.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/uapi/linux/way.h |  4 ++--
+ security/way/Kconfig     | 14 ++++++------
+ security/way/enforce.c   | 47 ++++++++++++++++++++++++++++++----------
+ 3 files changed, 45 insertions(+), 20 deletions(-)
+
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index ceabbf463..6525c4ced 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -352,8 +352,8 @@ struct way_audit_drop {
+  * @name: the module asked for (MODULE_REQUEST) or to be removed
+  *        (MODULE_UNLOAD); the interface into the kernel (KERNEL: the
+  *        kernel's own words for a lockdown reason, a filesystem type,
+- *        "kernel log" or "audit"); the type of the filesystem watched
+- *        (WATCH). NUL padded and cut to fit
++ *        "kernel log", "audit" or "kexec"); the type of the filesystem
++ *        watched (WATCH). NUL padded and cut to fit
+  *
+  * The subject is the agent that was refused. For IO_SIGNAL and for a signal
+  * the kernel sends later on a task's behalf no task acted
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index 80a62b5e3..98b470529 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -12,13 +12,13 @@ config SECURITY_WAY
+ 	  an AI agent, and a set of rights that is inherited across fork and
+ 	  exec and can only shrink. A task with the right to do so turns
+ 	  itself into an agent; the kernel then refuses an agent a small set
+-	  of operations (loading and unloading modules, the bpf system call,
+-	  tracing or signalling tasks of another principal, and the
+-	  interfaces into the kernel itself that only capabilities gate:
+-	  kernel memory, tracing, debugfs, the kernel log, Linux audit and
+-	  marks on whole mounts). A service can ask for the
+-	  principal of a peer through /dev/way. The interface is in
+-	  include/uapi/linux/way.h.
++	  of operations (loading and unloading modules, loading a kernel
++	  for kexec, the bpf system call, tracing or signalling tasks of
++	  another principal, and the interfaces into the kernel itself that
++	  only capabilities gate: kernel memory, tracing, debugfs, the
++	  kernel log, Linux audit and marks on whole mounts). A service can
++	  ask for the principal of a peer through /dev/way. The interface is
++	  in include/uapi/linux/way.h.
+ 
+ 	  Minting, dropping rights and every refusal are records on a hash
+ 	  chain, read through /dev/way. When the TPM interface is built in
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 5a6e485c2..377c9e10f 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -3,13 +3,14 @@
+  * Way security module - what an agent is refused
+  *
+  * An agent may not load or unload kernel modules or make the kernel load one,
+- * may not use the bpf system call, and may not trace or signal a task of
+- * another principal. Nor may it use the interfaces that read or change the
+- * kernel itself or watch every task (kernel memory, tracing, debugfs, the
+- * kernel log, Linux audit, marks on whole mounts): capabilities are all that
+- * gate those, and an agent's capabilities do not count here. Files and the
+- * network are Landlock's business and resource limits are control groups',
+- * both set up by the agent's supervisor.
++ * may not load a kernel for kexec, may not use the bpf system call, and may
++ * not trace or signal a task of another principal. Nor may it use the
++ * interfaces that read or change the kernel itself or watch every task
++ * (kernel memory, tracing, debugfs, the kernel log, Linux audit, marks on
++ * whole mounts): capabilities are all that gate those, and an agent's
++ * capabilities do not count here. Files and the network are Landlock's
++ * business and resource limits are control groups', both set up by the
++ * agent's supervisor.
+  */
+ 
+ #include <linux/audit.h>
+@@ -86,19 +87,43 @@ static int way_refuse_agent(u32 kind, u32 arg, const char *name)
+ 	return way_refuse_agent_cred(current_cred(), kind, arg, name);
+ }
+ 
++/*
++ * A kernel loaded for kexec replaces the running one, and this module with
++ * it. The lockdown question does not cover it: kexec_file_load is asked it
++ * only for an image whose signature fails to verify. So an agent is refused
++ * where either call takes the image or its initramfs in.
++ */
++static int way_refuse_kexec(void)
++{
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, "kexec");
++}
++
+ static int way_kernel_read_file(struct file *file, enum kernel_read_file_id id,
+ 				bool contents)
+ {
+-	if (id != READING_MODULE && id != READING_MODULE_COMPRESSED)
++	switch (id) {
++	case READING_MODULE:
++	case READING_MODULE_COMPRESSED:
++		return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
++	case READING_KEXEC_IMAGE:
++	case READING_KEXEC_INITRAMFS:
++		return way_refuse_kexec();
++	default:
+ 		return 0;
+-	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
++	}
+ }
+ 
+ static int way_kernel_load_data(enum kernel_load_data_id id, bool contents)
+ {
+-	if (id != LOADING_MODULE)
++	switch (id) {
++	case LOADING_MODULE:
++		return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
++	case LOADING_KEXEC_IMAGE:
++	case LOADING_KEXEC_INITRAMFS:
++		return way_refuse_kexec();
++	default:
+ 		return 0;
+-	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_LOAD, 0, NULL);
++	}
+ }
+ 
+ /*
+-- 
+2.53.0
+

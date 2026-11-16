@@ -1,0 +1,470 @@
+From a579ad45893c21d4d05fa4ca3defb74eb2a093b3 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 00:24:53 +0000
+Subject: [PATCH 26/28] way: refuse agents module unloading and kernel-wide
+ observation
+
+An agent that kept root capabilities could unload a module (RT-4) and
+watch other principals through interfaces that only capabilities gate.
+For a task with the agent flag the module now refuses, whatever the
+task holds, and records each refusal on the audit chain:
+
+- delete_module, through a new LSM hook kernel_module_unload called
+  after the CAP_SYS_MODULE check (loading has hooks, unloading had
+  none);
+- every lockdown reason asked for the calling task: /dev/mem and
+  /dev/port, /proc/kcore, kprobes, tracefs, debugfs, MSRs, I/O ports,
+  PCI access, kexec, unsafe module parameters. The debugger, xfrm and
+  hibernation reasons are left out: they are not asked for the task
+  that runs, or are asked when sleep states are only listed;
+- any open on tracefs, debugfs or a bpf filesystem;
+- fanotify marks on a mount, a filesystem or a mount namespace, and
+  permission events on any object; marks on one inode stay with file
+  permissions and Landlock;
+- reading or controlling the kernel log;
+- Linux audit control requests and membership of its log group; user
+  messages still pass.
+
+New audit kinds REFUSE_MODULE_UNLOAD, REFUSE_KERNEL and REFUSE_WATCH
+carry struct way_audit_refusal.
+
+Run in guests on this tree: tests/way-redteam/run-rt.sh normal (the new
+group lsm/capped-agent-routes: 25 routes refused with a record each,
+plain root gets through all 25; it fails on adcff2541), way-lsm normal,
+way-audit notpm, way-consent normal, way-decide, way-engine, way-store,
+way-hook, way-w1, way-agentic, way-sak, and the image walk and two-user
+walk on an image built from it. All pass. checkpatch --strict: clean
+but for the signature lines this project does not use.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/linux/lsm_hook_defs.h |   1 +
+ include/linux/security.h      |   6 +
+ include/uapi/linux/way.h      |  20 +++-
+ kernel/module/main.c          |   5 +
+ security/security.c           |  15 +++
+ security/way/Kconfig          |   8 +-
+ security/way/enforce.c        | 210 +++++++++++++++++++++++++++++++++-
+ 7 files changed, 255 insertions(+), 10 deletions(-)
+
+diff --git a/include/linux/lsm_hook_defs.h b/include/linux/lsm_hook_defs.h
+index 65c9609ec..26dc40dc8 100644
+--- a/include/linux/lsm_hook_defs.h
++++ b/include/linux/lsm_hook_defs.h
+@@ -230,6 +230,7 @@ LSM_HOOK(void, LSM_RET_VOID, cred_getlsmprop, const struct cred *c,
+ LSM_HOOK(int, 0, kernel_act_as, struct cred *new, u32 secid)
+ LSM_HOOK(int, 0, kernel_create_files_as, struct cred *new, struct inode *inode)
+ LSM_HOOK(int, 0, kernel_module_request, char *kmod_name)
++LSM_HOOK(int, 0, kernel_module_unload, const char *name)
+ LSM_HOOK(int, 0, kernel_load_data, enum kernel_load_data_id id, bool contents)
+ LSM_HOOK(int, 0, kernel_post_load_data, char *buf, loff_t size,
+ 	 enum kernel_load_data_id id, char *description)
+diff --git a/include/linux/security.h b/include/linux/security.h
+index 153e90430..1eae7775c 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -506,6 +506,7 @@ void security_cred_getlsmprop(const struct cred *c, struct lsm_prop *prop);
+ int security_kernel_act_as(struct cred *new, u32 secid);
+ int security_kernel_create_files_as(struct cred *new, struct inode *inode);
+ int security_kernel_module_request(char *kmod_name);
++int security_kernel_module_unload(const char *name);
+ int security_kernel_load_data(enum kernel_load_data_id id, bool contents);
+ int security_kernel_post_load_data(char *buf, loff_t size,
+ 				   enum kernel_load_data_id id,
+@@ -1292,6 +1293,11 @@ static inline int security_kernel_module_request(char *kmod_name)
+ 	return 0;
+ }
+ 
++static inline int security_kernel_module_unload(const char *name)
++{
++	return 0;
++}
++
+ static inline int security_kernel_load_data(enum kernel_load_data_id id, bool contents)
+ {
+ 	return 0;
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 6d9e16d65..ceabbf463 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -160,6 +160,10 @@ struct way_principal_name {
+ #define WAY_AUDIT_REFUSE_IO_SIGNAL	0x0025
+ /* Payload: little-endian u32 device (1 way, 2 consent), u32 ioctl (0 write). */
+ #define WAY_AUDIT_REFUSE_DEVICE       0x0026
++/* More of what an agent was refused; struct way_audit_refusal again. */
++#define WAY_AUDIT_REFUSE_MODULE_UNLOAD	0x0027
++#define WAY_AUDIT_REFUSE_KERNEL		0x0028
++#define WAY_AUDIT_REFUSE_WATCH		0x0029
+ /* Consent: 0x0040 to 0x005f. The payloads belong to the consent code. */
+ #define WAY_AUDIT_CONSENT_ISSUED	0x0040
+ #define WAY_AUDIT_CONSENT_SHOWN		0x0041
+@@ -342,8 +346,14 @@ struct way_audit_drop {
+  * @target: the principal of the task the agent tried to act on, or all zero
+  * @target_pid: its process id in the initial namespace, or 0
+  * @arg: the signal number (SIGNAL, IO_SIGNAL), the bpf command (BPF), the
+- *       ptrace access mode (TRACE; 0 for a request to be traced), else 0
+- * @name: the module asked for (MODULE_REQUEST), NUL padded and cut to fit
++ *       ptrace access mode (TRACE; 0 for a request to be traced), what was
++ *       to be watched (WATCH: WAY_AUDIT_WATCH_*), the syslog action or the
++ *       audit message type (KERNEL, by @name), else 0
++ * @name: the module asked for (MODULE_REQUEST) or to be removed
++ *        (MODULE_UNLOAD); the interface into the kernel (KERNEL: the
++ *        kernel's own words for a lockdown reason, a filesystem type,
++ *        "kernel log" or "audit"); the type of the filesystem watched
++ *        (WATCH). NUL padded and cut to fit
+  *
+  * The subject is the agent that was refused. For IO_SIGNAL and for a signal
+  * the kernel sends later on a task's behalf no task acted
+@@ -356,6 +366,12 @@ struct way_audit_refusal {
+ 	char name[64];
+ };
+ 
++/* way_audit_refusal.arg of WAY_AUDIT_REFUSE_WATCH: what was to be watched. */
++#define WAY_AUDIT_WATCH_PERMISSION	0 /* one file, to allow or refuse access to it */
++#define WAY_AUDIT_WATCH_MOUNT		1
++#define WAY_AUDIT_WATCH_FILESYSTEM	2
++#define WAY_AUDIT_WATCH_MOUNT_NS	3
++
+ /* way_audit_status.anchor */
+ #define WAY_AUDIT_UNANCHORED_NO_TPM	0 /* no TPM, or none found yet */
+ #define WAY_AUDIT_UNANCHORED_NO_BANK	1 /* the TPM has no SHA-256 bank */
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+index c1b34dc1e..fe0225c9e 100644
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -820,6 +820,11 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
+ 
+ 	audit_log_kern_module(name);
+ 
++	/* Capabilities alone decide here; a security module may refuse as well. */
++	ret = security_kernel_module_unload(name);
++	if (ret)
++		return ret;
++
+ 	if (mutex_lock_interruptible(&module_mutex) != 0)
+ 		return -EINTR;
+ 
+diff --git a/security/security.c b/security/security.c
+index 2ee276ab1..886521a0c 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -2961,6 +2961,21 @@ int security_kernel_module_request(char *kmod_name)
+ 	return call_int_hook(kernel_module_request, kmod_name);
+ }
+ 
++/**
++ * security_kernel_module_unload() - Check if unloading a module is allowed
++ * @name: module name, as the caller of delete_module() gave it
++ *
++ * Called for a caller that holds CAP_SYS_MODULE, before the module is looked
++ * up. Loading has hooks of its own; without this one a module that enforces
++ * policy cannot stop a confined task from removing kernel code.
++ *
++ * Return: Returns 0 if successful.
++ */
++int security_kernel_module_unload(const char *name)
++{
++	return call_int_hook(kernel_module_unload, name);
++}
++
+ /**
+  * security_kernel_read_file() - Read a file specified by userspace
+  * @file: file
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index e8a7b9dec..80a62b5e3 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -5,14 +5,18 @@ config SECURITY_WAY
+ 	depends on SECURITY
+ 	select CRYPTO_LIB_SHA256
+ 	select IRQ_WORK
++	select SECURITY_NETWORK if AUDIT
+ 	imply TCG_TPM
+ 	help
+ 	  Way gives every task a principal: who it acts for, whether it is
+ 	  an AI agent, and a set of rights that is inherited across fork and
+ 	  exec and can only shrink. A task with the right to do so turns
+ 	  itself into an agent; the kernel then refuses an agent a small set
+-	  of operations (loading modules, the bpf system call, tracing or
+-	  signalling tasks of another principal). A service can ask for the
++	  of operations (loading and unloading modules, the bpf system call,
++	  tracing or signalling tasks of another principal, and the
++	  interfaces into the kernel itself that only capabilities gate:
++	  kernel memory, tracing, debugfs, the kernel log, Linux audit and
++	  marks on whole mounts). A service can ask for the
+ 	  principal of a peer through /dev/way. The interface is in
+ 	  include/uapi/linux/way.h.
+ 
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 58e8259b5..5a6e485c2 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -2,24 +2,37 @@
+ /*
+  * Way security module - what an agent is refused
+  *
+- * An agent may not load kernel modules or make the kernel load one, may not
+- * use the bpf system call, and may not trace or signal a task of another
+- * principal. Files and the network are Landlock's business and resource
+- * limits are control groups', both set up by the agent's supervisor.
++ * An agent may not load or unload kernel modules or make the kernel load one,
++ * may not use the bpf system call, and may not trace or signal a task of
++ * another principal. Nor may it use the interfaces that read or change the
++ * kernel itself or watch every task (kernel memory, tracing, debugfs, the
++ * kernel log, Linux audit, marks on whole mounts): capabilities are all that
++ * gate those, and an agent's capabilities do not count here. Files and the
++ * network are Landlock's business and resource limits are control groups',
++ * both set up by the agent's supervisor.
+  */
+ 
++#include <linux/audit.h>
+ #include <linux/bpf.h>
+ #include <linux/cred.h>
+ #include <linux/fs.h>
++#include <linux/fsnotify_backend.h>
+ #include <linux/kernel_read_file.h>
+ #include <linux/lsm_hooks.h>
++#include <linux/magic.h>
++#include <linux/net.h>
++#include <linux/netlink.h>
+ #include <linux/perf_event.h>
++#include <linux/preempt.h>
+ #include <linux/ptrace.h>
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+ #include <linux/security.h>
+ #include <linux/string.h>
++#include <linux/syslog.h>
+ #include <linux/way.h>
++#include <net/netlink.h>
++#include <net/sock.h>
+ 
+ #include "audit.h"
+ #include "principal.h"
+@@ -60,13 +73,19 @@ static int way_refuse(u32 kind, const struct way_cred *agent,
+ 	return -EPERM;
+ }
+ 
+-static int way_refuse_agent(u32 kind, u32 arg, const char *name)
++static int way_refuse_agent_cred(const struct cred *cred, u32 kind, u32 arg,
++				 const char *name)
+ {
+-	const struct way_cred *p = way_cred(current_cred());
++	const struct way_cred *p = way_cred(cred);
+ 
+ 	return way_is_agent(p) ? way_refuse(kind, p, NULL, arg, name, 0) : 0;
+ }
+ 
++static int way_refuse_agent(u32 kind, u32 arg, const char *name)
++{
++	return way_refuse_agent_cred(current_cred(), kind, arg, name);
++}
++
+ static int way_kernel_read_file(struct file *file, enum kernel_read_file_id id,
+ 				bool contents)
+ {
+@@ -91,6 +110,15 @@ static int way_kernel_module_request(char *kmod_name)
+ 	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_REQUEST, 0, kmod_name);
+ }
+ 
++/*
++ * Asked of a caller that holds CAP_SYS_MODULE. Removing a module takes its
++ * enforcement with it, so an agent may not, whatever it holds.
++ */
++static int way_kernel_module_unload(const char *name)
++{
++	return way_refuse_agent(WAY_AUDIT_REFUSE_MODULE_UNLOAD, 0, name);
++}
++
+ #ifdef CONFIG_BPF_SYSCALL
+ static int way_bpf(int cmd, union bpf_attr *attr, unsigned int size,
+ 		   bool kernel)
+@@ -109,6 +137,166 @@ static int way_perf_event_open(int type)
+ 	return way_refuse_agent(WAY_AUDIT_REFUSE_TRACE, type, NULL);
+ }
+ 
++/*
++ * The kernel asks this wherever an interface reads or changes the kernel
++ * itself or shows what every task does: /dev/mem, /proc/kcore, kprobes,
++ * tracefs, debugfs, MSRs, I/O ports, kexec and the rest of enum
++ * lockdown_reason. For an agent the answer is that the kernel is locked
++ * down, whatever capabilities it holds.
++ */
++static int way_locked_down(enum lockdown_reason what)
++{
++	switch (what) {
++	/* Asked for whoever is at the debugger, not for the task it stopped. */
++	case LOCKDOWN_DBG_WRITE_KERNEL:
++	case LOCKDOWN_DBG_READ_KERNEL:
++	case LOCKDOWN_XMON_WR:
++	case LOCKDOWN_XMON_RW:
++	/* Asked while a message is built that other listeners get as well. */
++	case LOCKDOWN_XFRM_SECRET:
++	/*
++	 * Asked whenever the sleep states are merely listed. Suspending is a
++	 * power command, and those are not this module's.
++	 */
++	case LOCKDOWN_HIBERNATION:
++		return 0;
++	default:
++		break;
++	}
++	/* Outside a task, the one that is running did not ask. */
++	if (!in_task())
++		return 0;
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0,
++				what <= LOCKDOWN_CONFIDENTIALITY_MAX ?
++				lockdown_reasons[what] : NULL);
++}
++
++/*
++ * Lockdown is not asked for every file of tracefs and debugfs (debugfs lets
++ * read-only files through), and never for a program pinned in a bpf
++ * filesystem, which an open and a read run without the bpf system call. So
++ * an agent opens nothing on the three, wherever they are mounted.
++ */
++static int way_file_open(struct file *file)
++{
++	const struct super_block *sb = file_inode(file)->i_sb;
++
++	switch (sb->s_magic) {
++	case TRACEFS_MAGIC:
++	case DEBUGFS_MAGIC:
++	case BPF_FS_MAGIC:
++		return way_refuse_agent_cred(file->f_cred,
++					     WAY_AUDIT_REFUSE_KERNEL, 0,
++					     sb->s_type->name);
++	default:
++		return 0;
++	}
++}
++
++/*
++ * A mark on a mount, a filesystem or a mount namespace reports what every
++ * task does there, with its process id and an open file, and a permission
++ * event lets the watcher hold up or refuse another task's access.
++ * CAP_SYS_ADMIN is all that gates either. A mark on one file or directory
++ * the agent may read (inotify, dnotify) stays with the file's permissions
++ * and Landlock.
++ */
++static int way_path_notify(const struct path *path, u64 mask,
++			   unsigned int obj_type)
++{
++	u32 what;
++
++	switch (obj_type) {
++	case FSNOTIFY_OBJ_TYPE_INODE:
++		if (!(mask & ALL_FSNOTIFY_PERM_EVENTS))
++			return 0;
++		what = WAY_AUDIT_WATCH_PERMISSION;
++		break;
++	case FSNOTIFY_OBJ_TYPE_VFSMOUNT:
++		what = WAY_AUDIT_WATCH_MOUNT;
++		break;
++	case FSNOTIFY_OBJ_TYPE_MNTNS:
++		what = WAY_AUDIT_WATCH_MOUNT_NS;
++		break;
++	default:
++		what = WAY_AUDIT_WATCH_FILESYSTEM;
++		break;
++	}
++	return way_refuse_agent(WAY_AUDIT_REFUSE_WATCH, what,
++				path->dentry->d_sb->s_type->name);
++}
++
++/*
++ * The kernel log names tasks of every principal: fault addresses, and audit
++ * lines when no audit daemon runs. Where it is restricted CAP_SYSLOG is all
++ * that gates it. Closing a log that was open reads nothing.
++ */
++static int way_syslog(int type)
++{
++	if (type == SYSLOG_ACTION_CLOSE)
++		return 0;
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, type, "kernel log");
++}
++
++#if defined(CONFIG_AUDIT) && defined(CONFIG_SECURITY_NETWORK)
++/*
++ * Linux audit is run with CAP_AUDIT_CONTROL and read with CAP_AUDIT_READ and
++ * nothing else, and its rules can log every system call of every task. An
++ * agent may send records of its own, as login programs do, and no more: no
++ * request that reads or changes the state or the rules, and no place among
++ * the readers of the log.
++ */
++static bool way_audit_user_message(u16 type)
++{
++	return type == AUDIT_USER ||
++	       (type >= AUDIT_FIRST_USER_MSG && type <= AUDIT_LAST_USER_MSG) ||
++	       (type >= AUDIT_FIRST_USER_MSG2 && type <= AUDIT_LAST_USER_MSG2);
++}
++
++static int way_netlink_send(struct sock *sk, struct sk_buff *skb)
++{
++	const struct way_cred *p = way_cred(current_cred());
++	const struct nlmsghdr *nlh = nlmsg_hdr(skb);
++	int len = skb->len;
++
++	if (sk->sk_protocol != NETLINK_AUDIT || !way_is_agent(p))
++		return 0;
++	/* One send can carry several requests; the receiver stops as we do. */
++	for (; nlmsg_ok(nlh, len); nlh = nlmsg_next(nlh, &len)) {
++		if (!way_audit_user_message(nlh->nlmsg_type))
++			return way_refuse(WAY_AUDIT_REFUSE_KERNEL, p, NULL,
++					  nlh->nlmsg_type, "audit", 0);
++	}
++	return 0;
++}
++
++static bool way_is_audit_socket(const struct socket *sock)
++{
++	return sock->sk && sock->sk->sk_family == AF_NETLINK &&
++	       sock->sk->sk_protocol == NETLINK_AUDIT;
++}
++
++/* Both ways into the group that is sent the log. */
++static int way_socket_bind(struct socket *sock, struct sockaddr *address,
++			   int addrlen)
++{
++	const struct sockaddr_nl *nl = (const struct sockaddr_nl *)address;
++
++	if (!way_is_audit_socket(sock) || addrlen < (int)sizeof(*nl) ||
++	    !nl->nl_groups)
++		return 0;
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, "audit");
++}
++
++static int way_socket_setsockopt(struct socket *sock, int level, int optname)
++{
++	if (level != SOL_NETLINK || optname != NETLINK_ADD_MEMBERSHIP ||
++	    !way_is_audit_socket(sock))
++		return 0;
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, "audit");
++}
++#endif /* CONFIG_AUDIT && CONFIG_SECURITY_NETWORK */
++
+ /*
+  * @subject is a copy or belongs to a credential the caller holds. A process
+  * cannot hold two principals (minting needs a single thread), so there is no
+@@ -214,8 +402,18 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(kernel_read_file, way_kernel_read_file),
+ 	LSM_HOOK_INIT(kernel_load_data, way_kernel_load_data),
+ 	LSM_HOOK_INIT(kernel_module_request, way_kernel_module_request),
++	LSM_HOOK_INIT(kernel_module_unload, way_kernel_module_unload),
+ #ifdef CONFIG_BPF_SYSCALL
+ 	LSM_HOOK_INIT(bpf, way_bpf),
++#endif
++	LSM_HOOK_INIT(locked_down, way_locked_down),
++	LSM_HOOK_INIT(file_open, way_file_open),
++	LSM_HOOK_INIT(path_notify, way_path_notify),
++	LSM_HOOK_INIT(syslog, way_syslog),
++#if defined(CONFIG_AUDIT) && defined(CONFIG_SECURITY_NETWORK)
++	LSM_HOOK_INIT(netlink_send, way_netlink_send),
++	LSM_HOOK_INIT(socket_bind, way_socket_bind),
++	LSM_HOOK_INIT(socket_setsockopt, way_socket_setsockopt),
+ #endif
+ 	LSM_HOOK_INIT(ptrace_access_check, way_ptrace_access_check),
+ 	LSM_HOOK_INIT(perf_event_open, way_perf_event_open),
+-- 
+2.53.0
+

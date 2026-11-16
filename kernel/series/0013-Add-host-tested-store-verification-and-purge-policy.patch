@@ -1,7 +1,7 @@
 From 410f0481cb626d7185493854610e8810e340068e Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:07 +0000
-Subject: [PATCH 13/22] Add host-tested store verification and purge policy
+Subject: [PATCH 13/28] Add host-tested store verification and purge policy
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

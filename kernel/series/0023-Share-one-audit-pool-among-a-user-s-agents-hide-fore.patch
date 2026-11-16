@@ -1,0 +1,197 @@
+From c6f0fb8f1cf626dfb878434144ea9f9412bcbc70 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 00:26:24 +0000
+Subject: [PATCH 23/28] Share one audit pool among a user's agents; hide
+ foreign tickets on poll, withdraw and redeem
+
+Each successful mint opened a fresh admission account, so one user holding
+the mint right could turn its mint budget into about 10,000 USER records in
+the first second and 1,000 a second after. A record of an agent now needs a
+token from its own account and from the pool of the user it acts for (100 at
+once, 10 a second, shared by every agent of that user). Refused events are
+still counted on the agent's own account, so the gap names the agent; other
+users and the minter's own account are untouched.
+
+POLL, WITHDRAW and REDEEM answered EACCES for another requester's live ticket
+and ENOENT for a missing one, over sequential ids. Both now give ENOENT and
+both are recorded as REFUSE_DEVICE. The requester's own calls are unchanged.
+LIST reads the caller once, and a build-time assertion shows its fixed
+array cannot overflow.
+
+Built: dev variant.
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c               | 49 +++++++++++++++++++++---
+ security/way/consent/way_consent_main.rs | 28 +++++++++++---
+ 2 files changed, 67 insertions(+), 10 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index 3c8fdf3c7..c50cd7c71 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -9,6 +9,13 @@
+  * principal's next record, or by the worker here within about a second. What
+  * a principal can cost is bounded and nothing is dropped without a trace.
+  *
++ * Every agent has an id of its own, and a holder of the mint right can make
++ * a fresh agent about ten times a second. Per agent accounts alone would let
++ * one user turn each mint into a fresh burst. So the agents acting for one
++ * user also draw on a pool they share: a record of an agent needs a token
++ * from its own account and from the pool of its user. A refused event is
++ * still counted on the agent's own account, so the gap names the agent.
++ *
+  * A principal is a value, not an object, so the accounts are a fixed table
+  * found by the principal's name. An account that is full again and owes no
+  * count is as good as a new one and may be given to another principal. When
+@@ -75,8 +82,13 @@ static void way_audit_top_up(struct way_audit_account *a, u64 now)
+ 	}
+ }
+ 
++/*
++ * @keep is an account the caller already holds for this event: it is not
++ * handed to another principal, even when it is full.
++ */
+ static struct way_audit_account *
+-way_audit_account_of(const struct way_principal_name *who, u64 now)
++way_audit_account_of(const struct way_principal_name *who, u64 now,
++		     const struct way_audit_account *keep)
+ {
+ 	u64 key = le64_to_cpu(who->id) ^ ((u64)le32_to_cpu(who->acts_for) << 32);
+ 	u32 at = hash_64(key, WAY_AUDIT_ACCOUNT_BITS);
+@@ -92,7 +104,8 @@ way_audit_account_of(const struct way_principal_name *who, u64 now)
+ 		way_audit_top_up(a, now);
+ 		if (!memcmp(&a->who, who, sizeof(*who)))
+ 			return a;
+-		if (!spare && a->tokens == WAY_AUDIT_BURST && !a->dropped)
++		if (!spare && a != keep && a->tokens == WAY_AUDIT_BURST &&
++		    !a->dropped)
+ 			spare = a;
+ 	}
+ 	if (!spare) {
+@@ -124,6 +137,27 @@ static void way_audit_state_gap(struct way_audit_account *a, u64 now)
+ 	a->dropped = 0;
+ }
+ 
++/*
++ * The pool of the agents acting for one user. Its name is no principal's:
++ * agents have an id that is never 0, and a task without one has no flags.
++ */
++static struct way_audit_account *
++way_audit_pool_of(const struct way_principal_name *who, u64 now,
++		  const struct way_audit_account *own)
++{
++	struct way_principal_name pool = {
++		.acts_for = who->acts_for,
++		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
++	};
++	struct way_audit_account *p;
++
++	if (!(le32_to_cpu(who->flags) & WAY_PRINCIPAL_AGENT))
++		return NULL;
++	p = way_audit_account_of(&pool, now, own);
++	/* Both charged to the shared account: one token, not two. */
++	return p == own ? NULL : p;
++}
++
+ /**
+  * way_audit_admit - may this principal put one more record on the chain?
+  * @who: the principal
+@@ -131,18 +165,21 @@ static void way_audit_state_gap(struct way_audit_account *a, u64 now)
+  * @first_drop: set when the answer is no and the principal's count was zero
+  *
+  * Called with the chain's lock held. A count the principal owes is stated
+- * first, so the gap is on the chain before the record that follows it.
++ * first, so the gap is on the chain before the record that follows it. An
++ * agent is also charged to the pool of the user it acts for; when either is
++ * empty the event is counted on the agent's own account.
+  *
+  * Return: 0, or -EAGAIN after adding the event to the principal's count.
+  */
+ int way_audit_admit(const struct way_principal_name *who, u64 now,
+ 		    bool *first_drop)
+ {
+-	struct way_audit_account *a = way_audit_account_of(who, now);
++	struct way_audit_account *a = way_audit_account_of(who, now, NULL);
++	struct way_audit_account *pool = way_audit_pool_of(who, now, a);
+ 
+ 	lockdep_assert_held(&way_audit.lock);
+ 
+-	if (!a->tokens) {
++	if (!a->tokens || (pool && !pool->tokens)) {
+ 		*first_drop = !a->dropped;
+ 		if (!a->dropped++)
+ 			a->first_ns = now;
+@@ -154,6 +191,8 @@ int way_audit_admit(const struct way_principal_name *who, u64 now,
+ 	if (a->dropped)
+ 		way_audit_state_gap(a, now);
+ 	a->tokens--;
++	if (pool)
++		pool->tokens--;
+ 	return 0;
+ }
+ 
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index 58c3379b8..e7be8191a 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -177,8 +177,12 @@ fn errno(why: Refusal) -> Error {
+         Refusal::WaitingLimit | Refusal::TableFull => ENOSPC,
+         Refusal::RateLimit => EAGAIN,
+         Refusal::IdsExhausted => EOVERFLOW,
+-        Refusal::UnknownTicket => ENOENT,
+-        Refusal::NotRequester | Refusal::NotApproved => EACCES,
++        // A ticket of another process is answered as one that does not
++        // exist: ids are sequential, and a different answer would tell a
++        // stranger which tickets are live.
++        Refusal::UnknownTicket | Refusal::NotRequester => ENOENT,
++        // Only the requester gets this far: its own ticket is not approved.
++        Refusal::NotApproved => EACCES,
+         // The ticket has moved on from the state the call is for.
+         Refusal::NotIssued | Refusal::NotShown => ESTALE,
+         Refusal::AlreadyFinal | Refusal::AlreadyRedeemed => EALREADY,
+@@ -458,16 +462,25 @@ fn issue(handle: &Handle, user: UserPtr) -> Result {
+     written
+ }
+ 
++// LIST copies at most what `Tickets::waiting()` yields, one entry per table
++// slot, so its `EIO` for a full answer cannot happen while this holds.
++const _: () = assert!(
++    (size_of::<uapi::way_consent_list>() - 8) / size_of::<uapi::way_consent_entry>()
++        >= limits::MAX_TICKETS
++);
++
+ /// `WAY_CONSENT_IOC_LIST`: the tickets that wait for the user.
+ fn list(user: UserPtr) -> Result {
+     need(lsm::RIGHT_PRESENT)?;
++    let by = lsm::caller();
+     let mut out = Wire(pin_init::zeroed::<uapi::way_consent_list>());
+     {
+         let mut shared = SHARED.lock();
+         settle(&mut shared, now_ns())?;
+         for (id, state) in shared.tickets.waiting().iter().flatten() {
+             let Some(info) = shared.tickets.info(*id) else { continue; };
+-            if !may_present(&info.asker) { continue; }
++            if !may_present_as(&by, &info.asker) { continue; }
++            // Unreachable by the assertion above; an error, never a short list.
+             let place = usize::try_from(out.0.count).map_err(|_| EIO)?;
+             let entry = out.0.entries.get_mut(place).ok_or(EIO)?;
+             entry.ticket = id.0;
+@@ -691,8 +704,13 @@ fn ioctl(handle: &Handle, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+             _ => Err(ENOTTY),
+         };
+         if let Err(error) = result {
+-            if error == EPERM || error == EACCES ||
+-                (error == ENOENT && (cmd == IOC_READ || cmd == IOC_SHOW || cmd == IOC_ANSWER)) {
++            // A foreign and a missing ticket both give ENOENT; both are
++            // recorded, so probing for tickets is on the chain.
++            let names_a_ticket = matches!(
++                cmd,
++                IOC_READ | IOC_SHOW | IOC_ANSWER | IOC_POLL | IOC_REDEEM | IOC_WITHDRAW
++            );
++            if error == EPERM || error == EACCES || (error == ENOENT && names_a_ticket) {
+                 let mut payload = [0u8; 8];
+                 payload[..4].copy_from_slice(&2u32.to_le_bytes());
+                 payload[4..].copy_from_slice(&cmd.to_le_bytes());
+-- 
+2.53.0
+

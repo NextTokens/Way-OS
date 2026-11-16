@@ -1,7 +1,7 @@
 From d124ab0eef06e04276040d8810ba601aecc33bb7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 22:50:02 +0000
-Subject: [PATCH 22/22] Restore agent audit telemetry and hide foreign ticket
+Subject: [PATCH 22/28] Restore agent audit telemetry and hide foreign ticket
  existence
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

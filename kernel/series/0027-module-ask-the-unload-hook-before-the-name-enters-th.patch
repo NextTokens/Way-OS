@@ -1,0 +1,52 @@
+From 9048aa89d2da47d5c8479110bf86e0587a122d2e Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 02:01:08 +0000
+Subject: [PATCH 27/28] module: ask the unload hook before the name enters the
+ audit context
+
+delete_module called audit_log_kern_module() and then
+security_kernel_module_unload(), so an unload a security module refused
+still put the module's name into the kernel audit context, beside the
+module's own record of the refusal. The hook now comes first; it stays
+after the CAP_SYS_MODULE and modules_disabled checks and the copy of
+the name.
+
+Run in guests on this tree: the rt battery's lsm group (25 routes
+refused with a record each, plain root through all 25),
+tests/way-redteam/run-rt.sh normal from the test sources of outer commit
+2ee255f (failed=0, no open finding) and tests/way-lsm/run.sh normal
+(19 tests). All pass.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ kernel/module/main.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/module/main.c b/kernel/module/main.c
+index fe0225c9e..d7b0d90a9 100644
+--- a/kernel/module/main.c
++++ b/kernel/module/main.c
+@@ -818,13 +818,17 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
+ 	if (len < 0)
+ 		return len;
+ 
+-	audit_log_kern_module(name);
+-
+-	/* Capabilities alone decide here; a security module may refuse as well. */
++	/*
++	 * Capabilities alone decide here; a security module may refuse as
++	 * well. It is asked before the name goes into the audit context, so
++	 * that an unload it refuses leaves its own record and no other.
++	 */
+ 	ret = security_kernel_module_unload(name);
+ 	if (ret)
+ 		return ret;
+ 
++	audit_log_kern_module(name);
++
+ 	if (mutex_lock_interruptible(&module_mutex) != 0)
+ 		return -EINTR;
+ 
+-- 
+2.53.0
+

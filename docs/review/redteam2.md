@@ -96,8 +96,8 @@ the hook judges the mounter, not the opener
   but the local check is one condition.
 
 ### RT2-2 (S2 on the default kernel interface; the image's device mode and
-plane carry it) - one principal can hold the single global shown-card slot
-forever, denying every other user a card
+plane carry it; fixed in way-rt2fix-b) - one principal can hold the single
+global shown-card slot forever, denying every other user a card
 
 * **What.** The consent table allows exactly one `Shown` card at a time,
   globally, and nothing bounds how long one principal may keep that slot: a
@@ -138,6 +138,27 @@ forever, denying every other user a card
   quota, or let a waiting presenter's `SHOW` displace a card that has been
   up longer than an arming period (a few seconds), or charge the shown slot
   per user as the waiting limit already is.
+* **Fixed** (unit way-rt2fix-b, kernel branch `tmp/way-rt2fix-b`), by the
+  second suggestion with an order added: a shown card is sure of a turn of
+  15 s; after it, the `SHOW` of the first presenter in a line takes it down
+  and its ticket is Issued again, deadline unchanged. The line is made by
+  asking (a refused `SHOW` takes the next place, kept while its presenter
+  asks again within 2 s), so a new ticket of the user whose card was just
+  up is behind every card that waited, and asking faster buys nothing. One
+  card is Shown at any moment, as before; the displacement has an audit
+  record of its own (`CONSENT_DISPLACED`, 0x47). A card whose presenter
+  keeps asking is up after at most one turn of each card ahead of it
+  (three at the most). `docs/interfaces/way-consent.md`, "One card, shared
+  by turns", has the rule, what a presenter must now do, and what it does
+  not give (an uninterrupted card under contention). The `wedge` group is
+  now the regression test: on the fixed kernel the victim's card went up
+  6012 ms after the hog's when the hog's 6 s ticket ended (the hog's next
+  card, asking every millisecond, stayed behind it), a 120 s card was taken
+  down at 15000 ms, and with two users passing the slot between them the
+  victim's card was up 15032 ms after the accomplice's, against 16883
+  faster requests by the hog; the same test on kernel `main` at
+  `b9c500eb0` fails both scenes. It prints `WAY-RT2-OPEN RT2-CO-2` only
+  when built against a kernel tree from before the fix.
 
 ### RT2-3 (S3; the wave-10 follow-up list already knows the mechanism - this
 pass confirms it on `main` with a reproduction and measures it) - one

@@ -29,6 +29,10 @@ greeter takeover in place.
 There is no atomic handoff with logind: a privileged GDM or logind transition
 after that check remains in the trusted seat-management boundary.
 The kernel consent device, token and one-use redemption rules are unchanged.
+The kernel has since learnt to share its one shown-card slot between users by
+turns ([way-consent.md](way-consent.md)); the two accounts' cards still reach
+it through the one plane, one at a time for the active account, so neither
+account's card is ever taken down for the other's on this image.
 
 The operator chooses an added account's initial password. `chage -d 0` forces
 its holder to change that password at first GDM login. No phrase is chosen by

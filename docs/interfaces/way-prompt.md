@@ -265,6 +265,25 @@ now moves the virtual pointer before clicking in a new session, and all final as
 must pass. No existing tracked production or kernel file is modified; all product changes
 are additive under `desktop/prompt/`.
 
+## The kernel's turns for the shown card
+
+Since the fix for red-team finding RT2-2 the kernel shares its one shown-card slot between
+users by turns ([way-consent.md](way-consent.md), "One card, shared by turns"): a card that
+has been up for 15 seconds can be taken down by the `SHOW` of another user's card that waited
+in line, and its ticket is then Issued again. Nothing in this prompt changes for that, and
+nothing needs to on the image: the nominee is the only presenter there (the devices are
+root:way-requesters 0660 and agents keep ISSUE alone), the plane offers one card at a time,
+and with nobody else asking for the slot a card stays up for the whole life of its ticket.
+
+Where a second presenter can reach the device (the kernel's default mode 0666 with inherited
+rights, outside the image), this presenter is not yet a good neighbour: the plane records
+SHOW once per card and does not repeat it, so it neither waits in line after `EBUSY` nor shows
+a displaced card again. By the code (`services/consent/consent_plane.c`, not exercised in a
+guest): such a card stays on the kiosk; an answer to it fails with the kernel's `ESTALE`, so
+no approval can come of it, and the request ends at its deadline. Making the plane repeat
+`SHOW` while refused, notice a displaced card from `READ`, take it down and ask again is the
+open item for a deployment with more than one presenter.
+
 ## Two-user image binding
 
 The current installed-image supervisor and private phrase selection are specified in [way-seats.md](way-seats.md). The earlier fixed uid 61111 and single-login limitations above describe the original prompt fixture; the image now nominates the active local account uid and revokes it on a greeter switch.

@@ -93,7 +93,7 @@ separate from `/dev/way` peer query (0x01) and audit (0x40–0x42).
 | ISSUE | 0x10 / IOWR | `way_consent_issue` / 272 | request, `u32 ttl_ms`; output `u32 ticket` | ISSUE |
 | LIST | 0x11 / IOR | `way_consent_list` / 72 | output count, reserved, eight `{u32 ticket, state}` entries, oldest first | PRESENT and session binding |
 | READ | 0x12 / IOWR | `way_consent_info` / 344 | input ticket, reserved; output state, remaining_ms, requester, hash[32], request | PRESENT and session binding |
-| SHOW | 0x13 / IOW | `way_consent_ref` / 8 | `u32 ticket, reserved` | PRESENT and session binding |
+| SHOW | 0x13 / IOW | `way_consent_ref` / 8 | `u32 ticket, reserved`; one card at a time, by turns (see "One card, shared by turns") | PRESENT and session binding |
 | ANSWER | 0x14 / IOW | `way_consent_answer` / 16 | `u32 ticket, answer; s32 presenter_pidfd; u32 reserved`; answer 1 approves, 2 denies | PRESENT and session binding on caller and presenter |
 | POLL | 0x15 / IOWR | `way_consent_poll` / 32 | input ticket, reserved; output state, remaining_ms, token[16] | original requester |
 | REDEEM | 0x16 / IOWR | `way_consent_redeem` / 128 | input `s32 requester_pidfd; u32 reserved; token[16], verb[32], hash[32]`; output ticket, risk, requester | REDEEM and matching requester |
@@ -133,14 +133,17 @@ are positive, increasing u32 values and never reused within a boot; exhaustion r
 
 ```
 Issued (1) --SHOW--> Shown (2) --approve--> Approved (3) --redeem--> Redeemed (7)
-                       |                     |
-                       +--deny--> Denied (4) +--wrong token/verb/hash--> Withdrawn (6)
+    ^                  |  |                  |
+    +----displaced-----+  +--deny--> Denied (4)
+                                             +--wrong token/verb/hash--> Withdrawn (6)
 
 Issued / Shown / Approved --deadline--> Expired (5)
 Issued / Shown / Approved --WITHDRAW or last file close--> Withdrawn (6)
 ```
 
-Denied, expired, withdrawn and redeemed are final. Wrong requester or missing right does
+Denied, expired, withdrawn and redeemed are final. A shown ticket whose card was displaced
+by another user's card is Issued again, unchanged in everything else; see the next section.
+Wrong requester or missing right does
 not spend an approval. A matching requester's structurally valid attempt with the wrong
 secret, verb or hash burns the approved ticket, preserving the WayOS2 single-attempt rule.
 Malformed blocks are rejected before that attempt. Successful redemption and its audit
@@ -157,7 +160,9 @@ There is no deadline extension after approval.
 | Ticket lifetime | 5–120 seconds |
 | All retained tickets | 8 |
 | Waiting for an answer | 4 globally, 1 per initial-namespace user |
-| Shown cards | 1 globally |
+| Shown cards | 1 globally, shared between users by turns |
+| Turn of a shown card | 15 seconds (`WAY_CONSENT_TURN_MS`): sure of the slot that long, then only while no other user's card waits in line |
+| Place in the line for the slot | kept 2 seconds after its presenter last asked (`WAY_CONSENT_LINE_MS`) |
 | Issue rate | 3 per user in a sliding minute |
 | Rate accounts | 8 users; a further user waits until an account is quiet for a minute |
 | Final outcome retention | 60 seconds, or last close of its issuing open file |
@@ -172,6 +177,61 @@ uses the same cancellation path.
 A failed REDEEM output copy returns `EFAULT` after consuming the approval. The executor
 must act only on a successful return, and never retry an indeterminate action. As with
 other Linux copy-to-user interfaces, a failing copy may have written a prefix of the output.
+
+## One card, shared by turns
+
+At most one ticket is Shown at any moment, and only a Shown ticket takes an answer. That has
+not changed. What changed (red-team finding RT2-2, `docs/review/redteam2.md`) is how long one
+user's cards may keep that single slot when another user's card waits: before, for ever,
+because `SHOW` never gave way and a new ticket could be issued and shown the moment the last
+one ended.
+
+- **A turn.** A card that goes up is sure of the slot for 15 seconds. Inside the turn every
+  other `SHOW` is refused `EBUSY`, exactly as before.
+- **The line.** A presenter whose `SHOW` is refused `EBUSY` is in line from that call on, in
+  the order of first asking, and keeps its place by asking again at least every 2 seconds
+  (asking once a second or faster is the intended use; a place nobody asks for lapses, so a
+  presenter that went away holds nobody up). A ticket without a place is behind every ticket
+  that has one. The place belongs to the ticket: a new ticket starts at the end.
+- **Whose turn.** The slot, when it is free or when the card that is up has had its turn,
+  goes to the first in line. The `SHOW` of the first in line takes down a card that has had
+  its turn. Asking faster, or at the exact moment a turn ends, buys nothing.
+- **A displaced card.** Its ticket is Issued (1) again, with its deadline, requester, request
+  and hash unchanged. No answer is taken for it: `ANSWER` fails with `ESTALE`. It has no place
+  in the line until its presenter asks again, and then joins at the end. Shown again, it is a
+  card like any other and can be approved and redeemed.
+- **With nobody else waiting, nothing changes.** A card stays up for the whole life of its
+  ticket. A single presenter that shows one card after another, as the image's consent plane
+  does, never meets a displacement.
+
+One user has one waiting ticket and at most four tickets wait in all, so the line is a line
+of users, and a card whose presenter keeps asking is up after at most one turn of each card
+ahead of it: at most three turns, 45 seconds, plus 2 seconds for each place ahead that is
+held back to the last moment. This holds however many tickets the other users are issued,
+however they time them, and whether they act alone or together. The last of four cards still
+has a whole turn inside the longest life of a ticket (4 x 15 s against 120 s).
+
+What a presenter must do: repeat `SHOW` while it gets `EBUSY`; treat `READ` showing its card's
+ticket Issued again, or `ANSWER` failing with `ESTALE`, as "my card is down", take the card
+off the screen at once and ask again. A presenter that does not, leaves a card on its screen
+that the kernel will take no answer for. The kernel still does not draw: "one card" is one
+ticket that can be answered, and a presenter is trusted to match its screen to that state,
+as before.
+
+What this does not give: an uninterrupted card under contention. Any user whose own card
+waits can have the card that is up taken down once that card has had 15 seconds, also the
+card of a user who is still reading. That is the price of no user being able to keep the
+others out; each then has a turn in every round. Nor does it lift the other limits: four
+users with one waiting ticket each still fill the waiting places, and three users who spend
+their full issue rate and keep their finished tickets for the minute can still fill the
+table of eight.
+
+The displacement is a transition with a record of its own, `CONSENT_DISPLACED` (0x47), written
+before the change like every other; the `CONSENT_SHOWN` record of the card that takes the
+place follows it, from the same call. If the chain refuses the second record, the call fails
+(`EAGAIN` or `EIO`), the slot is free and the presenter that cleared it is first in line. A
+place in the line is not a state of a ticket: taking, keeping or losing one makes no record.
+A refused `SHOW` (`EBUSY`) makes none either, as before.
 
 ## Audit integration
 
@@ -193,6 +253,7 @@ Kinds are defined centrally in `include/uapi/linux/way.h`:
 | EXPIRED | 0x44 | 5 / 0 |
 | WITHDRAWN | **0x45, added by consent** | 6 / 0 |
 | REDEEM_REFUSED | **0x46, added by consent** | final or unchanged state / negative errno |
+| DISPLACED | **0x47, added with the turns** | 1 / 0; the ticket is the one taken down |
 
 `WAY_AUDIT_CONSENT_APPROVED` and `_DENIED` alias `_ANSWERED`. The payload's state tells them
 apart. The provisional 0x101–0x108 stand-in numbers are gone.
@@ -212,7 +273,8 @@ apart. The provisional 0x101–0x108 stand-in numbers are gone.
 | 96 | u64 actor pidfs identity, 0 for expiry |
 
 The subject is the requester for issue, withdrawal and expiry; the presenter for show and
-answer; the executor for redemption attempts. For timer work, the enclosing audit header
+answer; for a displacement the presenter whose card took the place (the payload's requester
+is the owner of the card taken down); the executor for redemption attempts. For timer work, the enclosing audit header
 currently stamps the worker because the public record function has no NO_ACTOR argument;
 the consent payload's zero actor identity identifies expiry as autonomous. For deferred
 close cancellation the header likewise names the worker, while the payload names the
@@ -232,11 +294,11 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 | EPERM | caller or nominated presenter lacks the required right |
 | EACCES | the requester redeems its own ticket that is not approved |
 | EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
-| EBUSY | one waiting ticket per user, or another card is already shown |
+| EBUSY | ISSUE: one waiting ticket per user. SHOW: another card is shown and inside its turn, or another card has waited longer for the slot; the caller is in line from then on |
 | ENOSPC | waiting or retained-ticket cap |
 | EAGAIN | issue rate/account limit, or real audit throttling |
 | ENOENT | unknown or forgotten ticket; another requester's ticket on any call that names one |
-| ESTALE | SHOW or ANSWER does not match the stored state |
+| ESTALE | SHOW or ANSWER does not match the stored state; for ANSWER that includes a card that was displaced and is waiting again |
 | EALREADY | withdrawal of a final ticket or a replayed redemption |
 | ETIMEDOUT | redemption of an expired ticket |
 | EKEYREJECTED / EBADRQC / EBADMSG | wrong secret / verb / hash; approval burns |
@@ -247,7 +309,9 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 ## Presenter, executor and service seam
 
 The presenter reads the ticket, draws only its immutable fields, records SHOW when the
-card is before the user, then sends ANSWER. Arming delay, noun confirmation, session binding,
+card is before the user, then sends ANSWER. Where other presenters may ask for the slot, it
+repeats SHOW while refused and takes its card down when the ticket is Issued again (above).
+Arming delay, noun confirmation, session binding,
 nomination, display isolation and input protection remain the privileged presenter's job.
 There is no in-kernel screen or keyboard path.
 
@@ -263,7 +327,7 @@ cannot be replaced without adapting the requester protocol:
 | Service call | Device mapping and required change |
 |---|---|
 | create | ISSUE must run in the actual requester. Pass its positive ticket id to the plane and keep the issuing file open. The plane validates READ's requester against its authenticated peer; it cannot issue a ticket claiming somebody else's identity |
-| approve | SHOW followed by ANSWER(approve), with the nominated presenter's pidfd; the relay also holds PRESENT |
+| approve | SHOW followed by ANSWER(approve), with the nominated presenter's pidfd; the relay also holds PRESENT. The plane shows a card once and does not show it again after a displacement: where only the plane presents (the image) none can happen; elsewhere such a card ends unanswered at its deadline |
 | reject | SHOW then ANSWER(deny), with the same presenter checks |
 | cancel | WITHDRAW in the requester, or close the issuing file's last reference; a plane cannot impersonate the requester |
 | redeem | requester POLLs, sends its token through the authenticated request, and executor REDEEMs with the requester's pidfd and independently built verb/hash |
@@ -282,7 +346,8 @@ The pure core keeps single-use approval ownership, constant-time token/hash comp
 canonical argument boundaries, bounded tables, injected time and record-before-commit.
 Numeric verbs became checked names; risk is part of the hash; Linux credentials and pidfs
 replace caller-supplied identities. The old global waiting, per-user waiting and rate limits
-are retained. Audit now includes the full hash and both parties' identities. A privileged
+are retained. The single shown-card slot is retained too, but shared between users by turns
+(above), which neither earlier tree had. Audit now includes the full hash and both parties' identities. A privileged
 user-space presenter supplies the witness; the kernel no longer renders a modal card.
 Linux file-reference lifetime replaces WayOS2's original-descriptor cancellation, and there
 is no image-generation check across exec. Origin notes and GPL-2.0-only SPDX lines remain
@@ -314,9 +379,13 @@ sh tests/way-consent/run.sh audit
 
 The audit `notpm` verdict is deliberately UNANCHORED: hashes verify, and no TPM is attached.
 Consent tests cover eight normal scenarios, five audit/failure scenarios, every transition's
-real chain record, and absence with the LSM disabled. The baseline host suite has 77 tests
-plus Clippy with warnings denied. This unit does not claim a TPM integration test.
+real chain record, and absence with the LSM disabled. The baseline host suite has 88 tests
+plus Clippy with warnings denied (11 of them, `hosttests/way-consent/tests/turns.rs`, are the
+turns: the rules one by one and simulated attacks by one, two and three users). In a guest
+the turns are judged by the `wedge` group of `sh tests/way-redteam2/run.sh normal`, with two
+and three users of their own and the records read back from the real chain. This unit does
+not claim a TPM integration test.
 
 ## Two-user image binding
 
-No consent ioctl or kernel ticket rule changed for `way-seats`. The image now issues agent tickets under the actual login account uid and nominates only the active seat0 account. The existing per-uid waiting and rate limits are therefore separate between the two users; the shown-card slot remains global because only one VT 8 kiosk can own the seat. See [way-seats.md](way-seats.md).
+No consent ioctl or kernel ticket rule changed for `way-seats`. The image now issues agent tickets under the actual login account uid and nominates only the active seat0 account. The existing per-uid waiting and rate limits are therefore separate between the two users; the shown-card slot remains global because only one VT 8 kiosk can own the seat. Since the turns were added it is shared between the users' cards by the kernel; on the image only the plane presents, one card at a time, so no card is displaced there. See [way-seats.md](way-seats.md).

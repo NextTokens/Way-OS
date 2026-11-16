@@ -42,11 +42,14 @@ presenter pidfd. The first battery now synchronizes with live victims before mak
 cross-principal and I/O-signal judgments. The historical reproductions below describe
 the original baseline; the updated batteries require the corrected behavior.
 
-RT-4 (module unloading), RT-clock and the debug-toolchain limitations remain as
-documented. They are outside this unit's numbered fixes.
-Capability-gated observation routes outside the Way module also remain for
-the next batch to assess: fanotify, tracefs and `/proc/kcore`. The current
-agent restrictions do not claim to mediate those interfaces.
+RT-clock and the debug-toolchain limitations remain as documented.
+
+The `tmp/way-observe` branch closes RT-4 and the capability-gated observation
+routes that the wave 9 fixes left for the next batch (RT-7 below). An agent is
+refused module unloading and the interfaces that read or change the kernel
+itself or watch every task, whatever capabilities it holds, and each refusal
+is on the audit chain. The battery group `lsm/capped-agent-routes` fails on
+the wave 9 kernel and passes on the fixed one.
 
 On the `way-rtfix` test kernel (the LSM, consent, store, SAK and hook fragments),
 `sh tests/way-redteam/run.sh normal` and
@@ -180,15 +183,77 @@ user's card
   supports), and/or bind `ANSWER` to a presenter nominated per ticket at
   `SHOW` time so `PRESENT` alone is never enough.
 
-### RT-4 (S3) — `delete_module` (and module-adjacent operations) are
-outside the enforcement matrix
+### RT-4 (S3, fixed in way-observe) — `delete_module` (and module-adjacent
+operations) were outside the enforcement matrix
 
-* `way-lsm.md` lists module *unloading*, `kexec` and changing another
+* `way-lsm.md` listed module *unloading*, `kexec` and changing another
   task's scheduling as not covered. The rt battery probed `delete_module`
-  from an agent (`lsm/agent-delete-module`): refused here only because the
-  guest agent had no capabilities or the module was in use. Agreed with the
-  documentation; recorded so the next batch decides, alongside RT-3's
-  capability theme.
+  from an agent (`lsm/agent-delete-module`): refused there only because the
+  module was in use. Agreed with the documentation; recorded so the next
+  batch decides, alongside RT-3's capability theme.
+* **Fix.** Upstream has LSM hooks for loading a module and none for
+  unloading one. The fork adds `kernel_module_unload`, called in
+  `delete_module` after the `CAP_SYS_MODULE` check and before the module is
+  looked up (`linux/kernel/module/main.c`, `linux/security/security.c`), and
+  the Way module refuses it for every agent: `EPERM` and a
+  `REFUSE_MODULE_UNLOAD` record that names the module. `kexec_load` is
+  refused with the lockdown reasons of RT-7. Changing another task's
+  scheduling or limits stays uncovered.
+* **Regression.** `run-rt.sh normal` → `lsm/capped-agent-routes`: an agent
+  with every root capability asks to unload a module that is not loaded and
+  one that is in use and gets `EPERM` both times, before any lookup; plain
+  root gets `ENOENT` for the first and still loads and unloads modules
+  (`tests/way-lsm`, `tests/way-w1`). On the wave 9 kernel the agent gets
+  `ENOENT`, having passed every check (`WAY-RT-FAILED ... RT-4`).
+
+### RT-7 (S2, fixed in way-observe) — an agent that kept root capabilities
+could watch every principal through interfaces outside the module
+
+* **What.** The Way module refused an agent module loading, `bpf(2)`,
+  perf events and cross-principal trace and signals. Linux has more
+  interfaces that show what every task does or read and change the kernel
+  itself, gated by capabilities or root-only file modes alone, and an
+  agent that kept its capabilities walked through each: `/dev/mem`,
+  `/dev/port`, `/proc/kcore`; tracefs (the trace buffer, the tracers, kprobe
+  and uprobe events, new instances) and debugfs; a kprobe registered
+  through a descriptor opened before minting; `ioperm` and `kexec_load`;
+  the kernel log (`syslog(2)`, `/dev/kmsg`, `/proc/kmsg`), which names tasks
+  of every principal; Linux audit (reading and changing its state and
+  rules, and joining the group that is sent the log); fanotify marks on a
+  whole mount or filesystem, which report every file access with the
+  accessor's process id and an open descriptor, and permission events,
+  which let the watcher hold up another task's access; and objects pinned
+  in a bpf filesystem, which run on a plain `open` and `read`.
+* **Where.** No hooks for them in `linux/security/way/enforce.c`.
+* **Measured.** `lsm/capped-agent-routes` on kernel `main` at `adcff2541`:
+  an agent with root capabilities got through 22 of 22 routes that guest
+  has (it builds no fanotify), and registered a kprobe through a held
+  descriptor.
+* **Why S2.** It needs an agent that kept root capabilities; the shipped
+  launcher strips them. Same class as RT-3.
+* **Fix.** `linux/security/way/enforce.c` refuses an agent, by its flag
+  alone: every lockdown reason asked for the calling task (`locked_down`);
+  any open on tracefs, debugfs or a bpf filesystem (`file_open`); marks on
+  a mount, filesystem or mount namespace and permission events
+  (`path_notify`); the kernel log (`syslog`); Linux audit requests other
+  than user messages, and its log group (`netlink_send`, `socket_bind`,
+  `socket_setsockopt`). Each is `EPERM` and a `REFUSE_KERNEL` or
+  `REFUSE_WATCH` record. `docs/interfaces/way-lsm.md` has the matrix, the
+  error table and the list of what is deliberately left to file
+  permissions, Landlock and namespaces, with reasons.
+* **Left open, stated there.** Marks on one file or directory (a fanotify
+  group made with `CAP_SYS_ADMIN` hands the watcher descriptors of a
+  watched directory's children; Landlock sees those opens, file modes do
+  not); files and devices under root-only modes; the network
+  (`CAP_NET_RAW`, `CAP_NET_ADMIN` in the host's network namespace); what
+  the agent held before minting. Fanotify is not built in the product
+  configurations.
+* **Regression.** `run-rt.sh normal` → `lsm/capped-agent-routes`: plain
+  root runs 25 probes and must get through each; an agent with every root
+  capability runs the same and must get `EPERM` (or the errno upstream
+  turns a lockdown refusal into) and leave one record per probe; then the
+  held-descriptor kprobe. The red-team kernel fragment builds fanotify for
+  the three mark probes.
 
 ### RT-CO-3..5 (S3, fixed in way-rtfix) — presenter pidfd shapes the interface
 does not name

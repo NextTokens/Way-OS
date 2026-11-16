@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Outside judge for release key boot, dbx revocation and key rotation."""
 import importlib.util
-import csv
-import io
 import json
 import os
 from pathlib import Path
@@ -19,7 +17,7 @@ KEYS = SCRATCH / 'release'
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
 sys.path.insert(0, str(ROOT / 'tools/release'))
-from release import sections  # noqa: E402
+from release import sections, way_generation  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-secureboot/walk.py')
 assert spec is not None and spec.loader is not None
@@ -31,12 +29,14 @@ def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
 
-def way_generation(data):
-    if isinstance(data, bytes):
-        data = data.decode('utf-8').rstrip('\0')
-    rows = [row for row in csv.reader(io.StringIO(data)) if row and row[0] == 'way']
-    assert len(rows) == 1 and len(rows[0]) >= 2
-    return int(rows[0][1])
+def release_modules(boot):
+    """The kernel was given the module certificate only; the gate signed the modules.
+
+    Signatures are enforced, so the two modules the image loads at boot are
+    present only if the kernel accepts the release module subkey.
+    """
+    loaded = boot.command("grep -c -E '^(way_engine|way_decide) ' /proc/modules", expected=None)
+    assert re.search(r'^2$', loaded, re.M), 'release-signed modules are not loaded: ' + loaded
 
 
 def main():
@@ -65,10 +65,12 @@ def main():
             boot.login(password)
             assert '7.3.4-way' in boot.command('uname -r')
             assert 'SecureBoot' in boot.command('dmesg | grep -i secure | head', expected=None) or 'Secure boot enabled' in boot.text()
+            release_modules(boot)
             boot.poweroff()
         finally:
             boot.close()
-        print('release kernel subkey: authenticated Secure Boot guest PASS', flush=True)
+        print('release kernel subkey: authenticated Secure Boot guest, gate-signed modules loaded PASS',
+              flush=True)
         command('python3', ROOT / 'image/reproducible.py', 'convert-raw', installed, raw)
         old_uki = run / 'old.efi'
         copy_out(raw, '/EFI/Linux/way.efi', old_uki)
@@ -92,7 +94,7 @@ def main():
         revoked = run / 'revoked.fd'
         command('python3', ROOT / 'tools/release/release.py', 'revoke', KEYS,
                 vars_file, revoked, run / 'next.sbat',
-                SCRATCH / 'tools/usr/bin/virt-fw-vars', '--generation', '2')
+                SCRATCH / 'tools/usr/bin/virt-fw-vars', '--uki', old_uki, '--generation', '2')
         assert way_generation((run / 'next.sbat').read_text()) == 2, \
             'SBAT component_generation did not advance'
         shutil.copyfile(revoked, vars_file)
@@ -109,6 +111,7 @@ def main():
         try:
             boot.login(password)
             assert '7.3.4-way' in boot.command('uname -r')
+            release_modules(boot)
             boot.poweroff()
         finally:
             boot.close()

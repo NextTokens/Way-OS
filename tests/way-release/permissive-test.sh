@@ -62,8 +62,9 @@ chmod 600 "$enrol"
 ./way-auditlog collect "$log" > /tmp/source-collector.log 2>&1 &
 collector=$!
 ./probe emit secure-source || fail 'source event'
+# Up to 60 s: the quote is slow when other guests share the machine.
 n=0
-while [ "$n" -lt 50 ]; do
+while [ "$n" -lt 600 ]; do
     if ./way-auditlog verify "$log" --live --boot-enrolment "$enrol" \
         --require-enrolled > /tmp/source-verify.log 2>&1 &&
         grep -q 'anchored=quoted' /tmp/source-verify.log; then
@@ -73,7 +74,7 @@ while [ "$n" -lt 50 ]; do
     n=$((n + 1))
     sleep .1
 done
-[ "$n" -lt 50 ] || fail 'collector did not quote source'
+[ "$n" -lt 600 ] || fail 'collector did not quote source'
 kill -TERM "$collector"
 wait "$collector" || fail 'collector shutdown'
 ./way-auditlog verify "$log" --live --boot-enrolment "$enrol" \

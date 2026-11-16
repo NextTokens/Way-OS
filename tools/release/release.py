@@ -12,15 +12,21 @@ import re
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 
 ROLES = ('kernel', 'module', 'model', 'boot', 'approval')
 PCRS = (0, 2, 4, 7, 8, 9, 11, 12)
+SUBJECT = 'Way test release '
+# A subkey signs artifacts; it never issues certificates.
+LEAF = 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
 
 
 def run(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def capture(*args, **kwargs):
+    return subprocess.check_output([str(arg) for arg in args], **kwargs)
 
 
 def private(path):
@@ -30,22 +36,38 @@ def private(path):
     return path
 
 
+def strict():
+    """The strict signature reader; it needs python3-cryptography."""
+    try:
+        import signatures
+    except ImportError as error:
+        raise ValueError('python3-cryptography is required to check signatures '
+                         f'({error})') from error
+    return signatures
+
+
 def issue_leaf(out, name):
     if not re.fullmatch(r'(kernel|module|model|boot|approval)(-[a-z0-9]+)?', name):
         raise ValueError('invalid subkey name')
-    key, cert, csr = (out / (name + suffix) for suffix in ('.key', '.crt', '.csr'))
+    key, cert, csr, extensions = (out / (name + suffix)
+                                  for suffix in ('.key', '.crt', '.csr', '.ext'))
     if key.exists() or cert.exists():
         raise ValueError('subkey already exists')
-    run('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes',
-        '-sha256', '-subj', '/CN=Way test release ' + name,
-        '-keyout', key, '-out', csr, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL)
-    run('openssl', 'x509', '-req', '-sha256', '-days', '7', '-in', csr,
-        '-CA', out / 'root.crt', '-CAkey', out / 'root.key',
-        '-set_serial', str(int.from_bytes(os.urandom(16), 'big')),
-        '-out', cert, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    csr.unlink()
-    run('openssl', 'verify', '-CAfile', out / 'root.crt', cert)
+    extensions.write_text(LEAF)
+    try:
+        run('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes',
+            '-sha256', '-subj', '/CN=' + SUBJECT + name,
+            '-keyout', key, '-out', csr, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        run('openssl', 'x509', '-req', '-sha256', '-days', '7', '-in', csr,
+            '-CA', out / 'root.crt', '-CAkey', out / 'root.key',
+            '-set_serial', str(int.from_bytes(os.urandom(16), 'big')),
+            '-extfile', extensions, '-out', cert, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+    finally:
+        csr.unlink(missing_ok=True)
+        extensions.unlink(missing_ok=True)
+    run('openssl', 'verify', '-CAfile', out / 'root.crt', cert, stdout=subprocess.DEVNULL)
     key.chmod(0o600)
 
 
@@ -53,42 +75,83 @@ def new_keys(out):
     out = private(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     run('openssl', 'req', '-new', '-newkey', 'rsa:3072', '-nodes', '-x509',
-        '-sha256', '-days', '7', '-subj', '/CN=Way test release root',
+        '-sha256', '-days', '7', '-subj', '/CN=' + SUBJECT + 'root',
         '-keyout', out / 'root.key', '-out', out / 'root.crt',
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (out / 'root.key').chmod(0o600)
     for name in ROLES:
         issue_leaf(out, name)
-    (out / 'module.pem').write_bytes((out / 'module.key').read_bytes() +
-                                     (out / 'module.crt').read_bytes())
-    (out / 'module.pem').chmod(0o600)
     print('created test release hierarchy in', out)
 
 
-def require_role(keys, role, name=None):
+def role_certificate(keys, role, name=None):
+    """The certificate for a role, checked without any private key.
+
+    The root signs the subject, so the subject is what binds a certificate to
+    its role: another subkey's certificate under this file name is refused.
+    """
     keys = private(keys)
     name = name or role
-    if role not in ROLES or not re.fullmatch(re.escape(role) + r'(-[a-z0-9]+)?', name) or not (keys / (name + '.key')).is_file():
+    cert = keys / (name + '.crt')
+    if role not in ROLES or not re.fullmatch(re.escape(role) + r'(-[a-z0-9]+)?', name):
+        raise ValueError('invalid release signing role')
+    if cert.is_symlink() or not cert.is_file():
+        raise ValueError('missing release certificate for ' + name)
+    if subprocess.run(['openssl', 'verify', '-CAfile', str(keys / 'root.crt'), str(cert)],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise ValueError(f'{name} certificate is not issued by the release root')
+    subject = capture('openssl', 'x509', '-in', cert, '-noout', '-subject',
+                     '-nameopt', 'RFC2253', text=True).strip()
+    if subject != 'subject=CN=' + SUBJECT + name:
+        raise ValueError(f'{name}.crt does not carry the {name} role')
+    return cert
+
+
+def public_key(path):
+    """The public key of a PEM private key or certificate, as DER."""
+    if b'PRIVATE KEY-----' in Path(path).read_bytes():
+        return capture('openssl', 'pkey', '-in', path, '-pubout', '-outform', 'DER',
+                      stderr=subprocess.DEVNULL)
+    pem = capture('openssl', 'x509', '-in', path, '-pubkey', '-noout',
+                 stderr=subprocess.DEVNULL)
+    return capture('openssl', 'pkey', '-pubin', '-outform', 'DER', input=pem,
+                  stderr=subprocess.DEVNULL)
+
+
+def require_role(keys, role, name=None):
+    cert = role_certificate(keys, role, name)
+    key = cert.with_suffix('.key')
+    if key.is_symlink() or not key.is_file():
         raise ValueError('missing release signing role')
-    return keys / (name + '.key'), keys / (name + '.crt')
+    if public_key(key) != public_key(cert):
+        raise ValueError(f'{key.name} does not match its certificate')
+    return key, cert
 
 
-def check_project_key(keys, project_key):
-    if Path(project_key).is_symlink():
-        raise ValueError('staging project key must be a regular file')
-    keys, project_key = private(keys), private(project_key)
-    if not project_key.is_file():
-        raise ValueError('staging project key is missing')
-    project_public = subprocess.check_output(
-        ['openssl', 'pkey', '-in', str(project_key), '-pubout', '-outform', 'DER'])
-    release_keys = sorted(keys.glob('*.key'))
-    if not release_keys:
-        raise ValueError('release keys are missing')
-    for release_key in release_keys:
-        release_public = subprocess.check_output(
-            ['openssl', 'pkey', '-in', str(release_key), '-pubout', '-outform', 'DER'])
-        if project_public == release_public:
+def check_project_key(keys, project):
+    """Refuse a staging identity that is also a release identity.
+
+    Certificates are compared, so this works after the private keys are retired;
+    a private key still present must match its certificate.
+    """
+    if Path(project).is_symlink():
+        raise ValueError('staging project identity must be a regular file')
+    keys, project = private(keys), private(project)
+    if not project.is_file():
+        raise ValueError('staging project identity is missing')
+    certificates = sorted(keys.glob('*.crt'))
+    if not (keys / 'root.crt').is_file() or len(certificates) < 2:
+        raise ValueError('release certificates are missing')
+    staging = public_key(project)
+    for certificate in certificates:
+        release = public_key(certificate)
+        key = certificate.with_suffix('.key')
+        if key.is_file() and public_key(key) != release:
+            raise ValueError(f'{key.name} does not match its certificate')
+        if staging == release:
             raise ValueError('staging project key equals a release key')
+    if any(not key.with_suffix('.crt').is_file() for key in keys.glob('*.key')):
+        raise ValueError('release key without a certificate')
 
 
 def file_hash(path):
@@ -100,7 +163,7 @@ def file_hash(path):
 
 
 def make_manifest(args):
-    keys = private(args.keys)
+    key, _ = require_role(args.keys, 'approval')
     manifest = private(args.manifest)
     if not args.artifacts or manifest.exists() or Path(str(manifest) + '.sig').exists():
         raise ValueError('manifest needs artifacts and a fresh destination')
@@ -112,35 +175,80 @@ def make_manifest(args):
         entries[path.name] = file_hash(path)
     manifest.write_text(json.dumps({'format': 'WAYRELEASE01', 'files': entries},
                                    sort_keys=True) + '\n')
-    run('openssl', 'dgst', '-sha256', '-sign', keys / 'approval.key',
-        '-out', str(manifest) + '.sig', manifest)
+    run('openssl', 'dgst', '-sha256', '-sign', key, '-out', str(manifest) + '.sig', manifest)
+
+
+def approved_manifest(keys, manifest):
+    """The artifact hashes of a manifest, read from the very bytes whose approval was verified."""
+    approval = role_certificate(keys, 'approval')
+    manifest = private(manifest)
+    data = manifest.read_bytes()
+    signature = Path(str(manifest) + '.sig').read_bytes()
+    if len(data) > 1024 * 1024 or len(signature) > 4096:
+        raise ValueError('invalid release manifest')
+    with tempfile.TemporaryDirectory(dir=manifest.parent) as directory:
+        folder = Path(directory)
+        (folder / 'manifest').write_bytes(data)
+        (folder / 'signature').write_bytes(signature)
+        with (folder / 'approval.pub').open('wb') as public:
+            run('openssl', 'x509', '-pubkey', '-noout', '-in', approval, stdout=public)
+        if subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(folder / 'approval.pub'),
+                           '-signature', str(folder / 'signature'), str(folder / 'manifest')],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise ValueError('release manifest is not signed by the approval role')
+    try:
+        record = json.loads(data)
+    except ValueError as error:
+        raise ValueError('invalid release manifest') from error
+    files = record.get('files') if isinstance(record, dict) else None
+    if (record.get('format') != 'WAYRELEASE01' or not isinstance(files, dict) or not files or
+            any(not isinstance(name, str) or not isinstance(value, str) or
+                not re.fullmatch(r'[0-9a-f]{64}', value) for name, value in files.items())):
+        raise ValueError('invalid release manifest')
+    return files
 
 
 def check_manifest(keys, manifest, artifact, artifact_name=None):
-    keys = private(keys)
-    manifest = private(manifest)
     artifact = Path(artifact).absolute()
     if artifact.is_symlink() or not artifact.is_file():
         raise ValueError('manifest artifact must be a regular file')
-    run('openssl', 'verify', '-CAfile', keys / 'root.crt',
-        keys / 'approval.crt', stdout=subprocess.DEVNULL)
-    with tempfile.TemporaryDirectory(dir=manifest.parent) as directory:
-        public = Path(directory) / 'approval.pub'
-        with public.open('wb') as output:
-            run('openssl', 'x509', '-pubkey', '-noout', '-in', keys / 'approval.crt',
-                stdout=output)
-        run('openssl', 'dgst', '-sha256', '-verify', public, '-signature',
-            str(manifest) + '.sig', manifest, stdout=subprocess.DEVNULL)
-    record = json.loads(manifest.read_text())
-    if record.get('format') != 'WAYRELEASE01' or not isinstance(record.get('files'), dict):
-        raise ValueError('invalid release manifest')
-    expected = record['files'].get(artifact_name or artifact.name)
+    expected = approved_manifest(keys, manifest).get(artifact_name or artifact.name)
     if expected is None or expected != file_hash(artifact):
         raise ValueError('release manifest artifact hash mismatch')
 
 
+def record_signing(manifest, artifact, signer, unsigned, signed):
+    """Note what the gate signed, beside the manifest that allowed it."""
+    line = json.dumps({'artifact': artifact, 'signer': signer, 'unsigned': unsigned,
+                       'signed': file_hash(signed)}, sort_keys=True)
+    with open(str(private(manifest)) + '.signed', 'a') as record:
+        record.write(line + '\n')
+
+
+def signature_count(path):
+    listed = subprocess.run(['sbverify', '--list', str(path)], capture_output=True, text=True)
+    text = listed.stdout + listed.stderr
+    if 'No signature table present' in text:
+        return 0
+    count = len(re.findall(r'^signature \d+$', text, re.M))
+    if listed.returncode or not count:
+        raise ValueError('cannot list EFI signatures')
+    return count
+
+
+def sole_signer(path, cert):
+    """Require exactly one signature on a PE file, made by this certificate."""
+    signatures = strict()
+    signers = signatures.pe_signers(Path(path).read_bytes())
+    expected, = signatures.load_certificates(cert)
+    if (len(signers) != 1 or signature_count(path) != 1 or
+            signatures.der(signers[0][0]) != signatures.der(expected)):
+        raise ValueError('EFI image must carry exactly one signature, by ' + Path(cert).stem)
+
+
 def sign_efi(args):
-    key, cert = require_role(args.keys, args.role, args.name)
+    name = args.name or args.role
+    key, cert = require_role(args.keys, args.role, name)
     if args.role not in ('kernel', 'boot'):
         raise ValueError('EFI signing needs kernel or boot role')
     source = Path(args.input).absolute()
@@ -150,12 +258,17 @@ def sign_efi(args):
         snapshot = Path(folder) / source.name
         shutil.copyfile(source, snapshot)
         check_manifest(args.keys, args.manifest, snapshot)
+        if signature_count(snapshot):
+            raise ValueError('signing input already carries a signature')
+        unsigned = file_hash(snapshot)
         run('sbsign', '--key', key, '--cert', cert, '--output', args.output, snapshot)
-    run('sbverify', '--cert', cert, args.output)
+    sole_signer(args.output, cert)
+    record_signing(args.manifest, source.name, name, unsigned, args.output)
 
 
 def sign_module(args):
     key, cert = require_role(args.keys, 'module')
+    signatures = strict()
     source = Path(args.module).absolute()
     if source.is_symlink() or not source.is_file():
         raise ValueError('signing input must be a regular file')
@@ -163,16 +276,29 @@ def sign_module(args):
         snapshot = Path(folder) / source.name
         shutil.copy2(source, snapshot)
         check_manifest(args.keys, args.manifest, snapshot)
+        body = snapshot.read_bytes()
+        if signatures.module_parts(body)[1]:
+            raise ValueError('signing input already carries a signature')
+        unsigned = file_hash(snapshot)
         run(args.sign_file, 'sha256', key, cert, snapshot)
+        signed, blocks = signatures.module_parts(snapshot.read_bytes())
+        expected, = signatures.load_certificates(cert)
+        if (signed != body or len(blocks) != 1 or signatures.der(
+                signatures.module_signer(body, blocks[0], [expected])) != signatures.der(expected)):
+            raise ValueError('module must carry exactly one signature, by the module role')
         os.replace(snapshot, source)
-    # modinfo's signer field names the certificate issuer for a CA-issued
-    # subkey; its sig_key field carries the leaf certificate's serial.
-    serial = subprocess.check_output(['openssl', 'x509', '-in', str(cert),
-                                      '-noout', '-serial'], text=True).strip().split('=', 1)[1]
-    signed_serial = subprocess.check_output(['modinfo', '-F', 'sig_key',
-                                             str(args.module)], text=True).strip().replace(':', '')
-    if serial.lower() != signed_serial.lower():
-        raise ValueError('module signer serial verification failed')
+    record_signing(args.manifest, source.name, 'module', unsigned, source)
+
+
+def unsign_module(args):
+    """Drop signatures a reused build folder still carries, so the gate signs once."""
+    path = Path(args.module).absolute()
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('module must be a regular file')
+    body, blocks = strict().module_parts(path.read_bytes())
+    if blocks:
+        path.write_bytes(body)
+    print(f'removed {len(blocks)} module signature(s) from {path.name}')
 
 
 def verity_digest(data):
@@ -236,6 +362,21 @@ def sections(path):
     return result
 
 
+def sbat_rows(data):
+    """SBAT rows; blank lines carry nothing and are dropped."""
+    if isinstance(data, bytes):
+        data = data.rstrip(b'\0').decode('utf-8')
+    return [row for row in csv.reader(io.StringIO(data)) if any(field.strip() for field in row)]
+
+
+def way_generation(data):
+    """The generation of the one `way` component in SBAT text or section bytes."""
+    rows = [row for row in sbat_rows(data) if row[0] == 'way']
+    if len(rows) != 1 or len(rows[0]) < 2 or not rows[0][1].isdigit():
+        raise ValueError('SBAT must name the way component exactly once')
+    return int(rows[0][1])
+
+
 def set_sbat(args):
     """Put the release component generation in an unsigned UKI's SBAT section."""
     source = Path(args.input)
@@ -255,12 +396,11 @@ def set_sbat(args):
         size, _, capacity, start = struct.unpack_from('<IIII', data, header+8)
         if size > capacity or start + capacity > len(data):
             raise ValueError('invalid SBAT section')
-        old = bytes(data[start:start+size]).rstrip(b'\0')
-        rows = list(csv.reader(io.StringIO(old.decode('utf-8'))))
+        rows = sbat_rows(bytes(data[start:start+size]))
         if not rows or len(rows[0]) < 2 or rows[0][0] != 'sbat':
             raise ValueError('invalid SBAT header')
-        old_generation = [int(row[1]) for row in rows if len(row) >= 2 and row[0] == 'way']
-        if len(old_generation) > 1 or (old_generation and args.generation < old_generation[0]):
+        if any(row[0] == 'way' for row in rows) and args.generation < way_generation(
+                bytes(data[start:start+size])):
             raise ValueError('SBAT generation cannot decrease')
         rows = [row for row in rows if row[0] != 'way']
         rows.append(['way', str(args.generation), 'Way test release', 'way',
@@ -273,15 +413,15 @@ def set_sbat(args):
         data[start:start+capacity] = new.ljust(capacity, b'\0')
         struct.pack_into('<I', data, header+8, len(new))
         Path(args.output).write_bytes(data)
-        if list(csv.reader(io.StringIO(sections(args.output)['.sbat'].decode('utf-8')))) != rows:
+        if sbat_rows(sections(args.output)['.sbat']) != rows:
             raise ValueError('SBAT component verification failed')
         return
     raise ValueError('UKI lacks SBAT section')
 
 
 def enrol(args):
-    _, cert = require_role(args.keys, 'kernel', args.name)
-    run('sbverify', '--cert', cert, args.uki, stdout=subprocess.DEVNULL)
+    cert = role_certificate(args.keys, 'kernel', args.name)
+    sole_signer(args.uki, cert)
     parts = sections(args.uki)
     measured = {name: parts[name] for name in
                 ('.osrel', '.cmdline', '.uname', '.sbat', '.linux', '.initrd')
@@ -329,9 +469,13 @@ def enrol(args):
 
 
 def revoke(args):
-    _, cert = require_role(args.keys, 'kernel', args.name)
-    if args.generation < 2:
-        raise ValueError('new SBAT generation must be at least 2')
+    cert = role_certificate(args.keys, 'kernel', args.name)
+    # A revocation that leaves the generation where the revoked image has it
+    # would let that image's SBAT level pass again under the next key.
+    sole_signer(args.uki, cert)
+    current = way_generation(sections(args.uki)['.sbat'])
+    if args.generation <= current:
+        raise ValueError(f'revocation must raise the SBAT generation above {current}')
     # This is a *template* for an offline authenticated dbx update. The VM test
     # applies it only to a copy of the variable store, never to host firmware.
     out = private(args.output)
@@ -350,16 +494,18 @@ def main():
     issue = sub.add_parser('issue'); issue.add_argument('keys'); issue.add_argument('name'); issue.set_defaults(func=lambda a: issue_leaf(private(a.keys), a.name))
     project = sub.add_parser('check-project-key'); project.add_argument('keys'); project.add_argument('project_key'); project.set_defaults(func=lambda a: check_project_key(a.keys, a.project_key))
     manifest = sub.add_parser('manifest-create'); manifest.add_argument('keys'); manifest.add_argument('manifest'); manifest.add_argument('artifacts', nargs='+'); manifest.set_defaults(func=make_manifest)
+    check = sub.add_parser('manifest-check'); check.add_argument('keys'); check.add_argument('manifest'); check.add_argument('artifact'); check.add_argument('--name'); check.set_defaults(func=lambda a: check_manifest(a.keys, a.manifest, a.artifact, a.name))
     efi = sub.add_parser('sign-efi'); efi.add_argument('keys'); efi.add_argument('role', choices=('kernel', 'boot')); efi.add_argument('input'); efi.add_argument('output'); efi.add_argument('--manifest', required=True); efi.add_argument('--name'); efi.set_defaults(func=sign_efi)
     module = sub.add_parser('sign-module'); module.add_argument('keys'); module.add_argument('sign_file'); module.add_argument('module'); module.add_argument('--manifest', required=True); module.set_defaults(func=sign_module)
+    unsign = sub.add_parser('module-unsign'); unsign.add_argument('module'); unsign.set_defaults(func=unsign_module)
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
     boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
-    rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
+    rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--uki', required=True); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
     sbat = sub.add_parser('sbat-set'); sbat.add_argument('input'); sbat.add_argument('output'); sbat.add_argument('--generation', type=int, required=True); sbat.set_defaults(func=set_sbat)
     try:
         args = p.parse_args()
         args.func(args)
-    except (ValueError, subprocess.CalledProcessError) as e:
+    except (ValueError, LookupError, OSError, subprocess.CalledProcessError) as e:
         p.exit(1, f'release: {e}\n')
 
 

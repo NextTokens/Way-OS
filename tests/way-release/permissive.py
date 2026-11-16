@@ -25,7 +25,7 @@ def command(*args, **kwargs):
 
 
 def measured_log(serial):
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
         text = serial.read_text(errors='replace').replace('\r', '') if serial.exists() else ''
         if ('WAY-RELEASE-EVENTLOG-END' in text and
@@ -75,7 +75,7 @@ def main():
         command('qemu-img', 'convert', '-O', 'qcow2', raw, disks[mode])
         raw.unlink()
         uki[mode] = signed
-    env = {**os.environ, 'WL_INSTANCE_DISK_BOOT': '1', 'WL_VM_SECONDS': '240'}
+    env = {**os.environ, 'WL_INSTANCE_DISK_BOOT': '1', 'WL_VM_SECONDS': '420'}
     try:
         for mode in disks:
             socket = run / 'tpm.sock'
@@ -128,7 +128,7 @@ def main():
                             assert boot.stdin is not None
                             boot.stdin.write((enrol.read_text().splitlines()[1] + '\n').encode())
                             boot.stdin.flush()
-                        if boot.wait(timeout=270):
+                        if boot.wait(timeout=450):
                             raise RuntimeError(mode + ' QEMU boot failed: ' + str(serial))
                     text = serial.read_text(errors='replace')
                     expected = ('WAY-RELEASE PASS release enrolment quotes clean source' if mode == 'source'

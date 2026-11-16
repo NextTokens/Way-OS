@@ -31,7 +31,19 @@ ln -s ../test.sh /way/payload/test.sh
 ./way-auditlog collect /tmp/release/audit.wal > /tmp/collector.log 2>&1 &
 collector=$!
 ./probe emit release-boot
-sleep 3
+# A quote can take several seconds beside other guests: poll for it, up to 60 s.
+n=0
+while [ "$n" -lt 600 ]; do
+    if ./way-auditlog verify /tmp/release/audit.wal --live \
+        --boot-enrolment /tmp/boot.enrolment --require-enrolled > /tmp/verify.log 2>&1 &&
+        grep -q 'anchored=quoted' /tmp/verify.log; then
+        break
+    fi
+    kill -0 "$collector" || fail 'collector stopped early'
+    n=$((n + 1))
+    sleep .1
+done
+[ "$n" -lt 600 ] || { cat /tmp/verify.log; fail 'collector did not quote the boot'; }
 kill -TERM "$collector"
 wait "$collector" || fail 'collector shutdown'
 ./way-auditlog verify /tmp/release/audit.wal --live \

@@ -33,13 +33,13 @@ def main():
     serial = run / 'serial.log'
     output = (run / 'boot.log').open('wb')
     env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',
-               WL_VM_SECONDS='240')
+               WL_VM_SECONDS='420')
     process = subprocess.Popen(['sh', str(ROOT / 'image/secureboot/boot.sh'),
                                 'way-release-quote', str(disk), str(serial)],
                                stdin=subprocess.PIPE, stdout=output,
                                stderr=subprocess.STDOUT, env=env)
     try:
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
             text = serial.read_text(errors='replace').replace('\r', '') if serial.exists() else ''
             if 'WAY-RELEASE-EVENTLOG-END' in text and re.search(r'WAY-RELEASE-PCRS [0-9a-f]{512}', text):
@@ -79,7 +79,7 @@ def main():
         assert process.stdin is not None
         process.stdin.write((pin + '\n').encode())
         process.stdin.flush()
-        if process.wait(timeout=100) != 0:
+        if process.wait(timeout=160) != 0:
             raise RuntimeError('guest failed after enrolment; see ' + str(serial))
         text = serial.read_text(errors='replace').replace('\r', '')
         if 'WAY-TEST exit=0' not in text or 'WAY-RELEASE PASS clean boot enrolled-quoted' not in text:

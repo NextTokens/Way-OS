@@ -1,20 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Event-log replay, offline enrolment and the permissive-boot replay, each in
+# QEMU. Signs diagnostic UKIs, so it needs the private test keys of the build:
+# they are retired here on any failure, and on success unless
+# WL_RELEASE_KEEP_TEST_KEYS=1 leaves them for tests/way-release/run.sh.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-XDG_RUNTIME_DIR=/run/user/"$(id -u)"
-export XDG_RUNTIME_DIR
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-export WL_SECUREBOOT_SCRATCH="${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-releasekeys/build}"
-export WL_SECUREBOOT_OUT="$WL/local/build/way-releasekeys"
-export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
-export WL_KERNEL_OUT="$WL/local/build/kernel-way-releasekeys"
+. tools/release/common.sh
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"
-export TMPDIR="$WL_SECUREBOOT_SCRATCH"
-export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages"
-df -h .
-[ "$(df -P . | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')" -le 85 ] || exit 1
+release_key_lifetime
+release_space
+release_need_keys
 payload=$(sh tests/way-auditquote/build.sh)
 test_payload=$TMPDIR/quote-payload
 mkdir -p "$test_payload"
@@ -40,10 +37,10 @@ python3 "$tools_root/usr/lib/systemd/ukify" build \
     --output="$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sbat-set "$TMPDIR/quote.unsigned.efi" \
     "$TMPDIR/quote.unsigned.efi" --generation 1
-rm -f "$TMPDIR/quote.manifest" "$TMPDIR/quote.manifest.sig"
+rm -f "$TMPDIR/quote.manifest" "$TMPDIR/quote.manifest.sig" "$TMPDIR/quote.manifest.signed"
 python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
     "$TMPDIR/quote.unsigned.efi" "$TMPDIR/quote.signed.efi" --manifest "$TMPDIR/quote.manifest"
 python3 tests/way-release/quote.py
-exec python3 tests/way-release/permissive.py
+python3 tests/way-release/permissive.py

@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Replace and audit all project EFI signatures on a private release image."""
+"""Replace the staging signatures of a private image through the manifest gate.
+
+Only this project's own files are re-signed: shim, the UKI, the kernel inside it
+and /boot/vmlinuz-<release>. Distribution files keep their vendor signatures.
+tools/release/audit.py then judges every signature of the result.
+"""
 import os
 from pathlib import Path
-import filecmp
+import re
 import shutil
 import struct
 import subprocess
@@ -13,10 +18,12 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out, private  # noqa: E402
-from release import check_manifest, sections  # noqa: E402
+from release import sections, signature_count  # noqa: E402
 
 SCRATCH = Path(os.environ['TMPDIR'])
+GATE = SCRATCH / 'gate'
 BOOT_TYPE = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')
+TIMES = ('ctime', 'atime', 'mtime', 'crtime')
 
 
 def command(*args, **kwargs):
@@ -66,45 +73,80 @@ def transfer_boot(raw, partition, into_image=False):
             remaining -= len(chunk)
 
 
-def boot_kernel(raw, partition, destination):
-    transfer_boot(raw, partition)
-    release = (ROOT / 'local/build/kernel-way-releasekeys/include/config/kernel.release').read_text().strip()
-    guest = '/vmlinuz-' + release
-    destination.unlink(missing_ok=True)
-    command('debugfs', '-R', f'dump {guest} {destination}', partition)
-    if not destination.is_file() or destination.stat().st_size < 1024:
-        raise ValueError('standalone kernel missing from boot partition')
-    return guest
+def kernel_release(uki):
+    """The kernel release the image itself names, in the UKI's .uname section."""
+    name = sections(uki).get('.uname', b'').decode('ascii', 'replace').strip('\0\n ')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}', name):
+        raise ValueError('UKI does not name its kernel release')
+    return name
+
+
+def inode_facts(partition, guest):
+    text = subprocess.check_output(['debugfs', '-R', f'stat {guest}', str(partition)],
+                                   text=True, stderr=subprocess.DEVNULL)
+    head = re.search(r'^Inode:\s+\d+\s+Type:\s+regular\s+Mode:\s+([0-7]+)', text, re.M)
+    owner = re.search(r'^User:\s+(\d+)\s+Group:\s+(\d+)\s+Project:\s+\d+\s+Size:\s+(\d+)', text, re.M)
+    times = {name: (int(seconds, 16), int(extra, 16)) for name, seconds, extra in
+             re.findall(r'^\s*(ctime|atime|mtime|crtime): 0x([0-9a-f]+):([0-9a-f]+)', text, re.M)}
+    if not head or not owner or set(times) != set(TIMES):
+        raise ValueError('cannot read the standalone kernel inode')
+    extents = [(int(first), int(last or first)) for _, _, first, last in re.findall(
+        r'\((\d+)(?:-(\d+))?\):\s*(\d+)(?:-(\d+))?', text.split('EXTENTS:', 1)[-1])]
+    return {'mode': int(head[1], 8), 'uid': int(owner[1]), 'gid': int(owner[2]),
+            'size': int(owner[3]), 'extents': extents, **times}
+
+
+def replace_kernel(partition, guest, signed, epoch):
+    """Swap in the release-signed kernel; keep nothing of the old file or of this build.
+
+    The new inode takes the owner, mode and times of the one it replaces, which
+    the image builder set from the source date, and the freed blocks are cleared
+    first so that the staging signature does not stay behind in free space.
+    """
+    old = inode_facts(partition, guest)
+    if old['mtime'] != (epoch, 0) or old['uid'] or old['gid']:
+        raise ValueError('staging kernel inode is not root-owned at the source date')
+    with partition.open('r+b') as volume:
+        volume.seek(1024 + 24)
+        block = 1024 << struct.unpack('<I', volume.read(4))[0]
+        if sum(last - first + 1 for first, last in old['extents']) != -(-old['size'] // block):
+            raise ValueError('cannot map the staging kernel blocks')
+        for first, last in old['extents']:
+            volume.seek(first * block)
+            volume.write(bytes((last - first + 1) * block))
+    fields = [f'mode 0{0o100000 | old["mode"]:o}', f'uid {old["uid"]}', f'gid {old["gid"]}']
+    for name in TIMES:
+        fields += [f'{name} @{old[name][0]}', f'{name}_extra {old[name][1]}']
+    for request in (f'rm {guest}', f'write {signed} {guest}',
+                    *(f'set_inode_field {guest} {field}' for field in fields)):
+        command('debugfs', '-w', '-R', request, partition, stderr=subprocess.DEVNULL)
+    new = inode_facts(partition, guest)
+    if (any(new[name] != old[name] for name in ('mode', 'uid', 'gid', *TIMES)) or
+            new['size'] != signed.stat().st_size):
+        raise ValueError('re-signed kernel inode does not match the one it replaces')
+    command('e2fsck', '-fn', partition, stdout=subprocess.DEVNULL)
 
 
 def strip_signatures(path):
     for _ in range(8):
-        listed = subprocess.check_output(['sbverify', '--list', str(path)],
-                                         text=True, stderr=subprocess.STDOUT)
-        if 'No signature table present' in listed:
+        if not signature_count(path):
             return
         command('sbattach', '--remove', path)
     raise ValueError('too many existing EFI signatures')
 
 
-def artifact_paths(name):
-    return (SCRATCH / (name + '.unsigned.efi'), SCRATCH / (name + '.signed.efi'),
-            SCRATCH / (name + '.manifest'))
-
-
-def sign_artifact(name, role, source, keys):
-    unsigned, signed, manifest = artifact_paths(name)
-    shutil.copyfile(source, unsigned)
+def gate_sign(name, role, keys, prepare=None):
+    """Sign GATE/<name>.unsigned.efi after its manifest is approved."""
+    unsigned, signed, manifest = (GATE / (name + suffix) for suffix in
+                                  ('.unsigned.efi', '.signed.efi', '.manifest'))
     strip_signatures(unsigned)
-    if name == 'kernel':
-        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                unsigned, unsigned, '--generation', '1')
-    manifest.unlink(missing_ok=True)
-    Path(str(manifest) + '.sig').unlink(missing_ok=True)
-    command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
-            keys, manifest, unsigned)
-    command('python3', ROOT / 'tools/release/release.py', 'sign-efi', keys,
-            role, unsigned, signed, '--manifest', manifest)
+    if prepare:
+        prepare(unsigned)
+    for stale in (signed, manifest, Path(str(manifest) + '.sig'), Path(str(manifest) + '.signed')):
+        stale.unlink(missing_ok=True)
+    tool = ROOT / 'tools/release/release.py'
+    command('python3', tool, 'manifest-create', keys, manifest, unsigned)
+    command('python3', tool, 'sign-efi', keys, role, unsigned, signed, '--manifest', manifest)
     return signed
 
 
@@ -132,97 +174,64 @@ def replace_embedded_kernel(uki, signed_kernel):
     raise ValueError('UKI lacks .linux section')
 
 
+def staged_commits(manifest):
+    """The source commits the staging image was normalized with."""
+    found = dict(line.split('=', 1) for line in manifest.read_text().splitlines()
+                 if re.fullmatch(r'(outer|kernel)_commit=[0-9a-f]{40}', line))
+    if set(found) != {'outer_commit', 'kernel_commit'}:
+        raise ValueError('staging image manifest does not name its commits')
+    return found['outer_commit'], found['kernel_commit']
+
+
 def sign_image(source, keys, target):
+    if not re.fullmatch(r'[0-9]+', os.environ.get('SOURCE_DATE_EPOCH', '')):
+        raise ValueError('SOURCE_DATE_EPOCH must be the source date of the staging image')
+    epoch = int(os.environ['SOURCE_DATE_EPOCH'])
+    outer, kernel = staged_commits(source.parent / 'manifest')
+    GATE.mkdir(mode=0o700, exist_ok=True)
     raw = SCRATCH / 'release-sign.raw'
     partition = SCRATCH / 'release-boot.ext4'
+    tool = ROOT / 'tools/release/release.py'
     command('python3', ROOT / 'image/reproducible.py', 'convert-raw', private(source), raw)
     try:
-        staged = SCRATCH / 'boot.staged.efi'
-        copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', staged)
-        copy_in(raw, sign_artifact('boot', 'boot', staged, keys), '/EFI/BOOT/BOOTX64.EFI')
-        staged = SCRATCH / 'vmlinuz.staged.efi'
-        guest = boot_kernel(raw, partition, staged)
-        signed = sign_artifact('vmlinuz', 'kernel', staged, keys)
-        command('debugfs', '-w', '-R', f'rm {guest}', partition)
-        command('debugfs', '-w', '-R', f'write {signed} {guest}', partition)
-        command('debugfs', '-w', '-R', f'set_inode_field {guest} mode 0100644', partition)
-        command('e2fsck', '-fn', partition, stdout=subprocess.DEVNULL)
+        copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', GATE / 'boot.unsigned.efi')
+        copy_in(raw, gate_sign('boot', 'boot', keys), '/EFI/BOOT/BOOTX64.EFI')
+        uki = GATE / 'kernel.unsigned.efi'
+        copy_out(raw, '/EFI/Linux/way.efi', uki)
+        guest = '/vmlinuz-' + kernel_release(uki)
+        transfer_boot(raw, partition)
+        staged = GATE / 'vmlinuz.unsigned.efi'
+        staged.unlink(missing_ok=True)
+        command('debugfs', '-R', f'dump {guest} {staged}', partition, stderr=subprocess.DEVNULL)
+        if not staged.is_file() or staged.stat().st_size < 1024:
+            raise ValueError('standalone kernel missing from boot partition')
+        signed = gate_sign('vmlinuz', 'kernel', keys)
+        replace_kernel(partition, guest, signed, epoch)
         transfer_boot(raw, partition, into_image=True)
-        staged = SCRATCH / 'kernel.staged.efi'
-        copy_out(raw, '/EFI/Linux/way.efi', staged)
-        unsigned, signed_uki, manifest = artifact_paths('kernel')
-        shutil.copyfile(staged, unsigned)
-        strip_signatures(unsigned)
-        replace_embedded_kernel(unsigned, signed)
-        command('python3', ROOT / 'tools/release/release.py', 'sbat-set',
-                unsigned, unsigned, '--generation', '1')
-        manifest.unlink(missing_ok=True)
-        Path(str(manifest) + '.sig').unlink(missing_ok=True)
-        command('python3', ROOT / 'tools/release/release.py', 'manifest-create',
-                keys, manifest, unsigned)
-        command('python3', ROOT / 'tools/release/release.py', 'sign-efi', keys,
-                'kernel', unsigned, signed_uki, '--manifest', manifest)
-        copy_in(raw, signed_uki, '/EFI/Linux/way.efi')
+
+        def prepare(unsigned):
+            replace_embedded_kernel(unsigned, signed)
+            command('python3', tool, 'sbat-set', unsigned, unsigned, '--generation', '1')
+
+        copy_in(raw, gate_sign('kernel', 'kernel', keys, prepare), '/EFI/Linux/way.efi')
+        # Fixed timestamps again, and no trace of the replaced files in free clusters.
+        command('python3', ROOT / 'image/reproducible.py', 'fat', raw, epoch, outer, kernel)
         command('qemu-img', 'convert', '-O', 'qcow2', raw, target)
         command('qemu-img', 'check', target)
     finally:
         raw.unlink(missing_ok=True)
         partition.unlink(missing_ok=True)
-
-
-def verify_artifact(name, role, signed, keys, project_cert):
-    unsigned, signed_by_gate, manifest = artifact_paths(name)
-    cert = keys / (role + '.crt')
-    if subprocess.run(['sbverify', '--cert', str(project_cert), str(signed)],
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-        raise ValueError('staging project signature ships on ' + name)
-    command('sbverify', '--cert', cert, signed, stdout=subprocess.DEVNULL)
-    if not filecmp.cmp(signed, signed_by_gate, shallow=False):
-        raise ValueError('shipped artifact differs from manifest-gated signature: ' + name)
-    copy = SCRATCH / (name + '.verify-unsigned.efi')
-    shutil.copyfile(signed, copy)
-    strip_signatures(copy)
-    check_manifest(keys, manifest, copy, unsigned.name)
-    copy.unlink()
-
-
-def verify_image(image, keys, project_cert):
-    raw = SCRATCH / 'release-verify.raw'
-    partition = SCRATCH / 'release-verify-boot.ext4'
-    command('python3', ROOT / 'image/reproducible.py', 'convert-raw', private(image), raw)
-    try:
-        for name, role, guest in (('boot', 'boot', '/EFI/BOOT/BOOTX64.EFI'),
-                                  ('kernel', 'kernel', '/EFI/Linux/way.efi')):
-            signed = SCRATCH / (name + '.verify-signed.efi')
-            copy_out(raw, guest, signed)
-            verify_artifact(name, role, signed, keys, project_cert)
-        signed = SCRATCH / 'vmlinuz.verify-signed.efi'
-        boot_kernel(raw, partition, signed)
-        verify_artifact('vmlinuz', 'kernel', signed, keys, project_cert)
-        embedded = SCRATCH / 'embedded-kernel.verify-signed.efi'
-        embedded.write_bytes(sections(SCRATCH / 'kernel.verify-signed.efi')['.linux'])
-        if embedded.read_bytes() != signed.read_bytes():
-            raise ValueError('UKI embeds a different standalone kernel')
-        command('sbverify', '--cert', keys / 'kernel.crt', embedded,
-                stdout=subprocess.DEVNULL)
-        if subprocess.run(['sbverify', '--cert', str(project_cert), str(embedded)],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            raise ValueError('UKI embeds staging project signature')
-    finally:
-        raw.unlink(missing_ok=True)
-        partition.unlink(missing_ok=True)
-    print('release image signatures: PASS (shim, UKI and standalone kernel manifest-gated)')
+    print('release image signed through the manifest gate:', target.name)
 
 
 def main():
-    if len(sys.argv) == 4:
-        source, keys, target = map(Path, sys.argv[1:])
+    if len(sys.argv) != 4:
+        raise SystemExit('usage: resign-image.py STAGING_IMAGE KEYS OUTPUT')
+    source, keys, target = map(Path, sys.argv[1:])
+    try:
         sign_image(source, keys, target)
-    elif len(sys.argv) == 5 and sys.argv[1] == 'verify':
-        image, keys, project_cert = map(Path, sys.argv[2:])
-        verify_image(image, keys, project_cert)
-    else:
-        raise SystemExit('usage: resign-image.py [verify] IMAGE KEYS OUTPUT_OR_STAGING_CERT')
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f'resign-image: {error}')
 
 
 if __name__ == '__main__':

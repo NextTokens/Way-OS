@@ -178,6 +178,12 @@ The judge also checks refusal to overwrite a nonblank disk, all five Way
 devices, a clean systemd boot, labelled CLI and Ask Bar answers, the real
 presenter result, one changed systemd invocation, two harmless repeat polls,
 all four consent transition kinds, complete audit history and no dropped events.
+Holding Super+/ for two seconds must keep the Ask Bar open; the walk first
+reads the session's keyboard settings and requires repeat to be on with at
+least ten repeats in the hold, so the hold would toggle the bar without the
+binding's ignore-autorepeat flag. A short noun's refusal passes only once the
+presenter journal records it. `way-audit-check` exit status 3 (collector lag,
+see [way-auditlog.md](way-auditlog.md)) fails the walk under that name.
 
 A second boot of the same installed disk must skip setup, retain choices,
 answer again and verify two linked audit boots. A separately installed disk

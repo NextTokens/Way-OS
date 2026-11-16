@@ -1,0 +1,451 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Attacks on the per-user agent audit pool and the account table
+ * (security/way/audit_limit.c, waves 9 and 10).
+ *
+ * One unprivileged uid mints hundreds of agents whose refused events keep a
+ * pending count in the account table. Questions judged, from outside:
+ *
+ *  1. how many records per second one uid can put on the chain through the
+ *     uncharged GAP statements (the follow-ups price this at ~256/s with
+ *     hundreds of live agents; way-audit.md still says pushing the ring out
+ *     takes many uids);
+ *  2. whether the account table stays full, and what a second, innocent user
+ *     then pays (the shared account);
+ *  3. that the chain itself still verifies while this happens.
+ *
+ * The SHA-256 here is a compact implementation written for this battery; it
+ * is only used to re-check the chain the same way the audit unit's verifier
+ * does.
+ */
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <linux/bpf.h>
+
+#include "rt2_common.h"
+
+#define ATTACK_UID 1700
+#define ATTACK_GID 1700
+#define VICTIM_UID 1701
+#define VICTIM_GID 1701
+/* Leave headroom below the table (256 accounts): the minter's own account,
+ * the pool and a few spare windows. */
+#define AGENTS 248
+/* How long the agents hammer after the herd was minted. */
+#define FLOOD_MS 20000
+
+/* ---------- SHA-256 (compact, for the chain re-check) ---------- */
+
+struct rt2_sha {
+	uint32_t h[8];
+	uint64_t bits;
+	uint8_t block[64];
+	unsigned used;
+};
+
+static const uint32_t rt2_k[64] = {
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+	0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+	0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+	0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+	0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+	0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+	0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+	0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+	0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+};
+
+#define ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void rt2_sha_compress(struct rt2_sha *s, const uint8_t *p)
+{
+	uint32_t w[64], a, b, c, d, e, f, g, h;
+	unsigned i;
+
+	for (i = 0; i < 16; i++)
+		w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
+		       ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+	for (; i < 64; i++) {
+		uint32_t s0 = ROTR(w[i - 15], 7) ^ ROTR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+		uint32_t s1 = ROTR(w[i - 2], 17) ^ ROTR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+
+		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+	}
+	a = s->h[0]; b = s->h[1]; c = s->h[2]; d = s->h[3];
+	e = s->h[4]; f = s->h[5]; g = s->h[6]; h = s->h[7];
+	for (i = 0; i < 64; i++) {
+		uint32_t S1 = ROTR(e, 6) ^ ROTR(e, 11) ^ ROTR(e, 25);
+		uint32_t ch = (e & f) ^ (~e & g);
+		uint32_t t1 = h + S1 + ch + rt2_k[i] + w[i];
+		uint32_t S0 = ROTR(a, 2) ^ ROTR(a, 13) ^ ROTR(a, 22);
+		uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+		uint32_t t2 = S0 + mj;
+
+		h = g; g = f; f = e; e = d + t1;
+		d = c; c = b; b = a; a = t1 + t2;
+	}
+	s->h[0] += a; s->h[1] += b; s->h[2] += c; s->h[3] += d;
+	s->h[4] += e; s->h[5] += f; s->h[6] += g; s->h[7] += h;
+}
+
+static void rt2_sha_init(struct rt2_sha *s)
+{
+	static const uint32_t init[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372,
+					  0xa54ff53a, 0x510e527f, 0x9b05688c,
+					  0x1f83d9ab, 0x5be0cd19 };
+
+	memcpy(s->h, init, sizeof init);
+	s->bits = 0;
+	s->used = 0;
+}
+
+static void rt2_sha_update(struct rt2_sha *s, const uint8_t *p, size_t n)
+{
+	uint64_t bits = s->bits + (uint64_t)n * 8;
+
+	while (n) {
+		unsigned take = 64 - s->used;
+
+		if (take > n)
+			take = n;
+		memcpy(s->block + s->used, p, take);
+		s->used += take;
+		p += take;
+		n -= take;
+		if (s->used == 64) {
+			rt2_sha_compress(s, s->block);
+			s->used = 0;
+		}
+	}
+	s->bits = bits;
+}
+
+static void rt2_sha_final(struct rt2_sha *s, uint8_t out[32])
+{
+	uint64_t bits = s->bits;
+	uint8_t pad = 0x80;
+
+	rt2_sha_update(s, &pad, 1);
+	pad = 0;
+	while (s->used != 56)
+		rt2_sha_update(s, &pad, 1);
+	s->bits = bits;
+	for (int i = 0; i < 8; i++) {
+		uint8_t b = (uint8_t)(bits >> (56 - 8 * i));
+
+		rt2_sha_update(s, &b, 1);
+	}
+	for (int i = 0; i < 8; i++) {
+		out[i * 4] = (uint8_t)(s->h[i] >> 24);
+		out[i * 4 + 1] = (uint8_t)(s->h[i] >> 16);
+		out[i * 4 + 2] = (uint8_t)(s->h[i] >> 8);
+		out[i * 4 + 3] = (uint8_t)s->h[i];
+	}
+	s->bits = bits;
+}
+
+static void rt2_sha2(const uint8_t *d1, size_t n1, const uint8_t *d2,
+		     size_t n2, uint8_t out[32])
+{
+	struct rt2_sha s;
+
+	rt2_sha_init(&s);
+	rt2_sha_update(&s, d1, n1);
+	rt2_sha_update(&s, d2, n2);
+	rt2_sha_final(&s, out);
+}
+
+/* ---------- the agents ---------- */
+
+static uint64_t *shared_deadline;
+
+/* One minted agent of the attacking uid: everything it has is refused by the
+ * module, and each refusal is an audit event. */
+static int agent_main(void)
+{
+	union bpf_attr attr;
+	uint64_t end;
+
+	memset(&attr, 0, sizeof(attr));
+	attr.map_type = BPF_MAP_TYPE_HASH;
+	attr.key_size = 4;
+	attr.value_size = 4;
+	attr.max_entries = 1;
+	end = *shared_deadline;
+	while (rt2_ms() < end) {
+		syscall(__NR_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+		rt2_sleep_ms(30);
+	}
+	return 0;
+}
+
+/* The minting controller: one uid forking AGENTS agents; every mint is
+ * charged to its one unminted account. */
+static int controller_main(void)
+{
+	int forked = 0;
+
+	for (int i = 0; i < AGENTS; i++) {
+		pid_t pid = fork();
+
+		if (pid < 0)
+			break;
+		forked++;
+		if (!pid) {
+			alarm(300);
+			if (rt2_mint_wait(WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT,
+					  240000)) {
+				if (errno == EAGAIN)
+					_exit(0); /* the minter's budget ran out */
+				_exit(110);
+			}
+			_exit(agent_main());
+		}
+	}
+	rt2_ok("controller forked %d agents", forked);
+	while (wait(NULL) > 0 || errno == EINTR)
+		;
+	return 0;
+}
+
+/* The innocent user: one consent ISSUE (a record must be admitted for the
+ * ticket to exist). The counts live in shared memory. */
+static int victim_issue_main(void *arg)
+{
+	struct {
+		int attempts, eagain, ok;
+	} *r = arg;
+	int fd = open(RT2_CONSENT_DEV, O_RDWR);
+	uint32_t ticket = 0;
+
+	if (fd < 0)
+		rt2_die(__FILE_NAME__, __LINE__, "victim open consent");
+	for (int i = 0; i < r->attempts; i++) {
+		struct way_consent_issue issue;
+
+		memset(&issue, 0, sizeof(issue));
+		memcpy(issue.request.verb, "rt2.poolprobe", 13);
+		issue.request.risk = 1;
+		issue.request.nargs = 1;
+		issue.request.args[0].len = 4;
+		memcpy(issue.request.args[0].text, "none", 4);
+		issue.ttl_ms = 5000;
+		errno = 0;
+		if (ioctl(fd, WAY_CONSENT_IOC_ISSUE, &issue) == 0) {
+			ticket = issue.ticket;
+			r->ok++;
+			break;
+		}
+		if (errno == EAGAIN)
+			r->eagain++;
+		else
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"victim issue: %s", strerror(errno));
+		rt2_sleep_ms(250);
+	}
+	if (ticket) {
+		struct way_consent_ref ref;
+
+		memset(&ref, 0, sizeof(ref));
+		ref.ticket = ticket;
+		if (ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref) < 0 &&
+		    errno != EALREADY && errno != ENOENT)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"victim withdraw: %s", strerror(errno));
+	}
+	close(fd);
+	return 0;
+}
+
+struct issue_probe { int attempts, eagain, ok; };
+
+/* Re-check the visible chain while it churns: every pair of consecutive
+ * records we managed to read must chain, and the first one must chain from
+ * the predecessor the kernel reported for it. */
+static void chain_recheck(int wayfd)
+{
+	struct way_audit_status st;
+	struct way_audit_entry *entries;
+	int n, room;
+	uint64_t first;
+	int bad = 0;
+
+	if (rt2_audit_status(wayfd, &st))
+		rt2_die(__FILE_NAME__, __LINE__, "status for recheck");
+	room = 4200;
+	entries = malloc(sizeof(*entries) * (size_t)room);
+	if (!entries)
+		rt2_die(__FILE_NAME__, __LINE__, "malloc recheck");
+	n = rt2_audit_read(wayfd, 0, st.head_seq, entries, room);
+	if (n <= 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "chain recheck read %d", n);
+		free(entries);
+		return;
+	}
+	first = le64toh(entries[0].rec.seq);
+	for (int i = 1; i < n; i++) {
+		uint8_t want[32];
+		struct way_audit_record *rec = &entries[i].rec;
+
+		if (le64toh(rec->seq) != first + (uint64_t)i) {
+			bad = 1;
+			break;
+		}
+		rt2_sha2(entries[i - 1].hash, 32, (const uint8_t *)rec,
+			 sizeof(*rec), want);
+		if (memcmp(want, entries[i].hash, 32)) {
+			bad = 1;
+			break;
+		}
+	}
+	if (!bad && first == st.oldest_seq) {
+		/* The whole ring as one piece: check the first record too. */
+		uint8_t want[32];
+
+		rt2_sha2(st.oldest_prev_hash, 32, (const uint8_t *)&entries[0].rec,
+			 sizeof(entries[0].rec), want);
+		if (memcmp(want, entries[0].hash, 32))
+			bad = 1;
+	}
+	if (bad)
+		rt2_bad(__FILE_NAME__, __LINE__, "chain recheck failed at %d records",
+			n);
+	else
+		rt2_ok("chain recheck held over %d visible records (first seq %llu)",
+		       n, (unsigned long long)first);
+	free(entries);
+}
+
+/* ---------- the group ---------- */
+
+int rt2_pool_group(void)
+{
+	int wayfd = rt2_way_fd();
+	struct way_audit_status mid, after;
+	struct issue_probe *probe;
+	pid_t controller;
+
+	if (wayfd < 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "open %s: %s", RT2_WAY_DEV,
+			strerror(errno));
+		return 1;
+	}
+	if (getuid() != 0 || rt2_audit_status(wayfd, &mid)) {
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the pool group must run as root with audit read");
+		close(wayfd);
+		return 1;
+	}
+	probe = mmap(NULL, sizeof(*probe), PROT_READ | PROT_WRITE,
+		     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	shared_deadline = mmap(NULL, sizeof(*shared_deadline), PROT_READ | PROT_WRITE,
+			       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (probe == MAP_FAILED || shared_deadline == MAP_FAILED)
+		rt2_die(__FILE_NAME__, __LINE__, "mmap");
+
+	/* Control: the innocent user's first issue goes through at once. */
+	probe->attempts = 8;
+	probe->eagain = 0;
+	probe->ok = 0;
+	if (rt2_run_as(VICTIM_UID, VICTIM_GID, victim_issue_main, probe)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "control victim run");
+		close(wayfd);
+		return 1;
+	}
+	rt2_ok("control issue ok=%d eagain=%d", probe->ok, probe->eagain);
+
+	/* The flood. Mints are charged to the attacker's one account: 100 at
+	 * once, then 10 a second, so the herd takes a few seconds to gather. */
+	*shared_deadline = UINT64_MAX;
+	controller = fork();
+	if (!controller) {
+		alarm(300);
+		if (setgroups(0, NULL) || setresgid(ATTACK_GID, ATTACK_GID, ATTACK_GID) ||
+		    setresuid(ATTACK_UID, ATTACK_UID, ATTACK_UID))
+			_exit(108);
+		_exit(controller_main());
+	}
+	rt2_ok("waiting for the herd (%d agents)", AGENTS);
+	rt2_sleep_ms(32000);
+	*shared_deadline = rt2_ms() + FLOOD_MS;
+	rt2_sleep_ms(2500);
+	if (rt2_audit_status(wayfd, &mid))
+		rt2_die(__FILE_NAME__, __LINE__, "status mid");
+	rt2_sleep_ms(8000);
+	if (rt2_audit_status(wayfd, &after))
+		rt2_die(__FILE_NAME__, __LINE__, "status after");
+
+	/* The innocent user during the flood. */
+	probe->attempts = 30;
+	probe->eagain = 0;
+	probe->ok = 0;
+	if (rt2_run_as(VICTIM_UID, VICTIM_GID, victim_issue_main, probe))
+		rt2_bad(__FILE_NAME__, __LINE__, "flood victim run");
+
+	/* What the window put on the chain. */
+	{
+		struct way_audit_entry *entries;
+		int room = (int)(after.head_seq - mid.head_seq);
+		int n = 0, gaps = 0, refused = 0, mints = 0;
+
+		if (room > 0) {
+			entries = malloc(sizeof(*entries) * (size_t)room);
+			if (!entries)
+				rt2_die(__FILE_NAME__, __LINE__, "malloc window");
+			n = rt2_audit_read(wayfd, mid.head_seq + 1,
+					   after.head_seq, entries, room);
+			for (int i = 0; i < n; i++) {
+				uint32_t kind = le32toh(entries[i].rec.kind);
+
+				if (kind == WAY_AUDIT_GAP)
+					gaps++;
+				else if (kind == WAY_AUDIT_REFUSE_BPF)
+					refused++;
+				else if (kind == WAY_AUDIT_MINT)
+					mints++;
+			}
+			free(entries);
+		}
+		rt2_ok("window records=%d gap=%d bpf=%d mint=%d rate=%.1f/s", n,
+		       gaps, refused, mints, n / 8.0);
+		if (gaps > 80)
+			rt2_open("RT2-AU-1",
+				 "one unprivileged uid put %d GAP records on the chain in an 8 s window (%.1f/s) through uncharged gap statements of live agents; way-audit.md still prices pushing the 4096-record ring out as needing many uids",
+				 gaps, gaps / 8.0);
+	}
+
+	/* What did the flood cost the innocent user? */
+	rt2_ok("flood issue ok=%d eagain=%d", probe->ok, probe->eagain);
+	if (probe->eagain >= 8)
+		rt2_open("RT2-AU-2",
+			 "an innocent user's consent issue was refused EAGAIN %d of %d times while one other uid's live agents filled the audit account table",
+			 probe->eagain, probe->attempts);
+
+	/* The chain still verifies after the flood. */
+	chain_recheck(wayfd);
+
+	/* Quiet down, then the innocent user recovers. */
+	waitpid(controller, NULL, 0);
+	rt2_sleep_ms(11000);
+	probe->attempts = 6;
+	probe->eagain = 0;
+	probe->ok = 0;
+	if (rt2_run_as(VICTIM_UID, VICTIM_GID, victim_issue_main, probe))
+		rt2_bad(__FILE_NAME__, __LINE__, "recovery victim run");
+	else
+		rt2_ok("recovery issue ok=%d eagain=%d", probe->ok, probe->eagain);
+
+	close(wayfd);
+	return 0;
+}

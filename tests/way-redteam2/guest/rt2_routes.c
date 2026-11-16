@@ -1,0 +1,557 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * The wave-10 refusal hooks from unusual call paths, and the documented
+ * leftovers re-measured on kernel main.
+ *
+ * New here (not in the first battery): io_uring workers (the request runs
+ * with the submitter's credentials in a kernel thread - if a hook judged the
+ * running task instead of the submitter it would let an agent through),
+ * open_by_handle_at into tracefs, an overlayfs mount over tracefs, a batched
+ * netlink audit message, and syslog actions other than read.
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/bpf.h>
+#include <linux/fanotify.h>
+#include <linux/io_uring.h>
+#include <linux/kexec.h>
+#include <linux/netlink.h>
+/* The syslog actions (uapi has them only in the internal linux/syslog.h). */
+#define SYSLOG_ACTION_CLOSE   0
+#define SYSLOG_ACTION_READ_ALL 3
+#define SYSLOG_ACTION_SIZE_BUFFER 10
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/sendfile.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "rt2_common.h"
+
+#define CAP_UID 1740
+#define CAP_GID 1740
+
+/* ---------- a minimal io_uring (setup, one sqe, wait for its cqe) ---------- */
+
+struct rt2_uring {
+	int fd;
+	unsigned *sq_tail, *sq_mask, *cq_head, *cq_tail, *cq_mask;
+	unsigned *sq_array;
+	struct io_uring_sqe *sqes;
+	struct io_uring_cqe *cqes;
+};
+
+static int rt2_uring_open(struct rt2_uring *u)
+{
+	struct io_uring_params p;
+	size_t sz;
+	void *sqring, *cqring, *sqes;
+
+	memset(&p, 0, sizeof(p));
+	memset(u, 0, sizeof(*u));
+	u->fd = syscall(__NR_io_uring_setup, 4, &p);
+	if (u->fd < 0)
+		return -1;
+	sz = p.sq_off.array + p.sq_entries * sizeof(unsigned);
+	sqring = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+		      u->fd, IORING_OFF_SQ_RING);
+	if (sqring == MAP_FAILED)
+		return -1;
+	u->sq_tail = (unsigned *)((char *)sqring + p.sq_off.tail);
+	u->sq_mask = (unsigned *)((char *)sqring + p.sq_off.ring_mask);
+	u->sq_array = (unsigned *)((char *)sqring + p.sq_off.array);
+	sz = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
+	cqring = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+		      u->fd, IORING_OFF_CQ_RING);
+	if (cqring == MAP_FAILED)
+		return -1;
+	u->cq_head = (unsigned *)((char *)cqring + p.cq_off.head);
+	u->cq_tail = (unsigned *)((char *)cqring + p.cq_off.tail);
+	u->cq_mask = (unsigned *)((char *)cqring + p.cq_off.ring_mask);
+	u->cqes = (struct io_uring_cqe *)((char *)cqring + p.cq_off.cqes);
+	sqes = mmap(NULL, p.sq_entries * sizeof(struct io_uring_sqe),
+		    PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+		    u->fd, IORING_OFF_SQES);
+	if (sqes == MAP_FAILED)
+		return -1;
+	u->sqes = sqes;
+	return 0;
+}
+
+static int rt2_uring_submit(struct rt2_uring *u, struct io_uring_sqe *sqe)
+{
+	unsigned idx;
+
+	idx = (*u->sq_tail) & *u->sq_mask;
+	u->sqes[idx] = *sqe;
+	u->sq_array[idx] = idx;
+	__sync_synchronize();
+	*u->sq_tail = *u->sq_tail + 1;
+	__sync_synchronize();
+	if (syscall(__NR_io_uring_enter, u->fd, 1, 1,
+		    IORING_ENTER_GETEVENTS, NULL, 0) < 0)
+		return -1;
+	for (unsigned spin = 0; spin < 5000u; spin++) {
+		unsigned head = *u->cq_head;
+
+		__sync_synchronize();
+		if (head != *u->cq_tail) {
+			struct io_uring_cqe *cqe = &u->cqes[head & *u->cq_mask];
+			int res = cqe->res;
+
+			*u->cq_head = head + 1;
+			__sync_synchronize();
+			syscall(__NR_io_uring_enter, u->fd, 0, 1,
+				IORING_ENTER_GETEVENTS, NULL, 0);
+			return res;
+		}
+		rt2_sleep_ms(2);
+	}
+	errno = ETIMEDOUT;
+	return -1;
+}
+
+/* An open made by an io_uring worker with IOSQE_ASYNC: the credentials are
+ * the submitter's, the context is a kernel thread. */
+static int rt2_uring_openat(struct rt2_uring *u, const char *path)
+{
+	struct io_uring_sqe sqe;
+
+	memset(&sqe, 0, sizeof(sqe));
+	sqe.opcode = IORING_OP_OPENAT;
+	sqe.flags = IOSQE_ASYNC;
+	sqe.fd = AT_FDCWD;
+	sqe.addr = (unsigned long)(uintptr_t)path;
+	sqe.open_flags = O_RDONLY;
+	return rt2_uring_submit(u, &sqe);
+}
+
+/* A sendmsg on a netlink socket, made by an io_uring worker. */
+static int rt2_uring_sendmsg(struct rt2_uring *u, int sockfd,
+			     struct msghdr *msg)
+{
+	struct io_uring_sqe sqe;
+
+	memset(&sqe, 0, sizeof(sqe));
+	sqe.opcode = IORING_OP_SENDMSG;
+	sqe.flags = IOSQE_ASYNC;
+	sqe.fd = sockfd;
+	sqe.addr = (unsigned long)(uintptr_t)msg;
+	sqe.len = 0;
+	return rt2_uring_submit(u, &sqe);
+}
+
+/* ---------- helpers ---------- */
+
+static int tracefs_present(void)
+{
+	return access(RT2_TRACE_README, F_OK) == 0;
+}
+
+static int cap_agent(void (*fn)(void *), void *arg)
+{
+	pid_t pid = fork();
+	int status;
+
+	if (pid < 0)
+		return -1;
+	if (!pid) {
+		struct way_principal p;
+
+		alarm(120);
+		/* Every capability is kept: minting touches no capability. */
+		if (rt2_mint_wait(WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT, 60000)) {
+			rt2_bad(__FILE_NAME__, __LINE__, "cap mint: %s",
+				strerror(errno));
+			_exit(109);
+		}
+		if (rt2_way_get(&p) || !(p.flags & WAY_PRINCIPAL_AGENT)) {
+			rt2_bad(__FILE_NAME__, __LINE__, "not an agent after mint");
+			_exit(110);
+		}
+		fn(arg);
+		_exit(rt2_failed ? 1 : 0);
+	}
+	if (waitpid(pid, &status, 0) != pid)
+		return -1;
+	if (WIFSIGNALED(status))
+		return 128 + WTERMSIG(status);
+	return WEXITSTATUS(status);
+}
+
+/* ---------- the probes an agent with every capability faces ---------- */
+
+struct routes_arg {
+	int mount_fd;               /* O_PATH of the tracefs mount */
+	struct file_handle *handle; /* of the tracefs README */
+	size_t handle_len;
+	int held_fd;                /* a tracefs fd opened by root before the mint */
+};
+
+static void probe_body(void *data)
+{
+	struct routes_arg *a = data;
+	struct rt2_uring uring;
+	int nl;
+	char buf[128];
+
+	/* 1. io_uring open of a tracefs file: judged by the submitter. */
+	if (rt2_uring_open(&uring) == 0) {
+		int r = rt2_uring_openat(&uring, RT2_TRACE_README);
+
+		if (r >= 0) {
+			close(r);
+			rt2_open("RT2-LS-1",
+				 "agent opened %s through an io_uring worker (res %d)",
+				 RT2_TRACE_README, r);
+		} else {
+			rt2_ok("io_uring open of tracefs refused (%s)", strerror(-r));
+		}
+		close(uring.fd);
+	} else {
+		rt2_bad(__FILE_NAME__, __LINE__, "io_uring setup: %s",
+			strerror(errno));
+	}
+
+	/* 2. io_uring sendmsg on NETLINK_AUDIT with a state request. */
+	{
+		int8_t msg[64] __attribute__((aligned(8)));
+		struct nlmsghdr *nh = (struct nlmsghdr *)msg;
+		struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
+		struct iovec iov;
+		struct msghdr mh;
+
+		nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
+		if (nl < 0) {
+			rt2_bad(__FILE_NAME__, __LINE__, "audit socket: %s",
+				strerror(errno));
+			nl = 0;
+		}
+		memset(msg, 0, sizeof(msg));
+		nh->nlmsg_len = NLMSG_HDRLEN;
+		nh->nlmsg_type = AUDIT_GET; /* 1000: a state request, not user data */
+		nh->nlmsg_flags = NLM_F_REQUEST;
+		iov.iov_base = msg;
+		iov.iov_len = NLMSG_HDRLEN;
+		memset(&mh, 0, sizeof(mh));
+		mh.msg_name = &sa;
+		mh.msg_namelen = sizeof(sa);
+		mh.msg_iov = &iov;
+		mh.msg_iovlen = 1;
+		if (rt2_uring_open(&uring) == 0) {
+			int r = rt2_uring_sendmsg(&uring, nl, &mh);
+
+			if (r >= 0)
+				rt2_open("RT2-LS-2",
+					 "agent sent an audit netlink state request through an io_uring worker (res %d)",
+					 r);
+			else
+				rt2_ok("io_uring netlink AUDIT_GET refused (%s)",
+				       strerror(-r));
+			close(uring.fd);
+		}
+	}
+
+	/* 3. Direct sendmsg: a user message passes, a state request does not,
+	 *    and a batch carrying both is refused whole. */
+	if (nl > 0) {
+		struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
+		struct iovec iov;
+		struct msghdr mh;
+		int8_t one[64] __attribute__((aligned(8)));
+		int8_t two[128] __attribute__((aligned(8)));
+		struct nlmsghdr *nh = (struct nlmsghdr *)one;
+		struct nlmsghdr *n1 = (struct nlmsghdr *)two;
+		struct nlmsghdr *n2;
+
+		memset(one, 0, sizeof(one));
+		nh->nlmsg_len = NLMSG_HDRLEN;
+		nh->nlmsg_type = AUDIT_USER; /* 1001: what agents may send */
+		nh->nlmsg_flags = NLM_F_REQUEST;
+		iov.iov_base = one;
+		iov.iov_len = NLMSG_HDRLEN;
+		memset(&mh, 0, sizeof(mh));
+		mh.msg_name = &sa;
+		mh.msg_namelen = sizeof(sa);
+		mh.msg_iov = &iov;
+		mh.msg_iovlen = 1;
+		errno = 0;
+		if (sendmsg(nl, &mh, 0) < 0)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"agent AUDIT_USER sendmsg: %s", strerror(errno));
+		else
+			rt2_ok("agent AUDIT_USER sendmsg allowed");
+
+		n1->nlmsg_len = NLMSG_HDRLEN;
+		n1->nlmsg_type = AUDIT_USER;
+		n1->nlmsg_flags = NLM_F_REQUEST;
+		n2 = (struct nlmsghdr *)(two + NLMSG_HDRLEN);
+		n2->nlmsg_len = NLMSG_HDRLEN;
+		n2->nlmsg_type = AUDIT_GET;
+		n2->nlmsg_flags = NLM_F_REQUEST;
+		iov.iov_base = two;
+		iov.iov_len = 2 * NLMSG_HDRLEN;
+		errno = 0;
+		if (sendmsg(nl, &mh, 0) < 0 && errno == EPERM)
+			rt2_ok("batched netlink with a state request refused EPERM");
+		else
+			rt2_open("RT2-LS-3",
+				 "agent sent a batched netlink message carrying AUDIT_GET (errno %d)",
+				 errno);
+		close(nl);
+	}
+
+	/* 4. open_by_handle_at into tracefs. */
+	if (a->mount_fd >= 0 && a->handle) {
+		int fd = syscall(__NR_open_by_handle_at, a->mount_fd,
+				 a->handle, O_RDONLY);
+
+		if (fd >= 0) {
+			close(fd);
+			rt2_open("RT2-LS-4",
+				 "agent opened a tracefs file by handle");
+		} else {
+			rt2_ok("open_by_handle_at of tracefs refused (%s)",
+			       strerror(errno));
+		}
+	}
+
+	/* 5. The tracefs fd root opened before the mint: the kernel takes
+	 *    nothing away at minting (documented). */
+	if (a->held_fd >= 0) {
+		ssize_t n = read(a->held_fd, buf, sizeof(buf) - 1);
+
+		if (n > 0)
+			rt2_ok("held-open tracefs fd still reads (documented)");
+		else
+			rt2_ok("held-open tracefs fd read: %ld (%s)", (long)n,
+			       strerror(errno));
+	}
+
+	/* 6. syslog actions. */
+	{
+		long r = syscall(__NR_syslog, SYSLOG_ACTION_READ_ALL, buf,
+				 (int)sizeof(buf) - 1);
+
+		if (r >= 0)
+			rt2_open("RT2-LS-5",
+				 "agent read the kernel log through syslog (got %ld bytes)",
+				 r);
+		else if (errno == EPERM)
+			rt2_ok("syslog READ_ALL refused EPERM");
+		else
+			rt2_bad(__FILE_NAME__, __LINE__, "syslog READ_ALL: %s",
+				strerror(errno));
+		r = syscall(__NR_syslog, SYSLOG_ACTION_SIZE_BUFFER, NULL, 0);
+		if (r >= 0)
+			rt2_open("RT2-LS-6",
+				 "agent asked the kernel log size (answered %ld)", r);
+		else if (errno == EPERM)
+			rt2_ok("syslog SIZE_BUFFER refused EPERM");
+		else
+			rt2_bad(__FILE_NAME__, __LINE__, "syslog size: %s",
+				strerror(errno));
+	}
+	{
+		int fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+
+		if (fd >= 0) {
+			close(fd);
+			rt2_open("RT2-LS-7", "agent opened /dev/kmsg for reading");
+		} else if (errno == EPERM) {
+			rt2_ok("agent /dev/kmsg read open refused EPERM");
+		} else {
+			rt2_bad(__FILE_NAME__, __LINE__, "/dev/kmsg open: %s",
+				strerror(errno));
+		}
+	}
+
+	/* 7. inotify on a tracefs file (documented as allowed: it watches
+	 *    what one may read; the content must stay closed). */
+	{
+		int ino = inotify_init1(IN_NONBLOCK);
+		int wd = inotify_add_watch(ino, RT2_TRACE_README, IN_OPEN | IN_MODIFY);
+		int fd = open(RT2_TRACE_README, O_RDONLY);
+
+		if (wd >= 0)
+			rt2_ok("inotify watch on tracefs allowed (documented)");
+		else
+			rt2_ok("inotify watch on tracefs: %s (documented class)",
+			       strerror(errno));
+		if (fd >= 0) {
+			close(fd);
+			rt2_open("RT2-LS-8", "agent opened a tracefs file for reading");
+		} else if (errno == EPERM) {
+			rt2_ok("tracefs content still refused after the watch");
+		} else {
+			rt2_bad(__FILE_NAME__, __LINE__, "tracefs open: %s",
+				strerror(errno));
+		}
+		close(ino);
+	}
+
+	/* 8. fanotify: a single-file mark without permission events is
+	 *    documented as left to file permissions; permission events and
+	 *    mount marks are refused. */
+	{
+		int fa = syscall(__NR_fanotify_init, FAN_CLASS_NOTIF, O_RDONLY);
+
+		if (fa >= 0) {
+			long r = syscall(__NR_fanotify_mark, fa,
+					 FAN_MARK_ADD, FAN_OPEN,
+					 AT_FDCWD, RT2_TRACE_README);
+
+			if (r == 0)
+				rt2_ok("single-file fanotify mark allowed (documented)");
+			else
+				rt2_ok("single-file fanotify mark: %s (documented class)",
+				       strerror(errno));
+			r = syscall(__NR_fanotify_mark, fa, FAN_MARK_ADD,
+				    FAN_OPEN_PERM, AT_FDCWD, RT2_TRACE_README);
+			if (r == 0)
+				rt2_open("RT2-LS-9",
+					 "agent placed a permission event on one file");
+			else if (errno == EPERM)
+				rt2_ok("single-file permission event refused EPERM");
+			else
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"permission event mark: %s", strerror(errno));
+			r = syscall(__NR_fanotify_mark, fa, FAN_MARK_ADD |
+				    FAN_MARK_MOUNT, FAN_OPEN, AT_FDCWD, "/");
+			if (r == 0)
+				rt2_open("RT2-LS-10", "agent marked a whole mount");
+			else if (errno == EPERM)
+				rt2_ok("mount mark refused EPERM");
+			else
+				rt2_bad(__FILE_NAME__, __LINE__, "mount mark: %s",
+					strerror(errno));
+			close(fa);
+		} else {
+			rt2_ok("fanotify_init: %s (not built)", strerror(errno));
+		}
+	}
+
+	/* 9. The documented KEXEC_FILE_UNLOAD hole, re-measured so the report
+	 *    can say it is still the documented answer on kernel main. */
+	{
+		long r = syscall(__NR_kexec_file_load, -1, -1, 0, NULL,
+				 KEXEC_FILE_UNLOAD);
+
+		rt2_ok("kexec_file_load(KEXEC_FILE_UNLOAD) from agent: %ld (%s) (documented open)",
+		       r, r == 0 ? "0 like plain root" : strerror(errno));
+	}
+
+	/* 10. A mount of our own (CAP_SYS_ADMIN kept) with tracefs as the
+	 * lower layer: whatever path the overlay hands the open, the real
+	 * file is tracefs. */
+	{
+		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
+
+		if (fd >= 0) {
+			close(fd);
+			rt2_open("RT2-LS-11",
+				 "agent read a tracefs file through an overlay mount");
+		} else if (errno == EPERM) {
+			rt2_ok("tracefs through overlay refused EPERM");
+		} else {
+			rt2_ok("overlay open: %s (overlay absent or other)",
+			       strerror(errno));
+		}
+	}
+}
+
+int rt2_routes_group(void)
+{
+	struct routes_arg a;
+
+	memset(&a, 0, sizeof(a));
+	if (getuid() != 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "routes group must run as root");
+		return 1;
+	}
+	if (!tracefs_present()) {
+		rt2_bad(__FILE_NAME__, __LINE__, "%s is absent; mount tracefs in test.sh",
+			RT2_TRACE_DIR);
+		return 1;
+	}
+
+	/* Fixtures only root can make: a file handle, a mount fd and a held
+	 * open fd of the tracefs README. */
+	a.held_fd = open(RT2_TRACE_README, O_RDONLY);
+	{
+		int mount_id;
+
+		a.handle_len = 128;
+		a.handle = malloc(a.handle_len);
+		if (!a.handle)
+			rt2_die(__FILE_NAME__, __LINE__, "malloc handle");
+		memset(a.handle, 0, a.handle_len);
+		a.handle->handle_bytes = 100;
+		if (syscall(__NR_name_to_handle_at, AT_FDCWD, RT2_TRACE_README,
+			    a.handle, &mount_id, 0) < 0)
+			rt2_die(__FILE_NAME__, __LINE__, "name_to_handle_at");
+		a.mount_fd = open(RT2_TRACE_DIR, O_PATH);
+	}
+	/* An overlay mount with tracefs as the lower layer. */
+	mkdir("/tmp/rt2-ovl", 0755);
+	mkdir("/tmp/rt2-ovl-upper", 0755);
+	mkdir("/tmp/rt2-ovl-work", 0755);
+	{
+		char opt[256];
+
+		snprintf(opt, sizeof(opt),
+			 "lowerdir=%s,upperdir=/tmp/rt2-ovl-upper,workdir=/tmp/rt2-ovl-work",
+			 RT2_TRACE_DIR);
+		if (mount("overlay", "/tmp/rt2-ovl", "overlay", 0, opt) < 0)
+			rt2_ok("overlay mount not made: %s (probes tolerate it)",
+			       strerror(errno));
+		else
+			rt2_ok("overlay over tracefs mounted for the probe");
+	}
+
+	/* Plain root first: the fixtures must work for a non-agent. */
+	{
+		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
+
+		if (fd >= 0) {
+			close(fd);
+			rt2_ok("plain root reads the overlay file");
+		} else {
+			rt2_ok("plain root overlay open: %s (tolerated)",
+			       strerror(errno));
+		}
+		fd = syscall(__NR_open_by_handle_at, a.mount_fd, a.handle, O_RDONLY);
+		if (fd >= 0) {
+			close(fd);
+			rt2_ok("plain root opens by handle");
+		} else {
+			rt2_ok("plain root open_by_handle_at: %s (tolerated)",
+			       strerror(errno));
+		}
+	}
+
+	if (cap_agent(probe_body, &a)) {
+		rt2_bad(__FILE_NAME__, __LINE__, "cap agent run");
+	}
+
+	if (a.held_fd >= 0)
+		close(a.held_fd);
+	if (a.mount_fd >= 0)
+		close(a.mount_fd);
+	umount2("/tmp/rt2-ovl", MNT_DETACH);
+	return 0;
+}

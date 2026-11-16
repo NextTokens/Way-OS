@@ -1,0 +1,39 @@
+# way-redteam2: the second red-team pass
+
+A fresh, independent red-team pass over the governance core on kernel `main`
+after the wave-9 and wave-10 fixes (`b9c500eb0`). The first pass is
+`tests/way-redteam/` (`docs/review/redteam.md`); this battery starts from what
+the fixes changed - the new refusal hooks, the per-user agent audit pool, the
+uniform `ENOENT`, the device capability boundary - because new code is where
+new bugs live.
+
+The report is `docs/review/redteam2.md`.
+
+## Groups (`./rt2 <group>`)
+
+| Group | Attacks |
+|---|---|
+| `pool` | one unprivileged uid mints ~250 live agents whose refused events keep pending counts in the audit account table: the uncharged GAP statement rate on the chain, the table under pressure, what an innocent second user pays, and an independent re-check of the visible chain's hashes |
+| `oracle` | foreign live versus missing tickets through every ioctl that names one (READ, SHOW, ANSWER, POLL, WITHDRAW, REDEEM self and with a pidfd), from a same-uid session stranger, an other-uid stranger and an agent that kept PRESENT/REDEEM; the two REFUSE_DEVICE records must be indistinguishable except for time and sequence |
+| `wedge` | the single global shown-card slot: one unprivileged principal issues 6 s tickets inside its 3/min budget and shows them forever; another user's card (and the root presenter's) is refused EBUSY each time |
+| `routes` | the wave-10 refusal hooks from unusual call paths: io_uring workers (IOSQE_ASYNC openat of tracefs and netlink audit sendmsg), open_by_handle_at into tracefs, an overlay mount over tracefs, a batched netlink audit message, syslog actions, and the documented leftovers (held-open descriptors, inotify, single-file fanotify marks, KEXEC_FILE_UNLOAD) re-measured |
+| `regress` | short re-checks of the wave-9/10 fixes on main: the shared agent pool, the `/dev/way` capability boundary and self-only peer query, module unload and kexec refusals for an agent with every capability |
+
+## Run
+
+```sh
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export TMPDIR=$PWD/local/tmp/way-redteam2
+sh tests/way-redteam2/run.sh normal    # redteam variant, built by tools/kernel-out.sh
+sh tests/way-redteam2/run.sh debug     # adds kernel/configs/way-debug.config
+```
+
+## Judging
+
+* `WAY-RT2 ok` - the kernel answered as the interface promises.
+* `WAY-RT2-OPEN <id>` - a confirmed weakness, kept open for the report. The
+  run still passes; the finding is the product.
+* `WAY-RT2-FAILED`, a missing `WAY-RT2 done all failed=0`, or a kernel splat
+  fails the run.
+
+Severity ranking and reproductions live in `docs/review/redteam2.md`.

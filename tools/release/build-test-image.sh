@@ -13,12 +13,6 @@ tool="python3 tools/release/release.py"
 release_space
 mkdir -p "$WL_SECUREBOOT_SCRATCH" "$WL_SECUREBOOT_OUT" "$WL_KERNEL_OUT" "$gate"
 release_key_lifetime
-# A scratch whose keys were retired is not resumed: a new hierarchy starts in it,
-# and everything the old one signed is rebuilt and signed again below.
-if [ -d "$release" ] && [ ! -e "$release/root.key" ]; then
-    echo 'way-release: the test keys of this scratch were retired; starting a new hierarchy in it' >&2
-    rm -rf "$release"
-fi
 # Lock order: the kernel output, then the Secure Boot keys of the scratch. The release kernel
 # is owned (held exclusively) for the whole run, because its modules are signed in it below.
 . tools/kernel-out.sh
@@ -26,6 +20,8 @@ kernel_own
 . image/secureboot/keys.sh
 secureboot_keys
 # Made under keys.lock held exclusively, keys-complete last: no step enters a half-made hierarchy.
+# A scratch whose keys were retired is not resumed: its hierarchy is removed there, under the
+# same lock, a new one starts, and everything the old one signed is rebuilt and signed again below.
 # shellcheck disable=SC2086
 release_create_keys $tool
 # The keys of prepare.sh are still this scratch's (nothing retired them while the lock changed).

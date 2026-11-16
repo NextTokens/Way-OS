@@ -197,9 +197,16 @@ with the descriptor and keeps it until it ends. The build makes the release
 hierarchy with the lock held exclusively (`release_create_keys`): it writes
 `<scratch>/keys-creating` first, `<scratch>/keys-complete` once every key and
 certificate of the hierarchy is there, and removes `keys-creating` last. A scratch
-with `keys-creating`, or lacking any key or certificate, is an interrupted
-creation: the next build removes its hierarchy and makes a new one, and a step
-refuses it, so none enters a hierarchy still being made or left half made. Key retirement gives up the step's own hold and takes
+with `keys-creating`, or lacking any key or certificate, is retired or an
+interrupted creation: the next build removes its hierarchy and makes a new one,
+under the same exclusive lock (so it never removes a hierarchy another build is
+making), after checking again once it holds the lock (so a hierarchy another
+build has just completed is used as it is); a step refuses such a scratch, so none
+enters a hierarchy still being made or left half made. `WL_SECUREBOOT_SCRATCH`
+must be an absolute path strictly under `local/tmp/way-releasekeys` with no `.`,
+`..` or empty component and no symbolic link below that folder, also once
+resolved (`release_contained`); any other value is refused before anything is
+made or removed, and the folder the reset removes is checked the same way. Key retirement gives up the step's own hold and takes
 the lock exclusively on a fresh open, so it waits for every other holder, inherited
 ones included, up to `WL_RELEASE_RETIRE_WAIT` seconds (60); it never removes a key
 without the lock. It writes `<scratch>/retire-pending` first, checks every removal,
@@ -249,7 +256,11 @@ stand-in build makes the hierarchy waits for `keys-complete` or refuses; that an
 unreadable directory in the scratch keeps `retire-pending` until it can be read;
 that keys in a scratch whose path has spaces, and a key named with spaces, are
 retired; and that a creation cut off after `approval.key` and before
-`approval.crt` is refused and replaced by a new hierarchy.
+`approval.crt` is refused and replaced by a new hierarchy; that scratches spelled
+with `..`, through a symbolic link, or outside `local/tmp/way-releasekeys` are
+refused with nothing removed (decoys outside it stay); that a real build started
+while a stand-in creates the hierarchy does not remove it; and that two
+concurrent creators make one hierarchy, once.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

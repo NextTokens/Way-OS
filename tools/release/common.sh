@@ -21,10 +21,24 @@ export TMPDIR="$WL_SECUREBOOT_SCRATCH"
 export PYTHONDONTWRITEBYTECODE=1
 # The firmware and PE libraries image/secureboot/prepare.sh unpacks into the scratch.
 export PYTHONPATH="$WL_SECUREBOOT_SCRATCH/tools/usr/lib/python3/dist-packages"
-case "$WL_SECUREBOOT_SCRATCH" in
-"$WL"/local/tmp/way-releasekeys/?*) ;;
-*) echo 'way-release: WL_SECUREBOOT_SCRATCH must be under local/tmp/way-releasekeys' >&2; exit 1 ;;
-esac
+# Every scratch, and every folder the release scripts remove recursively, lies strictly under
+# local/tmp/way-releasekeys. release_contained <path> checks one: an absolute path with no ., .. or
+# empty component and no symbolic link below that folder, strictly under it once resolved.
+release_keys_root=$(realpath -m -s -- "$WL/local/tmp/way-releasekeys")
+release_keys_root_resolved=$(realpath -m -- "$WL/local/tmp/way-releasekeys")
+release_contained() {
+    case "$1" in /*) ;; *) return 1 ;; esac
+    case "$1/" in */./*|*/../*|*//*) return 1 ;; esac
+    release_resolved=$(realpath -m -- "$1") || return 1
+    case "$1" in "$release_keys_root"/?*) ;; *) return 1 ;; esac
+    case "$release_resolved" in "$release_keys_root_resolved"/?*) ;; *) return 1 ;; esac
+    # The same path below the folder as spelled and as resolved: no link redirects it.
+    [ "${1#"$release_keys_root"/}" = "${release_resolved#"$release_keys_root_resolved"/}" ]
+}
+release_contained "$WL_SECUREBOOT_SCRATCH" || {
+    echo "way-release: WL_SECUREBOOT_SCRATCH ($WL_SECUREBOOT_SCRATCH) must be a path strictly under local/tmp/way-releasekeys, with no ., .. or symbolic link in it" >&2
+    exit 1
+}
 
 release_space() {
     df -h .
@@ -104,22 +118,32 @@ release_hierarchy_complete() {
 # Makes the release hierarchy of the scratch with `<tool> init` and `<tool> issue`, holding
 # keys.lock exclusively (the caller holds it shared on descriptor 3, from secureboot_keys), then
 # holds it shared again. <scratch>/keys-creating is written first and removed only after
-# keys-complete, which is written once every key and certificate is there. A scratch that has
-# keys-creating, or lacks any of them, is an interrupted creation: its hierarchy is removed and a
-# new one made. No step enters a scratch that is not complete (release_need_keys).
+# keys-complete, which is written once every key and certificate is there. Completeness is checked
+# again once the lock is exclusive: another build may have made the hierarchy meanwhile, and it is
+# used as it is. A scratch that is still not complete (retired, keys-creating left by an
+# interrupted creation, or any key or certificate missing) has its hierarchy removed and a new one
+# made, under the exclusive lock. No step enters a scratch that is not complete (release_need_keys).
+release_keys_ready() {
+    [ -e "$1/keys-complete" ] && [ ! -e "$1/keys-creating" ] && release_hierarchy_complete "$1"
+}
 release_create_keys() {
     release_scratch=$WL_SECUREBOOT_SCRATCH
-    if [ -e "$release_scratch/keys-complete" ] && [ ! -e "$release_scratch/keys-creating" ] &&
-        release_hierarchy_complete "$release_scratch"; then
+    release_keys_ready "$release_scratch" && return 0
+    flock -x 3
+    if release_keys_ready "$release_scratch"; then
+        flock -s 3
         return 0
     fi
-    flock -x 3
     if [ -e "$release_scratch/keys-creating" ] || [ -e "$release_scratch/keys-complete" ] ||
-        [ -d "$release_scratch/release" ]; then
-        echo "way-release: the release hierarchy of $release_scratch is incomplete (an interrupted creation); making a new one" >&2
+        [ -e "$release_scratch/release" ] || [ -L "$release_scratch/release" ]; then
+        echo "way-release: $release_scratch has no complete release hierarchy (retired, or an interrupted creation); making a new one" >&2
+        release_contained "$release_scratch/release" || {
+            echo "way-release: refusing to remove $release_scratch/release: not strictly under local/tmp/way-releasekeys" >&2
+            return 1
+        }
         rm -f "$release_scratch/keys-complete"
         rm -rf "$release_scratch/release"
-        [ ! -e "$release_scratch/release" ] || {
+        [ ! -e "$release_scratch/release" ] && [ ! -L "$release_scratch/release" ] || {
             echo "way-release: cannot remove the incomplete hierarchy $release_scratch/release" >&2
             return 1
         }

@@ -333,6 +333,132 @@ rm -f "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending" "$scratch
     "$scratch/keys-creating"
 rmdir "$scratch/keys" "$scratch"
 
+# A scratch must lie strictly under local/tmp/way-releasekeys once resolved: no .., no symbolic
+# link, nothing outside. Decoys outside it (under local/tmp) show that nothing is removed.
+decoy=$WL/local/tmp/way-release-decoy-$$
+decoy_plant() {
+    mkdir -p "$decoy/s/release"
+    printf 'decoy\n' > "$decoy/s/release/keep"
+    : > "$decoy/s/keys-creating"
+}
+contained_refused() {
+    status=0
+    WL_SECUREBOOT_SCRATCH=$1 sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        [ "${3:-}" = create ] || exit 0
+        exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
+        flock -s 3
+        release_create_keys sh "$2/whole-tool.sh"' contained "$WL" "$base" "${2:-}" > "$base/contained.log" 2>&1 ||
+        status=$?
+    [ "$status" -ne 0 ] || fail "a scratch at $1 was accepted"
+    grep -q 'must be a path strictly under local/tmp/way-releasekeys' "$base/contained.log" ||
+        fail "the refusal of $1 did not say why"
+}
+# The review's example: it resolves to the repository's tools/ (only checked, never created into).
+contained_refused "$WL/local/tmp/way-releasekeys/../../../tools"
+decoy_plant
+contained_refused "$WL/local/tmp/way-releasekeys/../way-release-decoy-$$/s" create
+[ -e "$decoy/s/release/keep" ] || fail 'a scratch spelled with .. removed a hierarchy outside local/tmp/way-releasekeys'
+ln -s "$decoy" "$base/link"
+contained_refused "$base/link/s" create
+[ -e "$decoy/s/release/keep" ] || fail 'a scratch through a symbolic link removed a hierarchy outside local/tmp/way-releasekeys'
+contained_refused "$decoy/s" create
+[ -e "$decoy/s/release/keep" ] || fail 'a scratch outside local/tmp/way-releasekeys had its hierarchy removed'
+contained_refused "/nonexistent-way-release-$$/s"
+[ ! -e "/nonexistent-way-release-$$" ] || fail 'a refused scratch outside the project was created'
+contained_refused "$WL/local/tmp/way-releasekeys"
+contained_refused "$WL/local/tmp/way-releasekeys/./s"
+# A hierarchy folder that is a link out of the scratch is not removed through either.
+mkdir -p "$scratch"
+ln -s "$decoy/s/release" "$scratch/release"
+: > "$scratch/keys-creating"
+if WL_SECUREBOOT_SCRATCH=$scratch sh -c '
+    set -eu
+    WL=$1
+    cd "$WL"
+    . tools/release/common.sh
+    exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
+    flock -s 3
+    release_create_keys sh "$2/whole-tool.sh"' linked "$WL" "$base" > "$base/linked.log" 2>&1; then
+    fail 'key creation went through a hierarchy folder that links out of the scratch'
+fi
+[ -e "$decoy/s/release/keep" ] || fail 'key creation removed a hierarchy through a link'
+rm -f "$scratch/release" "$scratch/keys-creating" "$scratch/keys.lock" "$base/link"
+rmdir "$scratch"
+rm -f "$decoy/s/release/keep" "$decoy/s/keys-creating" "$decoy/s/keys.lock"
+rmdir "$decoy/s/release" "$decoy/s" "$decoy"
+
+# The reset of a retired or interrupted hierarchy happens under the exclusive keys lock: a build
+# starting while another creates the hierarchy does not remove it.
+cat > "$base/paced-tool.sh" <<'TOOL'
+# Stand-in for tools/release/release.py: init writes approval first, pauses, then the rest.
+key() {
+    printf -- '-----BEGIN PRIVATE KEY-----\n%s\n' "$WHO" > "$1.key"
+    printf -- '-----BEGIN CERTIFICATE-----\n%s\n' "$WHO" > "$1.crt"
+}
+case $1 in
+init) echo "$WHO" >> "$INITS"; mkdir -p "$2"; key "$2/approval"; : > "$CREATING"; sleep "${PAUSE:-2}"
+      for name in root boot kernel module model; do key "$2/$name"; done ;;
+issue) key "$2/$3" ;;
+esac
+TOOL
+paced() {
+    WHO=$1 PAUSE=$2 INITS=$base/inits CREATING=$base/creating-$1 WL_SECUREBOOT_SCRATCH=$scratch sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
+        flock -s 3
+        release_create_keys sh "$2/paced-tool.sh"
+        [ -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ]' paced "$WL" "$base" > "$base/paced-$1.log" 2>&1
+}
+rm -f "$base/inits" "$base"/creating-*
+mkdir -p "$scratch"
+paced first 5 &
+first=$!
+n=0
+until [ -e "$base/creating-first" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 100 ] || fail 'the stand-in creator never started'
+    sleep .1
+done
+# A real build on the same scratch; it fails later for want of a kernel tree.
+WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
+    WL_KERNEL_SRC=$base/no-kernel-tree WL_RELEASE_KEEP_TEST_KEYS=1 \
+    sh tools/release/build-test-image.sh > "$base/racing-build.log" 2>&1 &
+racing=$!
+status=0
+wait "$first" || status=$?
+[ "$status" -eq 0 ] || { cat "$base/paced-first.log" >&2; fail 'a build starting during key creation removed the hierarchy being made'; }
+wait "$racing" && fail 'the racing build succeeded without a kernel tree'
+[ "$(wc -l < "$base/inits")" -eq 1 ] || fail 'the racing build made the hierarchy again'
+grep -q 'private test keys retired' "$base/racing-build.log" || fail 'the racing build did not retire the keys it failed with'
+rm -rf "$scratch"
+
+# Two creators on one scratch: the second, once it holds the lock, finds the first's hierarchy
+# complete and uses it; one hierarchy, made once, intact.
+rm -f "$base/inits" "$base"/creating-*
+mkdir -p "$scratch"
+paced one 2 &
+one=$!
+paced two 2 &
+two=$!
+wait "$one" || { cat "$base/paced-one.log" >&2; fail 'the first of two creators failed'; }
+wait "$two" || { cat "$base/paced-two.log" >&2; fail 'the second of two creators failed'; }
+[ "$(wc -l < "$base/inits")" -eq 1 ] || fail "two creators made the hierarchy $(wc -l < "$base/inits") times"
+maker=$(cat "$base/inits")
+for name in $hierarchy; do
+    [ -s "$scratch/release/$name.key" ] && [ -s "$scratch/release/$name.crt" ] ||
+        fail "the hierarchy of two creators lacks $name.key or $name.crt"
+    grep -q "^$maker\$" "$scratch/release/$name.key" || fail "$name.key is not from the one creation"
+done
+[ -e "$scratch/keys-complete" ] && [ ! -e "$scratch/keys-creating" ] || fail 'two creators did not end complete'
+rm -rf "$scratch"
+
 # The build itself: it makes real keys, then fails for want of a kernel tree.
 if WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
     WL_KERNEL_SRC=$base/no-kernel-tree WL_RELEASE_KEEP_TEST_KEYS=1 \
@@ -373,4 +499,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators make one hierarchy; a failed build; steps without keys; an interrupted host test)'

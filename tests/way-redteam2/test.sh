@@ -21,8 +21,10 @@ done
 sync
 
 status=0
+GROUPS=all
+[ -s ./rt2-groups ] && GROUPS=$(cat ./rt2-groups)
 if [ -x ./rt2 ]; then
-	./rt2 all
+	./rt2 $GROUPS
 	[ $? = 0 ] || status=1
 else
 	echo "WAY-RT2-FAILED no rt2 binary in the payload"

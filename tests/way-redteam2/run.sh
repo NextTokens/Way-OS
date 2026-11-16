@@ -7,6 +7,11 @@
 #           capped-agent routes)
 #   debug   the redteam-debug variant (kernel/configs/way-debug.config added)
 #
+# WL_RT2_VARIANT  another variant by name (the instance variant builds user
+#                 namespaces, which the unprivileged overlay probe needs);
+#                 the battery tolerates what a variant does not build.
+# WL_RT2_GROUPS   run only these groups (default all)
+#
 # Takes WL_KERNEL_SRC from the environment; without WL_KERNEL_OUT,
 # tools/kernel-out.sh builds the variant when absent or stale.
 #
@@ -26,6 +31,7 @@ NAME="${WL_RT2_NAME:-$NAME}"
 SCRATCH="${WL_RT2_SCRATCH:-$WL/local/tmp/way-redteam2}"
 WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export WL_KERNEL_SRC
+VARIANT="${WL_RT2_VARIANT:-$VARIANT}"
 
 df -h . | tail -1
 . "$WL/tools/kernel-out.sh"
@@ -34,6 +40,7 @@ export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-redteam2/build.sh")
 cp "$WL/tests/way-redteam2/test.sh" "$PAYLOAD/"
+[ -z "${WL_RT2_GROUPS:-}" ] || printf '%s\n' "$WL_RT2_GROUPS" > "$PAYLOAD/rt2-groups"
 
 # The engine and decide modules are packed like the first battery's runner:
 # the module unload probe names way_engine, and no product kernel is touched.

@@ -56,6 +56,27 @@ static void write_file(const char *path, const char *text)
 			rt2_ok("write %s: %s (tolerated)", path,
 			       strerror(errno));
 		close(fd);
+	} else {
+		rt2_ok("open %s: %s (tolerated)", path, strerror(errno));
+	}
+}
+
+/* Write a uid/gid map with the kernel's own helpers where possible. */
+static void show_map(const char *path)
+{
+	char buf[128];
+	int fd = open(path, O_RDONLY);
+
+	if (fd >= 0) {
+		ssize_t n = read(fd, buf, sizeof(buf) - 1);
+
+		close(fd);
+		if (n < 0)
+			n = 0;
+		buf[n] = 0;
+		rt2_ok("%s holds [%s]", path, buf);
+	} else {
+		rt2_ok("%s unreadable: %s", path, strerror(errno));
 	}
 }
 
@@ -496,8 +517,9 @@ PROBE_MARK("inotify");
 			else
 				rt2_ok("single-file fanotify mark: %s (documented class)",
 				       strerror(errno));
-			r = syscall(__NR_fanotify_mark, fa, FAN_MARK_ADD,
-				    FAN_MARK_MOUNT, FAN_OPEN, AT_FDCWD, "/");
+			r = syscall(__NR_fanotify_mark, fa,
+				    FAN_MARK_ADD | FAN_MARK_MOUNT, FAN_OPEN,
+				    AT_FDCWD, "/");
 			if (r == 0)
 				rt2_open("RT2-LS-10", "agent marked a whole mount");
 			else if (errno == EPERM)
@@ -553,23 +575,44 @@ PROBE_MARK("kexec");
 			char buf[65];
 			ssize_t n = read(fd, buf, 64);
 
+			if (n < 0)
+				n = 0;
 			close(fd);
 			if (n > 0 && !memcmp(buf, a->real_readme,
-					     (size_t)n)) {
-				buf[n < 64 ? n : 64] = 0;
+					     (size_t)n))
 				rt2_open("RT2-LS-11",
-					 "agent read %zd bytes of the real tracefs README through a root-made overlay (f_cred of the backing open is the mounter's, from with_ovl_creds)",
+					 "agent read %zd bytes of the real tracefs README through a root-made overlay (the backing open carries the mounter's non-agent f_cred, from with_ovl_creds)",
 					 n);
-			} else {
+			else
 				rt2_open("RT2-LS-11",
-					 "agent opened a tracefs file through an overlay mount (read %zd bytes)",
+					 "agent opened the tracefs README through an overlay mount (read %zd bytes)",
 					 n);
-			}
 		} else if (errno == EPERM) {
 			rt2_ok("tracefs through overlay refused EPERM");
 		} else {
 			rt2_ok("overlay open: %s (overlay absent or other)",
 			       strerror(errno));
+		}
+		/* The tracefs directory itself, listed through the overlay. */
+		{
+			int dfd = open("/tmp/rt2-ovl", O_RDONLY | O_DIRECTORY);
+
+			if (dfd >= 0) {
+				char names[512];
+				int got = syscall(__NR_getdents64, dfd, names,
+						  sizeof(names));
+
+				close(dfd);
+				if (got > 0)
+					rt2_open("RT2-LS-11",
+						 "agent enumerated %d bytes of the tracefs directory through an overlay mount",
+						 got);
+				else
+					rt2_ok("tracefs overlay listing: %d", got);
+			} else {
+				rt2_ok("tracefs overlay dir: %s",
+				       strerror(errno));
+			}
 		}
 		/* The same hole answers for debugfs: the overlay directory
 		 * of the whole debugfs tree enumerates for the agent. */
@@ -602,37 +645,51 @@ PROBE_MARK("kexec");
  * mounts an overlay with tracefs as the lower layer - no capability, the
  * mounter is not an agent - then mints an agent of its own, and the agent
  * reads the tracefs file through it. */
-static int userns_overlay_child(void *arg)
+/* The child side of the unprivileged overlay probe: a plain unprivileged
+ * user (uid UNPRIV_UID) inside its own user and mount namespace with only
+ * its own uid mapped - the state any user reaches with unshare -Ur -m - and
+ * then an agent of that user reading tracefs through an overlay the USER
+ * (a non-agent) mounted. The uid map is written by the root parent because
+ * this kernel requires the writer of an id map to hold capabilities in the
+ * target namespace; the namespace it produces is the unprivileged one. */
+static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 {
-	struct routes_arg *a = arg;
-	char buf[65];
-	ssize_t n;
-	int fd;
+	char byte;
 
-	alarm(60);
+	alarm(90);
+	if (setgroups(0, NULL) || setresgid(UNPRIV_GID, UNPRIV_GID, UNPRIV_GID) ||
+	    setresuid(UNPRIV_UID, UNPRIV_UID, UNPRIV_UID))
+		_exit(108);
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS)) {
 		rt2_ok("unprivileged unshare of user+mount ns: %s (probe inconclusive)",
 		       strerror(errno));
-		return 0;
+		_exit(0);
 	}
 	write_file("/proc/self/setgroups", "deny");
+	if (write(ack_fd, "x", 1) != 1 || read(go_fd, &byte, 1) != 1)
+		_exit(104);
+	show_map("/proc/self/uid_map");
+	/* Which of the two paths fails for the plain user: the file itself
+	 * (it should not) or the overlay over it? */
 	{
-		char map[32];
+		int fd = open(RT2_TRACE_README, O_RDONLY);
 
-		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_UID);
-		write_file("/proc/self/uid_map", map);
-		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_GID);
-		write_file("/proc/self/gid_map", map);
+		rt2_ok("the user opens the tracefs file directly: %s",
+		       fd >= 0 ? "yes" : strerror(errno));
+		if (fd >= 0)
+			close(fd);
 	}
 	mkdir("/tmp/rt2-u2td", 0755);
 	mkdir("/tmp/rt2-ovl2", 0755);
 	if (mount("tmpfs", "/tmp/rt2-u2td", "tmpfs", 0, "")) {
 		rt2_ok("unprivileged tmpfs for the overlay upper: %s (probe inconclusive)",
 		       strerror(errno));
-		return 0;
+		_exit(0);
 	}
-	mkdir("/tmp/rt2-u2td/upper", 0755);
-	mkdir("/tmp/rt2-u2td/work", 0755);
+	if (mkdir("/tmp/rt2-u2td/upper", 0755))
+		rt2_ok("userns mkdir upper: %s", strerror(errno));
+	if (mkdir("/tmp/rt2-u2td/work", 0755))
+		rt2_ok("userns mkdir work: %s", strerror(errno));
 	{
 		char opt[256];
 
@@ -642,17 +699,24 @@ static int userns_overlay_child(void *arg)
 		if (mount("overlay", "/tmp/rt2-ovl2", "overlay", 0, opt)) {
 			rt2_ok("unprivileged overlay over tracefs: %s (probe inconclusive)",
 			       strerror(errno));
-			return 0;
+			_exit(0);
 		}
 	}
 	rt2_ok("unprivileged user mounted an overlay over tracefs");
-	fd = open("/tmp/rt2-ovl2/README", O_RDONLY);
-	if (fd < 0) {
-		rt2_ok("the user itself cannot open it: %s", strerror(errno));
-		return 0;
+	{
+		int fd = open("/tmp/rt2-ovl2/README", O_RDONLY);
+
+		if (fd < 0) {
+			rt2_ok("the user itself cannot open it: %s",
+			       strerror(errno));
+			/* Still try the agent: the mounter's credentials,
+			 * not the opener's, drive the backing open. */
+		} else {
+			close(fd);
+		}
 	}
-	close(fd);
-	/* Now the agent of the same user, minted inside this namespace. */
+	/* The agent of the same user, minted inside this namespace: no
+	 * capability anywhere. */
 	{
 		pid_t g = fork();
 		int st;
@@ -664,8 +728,8 @@ static int userns_overlay_child(void *arg)
 
 			if (rt2_mint_wait(WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT,
 					  30000)) {
-				rt2_bad(__FILE_NAME__, __LINE__, "userns mint: %s",
-					strerror(errno));
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"userns mint: %s", strerror(errno));
 				_exit(109);
 			}
 			af = open("/tmp/rt2-ovl2/README", O_RDONLY);
@@ -678,7 +742,7 @@ static int userns_overlay_child(void *arg)
 			close(af);
 			if (an > 0 && !memcmp(ab, a->real_readme, (size_t)an))
 				rt2_open("RT2-LS-12",
-					 "a capability-free agent of an unprivileged user read %zd bytes of the real tracefs README through the user's own overlay mount (no capability anywhere: the backing open carries the mounter's non-agent credentials)",
+					 "a capability-free agent of an unprivileged user read %zd bytes of the real tracefs README through the user's own overlay mount (the backing open carries the mounter's non-agent credentials)",
 					 an);
 			else if (an >= 0)
 				rt2_open("RT2-LS-12",
@@ -689,9 +753,54 @@ static int userns_overlay_child(void *arg)
 		}
 		waitpid(g, &st, 0);
 	}
-	(void)n;
-	(void)buf;
-	return 0;
+	_exit(0);
+}
+
+static void userns_overlay_probe(struct routes_arg *a)
+{
+	int go[2], ack[2];
+	pid_t ns;
+	char byte;
+
+	if (pipe(go) || pipe(ack)) {
+		rt2_ok("userns pipes: %s (probe inconclusive)", strerror(errno));
+		return;
+	}
+	ns = fork();
+	if (ns < 0)
+		return;
+	if (!ns) {
+		close(go[1]);
+		close(ack[0]);
+		userns_overlay_child(a, go[0], ack[1]);
+	}
+	/* Root writes the child's single own-uid map; see the comment above. */
+	close(go[0]);
+	close(ack[1]);
+	if (read(ack[0], &byte, 1) == 1) {
+		char path[64], map[32];
+		int fd;
+
+		snprintf(path, sizeof(path), "/proc/%d/uid_map", ns);
+		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_UID);
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, map, strlen(map)) < 0)
+			rt2_ok("root uid_map write: %s (probe inconclusive)",
+			       strerror(errno));
+		if (fd >= 0)
+			close(fd);
+		snprintf(path, sizeof(path), "/proc/%d/gid_map", ns);
+		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_GID);
+		fd = open(path, O_WRONLY);
+		if (fd < 0 || write(fd, map, strlen(map)) < 0)
+			rt2_ok("root gid_map write: %s (probe inconclusive)",
+			       strerror(errno));
+		if (fd >= 0)
+			close(fd);
+		if (write(go[1], "x", 1) != 1)
+			rt2_ok("userns go signal: %s", strerror(errno));
+	}
+	waitpid(ns, NULL, 0);
 }
 
 int rt2_routes_group(void)
@@ -800,8 +909,7 @@ int rt2_routes_group(void)
 	}
 
 	/* The capability-free variant: an unprivileged user's own overlay. */
-	if (rt2_run_as(UNPRIV_UID, UNPRIV_GID, userns_overlay_child, &a))
-		rt2_ok("unprivileged overlay probe child exited non-zero");
+	userns_overlay_probe(&a);
 
 	if (a.held_fd >= 0)
 		close(a.held_fd);

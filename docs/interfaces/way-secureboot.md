@@ -44,8 +44,11 @@ A scratch (`WL_SECUREBOOT_SCRATCH`) is written only by `prepare.sh`, holding
 that signs or boots with the keys (`image/secureboot/build.sh`, the kernel build
 script, the walk, the refusals and probes, `tests/way-auditquote/secureboot.sh`)
 holds that lock shared for its whole run through `image/secureboot/keys.sh`,
-which runs `prepare.sh` first only when a required file is missing or
-`module.pem` is not the project key. The kernel carries the module key of its
+which runs `prepare.sh` first, exclusively and only at most 85% disk, when a
+required file is missing or `module.pem` is not the project key. A run holds one
+scratch: a second one is refused. Lock order: the kernel output first, then the
+keys, in every script; a run that holds keys and asks for an output is refused,
+so a build holding the output and waiting for the keys cannot deadlock with it. The kernel carries the module key of its
 scratch, so each scratch has its own kernel output: `local/build/kernel-secureboot`
 for the default one, `local/build/kernel-secureboot-<hash of the scratch path>`
 for any other. Its stamp includes the scratch's project certificate, module key

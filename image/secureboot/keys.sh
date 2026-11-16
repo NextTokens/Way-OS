@@ -8,8 +8,12 @@
 # writes them holding <scratch>/keys.lock exclusively. secureboot_keys holds it shared on
 # descriptor 3 for the rest of the calling shell and its children, so nothing rewrites the
 # keys while they sign a kernel, modules or an image, or while a guest boots with them. When
-# any required file is missing it runs prepare.sh first, under the exclusive lock.
-# WL_SECUREBOOT_KEYS_HELD lists the scratches this run holds.
+# any required file is missing it runs prepare.sh first, under the exclusive lock, and only
+# while the drive is at most 85% full.
+#
+# One scratch per run: descriptor 3 holds it, so a second scratch is refused rather than
+# silently releasing the first. WL_SECUREBOOT_KEYS_HELD names the scratch this run holds.
+# Lock order: a kernel output's lock (tools/kernel-out.sh) before this one, never after.
 
 secureboot_scratch() {
     _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot}
@@ -31,23 +35,39 @@ secureboot_keys_complete() {
 
 secureboot_keys() {
     _sb_dir=$(secureboot_scratch) || return 1
-    case ":${WL_SECUREBOOT_KEYS_HELD:-}:" in
-    *":$_sb_dir:"*)
+    case "${WL_SECUREBOOT_KEYS_HELD:-}" in
+    "$_sb_dir")
         secureboot_keys_complete "$_sb_dir" && return 0
         echo "secureboot_keys: $_sb_dir is held by this run but incomplete" >&2
         return 1 ;;
+    ?*)
+        echo "secureboot_keys: this run already holds $WL_SECUREBOOT_KEYS_HELD; one scratch per run" >&2
+        return 1 ;;
     esac
     exec 3>>"$_sb_dir/keys.lock"
-    flock -x 3
-    if ! secureboot_keys_complete "$_sb_dir"; then
-        WL_SECUREBOOT_KEYS_LOCKED=1 WL_SECUREBOOT_SCRATCH=$_sb_dir \
-            sh "$WL/image/secureboot/prepare.sh" >&2 || return 1
-        secureboot_keys_complete "$_sb_dir" || {
-            echo "secureboot_keys: prepare.sh left $_sb_dir incomplete" >&2
-            return 1
-        }
-    fi
     flock -s 3
-    WL_SECUREBOOT_KEYS_HELD=${WL_SECUREBOOT_KEYS_HELD:+$WL_SECUREBOOT_KEYS_HELD:}$_sb_dir
+    if ! secureboot_keys_complete "$_sb_dir"; then
+        # Converting gives the lock up first, so two runs asking at once cannot deadlock;
+        # whoever gets it second finds the scratch complete.
+        flock -x 3
+        if ! secureboot_keys_complete "$_sb_dir"; then
+            # WL_KERNEL_DISK_LIMIT lowers the limit (the self-test uses it); it never raises it.
+            _sb_limit=${WL_KERNEL_DISK_LIMIT:-85}
+            [ "$_sb_limit" -le 85 ] || _sb_limit=85
+            _sb_used=$(df -P "$_sb_dir" | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')
+            if [ "$_sb_used" -gt "$_sb_limit" ]; then
+                echo "secureboot_keys: the drive is ${_sb_used}% full; not preparing $_sb_dir" >&2
+                return 1
+            fi
+            WL_SECUREBOOT_KEYS_LOCKED=1 WL_SECUREBOOT_SCRATCH=$_sb_dir \
+                sh "$WL/image/secureboot/prepare.sh" >&2 || return 1
+            secureboot_keys_complete "$_sb_dir" || {
+                echo "secureboot_keys: prepare.sh left $_sb_dir incomplete" >&2
+                return 1
+            }
+        fi
+        flock -s 3
+    fi
+    WL_SECUREBOOT_KEYS_HELD=$_sb_dir
     export WL_SECUREBOOT_KEYS_HELD
 }

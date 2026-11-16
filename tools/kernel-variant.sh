@@ -21,13 +21,19 @@
 #       with, so building an external module (M=<dir> modules) never reconfigures it.
 #
 # The stamp is a hash of the tree's commit, `git diff HEAD`, the untracked files under the tree,
-# the contents of every fragment, tools/build-kernel.sh, and a build script and what it reports
-# (its signing material). Any change rebuilds; a tree outside git always rebuilds.
+# the contents of every fragment, tools/build-kernel.sh with what it sources (env.sh,
+# kernel/base.env), and a build script and what it reports (its signing material). Any change
+# rebuilds; a tree outside git always rebuilds, and so does a build script that reports
+# `always-build` (one whose signing it cannot describe, such as the release build's).
 #
 # Every build, rebuild and --make that changes the output holds <output>.lock exclusively;
 # suites hold it shared while they use the output (tools/kernel-out.sh), so a build waits for
 # them. An output this run already holds shared (WL_KERNEL_HELD) is never rebuilt under its
-# holder: that is refused. Builds are refused when the drive is more than 85% full.
+# holder: that is refused. An output a caller holds exclusively for its whole run
+# (WL_KERNEL_OWNED, kernel_own in tools/kernel-out.sh) is built without taking the lock again.
+# Lock order: an output's lock before the Secure Boot keys lock, never the other way: a run that
+# holds keys (WL_SECUREBOOT_KEYS_HELD) and asks for an output it does not hold is refused.
+# Builds are refused when the drive is more than 85% full.
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -64,6 +70,12 @@ check_space() {
 
 # Takes <output>.lock on fd 7: -s to read the output, -x to change it.
 lock_output() {
+    case ":${WL_KERNEL_OWNED:-}:" in *":$2:"*) return 0 ;; esac
+    case ":${WL_KERNEL_HELD:-}:" in
+    *":$2:"*) ;;
+    *) [ -z "${WL_SECUREBOOT_KEYS_HELD:-}" ] ||
+           fail "lock order: this run holds Secure Boot keys ($WL_SECUREBOOT_KEYS_HELD); take $2 first" ;;
+    esac
     if [ "$1" = -x ]; then
         case ":${WL_KERNEL_HELD:-}:" in
         *":$2:"*) fail "$2 is in use by this run (WL_KERNEL_HELD); it cannot be rebuilt under itself" ;;
@@ -93,13 +105,22 @@ stamp_inputs() {
     for fragment in "$WL/kernel/configs/way-dev.config" $fragments; do
         echo "fragment=$fragment $(sha256sum < "$fragment" | cut -c1-64)"
     done
-    echo "build-kernel=$(sha256sum < "$WL/tools/build-kernel.sh" | cut -c1-64)"
+    # tools/build-kernel.sh and what it sources: env.sh, and kernel/base.env through it.
+    for input in tools/build-kernel.sh env.sh kernel/base.env; do
+        echo "input=$input $(sha256sum < "$WL/$input" | cut -c1-64)"
+    done
     if [ -n "$builder" ]; then
         echo "builder=$builder $(sha256sum < "$builder" | cut -c1-64)"
         WL_KERNEL_SRC=$src sh "$builder" --stamp
     fi
 }
-stamp_of() { stamp_inputs | sha256sum | cut -c1-64; }
+stamp_of() {
+    inputs=$(stamp_inputs)
+    case "$inputs" in
+    *always-build*) echo always-build ;;
+    *) printf '%s\n' "$inputs" | sha256sum | cut -c1-64 ;;
+    esac
+}
 
 default_output() {
     out=$WL/local/build/kernel-$variant
@@ -119,6 +140,7 @@ fragments_older() {
     done < "$1/.way-fragments"
 }
 current() {
+    case "$stamp" in always-build) return 1 ;; esac
     [ -f "$out/arch/x86/boot/bzImage" ] && [ -f "$out/.way-stamp" ] &&
         [ "$(cat "$out/.way-stamp")" = "$stamp" ] && fragments_older "$out"
 }
@@ -145,7 +167,7 @@ ensure() {
             # The inputs may have moved during a build of several minutes.
             [ "$(stamp_of)" = "$stamp" ] ||
                 fail "$src or a fragment changed during the build; run it again"
-            printf '%s\n' "$stamp" > "$out/.way-stamp"
+            [ "$stamp" = always-build ] || printf '%s\n' "$stamp" > "$out/.way-stamp"
         fi
     fi
     printf '%s\n' "$out"

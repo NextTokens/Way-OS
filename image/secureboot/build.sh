@@ -6,11 +6,12 @@ cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-# The scratch's keys, made when incomplete, stay as they are while this run uses them.
-. "$WL/image/secureboot/keys.sh"
-secureboot_keys
+# The kernel, then the scratch's keys (made when incomplete): that order everywhere. Both stay
+# as they are while this run uses them.
 . "$WL/tools/kernel-out.sh"
 kernel_out secureboot
+. "$WL/image/secureboot/keys.sh"
+secureboot_keys
 export WL_KERNEL_OUT
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}
 mkdir -p "$TMPDIR" "$WL_IMAGE_OUT"

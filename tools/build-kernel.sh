@@ -117,8 +117,12 @@ for fragment in $FRAGMENTS; do
     done
 done
 [ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
-printf '%s\n' "$fragment_set" > "$OUT/.way-fragments.new"
-mv "$OUT/.way-fragments.new" "$OUT/.way-fragments"
+# Written only when it changes, through a name of this call's own: builds of external
+# modules (M=) may run side by side on one output (tools/kernel-variant.sh --make).
+if [ ! -f "$OUT/.way-fragments" ] || [ "$(cat "$OUT/.way-fragments")" != "$fragment_set" ]; then
+    printf '%s\n' "$fragment_set" > "$OUT/.way-fragments.new.$$"
+    mv "$OUT/.way-fragments.new.$$" "$OUT/.way-fragments"
+fi
 
 if [ $# -eq 0 ]; then
     set -- bzImage modules

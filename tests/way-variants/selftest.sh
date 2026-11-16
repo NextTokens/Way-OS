@@ -11,12 +11,15 @@
 # key preparation waits for a holder of the keys and only runs when a file is missing.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+# WL becomes the throwaway checkout below; REPO stays the repository under test.
+REPO=$WL
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-SCRATCH=$WL/local/tmp/way-variants
+# WL_VARIANTS_SCRATCH: a private folder for the run (under local/tmp).
+SCRATCH=${WL_VARIANTS_SCRATCH:-$WL/local/tmp/way-variants}
 T=$SCRATCH/checkout
 case "$T" in "$WL"/local/tmp/*) ;; *) exit 2 ;; esac
 rm -rf "$T"
-mkdir -p "$T/tools" "$T/kernel/configs" "$T/image/secureboot" "$T/local/build" "$T/local/tmp"
+mkdir -p "$T/tools/release" "$T/kernel/configs" "$T/image/secureboot" "$T/local/build" "$T/local/tmp"
 export TMPDIR=$SCRATCH
 
 fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
@@ -24,12 +27,17 @@ pass() { echo "way-variants: ok $*"; }
 
 cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$T/tools/"
 cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" "$T/image/secureboot/"
+cp "$WL/env.sh" "$T/"
+cp "$WL/kernel/base.env" "$T/kernel/"
+cp "$WL/tools/release/common.sh" "$T/tools/release/"
 printf 'CONFIG_LOCALVERSION="-way"\n' > "$T/kernel/configs/way-dev.config"
 printf 'CONFIG_ALPHA=y\n' > "$T/kernel/configs/alpha.config"
 cat > "$T/kernel/variants.conf" <<'EOF'
 dev
 alpha  kernel/configs/alpha.config
 fake   @tools/fake-builder.sh kernel/configs/alpha.config
+always @tools/always-builder.sh kernel/configs/alpha.config
+keyed  @tools/keyed-builder.sh kernel/configs/alpha.config
 EOF
 
 # Records each build. A build is only valid while its output's lock is held exclusively.
@@ -58,6 +66,26 @@ case "${1:-}" in
 --stamp) echo "material=${FAKE_MATERIAL:-one}"; exit 0 ;;
 esac
 [ "${WL_KERNEL_VARIANT_BUILD:-0}" = 1 ] || exit 8
+WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
+EOF
+# Always builds (as the release build does), under the output lock.
+cat > "$T/tools/always-builder.sh" <<'EOF'
+#!/bin/sh
+set -eu
+WL=$(cd "$(dirname "$0")/.." && pwd)
+case "${1:-}" in --scope) exit 0 ;; --stamp) echo always-build; exit 0 ;; esac
+WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
+EOF
+# Builds holding the output, then takes the Secure Boot keys of its scratch, as the Secure Boot
+# build does; it removes module.pem first, so it needs them exclusively (prepare).
+cat > "$T/tools/keyed-builder.sh" <<'EOF'
+#!/bin/sh
+set -eu
+WL=$(cd "$(dirname "$0")/.." && pwd)
+case "${1:-}" in --scope) exit 0 ;; --stamp) echo "keyed=${FAKE_MATERIAL:-one}"; exit 0 ;; esac
+. "$WL/image/secureboot/keys.sh"
+rm -f "$(secureboot_scratch)/keys/module.pem"
+secureboot_keys
 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/alpha.config" sh "$WL/tools/build-kernel.sh" dev
 EOF
 # Makes every file keys.sh requires and records the run; refuses to run unlocked.
@@ -232,6 +260,201 @@ rm "$sb/keys/project.key" "$sb/keys/module.pem"
 s2=$(WL_SECUREBOOT_SCRATCH=$sb sh "$T/image/secureboot/build-kernel.sh" --stamp)
 [ "$s1" != "$s2" ] || fail 'new Secure Boot keys did not change the stamp'
 pass 'the Secure Boot build script names an output per scratch and stamps its keys'
+
+
+# Build inputs that tools/build-kernel.sh sources are part of the stamp.
+out=$($KV alpha)
+before=$(builds "$out")
+echo '# edited' >> "$T/env.sh"
+$KV alpha > /dev/null
+[ "$(builds "$out")" = $((before + 1)) ] || fail 'an edited env.sh did not rebuild'
+echo '# edited' >> "$T/kernel/base.env"
+$KV alpha > /dev/null
+[ "$(builds "$out")" = $((before + 2)) ] || fail 'an edited kernel/base.env did not rebuild'
+$KV alpha > /dev/null
+[ "$(builds "$out")" = $((before + 2)) ] || fail 'unchanged build inputs rebuilt'
+pass 'env.sh and kernel/base.env, which tools/build-kernel.sh sources, are part of the stamp'
+
+# A build script that cannot describe its signing builds on every request, under the lock.
+aout=$($KV always)
+$KV always > /dev/null
+[ "$(builds "$aout")" = 2 ] || fail 'an always-build variant was reused'
+[ ! -f "$aout/.way-stamp" ] || fail 'an always-build variant wrote a stamp'
+pass 'an always-build variant builds on every request and leaves no stamp'
+
+# Lock order: an output before the keys. Holding keys and asking for an output is refused at
+# once; the order the suites use completes while a build holds the output and waits for keys.
+(
+    secureboot_keys
+    WL_KERNEL_OUT=
+    kernel_out alpha
+) 2>"$SCRATCH/order.err" && fail 'an output was taken while holding keys'
+grep -q 'lock order' "$SCRATCH/order.err" || fail 'the lock order refusal names its reason'
+(
+    secureboot_keys
+    $KV alpha
+) > /dev/null 2>"$SCRATCH/order2.err" && fail 'the helper took an output while its caller held keys'
+grep -q 'lock order' "$SCRATCH/order2.err" || fail 'the helper lock order refusal names its reason'
+pass 'asking for an output while holding Secure Boot keys is refused, not left to deadlock'
+kout=$($KV keyed)
+(
+    WL_KERNEL_OUT=$kout
+    kernel_out keyed
+    secureboot_keys
+    touch "$SCRATCH/order-holding"
+    sleep 3
+) &
+holder=$!
+n=0; while [ ! -f "$SCRATCH/order-holding" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'order holder'; sleep .05; done
+rm -f "$SCRATCH/order-holding"
+before=$(builds "$kout")
+FAKE_MATERIAL=two timeout 60 sh "$T/tools/kernel-variant.sh" keyed > /dev/null ||
+    fail 'a build holding the output and needing the keys did not finish (deadlock?)'
+wait "$holder"
+[ "$(builds "$kout")" = $((before + 1)) ] || fail 'the keyed rebuild'
+pass 'a suite holding output then keys and a build holding the output then wanting keys both finish'
+
+# One scratch per run: a second one is refused and the first stays held.
+(
+    secureboot_keys
+    WL_SECUREBOOT_SCRATCH=$T/local/tmp/second-scratch
+    export WL_SECUREBOOT_SCRATCH
+    if secureboot_keys 2>"$SCRATCH/second.err"; then exit 9; fi
+    grep -q 'one scratch per run' "$SCRATCH/second.err" || exit 8
+    flock -n -x "$sb/keys.lock" true && exit 7
+    exit 0
+) || fail "a second scratch in one run (status $?)"
+pass 'a second scratch in one run is refused and the first stays held'
+
+# The disk check comes before prepare.sh writes anything.
+runs=$(wc -l < "$sb/prepare-runs")
+rm "$sb/keys/module.pem"
+( WL_KERNEL_DISK_LIMIT=0 secureboot_keys ) 2>/dev/null && fail 'keys were prepared above the disk limit'
+[ "$(wc -l < "$sb/prepare-runs")" = "$runs" ] || fail 'prepare ran above the disk limit'
+( secureboot_keys ) || fail 'keys after the disk check'
+pass 'prepare.sh does not run above the disk limit'
+
+# A suite killed by a signal gives its outputs up; one run can hold two outputs at once.
+(
+    WL_KERNEL_OUT=$out
+    kernel_out alpha
+    WL_KERNEL_OUT=$aout
+    kernel_out always
+    touch "$SCRATCH/two-holding"
+    exec sleep 30
+) &
+holder=$!
+n=0; while [ ! -f "$SCRATCH/two-holding" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'two holder'; sleep .05; done
+rm -f "$SCRATCH/two-holding"
+flock -n -x "$out.lock" true && fail 'the first of two held outputs was not held'
+flock -n -x "$aout.lock" true && fail 'the second of two held outputs was not held'
+kill -TERM "$holder"
+wait "$holder" 2>/dev/null || :
+flock -n -x "$out.lock" true || fail 'a terminated suite still holds its first output'
+flock -n -x "$aout.lock" true || fail 'a terminated suite still holds its second output'
+pass 'one run holds two outputs; a terminated suite releases both'
+
+# An owned output: the owner builds it without locking again, everyone else waits until the
+# owner's run ends.
+own=$T/local/build/owned
+(
+    WL_KERNEL_OUT=$own
+    kernel_own
+    WL_KERNEL_OUT=$(timeout 60 sh "$T/tools/kernel-variant.sh" --into "$WL_KERNEL_OUT" always) || exit 9
+    WL_KERNEL_OUT=$own
+    kernel_out always || exit 8
+    touch "$SCRATCH/own-holding"
+    sleep 3
+) &
+holder=$!
+n=0; while [ ! -f "$SCRATCH/own-holding" ]; do
+    n=$((n+1)); [ "$n" -lt 200 ] || fail 'owner did not build its output'; sleep .05
+done
+rm -f "$SCRATCH/own-holding"
+started=$(date +%s)
+( WL_KERNEL_OUT=$own; kernel_out always ) || fail 'a suite after the owner'
+waited=$(( $(date +%s) - started ))
+wait "$holder" || fail "the owner's run (status $?)"
+[ "$waited" -ge 2 ] || fail "a suite did not wait for the owner of an output (${waited}s)"
+pass "an owned output is built by its owner without a second lock; others wait (${waited}s)"
+
+# Key retirement (release builds) takes the scratch's keys lock exclusively.
+rs=$T/local/tmp/way-releasekeys/build
+mkdir -p "$rs/keys" "$rs/release"
+for k in keys/project.key keys/module.pem release/approval.key; do echo stand-in > "$rs/$k"; done
+(
+    exec 3>>"$rs/keys.lock"
+    flock -s 3
+    touch "$SCRATCH/retire-holding"
+    sleep 3
+) &
+holder=$!
+n=0; while [ ! -f "$SCRATCH/retire-holding" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'retire holder'; sleep .05; done
+rm -f "$SCRATCH/retire-holding"
+started=$(date +%s)
+( cd "$T"; WL_SECUREBOOT_SCRATCH=$rs; . "$T/tools/release/common.sh"; release_retire_keys ) ||
+    fail 'release_retire_keys'
+waited=$(( $(date +%s) - started ))
+wait "$holder"
+[ "$waited" -ge 2 ] || fail "key retirement did not wait for a holder of the keys (${waited}s)"
+[ -z "$(find "$rs" -name '*.key' -o -name '*.pem')" ] || fail 'keys outlived their retirement'
+pass "release key retirement waits for the keys lock, then retires (${waited}s)"
+
+# Two external module builds side by side on one output, through the real tools/build-kernel.sh
+# (with a fake make, a fake merge_config.sh and no user scope): both succeed, and neither
+# rewrites the output's fragment record.
+T2=$SCRATCH/real
+rm -rf "$T2"
+mkdir -p "$T2/tools" "$T2/kernel/configs" "$T2/local/build" "$T2/bin" "$T2/src/scripts/kconfig"
+cp "$REPO/tools/kernel-variant.sh" "$REPO/tools/build-kernel.sh" "$T2/tools/"
+cp "$REPO/env.sh" "$T2/"
+cp "$REPO/kernel/base.env" "$T2/kernel/"
+printf 'CONFIG_LOCALVERSION="-way"\n' > "$T2/kernel/configs/way-dev.config"
+printf 'CONFIG_ALPHA=y\n' > "$T2/kernel/configs/alpha.config"
+printf 'alpha kernel/configs/alpha.config\n' > "$T2/kernel/variants.conf"
+cat > "$T2/bin/make" <<'EOF'
+#!/bin/sh
+out= module=
+for arg; do case "$arg" in O=*) out=${arg#O=} ;; M=*) module=${arg#M=} ;; esac; done
+for arg; do
+    case "$arg" in
+    defconfig) : > "$out/.config" ;;
+    bzImage) mkdir -p "$out/arch/x86/boot"; : > "$out/arch/x86/boot/bzImage" ;;
+    esac
+done
+if [ -n "$module" ]; then sleep 1; : > "$module/probe-$$.ko"; fi
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$T2/bin/systemd-run"
+cat > "$T2/src/scripts/kconfig/merge_config.sh" <<'EOF'
+#!/bin/sh
+shift 3
+base=$1
+shift
+cat "$@" >> "$base"
+EOF
+chmod 755 "$T2/bin/make" "$T2/bin/systemd-run" "$T2/src/scripts/kconfig/merge_config.sh"
+echo 'all:' > "$T2/src/Makefile"
+git -C "$T2/src" init -q -b main
+git -C "$T2/src" -c user.name=test -c user.email=test@invalid add -A
+git -C "$T2/src" -c user.name=test -c user.email=test@invalid commit -q -m tree
+mkdir -p "$T2/module"
+rout=$(PATH="$T2/bin:$PATH" WL_KERNEL_SRC=$T2/src sh "$T2/tools/kernel-variant.sh" alpha) ||
+    fail 'the real build-kernel.sh with a fake make'
+record=$(stat -c '%i %Y' "$rout/.way-fragments")
+sleep 1
+for n in 1 2 3 4; do
+    PATH="$T2/bin:$PATH" sh "$T2/tools/kernel-variant.sh" --make "$rout" M="$T2/module" modules \
+        > "$SCRATCH/make-$n.log" 2>&1 &
+done
+status=0
+for n in 1 2 3 4; do wait %$n || status=1; done
+[ "$status" = 0 ] || { cat "$SCRATCH"/make-*.log >&2; fail 'simultaneous external module builds'; }
+[ "$(ls "$T2/module" | grep -c '^probe-')" = 4 ] || fail 'not every module build ran'
+[ "$(stat -c '%i %Y' "$rout/.way-fragments")" = "$record" ] ||
+    fail 'an external module build rewrote the fragment record'
+[ -z "$(ls "$rout" | grep '^\.way-fragments\.new' || :)" ] || fail 'a fragment record draft was left'
+pass 'four external module builds side by side on one output; the fragment record is untouched'
+rm -rf "$T2"
 
 rm -rf "$T"
 echo 'way-variants selftest: PASS'

@@ -25,8 +25,10 @@ WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-<unit
 The suites boot named variants of `main`: `variants.conf` lists each variant's fragments, and
 `sh tools/kernel-variant.sh <variant>` builds `linux/` into `local/build/kernel-<variant>` unless
 the output's stamp is current. The stamp hashes the commit, `git diff HEAD`, the untracked files
-under the tree, every fragment's contents and `tools/build-kernel.sh`; a fragment newer than the
-output's `.config` also counts as a change. A variant of another tree goes to
+under the tree, every fragment's contents, `tools/build-kernel.sh` and what it sources (`env.sh`,
+`kernel/base.env`); a fragment newer than the output's `.config` also counts as a change. A build
+script whose signing no stamp describes (the release build's) reports `always-build` and runs on
+every request. A variant of another tree goes to
 `local/build/kernel-<variant>-<tree directory>`.
 
 Suites ask through `tools/kernel-out.sh` (`kernel_out <variant>`), which also holds
@@ -34,8 +36,12 @@ Suites ask through `tools/kernel-out.sh` (`kernel_out <variant>`), which also ho
 helper takes that lock exclusively and refuses above 85% disk, so nothing rebuilds or re-signs an
 output a suite is using; a rebuild of an output the same run holds is refused rather than left
 waiting for itself. A `WL_KERNEL_OUT` given to a suite is used as it is and must exist;
-`WL_KERNEL_BUILD=1` asks to build the suite's variant into it. `sh tests/way-variants/selftest.sh`
-checks all of this with a fake build.
+`WL_KERNEL_BUILD=1` asks to build the suite's variant into it. A run that re-signs its output
+itself (the release build) owns it instead (`kernel_own`): it holds the lock exclusively for its
+whole run and builds there without locking again. Lock order: a kernel output before the Secure
+Boot keys of a scratch (`image/secureboot/keys.sh`), never after; asking for an output while
+holding keys is refused. `sh tests/way-variants/selftest.sh` checks all of this with fake builds,
+including two external module builds side by side through the real `tools/build-kernel.sh`.
 
 Our code lives in `security/way/` and `drivers/way/`. Patches to existing files are kept few
 and small.

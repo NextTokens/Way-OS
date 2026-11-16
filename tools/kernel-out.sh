@@ -14,24 +14,64 @@
 #   re-signing take the lock exclusively, so they wait until no suite uses the output.
 #   WL_KERNEL_HELD lists the outputs this run holds; tools/kernel-variant.sh refuses to rebuild
 #   one of them under its holder instead of waiting for itself.
+# kernel_own
+#   For a run that changes its output itself (the release build re-signs its modules): holds
+#   WL_KERNEL_OUT (which need not exist yet) exclusively for the rest of the run and exports
+#   WL_KERNEL_OWNED, so `tools/kernel-variant.sh --into` builds there without locking again,
+#   and WL_KERNEL_HELD, so the suites the run starts use it as held. Nothing else can use the
+#   output meanwhile.
+#
+# Lock order: outputs before Secure Boot keys (image/secureboot/keys.sh). Asking for an output
+# this run does not hold yet, while it holds keys, is refused rather than risking a deadlock
+# with a build that holds the output and waits for the keys.
 
 kernel_lock_fds=${kernel_lock_fds:-6 5 4}
 
 kernel_hold() {
     _kernel_out=$(cd "$1" && pwd) || return 1
     case ":${WL_KERNEL_HELD:-}:" in *":$_kernel_out:"*) return 0 ;; esac
+    kernel_lock_order "$_kernel_out" || return 1
+    kernel_lock_open || return 1
+    flock -s "$_kernel_fd"
+    WL_KERNEL_HELD=${WL_KERNEL_HELD:+$WL_KERNEL_HELD:}$_kernel_out
+    export WL_KERNEL_HELD
+}
+
+kernel_lock_order() {
+    [ -z "${WL_SECUREBOOT_KEYS_HELD:-}" ] && return 0
+    echo "kernel_out: lock order: this run holds Secure Boot keys ($WL_SECUREBOOT_KEYS_HELD);" \
+         "take $1 before the keys" >&2
+    return 1
+}
+
+# The next free descriptor of kernel_lock_fds, opened on <output>.lock, in _kernel_fd.
+kernel_lock_open() {
     set -- $kernel_lock_fds
     if [ $# -eq 0 ]; then
-        echo "kernel_hold: no free descriptor to hold $_kernel_out" >&2
+        echo "kernel_out: no free descriptor to hold $_kernel_out" >&2
         return 1
     fi
     _kernel_fd=$1
     shift
     kernel_lock_fds=$*
     eval "exec $_kernel_fd>>\"\$_kernel_out.lock\""
-    flock -s "$_kernel_fd"
+}
+
+kernel_own() {
+    : "${WL_KERNEL_OUT:?kernel_own needs WL_KERNEL_OUT}"
+    mkdir -p "$WL_KERNEL_OUT"
+    _kernel_out=$(cd "$WL_KERNEL_OUT" && pwd) || return 1
+    kernel_lock_order "$_kernel_out" || return 1
+    case ":${WL_KERNEL_HELD:-}:" in
+    *":$_kernel_out:"*) echo "kernel_own: $_kernel_out is already held by this run" >&2
+                        return 1 ;;
+    esac
+    kernel_lock_open || return 1
+    flock -x "$_kernel_fd"
+    WL_KERNEL_OWNED=${WL_KERNEL_OWNED:+$WL_KERNEL_OWNED:}$_kernel_out
     WL_KERNEL_HELD=${WL_KERNEL_HELD:+$WL_KERNEL_HELD:}$_kernel_out
-    export WL_KERNEL_HELD
+    WL_KERNEL_OUT=$_kernel_out
+    export WL_KERNEL_OWNED WL_KERNEL_HELD WL_KERNEL_OUT
 }
 
 kernel_out() {

@@ -261,17 +261,23 @@ void t_a_foreign_extension_is_noticed(void)
 	/* Even after the record of the break leaves the ring, it must show. */
 	{
 		struct way_audit_status st;
-		pid_t other = idler_start();
+		struct filler filler = { .other = idler_start(), .user = 5100 };
 		unsigned int agents;
 
+		/* The ring test just emptied the pools of 46 users; a pool
+		 * refills in ten seconds and is then free for others. Without
+		 * the wait the table of 256 accounts sends some of these users
+		 * to the shared account. */
+		sleep(11);
 		before = au_head();
 		for (agents = 0; agents < 100; agents++) {
 			EXPECT_OK(wa_status(way_fd, &st));
 			if (st.oldest_seq > before)
 				break;
-			run(agent_fills_its_account, &other);
+			run(agent_fills_its_account, &filler);
+			filler.user++;
 		}
-		idler_stop(other);
+		idler_stop(filler.other);
 		EXPECT(au_settle(&view, &report, 10000));
 		EXPECT(view.st.oldest_seq > before);
 		EXPECT(report.chain_ok && report.anchor_ok);

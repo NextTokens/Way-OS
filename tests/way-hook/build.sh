@@ -4,7 +4,9 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-hook}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" hook)}
+. "$WL/tools/kernel-out.sh"
+kernel_out hook
+OUT=$WL_KERNEL_OUT
 PAYLOAD="$TMPDIR/payload"
 mkdir -p "$PAYLOAD/include/linux"
 for h in way.h way_decide.h way_engine.h; do

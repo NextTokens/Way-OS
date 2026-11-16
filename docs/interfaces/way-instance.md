@@ -89,7 +89,7 @@ so that no login prompt lands in the log.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; without it, the instance variant, built from `linux/` by `tools/kernel-variant.sh` when absent or stale. Its modules image is made when missing or older |
+| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; it must exist (`WL_KERNEL_BUILD=1` builds the instance variant there). Without it, the instance variant, built from `linux/` by `tools/kernel-variant.sh` when stale. The run holds the build (`tools/kernel-out.sh`) until it ends. Its modules image is made when missing or older |
 | `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance/<name>.qcow2`) |
 | `WL_INSTANCE_COMMIT` | unset | Keep the disk of a passing run as a prepared disk of this name |
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |

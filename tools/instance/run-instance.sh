@@ -44,7 +44,8 @@ PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exi
 [ -f "$BASE" ] || fail "no prepared disk at $BASE (run tools/instance/prepare.sh)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
 # Without WL_KERNEL_OUT, the instance variant of kernel/variants.conf, built when absent.
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}"
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export WL_KERNEL_OUT
 KERNEL_OUT=$WL_KERNEL_OUT
 MODULES="$OUT/modules-$(basename "$KERNEL_OUT").img"

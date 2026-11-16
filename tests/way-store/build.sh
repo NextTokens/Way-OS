@@ -4,7 +4,9 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-store"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" store)}
+. "$WL/tools/kernel-out.sh"
+kernel_out store
+OUT=$WL_KERNEL_OUT
 PAYLOAD="$TMPDIR/payload"
 FIXTURES="$TMPDIR/fixtures"
 mkdir -p "$PAYLOAD" "$FIXTURES" "$TMPDIR/include/linux"

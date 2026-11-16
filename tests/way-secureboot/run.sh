@@ -6,4 +6,7 @@ cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
+# The scratch's keys, made when incomplete, stay as they are while this run uses them.
+. "$WL/image/secureboot/keys.sh"
+secureboot_keys
 exec python3 tests/way-secureboot/walk.py "$@"

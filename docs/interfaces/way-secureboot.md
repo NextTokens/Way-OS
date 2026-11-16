@@ -24,8 +24,7 @@ export TMPDIR=$PWD/local/tmp/way-secureboot
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=$PWD/linux
-sh image/secureboot/prepare.sh
-sh image/secureboot/build.sh   # builds and signs local/build/kernel-secureboot first
+sh image/secureboot/build.sh   # prepares keys if needed; builds and signs local/build/kernel-secureboot first
 sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh
@@ -39,6 +38,18 @@ They persist for the corresponding test build, so rebuilding an image does not
 silently change its trust anchors. To rotate them, remove that private scratch
 directory and rebuild the kernel, modules, image and test fixtures together.
 Never reuse these keys for a release. No private key enters any guest or image.
+
+A scratch (`WL_SECUREBOOT_SCRATCH`) is written only by `prepare.sh`, holding
+`<scratch>/keys.lock` exclusively, with every file moved into place. Everything
+that signs or boots with the keys (`image/secureboot/build.sh`, the kernel build
+script, the walk, the refusals and probes, `tests/way-auditquote/secureboot.sh`)
+holds that lock shared for its whole run through `image/secureboot/keys.sh`,
+which runs `prepare.sh` first only when a required file is missing or
+`module.pem` is not the project key. The kernel carries the module key of its
+scratch, so each scratch has its own kernel output: `local/build/kernel-secureboot`
+for the default one, `local/build/kernel-secureboot-<hash of the scratch path>`
+for any other. Its stamp includes the scratch's project certificate, module key
+and signing fragment, so new keys rebuild and re-sign it.
 
 The output is `local/build/way-secureboot/way-test.qcow2`, with SHA-256, a staged
 binary manifest and public key fingerprints alongside it. Installation uses the

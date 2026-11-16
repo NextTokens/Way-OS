@@ -5,7 +5,8 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_AGENTIC_TEST_SCRATCH:-$WL/local/tmp/way-agentic}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export WL_KERNEL_OUT
 payload=$(sh "$WL/tests/way-agentic/build.sh")
 name=way-agentic-state-$(date +%Y%m%d-%H%M%S)-$$

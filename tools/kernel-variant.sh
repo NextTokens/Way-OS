@@ -4,18 +4,30 @@
 # Usage:
 #   sh tools/kernel-variant.sh <variant>
 #       Prints the variant's output directory, local/build/kernel-<variant>, after building
-#       WL_KERNEL_SRC (default linux/, kernel main) into it when it has no kernel image, was
-#       configured with other fragments or was built from another commit. Build output goes
-#       to stderr. Another tree than linux/ gets an output of its own,
+#       WL_KERNEL_SRC (default linux/, kernel main) into it unless its stamp is current. Build
+#       output goes to stderr. Another tree than linux/ gets an output of its own,
 #       local/build/kernel-<variant>-<tree directory name>, so a unit's branch never replaces
-#       the build of main.
+#       the build of main. A variant built by a script (`@script` in variants.conf) may add a
+#       scope of its own to the name (the Secure Boot scratch whose keys it carries).
+#   sh tools/kernel-variant.sh --into <output> <variant>
+#       The same, into a given output directory (an explicit request to build there).
+#   sh tools/kernel-variant.sh --stamp <variant>
+#       Prints what the variant's output must carry to be current, without building.
 #   sh tools/kernel-variant.sh --fragments <variant>
 #       Prints the variant's fragments as absolute paths, without way-dev.config (always the
 #       base) and without a generated fragment its build script adds.
 #   sh tools/kernel-variant.sh --make <output> [make arguments]
 #       Runs tools/build-kernel.sh on an existing output with the fragments it was configured
 #       with, so building an external module (M=<dir> modules) never reconfigures it.
-# Builds are refused when the drive is more than 85% full.
+#
+# The stamp is a hash of the tree's commit, `git diff HEAD`, the untracked files under the tree,
+# the contents of every fragment, tools/build-kernel.sh, and a build script and what it reports
+# (its signing material). Any change rebuilds; a tree outside git always rebuilds.
+#
+# Every build, rebuild and --make that changes the output holds <output>.lock exclusively;
+# suites hold it shared while they use the output (tools/kernel-out.sh), so a build waits for
+# them. An output this run already holds shared (WL_KERNEL_HELD) is never rebuilt under its
+# holder: that is refused. Builds are refused when the drive is more than 85% full.
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,50 +55,104 @@ read_variant() {
 }
 
 check_space() {
+    # WL_KERNEL_DISK_LIMIT lowers the limit (the self-test uses it); it never raises it.
+    limit=${WL_KERNEL_DISK_LIMIT:-85}
+    [ "$limit" -le 85 ] || limit=85
     used=$(df -P "$WL" | awk 'NR == 2 { gsub(/%/, "", $5); print $5 }')
-    [ "$used" -le 85 ] || fail "the drive is ${used}% full; not building above 85%"
+    [ "$used" -le "$limit" ] || fail "the drive is ${used}% full; not building above ${limit}%"
 }
 
-ensure() {
-    variant=$1
-    read_variant "$variant"
+# Takes <output>.lock on fd 7: -s to read the output, -x to change it.
+lock_output() {
+    if [ "$1" = -x ]; then
+        case ":${WL_KERNEL_HELD:-}:" in
+        *":$2:"*) fail "$2 is in use by this run (WL_KERNEL_HELD); it cannot be rebuilt under itself" ;;
+        esac
+    fi
+    exec 7>>"$2.lock"
+    flock "$1" 7
+}
+
+source_tree() {
     src=${WL_KERNEL_SRC:-$WL/linux}
     [ -f "$src/Makefile" ] || fail "no kernel tree at $src"
     src=$(cd "$src" && pwd)
-    out=$WL/local/build/kernel-$variant
-    [ "$src" = "$WL/linux" ] || out=$out-$(basename "$src")
-    commit=$(git -C "$src" rev-parse HEAD 2>/dev/null) || commit=unknown
-    # One builder per output; a second suite waits and then finds it current.
-    mkdir -p "$WL/local/locks"
-    exec 7>"$WL/local/locks/$(basename "$out").lock"
-    flock 7
-    current=0
-    # A build script that adds a generated fragment always runs: its build carries the keys of
-    # the caller's scratch, which neither the commit nor the fragment list shows. Its make
-    # step is incremental.
-    if [ -z "$builder" ] && [ -f "$out/arch/x86/boot/bzImage" ] && [ -f "$out/.way-source" ] &&
-       [ "$(cat "$out/.way-source")" = "$commit" ] && [ "$commit" != unknown ]; then
-        # shellcheck disable=SC2086
-        wanted=$(printf '%s\n' "$WL/kernel/configs/way-dev.config" $fragments)
-        [ "$(cat "$out/.way-fragments" 2>/dev/null)" = "$wanted" ] && current=1
+}
+
+# Prints the stamp inputs of variant $variant from tree $src.
+stamp_inputs() {
+    echo "variant=$variant"
+    if commit=$(git -C "$src" rev-parse HEAD 2>/dev/null); then
+        echo "commit=$commit"
+        echo "diff=$(git -C "$src" diff HEAD --binary | sha256sum | cut -c1-64)"
+        echo "untracked=$(git -C "$src" ls-files --others --exclude-standard -z |
+            (cd "$src" && xargs -0r sha256sum --) | sha256sum | cut -c1-64)"
+    else
+        echo "no-git=$(date +%s%N)-$$"
     fi
-    if [ "$current" -eq 0 ]; then
-        check_space
-        echo "kernel-variant: building $variant from $src at $commit into $out" >&2
-        rm -f "$out/.way-source"
-        if [ -n "$builder" ]; then
-            WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out sh "$builder" >&2
-        else
-            WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_FRAGMENTS=$fragments \
-                WL_JOBS=${WL_JOBS:-8} sh "$WL/tools/build-kernel.sh" dev >&2
+    for fragment in "$WL/kernel/configs/way-dev.config" $fragments; do
+        echo "fragment=$fragment $(sha256sum < "$fragment" | cut -c1-64)"
+    done
+    echo "build-kernel=$(sha256sum < "$WL/tools/build-kernel.sh" | cut -c1-64)"
+    if [ -n "$builder" ]; then
+        echo "builder=$builder $(sha256sum < "$builder" | cut -c1-64)"
+        WL_KERNEL_SRC=$src sh "$builder" --stamp
+    fi
+}
+stamp_of() { stamp_inputs | sha256sum | cut -c1-64; }
+
+default_output() {
+    out=$WL/local/build/kernel-$variant
+    if [ -n "$builder" ]; then
+        scope=$(WL_KERNEL_SRC=$src sh "$builder" --scope)
+        [ -z "$scope" ] || out=$out-$scope
+    fi
+    [ "$src" = "$WL/linux" ] || out=$out-$(basename "$src")
+}
+
+# A fragment newer than .config (same contents, touched) would make tools/build-kernel.sh
+# configure again; that is a build, so such an output is not current either.
+fragments_older() {
+    [ -f "$1/.config" ] && [ -f "$1/.way-fragments" ] || return 1
+    while read -r fragment; do
+        [ ! "$fragment" -nt "$1/.config" ] || return 1
+    done < "$1/.way-fragments"
+}
+current() {
+    [ -f "$out/arch/x86/boot/bzImage" ] && [ -f "$out/.way-stamp" ] &&
+        [ "$(cat "$out/.way-stamp")" = "$stamp" ] && fragments_older "$out"
+}
+
+ensure() {
+    mkdir -p "$out"
+    out=$(cd "$out" && pwd)
+    stamp=$(stamp_of)
+    lock_output -s "$out"
+    if ! current; then
+        lock_output -x "$out"
+        # Another caller may have built it while this one waited.
+        if ! current; then
+            check_space
+            echo "kernel-variant: building $variant from $src into $out" >&2
+            rm -f "$out/.way-stamp"
+            if [ -n "$builder" ]; then
+                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_VARIANT_BUILD=1 \
+                    sh "$builder" >&2
+            else
+                WL_KERNEL_SRC=$src WL_KERNEL_OUT=$out WL_KERNEL_FRAGMENTS=$fragments \
+                    WL_JOBS=${WL_JOBS:-8} sh "$WL/tools/build-kernel.sh" dev >&2
+            fi
+            # The inputs may have moved during a build of several minutes.
+            [ "$(stamp_of)" = "$stamp" ] ||
+                fail "$src or a fragment changed during the build; run it again"
+            printf '%s\n' "$stamp" > "$out/.way-stamp"
         fi
-        printf '%s\n' "$commit" > "$out/.way-source"
     fi
     printf '%s\n' "$out"
 }
 
 make_in() {
-    out=$1
+    out=$(cd "$1" 2>/dev/null && pwd) || fail "no kernel build at $1"
     shift
     [ -f "$out/.way-fragments" ] || fail "no configured kernel build at $out"
     base=$(head -n 1 "$out/.way-fragments")
@@ -100,17 +166,30 @@ make_in() {
     name=${base#"$repo"/kernel/configs/way-}
     name=${name%.config}
     [ -f "$repo/tools/build-kernel.sh" ] || fail "no tools/build-kernel.sh in $repo"
+    # An external module (M=) is built in its own directory and only reads the output.
+    mode=-x
+    for arg in "$@"; do case "$arg" in M=*) mode=-s ;; esac; done
+    lock_output "$mode" "$out"
+    [ "$mode" = -x ] || fragments_older "$out" ||
+        fail "$out would be configured again; bring it up to date (kernel-variant.sh) first"
+    check_space
     rest=$(tail -n +2 "$out/.way-fragments" | tr '\n' ' ')
     WL_KERNEL_OUT=$out WL_KERNEL_FRAGMENTS=$rest WL_JOBS=${WL_JOBS:-8} \
         sh "$repo/tools/build-kernel.sh" "$name" "$@" >&2
+    # A rebuild in place is no longer what the stamp describes.
+    [ "$mode" = -s ] || rm -f "$out/.way-stamp"
 }
 
 case "${1:-}" in
 --fragments) [ $# -eq 2 ] || fail "usage: --fragments <variant>"
              read_variant "$2"; printf '%s\n' "$fragments" ;;
+--stamp)     [ $# -eq 2 ] || fail "usage: --stamp <variant>"
+             variant=$2; read_variant "$variant"; source_tree; stamp_of ;;
 --make)      [ $# -ge 2 ] || fail "usage: --make <output> [make arguments]"
              shift; make_in "$@" ;;
-''|-*)       fail "usage: kernel-variant.sh <variant> | --fragments <variant> | --make <output> [args]" ;;
+--into)      [ $# -eq 3 ] || fail "usage: --into <output> <variant>"
+             variant=$3; read_variant "$variant"; source_tree; out=$2; ensure ;;
+''|-*)       fail "usage: kernel-variant.sh <variant> | --into <output> <variant> | --stamp <variant> | --fragments <variant> | --make <output> [args]" ;;
 *)           [ $# -eq 1 ] || fail "usage: kernel-variant.sh <variant>"
-             ensure "$1" ;;
+             variant=$1; read_variant "$variant"; source_tree; default_output; ensure ;;
 esac

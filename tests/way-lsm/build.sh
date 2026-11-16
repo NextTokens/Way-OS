@@ -20,7 +20,9 @@ kunit)      VARIANT=lsm-test ;;
 *) echo "build: mode must be normal, kunit or off" >&2; exit 2 ;;
 esac
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
-OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
+. "$WL/tools/kernel-out.sh"
+kernel_out "$VARIANT"
+OUT=$WL_KERNEL_OUT
 PAYLOAD="${WL_TEST_OUT:-$WL/local/tmp/way-lsm/payload-$MODE}"
 HEADERS="$WL/local/tmp/way-lsm/include"
 MODULE="$OUT/samples/rust/rust_minimal.ko"

@@ -6,7 +6,8 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=$WL/local/tmp/way-desktop
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export WL_KERNEL_OUT
 mkdir -p "$TMPDIR"
 WL_SERVICE_TEST_ROOT=$TMPDIR sh "$WL/tests/way-services/run.sh" > "$TMPDIR/services.log" 2>&1 || { cat "$TMPDIR/services.log"; exit 1; }
@@ -20,7 +21,7 @@ sh "$TMPDIR/ask-run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exi
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$stage/tools/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$stage/tools/guest/"
 cd "$stage"
 sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }

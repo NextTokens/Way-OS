@@ -9,16 +9,12 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$TMPDIR"
-# The auditquote-delay variant of kernel/variants.conf, into WL_RACE_KERNEL_OUT
-# when given, else its own output (both brought up to date first).
-if [ -n "${WL_RACE_KERNEL_OUT:-}" ]; then
-    WL_KERNEL_OUT=$WL_RACE_KERNEL_OUT
-    WL_KERNEL_FRAGMENTS=$(sh tools/kernel-variant.sh --fragments auditquote-delay)
-    WL_KERNEL_OUT=$WL_KERNEL_OUT WL_KERNEL_FRAGMENTS=$WL_KERNEL_FRAGMENTS WL_JOBS=8 \
-        sh tools/build-kernel.sh dev
-else
-    WL_KERNEL_OUT=$(sh tools/kernel-variant.sh auditquote-delay)
-fi
+# The auditquote-delay variant of kernel/variants.conf: WL_RACE_KERNEL_OUT when given
+# (it must exist, or WL_KERNEL_BUILD=1 builds the variant there), else its own output.
+# Its usual WL_KERNEL_OUT is another variant's, so it is not used here.
+. "$WL/tools/kernel-out.sh"
+WL_KERNEL_OUT=${WL_RACE_KERNEL_OUT:-}
+kernel_out auditquote-delay
 export WL_KERNEL_OUT
 payload=$(sh tests/way-auditquote/build.sh)
 printf 'race\n' > "$payload/mode"

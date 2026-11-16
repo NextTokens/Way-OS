@@ -20,7 +20,8 @@ suites) VARIANT=redteam ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}
+. "$WL/tools/kernel-out.sh"
+kernel_out "$VARIANT"
 export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-redteam/build.sh")
 case "$MODE" in

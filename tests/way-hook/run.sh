@@ -5,7 +5,8 @@ export TMPDIR=${TMPDIR:-$WL/local/tmp/way-hook}
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" hook)}
+. "$WL/tools/kernel-out.sh"
+kernel_out hook
 export WL_KERNEL_OUT
 mkdir -p "$TMPDIR"
 PAYLOAD=$(sh "$WL/tests/way-hook/build.sh")

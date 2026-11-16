@@ -10,7 +10,9 @@ mkdir -p "$work"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$root/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$root/tools/kernel-variant.sh" instance)}
+WL=$root
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export WL_KERNEL_OUT
 python3 - "$root" "$work" <<'PY'
 from pathlib import Path

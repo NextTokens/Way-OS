@@ -1,16 +1,44 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Build script of the secureboot variant (kernel/variants.conf), run by tools/kernel-variant.sh
+# holding the output's lock exclusively. Its modules are signed with the project key of the
+# Secure Boot scratch WL_SECUREBOOT_SCRATCH, held (keys.sh) for the whole build.
+#   --scope  the output name's suffix: empty for the default scratch, else a hash of its path,
+#            so scratches with different keys never re-sign one output under each other
+#   --stamp  the signing material the build carries, for the variant's stamp
+# Run directly, it asks tools/kernel-variant.sh for the variant (into WL_KERNEL_OUT if set).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot}
+. "$WL/image/secureboot/keys.sh"
+case "${1:-}" in
+--scope)
+    scratch=$(secureboot_scratch)
+    [ "$scratch" = "$WL/local/tmp/way-secureboot" ] ||
+        printf '%s' "$scratch" | sha256sum | cut -c1-8
+    exit 0 ;;
+--stamp)
+    secureboot_keys
+    scratch=$(secureboot_scratch)
+    for file in keys/project.crt keys/module.pem signing.config; do
+        echo "secureboot=$file $(sha256sum < "$scratch/$file" | cut -c1-64)"
+    done
+    exit 0 ;;
+'') ;;
+*) echo "build-kernel: usage: build-kernel.sh [--scope|--stamp]" >&2; exit 2 ;;
+esac
+if [ "${WL_KERNEL_VARIANT_BUILD:-0}" != 1 ]; then
+    if [ -n "${WL_KERNEL_OUT:-}" ]; then
+        exec sh tools/kernel-variant.sh --into "$WL_KERNEL_OUT" secureboot
+    fi
+    exec sh tools/kernel-variant.sh secureboot
+fi
+secureboot_keys
+export TMPDIR=$(secureboot_scratch)
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-secureboot}
+: "${WL_KERNEL_OUT:?}"
 export WL_JOBS=8
-# Keys can be retired from a scratch that still has its fragment: prepare again then.
-[ -f "$TMPDIR/signing.config" ] && [ -f "$TMPDIR/keys/module.pem" ] || sh image/secureboot/prepare.sh
-printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$TMPDIR/signing.config"
 mkdir -p "$WL_KERNEL_OUT"
 cp "$TMPDIR/keys/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
 chmod 600 "$WL_KERNEL_OUT/way-module-signing.pem"

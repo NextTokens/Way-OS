@@ -13,7 +13,8 @@ off)    VARIANT=dev
 *) echo 'run: expected normal, audit or off' >&2; exit 2 ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}
+. "$WL/tools/kernel-out.sh"
+kernel_out "$VARIANT"
 export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-consent/build.sh" "$MODE")
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES=none \

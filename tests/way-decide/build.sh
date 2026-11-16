@@ -5,7 +5,9 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" engine)}
+. "$WL/tools/kernel-out.sh"
+kernel_out engine
+OUT=$WL_KERNEL_OUT
 PAYLOAD="$TMPDIR/payload"
 HEADERS="$TMPDIR/include"
 MODULE="$TMPDIR/probe"

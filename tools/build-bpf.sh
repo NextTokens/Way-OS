@@ -11,7 +11,9 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 mkdir -p "$TMPDIR"
 . "$WL/env.sh"
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-KOUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" dev)}
+. "$WL/tools/kernel-out.sh"
+kernel_out dev
+KOUT=$WL_KERNEL_OUT
 OUT=${WL_BPF_OUT:-$WL/local/build/bpf-way-sched}
 JOBS=${WL_JOBS:-8}
 [ -f "$KOUT/vmlinux" ] || { echo 'build-bpf: build the guest kernel first' >&2; exit 1; }

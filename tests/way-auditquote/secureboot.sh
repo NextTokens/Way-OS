@@ -7,11 +7,14 @@ cd "$WL"
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" secureboot)}
+# The scratch's keys, made when incomplete, stay as they are while this run uses them.
+. "$WL/image/secureboot/keys.sh"
+secureboot_keys
+. "$WL/tools/kernel-out.sh"
+kernel_out secureboot
 export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
-sh image/secureboot/prepare.sh
 TOOLS=$WL/local/toolroot
 if [ ! -f "$TOOLS/usr/lib/systemd/ukify" ]; then
     # Only the UKI tools are needed here; leave the shared toolroot to its owner.

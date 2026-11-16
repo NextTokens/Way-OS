@@ -4,14 +4,15 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+. "$WL/tools/kernel-out.sh"
+kernel_out image
 export WL_KERNEL_OUT
 export TMPDIR=$WL/local/tmp/way-image
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$stage/tools/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$stage/tools/guest/"
 cd "$stage"
 for pair in 'way-lsm normal' 'way-audit notpm' 'way-consent normal'; do

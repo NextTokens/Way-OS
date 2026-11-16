@@ -18,7 +18,8 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tests/way-engine"
 MODE="${1:-test}"
 NAME="way-engine-$MODE"
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" engine)}"
+. "$WL/tools/kernel-out.sh"
+kernel_out engine
 export WL_KERNEL_OUT
 
 [ -f "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" ] || {

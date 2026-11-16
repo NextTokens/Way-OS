@@ -20,7 +20,8 @@ off)    NAME=way-lsm-off;  VARIANT=dev
         export WL_VM_APPEND ;;
 *) echo "run: mode must be normal, kunit or off" >&2; exit 2 ;;
 esac
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
+. "$WL/tools/kernel-out.sh"
+kernel_out "$VARIANT"
 export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-lsm/build.sh" "$MODE")

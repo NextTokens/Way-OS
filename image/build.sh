@@ -7,7 +7,8 @@ cd "$WL"
 export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+. "$WL/tools/kernel-out.sh"
+kernel_out image
 export WL_KERNEL_OUT
 OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 export WL_IMAGE_OUT=$OUT WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks
@@ -29,10 +30,6 @@ if [ "${WL_PEAK_MONITOR:-0}" != 1 ] && [ "${1:-}" != --stage-only ]; then
 fi
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
-[ -f "$WL_KERNEL_OUT/arch/x86/boot/bzImage" ] || {
-    WL_JOBS=8 WL_KERNEL_FRAGMENTS=$(sh tools/kernel-variant.sh --fragments image) \
-        sh tools/build-kernel.sh dev
-}
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: kernel lacks built-in secure attention' >&2; exit 1
 fi

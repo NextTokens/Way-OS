@@ -16,6 +16,8 @@ for name in wayllm-broker way-askd ai; do
                          $1 ~ /^\/.*ld-linux/ {print $1}' |
     while IFS= read -r library; do cp -L "$library" "$work/payload/lib/"; done
 done
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$root/tools/kernel-variant.sh" instance)}
+WL=$root
+. "$WL/tools/kernel-out.sh"
+kernel_out instance
 export WL_KERNEL_OUT
 sh "$root/tools/instance/run-instance.sh" "$work/payload"

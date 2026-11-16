@@ -45,6 +45,9 @@ int main(int argc,char **argv)
             unsigned n=flood?remaining:(remaining<70?remaining:70);
             pid_t pid=fork(); if(pid<0)die("fork");
             if(!pid) {
+                /* The agents of one user share one audit pool: to wrap the
+                 * ring, each batch acts for a user of its own (real uid). */
+                if(!flood && setresuid(62000+batch,0,0))die("uid");
                 principal(WAY_OP_MINT_AGENT,WAY_RIGHT_AUDIT_WRITE);
                 char label[64]; snprintf(label,sizeof label,"batch-%u",batch);
                 emit(device(),label,n,flood); exit(0);

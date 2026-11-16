@@ -62,13 +62,57 @@ release_space() {
 # of prepare.sh, and any file under 64 KiB holding a PEM private key, under any name, anywhere but
 # the unpacked tools. Fails when any part of the scratch could not be read: that is no proof.
 release_private_keys() {
-    for release_key in "$1/release/"*.key "$1/release/"*.pem "$1/keys/"*.key "$1/keys/"*.pem; do
-        [ ! -e "$release_key" ] || printf '%s\0' "$release_key"
+    release_scan_failed=0
+    for release_dir in release keys; do
+        # Never through a link: a release or keys entry that is one may name another scratch's
+        # keys or a folder outside; it is reported and the scan fails.
+        if [ -L "$1/$release_dir" ]; then
+            echo "way-release: $1/$release_dir is a symbolic link, not this scratch's own folder" >&2
+            release_scan_failed=1
+            continue
+        fi
+        for release_key in "$1/$release_dir/"*.key "$1/$release_dir/"*.pem; do
+            [ ! -e "$release_key" ] && [ ! -L "$release_key" ] || printf '%s\0' "$release_key"
+        done
     done
     # find fails on a directory it cannot read; grep's status 2 (a file it cannot read) fails it.
     find "$1" -xdev -path "$1/tools" -prune -o -type f -size -64k -exec sh -c '
         grep -lZE -- "-----BEGIN ([A-Z0-9]+ )?PRIVATE KEY-----" "$@"
-        [ $? -le 1 ]' release-scan {} +
+        [ $? -le 1 ]' release-scan {} + || release_scan_failed=1
+    [ "$release_scan_failed" -eq 0 ]
+}
+# Removes the NUL-terminated paths on stdin, each only if it is a regular file (not a link) whose
+# resolved path is strictly inside scratch $1 and the same below it as spelled: no directory on the
+# way is a link. Anything else is refused, named, and fails the removal.
+release_remove_keys() {
+    xargs -0r sh -c '
+        spelled=$1
+        resolved=$(realpath -e -- "$1") || exit 1
+        shift
+        failed=0
+        for key; do
+            # Listed twice (by name and by content), or already gone: nothing to remove.
+            [ -e "$key" ] || [ -L "$key" ] || continue
+            if [ -L "$key" ] || [ ! -f "$key" ]; then
+                echo "way-release: not removing $key: not a regular file" >&2
+                failed=1
+                continue
+            fi
+            where=$(realpath -e -- "$key") || { failed=1; continue; }
+            case "$key" in "$spelled"/?*) ;; *) where= ;; esac
+            case "$where" in "$resolved"/?*) ;; *)
+                echo "way-release: not removing $key: it is not inside $spelled" >&2
+                failed=1
+                continue ;;
+            esac
+            if [ "${key#"$spelled"/}" != "${where#"$resolved"/}" ]; then
+                echo "way-release: not removing $key: a symbolic link is on its way" >&2
+                failed=1
+                continue
+            fi
+            rm -f -- "$key" || failed=1
+        done
+        exit "$failed"' release-remove "$1"
 }
 # The private keys left in scratch $1, one per line for a message; a line not starting with /
 # when the scan failed. Empty only after a complete scan found none.
@@ -96,7 +140,7 @@ release_retire_keys() {
     rm -f "$release_scratch/keys-complete" || release_failed=1
     # NUL-separated: a path with spaces or newlines is one path. Whether every key went is
     # decided by the scan after, not by this pass.
-    release_private_keys "$release_scratch" | xargs -0r rm -f -- || release_failed=1
+    release_private_keys "$release_scratch" | release_remove_keys "$release_scratch" || release_failed=1
     release_left=$(release_keys_left "$release_scratch")
     if [ "$release_failed" -ne 0 ] || [ -n "$release_left" ]; then
         printf 'way-release: private test keys NOT retired (retire-pending kept: the next release step retires them first); left in the scratch:\n%s\n' \

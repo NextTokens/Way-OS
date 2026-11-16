@@ -413,6 +413,16 @@ paced() {
         . tools/release/common.sh
         exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
         flock -s 3
+        # A barrier: every creator holds the lock shared and finds the scratch incomplete before
+        # any can take it exclusively (that waits for every shared hold).
+        if [ -n "${BARRIER:-}" ]; then
+            : > "$BARRIER-$WHO"
+            for peer in $PEERS; do
+                until [ -e "$BARRIER-$peer" ]; do sleep .05; done
+            done
+            if release_keys_ready "$WL_SECUREBOOT_SCRATCH"; then exit 3; fi
+            : > "$BARRIER-saw-incomplete-$WHO"
+        fi
         release_create_keys sh "$2/paced-tool.sh"
         [ -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ]' paced "$WL" "$base" > "$base/paced-$1.log" 2>&1
 }
@@ -441,11 +451,11 @@ rm -rf "$scratch"
 
 # Two creators on one scratch: the second, once it holds the lock, finds the first's hierarchy
 # complete and uses it; one hierarchy, made once, intact.
-rm -f "$base/inits" "$base"/creating-*
+rm -f "$base/inits" "$base"/creating-* "$base"/ready-*
 mkdir -p "$scratch"
-paced one 2 &
+BARRIER=$base/ready PEERS='one two' paced one 2 &
 one=$!
-paced two 2 &
+BARRIER=$base/ready PEERS='one two' paced two 2 &
 two=$!
 wait "$one" || { cat "$base/paced-one.log" >&2; fail 'the first of two creators failed'; }
 wait "$two" || { cat "$base/paced-two.log" >&2; fail 'the second of two creators failed'; }
@@ -457,7 +467,53 @@ for name in $hierarchy; do
     grep -q "^$maker\$" "$scratch/release/$name.key" || fail "$name.key is not from the one creation"
 done
 [ -e "$scratch/keys-complete" ] && [ ! -e "$scratch/keys-creating" ] || fail 'two creators did not end complete'
+[ -e "$base/ready-saw-incomplete-one" ] && [ -e "$base/ready-saw-incomplete-two" ] ||
+    fail 'the two creators did not both find the scratch incomplete before either made it'
 rm -rf "$scratch"
+
+# Retirement never goes through a link. A release entry linking to another scratch's hierarchy,
+# or to a folder outside local/, retired by the build's own retirement trap: nothing at the link
+# target is removed, and retirement fails loudly with retire-pending kept.
+other=$WL/local/tmp/way-releasekeys/retire-$$-other
+mkdir -p "$other/release"
+for name in $hierarchy; do
+    printf -- '-----BEGIN PRIVATE KEY-----\nanother scratch, not a key\n' > "$other/release/$name.key"
+done
+outside=$WL/kernel/configs
+[ -z "$(find "$outside" -maxdepth 1 \( -name '*.key' -o -name '*.pem' \))" ] ||
+    fail "$outside holds key-named files; it cannot serve as the outside folder"
+outside_before=$(ls -la "$outside" | sha256sum)
+linked_build() {
+    rm -rf "$scratch"
+    mkdir -p "$scratch"
+    ln -s "$1" "$scratch/release"
+    status=0
+    WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
+        WL_KERNEL_SRC=$base/no-kernel-tree WL_RELEASE_KEEP_TEST_KEYS=1 \
+        sh tools/release/build-test-image.sh > "$base/linked-build.log" 2>&1 || status=$?
+    [ "$status" -ne 0 ] || fail "a build with release linking to $1 succeeded"
+    grep -q 'private test keys NOT retired' "$base/linked-build.log" ||
+        fail "retirement with release linking to $1 did not fail loudly"
+    grep -q 'is a symbolic link, not this scratch' "$base/linked-build.log" ||
+        fail "retirement with release linking to $1 did not name the link"
+    [ -e "$scratch/retire-pending" ] || fail "retirement with release linking to $1 cleared retire-pending"
+    [ -L "$scratch/release" ] || fail "the release link to $1 is gone"
+    rm "$scratch/release"
+}
+linked_build "$other/release"
+[ "$(private_keys "$other" | wc -l)" -eq 7 ] ||
+    fail "retirement removed another scratch's keys through a release link"
+linked_build "$outside"
+[ "$(ls -la "$outside" | sha256sum)" = "$outside_before" ] ||
+    fail "retirement changed $outside through a release link"
+# A key file that is itself a link, in a real release folder, is not removed either.
+plant
+ln -s "$other/release/root.key" "$scratch/release/linked.key"
+[ "$(ending ok 0)" -eq 1 ] || fail 'retirement of a scratch holding a linked key file did not fail'
+[ -s "$other/release/root.key" ] || fail 'retirement removed the target of a linked key file'
+rm -f "$scratch/release/linked.key"
+[ "$(ending ok 1)" -eq 0 ] || fail 'the next step after the linked key file went failed'
+rm -rf "$scratch" "$other"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.
 if WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
@@ -499,4 +555,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators make one hierarchy; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file refused with nothing at the target removed; a failed build; steps without keys; an interrupted host test)'

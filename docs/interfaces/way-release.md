@@ -213,7 +213,11 @@ without the lock. It writes `<scratch>/retire-pending` first, checks every remov
 and succeeds only when a complete scan finds no private key anywhere in the scratch
 (any file under 64 KiB holding a PEM private key, under any name, outside the
 unpacked tools; paths are passed NUL-separated, so spaces in them are no obstacle,
-and a part of the scratch the scan cannot read counts as a key left). Otherwise it fails with
+and a part of the scratch the scan cannot read counts as a key left). Retirement
+never goes through a link: a `release` or `keys` entry that is a symbolic link
+fails the scan and is named, and a key is removed only if it is a regular file, not
+a link, strictly inside the resolved scratch with no link on the way; anything else
+is refused, so another scratch's keys or a folder outside are never touched. Otherwise it fails with
 `private test keys NOT retired`, `retire-pending` stays, and the next release step
 to start retires the keys before anything else and refuses to start until it can;
 a step also refuses while `retire-pending` is there. A step that refuses for
@@ -259,8 +263,12 @@ retired; and that a creation cut off after `approval.key` and before
 `approval.crt` is refused and replaced by a new hierarchy; that scratches spelled
 with `..`, through a symbolic link, or outside `local/tmp/way-releasekeys` are
 refused with nothing removed (decoys outside it stay); that a real build started
-while a stand-in creates the hierarchy does not remove it; and that two
-concurrent creators make one hierarchy, once.
+while a stand-in creates the hierarchy does not remove it; that two
+concurrent creators, both past a barrier that lets each find the scratch
+incomplete first, make one hierarchy, once; and that a build whose `release` links
+to another scratch's keys or to a folder outside `local/` fails its own retirement
+loudly with `retire-pending` kept and nothing at the link's target removed, as a
+key file that is itself a link is not removed either.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

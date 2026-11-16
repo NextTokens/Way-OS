@@ -13,9 +13,12 @@ tool="python3 tools/release/release.py"
 release_space
 mkdir -p "$WL_SECUREBOOT_SCRATCH" "$WL_SECUREBOOT_OUT" "$WL_KERNEL_OUT" "$gate"
 release_key_lifetime
+# A scratch whose keys were retired is not resumed: a new hierarchy starts in it,
+# and everything the old one signed is rebuilt and signed again below.
 if [ -d "$release" ] && [ ! -e "$release/root.key" ]; then
-    echo 'test keys were retired; choose a fresh WL_SECUREBOOT_SCRATCH under local/tmp/way-releasekeys' >&2
-    exit 1
+    echo 'way-release: the test keys of this scratch were retired; starting a new hierarchy in it' >&2
+    rm -f "$release"/*.crt
+    rmdir "$release"
 fi
 sh image/secureboot/prepare.sh
 [ -e "$release/root.key" ] || $tool init "$release"

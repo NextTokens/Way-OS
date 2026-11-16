@@ -180,8 +180,9 @@ tests/way-release/quote.sh`, `sh tests/way-release/run.sh`, with the same
 `WL_SECUREBOOT_SCRATCH`. Every script retires the keys when it fails or is
 interrupted; without the flag it retires them on success as well, and `run.sh`
 always does. `host.py` and `paths.sh` use no private key of the build, so they
-also run after the keys are gone. Once the keys are retired that scratch
-directory cannot be resumed. The kernel is built from `linux/` (kernel `main`)
+also run after the keys are gone. A scratch directory whose keys were retired
+is not resumed: the next build starts a new hierarchy in it and signs everything
+again. The kernel is built from `linux/` (kernel `main`)
 into `local/build/kernel-release` with the Secure Boot fragments named in
 `kernel/variants.conf`; `WL_KERNEL_SRC` and `WL_KERNEL_OUT` select others. The
 image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
@@ -195,7 +196,8 @@ section. The distribution's kernel, GRUB, MokManager and second shim copy keep
 their vendor signatures. The re-signed kernel inode keeps the owner, mode and
 times of the inode it replaces; the blocks of the replaced kernel and the free
 clusters of the EFI partition are cleared, and the EFI timestamps are set from
-the source date again. The build then runs the audit above and replaces the
+the source date again. The build then runs the audit above (`sh
+tools/release/audit.sh` repeats it on the built image) and replaces the
 staging image and its metadata in the output folder with a manifest, a hash and
 certificate fingerprints of the release image.
 

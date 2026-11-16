@@ -535,8 +535,10 @@ def image(staging, foreign, chain):
                     '--output', work / name, source)
             return work / name
 
-        copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', work / 'shim.efi')
-        copy_in(raw, sbsign(staging, work / 'shim.efi', 'shim-staged.efi'), '/EFI/BOOT/BOOTX64.EFI')
+        # The vendor's second shim copy, not the release-signed one: the audit takes
+        # the vendor anchor from that, and without it every vendor file is unknown.
+        copy_out(raw, '/EFI/ubuntu/shimx64.efi', work / 'shim.efi')
+        copy_in(raw, sbsign(staging, work / 'shim.efi', 'shim-staged.efi'), '/EFI/ubuntu/shimx64.efi')
         copy_out(raw, '/EFI/BOOT/grubx64.efi', work / 'plain.efi')
         command('sbattach', '--remove', work / 'plain.efi')
         copy_in(raw, work / 'plain.efi', '/EFI/BOOT/plain.efi')
@@ -567,7 +569,7 @@ def image(staging, foreign, chain):
                    (line.split('\t') for line in (work / 'planted.tsv').read_text().splitlines())
                    if row[0] == 'REFUSED' and row[1] != 'disk'}
         expected = {
-            '/EFI/BOOT/BOOTX64.EFI': 'staging signature ships',
+            '/EFI/ubuntu/shimx64.efi': 'staging signature ships',
             '/EFI/BOOT/plain.efi': 'unsigned PE file',
             '/EFI/Linux/other.efi': 'signature by an unknown signer',
             '/EFI/BOOT/broken.efi': 'EFI program is not a PE image',

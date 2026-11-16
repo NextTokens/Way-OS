@@ -27,6 +27,10 @@ limit is three tickets per user per sliding minute, and the battery
 issues more than a dozen. `way_engine_test.ko` is packed with the modules
 when the build has it, so the engine parser attacks reach the real
 inference paths instead of the store's unsigned-model refusal.
+`run-rt.sh engine` exists for the hostile-model sweep, so it fails rather than
+pass without it: the guest stops when `way_engine.ko` does not take its
+test-only `allow_unverified=1`, and the outside judge requires the line
+`WAY-RT ok [engine] engine attack group done` and no `[engine/sealed]` line.
 
 ## Judging
 

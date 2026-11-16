@@ -27,7 +27,8 @@ NAME="${WL_RT_NAME:-$NAME}"
 SCRATCH="${WL_RT_RT_SCRATCH:-$WL/local/tmp/way-redteam-rt}"
 WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export WL_KERNEL_SRC
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
+. "$WL/tools/kernel-out.sh"
+kernel_out "$VARIANT"
 export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-redteam/build-rt.sh")
@@ -52,9 +53,30 @@ for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
 	[ -f "$WL_KERNEL_OUT/$m" ] && cp "$WL_KERNEL_OUT/$m" "$PAYLOAD/"
 done
 
+# Engine mode exists for the hostile-model sweep: test.sh refuses to run it
+# without the test-only switch, and the judge below requires the battery's
+# line for the unsealed engine group.
+rm -f "$PAYLOAD/rt-mode"
+[ "$MODE" != engine ] || echo engine > "$PAYLOAD/rt-mode"
+
 TMPDIR="$SCRATCH" \
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES="$MODULES" \
 	WL_VM_SECONDS=1500 \
 	sh "$WL/tools/mk-initramfs.sh" "$NAME"
+mkdir -p "$SCRATCH"
+LOG="$SCRATCH/$NAME.log"
+status=0
 TMPDIR="$SCRATCH" WL_VM_SECONDS=1500 \
-	sh "$WL/tools/run-vm.sh" "$NAME"
+	sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
+cat "$LOG"
+[ "$status" -eq 0 ] || exit "$status"
+if [ "$MODE" = engine ]; then
+	tr -d '\r' < "$LOG" > "$LOG.lines"
+	grep -q '^WAY-RT-MODULE way_engine allow_unverified=1 applied$' "$LOG.lines" &&
+	grep -q '^WAY-RT ok \[engine\] engine attack group done$' "$LOG.lines" &&
+	! grep -q '\[engine/sealed\]' "$LOG.lines" || {
+		echo "run-rt: FAIL engine mode: the hostile-model groups did not run on an unsealed engine" >&2
+		exit 1
+	}
+	echo "run-rt: engine mode ran the hostile-model groups on an unsealed engine"
+fi

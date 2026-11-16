@@ -26,6 +26,10 @@ const DEPTH: usize = 5;
 #[derive(Clone, Copy, Debug)]
 enum Call {
     Show,
+    /// Its presenter waits in line for the slot (nobody else is in it).
+    LineUp,
+    /// Its presenter asks for the card that is up to be taken down.
+    Displace,
     Approve,
     Deny,
     Withdraw,
@@ -42,8 +46,10 @@ enum Call {
     RedeemWrongHash,
 }
 
-const CALLS: [Call; 13] = [
+const CALLS: [Call; 15] = [
     Call::Show,
+    Call::LineUp,
+    Call::Displace,
     Call::Approve,
     Call::Deny,
     Call::Withdraw,
@@ -78,6 +84,19 @@ fn run(sequence: &[Call]) {
         let granted = match call {
             Call::Show => {
                 assert_eq!(h.show(id, now), model.show(id.0, now));
+                false
+            }
+            Call::LineUp => {
+                h.line_up(id, now);
+                model.line_up(id.0, now);
+                false
+            }
+            Call::Displace => {
+                // Alone in the table there is never a card to take down:
+                // the call can only expire the ticket or be refused.
+                let real = h.displace(id, now);
+                assert_eq!(real, model.displace(id.0, now));
+                assert!(real.is_err());
                 false
             }
             Call::Approve | Call::Deny => {

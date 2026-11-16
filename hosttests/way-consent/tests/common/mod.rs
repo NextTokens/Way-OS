@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use way_consent_host::audit::{Event, Kind, Record, PACKED_BYTES};
 use way_consent_host::limits::{
-    KEEP_NS, MAX_TICKETS, MAX_TTL_NS, MAX_WAITING, MIN_TTL_NS, RATE_ISSUES, RATE_WINDOW_NS,
+    KEEP_NS, LINE_KEEP_NS, MAX_TICKETS, MAX_TTL_NS, MAX_WAITING, MIN_TTL_NS, RATE_ISSUES, RATE_WINDOW_NS, SHOW_TURN_NS,
 };
 use way_consent_host::request::{Risk, MAX_ARGS, MAX_ARG_LEN, MAX_VERB_LEN};
 use way_consent_host::table::{
@@ -184,7 +184,11 @@ pub fn unpack(p: &[u8; PACKED_BYTES]) -> Unpacked {
 /// What the payload keeps of a record, taken from the record itself.
 pub fn expected(record: &Record) -> Unpacked {
     let (actor, why) = match record.event {
-        Event::Shown { by } | Event::Approved { by } | Event::Denied { by } | Event::Redeemed { by } => (Some(by), None),
+        Event::Shown { by }
+        | Event::Displaced { by }
+        | Event::Approved { by }
+        | Event::Denied { by }
+        | Event::Redeemed { by } => (Some(by), None),
         Event::RedeemRefused { by, why } => (Some(by), Some(why)),
         Event::Issued | Event::Withdrawn => (record.bound.map(|b| b.asker), None),
         Event::Expired => (None, None),
@@ -352,6 +356,34 @@ impl Harness {
         self.step(|tickets| tickets.show(id, PROMPT, now))
     }
 
+    /// The presenter of `id` was refused the slot and waits in line. That is
+    /// no change of any ticket and writes no record.
+    pub fn line_up(&mut self, id: TicketId, now: u64) {
+        let (before, records) = (self.snapshot(), self.log.len());
+        self.tickets.line_up(id, now);
+        assert_eq!(self.snapshot(), before, "waiting in line changed a ticket");
+        assert_eq!(self.log.len(), records);
+    }
+
+    /// Take down the card that is up, for the card of `id`.
+    pub fn displace(&mut self, id: TicketId, now: u64) -> Result<(), Refusal> {
+        self.step(|tickets| tickets.displace(id, PROMPT, now))
+    }
+
+    /// One SHOW request, as the device serves it: show; when the slot is
+    /// taken, wait in line and take down the card that is up if its turn is
+    /// over and nobody is ahead; then show.
+    pub fn present(&mut self, id: TicketId, now: u64) -> Result<(), Refusal> {
+        match self.show(id, now) {
+            Err(Refusal::Busy) => {
+                self.line_up(id, now);
+                self.displace(id, now)?;
+                self.show(id, now)
+            }
+            other => other,
+        }
+    }
+
     pub fn answer(&mut self, id: TicketId, answer: Answer, now: u64) -> Result<(), Refusal> {
         self.step(|tickets| tickets.answer(PresenterWitness::holding_the_right(id, PROMPT), answer, now))
     }
@@ -490,6 +522,11 @@ pub struct ModelTicket {
     pub expires: u64,
     /// When it became final.
     pub settled: u64,
+    /// When its card last went up.
+    pub shown_at: u64,
+    /// Its place in the line for the slot: the how-manieth refused presenter
+    /// its own was, and when that one last asked.
+    pub line: Option<(u64, u64)>,
     pub secret: [u8; SECRET_BYTES],
     pub verb: Vec<u8>,
     pub risk: u32,
@@ -510,6 +547,8 @@ pub struct Model {
     pub issued: u32,
     /// Every time each user was issued a ticket.
     pub charges: BTreeMap<u32, Vec<u64>>,
+    /// How many presenters have joined the line for the slot so far.
+    pub joined: u64,
 }
 
 fn is_final(state: State) -> bool {
@@ -597,6 +636,8 @@ impl Model {
             state: State::Issued,
             expires: now + ttl,
             settled: 0,
+            shown_at: 0,
+            line: None,
             secret,
             verb: verb.to_vec(),
             risk,
@@ -606,8 +647,27 @@ impl Model {
         Ok(self.issued)
     }
 
+    /// The line for the slot as a sentence says it: the Issued tickets,
+    /// before their deadlines, whose presenters asked for the slot within the
+    /// last two seconds, in the order those presenters joined.
+    pub fn line(&self, now: u64) -> Vec<u32> {
+        let mut line: Vec<(u64, u32)> = self
+            .tickets
+            .iter()
+            .filter(|(_, t)| t.state == State::Issued && now < t.expires)
+            .filter_map(|(&id, t)| t.line.filter(|&(_, asked)| now.saturating_sub(asked) < 2 * SECOND).map(|(nth, _)| (nth, id)))
+            .collect();
+        line.sort();
+        line.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Somebody else is entitled to the slot before `id`.
+    fn behind(&self, id: u32, now: u64) -> bool {
+        self.line(now).first().is_some_and(|&first| first != id)
+    }
+
     pub fn show(&mut self, id: u32, now: u64) -> Result<(), Refusal> {
-        let busy = self.tickets.values().any(|ticket| ticket.state == State::Shown);
+        let busy = self.tickets.values().any(|ticket| ticket.state == State::Shown) || self.behind(id, now);
         let overdue = self.overdue(id, now);
         let ticket = self.tickets.get_mut(&id).ok_or(Refusal::UnknownTicket)?;
         if overdue {
@@ -618,10 +678,52 @@ impl Model {
             State::Issued if busy => Err(Refusal::Busy),
             State::Issued => {
                 ticket.state = State::Shown;
+                ticket.shown_at = now;
+                ticket.line = None;
                 Ok(())
             }
             _ => Err(Refusal::NotIssued),
         }
+    }
+
+    pub fn line_up(&mut self, id: u32, now: u64) {
+        let waiting = self.line(now).contains(&id);
+        let overdue = self.overdue(id, now);
+        if let Some(ticket) = self.tickets.get_mut(&id).filter(|t| t.state == State::Issued && !overdue) {
+            let nth = match ticket.line.filter(|_| waiting) {
+                Some((nth, _)) => nth,
+                None => {
+                    self.joined += 1;
+                    self.joined
+                }
+            };
+            ticket.line = Some((nth, now));
+        }
+    }
+
+    pub fn displace(&mut self, id: u32, now: u64) -> Result<(), Refusal> {
+        let overdue = self.overdue(id, now);
+        let behind = self.behind(id, now);
+        let up = self.tickets.iter().find(|(_, t)| t.state == State::Shown).map(|(&n, _)| n);
+        let ticket = self.tickets.get_mut(&id).ok_or(Refusal::UnknownTicket)?;
+        if overdue {
+            Self::settle(ticket, State::Expired, now);
+            return Err(Refusal::Expired);
+        }
+        if ticket.state != State::Issued {
+            return Err(Refusal::NotIssued);
+        }
+        let up_overdue = up.is_some_and(|up| self.overdue(up, now));
+        let up = up.and_then(|up| self.tickets.get_mut(&up)).ok_or(Refusal::Busy)?;
+        if up_overdue {
+            Self::settle(up, State::Expired, now);
+            return Ok(());
+        }
+        if now < up.shown_at + 15 * SECOND || behind {
+            return Err(Refusal::Busy);
+        }
+        up.state = State::Issued;
+        Ok(())
     }
 
     pub fn answer(&mut self, id: u32, answer: Answer, now: u64) -> Result<(), Refusal> {
@@ -785,6 +887,7 @@ impl Model {
 const _: () = assert!(MAX_TICKETS == 8 && MAX_WAITING == 4 && RATE_ISSUES == 3 && MAX_ARGS == 4 && MAX_ARG_LEN == 52);
 const _: () = assert!(MIN_TTL_NS == 5 * SECOND && MAX_TTL_NS == 120 * SECOND);
 const _: () = assert!(KEEP_NS == 60 * SECOND && RATE_WINDOW_NS == 60 * SECOND && MAX_VERB_LEN == 32);
+const _: () = assert!(SHOW_TURN_NS == 15 * SECOND && LINE_KEEP_NS == 2 * SECOND);
 
 /// Used by the tests that name a risk class as a value.
 pub fn risk(code: u32) -> Risk {
@@ -797,7 +900,7 @@ pub fn kinds(log: &[Record]) -> Vec<&'static str> {
 }
 
 /// Every kind there is.
-pub const ALL_KINDS: [Kind; 8] = [
+pub const ALL_KINDS: [Kind; 9] = [
     Kind::Issued,
     Kind::Shown,
     Kind::Approved,
@@ -806,4 +909,5 @@ pub const ALL_KINDS: [Kind; 8] = [
     Kind::Withdrawn,
     Kind::Redeemed,
     Kind::RedeemRefused,
+    Kind::Displaced,
 ];

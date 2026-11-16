@@ -28,6 +28,16 @@ fn main() {
             panic!("no kernel tree with security/way/consent found; set WL_KERNEL_SRC")
         });
     let consent = consent.canonicalize().expect("the directory exists");
+    // These tests are written for the table that shares the shown-card slot
+    // by turns. Say so plainly for a tree from before it, instead of a
+    // screen of unresolved names.
+    let table = fs::read_to_string(consent.join("table.rs")).expect("table.rs is readable");
+    assert!(
+        table.contains("pub fn displace("),
+        "{}: this consent core has no turns for the shown card (Tickets::displace); \
+         these host tests need a kernel tree with the fix for redteam2 RT2-2",
+        consent.display()
+    );
 
     let mut out = String::new();
     for file in FILES {

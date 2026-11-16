@@ -549,6 +549,7 @@ fn the_packing_loses_nothing_it_keeps() {
             Event::Expired,
             Event::Withdrawn,
             Event::Redeemed { by },
+            Event::Displaced { by },
         ];
         all.extend(ALL_REFUSALS.iter().map(|&why| Event::RedeemRefused { by, why }));
         all

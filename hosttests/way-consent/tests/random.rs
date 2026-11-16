@@ -14,7 +14,10 @@
 //! - the limits hold: one waiting ticket per user, four waiting in all, eight
 //!   in the table, three per user and minute;
 //! - only its requester is told a ticket's outcome;
-//! - a final state never changes, and a forgotten ticket never comes back.
+//! - a final state never changes, and a forgotten ticket never comes back;
+//! - one card is up at a time, and a card is taken down for another only
+//!   after a whole turn, by the presenter of another user's card, which goes
+//!   up in the same instant.
 //!
 //! Origin: WayOS2, branch `m8/consent-core`,
 //! `crates/wk-consent/tests/random.rs`, changed with the core.
@@ -24,7 +27,7 @@ mod common;
 use common::*;
 use std::collections::BTreeMap;
 use way_consent_host::audit::Event;
-use way_consent_host::limits::{MAX_TTL_NS, MIN_TTL_NS};
+use way_consent_host::limits::{MAX_TTL_NS, MIN_TTL_NS, SHOW_TURN_NS};
 use way_consent_host::table::{Refusal, Requester, State};
 use way_consent_host::token::{TicketId, Token, SECRET_BYTES};
 use way_consent_host::witness::Answer;
@@ -151,15 +154,45 @@ impl Run {
         }
     }
 
+    /// One SHOW request as the device serves it, every part of it beside the
+    /// model: show; when the slot is taken, wait in line and take down the
+    /// card that is up if that is due; then show.
+    fn present(&mut self, id: TicketId) {
+        let real = self.h.show(id, self.now);
+        assert_eq!(real, self.model.show(id.0, self.now));
+        self.note(&real);
+        if real != Err(Refusal::Busy) {
+            return;
+        }
+        self.h.line_up(id, self.now);
+        self.model.line_up(id.0, self.now);
+        let real = self.h.displace(id, self.now);
+        assert_eq!(real, self.model.displace(id.0, self.now));
+        self.note(&real);
+        if real.is_ok() {
+            let real = self.h.show(id, self.now);
+            assert_eq!(real, self.model.show(id.0, self.now));
+            assert_eq!(real, Ok(()), "the slot was cleared for this card");
+        }
+    }
+
     fn call(&mut self) {
         match self.rng.below(100) {
             0..=19 => self.issue(),
-            20..=31 => {
+            20..=25 => {
                 // The presenter shows the next card, or one picked at random.
                 let id = if self.rng.chance(70) { self.h.tickets.next_to_show().unwrap_or(TicketId(0)) } else { self.id() };
                 let real = self.h.show(id, self.now);
                 assert_eq!(real, self.model.show(id.0, self.now));
                 self.note(&real);
+            }
+            26..=31 => {
+                // Several presenters: one of them asks for the slot, for a
+                // card that waits or one picked at random.
+                let waiting: Vec<u32> =
+                    self.model.tickets.iter().filter(|(_, t)| t.state == State::Issued).map(|(&id, _)| id).collect();
+                let id = if !waiting.is_empty() && self.rng.chance(85) { TicketId(*self.rng.pick(&waiting)) } else { self.id() };
+                self.present(id);
             }
             32..=45 => {
                 let id = if self.rng.chance(80) { self.h.tickets.shown().unwrap_or(TicketId(0)) } else { self.id() };
@@ -219,7 +252,34 @@ impl Run {
                     }
                 }
             }
+            92..=95 => self.now += self.rng.below(3 * SECOND),
             _ => self.now += self.rng.below(25 * SECOND),
+        }
+    }
+
+    /// What the records alone say about the slot: one card up at a time, and
+    /// a card taken down only after its turn, for another user's card that
+    /// goes up at once.
+    fn check_slot(&self) {
+        let mut up: Option<(TicketId, u64)> = None;
+        for (n, record) in self.h.log.iter().enumerate() {
+            match record.event {
+                Event::Shown { .. } => {
+                    assert_eq!(up, None, "two cards up: {record:?}");
+                    up = Some((record.ticket, record.at_ns));
+                }
+                Event::Displaced { by } => {
+                    let (shown, since) = up.take().expect("a card was up");
+                    assert_eq!(shown, record.ticket);
+                    assert!(record.at_ns - since >= SHOW_TURN_NS, "displaced inside its turn: {record:?}");
+                    let next = self.h.log.get(n + 1).expect("the card that took the place goes up");
+                    assert_eq!((next.event, next.at_ns), (Event::Shown { by }, record.at_ns));
+                    let (down, taker) = (record.bound.unwrap().asker, next.bound.unwrap().asker);
+                    assert_ne!(down.acts_for, taker.acts_for, "a user displaced its own card");
+                }
+                _ if up.is_some_and(|(shown, _)| shown == record.ticket) && record.after != Some(State::Shown) => up = None,
+                _ => {}
+            }
         }
     }
 
@@ -277,6 +337,7 @@ fn random_sequences_agree_with_the_model() {
             run.call();
             run.check();
         }
+        run.check_slot();
         for record in &run.h.log {
             let name = match record.event {
                 Event::RedeemRefused { why, .. } => format!("refused {why:?}"),
@@ -299,6 +360,7 @@ fn random_sequences_agree_with_the_model() {
         "consent.expired",
         "consent.withdrawn",
         "consent.redeemed",
+        "consent.displaced",
     ]
     .iter()
     .map(|s| s.to_string())

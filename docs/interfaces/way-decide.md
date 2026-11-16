@@ -213,7 +213,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC="$PWD/linux"
 mkdir -p "$TMPDIR"
 sh hosttests/way-decide/run.sh
-export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh dev)   # built from main when absent
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh engine)   # built from main when absent
 sh tests/way-decide/run.sh
 sh tests/way-decide/regressions.sh
 ```

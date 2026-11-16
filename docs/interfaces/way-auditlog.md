@@ -257,13 +257,16 @@ collector lag. The journal is then a prefix of the kernel's history, so its head
 and PCR cannot be compared with the live ones; what the kernel itself reports
 still must agree with it. The kernel's anchor count must not be below the
 journal's; with equal counts, the kernel's expected PCR must be the journal's;
-with the kernel anchored, the register must hold the kernel's expected value (an
+the kernel's anchor break and dropped-event counts must not be below the
+journal's; with the kernel anchored, the register must hold the kernel's expected value (an
 extension between the two status reads looks like a difference for a moment, so
 a differing register is sampled ten more times, 100 ms apart, before it is
 refused). Any disagreement is a refusal (exit 1). Every other check then runs as
 without lag: a structural refusal stays exit 1 and anything that weakens the
 journal (missing or dropped records, breaks, an incomplete boot link, no anchor
-this boot, a failing kernel extension, an untrusted quote) stays exit 2, its
+this boot, a failing kernel extension, an untrusted quote) stays exit 2, and so
+does an anchor break or dropped event the kernel counts but the journal has not
+reached yet (a caught-up journal would record it as weak), its
 reasons followed by `collector lag`. Only when lag is the sole reason the check
 did not verify does it end `INCONCLUSIVE` with `inconclusive: collector lag` on
 stdout and exit status 3: never a pass and never a TPM mismatch.

@@ -610,8 +610,10 @@ enum LiveDecision {
     // The running collector stayed behind the kernel head for the whole wait and
     // the kernel's own state shows nothing wrong. Never a pass: exit LIVE_LAG_EXIT
     // when nothing else weakens or refuses the journal. `anchored`: the kernel has
-    // extended the register this boot; `failing`: its last extension failed.
-    Lag { anchored: bool, failing: bool },
+    // extended the register this boot; `failing`: its last extension failed;
+    // `breaks` and `drops`: the kernel counts anchor breaks or dropped events the
+    // journal has not reached, which a caught-up journal would record as weak.
+    Lag { anchored: bool, failing: bool, breaks: bool, drops: bool },
     // As Lag, but the register differs from what the kernel expects. An extension
     // between the two status reads looks like this for a moment; run() samples
     // again and refuses if it stays.
@@ -638,11 +640,26 @@ fn lag_decision(last: &Boot, st: &Status, pcr_rc: i32, value: &[u8; 32]) -> Live
     if last.anchors > 0 && kernel_anchors == u64::from(last.anchors) && st.0[160..192] != last.expected {
         return LiveDecision::Fail("journal anchor disagrees with the kernel's expected PCR: rewritten history");
     }
+    // Both counters only grow within a boot. A journal ahead of the kernel was rewritten.
+    let kernel_breaks = u64at(&st.0, 72);
+    let kernel_dropped = u64at(&st.0, 80);
+    let journal_dropped = last.kernel_dropped.max(last.dropped + last.unstated);
+    if kernel_breaks < u64::from(last.breaks) {
+        return LiveDecision::Fail("live anchor break count is below the journal's: rewritten history");
+    }
+    if kernel_dropped < last.kernel_dropped {
+        return LiveDecision::Fail("live dropped count is below the journal's: rewritten history");
+    }
     if state == WAY_AUDIT_ANCHORED {
         if pcr_rc < 0 { return LiveDecision::Fail("live TPM read failed"); }
         if value[..] != st.0[160..192] { return LiveDecision::LagMismatch; }
     }
-    LiveDecision::Lag { anchored: kernel_anchors > 0, failing: state == WAY_AUDIT_ANCHOR_FAILING }
+    LiveDecision::Lag {
+        anchored: kernel_anchors > 0,
+        failing: state == WAY_AUDIT_ANCHOR_FAILING,
+        breaks: kernel_breaks > u64::from(last.breaks),
+        drops: kernel_dropped > journal_dropped,
+    }
 }
 type LiveProgress = ([u8; 16], u64, u64);
 struct LiveWait {
@@ -819,8 +836,8 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
         if let LiveDecision::Fail(reason) = decision {
             return Err(live_error(reason, last, before, *rc, value));
         }
-        if let LiveDecision::Lag { anchored, failing } = decision {
-            lag = Some((*anchored, *failing));
+        if let LiveDecision::Lag { anchored, failing, breaks, drops } = decision {
+            lag = Some((*anchored, *failing, *breaks, *drops));
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
@@ -844,7 +861,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
     // weaken or refuse the journal without lag is judged first.
     let mut degraded = live && !live_ok && lag.is_none();
     let mut degraded_reasons = Vec::new();
-    if let Some((anchored, failing)) = lag {
+    if let Some((anchored, failing, breaks, drops)) = lag {
         if !anchored {
             degraded = true;
             note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint");
@@ -852,6 +869,14 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
         if failing {
             degraded = true;
             note_reason(&mut degraded_reasons, "the kernel's last TPM extension failed");
+        }
+        if breaks {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "the kernel counts anchor breaks the journal has not reached");
+        }
+        if drops {
+            degraded = true;
+            note_reason(&mut degraded_reasons, "the kernel dropped events the journal has not reached");
         }
     } else if live && !live_ok {
         if last.anchors == 0 { note_reason(&mut degraded_reasons, "current boot has no anchored checkpoint"); }
@@ -1057,19 +1082,43 @@ mod live_tests {
         for pending in [10, 11] {
             boot.pending = pending;
             assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
-                LiveDecision::Lag { anchored: true, failing: false });
+                LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: false });
         }
         // Anchored: the register must hold what the kernel expects.
         status.0[12..16].copy_from_slice(&WAY_AUDIT_ANCHORED.to_le_bytes());
         assert_eq!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
-            LiveDecision::Lag { anchored: true, failing: false });
+            LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: false });
         assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
             LiveDecision::LagMismatch);
         // The kernel extended past the journal: its own expected value is what counts.
         status.0[64..72].copy_from_slice(&2u64.to_le_bytes());
         status.0[160..192].copy_from_slice(&[9; 32]);
         assert_eq!(live_decision(&boot, &status, &status, 0, &[9; 32], true, false),
-            LiveDecision::Lag { anchored: true, failing: false });
+            LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: false });
+    }
+
+    #[test]
+    fn lag_refuses_a_journal_whose_counters_are_ahead_of_the_kernel() {
+        let (mut boot, mut status) = fixture();
+        status.0[40..48].copy_from_slice(&12u64.to_le_bytes());
+        status.0[64..72].copy_from_slice(&1u64.to_le_bytes());
+        status.0[160..192].copy_from_slice(&boot.expected);
+        boot.breaks = 1;
+        assert!(matches!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Fail(_)));
+        boot.breaks = 0;
+        boot.kernel_dropped = 5;
+        status.0[80..88].copy_from_slice(&3u64.to_le_bytes());
+        assert!(matches!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Fail(_)));
+        // Equal counters are lag alone; higher kernel counters are lag the journal will record.
+        status.0[80..88].copy_from_slice(&5u64.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Lag { anchored: true, failing: false, breaks: false, drops: false });
+        status.0[72..80].copy_from_slice(&2u64.to_le_bytes());
+        status.0[80..88].copy_from_slice(&9u64.to_le_bytes());
+        assert_eq!(live_decision(&boot, &status, &status, 0, &boot.expected, true, false),
+            LiveDecision::Lag { anchored: true, failing: false, breaks: true, drops: true });
     }
 
     #[test]
@@ -1274,6 +1323,23 @@ mod live_tests {
     }
 
     #[test]
+    fn lag_with_kernel_breaks_or_drops_the_journal_has_not_reached_is_incomplete() {
+        let (base, file, expected) = journal("counters", true, false);
+        // A newer anchor that broke the chain: the register already matches the new value.
+        let mut st = kernel(2, &[9; 32]);
+        st.0[72..80].copy_from_slice(&1u64.to_le_bytes());
+        let live = FakeLive::new(st, [9; 32]);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        // Events dropped after the journal's last record.
+        let mut st = kernel(1, &expected);
+        st.0[80..88].copy_from_slice(&3u64.to_le_bytes());
+        st.0[88..96].copy_from_slice(&3u64.to_le_bytes());
+        let live = FakeLive::new(st, expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        cleanup(base);
+    }
+
+    #[test]
     fn lag_with_tampering_is_a_failure() {
         // A broken hash chain is refused before the live check.
         let (base, file, expected) = journal("break", true, true);
@@ -1291,6 +1357,7 @@ mod live_tests {
         // The kernel has fewer anchors than the journal.
         let live = FakeLive::new(kernel(0, &expected), expected);
         assert!(run_with(&file, Some(&live), None, None, false, false).is_err());
+
         cleanup(base);
     }
 }

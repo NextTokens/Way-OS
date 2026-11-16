@@ -1,7 +1,7 @@
 From c1059539112f7aaf48ec1339df17ef67d6b739cf Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 03/19] way: say what the predicates return
+Subject: [PATCH 03/22] way: say what the predicates return
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

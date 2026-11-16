@@ -1,0 +1,289 @@
+From 7df309d74208c46b50f75c1beaafb2b61c356c18 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 21:39:59 +0000
+Subject: [PATCH 20/22] Bind mint admission and consent presentation to
+ principals
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/attr.c                      |  6 ++--
+ security/way/audit.c                     | 11 +++++-
+ security/way/consent/glue.c              |  4 +++
+ security/way/consent/way_consent_main.rs | 45 ++++++++++++++++++------
+ security/way/dev.c                       | 21 ++++++++---
+ security/way/enforce.c                   |  9 +++++
+ 6 files changed, 77 insertions(+), 19 deletions(-)
+
+diff --git a/security/way/attr.c b/security/way/attr.c
+index 6b00abb3b..c8db5ddc6 100644
+--- a/security/way/attr.c
++++ b/security/way/attr.c
+@@ -100,13 +100,13 @@ static int way_mint_agent(u64 keep)
+ 
+ 	/*
+ 	 * The record comes first: there is no agent whose origin the chain
+-	 * does not show. It is not charged to a limit, as only a task that
+-	 * is no agent gets here, and each such record names a new principal.
++	 * does not show. Admission is charged to the minter's pre-mint
++	 * principal, so children of one uid cannot bypass its budget.
+ 	 */
+ 	way_cred_principal(new, &agent);
+ 	mint.rights = cpu_to_le64(agent.rights);
+ 	rc = way_audit_write(WAY_AUDIT_MINT, &agent, 0, &mint, sizeof(mint),
+-			     WAY_AUDIT_HOW_NO_LIMIT, NULL);
++			     0, NULL);
+ 	if (rc) {
+ 		abort_creds(new);
+ 		return rc;
+diff --git a/security/way/audit.c b/security/way/audit.c
+index 3d2594fc9..d1d25d32b 100644
+--- a/security/way/audit.c
++++ b/security/way/audit.c
+@@ -160,6 +160,8 @@ int way_audit_write(u32 kind, const struct way_kprincipal *subject, int result,
+ 		    u64 *seq)
+ {
+ 	struct way_principal_name name;
++	struct way_principal_name account;
++	struct way_kprincipal minter;
+ 	bool first_drop = false;
+ 	unsigned long irqflags;
+ 	u64 now, made = 0;
+@@ -174,11 +176,18 @@ int way_audit_write(u32 kind, const struct way_kprincipal *subject, int result,
+ 		return -ENODEV;
+ 
+ 	way_principal_name(subject, &name);
++	account = name;
++	/* A new agent has a fresh id. Charge its origin to the minter's
++	 * account before commit_creds(), while retaining the agent as subject. */
++	if (kind == WAY_AUDIT_MINT && result == 0) {
++		way_current_principal(&minter);
++		way_principal_name(&minter, &account);
++	}
+ 
+ 	spin_lock_irqsave(&way_audit.lock, irqflags);
+ 	now = ktime_get_boottime_ns();
+ 	if (!(how & WAY_AUDIT_HOW_NO_LIMIT))
+-		rc = way_audit_admit(&name, now, &first_drop);
++		rc = way_audit_admit(&account, now, &first_drop);
+ 	if (!rc)
+ 		made = way_audit_append_locked(kind, &name, result, payload,
+ 					       len, how, now);
+diff --git a/security/way/consent/glue.c b/security/way/consent/glue.c
+index 967e290f5..023018b9c 100644
+--- a/security/way/consent/glue.c
++++ b/security/way/consent/glue.c
+@@ -11,6 +11,7 @@
+ #include <linux/build_bug.h>
+ #include <linux/cred.h>
+ #include <linux/err.h>
++#include <linux/fcntl.h>
+ #include <linux/pidfd.h>
+ #include <linux/sched/task.h>
+ #include <linux/way.h>
+@@ -107,6 +108,9 @@ int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr)
+ 	unsigned int flags;
+ 	int ret = 0;
+ 
++	if (fd == PIDFD_SELF_THREAD || fd == PIDFD_SELF_THREAD_GROUP)
++		return -EINVAL;
++
+ 	task = pidfd_get_task(fd, &flags);
+ 	if (IS_ERR(task))
+ 		return PTR_ERR(task);
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index 5ccc1f14f..f002143ec 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -398,6 +398,18 @@ fn party(who: &Requester) -> uapi::way_consent_party {
+     }
+ }
+ 
++/// A caller from the requester's user session, or a trusted root presenter.
++/// Rights alone are inherited too broadly to isolate separate login users.
++fn may_present_as(by: &Requester, asker: &Requester) -> bool {
++    by.principal == 0
++        && by.flags & uapi::WAY_PRINCIPAL_AGENT == 0
++        && (by.acts_for == asker.acts_for || by.acts_for == 0)
++}
++
++fn may_present(asker: &Requester) -> bool {
++    may_present_as(&lsm::caller(), asker)
++}
++
+ /// Whole milliseconds until a deadline, rounded up; none for a ticket that
+ /// is final.
+ fn remaining_ms(state: State, expires_ns: u64, now: u64) -> u32 {
+@@ -449,16 +461,19 @@ fn issue(handle: &Handle, user: UserPtr) -> Result {
+ /// `WAY_CONSENT_IOC_LIST`: the tickets that wait for the user.
+ fn list(user: UserPtr) -> Result {
+     need(lsm::RIGHT_PRESENT)?;
+-    let waiting = {
++    let mut out = Wire(pin_init::zeroed::<uapi::way_consent_list>());
++    {
+         let mut shared = SHARED.lock();
+         settle(&mut shared, now_ns())?;
+-        shared.tickets.waiting()
+-    };
+-    let mut out = Wire(pin_init::zeroed::<uapi::way_consent_list>());
+-    for (entry, (id, state)) in out.0.entries.iter_mut().zip(waiting.iter().flatten()) {
+-        entry.ticket = id.0;
+-        entry.state = u32::from(state.code());
+-        out.0.count = out.0.count.saturating_add(1);
++        for (id, state) in shared.tickets.waiting().iter().flatten() {
++            let Some(info) = shared.tickets.info(*id) else { continue; };
++            if !may_present(&info.asker) { continue; }
++            let place = usize::try_from(out.0.count).map_err(|_| EIO)?;
++            let entry = out.0.entries.get_mut(place).ok_or(EIO)?;
++            entry.ticket = id.0;
++            entry.state = u32::from(state.code());
++            out.0.count = out.0.count.saturating_add(1);
++        }
+     }
+     write_user(user, &out)
+ }
+@@ -474,7 +489,9 @@ fn read(user: UserPtr) -> Result {
+         let mut shared = SHARED.lock();
+         let now = now_ns();
+         settle(&mut shared, now)?;
+-        (shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?, now)
++        let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
++        if !may_present(&info.asker) { return Err(EACCES); }
++        (info, now)
+     };
+ 
+     let mut out = Wire(pin_init::zeroed::<uapi::way_consent_info>());
+@@ -509,6 +526,8 @@ fn show(user: UserPtr) -> Result {
+     let mut shared = SHARED.lock();
+     let now = now_ns();
+     settle(&mut shared, now)?;
++    let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
++    if !may_present(&info.asker) { return Err(EACCES); }
+     let step = shared.tickets.show(TicketId(args.0.ticket), by, now).map_err(errno)?;
+     record(step.record())?;
+     step.commit().map_err(errno)
+@@ -521,17 +540,21 @@ fn answer(user: UserPtr) -> Result {
+     if args.0.reserved != 0 {
+         return Err(EINVAL);
+     }
+-    let presenter = lsm::peer(args.0.presenter_pidfd, lsm::RIGHT_PRESENT)?;
+     let answer = match args.0.answer {
+         uapi::WAY_CONSENT_APPROVE => Answer::Approve,
+         uapi::WAY_CONSENT_DENY => Answer::Deny,
+         _ => return Err(EINVAL),
+     };
++    let presenter = lsm::peer(args.0.presenter_pidfd, lsm::RIGHT_PRESENT)?;
+     // Both the caller and the presenter named by its descriptor were checked.
+     let witness = PresenterWitness::holding_the_right(TicketId(args.0.ticket), presenter);
+     let mut shared = SHARED.lock();
+     let now = now_ns();
+     settle(&mut shared, now)?;
++    let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
++    if !may_present(&info.asker) || !may_present_as(&presenter, &info.asker) {
++        return Err(EACCES);
++    }
+     let step = shared.tickets.answer(witness, answer, now).map_err(errno)?;
+     record(step.record())?;
+     step.commit().map_err(errno)
+@@ -709,7 +732,7 @@ fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
+                 prepare()?;
+             },
+             // Anyone may open the device: every request is judged by the
+-            // rights and the identity of the task that makes it.
++            // caller's rights, identity and the ticket's user binding.
+             _miscdev <- MiscDeviceRegistration::register_with_mode(
+                 MiscDeviceOptions { name: c"way-consent" },
+                 0o666,
+diff --git a/security/way/dev.c b/security/way/dev.c
+index 122496d2a..2006c616d 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -16,6 +16,7 @@
+ #include <linux/miscdevice.h>
+ #include <linux/pid.h>
+ #include <linux/sched/task.h>
++#include <linux/uidgid.h>
+ #include <linux/uaccess.h>
+ #include <linux/way.h>
+ 
+@@ -39,6 +40,15 @@ static long way_ioc_peer(struct way_peer __user *uarg)
+ 		return PTR_ERR(task);
+ 	way_task_principal(task, &p);
+ 	put_task_struct(task);
++	/* Services run as initial-namespace root. Everyone else can query only
++	 * their own principal, including the uid for the shared id zero. */
++	if (!uid_eq(current_uid(), GLOBAL_ROOT_UID)) {
++		struct way_kprincipal self;
++
++		way_current_principal(&self);
++		if (self.id != p.id || !uid_eq(self.acts_for, p.acts_for))
++			return -EACCES;
++	}
+ 
+ 	way_principal_to_user(&p, current_user_ns(), &peer.principal);
+ 	if (copy_to_user(uarg, &peer, sizeof(peer)))
+@@ -53,10 +63,16 @@ static long way_dev_dispatch(struct file *file, unsigned int cmd,
+ 	case WAY_IOC_PEER:
+ 		return way_ioc_peer((struct way_peer __user *)arg);
+ 	case WAY_IOC_AUDIT_STATUS:
++		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++			return -EPERM;
+ 		return way_audit_ioc_status((void __user *)arg);
+ 	case WAY_IOC_AUDIT_READ:
++		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++			return -EPERM;
+ 		return way_audit_ioc_read((void __user *)arg);
+ 	case WAY_IOC_AUDIT_EMIT:
++		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++			return -EPERM;
+ 		return way_audit_ioc_emit((void __user *)arg);
+ 	default:
+ 		return -ENOTTY;
+@@ -98,10 +114,7 @@ static const struct file_operations way_dev_fops = {
+ 	.compat_ioctl = compat_ptr_ioctl,
+ };
+ 
+-/*
+- * Open to all: a peer query is about a process the caller already holds, and
+- * each audit request tests the caller's rights itself.
+- */
++/* Open to all for self queries; dispatch checks the peer and audit scope. */
+ static struct miscdevice way_dev = {
+ 	.minor = MISC_DYNAMIC_MINOR,
+ 	.name = "way",
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index d2ab32dc0..58e8259b5 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -13,6 +13,7 @@
+ #include <linux/fs.h>
+ #include <linux/kernel_read_file.h>
+ #include <linux/lsm_hooks.h>
++#include <linux/perf_event.h>
+ #include <linux/ptrace.h>
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
+@@ -101,6 +102,13 @@ static int way_bpf(int cmd, union bpf_attr *attr, unsigned int size,
+ }
+ #endif
+ 
++/* perfmon_capable() can skip ptrace_may_access() for task events. A CPU
++ * event can observe every principal, so agents may open neither kind. */
++static int way_perf_event_open(int type)
++{
++	return way_refuse_agent(WAY_AUDIT_REFUSE_TRACE, type, NULL);
++}
++
+ /*
+  * @subject is a copy or belongs to a credential the caller holds. A process
+  * cannot hold two principals (minting needs a single thread), so there is no
+@@ -210,6 +218,7 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(bpf, way_bpf),
+ #endif
+ 	LSM_HOOK_INIT(ptrace_access_check, way_ptrace_access_check),
++	LSM_HOOK_INIT(perf_event_open, way_perf_event_open),
+ 	LSM_HOOK_INIT(ptrace_traceme, way_ptrace_traceme),
+ 	LSM_HOOK_INIT(task_kill, way_task_kill),
+ 	LSM_HOOK_INIT(file_set_fowner, way_file_set_fowner),
+-- 
+2.53.0
+

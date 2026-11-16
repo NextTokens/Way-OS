@@ -1,0 +1,44 @@
+From 65c8585bcc6debcc5fdf104e3d82b209fb34ea9b Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 21:45:19 +0000
+Subject: [PATCH 21/22] Require Linux audit capability at Way device boundary
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/dev.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/security/way/dev.c b/security/way/dev.c
+index 2006c616d..563235436 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <linux/cred.h>
++#include <linux/capability.h>
+ #include <linux/err.h>
+ #include <linux/fs.h>
+ #include <linux/init.h>
+@@ -63,15 +64,15 @@ static long way_dev_dispatch(struct file *file, unsigned int cmd,
+ 	case WAY_IOC_PEER:
+ 		return way_ioc_peer((struct way_peer __user *)arg);
+ 	case WAY_IOC_AUDIT_STATUS:
+-		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++		if (!capable(CAP_AUDIT_READ))
+ 			return -EPERM;
+ 		return way_audit_ioc_status((void __user *)arg);
+ 	case WAY_IOC_AUDIT_READ:
+-		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++		if (!capable(CAP_AUDIT_READ))
+ 			return -EPERM;
+ 		return way_audit_ioc_read((void __user *)arg);
+ 	case WAY_IOC_AUDIT_EMIT:
+-		if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
++		if (!capable(CAP_AUDIT_WRITE))
+ 			return -EPERM;
+ 		return way_audit_ioc_emit((void __user *)arg);
+ 	default:
+-- 
+2.53.0
+

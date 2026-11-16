@@ -1,0 +1,98 @@
+From d124ab0eef06e04276040d8810ba601aecc33bb7 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 22:50:02 +0000
+Subject: [PATCH 22/22] Restore agent audit telemetry and hide foreign ticket
+ existence
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/consent/way_consent_main.rs |  9 +++++----
+ security/way/dev.c                       | 15 +++++++++++++--
+ 2 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index f002143ec..58c3379b8 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -490,7 +490,7 @@ fn read(user: UserPtr) -> Result {
+         let now = now_ns();
+         settle(&mut shared, now)?;
+         let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
+-        if !may_present(&info.asker) { return Err(EACCES); }
++        if !may_present(&info.asker) { return Err(ENOENT); }
+         (info, now)
+     };
+ 
+@@ -527,7 +527,7 @@ fn show(user: UserPtr) -> Result {
+     let now = now_ns();
+     settle(&mut shared, now)?;
+     let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
+-    if !may_present(&info.asker) { return Err(EACCES); }
++    if !may_present(&info.asker) { return Err(ENOENT); }
+     let step = shared.tickets.show(TicketId(args.0.ticket), by, now).map_err(errno)?;
+     record(step.record())?;
+     step.commit().map_err(errno)
+@@ -553,7 +553,7 @@ fn answer(user: UserPtr) -> Result {
+     settle(&mut shared, now)?;
+     let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
+     if !may_present(&info.asker) || !may_present_as(&presenter, &info.asker) {
+-        return Err(EACCES);
++        return Err(ENOENT);
+     }
+     let step = shared.tickets.answer(witness, answer, now).map_err(errno)?;
+     record(step.record())?;
+@@ -691,7 +691,8 @@ fn ioctl(handle: &Handle, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+             _ => Err(ENOTTY),
+         };
+         if let Err(error) = result {
+-            if error == EPERM || error == EACCES {
++            if error == EPERM || error == EACCES ||
++                (error == ENOENT && (cmd == IOC_READ || cmd == IOC_SHOW || cmd == IOC_ANSWER)) {
+                 let mut payload = [0u8; 8];
+                 payload[..4].copy_from_slice(&2u32.to_le_bytes());
+                 payload[4..].copy_from_slice(&cmd.to_le_bytes());
+diff --git a/security/way/dev.c b/security/way/dev.c
+index 563235436..15b3822d1 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -16,6 +16,7 @@
+ #include <linux/init.h>
+ #include <linux/miscdevice.h>
+ #include <linux/pid.h>
++#include <linux/pidfd.h>
+ #include <linux/sched/task.h>
+ #include <linux/uidgid.h>
+ #include <linux/uaccess.h>
+@@ -35,6 +36,9 @@ static long way_ioc_peer(struct way_peer __user *uarg)
+ 		return -EFAULT;
+ 	if (peer.reserved)
+ 		return -EINVAL;
++	if (peer.pidfd == PIDFD_SELF_THREAD ||
++	    peer.pidfd == PIDFD_SELF_THREAD_GROUP)
++		return -EINVAL;
+ 
+ 	task = pidfd_get_task(peer.pidfd, &f_flags);
+ 	if (IS_ERR(task))
+@@ -71,10 +75,17 @@ static long way_dev_dispatch(struct file *file, unsigned int cmd,
+ 		if (!capable(CAP_AUDIT_READ))
+ 			return -EPERM;
+ 		return way_audit_ioc_read((void __user *)arg);
+-	case WAY_IOC_AUDIT_EMIT:
+-		if (!capable(CAP_AUDIT_WRITE))
++	case WAY_IOC_AUDIT_EMIT: {
++		struct way_kprincipal self;
++
++		/* Confined agents use their minted Way right for USER telemetry.
++		 * Other callers also need Linux audit authority. */
++		way_current_principal(&self);
++		if (!(self.flags & WAY_PRINCIPAL_AGENT) &&
++		    !capable(CAP_AUDIT_WRITE))
+ 			return -EPERM;
+ 		return way_audit_ioc_emit((void __user *)arg);
++	}
+ 	default:
+ 		return -ENOTTY;
+ 	}
+-- 
+2.53.0
+

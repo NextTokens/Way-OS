@@ -211,10 +211,9 @@ export TMPDIR="$PWD/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC="$PWD/linux"
-export WL_KERNEL_OUT="$PWD/local/build/kernel-way-decide"
 mkdir -p "$TMPDIR"
 sh hosttests/way-decide/run.sh
-WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-decide.config" WL_JOBS=8 sh tools/build-kernel.sh dev
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh dev)   # built from main when absent
 sh tests/way-decide/run.sh
 sh tests/way-decide/regressions.sh
 ```

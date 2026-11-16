@@ -11,18 +11,13 @@ export WL_JOBS=8
 export TMPDIR=$PWD/local/tmp/way-audit
 mkdir -p "$TMPDIR"
 
-# Normal kernel, including the virtual TPM proxy, without the tamper hook.
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-audit
-WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-audit-vtpm.config \
-    sh tools/build-kernel.sh dev
+# Normal kernel, including the virtual TPM proxy, without the tamper hook: the
+# audit variant of kernel/variants.conf, built when absent.
 sh tests/way-audit/run.sh normal
 sh tests/way-audit/run.sh notpm
-sh tests/way-lsm/run.sh normal
+WL_KERNEL_OUT=$(sh tools/kernel-variant.sh audit) sh tests/way-lsm/run.sh normal
 
-# Separate test image: never ship the debug hook.
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-audit-test
-WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-audit-vtpm.config $PWD/kernel/configs/way-audit-test.config" \
-    sh tools/build-kernel.sh dev
+# Separate test image, never shipped: the audit-test variant with the debug hook.
 sh tests/way-audit/run.sh tamper
 ```
 

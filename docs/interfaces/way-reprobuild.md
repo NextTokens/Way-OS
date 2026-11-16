@@ -38,11 +38,10 @@ export TMPDIR=$PWD/local/tmp/way-reprobuild
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-reprobuild
 export WL_IMAGE_SCRATCH=$PWD/local/tmp/way-reprobuild/image
 export WL_IMAGE_OUT=$PWD/local/build/way-reprobuild
 sh tools/fetch-toolroot.sh
-WL_JOBS=8 WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/image/kernel.config $PWD/kernel/configs/way-sak.config" sh tools/build-kernel.sh dev
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh image)   # built from main when absent
 sh image/build.sh
 sh tests/way-reprobuild/run.sh
 ```

@@ -13,9 +13,7 @@ memory, CPU and time, named `waylinux-instance-*`.
 
 ```sh
 sh tools/instance/fetch-image.sh        # the pinned cloud image, verified (819 MiB, once)
-WL_KERNEL_OUT=$PWD/local/build/kernel-instance \
-WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/instance.config WL_JOBS=8 \
-    sh tools/build-kernel.sh dev        # the instance kernel, in its own output directory
+sh tools/kernel-variant.sh instance    # the instance kernel (kernel/variants.conf), built when absent
 sh tools/instance/prepare.sh            # first boot: makes the prepared disk (about 9 s)
 sh tools/instance/run-instance.sh tools/instance/payloads/gate    # the gate: PASS or FAIL
 sh tools/instance/console.sh            # look around by hand on the serial console
@@ -91,7 +89,7 @@ so that no login prompt lands in the log.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; its modules image is made when missing or older |
+| `WL_KERNEL_OUT` | `local/build/kernel-instance` | Kernel build to boot; without it, the instance variant, built from `linux/` by `tools/kernel-variant.sh` when absent or stale. Its modules image is made when missing or older |
 | `WL_INSTANCE_BASE` | `base` | Prepared disk to start from (`local/build/instance/<name>.qcow2`) |
 | `WL_INSTANCE_COMMIT` | unset | Keep the disk of a passing run as a prepared disk of this name |
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |

@@ -484,13 +484,10 @@ From the outer repository root, the checks used:
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-engine
-export WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-engine.config
-export WL_JOBS=8
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh engine)   # built from main when absent
 sh hosttests/way-engine/run.sh
-sh tools/build-kernel.sh dev W=1 drivers/way/engine/
-sh tools/build-kernel.sh dev W=1 CLIPPY=1 drivers/way/engine/
-sh tools/build-kernel.sh dev
+sh tools/kernel-variant.sh --make "$WL_KERNEL_OUT" W=1 drivers/way/engine/
+sh tools/kernel-variant.sh --make "$WL_KERNEL_OUT" W=1 CLIPPY=1 drivers/way/engine/
 sh tests/way-engine/run.sh test
 WL_HARM_PASSES=3 WL_HARM_SECONDS=2 sh tests/way-engine/run.sh measure
 ```

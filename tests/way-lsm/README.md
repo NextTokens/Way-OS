@@ -8,29 +8,22 @@ static program and boots a virtual machine through `tools/run-vm.sh`.
 
 ## Run
 
-Build the kernel from `main` in `linux/`:
+Without `WL_KERNEL_OUT` the suite boots the dev variant of `kernel/variants.conf`, which
+`tools/kernel-variant.sh` builds from `main` in `linux/` into `local/build/kernel-dev` when
+absent:
 
 ```sh
-WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm \
-WL_KERNEL_FRAGMENTS=$PWD/kernel/configs/way-lsm.config sh tools/build-kernel.sh dev
-```
-
-then
-
-```sh
-WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh normal
+sh tests/way-lsm/run.sh normal
 ```
 
 It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok <name>` or
 `WAY-LSMTEST FAILED <name> (file:line): <what>`.
 
-The KUnit suite needs its own build, with the test fragment added, in its own directory:
+The KUnit suite needs its own build with the test fragment, the lsm-test variant
+(`local/build/kernel-lsm-test`), built the same way:
 
 ```sh
-WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-lsm-test \
-WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config $PWD/kernel/configs/way-lsm-test.config" \
-    sh tools/build-kernel.sh dev
-WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh kunit
+sh tests/way-lsm/run.sh kunit
 ```
 
 A third mode boots the normal image with an `lsm=` list that leaves `way` out and checks that

@@ -24,10 +24,8 @@ export TMPDIR=$PWD/local/tmp/way-secureboot
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-secureboot
 sh image/secureboot/prepare.sh
-sh image/secureboot/build-kernel.sh
-sh image/secureboot/build.sh
+sh image/secureboot/build.sh   # builds and signs local/build/kernel-secureboot first
 sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=uefi sh tests/way-secureboot/run.sh
 WAY_SECUREBOOT_MODE=bios sh tests/way-secureboot/run.sh

@@ -24,16 +24,15 @@ export TMPDIR=$PWD/local/tmp/way-sched
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-sched
-export WL_JOBS=8
-sh tools/build-kernel.sh dev
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh dev)   # built from main when absent
 sh tools/build-bpf.sh
 sh tests/way-sched/run.sh test
 WL_SCHED_PASSES=5 WL_SCHED_SECONDS=4 sh tests/way-sched/run.sh measure
 ```
 
 The development kernel already enables sched_ext, BPF, and BTF. Without a
-`WL_KERNEL_OUT` override, the BPF and test scripts use `local/build/kernel-dev`.
+`WL_KERNEL_OUT` override, the BPF and test scripts use the dev variant,
+`local/build/kernel-dev`, built by `tools/kernel-variant.sh` when absent.
 `WL_BPF_OUT` defaults to `local/build/bpf-way-sched`. The build script:
 
 - Builds the kernel tree's bootstrap bpftool and libbpf, using distribution

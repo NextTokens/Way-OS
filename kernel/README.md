@@ -22,5 +22,11 @@ WL_KERNEL_SRC=$PWD/.worktrees/<unit> WL_KERNEL_OUT=$PWD/local/build/kernel-<unit
     sh tools/build-kernel.sh dev
 ```
 
+The suites boot named variants of `main`: `variants.conf` lists each variant's fragments, and
+`sh tools/kernel-variant.sh <variant>` builds `linux/` into `local/build/kernel-<variant>` when
+that output is absent, configured with other fragments or built from another commit. A suite
+given `WL_KERNEL_OUT` boots that build as it is; a variant of another tree goes to
+`local/build/kernel-<variant>-<tree directory>`.
+
 Our code lives in `security/way/` and `drivers/way/`. Patches to existing files are kept few
 and small.

@@ -159,9 +159,7 @@ export TMPDIR=$PWD/local/tmp/way-w1
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export WL_KERNEL_SRC=$PWD/linux
-export WL_KERNEL_OUT=$PWD/local/build/kernel-way-w1 WL_JOBS=8
-export WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/instance.config $PWD/kernel/configs/way-w1.config"
-sh tools/build-kernel.sh dev
+export WL_KERNEL_OUT=$(sh tools/kernel-variant.sh instance)   # built from main when absent
 sh tests/way-w1/run.sh
 WL_SERVICE_TEST_ROOT=$PWD/local/tmp/way-w1 sh tests/way-services/run.sh
 sh tests/way-w1/regressions.sh

@@ -116,7 +116,10 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     paused_pid=
     [ "$rc" -eq 3 ] || { cat "$WAY_RESULTS/wrapper-lag.log"; fail "way-audit-check lag status $rc"; }
     grep -q 'way-auditlog: INCONCLUSIVE' "$WAY_RESULTS/wrapper-lag.log" &&
-        grep -q 'inconclusive: collector lag' "$WAY_RESULTS/wrapper-lag.log" ||
+        grep -q 'inconclusive: collector lag' "$WAY_RESULTS/wrapper-lag.log" &&
+        grep -q '^way-auditlog: live check retrying;' "$WAY_RESULTS/wrapper-lag.log" &&
+        ! grep 'live check retrying' "$WAY_RESULTS/wrapper-lag.log" |
+            grep -qv '^way-auditlog: live check retrying;' ||
         { cat "$WAY_RESULTS/wrapper-lag.log"; fail 'way-audit-check did not show the lag verdict'; }
     rm -rf /run/systemd/system/way-image-audit.service.d /run/systemd/system/way-image-audit.service
     systemctl daemon-reload

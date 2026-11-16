@@ -364,9 +364,8 @@ run.
 ## Reproduction
 
 The commands below reproduce the original review on kernel `main` at
-`74626cdfd`. To validate the fixes, use `WL_KERNEL_SRC=$PWD/.worktrees/way-rtfix`
-and the fixed-branch test binaries, then require zero open findings from the
-combined battery.
+`74626cdfd`. The fixes are merged: on kernel `main` at `adcff2541` or later, the
+same commands must report zero open findings from the combined battery.
 
 ```sh
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

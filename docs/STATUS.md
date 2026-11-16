@@ -55,8 +55,6 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
 
 ## Waiting on the owner
 
-- **Red-team review of the governance core.** The plan's batch review after W1. Codex refused it
-  (its safety filter flagged it). Options: run it on Claude now, or after the Fable limit resets.
 - **A second machine with shared-memory graphics** for the GPU and NPU part of W2. Those tests can
   hang a machine and do not run on the development host.
 - **WayOS2's encoder for intent routing.** Its engine runs the Julia-1 encoder, but it has no

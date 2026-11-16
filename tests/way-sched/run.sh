@@ -8,7 +8,7 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 mkdir -p "$TMPDIR"
 WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-dev}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" dev)}
 WL_SCHED_MODE=${1:-test}
 case "$WL_SCHED_MODE" in test|measure) ;; *) exit 2 ;; esac
 export WL_KERNEL_SRC WL_KERNEL_OUT WL_SCHED_MODE

@@ -43,7 +43,10 @@ PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exi
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE (run tools/instance/prepare.sh)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
-KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-instance}"
+# Without WL_KERNEL_OUT, the instance variant of kernel/variants.conf, built when absent.
+WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}"
+export WL_KERNEL_OUT
+KERNEL_OUT=$WL_KERNEL_OUT
 MODULES="$OUT/modules-$(basename "$KERNEL_OUT").img"
 if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
     sh "$HERE/mk-modules.sh"

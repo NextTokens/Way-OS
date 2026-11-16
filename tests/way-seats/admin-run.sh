@@ -5,7 +5,9 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_SEATS_SCRATCH:-$WL/local/tmp/way-seats}
-export WL_KERNEL_SRC=$WL/linux WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-image-way-wave5}
+export WL_KERNEL_SRC=$WL/linux
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+export WL_KERNEL_OUT
 payload=$TMPDIR/admin-payload
 mkdir -p "$payload"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \

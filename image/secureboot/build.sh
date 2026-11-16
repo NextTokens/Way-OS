@@ -6,7 +6,8 @@ cd "$WL"
 export TMPDIR=${WL_SECUREBOOT_SCRATCH:-$WL/local/tmp/way-secureboot} PYTHONDONTWRITEBYTECODE=1
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" secureboot)}
+export WL_KERNEL_OUT
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_SECUREBOOT_OUT:-$WL/local/build/way-secureboot}
 mkdir -p "$TMPDIR" "$WL_IMAGE_OUT"
 export WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks

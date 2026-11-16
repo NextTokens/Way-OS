@@ -10,7 +10,8 @@ export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/b
 export WL_AGENTIC_SCRATCH=${WL_AGENTIC_SCRATCH:-$TMPDIR/agentic-build}
 export WL_AGENTIC_OUT=${WL_AGENTIC_OUT:-$WL/local/build/way-agentic/kernel}
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-agentic}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+export WL_KERNEL_OUT
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 mkdir -p "$TMPDIR"
 export WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks

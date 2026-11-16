@@ -6,7 +6,8 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_PROMPT_SCRATCH:-$WL/local/tmp/way-prompt}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}
+export WL_KERNEL_OUT
 export WL_PROMPT_SOURCE_ROOT=$WL
 mkdir -p "$TMPDIR/desktop"
 python3 - <<'PY'

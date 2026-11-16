@@ -7,7 +7,8 @@ cd "$WL"
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-auditquote}
 export WL_SECUREBOOT_SCRATCH=${WL_SECUREBOOT_SCRATCH:-$TMPDIR/secureboot}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" secureboot)}
+export WL_KERNEL_OUT
 export WL_AUDITQUOTE_OUT=${WL_AUDITQUOTE_OUT:-$WL/local/build/way-auditquote}
 mkdir -p "$WL_SECUREBOOT_SCRATCH/test"
 sh image/secureboot/prepare.sh

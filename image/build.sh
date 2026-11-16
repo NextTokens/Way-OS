@@ -7,7 +7,8 @@ cd "$WL"
 export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+export WL_KERNEL_OUT
 OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
 export WL_IMAGE_OUT=$OUT WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks
 PAYLOAD=$TMPDIR/builder
@@ -29,7 +30,7 @@ fi
 exec 8>"$TMPDIR/build.lock"
 flock -n 8 || { echo 'way-image: another image build is active' >&2; exit 1; }
 [ -f "$WL_KERNEL_OUT/arch/x86/boot/bzImage" ] || {
-    WL_JOBS=8 WL_KERNEL_FRAGMENTS="$WL/kernel/configs/instance.config $WL/image/kernel.config $WL/kernel/configs/way-sak.config" \
+    WL_JOBS=8 WL_KERNEL_FRAGMENTS=$(sh tools/kernel-variant.sh --fragments image) \
         sh tools/build-kernel.sh dev
 }
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$WL_KERNEL_OUT/.config"; then

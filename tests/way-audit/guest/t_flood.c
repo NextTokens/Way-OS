@@ -17,6 +17,15 @@
 
 #define ATTEMPTS	20000
 
+/*
+ * Agents acting for one user share one pool of the same size, so each flood
+ * acts for a user of its own: what agents of root did earlier in this run
+ * must not use up its burst. The real uid is what an agent acts for; the
+ * effective uid stays 0, so a refused signal is the Way module's refusal.
+ */
+#define FLOOD_USER	4401
+#define WRITER_USER	4402
+
 struct flood {
 	struct way_principal principal;
 	unsigned int refused;	/* attempts the kernel refused */
@@ -81,6 +90,7 @@ static void agent_floods(void *arg)
 	double start;
 	int i;
 
+	EXPECT_OK(setresuid(FLOOD_USER, 0, 0));
 	EXPECT_OK(way_mint_agent(~0ULL));
 	EXPECT_OK(way_get(&flood.principal));
 	start = now();
@@ -146,8 +156,9 @@ static void writer_floods(void *arg)
 	double start;
 	int i;
 
-	/* This writer has a fresh principal and Linux audit capability; the
-	 * ordinary non-root writer is refused at the device boundary. */
+	/* This writer has a fresh principal and a user of its own; agents
+	 * write with their Way right alone. */
+	EXPECT_OK(setresuid(WRITER_USER, 0, 0));
 	EXPECT_OK(way_mint_agent(WAY_RIGHT_AUDIT_WRITE));
 	EXPECT_OK(way_get(&flood.principal));
 	start = now();

@@ -5,7 +5,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR="$WL/local/tmp/way-decide"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-decide}
+OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" dev)}
 PAYLOAD="$TMPDIR/payload"
 HEADERS="$TMPDIR/include"
 MODULE="$TMPDIR/probe"
@@ -17,9 +17,8 @@ gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -pthread \
     "$WL/tests/way-audit/verify/wa_chain.c" "$WL/tests/way-audit/verify/sha256.c"
 cp "$WL/tests/way-decide/guest/decide_probe.c" "$MODULE/"
 echo 'obj-m := decide_probe.o' > "$MODULE/Makefile"
-WL_KERNEL_SRC="$SRC" WL_KERNEL_OUT="$OUT" WL_JOBS=8 \
-    WL_KERNEL_FRAGMENTS="$WL/kernel/configs/way-decide.config" \
-    sh "$WL/tools/build-kernel.sh" dev M="$MODULE" modules >&2
+# The probe is built against the kernel with the configuration it already has.
+WL_KERNEL_SRC="$SRC" sh "$WL/tools/kernel-variant.sh" --make "$OUT" M="$MODULE" modules
 cp "$MODULE/decide_probe.ko" "$PAYLOAD/"
 cp "$OUT/drivers/way/engine/way_engine.ko" "$OUT/drivers/way/decide/way_decide.ko" "$PAYLOAD/"
 for scorer in oom sched placement compositor sectel; do

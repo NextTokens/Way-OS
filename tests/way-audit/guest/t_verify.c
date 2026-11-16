@@ -141,15 +141,25 @@ void t_without_a_tpm_the_chain_says_unanchored(void)
 
 /* ---- the ring ---------------------------------------------------------- */
 
-/* As many refusals as one principal may record at once. */
+struct filler {
+	pid_t other;
+	uid_t user;
+};
+
+/*
+ * As many refusals as one principal may record at once. The agents acting
+ * for one user share that much between them, so each acts for its own user
+ * (real uid; the effective uid stays 0, so the refusal is the Way module's).
+ */
 static void agent_fills_its_account(void *arg)
 {
-	pid_t other = *(pid_t *)arg;
+	const struct filler *f = arg;
 	int i;
 
+	EXPECT_OK(setresuid(f->user, 0, 0));
 	EXPECT_OK(way_mint_agent(~0ULL));
 	for (i = 0; i < 100; i++)
-		EXPECT_ERRNO(kill(other, 0), EPERM);
+		EXPECT_ERRNO(kill(f->other, 0), EPERM);
 }
 
 void t_old_records_leave_the_ring_and_the_chain_goes_on(void)
@@ -157,7 +167,7 @@ void t_old_records_leave_the_ring_and_the_chain_goes_on(void)
 	struct way_audit_status st0, st1;
 	static const uint8_t zero[WA_HASH_SIZE];
 	struct way_audit_entry entry;
-	pid_t other = idler_start();
+	struct filler filler = { .other = idler_start(), .user = 5000 };
 	struct wa_report report;
 	struct wa_view view;
 	uint64_t first = 0;
@@ -166,9 +176,11 @@ void t_old_records_leave_the_ring_and_the_chain_goes_on(void)
 	EXPECT_OK(wa_status(way_fd, &st0));
 	EXPECT_EQ(st0.oldest_seq, 1);
 	/* Each agent is good for a hundred records; go well past the ring. */
-	for (agents = st0.ring_size / 100 + 5; agents > 0; agents--)
-		run(agent_fills_its_account, &other);
-	idler_stop(other);
+	for (agents = st0.ring_size / 100 + 5; agents > 0; agents--) {
+		run(agent_fills_its_account, &filler);
+		filler.user++;
+	}
+	idler_stop(filler.other);
 
 	EXPECT(au_settle(&view, &report, 10000));
 	st1 = view.st;

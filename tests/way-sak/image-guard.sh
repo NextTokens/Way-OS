@@ -7,9 +7,11 @@ cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-sak}
 mkdir -p "$TMPDIR"
-good=${WL_IMAGE_KERNEL_OUT:-${WL_KERNEL_OUT:-$WL/local/build/kernel-way-sak-image}}
-no_sak=${WL_NO_SAK_KERNEL_OUT:-$WL/local/build/kernel-way-image}
-uinput=${WL_UINPUT_KERNEL_OUT:-$WL/local/build/kernel-way-sak}
+# Defaults: the image variant (secure attention built in), the instance variant
+# (none) and the sak test variant (uinput), from tools/kernel-variant.sh.
+good=${WL_IMAGE_KERNEL_OUT:-${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}}
+no_sak=${WL_NO_SAK_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}
+uinput=${WL_UINPUT_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" sak)}
 extract=${WL_KERNEL_SRC:-$WL/linux}/scripts/extract-ikconfig
 scratch=$TMPDIR/image-guard-r3
 mkdir -p "$scratch"

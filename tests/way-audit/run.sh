@@ -6,8 +6,8 @@
 #   tamper  the test image, which can damage its own records, with a TPM
 #   notpm   the normal image without a TPM: the chain works, unanchored
 # Takes the variables of build.sh, and WL_KERNEL_OUT for the kernel's build
-# directory (default local/build/kernel-way-audit, or kernel-way-audit-test
-# for tamper). Passes when tools/run-vm.sh prints PASS. The initramfs has a
+# directory (default: the audit variant of kernel/variants.conf, or audit-test
+# for tamper, built by tools/kernel-variant.sh). Passes when tools/run-vm.sh prints PASS. The initramfs has a
 # name of its own, so nobody else's is replaced.
 #
 # The TPM is an emulator that runs inside the guest (see build.sh and
@@ -17,12 +17,12 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE="${1:-normal}"
 case "$MODE" in
-normal) NAME=way-audit;       OUT=kernel-way-audit ;;
-tamper) NAME=way-audit-test;  OUT=kernel-way-audit-test ;;
-notpm)  NAME=way-audit-notpm; OUT=kernel-way-audit ;;
+normal) NAME=way-audit;       VARIANT=audit ;;
+tamper) NAME=way-audit-test;  VARIANT=audit-test ;;
+notpm)  NAME=way-audit-notpm; VARIANT=audit ;;
 *) echo "run: mode must be normal, tamper or notpm" >&2; exit 2 ;;
 esac
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/$OUT}"
+WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
 export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-audit/build.sh" "$MODE")

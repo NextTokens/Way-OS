@@ -5,21 +5,22 @@
 #   normal  the guest tests on the normal image
 #   kunit   the KUnit suite and the guest tests on the test build
 #   off     the normal image booted without "way" in its LSM list
-# Takes the variables of build.sh. Passes when tools/run-vm.sh prints PASS.
+# Takes the variables of build.sh; without WL_KERNEL_OUT it boots the dev variant
+# (lsm-test for kunit) of kernel/variants.conf, built by tools/kernel-variant.sh. Passes when tools/run-vm.sh prints PASS.
 # The initramfs has a name of its own, so the development guest's stays.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE="${1:-normal}"
 case "$MODE" in
-normal) NAME=way-lsm;      OUT=kernel-way-lsm ;;
-kunit)  NAME=way-lsm-test; OUT=kernel-way-lsm-test ;;
-off)    NAME=way-lsm-off;  OUT=kernel-way-lsm
+normal) NAME=way-lsm;      VARIANT=dev ;;
+kunit)  NAME=way-lsm-test; VARIANT=lsm-test ;;
+off)    NAME=way-lsm-off;  VARIANT=dev
         WL_VM_APPEND="lsm=landlock,yama,ipe,bpf ${WL_VM_APPEND:-}"
         export WL_VM_APPEND ;;
 *) echo "run: mode must be normal, kunit or off" >&2; exit 2 ;;
 esac
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/$OUT}"
+WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
 export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-lsm/build.sh" "$MODE")

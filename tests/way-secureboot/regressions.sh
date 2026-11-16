@@ -4,7 +4,8 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
-export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-secureboot}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" secureboot)}
+export WL_KERNEL_OUT
 export TMPDIR=$WL/local/tmp/way-secureboot
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 stage=$TMPDIR/regressions-$$

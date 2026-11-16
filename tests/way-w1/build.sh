@@ -4,7 +4,7 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 SRC=${WL_KERNEL_SRC:-$WL/linux}
-OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-w1}
+OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" instance)}
 export TMPDIR=${WL_W1_SCRATCH:-$WL/local/tmp/way-w1}
 PAYLOAD=$TMPDIR/payload
 mkdir -p "$TMPDIR" "$PAYLOAD/bin" "$PAYLOAD/systemd" "$PAYLOAD/swtpm/lib"

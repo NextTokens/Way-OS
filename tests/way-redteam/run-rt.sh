@@ -4,31 +4,31 @@
 # initramfs or scratch, so the two can be run and judged separately.
 #
 # Usage: sh tests/way-redteam/run-rt.sh [normal|debug|engine]
-#   normal  the unit's kernel build (default local/build/kernel-way-redteam,
-#           built with the fragments run.sh names: store built in, engine and
-#           decide as modules)
-#   debug   the debug build (local/build/kernel-way-redteam-debug, built with
-#           kernel/configs/way-debug.config added)
-#   engine  a build without the store (local/build/kernel-way-redteam-engine,
-#           way-lsm + way-consent + way-decide.config), where the engine's
-#           legacy user-buffer load is open: the hostile-model sweep needs it,
-#           because a store kernel seals raw loads by design
-# Takes WL_KERNEL_SRC and WL_KERNEL_OUT from the environment.
+#   normal  the redteam variant of kernel/variants.conf (store built in,
+#           engine and decide as modules)
+#   debug   the redteam-debug variant (kernel/configs/way-debug.config added)
+#   engine  the engine variant (way-engine.config: the test-only engine
+#           module), where the engine's legacy user-buffer load is open: the
+#           hostile-model sweep needs it, because a store kernel seals raw
+#           loads by design
+# Takes WL_KERNEL_SRC and WL_KERNEL_OUT from the environment; without
+# WL_KERNEL_OUT, tools/kernel-variant.sh builds the variant when absent.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE="${1:-normal}"
 case "$MODE" in
-normal) NAME=way-redteam-rt;        OUT=kernel-way-redteam ;;
-debug)  NAME=way-redteam-rt-debug;  OUT=kernel-way-redteam-debug ;;
-engine) NAME=way-redteam-rt-engine; OUT=kernel-way-redteam-engine ;;
+normal) NAME=way-redteam-rt;        VARIANT=redteam ;;
+debug)  NAME=way-redteam-rt-debug;  VARIANT=redteam-debug ;;
+engine) NAME=way-redteam-rt-engine; VARIANT=engine ;;
 *) echo "run-rt: mode must be normal, debug or engine" >&2; exit 2 ;;
 esac
 NAME="${WL_RT_NAME:-$NAME}"
 SCRATCH="${WL_RT_RT_SCRATCH:-$WL/local/tmp/way-redteam-rt}"
 WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
-WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/$OUT}"
-export WL_KERNEL_SRC WL_KERNEL_OUT
+export WL_KERNEL_SRC
+WL_KERNEL_OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
+export WL_KERNEL_OUT
 
 PAYLOAD=$(sh "$WL/tests/way-redteam/build-rt.sh")
 cp "$WL/tests/way-redteam/test.sh" "$PAYLOAD/"

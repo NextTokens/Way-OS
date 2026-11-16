@@ -7,26 +7,20 @@
 #   sh tests/way-redteam/run.sh suites   the existing lsm/audit/consent suites
 #                                       against this unit's normal kernel
 #
-# The kernel is built separately (the integration gate may forbid building):
-#   export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-#   WL_KERNEL_SRC=$PWD/linux WL_KERNEL_OUT=$PWD/local/build/kernel-way-redteam \
-#   WL_KERNEL_FRAGMENTS="$PWD/kernel/configs/way-lsm.config \
-#     $PWD/kernel/configs/way-consent.config $PWD/kernel/configs/way-store.config \
-#     $PWD/kernel/configs/way-sak.config $PWD/tests/way-redteam/kernel.config" \
-#   WL_JOBS=8 sh tools/build-kernel.sh dev
-# For the debug kernel insert $PWD/kernel/configs/way-debug.config before the
-# test fragment and use WL_KERNEL_OUT=.../kernel-way-redteam-debug.
+# Without WL_KERNEL_OUT the kernel is the redteam variant (redteam-debug for
+# debug) of kernel/variants.conf, built by tools/kernel-variant.sh when absent.
+# Pass WL_KERNEL_OUT where building is not allowed (an integration gate).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 MODE=${1:-normal}
 case "$MODE" in
-normal) DEFAULT=kernel-way-redteam ;;
-debug)  DEFAULT=kernel-way-redteam-debug ;;
-suites) DEFAULT=kernel-way-redteam ;;
+normal) VARIANT=redteam ;;
+debug)  VARIANT=redteam-debug ;;
+suites) VARIANT=redteam ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}
-WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/$DEFAULT}
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}
 export WL_KERNEL_OUT
 PAYLOAD=$(sh "$WL/tests/way-redteam/build.sh")
 case "$MODE" in

@@ -4,8 +4,8 @@
 #
 # Usage: sh tests/way-lsm/build.sh [normal|kunit|off]
 #   WL_KERNEL_SRC   kernel tree that has the module (default linux/)
-#   WL_KERNEL_OUT   its build directory (default local/build/kernel-way-lsm,
-#                   or local/build/kernel-way-lsm-test for kunit)
+#   WL_KERNEL_OUT   its build directory (default: the dev variant, or lsm-test
+#                   for kunit, from tools/kernel-variant.sh)
 #   WL_TEST_OUT     where to put the payload
 #                   (default local/tmp/way-lsm/payload-<mode>)
 # Prints the payload directory. tests/way-lsm/run.sh does the rest.
@@ -15,12 +15,12 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tests/way-lsm"
 MODE="${1:-normal}"
 case "$MODE" in
-normal|off) DEFAULT_OUT="$WL/local/build/kernel-way-lsm" ;;
-kunit)      DEFAULT_OUT="$WL/local/build/kernel-way-lsm-test" ;;
+normal|off) VARIANT=dev ;;
+kunit)      VARIANT=lsm-test ;;
 *) echo "build: mode must be normal, kunit or off" >&2; exit 2 ;;
 esac
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
-OUT="${WL_KERNEL_OUT:-$DEFAULT_OUT}"
+OUT="${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" "$VARIANT")}"
 PAYLOAD="${WL_TEST_OUT:-$WL/local/tmp/way-lsm/payload-$MODE}"
 HEADERS="$WL/local/tmp/way-lsm/include"
 MODULE="$OUT/samples/rust/rust_minimal.ko"

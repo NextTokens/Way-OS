@@ -5,7 +5,9 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
-export WL_KERNEL_SRC=$WL/linux WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-image}
+export WL_KERNEL_SRC=$WL/linux
+WL_KERNEL_OUT=${WL_KERNEL_OUT:-$(sh "$WL/tools/kernel-variant.sh" image)}
+export WL_KERNEL_OUT
 payload=$TMPDIR/protocol-payload
 out=$WL/local/build/way-phrase/w1
 mkdir -p "$payload" "$out"

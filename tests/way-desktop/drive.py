@@ -111,7 +111,7 @@ def main():
     (payload / 'run-id').write_text(token + '\n')
     env = os.environ.copy()
     env.update(WL_INSTANCE_BASE='desktop', WL_INSTANCE_DISPLAY='1', WL_VM_MEMORY='2048', WL_VM_SECONDS='180')
-    env.setdefault('WL_KERNEL_OUT', str(ROOT / 'local/build/kernel-way-w1'))
+    # Without WL_KERNEL_OUT, run-instance.sh boots the instance variant (built when absent).
     process = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)],
                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     run = None

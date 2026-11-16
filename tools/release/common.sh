@@ -33,37 +33,66 @@ release_space() {
     }
 }
 
-# Retirement removes files the scratch's keys.lock protects (image/secureboot/keys.sh), so it
-# takes that lock exclusively: from this run's own shared hold when it has one, else anew. It
-# waits at most a minute; keys must not outlive the step, so they are removed even then.
+# Every user of the private keys holds the scratch's keys.lock (image/secureboot/keys.sh) shared
+# for as long as it uses them: build-test-image.sh through secureboot_keys, the later steps
+# through release_hold_keys. Retirement removes them under the lock held exclusively, from this
+# run's own shared hold when it has one, else anew, waiting up to WL_RELEASE_RETIRE_WAIT seconds
+# (default 60). It never removes a key without that lock: when a holder still has it, nothing is
+# removed, <scratch>/retire-pending records that the keys are due, retirement fails, and the
+# next release step to start retires them before anything else (release_key_lifetime).
 release_retire_keys() {
-    if [ -d "$WL_SECUREBOOT_SCRATCH" ]; then
-        release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" && pwd)
-        [ "${WL_SECUREBOOT_KEYS_HELD:-}" = "$release_scratch" ] ||
-            exec 3>>"$release_scratch/keys.lock"
-        flock -x -w 60 3 ||
-            echo 'way-release: keys.lock still held after 60 s; retiring the keys anyway' >&2
+    [ -d "$WL_SECUREBOOT_SCRATCH" ] || return 0
+    release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" && pwd)
+    [ "${WL_SECUREBOOT_KEYS_HELD:-}" = "$release_scratch" ] ||
+        exec 3>>"$release_scratch/keys.lock"
+    if ! flock -x -w "${WL_RELEASE_RETIRE_WAIT:-60}" 3; then
+        : > "$release_scratch/retire-pending"
+        echo "way-release: keys.lock is still held by a user of the keys after ${WL_RELEASE_RETIRE_WAIT:-60} s;" \
+             'private test keys NOT retired; the next release step retires them first' >&2
+        return 1
     fi
-    for release_key in "$WL_SECUREBOOT_SCRATCH/release/"*.key \
-        "$WL_SECUREBOOT_SCRATCH/release/"*.pem \
-        "$WL_SECUREBOOT_SCRATCH/keys/"*.key \
-        "$WL_SECUREBOOT_SCRATCH/keys/"*.pem; do
+    for release_key in "$release_scratch/release/"*.key \
+        "$release_scratch/release/"*.pem \
+        "$release_scratch/keys/"*.key \
+        "$release_scratch/keys/"*.pem; do
         [ ! -f "$release_key" ] || rm -f "$release_key"
     done
+    rm -f "$release_scratch/retire-pending"
+}
+
+# Holds the scratch's keys.lock shared until this step ends, then checks the keys are there.
+# Lock order: a step takes its kernel output (tools/kernel-out.sh) before this.
+release_hold_keys() {
+    release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" 2>/dev/null && pwd) || release_need_keys
+    exec 3>>"$release_scratch/keys.lock"
+    flock -s 3
+    WL_SECUREBOOT_KEYS_HELD=$release_scratch
+    export WL_SECUREBOOT_KEYS_HELD
+    release_need_keys
 }
 
 release_finish() {
     release_status=$?
     trap - EXIT
     if [ "$release_status" -ne 0 ] || [ "${WL_RELEASE_KEEP_TEST_KEYS:-0}" != 1 ]; then
-        release_retire_keys
-        echo 'way-release: private test keys retired' >&2
+        if release_retire_keys; then
+            echo 'way-release: private test keys retired' >&2
+        elif [ "$release_status" -eq 0 ]; then
+            release_status=1
+        fi
     fi
     exit "$release_status"
 }
 
-# Call once, before the first key is made or used.
+# Call once, before the first key is made or used, and before any lock is taken: keys an earlier
+# step could not retire are retired here first, and the step does not start while they are held.
 release_key_lifetime() {
+    if [ -e "$WL_SECUREBOOT_SCRATCH/retire-pending" ]; then
+        echo 'way-release: an earlier step could not retire the private test keys; retiring them now' >&2
+        release_retire_keys || exit 1
+        exec 3>&-
+        echo 'way-release: private test keys retired' >&2
+    fi
     trap release_finish EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT

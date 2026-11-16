@@ -9,8 +9,11 @@ base=$WL/local/tmp/way-releasekeys/retire-$$
 scratch=$base/s
 mkdir -p "$base"
 work=
+holder=
 fail() {
     echo "way-release retire: FAIL $*" >&2
+    # A stand-in user of the keys still running is told to end.
+    if [ -n "$holder" ]; then : > "$base/stop"; wait "$holder" 2>/dev/null || :; fi
     # Whatever went wrong, this test leaves no key behind either.
     find "$base" ${work:+"$work"} -type f \( -name '*.key' -o -name '*.pem' \) -delete 2>/dev/null || :
     exit 1
@@ -54,7 +57,70 @@ for case in 'ok 1 0 kept' 'ok 0 0 retired' 'fail 1 1 retired' 'fail 0 1 retired'
         [ -z "$left" ] || fail "keys outlived a step ending in $1 with keep=$2: $left"
     fi
 done
-rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock"
+
+# A user of the keys (a stand-in for quote.sh or run.sh) holds keys.lock shared for as long as
+# it uses them; retirement never removes a key under it.
+grep -q '^release_hold_keys$' tests/way-release/quote.sh || fail 'quote.sh does not hold the keys'
+grep -q '^release_hold_keys$' tests/way-release/run.sh || fail 'run.sh does not hold the keys'
+hold() {
+    rm -f "$base/held" "$base/stop"
+    WL_SECUREBOOT_SCRATCH=$scratch WL_RELEASE_KEEP_TEST_KEYS=1 sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        release_key_lifetime
+        release_hold_keys
+        : > "$2/held"
+        while [ ! -e "$2/stop" ]; do sleep .1; done' holder "$WL" "$base" 2>/dev/null &
+    holder=$!
+    n=0
+    until [ -e "$base/held" ]; do
+        n=$((n + 1))
+        [ "$n" -lt 100 ] || fail 'the stand-in user never held the keys'
+        sleep .1
+    done
+}
+release_holder() {
+    : > "$base/stop"
+    status=0
+    wait "$holder" || status=$?
+    holder=
+    [ "$status" -eq 0 ] || fail 'the stand-in user failed'
+}
+keys_intact() { [ "$(private_keys "$scratch" | wc -l)" -eq 4 ]; }
+
+# Retirement that cannot get the lock in time removes nothing, fails, and leaves the keys due.
+plant
+hold
+status=$(WL_RELEASE_RETIRE_WAIT=1 ending ok 0)
+[ "$status" -eq 1 ] || fail "retirement under a user of the keys exited $status, not 1"
+keys_intact || fail 'retirement removed keys under a user of them'
+[ -e "$scratch/retire-pending" ] || fail 'a failed retirement left no record that the keys are due'
+# The next step to start retires them first, but not while the user still holds them.
+status=$(WL_RELEASE_RETIRE_WAIT=1 ending ok 1)
+[ "$status" -eq 1 ] || fail "a step started under a user of due keys exited $status, not 1"
+keys_intact || fail 'a starting step removed due keys under a user of them'
+release_holder
+status=$(ending ok 1)
+[ "$status" -eq 0 ] || fail "the next step after the user ended exited $status"
+[ -z "$(private_keys "$scratch")" ] || fail 'the next step did not retire the due keys'
+[ ! -e "$scratch/retire-pending" ] || fail 'retired keys are still recorded as due'
+
+# Retirement that waits removes the keys only once the user has ended.
+plant
+hold
+WL_RELEASE_RETIRE_WAIT=30 ending fail 1 > "$base/waited" &
+retiring=$!
+sleep 1
+kill -0 "$retiring" 2>/dev/null || fail 'retirement did not wait for the user of the keys'
+keys_intact || fail 'waiting retirement removed keys under a user of them'
+release_holder
+wait "$retiring"
+[ "$(cat "$base/waited")" -eq 1 ] || fail "the failing step exited $(cat "$base/waited"), not 1"
+[ -z "$(private_keys "$scratch")" ] || fail 'retirement did not remove the keys once the user ended'
+
+rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending"
 rmdir "$scratch/release" "$scratch/keys" "$scratch"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.
@@ -97,4 +163,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys and the next step retires them; a failed build; steps without keys; an interrupted host test)'

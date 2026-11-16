@@ -10,5 +10,6 @@ cd "$WL"
 WL_RELEASE_KEEP_TEST_KEYS=0
 release_key_lifetime
 release_space
-release_need_keys
+# Held shared until this step ends, so retirement cannot remove the keys under it.
+release_hold_keys
 python3 tests/way-release/run.py

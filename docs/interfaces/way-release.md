@@ -189,8 +189,15 @@ Kbuild the module certificate only and has the gate sign every module);
 `WL_KERNEL_SRC` and `WL_KERNEL_OUT` select others. `build-test-image.sh` owns that
 output for its whole run (`kernel_own` in `tools/kernel-out.sh`: held exclusively,
 built without a second lock), then takes the scratch's keys
-(`image/secureboot/keys.sh`); `quote.sh` holds the kernel while it boots it. Key
-retirement takes the scratch's `keys.lock` exclusively, waiting at most a minute. The
+(`image/secureboot/keys.sh`); `quote.sh` holds the kernel while it boots it. Every
+user of the keys holds the scratch's `keys.lock` shared for as long as it uses them:
+the build through `secureboot_keys`, `quote.sh` (after its kernel) and `run.sh`
+through `release_hold_keys` in `tools/release/common.sh`. Key retirement takes the
+lock exclusively, waiting up to `WL_RELEASE_RETIRE_WAIT` seconds (60), and never
+removes a key without it: if a user still holds it, nothing is removed, the step
+fails with `private test keys NOT retired`, `<scratch>/retire-pending` records that
+the keys are due, and the next release step to start retires them before anything
+else (and does not start while a user still holds them). The
 image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
 
 The build creates a signed image with separate kernel, module and boot test
@@ -218,7 +225,10 @@ implementations. `paths.sh` runs the build-machine path scan of
 `tests/way-reprobuild` on the release image. `sh tests/way-release/retire-test.sh`
 (host only, no kernel build, no guest) shows that the keys are gone after a step
 that fails or receives TERM, INT or HUP even when it was asked to keep them, after
-a build that fails once its keys exist, and after an interrupted `host.py`.
+a build that fails once its keys exist, and after an interrupted `host.py`; and,
+with a stand-in user holding the keys as `quote.sh` and `run.sh` do, that
+retirement waits for it or fails without removing a key, and that the next step
+retires the keys once the user has ended.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

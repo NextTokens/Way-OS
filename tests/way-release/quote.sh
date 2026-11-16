@@ -12,9 +12,11 @@ export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"
 release_key_lifetime
 release_space
 release_need_keys
-# The release kernel the build made, held while its UKIs are made and booted.
+# The release kernel the build made, held while its UKIs are made and booted; then the keys,
+# held shared until this step ends so retirement cannot remove them under it.
 . tools/kernel-out.sh
 kernel_out release
+release_hold_keys
 payload=$(sh tests/way-auditquote/build.sh)
 test_payload=$TMPDIR/quote-payload
 mkdir -p "$test_payload"

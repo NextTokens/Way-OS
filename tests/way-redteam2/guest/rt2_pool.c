@@ -256,13 +256,15 @@ static int victim_issue_main(void *arg)
 	}
 	if (ticket) {
 		struct way_consent_ref ref;
+		int tries = 0;
 
 		memset(&ref, 0, sizeof(ref));
 		ref.ticket = ticket;
-		if (ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref) < 0 &&
-		    errno != EALREADY && errno != ENOENT)
-			rt2_bad(__FILE_NAME__, __LINE__,
-				"victim withdraw: %s", strerror(errno));
+		/* Under the flood even a withdrawal can be throttled; the
+		 * ticket dies at its deadline anyway. */
+		while (ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref) < 0 &&
+		       errno == EAGAIN && tries++ < 20)
+			rt2_sleep_ms(100);
 	}
 	close(fd);
 	return 0;

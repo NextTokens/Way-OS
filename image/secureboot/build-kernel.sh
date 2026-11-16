@@ -8,7 +8,8 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-secureboot}
 export WL_JOBS=8
-[ -f "$TMPDIR/signing.config" ] || sh image/secureboot/prepare.sh
+# Keys can be retired from a scratch that still has its fragment: prepare again then.
+[ -f "$TMPDIR/signing.config" ] && [ -f "$TMPDIR/keys/module.pem" ] || sh image/secureboot/prepare.sh
 printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$TMPDIR/signing.config"
 mkdir -p "$WL_KERNEL_OUT"
 cp "$TMPDIR/keys/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"

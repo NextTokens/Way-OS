@@ -647,9 +647,6 @@ fn lag_decision(last: &Boot, st: &Status, pcr_rc: i32, value: &[u8; 32]) -> Live
     if kernel_breaks < u64::from(last.breaks) {
         return LiveDecision::Fail("live anchor break count is below the journal's: rewritten history");
     }
-    if kernel_dropped < last.kernel_dropped {
-        return LiveDecision::Fail("live dropped count is below the journal's: rewritten history");
-    }
     if state == WAY_AUDIT_ANCHORED {
         if pcr_rc < 0 { return LiveDecision::Fail("live TPM read failed"); }
         if value[..] != st.0[160..192] { return LiveDecision::LagMismatch; }
@@ -696,6 +693,12 @@ fn live_decision(last: &Boot, before: &Status, after: &Status,
         };
     }
     if before.boot() != last.id { return LiveDecision::Fail("log is from another boot"); }
+    // The kernel's dropped count covers every GAP it wrote, including those after the last
+    // checkpoint (which leave last.kernel_dropped behind): a journal stating more was rewritten.
+    let kernel_dropped = u64at(&before.0, 80);
+    if kernel_dropped < last.kernel_dropped || kernel_dropped < last.dropped {
+        return LiveDecision::Fail("live dropped count is below the journal's: rewritten history");
+    }
     if !can_retry && collector_running && before.head() > last.seq {
         return lag_decision(last, before, pcr_rc, value);
     }
@@ -723,7 +726,7 @@ fn live_decision(last: &Boot, before: &Status, after: &Status,
             return LiveDecision::Fail("live TPM mismatch: truncation or rewritten history");
         }
         matches = value == &last.expected;
-        ok = matches && last.complete() && last.breaks == 0 &&
+        ok = matches && last.complete() && last.breaks == 0 && last.failures == 0 &&
             last.pending <= last.anchored && !last.pcr_mismatch;
     }
     if before.head() != last.seq || before.0[96..128] != last.head {
@@ -951,6 +954,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
             || b.dropped > 0
             || b.unstated > 0
             || b.breaks > 0
+            || b.failures > 0
             || b.pcr_mismatch
             || b.boot_pcr_moved
             || !b.complete()
@@ -961,6 +965,11 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
                 note_reason(&mut degraded_reasons, "journal has dropped or unstated records");
             }
             if b.breaks > 0 { note_reason(&mut degraded_reasons, "journal has chain breaks"); }
+            // A failed extension may leave no break (a failed first anchor, then a good one):
+            // the register missed an extension the chain recorded, in every mode.
+            if b.failures > 0 {
+                note_reason(&mut degraded_reasons, "journal records failed TPM anchor extensions");
+            }
             if b.pcr_mismatch { note_reason(&mut degraded_reasons, "journal records a PCR mismatch"); }
             if b.boot_pcr_moved { note_reason(&mut degraded_reasons, "boot PCRs moved during verification"); }
             if b.power_loss_tail { note_reason(&mut degraded_reasons, "power-loss tail recovered"); }
@@ -1235,6 +1244,14 @@ mod live_tests {
     }
     fn journal_with(name: &str, link: bool, break_chain: bool, anchor_it: bool)
         -> (std::path::PathBuf, File, [u8; 32]) {
+        let (base, file, after, _, _) = journal_around(name, link, break_chain, anchor_it, &[], &[]);
+        (base, file, after)
+    }
+    /// As journal_with, with kernel records of (kind, payload) written just before the anchor
+    /// and just after it. Also returns the journal's last sequence number and head.
+    fn journal_around(name: &str, link: bool, break_chain: bool, anchor_it: bool,
+                      before: &[(u32, Vec<u8>)], after_anchor: &[(u32, Vec<u8>)])
+        -> (std::path::PathBuf, File, [u8; 32], u64, [u8; 32]) {
         use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("audit-lag-{name}-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
@@ -1251,6 +1268,13 @@ mod live_tests {
         if !link { user = b"not the boot link".to_vec(); }
         let (second, covered) = record(2, 256, &user, &head);
         j.append(RECORD, &second).unwrap();
+        let (mut seq, mut tip) = (2, covered);
+        for (kind, payload) in before {
+            seq += 1;
+            let (r, h) = record(seq, *kind, payload, &tip);
+            j.append(RECORD, &r).unwrap();
+            tip = h;
+        }
         let after = hash(&[0; 32], &covered);
         let mut anchor = [0; 88];
         anchor[0..8].copy_from_slice(&2u64.to_le_bytes());
@@ -1258,15 +1282,35 @@ mod live_tests {
         anchor[12..16].copy_from_slice(&13u32.to_le_bytes());
         anchor[16..20].copy_from_slice(&1u32.to_le_bytes());
         anchor[56..88].copy_from_slice(&after);
-        let prev = if break_chain { [0xee; 32] } else { covered };
+        let prev = if break_chain { [0xee; 32] } else { tip };
         if anchor_it {
-            let (third, _) = record(3, 2, &anchor, &prev);
-            j.append(RECORD, &third).unwrap();
+            seq += 1;
+            let (r, h) = record(seq, 2, &anchor, &prev);
+            j.append(RECORD, &r).unwrap();
+            tip = h;
+        }
+        for (kind, payload) in after_anchor {
+            seq += 1;
+            let (r, h) = record(seq, *kind, payload, &tip);
+            j.append(RECORD, &r).unwrap();
+            tip = h;
         }
         j.sync().unwrap();
         drop(j);
         let file = File::open(&path).unwrap();
-        (base, file, after)
+        (base, file, after, seq, tip)
+    }
+    /// The kernel caught up with a journal ending at `seq` with head `head`.
+    fn caught_up(mut st: Status, seq: u64, head: &[u8; 32]) -> Status {
+        st.0[40..48].copy_from_slice(&seq.to_le_bytes());
+        st.0[96..128].copy_from_slice(head);
+        st
+    }
+    fn anchor_failed() -> (u32, Vec<u8>) { (3, vec![0; 16]) }
+    fn kernel_gap(count: u64) -> (u32, Vec<u8>) {
+        let mut p = vec![0; 32];
+        p[0..8].copy_from_slice(&count.to_le_bytes());
+        (4, p)
     }
     /// The kernel is two records ahead of the journal, with `anchors` extensions made and
     /// `expected` in the register.
@@ -1358,6 +1402,51 @@ mod live_tests {
         let live = FakeLive::new(kernel(0, &expected), expected);
         assert!(run_with(&file, Some(&live), None, None, false, false).is_err());
 
+        cleanup(base);
+    }
+    #[test]
+    fn a_recorded_anchor_failure_is_weak_caught_up_or_lagging() {
+        // Control: the same journal without the failure verifies once caught up.
+        let (base, file, expected, seq, head) = journal_around("nofail", true, false, true, &[], &[]);
+        let live = FakeLive::new(caught_up(kernel(1, &expected), seq, &head), expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 0);
+        cleanup(base);
+        // A failed first anchor, then a good one: the kernel counts no break.
+        let (base, file, expected, seq, head) =
+            journal_around("firstfail", true, false, true, &[anchor_failed()], &[]);
+        let (h, _, _, _) = load(&file, false).unwrap();
+        let last = h.last().unwrap();
+        assert_eq!((last.failures, last.breaks), (1, 0));
+        let live = FakeLive::new(caught_up(kernel(1, &expected), seq, &head), expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        // Lagging: weak, never lag alone.
+        let live = FakeLive::new(kernel(1, &expected), expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
+        // Offline: weak too.
+        assert_eq!(run_with(&file, None, None, None, false, false).unwrap(), 2);
+        cleanup(base);
+    }
+
+    #[test]
+    fn a_journal_stating_more_drops_than_the_kernel_is_refused() {
+        // A GAP after the last checkpoint: last.dropped moves, last.kernel_dropped does not.
+        let (base, file, expected, seq, head) =
+            journal_around("gapahead", true, false, true, &[], &[kernel_gap(4)]);
+        let (h, _, _, _) = load(&file, false).unwrap();
+        let last = h.last().unwrap();
+        assert_eq!((last.dropped, last.kernel_dropped), (4, 0));
+        for st in [kernel(1, &expected), caught_up(kernel(1, &expected), seq, &head)] {
+            let mut st = st;
+            st.0[80..88].copy_from_slice(&2u64.to_le_bytes());
+            let live = FakeLive::new(st, expected);
+            let error = run_with(&file, Some(&live), None, None, false, false).unwrap_err();
+            assert!(error.to_string().contains("live dropped count is below the journal's"), "{error}");
+        }
+        // A kernel that counts those drops is not refused, only weak.
+        let mut st = kernel(1, &expected);
+        st.0[80..88].copy_from_slice(&4u64.to_le_bytes());
+        let live = FakeLive::new(st, expected);
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), 2);
         cleanup(base);
     }
 }

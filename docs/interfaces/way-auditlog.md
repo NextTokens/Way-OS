@@ -261,10 +261,14 @@ the kernel's anchor break and dropped-event counts must not be below the
 journal's; with the kernel anchored, the register must hold the kernel's expected value (an
 extension between the two status reads looks like a difference for a moment, so
 a differing register is sampled ten more times, 100 ms apart, before it is
-refused). Any disagreement is a refusal (exit 1). Every other check then runs as
-without lag: a structural refusal stays exit 1 and anything that weakens the
-journal (missing or dropped records, breaks, an incomplete boot link, no anchor
-this boot, a failing kernel extension, an untrusted quote) stays exit 2, and so
+refused). Any disagreement is a refusal (exit 1). The kernel's dropped-event
+count is compared with the journal's whether or not the collector lags: it must
+not be below the last checkpoint's count nor below the drops the journal's kernel
+GAP records state, including GAPs written after the last checkpoint. Every other
+check then runs as without lag: a structural refusal stays exit 1 and anything
+that weakens the journal (missing or dropped records, breaks, a recorded failed
+anchor extension, an incomplete boot link, no anchor this boot, a failing kernel
+extension, an untrusted quote) stays exit 2, and so
 does an anchor break or dropped event the kernel counts but the journal has not
 reached yet (a caught-up journal would record it as weak), its
 reasons followed by `collector lag`. Only when lag is the sole reason the check
@@ -321,7 +325,9 @@ Each boot reports `intact=yes|partial`, `link=ok|mismatch|unknown`,
 `anchored=quoted|live|live-partial|recorded-unquoted|none`,
 last sequence, missing records, the kernel's cumulative dropped count, unstated
 count, anchor breaks/failures, checkpoint count, orderly-stop observation and link
-presence. A collector gap or kernel drop cannot produce a clean verdict.
+presence. A collector gap, a kernel drop or a recorded failed anchor extension
+(`journal records failed TPM anchor extensions`, even when a later anchor left no
+break) cannot produce a clean verdict.
 Incomplete verdicts print their named reasons for offline, live, and strict
 `--require-quoted` checks.
 

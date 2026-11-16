@@ -378,11 +378,21 @@ static void records(void)
     printf("WAY-STORE audit hash_chain=valid load=%u refuse=%u release=%u purge=%u\n",load,refuse,release,purge);
     wa_free(&v); close(f);
 }
-static void run(const char *name, void (*fn)(void), uint64_t rights_mask)
+/* A case's agent acts for @user (its real uid; the effective uid stays 0).
+ * The agents of one user share one audit pool, so a case that needs a full
+ * burst of records takes a user of its own. */
+static void run_as(const char *name, void (*fn)(void), uint64_t rights_mask, uid_t user)
 {
     test_name=name; pid_t p=fork(); OK(p);
-    if(!p) { OK(way_mint_agent(rights_mask)); fn(); printf("WAY-STORE PASS %s\n",name); fflush(stdout); _exit(0); }
+    if(!p) {
+        if(user) OK(setresuid(user,0,0));
+        OK(way_mint_agent(rights_mask)); fn(); printf("WAY-STORE PASS %s\n",name); fflush(stdout); _exit(0);
+    }
     wait_ok(p);
+}
+static void run(const char *name, void (*fn)(void), uint64_t rights_mask)
+{
+    run_as(name,fn,rights_mask,0);
 }
 int main(void)
 {
@@ -396,7 +406,7 @@ int main(void)
     run("altered disk block refused",corrupt,WAY_RIGHTS_ALL);
     run("pin state machine",lifecycle,WAY_RIGHTS_ALL);
     run("memcg pressure and ordered purge",pressure,WAY_RIGHTS_ALL);
-    run("purge audit limiter and GAP",limited_purges,WAY_RIGHTS_ALL);
+    run_as("purge audit limiter and GAP",limited_purges,WAY_RIGHTS_ALL,4701);
     run("removed owner reclaims in ancestor",removed_owner,WAY_RIGHTS_ALL);
     records(); close(control); puts("WAY-STORE PASS all cases"); return 0;
 }

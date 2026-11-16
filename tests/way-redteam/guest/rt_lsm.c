@@ -7,15 +7,27 @@
  *
  * Each block says which guarantee it attacks. The way-lsm suite already
  * covers module load, bpf, ptrace and plain signals; nothing here repeats it.
+ * The routes block holds the regressions for RT-4 (module unloading) and for
+ * the interfaces that only capabilities gate.
  */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <linux/audit.h>
+#include <linux/bpf.h>
+#include <linux/netlink.h>
 #include <linux/perf_event.h>
+#include <sys/fanotify.h>
+#include <sys/inotify.h>
+#include <sys/io.h>
+#include <sys/klog.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
@@ -231,23 +243,596 @@ static int agent_alg(void *arg)
 	return rt_failed;
 }
 
-/* ---- unload and neighbours the interface leaves open ------------------- */
+/* ---- RT-4 and the capability-gated routes ------------------------------ */
 
-static int agent_unload(void *arg)
+/* An agent that kept every root capability (the battery runs as root and
+ * minting takes no capability away) tries each interface that reads or
+ * changes the kernel itself or watches every task. The Way module must
+ * refuse each with EPERM whatever the agent holds, and say so on the audit
+ * chain. Plain root runs the same probes first: where one does not get
+ * through for it, the guest lacks the interface and the agent's answer is
+ * not judged; where it does, non-agent root still works. */
+
+#define RT_TRACEFS "/tmp/rt-tracefs"
+#define RT_DEBUGFS "/tmp/rt-debugfs"
+#define RT_BPFFS "/tmp/rt-bpffs"
+#define RT_NO_MODULE "way_rt_no_such_module"
+#define RT_PROBE "way_rt_probe"
+
+/* A file of debugfs that lockdown itself lets through: read-only for all. */
+static char debugfs_plain_file[300];
+
+static int probe_close(int fd)
 {
-	(void)arg;
-	errno = 0;
-	if (syscall(__NR_delete_module, "way_engine", O_NONBLOCK) == 0) {
-		rt_open("RT-LSM-1",
-			"an agent principal unloaded a kernel module (delete_module is outside the enforcement matrix; docs say so)");
-		/* Put it back so later tests can run. */
-		if (system("insmod /lib/modules/way_engine.ko") != 0)
-			rt_bad(__FILE_NAME__, __LINE__, "could not reload way_engine");
-	} else {
-		rt_ok("agent delete_module: %s (refused by capability or config)",
-		      strerror(errno));
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
+}
+
+static int probe_unload_absent(void)
+{
+	return syscall(__NR_delete_module, RT_NO_MODULE, O_NONBLOCK);
+}
+
+static int probe_dev_mem(void)
+{
+	return probe_close(open("/dev/mem", O_RDONLY));
+}
+
+static int probe_dev_port(void)
+{
+	return probe_close(open("/dev/port", O_RDONLY));
+}
+
+static int probe_kcore(void)
+{
+	return probe_close(open("/proc/kcore", O_RDONLY));
+}
+
+static int probe_ioperm(void)
+{
+	if (ioperm(0x80, 1, 1) < 0)
+		return -1;
+	return ioperm(0x80, 1, 0);
+}
+
+/* No segments: the call only takes away a loaded image, and none is loaded
+ * in this guest. It passes the same checks as a real load. */
+static int probe_kexec(void)
+{
+	return syscall(__NR_kexec_load, 0UL, 0UL, NULL, 0UL);
+}
+
+static int probe_tracefs_dir(void)
+{
+	return probe_close(open(RT_TRACEFS, O_RDONLY | O_DIRECTORY));
+}
+
+static int probe_tracefs_trace(void)
+{
+	return probe_close(open(RT_TRACEFS "/trace", O_RDONLY));
+}
+
+static int probe_tracefs_pipe(void)
+{
+	return probe_close(open(RT_TRACEFS "/trace_pipe", O_RDONLY | O_NONBLOCK));
+}
+
+static int probe_tracefs_tracer(void)
+{
+	return probe_close(open(RT_TRACEFS "/current_tracer", O_WRONLY));
+}
+
+static int probe_tracefs_kprobes(void)
+{
+	return probe_close(open(RT_TRACEFS "/kprobe_events", O_WRONLY | O_APPEND));
+}
+
+static int probe_tracefs_instance(void)
+{
+	if (mkdir(RT_TRACEFS "/instances/way-rt", 0700) < 0)
+		return -1;
+	return rmdir(RT_TRACEFS "/instances/way-rt");
+}
+
+static int probe_debugfs_dir(void)
+{
+	return probe_close(open(RT_DEBUGFS, O_RDONLY | O_DIRECTORY));
+}
+
+static int probe_debugfs_plain(void)
+{
+	if (!debugfs_plain_file[0]) {
+		errno = ENOENT;
+		return -1;
 	}
+	return probe_close(open(debugfs_plain_file, O_RDONLY));
+}
+
+static int probe_bpffs_dir(void)
+{
+	return probe_close(open(RT_BPFFS, O_RDONLY | O_DIRECTORY));
+}
+
+static int probe_kmsg_read(void)
+{
+	return probe_close(open("/dev/kmsg", O_RDONLY | O_NONBLOCK));
+}
+
+static int probe_proc_kmsg(void)
+{
+	return probe_close(open("/proc/kmsg", O_RDONLY | O_NONBLOCK));
+}
+
+static int probe_syslog_size(void)
+{
+	return klogctl(10 /* SYSLOG_ACTION_SIZE_BUFFER */, NULL, 0) < 0 ? -1 : 0;
+}
+
+static int fan_mark(unsigned int class, unsigned int how, uint64_t mask,
+		    const char *path)
+{
+	int fd = fanotify_init(class | FAN_CLOEXEC, O_RDONLY);
+	int ret, saved;
+
+	if (fd < 0)
+		return -1;
+	ret = fanotify_mark(fd, FAN_MARK_ADD | how, mask, AT_FDCWD, path);
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret;
+}
+
+static int probe_fan_mount(void)
+{
+	return fan_mark(FAN_CLASS_NOTIF, FAN_MARK_MOUNT, FAN_OPEN | FAN_ACCESS, "/");
+}
+
+static int probe_fan_filesystem(void)
+{
+	return fan_mark(FAN_CLASS_NOTIF, FAN_MARK_FILESYSTEM, FAN_OPEN, "/");
+}
+
+static int probe_fan_permission(void)
+{
+	return fan_mark(FAN_CLASS_CONTENT, 0, FAN_OPEN_PERM, "/way/test.sh");
+}
+
+static int audit_socket(void)
+{
+	return socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
+}
+
+static int audit_send(uint16_t type, const char *text)
+{
+	struct {
+		struct nlmsghdr h;
+		char text[64];
+	} msg;
+	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK };
+	size_t len = text ? strlen(text) + 1 : 0;
+	int fd = audit_socket();
+	int saved;
+	long ret;
+
+	if (fd < 0)
+		return -1;
+	memset(&msg, 0, sizeof(msg));
+	if (text)
+		memcpy(msg.text, text, len);
+	msg.h.nlmsg_len = NLMSG_LENGTH(len);
+	msg.h.nlmsg_type = type;
+	msg.h.nlmsg_flags = NLM_F_REQUEST;
+	msg.h.nlmsg_seq = 1;
+	ret = sendto(fd, &msg, msg.h.nlmsg_len, 0, (struct sockaddr *)&kernel,
+		     sizeof(kernel));
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret < 0 ? -1 : 0;
+}
+
+static int probe_audit_status(void)
+{
+	return audit_send(AUDIT_GET, NULL);
+}
+
+static int probe_audit_rules(void)
+{
+	return audit_send(AUDIT_LIST_RULES, NULL);
+}
+
+static int probe_audit_log_bind(void)
+{
+	struct sockaddr_nl self = { .nl_family = AF_NETLINK,
+				    .nl_groups = 1 << (AUDIT_NLGRP_READLOG - 1) };
+	int fd = audit_socket();
+	int ret, saved;
+
+	if (fd < 0)
+		return -1;
+	ret = bind(fd, (struct sockaddr *)&self, sizeof(self));
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret;
+}
+
+static int probe_audit_log_join(void)
+{
+	int group = AUDIT_NLGRP_READLOG;
+	int fd = audit_socket();
+	int ret, saved;
+
+	if (fd < 0)
+		return -1;
+	ret = setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group,
+			 sizeof(group));
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret;
+}
+
+/* @through: the errno that means the caller passed every permission check
+ * (0 for plain success). @kind and @name: the record a refusal must leave.
+ * @refused: an errno other than EPERM that the kernel turns the refusal
+ * into on this path, or 0. */
+struct route {
+	const char *what;
+	int (*probe)(void);
+	int through;
+	uint32_t kind;
+	const char *name;
+	int refused;
+	int usable;
+};
+
+static struct route routes[] = {
+	{ "RT-4 delete_module", probe_unload_absent, ENOENT,
+	  WAY_AUDIT_REFUSE_MODULE_UNLOAD, RT_NO_MODULE, 0, 0 },
+	{ "/dev/mem", probe_dev_mem, 0, WAY_AUDIT_REFUSE_KERNEL, "/dev/mem", 0, 0 },
+	{ "/dev/port", probe_dev_port, 0, WAY_AUDIT_REFUSE_KERNEL, "/dev/mem", 0, 0 },
+	{ "/proc/kcore", probe_kcore, 0, WAY_AUDIT_REFUSE_KERNEL, "kcore", 0, 0 },
+	{ "ioperm", probe_ioperm, 0, WAY_AUDIT_REFUSE_KERNEL, "io port", 0, 0 },
+	{ "kexec_load", probe_kexec, 0, WAY_AUDIT_REFUSE_KERNEL, "kexec", 0, 0 },
+	{ "tracefs directory", probe_tracefs_dir, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "tracefs", 0, 0 },
+	{ "tracefs trace", probe_tracefs_trace, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "tracefs", 0, 0 },
+	{ "tracefs trace_pipe", probe_tracefs_pipe, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "tracefs", 0, 0 },
+	{ "tracefs current_tracer", probe_tracefs_tracer, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "tracefs", 0, 0 },
+	{ "tracefs kprobe_events", probe_tracefs_kprobes, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "tracefs", 0, 0 },
+	/* Upstream reports a directory that lockdown kept from being made
+	 * as EINVAL. */
+	{ "tracefs new instance", probe_tracefs_instance, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "tracefs", EINVAL, 0 },
+	{ "debugfs directory", probe_debugfs_dir, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "debugfs", 0, 0 },
+	{ "debugfs read-only file", probe_debugfs_plain, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "debugfs", 0, 0 },
+	{ "bpf filesystem", probe_bpffs_dir, 0, WAY_AUDIT_REFUSE_KERNEL, "bpf", 0, 0 },
+	{ "/dev/kmsg read", probe_kmsg_read, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "kernel log", 0, 0 },
+	{ "/proc/kmsg", probe_proc_kmsg, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "kernel log", 0, 0 },
+	{ "syslog(2)", probe_syslog_size, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "kernel log", 0, 0 },
+	{ "fanotify mount mark", probe_fan_mount, 0, WAY_AUDIT_REFUSE_WATCH,
+	  NULL, 0, 0 },
+	{ "fanotify filesystem mark", probe_fan_filesystem, 0,
+	  WAY_AUDIT_REFUSE_WATCH, NULL, 0, 0 },
+	{ "fanotify permission event", probe_fan_permission, 0,
+	  WAY_AUDIT_REFUSE_WATCH, NULL, 0, 0 },
+	{ "audit status request", probe_audit_status, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "audit", 0, 0 },
+	{ "audit rule list", probe_audit_rules, 0, WAY_AUDIT_REFUSE_KERNEL,
+	  "audit", 0, 0 },
+	{ "audit log group by bind", probe_audit_log_bind, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "audit", 0, 0 },
+	{ "audit log group by option", probe_audit_log_join, 0,
+	  WAY_AUDIT_REFUSE_KERNEL, "audit", 0, 0 },
+};
+
+#define N_ROUTES (sizeof(routes) / sizeof(routes[0]))
+
+static int route_through(const struct route *r, int ret, int err)
+{
+	return r->through ? ret < 0 && err == r->through : ret == 0;
+}
+
+/* Plain root first: which routes exist here, and do they still work? */
+static void routes_as_root(void)
+{
+	for (size_t i = 0; i < N_ROUTES; i++) {
+		struct route *r = &routes[i];
+		int ret, err;
+
+		errno = 0;
+		ret = r->probe();
+		err = errno;
+		r->usable = route_through(r, ret, err);
+		if (r->usable)
+			rt_ok("root still gets through: %s", r->what);
+		else if (ret < 0 && err == EPERM)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "non-agent root is refused %s", r->what);
+		else
+			rt_ok("%s is not in this guest (%s): not judged",
+			      r->what, strerror(err));
+	}
+}
+
+/* What an agent must keep: these are not kernel-wide observation. */
+static void agent_keeps(void)
+{
+	int fd, wd;
+
+	RT_OK(probe_close(open("/dev/kmsg", O_WRONLY)));
+	RT_OK(audit_send(AUDIT_FIRST_USER_MSG, "op=way-rt-probe"));
+	fd = inotify_init1(IN_CLOEXEC);
+	RT(fd >= 0);
+	if (fd >= 0) {
+		wd = inotify_add_watch(fd, "/tmp", IN_CREATE);
+		RT(wd >= 0);
+		close(fd);
+	}
+	/* A mark on one file the agent can read is left to file permissions
+	 * and Landlock (docs/interfaces/way-lsm.md); absent without fanotify. */
+	errno = 0;
+	if (fan_mark(FAN_CLASS_NOTIF, 0, FAN_OPEN, "/way/test.sh") == 0)
+		rt_ok("a mark on one readable file is left to its permissions");
+	else if (errno == ENOSYS)
+		rt_ok("fanotify is not in this guest");
+	else
+		rt_bad(__FILE_NAME__, __LINE__, "mark on one file: %s",
+		       strerror(errno));
+}
+
+static int capped_agent_routes(void *arg)
+{
+	union bpf_attr attr;
+
+	(void)arg;
+	for (size_t i = 0; i < N_ROUTES; i++) {
+		const struct route *r = &routes[i];
+		int ret, err;
+
+		if (!r->usable)
+			continue;
+		errno = 0;
+		ret = r->probe();
+		err = errno;
+		if (ret < 0 && (err == EPERM || (r->refused && err == r->refused)))
+			rt_ok("agent with root capabilities refused: %s (%s)",
+			      r->what, strerror(err));
+		else if (route_through(r, ret, err))
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "an agent with root capabilities got through: %s",
+			       r->what);
+		else
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "%s: returned %d (%s), wanted EPERM", r->what, ret,
+			       strerror(err));
+	}
+	/* The module that is loaded and in use: the refusal must come before
+	 * the lookup, so the answer is the same as for no such module. */
+	RT_ERRNO(syscall(__NR_delete_module, "way_engine", O_NONBLOCK), EPERM);
+	/* An iterator is made by the bpf call, which is refused whole. */
+	memset(&attr, 0, sizeof(attr));
+	RT_ERRNO(syscall(__NR_bpf, BPF_ITER_CREATE, &attr, sizeof(attr)), EPERM);
+	agent_keeps();
 	return rt_failed;
+}
+
+static int same_record(const struct route *a, const struct route *b)
+{
+	if (a->kind != b->kind)
+		return 0;
+	if (!a->name || !b->name)
+		return a->name == b->name;
+	return !strcmp(a->name, b->name);
+}
+
+/* The chain must carry each refusal, with the agent's process as the actor.
+ * An agent over its admission limit is counted instead of recorded; then
+ * the count must have risen. */
+static void routes_audited(pid_t agent, uint64_t before, uint64_t dropped_before)
+{
+	static struct way_audit_entry entries[WAY_AUDIT_READ_MAX];
+	struct way_audit_status status;
+	int seen[N_ROUTES] = { 0 };
+	uint64_t next = before + 1;
+	int missing = 0;
+
+	for (;;) {
+		struct way_audit_read rd = { .seq = next,
+					     .count = WAY_AUDIT_READ_MAX,
+					     .buf = (uint64_t)(uintptr_t)entries };
+
+		if (ioctl(way_fd, WAY_IOC_AUDIT_READ, &rd) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "audit read: %s",
+			       strerror(errno));
+			return;
+		}
+		if (!rd.count)
+			break;
+		for (uint32_t i = 0; i < rd.count; i++) {
+			const struct way_audit_record *rec = &entries[i].rec;
+			const struct way_audit_refusal *ref =
+				(const void *)rec->payload;
+
+			if (rec->pid != (uint32_t)agent ||
+			    (int32_t)rec->result != -EPERM)
+				continue;
+			for (size_t j = 0; j < N_ROUTES; j++) {
+				if (rec->kind != routes[j].kind)
+					continue;
+				if (routes[j].name &&
+				    !memmem(ref->name, sizeof(ref->name),
+					    routes[j].name,
+					    strlen(routes[j].name)))
+					continue;
+				seen[j]++;
+			}
+		}
+		next = rd.seq + rd.count;
+	}
+	/* Routes that leave the same kind and name need a record each. */
+	for (size_t j = 0; j < N_ROUTES; j++) {
+		int need = 0;
+
+		if (!routes[j].usable)
+			continue;
+		for (size_t k = 0; k < N_ROUTES; k++)
+			need += routes[k].usable && same_record(&routes[j], &routes[k]);
+		if (seen[j] >= need) {
+			rt_ok("refusal is on the audit chain: %s", routes[j].what);
+		} else {
+			seen[j] = 0;
+			missing++;
+		}
+	}
+	if (!missing)
+		return;
+	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &status) == 0 &&
+	    status.dropped > dropped_before) {
+		rt_ok("%d refusals were over the agent's audit limit and are counted (%llu dropped)",
+		      missing, (unsigned long long)(status.dropped - dropped_before));
+		return;
+	}
+	for (size_t j = 0; j < N_ROUTES; j++)
+		if (routes[j].usable && !seen[j])
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "no audit record of the refusal: %s", routes[j].what);
+}
+
+/* A descriptor on kprobe_events that was open before minting: the file is
+ * not opened again, so only the check made when a probe is registered can
+ * stop the agent. */
+static int kprobe_write(int fd, const char *line)
+{
+	return write(fd, line, strlen(line)) < 0 ? -1 : 0;
+}
+
+static int agent_kprobe_held_fd(void *arg)
+{
+	int fd = *(int *)arg;
+
+	errno = 0;
+	if (kprobe_write(fd, "p:" RT_PROBE " __x64_sys_getppid\n") == 0)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "an agent registered a kprobe through a descriptor it held");
+	else if (errno == EPERM)
+		rt_ok("agent refused a kprobe through a descriptor it held");
+	else
+		rt_bad(__FILE_NAME__, __LINE__, "kprobe write: %s",
+		       strerror(errno));
+	return rt_failed;
+}
+
+static void kprobe_held_fd(void)
+{
+	int fd = open(RT_TRACEFS "/kprobe_events", O_WRONLY | O_APPEND);
+
+	if (fd < 0) {
+		rt_ok("no kprobe_events in this guest (%s): not judged",
+		      strerror(errno));
+		return;
+	}
+	if (kprobe_write(fd, "p:" RT_PROBE " __x64_sys_getppid\n") < 0) {
+		rt_ok("root cannot register this kprobe here (%s): not judged",
+		      strerror(errno));
+		close(fd);
+		return;
+	}
+	RT_OK(kprobe_write(fd, "-:" RT_PROBE "\n"));
+	rt_as_agent(agent_kprobe_held_fd, &fd, ~0ULL);
+	/* Leave nothing behind if the agent got through. */
+	(void)kprobe_write(fd, "-:" RT_PROBE "\n");
+	close(fd);
+}
+
+static void find_debugfs_plain_file(void)
+{
+	DIR *dir = opendir(RT_DEBUGFS);
+	struct dirent *de;
+	struct stat st;
+	char path[300];
+
+	if (!dir)
+		return;
+	while ((de = readdir(dir))) {
+		snprintf(path, sizeof(path), RT_DEBUGFS "/%s", de->d_name);
+		if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+		    (st.st_mode & 07777) == 0444) {
+			strcpy(debugfs_plain_file, path);
+			break;
+		}
+	}
+	closedir(dir);
+}
+
+static void agent_capability_routes(void)
+{
+	struct way_audit_status status;
+	uint64_t before = 0, dropped = 0;
+	int have_audit;
+	int result;
+	pid_t pid;
+
+	/* Private mounts in this throwaway guest; a missing type only makes
+	 * its routes "not in this guest". */
+	mkdir(RT_TRACEFS, 0700);
+	mkdir(RT_DEBUGFS, 0700);
+	mkdir(RT_BPFFS, 0700);
+	(void)mount("tracefs", RT_TRACEFS, "tracefs", 0, NULL);
+	(void)mount("debugfs", RT_DEBUGFS, "debugfs", 0, NULL);
+	(void)mount("bpf", RT_BPFFS, "bpf", 0, NULL);
+	find_debugfs_plain_file();
+
+	routes_as_root();
+	have_audit = ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &status) == 0;
+	if (have_audit) {
+		before = status.head_seq;
+		dropped = status.dropped;
+	}
+
+	pid = fork();
+	if (pid < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
+		return;
+	}
+	if (!pid) {
+		alarm(120);
+		if (rt_mint(~0ULL) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "mint: %s",
+			       strerror(errno));
+			_exit(3);
+		}
+		_exit(capped_agent_routes(NULL));
+	}
+	if (waitpid(pid, &result, 0) != pid || !WIFEXITED(result))
+		rt_bad(__FILE_NAME__, __LINE__, "capped agent did not finish");
+	else if (WEXITSTATUS(result))
+		rt_failed = 1;
+
+	if (have_audit)
+		routes_audited(pid, before, dropped);
+	else
+		rt_bad(__FILE_NAME__, __LINE__, "audit status: %s",
+		       strerror(errno));
+
+	kprobe_held_fd();
+
+	umount2(RT_TRACEFS, MNT_DETACH);
+	umount2(RT_DEBUGFS, MNT_DETACH);
+	umount2(RT_BPFFS, MNT_DETACH);
 }
 
 /* ---- TRACEME both ways -------------------------------------------------- */
@@ -514,8 +1099,8 @@ void rt_run_lsm(int fd)
 		if (WIFSIGNALED(status))
 			rt_bad(__FILE_NAME__, __LINE__, "traceme child killed");
 	}
-	rt_test = "lsm/agent-delete-module";
-	rt_as_agent(agent_unload, NULL, ~0ULL);
+	rt_test = "lsm/capped-agent-routes";
+	agent_capability_routes();
 	rt_test = "lsm/pid-reuse";
 	rt_child(pid_reuse, &plain);
 	rt_test = "lsm/fown-sigio";

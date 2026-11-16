@@ -163,7 +163,8 @@ int ag_refusals(uint32_t *uids, unsigned cap)
     int count = 0;
     for (unsigned i = 0; i < rd.count; ++i) {
         unsigned kind = entries[i].rec.kind;
-        if (kind >= WAY_AUDIT_REFUSE_MODULE_LOAD && kind <= WAY_AUDIT_REFUSE_DEVICE) {
+        /* Refusals are the kinds from MODULE_LOAD up to where consent begins. */
+        if (kind >= WAY_AUDIT_REFUSE_MODULE_LOAD && kind < WAY_AUDIT_CONSENT_ISSUED) {
             if ((unsigned)count >= cap) return -75;
             uids[count++] = le32toh(entries[i].rec.subject.acts_for);
         }

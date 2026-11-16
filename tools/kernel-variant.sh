@@ -91,14 +91,18 @@ make_in() {
     [ -f "$out/.way-fragments" ] || fail "no configured kernel build at $out"
     base=$(head -n 1 "$out/.way-fragments")
     case "$base" in
-    "$WL"/kernel/configs/way-*.config) ;;
-    *) fail "$out was configured from $base, not from this repository" ;;
+    /*/kernel/configs/way-*.config) ;;
+    *) fail "$out was not configured by tools/build-kernel.sh" ;;
     esac
-    name=${base#"$WL"/kernel/configs/way-}
+    # The build script of the checkout that configured it: its paths are in the
+    # build's flags and fragment list, so another checkout's would reconfigure it.
+    repo=${base%/kernel/configs/way-*}
+    name=${base#"$repo"/kernel/configs/way-}
     name=${name%.config}
+    [ -f "$repo/tools/build-kernel.sh" ] || fail "no tools/build-kernel.sh in $repo"
     rest=$(tail -n +2 "$out/.way-fragments" | tr '\n' ' ')
     WL_KERNEL_OUT=$out WL_KERNEL_FRAGMENTS=$rest WL_JOBS=${WL_JOBS:-8} \
-        sh "$WL/tools/build-kernel.sh" "$name" "$@" >&2
+        sh "$repo/tools/build-kernel.sh" "$name" "$@" >&2
 }
 
 case "${1:-}" in

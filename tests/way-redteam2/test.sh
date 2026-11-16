@@ -6,6 +6,7 @@ mkdir -p /tmp
 
 # Fixtures the probes need: tracefs and debugfs mounted, and the modules the
 # red-team variant builds, in dependency order.
+mkdir -p /sys/kernel/tracing /sys/kernel/debug
 mount -t tracefs none /sys/kernel/tracing 2>/dev/null \
 	&& echo "WAY-RT2 ok tracefs mounted" \
 	|| echo "WAY-RT2 ok tracefs absent or mounted already"

@@ -388,7 +388,7 @@ static int mint_emit_amplify(void *arg)
 {
 	struct amplify *flood = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
 				     MAP_SHARED | MAP_ANON, -1, 0);
-	struct amplify other_user = { 0 }, after = { 0 };
+	struct amplify *other, *after;
 	struct way_audit_status st;
 	uint64_t before, users, dropped;
 	double start, seconds;
@@ -396,7 +396,10 @@ static int mint_emit_amplify(void *arg)
 	(void)arg;
 	if (flood == MAP_FAILED || a_status(&st) < 0)
 		return 1;
-	memset(flood, 0, sizeof(*flood));
+	/* Children add their counts here; the parent's stack is not shared. */
+	memset(flood, 0, 3 * sizeof(*flood));
+	other = flood + 1;
+	after = flood + 2;
 	before = st.head_seq;
 	start = rt_now();
 	for (int i = 0; i < RT_AU_AGENTS; i++)
@@ -423,11 +426,17 @@ static int mint_emit_amplify(void *arg)
 
 	/* Nobody else is held back: another user's agent, root itself, and the
 	 * flooding user's own next mint (charged to its unminted account). */
-	agent_of_user_emits(RT_AU_OTHER, 50, &other_user);
-	RT(other_user.minted == 1 && other_user.ok == 50 && !other_user.again);
+	agent_of_user_emits(RT_AU_OTHER, 50, other);
+	if (other->minted == 1 && other->ok == 50 && !other->again)
+		rt_ok("an agent of uid %d wrote 50 of 50 at once", RT_AU_OTHER);
+	else
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "agent of uid %d: minted %d (EAGAIN %d), wrote %d, EAGAIN %d, other %d",
+		       RT_AU_OTHER, other->minted, other->mint_again,
+		       other->ok, other->again, other->other);
 	RT_OK(a_emit("after-amplify", 13, NULL));
-	agent_of_user_emits(RT_AU_USER, 0, &after);
-	RT(after.minted == 1);
+	agent_of_user_emits(RT_AU_USER, 0, after);
+	RT(after->minted == 1);
 
 	/* Every refused emit is counted, under the agent that made it. */
 	for (int i = 0; i < 50; i++) {
@@ -600,6 +609,22 @@ static int concurrent_hammer(void *arg)
 
 /* ---- body --------------------------------------------------------------- */
 
+/* A child's failure is this process's: its WAY-RT-FAILED lines alone do not
+ * fail the run, the battery's exit status does. */
+static void audit_child(const char *name, int (*fn)(void *), void *arg)
+{
+	int failed = rt_failed;
+
+	/* A child inherits the count: let it start clean, judge it alone. */
+	rt_test = name;
+	rt_failed = 0;
+	if (rt_child(fn, arg)) {
+		rt_bad(__FILE_NAME__, __LINE__, "%s failed", name);
+		failed = 1;
+	}
+	rt_failed = failed;
+}
+
 void rt_run_audit(int fd)
 {
 	static struct hammer_shared hammer;
@@ -607,28 +632,28 @@ void rt_run_audit(int fd)
 	way_fd = fd;
 	rt_test = "audit";
 
-	rt_test = "audit/edges";
-	rt_child(emit_edges, NULL);
-	rt_test = "audit/flood";
-	rt_child(flood_one, NULL);
+	audit_child("audit/edges", emit_edges, NULL);
+	audit_child("audit/flood", flood_one, NULL);
 	sleep(2); /* the gap worker runs about once a second */
-	rt_test = "audit/gap";
-	rt_child(gap_is_stated, NULL);
-	rt_test = "audit/mint-emit";
-	rt_child(mint_emit_amplify, NULL);
-	rt_test = "audit/wrap";
-	rt_child(wrap_the_ring, NULL);
-	rt_test = "audit/verify";
-	rt_child(verify_visible_chain, NULL);
-	rt_test = "audit/concurrent";
+	audit_child("audit/gap", gap_is_stated, NULL);
+	audit_child("audit/mint-emit", mint_emit_amplify, NULL);
+	audit_child("audit/wrap", wrap_the_ring, NULL);
+	audit_child("audit/verify", verify_visible_chain, NULL);
 	memset(&hammer, 0, sizeof(hammer));
-	rt_child(concurrent_hammer, &hammer);
-	rt_test = "audit/verify-after-hammer";
-	rt_child(verify_visible_chain, NULL);
-	rt_test = "audit/dropped-rights";
-	rt_child(audit_after_drop, NULL);
-	rt_test = "audit/nobody";
-	rt_as_nobody(nobody_emits, NULL);
+	audit_child("audit/concurrent", concurrent_hammer, &hammer);
+	audit_child("audit/verify-after-hammer", verify_visible_chain, NULL);
+	audit_child("audit/dropped-rights", audit_after_drop, NULL);
+	{
+		int failed = rt_failed;
+
+		rt_test = "audit/nobody";
+		rt_failed = 0;
+		if (rt_as_nobody(nobody_emits, NULL)) {
+			rt_bad(__FILE_NAME__, __LINE__, "audit/nobody failed");
+			failed = 1;
+		}
+		rt_failed = failed;
+	}
 	rt_test = "audit";
 	rt_ok("audit attack group done");
 }

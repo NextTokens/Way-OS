@@ -35,29 +35,65 @@ release_space() {
 
 # Every user of the private keys holds the scratch's keys.lock (image/secureboot/keys.sh) shared
 # for as long as it uses them: build-test-image.sh through secureboot_keys, the later steps
-# through release_hold_keys. Retirement removes them under the lock held exclusively, from this
-# run's own shared hold when it has one, else anew, waiting up to WL_RELEASE_RETIRE_WAIT seconds
-# (default 60). It never removes a key without that lock: when a holder still has it, nothing is
-# removed, <scratch>/retire-pending records that the keys are due, retirement fails, and the
-# next release step to start retires them before anything else (release_key_lifetime).
+# through release_hold_keys. A child inherits that hold with the descriptor and keeps it until it
+# ends. Retirement first gives up this step's own hold, then takes the lock exclusively on a fresh
+# open of keys.lock, so it waits for every other holder, inherited ones included, for up to
+# WL_RELEASE_RETIRE_WAIT seconds (default 60). It never removes a key without that lock.
+# <scratch>/retire-pending is written before the first removal and removed only once no private
+# key is left in the scratch (release_private_keys); on any failure it stays, retirement fails
+# loudly, and the next release step to start retires the keys before anything else
+# (release_key_lifetime) and refuses to start until that succeeds.
+release_private_keys() {
+    for release_key in "$1/release/"*.key "$1/release/"*.pem "$1/keys/"*.key "$1/keys/"*.pem; do
+        [ ! -e "$release_key" ] || printf '%s\n' "$release_key"
+    done
+    # A private key under any other name, anywhere in the scratch but the unpacked tools.
+    find "$1" -xdev -path "$1/tools" -prune -o -type f -size -64k \
+        -exec grep -lE -- '-----BEGIN ([A-Z0-9]+ )?PRIVATE KEY-----' {} + 2>/dev/null || :
+}
 release_retire_keys() {
     [ -d "$WL_SECUREBOOT_SCRATCH" ] || return 0
     release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" && pwd)
-    [ "${WL_SECUREBOOT_KEYS_HELD:-}" = "$release_scratch" ] ||
-        exec 3>>"$release_scratch/keys.lock"
+    # A fresh open: converting this step's own descriptor would succeed under a child sharing it.
+    exec 3>&-
+    unset WL_SECUREBOOT_KEYS_HELD
+    exec 3>>"$release_scratch/keys.lock"
     if ! flock -x -w "${WL_RELEASE_RETIRE_WAIT:-60}" 3; then
-        : > "$release_scratch/retire-pending"
+        : > "$release_scratch/retire-pending" || :
         echo "way-release: keys.lock is still held by a user of the keys after ${WL_RELEASE_RETIRE_WAIT:-60} s;" \
              'private test keys NOT retired; the next release step retires them first' >&2
         return 1
     fi
-    for release_key in "$release_scratch/release/"*.key \
-        "$release_scratch/release/"*.pem \
-        "$release_scratch/keys/"*.key \
-        "$release_scratch/keys/"*.pem; do
-        [ ! -f "$release_key" ] || rm -f "$release_key"
+    if ! : > "$release_scratch/retire-pending"; then
+        echo "way-release: cannot record $release_scratch/retire-pending; private test keys NOT retired" >&2
+        return 1
+    fi
+    release_failed=0
+    rm -f "$release_scratch/keys-complete" || release_failed=1
+    for release_key in $(release_private_keys "$release_scratch"); do
+        rm -f "$release_key" || release_failed=1
     done
+    release_left=$(release_private_keys "$release_scratch")
+    if [ "$release_failed" -ne 0 ] || [ -n "$release_left" ]; then
+        echo 'way-release: private test keys NOT retired; still in the scratch:' $release_left \
+             '(retire-pending kept: the next release step retires them first)' >&2
+        return 1
+    fi
     rm -f "$release_scratch/retire-pending"
+}
+
+# Makes the release hierarchy of the scratch with `<tool> init` and `<tool> issue`, holding
+# keys.lock exclusively (the caller holds it shared on descriptor 3, from secureboot_keys), and
+# writes <scratch>/keys-complete last; then holds it shared again. No step enters a scratch
+# without keys-complete (release_need_keys), so none uses a hierarchy still being made.
+release_create_keys() {
+    [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] || return 0
+    flock -x 3
+    [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ] || "$@" init "$WL_SECUREBOOT_SCRATCH/release"
+    [ -e "$WL_SECUREBOOT_SCRATCH/release/kernel-next.key" ] ||
+        "$@" issue "$WL_SECUREBOOT_SCRATCH/release" kernel-next
+    : > "$WL_SECUREBOOT_SCRATCH/keys-complete"
+    flock -s 3
 }
 
 # Holds the scratch's keys.lock shared until this step ends, then checks the keys are there.
@@ -99,9 +135,19 @@ release_key_lifetime() {
     trap 'exit 143' TERM
 }
 
+# A scratch whose keys are complete (keys-complete) and not due for retirement. A step that
+# refuses here used no key, and the keys it found (if any) are another run's: it leaves them be.
 release_need_keys() {
-    [ -f "$WL_SECUREBOOT_SCRATCH/release/approval.key" ] || {
-        echo 'way-release: the private test keys of this scratch are retired; build again with WL_RELEASE_KEEP_TEST_KEYS=1 and a fresh WL_SECUREBOOT_SCRATCH' >&2
-        exit 1
-    }
+    if [ -e "$WL_SECUREBOOT_SCRATCH/retire-pending" ]; then
+        release_refusal='the private test keys of this scratch are due for retirement (retire-pending)'
+    elif [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] && [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ]; then
+        release_refusal='the private test keys of this scratch are still being made (no keys-complete)'
+    elif [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] || [ ! -f "$WL_SECUREBOOT_SCRATCH/release/approval.key" ]; then
+        release_refusal='the private test keys of this scratch are retired'
+    else
+        return 0
+    fi
+    echo "way-release: $release_refusal; build again with WL_RELEASE_KEEP_TEST_KEYS=1 and a fresh WL_SECUREBOOT_SCRATCH" >&2
+    trap - EXIT
+    exit 1
 }

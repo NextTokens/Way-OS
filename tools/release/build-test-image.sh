@@ -26,8 +26,14 @@ fi
 kernel_own
 . image/secureboot/keys.sh
 secureboot_keys
-[ -e "$release/root.key" ] || $tool init "$release"
-[ -e "$release/kernel-next.key" ] || $tool issue "$release" kernel-next
+# Made under keys.lock held exclusively, keys-complete last: no step enters a half-made hierarchy.
+# shellcheck disable=SC2086
+release_create_keys $tool
+# The keys of prepare.sh are still this scratch's (nothing retired them while the lock changed).
+secureboot_keys_complete "$WL_SECUREBOOT_SCRATCH" || {
+    echo 'way-release: the Secure Boot keys of the scratch changed while its hierarchy was made' >&2
+    exit 1
+}
 # The release variant (kernel/variants.conf): its build script gives Kbuild the module
 # certificate only and has the gate sign every module (tools/release/build-kernel.sh).
 release_space

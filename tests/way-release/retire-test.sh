@@ -26,6 +26,7 @@ plant() {
     for name in release/approval.key release/kernel.key keys/project.key keys/module.pem; do
         printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/$name"
     done
+    : > "$scratch/keys-complete"
 }
 ending() {
     status=0
@@ -120,7 +121,110 @@ wait "$retiring"
 [ "$(cat "$base/waited")" -eq 1 ] || fail "the failing step exited $(cat "$base/waited"), not 1"
 [ -z "$(private_keys "$scratch")" ] || fail 'retirement did not remove the keys once the user ended'
 
-rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending"
+# A child of the step inherits its shared hold with descriptor 3 and still reads the keys after
+# the step has ended: retirement waits for the child, on a fresh open of keys.lock.
+plant
+rm -f "$base/stop" "$base/child"
+WL_SECUREBOOT_SCRATCH=$scratch WL_RELEASE_KEEP_TEST_KEYS=0 WL_RELEASE_RETIRE_WAIT=30 sh -c '
+    set -eu
+    WL=$1
+    cd "$WL"
+    . tools/release/common.sh
+    release_key_lifetime
+    release_hold_keys
+    (
+        : > "$2/child"
+        while [ ! -e "$2/stop" ]; do cat "$3/release/approval.key" > /dev/null; sleep .1; done
+    ) > /dev/null 2>&1 &
+    until [ -e "$2/child" ]; do sleep .1; done' parent "$WL" "$base" "$scratch" 2>/dev/null &
+holder=$!
+n=0
+until [ -e "$base/child" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 100 ] || fail 'the stand-in step never started its child'
+    sleep .1
+done
+sleep 1
+kill -0 "$holder" 2>/dev/null || fail 'retirement did not wait for a child still holding the keys'
+keys_intact || fail 'retirement removed keys under a child of the step that inherited its hold'
+: > "$base/stop"
+status=0
+wait "$holder" || status=$?
+holder=
+[ "$status" -eq 0 ] || fail "the step whose child ended exited $status"
+[ -z "$(private_keys "$scratch")" ] || fail 'retirement did not remove the keys once the child ended'
+
+# A removal that fails is no retirement: the step fails, retire-pending stays, the next step
+# refuses until the keys are gone.
+plant
+chmod 500 "$scratch/release"
+status=$(ending ok 0)
+[ "$status" -eq 1 ] || { chmod 700 "$scratch/release"; fail "a retirement that could not remove a key exited $status, not 1"; }
+[ -e "$scratch/retire-pending" ] || { chmod 700 "$scratch/release"; fail 'a failed removal left no retire-pending'; }
+[ -n "$(private_keys "$scratch")" ] || { chmod 700 "$scratch/release"; fail 'the unwritable release keys are gone'; }
+status=$(ending ok 1)
+chmod 700 "$scratch/release"
+[ "$status" -eq 1 ] || fail "a step started with keys due that could not be removed exited $status, not 1"
+status=$(ending ok 1)
+[ "$status" -eq 0 ] || fail "the next step once the keys could be removed exited $status"
+[ -z "$(private_keys "$scratch")" ] || fail 'the next step did not retire the due keys'
+[ ! -e "$scratch/retire-pending" ] || fail 'retired keys are still recorded as due'
+# A private key under another name is not retired either until it is gone.
+plant
+printf -- '-----BEGIN RSA PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/stray.der.txt"
+[ "$(ending ok 0)" -eq 0 ] || fail 'retirement of a scratch with a stray key failed'
+[ ! -e "$scratch/stray.der.txt" ] || fail 'a stray private key outlived retirement'
+
+# A release step that starts while the build makes the hierarchy waits for keys-complete or
+# refuses; it never enters a half-made hierarchy.
+grep -q '^release_create_keys \$tool$' tools/release/build-test-image.sh ||
+    fail 'build-test-image.sh does not make its keys through release_create_keys'
+cat > "$base/slow-tool.sh" <<'TOOL'
+# Stand-in for tools/release/release.py: init writes one key, pauses, then the others.
+key() { printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$1"; }
+case $1 in
+init) mkdir -p "$2"; key "$2/approval.key"; : > "$CREATING"; sleep 2
+      for name in root boot kernel module model; do key "$2/$name.key"; done ;;
+issue) key "$2/$3.key" ;;
+esac
+TOOL
+rm -f "$base/creating"
+mkdir -p "$scratch"
+CREATING=$base/creating WL_SECUREBOOT_SCRATCH=$scratch sh -c '
+    set -eu
+    WL=$1
+    cd "$WL"
+    . tools/release/common.sh
+    exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
+    flock -s 3
+    release_create_keys sh "$2/slow-tool.sh"' builder "$WL" "$base" > "$base/creator.log" 2>&1 &
+creator=$!
+n=0
+until [ -e "$base/creating" ]; do
+    n=$((n + 1))
+    [ "$n" -lt 100 ] || { cat "$base/creator.log" >&2; fail 'the stand-in build never started making keys'; }
+    sleep .1
+done
+entered=0
+WL_SECUREBOOT_SCRATCH=$scratch WL_RELEASE_KEEP_TEST_KEYS=1 sh -c '
+    set -eu
+    WL=$1
+    cd "$WL"
+    . tools/release/common.sh
+    release_key_lifetime
+    release_hold_keys
+    if [ -f "$WL_SECUREBOOT_SCRATCH/release/kernel-next.key" ]; then echo complete; else echo partial; fi' \
+    run "$WL" > "$base/entered" 2>/dev/null || entered=$?
+wait "$creator" || { cat "$base/creator.log" >&2; fail 'the stand-in build failed to make its keys'; }
+if [ "$entered" -eq 0 ]; then
+    [ "$(cat "$base/entered")" = complete ] || fail 'a release step entered a hierarchy still being made'
+else
+    [ "$entered" -eq 1 ] || fail "a release step during key creation exited $entered"
+fi
+[ -e "$scratch/keys-complete" ] || fail 'key creation wrote no keys-complete'
+
+rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending" \
+    "$scratch/keys-complete"
 rmdir "$scratch/release" "$scratch/keys" "$scratch"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.
@@ -163,4 +267,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys and the next step retires them; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals and stray keys are no retirement; no step enters keys being made; a failed build; steps without keys; an interrupted host test)'

@@ -192,12 +192,20 @@ built without a second lock), then takes the scratch's keys
 (`image/secureboot/keys.sh`); `quote.sh` holds the kernel while it boots it. Every
 user of the keys holds the scratch's `keys.lock` shared for as long as it uses them:
 the build through `secureboot_keys`, `quote.sh` (after its kernel) and `run.sh`
-through `release_hold_keys` in `tools/release/common.sh`. Key retirement takes the
-lock exclusively, waiting up to `WL_RELEASE_RETIRE_WAIT` seconds (60), and never
-removes a key without it: if a user still holds it, nothing is removed, the step
-fails with `private test keys NOT retired`, `<scratch>/retire-pending` records that
-the keys are due, and the next release step to start retires them before anything
-else (and does not start while a user still holds them). The
+through `release_hold_keys` in `tools/release/common.sh`; a child inherits that hold
+with the descriptor and keeps it until it ends. The build makes the release
+hierarchy with the lock held exclusively and writes `<scratch>/keys-complete` last
+(`release_create_keys`); a step refuses a scratch without it, so none enters a
+hierarchy still being made. Key retirement gives up the step's own hold and takes
+the lock exclusively on a fresh open, so it waits for every other holder, inherited
+ones included, up to `WL_RELEASE_RETIRE_WAIT` seconds (60); it never removes a key
+without the lock. It writes `<scratch>/retire-pending` first, checks every removal,
+and succeeds only when no private key is left anywhere in the scratch (any file under
+64 KiB holding a PEM private key, under any name, outside the unpacked tools). Otherwise it fails with
+`private test keys NOT retired`, `retire-pending` stays, and the next release step
+to start retires the keys before anything else and refuses to start until it can;
+a step also refuses while `retire-pending` is there. A step that refuses for
+want of complete keys used none, and leaves whatever keys it found to their run. The
 image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
 
 The build creates a signed image with separate kernel, module and boot test
@@ -228,7 +236,11 @@ that fails or receives TERM, INT or HUP even when it was asked to keep them, aft
 a build that fails once its keys exist, and after an interrupted `host.py`; and,
 with a stand-in user holding the keys as `quote.sh` and `run.sh` do, that
 retirement waits for it or fails without removing a key, and that the next step
-retires the keys once the user has ended.
+retires the keys once the user has ended; that retirement waits for a child that
+inherited the step's hold; that a removal that fails (an unwritable key directory)
+keeps `retire-pending`, fails the step and makes the next one refuse, and that a
+stray private key under another name is removed; and that a step starting while a
+stand-in build makes the hierarchy waits for `keys-complete` or refuses.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

@@ -28,7 +28,7 @@ try:
     assert re.search(r'^2$',b.command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'"),re.M)
     prompt=b.command('journalctl -b -u way-image-session --no-pager')
     assert 'frozen=yes' in prompt and 'action=APPROVE result=1' in prompt,prompt
-    audit=b.command('way-audit-check')
+    audit=b.audit_check()
     assert 'VERIFIED' in audit and 'dropped: 0 events' in audit,audit
     assert 'running' in b.command('systemctl is-system-running --wait')
     b.poweroff()

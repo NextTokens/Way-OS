@@ -121,6 +121,7 @@ final=$(head)
 python3 /way/payload/check.py "$log" "$final" > "$WAY_RESULTS/final.txt" || fail 'final GAP or lag'
 verify_rc=0
 /usr/lib/way-auditlog/way-auditlog verify "$log" --live > "$WAY_RESULTS/verify.txt" 2>&1 || verify_rc=$?
+[ "$verify_rc" -ne 3 ] || fail 'live verification inconclusive: collector lag'
 [ "$verify_rc" -eq 2 ] && grep -q 'intact=yes' "$WAY_RESULTS/verify.txt" &&
     grep -q 'gaps=0' "$WAY_RESULTS/verify.txt" || fail 'journal structural verification'
 cat "$WAY_RESULTS/rates.txt"

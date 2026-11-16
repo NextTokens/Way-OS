@@ -209,7 +209,23 @@ def main():
             'second account active desktop extension')
         boot.type('exit\n')
         boot.wait_desktop('07-user-b-before-ask')
-        boot.open_ask('07-user-b-ask-open', info_command)
+        refreshes = iter(range(1, 10))
+
+        def refresh_b_extension_info():
+            # B's extension state at failure time, written atomically with a tag
+            # so the diagnostics cannot show the answer from before the hotkey.
+            tag = f'refresh-{next(refreshes)}'
+            boot.qmp.keys('esc')
+            boot.qmp.keys('ctrl', 'alt', 't')
+            boot.wait_terminal('wayuser2', f'07-user-b-extension-{tag}')
+            boot.type('gnome-extensions info way-desktop@waylinux >/tmp/way-walkfix-b-extension-info.new 2>&1; '
+                      f'echo {tag} >>/tmp/way-walkfix-b-extension-info.new; '
+                      'mv /tmp/way-walkfix-b-extension-info.new /tmp/way-walkfix-b-extension-info\n')
+            boot.wait_command(info_command, lambda data: tag in data,
+                              f'second account extension info {tag}')
+            boot.type('exit\n')
+            boot.wait_desktop(f'07-user-b-after-{tag}')
+        boot.open_ask('07-user-b-ask-open', info_command, refresh_b_extension_info)
         boot.type('hello from second user\n')
         try:
             boot.wait_screen('07-user-b-ask', lambda im: sum(g > r + 25 and b > r + 15
@@ -308,7 +324,7 @@ echo probe-complete
         assert 'sh /tmp/way-seats-b-probe.sh' in probe_process, probe_process
         probe_cgroup = boot.command('cat /proc/$(pgrep -u wayuser2 -f way-seats-b-probe.sh | head -n 1)/cgroup')
         assert f'user-{uid_b}.slice' in probe_cgroup, probe_cgroup
-        audit = boot.command('way-audit-check')
+        audit = boot.audit_check()
         assert 'VERIFIED' in audit
         assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_a}/agent\b[^\n]* uid={uid_a}\b', audit, re.M)
         assert not re.search(rf'agentd\.consent\.raise[^\n]*asker_uid={uid_a}\b', audit)

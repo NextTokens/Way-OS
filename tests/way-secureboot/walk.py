@@ -95,7 +95,9 @@ class Boot(walk.Boot):
 
     def command(self, command, expected=0, timeout=30):
         data = super().command(command, expected, timeout)
-        if command == 'way-audit-check' and os.environ.get('WAY_SECUREBOOT_MODE', 'secure') == 'secure':
+        # A failed check (exit 3 is collector lag) is judged by audit_check, not here.
+        if command == 'way-audit-check' and re.search(rf'WAY-CMD-{self.number}:0\n', data) and \
+                os.environ.get('WAY_SECUREBOOT_MODE', 'secure') == 'secure':
             assert 'anchored=live' in data, 'unprovisioned Secure Boot check was not live anchored'
             super().command('test ! -e /etc/way/boot.enrolment')
         if command == 'journalctl -b -u way-image-restart --no-pager':
@@ -133,7 +135,7 @@ def main():
         assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
         assert '[AI MOCK]' in boot.command('ai hello again')
         assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
-        assert 'boots=2' in boot.command('way-audit-check')
+        assert 'boots=2' in boot.audit_check()
         boot.poweroff()
     finally:
         boot.close()

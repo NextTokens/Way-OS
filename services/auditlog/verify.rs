@@ -607,10 +607,17 @@ pub fn load_with_repair(f: &File, allow_tail: bool, forced_tail_at: Option<u64>)
 enum LiveDecision {
     Retry,
     Fail(&'static str),
+    // The running collector stayed behind the kernel head for the whole wait.
+    // Neither a pass nor evidence of tampering: exit status LIVE_LAG_EXIT.
+    Lag,
     Ready { matches: bool, ok: bool },
 }
 const LIVE_IDLE: Duration = Duration::from_secs(5);
 const LIVE_MAX: Duration = Duration::from_secs(60);
+/// Exit status of a live check that ended inconclusive because of collector lag. Anyone who
+/// can add audit records can cause it, or a moving-chain failure, until LIVE_MAX; never a pass.
+pub const LIVE_LAG_EXIT: i32 = 3;
+pub const LIVE_LAG_REASON: &str = "inconclusive: collector lag: the collector did not catch up with the kernel head";
 type LiveProgress = ([u8; 16], u64, u64);
 struct LiveWait {
     started: Instant,
@@ -647,7 +654,7 @@ fn live_decision(last: &Boot, before: &Status, after: &Status,
     }
     if before.boot() != last.id { return LiveDecision::Fail("log is from another boot"); }
     if !can_retry && collector_running && before.head() > last.seq {
-        return LiveDecision::Fail("collector did not catch up with the kernel head");
+        return LiveDecision::Lag;
     }
     // These are transient only while the journal writer still owns its lock.
     if can_retry && before.head() > last.seq && collector_running {
@@ -744,6 +751,10 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
         let (before, rc, value, decision) = sample.as_ref().ok_or("missing live sample")?;
         if let LiveDecision::Fail(reason) = decision {
             return Err(live_error(reason, last, before, *rc, value));
+        }
+        if *decision == LiveDecision::Lag {
+            eprintln!("way-auditlog: {}", live_error(LIVE_LAG_REASON, last, before, *rc, value));
+            return Ok(LIVE_LAG_EXIT);
         }
         if let Some(saved) = last.ak {
             let mut current = [0u8; 256];
@@ -956,11 +967,11 @@ mod live_tests {
         for pending in [10, 11] {
             boot.pending = pending;
             assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
-                LiveDecision::Fail("collector did not catch up with the kernel head"));
+                LiveDecision::Lag);
         }
         status.0[12..16].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(live_decision(&boot, &status, &status, 0, &[4; 32], true, false),
-            LiveDecision::Fail("collector did not catch up with the kernel head"));
+            LiveDecision::Lag);
     }
 
     #[test]

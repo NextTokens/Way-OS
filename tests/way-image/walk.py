@@ -128,6 +128,18 @@ class Boot:
             file.write(f'$ {command}\n{data}\n')
         return data
 
+    def audit_check(self, timeout=120):
+        # The live check waits up to 60 s for a lagging collector. Exit 3 is its
+        # inconclusive verdict (collector lag): a failure here, named as such.
+        data = self.command('way-audit-check', expected=None, timeout=timeout)
+        # The marker of this command (a subclass may run more commands after it).
+        status = int(re.findall(r'WAY-CMD-\d+:(\d+)\n', data)[-1])
+        if status == 3:
+            raise AssertionError(f'way-audit-check inconclusive: collector lag (exit 3): {data}')
+        if status != 0:
+            raise AssertionError(f'way-audit-check exited {status}, expected 0: {data}')
+        return data
+
     def type(self, value, hold=30):
         keys = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', '=': 'equal',
                 '\n': 'ret', ';': 'semicolon', ',': 'comma'}
@@ -273,7 +285,7 @@ class Boot:
         journal = self.command('journalctl -b /usr/bin/gnome-shell --no-pager', expected=None)
         print(f'Ask Bar extension info:\n{info}\nGNOME Shell journal:\n{journal}', flush=True)
 
-    def open_ask(self, name, info_command=None):
+    def open_ask(self, name, info_command=None, refresh=None):
         info_command = info_command or ('XDG_RUNTIME_DIR=/run/user/1000 '
             'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
             'gnome-extensions info way-desktop@waylinux')
@@ -283,6 +295,12 @@ class Boot:
             try:
                 return self.wait_screen(name, self.ask_visible, timeout=6 if attempt == 0 else 20)
             except AssertionError:
+                if refresh:
+                    # Re-read the extension state now, not the answer from before the hotkey.
+                    try:
+                        refresh()
+                    except AssertionError as error:
+                        print(f'{name}: extension state refresh failed: {error}', flush=True)
                 self.ask_diagnostics(info_command)
                 if attempt == 0:
                     print(f'{name}: Ask Bar absent after hotkey; retrying once', flush=True)
@@ -317,22 +335,43 @@ class Boot:
         time.sleep(.15)
         self.qmp.click(850, 550)
 
+    def assert_key_repeat(self, hold_ms):
+        # Negative control for the held hotkey: it proves the binding ignores
+        # autorepeat only if the compositor repeats a held key within the hold.
+        session = ('XDG_RUNTIME_DIR=/run/user/1000 '
+                   'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus ')
+        schema = 'org.gnome.desktop.peripherals.keyboard'
+        repeat = self.command(f'{session}gsettings get {schema} repeat')
+        delay = re.search(r'^uint32 (\d+)$', self.command(f'{session}gsettings get {schema} delay'), re.M)
+        interval = re.search(r'^uint32 (\d+)$',
+                             self.command(f'{session}gsettings get {schema} repeat-interval'), re.M)
+        assert re.search(r'^true$', repeat, re.M), f'keyboard repeat is off: {repeat}'
+        assert delay and interval, 'keyboard repeat delay or interval unreadable'
+        repeats = (hold_ms - int(delay[1])) // max(int(interval[1]), 1)
+        assert repeats >= 10, f'a {hold_ms} ms hold gives only {repeats} repeats'
+        print(f'keyboard repeat on: delay {delay[1]} ms, interval {interval[1]} ms, '
+              f'about {repeats} repeats during the hold', flush=True)
+
     def hold_ask_hotkey(self):
         key = lambda name, down: {'type': 'key', 'data': {
             'key': {'type': 'qcode', 'data': name}, 'down': down}}
+        info_command = ('XDG_RUNTIME_DIR=/run/user/1000 '
+                        'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
+                        'gnome-extensions info way-desktop@waylinux')
+        self.assert_key_repeat(2000)
         self.qmp.call('input-send-event', events=[key('meta_l', True), key('slash', True)])
         try:
             try:
                 self.wait_screen('04-hold-open', self.ask_visible, timeout=5)
             except AssertionError:
-                self.ask_diagnostics('XDG_RUNTIME_DIR=/run/user/1000 '
-                    'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus '
-                    'gnome-extensions info way-desktop@waylinux')
+                self.ask_diagnostics(info_command)
                 raise
             for index in range(20):
                 time.sleep(.1)
                 image = desktop.Image.open(self.shot(f'04-hold-{index:02d}')).convert('RGB')
                 if not self.ask_visible(image):
+                    # Diagnose while the keys are still held, as the bar closed.
+                    self.ask_diagnostics(info_command)
                     raise AssertionError(f'Ask Bar closed during held hotkey at frame {index}; see {self.run}')
         finally:
             self.qmp.call('input-send-event', events=[key('slash', False), key('meta_l', False)])
@@ -529,7 +568,7 @@ def on_walk(boot, password):
     boot.wait_screen('06-noun-refused', lambda im: boot.noun_visible(im, 'restar') and
         sum(min(im.getpixel((x, y))) > 160 for x in range(500, 750)
             for y in range(600, 614)) > 20, timeout=4)
-    print('noun refused: PASS', flush=True)
+    print('noun refused on screen; its journal record is checked after the approval', flush=True)
     boot.qmp.click(330, 483)
     time.sleep(.1)
     boot.type('t')
@@ -538,6 +577,7 @@ def on_walk(boot, password):
     prompt = boot.wait_decision(approvals_before, 1, 'approved presenter result')
     assert prompt.count('action=APPROVE result=0') > refusals_before and \
            'No approval sent; type the verb noun to approve.' in prompt
+    print('noun refused: PASS (screen and journal)', flush=True)
     boot.wait_desktop('07-approved')
     result = boot.wait_journal('way-image-restart',
         lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,
@@ -551,7 +591,7 @@ def on_walk(boot, password):
     starts = boot.wait_command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'",
                                lambda data: bool(re.search(r'^2$', data, re.M)), 'second harmless start')
     assert re.search(r'^2$', starts, re.M), starts
-    audit = boot.command('way-audit-check')
+    audit = boot.audit_check()
     assert 'VERIFIED' in audit and 'UNANCHORED' not in audit and 'FAILED' not in audit
     assert 'history: complete since boot' in audit
     assert 'dropped: 0 events in 0 gap records, 0 not yet stated' in audit
@@ -597,7 +637,7 @@ def main():
         assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
         assert '[AI MOCK]' in boot.command('ai hello again')
         assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
-        assert 'boots=2' in boot.command('way-audit-check')
+        assert 'boots=2' in boot.audit_check()
         boot.poweroff()
     finally:
         boot.close()

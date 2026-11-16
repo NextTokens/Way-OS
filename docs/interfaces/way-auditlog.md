@@ -249,9 +249,24 @@ Live verification reloads the journal and samples STATUS/PCR/STATUS. It allows
 five seconds without journal progress, extending that window when the collector's
 exclusive lock shows it is running and the journal boot, sequence, or anchored
 count advances. A 60-second hard cap bounds steady catch-up. While the collector
-runs, a kernel head still ahead when the wait expires is reported as collector
-lag, not a TPM mismatch. It also retries a moving sample or an in-flight anchor
-with a differing PCR.
+runs, a kernel head still ahead when the wait expires is reported as
+`inconclusive: collector lag` with exit status 3: never a pass and never a TPM
+mismatch. It also retries a moving sample or an in-flight anchor with a
+differing PCR. Each retry reloads the whole journal, so the cap is 60 seconds
+plus the time of one load.
+
+Anyone whose actions add records to the chain (an emit, or any governed
+operation the module records, such as a refusal) can keep the chain moving or
+the collector behind while a live check runs. That forces the check to end
+failed (`live chain moved during verification`, exit 1) or inconclusive (exit
+3) for up to the 60-second cap. It cannot force a pass: every exit but 0 is a
+non-pass, and the walks treat both as failures.
+
+Exit status of `verify`: 0 `VERIFIED`; 2 `INCOMPLETE/UNATTESTED`, with its named
+reasons on stderr; 3 live check inconclusive because of collector lag; 1 any
+refusal or other live failure (`FAILED`); 64 a usage error. The image's
+`way-audit-check` passes the status on, and the image, seat, Secure Boot and
+agentic walks report exit 3 as a failure named collector lag.
 A stopped collector's stale journal is judged without waiting unless a kernel
 anchor itself is in flight. Live weak verdicts name the conditions that made
 them incomplete or unattested. Live weak and strict verdicts report the journal

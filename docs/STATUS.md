@@ -52,7 +52,7 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   `tests/way-audit/run.sh notpm`, `tests/way-consent/run.sh normal` and both red-team batteries
   (`tests/way-redteam/run-rt.sh normal`: no open finding, no failure) passed. Open items are under
   "Wave 9 leftovers" in `local/tmp/review/FOLLOWUPS.md` (not tracked).
-- **Wave 10 on `main`.** Kernel `main` is at `b9c500eb0`: the two reviewed branches merged
+- **Wave 10 on `main`.** Kernel `main` was at `b9c500eb0` until wave 11: the two reviewed branches merged
   linearly, the second rebased onto the first with identical patches. The agents of one user share
   one audit pool (100 records at once, then 10 a second), so minting agents no longer buys fresh
   bursts; an event the pool refuses is counted under the agent's own name. A foreign ticket gets
@@ -76,6 +76,32 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   their walks and refusals, the one-command release sequence and both path scans. One fixture
   needed adapting to the shared audit pool (the audit load walk's second bulk sample). Open items
   are under the wave 10 entries of `local/tmp/review/FOLLOWUPS.md` (not tracked).
+- **Wave 11 on `main`.** Kernel `main` is at `94344112b`: the two reviewed fix branches of the
+  second red-team pass merged linearly, the second rebased onto the first with an identical patch.
+  RT2-1: an agent is refused tracefs, debugfs and the bpf filesystem however the file is reached, an
+  overlay a non-agent mounted included, because the task's real credentials are judged as well as
+  the opener's. RT2-2: the shown-card slot is shared between users by turns; a card that has been up
+  15 s gives way to the first card waiting in line, is Issued again with its deadline unchanged, and
+  the displacement has a record of its own (`CONSENT_DISPLACED`, 0x0047, named by the audit
+  verifier). RT2-3: the GAP statements for agents' dropped records are charged to their user's pool;
+  what the pool cannot pay is stated as one GAP naming the pool. In the outer repository (way-tidy):
+  kernel-variant outputs are locked in one order, with one Secure Boot scratch per run and
+  environment inputs in the stamp; the live audit check gives exit 3 (lag) only when lag is all
+  there is: a recorded failed anchor, or anchor breaks and drops the kernel counts but the lagging
+  journal has not reached, are weak (exit 2), and counts below the journal's are refused (exit 1);
+  private release test keys never outlive a step that fails or is interrupted. `kernel/series/` has
+  30 patches against `base-v7.3.4`; applied to the published tarball they give the tree of `main`.
+  Proved on `main` with every variant built through the helper and one suite at a time
+  (`local/tmp/way-merge11/RESULT.md`, not tracked): everything wave 10 ran, plus the consent host
+  tests, the desktop suite, the second red-team battery (no open finding), the release key
+  retirement test, the variant helper's self-test and the release sequence on the final scripts. Not
+  clean: the first red-team battery's consent-limits fixture fails when the eight earlier issuers
+  fill the eight per-minute rate accounts (twice in eleven runs; how many earlier issues succeed
+  varies with timing, as it did on the wave 9 and 10 kernels; the suite's re-run passed), and the
+  Secure Boot image's UEFI and BIOS walks failed three times in fourteen runs at two different steps
+  ("approval withdrawn" after an approved card; the AI-off install's `ai` not answering "AI is
+  off"), cause not found; later runs of both modes passed. Open items are under the wave 11 entries
+  of `local/tmp/review/FOLLOWUPS.md` (not tracked).
 
 ## Waiting on the owner
 

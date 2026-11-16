@@ -1,0 +1,231 @@
+From 8e19b4e0afc8f59f798030f159da96e1329dbfa6 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 11:08:31 +0000
+Subject: [PATCH 29/30] way: judge the opener of a tracefs file however it is
+ reached, and charge agents' gaps to their pool
+
+An overlay opens its real file under its mounter's credentials, which the
+backing file carries as f_cred, so an agent read tracefs and debugfs through
+an overlay a non-agent mounted (RT2-1). The task's real credentials are not
+overridden, so the tracefs/debugfs/bpffs refusal judges them as well.
+
+The gap worker stated one GAP per owing account each second, uncharged, so
+one uid with ~250 live agents pushed ~245 records/s on the chain (RT2-3).
+The worker now names one agent per pool each round for free, charges the
+pool for every further one, and folds what the pool cannot pay into a count
+of the pool's own, stated as one GAP naming the pool.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/uapi/linux/way.h   |  5 +-
+ security/way/audit_limit.c | 96 +++++++++++++++++++++++++++++++++-----
+ security/way/enforce.c     | 18 +++++--
+ 3 files changed, 103 insertions(+), 16 deletions(-)
+
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 6525c4ced..842745745 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -309,7 +309,10 @@ struct way_audit_anchor_failed {
+  *
+  * A principal may put 100 records on the chain at once and 10 more each
+  * second. What it causes beyond that is counted, and the count is stated
+- * here before the principal's next record or within about a second.
++ * here before the principal's next record or within about a second. A
++ * count the pool of a user's agents could not pay to state in each agent's
++ * name is stated with the pool as subject (id 0, the user, the agent flag),
++ * for all of that user's agents together.
+  */
+ struct way_audit_gap {
+ 	__le64 dropped;
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index 1b3646ada..d371bc292 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -18,6 +18,12 @@
+  * many agents a user makes, it holds two accounts, and one more for each
+  * agent only while that agent's count waits to be stated.
+  *
++ * The worker states those counts, and a user with hundreds of live agents
++ * would get as many gap records each second. So there the pool pays for the
++ * gaps that name its agents, beyond one each round, and what it cannot pay
++ * for is added to a count of its own: one gap that names the pool, for all
++ * of that user's agents.
++ *
+  * A principal is a value, not an object, so the accounts are a fixed table
+  * found by the principal's name. An account that is full again and owes no
+  * count is as good as a new one and may be given to another principal. When
+@@ -26,6 +32,7 @@
+ 
+ #include <linux/jhash.h>
+ #include <linux/math64.h>
++#include <linux/minmax.h>
+ #include <linux/sched.h>
+ #include <linux/spinlock.h>
+ #include <linux/string.h>
+@@ -54,6 +61,7 @@ static_assert(sizeof(struct way_principal_name) % sizeof(u32) == 0);
+  * @dropped: its events that were not recorded and not yet stated
+  * @first_ns: when the first of them happened
+  * @last_ns: when the last of them happened
++ * @named: for a pool, the worker's round in which it last named an agent free
+  */
+ struct way_audit_account {
+ 	struct way_principal_name who;
+@@ -63,6 +71,7 @@ struct way_audit_account {
+ 	u64 dropped;
+ 	u64 first_ns;
+ 	u64 last_ns;
++	u64 named;
+ };
+ 
+ /* Under the chain's lock. The last one is the shared account. */
+@@ -164,6 +173,43 @@ way_audit_pool_of(const struct way_principal_name *who, u64 now)
+ 	return way_audit_account_of(&pool, now, NULL, true);
+ }
+ 
++/* An agent's own account, as opposed to a pool or a task without one. */
++static bool way_audit_of_agent(const struct way_audit_account *a)
++{
++	return a->who.id && (le32_to_cpu(a->who.flags) & WAY_PRINCIPAL_AGENT);
++}
++
++/* Rounds of the worker, under the chain's lock; 0 is none. */
++static u64 way_audit_rounds;
++
++/*
++ * The worker's answer to an agent's count: a gap that names the agent, once
++ * a round for each pool and otherwise for a record of the pool's, or the
++ * count added to the pool's own. True when a gap was made.
++ */
++static bool way_audit_settle(struct way_audit_account *a,
++			     struct way_audit_account *pool, u64 now)
++{
++	if (pool->named != way_audit_rounds) {
++		pool->named = way_audit_rounds;
++	} else if (pool->tokens) {
++		pool->tokens--;
++	} else {
++		if (!pool->dropped) {
++			pool->first_ns = a->first_ns;
++			pool->last_ns = a->last_ns;
++		} else {
++			pool->first_ns = min(pool->first_ns, a->first_ns);
++			pool->last_ns = max(pool->last_ns, a->last_ns);
++		}
++		pool->dropped += a->dropped;
++		a->dropped = 0;
++		return false;
++	}
++	way_audit_state_gap(a, now);
++	return true;
++}
++
+ /* Count an event that is not recorded. */
+ static void way_audit_count(struct way_audit_account *a, u64 now,
+ 			    bool *first_drop)
+@@ -215,26 +261,52 @@ int way_audit_admit(const struct way_principal_name *who, u64 now,
+ 	return 0;
+ }
+ 
+-/* A principal that went quiet, or is gone, never makes that next record. */
++/*
++ * A principal that went quiet, or is gone, never makes that next record.
++ * Agents' counts go first, so what a pool takes in from them is stated in
++ * the same round; one that arrives after its pool was passed waits for the
++ * next round.
++ */
+ static void way_audit_gap_fn(struct work_struct *work)
+ {
+-	struct way_audit_account *a;
++	struct way_audit_account *a, *pool;
+ 	unsigned long irqflags;
+-	bool stated = false;
++	bool stated = false, owed = false;
++	int agents;
++	u64 now;
+ 
+-	for (a = way_audit_accounts; a <= way_audit_shared; a++) {
+-		if (!data_race(a->dropped))
+-			continue;
+-		spin_lock_irqsave(&way_audit.lock, irqflags);
+-		if (a->dropped) {
+-			way_audit_state_gap(a, ktime_get_boottime_ns());
+-			stated = true;
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_rounds++;
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	for (agents = 1; agents >= 0; agents--) {
++		for (a = way_audit_accounts; a <= way_audit_shared; a++) {
++			if (!data_race(a->dropped) ||
++			    (agents && !data_race(way_audit_of_agent(a))))
++				continue;
++			spin_lock_irqsave(&way_audit.lock, irqflags);
++			now = ktime_get_boottime_ns();
++			if (!a->dropped) {
++				/* Stated by its next record meanwhile. */
++			} else if (way_audit_of_agent(a)) {
++				pool = way_audit_pool_of(&a->who, now);
++				if (way_audit_settle(a, pool, now))
++					stated = true;
++				else
++					owed |= !agents;
++			} else {
++				way_audit_state_gap(a, now);
++				stated = true;
++			}
++			spin_unlock_irqrestore(&way_audit.lock, irqflags);
++			cond_resched();
+ 		}
+-		spin_unlock_irqrestore(&way_audit.lock, irqflags);
+-		cond_resched();
+ 	}
+ 	if (stated)
+ 		way_audit_kick(WAY_AUDIT_KICK_ANCHOR);
++	/* Work may be queued from here. */
++	if (owed)
++		way_audit_gap_queue();
+ }
+ 
+ static DECLARE_DELAYED_WORK(way_audit_gap_work, way_audit_gap_fn);
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 377c9e10f..0d6236cc1 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -200,18 +200,30 @@ static int way_locked_down(enum lockdown_reason what)
+  * Lockdown is not asked for every file of tracefs and debugfs (debugfs lets
+  * read-only files through), and never for a program pinned in a bpf
+  * filesystem, which an open and a read run without the bpf system call. So
+- * an agent opens nothing on the three, wherever they are mounted.
++ * an agent opens nothing on the three, wherever they are mounted and however
++ * the file is reached.
++ *
++ * A filesystem that opens a file of another one for its own (an overlay's
++ * real file, a FUSE passthrough backing file) opens it under credentials of
++ * its choosing, the overlay's mounter's, which the new file carries. The task
++ * that asked keeps its own as its real credentials, so both are judged.
+  */
+ static int way_file_open(struct file *file)
+ {
+ 	const struct super_block *sb = file_inode(file)->i_sb;
++	const struct cred *task = current_real_cred();
++	int rc;
+ 
+ 	switch (sb->s_magic) {
+ 	case TRACEFS_MAGIC:
+ 	case DEBUGFS_MAGIC:
+ 	case BPF_FS_MAGIC:
+-		return way_refuse_agent_cred(file->f_cred,
+-					     WAY_AUDIT_REFUSE_KERNEL, 0,
++		rc = way_refuse_agent_cred(file->f_cred,
++					   WAY_AUDIT_REFUSE_KERNEL, 0,
++					   sb->s_type->name);
++		if (rc || task == file->f_cred)
++			return rc;
++		return way_refuse_agent_cred(task, WAY_AUDIT_REFUSE_KERNEL, 0,
+ 					     sb->s_type->name);
+ 	default:
+ 		return 0;
+-- 
+2.53.0
+

@@ -1,0 +1,614 @@
+From bf2794c84c364ff223f247d1775d1d62abb999d8 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 11:16:26 +0000
+Subject: [PATCH 30/30] way: share the shown-card slot between users by turns
+
+The consent table shows one card at a time, and nothing bounded how long
+one user's cards could keep that slot: SHOW never gave way, a ticket
+lives up to 120 s, and three issues a minute are enough to show a new
+card the moment the last one ends. One unprivileged user could so keep
+every other user's SHOW at EBUSY for ever, a privileged presenter's
+included (docs/review/redteam2.md, RT2-2).
+
+A shown card now has a turn of 15 s. Inside it nothing changes: every
+other SHOW is EBUSY. After it the card stays only while no other card
+waits. A presenter that is refused the slot takes a place in a line, in
+the order of first asking, and keeps it while it asks again at least
+every 2 s; the slot, free or due, goes to the first in that line, and a
+card without a place is behind every card that has one. The SHOW of the
+first in line takes down a card that has had its turn: that ticket is
+Issued again, with its deadline and everything it binds unchanged, takes
+no answer until it is shown again (ANSWER is ESTALE), and joins the line
+at its end when its presenter asks. One user has one waiting ticket, so
+this is a line of users: a card whose presenter keeps asking is up after
+at most one turn of each card ahead of it, three at the most, however
+many tickets the others are issued and however they time them.
+
+One card is Shown at any moment, as before. The displacement is a
+transition of its own (Shown -> Issued, Tickets::displace) with a record
+of its own, WAY_AUDIT_CONSENT_DISPLACED (0x47), written before the
+change like every other; the SHOWN record of the card that takes the
+place follows it. If the chain refuses that second record the slot is
+free and the presenter that cleared it is first in line. A place in the
+line is not a state of a ticket and has no record.
+
+A single presenter that shows one card after another, as the image's
+consent plane does, never meets any of this: with nobody else asking, a
+card stays up as long as its ticket lives.
+
+New in the user space header: WAY_CONSENT_TURN_MS, WAY_CONSENT_LINE_MS
+and the audit kind. No structure, ioctl number, state or errno changes.
+
+Run on this tree: hosttests/way-consent/run.sh (88 tests, 11 of them new
+in tests/turns.rs, and clippy with warnings denied): the reference
+model, the random and exhaustive walks and simulated attacks by one,
+two and three users acting together.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/uapi/linux/way.h                 |   1 +
+ include/uapi/linux/way_consent.h         |  23 ++-
+ security/way/consent/audit.rs            |  25 +++-
+ security/way/consent/limits.rs           |  16 +-
+ security/way/consent/table.rs            | 179 +++++++++++++++++++++--
+ security/way/consent/way_consent_main.rs |  25 +++-
+ 6 files changed, 247 insertions(+), 22 deletions(-)
+
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 842745745..712021ef6 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -172,6 +172,7 @@ struct way_principal_name {
+ #define WAY_AUDIT_CONSENT_EXPIRED	0x0044
+ #define WAY_AUDIT_CONSENT_WITHDRAWN	0x0045
+ #define WAY_AUDIT_CONSENT_REDEEM_REFUSED	0x0046
++#define WAY_AUDIT_CONSENT_DISPLACED	0x0047	/* shown, then waiting again */
+ /* Typed decision core; 0x0060..0x006f reserved. */
+ #define WAY_AUDIT_DECISION           0x0060
+ #define WAY_AUDIT_DECIDE_BIND        0x0061
+diff --git a/include/uapi/linux/way_consent.h b/include/uapi/linux/way_consent.h
+index 9649a0ede..48fc487cc 100644
+--- a/include/uapi/linux/way_consent.h
++++ b/include/uapi/linux/way_consent.h
+@@ -40,6 +40,10 @@
+ #define WAY_CONSENT_TICKETS_MAX		8	/* tickets in the table */
+ #define WAY_CONSENT_WAITING_MAX		4	/* waiting for an answer */
+ #define WAY_CONSENT_KEEP_MS		60000	/* a finished ticket stays readable */
++#define WAY_CONSENT_TURN_MS		15000	/* a shown card is sure of its place */
++#define WAY_CONSENT_LINE_MS		2000	/* a place in the line for the slot
++						 * lasts this long after SHOW was
++						 * last asked */
+ /* One user: 1 ticket waiting at a time, 3 tickets issued in any minute. */
+ 
+ /* Risk classes. An action that only observes has no ticket. */
+@@ -47,7 +51,10 @@
+ #define WAY_CONSENT_RISK_SYSTEM		2	/* changes the system */
+ #define WAY_CONSENT_RISK_DESTRUCT	3	/* cannot be undone */
+ 
+-/* States of a ticket. The last four are final. */
++/*
++ * States of a ticket. The last four are final. A shown ticket whose card was
++ * displaced (see WAY_CONSENT_IOC_SHOW) is WAY_CONSENT_ISSUED again.
++ */
+ #define WAY_CONSENT_ISSUED		1	/* waiting to be shown */
+ #define WAY_CONSENT_SHOWN		2	/* before the user */
+ #define WAY_CONSENT_APPROVED		3	/* the token can be redeemed once */
+@@ -243,6 +250,16 @@ struct way_consent_redeem {
+  * LIST      needs WAY_RIGHT_CONSENT_PRESENT.
+  * READ      needs WAY_RIGHT_CONSENT_PRESENT.
+  * SHOW      needs WAY_RIGHT_CONSENT_PRESENT: the card is before the user.
++ *           One card is shown at a time, and the users whose cards wait take
++ *           turns. EBUSY: another card is shown and has not been up for
++ *           WAY_CONSENT_TURN_MS, or another card has waited longer. The
++ *           refused presenter is in line from that call on and keeps its
++ *           place by asking again at least every WAY_CONSENT_LINE_MS. When
++ *           the card that is up has had its turn, the SHOW of the first in
++ *           line displaces it: that ticket is WAY_CONSENT_ISSUED again, with
++ *           its deadline unchanged, and can be shown again in its own turn.
++ *           A presenter learns that its card was displaced from READ, or
++ *           from ANSWER failing with ESTALE, and takes the card down.
+  * ANSWER    needs WAY_RIGHT_CONSENT_PRESENT: what the user said to a card
+  *           that is shown.
+  * POLL      only the process that was issued the ticket.
+@@ -281,7 +298,9 @@ struct way_consent_redeem {
+  * @requester_flags: who asked: WAY_PRINCIPAL_* bits
+  * @actor_ident: process identity of the task whose call this was; 0 when the
+  *               kernel expired the ticket by itself. Its principal is the
+- *               subject of the record
++ *               subject of the record. For WAY_AUDIT_CONSENT_DISPLACED it is
++ *               the presenter whose SHOW took the slot; @ticket is the
++ *               displaced ticket and @state is WAY_CONSENT_ISSUED
+  *
+  * 104 bytes, little endian.
+  */
+diff --git a/security/way/consent/audit.rs b/security/way/consent/audit.rs
+index 995549fbf..fe17e6dba 100644
+--- a/security/way/consent/audit.rs
++++ b/security/way/consent/audit.rs
+@@ -69,17 +69,19 @@ pub struct Record {
+ }
+ 
+ impl Record {
+-    /// Which of the eight entries this is.
++    /// Which of the nine entries this is.
+     pub fn kind(&self) -> Kind {
+         self.event.kind()
+     }
+ 
+     /// The party whose call this record is about: the presenter that showed
+-    /// or answered, the executor that tried to redeem, the requester that
+-    /// issued or withdrew. `None` when the kernel expired the ticket itself.
++    /// or answered, the presenter whose card took the place of a displaced
++    /// one, the executor that tried to redeem, the requester that issued or
++    /// withdrew. `None` when the kernel expired the ticket itself.
+     pub fn actor(&self) -> Option<Requester> {
+         match self.event {
+             Event::Shown { by }
++            | Event::Displaced { by }
+             | Event::Approved { by }
+             | Event::Denied { by }
+             | Event::Redeemed { by }
+@@ -138,7 +140,7 @@ pub fn refusal(&self) -> Option<Refusal> {
+     }
+ }
+ 
+-/// The eight consent entries, without their fields.
++/// The nine consent entries, without their fields.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum Kind {
+     /// A ticket was issued.
+@@ -157,6 +159,8 @@ pub enum Kind {
+     Redeemed,
+     /// A redemption attempt was refused.
+     RedeemRefused,
++    /// A card that had its turn was taken down for another user's card.
++    Displaced,
+ }
+ 
+ impl Kind {
+@@ -172,6 +176,7 @@ pub fn code(self) -> u32 {
+             Kind::Withdrawn => 6,
+             Kind::Redeemed => 7,
+             Kind::RedeemRefused => 8,
++            Kind::Displaced => 9,
+         }
+     }
+ 
+@@ -186,6 +191,7 @@ pub fn name(self) -> &'static str {
+             Kind::Withdrawn => "consent.withdrawn",
+             Kind::Redeemed => "consent.redeemed",
+             Kind::RedeemRefused => "consent.redeem_refused",
++            Kind::Displaced => "consent.displaced",
+         }
+     }
+ }
+@@ -203,7 +209,7 @@ pub struct Bound {
+     pub args_hash: [u8; 32],
+ }
+ 
+-/// The eight consent entries.
++/// The nine consent entries.
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum Event {
+     /// `consent.issued`
+@@ -242,6 +248,14 @@ pub enum Event {
+         /// Why it was refused.
+         why: Refusal,
+     },
++    /// `consent.displaced`: the card had its turn before the user and was
++    /// taken down, so that the card of another user, whose presenter had
++    /// waited in line, could go up. The ticket is Issued again and waits to
++    /// be shown; its deadline is the one it had.
++    Displaced {
++        /// The presenter whose card takes the place.
++        by: Requester,
++    },
+ }
+ 
+ impl Event {
+@@ -256,6 +270,7 @@ pub fn kind(&self) -> Kind {
+             Event::Withdrawn => Kind::Withdrawn,
+             Event::Redeemed { .. } => Kind::Redeemed,
+             Event::RedeemRefused { .. } => Kind::RedeemRefused,
++            Event::Displaced { .. } => Kind::Displaced,
+         }
+     }
+ }
+diff --git a/security/way/consent/limits.rs b/security/way/consent/limits.rs
+index 76fccc15b..f74d0f6de 100644
+--- a/security/way/consent/limits.rs
++++ b/security/way/consent/limits.rs
+@@ -6,7 +6,8 @@
+ //! `crates/wk-consent/src/lib.rs`. The counts, the waiting limits, the rate and
+ //! the time a settled ticket is kept are the old WayOS tree's
+ //! (`userland/lib/agentd_consent.h` and `userland/servers/agentd/agentd.c` at
+-//! commit a581659e), in nanoseconds here. Relicensed by the project to
++//! commit a581659e), in nanoseconds here. The turn of a shown card and the
++//! line for the slot are this tree's own. Relicensed by the project to
+ //! GPL-2.0-only for the kernel tree.
+ 
+ #![forbid(unsafe_code)]
+@@ -22,6 +23,19 @@
+ /// asked one question at a time cannot be buried under prompts.
+ pub const MAX_WAITING_PER_USER: usize = 1;
+ 
++/// How long a card that is before the user is sure of its place: its turn.
++/// After that it stays only while no other user's card waits in line for the
++/// slot, so one user cannot keep every other user's card from being shown.
++/// Long enough to read a card, type what it asks for and answer; short enough
++/// that the last of [`MAX_WAITING`] cards is up well inside the longest life
++/// of a ticket.
++pub const SHOW_TURN_NS: u64 = 15_000_000_000;
++
++/// How long a card keeps its place in the line for the slot after its
++/// presenter last asked for it. A presenter that waits asks again at least
++/// this often; one that has gone away holds nobody up for longer.
++pub const LINE_KEEP_NS: u64 = 2_000_000_000;
++
+ /// The shortest life a ticket may be issued with: long enough to read a card.
+ pub const MIN_TTL_NS: u64 = 5_000_000_000;
+ 
+diff --git a/security/way/consent/table.rs b/security/way/consent/table.rs
+index aa54d9bc0..3ae90bab3 100644
+--- a/security/way/consent/table.rs
++++ b/security/way/consent/table.rs
+@@ -5,7 +5,7 @@
+ //! ```text
+ //!             show            answer(Approve)           redeem, all right
+ //!   Issued ---------> Shown ----------------> Approved ------------------> Redeemed
+-//!      |                |  answer(Deny)           |  redeem, anything wrong
++//!      | <-displace-    |  answer(Deny)           |  redeem, anything wrong
+ //!      |                +-------------> Denied    +-----------------------> Withdrawn
+ //!      |                |                         |
+ //!      +----------------+-------------------------+--- deadline passed ---> Expired
+@@ -33,12 +33,36 @@
+ //! calls `commit`, which makes the change. The step borrows the table, so
+ //! nothing can happen in between; a step that is dropped changes nothing.
+ //!
++//! # One card, and whose turn it is
++//!
++//! At most one ticket is Shown at any moment, and only a Shown ticket takes
++//! an answer. That one place, the slot, is shared between users. A card that
++//! goes up has a turn of [`SHOW_TURN_NS`]; while it lasts every other `show`
++//! is refused with [`Refusal::Busy`]. After it, the card stays only as long
++//! as nobody else waits: the card of another user whose presenter is first
++//! in the line may [`displace`](Tickets::displace) it, and it is Issued again,
++//! with the deadline it had, and can be shown again when its own turn comes
++//! round.
++//!
++//! The line is made by asking. A presenter that was refused the slot is
++//! given the next place in it ([`Tickets::line_up`]) and keeps that place
++//! while it asks again at least every [`LINE_KEEP_NS`]. The slot, free or
++//! due, goes to the card whose presenter asked first; a card without a place
++//! is behind every card that has one. A user has one waiting ticket, so the
++//! line of cards is a line of users, and a new ticket of a user whose card
++//! has just been up starts at its end. So a card whose presenter keeps
++//! asking is shown after at most one turn of each card ahead of it, and no
++//! user, however many tickets it is issued, can keep the slot from another.
++//! A place in the line is not a state of the ticket and has no audit entry:
++//! it decides the order of what comes next and nothing else.
++//!
+ //! # Time
+ //!
+ //! Time is a number the caller supplies with every call; it must not go
+ //! backwards. A ticket whose deadline has passed does nothing but expire:
+-//! `show`, `answer`, `withdraw`, `abandon` and `redeem` expire a ticket that
+-//! is past its deadline and not final, then and there, and are refused with
++//! `show`, `displace`, `answer`, `withdraw`, `abandon` and `redeem` expire a
++//! ticket that is past its deadline and not final, then and there, and are
++//! refused with
+ //! [`Refusal::Expired`], whether or not the timer has run [`Tickets::expire`]
+ //! yet. The deadline itself is already too late: a ticket is live while
+ //! `now < expires`. One deadline covers the whole life of a ticket: the wait
+@@ -53,7 +77,9 @@
+ #![cfg_attr(not(test), deny(clippy::indexing_slicing, clippy::arithmetic_side_effects))]
+ 
+ use super::audit::{Bound, Event, Record};
+-use super::limits::{KEEP_NS, MAX_TICKETS, MAX_TTL_NS, MAX_WAITING, MAX_WAITING_PER_USER, MIN_TTL_NS};
++use super::limits::{
++    KEEP_NS, LINE_KEEP_NS, MAX_TICKETS, MAX_TTL_NS, MAX_WAITING, MAX_WAITING_PER_USER, MIN_TTL_NS, SHOW_TURN_NS,
++};
+ use super::rate::Rates;
+ use super::request::{canonical, Args, Risk, Verb};
+ use super::token::{ct_eq, TicketId, Token, SECRET_BYTES};
+@@ -188,7 +214,8 @@ pub enum Refusal {
+     NotRequester,
+     /// `show`: the ticket is not waiting to be shown.
+     NotIssued,
+-    /// `show`: another card is before the user.
++    /// `show`, `displace`: another card is before the user and its turn is
++    /// not over, or another card has waited longer for the slot.
+     Busy,
+     /// `answer`: the ticket's card is not before the user.
+     NotShown,
+@@ -305,15 +332,47 @@ struct Ticket {
+     expires_ns: u64,
+     /// When the ticket reached a final state; meaningless before.
+     settled_ns: u64,
++    /// When the card last went up; meaningless unless it is Shown.
++    shown_ns: u64,
++    /// The ticket's place in the line for the slot, once its presenter has
++    /// asked and been refused. It counts only while the ticket is Issued.
++    line: Option<Line>,
+     secret: [u8; SECRET_BYTES],
+     stage: Stage,
+ }
+ 
++/// A place in the line for the slot.
++#[derive(Clone, Copy)]
++struct Line {
++    /// The number of the place: they are given out in the order presenters
++    /// first ask and are refused, and the lowest is first in line.
++    place: u64,
++    /// When the presenter last asked.
++    asked_ns: u64,
++}
++
+ impl Ticket {
+     fn state(&self) -> State {
+         self.stage.state()
+     }
+ 
++    /// The ticket's place in the line, if it has one: it is Issued, before
++    /// its deadline, and its presenter asked for the slot less than
++    /// [`LINE_KEEP_NS`] ago.
++    fn in_line(&self, now_ns: u64) -> Option<u64> {
++        let line = self.line?;
++        if self.state() != State::Issued || self.overdue(now_ns) {
++            return None;
++        }
++        // A clock that stands still or goes back lets no place lapse.
++        (now_ns.saturating_sub(line.asked_ns) < LINE_KEEP_NS).then_some(line.place)
++    }
++
++    /// The card is up and has had its turn.
++    fn turn_over(&self, now_ns: u64) -> bool {
++        now_ns.checked_sub(self.shown_ns).is_some_and(|up_for| up_for >= SHOW_TURN_NS)
++    }
++
+     /// Not final yet, and the deadline has passed.
+     fn overdue(&self, now_ns: u64) -> bool {
+         !self.state().is_final() && now_ns >= self.expires_ns
+@@ -324,11 +383,17 @@ fn record(&self, event: Event, at_ns: u64, after: State) -> Record {
+         Record { event, at_ns, ticket: self.id, bound: Some(bound), after: Some(after) }
+     }
+ 
+-    /// Move to `stage`, noting the time if that is the end of the ticket.
++    /// Move to `stage`, noting the time if that is the end of the ticket or
++    /// the start of its card's turn. A card that goes up has left the line.
+     fn set(&mut self, stage: Stage, at_ns: u64) {
+-        if stage.state().is_final() {
++        let state = stage.state();
++        if state.is_final() {
+             self.settled_ns = at_ns;
+         }
++        if state == State::Shown {
++            self.shown_ns = at_ns;
++            self.line = None;
++        }
+         self.stage = stage;
+     }
+ }
+@@ -428,7 +493,9 @@ pub fn record(&self) -> &Record {
+     }
+ 
+     /// Make the change. `Err` only when the step found the ticket past its
+-    /// deadline: the change made is then the expiry, as the record says.
++    /// deadline: the change made is then the expiry, as the record says. (A
++    /// `displace` that finds the card that is up past its deadline expires
++    /// that card and is `Ok`: the slot is free either way.)
+     pub fn commit(self) -> Result<T, Refusal> {
+         let at_ns = self.record.at_ns;
+         match self.change {
+@@ -527,6 +594,8 @@ pub struct Tickets {
+     /// The number the next ticket gets. Numbers start at 1 and are never
+     /// used twice.
+     next_id: u64,
++    /// The number the next place in the line for the slot gets.
++    next_place: u64,
+     rates: Rates,
+     sha256: fn(&[u8]) -> [u8; 32],
+ }
+@@ -536,7 +605,7 @@ impl Tickets {
+     /// request's canonical bytes itself, so the hash a ticket holds is the
+     /// hash of what a presenter is given to show.
+     pub const fn new(sha256: fn(&[u8]) -> [u8; 32]) -> Tickets {
+-        Tickets { slots: [const { None }; MAX_TICKETS], next_id: 1, rates: Rates::new(), sha256 }
++        Tickets { slots: [const { None }; MAX_TICKETS], next_id: 1, next_place: 0, rates: Rates::new(), sha256 }
+     }
+ 
+     fn locate(&self, id: TicketId) -> Option<(usize, &Ticket)> {
+@@ -609,6 +678,8 @@ pub fn issue(
+             issued_ns: now_ns,
+             expires_ns,
+             settled_ns: 0,
++            shown_ns: 0,
++            line: None,
+             secret,
+             stage: Stage::Issued,
+         };
+@@ -621,11 +692,28 @@ fn expiry<T>(&mut self, slot: usize, record: Record, outcome: Result<T, Refusal>
+         Step { table: self, record, change: Change::Stage { slot, stage: Stage::Expired }, outcome }
+     }
+ 
++    /// Does another card come before `ticket` in the line for the slot? One
++    /// whose presenter asked earlier does. A ticket without a place of its
++    /// own would join the line now, behind every place there is. (Places
++    /// are not given twice; were the counter ever to stop, the older ticket
++    /// goes first.)
++    fn behind(&self, ticket: &Ticket, now_ns: u64) -> bool {
++        let mine = ticket.in_line(now_ns);
++        self.tickets().filter(|other| other.id != ticket.id).any(|other| match (other.in_line(now_ns), mine) {
++            (None, _) => false,
++            (Some(_), None) => true,
++            (Some(theirs), Some(mine)) => (theirs, other.id) < (mine, ticket.id),
++        })
++    }
++
+     /// The presenter `by` has put the card of an Issued ticket before the
+     /// user: accept an answer for it.
+     ///
+     /// One card at a time: refused with [`Refusal::Busy`] while another
+-    /// ticket is Shown.
++    /// ticket is Shown, and while another card has waited longer for the
++    /// slot. A presenter that is refused so waits in line ([`Tickets::line_up`])
++    /// and, when the card that is up has had its turn, takes the slot through
++    /// [`Tickets::displace`].
+     pub fn show(&mut self, id: TicketId, by: Requester, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
+         let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
+         if ticket.overdue(now_ns) {
+@@ -635,13 +723,79 @@ pub fn show(&mut self, id: TicketId, by: Requester, now_ns: u64) -> Result<Step<
+         if ticket.state() != State::Issued {
+             return Err(Refusal::NotIssued);
+         }
+-        if self.shown().is_some() {
++        if self.shown().is_some() || self.behind(ticket, now_ns) {
+             return Err(Refusal::Busy);
+         }
+         let record = ticket.record(Event::Shown { by }, now_ns, State::Shown);
+         Ok(Step { table: self, record, change: Change::Stage { slot, stage: Stage::Shown }, outcome: Ok(()) })
+     }
+ 
++    /// The presenter of the Issued ticket `id` asked for the slot and did not
++    /// get it: the ticket takes the next place in the line, or keeps the
++    /// place it has.
++    ///
++    /// This is not a change of state and has no audit entry: a place in the
++    /// line decides the order in which waiting cards go up and nothing else.
++    /// It lapses [`LINE_KEEP_NS`] after the presenter last asked, so a
++    /// presenter that went away holds nobody up.
++    pub fn line_up(&mut self, id: TicketId, now_ns: u64) {
++        let Some(ticket) = self.slots.iter_mut().flatten().find(|ticket| ticket.id == id) else {
++            return;
++        };
++        if ticket.state() != State::Issued || ticket.overdue(now_ns) {
++            return;
++        }
++        let place = match ticket.in_line(now_ns) {
++            Some(place) => place,
++            None => {
++                let place = self.next_place;
++                self.next_place = place.saturating_add(1);
++                place
++            }
++        };
++        ticket.line = Some(Line { place, asked_ns: now_ns });
++    }
++
++    /// Take down the card that is up, so that the card of the Issued ticket
++    /// `id`, shown by `by`, can go up: Shown -> Issued, and the only way
++    /// there.
++    ///
++    /// Refused with [`Refusal::Busy`] unless the card that is up has had its
++    /// turn of [`SHOW_TURN_NS`] and no other card has waited longer for the
++    /// slot than `id`; also when no card is up, where there is nothing to
++    /// take down and [`Tickets::show`] has said why `id` must wait. The
++    /// displaced ticket keeps its deadline and everything it binds, takes no
++    /// answer until it is shown again, and has no place in the line until
++    /// its presenter asks.
++    ///
++    /// A card that is up past its deadline leaves by expiring instead,
++    /// whatever its turn: the step is then that expiry, and it is `Ok`.
++    pub fn displace(&mut self, id: TicketId, by: Requester, now_ns: u64) -> Result<Step<'_, ()>, Refusal> {
++        let (slot, ticket) = self.locate(id).ok_or(Refusal::UnknownTicket)?;
++        if ticket.overdue(now_ns) {
++            let record = ticket.record(Event::Expired, now_ns, State::Expired);
++            return Ok(self.expiry(slot, record, Err(Refusal::Expired)));
++        }
++        if ticket.state() != State::Issued {
++            return Err(Refusal::NotIssued);
++        }
++        let (up_slot, up) = self
++            .slots
++            .iter()
++            .enumerate()
++            .find_map(|(slot, place)| place.as_ref().filter(|up| up.state() == State::Shown).map(|up| (slot, up)))
++            .ok_or(Refusal::Busy)?;
++        if up.overdue(now_ns) {
++            let record = up.record(Event::Expired, now_ns, State::Expired);
++            return Ok(self.expiry(up_slot, record, Ok(())));
++        }
++        if !up.turn_over(now_ns) || self.behind(ticket, now_ns) {
++            return Err(Refusal::Busy);
++        }
++        let record = up.record(Event::Displaced { by }, now_ns, State::Issued);
++        Ok(Step { table: self, record, change: Change::Stage { slot: up_slot, stage: Stage::Issued }, outcome: Ok(()) })
++    }
++
+     /// The user answered the card of the ticket the witness names.
+     ///
+     /// The witness is used up whether or not the answer is accepted.
+@@ -882,7 +1036,8 @@ pub fn shown(&self) -> Option<TicketId> {
+     }
+ 
+     /// The ticket to show next: the oldest Issued one, once no card is before
+-    /// the user.
++    /// the user. A presenter with no competitor needs no more; where several
++    /// ask, the line decides ([`Tickets::show`]).
+     pub fn next_to_show(&self) -> Option<TicketId> {
+         if self.shown().is_some() {
+             return None;
+diff --git a/security/way/consent/way_consent_main.rs b/security/way/consent/way_consent_main.rs
+index e7be8191a..6ce2880c4 100644
+--- a/security/way/consent/way_consent_main.rs
++++ b/security/way/consent/way_consent_main.rs
+@@ -88,6 +88,12 @@
+ const _: () = assert!(uapi::WAY_CONSENT_TTL_MIN_MS as u64 * NS_PER_MS == limits::MIN_TTL_NS);
+ const _: () = assert!(uapi::WAY_CONSENT_TTL_MAX_MS as u64 * NS_PER_MS == limits::MAX_TTL_NS);
+ const _: () = assert!(uapi::WAY_CONSENT_KEEP_MS as u64 * NS_PER_MS == limits::KEEP_NS);
++const _: () = assert!(uapi::WAY_CONSENT_TURN_MS as u64 * NS_PER_MS == limits::SHOW_TURN_NS);
++const _: () = assert!(uapi::WAY_CONSENT_LINE_MS as u64 * NS_PER_MS == limits::LINE_KEEP_NS);
++// The slot is shared between users by the line of waiting cards. That is a
++// line of users only while one user has one waiting ticket: with more, a
++// user would stand in it more than once.
++const _: () = assert!(limits::MAX_WAITING_PER_USER == 1);
+ const _: () = assert!(size_of::<uapi::way_consent_record>() == audit::PACKED_BYTES);
+ 
+ /// A structure of the user space interface, read and written as bytes.
+@@ -214,6 +220,7 @@ fn record(record: &Record) -> Result {
+         Kind::Expired => uapi::WAY_AUDIT_CONSENT_EXPIRED,
+         Kind::Withdrawn => uapi::WAY_AUDIT_CONSENT_WITHDRAWN,
+         Kind::RedeemRefused => uapi::WAY_AUDIT_CONSENT_REDEEM_REFUSED,
++        Kind::Displaced => uapi::WAY_AUDIT_CONSENT_DISPLACED,
+     };
+     let result = record.refusal().map_or(0, |why| errno(why).to_errno());
+     // Every record has a subject: the party whose call it was, or the
+@@ -529,19 +536,33 @@ fn read(user: UserPtr) -> Result {
+ }
+ 
+ /// `WAY_CONSENT_IOC_SHOW`: a presenter has put a card before the user.
++///
++/// One card is up at a time. A presenter that finds the slot taken waits in
++/// line from this call on, and the call that finds the card that is up past
++/// its turn, with nobody ahead in the line, takes that card down first. Each
++/// of the two changes has its own record and is made only when the chain has
++/// taken it; if the second is refused the slot is free and this presenter is
++/// first in line for it.
+ fn show(user: UserPtr) -> Result {
+     need(lsm::RIGHT_PRESENT)?;
+     let args = read_user::<uapi::way_consent_ref>(user)?;
+     if args.0.reserved != 0 {
+         return Err(EINVAL);
+     }
++    let id = TicketId(args.0.ticket);
+     let by = lsm::caller();
+     let mut shared = SHARED.lock();
+     let now = now_ns();
+     settle(&mut shared, now)?;
+-    let info = shared.tickets.info(TicketId(args.0.ticket)).ok_or(ENOENT)?;
++    let info = shared.tickets.info(id).ok_or(ENOENT)?;
+     if !may_present(&info.asker) { return Err(ENOENT); }
+-    let step = shared.tickets.show(TicketId(args.0.ticket), by, now).map_err(errno)?;
++    if matches!(shared.tickets.show(id, by, now), Err(Refusal::Busy)) {
++        shared.tickets.line_up(id, now);
++        let step = shared.tickets.displace(id, by, now).map_err(errno)?;
++        record(step.record())?;
++        step.commit().map_err(errno)?;
++    }
++    let step = shared.tickets.show(id, by, now).map_err(errno)?;
+     record(step.record())?;
+     step.commit().map_err(errno)
+ }
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From a8b7d3a413cb0165e722f358b38a547c21f3ac44 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 01/28] way: add the drivers/way directory
+Subject: [PATCH 01/30] way: add the drivers/way directory
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

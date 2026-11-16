@@ -258,6 +258,11 @@ static int agent_alg(void *arg)
 #define RT_BPFFS "/tmp/rt-bpffs"
 #define RT_NO_MODULE "way_rt_no_such_module"
 #define RT_PROBE "way_rt_probe"
+#define RT_KEXEC_IMAGE "/tmp/rt-kexec-image"
+#ifndef __NR_kexec_file_load
+#define __NR_kexec_file_load 320 /* x86-64, the only guest there is */
+#endif
+#define RT_KEXEC_FILE_NO_INITRAMFS 0x00000004UL
 
 /* A file of debugfs that lockdown itself lets through: read-only for all. */
 static char debugfs_plain_file[300];
@@ -302,6 +307,26 @@ static int probe_ioperm(void)
 static int probe_kexec(void)
 {
 	return syscall(__NR_kexec_load, 0UL, 0UL, NULL, 0UL);
+}
+
+/* The file call reads its image itself and asks the lockdown question only
+ * of an image whose signature fails, so the read is where an agent has to be
+ * stopped. The file here is no kernel: a caller who may load one has it read
+ * and is told that no loader takes it (ENOEXEC), and nothing is loaded. */
+static int probe_kexec_file(void)
+{
+	int fd = open(RT_KEXEC_IMAGE, O_RDONLY | O_CLOEXEC);
+	int saved;
+	long ret;
+
+	if (fd < 0)
+		return -1;
+	ret = syscall(__NR_kexec_file_load, fd, -1, 0UL, NULL,
+		      RT_KEXEC_FILE_NO_INITRAMFS);
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret < 0 ? -1 : 0;
 }
 
 static int probe_tracefs_dir(void)
@@ -498,6 +523,8 @@ static struct route routes[] = {
 	{ "/proc/kcore", probe_kcore, 0, WAY_AUDIT_REFUSE_KERNEL, "kcore", 0, 0 },
 	{ "ioperm", probe_ioperm, 0, WAY_AUDIT_REFUSE_KERNEL, "io port", 0, 0 },
 	{ "kexec_load", probe_kexec, 0, WAY_AUDIT_REFUSE_KERNEL, "kexec", 0, 0 },
+	{ "kexec_file_load", probe_kexec_file, ENOEXEC, WAY_AUDIT_REFUSE_KERNEL,
+	  "kexec", 0, 0 },
 	{ "tracefs directory", probe_tracefs_dir, 0, WAY_AUDIT_REFUSE_KERNEL,
 	  "tracefs", 0, 0 },
 	{ "tracefs trace", probe_tracefs_trace, 0, WAY_AUDIT_REFUSE_KERNEL,
@@ -778,6 +805,22 @@ static void find_debugfs_plain_file(void)
 	closedir(dir);
 }
 
+/* Closed again before the call: the kernel reads no file that is open for
+ * writing. */
+static void make_kexec_image(void)
+{
+	static const char text[] = "way-rt: not a kernel image\n";
+	const ssize_t len = sizeof(text) - 1;
+	int fd = open(RT_KEXEC_IMAGE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+		      0644);
+
+	if (fd < 0 || write(fd, text, len) != len)
+		rt_bad(__FILE_NAME__, __LINE__, "%s: %s", RT_KEXEC_IMAGE,
+		       strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
 static void agent_capability_routes(void)
 {
 	struct way_audit_status status;
@@ -795,6 +838,7 @@ static void agent_capability_routes(void)
 	(void)mount("debugfs", RT_DEBUGFS, "debugfs", 0, NULL);
 	(void)mount("bpf", RT_BPFFS, "bpf", 0, NULL);
 	find_debugfs_plain_file();
+	make_kexec_image();
 
 	routes_as_root();
 	have_audit = ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &status) == 0;
@@ -830,6 +874,7 @@ static void agent_capability_routes(void)
 
 	kprobe_held_fd();
 
+	unlink(RT_KEXEC_IMAGE);
 	umount2(RT_TRACEFS, MNT_DETACH);
 	umount2(RT_DEBUGFS, MNT_DETACH);
 	umount2(RT_BPFFS, MNT_DETACH);

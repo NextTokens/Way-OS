@@ -165,11 +165,12 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Loading a kernel module (`init_module`, `finit_module`) | `kernel_load_data`, `kernel_read_file` |
 | Making the kernel ask for a module (for example a socket of a family with no code loaded) | `kernel_module_request` |
 | Unloading a kernel module (`delete_module`), loaded or not, in use or not; `CAP_SYS_MODULE` cannot bypass this | `kernel_module_unload`, a hook this fork adds: upstream has hooks for loading and none for unloading. Called in `delete_module` after the capability check and before the module is looked up or its name is put into the kernel's own audit context, so a refused unload leaves the Way record and no Linux audit record of the module |
+| Loading a kernel to start in place of the running one: `kexec_load`, and `kexec_file_load` of any image, signed or not, with its initramfs; `CAP_SYS_BOOT` cannot bypass this | `kernel_load_data`, `kernel_read_file` |
 | The `bpf(2)` system call, every command | `bpf` |
 | Tracing a task whose principal id differs: `ptrace` attach and everything else decided by `ptrace_may_access()` (`process_vm_readv`, `/proc/<pid>/mem`, `pidfd_getfd`, ...) | `ptrace_access_check`, `ptrace_traceme` |
 | Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
 | Signalling a task whose principal id differs, signal 0 included; also through a file's I/O signal owner (`F_SETOWN`), where the signal is silently not delivered | `task_kill`, `file_set_fowner`, `file_send_sigiotask` |
-| Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, `kexec_load`, `kexec_file_load` of an image whose signature does not verify, unsafe module parameters, ACPI table overrides. For an agent the kernel always answers as if locked down | `locked_down` |
+| Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, unsafe module parameters, ACPI table overrides (kexec has a lockdown reason too; an agent is refused it earlier, by the row above). For an agent the kernel always answers as if locked down | `locked_down` |
 | Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`) | `file_open` |
 | A fanotify mark on a mount, a filesystem or a mount namespace, and permission events (`FAN_OPEN_PERM`, `FAN_ACCESS_PERM`, `FAN_OPEN_EXEC_PERM`, `FAN_PRE_ACCESS`) on any object | `path_notify` |
 | Reading or controlling the kernel log: `syslog(2)`, opening `/dev/kmsg` for reading, `/proc/kmsg` (also a read through a descriptor that was already open). Writing to `/dev/kmsg` stays | `syslog` |
@@ -196,7 +197,8 @@ kinds. The payload is `struct way_audit_refusal`.
 | Refused | Call that fails | Kind | `name` | `arg` |
 |---|---|---|---|---|
 | Module unload | `delete_module` | `REFUSE_MODULE_UNLOAD` 0x0027 | the module named by the caller | 0 |
-| Lockdown reason | `open` of `/dev/mem`, `/dev/port`, `/proc/kcore`, a tracefs or debugfs file; `write` that registers a kprobe; `mkdir` of a trace instance (`EINVAL`, as upstream reports it under lockdown); `ioperm`, `iopl`, `kexec_load`; the sysfs or procfs write | `REFUSE_KERNEL` 0x0028 | the kernel's words for the reason, from `lockdown_reasons[]`: `/dev/mem,kmem,port`, `/proc/kcore access`, `use of kprobes`, `use of tracefs`, `debugfs access`, `raw io port access`, `raw MSR access`, `direct PCI access`, `kexec of unsigned images`, `unsafe module parameters`, ... | 0 |
+| Lockdown reason | `open` of `/dev/mem`, `/dev/port`, `/proc/kcore`, a tracefs or debugfs file; `write` that registers a kprobe; `mkdir` of a trace instance (`EINVAL`, as upstream reports it under lockdown); `ioperm`, `iopl`; the sysfs or procfs write | `REFUSE_KERNEL` 0x0028 | the kernel's words for the reason, from `lockdown_reasons[]`: `/dev/mem,kmem,port`, `/proc/kcore access`, `use of kprobes`, `use of tracefs`, `debugfs access`, `raw io port access`, `raw MSR access`, `direct PCI access`, `unsafe module parameters`, ... | 0 |
+| Kernel for kexec | `kexec_load`, `kexec_file_load` | `REFUSE_KERNEL` | `kexec` | 0 |
 | tracefs, debugfs, bpf filesystem | `open`, `openat` | `REFUSE_KERNEL` | the filesystem type: `tracefs`, `debugfs`, `bpf` | 0 |
 | Kernel log | `syslog`, `open` of `/dev/kmsg` or `/proc/kmsg`, `read` of `/proc/kmsg` | `REFUSE_KERNEL` | `kernel log` | the syslog action (2 read, 3 read all, 10 buffer size, ...) |
 | Linux audit | `sendmsg` on a `NETLINK_AUDIT` socket; `bind` with groups; `setsockopt(NETLINK_ADD_MEMBERSHIP)` | `REFUSE_KERNEL` | `audit` | the netlink message type (1000 `AUDIT_GET`, 1001 `AUDIT_SET`, 1013 `AUDIT_LIST_RULES`, ...); 0 for the group |
@@ -208,14 +210,24 @@ restricted (`dmesg_restrict` 0), world-readable files of a debugfs or bpf mount 
 reach, and Linux audit requests, which are refused at `sendmsg` before the kernel's own check
 would answer: there the Way refusal comes first. So no agent can run `dmesg`.
 
-`kexec_file_load` is asked about less than `kexec_load`. The kernel puts the lockdown question
-only where `CONFIG_KEXEC_SIG` is built and the image's signature failed to verify
-(`kimage_validate_signature()` in `kernel/kexec_file.c`); an image with a good signature is
-loaded without the question, and without `CONFIG_KEXEC_SIG` it is never put. So an agent that
-holds `CAP_SYS_BOOT` is refused an unsigned or badly signed image there and not a correctly
-signed one. This fork's configurations do not build the call (`CONFIG_KEXEC_FILE` is off). If
-it is built, refusing `READING_KEXEC_IMAGE` and `READING_KEXEC_INITRAMFS` in the
-`kernel_read_file` hook closes it whole.
+Both kexec calls are refused where the kernel takes the image in, before the lockdown question:
+`kexec_load` at `kernel_load_data` (`LOADING_KEXEC_IMAGE`), `kexec_file_load` at
+`kernel_read_file` (`READING_KEXEC_IMAGE`). The lockdown question would not do for the file
+call. The kernel puts it only where `CONFIG_KEXEC_SIG` is built and the image's signature
+failed to verify (`kimage_validate_signature()` in `kernel/kexec_file.c`), so a correctly signed
+image would load for an agent that holds `CAP_SYS_BOOT`, and without `CONFIG_KEXEC_SIG` every
+image would. `READING_KEXEC_INITRAMFS` and `LOADING_KEXEC_INITRAMFS` are refused as well, for
+whatever comes to ask them: today the kernel reads the initramfs only after it has taken the
+image, which an agent never gets to, and nothing in the kernel loads one from a buffer. The
+product configurations do not build `kexec_file_load` (`CONFIG_KEXEC_FILE` is off); the red-team
+kernel builds it for the battery's case.
+
+One flag of the file call is not covered. `kexec_file_load` with `KEXEC_FILE_UNLOAD` reads no
+file and asks no hook, so an agent that holds `CAP_SYS_BOOT` can take a loaded image or crash
+kernel away through it (measured on the red-team kernel, with no image loaded: the agent is
+answered 0, like plain root). `kexec_load` with no segments does the same and is refused.
+Closing it needs a hook call in `kernel/kexec_file.c`. The same capability lets the agent call
+`reboot(2)`, which is not covered either (below).
 
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
@@ -245,10 +257,11 @@ mechanism named, on purpose:
 | A descriptor or mapping the caller held before minting (an open trace file, a fanotify group with its marks, a mapping of `/dev/mem`) | Whoever mints: close before `WAY_OP_MINT_AGENT` | Minting takes nothing away. Checks made at use still hold through an old descriptor: registering a kprobe, reading `/proc/kmsg` |
 
 Not covered, by decision or not yet: changing another task's scheduling, priority or limits
-(needs no capability within one uid), `reboot(2)` and the other power commands,
-`kexec_file_load` of a correctly signed image (above; not built here), mounting
-(`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same uid, and
-whatever the caller held before minting.
+(needs no capability within one uid), `reboot(2)` and the other power commands, starting a
+kexec image that is already loaded among them, taking a loaded image away with
+`kexec_file_load(KEXEC_FILE_UNLOAD)` (above; the call is not built in product configurations),
+mounting (`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same
+uid, and whatever the caller held before minting.
 
 ## For the units that build on this
 

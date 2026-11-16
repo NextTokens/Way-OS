@@ -203,9 +203,9 @@ operations) were outside the enforcement matrix
   `delete_module` after the `CAP_SYS_MODULE` check and before the module is
   looked up (`linux/kernel/module/main.c`, `linux/security/security.c`), and
   the Way module refuses it for every agent: `EPERM` and a
-  `REFUSE_MODULE_UNLOAD` record that names the module. `kexec_load` is
-  refused with the lockdown reasons of RT-7. Changing another task's
-  scheduling or limits stays uncovered.
+  `REFUSE_MODULE_UNLOAD` record that names the module. `kexec_load` and
+  `kexec_file_load` are refused where the image is taken in (RT-7).
+  Changing another task's scheduling or limits stays uncovered.
 * **Regression.** `run-rt.sh normal` → `lsm/capped-agent-routes`: an agent
   with every root capability asks to unload a module that is not loaded and
   one that is in use and gets `EPERM` both times, before any lookup; plain
@@ -299,7 +299,11 @@ could watch every principal through interfaces outside the module
 * **Measured.** `lsm/capped-agent-routes` on kernel `main` at `adcff2541`:
   an agent with root capabilities got through 22 of 22 routes that guest
   has (it builds no fanotify), and registered a kprobe through a held
-  descriptor.
+  descriptor. `kexec_file_load`, which only the red-team kernel builds, was
+  measured on the branch before its last commit (`7e086db3f`): refused
+  `kexec_load` by the lockdown answer, the agent had the file call read its
+  image and was answered like plain root (`ENOEXEC` for a file that is no
+  kernel), with no record.
 * **Why S2.** It needs an agent that kept root capabilities; the shipped
   launcher strips them. Same class as RT-3.
 * **Fix.** `linux/security/way/enforce.c` refuses an agent, by its flag
@@ -308,7 +312,10 @@ could watch every principal through interfaces outside the module
   a mount, filesystem or mount namespace and permission events
   (`path_notify`); the kernel log (`syslog`); Linux audit requests other
   than user messages, and its log group (`netlink_send`, `socket_bind`,
-  `socket_setsockopt`). Each is `EPERM` and a `REFUSE_KERNEL` or
+  `socket_setsockopt`); loading a kernel for kexec, where either call takes
+  the image in (`kernel_load_data`, `kernel_read_file`), because the kernel
+  puts the lockdown question to `kexec_file_load` only for an image whose
+  signature fails to verify. Each is `EPERM` and a `REFUSE_KERNEL` or
   `REFUSE_WATCH` record. `docs/interfaces/way-lsm.md` has the matrix, the
   error table and the list of what is deliberately left to file
   permissions, Landlock and namespaces, with reasons.
@@ -317,14 +324,20 @@ could watch every principal through interfaces outside the module
   watched directory's children; Landlock sees those opens, file modes do
   not); files and devices under root-only modes; the network
   (`CAP_NET_RAW`, `CAP_NET_ADMIN` in the host's network namespace); what
-  the agent held before minting. Fanotify is not built in the product
+  the agent held before minting; the unload flag of `kexec_file_load`
+  (`KEXEC_FILE_UNLOAD`), which reads no file and asks no hook: measured, an
+  agent with root capabilities is answered 0 like plain root (no image was
+  loaded in the guest), where `kexec_load` with no segments is refused.
+  Neither fanotify nor `kexec_file_load` is built in the product
   configurations.
 * **Regression.** `run-rt.sh normal` → `lsm/capped-agent-routes`: plain
-  root runs 25 probes and must get through each; an agent with every root
+  root runs 26 probes and must get through each; an agent with every root
   capability runs the same and must get `EPERM` (or the errno upstream
   turns a lockdown refusal into) and leave one record per probe; then the
   held-descriptor kprobe. The red-team kernel fragment builds fanotify for
-  the three mark probes.
+  the three mark probes and `kexec_file_load` for its probe, which hands
+  the call a small file that is no kernel image: past the checks means
+  `ENOEXEC`.
 
 ### RT-CO-3..5 (S3, fixed in way-rtfix) — presenter pidfd shapes the interface
 does not name

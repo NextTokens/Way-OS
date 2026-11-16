@@ -54,7 +54,7 @@ for case in 'ok 1 0 kept' 'ok 0 0 retired' 'fail 1 1 retired' 'fail 0 1 retired'
         [ -z "$left" ] || fail "keys outlived a step ending in $1 with keep=$2: $left"
     fi
 done
-rm -f "$scratch/release/"* "$scratch/keys/"*
+rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock"
 rmdir "$scratch/release" "$scratch/keys" "$scratch"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.

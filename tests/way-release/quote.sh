@@ -12,6 +12,9 @@ export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"
 release_key_lifetime
 release_space
 release_need_keys
+# The release kernel the build made, held while its UKIs are made and booted.
+. tools/kernel-out.sh
+kernel_out release
 payload=$(sh tests/way-auditquote/build.sh)
 test_payload=$TMPDIR/quote-payload
 mkdir -p "$test_payload"

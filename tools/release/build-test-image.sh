@@ -20,45 +20,19 @@ if [ -d "$release" ] && [ ! -e "$release/root.key" ]; then
     rm -f "$release"/*.crt
     rmdir "$release"
 fi
-sh image/secureboot/prepare.sh
+# Lock order: the kernel output, then the Secure Boot keys of the scratch. The release kernel
+# is owned (held exclusively) for the whole run, because its modules are signed in it below.
+. tools/kernel-out.sh
+kernel_own
+. image/secureboot/keys.sh
+secureboot_keys
 [ -e "$release/root.key" ] || $tool init "$release"
 [ -e "$release/kernel-next.key" ] || $tool issue "$release" kernel-next
-# Kbuild is given the module certificate and nothing else: it builds the public
-# half into the kernel and could not sign a module if it were asked to. Modules
-# are signed below, by the gate. The file is replaced only when it differs, so
-# an unchanged certificate does not relink the kernel.
-rm -f "$WL_KERNEL_OUT/certs/signing_key.pem"
-if [ -L "$WL_KERNEL_OUT/way-module-signing.pem" ] ||
-   ! cmp -s "$release/module.crt" "$WL_KERNEL_OUT/way-module-signing.pem"; then
-    rm -f "$WL_KERNEL_OUT/way-module-signing.pem"
-    cp "$release/module.crt" "$WL_KERNEL_OUT/way-module-signing.pem"
-fi
-printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$WL_SECUREBOOT_SCRATCH/signing.config"
-WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments secureboot) $WL_SECUREBOOT_SCRATCH/signing.config"
-export WL_KERNEL_FRAGMENTS
+# The release variant (kernel/variants.conf): its build script gives Kbuild the module
+# certificate only and has the gate sign every module (tools/release/build-kernel.sh).
 release_space
-sh tools/build-kernel.sh dev
-if grep -q 'PRIVATE KEY' "$WL_KERNEL_OUT/way-module-signing.pem" ||
-   [ -e "$WL_KERNEL_OUT/certs/signing_key.pem" ]; then
-    echo 'way-release: a private key reached the kernel build folder' >&2; exit 1
-fi
-# A reused build folder still has the modules an earlier run signed, and a
-# resumed scratch the records of an earlier image.
-rm -f "$gate"/*.manifest "$gate"/*.manifest.sig "$gate"/*.manifest.signed "$gate"/*.efi
-modules=
-while read -r obj; do
-    ko=$WL_KERNEL_OUT/${obj%.o}.ko
-    $tool module-unsign "$ko"
-    modules="$modules $ko"
-done < "$WL_KERNEL_OUT/modules.order"
-# One reviewed manifest names every module; each is then signed against it.
-# shellcheck disable=SC2086
-$tool manifest-create "$release" "$gate/modules.manifest" $modules
-for ko in $modules; do
-    $tool sign-module "$release" "$WL_KERNEL_OUT/scripts/sign-file" "$ko" \
-        --manifest "$gate/modules.manifest"
-done
-rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"
+WL_KERNEL_OUT=$(sh tools/kernel-variant.sh --into "$WL_KERNEL_OUT" release)
+export WL_KERNEL_OUT
 # The image builder signs only with its own disposable staging identity. Its
 # signatures are replaced after the release signer checks each input manifest.
 $tool check-project-key "$release" "$WL_SECUREBOOT_SCRATCH/keys/project.key"
@@ -71,7 +45,9 @@ python3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/boot.crt" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel.crt" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel-next.crt" \
-    --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
+    --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
+# Moved into place: the keys of this scratch are held shared, and a reader sees one or the other.
+mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
 # Vendor anchors for the audit, from a private copy of the distribution's
 # firmware template that carries Microsoft's certificates.
 cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$WL_SECUREBOOT_SCRATCH/firmware/vendor.fd"

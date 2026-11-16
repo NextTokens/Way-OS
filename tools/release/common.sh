@@ -33,7 +33,17 @@ release_space() {
     }
 }
 
+# Retirement removes files the scratch's keys.lock protects (image/secureboot/keys.sh), so it
+# takes that lock exclusively: from this run's own shared hold when it has one, else anew. It
+# waits at most a minute; keys must not outlive the step, so they are removed even then.
 release_retire_keys() {
+    if [ -d "$WL_SECUREBOOT_SCRATCH" ]; then
+        release_scratch=$(cd "$WL_SECUREBOOT_SCRATCH" && pwd)
+        [ "${WL_SECUREBOOT_KEYS_HELD:-}" = "$release_scratch" ] ||
+            exec 3>>"$release_scratch/keys.lock"
+        flock -x -w 60 3 ||
+            echo 'way-release: keys.lock still held after 60 s; retiring the keys anyway' >&2
+    fi
     for release_key in "$WL_SECUREBOOT_SCRATCH/release/"*.key \
         "$WL_SECUREBOOT_SCRATCH/release/"*.pem \
         "$WL_SECUREBOOT_SCRATCH/keys/"*.key \

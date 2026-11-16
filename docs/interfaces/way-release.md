@@ -183,8 +183,14 @@ always does. `host.py` and `paths.sh` use no private key of the build, so they
 also run after the keys are gone. A scratch directory whose keys were retired
 is not resumed: the next build starts a new hierarchy in it and signs everything
 again. The kernel is built from `linux/` (kernel `main`)
-into `local/build/kernel-release` with the Secure Boot fragments named in
-`kernel/variants.conf`; `WL_KERNEL_SRC` and `WL_KERNEL_OUT` select others. The
+into `local/build/kernel-release` as the release variant of `kernel/variants.conf`
+(the Secure Boot fragments, built by `tools/release/build-kernel.sh`, which gives
+Kbuild the module certificate only and has the gate sign every module);
+`WL_KERNEL_SRC` and `WL_KERNEL_OUT` select others. `build-test-image.sh` owns that
+output for its whole run (`kernel_own` in `tools/kernel-out.sh`: held exclusively,
+built without a second lock), then takes the scratch's keys
+(`image/secureboot/keys.sh`); `quote.sh` holds the kernel while it boots it. Key
+retirement takes the scratch's `keys.lock` exclusively, waiting at most a minute. The
 image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
 
 The build creates a signed image with separate kernel, module and boot test

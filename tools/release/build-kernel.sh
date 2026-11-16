@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Build script of the release variant (kernel/variants.conf). tools/kernel-variant.sh runs it
+# for tools/release/build-test-image.sh, which owns the output exclusively for its whole run
+# (kernel_own in tools/kernel-out.sh), so nothing else uses the kernel while it is built and
+# its modules are signed. Kbuild is given the release module certificate and nothing else: it
+# builds the public half into the kernel and could not sign a module if it were asked to. The
+# modules are signed here by the release gate, against one reviewed manifest.
+#   --scope  nothing: the release build always names its output (WL_KERNEL_OUT)
+#   --stamp  always-build: the gate's signatures depend on the scratch's release keys and its
+#            manifest, which no stamp describes, so each request builds (incrementally) and
+#            signs again
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+case "${1:-}" in
+--scope) exit 0 ;;
+--stamp) echo always-build; exit 0 ;;
+'') ;;
+*) echo 'release build-kernel: usage: build-kernel.sh [--scope|--stamp]' >&2; exit 2 ;;
+esac
+[ "${WL_KERNEL_VARIANT_BUILD:-0}" = 1 ] || {
+    echo 'release build-kernel: run by tools/kernel-variant.sh (tools/release/build-test-image.sh)' >&2
+    exit 2
+}
+. tools/release/common.sh
+: "${WL_KERNEL_OUT:?}"
+release=$WL_SECUREBOOT_SCRATCH/release
+gate=$WL_SECUREBOOT_SCRATCH/gate
+tool="python3 tools/release/release.py"
+[ -f "$release/module.crt" ] || { echo 'release build-kernel: no release module certificate' >&2; exit 1; }
+mkdir -p "$WL_KERNEL_OUT" "$gate"
+# The file is replaced only when it differs, so an unchanged certificate does not
+# relink the kernel.
+rm -f "$WL_KERNEL_OUT/certs/signing_key.pem"
+if [ -L "$WL_KERNEL_OUT/way-module-signing.pem" ] ||
+   ! cmp -s "$release/module.crt" "$WL_KERNEL_OUT/way-module-signing.pem"; then
+    rm -f "$WL_KERNEL_OUT/way-module-signing.pem"
+    cp "$release/module.crt" "$WL_KERNEL_OUT/way-module-signing.pem"
+fi
+printf 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"\n' > "$WL_SECUREBOOT_SCRATCH/signing.config.new"
+mv "$WL_SECUREBOOT_SCRATCH/signing.config.new" "$WL_SECUREBOOT_SCRATCH/signing.config"
+WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments release) $WL_SECUREBOOT_SCRATCH/signing.config"
+export WL_KERNEL_FRAGMENTS
+release_space
+sh tools/build-kernel.sh dev
+if grep -q 'PRIVATE KEY' "$WL_KERNEL_OUT/way-module-signing.pem" ||
+   [ -e "$WL_KERNEL_OUT/certs/signing_key.pem" ]; then
+    echo 'way-release: a private key reached the kernel build folder' >&2; exit 1
+fi
+# A reused build folder still has the modules an earlier run signed, and a
+# resumed scratch the records of an earlier image.
+rm -f "$gate"/*.manifest "$gate"/*.manifest.sig "$gate"/*.manifest.signed "$gate"/*.efi
+modules=
+while read -r obj; do
+    ko=$WL_KERNEL_OUT/${obj%.o}.ko
+    $tool module-unsign "$ko"
+    modules="$modules $ko"
+done < "$WL_KERNEL_OUT/modules.order"
+# One reviewed manifest names every module; each is then signed against it.
+# shellcheck disable=SC2086
+$tool manifest-create "$release" "$gate/modules.manifest" $modules
+for ko in $modules; do
+    $tool sign-module "$release" "$WL_KERNEL_OUT/scripts/sign-file" "$ko" \
+        --manifest "$gate/modules.manifest"
+done
+rm -f "$WL/local/build/instance/modules-$(basename "$WL_KERNEL_OUT").img"

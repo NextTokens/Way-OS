@@ -274,6 +274,10 @@ in line, and its ticket is then Issued again. Nothing in this prompt changes for
 nothing needs to on the image: the nominee is the only presenter there (the devices are
 root:way-requesters 0660 and agents keep ISSUE alone), the plane offers one card at a time,
 and with nobody else asking for the slot a card stays up for the whole life of its ticket.
+Run on that kernel (branch `tmp/way-rt2fix-b`, 2026-11-16), each unchanged: `sh
+tests/way-prompt/run.sh` (instance PASS in 53 s, outside judge PASS with nine screenshots, the
+early click refused at 147 ms), `sh tests/way-w1/run.sh` (PASS, TPM verified) and `sh
+tests/way-seats/run.sh` on an image built with it (outside judge PASS).
 
 Where a second presenter can reach the device (the kernel's default mode 0666 with inherited
 rights, outside the image), this presenter is not yet a good neighbour: the plane records

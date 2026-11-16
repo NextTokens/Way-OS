@@ -75,7 +75,10 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     elapsed=$(($(date +%s) - started))
     kill -CONT "$paused_pid"
     paused_pid=
-    [ "$rc" -eq 1 ] || { cat "$WAY_RESULTS/paused-timeout.log"; fail 'paused collector deadline verdict'; }
+    # A collector that holds its lock but never catches up is lag: exit 3, never a pass and
+    # never the tamper failure (exit 1).
+    [ "$rc" -eq 3 ] || { cat "$WAY_RESULTS/paused-timeout.log"; fail 'paused collector deadline verdict'; }
+    grep -q 'inconclusive: collector lag' "$WAY_RESULTS/paused-timeout.log" || fail 'collector lag verdict not named'
     [ "$elapsed" -ge 4 ] || fail 'paused collector failed before retry deadline'
     grep -q 'journal_seq=.* kernel_head=.* pending=.* anchored=.* expected_pcr=.* live_pcr=' "$WAY_RESULTS/paused-timeout.log" || fail 'live failure lacked snapshot numbers'
     echo 'WAY-AUDITLOG PASS live verifier waits for collector and times out when stopped'

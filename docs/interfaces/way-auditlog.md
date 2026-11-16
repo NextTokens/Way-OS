@@ -287,8 +287,10 @@ and writes stdout and stderr to `/run/way-image/audit.txt`. `way-audit-check`
 starts the unit, prints that file and exits with the verifier's status (1 when
 the unit could not run). The image, seat, Secure Boot and agentic walks report
 exit 3 as a failure named collector lag (`tests/way-image/audit_check_test.py`);
-the auditlog suite runs the wrapper chain against a paused collector and
-requires exit 3 with the lag verdict.
+the auditlog suite runs the wrapper chain and requires exit 3 with the lag
+verdict for a paused collector, 1 for a stopped collector's stale journal, 1
+without a verdict when the chain dump fails, and 2 with its reasons for a
+recovered torn tail.
 A stopped collector's stale journal is judged without waiting unless a kernel
 anchor itself is in flight. Live weak verdicts name the conditions that made
 them incomplete or unattested. Live weak and strict verdicts report the journal

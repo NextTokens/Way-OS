@@ -94,14 +94,34 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     # The image's way-audit-check, its unit and audit-check, unchanged but for the
     # unit's privilege drop (way-launch is not in this guest) and a no-op chain dump:
     # the walks must see the verifier's exit 3 and the lag verdict through them.
-    mkdir -p /usr/lib/way-image /run/way-image /run/systemd/system/way-image-audit.service.d
-    cp /way/payload/image/audit-check /usr/lib/way-image/
-    printf '#!/bin/sh\n# The kernel chain dump is not under test here.\nexit 0\n' > /usr/lib/way-image/way-audit-verify
-    chmod 755 /usr/lib/way-image/audit-check /usr/lib/way-image/way-audit-verify
-    cp /way/payload/image/way-image-audit.service /run/systemd/system/
-    printf '[Unit]\nAfter=\n[Service]\nExecStart=\nExecStart=/usr/lib/way-image/audit-check\n' \
-        > /run/systemd/system/way-image-audit.service.d/test.conf
-    systemctl daemon-reload
+    # The chain dump stand-in exits with $1 (a dump that fails must fail the check).
+    dump_status() {
+        printf '#!/bin/sh\n# The kernel chain dump is not under test here.\nexit %s\n' "$1" \
+            > /usr/lib/way-image/way-audit-verify
+        chmod 755 /usr/lib/way-image/way-audit-verify
+    }
+    install_wrapper() {
+        mkdir -p /usr/lib/way-image /run/way-image /run/systemd/system/way-image-audit.service.d
+        cp /way/payload/image/audit-check /usr/lib/way-image/
+        chmod 755 /usr/lib/way-image/audit-check
+        dump_status 0
+        cp /way/payload/image/way-image-audit.service /run/systemd/system/
+        printf '[Unit]\nAfter=\n[Service]\nExecStart=\nExecStart=/usr/lib/way-image/audit-check\n' \
+            > /run/systemd/system/way-image-audit.service.d/test.conf
+        systemctl daemon-reload
+    }
+    remove_wrapper() {
+        rm -rf /run/systemd/system/way-image-audit.service.d /run/systemd/system/way-image-audit.service
+        systemctl daemon-reload
+    }
+    # Runs way-audit-check; requires exit status $1 and the line $2 in its output.
+    wrapper_status() {
+        rc=0
+        sh /way/payload/image/way-audit-check > "$WAY_RESULTS/wrapper-$3.log" 2>&1 || rc=$?
+        [ "$rc" -eq "$1" ] && grep -q -- "$2" "$WAY_RESULTS/wrapper-$3.log" ||
+            { cat "$WAY_RESULTS/wrapper-$3.log"; fail "way-audit-check $3: status $rc, wanted $1 with '$2'"; }
+    }
+    install_wrapper
     sh /way/payload/image/way-audit-check > "$WAY_RESULTS/wrapper-verified.log" 2>&1 ||
         { cat "$WAY_RESULTS/wrapper-verified.log"; fail 'way-audit-check on a caught-up collector'; }
     grep -q 'way-auditlog: VERIFIED' "$WAY_RESULTS/wrapper-verified.log" || fail 'way-audit-check verdict'
@@ -121,9 +141,20 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
         ! grep 'live check retrying' "$WAY_RESULTS/wrapper-lag.log" |
             grep -qv '^way-auditlog: live check retrying;' ||
         { cat "$WAY_RESULTS/wrapper-lag.log"; fail 'way-audit-check did not show the lag verdict'; }
-    rm -rf /run/systemd/system/way-image-audit.service.d /run/systemd/system/way-image-audit.service
-    systemctl daemon-reload
-    echo 'WAY-AUDITLOG PASS way-audit-check returns the verifier status and shows collector lag'
+    # A refusal: a stopped collector's journal, the kernel past it, is stale (verifier exit 1).
+    systemctl stop way-auditlog
+    "$probe" emit collector-stopped-wrapper
+    wrapper_status 1 'way-auditlog: FAILED' failed
+    # A failing chain dump fails the unit: way-audit-check reports 1 and never a verdict.
+    dump_status 4
+    wrapper_status 1 'way-image-audit.service' dump-failed
+    ! grep -q '^way-audit-check: exit=' "$WAY_RESULTS/wrapper-dump-failed.log" ||
+        fail 'way-audit-check passed on a verifier status after a failed chain dump'
+    dump_status 0
+    systemctl start way-auditlog
+    sleep 1
+    remove_wrapper
+    echo 'WAY-AUDITLOG PASS way-audit-check returns the verifier status (3 lag, 1 refusal, 1 failed dump) and shows its reasons'
     "$probe" emit before-restart
     sleep 1
     # Abrupt death while the service is collecting; explicit stop avoids a
@@ -169,6 +200,13 @@ if [ ! -f /var/lib/way-auditlog/first-boot-done ]; then
     [ "$rc" -eq 2 ] || fail 'torn tail recovery verdict'
     grep -q 'recoveries=1' "$WAY_RESULTS/recovery.log" || fail 'recovery not reported'
     grep -q 'torn WAL tail recovered' "$WAY_RESULTS/recovery.log" || fail 'recovery reason not reported'
+    # The same weak verdict through way-audit-check: exit 2 with its reason.
+    install_wrapper
+    wrapper_status 2 'torn WAL tail recovered' incomplete
+    grep -q 'way-auditlog: INCOMPLETE/UNATTESTED' "$WAY_RESULTS/wrapper-incomplete.log" ||
+        fail 'way-audit-check did not show the incomplete verdict'
+    remove_wrapper
+    echo 'WAY-AUDITLOG PASS way-audit-check returns 2 with the reasons of an incomplete journal'
     touch /var/lib/way-auditlog/first-boot-done
     echo 'WAY-AUDITLOG PASS wrap, restart, tamper, permissions and torn append; ready for second boot'
 else

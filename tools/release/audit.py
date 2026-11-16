@@ -9,8 +9,11 @@ under /usr/lib/modules and inside every initrd (the UKI's included) must be
                  bytes an approved manifest names; or
   vendor-only    every signature verifies under a vendor anchor.
 Anything else is refused: unsigned, signed by a staging key, by a release key
-outside the gate or by an unknown key, or carrying an extra signature. No
-staging certificate may remain anywhere on the disk, free space included.
+outside the gate or by an unknown key, or carrying an extra signature. The one
+exception is counted apart as vendor-unsigned: a module with no signature at
+all in the module tree of a kernel that is not a release kernel, as the
+distribution ships its staging drivers. No staging certificate may remain
+anywhere on the disk, free space included.
 
 The image is read through the bounded readers of tests/way-reprobuild/check.py:
 no guest name becomes a host path and nothing is mounted.
@@ -39,6 +42,7 @@ READ_SECONDS = 900
 MODULE_NAME = re.compile(r'\.ko(\.(zst|xz|gz|lz4))?$')
 PE_ROLE = re.compile(r'(kernel|boot)(-[a-z0-9]+)?')
 MODULE_ROLE = re.compile(r'module(-[a-z0-9]+)?')
+MODULE_TREE = re.compile(r'(?:^|/)lib/modules/([^/]+)/')
 CPIO = (b'070701', b'070702')
 NONZERO = re.compile(rb'[^\0]')
 
@@ -180,13 +184,16 @@ class Audit:
             return self.refuse('pe', label, f'the {name} role signed a PE file')
         return self.gated('pe', label, data, name, self.unsigned_pe(data))
 
-    def module(self, label, data):
+    def module(self, label, data, release_tree=True):
         try:
             data = signatures.expand(data, MAX_MODULE)
             body, blocks = signatures.module_parts(data)
         except ValueError as error:
             return self.refuse('module', label, f'cannot read module: {error}')
         if not blocks:
+            # No release kernel loads it: they enforce signatures.
+            if not release_tree:
+                return self.accept('vendor-unsigned', 'module', label, 'no signature')
             return self.refuse('module', label, 'unsigned module')
         if len(blocks) != 1:
             return self.refuse('module', label, 'module carries more than one signature')
@@ -414,13 +421,27 @@ def audit_image(image, policy, scratch, epoch=None):
     for label, data, facts in programs:
         if label not in verdicts:
             verdicts[label] = audit.pe(label, data)
+    # The module trees that belong to release kernels, by the names those kernels carry.
+    releases = set()
     for label, data, facts in programs:
         if verdicts[label] != 'REFUSED' and data[0x202:0x206] == b'HdrS':
             verdicts[label] = audit.kernel_trust(label, data, verdicts[label])
         if verdicts[label] == 'gated-release' and facts is not None:
             audit.inode(label, facts, epoch)
+            releases.add(label.rsplit('/vmlinuz', 1)[1].lstrip('-'))
+    for label, data in found['pe']:
+        parts = signatures.pe_sections(data) if verdicts.get(label) == 'gated-release' else {}
+        if b'.linux' in parts:
+            releases.add(parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n '))
+    if not releases:
+        audit.refuse('image', str(image.name), 'no release-signed kernel in the image')
+
+    def release_tree(path):
+        tree = MODULE_TREE.search(path)
+        return tree is None or tree[1] in releases
+
     for label, data in found['module']:
-        audit.module(label, data)
+        audit.module(label, data, release_tree(label.split(':', 1)[1]))
     for label, data in initrds:
         try:
             members = list(cpio_modules(data))
@@ -429,7 +450,7 @@ def audit_image(image, policy, scratch, epoch=None):
             continue
         audit.accept('read', 'initrd', label, f'{len(members)} modules')
         for name, member in members:
-            audit.module(f'{label} : {name}', member)
+            audit.module(f'{label} : {name}', member, release_tree(name))
     # Overwritten files leave their old bytes in free space unless it is cleaned.
     patterns = [(f'{index}: {subject(certificate)}', signatures.der(certificate), 'utf-8')
                 for index, certificate in enumerate(policy.staging)]
@@ -475,7 +496,7 @@ def main():
     if args.report:
         Path(args.report).write_text(''.join('\t'.join(row) + '\n' for row in audit.rows))
     for verdict, kind, label, detail in audit.rows:
-        if verdict not in ('REFUSED', 'vendor-only'):
+        if verdict not in ('REFUSED', 'vendor-only', 'vendor-unsigned'):
             print(f'way-release audit: {verdict} {kind} {label} ({detail})')
     for refusal in audit.refusals:
         print(f'way-release audit: REFUSED {refusal}', file=sys.stderr)

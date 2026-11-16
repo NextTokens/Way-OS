@@ -35,9 +35,19 @@ python3 "$tools_root/usr/lib/systemd/ukify" build \
     --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-release-test' \
     --output="$TMPDIR/quote.unsigned.efi"
+# As in the image, the UKI carries a kernel the gate signed, which is larger than
+# the one the UKI was built around: this boot covers a kernel section that grew.
+rm -f "$TMPDIR"/quote.manifest* "$TMPDIR"/quote-kernel.*
+cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$TMPDIR/quote-kernel.unsigned.efi"
+python3 tools/release/release.py manifest-create "$TMPDIR/release" \
+    "$TMPDIR/quote-kernel.manifest" "$TMPDIR/quote-kernel.unsigned.efi"
+python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
+    "$TMPDIR/quote-kernel.unsigned.efi" "$TMPDIR/quote-kernel.signed.efi" \
+    --manifest "$TMPDIR/quote-kernel.manifest"
+python3 tools/release/release.py embed-kernel "$TMPDIR/quote.unsigned.efi" \
+    "$TMPDIR/quote-kernel.signed.efi"
 python3 tools/release/release.py sbat-set "$TMPDIR/quote.unsigned.efi" \
     "$TMPDIR/quote.unsigned.efi" --generation 1
-rm -f "$TMPDIR/quote.manifest" "$TMPDIR/quote.manifest.sig" "$TMPDIR/quote.manifest.signed"
 python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \

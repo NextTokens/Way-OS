@@ -5,16 +5,17 @@ fixture uses fresh RSA test keys in `local/tmp/way-releasekeys/` for each run. N
 firmware variable, MOK entry or TPM belonging to the host is read or changed. The VM uses
 copies of OVMF code and variables under `local/`. `tools/release/release.py` creates the
 keys and performs the artifact operations; `tools/release/build-test-image.sh` and
-`tests/way-release/run.sh` exercise a signed image and a `dbx` revocation.
+`tests/way-release/run.sh` exercise a signed image and a `dbx` revocation;
+`tools/release/audit.py` judges every signature the image ships.
 
 ## Trust domains and key custody
 
 | Key | Custody | Use | Rotation and revocation |
 |---|---|---|---|
 | Offline release root | Kept offline, with separately held recovery material | Certifies the five release subkeys; does not sign artifacts or manifests | Replace through an explicit trust-store transition and recovery image. Compromise requires replacing every descendant and re-establishing the trust root. |
-| Manifest approval signer | Separate offline release authority | Signs a reviewed manifest of artifact names and SHA-256 hashes | Rotate its certificate under the release root; refuse manifests signed by retired approval certificates. |
+| Manifest approval signer | Separate offline release authority | Signs a reviewed manifest of artifact names and SHA-256 hashes | Issue a new approval certificate under the release root and replace the one each verifier holds. A verifier trusts exactly one approval certificate, so manifests signed by the replaced one stop verifying. No list of retired approval certificates exists. |
 | Kernel/UKI signer | Offline signing workstation or tightly controlled signer | Signs the standalone PE kernel and the UKI, including its kernel, initrd, command line and metadata | Enrol next certificate in firmware `db` before publishing its image. Revoke the old certificate through a KEK-authorized `dbx` update, and retire its boot enrolment digest. |
-| Module signer | Separate signing workstation | Signs each module from `modules.order`; the public certificate is compiled into the kernel | Build a kernel with the new public module certificate before changing module signatures. Old signed modules remain valid to an old kernel, so the old kernel's boot path must also be revoked. |
+| Module signer | Separate signing workstation | Signs each module from `modules.order`; the public certificate is compiled into the kernel. The kernel build is given that certificate and nothing else, so it cannot sign | Build a kernel with the new public module certificate before changing module signatures. Old signed modules remain valid to an old kernel, so the old kernel's boot path must also be revoked. |
 | Model-store signer | Separate signing workstation | Signs the SHA-256 fs-verity digest in a PKCS#7 signature | Provision the public certificate into `.fs-verity` and `.way-store` before sealing. A sealed ring cannot accept a replacement: a new trusted boot must provision it before seal. Revocation does not evict already registered immutable model snapshots. |
 | Boot/enrolment signer | Separate signing workstation | Signs shim or a future first-stage loader and authenticates the enrolment distribution channel | Add its replacement to `db` before deploying it, then use `dbx` for the old certificate. Enrolment files must be delivered through a channel authenticated by this key or the release root; a local root filesystem alone is mutable. |
 
@@ -44,26 +45,50 @@ The UKI carries an `.sbat` section with a project component generation
 section before manifest creation and signing. A response to a loader or UKI
 vulnerability increments the generation, publishes an SBAT revocation level to
 the applicable shim through its authenticated update channel, and ships a
-new-generation UKI signed by a nonrevoked key. `release.py revoke` writes a next
-generation SBAT template and a private OVMF `dbx` copy. The automated refusal
-test uses `dbx` and checks the replacement UKI contains generation 2; it does
-not claim to have exercised an authenticated SBAT update.
+new-generation UKI signed by a nonrevoked key. `release.py revoke` takes the UKI it revokes, requires
+that UKI to carry one signature by the certificate being revoked, refuses a new
+generation that is not above the one in that UKI, and writes a next generation
+SBAT template and a private OVMF `dbx` copy. `sbat-set` refuses a lower
+generation and ignores blank rows. The automated refusal test uses `dbx` and
+checks the replacement UKI contains generation 2; it does not claim to have
+exercised an authenticated SBAT update.
 
 ## Offline signing and enrolment
 
 `manifest-create` records artifact basenames and SHA-256 hashes and signs the manifest
 with the approval subkey. Each signing command requires `--manifest`, verifies the
-approval certificate under the release root and the exact input hash, then signs a
-private snapshot of those bytes. Changed inputs are refused. In production, the build
-publishes this manifest to the separate offline approval authority for review and
-signature; the test fixture combines those steps with disposable keys. Generated
-manifest signatures and all private keys stay under unit scratch.
-`sign-efi` uses the kernel or boot role and verifies the resulting PE signature.
-`sign-module` appends a kernel module signature using the module role and checks
-its signer. `sign-model` signs the exact fs-verity formatted digest and verifies
-the PKCS#7 envelope. All private material stays in a caller-supplied directory
-under `local/tmp/way-releasekeys/` in the test. Production hardware-token paths
-and credentials are deliberately outside this fixture.
+approval signature and the exact input hash, then signs a private snapshot of those
+bytes. Changed inputs are refused. The artifact list is parsed from the same bytes
+whose signature was verified. `manifest-check` does the verification alone and needs
+no private key. In production, the build publishes this manifest to the separate
+offline approval authority for review and signature; the test fixture combines those
+steps with disposable keys. Generated manifest signatures and all private keys stay
+under unit scratch.
+
+A role is bound to its certificate by the subject the release root signed
+(`CN=Way test release <role>`, or `<role>-<suffix>` for a successor). The approval
+certificate must be issued by the root and carry the approval subject; a signing
+role must hold the certificate of its own name, issued by the root, with the matching
+key. Another subkey's certificate under the approval file name, a self-made
+certificate with the right subject, and a manifest signed by the root key are each
+refused. Subkey certificates are marked as not being certificate authorities.
+
+`sign-efi` uses the kernel or boot role and `sign-module` the module role. Each
+refuses an input that already carries a signature, checks that the result carries
+exactly one signature made by its own certificate, and appends a line to
+`<manifest>.signed`: the artifact, the signer, and the hashes of the approved input
+and of the signed output. That record is what later lets the audit tell a signature
+the gate made from any other use of a release key. `module-unsign` removes the
+signatures a reused kernel build folder still carries. `sign-model` signs the exact
+fs-verity formatted digest and verifies the PKCS#7 envelope. All private material
+stays in a caller-supplied directory under `local/tmp/way-releasekeys/` in the test.
+Production hardware-token paths and credentials are deliberately outside this fixture.
+
+Signatures are never attributed with `sbverify --cert`: for a signature that embeds
+two or more certificates whose root is absent it reports success whatever certificate
+it is given (`tests/way-release/host.py` prints the observation).
+`tools/release/signatures.py` instead verifies each signature over the file's own
+bytes and walks its certificate chain to an explicit anchor.
 
 The verifier expects `/etc/way/boot.enrolment` with `WAYBOOT01` followed by the
 SHA-256 digest of the 256 raw bytes for SHA-256 PCRs **0, 2, 4, 7, 8, 9, 11,
@@ -97,29 +122,96 @@ produce valid quotes of its own PCR state but has a different digest and remains
 weak. An `enrol-boot` command run by the deployed machine's root is a diagnostic
 measurement, not release approval.
 
+## The signature audit
+
+`tools/release/audit.py IMAGE --keys ... --gate ... --staging ... --vendor ...` reads a
+qcow2 image without mounting it (through the bounded readers of
+`tests/way-reprobuild/check.py`) and needs no private key. It judges:
+
+- every PE file on the EFI partition, and the kernel inside each UKI;
+- every `vmlinuz-*` in `/boot`;
+- every kernel module under `/usr/lib/modules`, and every module inside each
+  `initrd.img-*` and inside each UKI's initrd.
+
+Each must be **gated-release** (exactly one signature, by a release subkey of the right
+role; the signed bytes are ones the gate recorded; the bytes without the signature are
+the entry of an approved manifest) or **vendor-only** (every signature verifies under a
+vendor anchor). Refused, with the file and the reason named: an unsigned file, a
+staging signature, a release signature made outside the gate, a release subkey used
+for the wrong kind of file, an unlisted certificate under the release root, an unknown
+signer, an extra signature beside a release one, and a signature that does not cover
+the file. One case is accepted and counted apart as **vendor-unsigned**: a module
+with no signature at all in the module tree of a kernel that is not a release kernel,
+which is how the distribution ships its staging drivers; in a release kernel's tree an
+unsigned module is refused. A release kernel must have the release module certificate
+built in and no staging certificate. The re-signed `/boot/vmlinuz-<release>` inode must be owned by
+root, not writable by others, and carry no time later than the source date. Finally
+every sector of the disk is searched for the staging certificates, so a staging
+signature left in free space by an overwritten file is found too.
+
+Vendor anchors: for PE files, the certificate embedded in the shim that the gate
+signed (its unsigned bytes are an approved manifest entry), and the certificates
+given with `--vendor`, which the test takes from a private copy of the
+distribution's OVMF variable template carrying Microsoft's certificates
+(`tools/release/vendor-db.py`); a real release pins them. For modules, the
+certificates built into each vendor-only kernel of the same image.
+
+Limits of the audit. Modules outside `/usr/lib/modules` and PE files elsewhere in
+the root filesystem are not looked at. A vendor kernel's built-in certificates are
+taken whole, its revocation list included, and the shim's own revocation list is not
+applied: the audit shows that nothing of ours and nothing unknown signed a vendor
+file, not that the vendor would still accept it. GRUB's configuration on the EFI
+partition is unsigned, as in the distribution. Validity dates are not judged, as
+the firmware does not judge them.
+
 ## Test recipe and limits
 
-From the repository root, export the user-scope DBus variables in `RULES.md`,
-then run `WL_RELEASE_KEEP_TEST_KEYS=1 sh tools/release/build-test-image.sh`,
-`python3 tests/way-release/host.py`, `sh tests/way-release/quote.sh`, and
-`sh tests/way-release/run.sh`, in that order. For a fresh build, use a fresh
-unit scratch directory via `WL_SECUREBOOT_SCRATCH` under
-`local/tmp/way-releasekeys/`. The build uses kernel `linux/main` by default;
-`WL_KERNEL_SRC` may select an existing kernel tree. The build defaults to retiring
-its private test keys on exit; the documented flag retains them through the host, quote and
-revocation tests. `tests/way-release/run.sh` retires them on exit. Once private
-keys are retired, that scratch directory cannot be resumed.
+From the repository root, one command runs the whole sequence and retires the
+private test keys however it ends:
+
+```
+WL_SECUREBOOT_SCRATCH=$PWD/local/tmp/way-releasekeys/<fresh name> sh tests/way-release/all.sh
+```
+
+Its steps can be run one at a time: `WL_RELEASE_KEEP_TEST_KEYS=1 sh
+tools/release/build-test-image.sh`, `python3 tests/way-release/host.py`, `sh
+tests/way-release/paths.sh`, `WL_RELEASE_KEEP_TEST_KEYS=1 sh
+tests/way-release/quote.sh`, `sh tests/way-release/run.sh`, with the same
+`WL_SECUREBOOT_SCRATCH`. Every script retires the keys when it fails or is
+interrupted; without the flag it retires them on success as well, and `run.sh`
+always does. `host.py` and `paths.sh` use no private key of the build, so they
+also run after the keys are gone. Once the keys are retired that scratch
+directory cannot be resumed. The kernel is built from `linux/` (kernel `main`)
+into `local/build/kernel-release` with the Secure Boot fragments named in
+`kernel/variants.conf`; `WL_KERNEL_SRC` and `WL_KERNEL_OUT` select others. The
+image lands in `local/build/way-releasekeys` (`WL_SECUREBOOT_OUT`).
+
 The build creates a signed image with separate kernel, module and boot test
-certificates. The image builder uses its distinct staging project key; the release
-tool replaces the staging signatures on shim, UKI, and `/boot/vmlinuz-*` only after
-the manifest gate. It replaces the nested `.linux` PE payload with the release
-signed standalone kernel. The build and host check independently extract all three
-artifacts, require an exact match to each gated signing output, verify the release
-certificate and approved unsigned hash, and reject the staging signature.
-Host refusal cases add a staging signature to a private copy of the image,
-substitute a release key for the project key, and sign a manifest with the root key.
-Distribution signed GRUB and other distribution binaries
-retain their vendor signatures. The judge boots that image under Secure Boot, adds the old kernel
+certificates. The image builder uses its distinct staging project key. After the
+manifest gate, `tools/release/resign-image.py` replaces the staging signatures on
+this project's own files only: shim, the UKI, the kernel inside the UKI and
+`/boot/vmlinuz-<release>`, the release being read from the UKI's `.uname`
+section. The distribution's kernel, GRUB, MokManager and second shim copy keep
+their vendor signatures. The re-signed kernel inode keeps the owner, mode and
+times of the inode it replaces; the blocks of the replaced kernel and the free
+clusters of the EFI partition are cleared, and the EFI timestamps are set from
+the source date again. The build then runs the audit above and replaces the
+staging image and its metadata in the output folder with a manifest, a hash and
+certificate fingerprints of the release image.
+
+`host.py` makes its own throwaway hierarchy and makes each refusal of the gate and
+of the audit happen on purpose, one file at a time; it then runs the same audit
+program as the build on the built image from certificates alone, and once more on a
+private copy in which a staging-signed shim and kernel, an unsigned and a
+foreign-signed EFI program, an unsigned and a foreign-signed module and a
+user-owned kernel inode were planted, expecting each to be named. The build and the
+host check therefore share one audit implementation; they are not independent
+implementations. `paths.sh` runs the build-machine path scan of
+`tests/way-reprobuild` on the release image.
+
+The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
+the image loads at boot are loaded (the kernel enforces module signatures and was
+given the certificate only), adds the old kernel
 certificate to `dbx` in a copied OVMF variable store, observes an explicit
 bootloader refusal, and boots the same UKI re-signed by a pre-enrolled next
 kernel certificate. The quote test independently replays the firmware event log

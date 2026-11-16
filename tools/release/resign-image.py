@@ -9,7 +9,6 @@ tools/release/audit.py then judges every signature of the result.
 import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -150,30 +149,6 @@ def gate_sign(name, role, keys, prepare=None):
     return signed
 
 
-def replace_embedded_kernel(uki, signed_kernel):
-    """Replace the staging-signed .linux payload without changing PE layout."""
-    data = bytearray(uki.read_bytes())
-    kernel = signed_kernel.read_bytes()
-    pe = struct.unpack_from('<I', data, 0x3c)[0]
-    if data[:2] != b'MZ' or data[pe:pe+4] != b'PE\0\0':
-        raise ValueError('UKI is not PE')
-    count, optional = struct.unpack_from('<H', data, pe+6)[0], struct.unpack_from('<H', data, pe+20)[0]
-    for i in range(count):
-        header = pe + 24 + optional + 40*i
-        if data[header:header+8].rstrip(b'\0') != b'.linux':
-            continue
-        _, _, capacity, start = struct.unpack_from('<IIII', data, header+8)
-        if len(kernel) > capacity or start + capacity > len(data):
-            raise ValueError('signed release kernel exceeds UKI .linux section capacity')
-        data[start:start+capacity] = kernel.ljust(capacity, b'\0')
-        struct.pack_into('<I', data, header+8, len(kernel))
-        uki.write_bytes(data)
-        if sections(uki)['.linux'] != kernel:
-            raise ValueError('embedded release kernel mismatch')
-        return
-    raise ValueError('UKI lacks .linux section')
-
-
 def staged_commits(manifest):
     """The source commits the staging image was normalized with."""
     found = dict(line.split('=', 1) for line in manifest.read_text().splitlines()
@@ -210,7 +185,7 @@ def sign_image(source, keys, target):
         transfer_boot(raw, partition, into_image=True)
 
         def prepare(unsigned):
-            replace_embedded_kernel(unsigned, signed)
+            command('python3', tool, 'embed-kernel', unsigned, signed)
             command('python3', tool, 'sbat-set', unsigned, unsigned, '--generation', '1')
 
         copy_in(raw, gate_sign('kernel', 'kernel', keys, prepare), '/EFI/Linux/way.efi')

@@ -217,6 +217,21 @@ def uki(gate):
     rewrite_section(doubled, b'.sbat', lambda old: old + b'way,1,x,way,1,https://example.invalid/way\n')
     tool('sbat-set', doubled, doubled, '--generation', '2', refused='exactly once')
 
+    # A larger kernel makes its section grow: by file blocks, then by pages.
+    inner = sections(unsigned)['.linux']
+    for extra in (0, 600, 9000):
+        grown, kernel = work / 'grown.efi', work / 'grown-kernel.efi'
+        shutil.copyfile(unsigned, grown)
+        kernel.write_bytes(inner + bytes(extra))
+        said = tool('embed-kernel', grown, kernel).stdout
+        assert ('grew 0 file bytes' in said) == (extra == 0), said
+        assert ('moved 0 bytes in memory' in said) == (extra < 9000), said
+        after = sections(grown)
+        assert after['.linux'] == inner + bytes(extra)
+        assert all(after[name] == value for name, value in sections(unsigned).items()
+                   if name != '.linux')
+        signatures.Layout(grown.read_bytes())
+
     manifest = gate / 'uki.manifest'
     tool('manifest-create', keys, manifest, unsigned)
     signed = work / 'kernel.efi'
@@ -227,6 +242,7 @@ def uki(gate):
     command('sbverify', '--cert', keys / 'kernel.crt', signed)
     command('sbverify', '--cert', keys / 'boot.crt', signed, success=False)
     # One signature per file: the gate does not add a second one.
+    tool('embed-kernel', signed, work / 'grown-kernel.efi', refused='need an unsigned UKI')
     again = work / 'again.manifest'
     tool('manifest-create', keys, again, signed)
     tool('sign-efi', keys, 'kernel', signed, work / 'twice.efi', '--manifest', again,
@@ -382,6 +398,10 @@ def classification(gate, unsigned, signed, rotated):
           'module signature was not made by the manifest gate')
     judge('module', body[:64] + bytes([body[64] ^ 1]) + gated[65:], 'signature is not valid')
     judge('module', body, 'unsigned module')
+    judged = audit.Audit(audit.Policy(keys, gate, [staging[1]]), work)
+    assert judged.module('file', body, release_tree=False) == 'vendor-unsigned'
+    assert judged.module('file', signed_module(staging, body, 'staged-vendor.ko'),
+                         release_tree=False) == 'REFUSED'
     tool('module-unsign', module)
     assert module.read_bytes() == body
 
@@ -482,8 +502,9 @@ def image(staging, foreign, chain):
     release = sections(SCRATCH / 'gate/kernel.signed.efi')['.uname'].decode().strip('\0\n ')
 
     def count(verdict, kind, tail=''):
+        # FAT names compare without case: a short name is read back in capitals.
         return sum(1 for row in rows if row[0] == verdict and row[1] == kind and
-                   row[2].endswith(tail))
+                   row[2].casefold().endswith(tail.casefold()))
 
     assert not count('REFUSED', 'pe') and 'way-release audit: PASS' in passed.stdout
     for tail in ('/EFI/BOOT/BOOTX64.EFI', '/EFI/Linux/way.efi', '/EFI/Linux/way.efi .linux',
@@ -496,10 +517,12 @@ def image(staging, foreign, chain):
     assert count('clean', 'disk') == 1
     ours = [row for row in rows if row[:2] == ['gated-release', 'module']]
     in_root = [row for row in ours if ' : ' not in row[2]]
-    in_uki = [row for row in ours if '/EFI/Linux/way.efi .initrd : ' in row[2]]
+    in_uki = [row for row in ours if '/efi/linux/way.efi .initrd : ' in row[2].casefold()]
     assert len(in_root) >= 10 and len(in_uki) >= 2, (len(in_root), len(in_uki))
     assert all(f'/usr/lib/modules/{release}/' in row[2] for row in in_root)
     assert count('vendor-only', 'module') >= 1000
+    # The distribution's unsigned staging drivers are counted apart, never in our tree.
+    assert not any(f'/modules/{release}/' in row[2] for row in rows if row[0] == 'vendor-unsigned')
     print('way-release host:', passed.stdout.strip().splitlines()[-1])
 
     # Plant what must never ship, in a private copy, and expect each to be named.
@@ -540,7 +563,7 @@ def image(staging, foreign, chain):
         raw.unlink()
         failed = run_audit(altered, public, work / 'planted.tsv', staging[1], success=False)
         assert failed.returncode == 1, failed.stderr
-        refused = {(row[2].split(':', 1)[1], row[3]) for row in
+        refused = {(row[2].split(':', 1)[1].casefold(), row[3]) for row in
                    (line.split('\t') for line in (work / 'planted.tsv').read_text().splitlines())
                    if row[0] == 'REFUSED' and row[1] != 'disk'}
         expected = {
@@ -553,6 +576,7 @@ def image(staging, foreign, chain):
             f'/usr/lib/modules/{release}/kernel/bare.ko': 'unsigned module',
             f'/usr/lib/modules/{release}/kernel/unknown.ko': 'signature by an unknown signer',
         }
+        expected = {label.casefold(): reason for label, reason in expected.items()}
         assert {label for label, _ in refused} == set(expected), sorted(refused)
         assert all(expected[label] in reason for label, reason in refused), sorted(refused)
         assert 'staging certificate remains on the disk (CN=Way host staging)' in failed.stderr

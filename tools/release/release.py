@@ -362,6 +362,63 @@ def sections(path):
     return result
 
 
+def embed_kernel(args):
+    """Put a signed kernel in an unsigned UKI's .linux section.
+
+    The kernel it replaces was signed by another key and can be a little
+    smaller. The section then grows: later sections move in the file by whole
+    file blocks and, when the next section's address is reached, in memory by
+    whole pages. The stub finds its sections through this table, wherever they are.
+    """
+    uki = Path(args.uki)
+    data = bytearray(uki.read_bytes())
+    kernel = Path(args.kernel).read_bytes()
+    before = sections(uki)
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    count, optional = struct.unpack_from('<H', data, pe+6)[0], struct.unpack_from('<H', data, pe+20)[0]
+    header = pe + 24
+    memory_unit, file_unit = struct.unpack_from('<II', data, header + 32)
+    directories = header + (112 if struct.unpack_from('<H', data, header)[0] == 0x20b else 96)
+    entries = [header + optional + 40*i for i in range(count)]
+    found = [entry for entry in entries if data[entry:entry+8].rstrip(b'\0') == b'.linux']
+    if len(found) != 1 or kernel[:2] != b'MZ' or signature_count(uki):
+        raise ValueError('need an unsigned UKI with one .linux section and a PE kernel')
+    _, address, capacity, start = struct.unpack_from('<IIII', data, found[0] + 8)
+    if (start + capacity > len(data) or file_unit < 512 or file_unit & (file_unit - 1) or
+            memory_unit < file_unit or memory_unit & (memory_unit - 1)):
+        raise ValueError('unsupported UKI layout')
+    grow = max(0, -(-len(kernel) // file_unit) * file_unit - capacity)
+    following = min((struct.unpack_from('<I', data, entry + 12)[0] for entry in entries
+                     if struct.unpack_from('<I', data, entry + 12)[0] > address), default=None)
+    move = 0
+    if following is not None and address + len(kernel) > following:
+        move = -(-(address + len(kernel)) // memory_unit) * memory_unit - following
+    if move:
+        # Nothing else may point at what moves.
+        if (struct.unpack_from('<I', data, pe + 12)[0] or any(
+                struct.unpack_from('<I', data, directories + 8*i)[0] > address
+                for i in range(struct.unpack_from('<I', data, directories - 4)[0]))):
+            raise ValueError('UKI has tables behind its kernel; cannot make room')
+        struct.pack_into('<I', data, header + 56,
+                         struct.unpack_from('<I', data, header + 56)[0] + move)
+    for entry in entries:
+        _, place, size, pointer = struct.unpack_from('<IIII', data, entry + 8)
+        if place > address:
+            struct.pack_into('<I', data, entry + 12, place + move)
+        if size and pointer >= start + capacity:
+            struct.pack_into('<I', data, entry + 20, pointer + grow)
+    data[start:start+capacity] = kernel.ljust(capacity + grow, b'\0')
+    struct.pack_into('<I', data, found[0] + 8, len(kernel))
+    struct.pack_into('<I', data, found[0] + 16, capacity + grow)
+    uki.write_bytes(data)
+    after = sections(uki)
+    if after.pop('.linux') != kernel or any(after[name] != before[name] for name in after) or \
+            set(after) != set(before) - {'.linux'}:
+        raise ValueError('embedded release kernel mismatch')
+    print(f'kernel embedded in UKI: section grew {grow} file bytes, later sections moved '
+          f'{move} bytes in memory')
+
+
 def sbat_rows(data):
     """SBAT rows; blank lines carry nothing and are dropped."""
     if isinstance(data, bytes):
@@ -501,6 +558,7 @@ def main():
     model = sub.add_parser('sign-model'); model.add_argument('keys'); model.add_argument('model'); model.add_argument('output'); model.add_argument('--work', required=True); model.add_argument('--manifest', required=True); model.set_defaults(func=sign_model)
     boot = sub.add_parser('enrol'); boot.add_argument('keys'); boot.add_argument('uki'); boot.add_argument('trusted_pcrs'); boot.add_argument('output'); boot.add_argument('report'); boot.add_argument('--work', required=True); boot.add_argument('--event-log'); boot.add_argument('--test-only-unverified', action='store_true'); boot.add_argument('--measure-tool', default='local/toolroot/usr/lib/systemd/systemd-measure'); boot.add_argument('--name'); boot.set_defaults(func=enrol)
     rev = sub.add_parser('revoke'); rev.add_argument('keys'); rev.add_argument('vars'); rev.add_argument('output'); rev.add_argument('sbat'); rev.add_argument('virt_fw_vars'); rev.add_argument('--uki', required=True); rev.add_argument('--name'); rev.add_argument('--generation', type=int, required=True); rev.add_argument('--owner-guid', default='9ee20b23-c64d-4cdb-a0b1-6db8c8510aad'); rev.set_defaults(func=revoke)
+    embed = sub.add_parser('embed-kernel'); embed.add_argument('uki'); embed.add_argument('kernel'); embed.set_defaults(func=embed_kernel)
     sbat = sub.add_parser('sbat-set'); sbat.add_argument('input'); sbat.add_argument('output'); sbat.add_argument('--generation', type=int, required=True); sbat.set_defaults(func=set_sbat)
     try:
         args = p.parse_args()

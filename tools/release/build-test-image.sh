@@ -17,8 +17,7 @@ release_key_lifetime
 # and everything the old one signed is rebuilt and signed again below.
 if [ -d "$release" ] && [ ! -e "$release/root.key" ]; then
     echo 'way-release: the test keys of this scratch were retired; starting a new hierarchy in it' >&2
-    rm -f "$release"/*.crt
-    rmdir "$release"
+    rm -rf "$release"
 fi
 # Lock order: the kernel output, then the Secure Boot keys of the scratch. The release kernel
 # is owned (held exclusively) for the whole run, because its modules are signed in it below.

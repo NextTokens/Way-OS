@@ -39,17 +39,27 @@ release_space() {
 # ends. Retirement first gives up this step's own hold, then takes the lock exclusively on a fresh
 # open of keys.lock, so it waits for every other holder, inherited ones included, for up to
 # WL_RELEASE_RETIRE_WAIT seconds (default 60). It never removes a key without that lock.
-# <scratch>/retire-pending is written before the first removal and removed only once no private
-# key is left in the scratch (release_private_keys); on any failure it stays, retirement fails
-# loudly, and the next release step to start retires the keys before anything else
-# (release_key_lifetime) and refuses to start until that succeeds.
+# <scratch>/retire-pending is written before the first removal and removed only once a complete
+# scan finds no private key in the scratch (release_private_keys); on any failure, a scan error
+# included, it stays, retirement fails loudly, and the next release step to start retires the keys
+# before anything else (release_key_lifetime) and refuses to start until that succeeds.
+
+# Prints the private keys in scratch $1 as NUL-terminated paths: the key files of the hierarchy and
+# of prepare.sh, and any file under 64 KiB holding a PEM private key, under any name, anywhere but
+# the unpacked tools. Fails when any part of the scratch could not be read: that is no proof.
 release_private_keys() {
     for release_key in "$1/release/"*.key "$1/release/"*.pem "$1/keys/"*.key "$1/keys/"*.pem; do
-        [ ! -e "$release_key" ] || printf '%s\n' "$release_key"
+        [ ! -e "$release_key" ] || printf '%s\0' "$release_key"
     done
-    # A private key under any other name, anywhere in the scratch but the unpacked tools.
-    find "$1" -xdev -path "$1/tools" -prune -o -type f -size -64k \
-        -exec grep -lE -- '-----BEGIN ([A-Z0-9]+ )?PRIVATE KEY-----' {} + 2>/dev/null || :
+    # find fails on a directory it cannot read; grep's status 2 (a file it cannot read) fails it.
+    find "$1" -xdev -path "$1/tools" -prune -o -type f -size -64k -exec sh -c '
+        grep -lZE -- "-----BEGIN ([A-Z0-9]+ )?PRIVATE KEY-----" "$@"
+        [ $? -le 1 ]' release-scan {} +
+}
+# The private keys left in scratch $1, one per line for a message; a line not starting with /
+# when the scan failed. Empty only after a complete scan found none.
+release_keys_left() {
+    { release_private_keys "$1" || printf '(the scan of %s failed)\0' "$1"; } | tr '\0' '\n'
 }
 release_retire_keys() {
     [ -d "$WL_SECUREBOOT_SCRATCH" ] || return 0
@@ -70,29 +80,59 @@ release_retire_keys() {
     fi
     release_failed=0
     rm -f "$release_scratch/keys-complete" || release_failed=1
-    for release_key in $(release_private_keys "$release_scratch"); do
-        rm -f "$release_key" || release_failed=1
-    done
-    release_left=$(release_private_keys "$release_scratch")
+    # NUL-separated: a path with spaces or newlines is one path. Whether every key went is
+    # decided by the scan after, not by this pass.
+    release_private_keys "$release_scratch" | xargs -0r rm -f -- || release_failed=1
+    release_left=$(release_keys_left "$release_scratch")
     if [ "$release_failed" -ne 0 ] || [ -n "$release_left" ]; then
-        echo 'way-release: private test keys NOT retired; still in the scratch:' $release_left \
-             '(retire-pending kept: the next release step retires them first)' >&2
+        printf 'way-release: private test keys NOT retired (retire-pending kept: the next release step retires them first); left in the scratch:\n%s\n' \
+            "$release_left" >&2
         return 1
     fi
     rm -f "$release_scratch/retire-pending"
 }
 
+# The hierarchy of `release.py init` (the root and its roles) and the next kernel subkey
+# `issue` adds: every key and certificate.
+release_hierarchy_names='root approval boot kernel kernel-next module model'
+release_hierarchy_complete() {
+    for release_name in $release_hierarchy_names; do
+        [ -s "$1/release/$release_name.key" ] && [ -s "$1/release/$release_name.crt" ] || return 1
+    done
+}
+
 # Makes the release hierarchy of the scratch with `<tool> init` and `<tool> issue`, holding
-# keys.lock exclusively (the caller holds it shared on descriptor 3, from secureboot_keys), and
-# writes <scratch>/keys-complete last; then holds it shared again. No step enters a scratch
-# without keys-complete (release_need_keys), so none uses a hierarchy still being made.
+# keys.lock exclusively (the caller holds it shared on descriptor 3, from secureboot_keys), then
+# holds it shared again. <scratch>/keys-creating is written first and removed only after
+# keys-complete, which is written once every key and certificate is there. A scratch that has
+# keys-creating, or lacks any of them, is an interrupted creation: its hierarchy is removed and a
+# new one made. No step enters a scratch that is not complete (release_need_keys).
 release_create_keys() {
-    [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] || return 0
+    release_scratch=$WL_SECUREBOOT_SCRATCH
+    if [ -e "$release_scratch/keys-complete" ] && [ ! -e "$release_scratch/keys-creating" ] &&
+        release_hierarchy_complete "$release_scratch"; then
+        return 0
+    fi
     flock -x 3
-    [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ] || "$@" init "$WL_SECUREBOOT_SCRATCH/release"
-    [ -e "$WL_SECUREBOOT_SCRATCH/release/kernel-next.key" ] ||
-        "$@" issue "$WL_SECUREBOOT_SCRATCH/release" kernel-next
-    : > "$WL_SECUREBOOT_SCRATCH/keys-complete"
+    if [ -e "$release_scratch/keys-creating" ] || [ -e "$release_scratch/keys-complete" ] ||
+        [ -d "$release_scratch/release" ]; then
+        echo "way-release: the release hierarchy of $release_scratch is incomplete (an interrupted creation); making a new one" >&2
+        rm -f "$release_scratch/keys-complete"
+        rm -rf "$release_scratch/release"
+        [ ! -e "$release_scratch/release" ] || {
+            echo "way-release: cannot remove the incomplete hierarchy $release_scratch/release" >&2
+            return 1
+        }
+    fi
+    : > "$release_scratch/keys-creating"
+    "$@" init "$release_scratch/release"
+    "$@" issue "$release_scratch/release" kernel-next
+    release_hierarchy_complete "$release_scratch" || {
+        echo "way-release: the new release hierarchy of $release_scratch lacks a key or certificate" >&2
+        return 1
+    }
+    : > "$release_scratch/keys-complete"
+    rm -f "$release_scratch/keys-creating"
     flock -s 3
 }
 
@@ -140,10 +180,13 @@ release_key_lifetime() {
 release_need_keys() {
     if [ -e "$WL_SECUREBOOT_SCRATCH/retire-pending" ]; then
         release_refusal='the private test keys of this scratch are due for retirement (retire-pending)'
-    elif [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] && [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ]; then
-        release_refusal='the private test keys of this scratch are still being made (no keys-complete)'
+    elif [ -e "$WL_SECUREBOOT_SCRATCH/keys-creating" ] ||
+        { [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] && [ -e "$WL_SECUREBOOT_SCRATCH/release/root.key" ]; }; then
+        release_refusal='the private test keys of this scratch are still being made or their creation was interrupted (keys-creating, or no keys-complete)'
     elif [ ! -e "$WL_SECUREBOOT_SCRATCH/keys-complete" ] || [ ! -f "$WL_SECUREBOOT_SCRATCH/release/approval.key" ]; then
         release_refusal='the private test keys of this scratch are retired'
+    elif ! release_hierarchy_complete "$WL_SECUREBOOT_SCRATCH"; then
+        release_refusal='the release hierarchy of this scratch lacks a key or certificate'
     else
         return 0
     fi

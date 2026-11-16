@@ -194,14 +194,19 @@ user of the keys holds the scratch's `keys.lock` shared for as long as it uses t
 the build through `secureboot_keys`, `quote.sh` (after its kernel) and `run.sh`
 through `release_hold_keys` in `tools/release/common.sh`; a child inherits that hold
 with the descriptor and keeps it until it ends. The build makes the release
-hierarchy with the lock held exclusively and writes `<scratch>/keys-complete` last
-(`release_create_keys`); a step refuses a scratch without it, so none enters a
-hierarchy still being made. Key retirement gives up the step's own hold and takes
+hierarchy with the lock held exclusively (`release_create_keys`): it writes
+`<scratch>/keys-creating` first, `<scratch>/keys-complete` once every key and
+certificate of the hierarchy is there, and removes `keys-creating` last. A scratch
+with `keys-creating`, or lacking any key or certificate, is an interrupted
+creation: the next build removes its hierarchy and makes a new one, and a step
+refuses it, so none enters a hierarchy still being made or left half made. Key retirement gives up the step's own hold and takes
 the lock exclusively on a fresh open, so it waits for every other holder, inherited
 ones included, up to `WL_RELEASE_RETIRE_WAIT` seconds (60); it never removes a key
 without the lock. It writes `<scratch>/retire-pending` first, checks every removal,
-and succeeds only when no private key is left anywhere in the scratch (any file under
-64 KiB holding a PEM private key, under any name, outside the unpacked tools). Otherwise it fails with
+and succeeds only when a complete scan finds no private key anywhere in the scratch
+(any file under 64 KiB holding a PEM private key, under any name, outside the
+unpacked tools; paths are passed NUL-separated, so spaces in them are no obstacle,
+and a part of the scratch the scan cannot read counts as a key left). Otherwise it fails with
 `private test keys NOT retired`, `retire-pending` stays, and the next release step
 to start retires the keys before anything else and refuses to start until it can;
 a step also refuses while `retire-pending` is there. A step that refuses for
@@ -239,8 +244,12 @@ retirement waits for it or fails without removing a key, and that the next step
 retires the keys once the user has ended; that retirement waits for a child that
 inherited the step's hold; that a removal that fails (an unwritable key directory)
 keeps `retire-pending`, fails the step and makes the next one refuse, and that a
-stray private key under another name is removed; and that a step starting while a
-stand-in build makes the hierarchy waits for `keys-complete` or refuses.
+stray private key under another name is removed; that a step starting while a
+stand-in build makes the hierarchy waits for `keys-complete` or refuses; that an
+unreadable directory in the scratch keeps `retire-pending` until it can be read;
+that keys in a scratch whose path has spaces, and a key named with spaces, are
+retired; and that a creation cut off after `approval.key` and before
+`approval.crt` is refused and replaced by a new hierarchy.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

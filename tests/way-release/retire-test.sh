@@ -15,15 +15,25 @@ fail() {
     # A stand-in user of the keys still running is told to end.
     if [ -n "$holder" ]; then : > "$base/stop"; wait "$holder" 2>/dev/null || :; fi
     # Whatever went wrong, this test leaves no key behind either.
+    chmod -R u+rwX "$base" 2>/dev/null || :
     find "$base" ${work:+"$work"} -type f \( -name '*.key' -o -name '*.pem' \) -delete 2>/dev/null || :
+    grep -rlZ 'PRIVATE KEY-----' "$base" 2>/dev/null | xargs -0r rm -f -- || :
     exit 1
 }
 private_keys() { grep -rl 'PRIVATE KEY-----' "$1/release" "$1/keys" 2>/dev/null || :; }
 
 # The shared lifetime code, with stand-ins for keys: every way a step can end.
+# A complete release hierarchy (every key and certificate of release_hierarchy_names) and the
+# keys of prepare.sh: 9 private keys.
+hierarchy='root approval boot kernel kernel-next module model'
+planted=9
 plant() {
     mkdir -p "$scratch/release" "$scratch/keys"
-    for name in release/approval.key release/kernel.key keys/project.key keys/module.pem; do
+    for name in $hierarchy; do
+        printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/release/$name.key"
+        printf -- '-----BEGIN CERTIFICATE-----\nstand-in\n' > "$scratch/release/$name.crt"
+    done
+    for name in keys/project.key keys/module.pem; do
         printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/$name"
     done
     : > "$scratch/keys-complete"
@@ -89,7 +99,7 @@ release_holder() {
     holder=
     [ "$status" -eq 0 ] || fail 'the stand-in user failed'
 }
-keys_intact() { [ "$(private_keys "$scratch" | wc -l)" -eq 4 ]; }
+keys_intact() { [ "$(private_keys "$scratch" | wc -l)" -eq "$planted" ]; }
 
 # Retirement that cannot get the lock in time removes nothing, fails, and leaves the keys due.
 plant
@@ -181,11 +191,14 @@ grep -q '^release_create_keys \$tool$' tools/release/build-test-image.sh ||
     fail 'build-test-image.sh does not make its keys through release_create_keys'
 cat > "$base/slow-tool.sh" <<'TOOL'
 # Stand-in for tools/release/release.py: init writes one key, pauses, then the others.
-key() { printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$1"; }
+key() {
+    printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$1.key"
+    printf -- '-----BEGIN CERTIFICATE-----\nstand-in\n' > "$1.crt"
+}
 case $1 in
-init) mkdir -p "$2"; key "$2/approval.key"; : > "$CREATING"; sleep 2
-      for name in root boot kernel module model; do key "$2/$name.key"; done ;;
-issue) key "$2/$3.key" ;;
+init) mkdir -p "$2"; key "$2/approval"; : > "$CREATING"; sleep 2
+      for name in root boot kernel module model; do key "$2/$name"; done ;;
+issue) key "$2/$3" ;;
 esac
 TOOL
 rm -f "$base/creating"
@@ -223,9 +236,102 @@ else
 fi
 [ -e "$scratch/keys-complete" ] || fail 'key creation wrote no keys-complete'
 
-rm -f "$scratch/release/"* "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending" \
-    "$scratch/keys-complete"
-rmdir "$scratch/release" "$scratch/keys" "$scratch"
+# A part of the scratch the scan cannot read may hide a key: that is no retirement.
+plant
+mkdir -p "$scratch/hidden"
+printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/hidden/stray.txt"
+chmod 000 "$scratch/hidden"
+status=$(ending ok 0)
+chmod 700 "$scratch/hidden"
+[ "$status" -eq 1 ] || fail "retirement with an unreadable directory in the scratch exited $status, not 1"
+[ -e "$scratch/retire-pending" ] || fail 'a scan that could not read the scratch cleared retire-pending'
+[ -e "$scratch/hidden/stray.txt" ] || fail 'the hidden stand-in key is gone'
+status=$(ending ok 1)
+[ "$status" -eq 0 ] || fail "the next step once the scratch could be read exited $status"
+[ ! -e "$scratch/hidden/stray.txt" ] || fail 'the next step did not retire the key it can now read'
+[ ! -e "$scratch/retire-pending" ] || fail 'retired keys are still recorded as due'
+rmdir "$scratch/hidden"
+
+# Paths with spaces: a scratch whose path has one, and a stray key named with spaces.
+spaced="$base/with space/s"
+saved=$scratch
+scratch=$spaced
+plant
+mkdir -p "$scratch/a sub dir"
+printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/a sub dir/stray key file.txt"
+status=$(ending ok 0)
+[ "$status" -eq 0 ] || fail "retirement in a scratch with spaces in its path exited $status"
+[ -z "$(private_keys "$scratch")" ] || fail 'keys outlived retirement in a scratch with spaces in its path'
+[ ! -e "$scratch/a sub dir/stray key file.txt" ] || fail 'a stray key named with spaces outlived retirement'
+[ ! -e "$scratch/retire-pending" ] || fail 'retirement of keys with spaces in their paths kept retire-pending'
+rm -rf "$base/with space"
+scratch=$saved
+
+# Key creation interrupted after approval.key and before approval.crt: no step enters it, and the
+# next creation makes a new hierarchy instead of finishing the old one.
+cat > "$base/cut-tool.sh" <<'TOOL'
+# Stand-in for tools/release/release.py init, cut off part way: the root, then approval.key only.
+case $1 in
+init) mkdir -p "$2"
+      printf -- '-----BEGIN PRIVATE KEY-----\ninterrupted\n' > "$2/root.key"
+      printf -- '-----BEGIN CERTIFICATE-----\ninterrupted\n' > "$2/root.crt"
+      printf -- '-----BEGIN PRIVATE KEY-----\ninterrupted\n' > "$2/approval.key"
+      exit 1 ;;
+*) exit 1 ;;
+esac
+TOOL
+cat > "$base/whole-tool.sh" <<'TOOL'
+# Stand-in for tools/release/release.py: every key and certificate.
+key() {
+    printf -- '-----BEGIN PRIVATE KEY-----\nnew\n' > "$1.key"
+    printf -- '-----BEGIN CERTIFICATE-----\nnew\n' > "$1.crt"
+}
+case $1 in
+init) mkdir -p "$2"; for name in root approval boot kernel module model; do key "$2/$name"; done ;;
+issue) key "$2/$3" ;;
+esac
+TOOL
+create() {
+    WL_SECUREBOOT_SCRATCH=$scratch sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        exec 3>>"$WL_SECUREBOOT_SCRATCH/keys.lock"
+        flock -s 3
+        release_create_keys sh "$2"' creator "$WL" "$1" > "$base/create.log" 2>&1
+}
+entry() {
+    WL_SECUREBOOT_SCRATCH=$scratch WL_RELEASE_KEEP_TEST_KEYS=1 sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        release_key_lifetime
+        release_hold_keys' entry "$WL" > /dev/null 2>&1
+}
+mkdir -p "$scratch"
+rm -rf "$scratch/release" "$scratch/keys-complete" "$scratch/keys-creating"
+if create "$base/cut-tool.sh"; then fail 'the cut-off key creation succeeded'; fi
+[ ! -e "$scratch/keys-complete" ] || fail 'an interrupted creation wrote keys-complete'
+if entry; then fail 'a release step entered an interrupted key creation'; fi
+create "$base/whole-tool.sh" || { cat "$base/create.log" >&2; fail 'key creation after an interrupted one failed'; }
+[ -e "$scratch/keys-complete" ] && [ ! -e "$scratch/keys-creating" ] ||
+    fail 'key creation after an interrupted one did not end complete'
+for name in $hierarchy; do
+    [ -s "$scratch/release/$name.key" ] && [ -s "$scratch/release/$name.crt" ] ||
+        fail "the hierarchy made after an interrupted creation lacks $name.key or $name.crt"
+done
+! grep -q interrupted "$scratch/release/"* || fail 'the interrupted hierarchy was finished, not replaced'
+entry || fail 'a release step refused the complete hierarchy'
+# A scratch marked complete that lacks a certificate is refused too.
+rm -f "$scratch/release/approval.crt"
+if entry; then fail 'a release step entered a hierarchy that lacks approval.crt'; fi
+
+rm -rf "$scratch/release"
+rm -f "$scratch/keys/"* "$scratch/keys.lock" "$scratch/retire-pending" "$scratch/keys-complete" \
+    "$scratch/keys-creating"
+rmdir "$scratch/keys" "$scratch"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.
 if WL_SECUREBOOT_SCRATCH=$scratch WL_SECUREBOOT_OUT=$base/image WL_KERNEL_OUT=$base/kernel \
@@ -267,4 +373,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals and stray keys are no retirement; no step enters keys being made; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; a failed build; steps without keys; an interrupted host test)'

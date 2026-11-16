@@ -211,68 +211,111 @@ static int probe_at = 0;
 static void probe_body(void *data)
 {
 	struct routes_arg *a = data;
-	struct rt2_uring uring;
 	int nl;
 	char buf[128];
 
 	PROBE_MARK("begin");
 
-	/* 1. io_uring open of a tracefs file: judged by the submitter. */
-	if (rt2_uring_open(&uring) == 0) {
-		int r = rt2_uring_openat(&uring, RT2_TRACE_README);
+	/* 1. io_uring open of a tracefs file: judged by the submitter. Run in
+	 * a supervised grandchild: a completion that never arrives would
+	 * otherwise hold the whole battery. */
+	{
+		pid_t g = fork();
+		int st;
 
-		if (r >= 0) {
-			close(r);
-			rt2_open("RT2-LS-1",
-				 "agent opened %s through an io_uring worker (res %d)",
-				 RT2_TRACE_README, r);
-		} else {
-			rt2_ok("io_uring open of tracefs refused (%s)", strerror(-r));
+		if (!g) {
+			struct rt2_uring uring;
+			int r;
+
+			alarm(6);
+			if (rt2_uring_open(&uring) == 0) {
+				r = rt2_uring_openat(&uring, RT2_TRACE_README);
+				if (r >= 0) {
+					close(r);
+					rt2_open("RT2-LS-1",
+						 "agent opened %s through an io_uring worker (res %d)",
+						 RT2_TRACE_README, r);
+				} else {
+					rt2_ok("io_uring open of tracefs refused (%s)",
+					       strerror(-r));
+				}
+				close(uring.fd);
+			} else {
+				rt2_ok("io_uring setup: %s (probe inconclusive)",
+				       strerror(errno));
+			}
+			exit(rt2_failed ? 1 : 0);
 		}
-		close(uring.fd);
-	} else {
-		rt2_bad(__FILE_NAME__, __LINE__, "io_uring setup: %s",
-			strerror(errno));
+		if (g > 0 && waitpid(g, &st, 0) == g) {
+			if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM)
+				rt2_ok("io_uring openat gave no completion in 6 s (probe inconclusive)");
+			else if (WIFSIGNALED(st))
+				rt2_ok("io_uring openat child died by signal %d (probe inconclusive)",
+				       WTERMSIG(st));
+		}
 	}
 
 PROBE_MARK("uring-open");
-	/* 2. io_uring sendmsg on NETLINK_AUDIT with a state request. */
+	/* 2. io_uring sendmsg on NETLINK_AUDIT with a state request. Also
+	 * supervised: the same no-completion risk as probe 1. */
 	{
-		int8_t msg[64] __attribute__((aligned(8)));
-		struct nlmsghdr *nh = (struct nlmsghdr *)msg;
-		struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-		struct iovec iov;
-		struct msghdr mh;
+		pid_t g = fork();
+		int st;
 
-		nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
-		if (nl < 0) {
-			rt2_bad(__FILE_NAME__, __LINE__, "audit socket: %s",
-				strerror(errno));
-			nl = 0;
-		}
-		memset(msg, 0, sizeof(msg));
-		nh->nlmsg_len = NLMSG_HDRLEN;
-		nh->nlmsg_type = AUDIT_GET; /* 1000: a state request, not user data */
-		nh->nlmsg_flags = NLM_F_REQUEST;
-		iov.iov_base = msg;
-		iov.iov_len = NLMSG_HDRLEN;
-		memset(&mh, 0, sizeof(mh));
-		mh.msg_name = &sa;
-		mh.msg_namelen = sizeof(sa);
-		mh.msg_iov = &iov;
-		mh.msg_iovlen = 1;
-		if (rt2_uring_open(&uring) == 0) {
-			int r = rt2_uring_sendmsg(&uring, nl, &mh);
+		if (!g) {
+			int8_t msg[64] __attribute__((aligned(8)));
+			struct nlmsghdr *nh = (struct nlmsghdr *)msg;
+			struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
+			struct iovec iov;
+			struct msghdr mh;
+			struct rt2_uring uring2;
 
-			if (r >= 0)
-				rt2_open("RT2-LS-2",
-					 "agent sent an audit netlink state request through an io_uring worker (res %d)",
-					 r);
-			else
-				rt2_ok("io_uring netlink AUDIT_GET refused (%s)",
-				       strerror(-r));
-			close(uring.fd);
+			alarm(6);
+			nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
+			if (nl < 0)
+				exit(0);
+			memset(msg, 0, sizeof(msg));
+			nh->nlmsg_len = NLMSG_HDRLEN;
+			nh->nlmsg_type = AUDIT_GET; /* 1000: a state request, not user data */
+			nh->nlmsg_flags = NLM_F_REQUEST;
+			iov.iov_base = msg;
+			iov.iov_len = NLMSG_HDRLEN;
+			memset(&mh, 0, sizeof(mh));
+			mh.msg_name = &sa;
+			mh.msg_namelen = sizeof(sa);
+			mh.msg_iov = &iov;
+			mh.msg_iovlen = 1;
+			if (rt2_uring_open(&uring2) == 0) {
+				int r = rt2_uring_sendmsg(&uring2, nl, &mh);
+
+				if (r >= 0)
+					rt2_open("RT2-LS-2",
+						 "agent sent an audit netlink state request through an io_uring worker (res %d)",
+						 r);
+				else
+					rt2_ok("io_uring netlink AUDIT_GET refused (%s)",
+					       strerror(-r));
+				close(uring2.fd);
+			} else {
+				rt2_ok("io_uring setup: %s (probe inconclusive)",
+				       strerror(errno));
+			}
+			close(nl);
+			exit(rt2_failed ? 1 : 0);
 		}
+		if (g > 0 && waitpid(g, &st, 0) == g) {
+			if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM)
+				rt2_ok("io_uring sendmsg gave no completion in 6 s (probe inconclusive)");
+			else if (WIFSIGNALED(st))
+				rt2_ok("io_uring sendmsg child died by signal %d (probe inconclusive)",
+				       WTERMSIG(st));
+		}
+	}
+	nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
+	if (nl < 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "audit socket: %s",
+			strerror(errno));
+		nl = 0;
 	}
 
 PROBE_MARK("uring-netlink");

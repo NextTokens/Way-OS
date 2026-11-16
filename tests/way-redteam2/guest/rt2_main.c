@@ -88,6 +88,10 @@ int main(int argc, char **argv)
 	const char *which = argc > 1 ? argv[1] : "all";
 	int rc = 0;
 
+	/* Children inherit this: their lines reach the console when they
+	 * happen, not in end-of-run bursts. */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
 	if (!strcmp(which, "pool") || !strcmp(which, "all"))
 		rc |= rt2_pool_group();
 	if (!strcmp(which, "oracle") || !strcmp(which, "all"))

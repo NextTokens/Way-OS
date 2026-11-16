@@ -358,6 +358,9 @@ struct wedge_shared {
 	uint32_t victim_ticket[2];
 	volatile int attacker_issued[2];
 	volatile int victim_issued[2];
+	/* The round-2 handshake: clocks in a loaded guest drift, flags do not. */
+	volatile int victim_round2_ready; /* victim withdrew #1 and issued #2 */
+	volatile int attacker_shown2;     /* the attacker holds the slot again */
 };
 
 static int wedge_show(int fd, uint32_t ticket)
@@ -399,7 +402,7 @@ static int wedge_attacker_requester(void *arg)
 		       issue.ticket);
 	}
 	/* Keep the issuing file open past the second ticket's life. */
-	rt2_sleep_ms(9000);
+	rt2_sleep_ms(12000);
 	close(fd);
 	return 0;
 }
@@ -409,16 +412,26 @@ static int wedge_attacker_presenter(void *arg)
 	struct wedge_shared *s = arg;
 	int fd = open(RT2_CONSENT_DEV, O_RDWR);
 	uint64_t t0 = rt2_ms();
-	const unsigned start_ms[2] = { 1000, 8300 };
+	const unsigned start_ms[2] = { 1000, 0 };
 
 	if (fd < 0)
 		rt2_die(__FILE_NAME__, __LINE__, "presenter open consent");
 	for (int round = 0; round < 2; round++) {
-		uint64_t give_up = t0 + (round ? 11000 : 4000);
+		uint64_t give_up = t0 + (round ? 30000 : 8000);
 		int shown = 0;
 
-		while (rt2_ms() - t0 < start_ms[round])
-			rt2_sleep_ms(20);
+		if (!round) {
+			while (rt2_ms() - t0 < start_ms[round])
+				rt2_sleep_ms(20);
+		} else {
+			/* Wait for the victim's free window to be over, then
+			 * take the slot back before it does. */
+			while (!s->victim_round2_ready && rt2_ms() < give_up)
+				rt2_sleep_ms(20);
+			while (!s->attacker_issued[1] && rt2_ms() < give_up)
+				rt2_sleep_ms(20);
+			rt2_sleep_ms(300);
+		}
 		while (rt2_ms() < give_up) {
 			if (!s->attacker_issued[round]) {
 				rt2_sleep_ms(20);
@@ -442,11 +455,13 @@ static int wedge_attacker_presenter(void *arg)
 			}
 			rt2_sleep_ms(50);
 		}
-		if (shown)
+		if (shown) {
 			printf("WAY-RT2 ok attacker showed ticket%d=%u at %llu ms (the global slot is held)\n",
 			       round + 1, s->attacker_ticket[round],
 			       (unsigned long long)(rt2_ms() - t0));
-		else {
+			if (round)
+				s->attacker_shown2 = 1;
+		} else {
 			struct way_consent_list list;
 
 			memset(&list, 0, sizeof(list));
@@ -529,8 +544,19 @@ static int wedge_victim(void *arg)
 	}
 	s->victim_ticket[1] = issue.ticket;
 	s->victim_issued[1] = 1;
-	/* t~9: the attacker holds the slot again. */
-	rt2_sleep_ms(1200);
+	s->victim_round2_ready = 1;
+	/* The attacker takes the slot back; the handshake says when. */
+	{
+		uint64_t give_up = rt2_ms() + 20000;
+
+		while (!s->attacker_shown2 && rt2_ms() < give_up)
+			rt2_sleep_ms(20);
+	}
+	if (!s->attacker_shown2) {
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the attacker never wedged the slot a second time");
+		return 1;
+	}
 	errno = 0;
 	if (wedge_show(fd, s->victim_ticket[1]) == 0) {
 		rt2_bad(__FILE_NAME__, __LINE__,
@@ -543,7 +569,7 @@ static int wedge_victim(void *arg)
 		rt2_bad(__FILE_NAME__, __LINE__, "victim show 2: %s",
 			strerror(errno));
 	}
-	rt2_sleep_ms(8000);
+	rt2_sleep_ms(6000);
 	close(fd);
 	return 0;
 }
@@ -606,7 +632,7 @@ int rt2_wedge_group(void)
 		uint64_t t0 = rt2_ms();
 		uint32_t last = 0;
 
-		while (rt2_ms() - t0 < 8500) {
+		while (rt2_ms() - t0 < 25000) {
 			struct way_consent_list list;
 
 			memset(&list, 0, sizeof(list));
@@ -622,7 +648,7 @@ int rt2_wedge_group(void)
 					for (uint32_t i = 0; i < list.count && i < 8; i++)
 						printf("%u=%u ", list.entries[i].ticket,
 						       list.entries[i].state);
-					putchar('\\n');
+					putchar('\n');
 					last = now;
 				}
 			}

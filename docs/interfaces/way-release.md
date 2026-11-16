@@ -209,7 +209,10 @@ foreign-signed EFI program, an unsigned and a foreign-signed module and a
 user-owned kernel inode were planted, expecting each to be named. The build and the
 host check therefore share one audit implementation; they are not independent
 implementations. `paths.sh` runs the build-machine path scan of
-`tests/way-reprobuild` on the release image.
+`tests/way-reprobuild` on the release image. `sh tests/way-release/retire-test.sh`
+(host only, no kernel build, no guest) shows that the keys are gone after a step
+that fails or receives TERM, INT or HUP even when it was asked to keep them, after
+a build that fails once its keys exist, and after an interrupted `host.py`.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was

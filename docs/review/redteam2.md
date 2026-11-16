@@ -112,7 +112,12 @@ debugfs for an agent: the hook judges the mounter, not the opener
   the merged directory is read); plain root still reads the overlay file
   and lists all three (512, 496 and 48 bytes). The capability-free half
   (`RT2-LS-12`) fails the run instead of printing OPEN when the agent gets
-  through.
+  through. On the instance variant (`WL_RT2_VARIANT=instance
+  WL_RT2_GROUPS=routes`, which needed `run.sh` to accept a run of one
+  group) the unprivileged user still mounts the overlay, and its agent is
+  answered `EACCES` by the file modes before the Way hook is asked, as on
+  `main`: that half stays carried by DAC, and the hook's part in it is the
+  root-made overlay case above.
 
 ### RT2-2 (S2 on the default kernel interface; the image's device mode and
 plane carry it; fixed in way-rt2fix-b) - one principal can hold the single

@@ -164,12 +164,12 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 |---|---|
 | Loading a kernel module (`init_module`, `finit_module`) | `kernel_load_data`, `kernel_read_file` |
 | Making the kernel ask for a module (for example a socket of a family with no code loaded) | `kernel_module_request` |
-| Unloading a kernel module (`delete_module`), loaded or not, in use or not; `CAP_SYS_MODULE` cannot bypass this | `kernel_module_unload`, a hook this fork adds: upstream has hooks for loading and none for unloading. Called in `delete_module` after the capability check and before the module is looked up |
+| Unloading a kernel module (`delete_module`), loaded or not, in use or not; `CAP_SYS_MODULE` cannot bypass this | `kernel_module_unload`, a hook this fork adds: upstream has hooks for loading and none for unloading. Called in `delete_module` after the capability check and before the module is looked up or its name is put into the kernel's own audit context, so a refused unload leaves the Way record and no Linux audit record of the module |
 | The `bpf(2)` system call, every command | `bpf` |
 | Tracing a task whose principal id differs: `ptrace` attach and everything else decided by `ptrace_may_access()` (`process_vm_readv`, `/proc/<pid>/mem`, `pidfd_getfd`, ...) | `ptrace_access_check`, `ptrace_traceme` |
 | Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
 | Signalling a task whose principal id differs, signal 0 included; also through a file's I/O signal owner (`F_SETOWN`), where the signal is silently not delivered | `task_kill`, `file_set_fowner`, `file_send_sigiotask` |
-| Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, `kexec_load`, unsafe module parameters, ACPI table overrides. For an agent the kernel always answers as if locked down | `locked_down` |
+| Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, `kexec_load`, `kexec_file_load` of an image whose signature does not verify, unsafe module parameters, ACPI table overrides. For an agent the kernel always answers as if locked down | `locked_down` |
 | Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`) | `file_open` |
 | A fanotify mark on a mount, a filesystem or a mount namespace, and permission events (`FAN_OPEN_PERM`, `FAN_ACCESS_PERM`, `FAN_OPEN_EXEC_PERM`, `FAN_PRE_ACCESS`) on any object | `path_notify` |
 | Reading or controlling the kernel log: `syslog(2)`, opening `/dev/kmsg` for reading, `/proc/kmsg` (also a read through a descriptor that was already open). Writing to `/dev/kmsg` stays | `syslog` |
@@ -208,6 +208,15 @@ restricted (`dmesg_restrict` 0), world-readable files of a debugfs or bpf mount 
 reach, and Linux audit requests, which are refused at `sendmsg` before the kernel's own check
 would answer: there the Way refusal comes first. So no agent can run `dmesg`.
 
+`kexec_file_load` is asked about less than `kexec_load`. The kernel puts the lockdown question
+only where `CONFIG_KEXEC_SIG` is built and the image's signature failed to verify
+(`kimage_validate_signature()` in `kernel/kexec_file.c`); an image with a good signature is
+loaded without the question, and without `CONFIG_KEXEC_SIG` it is never put. So an agent that
+holds `CAP_SYS_BOOT` is refused an unsigned or badly signed image there and not a correctly
+signed one. This fork's configurations do not build the call (`CONFIG_KEXEC_FILE` is off). If
+it is built, refusing `READING_KEXEC_IMAGE` and `READING_KEXEC_INITRAMFS` in the
+`kernel_read_file` hook closes it whole.
+
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
 while a message is built that other listeners get too; and hibernation, asked whenever the
@@ -236,7 +245,8 @@ mechanism named, on purpose:
 | A descriptor or mapping the caller held before minting (an open trace file, a fanotify group with its marks, a mapping of `/dev/mem`) | Whoever mints: close before `WAY_OP_MINT_AGENT` | Minting takes nothing away. Checks made at use still hold through an old descriptor: registering a kprobe, reading `/proc/kmsg` |
 
 Not covered, by decision or not yet: changing another task's scheduling, priority or limits
-(needs no capability within one uid), `reboot(2)` and the other power commands, mounting
+(needs no capability within one uid), `reboot(2)` and the other power commands,
+`kexec_file_load` of a correctly signed image (above; not built here), mounting
 (`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same uid, and
 whatever the caller held before minting.
 

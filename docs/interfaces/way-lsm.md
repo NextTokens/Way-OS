@@ -171,7 +171,7 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
 | Signalling a task whose principal id differs, signal 0 included; also through a file's I/O signal owner (`F_SETOWN`), where the signal is silently not delivered | `task_kill`, `file_set_fowner`, `file_send_sigiotask` |
 | Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, unsafe module parameters, ACPI table overrides (kexec has a lockdown reason too; an agent is refused it earlier, by the row above). For an agent the kernel always answers as if locked down | `locked_down` |
-| Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`) | `file_open` |
+| Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted and however the file is reached: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`), and through an overlay whose layer is one of them, whoever mounted the overlay | `file_open` |
 | A fanotify mark on a mount, a filesystem or a mount namespace, and permission events (`FAN_OPEN_PERM`, `FAN_ACCESS_PERM`, `FAN_OPEN_EXEC_PERM`, `FAN_PRE_ACCESS`) on any object | `path_notify` |
 | Reading or controlling the kernel log: `syslog(2)`, opening `/dev/kmsg` for reading, `/proc/kmsg` (also a read through a descriptor that was already open). Writing to `/dev/kmsg` stays | `syslog` |
 | Linux audit: any netlink request that is not a user message (status, rules, features, becoming the daemon), and joining the group that is sent the log. `CAP_AUDIT_CONTROL` and `CAP_AUDIT_READ` cannot bypass this; sending user messages stays, as login programs need | `netlink_send`, `socket_bind`, `socket_setsockopt` |
@@ -199,7 +199,7 @@ kinds. The payload is `struct way_audit_refusal`.
 | Module unload | `delete_module` | `REFUSE_MODULE_UNLOAD` 0x0027 | the module named by the caller | 0 |
 | Lockdown reason | `open` of `/dev/mem`, `/dev/port`, `/proc/kcore`, a tracefs or debugfs file; `write` that registers a kprobe; `mkdir` of a trace instance (`EINVAL`, as upstream reports it under lockdown); `ioperm`, `iopl`; the sysfs or procfs write | `REFUSE_KERNEL` 0x0028 | the kernel's words for the reason, from `lockdown_reasons[]`: `/dev/mem,kmem,port`, `/proc/kcore access`, `use of kprobes`, `use of tracefs`, `debugfs access`, `raw io port access`, `raw MSR access`, `direct PCI access`, `unsafe module parameters`, ... | 0 |
 | Kernel for kexec | `kexec_load`, `kexec_file_load` | `REFUSE_KERNEL` | `kexec` | 0 |
-| tracefs, debugfs, bpf filesystem | `open`, `openat` | `REFUSE_KERNEL` | the filesystem type: `tracefs`, `debugfs`, `bpf` | 0 |
+| tracefs, debugfs, bpf filesystem | `open`, `openat`; through an overlay also `getdents64` of a merged directory, which opens the lower layer when it is read | `REFUSE_KERNEL` | the filesystem type: `tracefs`, `debugfs`, `bpf` | 0 |
 | Kernel log | `syslog`, `open` of `/dev/kmsg` or `/proc/kmsg`, `read` of `/proc/kmsg` | `REFUSE_KERNEL` | `kernel log` | the syslog action (2 read, 3 read all, 10 buffer size, ...) |
 | Linux audit | `sendmsg` on a `NETLINK_AUDIT` socket; `bind` with groups; `setsockopt(NETLINK_ADD_MEMBERSHIP)` | `REFUSE_KERNEL` | `audit` | the netlink message type (1000 `AUDIT_GET`, 1001 `AUDIT_SET`, 1013 `AUDIT_LIST_RULES`, ...); 0 for the group |
 | Mark | `fanotify_mark` | `REFUSE_WATCH` 0x0029 | the type of the filesystem watched | `WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace |
@@ -233,6 +233,25 @@ Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
 while a message is built that other listeners get too; and hibernation, asked whenever the
 sleep states are only listed. Nothing is refused outside task context.
+
+**However the file is reached.** `file_open` judges two credentials: the ones the new file
+carries (`f_cred`) and the opening task's real credentials. They differ when a filesystem opens
+a file of another one for itself. An overlay opens its real file under its mounter's
+credentials (`with_ovl_creds()` around `backing_file_open()` in `fs/overlayfs/file.c`, the
+directory's lower layers when the merged directory is read), and FUSE passthrough opens its
+backing file under the server's; the new file then carries those, so judging `f_cred` alone
+let an agent read and list tracefs and debugfs through an overlay that root, or any user in a
+user namespace of its own, had mounted (red-team finding RT2-1). Overriding credentials
+changes only a task's subjective ones, so the real credentials still say the agent asked. The
+agent's open of an overlay file, or its `getdents` of an overlay directory whose lower layer
+is one of the three, is refused `EPERM` with the same `REFUSE_KERNEL` record. A non-agent is
+not affected: it reads and lists the same overlays. An agent's own overlay was refused before
+too, as its credentials are the mounter's. What stays outside: a non-agent process that opens
+the file and hands the agent the descriptor, or serves it (a ring with `IORING_SETUP_SQPOLL`
+whose submission thread belongs to a non-agent, an NFS server exporting debugfs), acts with
+its own credentials; that is the same as any other non-agent doing it for the agent. And an
+overlay directory a non-agent is reading at the same moment shares its cached merged listing,
+which a concurrent `getdents` of the agent's may be served from without a new open.
 
 Two things follow from answering "locked down" for one task and not for the system. A tracefs
 file or directory is only created when the kernel is not locked down, so an agent that makes

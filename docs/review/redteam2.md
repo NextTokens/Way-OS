@@ -44,8 +44,8 @@ crashes/wedges the kernel or a privileged service from an unprivileged user
 or agent; **S2** only with unusual setup or root; **S3** weaker than stated,
 or documentation wrong.
 
-### RT2-1 (S2) - an overlay mount opens tracefs and debugfs for an agent:
-the hook judges the mounter, not the opener
+### RT2-1 (S2; fixed in way-rt2fix-a) - an overlay mount opens tracefs and
+debugfs for an agent: the hook judges the mounter, not the opener
 
 * **What.** The wave-10 matrix says an agent "opens nothing on tracefs,
   debugfs or a bpf filesystem, wherever they are mounted", capabilities or
@@ -94,6 +94,25 @@ the hook judges the mounter, not the opener
   caring how the overlay was mounted. An upstream-shaped alternative is a
   check at `security_file_open` time on `file->f_path` of the *user* file,
   but the local check is one condition.
+* **Fixed** (unit way-rt2fix-a, kernel branch `tmp/way-rt2fix-a`), by the
+  suggestion in the form that holds under the overlay: `with_ovl_creds()`
+  overrides the task's subjective credentials, so `current_cred()` is the
+  mounter's there too, and the check uses the task's **real** credentials,
+  which overriding never changes. `way_file_open()` refuses when either the
+  file's `f_cred` or `current_real_cred()` is an agent's, for the three
+  filesystems, so a backing file (overlay, FUSE passthrough) is judged by
+  the task that asked whoever mounted. Nothing changes for a non-agent.
+  `docs/interfaces/way-lsm.md` ("However the file is reached") has the
+  rule and what stays outside (a non-agent that opens or serves the file
+  for the agent; a merged overlay listing a non-agent holds open at the
+  same moment). The `routes` group is now the regression test: on the
+  fixed kernel the agent's open of the tracefs README through root's
+  overlay is `EPERM`, and its `getdents64` of the tracefs, debugfs and
+  (new) bpf-filesystem overlays is `EPERM` (the lower layer is opened when
+  the merged directory is read); plain root still reads the overlay file
+  and lists all three (512, 496 and 48 bytes). The capability-free half
+  (`RT2-LS-12`) fails the run instead of printing OPEN when the agent gets
+  through.
 
 ### RT2-2 (S2 on the default kernel interface; the image's device mode and
 plane carry it; fixed in way-rt2fix-b) - one principal can hold the single
@@ -161,7 +180,8 @@ global shown-card slot forever, denying every other user a card
   when built against a kernel tree from before the fix.
 
 ### RT2-3 (S3; the wave-10 follow-up list already knows the mechanism - this
-pass confirms it on `main` with a reproduction and measures it) - one
+pass confirms it on `main` with a reproduction and measures it; fixed in
+way-rt2fix-a) - one
 unprivileged uid can still push the audit ring at ~250 records/s through
 uncharged GAP statements
 
@@ -196,6 +216,25 @@ uncharged GAP statements
 * **Suggested fix.** As the follow-up says: state a GAP at most every N
   seconds per account, or charge GAP statements to the pool; then correct
   the `way-audit.md` prose.
+* **Fixed** (unit way-rt2fix-a, kernel branch `tmp/way-rt2fix-a`), by the
+  second suggestion, where the multiplication was: the worker's round.
+  In each round (about once a second) the first agent of a pool whose
+  count is owed is named free, every further one costs the pool a record,
+  and a count the pool has no record left for is added to a count of the
+  pool's own, stated as one `GAP` whose subject is the pool
+  (`{id 0, uid, AGENT}`). The `GAP` before an agent's next admitted record
+  stays uncharged (at most one per record). So one user's agents keep up
+  at most 22 records a second (10 records, a `GAP` before each, one named
+  free and one for the pool each round), and one user whatever it does
+  at most 43; nothing goes uncounted. `docs/interfaces/way-audit.md` ("The
+  pool pays for its agents' gaps", the bound table, the ring paragraph and
+  the threat-model line) states the real bound. The `pool` group is now
+  the regression test: on the fixed kernel the same 248 live agents of
+  one uid put 162 records on the chain in the 8.0 s window (20.2 a second:
+  80 `REFUSE_BPF`, 90 `GAP` of which 8 named the pool), against 1956 on
+  `main`; it fails above 22 a second (with one second of slack at the
+  window's edges), when no `GAP` names the pool, or when a dropped event
+  is still unstated after the flood (none was, of 2.49 million).
 
 ## What was attacked and held
 

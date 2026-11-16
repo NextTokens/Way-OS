@@ -148,7 +148,8 @@ that principal. The count is written as a `GAP` record with the principal as sub
 - by a worker about one second after the first uncounted event,
 
 whichever is first. A flood admits a burst of 100 events and then 10 per second. Each admitted
-event can also flush one `GAP`, and the worker flushes remaining counts about once per second.
+event can also flush one `GAP`, and the worker flushes remaining counts about once per second
+(for agents' counts, within what their pool pays for; below).
 The number of events that were not recorded is on the chain. The
 refusal itself is never affected: an agent over its limit is refused all the same.
 
@@ -180,9 +181,23 @@ never have id 0 and a task without a principal has no flags). The pool has the s
 account, 100 at once and 10 more each second, shared by every agent acting for that user,
 whoever minted it. An event the pool refuses is counted under the agent's own name, in an
 account made for the count and free again once a `GAP` has stated it, so the `GAP` still names
-the agent. The pool itself never owes a count and never appears as a subject. A user holds two
-accounts (its own and its agents' pool) however many agents it makes, plus one per agent only
-while that agent's count waits to be stated; minting cannot fill the table.
+the agent. A user holds two accounts (its own and its agents' pool) however many agents it
+makes, plus one per agent only while that agent's count waits to be stated; minting cannot fill
+the table.
+
+**The pool pays for its agents' gaps.** Before each admitted record of an agent, that agent's
+count is stated first, uncharged, as for any principal: at most one `GAP` per record. The
+worker's round, about once a second, is where a user with many live agents could multiply
+records: it used to state one `GAP` for every account that owed a count, uncharged, so one
+unprivileged uid with ~250 live agents kept ~245 records a second on the chain and pushed the
+4096-record ring out every ~17 s (red-team finding RT2-3). Now, in each round, the first agent
+of a pool whose count is owed is named free; every further one costs the pool a record, like
+the agents' own records; and a count the pool has no record left for is added to a count of
+the pool's own instead. The worker states that one in the same round (or the next, if it
+arrived after the pool's account was passed), as a `GAP` whose subject is the pool,
+`{id 0, acts_for, flags AGENT}`: the events of that user's agents, together, that no `GAP`
+named one by one. Nothing is left uncounted; only the naming is coarser under a flood. A reader
+that adds up a user's dropped events counts the `GAP` records of its agents and of its pool.
 
 What one user can put on the chain, then, is bounded whatever it does:
 
@@ -190,12 +205,18 @@ What one user can put on the chain, then, is bounded whatever it does:
 |---|---|---|
 | its unminted principal (`{0, uid, 0}`): its own records, its `MINT` records and refused mints | 100 | 10 |
 | the pool of its agents (`{0, uid, AGENT}`): every record of every agent acting for it | 100 | 10 |
-| `GAP` records (not charged): at most one before each admitted record of an account that owes a count, and one per owing account about once a second | | |
+| `GAP` records, uncharged: at most one before each admitted record of an account that owes a count; in each round of the worker (about once a second) one for its own account, one naming one of its agents and one naming the pool. Further agents named by the worker are charged to the pool, inside its 10 | | up to 23 (10 + 10 + 3) |
 
 Records other users' actions cause (a presenter's `CONSENT_SHOWN`, an executor's `REDEEMED`)
 are charged to those users. Only `MINT` names a subject (the new agent) other than the
-principal it is charged to (the minter). Pushing history out of the 4096-record ring therefore
-takes many uids, not many mints.
+principal it is charged to (the minter), and only a `GAP` names a pool. Once the bursts are
+spent, one user can keep up at most 43 records a second whatever it does (its own account: 10
+records and a `GAP` before each, plus one a round, 21; its agents: 10 records, a `GAP` before
+each, one named free and one for the pool each round, 22), measured at ~20 a second for 248
+live agents of one uid by the red-team battery (`tests/way-redteam2`, group `pool`). Pushing
+history out of the 4096-record ring therefore takes one user about a minute and a half of
+flooding after its two bursts of 100, many users less: many uids, not many mints. A collector that keeps the records (the image's) loses
+none of it either way.
 
 The price is fairness between the agents of one user: an agent that floods takes the pool
 from its siblings for up to ten seconds. Their refusals and their actions stand; only their
@@ -303,7 +324,7 @@ right. This is the **self-mint path**: an ordinary user without any Linux
 capability that holds the Way `MINT` and `AUDIT_WRITE` rights can mint an agent
 of its own and emit through it. What that can cost the chain is the pool of
 its agents above (100 records at once, 10 a second, whatever the number of
-mints), not a fresh burst per agent. Global reads require both `AUDIT_READ` and
+mints, and the `GAP` records the table above adds), not a fresh burst per agent. Global reads require both `AUDIT_READ` and
 `CAP_AUDIT_READ`. The image grants its dedicated collector both Linux audit
 capabilities for its startup boot-link record. Its long-running process drops
 the Way `AUDIT_WRITE` right and `CAP_AUDIT_WRITE` (from its effective,
@@ -368,9 +389,10 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
   next boot. So root can destroy the anchor's value for the rest of a boot, loudly. Confining
   agents away from the TPM device is the supervisor's job (Landlock), and the kernel could
   refuse user-space extensions of this one register; neither is done here.
-- **Root can make history leave the ring** by causing more than 4096 records, which takes
-  many uids because of the limit (agents of one uid share one pool, so minting more agents
-  does not help), and which is itself recorded up to the point where it
+- **Root can make history leave the ring** by causing more than 4096 records. Under the limit
+  one uid needs about a minute and a half for it (at most 43 records a second; agents
+  of one uid share one pool, and the pool pays for naming their gaps, so minting more agents
+  does not help), many uids less, and it is itself recorded up to the point where it
   leaves the ring. Without a collector that keeps the records, what has left the ring is gone:
   the hashes still cover it, but nobody can read it.
 - **Kernel can stop recording.** Code that patches out the calls records nothing from then on.

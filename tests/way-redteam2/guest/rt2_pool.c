@@ -6,10 +6,11 @@
  * One unprivileged uid mints hundreds of agents whose refused events keep a
  * pending count in the account table. Questions judged, from outside:
  *
- *  1. how many records per second one uid can put on the chain through the
- *     uncharged GAP statements (the follow-ups price this at ~256/s with
- *     hundreds of live agents; way-audit.md still says pushing the ring out
- *     takes many uids);
+ *  1. how many records per second one uid can put on the chain, GAP
+ *     statements included. RT2-AU-1 measured ~245/s here, one gap per agent
+ *     each second; since the fix the pool pays for the gaps that name its
+ *     agents and states the rest as one count of its own, so the uid stays
+ *     within the bound way-audit.md gives (22 a second for its agents);
  *  2. whether the account table stays full, and what a second, innocent user
  *     then pays (the shared account);
  *  3. that the chain itself still verifies while this happens.
@@ -40,6 +41,10 @@
 /* Leave headroom below the table (256 accounts): the minter's own account,
  * the pool and a few spare windows. */
 #define AGENTS 248
+/* What way-audit.md bounds one user's agents to each second, once their
+ * pool's burst is spent: 10 records, a gap before each of them, one gap
+ * naming an agent for free and one naming the pool. */
+#define AGENTS_PER_SEC 22
 /* How long the agents hammer after the herd was minted. */
 #define FLOOD_MS 20000
 
@@ -336,6 +341,7 @@ int rt2_pool_group(void)
 	int wayfd = rt2_way_fd();
 	struct way_audit_status mid, after;
 	struct issue_probe *probe;
+	uint64_t window_ms;
 	pid_t controller;
 
 	if (wayfd < 0) {
@@ -384,9 +390,11 @@ int rt2_pool_group(void)
 	rt2_sleep_ms(2500);
 	if (rt2_audit_status(wayfd, &mid))
 		rt2_die(__FILE_NAME__, __LINE__, "status mid");
+	window_ms = rt2_ms();
 	rt2_sleep_ms(8000);
 	if (rt2_audit_status(wayfd, &after))
 		rt2_die(__FILE_NAME__, __LINE__, "status after");
+	window_ms = rt2_ms() - window_ms;
 
 	/* The innocent user during the flood. */
 	probe->attempts = 30;
@@ -395,11 +403,14 @@ int rt2_pool_group(void)
 	if (rt2_run_as(VICTIM_UID, VICTIM_GID, victim_issue_main, probe))
 		rt2_bad(__FILE_NAME__, __LINE__, "flood victim run");
 
-	/* What the window put on the chain. */
+	/* What the window put on the chain, and how much of it the attacking
+	 * uid caused. */
 	{
 		struct way_audit_entry *entries;
 		int room = (int)(after.head_seq - mid.head_seq);
-		int n = 0, gaps = 0, refused = 0, mints = 0;
+		int n = 0, gaps = 0, refused = 0, mints = 0, mine = 0;
+		int pool_gaps = 0;
+		double secs = window_ms / 1000.0;
 
 		if (room > 0) {
 			entries = malloc(sizeof(*entries) * (size_t)room);
@@ -408,23 +419,45 @@ int rt2_pool_group(void)
 			n = rt2_audit_read(wayfd, mid.head_seq + 1,
 					   after.head_seq, entries, room);
 			for (int i = 0; i < n; i++) {
-				uint32_t kind = le32toh(entries[i].rec.kind);
+				const struct way_audit_record *r = &entries[i].rec;
+				uint32_t kind = le32toh(r->kind);
 
-				if (kind == WAY_AUDIT_GAP)
+				if (le32toh(r->subject.acts_for) == ATTACK_UID)
+					mine++;
+				if (kind == WAY_AUDIT_GAP) {
 					gaps++;
-				else if (kind == WAY_AUDIT_REFUSE_BPF)
+					if (!r->subject.id &&
+					    le32toh(r->subject.acts_for) == ATTACK_UID &&
+					    (le32toh(r->subject.flags) & WAY_PRINCIPAL_AGENT))
+						pool_gaps++;
+				} else if (kind == WAY_AUDIT_REFUSE_BPF) {
 					refused++;
-				else if (kind == WAY_AUDIT_MINT)
+				} else if (kind == WAY_AUDIT_MINT) {
 					mints++;
+				}
 			}
 			free(entries);
 		}
-		rt2_ok("window records=%d gap=%d bpf=%d mint=%d rate=%.1f/s", n,
-		       gaps, refused, mints, n / 8.0);
-		if (gaps > 80)
-			rt2_open("RT2-AU-1",
-				 "one unprivileged uid put %d GAP records on the chain in an 8 s window (%.1f/s) through uncharged gap statements of live agents; way-audit.md still prices pushing the 4096-record ring out as needing many uids",
-				 gaps, gaps / 8.0);
+		rt2_ok("window %.1fs records=%d attacker=%d gap=%d pool_gap=%d bpf=%d mint=%d rate=%.1f/s",
+		       secs, n, mine, gaps, pool_gaps, refused, mints,
+		       secs > 0 ? mine / secs : 0.0);
+		/* RT2-AU-1, now a regression: one second of slack for the
+		 * worker's rounds at the window's edges. */
+		if (mine > (int)((secs + 1) * AGENTS_PER_SEC))
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-AU-1: one unprivileged uid put %d records (%d GAP) on the chain in %.1f s, over the documented %d a second",
+				mine, gaps, secs, AGENTS_PER_SEC);
+		else
+			rt2_ok("RT2-AU-1 one uid's %d agents stayed within %d records a second (%.1f/s)",
+			       AGENTS, AGENTS_PER_SEC, secs > 0 ? mine / secs : 0.0);
+		/* The counts the pool could not pay to name are still stated,
+		 * in the pool's name. */
+		if (pool_gaps)
+			rt2_ok("RT2-AU-1 the pool stated what it could not name (%d gaps)",
+			       pool_gaps);
+		else
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-AU-1: no GAP named the attacking uid's pool in the window");
 	}
 
 	/* What did the flood cost the innocent user? */
@@ -440,6 +473,23 @@ int rt2_pool_group(void)
 	/* Quiet down, then the innocent user recovers. */
 	waitpid(controller, NULL, 0);
 	rt2_sleep_ms(11000);
+	/* Nothing was dropped without a trace: every count is stated once
+	 * the agents are gone (the worker's rounds are about a second). */
+	{
+		struct way_audit_status quiet;
+		int tries = 0;
+
+		while (!rt2_audit_status(wayfd, &quiet) &&
+		       quiet.dropped_unstated && tries++ < 50)
+			rt2_sleep_ms(100);
+		if (quiet.dropped_unstated)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"%llu dropped events never stated after the flood",
+				(unsigned long long)quiet.dropped_unstated);
+		else
+			rt2_ok("every dropped event stated (%llu since boot)",
+			       (unsigned long long)quiet.dropped);
+	}
 	probe->attempts = 6;
 	probe->eagain = 0;
 	probe->ok = 0;

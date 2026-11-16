@@ -236,6 +236,7 @@ struct routes_arg {
 	size_t handle_len;
 	int held_fd;                /* a tracefs fd opened by root before the mint */
 	char real_readme[65];       /* what root reads of it, for comparison */
+	int ovl_trace, ovl_debug, ovl_bpf; /* the root-made overlays were mounted */
 };
 
 static int probe_at = 0;
@@ -243,6 +244,57 @@ static int probe_at = 0;
 	printf("WAY-RT2 ok routes[%d] %s\n", ++probe_at, name); \
 	fflush(stdout); \
 } while (0)
+
+/* An agent lists an overlay whose lower layer is @what: nothing may come
+ * through, whether the open or the read of the directory is refused. */
+static void overlay_listing_refused(const char *dir, const char *what)
+{
+	char names[512];
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+	long got;
+
+	if (dfd < 0) {
+		if (errno == EPERM)
+			rt2_ok("RT2-LS-11 %s overlay directory open refused EPERM",
+			       what);
+		else
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-LS-11: %s overlay directory: %s, wanted EPERM",
+				what, strerror(errno));
+		return;
+	}
+	got = syscall(__NR_getdents64, dfd, names, sizeof(names));
+	close(dfd);
+	if (got < 0 && errno == EPERM)
+		rt2_ok("RT2-LS-11 %s overlay listing refused EPERM", what);
+	else if (got < 0)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"RT2-LS-11: %s overlay listing: %s, wanted EPERM", what,
+			strerror(errno));
+	else
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"RT2-LS-11: agent enumerated %ld bytes of the %s tree through an overlay mount",
+			got, what);
+}
+
+/* A non-agent lists the same overlay: it gets the names. */
+static void overlay_listing_allowed(const char *dir, const char *what)
+{
+	char names[512];
+	int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+	long got = -1;
+
+	if (dfd >= 0) {
+		got = syscall(__NR_getdents64, dfd, names, sizeof(names));
+		close(dfd);
+	}
+	if (got > 0)
+		rt2_ok("plain root lists the %s overlay (%ld bytes)", what, got);
+	else
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"plain root cannot list the %s overlay: %ld (%s)", what,
+			got, strerror(errno));
+}
 
 static void probe_body(void *data)
 {
@@ -561,13 +613,14 @@ PROBE_MARK("fanotify");
 	}
 
 PROBE_MARK("kexec");
-	/* 10. A mount of our own (CAP_SYS_ADMIN kept) with tracefs as the
-	 * lower layer: whatever path the overlay hands the open, the real
-	 * file is tracefs. The overlay opens the real file under the
-	 * mounter's credentials (with_ovl_creds), so the hook that refuses
-	 * an agent on tracefs judges the mounter instead - and the content
-	 * comes through. */
-	{
+	/* 10. RT2-LS-11, now a regression: an overlay mounted by root with
+	 * tracefs (and one with debugfs) as the lower layer. The overlay opens
+	 * the real file under the mounter's credentials (with_ovl_creds), so a
+	 * hook that judged only the new file's credentials saw root. The
+	 * agent's own real credentials are judged as well now: the open, and
+	 * the listing (the real directory is opened when it is read), are
+	 * refused EPERM and nothing of either tree comes through. */
+	if (a->ovl_trace) {
 		PROBE_MARK("overlay");
 		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
 
@@ -575,67 +628,24 @@ PROBE_MARK("kexec");
 			char buf[65];
 			ssize_t n = read(fd, buf, 64);
 
-			if (n < 0)
-				n = 0;
 			close(fd);
-			if (n > 0 && !memcmp(buf, a->real_readme,
-					     (size_t)n))
-				rt2_open("RT2-LS-11",
-					 "agent read %zd bytes of the real tracefs README through a root-made overlay (the backing open carries the mounter's non-agent f_cred, from with_ovl_creds)",
-					 n);
-			else
-				rt2_open("RT2-LS-11",
-					 "agent opened the tracefs README through an overlay mount (read %zd bytes)",
-					 n);
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-LS-11: agent opened the tracefs README through a root-made overlay (read %zd bytes)",
+				n);
 		} else if (errno == EPERM) {
-			rt2_ok("tracefs through overlay refused EPERM");
+			rt2_ok("RT2-LS-11 tracefs file through overlay refused EPERM");
 		} else {
-			rt2_ok("overlay open: %s (overlay absent or other)",
-			       strerror(errno));
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-LS-11: overlay open: %s, wanted EPERM",
+				strerror(errno));
 		}
-		/* The tracefs directory itself, listed through the overlay. */
-		{
-			int dfd = open("/tmp/rt2-ovl", O_RDONLY | O_DIRECTORY);
-
-			if (dfd >= 0) {
-				char names[512];
-				int got = syscall(__NR_getdents64, dfd, names,
-						  sizeof(names));
-
-				close(dfd);
-				if (got > 0)
-					rt2_open("RT2-LS-11",
-						 "agent enumerated %d bytes of the tracefs directory through an overlay mount",
-						 got);
-				else
-					rt2_ok("tracefs overlay listing: %d", got);
-			} else {
-				rt2_ok("tracefs overlay dir: %s",
-				       strerror(errno));
-			}
-		}
-		/* The same hole answers for debugfs: the overlay directory
-		 * of the whole debugfs tree enumerates for the agent. */
-		{
-			int dfd = open("/tmp/rt2-ovl-dbg", O_RDONLY | O_DIRECTORY);
-
-			if (dfd >= 0) {
-				char names[512];
-				int got = syscall(__NR_getdents64, dfd, names,
-						  sizeof(names));
-
-				close(dfd);
-				if (got > 0)
-					rt2_open("RT2-LS-11",
-						 "agent enumerated %d bytes of the debugfs tree through an overlay mount",
-						 got);
-				else
-					rt2_ok("debugfs overlay dir opened, listing %d", got);
-			} else {
-				rt2_ok("debugfs overlay dir: %s",
-				       strerror(errno));
-			}
-		}
+		overlay_listing_refused("/tmp/rt2-ovl", "tracefs");
+		if (a->ovl_debug)
+			overlay_listing_refused("/tmp/rt2-ovl-dbg", "debugfs");
+		if (a->ovl_bpf)
+			overlay_listing_refused("/tmp/rt2-ovl-bpf", "bpffs");
+	} else {
+		rt2_ok("overlay probes skipped: no overlay mounted (variant without overlayfs)");
 	}
 }
 
@@ -740,13 +750,15 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 			}
 			an = read(af, ab, 64);
 			close(af);
+			/* Regression since the fix: the agent's own real
+			 * credentials are judged, whoever mounted. */
 			if (an > 0 && !memcmp(ab, a->real_readme, (size_t)an))
-				rt2_open("RT2-LS-12",
-					 "a capability-free agent of an unprivileged user read %zd bytes of the real tracefs README through the user's own overlay mount (the backing open carries the mounter's non-agent credentials)",
-					 an);
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"RT2-LS-12: a capability-free agent of an unprivileged user read %zd bytes of the real tracefs README through the user's own overlay mount",
+					an);
 			else if (an >= 0)
-				rt2_open("RT2-LS-12",
-					 "a capability-free agent opened the tracefs README through the user's own overlay mount");
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"RT2-LS-12: a capability-free agent opened the tracefs README through the user's own overlay mount");
 			else
 				rt2_ok("agent overlay read: %s", strerror(errno));
 			_exit(0);
@@ -868,6 +880,8 @@ int rt2_routes_group(void)
 			rt2_ok("overlay mount not made: %s (probes tolerate it)",
 			       strerror(errno));
 		else
+			a.ovl_trace = 1;
+		if (a.ovl_trace)
 			rt2_ok("overlay over tracefs mounted for the probe");
 		mkdir("/tmp/rt2-ovl-dbg", 0755);
 		mkdir("/tmp/rt2-ovl-dbg-upper", 0755);
@@ -878,19 +892,46 @@ int rt2_routes_group(void)
 		if (mount("overlay", "/tmp/rt2-ovl-dbg", "overlay", 0, opt) < 0)
 			rt2_ok("debugfs overlay mount not made: %s (tolerated)",
 			       strerror(errno));
+		else
+			a.ovl_debug = 1;
+		/* A bpf filesystem of root's own, with one overlay over it. */
+		mkdir("/tmp/rt2-bpffs", 0755);
+		mkdir("/tmp/rt2-ovl-bpf", 0755);
+		mkdir("/tmp/rt2-ovl-bpf-upper", 0755);
+		mkdir("/tmp/rt2-ovl-bpf-work", 0755);
+		snprintf(opt, sizeof(opt),
+			 "lowerdir=/tmp/rt2-bpffs,upperdir=/tmp/rt2-ovl-bpf-upper,workdir=/tmp/rt2-ovl-bpf-work");
+		if (mount("bpf", "/tmp/rt2-bpffs", "bpf", 0, "") < 0)
+			rt2_ok("bpffs not mounted: %s (tolerated)", strerror(errno));
+		else if (mount("overlay", "/tmp/rt2-ovl-bpf", "overlay", 0, opt) < 0)
+			rt2_ok("bpffs overlay mount not made: %s (tolerated)",
+			       strerror(errno));
+		else
+			a.ovl_bpf = 1;
 	}
 
-	/* Plain root first: the fixtures must work for a non-agent. */
+	/* Plain root first: the fixtures must work for a non-agent, and the
+	 * refusal of RT2-LS-11 must not reach one. */
 	{
 		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
 
 		if (fd >= 0) {
 			close(fd);
 			rt2_ok("plain root reads the overlay file");
+		} else if (a.ovl_trace) {
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"plain root cannot open the tracefs overlay file: %s",
+				strerror(errno));
 		} else {
 			rt2_ok("plain root overlay open: %s (tolerated)",
 			       strerror(errno));
 		}
+		if (a.ovl_trace)
+			overlay_listing_allowed("/tmp/rt2-ovl", "tracefs");
+		if (a.ovl_debug)
+			overlay_listing_allowed("/tmp/rt2-ovl-dbg", "debugfs");
+		if (a.ovl_bpf)
+			overlay_listing_allowed("/tmp/rt2-ovl-bpf", "bpffs");
 		if (a.handle && a.mount_fd >= 0) {
 			fd = syscall(__NR_open_by_handle_at, a.mount_fd,
 				     a.handle, O_RDONLY);
@@ -917,5 +958,7 @@ int rt2_routes_group(void)
 		close(a.mount_fd);
 	umount2("/tmp/rt2-ovl", MNT_DETACH);
 	umount2("/tmp/rt2-ovl-dbg", MNT_DETACH);
+	umount2("/tmp/rt2-ovl-bpf", MNT_DETACH);
+	umount2("/tmp/rt2-bpffs", MNT_DETACH);
 	return 0;
 }

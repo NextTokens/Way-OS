@@ -404,9 +404,34 @@ static int raw_load_sealed(void)
 	return 1;
 }
 
+/* Stands in for a group named by RT_ENGINE_FAIL: the judge of the sweep is tested with it. */
+static int injected_failure(void *arg)
+{
+	rt_bad(__FILE_NAME__, __LINE__, "%s: failure injected by RT_ENGINE_FAIL",
+	       (const char *)arg);
+	return 1;
+}
+
+/* Runs one hostile group in a child; non-zero when the child failed in any way. */
+static int engine_group(const char *name, int (*fn)(void *), void *arg, int nobody)
+{
+	const char *inject = getenv("RT_ENGINE_FAIL");
+	int rc;
+
+	rt_test = name;
+	if (inject && !strcmp(inject, name))
+		rc = rt_child(injected_failure, (void *)name);
+	else
+		rc = nobody ? rt_as_nobody(fn, arg) : rt_child(fn, arg);
+	if (rc != 0)
+		rt_bad(__FILE_NAME__, __LINE__, "%s: child ended with status %d", name, rc);
+	return rc != 0;
+}
+
 void rt_run_engine(void)
 {
 	static struct eng_shared shared;
+	int failed = 0;
 	int sealed;
 
 	ed = rt_open_dev(RT_ENGINE_DEV);
@@ -443,19 +468,20 @@ void rt_run_engine(void)
 		}
 		return;
 	}
-	rt_test = "engine/hostile-files";
-	rt_child(hostile_files, NULL);
-	rt_test = "engine/run-edges";
-	rt_child(run_edges, NULL);
-	rt_test = "engine/churn";
+	/* A failure in a child happens in its own memory: only its exit status
+	 * reaches this process, so every status is checked, and the line the
+	 * outside judge requires is printed only when all of them were clean. */
+	failed |= engine_group("engine/hostile-files", hostile_files, NULL, 0);
+	failed |= engine_group("engine/run-edges", run_edges, NULL, 0);
 	memset(&shared, 0, sizeof(shared));
-	rt_child(concurrent_churn, &shared);
-	rt_test = "engine/interrupt";
-	rt_child(interrupted_run, NULL);
-	rt_test = "engine/dropped-use";
-	rt_child(dropped_use, NULL);
-	rt_test = "engine/nobody";
-	rt_as_nobody(nobody_engine, NULL);
+	failed |= engine_group("engine/churn", concurrent_churn, &shared, 0);
+	failed |= engine_group("engine/interrupt", interrupted_run, NULL, 0);
+	failed |= engine_group("engine/dropped-use", dropped_use, NULL, 0);
+	failed |= engine_group("engine/nobody", nobody_engine, NULL, 1);
 	rt_test = "engine";
+	if (failed) {
+		rt_bad(__FILE_NAME__, __LINE__, "engine attack group failed");
+		return;
+	}
 	rt_ok("engine attack group done");
 }

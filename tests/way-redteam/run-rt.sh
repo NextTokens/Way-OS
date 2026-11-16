@@ -56,8 +56,10 @@ done
 # Engine mode exists for the hostile-model sweep: test.sh refuses to run it
 # without the test-only switch, and the judge below requires the battery's
 # line for the unsealed engine group.
-rm -f "$PAYLOAD/rt-mode"
+rm -f "$PAYLOAD/rt-mode" "$PAYLOAD/rt-engine-fail"
 [ "$MODE" != engine ] || echo engine > "$PAYLOAD/rt-mode"
+# WL_RT_ENGINE_FAIL=<group> makes that engine group's child fail (tests/way-redteam/engine-fail.sh).
+[ -z "${WL_RT_ENGINE_FAIL:-}" ] || printf '%s\n' "$WL_RT_ENGINE_FAIL" > "$PAYLOAD/rt-engine-fail"
 
 TMPDIR="$SCRATCH" \
 WL_GUEST_PAYLOAD="$PAYLOAD" WL_GUEST_MODULES="$MODULES" \

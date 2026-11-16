@@ -65,6 +65,12 @@ fi
 sync
 
 status=0
+# A test of the engine sweep's own judge names one group to fail (run-rt.sh,
+# WL_RT_ENGINE_FAIL); the battery then stands a failing child in for it.
+if [ -s ./rt-engine-fail ]; then
+    RT_ENGINE_FAIL=$(cat ./rt-engine-fail)
+    export RT_ENGINE_FAIL
+fi
 if [ -x ./rt ]; then
     ./rt all
     [ $? = 0 ] || status=1

@@ -30,7 +30,10 @@ inference paths instead of the store's unsigned-model refusal.
 `run-rt.sh engine` exists for the hostile-model sweep, so it fails rather than
 pass without it: the guest stops when `way_engine.ko` does not take its
 test-only `allow_unverified=1`, and the outside judge requires the line
-`WAY-RT ok [engine] engine attack group done` and no `[engine/sealed]` line.
+`WAY-RT ok [engine] engine attack group done` and no `[engine/sealed]` line. The battery
+prints that line only when every hostile group's child exited cleanly; a child
+that fails reports its group and withholds the line. `sh tests/way-redteam/engine-fail.sh`
+makes one group fail on purpose (`WL_RT_ENGINE_FAIL`) and requires the sweep to fail.
 
 ## Judging
 

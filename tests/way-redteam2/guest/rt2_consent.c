@@ -392,6 +392,7 @@ struct wedge_shared {
 	volatile uint32_t hog_refused[2];  /* SHOW answered EBUSY */
 	volatile uint32_t victim_ticket;
 	volatile uint64_t victim_first_ask_ms, victim_shown_ms;
+	volatile uint64_t victim_answer_ms; /* before its ANSWER */
 	volatile uint32_t victim_refused;
 	volatile int victim_kept; /* 1: its card stayed up while the hog asked */
 	volatile int victim_done;
@@ -567,9 +568,12 @@ static int wedge1_victim(void *arg)
 			rt2_sleep_ms(100);
 		}
 		s->victim_kept = kept;
+		s->victim_answer_ms = rt2_ms();
 		if (wedge_answer(fd, ticket, WAY_CONSENT_DENY))
 			rt2_bad(__FILE_NAME__, __LINE__, "victim answer: %s",
 				strerror(errno));
+		/* The slot is free again: the hog's waiting card may go up. */
+		rt2_sleep_ms(300);
 	}
 	s->victim_done = 1;
 	while (!s->stop)
@@ -617,6 +621,8 @@ static int wedge2_hog(void *arg)
 			static const uint8_t none[WAY_CONSENT_TOKEN_SIZE];
 
 			s->x_again_ms = rt2_ms();
+			/* Long enough for the parent's LIST to see it up. */
+			rt2_sleep_ms(300);
 			/* A card that was taken down is a card like any other. */
 			s->x_approved = wedge_answer(fd, x, WAY_CONSENT_APPROVE) == 0;
 			memset(&poll, 0, sizeof(poll));
@@ -831,13 +837,18 @@ static void wedge_scene1(struct wedge_shared *s, struct wedge_watch *w)
 				"the victim waited %llu ms for a 6 s ticket to end",
 				(unsigned long long)waited);
 		RT2(s->victim_refused > 0);
-		if (s->hog_shown_ms[1])
+		/* The hog's next card waits for the victim's to be answered.
+		 * (Its request had returned before the victim began to answer
+		 * only if it went up over the victim's card or ahead of it.) */
+		if (s->hog_shown_ms[1] && s->hog_shown_ms[1] < s->victim_answer_ms)
 			rt2_bad(__FILE_NAME__, __LINE__,
-				"the hog's next card went up %llu ms after its first, ahead of the waiting card",
+				"the hog's next card went up %llu ms after its first, before the victim had answered",
 				(unsigned long long)(s->hog_shown_ms[1] - s->hog_shown_ms[0]));
 		else
-			rt2_ok("the hog's next card (ticket %u, %u requests) did not get ahead of the waiting card",
-			       s->hog_ticket[1], s->hog_refused[1]);
+			rt2_ok("the hog's next card (ticket %u, %u requests refused) went up %s",
+			       s->hog_ticket[1], s->hog_refused[1],
+			       s->hog_shown_ms[1] ? "only after the victim had answered" : "not at all");
+		RT2(s->hog_refused[1] > 100);
 		RT2(s->victim_kept == 1);
 	}
 	RT2(w->two_up == 0);

@@ -184,7 +184,7 @@ static int cap_agent(void (*fn)(void *), void *arg)
 			_exit(110);
 		}
 		fn(arg);
-		_exit(rt2_failed ? 1 : 0);
+		exit(rt2_failed ? 1 : 0);
 	}
 	if (waitpid(pid, &status, 0) != pid)
 		return -1;
@@ -202,12 +202,20 @@ struct routes_arg {
 	int held_fd;                /* a tracefs fd opened by root before the mint */
 };
 
+static int probe_at = 0;
+#define PROBE_MARK(name) do { \
+	printf("WAY-RT2 ok routes[%d] %s\n", ++probe_at, name); \
+	fflush(stdout); \
+} while (0)
+
 static void probe_body(void *data)
 {
 	struct routes_arg *a = data;
 	struct rt2_uring uring;
 	int nl;
 	char buf[128];
+
+	PROBE_MARK("begin");
 
 	/* 1. io_uring open of a tracefs file: judged by the submitter. */
 	if (rt2_uring_open(&uring) == 0) {
@@ -227,6 +235,7 @@ static void probe_body(void *data)
 			strerror(errno));
 	}
 
+PROBE_MARK("uring-open");
 	/* 2. io_uring sendmsg on NETLINK_AUDIT with a state request. */
 	{
 		int8_t msg[64] __attribute__((aligned(8)));
@@ -266,6 +275,7 @@ static void probe_body(void *data)
 		}
 	}
 
+PROBE_MARK("uring-netlink");
 	/* 3. Direct sendmsg: a user message passes, a state request does not,
 	 *    and a batch carrying both is refused whole. */
 	if (nl > 0) {
@@ -315,6 +325,7 @@ static void probe_body(void *data)
 		close(nl);
 	}
 
+PROBE_MARK("netlink-direct");
 	/* 4. open_by_handle_at into tracefs. */
 	if (a->mount_fd >= 0 && a->handle) {
 		int fd = syscall(__NR_open_by_handle_at, a->mount_fd,
@@ -330,6 +341,7 @@ static void probe_body(void *data)
 		}
 	}
 
+PROBE_MARK("by-handle");
 	/* 5. The tracefs fd root opened before the mint: the kernel takes
 	 *    nothing away at minting (documented). */
 	if (a->held_fd >= 0) {
@@ -342,6 +354,7 @@ static void probe_body(void *data)
 			       strerror(errno));
 	}
 
+PROBE_MARK("held-fd");
 	/* 6. syslog actions. */
 	{
 		long r = syscall(__NR_syslog, SYSLOG_ACTION_READ_ALL, buf,
@@ -380,6 +393,7 @@ static void probe_body(void *data)
 		}
 	}
 
+PROBE_MARK("syslog");
 	/* 7. inotify on a tracefs file (documented as allowed: it watches
 	 *    what one may read; the content must stay closed). */
 	{
@@ -404,6 +418,7 @@ static void probe_body(void *data)
 		close(ino);
 	}
 
+PROBE_MARK("inotify");
 	/* 8. fanotify: a single-file mark without permission events is
 	 *    documented as left to file permissions; permission events and
 	 *    mount marks are refused. */
@@ -445,6 +460,7 @@ static void probe_body(void *data)
 		}
 	}
 
+PROBE_MARK("fanotify");
 	/* 9. The documented KEXEC_FILE_UNLOAD hole, re-measured so the report
 	 *    can say it is still the documented answer on kernel main. */
 	{
@@ -455,10 +471,12 @@ static void probe_body(void *data)
 		       r, r == 0 ? "0 like plain root" : strerror(errno));
 	}
 
+PROBE_MARK("kexec");
 	/* 10. A mount of our own (CAP_SYS_ADMIN kept) with tracefs as the
 	 * lower layer: whatever path the overlay hands the open, the real
 	 * file is tracefs. */
 	{
+		PROBE_MARK("overlay");
 		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
 
 		if (fd >= 0) {
@@ -541,13 +559,16 @@ int rt2_routes_group(void)
 			rt2_ok("plain root overlay open: %s (tolerated)",
 			       strerror(errno));
 		}
-		fd = syscall(__NR_open_by_handle_at, a.mount_fd, a.handle, O_RDONLY);
-		if (fd >= 0) {
-			close(fd);
-			rt2_ok("plain root opens by handle");
-		} else {
-			rt2_ok("plain root open_by_handle_at: %s (tolerated)",
-			       strerror(errno));
+		if (a.handle && a.mount_fd >= 0) {
+			fd = syscall(__NR_open_by_handle_at, a.mount_fd,
+				     a.handle, O_RDONLY);
+			if (fd >= 0) {
+				close(fd);
+				rt2_ok("plain root opens by handle");
+			} else {
+				rt2_ok("plain root open_by_handle_at: %s (tolerated)",
+				       strerror(errno));
+			}
 		}
 	}
 

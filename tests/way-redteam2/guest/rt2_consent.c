@@ -431,14 +431,21 @@ static int wedge_attacker_presenter(void *arg)
 			}
 			if (errno == ESTALE) /* already expired: too late */
 				break;
-			if (errno != EBUSY)
-				printf("WAY-RT2 ok attacker show ticket%d errno %d (%s)\n",
-				       round + 1, errno, strerror(errno));
+			{
+				static int noshow;
+
+				if (noshow++ < 3)
+					printf("WAY-RT2 ok attacker show ticket%d at %llu ms errno %d (%s)\n",
+					       round + 1,
+					       (unsigned long long)(rt2_ms() - t0),
+					       errno, strerror(errno));
+			}
 			rt2_sleep_ms(50);
 		}
 		if (shown)
-			printf("WAY-RT2 ok attacker showed ticket%d=%u (the global slot is held)\n",
-			       round + 1, s->attacker_ticket[round]);
+			printf("WAY-RT2 ok attacker showed ticket%d=%u at %llu ms (the global slot is held)\n",
+			       round + 1, s->attacker_ticket[round],
+			       (unsigned long long)(rt2_ms() - t0));
 		else {
 			struct way_consent_list list;
 
@@ -501,7 +508,10 @@ static int wedge_victim(void *arg)
 		rt2_ok("victim show worked once the slot freed");
 		memset(&ref, 0, sizeof(ref));
 		ref.ticket = s->victim_ticket[0];
-		ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref);
+		errno = 0;
+		if (ioctl(fd, WAY_CONSENT_IOC_WITHDRAW, &ref) < 0)
+			rt2_ok("victim withdraw 1: %s (deadline will fix it)",
+			       strerror(errno));
 	} else {
 		rt2_bad(__FILE_NAME__, __LINE__, "victim show after expiry: %s",
 			strerror(errno));
@@ -577,7 +587,9 @@ int rt2_wedge_group(void)
 	}
 
 	/* The privileged presenter's view: it may show across users, and while
-	 * the attacker's card is up even that is refused. */
+	 * the attacker's card is up even that is refused.  While the second
+	 * wedge forms, root also samples LIST (it sees every uid's tickets)
+	 * so the report can say what held the slot and when. */
 	root_consent = open(RT2_CONSENT_DEV, O_RDWR);
 	while (!s->victim_issued[0])
 		rt2_sleep_ms(20);
@@ -590,6 +602,33 @@ int rt2_wedge_group(void)
 	else
 		rt2_bad(__FILE_NAME__, __LINE__, "root presenter show: %s",
 			strerror(errno));
+	{
+		uint64_t t0 = rt2_ms();
+		uint32_t last = 0;
+
+		while (rt2_ms() - t0 < 8500) {
+			struct way_consent_list list;
+
+			memset(&list, 0, sizeof(list));
+			if (root_consent >= 0 &&
+			    ioctl(root_consent, WAY_CONSENT_IOC_LIST, &list) == 0) {
+				uint32_t now = 0;
+
+				for (uint32_t i = 0; i < list.count && i < 8; i++)
+					now |= list.entries[i].state << (4 * i);
+				if (now != last) {
+					printf("WAY-RT2 ok root list at %llu ms: ",
+					       (unsigned long long)(rt2_ms() - t0));
+					for (uint32_t i = 0; i < list.count && i < 8; i++)
+						printf("%u=%u ", list.entries[i].ticket,
+						       list.entries[i].state);
+					putchar('\\n');
+					last = now;
+				}
+			}
+			rt2_sleep_ms(50);
+		}
+	}
 
 	waitpid(attacker_req, NULL, 0);
 	waitpid(attacker_show, NULL, 0);

@@ -14,7 +14,8 @@
 #                   CPU busy can reach the default, and the host then pauses
 #                   it for milliseconds at a time; a timing test asks for
 #                   headroom so that it does not measure those pauses.
-# Exit status: 0 when the guest printed WAY-DONE and no failure marker.
+# Exit status: 0 when the guest printed WAY-DONE, no failure marker, and its
+# whole kernel log without a splat (tools/judge-log.sh says what those are).
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,7 +39,7 @@ mkdir -p "$RUN"
 set -- qemu-system-x86_64 -name "waylinux-$NAME" -machine q35,accel=kvm -cpu host \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot \
     -kernel "$KERNEL" -initrd "$INITRD" \
-    -append "console=ttyS0 panic=-1 ${WL_VM_APPEND:-}" \
+    -append "console=ttyS0 panic=-1 way.dmesg ${WL_VM_APPEND:-}" \
     -display none -monitor none -serial stdio \
     -device virtio-rng-pci
 
@@ -64,11 +65,31 @@ status=0
 "$@" < /dev/null 2>&1 | tee "$LOG" || status=$?
 [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null || true
 
-# A failure marker is a line that starts WAY-<SUITE> FAILED, whatever follows (a colon, a quote,
-# more text: every form the suites print, as this judge has always taken it), or
-# WAY-<SUITE>-FAILED as a whole word (the red-team batteries' form, printed also by child
-# processes whose exit status nobody collects).
-if grep -q "^WAY-DONE" "$LOG" && ! grep -q -E "^WAY-[A-Z0-9]+ FAILED|^WAY-[A-Z0-9]+-FAILED([^[:alnum:]_]|$)|Kernel panic|^WAY-TEST exit=[1-9]" "$LOG"; then
+# The verdict. The guest's init keeps kernel messages off the console while a
+# test runs (tools/guest/init), so a warning the test provoked is not among the
+# lines above it: way.dmesg on the command line makes the init print the whole
+# kernel log at the end, between WAY-DMESG-BEGIN and WAY-DMESG-END, and a run
+# passes only when that print is there, begins with the boot's first record
+# (otherwise the log's ring was overwritten and part of it was never seen) and
+# shows no splat. Markers and splats are tools/judge-log.sh's to name.
+faults=0
+fault() { echo "run-vm: $*" >&2; faults=$((faults + 1)); }
+grep -q "^WAY-DONE" "$LOG" || fault "the guest did not print WAY-DONE"
+judged=0
+found=$(TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" "$LOG") || judged=$?
+if [ "$judged" -eq 1 ]; then
+    printf '%s\n' "$found" | sed 's/^/run-vm:   /' >&2
+    fault "a failure marker or a kernel splat in the log"
+elif [ "$judged" -ne 0 ]; then
+    fault "tools/judge-log.sh could not judge the log (status $judged)"
+fi
+first=$(tr -d '\r' < "$LOG" | sed -n '/^WAY-DMESG-BEGIN$/{n;p;q;}')
+if ! grep -q "^WAY-DMESG-END" "$LOG"; then
+    fault "the guest did not print its kernel log (no WAY-DMESG-END)"
+elif ! printf '%s\n' "$first" | grep -q -E '^\[ *0\.000000\] Linux version '; then
+    fault "the printed kernel log does not begin with the boot's first record: part of it was overwritten"
+fi
+if [ "$faults" -eq 0 ]; then
     echo "run-vm: PASS ($LOG)"
     exit 0
 fi

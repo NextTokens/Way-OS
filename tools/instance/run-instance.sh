@@ -23,7 +23,8 @@
 #   WL_INSTANCE_VERBOSE=1 show the whole serial console, not only WAY- lines
 #   and what tools/instance/boot.sh reads
 # Exit status: 0 only when run.sh ran and exited 0, the instance printed
-# WAY-DONE and no failure marker, and it powered itself off.
+# WAY-DONE and no failure marker, its kernel log came back whole and without a
+# splat (tools/judge-log.sh says what those are), and it powered itself off.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -107,13 +108,39 @@ e2fsck -p "$DISKS/results.img" >/dev/null 2>&1 || true
 debugfs -R "rdump / $RUN/results" "$DISKS/results.img" >/dev/null 2>&1 || true
 rmdir "$RUN/results/lost+found" 2>/dev/null || true
 
+# The verdict. The instance keeps kernel messages off the console once the
+# payload service runs (tools/instance/guest/way-payload), so a warning the
+# payload provoked is not in the serial log: the kernel log that service saves
+# on the results disk is judged with it, and so are the kernel's lines in the
+# saved journal, which holds them from the first even when the kernel's own
+# ring was overwritten. A run passes only when the saved kernel log came back
+# and begins with the boot's first record. Markers and splats are
+# tools/judge-log.sh's to name.
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
-verdict=FAIL
-if [ "$status" -eq 0 ] && grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" &&
-    grep -q '^WAY-DONE' "$RUN/serial.txt" &&
-    ! grep -q -E '^WAY-[A-Z]+ FAILED|Kernel panic|^WAY-TEST exit=[1-9]' "$RUN/serial.txt"; then
-    verdict=PASS
+faults=0
+fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
+[ "$status" -eq 0 ] || fault "QEMU ended with status $status"
+grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
+grep -q '^WAY-DONE' "$RUN/serial.txt" || fault "the instance did not print WAY-DONE"
+set -- "$RUN/serial.txt"
+if [ ! -s "$RUN/results/dmesg.log" ]; then
+    fault "the kernel log did not come back (no results/dmesg.log)"
+else
+    set -- "$@" "$RUN/results/dmesg.log"
+    head -n 1 "$RUN/results/dmesg.log" | grep -q -E '^\[ *0\.000000\] Linux version ' ||
+        fault "the saved kernel log does not begin with the boot's first record: part of it was overwritten"
 fi
+[ ! -s "$RUN/results/journal.log" ] || set -- --journal "$RUN/results/journal.log" "$@"
+judged=0
+found=$(TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" "$@") || judged=$?
+if [ "$judged" -eq 1 ]; then
+    printf '%s\n' "$found" | sed 's/^/run-instance:   /' >&2
+    fault "a failure marker or a kernel splat in the logs"
+elif [ "$judged" -ne 0 ]; then
+    fault "tools/judge-log.sh could not judge the logs (status $judged)"
+fi
+verdict=FAIL
+[ "$faults" -ne 0 ] || verdict=PASS
 
 if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
     # The new disk names its backing disk relative to itself, like base.qcow2.

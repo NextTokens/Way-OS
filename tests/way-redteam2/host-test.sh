@@ -175,6 +175,10 @@ groups=$(cat "$RT2_HOST_SCRATCH/payload/rt2-groups")
     # shellcheck disable=SC2086
     "$RT2_HOST_SCRATCH/rt2-stub" $groups || status=$?
     echo "WAY-TEST exit=$status"
+    # The kernel log the init prints at the end for run-vm.sh, which requires it.
+    echo "WAY-DMESG-BEGIN"
+    echo "[    0.000000] Linux version 7.3.4"
+    echo "WAY-DMESG-END"
     echo "WAY-DONE"
 } | sed 's/$/\r/'
 STANDIN

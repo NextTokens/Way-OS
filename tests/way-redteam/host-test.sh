@@ -102,7 +102,12 @@ rt_battery() { # <sealed|unsealed>
     echo "WAY-RT done all failed=0 not_run=0"
 }
 guest() { # the lines of the guest's init around a test: reads the test's lines
-    { echo "WAY-BOOT kernel=7.3.4"; cat; echo "WAY-TEST exit=0"; echo "WAY-DONE"; } | sed 's/$/\r/'
+    {
+        echo "WAY-BOOT kernel=7.3.4"; cat; echo "WAY-TEST exit=0"
+        # The kernel log the init prints at the end for run-vm.sh, which requires it.
+        echo "WAY-DMESG-BEGIN"; echo "[    0.000000] Linux version 7.3.4"; echo "WAY-DMESG-END"
+        echo "WAY-DONE"
+    } | sed 's/$/\r/'
 }
 # judged <pass|fail> <what> <mode> <log>
 judged() {

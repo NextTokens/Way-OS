@@ -16,7 +16,7 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 | `decide-fifo` | 32 consecutive rounds with four heavy threads sharing one principal and three light principals; queue waits establish admission order, function tracing checks actual inference entry order; only MODEL replies count as served; 12 additional rounds concurrently release heavy/light callers, overflow the four-call quota, and retry behind observed light waiters |
 | `consent-full` | Four withdrawn retained and four waiting tickets remain readable through three reverse-polled presenter turns, each asserted as 15..18 seconds using ioctl time bounds; immutable requests, late ANSWER ESTALE/no token; table ENOSPC even after one waiting ticket withdrawn; close recovery |
 | `consent-edges` | Queue place expires while another presenter maintains its place, withdrawal frees the shown slot, short queued ticket is live before and expired after its deadline |
-| `consent-deadlines` | Successful ANSWER with nonzero token; Shown deadline with two refreshed waiters; five concurrent withdrawal/expiry races at fixed -2/0/+2/-1/+1 ms offsets, both final outcomes required |
+| `consent-deadlines` | Successful ANSWER with nonzero token; Shown deadline with two refreshed waiters; five concurrent withdrawal/expiry races at fixed -2/0/+2/-1/+1 ms offsets, both final outcomes required, each consistent with its own ioctl/deadline bounds |
 | `peer` | Non-root same-principal child succeeds, distinct same-uid principal EACCES with unchanged output; unminted same-uid and minted different-uid callers also query self and reject the foreign agent; decoded pidfs process control succeeds, decoded nonleader thread fails EINVAL alive and exited |
 | `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; SCM_RIGHTS transfer after mint; root-made file/mount/permission groups to non-root agents denied direct file access, plus matching WATCH_GROUP record for agent-made group |
 | `actor` | Non-root non-agent reads a root-mounted tracefs overlay, then its agent is refused; record correlates principal, PID/TID, real uid/euid against that agent and the different mounter uid |
@@ -36,8 +36,8 @@ shared-debt case attributes its interval by excluding other writers and reconcil
 its own calls, never by assigning an anonymous GAP to a named agent. It checks
 observed shared-GAP spacing, not an unexposed worker round number. The audit run is
 unanchored (no TPM). Root cooperation is required for the fanotify transfer. Receipt **after** mint
-is an OPEN documentation finding: the interface only describes descriptors held
-before mint. Non-root recipients have no effective capabilities and cannot open
+exposes two OPEN findings: PID/file disclosure and access-decision authority
+through permission groups. The interface only describes descriptors held before mint. Non-root recipients have no effective capabilities and cannot open
 the watched root-only file directly. All models are synthetic copies of input[0], so
 answers are independent of large-magnitude arithmetic. Function tracing observes the engine's C `mutex_trylock` call from Rust
 `run_loaded`, and `schedule_timeout` from the decision queue: Rust entries
@@ -48,8 +48,8 @@ the outside judge against missing, duplicated, failed and OPEN verdicts.
 Second-round review supersedes the earlier “16 HELD, no OPEN” statement. The
 original `consent-full-turns` did not test queue enforcement or turn duration;
 `audit-shared-debt` understated a single ordinary UID's reach; and
-`fanotify-root-transfer` mislabeled post-mint authority transfer. The latter two
-are OPEN findings (suggested S3) when reproduced. `audit-cross-user` suggests S2
+`fanotify-root-transfer` mislabeled post-mint authority transfer. The audit reach and the two fanotify findings
+are OPEN (suggested S3) when reproduced. `audit-cross-user` suggests S2
 if another UID's records become anonymous or its audited work gets EAGAIN despite
 remaining below its own burst. Counts are reconciled across the whole isolated
 interval; the test does not pretend an anonymous record identifies its source.
@@ -75,10 +75,18 @@ for 101 emits, three consent ISSUEs and five decisions. Their baseline had no
 loss or EAGAIN, and each principal stayed below its own 100-event burst. All loss
 counts reconcile. This demonstrated denial and blurred accounting, not increased
 latency (each principal's measured batch remained below one millisecond).
-OPEN `fanotify-root-transfer`, `fanotify-nonroot-transfer`,
-`fanotify-mount-transfer`, `fanotify-permission-transfer` (S3): post-mint receivers
-obtained the opener PID and readable root-only file; the permission recipient
-also released a blocked open. Root cooperation is required in all four cases.
+The four transfer reproductions (`fanotify-root-transfer`,
+`fanotify-nonroot-transfer`, `fanotify-mount-transfer`,
+`fanotify-permission-transfer`) cover **two OPEN findings**, both S3:
+PID/file disclosure after mint, and access-decision authority through a permission
+group. All four disclosed the opener PID and readable root-only file; the
+permission reproduction also released a blocked open. Root cooperation is required.
+
+On kernel main `a28e212b8` today, `audit-shared-debt`, `audit-cross-user` and all
+four transfer lines print OPEN. From here on, kernel unit `way-audittable` owns
+the two audit probes' expectation lines, and kernel unit `way-fanread` owns the
+four transfer expectation lines. Both fanotify findings are being closed in the
+kernel. The six OPEN lines are reproductions, not six distinct findings.
 From the checkout root, reproduce with `sh tests/way-redteam4/run.sh audit`,
 `sh tests/way-redteam4/run.sh audit-cross`, or `sh tests/way-redteam4/run.sh routes`,
 following the build/job instructions above. No product code was changed.

@@ -76,7 +76,7 @@ static void full(void) {
  puts("WAY-RT4-CONTROL consent eight READable retained tickets, four LISTed waiting, root ISSUE ENOSPC at waiting limit (checked before table cap)");
  uint64_t start=ns();struct reply turn=ask(&presenters[0],'s',requesters[0].live);CHECK(!turn.error);
  for(unsigned i=1;i<4;i++)CHECK(ask(&presenters[i],'s',requesters[i].live).error==EBUSY);
- bool order=true,late=true,immutable=true,timing=true;unsigned current=0;uint64_t previous=start;
+ bool order=true,late=true,immutable=true,timing=true;unsigned current=0;uint64_t previous=start,turn_ms[3]={0};
  for(unsigned next=1;next<4;next++) {
   uint64_t limit=ns()+18000000000ULL;bool moved=false;struct reply won={0};int winner=-1;
   while(ns()<limit && !moved) {
@@ -88,7 +88,7 @@ static void full(void) {
    }
    if(!moved)delay_ms(100);
   }
-  CHECK(moved);uint64_t at=ns();
+  CHECK(moved);uint64_t at=ns();turn_ms[next-1]=(at-previous)/1000000;
   timing=timing && won.end-turn.begin>=15000000000ULL && won.begin-turn.end<=18000000000ULL;turn=won;
   printf("WAY-RT4-DATA full-turn from=%u expected=%u actual=%d elapsed_ms=%"PRIu64" turn_ms=%"PRIu64" reverse_poll=1\n",current,next,winner,(at-start)/1000000,(at-previous)/1000000);previous=at;
   struct reply answer=ask(&presenters[current],'a',requesters[current].live);
@@ -105,7 +105,9 @@ static void full(void) {
  /* Free a waiting place, keeping all eight records: this isolates the table cap. */
  CHECK(!ask(&requesters[0],'w',requesters[0].live).error);
  ninth=call(rootfd,(struct command){.op='i',.ttl=120000});bool cap=ninth.error==ENOSPC;
- verdict("consent-full-turns",order && timing && immutable && cap,"S2 full table stayed readable through three reverse-polled ordered 15s presenter handoffs (15..18s observed); ninth refused with only three waiting");
+ char detail[256];
+ CHECK(snprintf(detail,sizeof(detail),"S2 full table stayed readable through three reverse-polled ordered presenter handoffs; observed turn_ms=%"PRIu64",%"PRIu64",%"PRIu64"; ninth refused with only three waiting",turn_ms[0],turn_ms[1],turn_ms[2])<(int)sizeof(detail));
+ verdict("consent-full-turns",order && timing && immutable && cap,detail);
  verdict("consent-displaced-answer",late,"S2 three displaced cards reject late ANSWER ESTALE and return no token");
  for(unsigned i=0;i<4;i++){finish(&presenters[i]);finish(&requesters[i]);}
  struct reply recovered=call(rootfd,(struct command){.op='i',.ttl=5000});CHECK(!recovered.error && recovered.ticket);
@@ -183,8 +185,8 @@ static void deadlines(void) {
   struct command command={.op='w',.ticket=r.live,.at=at};put(r.sock,&command,sizeof(command));
   struct reply poll=call(rootfd,(struct command){.op='r',.ticket=r.live,.at=at}),w;get(r.sock,&w,sizeof(w));
   struct reply final=ask(&r,'p',r.live),answer=ask(&p,'a',r.live);
-  bool w_ok=!w.error && final.state==WAY_CONSENT_WITHDRAWN;
-  bool e_ok=w.error==EALREADY && final.state==WAY_CONSENT_EXPIRED;
+  bool w_ok=!w.error && final.state==WAY_CONSENT_WITHDRAWN && w.begin<deadline_hi;
+  bool e_ok=w.error==EALREADY && final.state==WAY_CONSENT_EXPIRED && w.end>deadline_lo;
   withdrawn+=w_ok;expired_count+=e_ok;
   consistent=consistent && (w_ok || e_ok) && zero_token(final) && answer.error==ESTALE && !poll.error;
   near=near && w.begin+10000000>=deadline_lo && w.end<=deadline_hi+10000000 && poll.end<=deadline_hi+10000000;
@@ -192,7 +194,7 @@ static void deadlines(void) {
   finish(&p);finish(&r);
  }
  if(!near)puts("WAY-RT4-NOTRUN consent-withdraw-expiry-race scheduling missed the 10ms deadline window; consistency data retained");
- else verdict("consent-withdraw-expiry-race",consistent && withdrawn && expired_count,"S2 five fixed-offset deadline races; both Withdrawn/success and Expired/EALREADY observed, no token or late answer");
+ else verdict("consent-withdraw-expiry-race",consistent && withdrawn && expired_count,"S2 five fixed-offset deadline races; each success began before deadline_hi and each EALREADY ended after deadline_lo; both outcomes, no token or late answer");
  printf("WAY-RT4-DATA withdraw-race totals withdrawn=%u expired=%u\n",withdrawn,expired_count);
 }
 

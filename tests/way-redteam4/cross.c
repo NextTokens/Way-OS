@@ -60,11 +60,22 @@ static struct victim start_victim(unsigned index) {
 }
 static uint64_t measure(int way,bool attack) {
  uint64_t first=head(way)+1,begin=ns();struct counts attackers={0};
- if(attack)attackers=flood(AGENTS,8);
+ if(attack) {
+  attackers=flood(AGENTS,8);
+  /* Keep producing throughout victim work, after the initial saturation. */
+  unsigned calls=0x80000000U|200U;
+  for(unsigned i=0;i<AGENTS;i++)put(agents[i].sock,&calls,sizeof(calls));
+ }
  uint64_t flooded=ns();
  for(unsigned i=0;i<VICTIMS;i++)put(victims[i].sock,"g",1);
  for(unsigned i=0;i<VICTIMS;i++)get(victims[i].sock,&victims[i].s,sizeof(victims[i].s));
- uint64_t completed=ns();delay_ms(2400);
+ uint64_t completed=ns();unsigned overlapping=0;
+ if(attack)for(unsigned i=0;i<AGENTS;i++) {
+  struct counts c;get(agents[i].sock,&c,sizeof(c));CHECK(c.admitted+c.refused==200);
+  attackers.admitted+=c.admitted;attackers.refused+=c.refused;
+  overlapping+=c.begin<=flooded && c.end>=completed;
+ }
+ delay_ms(2400);
  struct way_audit_entry rows[4096];unsigned n=records(way,first,rows,4096);
  unsigned records_by[VICTIMS]={0},issued[VICTIMS]={0},decisions[VICTIMS]={0},attacker_records=0;
  uint64_t named[VICTIMS]={0},all_drops=0,shared_drops=0;
@@ -109,8 +120,9 @@ static uint64_t measure(int way,bool attack) {
   if(!attack)CHECK(!loss && !eagain);
  }
  CHECK(attacker_records==attackers.admitted && all_drops==attackers.refused+victim_lost && shared_drops>=blurred);
- printf("WAY-RT4-DATA cross totals attack=%d attacker_admitted=%u attacker_refused=%u all_gap_events=%"PRIu64" victim_lost=%"PRIu64" victim_anonymous=%"PRIu64" shared_drops=%"PRIu64" victim_EAGAIN=%u flood_us=%"PRIu64" victims_us=%"PRIu64"\n",attack,attackers.admitted,attackers.refused,all_drops,victim_lost,blurred,shared_drops,eagain,(flooded-begin)/1000,(completed-flooded)/1000);
- if(attack)verdict("audit-cross-user",!blurred && !eagain,"S2 one ordinary attacker uid; four different victim uids each below its own 100-event burst; missing victim records counted anonymously and/or audited calls EAGAIN are cross-user interference (see per-uid counts)");
+ printf("WAY-RT4-DATA cross totals attack=%d attacker_admitted=%u attacker_refused=%u all_gap_events=%"PRIu64" victim_lost=%"PRIu64" victim_anonymous=%"PRIu64" shared_drops=%"PRIu64" victim_EAGAIN=%u flood_us=%"PRIu64" victims_us=%"PRIu64" overlapping_producers=%u\n",attack,attackers.admitted,attackers.refused,all_drops,victim_lost,blurred,shared_drops,eagain,(flooded-begin)/1000,(completed-flooded)/1000,overlapping);
+ if(attack && !overlapping)puts("WAY-RT4-NOTRUN audit-cross-user continuous production did not span the entire victim interval");
+ else if(attack)verdict("audit-cross-user",!blurred && !eagain,"S2 one ordinary attacker uid; four different victim uids each below its own 100-event burst; missing victim records counted anonymously and/or audited calls EAGAIN are cross-user interference (see per-uid counts)");
  return victim_lost;
 }
 int main(void) {

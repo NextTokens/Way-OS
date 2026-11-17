@@ -40,7 +40,7 @@ def judge(case, data):
     if sorted(item[0] for item in actual) != sorted(CASES[case]):
         raise ValueError('missing, repeated or unexpected case verdict')
     for name, result, evidence in actual:
-        if result == 'NOTRUN' and name not in ('audit-shared-debt', 'decide-replace',
+        if result == 'NOTRUN' and name not in ('audit-shared-debt', 'audit-cross-user', 'decide-replace',
                                              'decide-unload', 'decide-unload-bound',
                                              'decide-fifo', 'decide-quota-contention',
                                              'consent-withdraw-expiry-race'):

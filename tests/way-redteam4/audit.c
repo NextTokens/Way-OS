@@ -3,7 +3,7 @@
 #define AGENTS 320
 #define UID 47300
 struct agent {pid_t pid;int sock;uint64_t id;};
-struct counts {unsigned admitted,refused;};
+struct counts {unsigned admitted,refused;uint64_t begin,end;};
 static struct agent agents[AGENTS];
 static struct agent start_agent(void) {
  int s[2];CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,s));
@@ -18,14 +18,14 @@ static struct agent start_agent(void) {
   for(;;) {
    unsigned calls;get(s[1],&calls,sizeof(calls));if(!calls)break;
    bool paced=calls&0x80000000U;calls&=0x7fffffffU;
-   struct counts c={0};
+   struct counts c={.begin=ns()};
    for(unsigned i=0;i<calls;i++) {
     struct way_audit_emit e={.len=8};memcpy(e.payload,"RT4DEBT!",8);
     if(!ioctl(way,WAY_IOC_AUDIT_EMIT,&e)){CHECK(e.seq);c.admitted++;}
     else {CHECK(errno==EAGAIN);c.refused++;}
     if(paced)delay_ms(5);
    }
-   put(s[1],&c,sizeof(c));
+   c.end=ns();put(s[1],&c,sizeof(c));
   }
   CHECK(!close(way));_exit(0);
  }

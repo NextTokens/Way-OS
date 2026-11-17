@@ -26,8 +26,8 @@ if [ "$state" != 1 ]; then
 fi
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
-# "control" is the negative control's boot (secureboot-unmeasured.sh): its software TPM is
-# stopped while the firmware runs, and being refused here is its passing outcome.
+# "control" is the negative control's boot (secureboot-unmeasured.sh): one answer of its
+# software TPM is withheld from the firmware, and being refused here is its passing outcome.
 boot=single
 for mode in source middle return control; do
     if grep -q "way.audit-replay=$mode" /proc/cmdline; then boot=$mode; fi
@@ -46,7 +46,7 @@ if ! way_boot_measured "$boot"; then
     echo 'WAY-AUDITQUOTE PASS unmeasured boot refused before anything was pinned'
     exit 0
 fi
-[ "$boot" != control ] || fail 'the control boot was measured: stopping the software TPM did not reach the firmware'
+[ "$boot" != control ] || fail 'the control boot was measured: the withheld TPM answer did not stop the firmware measuring'
 [ "$boot" = single ] || exec sh ./secureboot-replay-test.sh "$boot"
 mkdir -m 700 /tmp/auditquote
 log=/tmp/auditquote/audit.wal

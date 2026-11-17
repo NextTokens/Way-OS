@@ -105,11 +105,36 @@ quoted`. Each software TPM keeps a log of its commands beside the console log
 TPM was started and with a line for QEMU's start: the emulator prints no times itself),
 and a failing guest script prints the verifier's, the
 collector's and `enrol-boot`'s output between `WAY-LOG-BEGIN` and `WAY-LOG-END`.
-`tests/way-auditquote/secureboot-unmeasured.sh` is the negative control: it stops the
-software TPM about one second after QEMU starts, for 100 s, during a first boot (both
-times can be set, see the script; `source-stall.log` records them), and requires the
-kernel stub's warning on the console (the mechanism it reproduces), the line above, the
-product's refusal without files, and no pin. It is not part of `secureboot.sh`.
+`tests/way-auditquote/secureboot-unmeasured.sh` is the negative control. In a first
+boot it puts a relay (`tpmproxy.py`) between QEMU and the software TPM and withholds the
+answer to one command of the firmware, the first `PCR_Extend` sent a second or more after
+QEMU connected, while the emulator stays alive and answers its control channel. The
+firmware waits for the answer, has the command cancelled, gives up on its TPM and turns
+its measurement service off; the answer is handed over once the console grows (the
+firmware moving on), so the kernel finds a working TPM. The control requires the kernel
+stub's warning on the console, the line above, the product's refusal without files and
+no pin; `source-stall.log` records what the relay saw and when. It is not part of
+`secureboot.sh`. What its runs of 2026-11-17 showed, with the same firmware and kernel:
+
+- The firmware (EDK II, TIS interface) waited 149.5 s for the withheld answer (138.7 s in
+  the run before), then had QEMU cancel the command twice, 3.6 s apart, and moved on 0.2 s
+  later: a firmware phase of 157.6 s instead of 4 to 6 s. The two boots found unmeasured
+  before had 135 s and 159 s.
+- With a `PCR_Extend` withheld, the boot then looked exactly as on 2026-11-17: the stub's
+  `Failed to measure data for event 1` and `event 0` with `0x8000000000000007`, no
+  `TPMEventLog=` on the kernel's `efi:` line, no event log in securityfs, PCRs 0 and 7 as
+  far as the firmware had come and 2, 4, 8, 9, 11 and 12 at reset, and a TPM that works
+  for the kernel. With a `GetCapability` withheld instead, the firmware waited as long
+  and then measured the whole boot: only a failed extension turns the service off.
+- Stopping the whole emulator (SIGSTOP), for 100 s or for 300 s, did not reproduce it:
+  QEMU waits on the stopped emulator for the answer to its cancel, the guest stands still
+  with it, and the late answer is accepted once the emulator continues.
+
+So an unmeasured boot of this kind is one TPM extension unanswered for the firmware's
+whole wait while the emulator (or QEMU's path to it) is otherwise alive. What delayed
+that answer on 2026-11-14 and 2026-11-17 is not known: those runs kept no TPM log. In the
+logs kept now every command of a healthy boot is answered within the 20 ms the timed
+copy resolves; a late answer will show there as a gap between a command and its answer.
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.

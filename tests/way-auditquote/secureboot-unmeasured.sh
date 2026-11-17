@@ -1,13 +1,18 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Negative control for the measured-boot guard, in a QEMU guest only: the software TPM of a
-# first Secure Boot boot is stopped while the firmware runs, as host load did on 2026-11-17.
-# The boot must be refused as not measured, by the test's own check and by enrol-boot; nothing
-# may be pinned. The TPM is continued as soon as the firmware gives up on it (the console
-# grows), so that the kernel finds a working TPM, as it did that day. Heavy: run under the
-# lane lock, alone.
-#   WAY_AUDITQUOTE_STALL_AFTER    seconds after QEMU starts before the TPM is stopped (default 1)
-#   WAY_AUDITQUOTE_STALL_SECONDS  the longest it stays stopped (default 300)
+# Negative control for the measured-boot guard, in a QEMU guest only. In a first Secure Boot
+# boot the software TPM's answer to one of the firmware's commands is withheld (tpmproxy.py),
+# while the emulator stays alive: what a TPM whose command takes too long looks like to the
+# firmware, as on 2026-11-17. The firmware gives up on its TPM and stops measuring. The boot
+# must be refused as not measured, by the test's own check and by enrol-boot, with the kernel
+# stub's warning on the console; nothing may be pinned. The answer is handed over as soon as
+# the firmware has moved on (the console grows), so that the kernel finds a working TPM.
+# Heavy: run under the lane lock, alone.
+#   WAY_AUDITQUOTE_STALL_COMMAND  TPM2 command code whose answer is withheld (default 0x182,
+#                                 PCR_Extend: a failed extension turns the firmware's
+#                                 measurement service off; a failed query does not)
+#   WAY_AUDITQUOTE_STALL_AFTER    seconds after QEMU connects before that command is chosen (default 1)
+#   WAY_AUDITQUOTE_STALL_SECONDS  the longest the answer is withheld (default 400)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 WAY_AUDITQUOTE_CONTROL=unmeasured exec sh "$WL/tests/way-auditquote/secureboot.sh"

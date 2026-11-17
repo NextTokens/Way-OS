@@ -6,7 +6,6 @@ import atexit
 from pathlib import Path
 import secrets
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -19,9 +18,11 @@ KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
 from measured import GUEST_LINE, STUB_WARNING, refusal, unmeasured  # noqa: E402
+from tpmproxy import Withhold  # noqa: E402
 
-# Negative control (secureboot-unmeasured.sh): only a source boot, with its TPM stopped
-# while the firmware runs. It must be refused as not measured, and nothing pinned.
+# Negative control (secureboot-unmeasured.sh): only a source boot, in which the TPM's answer
+# to one of the firmware's commands does not come. It must be refused as not measured, and
+# nothing pinned.
 CONTROL = os.environ.get('WAY_AUDITQUOTE_CONTROL') == 'unmeasured'
 
 
@@ -84,8 +85,6 @@ tpm_state.mkdir()
 
 
 def stop_tpm(tpm):
-    # A stopped process acts on nothing but SIGCONT and SIGKILL: continue it first.
-    tpm.send_signal(signal.SIGCONT)
     tpm.terminate()
     try:
         tpm.wait(timeout=10)
@@ -120,48 +119,44 @@ def timed_tpm_log(tpm_log, serial, origin, done):
             copy.write(stamp + pending.decode(errors='replace') + '\n')
 
 
-def stall_tpm(tpm, serial, origin, done):
-    """Keep the firmware from its TPM until it gives up, as host load did on 2026-11-17.
+def withhold_answer(run, serial, origin):
+    """The control's fault: the answer to one TPM command does not come (tpmproxy.py).
 
-    The firmware is single-threaded and prints nothing while it waits for the TPM's answer
-    (it waited 100 s for one without giving up when that was tried). So the TPM is continued
-    as soon as the console grows, which is the firmware moving on without the answer: the
-    kernel then finds a working TPM, as it did that day. WAY_AUDITQUOTE_STALL_SECONDS is the
-    longest stop.
+    It is handed over once the console has grown: the firmware prints nothing while it
+    waits, so growth is the firmware moving on without the answer, and the kernel then
+    finds a working TPM, as it did on 2026-11-17. The command is the first PCR_Extend sent
+    WAY_AUDITQUOTE_STALL_AFTER seconds or more after QEMU's start: the firmware's measurement
+    service turns itself off when an extension fails, while it shrugs off a failed query
+    (a GetCapability withheld for 139 s on 2026-11-17 left the boot measured).
+    WAY_AUDITQUOTE_STALL_SECONDS is the longest wait.
     """
-    after = float(os.environ.get('WAY_AUDITQUOTE_STALL_AFTER', '1'))
-    seconds = float(os.environ.get('WAY_AUDITQUOTE_STALL_SECONDS', '300'))
+    silent = []
 
     def note(what):
         line = f'{time.monotonic() - origin:9.3f} {what}'
         with (run / 'source-stall.log').open('a') as notes:
             notes.write(line + '\n')
         print('way-auditquote unmeasured-boot control:', line, flush=True)
-    while not serial.exists():  # QEMU creates its console log when it starts
-        if done.wait(0.05):
-            return
-    note('QEMU started')
-    if done.wait(after):
-        return
-    tpm.send_signal(signal.SIGSTOP)
-    silent = serial.stat().st_size
-    note(f'software TPM stopped; the console holds {silent} bytes')
-    deadline = time.monotonic() + seconds
-    reason = f'after the longest stop of {seconds:g} s: the firmware never moved on'
-    while time.monotonic() < deadline:
-        if done.wait(0.05):
-            reason = 'the boot had already ended'
-            break
-        if serial.stat().st_size > silent:
-            reason = 'the console grew: the firmware moved on without the answer'
-            break
-    tpm.send_signal(signal.SIGCONT)
-    note('software TPM continued, ' + reason)
+
+    def moved_on():
+        size = serial.stat().st_size if serial.exists() else 0
+        if not silent:
+            silent.append(size)
+            note(f'the console holds {size} bytes while the firmware waits')
+        if size > silent[0]:
+            note('the console grew: the firmware moved on without the answer')
+        return size > silent[0]
+    return Withhold(run / 'tpm.sock', run / 'tpm-real.sock',
+                    int(os.environ.get('WAY_AUDITQUOTE_STALL_COMMAND', '0x182'), 0),
+                    float(os.environ.get('WAY_AUDITQUOTE_STALL_AFTER', '1')),
+                    float(os.environ.get('WAY_AUDITQUOTE_STALL_SECONDS', '400')), moved_on, note)
 
 
 def boot(mode, stall=False):
     """One boot of the walk on the persistent TPM: QEMU's exit status and the console text."""
+    # QEMU connects to tpm.sock: the emulator itself, or in the control the relay before it.
     socket = run / 'tpm.sock'
+    emulator = run / 'tpm-real.sock' if stall else socket
     tpm_log = run / (mode + '-tpm.log')
     serial = run / (mode + '-serial.log')
     # The TPM's own log of every command, kept beside the console log: when the firmware
@@ -170,18 +165,18 @@ def boot(mode, stall=False):
     with tpm_log.open('ab') as tpm_output:
         tpm = subprocess.Popen([str(SCRATCH / 'tools/swtpm'), 'socket', '--tpm2',
                                 '--tpmstate', 'dir=' + str(tpm_state), '--ctrl',
-                                'type=unixio,path=' + str(socket), '--flags', 'not-need-init',
+                                'type=unixio,path=' + str(emulator), '--flags', 'not-need-init',
                                 '--seccomp', 'action=none',
                                 '--log', 'level=' + level + ',file=' + str(tpm_log)],
                                stdout=tpm_output, stderr=subprocess.STDOUT)
         origin = time.monotonic()
-        done, logged = threading.Event(), threading.Event()
-        staller = None
+        logged = threading.Event()
+        relay = None
         logger = threading.Thread(target=timed_tpm_log, args=(tpm_log, serial, origin, logged))
         logger.start()
         try:
             for _ in range(100):
-                if socket.exists():
+                if emulator.exists():
                     break
                 if tpm.poll() is not None:
                     raise RuntimeError('swtpm exited; see ' + str(tpm_log))
@@ -189,8 +184,8 @@ def boot(mode, stall=False):
             else:
                 raise RuntimeError('swtpm socket timeout')
             if stall:
-                staller = threading.Thread(target=stall_tpm, args=(tpm, serial, origin, done))
-                staller.start()
+                relay = withhold_answer(run, serial, origin)
+                relay.start()
             with (run / (mode + '-boot.log')).open('wb') as boot_output:
                 result = subprocess.run([
                     'sh', str(ROOT / 'tools/instance/boot.sh'), 'way-auditquote-secure-' + mode,
@@ -208,14 +203,13 @@ def boot(mode, stall=False):
             text = serial.read_text(errors='replace') if serial.exists() else ''
             return result.returncode, text, serial
         finally:
-            done.set()
-            if staller is not None:
-                staller.join()
+            if relay is not None:
+                relay.stop()
             stop_tpm(tpm)
             logged.set()
             logger.join()
-            if socket.exists():
-                socket.unlink()
+            for path in (socket, emulator):
+                path.unlink(missing_ok=True)
 
 
 def control():
@@ -224,8 +218,8 @@ def control():
     shown = unmeasured(text)
     problems = []
     if control_measured in text:
-        problems.append('the firmware measured the boot although its TPM was stopped: the stall '
-                        'came too late or was too short (WAY_AUDITQUOTE_STALL_AFTER, '
+        problems.append('the firmware measured the boot although one answer of its TPM was '
+                        'withheld: see source-stall.log (WAY_AUDITQUOTE_STALL_AFTER, '
                         'WAY_AUDITQUOTE_STALL_SECONDS)')
     # The mechanism of 2026-11-17: the firmware offers its measurement service and refuses
     # the kernel stub's two measurements. Without the warning another failure was produced.

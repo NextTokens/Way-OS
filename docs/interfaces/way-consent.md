@@ -68,6 +68,37 @@ Peer descriptors are snapshots of liveness and credentials during the call, as w
 `EINVAL`. The self-constants `PIDFD_SELF_THREAD` and `PIDFD_SELF_THREAD_GROUP` also return
 `EINVAL`; use `-1` for direct presentation. ANSWER checks reserved and answer value before
 it resolves the presenter pidfd, so an invalid answer takes precedence over `EBADF`.
+
+**A peer is a process, never one thread.** A ticket belongs to a thread group, a principal is
+minted for a whole process, and the identity compared is the thread group's. So a descriptor
+that names one thread (`PIDFD_THREAD`, whether from `pidfd_open(2)`, from `clone3(2)` with
+`CLONE_THREAD` or from a file handle) is refused with `EINVAL` by every call that takes a
+peer's descriptor:
+
+| Call | Field | A thread's descriptor |
+|---|---|---|
+| `WAY_CONSENT_IOC_REDEEM` | `requester_pidfd` | `EINVAL`; the approval is neither spent nor burnt |
+| `WAY_CONSENT_IOC_ANSWER` | `presenter_pidfd` | `EINVAL`; the card stays Shown and unanswered |
+| `WAY_IOC_PEER` on `/dev/way` ([way-lsm.md](way-lsm.md)) | `pidfd` | `EINVAL`; nothing is written |
+
+These three are all the calls that take one; all three resolve it through one kernel function
+(`way_peer_task()` in `security/way/dev.c`), so they cannot come to differ. The refusal is
+read from the descriptor's own flag before the peer is looked up. It is therefore the same
+whichever thread the descriptor names (the group leader, another live thread, a thread that
+has ended, a thread of another process) and it comes before every other answer about that
+peer: before `ESRCH` for a dead one, `EPERM` for a presenter without the right, `ENOENT` for
+a process that is not the requester and `EACCES` for a foreign principal. The order for a
+descriptor is: `EINVAL` for a self-constant, `EBADF` for what is not a process descriptor,
+`EINVAL` for a thread's, `ESRCH` for a process that is gone, then the call's own checks of
+the peer. The flag cannot be taken off a descriptor; name the process with a descriptor
+opened without it, which `SO_PEERPIDFD` always gives.
+
+Until this was made so, the kernel looked a descriptor up as a thread group before it looked
+at the flag. Only the leader thread's descriptor was `EINVAL` on REDEEM and ANSWER; that of
+any other thread was `ESRCH`, a live thread reported as a dead peer (the finding
+`consent_pidfd_games` of the first red-team battery), and `WAY_IOC_PEER` had no check at all:
+it answered the leader thread's descriptor with the process's principal. Nothing was ever
+granted or spent on a thread's descriptor.
 Holding a descriptor never borrows its rights for the caller. The session
 supervisor must remove PRESENT and REDEEM from untrusted programs; all rights are inherited
 until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
@@ -296,7 +327,9 @@ They also exhaust the real audit account and show that `EAGAIN` leaves approval 
 |---|---|
 | EPERM | caller or nominated presenter lacks the required right |
 | EACCES | the requester redeems its own ticket that is not approved |
-| EINVAL | malformed request, unsupported risk, argument/TTL limits, thread pidfd |
+| EINVAL | malformed request, unsupported risk, argument/TTL limits; a thread's pidfd (`PIDFD_THREAD`) or a `PIDFD_SELF_*` value where a peer is named |
+| EBADF | a peer descriptor that is not a process descriptor |
+| ESRCH | the process a peer descriptor names is gone |
 | EBUSY | ISSUE: one waiting ticket per user. SHOW: another card is shown and inside its turn, or another card has waited longer for the slot; the caller is in line from then on |
 | ENOSPC | waiting or retained-ticket cap |
 | EAGAIN | issue rate/account limit, or real audit throttling |
@@ -381,8 +414,13 @@ sh tests/way-consent/run.sh audit
 ```
 
 The audit `notpm` verdict is deliberately UNANCHORED: hashes verify, and no TPM is attached.
-Consent tests cover eight normal scenarios, five audit/failure scenarios, every transition's
-real chain record, and absence with the LSM disabled. The baseline host suite has 88 tests
+Consent tests cover nine normal scenarios, five audit/failure scenarios, every transition's
+real chain record, and absence with the LSM disabled. The ninth, `thread_descriptors_refused`,
+puts five thread descriptors (this process's leader, a second live thread and an ended one;
+another process's leader and second thread) to REDEEM, the presenter nomination and
+`WAY_IOC_PEER`, prints what each was answered and requires `EINVAL` fifteen times with the
+ticket unchanged; it asks as the first scenario's user, because the kernel keeps the issue
+rate of eight users. The baseline host suite has 88 tests
 plus Clippy with warnings denied (11 of them, `hosttests/way-consent/tests/turns.rs`, are the
 turns: the rules one by one and simulated attacks by one, two and three users). In a guest
 the turns are judged by the `wedge` group of `sh tests/way-redteam2/run.sh normal`, with two

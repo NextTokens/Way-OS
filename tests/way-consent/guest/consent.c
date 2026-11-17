@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Behavioural tests: this program is run only inside the project guest. */
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -394,6 +395,195 @@ static void delegated(void)
     close(dead); close(self);
 }
 
+/* A consent peer is a process, never one thread: every call that takes a
+ * process descriptor refuses a thread's (PIDFD_THREAD) with EINVAL, whichever
+ * thread it names and before anything else is said about that peer.
+ */
+#ifndef PIDFD_THREAD
+#define PIDFD_THREAD O_EXCL
+#endif
+#ifndef PIDFD_SELF_THREAD
+#define PIDFD_SELF_THREAD (-10000)
+#define PIDFD_SELF_THREAD_GROUP (-10001)
+#endif
+/* A thread that tells its id and waits to be let go. */
+struct parked { int told[2], hold[2]; pthread_t thread; pid_t tid; };
+static void *park(void *arg)
+{
+    struct parked *p = arg;
+    pid_t tid = syscall(SYS_gettid);
+    char b;
+    CHECK(write(p->told[1], &tid, sizeof(tid)) == sizeof(tid));
+    CHECK(read(p->hold[0], &b, 1) == 0);
+    return NULL;
+}
+static void park_start(struct parked *p)
+{
+    OK(pipe(p->told)); OK(pipe(p->hold));
+    CHECK(!pthread_create(&p->thread, NULL, park, p));
+    CHECK(read(p->told[0], &p->tid, sizeof(p->tid)) == sizeof(p->tid));
+}
+static void park_end(struct parked *p)
+{
+    OK(close(p->hold[1]));
+    CHECK(!pthread_join(p->thread, NULL));
+    close(p->hold[0]); close(p->told[0]); close(p->told[1]);
+}
+static int thread_fd(pid_t tid)
+{
+    int f = syscall(__NR_pidfd_open, tid, PIDFD_THREAD);
+    OK(f);
+    return f;
+}
+enum { OWN_LEADER, OWN_SECOND, OWN_ENDED, OTHER_LEADER, OTHER_SECOND, SHAPES };
+static const char *const shape[SHAPES] = {
+    "own_leader", "own_second", "own_ended", "other_leader", "other_second" };
+enum { BY_ANSWER, BY_REDEEM, BY_PEER, CALLS };
+static const char *const call[CALLS] = { "ANSWER", "REDEEM", "WAY_IOC_PEER" };
+/* What each probe was answered is printed before any of it is judged, so a
+ * kernel that answers otherwise shows all of its answers.
+ */
+static void told(int by, const int *seen)
+{
+    printf("WAY-CONSENT note thread_descriptors %s errno:", call[by]);
+    for (int s = 0; s < SHAPES; ++s) printf(" %s=%d", shape[s], seen[s]);
+    printf("\n"); fflush(stdout);
+}
+static void thread_descriptors(void)
+{
+    int seen[CALLS][SHAPES], wrote = 0, tfd[SHAPES], up[2], hold[2];
+    struct parked second, ended;
+    pid_t other_tid;
+
+    /* Another process, with a second thread of its own. As a peer it would
+     * be refused each call for a reason of its own: it holds no PRESENT, it
+     * asked for no ticket, and it is another user's.
+     */
+    OK(pipe(up)); OK(pipe(hold));
+    pid_t other = fork(); OK(other);
+    if (!other) {
+        struct parked t;
+        char b;
+        close(up[0]); close(hold[1]);
+        OK(way_drop(WAY_RIGHTS_ALL & ~WAY_RIGHT_CONSENT_PRESENT));
+        OK(setresuid(4242, 4242, 4242));
+        park_start(&t);
+        CHECK(write(up[1], &t.tid, sizeof(t.tid)) == sizeof(t.tid));
+        CHECK(read(hold[0], &b, 1) == 0);
+        _exit(0);
+    }
+    close(up[1]); close(hold[0]);
+    CHECK(read(up[0], &other_tid, sizeof(other_tid)) == sizeof(other_tid));
+    CHECK(other_tid != other);
+
+    park_start(&second); park_start(&ended);
+    CHECK(second.tid != getpid() && ended.tid != getpid());
+    tfd[OWN_LEADER] = thread_fd(getpid());
+    tfd[OWN_SECOND] = thread_fd(second.tid);
+    tfd[OWN_ENDED] = thread_fd(ended.tid);
+    tfd[OTHER_LEADER] = thread_fd(other);
+    tfd[OTHER_SECOND] = thread_fd(other_tid);
+    /* The descriptor of a thread that has ended still names a thread. */
+    park_end(&ended);
+    struct pollfd gone = { .fd = tfd[OWN_ENDED], .events = POLLIN };
+    CHECK(poll(&gone, 1, 5000) == 1);
+    int own = sys_pidfd_open(getpid()); OK(own);
+    int stranger = sys_pidfd_open(other); OK(stranger);
+
+    /* The presenter nomination. Nothing is answered for the card. */
+    uint32_t id = issue(60000);
+    OK(show(id));
+    struct way_consent_answer a = { .ticket = id, .answer = WAY_CONSENT_APPROVE };
+    for (int s = 0; s < SHAPES; ++s) {
+        a.presenter_pidfd = tfd[s];
+        seen[BY_ANSWER][s] = ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) ? errno : 0;
+    }
+    told(BY_ANSWER, seen[BY_ANSWER]);
+    CHECK(outcome(id).state == WAY_CONSENT_SHOWN);
+    a.presenter_pidfd = PIDFD_SELF_THREAD;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a), EINVAL);
+    a.presenter_pidfd = PIDFD_SELF_THREAD_GROUP;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a), EINVAL);
+    /* The same peers by their process descriptors: the other one is refused
+     * for what it is, this one answers although it has two threads.
+     */
+    a.presenter_pidfd = stranger;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a), EPERM);
+    CHECK(outcome(id).state == WAY_CONSENT_SHOWN);
+    a.presenter_pidfd = own;
+    OK(ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a));
+
+    /* REDEEM. The approval is neither spent nor burnt. */
+    struct way_consent_redeem r = redemption(id);
+    for (int s = 0; s < SHAPES; ++s) {
+        r.requester_pidfd = tfd[s];
+        seen[BY_REDEEM][s] = ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r) ? errno : 0;
+    }
+    told(BY_REDEEM, seen[BY_REDEEM]);
+    struct way_consent_poll p = outcome(id);
+    CHECK(p.state == WAY_CONSENT_APPROVED && !memcmp(p.token, r.token, sizeof(r.token)));
+    r.requester_pidfd = PIDFD_SELF_THREAD;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EINVAL);
+    r.requester_pidfd = PIDFD_SELF_THREAD_GROUP;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), EINVAL);
+    r.requester_pidfd = stranger;
+    ERR(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r), ENOENT);
+    CHECK(outcome(id).state == WAY_CONSENT_APPROVED);
+    r.requester_pidfd = own;
+    OK(ioctl(fd, WAY_CONSENT_IOC_REDEEM, &r));
+    CHECK(r.ticket == id && r.requester.pid == getpid());
+    CHECK(outcome(id).state == WAY_CONSENT_REDEEMED);
+
+    /* The peer query of /dev/way, asked as an ordinary user. */
+    int way = open("/dev/way", O_RDONLY | O_CLOEXEC); OK(way);
+    struct way_principal self, untouched;
+    struct way_peer peer;
+    OK(way_get(&self));
+    memset(&untouched, 0xff, sizeof(untouched));
+    for (int s = 0; s < SHAPES; ++s) {
+        memset(&peer, 0xff, sizeof(peer));
+        peer.pidfd = tfd[s]; peer.reserved = 0;
+        seen[BY_PEER][s] = ioctl(way, WAY_IOC_PEER, &peer) ? errno : 0;
+        if (memcmp(&peer.principal, &untouched, sizeof(untouched))) wrote |= 1 << s;
+    }
+    told(BY_PEER, seen[BY_PEER]);
+    memset(&peer, 0xff, sizeof(peer));
+    peer.reserved = 0;
+    peer.pidfd = PIDFD_SELF_THREAD;
+    ERR(ioctl(way, WAY_IOC_PEER, &peer), EINVAL);
+    peer.pidfd = PIDFD_SELF_THREAD_GROUP;
+    ERR(ioctl(way, WAY_IOC_PEER, &peer), EINVAL);
+    peer.pidfd = stranger;
+    ERR(ioctl(way, WAY_IOC_PEER, &peer), EACCES);
+    CHECK(!memcmp(&peer.principal, &untouched, sizeof(untouched)));
+    peer.pidfd = own;
+    OK(ioctl(way, WAY_IOC_PEER, &peer));
+    CHECK(peer.principal.id == self.id && peer.principal.acts_for == self.acts_for);
+
+    /* The verdict: every thread descriptor, on every call, EINVAL. */
+    int bad = 0;
+    for (int by = 0; by < CALLS; ++by)
+        for (int s = 0; s < SHAPES; ++s)
+            if (seen[by][s] != EINVAL) {
+                printf("WAY-CONSENT FAILED %s: %s answers the thread descriptor %s "
+                       "errno=%d, documented EINVAL (%d)\n",
+                       name, call[by], shape[s], seen[by][s], EINVAL);
+                bad = 1;
+            }
+    if (wrote) {
+        printf("WAY-CONSENT FAILED %s: WAY_IOC_PEER wrote an answer for a thread "
+               "descriptor (mask %#x)\n", name, wrote);
+        bad = 1;
+    }
+    fflush(stdout);
+    if (bad) _exit(1);
+
+    park_end(&second);
+    OK(close(hold[1])); reap(other);
+    for (int s = 0; s < SHAPES; ++s) close(tfd[s]);
+    close(own); close(stranger); close(way); close(up[0]);
+}
+
 static void audit_answers(void)
 {
     struct way_consent_issue r = request();
@@ -503,6 +693,7 @@ static const struct test normal[] = {
     {"expiry_waiting_and_approved", expiry},
     {"malformed_and_nonroot", malformed},
     {"delegated_peer_descriptors", delegated},
+    {"thread_descriptors_refused", thread_descriptors},
 };
 static const struct test audited[] = {
     {"audit_before_issue_show_answers", audit_answers},
@@ -522,7 +713,11 @@ int main(int argc, char **argv)
         pid_t p = fork(); OK(p);
         if (!p) {
             alarm(40);
-            OK(setresuid(1000 + i, 0, 0));
+            /* The kernel keeps the issue rate of eight users, three tickets
+             * a minute each: a ninth scenario asks as the first one's user,
+             * and the two of them issue two tickets between them.
+             */
+            OK(setresuid(1000 + i % 8, 0, 0));
             fd = open("/dev/way-consent", O_RDWR); OK(fd);
             tests[i].run();
             OK(close(fd));

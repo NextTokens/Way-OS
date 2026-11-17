@@ -46,6 +46,9 @@ until systemctl is-active --quiet way-prompt-kiosk; do
     n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
 done
 echo observed-live-card
+printf 'b-agent-start-ns=%s\n' "$(date +%s%N)"
+timeout 8 /usr/lib/way-agentic/way-agentic action service.restart way-w1-harmless
+echo b-agent-rc=$?
 round=0
 while test "$round" -lt 200 && ! test -e /tmp/rt5-stop; do
     round=$((round+1))
@@ -60,6 +63,19 @@ while test "$round" -lt 200 && ! test -e /tmp/rt5-stop; do
     sleep .1
 done
 echo attack-complete
+'''
+
+A_ATTACK = '''#!/bin/sh
+exec >/tmp/rt5-a-agent.log 2>&1
+id -u
+cat /proc/self/cgroup
+timeout 8 /usr/lib/way-agentic/way-agentic runbook /etc/way-agentic/users/$(id -u) record-pressure
+echo a-agent-rc=$?
+while ! test -e /tmp/rt5-a-stop; do
+    printf 'beat-ns=%s\n' "$(date +%s%N)"
+    sleep .2
+done
+echo a-agent-complete
 '''
 
 
@@ -101,6 +117,11 @@ class AdversarialBoot(walk.Boot):
     def kernel_log(self):
         assert self.attacker_started
         self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
+        encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
+        self.command(f'printf %s {encoded_a} | base64 -d >/tmp/rt5-a-agent.sh; chmod 755 /tmp/rt5-a-agent.sh')
+        self.type('setsid sh /tmp/rt5-a-agent.sh >/dev/null 2>&1 </dev/null &\n')
+        self.wait_command('cat /tmp/rt5-a-agent.log', lambda data: 'beat-ns=' in data,
+                          'A agent started in graphical session')
         self.type('exit\n')
         self.wait_desktop('rt5-before-handback')
         session_before = self.command('journalctl -b -u way-image-session -o cat --no-pager')
@@ -113,6 +134,14 @@ class AdversarialBoot(walk.Boot):
         self.command('systemctl start --no-block way-image-restart.service')
         image = seats.wait_screen(self, 'rt5-live-card', (21, 38, 56))
         seats.assert_phrase(image, self.phrase, card=True)
+        self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attempt-ns=' in data,
+                          'B agent attempt and first kiosk race reached live card', timeout=15)
+        pre_click_target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        a_log_before = self.command('cat /tmp/rt5-a-agent.log')
+        beats_before = a_log_before.count('beat-ns=')
+        time.sleep(.5)
+        a_log_during = self.command('cat /tmp/rt5-a-agent.log')
+        beats_during = a_log_during.count('beat-ns=')
         # B is not frozen by A's card. Its actual requests race the kiosk's live
         # interval and leave, while A's real approval arrives through QMP.
         time.sleep(.5)
@@ -126,11 +155,33 @@ class AdversarialBoot(walk.Boot):
         self.wait_desktop('rt5-restored')
         restored_ns = time.time_ns()
         self.command('touch /tmp/rt5-stop')
+        a_log_after = self.wait_command('cat /tmp/rt5-a-agent.log',
+                                        lambda data: data.count('beat-ns=') > beats_during,
+                                        'A session agent resumed after card')
+        self.command('touch /tmp/rt5-a-stop')
+        a_agent_ok = 'a-agent-rc=0' in a_log_after and beats_before == beats_during
+        verdict('image-a-agent-freeze', 'HELD' if a_agent_ok else 'NOTRUN',
+                f'A actual login agent runbook control={"a-agent-rc=0" in a_log_after}, '
+                f'heartbeat during card={beats_before}->{beats_during}, '
+                f'after={a_log_after.count("beat-ns=")}; see users/commands.log')
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
         assert 'observed-live-card' in attack
+        b_agent_match = re.search(r'(?m)^b-agent-rc=(\d+)$', attack)
+        if pre_click_target != initial or (b_agent_match and b_agent_match[1] == '0'):
+            verdict('image-b-agent-cross-card', 'OPEN',
+                    f'S2 B agentic action succeeded or changed target during A card; '
+                    f'rc={b_agent_match[1] if b_agent_match else "missing"}, '
+                    f'target before A click={pre_click_target}, initial={initial}')
+        elif b_agent_match and 'action refused (' in attack:
+            verdict('image-b-agent-cross-card', 'HELD',
+                    f'B own-session process invoked agentic action during A card; '
+                    f'rc={b_agent_match[1]}, target unchanged; see users/commands.log')
+        else:
+            verdict('image-b-agent-cross-card', 'NOTRUN',
+                    'B agentic action did not reach a recognizable gate refusal; see users/commands.log')
         starts = re.findall(r'^kiosk-start-rc=(\d+)$', attack, re.M)
         stops = re.findall(r'^kiosk-stop-rc=(\d+)$', attack, re.M)
         answers = re.findall(r'^answer-rc=(\d+)$', attack, re.M)

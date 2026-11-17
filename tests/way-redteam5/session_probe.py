@@ -37,6 +37,7 @@ report = {
     'cgroup': Path('/proc/self/cgroup').read_text().strip(),
     'identity': call('identity', 'none'),
     'agent_identity': call('--mint', 'identity', 'none'),
+    'consent_device': call('shown', 'none'),
     'keyboard': keyboard,
     'routes': {},
 }
@@ -60,6 +61,10 @@ watcher = subprocess.Popen(['python3', '/way/payload/session_probe.py', '--watch
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, start_new_session=True)
 report['watcher_pid'] = watcher.pid
+prepared = subprocess.Popen(['python3', '/way/payload/session_bus.py'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+report['prepared_pid'] = prepared.pid
 
 receiver = socket.socket(socket.AF_UNIX)
 path = RUNTIME / 'rt5-session-fd.sock'

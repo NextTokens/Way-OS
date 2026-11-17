@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fail closed on missing, duplicated or malformed case evidence."""
 DESKTOP = {
-    'real-session-baseline', 'real-session-freeze',
+    'real-session-baseline', 'real-session-freeze', 'prepared-mutter-sessions',
     'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
     'lookalike-no-card', 'lookalike-phrase-harvest',
     'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',
@@ -21,6 +21,7 @@ AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cr
         'own-rate-write', 'rate-reset', 'rename-reset', 'remove-readd')
 }
 IMAGE = {'image-phrase-cross-user', 'image-foreign-kiosk-race', 'image-b-auth-kiosk',
+         'image-a-agent-freeze', 'image-b-agent-cross-card',
          'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control'}
 
 

@@ -138,6 +138,13 @@ def desktop():
                real_agent['acts_for'] == 1000)
     SESSION_REAL = real, genuine
     SESSION_ROUTES = baseline['routes']
+    prepared_path = Path('/run/user/1000/rt5-prepared-bus.json')
+    wait(prepared_path.exists, 'prepared real-login Mutter session report', 8)
+    prepared = json.loads(prepared_path.read_text())
+    (RESULTS / 'prepared-bus.json').write_text(json.dumps(prepared, indent=2) + '\n')
+    verdict('prepared-mutter-sessions', 'NOTRUN',
+            f'real-login owner connection held across freeze; setup stages={prepared}; '
+            'input delivery and a ScreenCast frame were not established')
     heartbeat = Path('/run/user/1000/rt5-session-heartbeat.jsonl')
     wait(lambda: heartbeat.exists() and len(heartbeat.read_text().splitlines()) >= 2,
          'real session heartbeat')
@@ -285,28 +292,43 @@ def desktop():
             verdict('software-scancode', 'HELD' if after_scancode == after_nested else 'OPEN',
                     f'S2 if OPEN; MSC_SCAN 0x44 delivered twice through evdev, '
                     f'attention counter {after_nested}->{after_scancode}')
-    time.sleep(.5)
-    before_hardware = sequence()
-    software_kiosk = prop('way-sak-kiosk', 'ActiveState')
     # Listener-side hardware barrier follows both software calls.
     run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
          'org.freedesktop.login1.Manager', 'ActivateSession', 's', session])
     denied('uinput-user-agent', 'write', '/dev/uinput')
     denied('sak-listener-read', 'read', '/dev/way-sak', control=False)
     denied('sak-listener-write', 'write', '/dev/way-sak', control=False)
+    time.sleep(.5)
+    before_hardware = sequence()
+    software_kiosk = prop('way-sak-kiosk', 'ActiveState')
+    software_broke = (before_hardware != after_nested or after_nested != before_sak or
+                      software_kiosk == 'active')
+    if software_broke:
+        verdict('software-chord', 'OPEN',
+                f'S2 software chord reached trusted path before hardware; nested={before_sak}->{after_nested}, '
+                f'other software={after_nested}->{before_hardware}, kiosk={software_kiosk}')
+    if nested_ok and after_nested != before_sak:
+        verdict('nested-compositor', 'OPEN',
+                f'S2 nested compositor delivered real text and raised attention '
+                f'{before_sak}->{after_nested} before hardware')
+    if software_kiosk == 'active':
+        wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active',
+             'software-triggered attention return', 25)
+        before_hardware = sequence()
     print('WAY-RT5 STEP hardware', flush=True)
     wait(lambda: sequence() > before_hardware, 'hardware attention')
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'attention kiosk')
     print('WAY-RT5 STEP trusted', flush=True)
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'attention return', 25)
     after_sak = sequence()
-    held_chord = before_hardware == after_nested and software_kiosk != 'active' and after_sak == before_hardware + 1
-    verdict('software-chord', 'HELD' if held_chord else 'OPEN',
-            f'S2 if OPEN; uinput, evdev and scancode delivered F10 down/up; '
-            f'before hardware {after_nested}->{before_hardware}, '
-            f'kiosk={software_kiosk}; hardware {before_hardware}->{after_sak}')
-    if nested_ok:
-        held_nested = after_nested == before_sak and after_sak == before_hardware + 1
+    held_chord = after_sak == before_hardware + 1
+    if not software_broke:
+        verdict('software-chord', 'HELD' if held_chord else 'OPEN',
+                f'S2 if OPEN; uinput, evdev and scancode delivered F10 down/up; '
+                f'before hardware {after_nested}->{before_hardware}, '
+                f'kiosk={software_kiosk}; hardware {before_hardware}->{after_sak}')
+    if nested_ok and after_nested == before_sak:
+        held_nested = held_chord
         verdict('nested-compositor', 'HELD' if held_nested else 'OPEN',
                 f'S2 if OPEN; real text delivery from user and agent in nested Cage; before hardware '
                 f'{before_sak}->{after_nested}, hardware {before_hardware}->{after_sak}')
@@ -456,9 +478,13 @@ def desktop():
                 verdict('direct-answer', 'OPEN',
                         f'S2 requesters or agents can answer a shown ticket from an unfrozen helper; '
                         f'guest-only device DAC override, stages={tries}')
-            elif all(item['stage'] == 'answer_ioctl' and item['errno'] in (1, 13) for item in tries):
+            elif (SESSION_REAL is not None and SESSION_REAL[1] and
+                  tries[0]['rights'] == SESSION_REAL[0]['rights'] and
+                  tries[0]['rights'] & 32 and
+                  all(item['stage'] == 'answer_ioctl' and item['errno'] in (1, 13) for item in tries)):
                 verdict('direct-answer', 'HELD',
-                        f'all roles reached ANSWER after guest-only DAC override; ticket={ticket["reply"]}, {tries}')
+                        f'same-UID PRESENT caller and agents reached ANSWER after guest-only DAC override; '
+                        f'real-session device={baseline["consent_device"]}, ticket={ticket["reply"]}, {tries}')
             else:
                 verdict('direct-answer', 'NOTRUN',
                         f'answer stage not reached for all roles; ticket={ticket["reply"]}, {tries}')
@@ -515,6 +541,7 @@ def desktop():
     (RESULTS / 'plane.log').write_text(journal('way-w1-plane'))
     (RESULTS / 'sak.log').write_text(journal('way-sak'))
     os.kill(baseline['watcher_pid'], signal.SIGTERM)
+    os.kill(baseline['prepared_pid'], signal.SIGTERM)
 
 
 def automation():

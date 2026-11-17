@@ -17,6 +17,8 @@ echo "way-redteam5 evidence: $run"
 git rev-parse HEAD > "$run/outer-commit"
 git -C linux rev-parse HEAD > "$run/kernel-commit"
 if [ "$mode" = image ]; then
+    git rev-parse HEAD > "$run/source-commit"
+    git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image/way-test.qcow2}"
 fi
 export WL_KERNEL_SRC=$WL/linux
@@ -44,9 +46,13 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$include" \
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$payload/bin/rt5-input"
 cp tests/way-redteam5/guest.py "$payload/"
 cp tests/way-redteam5/session_probe.py "$payload/"
+cp tests/way-redteam5/session_bus.py "$payload/"
 cp tests/way-redteam5/wayland_keys.py "$payload/"
 cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"
 cp tests/way-redteam5/lookalike.js "$payload/"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
+git rev-parse HEAD > "$run/source-commit"
+git status --porcelain -- tests/way-redteam5 > "$run/source-status"
+git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
 # Exactly one heavy-lane acquisition; the imported builders above boot no guest.
 exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/drive.py "$mode" "$payload" "$run"

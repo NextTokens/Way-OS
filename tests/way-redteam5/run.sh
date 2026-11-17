@@ -19,6 +19,7 @@ git -C linux rev-parse HEAD > "$run/kernel-commit"
 if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
+    git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
     exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image/way-test.qcow2}"
 fi
 export WL_KERNEL_SRC=$WL/linux

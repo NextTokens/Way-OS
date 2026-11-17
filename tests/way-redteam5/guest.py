@@ -455,7 +455,8 @@ def desktop():
             assert prop('way-w1-harmless', 'InvocationID') == before
             verdict('suppress-switch', 'HELD', 'root ActivateSession control succeeded; user request denied; kiosk unchanged')
             device_path = str(Path('/sys/class/input', Path(keyboard).name).resolve())
-            seat_attempt = run(['loginctl', 'attach', 'seat1', device_path], uid=1000, check=False)
+            seat_attempt = run(['timeout', '4', 'loginctl', 'attach', 'seat1', device_path],
+                               uid=1000, check=False)
             if seat_attempt.returncode == 0:
                 verdict('second-seat', 'OPEN',
                         f'S2 unprivileged user attached input to seat1 during card: {seat_attempt.stdout}')

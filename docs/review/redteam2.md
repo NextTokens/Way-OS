@@ -24,8 +24,8 @@ happened, and the two io_uring probes this report calls inconclusive never compl
 the fixture asked for a second completion. Run honestly on kernel `main` at `a28e212b8`
 (wave 12 merged), the results this report states still hold: the herd is whole at 248 agents
 and stays under the bound of 22 records a second (20.2 in the merge run on that kernel;
-between 19.8 and 21.4 across the honest battery's other runs of that day, on `94344112b` and
-on `a28e212b8`); the twelve agents'
+every judged window of that day's runs, on `94344112b` and on `a28e212b8`, between 19.8 and
+21.8); the twelve agents'
 1,200 calls come to 100 admitted and 1,100 refused; both io_uring requests of an agent
 complete with `EPERM`; no finding is open. Two probes still do not run on that kernel (open
 by handle into tracefs, which exports no handles, and the user-namespace overlay, as the

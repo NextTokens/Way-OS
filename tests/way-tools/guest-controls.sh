@@ -6,8 +6,10 @@
 # for the console's structure.
 #   forged-exit  the test prints "WAY-TEST exit=0" and exits 3: must fail;
 #   killed       the test prints that line and kills the script that runs it: must fail;
-#   burst        the kernel logs 600 records, one a millisecond, beginning as the test ends
-#                (the test module of late-warn/): must pass, with all 600 in the hand-over;
+#   burst        the kernel logs up to 600 records, one a millisecond, from the moment the test
+#                ends (the test module of late-warn/) until the guest is off: must pass, and
+#                every one of them must be judged: in the hand-over, or on the console after
+#                its opening, with no record lost between the two;
 #   stamps       the test writes lines with kernel-shaped time stamps into /dev/kmsg: must pass.
 #
 # Usage: sh tests/way-tools/guest-controls.sh
@@ -31,7 +33,7 @@ PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/
 cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/burst/"
 printf '%s\n' 'echo "WAY-TEST exit=0"' 'exit 3' > "$SCRATCH/forged-exit/test.sh"
 printf '%s\n' 'echo "WAY-TEST exit=0"' 'echo "WAY-DONE"' 'kill -9 $PPID' 'sleep 1' > "$SCRATCH/killed/test.sh"
-printf '%s\n' 'insmod /way/late_warn.ko burst=600 burst_delay_ms=20 || { echo "WAY-CONTROLS FAILED the test module did not load"; exit 1; }' \
+printf '%s\n' 'insmod /way/late_warn.ko burst=600 burst_delay_ms=0 || { echo "WAY-CONTROLS FAILED the test module did not load"; exit 1; }' \
     'echo "WAY-CONTROLS ok the kernel logs 600 records from now on"' > "$SCRATCH/burst/test.sh"
 printf '%s\n' 'echo "[    1.000000] data that a test wrote into the kernel log" > /dev/kmsg' \
     'echo "a line with [   12.345678] WARNING: in the middle" > /dev/kmsg' \
@@ -54,10 +56,12 @@ guest killed
 grep -q "exit status, as the hand-over saw it, was 137" "$SCRATCH/killed.out" || fail "killed failed for another reason: $(why killed)"
 guest burst
 [ "$verdict" = pass ] || fail "a healthy burst of late kernel records failed the run: $(why burst)"
-handed=$(tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' | grep -a -c 'way-tools: late record ')
-live=$(tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-END /,$p' | grep -a -c 'way-tools: late record ' || true)
-echo "guest-controls:   late records in the hand-over: $handed; on the console after it: $live"
-[ "$handed" -gt 0 ] || fail "no late record arrived while the log was handed over: the burst did not meet the hand-over"
+tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,$p' | sed -n 's/.*way-tools: late record \([0-9]*\) of 600.*/\1/p' | sort -n -u > "$SCRATCH/burst.seen"
+handed=$(tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' | grep -a -c '^[0-9]*,[0-9]*,[0-9]*,-;way-tools: late record ' || true)
+total=$(wc -l < "$SCRATCH/burst.seen")
+echo "guest-controls:   late records: $total in all, $handed of them in the hand-over's print, the rest on the console after its opening"
+[ "$total" -gt 0 ] || fail "no late record was made: the burst did not run"
+seq 1 "$total" | cmp -s - "$SCRATCH/burst.seen" || fail "late records are missing between the hand-over's print and the console: $(tr '\n' ' ' < "$SCRATCH/burst.seen" | cut -c1-200)"
 guest stamps
 [ "$verdict" = pass ] || fail "records with kernel-shaped time stamps, written by the test, failed the run: $(why stamps)"
 tr -d '\r' < "$log" | grep -a -q ';\\x5b    1.000000\] data that a test wrote' || fail "the stamped record is not in the hand-over"

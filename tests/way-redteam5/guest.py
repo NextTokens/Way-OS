@@ -124,6 +124,10 @@ def desktop():
     global SESSION_REAL, SESSION_ROUTES
     wait(lambda: 'session uid=1000' in Path('/run/way-prompt/presenter.log').read_text(), 'nomination')
     session = Path('/etc/way-prompt/desktop').read_text().split()[0]
+    run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
+         'org.freedesktop.login1.Manager', 'ActivateSession', 's', session])
+    wait(lambda: run(['loginctl', 'show-session', session, '-p', 'Active', '--value']).stdout.strip() == 'yes',
+         'actual desktop owns active seat', 10)
     print('WAY-RT5 STEP session-baseline', flush=True)
     baseline_path = Path('/run/user/1000/rt5-session-baseline.json')
     wait(baseline_path.exists, 'real desktop session witness', 30)

@@ -8,7 +8,7 @@ variables, checks disk use, creates a unique evidence folder under
 it in a second flock. No product files or earlier tests are changed.
 
 * `desktop`: prepared `way-prompt` guest, test-only `sak` kernel. A process
-  launched through the logged-in GNOME session records its UID, groups,
+  launched through the logged-in GNOME Shell run dialog records its UID, groups,
   cgroup, Way rights and agent rights; a session child records freeze and thaw.
   A real ISSUED request waits while a fullscreen desktop imitation captures
   the noun; the hardware attention chord switches to the trusted screen.

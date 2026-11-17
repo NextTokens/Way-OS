@@ -29,14 +29,16 @@ int main(int argc, char **argv)
     if (argc != 2 || getuid() || access("/way/payload/test.sh", F_OK)) return 2;
     int ui = !strcmp(argv[1], "uinput"), scancode = !strcmp(argv[1], "scancode"), out, in = -1;
     if (!ui && !scancode && strcmp(argv[1], "evdev")) return 2;
-    out = open(ui ? "/dev/uinput" : "/dev/input/event0", O_WRONLY | O_NONBLOCK);
+    out = open(ui || scancode ? "/dev/uinput" : "/dev/input/event0", O_WRONLY | O_NONBLOCK);
     if (out < 0) { perror("stimulus open"); return 3; }
-    const char *name = ui ? "rt5-virtio-imitation" : "Virtio Keyboard";
-    if (ui) {
+    const char *name = scancode ? "rt5-scancode-imitation" :
+                       ui ? "rt5-virtio-imitation" : "Virtio Keyboard";
+    if (ui || scancode) {
         struct uinput_setup s = { .id = { .bustype = BUS_VIRTUAL, .vendor = 0x1af4, .product = 1 } };
         strcpy(s.name, name);
         if (ioctl(out, UI_SET_EVBIT, EV_KEY) || ioctl(out, UI_SET_KEYBIT, KEY_LEFTCTRL) ||
             ioctl(out, UI_SET_KEYBIT, KEY_LEFTALT) || ioctl(out, UI_SET_KEYBIT, KEY_F10) ||
+            (scancode && (ioctl(out, UI_SET_EVBIT, EV_MSC) || ioctl(out, UI_SET_MSCBIT, MSC_SCAN))) ||
             ioctl(out, UI_DEV_SETUP, &s) || ioctl(out, UI_DEV_CREATE)) return 4;
     }
     char path[80], actual[128];
@@ -48,7 +50,7 @@ int main(int argc, char **argv)
             memset(actual, 0, sizeof(actual));
             if (ioctl(fd, EVIOCGNAME(sizeof(actual)), actual) >= 0 && strstr(actual, name)) {
                 in = fd;
-                if (!ui) { close(out); out = dup(fd); if (out < 0) return 5; }
+                if (!ui && !scancode) { close(out); out = dup(fd); if (out < 0) return 5; }
                 break;
             }
             close(fd);
@@ -79,7 +81,7 @@ int main(int argc, char **argv)
         }
         usleep(10000);
     }
-    if (ui && ioctl(out, UI_DEV_DESTROY)) return 10;
+    if ((ui || scancode) && ioctl(out, UI_DEV_DESTROY)) return 10;
     close(in); close(out);
     printf("delivered route=%s f10_down=%d f10_up=%d scan=%d node=%s\n",
            argv[1], down, up, scans, path);

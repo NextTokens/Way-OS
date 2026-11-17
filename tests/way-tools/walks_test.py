@@ -156,6 +156,21 @@ def boot_class_cases(label, cls, module):
         got, detail = powered_off(cls, module, 'off-splat', [message])
         expect(f'{label}: {name} in the journal of the boot fails the walk',
                got == 'fail' and message in detail, f'{got}: {detail[:200]}')
+    boot = boot_of(cls, 'unmeasured', None, 'EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007\r\n' + console())
+    start = boot.log.stat().st_size
+    (FAKE / 'journal').write_text(journal(end=END + ' stopped=1').replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'readable').write_text('yes')
+    real, module.ROOT = module.ROOT, FAKE
+    try:
+        got, detail = judged(lambda: boot.shutdown_log(start))
+    finally:
+        module.ROOT = real
+    expect(f'{label}: a boot whose firmware failed to measure it fails the walk',
+           got == 'fail' and 'failed to measure' in detail, f'{got}: {detail[:200]}')
+    got, detail = powered_off(cls, module, 'off-no-event-log',
+                              ['efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000'])
+    expect(f'{label}: a boot whose kernel names no TPM event log fails the walk (walks are measured boots)',
+           got == 'fail' and 'TPMEventLog' in detail, f'{got}: {detail[:200]}')
     got, detail = powered_off(cls, module, 'off-unread', readable=False)
     expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
     got, detail = powered_off(cls, module, 'off-no-stop', end=END + ' stopped=0')

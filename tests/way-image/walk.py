@@ -625,7 +625,8 @@ class Boot:
         print(f'approved card corr={corr} claimed; one consent session throughout: PASS', flush=True)
 
     def judge_boot(self, *kernel_log):
-        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name,
+        # --measured: an image's boot has a TPM where it has firmware to measure into it.
+        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name, '--measured',
                                  '--console', str(self.log), *kernel_log], capture_output=True, text=True)
         if judged.returncode:
             raise AssertionError(f'kernel log of boot {self.run.name!r} did not pass; see {self.run}:\n'
@@ -640,7 +641,7 @@ class Boot:
         read from outside, so nothing in the guest has a say in it. What the
         kernel said after the journal stopped is NOT judged by a walk: an
         installed system's console takes errors only, and the walk's user
-        cannot change that (tests/way-tools/image-shutdown.sh is the one check
+        cannot change that (tests/way-tools/image-shutdown.py is the one check
         of an installed image's whole shutdown). The console from the power-off
         request on is kept with the run for reading. poweroff() and
         desktop_poweroff() end every boot of a walk through here."""

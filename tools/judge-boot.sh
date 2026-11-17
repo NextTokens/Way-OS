@@ -16,38 +16,37 @@
 # Usage: sh tools/judge-boot.sh [--name <boot>] --console <log> <kernel log>
 #   --console <log>   the boot's serial console; judged for failure markers
 # and one kernel log:
-#   --handover <console|none>   (--printed is --handover console)
+#   --handover <console|shutdown>   (--printed is --handover console)
 #       The guest handed it over on that console (tools/guest/handover.c: the
 #       first process of the small guest and of every signed image made of its
 #       initramfs, and the payload disk's run.sh in the instance). A process
 #       whose image is fixed before the test prints the SHA-256 of a secret
-#       before the test runs. After it, with what the test started killed, it
-#       prints the log as /dev/kmsg gives it after WAY-KMSG-BEGIN until no
-#       record is left, and then
-#         WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|none>
+#       before the test runs. After it, with everything else killed or
+#       stopped, it prints the log as /dev/kmsg gives it after WAY-KMSG-BEGIN
+#       until no record is left, each "[" of a record written as "\x5b", opens
+#       the console for kernel messages of every level, reads once more, and
+#       ends with
+#         WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|shutdown>
 #       Ended: the first such line whose secret fits the first commitment on
 #       the console is that process's, and nothing else could have printed it.
-#       Whole: the sequence numbers run from 0 to n without a gap, whatever
-#       other lines programs put among them on a console they share.
+#       Whole: the sequence numbers run from 0 to n without a gap.
 #       Kernel's: records of facility 0. The test's own exit status is s, as
 #       that process saw it: it must be 0, whatever the test printed.
-#       What follows the end line must be what the caller expects:
-#         console  the hand-over opened the console for kernel messages of
-#                  every level before its end line. From there to the
-#                  power-off the kernel's messages are on the console and are
-#                  judged: every line that begins with the kernel's time
-#                  stamp, also where it cut a line the hand-over was printing
-#                  (the two are put apart again). That is the kernel's word
-#                  where nothing else writes: in the small guest every other
-#                  process is dead by then; in an instance whose shutdown is
-#                  judged, the programs of the shutdown are trusted not to
-#                  print such lines (that mode is not for hostile payloads).
-#                  The kernel's notice of the power-off (of level info) must
-#                  be there, to show the console still open, then "reboot:
-#                  Power down".
-#         none     the hand-over ended the machine itself after its last
-#                  read (the instance, by default): nothing after the end
-#                  line is judged, and nothing there is needed.
+#       The tail: from the hand-over's beginning to the power-off, every line
+#       of the console that begins with the kernel's time stamp is a kernel
+#       message and is judged, also where it cut a line the hand-over was
+#       printing (the two are put apart again: no record holds a "[", so a
+#       time stamp there is a console line's). The kernel's notice of the
+#       power-off (of level info) must be there, to show the console still
+#       open, then "reboot: Power down". What the caller expects decides whose
+#       word those lines are:
+#         console   nothing else could write: in the small guest every other
+#                   process was killed, in the instance every other process
+#                   was frozen or stopped, and the hand-over powered the
+#                   machine off right after its end line.
+#         shutdown  the hand-over returned and the instance shut down in the
+#                   normal way; the programs of that shutdown are trusted not
+#                   to print such lines (not for hostile payloads).
 #   --journal <file> [--powered-off] [--tail <file>]
 #       A walk of an installed image fetched it (an installed image has no
 #       test code in it, and its user cannot read /dev/kmsg): the output of
@@ -68,6 +67,12 @@
 #       way: tests/way-tools/image-shutdown.sh does). The kernel's notice of
 #       the power-off must be there to show it, and "reboot: Power down"; the
 #       lines that begin with the kernel's time stamp are judged.
+#   --measured        the boot has a TPM and is meant to be measured: the
+#                     kernel's "efi:" record, when the log has one, must name
+#                     the TPM event log (TPMEventLog=). Without the flag, and
+#                     for every boot, a line of the EFI stub that says it
+#                     failed to measure fails the boot: the firmware stopped
+#                     measuring, and what a test pins from that boot is short.
 #   --name <boot>     a word for the messages
 #
 # Exit status: 0 when the boot is clean, 1 when it is not (the reasons and the
@@ -76,7 +81,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() { echo "judge-boot: $*" >&2; exit 2; }
-name=boot console="" handover="" journal="" tail="" powered_off=0
+name=boot console="" handover="" journal="" tail="" powered_off=0 measured=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --name) [ $# -ge 2 ] || usage "--name needs a word"; name=$2; shift 2 ;;
@@ -84,19 +89,20 @@ while [ $# -gt 0 ]; do
     --journal) [ $# -ge 2 ] || usage "--journal needs a file"; journal=$2; shift 2 ;;
     --tail) [ $# -ge 2 ] || usage "--tail needs a file"; tail=$2; shift 2 ;;
     --powered-off) powered_off=1; shift ;;
+    --measured) measured=1; shift ;;
     --printed) handover=console; shift ;;
     --handover)
-        [ $# -ge 2 ] || usage "--handover needs console or none"
-        case "$2" in console|none) handover=$2 ;; *) usage "--handover needs console or none" ;; esac
+        [ $# -ge 2 ] || usage "--handover needs console or shutdown"
+        case "$2" in console|shutdown) handover=$2 ;; *) usage "--handover needs console or shutdown" ;; esac
         shift 2 ;;
     *) usage "unknown argument $1" ;;
     esac
 done
-[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] --console <log> (--handover <console|none> | --journal <file> [--powered-off] [--tail <file>])"
+[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] --console <log> (--handover <console|shutdown> | --journal <file> [--powered-off] [--tail <file>])"
 if [ -n "$handover" ]; then
     [ -z "$journal" ] && [ -z "$tail" ] && [ "$powered_off" = 0 ] || usage "name one kernel log: --handover or --journal <file>"
 else
-    [ -n "$journal" ] || usage "name the kernel log: --handover <console|none> or --journal <file> [--powered-off] [--tail <file>]"
+    [ -n "$journal" ] || usage "name the kernel log: --handover <console|shutdown> or --journal <file> [--powered-off] [--tail <file>]"
 fi
 
 faults=0
@@ -150,7 +156,7 @@ if [ -n "$handover" ]; then
     # lines of its own, before it and, once it has read the secret there, after it; it
     # cannot print that one before the hand-over does. (The secrets tried are bounded: a
     # console flooded with different ones fails.)
-    END='^WAY-KMSG-END \([0-9a-f]\{64\}\) last=\(-\{0,1\}[0-9]\{1,\}\) status=\([0-9]\{1,\}\) tail=\(console\|none\)$'
+    END='^WAY-KMSG-END \([0-9a-f]\{64\}\) last=\(-\{0,1\}[0-9]\{1,\}\) status=\([0-9]\{1,\}\) tail=\(console\|shutdown\)$'
     end_at=""
     if [ -n "$commit" ]; then
         for candidate in $(sed -n "s/$END/\\1/p" "$work/joined" | awk '!seen[$0]++' | head -n 500); do
@@ -195,7 +201,9 @@ if [ -n "$handover" ]; then
                     }
                     previous = field[2] + 0
                     count++
-                    line = sprintf("[%5d.%06d] %s", int(field[3] / 1000000), field[3] % 1000000, substr($0, at + 1))
+                    text = substr($0, at + 1)
+                    gsub(/\\x5b/, "[", text)
+                    line = sprintf("[%5d.%06d] %s", int(field[3] / 1000000), field[3] % 1000000, text)
                     print line > all
                     if (int(field[1] / 8) == 0)
                         print line > kernel
@@ -213,7 +221,7 @@ if [ -n "$handover" ]; then
                     fault "the kernel log ends at record $3, and the hand-over says its last was $last: records are missing or were added"
                 fi
             fi
-            if [ "$handover" = console ]; then
+            if :; then
                 # The tail: the kernel's lines on the console from the hand-over on. One that is
                 # also among the records is the same message shown again, and is judged there
                 # with its priority.
@@ -268,6 +276,16 @@ else
                 fault "the console of the power-off was not open for kernel messages of every level (the kernel's notice of the power-off is not there): its shutdown cannot be judged this way"
         fi
     fi
+fi
+
+# The firmware's own word on measuring the boot.
+if grep -a 'EFI stub: WARNING: Failed to measure' "$work/console" > "$work/unmeasured"; then
+    head -n 3 "$work/unmeasured" | while IFS= read -r line; do echo "judge-boot: $name:   $line" >&2; done
+    fault "the firmware failed to measure this boot into the TPM (the EFI stub says so): its measurements are short"
+fi
+if [ "$measured" = 1 ] && grep -a -E '^(\[ *[0-9]+\.[0-9]{6}\] )?efi: ' "$work/kernel" > "$work/efi" &&
+    ! grep -q -a 'TPMEventLog=' "$work/efi"; then
+    fault "this boot was to be measured, and the kernel's efi record names no TPM event log (TPMEventLog=)"
 fi
 
 judged=0

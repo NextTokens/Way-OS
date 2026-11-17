@@ -37,26 +37,36 @@ the log is
 | Boot | How the log reaches the judge | Whole | Ended | The kernel's |
 |---|---|---|---|---|
 | Small guest (`run-vm.sh`) and signed images of its initramfs | `tools/guest/handover.c`, the guest's first process, prints `/dev/kmsg` on the console after the test, with every other process killed | Sequence numbers from 0 to the number the end line names, no gap; `log_buf_len=16M` so that no test fills the ring by accident | The end line's secret opens the hash that process printed before any test ran. It opens the console for the kernel's messages before that line: from there to `reboot: Power down` they are on the console and judged; QEMU ended with status 0 | Records of facility 0 in the print; after it nothing but the kernel writes |
-| Instance (`run-instance.sh`) | The same program, as the `run.sh` of the payload disk, prints it on the console after the payload, with the payload's control group killed, and powers the instance off itself | The same | The same end line; nothing after it exists to be judged | Facility 0 in the print |
-| Instance, shutdown judged (`WL_INSTANCE_SHUTDOWN=judged`, and every kept disk) | The same program opens the console and returns; the instance shuts down as usual | The same | The same, and the console's tail up to `reboot: Power down` | Facility 0 in the print; in the tail, lines with the kernel's time stamp (this mode trusts the programs of the shutdown) |
+| Instance (`run-instance.sh`) | The same program, as the `run.sh` of the payload disk, after the payload: it kills the payload's control group, freezes every other control group (the system manager's too) and stops every process it can signal, prints the log on the console, and powers the instance off itself | The same | The same, the console's tail up to `reboot: Power down` included | Facility 0 in the print; after it nothing but the kernel writes |
+| Instance, shutdown judged (`WL_INSTANCE_SHUTDOWN=judged`, and every kept disk) | The same program kills and stops nothing, prints the log and returns; the instance shuts down as usual | The same | The same; the tail is the instance's own shutdown | Facility 0 in the print; in the tail, lines with the kernel's time stamp (this mode trusts the programs of the shutdown) |
 | Walk of an installed image that powers off | The walk reads the journal from the boot's disk after the power-off (`tools/boot-journal.sh`) | The first record is the boot's first, and the journal of that boot never says it missed kernel messages | The journal holds its own stop. What the kernel says after that is not judged by a walk | The journal's transport and facility fields, not a name a program can give itself |
 | Walk that stops the machine from outside (seats, phrase) | The walk asks the journal through its serial login just before | The same | The end line printed after the journal; there is no shutdown | The same |
 | `image-shutdown.py`, once | As a walk, on a copy of the standard image whose boot loader configuration got `ignore_loglevel` | The same | The journal to its stop, then the console from the power-off request to `reboot: Power down` | The journal's fields; on the console, lines with the kernel's time stamp |
 
-The end line is `WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|none>`. It carries the
-test's exit status as the hand-over's process saw it (the script's or the payload's own end, or
-the signal that ended it): a run passes on that status, not on a line the test printed, so a
-test that kills the script around it has not passed. It names the last record printed, and the
-judge counts the records up to it; so on a console that programs share another line may fall
-among the records without harm, and a record that is missing, displaced or added fails the run.
+The end line is `WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|shutdown>`. It
+carries the test's exit status as the hand-over's process saw it (the script's or the payload's
+own end, or the signal that ended it; not that of work the test detached): a run passes on that
+status, not on a line the test printed, so a test that kills the script around it has not
+passed. It names the last record printed, and the judge counts the records up to it.
 
 The log is printed while the console is closed to kernel messages, and read again after every
 drain of the console until nothing new is left: however many records arrive while it is
-printed, they are printed with it. The hand-over writes nothing into the kernel log (the
-kernel rate-limits such writes and drops them silently). Where a tail follows, the console is
-opened before the last read, so every record is in the print or on the console after the
-opening; a kernel line that then cuts a line of the hand-over in two is put apart from it
-again by the judge.
+printed, they are printed with it (a log that never stops growing is a failure, and the
+hand-over says so). The hand-over writes nothing into the kernel log (the kernel rate-limits
+such writes and drops them silently). Before its end line it opens the console for the
+kernel's messages of every level and reads once more: every record is in the print or on the
+console after the opening, and the console is judged from there to the power-off, the
+kernel's own work of powering off included.
+
+A record is printed with each `[` of it written as `\x5b`. So a printed record never holds
+what a console line of the kernel begins with, a time stamp in brackets, whatever a program
+wrote into the kernel log; and when a kernel line cuts a line of the hand-over in two, the
+judge can put them apart again without mistaking a record's text for one.
+
+A boot whose firmware failed to measure it (the EFI stub says so on the console) fails,
+whatever passed in it: what a test pins from such a boot is short. A caller that knows its
+boot has a TPM and is meant to be measured says `--measured`, and the kernel's `efi:` record
+must then name the TPM event log.
 
 The hand-over program is one process whose image is fixed before the test starts (a running
 program's file cannot be written, and the instance gets the payload disk read-only). After the
@@ -79,19 +89,22 @@ What root in a guest can still do, exactly:
   begins at record 0, or has a gap). `dmesg -C` does not affect `/dev/kmsg`. Closing the
   console for kernel messages does nothing: the log is read, not the console. Powering the
   guest off early, hanging it, or killing the script fails the run.
-- **In the instance, a process outside the payload's control group** (a unit the payload
-  started, or a process that moved itself out) is not stopped by the hand-over. It cannot
-  forge the hand-over or hide a record of it; it can print among its lines, which fails the
-  run. It gets no interval afterwards: the hand-over powers the instance off after its last
-  read of the kernel log. What remains is the power-off call itself: while the kernel shuts
-  its devices down, such a process may still run for a moment on another processor, and a
-  kernel message it provoked in that moment, or one the kernel made on its own between the
-  last read and the power-off, is not judged.
+- **In the instance** nothing else runs from before the hand-over's first line to the
+  power-off: the payload's control group is killed, every other control group is frozen (the
+  system manager's too, so a service a payload installed is not restarted and a timer it set
+  does not fire), every process the hand-over can signal is stopped, and the hand-over
+  checks that all of it holds before it prints (it fails the run if not). What could still
+  run is a program the kernel itself starts (a helper for a module request or a core dump,
+  if a payload had configured one and the kernel had a reason to call it in those
+  milliseconds; nothing in the instance asks it to). An agent under Way cannot unfreeze a
+  control group or continue a stopped process of another user from a process that is itself
+  frozen: there is none left running to do it.
 - **An instance whose shutdown is judged** (`WL_INSTANCE_SHUTDOWN=judged`, and every disk
-  that is kept) is for payloads that are not hostile: there a surviving process could close
-  the console again after the hand-over, and a line it printed with a kernel-shaped time
-  stamp would be taken for the kernel's. The kernel's own notice of the power-off is
-  required on that console, so one that stays closed fails the run.
+  that is kept) is for payloads that are not hostile: nothing is killed or stopped, so a
+  process the payload left running could close the console again after the hand-over, and a
+  line it printed with a kernel-shaped time stamp would be taken for the kernel's. The
+  kernel's own notice of the power-off is required on that console, so one that stays closed
+  fails the run.
 - **A walk** has no test code in the guest and its user is not root. Its journal is the
   system's own: the judge sees what journald recorded. journald says when it missed kernel
   messages and that is checked; a record it dropped without saying so cannot be seen. The

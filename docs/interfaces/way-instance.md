@@ -118,16 +118,22 @@ executable whatever `chmod` or `git update-index --chmod=+x` said.
 - The judge runs `run.sh` through a `run.sh` of its own on the payload disk, the static
   program `tools/guest/handover.c`: the payload's is there as `.way-run.sh` (its `$0`),
   started from the same directory, in a control group of its own. When it has returned, that
-  group is killed (a payload must not leave processes behind to finish its work), the
-  payload's exit status and the kernel log are printed on the serial console, from where the
-  judge takes them, and the instance is powered off at once: `WAY-TEST exit=` and `WAY-DONE`
-  come from that program, and the instance's own shutdown does not run. A payload must not
-  have a file named `.way-run.sh`.
-- `WL_INSTANCE_SHUTDOWN=judged` has the instance shut down in the normal way instead, and
-  the kernel's messages of that shutdown judged with the rest. It is for payloads that are
-  not hostile (a process left outside the payload's control group could tamper with the
-  console then), and it is what a kept disk (`WL_INSTANCE_COMMIT`) always gets, so that its
-  file systems are unmounted.
+  group is killed, every other process of the instance is stopped (frozen, the system
+  manager too), the payload's exit status and the kernel log are printed on the serial
+  console, from where the judge takes them, and the instance is powered off at once.
+  `WAY-TEST exit=` and `WAY-DONE` come from that program, and the instance's own shutdown
+  does not run: for the instance this end is a loss of power. A payload must not have a file
+  named `.way-run.sh`.
+- The status that counts is that of `run.sh` itself, as that program saw it end. Work that a
+  payload detaches (a background process, a unit it starts) is not in it: a payload that
+  hands work off must wait for it and judge it itself before it exits.
+- `WL_INSTANCE_SHUTDOWN=judged` has the instance end in the normal way instead: nothing of
+  the payload's is killed or stopped by the judge, the instance shuts down as a system does
+  (what the payload left running is stopped by that shutdown), and the kernel's messages of
+  the shutdown are judged with the rest. It is for payloads that are not hostile (a process
+  a payload left running could tamper with the console then), and it is what a kept disk
+  (`WL_INSTANCE_COMMIT`) always gets: its file systems are unmounted, and a first boot that
+  is to be followed by a second one ends as a real system's does.
 - Write files to keep under `$WAY_RESULTS` (`/way/results`).
 - The boot has finished when `run.sh` starts. For a session that starts later (a desktop
   login), wait for it.

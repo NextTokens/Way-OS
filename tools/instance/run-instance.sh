@@ -24,11 +24,12 @@
 #   WL_INSTANCE_SHUTDOWN=judged  let the instance shut down in the normal way
 #                         after the payload and judge the kernel's messages
 #                         of that shutdown too. Not for a payload that may be
-#                         hostile: by default the instance is powered off the
-#                         moment its kernel log has been handed over, so that
-#                         nothing a payload left running has an interval to
-#                         act in. A disk that is kept (WL_INSTANCE_COMMIT) is
-#                         always shut down in the normal way.
+#                         hostile: by default everything else in the
+#                         instance is stopped before its kernel log is handed
+#                         over and it is powered off right after, so that
+#                         nothing a payload left running can act or print. A
+#                         disk that is kept (WL_INSTANCE_COMMIT) is always
+#                         shut down in the normal way.
 #   and what tools/instance/boot.sh reads
 # Exit status: 0 only when run.sh ran and exited 0 (as the hand-over of the
 # kernel log reports it), the console holds no failure marker, the kernel log
@@ -79,26 +80,28 @@ cp -R "$PAYLOAD" "$DISKS/payload"
 # take part in handing it over. So the payload disk, which the instance gets
 # read-only, has a run.sh of this script's: the static program
 # tools/guest/handover.c. It commits to a secret on the console, runs the
-# payload's own run.sh (as .way-run.sh) in a control group of its own, kills
-# that group when the payload has returned, prints the kernel log on the
+# payload's own run.sh (as .way-run.sh) in a control group of its own and kills
+# that group when the payload has returned. Then it stops everything else in
+# the instance (it freezes every other control group, the system manager's
+# too, and stops every process it can signal), prints the kernel log on the
 # console up to an end line that opens the commitment and carries the
-# payload's exit status, and powers the instance off itself, at once: a
-# process the payload left outside its group gets no interval after the last
-# read of the kernel log in which to make the kernel say something unseen, or
-# to silence the console. The judge then has sequence numbers (nothing missing
-# from the boot's first record on), an end and a status only that process can
-# have printed, and each record's facility (the kernel's own records, not what
-# a program wrote into /dev/kmsg).
+# payload's exit status, with the console open for the kernel's messages, and
+# powers the instance off itself. The judge then has sequence numbers (nothing
+# missing from the boot's first record on), an end and a status only that
+# process can have printed, each record's facility (the kernel's own records,
+# not what a program wrote into /dev/kmsg), and the kernel's messages from the
+# hand-over to the power-off on a console nothing else could write to.
 #
-# The other way to end, for payloads that are not hostile: the hand-over opens
-# the console for kernel messages and returns, the instance shuts down as it
-# always did, and the kernel's messages of that shutdown are judged on the
-# console. A disk that is to be kept needs it (its file systems are unmounted).
+# The other way to end, for payloads that are not hostile: nothing is stopped,
+# the hand-over returns, the instance shuts down as it always did, and the
+# kernel's messages of that shutdown are judged on the console, whose other
+# writers are trusted. A disk that is to be kept needs it (its file systems
+# are unmounted).
 SHUTDOWN=${WL_INSTANCE_SHUTDOWN:-}
 [ -z "${WL_INSTANCE_COMMIT:-}" ] || SHUTDOWN=judged
 case "$SHUTDOWN" in
-"") HANDOVER=none; ENDS="" ;;
-judged) HANDOVER=console; ENDS=" way.shutdown=judged" ;;
+"") HANDOVER=console; ENDS="" ;;
+judged) HANDOVER=shutdown; ENDS=" way.shutdown=judged" ;;
 *) fail "WL_INSTANCE_SHUTDOWN is judged or not set" ;;
 esac
 [ ! -e "$DISKS/payload/.way-run.sh" ] || fail "$PAYLOAD has a file named .way-run.sh"

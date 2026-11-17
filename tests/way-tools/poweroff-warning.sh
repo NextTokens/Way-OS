@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Control with a real kernel warning AFTER the hand-over: in the kernel's own work of
+# powering the guest off, when no program of the guest runs any more. A test-only module
+# (late-warn/) warns from a reboot notifier; the guest's test loads it and exits 0. The run
+# must fail on that warning, which only the console's tail holds; the same guest without the
+# module must pass.
+#
+# Usage: sh tests/way-tools/poweroff-warning.sh
+#   WL_KERNEL_OUT          a kernel build that loads unsigned modules (default: the dev
+#                          variant's, local/build/kernel-dev)
+#   WL_KERNEL_SRC          its source tree (default linux/)
+#   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
+# Needs a guest (two small ones). Not yet run: written in a round that had no guest.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-dev}
+SRC=${WL_KERNEL_SRC:-$WL/linux}
+SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/poweroff-warning
+NAME=way-tools-poweroff
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
+[ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT"
+mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
+cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
+make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
+    fail "the test module did not build: $(tail -n 3 "$SCRATCH/module.log")"
+cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/warning/"
+echo 'echo "WAY-POWEROFF ok nothing was loaded"' > "$SCRATCH/quiet/test.sh"
+cat > "$SCRATCH/warning/test.sh" <<'TEST'
+insmod /way/late_warn.ko || { echo "WAY-POWEROFF FAILED the test module did not load"; exit 1; }
+echo "WAY-POWEROFF ok the kernel will warn when it powers off; this test exits 0"
+TEST
+# guest <quiet|warning>: boot it; the runner's verdict in $verdict.
+guest() {
+    WL_KERNEL_OUT=$OUT WL_GUEST_PAYLOAD=$SCRATCH/$1 WL_GUEST_MODULES=none sh tools/mk-initramfs.sh "$NAME" > /dev/null
+    verdict=pass
+    WL_KERNEL_OUT=$OUT sh tools/run-vm.sh "$NAME" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
+    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$SCRATCH/$1.out")
+    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    echo "poweroff-warning: $1 guest judged $verdict ($log)"
+}
+guest quiet
+[ "$verdict" = pass ] || fail "the guest without the module did not pass: $(grep '^judge-boot' "$SCRATCH/quiet.out" | head -n 5)"
+guest warning
+grep -a -q ' status=0 tail=console' "$log" || fail "the test of the warning guest did not exit 0"
+handed=$(tr -d '\r' < "$log" | grep -a -n '^WAY-KMSG-END ' | tail -n 1 | cut -d: -f1)
+warned=$(tr -d '\r' < "$log" | grep -a -n "way-tools: a warning in the kernel's power-off work" | head -n 1 | cut -d: -f1)
+[ "${warned:-0}" -gt "${handed:-0}" ] || fail "the warning is not after the hand-over's end line on the console"
+[ "$verdict" = fail ] || fail "a warning in the kernel's power-off work, after the hand-over, was not judged: the run passed"
+grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q 'WARNING: ' || fail "the run failed for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
+rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
+echo "poweroff-warning: PASS (a warning in the kernel's power-off work fails the run; the same guest without it passes)"

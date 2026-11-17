@@ -29,7 +29,7 @@ checks=0
 # run <name> <records> <late> <status> <none|console>: the console of one hand-over.
 run() {
     "$SCRATCH/selftest" "$2" "$3" "$4" "$5" > "$SCRATCH/$1.console" || fail "$1: the program failed"
-    if [ "$5" = console ]; then
+    if [ "$5" = console ] && [ "$1" != endless ]; then
         # What the kernel says on its way down, which this test has no kernel to say.
         printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/$1.console"
     fi
@@ -63,8 +63,22 @@ run failed 20 5 5 console
 grep -q ' status=5 tail=console$' "$SCRATCH/failed.console" || fail "the end line does not carry the test's exit status"
 judged fail failed console
 grep -q "exit status, as the hand-over saw it, was 5" "$SCRATCH/failed.judge" || fail "a failed test was failed for another reason"
-run ended 20 5 0 none
-grep -q ' status=0 tail=none$' "$SCRATCH/ended.console" || fail "the end line does not say that nothing follows it"
-judged pass ended none
-judged fail ended console
+run trusted 20 5 0 shutdown
+grep -q ' status=0 tail=shutdown$' "$SCRATCH/trusted.console" || fail "the end line does not say that the normal shutdown follows"
+printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/trusted.console"
+judged pass trusted shutdown
+judged fail trusted console
+# A record's text cannot be taken for the console's structure: every tenth record of the log
+# is a program's with a kernel-shaped time stamp in it, and none is printed with a "[".
+grep -q '^13,3,3000,-;\\x5b    1.000000\] data that a program wrote, record 3$' "$SCRATCH/plain.console" ||
+    fail "a record with a \"[\" is not printed with it escaped"
+! sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' "$SCRATCH/plain.console" | grep -v '^WAY-' | grep -q '\[' ||
+    fail "a printed record holds a \"[\""
+# A log that never stops growing: the hand-over gives up after its bound and says so; the
+# judge fails the run on that line. (The bound is small here; a guest's is 100000 rounds.)
+cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -DWAY_HANDOVER_ROUNDS=40 -o "$SCRATCH/selftest-bounded" "$WL/tools/guest/handover.c"
+"$SCRATCH/selftest-bounded" 10 -1 0 console > "$SCRATCH/endless.console" 2> /dev/null || true
+grep -q '^WAY-INIT FAILED the kernel log never stopped growing' "$SCRATCH/endless.console" || fail "a log that never stopped growing was handed over without a word"
+printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/endless.console"
+judged fail endless console
 echo "handover-test: PASS ($checks hand-overs judged; bursts of 250 late records printed whole)"

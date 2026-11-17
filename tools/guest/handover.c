@@ -18,32 +18,41 @@
  *                       WAY-KMSG-END <secret> last=<n> status=<s> tail=<t>
  *                     n being the sequence number of the last record it
  *                     printed, s the exit status of the test as this process
- *                     saw it, t what follows (below).
+ *                     saw it (of the script or payload it started itself:
+ *                     work that one detaches is not in it), t what follows.
  *
  * Only this process knew the secret, so only it can have printed the end line,
  * and with it the test's status and the count of records. The sequence numbers
  * show that no record is missing from the boot's first on. The priority tells
  * the kernel's own records from what a program wrote into /dev/kmsg.
  *
- * It runs in two places:
+ * A record is printed with every "[" of it written as "\x5b" (the kernel
+ * itself writes a backslash as "\x5c", so that stays unambiguous). So no
+ * printed record can hold what the console's own kernel lines begin with, a
+ * time stamp in brackets, whatever a program wrote into the kernel log.
+ *
+ * Before the end line the console is opened for kernel messages of every
+ * level, and the log is read once more: from then to the power-off a kernel
+ * message is on the console as it is made, and is judged there. That is the
+ * kernel's word because nothing else can write by then:
  *   - as the first process of the small guest (and of every signed image made
- *     of its initramfs): it runs tools/guest/init, the script, as its child,
- *     and after it kills every other process. Then nothing but itself and the
- *     kernel writes, so before the end line it opens the console for kernel
- *     messages of every level ("tail=console"): what the kernel says from then
- *     to the power-off is on the console and is judged there;
+ *     of its initramfs) this program runs tools/guest/init, the script, as
+ *     its child, and after it kills every other process;
  *   - in the instance, as the run.sh of the payload disk, which the host
- *     attaches read-only: it runs the payload's own run.sh (.way-run.sh) in a
+ *     attaches read-only, it runs the payload's own run.sh (.way-run.sh) in a
  *     control group of its own and kills that group when the payload has
- *     returned. Other processes of the instance may live on, and one that the
- *     payload left outside its group could silence the console afterwards. So
- *     there is no afterwards: with its last read of the kernel log done and
- *     the end line out ("tail=none"), this process powers the machine off
- *     itself, at once. Only when the instance was started to have its normal
- *     shutdown judged (way.shutdown=judged on the command line: the runner's
- *     choice for payloads that are not hostile, and for disks that are kept)
- *     does it open the console, say "tail=console" and return to the service
- *     that started it, which shuts the instance down.
+ *     returned. Then it stops everything else: it moves into a control group
+ *     of its own, freezes every other one (the system manager's too: a
+ *     service a payload installed cannot be restarted by a frozen manager),
+ *     stops every process it can signal, and checks that all of it holds.
+ *     It powers the machine off itself right after the end line
+ *     ("tail=console" in both places).
+ *   Only when the instance was started to have its normal shutdown judged
+ *   (way.shutdown=judged on the command line: the runner's choice for
+ *   payloads that are not hostile, and for disks that are kept) does it kill
+ *   and stop nothing, say "tail=shutdown" and return to the service that
+ *   started it, which shuts the instance down, what the payload left running
+ *   included; the programs of that shutdown are trusted.
  *
  * What root in the guest can still do against it is in tests/way-tools/README.md.
  * Built with -DWAY_HANDOVER_SELFTEST it is a host-side test of its own printing
@@ -188,7 +197,7 @@ static long long last = -1;	/* the last record printed, by its sequence number *
 /* Print the records the kernel log holds now; how many there were. */
 static int print_records(void)
 {
-	static char record[8192];
+	static char record[8192], printed[4 * 8192];
 	long long sequence;
 	int count = 0;
 
@@ -202,50 +211,58 @@ static int print_records(void)
 		record[n] = 0;
 		if (sscanf(record, "%*u,%lld,", &sequence) == 1)
 			last = sequence;
-		say(record);
+		/* No "[" in a printed record: see the head of this file. */
+		for (ssize_t i = 0, o = 0; i <= n; i++) {
+			if (record[i] == '[')
+				o += sprintf(printed + o, "\\x5b");
+			else
+				printed[o++] = record[i];
+		}
+		say(printed);
 		count++;
 	}
 	return count;
 }
 
+#ifndef WAY_HANDOVER_ROUNDS
+#define WAY_HANDOVER_ROUNDS 100000
+#endif
+
 /*
- * The hand-over itself.
+ * The hand-over itself. Nothing else can write to the console when it is
+ * called (or, when the shutdown is to be judged, nothing that is not trusted).
  *
  * The log is printed while the console is closed to kernel messages, so that
- * none of them cuts a printed record in two, and it is read again after every
- * drain of the console until a read finds nothing new: a record that arrives
- * while the log is being printed is printed with it, however many arrive.
+ * they do not cut the printed records in two, and it is read again after
+ * every drain of the console until a read finds nothing new: a record that
+ * arrives while the log is being printed is printed with it, however many
+ * arrive. A log that never stops growing is a failure, said so here.
  *
- * tail_console: the console is then opened for every level, the log is read
- * once more (a record made between the last read and the opening would
- * otherwise be in neither place), and the end line follows. From the opening
- * on a kernel message is on the console as it is made; one may cut a line
- * this process prints then, and the judge puts such a line together again.
- * Otherwise the end line follows the last read at once, and the caller ends
- * the machine.
+ * Then the console is opened for every level and the log is read once more
+ * (a record made between the last read and the opening would otherwise be in
+ * neither place), and the end line follows. From the opening on a kernel
+ * message is on the console as it is made; one may cut a line this process
+ * prints then, and the judge puts the two apart again.
  */
-static void hand_over(const char *before, int status, int tail_console)
+static void hand_over(const char *before, int status, const char *tail)
 {
 	char line[256];
+	int rounds, printed = 1;
 
 	snprintf(line, sizeof(line), "%sWAY-KMSG-BEGIN\n", before);
 	say(line);
-	for (int rounds = 0; rounds < 100000; rounds++) {
-		int printed = print_records();
-
+	for (rounds = 0; rounds < WAY_HANDOVER_ROUNDS && printed; rounds++) {
+		printed = print_records();
 		drain();
-		if (!printed)
-			break;
 	}
+	if (printed)
+		say("WAY-INIT FAILED the kernel log never stopped growing while it was handed over\n");
 	say("WAY-DONE\n");
 	drain();
-	if (tail_console) {
-		if (open_console() < 0)
-			say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
-		print_records();
-	}
-	snprintf(line, sizeof(line), "WAY-KMSG-END %s last=%lld status=%d tail=%s\n", secret, last, status,
-		 tail_console ? "console" : "none");
+	if (open_console() < 0)
+		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
+	print_records();
+	snprintf(line, sizeof(line), "WAY-KMSG-END %s last=%lld status=%d tail=%s\n", secret, last, status, tail);
 	say(line);
 	drain();
 }
@@ -337,10 +354,111 @@ static int first_process(void)
 		say("WAY-INIT FAILED processes outlived the test and the kill\n");
 
 	sync();
-	hand_over("\n", script < 0 ? 127 : exit_status(script_status), 1);
+	hand_over("\n", script < 0 ? 127 : exit_status(script_status), "console");
 	reboot(RB_POWER_OFF);
 	for (;;)
 		pause();
+}
+
+/* Write a short text to a file of the control group tree; 0 when it was taken. */
+static int put(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC), ok;
+
+	if (fd < 0)
+		return -1;
+	ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+	close(fd);
+	return ok ? 0 : -1;
+}
+
+/*
+ * The instance: nothing else may run or print from here on. This process
+ * moves into a control group of its own at the top of the tree and freezes
+ * every other group there, the system manager's among them (a frozen manager
+ * starts nothing and restarts nothing); it stops every process it can signal,
+ * for those that sit in no group that can be frozen; and it waits until the
+ * kernel says each group is frozen and /proc shows no other process running.
+ * 0 when all of that holds. What is left running then is the kernel, and a
+ * program the kernel itself would start (it starts none on its own account
+ * here); see tests/way-tools/README.md.
+ */
+static int stop_everything_else(void)
+{
+	static const char root[] = "/sys/fs/cgroup";
+	char path[512], line[256], mine[64];
+	struct dirent *entry;
+	DIR *dir;
+	FILE *file;
+	int held = 0;
+
+	snprintf(mine, sizeof(mine), "way-handover-%d", getpid());
+	snprintf(path, sizeof(path), "%s/%s", root, mine);
+	if (mkdir(path, 0755) < 0 && errno != EEXIST)
+		return -1;
+	snprintf(path, sizeof(path), "%s/%s/cgroup.procs", root, mine);
+	snprintf(line, sizeof(line), "%d\n", getpid());
+	if (put(path, line) < 0)
+		return -1;
+	dir = opendir(root);
+	if (!dir)
+		return -1;
+	while ((entry = readdir(dir))) {
+		if (entry->d_type != DT_DIR || entry->d_name[0] == '.' || !strcmp(entry->d_name, mine))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s/cgroup.freeze", root, entry->d_name);
+		if (put(path, "1\n") < 0) {
+			closedir(dir);
+			return -1;
+		}
+	}
+	kill(-1, SIGSTOP);
+	for (int tries = 0; tries < 100 && !held; tries++) {
+		held = 1;
+		rewinddir(dir);
+		while ((entry = readdir(dir))) {
+			int frozen = 0;
+
+			if (entry->d_type != DT_DIR || entry->d_name[0] == '.' || !strcmp(entry->d_name, mine))
+				continue;
+			snprintf(path, sizeof(path), "%s/%s/cgroup.events", root, entry->d_name);
+			file = fopen(path, "r");
+			while (file && fgets(line, sizeof(line), file))
+				if (!strcmp(line, "frozen 1\n"))
+					frozen = 1;
+			if (file)
+				fclose(file);
+			if (!frozen)
+				held = 0;
+		}
+		/* Processes in no group that can be frozen: each must be stopped by the signal. */
+		snprintf(path, sizeof(path), "%s/cgroup.procs", root);
+		file = fopen(path, "r");
+		while (file && fgets(line, sizeof(line), file)) {
+			char stat[300], state = 0;
+			FILE *task;
+
+			snprintf(stat, sizeof(stat), "/proc/%ld/exe", strtol(line, NULL, 10));
+			if (readlink(stat, path, 8) < 0)	/* a kernel thread, or gone */
+				continue;
+			snprintf(stat, sizeof(stat), "/proc/%ld/stat", strtol(line, NULL, 10));
+			task = fopen(stat, "r");
+			if (task && fgets(stat, sizeof(stat), task) && strrchr(stat, ')'))
+				state = strrchr(stat, ')')[2];
+			if (task)
+				fclose(task);
+			if (state != 'T' && state != 'Z' && state != 'X')
+				held = 0;
+		}
+		if (file)
+			fclose(file);
+		if (!held) {
+			kill(-1, SIGSTOP);
+			pause_ms(50);
+		}
+	}
+	closedir(dir);
+	return held ? 0 : -1;
 }
 
 /* The instance: this is the payload disk's run.sh; the payload's own is beside it. */
@@ -365,8 +483,15 @@ static int payload_wrapper(void)
 	if (file)
 		fclose(file);
 
-	/* A control group for the payload and all it starts, under this process's own. */
-	file = fopen("/proc/self/cgroup", "r");
+	/*
+	 * A control group for the payload and all it starts, under this process's
+	 * own, to be killed when the payload has returned. Not when the normal
+	 * shutdown is to follow: then what the payload leaves running is stopped by
+	 * that shutdown, in the normal way, as it always was (a suite may leave an
+	 * emulated device running on purpose, to see it stopped properly and not
+	 * killed).
+	 */
+	file = judged_shutdown ? NULL : fopen("/proc/self/cgroup", "r");
 	while (file && fgets(line, sizeof(line), file))
 		if (!strncmp(line, "0::", 3)) {
 			line[strcspn(line, "\n")] = 0;
@@ -376,7 +501,7 @@ static int payload_wrapper(void)
 		fclose(file);
 	if (group[0] && (mkdir(group, 0755) == 0 || errno == EEXIST))
 		grouped = 1;
-	else
+	else if (!judged_shutdown)
 		say("\nWAY-INIT FAILED no control group for the payload\n");
 
 	payload = fork();
@@ -420,10 +545,14 @@ static int payload_wrapper(void)
 	snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
 	say(line);
 	sync();
-	hand_over("\n", exit_status(status), judged_shutdown);
-	if (judged_shutdown)
+	if (judged_shutdown) {
+		hand_over("\n", exit_status(status), "shutdown");
 		return exit_status(status);
-	/* No program gets a moment after the last read of the kernel log: the machine ends here. */
+	}
+	/* Nothing else runs from here to the power-off, which follows the end line at once. */
+	if (stop_everything_else() < 0)
+		say("\nWAY-INIT FAILED the other processes of the instance could not all be stopped\n");
+	hand_over("\n", exit_status(status), "console");
 	reboot(RB_POWER_OFF);
 	say("\nWAY-INIT FAILED the machine could not be powered off\n");
 	return 125;
@@ -433,17 +562,20 @@ static int payload_wrapper(void)
 /*
  * Host-side test of the printing: the kernel log is a pipe in packet mode (one record a
  * read, as /dev/kmsg gives them), the console is standard output.
- * Usage: handover-selftest <records> <late> <status> <none|console>
+ * Usage: handover-selftest <records> <late> <status> <console|shutdown>
  *   records  how many records the log holds when the hand-over begins
  *   late     how many more arrive, one every 200 microseconds, while it prints
+ *            (negative: they never stop)
  */
 int main(int argc, char **argv)
 {
 	int pipes[2], records, late;
+	pid_t writer;
 	char record[256];
 
 	(void)first_process;
 	(void)payload_wrapper;
+	signal(SIGPIPE, SIG_IGN);
 	if (argc != 5 || pipe2(pipes, O_DIRECT | O_NONBLOCK) < 0)
 		return 2;
 	fcntl(pipes[1], F_SETPIPE_SZ, 1 << 20);
@@ -453,12 +585,17 @@ int main(int argc, char **argv)
 	kmsg = pipes[0];
 	commit("");
 	for (int i = 0; i < records; i++) {
-		snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 4, i, i * 1000, i);
+		/* Every tenth is a program's, with text shaped like a console line of the kernel. */
+		if (i % 10 == 3)
+			snprintf(record, sizeof(record), "13,%d,%d,-;[    1.000000] data that a program wrote, record %d\n", i, i * 1000, i);
+		else
+			snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 4, i, i * 1000, i);
 		if (write(pipes[1], record, strlen(record)) < 0)
 			return 2;
 	}
-	if (fork() == 0) {
-		for (int i = records; i < records + late; i++) {
+	writer = fork();
+	if (writer == 0) {
+		for (int i = records; late < 0 || i < records + late; i++) {	/* late < 0: without end */
 			usleep(200);
 			snprintf(record, sizeof(record), "6,%d,%d,-;clocksource: Watchdog remote CPU 1 read timed out\n", i, i * 1000);
 			if (write(pipes[1], record, strlen(record)) < 0)
@@ -466,7 +603,9 @@ int main(int argc, char **argv)
 		}
 		_exit(0);
 	}
-	hand_over("\n", atoi(argv[3]), !strcmp(argv[4], "console"));
+	hand_over("\n", atoi(argv[3]), argv[4]);
+	if (late < 0)
+		kill(writer, SIGKILL);
 	wait(NULL);
 	return 0;
 }

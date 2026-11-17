@@ -42,10 +42,11 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
     power-off. Judged since outer `589ed1e`; by a fixed image since `525b0d8`. Before
     `589ed1e` the console alone was read, and it never showed a warning raised during a test.
   - instance runs (`tools/instance/run-instance.sh`): the same program, as the payload
-    disk's `run.sh`, after killing the payload's control group; it then powers the instance
-    off itself, so nothing a payload left running has an interval to act in. With
+    disk's `run.sh`: it kills the payload's control group, stops everything else in the
+    instance, hands over, and powers the instance off itself, so nothing a payload left
+    running can act or print; the console is judged to the power-off. With
     `WL_INSTANCE_SHUTDOWN=judged` (payloads that are not hostile; always for a kept disk)
-    the instance shuts down as usual and that shutdown's kernel messages are judged too.
+    nothing is killed, the instance shuts down as usual and that shutdown is judged too.
     Judged since `589ed1e` (the kernel logs the instance had always saved for its 1,021
     archived passing runs were judged clean after the fact).
   - walks of installed images (image, Secure Boot, agentic, release): the journal of the

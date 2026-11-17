@@ -34,7 +34,10 @@ it in a second flock. No product files or earlier tests are changed.
   unchanged two-user walk with new hooks. A tries B's live phrase socket; a
   background process started in B's actual login tries its own password in
   an interactive PTY, the system service and A's session controls, an agentic
-  user event, and repeated forged answers. Its timestamps must overlap A's
+  user event, and repeated forged answers. On an image with the agentic
+  package, B's event runs a valid SYSTEM book at risk budget 2 while A's card
+  is shown; the worker's actor, refusal, A's displayed phrase and the target
+  invocation are checked. Its timestamps must overlap A's
   measured QMP click-to-desktop interval or the race is `NOTRUN`. A's own
   graphical child sends a benign event before the card and records its
   freeze/thaw; production-launcher agents for A and B probe the live UI

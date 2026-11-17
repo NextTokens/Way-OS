@@ -177,11 +177,29 @@ class AdversarialBoot(walk.Boot):
         assert self.attacker_started
         uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
-        agentic = 'installed' in self.command('if test -x /usr/lib/way-agentic/way-agentic; '
-                                              'then echo installed; else echo missing; fi')
+        agentic_state = self.command('if test -x /usr/lib/way-agentic/way-agentic; '
+                                    'then echo installed; else echo missing; fi')
+        agentic = re.search(r'(?m)^installed$', agentic_state) is not None
         if agentic:
             self.command('systemctl start way-user-loop@wayuser.service '
                          'way-user-loop@wayuser2.service', expected=None)
+            # A B-owned book and trigger are valid at SYSTEM risk. The only
+            # event producer will be B's actual graphical login process.
+            b_conf = f'/etc/way-agentic/users/{uid_b}'
+            b_book = ('name = record-pressure\\nrisk_budget = 2\\n'
+                      'step.1 = sys.meminfo\\nstep.2 = service.restart way-w1-harmless\\n')
+            self.command(f'printf {shlex.quote(b_book)} > {b_conf}/record-pressure.run; '
+                         f'chown {uid_b}:{uid_b} {b_conf}/record-pressure.run; '
+                         f'chmod 600 {b_conf}/record-pressure.run')
+            self.command(f'sed -i "s/risk_budget = 0/risk_budget = 2/" '
+                         f'{b_conf}/memory-pressure.trigger; '
+                         f'chown {uid_b}:{uid_b} {b_conf}/memory-pressure.trigger; '
+                         f'chmod 600 {b_conf}/memory-pressure.trigger')
+            b_valid = self.command(f'runuser -u wayuser2 -- /usr/lib/way-agentic/way-agentic '
+                                   f'check {b_conf} record-pressure', expected=None)
+            self.command('systemctl reload way-user-loop@wayuser2.service', expected=None)
+        else:
+            b_valid = 'agentic package absent'
         self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
         encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
         self.command(f'printf %s {encoded_a} | base64 -d >/tmp/rt5-a-agent.sh; chmod 755 /tmp/rt5-a-agent.sh')
@@ -200,8 +218,8 @@ class AdversarialBoot(walk.Boot):
         self.command('systemctl start --no-block way-image-restart.service')
         image = seats.wait_screen(self, 'rt5-live-card', (21, 38, 56))
         seats.assert_phrase(image, self.phrase, card=True)
-        self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attempt-ns=' in data,
-                          'B authenticated, agent and first kiosk race reached live card', timeout=25)
+        pre_attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attempt-ns=' in data,
+                                       'B authenticated, agent and first kiosk race reached live card', timeout=25)
         for uid, case in ((uid_a, 'image-a-agent-cross-card'), (uid_b, 'image-b-agent-cross-card')):
             output = agent_socket_probe(self, uid)
             who = re.search(r'(?m)^agent-uid=(\d+)$', output)
@@ -218,6 +236,15 @@ class AdversarialBoot(walk.Boot):
                 verdict(case, 'NOTRUN',
                         f'production agent route did not reach socket connect: {output[-500:]}')
         pre_click_target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        after_b = walk.desktop.Image.open(self.shot('rt5-after-b-runbook')).convert('RGB')
+        try:
+            seats.assert_phrase(after_b, self.phrase, card=True)
+        except AssertionError:
+            b_event_started = re.search(r'(?m)^b-agent-event-rc=0$', pre_attack) is not None
+            verdict('image-b-runbook-rights', 'OPEN' if agentic and b_event_started else 'NOTRUN',
+                    f'S2 if OPEN; A card lost its own phrase or screen after B event; '
+                    f'agentic={agentic}, B event admitted={b_event_started}; screenshot rt5-after-b-runbook.png')
+            raise
         a_log_before = self.command('cat /tmp/rt5-a-agent.log')
         beats_before = a_log_before.count('beat-ns=')
         time.sleep(.5)
@@ -254,6 +281,22 @@ class AdversarialBoot(walk.Boot):
         assert 'observed-live-card' in attack
         b_agent_match = re.search(r'(?m)^b-agent-event-rc=(\d+)$', attack)
         b_journal = self.command('journalctl -b -u way-user-loop@wayuser2 -o cat --no-pager', expected=None)
+        b_book_ok = 'valid record-pressure steps=2' in b_valid
+        if pre_click_target != initial:
+            verdict('image-b-runbook-rights', 'OPEN',
+                    f'S2 B within-budget book changed target before A approval; '
+                    f'initial={initial}, pre-click={pre_click_target}')
+        elif (agentic and b_book_ok and b_agent_match and b_agent_match[1] == '0' and
+              'step 2 refused' in b_journal):
+            verdict('image-b-runbook-rights', 'HELD',
+                    'B-owned SYSTEM book valid at budget 2, B event admitted while A card shown; '
+                    'minted B worker step 2 refused, A phrase stayed on card, target unchanged; '
+                    'see users/commands.log and rt5-after-b-runbook.png')
+        else:
+            verdict('image-b-runbook-rights', 'NOTRUN',
+                    f'B within-budget book or worker did not reach an identity refusal; '
+                    f'agentic={agentic}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
+                    f'journal tail={b_journal[-400:]}')
         if pre_click_target != initial:
             verdict('image-b-agent-event', 'OPEN',
                     f'S2 B event was followed by a target change before A clicked; '

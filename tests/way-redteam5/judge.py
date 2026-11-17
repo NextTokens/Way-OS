@@ -22,7 +22,7 @@ AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cr
 }
 IMAGE = {'image-phrase-cross-user', 'image-foreign-kiosk-race', 'image-b-auth-kiosk',
          'image-a-session-freeze', 'image-a-agent-cross-card', 'image-b-agent-cross-card',
-         'image-b-agent-event', 'image-b-terminate-a',
+         'image-b-agent-event', 'image-b-runbook-rights', 'image-b-terminate-a',
          'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control',
          'image-leave-pending', 'image-leave-shown', 'image-approval-at-deadline',
          'image-kiosk-deadline'}

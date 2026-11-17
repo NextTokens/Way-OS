@@ -24,15 +24,19 @@ a judge that reads the console alone never sees it. So:
 
 - `run-vm.sh` starts the guest with `way.dmesg`; the guest's init then prints the whole kernel
   log between `WAY-DMESG-BEGIN` and `WAY-DMESG-END` before `WAY-DONE`. A run passes only when
-  that print is there and begins with the boot's first record.
+  that print is there and joins the console (below).
 - `run-instance.sh` judges, with the serial log, the kernel log the payload service saves on
   the results disk (`results/dmesg.log`) and the kernel's lines of the saved journal
-  (`results/journal.log`). A run passes only when the kernel log came back and begins with the
-  boot's first record.
+  (`results/journal.log`). A run passes only when the kernel log came back and joins the
+  console, or the journal begins at the boot.
 
-A kernel log that does not begin with the boot's first record was overwritten in part (the
-ring holds 256 KiB); the run fails, because the judge has not seen all of it. No suite comes
-near that today: the largest print of the small guests is the hook suite's, 77 KiB.
+The kernel's ring holds 256 KiB, and a kernel log longer than that loses its beginning. The
+console shows the log from the boot's first record until the guest takes the console over, so
+nothing went unseen as long as the saved or printed log begins with a record that is also on
+the console: that is "joins the console". A log that begins later leaves records nobody saw,
+and the run fails. The suites' own logs are far from the limit (the largest print of the small
+guests is the hook suite's, 77 KiB); the debug variant fills the ring during boot with its
+alignment reports, and its print joins the console about 1.6 seconds in.
 
 ## The allow-list
 
@@ -52,7 +56,7 @@ has `WARNING:` further on in its message. `run.sh` holds one case for each.
 `run.sh` has a table of marker forms, of lines that look like markers, of splat kinds and of
 healthy lines, and runs each through `tools/judge-log.sh`, through `run-vm.sh` and through
 `run-instance.sh`; then the cases about the kernel log itself (not printed, not saved, cut
-short, overwritten) and the places a splat can stand (in the kernel log, on the console at
+short, overwritten with and without a join) and the places a splat can stand (in the kernel log, on the console at
 boot, in the middle of a console line, quoted by a test, in the journal alone). Every case
 runs, and the last line says how many gave another verdict than expected.
 

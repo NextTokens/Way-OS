@@ -37,6 +37,6 @@ $(OUT)/sha256.o: ../compat/sha256.c ../compat/sha256.h
 	$(CC) $(CFLAGS) $(REPRO_CFLAGS) -c $< -o $@
 $(OUT)/libauditlog.a: $(OUT)/platform.o $(OUT)/sha256.o $(OUT)/quote.o
 	$(AR) rcs $@ $^
-$(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs $(OUT)/libauditlog.a $(CRYPTO)
+$(OUT)/way-auditlog: main.rs journal.rs verify.rs collect.rs measured.rs $(OUT)/libauditlog.a $(CRYPTO)
 	$(RUSTC) --edition=2021 -D warnings -O -g -C target-feature=+crt-static $(RUSTFLAGS) $(REPRO_RUSTFLAGS) -L native=$(OUT) -l static=auditlog -L native=$(dir $(CRYPTO)) -l static=crypto -l static=z -l static=zstd -l static=jitterentropy main.rs -o $@
 .PHONY: all test

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod collect;
 mod journal;
+mod measured;
 mod verify;
 use std::{fs::File, os::fd::AsRawFd};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -105,6 +106,7 @@ fn main() {
         Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
         Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
         Some("enrol-boot") if args.len() == 3 => verify::enrol_boot(&args[2]).map(|_| 0),
+        Some("check-measured") if args.len() == 4 => verify::check_measured(&args[2], &args[3]).map(|_| 0),
         Some("verify") if args.len() >= 3 => {
             let mut live = false;
             let mut pins = Vec::new();
@@ -153,7 +155,7 @@ fn main() {
                 usage("--require-enrolled needs --boot-enrolment FILE")
             } else { verify::run(&args[2], live, (!pins.is_empty()).then_some(pins.as_slice()), boot_enrolment.as_deref(), require_quoted, require_enrolled) }
         }
-        _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX ...] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
+        _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog check-measured EVENTLOG PCRS; way-auditlog verify LOG [--live] [--ak-sha256 HEX ...] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
     };
     match rc {
         Ok(code) => std::process::exit(code),

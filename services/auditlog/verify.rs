@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::{journal::*, *};
+use crate::{journal::*, measured, *};
 use std::{collections::BTreeMap, ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, thread::sleep, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 pub const LINK: &[u8; 8] = b"WALINK01";
 fn open_nofollow(path: &str, writable: bool) -> Result<File> {
@@ -41,11 +41,65 @@ fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
 }
 const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
+const EVENT_LOG: &str = "/sys/kernel/security/tpm0/binary_bios_measurements";
+fn read_bounded(path: &str, limit: usize, what: &str) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err(format!("{what} exceeds {limit} bytes").into()); }
+    Ok(bytes)
+}
+/// The eight boot-chain registers, read twice so a value in motion is not recorded.
+fn stable_boot_pcrs() -> Result<[u8; 256]> {
+    let mut first = [0u8; 256];
+    for pass in 0..2 {
+        for (at, index) in measured::BOOT_PCRS.into_iter().enumerate() {
+            let (rc, value) = pcr(index);
+            check(rc)?;
+            if pass == 0 { first[at * 32..at * 32 + 32].copy_from_slice(&value); }
+            else if first[at * 32..at * 32 + 32] != value {
+                return Err("boot-chain PCRs moved during enrolment".into());
+            }
+        }
+    }
+    Ok(first)
+}
+/// A boot the firmware did not measure is not enrolled: its registers do not bind what
+/// was loaded after the firmware stopped. Decided before any file is created.
+fn measured_boot_pcrs() -> Result<[u8; 256]> {
+    let pcrs = stable_boot_pcrs()?;
+    let log = match read_bounded(EVENT_LOG, measured::MAX_EVENT_LOG, "firmware event log") {
+        Ok(log) => log,
+        Err(e) if e.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+            // securityfs always holds this file once it is mounted.
+            if !Path::new("/sys/kernel/security/lsm").exists() {
+                return Err("boot enrolment needs securityfs mounted at /sys/kernel/security to read the firmware event log".into());
+            }
+            return Err("boot enrolment requires a measured boot: the kernel was handed no firmware event log".into());
+        }
+        Err(e) => return Err(e),
+    };
+    measured::evidence(&log, &pcrs)
+        .map_err(|reason| format!("boot enrolment requires a measured boot: {reason}"))?;
+    Ok(pcrs)
+}
+/// The same decision for a saved event log and a 256-byte file of the eight registers, as an
+/// offline enrolment workstation holds them. Prints the digest an enrolment line carries.
+pub fn check_measured(log_path: &str, pcrs_path: &str) -> Result<()> {
+    let log = read_bounded(log_path, measured::MAX_EVENT_LOG, "firmware event log")?;
+    let pcrs: [u8; 256] = read_bounded(pcrs_path, 256, "boot PCR file")?.try_into()
+        .map_err(|_| "boot PCR file must hold the eight SHA-256 registers, 256 bytes")?;
+    measured::evidence(&log, &pcrs)
+        .map_err(|reason| format!("boot enrolment requires a measured boot: {reason}"))?;
+    println!("measured boot_pcr_sha256={}", hex(&hash(&pcrs, &[])));
+    Ok(())
+}
 pub fn enrol_boot(path: &str) -> Result<()> {
     if unsafe { geteuid() } != 0 { return Err("boot enrolment requires root".into()); }
     if check(unsafe { al_secure_boot() })? != 1 {
         return Err("boot enrolment requires enabled Secure Boot".into());
     }
+    let first = measured_boot_pcrs()?;
     let parent = Path::new(path).parent().ok_or("boot enrolment needs a parent directory")?;
     let dir = fs::metadata(parent)?;
     if !dir.is_dir() || dir.uid() != 0 || dir.mode() & 0o022 != 0 {
@@ -73,20 +127,6 @@ pub fn enrol_boot(path: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    let mut first = [0u8; 256];
-    for pass in 0..2 {
-        let mut at = 0;
-        for index in 0..24 {
-            if BOOT_PCR_MASK & (1 << index) == 0 { continue; }
-            let (rc, value) = pcr(index);
-            check(rc)?;
-            if pass == 0 { first[at..at + 32].copy_from_slice(&value); }
-            else if first[at..at + 32] != value {
-                return Err("boot-chain PCRs moved during enrolment".into());
-            }
-            at += 32;
-        }
-    }
     let digest = hash(&first, &[]);
     if existing.contains(&digest) { return Ok(()); }
     if existing.len() == 64 { return Err("boot enrolment is full (64 digests)".into()); }
@@ -175,6 +215,8 @@ pub struct Boot {
     pub firmware_version: Option<u64>,
     pub boot_pcr_digest: Option<[u8; 32]>,
     pub boot_pcr_moved: bool,
+    /// A quote of this boot shows a register every measured boot extends at its reset value.
+    pub boot_pcr_reset: bool,
     pub quote_mask: Option<u32>,
 }
 impl Boot {
@@ -218,6 +260,7 @@ impl Boot {
             firmware_version: None,
             boot_pcr_digest: None,
             boot_pcr_moved: false,
+            boot_pcr_reset: false,
             quote_mask: None,
         }
     }
@@ -562,6 +605,7 @@ impl History {
                     return Err("quote PCR selection changed within boot".into());
                 }
                 b.quote_mask = Some(mask);
+                if measured::reset_register(mask, &values).is_some() { b.boot_pcr_reset = true; }
                 if let Some(digest) = boot_pcr_digest(mask, &values) {
                     if b.boot_pcr_digest.is_some_and(|old| old != digest) {
                         b.boot_pcr_moved = true;
@@ -921,14 +965,19 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
         let (key_trusted, pin_reason) = key_trust(b.ak, live_key, pins);
-        let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
+        // An enrolled digest of registers that were never extended binds nothing: such a
+        // boot is not called quoted, whoever wrote the enrolment.
+        let boot_pcr_trusted = !b.boot_pcr_reset &&
+            if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
         // With no enrolment, live verification retains its kernel/TPM verdict
         // across boots. Offline archives and explicitly wrong files remain weak.
         if b.quoted > 0 && !boot_pcr_trusted && (!live || enrolment.is_some()) {
             degraded = true;
-            if b.boot_pcr_digest.is_some() {
+            if b.boot_pcr_reset {
+                note_reason(&mut degraded_reasons, "quoted boot-chain PCRs show a boot that was not measured");
+            } else if b.boot_pcr_digest.is_some() {
                 note_reason(&mut degraded_reasons, "boot PCR digest is absent from supplied enrolment");
             } else {
                 note_reason(&mut degraded_reasons, "quoted boot has no boot PCR digest");

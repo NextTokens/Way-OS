@@ -236,6 +236,106 @@ check('fifo-enrolment', secure.raw(), 1, 'boot enrolment must be a regular file'
       '--boot-enrolment', str(fifo))
 check('device-enrolment', secure.raw(), 1, 'boot enrolment must be a regular file',
       '--boot-enrolment', '/dev/zero')
+# A boot the firmware did not measure. Its quote shows a register every measured boot extends
+# still at reset (here PCR 9: the kernel stub's two measurements failed). An enrolment taken
+# in that boot holds its digest, yet the boot is not called quoted.
+stalled_pcrs = first_pcrs[:5*32] + bytes(32) + first_pcrs[6*32:]
+unmeasured = Log()
+unmeasured.add_boot(b'N'*16)
+signed_quote(unmeasured, keys[0], publics[0], boot_pcrs=stalled_pcrs)
+weak_enrolment = work / 'unmeasured-boots.txt'
+weak_enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(stalled_pcrs).hexdigest() + '\n')
+weak = ('--ak-sha256', ak_pin, '--boot-enrolment', str(weak_enrolment))
+check('unmeasured-enrolled-reason', unmeasured.raw(), 2,
+      'quoted boot-chain PCRs show a boot that was not measured', *weak)
+check('unmeasured-enrolled-verdict', unmeasured.raw(), 2, 'anchored=recorded-unquoted', *weak)
+check('unmeasured-enrolled-strict', unmeasured.raw(), 1,
+      'required enrolled quoted coverage is missing', *weak, '--require-enrolled')
+check('unmeasured-enrolled-strict-reason', unmeasured.raw(), 1,
+      'quoted boot-chain PCRs show a boot that was not measured', *weak, '--require-enrolled')
+# PCR 8 and 12 at reset are a valid boot path (no GRUB commands, an embedded command line).
+valid_pcrs = first_pcrs[:4*32] + bytes(32) + first_pcrs[5*32:7*32] + bytes(32)
+valid = Log()
+valid.add_boot(b'O'*16)
+signed_quote(valid, keys[0], publics[0], boot_pcrs=valid_pcrs)
+weak_enrolment.write_text('WAYBOOT01\n' + hashlib.sha256(valid_pcrs).hexdigest() + '\n')
+check('reset-pcr-8-12-still-quoted', valid.raw(), 0, 'anchored=quoted', *weak, '--require-enrolled')
+
+# The enrolment decision, on firmware event logs built here: TCG2 crypto-agile records,
+# replayed with this file's own SHA-256.
+def event_log(events, locality=None):
+    spec = (b'Spec ID Event03\0' + struct.pack('<IBBBBI', 0, 0, 2, 0, 2, 2) +
+            struct.pack('<HHHH', 4, 20, 0xb, 32) + b'\0')
+    log = struct.pack('<II20sI', 0, 3, bytes(20), len(spec)) + spec
+    pcrs = {i: bytes(32) for i in range(24)}
+    if locality is not None:
+        events = [(0, 3, b'StartupLocality\0' + bytes([locality]))] + events
+        pcrs[0] = bytes(31) + bytes([locality])
+    for pcr, kind, data in events:
+        digest = hashlib.sha256(data).digest()
+        log += (struct.pack('<IIIH', pcr, kind, 2, 4) + hashlib.sha1(data).digest() +
+                struct.pack('<H', 0xb) + digest + struct.pack('<I', len(data)) + data)
+        if kind != 3:
+            pcrs[pcr] = hashlib.sha256(pcrs[pcr] + digest).digest()
+    return log, b''.join(pcrs[i] for i in (0, 2, 4, 7, 8, 9, 11, 12))
+
+def measured(name, log, pcrs, expected, phrase):
+    global checks
+    log_path, pcr_path = work / (name + '.eventlog'), work / (name + '.pcrs')
+    log_path.write_bytes(log)
+    pcr_path.write_bytes(pcrs)
+    p = subprocess.run([str(binary), 'check-measured', str(log_path), str(pcr_path)],
+                       capture_output=True, text=True, timeout=10)
+    assert p.returncode == expected and phrase in p.stdout+p.stderr, (name, p.returncode, p.stdout, p.stderr)
+    checks += 1
+
+firmware = ([(0, 8, b'firmware version'), (7, 0x80000001, b'SecureBoot')] +
+            [(i, 4, bytes(4)) for i in range(8)] +
+            [(4, 0x80000003, b'shim'), (8, 0xd, b'grub_cmd: boot\0'),
+             (9, 0xd, b'(hd0,gpt15)/EFI/Linux/way.efi\0'), (11, 0xd, b'.linux')])
+stub_cmdline = (9, 6, struct.pack('<II', 0x8f3b22ed, 26) + b'LOADED_IMAGE::LoadOptions\0')
+stub_initrd = (9, 6, struct.pack('<II', 0x8f3b22ec, 13) + b'Linux initrd\0')
+leaving = [(5, 0x80000007, b'Exit Boot Services Invocation')]
+good_log, good_pcrs = event_log(firmware + [stub_cmdline, stub_initrd] + leaving)
+refused = 'boot enrolment requires a measured boot: '
+measured('measured-boot', good_log, good_pcrs, 0,
+         'measured boot_pcr_sha256=' + hashlib.sha256(good_pcrs).hexdigest())
+measured('measured-boot-locality', *event_log(firmware + [stub_cmdline, stub_initrd], locality=3),
+         0, 'measured boot_pcr_sha256=')
+# 2026-11-17: the firmware stopped measuring. No log was handed over, and without a loader
+# that measures into PCR 9 the stub's failed measurements leave that register at reset.
+measured('no-event-log', b'', good_pcrs, 1, refused + 'firmware event log is empty')
+bare_log, bare_pcrs = event_log([e for e in firmware if e[0] != 9] + leaving)
+measured('stub-failed-pcr-9-reset', bare_log, bare_pcrs, 1,
+         refused + 'boot-chain PCR 9 is at its reset value')
+measured('nothing-measured', good_log, bytes(256), 1,
+         refused + 'boot-chain PCR 0 is at its reset value')
+# A loader's own PCR 9 events do not stand in for the stub's two measurements.
+for name, kept, missing in (('stub-initrd-missing', [stub_cmdline], 'initrd'),
+                            ('stub-cmdline-missing', [stub_initrd], 'command line'),
+                            ('stub-both-missing', [], 'command line')):
+    measured(name, *event_log(firmware + kept + leaving), 1,
+             refused + "firmware event log lacks the kernel stub's measurement of the " + missing)
+# The stub's events in another register, or as another event type, are not its measurements.
+moved = [(8, 6, stub_cmdline[2]), (9, 0xd, stub_initrd[2])]
+measured('stub-events-elsewhere', *event_log(firmware + moved + leaving), 1,
+         refused + "firmware event log lacks the kernel stub's measurement")
+# Registers extended by hand after the boot are not what the log describes.
+by_hand = good_pcrs[:5*32] + hashlib.sha256(good_pcrs[5*32:6*32] + bytes(32)).digest() + good_pcrs[6*32:]
+measured('pcr-9-extended-by-hand', good_log, by_hand, 1,
+         refused + 'firmware event log does not reproduce PCR 9')
+measured('pcr-0-other-locality', good_log,
+         event_log(firmware + [stub_cmdline, stub_initrd], locality=3)[1], 1,
+         refused + 'firmware event log does not reproduce PCR 0')
+# PCR 11 and 12 can gain later measurements from user space: not compared with the log.
+measured('later-pcr-11-12', good_log, good_pcrs[:6*32] + bytes([0x55])*64, 0, 'measured boot_pcr_sha256=')
+measured('cut-event-log', good_log[:-10], good_pcrs, 1, refused + 'firmware event log is cut short')
+measured('legacy-event-log', good_log.replace(b'Event03', b'Event02'), good_pcrs, 1,
+         refused + 'firmware event log is not in the TCG2 format')
+measured('short-pcr-file', good_log, good_pcrs[:255], 1, 'boot PCR file must hold the eight SHA-256 registers')
+measured('long-pcr-file', good_log, good_pcrs + b'\0', 1, 'boot PCR file exceeds 256 bytes')
+measured('oversized-event-log', good_log + bytes(1 << 20), good_pcrs, 1,
+         'firmware event log exceeds 1048576 bytes')
 q.add_boot(b'R'*16)
 signed_quote(q, keys[1], publics[1])
 for i in range(2):

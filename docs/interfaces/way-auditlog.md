@@ -371,7 +371,7 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | Exit | Meaning |
 |---|---|
 | 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. Without an enrolment, a live-consistent active boot remains `anchored=live` and can return 0. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
-| 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. `enrol-boot` also refuses Secure Boot-off guests with this exit. The reason is printed. |
+| 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. `enrol-boot` also refuses Secure Boot-off guests and boots that were not measured with this exit, as `check-measured` does for a log and registers that do not show a measured boot. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
 | 3 | A live check reached its bounded retry limit while the collector was still behind, and lag was the sole obstacle. An anchor still in flight after an otherwise verified quoted prefix is included. |
 | 64 | Invalid command syntax or option combination. This includes `--require-enrolled` without `--boot-enrolment` and malformed `--ak-sha256` pins. |
@@ -454,9 +454,12 @@ image and boot configuration, boot a known-good machine or isolated QEMU guest
 with the release firmware, Secure Boot policy, loaders and TPM; independently
 check the firmware event log and signed UKI against the release manifest; then
 read the eight PCRs directly from that TPM into a 256-byte file in the order
-above. On an offline enrolment workstation, append its digest:
+above. On an offline enrolment workstation, first let `check-measured` refuse a
+boot that was not measured (see "A boot that was not measured"), then append the
+digest:
 
 ```sh
+way-auditlog check-measured boot-event-log.bin trusted-boot-pcrs.bin
 printf 'WAYBOOT01\n' > boot.enrolment
 sha256sum trusted-boot-pcrs.bin | awk '{print $1}' >> boot.enrolment
 ```
@@ -480,7 +483,8 @@ record its current eight-PCR digest. This command requires root, refuses an
 existing file readable by another user, and writes a root-owned `0600` file
 atomically under a lock. It never runs from the user-startable audit unit.
 It refuses to run when Secure Boot is off (exit 1, with an explanation) and
-does not create a file in that case. The command keeps a root-owned `0600`
+does not create a file in that case. It refuses in the same way a boot that
+was not measured (next section). The command keeps a root-owned `0600`
 `/etc/way/boot.enrolment.lock` beside the enrolment file. Keep that lock file
 in place so concurrent administrator commands synchronize on the same inode;
 the lock file is not an approved measurement.
@@ -488,6 +492,66 @@ This command records a measurement; release policy must provision an
 independently approved file through a trusted configuration channel before
 accepting an archive. The file format rejects carriage returns and permits at
 most 64 distinct lowercase SHA-256 digests.
+
+### A boot that was not measured
+
+A digest of the eight registers binds a boot only as far as the firmware and the
+kernel's EFI stub extended them. On 2026-11-17 the firmware of a guest stalled for
+135 s under host load and stopped measuring: the stub printed `EFI stub: WARNING:
+Failed to measure data for event 1` and `event 0`, the kernel was handed no event
+log, and the registers stayed short. A digest enrolled in such a boot does not bind
+what loads after the point of failure: a later boot with the same failure and another
+signed image has the same digest, and in such a boot root can extend the missing
+events by hand and reach the digest of a good boot.
+
+`enrol-boot` therefore records a digest only when all of the following hold. Each
+refusal is exit 1, begins `boot enrolment requires a measured boot:`, names the
+evidence that is missing, and creates no file:
+
+| Evidence | Why it is asked for | Refusal |
+|---|---|---|
+| None of PCRs 0, 2, 4, 7 and 9 is at its reset value (32 zero bytes). | Every UEFI boot extends them: the firmware puts at least a separator in each of 0 to 7, and the stub measures the command line and the initrd into 9. This check needs no log. PCRs 8, 11 and 12 may be at reset on a valid path (no GRUB commands, no UKI, a command line embedded in the UKI). | `boot-chain PCR N is at its reset value` |
+| The kernel exposes a firmware event log (`/sys/kernel/security/tpm0/binary_bios_measurements`), in the TCG2 format with SHA-256 digests, readable to its end, at most 1 MiB. | The stub copies the log from the firmware just before the kernel starts. A firmware that has stopped measuring hands over none, and the file does not exist. | `the kernel was handed no firmware event log`, `firmware event log is empty`, `... is not in the TCG2 format`, `... has no SHA-256 digests`, `... is cut short at byte N`, `... is malformed at byte N` |
+| The log holds both of the stub's own measurements: `EV_EVENT_TAG` events in PCR 9 with the tags of `LOADED_IMAGE::LoadOptions` (`0x8f3b22ed`) and `Linux initrd` (`0x8f3b22ec`). | They are the last measurements before the kernel runs, and the two that were seen to fail. A loader's own events in PCR 9 (GRUB measures the files it reads there) do not stand in for them, so a non-zero PCR 9 is not enough. A Way image always boots with a command line and an initrd. | `firmware event log lacks the kernel stub's measurement of the command line (PCR 9)`, `... of the initrd (PCR 9)` |
+| Replaying the log's SHA-256 digests reproduces PCRs 0, 2, 4, 7, 8 and 9 as read from the TPM (a `StartupLocality` event sets where PCR 0 starts). | The registers then hold exactly the events the log describes: nothing was extended by hand afterwards, and the log is the one of this boot. PCRs 11 and 12 are not compared: user space may extend them later (boot phase measurements), which the firmware log cannot hold. | `firmware event log does not reproduce PCR N` |
+
+The command needs securityfs mounted at `/sys/kernel/security` and says so when it
+is not (`boot enrolment needs securityfs mounted ...`); systemd mounts it in the
+image. `way-auditlog check-measured EVENTLOG PCRS` applies the same decision to a
+saved copy of the log and a 256-byte file of the eight registers, without root, a
+TPM or Secure Boot: it prints `measured boot_pcr_sha256=<digest>` (exit 0) or the
+refusal (exit 1). It is the form for the offline enrolment workstation below, and
+the form the host tests use.
+
+What this proves: when this boot's kernel started, the firmware was still measuring
+and logging; the command line and the initrd of this boot were measured; and the
+six firmware-time registers hold what the log lists and nothing else.
+
+What it does not prove:
+
+- That the log is complete. A firmware that skips an event leaves it out of the log
+  and the register alike, and replay still agrees. Completeness needs the expected
+  events of the release: `tools/release/release.py enrol` checks the log against the
+  signed UKI, and the operator checks firmware policy and the loader path.
+- That what was measured is what was approved. The command records a measurement;
+  it does not compare it with a release manifest.
+- Anything against the kernel or root of the enrolling boot. The log is read from
+  the running kernel and the registers from its TPM driver; root there can extend
+  registers, and a boot whose firmware has already failed is caught only because a
+  missing log and missing stub events cannot be added afterwards from user space.
+  Enrol in a boot that is trusted for other reasons.
+- Anything about PCRs 11 and 12 beyond their value at the time of the command.
+
+The verifier applies the one part of this that a quote alone can show. A quoted
+boot whose PCR 0, 2, 4, 7 or 9 is at its reset value is never `anchored=quoted`,
+even when its digest is in the supplied enrolment (an enrolment written by hand, or
+by a version of the command older than this rule). Its reason is `quoted
+boot-chain PCRs show a boot that was not measured`: exit 2, or exit 1 with
+`--require-quoted` or `--require-enrolled`. The verifier has no event log, so it
+cannot see a boot whose registers were filled in by hand: in a boot whose firmware
+stopped measuring before the first event that differs, root can still extend the
+events of an enrolled boot and be quoted with its digest. That is a limit of
+measured boot itself; it needs the firmware failure on the attacker's boot.
 
 ## Limits that remain
 

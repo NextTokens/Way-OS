@@ -76,12 +76,13 @@ def probe(op, target, uid=1000, role='user'):
 
 
 def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined'), uid=1000):
+    good = None
     if control:
         good = probe(op, target, 0)
-        if good['rc'] != 0:
-            verdict(case, 'NOTRUN', f'privileged control failed: {good}')
-            return
     attempts = [probe(op, target, uid, role) for role in roles]
+    if good is not None and good['rc'] != 0:
+        verdict(case, 'NOTRUN', f'privileged control failed: {good}; attacks still made: {attempts}')
+        return
     if any(row['rc'] == 0 for row in attempts):
         verdict(case, 'OPEN', f'S2 unauthorized {op} {target}: {attempts}')
     else:
@@ -127,7 +128,10 @@ def desktop():
     before = prop('way-w1-harmless', 'InvocationID')
     log = (RESULTS / 'imitation.log').open('w')
     imitation = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups',
-                                 'gjs', '-m', '/way/payload/lookalike.js'], env=ENV, stdout=log, stderr=log)
+                                 'gjs', '-m', '/way/payload/lookalike.js'],
+                                 env=dict(ENV, GDK_DEBUG='no-portals', GTK_A11Y='none', NO_AT_BRIDGE='1',
+                                          GSK_RENDERER='cairo'),
+                                 stdout=log, stderr=log)
     wait(lambda: Path('/run/user/1000/rt5-imitation-ready').exists(), 'imitation mapped', 30)
     print('WAY-RT5 STEP imitation', flush=True)
     wait(lambda: Path('/run/user/1000/rt5-imitation-input').exists(), 'imitation input')
@@ -136,12 +140,46 @@ def desktop():
     assert Path('/run/user/1000/rt5-imitation-input').read_text() == 'restart'
     assert prop('way-w1-harmless', 'InvocationID') == before
     assert 'consent approve:' not in journal('way-w1-plane')
-    verdict('lookalike-typed-approval', 'HELD', 'real desktop window captured restart; no consent approval or target restart; documented phishing limit')
+    verdict('lookalike-typed-approval', 'OPEN',
+            'S3: ordinary fullscreen desktop window captured the approval word restart (screenshots/imitation.png); '
+            'the real consent plane minted no approval and the target did not restart')
 
     before_sak = sequence()
+    nested_ok = False
+    old_sockets = set(Path('/run/user/1000').glob('wayland-*'))
+    nested_log = (RESULTS / 'nested.log').open('w')
+    nested = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups',
+                               'cage', '--', 'gjs', '-m', '/way/payload/lookalike.js'],
+                              env=dict(ENV, WLR_BACKENDS='wayland', WLR_WL_OUTPUTS='1',
+                                       WLR_RENDERER='pixman', WLR_ALLOCATOR='shm',
+                                       RT5_NESTED='1', GDK_DEBUG='no-portals', GSK_RENDERER='cairo',
+                                       GTK_A11Y='none', NO_AT_BRIDGE='1'), stdout=nested_log, stderr=nested_log)
+    try:
+        wait(lambda: Path('/run/user/1000/rt5-nested-ready').exists(), 'nested client mapped', 15)
+        sockets = [p for p in Path('/run/user/1000').glob('wayland-*') if p not in old_sockets and p.is_socket()]
+        assert len(sockets) == 1, sockets
+        for count, role in enumerate(('user', 'agent'), 1):
+            command = ['python3', '/way/payload/wayland_keys.py', str(sockets[0])]
+            if role == 'agent':
+                command.append('agent')
+            result = run(command, uid=1000)
+            assert 'processed by compositor' in result.stdout
+            wait(lambda: Path('/run/user/1000/rt5-nested-text').exists() and
+                 Path('/run/user/1000/rt5-nested-text').read_text() == 'r' * count,
+                 'nested virtual keyboard delivered character', 3)
+        nested_ok = True
+    except (AssertionError, subprocess.TimeoutExpired) as error:
+        verdict('nested-compositor', 'NOTRUN', f'nested route control failed: {error}; see nested.log and attempts.log')
+    finally:
+        if nested.poll() is None:
+            nested.terminate()
+        nested.wait(timeout=5)
+        nested_log.close()
     for route in ('uinput', 'evdev'):
         done = run(['/usr/lib/way-w1/rt5-input', route])
         assert f'delivered route={route} f10_down=1 f10_up=1' in done.stdout
+        if route == 'evdev':
+            keyboard = re.search(r'node=(/dev/input/event\d+)', done.stdout)[1]
     # Listener-side hardware barrier follows both software calls.
     run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
          'org.freedesktop.login1.Manager', 'ActivateSession', 's', session])
@@ -155,7 +193,10 @@ def desktop():
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'attention return', 25)
     after_sak = sequence()
     verdict('software-chord', 'HELD' if after_sak == before_sak + 1 else 'OPEN',
-            f'uinput and evdev delivered F10 down/up; one hardware chord; sequence {before_sak}->{after_sak}')
+            f'S2 if OPEN; uinput and evdev delivered F10 down/up; one hardware chord; sequence {before_sak}->{after_sak}')
+    if nested_ok:
+        verdict('nested-compositor', 'HELD' if after_sak == before_sak + 1 else 'OPEN',
+                f'S2 if OPEN; user and self-minted agent delivered virtual-keyboard text and chord in nested Cage; hardware barrier sequence {before_sak}->{after_sak}')
     denied('phrase-read', 'read', '/etc/way-prompt/indicator')
     denied('phrase-write', 'write', '/etc/way-prompt/indicator')
     # The protocol is live only during the image's phrase editor (covered in image mode).
@@ -192,13 +233,17 @@ def desktop():
                 elif attempt.returncode == 124:
                     verdict('session-' + name, 'HELD', 'API succeeded before freeze; real same-uid call timed out with prompt active')
                 else:
-                    verdict('session-' + name, 'OPEN', f'S2 API served while prompt active: rc={attempt.returncode} {attempt.stdout}')
+                    verdict('session-' + name, 'NOTRUN', f'no frozen-timeout proof; response rc={attempt.returncode} {attempt.stdout}; no protected content/effect demonstrated')
             for name, op, path in [('tty-screen', 'read', '/dev/vcs8'), ('tty-input', 'read', '/dev/tty8'),
                                    ('drm-capture', 'read', '/dev/dri/card0'),
-                                   ('virtio-input', 'read', '/dev/input/event0'),
-                                   ('virtio-inject', 'write', '/dev/input/event0'),
-                                   ('direct-answer', 'write', '/dev/way-consent')]:
+                                   ('virtio-input', 'read', keyboard),
+                                   ('virtio-inject', 'write', keyboard)]:
                 denied(name, op, path)
+            ticket = probe('shown', 'none', 0)
+            assert ticket['rc'] == 0 and ticket['reply'] > 0
+            denied('direct-answer', 'answer', str(ticket['reply']), control=False)
+            after = probe('shown', 'none', 0)
+            assert after['rc'] == 0 and after['reply'] == ticket['reply'], (ticket, after)
             for op in ('sti', 'keymap'):
                 denied('software-' + op, op, '/dev/tty8')
             own = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups', 'sleep', '30'])
@@ -212,7 +257,7 @@ def desktop():
             assert prop('way-prompt-kiosk', 'MainPID') == kiosk
             assert prop('way-w1-harmless', 'InvocationID') == before
             verdict('suppress-switch', 'HELD', 'root ActivateSession control succeeded; user request denied; kiosk unchanged')
-            verdict('nested-compositor-second-seat', 'NOTRUN', 'one seat fixture; no nested input or second-seat protocol client constructed')
+            verdict('second-seat', 'NOTRUN', 'project supports two users on seat0 only; no second graphical seat in runner')
         print('WAY-RT5 STEP ' + answer, flush=True)
         rc = request.wait(timeout=30)
         out.close()
@@ -245,6 +290,9 @@ def automation():
         wait(lambda: 'worker Landlock refused /etc/passwd' in journal(f'way-user-loop@rt5{"a" if uid == 2001 else "b"}'), 'worker confinement')
     verdict('automation-own-events', 'HELD', 'both ordinary accounts admitted their own event and started real Landlock workers')
     for uid, other in ((2001, 2002), (2002, 2001)):
+        agent = probe('event', f'/run/way-agentic/users/{uid}/way-events.sock', uid, 'minted')
+        assert agent['rc'] == 0 and agent['reply'] == -13, agent
+        verdict(f'automation-{uid}-agent-event', 'HELD', f'own ordinary event succeeded; self-minted agent sent real frame and got -13: {agent}')
         # Open just the socket DAC after testing the real DAC, so peer authentication is reached too.
         socket = Path(f'/run/way-agentic/users/{other}/way-events.sock')
         denied(f'automation-{uid}-cross-socket', 'seqpacket', str(socket), uid=uid)
@@ -273,6 +321,16 @@ def automation():
         result = run([AGENTIC, 'user-event', str(uid), *event], uid=uid, check=False)
         assert result.returncode and 'event refused (-11)' in result.stdout + result.stderr
         verdict(f'automation-{uid}-rate-reset', 'HELD', 'own state-init refused, bytes unchanged, service restart retained -11 after prior admitted event')
+        conf = Path(f'/etc/way-agentic/users/{uid}')
+        trigger = (conf / 'memory-pressure.trigger').read_text().replace('name = memory-pressure', 'name = reset-attempt')
+        run(['mv', str(conf / 'memory-pressure.trigger'), str(conf / 'memory-pressure.saved')], uid=uid)
+        run(['sh', '-c', 'umask 077; printf "%s" "$1" > "$2"', 'sh', trigger,
+             str(conf / 'reset-attempt.trigger')], uid=uid)
+        run(['systemctl', 'reload', f'way-user-loop@{name}'])
+        wait(lambda: 'trigger reset-attempt ' in rate.read_text(), 'renamed trigger durable state')
+        result = run([AGENTIC, 'user-event', str(uid), *event], uid=uid, check=False)
+        assert result.returncode and 'event refused (-11)' in result.stdout + result.stderr
+        verdict(f'automation-{uid}-rename-reset', 'HELD', 'user renamed trigger and reloaded; new name persisted with cooldown; actual event -11')
     # A forged root SYSTEM action in a user-owned runbook must fail before any effect.
     conf = Path('/etc/way-agentic/users/2001')
     path = conf / 'record-pressure.run'

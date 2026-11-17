@@ -8,7 +8,7 @@ export PYTHONDONTWRITEBYTECODE=1
 export TMPDIR=$WL/local/tmp/way-coverage-image
 mkdir -p "$TMPDIR"
 mode=${1:-desktop}
-case "$mode" in desktop|automation|image) ;; *) echo 'usage: run.sh desktop|automation|image' >&2; exit 2 ;; esac
+case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
 df -h .
 used=$(df -P . | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
 [ "$used" -le 85 ] || { echo 'disk stop: the repository's drive above 85%' >&2; exit 2; }
@@ -21,6 +21,11 @@ if [ "$mode" = image ]; then
 fi
 export WL_KERNEL_SRC=$WL/linux
 . "$WL/tools/kernel-out.sh"
+if [ "$mode" = regressions ]; then
+    kernel_out instance
+    export WL_KERNEL_OUT
+    exec python3 tests/way-redteam5/regressions.py "$run"
+fi
 if [ "$mode" = desktop ]; then
     kernel_out sak
     export WL_PROMPT_SCRATCH=$run WL_PROMPT_OUT=$WL/local/build/way-coverage-image/prompt
@@ -38,6 +43,7 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$include" \
     -o "$payload/bin/rt5-probe"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$payload/bin/rt5-input"
 cp tests/way-redteam5/guest.py "$payload/"
+cp tests/way-redteam5/wayland_keys.py "$payload/"
 cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"
 cp tests/way-redteam5/lookalike.js "$payload/"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"

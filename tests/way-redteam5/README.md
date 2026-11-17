@@ -1,7 +1,7 @@
 # Image governance regressions
 
 Run from the outer repository with `sh tests/way-redteam5/run.sh MODE`, where
-MODE is `desktop`, `automation` or `image`. Run long commands detached and wait
+MODE is `desktop`, `automation`, `image` or `regressions`. Run long commands detached and wait
 for them, as the project rules require. The runner exports the required runtime
 variables, checks disk use, creates a unique evidence folder under
 `local/tmp/way-coverage-image`, and acquires the heavy lane **once**. Do not wrap
@@ -27,6 +27,9 @@ it in a second flock. No product files or earlier tests are changed.
   approval must be claimed once without ending the session. The inherited
   walk checks the complete kernel log through its fetch boundary before QMP
   termination, then removes its private installed disk.
+* `regressions`: unchanged LSM normal, audit notpm and consent normal payloads
+  on the main instance kernel, with only builder scratch paths and initramfs
+  names relocated. These small guests do not acquire the heavy lane.
 
 Every syscall witness includes UID, kernel principal, rights, return and errno.
 `HELD` requires its control and actual attempted operation; `OPEN` records a
@@ -41,7 +44,10 @@ Limits are explicit in verdicts: unavailable desktop API controls, the phrase
 verifier absent from the standalone fixture, nested compositors and concurrent
 seats. TIOCSTI/keymap controls may be unavailable on this kernel. Delivered
 software events prove only the tested uinput/evdev paths. Finite hand-back
-timings are not exhaustive. The imitation shows the documented phishing limit:
-ordinary text can be typed into a fake window, without granting a kernel token.
+timings are not exhaustive. The imitation is reported OPEN S3 when ordinary
+desktop code captures the approval word in a fullscreen card-shaped window.
+The real consent plane mints no approval in that case. The private phrase is
+the visual check that distinguishes the trusted screen; this probe does not
+claim a token bypass.
 The task's named `docs/interfaces/way-phrase.md` does not exist; phrase rules
 come from `way-prompt.md`, `way-sak.md`, `way-seats.md` and the phrase tests.

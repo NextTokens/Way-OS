@@ -69,6 +69,6 @@ int main(int argc, char **argv)
     }
     if (ui && ioctl(out, UI_DEV_DESTROY)) return 10;
     close(in); close(out);
-    printf("delivered route=%s f10_down=%d f10_up=%d\n", argv[1], down, up);
+    printf("delivered route=%s f10_down=%d f10_up=%d node=%s\n", argv[1], down, up, path);
     return down == 1 && up == 1 ? 0 : 11;
 }

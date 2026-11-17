@@ -145,8 +145,14 @@ class AdversarialBoot(walk.Boot):
 
 
 if __name__ == '__main__':
+    disk = os.statvfs('.')
+    assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     os.environ['WL_SEATS_SCRATCH'] = str(EVIDENCE)
     walk.Boot = AdversarialBoot
     sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
     seats.main()
+    expected = {'image-phrase-cross-user', 'image-foreign-kiosk-race',
+                'image-approval-handback', 'image-two-user-control'}
+    assert len(ROWS) == len(expected) and {row['case'] for row in ROWS} == expected, ROWS
+    assert all(row['verdict'] in ('HELD', 'OPEN') and row['evidence'] for row in ROWS), ROWS
     print('WAY-RT5 COMPLETE image', flush=True)

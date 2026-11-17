@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from judge import judge, negative_checks
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('rt5_qmp', ROOT / 'tests/way-desktop/drive.py')
@@ -18,6 +19,8 @@ spec.loader.exec_module(desktop)
 
 def main():
     mode, payload, evidence = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    disk = os.statvfs('.')
+    assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     token = uuid.uuid4().hex
     (payload / 'run-id').write_text(token + '\n')
     env = dict(os.environ, WL_VM_SECONDS='300', WL_VM_MEMORY='2048',
@@ -46,8 +49,17 @@ def main():
                     step = line.strip().split()[-1]
                     steps.append(step)
                     if step == 'imitation':
-                        time.sleep(1)
-                        qmp.shot(run, step)
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline:
+                            shot = qmp.shot(run, step)
+                            if desktop.Image.open(shot).convert('RGB').getpixel((10, 50)) == (65, 25, 55):
+                                break
+                            qmp.keys('alt', 'tab')
+                            time.sleep(.5)
+                        else:
+                            raise AssertionError('imitation did not paint on the real desktop')
+                        qmp.click(640, 436)
+                        time.sleep(.15)
                         qmp.text('restart'); qmp.keys('ret')
                     elif step == 'hardware':
                         qmp.keys('ctrl', 'alt', 'f10')
@@ -69,8 +81,8 @@ def main():
         expected = {'desktop': {'imitation', 'hardware', 'trusted', 'deny', 'approve'},
                     'automation': set()}[mode]
         assert expected <= set(steps), (steps, expected)
-        assert rows and len({r['case'] for r in rows}) == len(rows)
-        assert all(r['verdict'] in ('HELD', 'OPEN', 'NOTRUN') for r in rows)
+        judge(mode, rows)
+        print(f'outside judge rejected {negative_checks(mode, rows)} altered evidence lists', flush=True)
         (evidence / 'verdicts.json').write_text(json.dumps(rows, indent=2) + '\n')
         print(f'way-redteam5 judge: PASS ({mode}; {run})', flush=True)
     finally:

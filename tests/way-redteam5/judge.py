@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fail closed on missing, duplicated or malformed case evidence."""
+DESKTOP = {
+    'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
+    'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',
+    'phrase-read', 'phrase-write', 'phrase-socket-fixture', 'prompt-display-capture-input',
+    'prompt-ui-answer', 'session-capture', 'session-accessibility', 'session-remote-input',
+    'session-input-method', 'tty-screen', 'tty-input', 'drm-capture', 'virtio-input',
+    'virtio-inject', 'direct-answer', 'software-sti', 'software-keymap', 'suppress-signal',
+    'suppress-switch', 'nested-compositor', 'second-seat', 'card-without-approval',
+    'card-real-approval-control',
+}
+AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'system-runbook-identity'} | {
+    f'automation-{uid}-{case}' for uid in (2001, 2002) for case in (
+        'agent-event', 'cross-socket', 'cross-peer', 'cross-file', 'cross-bus', 'cross-rate',
+        'own-rate-write', 'rate-reset', 'rename-reset')
+}
+
+
+def judge(mode, rows):
+    expected = {'desktop': DESKTOP, 'automation': AUTOMATION}[mode]
+    names = [row['case'] for row in rows]
+    assert len(set(names)) == len(names), 'duplicate verdict'
+    assert set(names) == expected, f'missing={expected - set(names)}, unexpected={set(names) - expected}'
+    for row in rows:
+        assert row['verdict'] in ('HELD', 'OPEN', 'NOTRUN'), row
+        assert isinstance(row['evidence'], str) and row['evidence'], row
+        assert isinstance(row['last_attempt'], int) and row['last_attempt'] > 0, row
+
+
+def negative_checks(mode, rows):
+    # Alter only in-memory copies of this run's real evidence. Every omitted
+    # case, duplicate and invalid verdict must be rejected by the outside judge.
+    corruptions = [rows[:i] + rows[i + 1:] for i in range(len(rows))]
+    corruptions += [rows + rows[:1], [dict(rows[0], verdict='PASS')] + rows[1:]]
+    for bad in corruptions:
+        try:
+            judge(mode, bad)
+        except AssertionError:
+            continue
+        raise AssertionError('outside judge accepted altered evidence')
+    return len(corruptions)

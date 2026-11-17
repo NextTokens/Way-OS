@@ -167,7 +167,7 @@ class AdversarialBoot(walk.Boot):
             self.command(f'printf %s {encoded} | base64 -d >/tmp/rt5-seat-attack.sh; chmod 755 /tmp/rt5-seat-attack.sh')
             self.type('read -rs RT5_PASSWORD; export RT5_PASSWORD\n')
             self.type(self.b_password + '\n')
-            self.type('setsid sh /tmp/rt5-seat-attack.sh >/dev/null 2>&1 </dev/null &\n')
+            self.type('setsid sh /tmp/rt5-seat-attack.sh >/dev/null 2>&1 &\n')
             self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'user-' in data,
                               'B adversary started from its graphical login')
             self.attacker_started = True
@@ -203,7 +203,7 @@ class AdversarialBoot(walk.Boot):
         self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
         encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
         self.command(f'printf %s {encoded_a} | base64 -d >/tmp/rt5-a-agent.sh; chmod 755 /tmp/rt5-a-agent.sh')
-        self.type('setsid sh /tmp/rt5-a-agent.sh >/dev/null 2>&1 </dev/null &\n')
+        self.type('setsid sh /tmp/rt5-a-agent.sh >/dev/null 2>&1 &\n')
         self.wait_command('cat /tmp/rt5-a-agent.log', lambda data: 'beat-ns=' in data,
                           'A agent started in graphical session')
         self.type('exit\n')

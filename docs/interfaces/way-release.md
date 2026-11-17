@@ -276,8 +276,9 @@ deadline. What holds now:
   (the audit opens a file at most three times; files that share blocks claim more).
 - Memory. A file is read whole only to be judged, up to 256 MiB, and the files of the
   ext4 filesystems kept to be judged may be 4 GiB together, holes counted (the report
-  says how much each filesystem had). The compressed archives of one initrd expand to
-  1 GiB together.
+  says how much each filesystem had). The PE files of the EFI partition are held under
+  the shared readers' own limit instead (2 GiB for a run, 256 MiB a file). The compressed
+  archives of one initrd expand to 1 GiB together.
 - Signatures. A file may carry 16 signatures and a signature 64 certificates; a file
   with more is refused. The digest of a PE file is computed once for each algorithm,
   not once for each signature; a module's signature blocks, the sections of a PE file
@@ -287,7 +288,8 @@ deadline. What holds now:
   requires: a header the kernel would stop at is not read on in another way.
 
 What one step may still cost, because the deadline is asked between steps and not
-inside them: one file of up to 256 MiB read, expanded or hashed; the copy of one
+inside them: one file of up to 256 MiB read or hashed; the payload of one kernel of that
+size expanded, up to 1 GiB, in a single step; the copy of one
 partition of up to 16 GiB and the scan of one piece of the disk by the shared readers
 of `tests/way-reprobuild/check.py`; one run of `sbattach` (stopped after two
 minutes). Not bounded by the audit: the size of the disk itself, which the last scan

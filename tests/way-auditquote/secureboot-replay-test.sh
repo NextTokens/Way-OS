@@ -4,7 +4,14 @@
 set -eu
 mode=$1
 cd /way
-fail() { echo "WAY-AUDITQUOTE FAILED Secure Boot replay: $*"; exit 1; }
+. ./measured.sh
+# secureboot-test.sh has printed this boot's registers and refused it if it was not measured.
+# A failure prints what the verifier and the collector said: /tmp is gone afterwards.
+fail() {
+    echo "WAY-AUDITQUOTE FAILED Secure Boot replay: $*"
+    way_show_logs /tmp/replay-*.log
+    exit 1
+}
 [ -b /dev/vdb ] || fail 'private state disk missing'
 mkdir -p /tmp/replay
 mount -t ext4 /dev/vdb /tmp/replay || fail 'mount private state disk'

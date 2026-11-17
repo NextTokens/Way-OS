@@ -13,9 +13,14 @@ run=$(dirname "$log")
 case "$(realpath "$run")/" in "$TMPDIR"/*/) ;; *) echo 'private unit run directory required' >&2; exit 2 ;; esac
 [ ! -e "$run/tpm" ] && [ ! -e "$run/vars.fd" ] || { echo 'use a fresh VM run directory' >&2; exit 2; }
 mkdir "$run/tpm"
+# WL_SECUREBOOT_TPM_LOG_LEVEL=<n>: the software TPM logs its commands into tpm.log (20 shows
+# each one). Suites that pin or enrol a boot set it: the log is their evidence when the
+# firmware did not measure.
 "$TMPDIR/tools/swtpm" socket --tpm2 --tpmstate "dir=$run/tpm" \
     --ctrl "type=unixio,path=$run/tpm.sock" --flags not-need-init \
-    --seccomp action=none > "$run/tpm.log" 2>&1 &
+    --seccomp action=none \
+    ${WL_SECUREBOOT_TPM_LOG_LEVEL:+--log "level=$WL_SECUREBOOT_TPM_LOG_LEVEL,file=$run/tpm.log"} \
+    >> "$run/tpm.log" 2>&1 &
 tpm_pid=$!
 trap 'kill "$tpm_pid" 2>/dev/null || :; wait "$tpm_pid" 2>/dev/null || :' EXIT HUP INT TERM
 n=0

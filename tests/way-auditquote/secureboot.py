@@ -10,7 +10,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
+sys.path.insert(0, str(ROOT / 'tests/way-auditquote'))
 from disk import copy_in, copy_out  # noqa: E402
+from measured import refusal  # noqa: E402
 
 run = SCRATCH / ('run-' + secrets.token_hex(4))
 run.mkdir()
@@ -39,6 +41,10 @@ disk.unlink()
 mode = os.environ.get('WAY_SECUREBOOT_MODE', 'secure')
 marker = ('WAY-AUDITQUOTE PASS Secure Boot pin' if mode == 'secure' else
           'WAY-AUDITQUOTE PASS Secure Boot-off enrolment refused without files')
+# Not the product's verdict: a boot the firmware did not measure is named as such.
+message = refusal('way-auditquote Secure Boot guest', 'single', text, f'{log}, {run}/tpm.log')
+if mode == 'secure' and message:
+    raise SystemExit(message)
 if result.returncode or 'WAY-TEST exit=0' not in text or marker not in text:
     raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; see {log}')
 # The guest's init hands its kernel log over at the end: whole, and no splat in it.

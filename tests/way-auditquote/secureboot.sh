@@ -33,7 +33,7 @@ export WL_AUDITQUOTE_UKIFY_TOOLS=$TOOLS
 payload=$(sh tests/way-auditquote/build.sh)
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$WL_SECUREBOOT_SCRATCH/test/"
 cp tests/way-auditquote/secureboot-test.sh "$WL_SECUREBOOT_SCRATCH/test/test.sh"
-cp tests/way-auditquote/secureboot-replay-test.sh "$WL_SECUREBOOT_SCRATCH/test/"
+cp tests/way-auditquote/secureboot-replay-test.sh tests/way-auditquote/measured.sh "$WL_SECUREBOOT_SCRATCH/test/"
 cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
     -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \
@@ -58,6 +58,13 @@ python3 "$TOOLS/usr/lib/systemd/ukify" build \
 sbsign --key "$WL_SECUREBOOT_SCRATCH/keys/project.key" \
     --cert "$WL_SECUREBOOT_SCRATCH/keys/project.crt" \
     --output "$WL_SECUREBOOT_SCRATCH/test.signed.efi" "$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
+# Every software TPM of this suite keeps a log of its commands beside the console log.
+export WL_SECUREBOOT_TPM_LOG_LEVEL=20
+if [ "${WAY_AUDITQUOTE_CONTROL:-}" = unmeasured ]; then
+    # Negative control only (secureboot-unmeasured.sh): a source boot whose firmware cannot
+    # reach its TPM must be refused as not measured, by the test and by enrol-boot.
+    exec python3 tests/way-auditquote/secureboot-replay.py
+fi
 python3 tests/way-auditquote/secureboot.py
 df -h .
 WAY_SECUREBOOT_MODE=uefi python3 tests/way-auditquote/secureboot.py

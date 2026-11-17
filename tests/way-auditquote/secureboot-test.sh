@@ -3,7 +3,13 @@
 # Runs only in the signed test initramfs in a Secure Boot QEMU guest.
 set -eu
 cd /way
-fail() { echo "WAY-AUDITQUOTE FAILED $*"; exit 1; }
+. ./measured.sh
+# A failure prints what the verifier, the collector and enrol-boot said: /tmp is gone afterwards.
+fail() {
+    echo "WAY-AUDITQUOTE FAILED $*"
+    way_show_logs /tmp/off-enrol.log /tmp/unmeasured-enrol.log /tmp/auditquote/*.log /tmp/auditquote/enrol-test/*.log
+    exit 1
+}
 [ -d /sys/firmware/efi ] || fail 'UEFI missing'
 mkdir -p /sys/firmware/efi/efivars
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
@@ -14,16 +20,31 @@ if [ "$state" != 1 ]; then
     ./way-auditlog enrol-boot /tmp/off-boot.enrolment > /tmp/off-enrol.log 2>&1 || rc=$?
     [ "$rc" -eq 1 ] && grep -q 'boot enrolment requires enabled Secure Boot' /tmp/off-enrol.log || fail 'Secure Boot-off enrolment did not explain refusal'
     [ ! -e /tmp/off-boot.enrolment ] && [ ! -e /tmp/off-boot.enrolment.lock ] || fail 'Secure Boot-off enrolment wrote a file'
+    [ ! -c /dev/tpmrm0 ] || ./tpm-fault print-boot-pcr || :
     echo 'WAY-AUDITQUOTE PASS Secure Boot-off enrolment refused without files'
     exit 0
 fi
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+boot=single
 for mode in source middle return; do
-    if grep -q "way.audit-replay=$mode" /proc/cmdline; then
-        exec sh ./secureboot-replay-test.sh "$mode"
-    fi
+    if grep -q "way.audit-replay=$mode" /proc/cmdline; then boot=$mode; fi
 done
+# Every boot prints its boot-chain registers. One the firmware did not measure is refused
+# here, before anything is pinned or enrolled, in a line of its own.
+if ! way_boot_measured "$boot"; then
+    # The product has to refuse this boot too, and write nothing.
+    rc=0
+    ./way-auditlog enrol-boot /tmp/unmeasured.enrolment > /tmp/unmeasured-enrol.log 2>&1 || rc=$?
+    if [ "$rc" -eq 1 ] && grep -q 'boot enrolment requires a measured boot' /tmp/unmeasured-enrol.log &&
+        [ ! -e /tmp/unmeasured.enrolment ] && [ ! -e /tmp/unmeasured.enrolment.lock ]; then
+        echo "WAY-AUDITQUOTE PASS enrol-boot refused the unmeasured boot without files: $(cat /tmp/unmeasured-enrol.log)"
+    else
+        echo "WAY-AUDITQUOTE FAILED enrol-boot did not refuse the unmeasured boot (exit $rc)"
+    fi
+    fail 'this boot was not measured by the firmware; nothing was pinned'
+fi
+[ "$boot" = single ] || exec sh ./secureboot-replay-test.sh "$boot"
 mkdir -m 700 /tmp/auditquote
 log=/tmp/auditquote/audit.wal
 ./way-auditlog link "$log" || fail 'journal link'

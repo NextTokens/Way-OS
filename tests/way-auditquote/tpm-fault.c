@@ -103,6 +103,22 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (!strcmp(argv[1], "print-boot-pcr")) {
+        /* One console line per boot-chain register. Exit 3 when a register that every
+         * measured boot extends (0, 2, 4, 7: the firmware; 9: the kernel's stub) is still
+         * at its reset value; 8, 11 and 12 may be on a valid boot path. */
+        const unsigned pcrs[] = {0, 2, 4, 7, 8, 9, 11, 12};
+        int at_reset = 0;
+        for (unsigned i = 0; i < 8; i++) {
+            uint8_t value[32], any = 0;
+            if (wa_tpm_pcr_read(pcrs[i], value) < 0) { perror("boot PCR read"); return 1; }
+            printf("WAY-BOOT-PCR %u ", pcrs[i]);
+            for (unsigned j = 0; j < sizeof value; j++) { printf("%02x", value[j]); any |= value[j]; }
+            printf("\n");
+            if (!any && pcrs[i] != 8 && pcrs[i] != 11 && pcrs[i] != 12) at_reset = 1;
+        }
+        return at_reset ? 3 : 0;
+    }
     if (!strcmp(argv[1], "change-eps")) return command(0x124, 0, -1);
     if (!strcmp(argv[1], "disable-endorsement")) return command(0x121, 0x4000000b, 0);
     if (!strcmp(argv[1], "enable-endorsement")) return command(0x121, 0x4000000b, 1);

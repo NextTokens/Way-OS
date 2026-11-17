@@ -19,11 +19,13 @@ still passes - the findings are the product.
 **Correction, wave 12 (2026-11-17).** The battery was read line by line in wave 12 (unit
 way-rtharness; `tests/way-redteam2/README.md`). Several of its lines could print without the
 case having done its work: the 248-agent pool could pass with fewer agents than it named, the
-twelve-agent pool had only an upper bound, sixteen probes said `ok (tolerated)` whatever
+twelve-agent pool had only an upper bound, a number of probes said `ok (tolerated)` whatever
 happened, and the two io_uring probes this report calls inconclusive never completed because
 the fixture asked for a second completion. Run honestly on kernel `main` at `a28e212b8`
 (wave 12 merged), the results this report states still hold: the herd is whole at 248 agents
-and stays between 19.8 and 21.4 records a second against the bound of 22; the twelve agents'
+and stays under the bound of 22 records a second (20.2 in the merge run on that kernel;
+between 19.8 and 21.4 across the honest battery's other runs of that day, on `94344112b` and
+on `a28e212b8`); the twelve agents'
 1,200 calls come to 100 admitted and 1,100 refused; both io_uring requests of an agent
 complete with `EPERM`; no finding is open. Two probes still do not run on that kernel (open
 by handle into tracefs, which exports no handles, and the user-namespace overlay, as the

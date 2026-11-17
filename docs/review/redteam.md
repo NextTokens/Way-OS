@@ -26,7 +26,7 @@ claimed more than its runs showed:
 * **rt battery.** A failed child did not fail its group, and these cases ran without doing
   their work: the store's unsigned-file checks, the engine churn and the interrupted run, the
   consent cases `pid-reuse`, `mint-after-issue`, `answer-withdraw-race`, `faulting-output` and
-  `stolen-token`, the audit flood, gap, wrap and hammer, the decide bind checks, `lsm/pid-reuse`.
+  `stolen-token`, the audit flood, gap, wrap and hammer, `lsm/pid-reuse`.
 * **The judge.** A run that printed a failure line from a child could be judged a pass. The
   two archived runs where that happened were the "before" runs of the wave-10 fixes for RT-5
   and RT-6, so no finding was missed through it.

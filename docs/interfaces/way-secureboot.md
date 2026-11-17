@@ -218,3 +218,38 @@ development failures are recorded in
 the signed guest's concise results are in
 [`20261114.log`](../../tests/way-secureboot/evidence/20261114.log).
 All final checks passed. The limits above are deployment work, not skipped tests.
+
+## Intermittent walk failures, 2026-11-17
+
+At two guest CPUs (`WL_VM_CPUS=2`), 4 of 21 bios and uefi walks of the wave-11
+image failed. Two product races caused all four. Neither was a fault of the walk
+or of the kernel.
+
+- "approval withdrawn" about a second after "Approved." (1 walk). The image's
+  session loop could end the consent session on a reading of the seat taken
+  before the prompt's `leave` stopped its kiosk. The plane then withdrew the
+  approved card before the requester claimed it. The fix and its argument are
+  in [way-image.md](way-image.md).
+- `ai` answering "answer route unavailable ... errno=2", or a boot reported
+  `degraded` (3 walks). `way-ask.service` could start before the broker had
+  made `/run/way-ask` and fail with `226/NAMESPACE` (see
+  [way-ask.md](way-ask.md)).
+
+Neither race could make a card count as approved without an approval. The first
+lost a real approval; the second only stopped answers.
+
+The Secure Boot image was rebuilt with both fixes and with way-session's
+nominate-first start (outer `041b2d0`, kernel `94344112b`, image SHA-256
+`6ba214472b6d…`). It then passed thirty walks at two guest CPUs, fifteen in
+`bios` and fifteen in `uefi` mode, one at a time under the heavy-lane lock. Every
+walk passed its enabled, returning and AI-off boots. The audit check reported
+VERIFIED on every enabled and returning boot. Every approval was claimed within
+one consent session, and the plane refused no early prompt poll. Both answer
+units were active with no restart on all 90 boots. Each walk took 97–128
+seconds, not counting waits for the lane.
+
+The thirty passes are evidence, not proof. At the old combined rate, thirty
+passes in a row had a chance of about 0.2%; for the answer race alone, about 1%.
+For the session race alone, at 1 in 21, the chance was about 23%. That race is
+shown fixed by the deterministic host test `tests/way-image/session-loop.sh`,
+which fails on the old loop. `secure` mode was not repeated for this change.

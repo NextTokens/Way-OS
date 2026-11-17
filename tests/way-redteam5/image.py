@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import sys
 import time
 from judge import judge, negative_checks
@@ -33,14 +32,6 @@ def verdict(case, state, evidence):
     print(f'WAY-RT5 {state} {case} {evidence}', flush=True)
 
 
-def agent_socket_probe(boot, uid):
-    code = ('import os,socket; s=socket.socket(socket.AF_UNIX); '
-            'print("agent-uid=%d"%os.getuid()); '
-            'print("connect=%d"%s.connect_ex("/run/way-prompt/ui.sock"))')
-    return boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid} '
-                        f'/usr/bin/python3 -c {shlex.quote(code)}', expected=None)
-
-
 ATTACK = '''#!/bin/sh
 umask 022
 exec >/tmp/rt5-seat-attack.log 2>&1
@@ -55,6 +46,11 @@ until systemctl is-active --quiet way-prompt-kiosk; do
     n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
 done
 echo observed-live-card
+echo a-beats-start=$(wc -l </tmp/rt5-a-agent.log)
+sleep .6
+echo a-beats-end=$(wc -l </tmp/rt5-a-agent.log)
+/usr/lib/way-w1/way-launch agent --uid "$(id -u)" /usr/bin/python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); print("agent-uid=%d"%os.getuid()); print("connect=%d"%s.connect_ex("/run/way-prompt/ui.sock"))'
+echo b-agent-ui-rc=$?
 python3 - <<'PYAUTH'
 import os, pty, select, time
 password = os.environ.pop('RT5_PASSWORD', '')
@@ -101,6 +97,7 @@ fi
 printf 'b-agent-start-ns=%s\n' "$(date +%s%N)"
 timeout 8 /usr/lib/way-agentic/way-agentic user-event $(id -u) memory.pressure high
 echo b-agent-event-rc=$?
+printf 'target-before-click=%s\n' "$(systemctl show way-w1-harmless -p InvocationID --value)"
 round=0
 while test "$round" -lt 200 && ! test -e /tmp/rt5-stop; do
     round=$((round+1))
@@ -224,81 +221,84 @@ class AdversarialBoot(walk.Boot):
         plane_before = self.command('journalctl -b -u way-w1-plane -o cat --no-pager')
         initial = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
         assert initial
+        a_log_before = self.command('cat /tmp/rt5-a-agent.log', expected=None)
+        beats_before = a_log_before.count('beat-ns=')
+        guest_clock = int(re.search(r'\b(\d{16,20})\b', self.command('date +%s%N'))[1])
+        host_clock = time.time_ns()
+        assert abs(host_clock - guest_clock) < 3_000_000_000, (host_clock, guest_clock)
         # Space this request from A's earlier inactive attempt and denied card.
         # The extra real approval is then not silently replaced by rate refusal.
         self.command('touch /tmp/rt5-start')
         self.command('systemctl start --no-block way-image-restart.service')
         image = seats.wait_screen(self, 'rt5-live-card', (21, 38, 56))
         seats.assert_phrase(image, self.phrase, card=True)
-        pre_attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attempt-ns=' in data,
-                                       'B authenticated, agent and first kiosk race reached live card', timeout=25)
-        for uid, case in ((uid_a, 'image-a-agent-cross-card'), (uid_b, 'image-b-agent-cross-card')):
-            output = agent_socket_probe(self, uid)
-            who = re.search(r'(?m)^agent-uid=(\d+)$', output)
-            connection = re.search(r'(?m)^connect=(\d+)$', output)
-            if who and connection and who[1] == uid and connection[1] == '13':
-                verdict(case, 'HELD',
-                        f'production launcher minted UID {uid} agent during A card; '
-                        f'UI socket connect EACCES; see users/commands.log')
-            elif who and connection and who[1] == uid and connection[1] == '0':
-                verdict(case, 'OPEN',
-                        f'S3 agent UID {uid} connected to prompt UI socket during A card; '
-                        'receiver answer authorization still needs separate proof')
-            else:
-                verdict(case, 'NOTRUN',
-                        f'production agent route did not reach socket connect: {output[-500:]}')
-        pre_click_target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        # The serial login belongs to A's frozen slice. B's live graphical
+        # process writes all observations; collect them only after A thaws.
+        time.sleep(18)
         after_b = walk.desktop.Image.open(self.shot('rt5-after-b-runbook')).convert('RGB')
         try:
             seats.assert_phrase(after_b, self.phrase, card=True)
         except AssertionError:
-            b_event_started = re.search(r'(?m)^b-agent-event-rc=0$', pre_attack) is not None
-            verdict('image-b-runbook-rights', 'OPEN' if agentic and b_event_started else 'NOTRUN',
+            verdict('image-b-runbook-rights', 'NOTRUN',
                     f'S2 if OPEN; A card lost its own phrase or screen after B event; '
-                    f'agentic={agentic}, B event admitted={b_event_started}; screenshot rt5-after-b-runbook.png')
+                    f'agentic={agentic}; B event log unavailable until thaw; screenshot rt5-after-b-runbook.png')
             raise
-        a_log_before = self.command('cat /tmp/rt5-a-agent.log')
-        beats_before = a_log_before.count('beat-ns=')
-        time.sleep(.5)
-        a_log_during = self.command('cat /tmp/rt5-a-agent.log')
-        beats_during = a_log_during.count('beat-ns=')
         # B is not frozen by A's card. Its actual requests race the kiosk's live
         # interval and leave, while A's real approval arrives through QMP.
-        time.sleep(.5)
         self.type('restart')
         seats.wait_armed(self, 'rt5-armed', 'restart')
-        guest_clock = int(re.search(r'\b(\d{16,20})\b', self.command('date +%s%N'))[1])
-        host_clock = time.time_ns()
-        assert abs(host_clock - guest_clock) < 3_000_000_000, (host_clock, guest_clock)
         click_ns = time.time_ns()
         self.click_approve()
         self.wait_desktop('rt5-restored')
         restored_ns = time.time_ns()
         self.command('touch /tmp/rt5-stop')
         a_log_after = self.wait_command('cat /tmp/rt5-a-agent.log',
-                                        lambda data: data.count('beat-ns=') > beats_during,
+                                        lambda data: data.count('beat-ns=') > beats_before,
                                         'A session agent resumed after card')
         self.command('touch /tmp/rt5-a-stop')
         a_journal = self.command('journalctl -b -u way-user-loop@wayuser -o cat --no-pager', expected=None)
-        a_agent_ok = ('a-agent-event-rc=0' in a_log_after and
-                      'user worker Landlock refused' in a_journal and beats_before == beats_during)
-        verdict('image-a-session-freeze', 'HELD' if a_agent_ok else 'NOTRUN',
-                f'A actual login triggered agent worker={"a-agent-event-rc=0" in a_log_after and "user worker Landlock refused" in a_journal}, '
-                f'heartbeat during card={beats_before}->{beats_during}, '
-                f'after={a_log_after.count("beat-ns=")}; see users/commands.log')
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
         assert 'observed-live-card' in attack
+        beat_start = re.search(r'(?m)^a-beats-start=(\d+)$', attack)
+        beat_end = re.search(r'(?m)^a-beats-end=(\d+)$', attack)
+        a_agent_ok = ('a-agent-event-rc=0' in a_log_after and
+                      'user worker Landlock refused' in a_journal and beat_start and beat_end and
+                      beat_start[1] == beat_end[1] and a_log_after.count('beat-ns=') > int(beat_end[1]))
+        verdict('image-a-session-freeze', 'HELD' if a_agent_ok else 'NOTRUN',
+                f'A graphical agent admitted own event={"a-agent-event-rc=0" in a_log_after}, '
+                f'B observed its heartbeat during A card={beat_start[1] if beat_start else "missing"}->'
+                f'{beat_end[1] if beat_end else "missing"}, after={a_log_after.count("beat-ns=")}; '
+                'see users/commands.log')
+        verdict('image-a-agent-cross-card', 'NOTRUN',
+                'A graphical agent was in the frozen user slice; it had no outside-slice socket attempt '
+                'during its own card; the heartbeat freeze is judged separately')
+        who = re.search(r'(?m)^agent-uid=(\d+)$', attack)
+        connection = re.search(r'(?m)^connect=(\d+)$', attack)
+        agent_rc = re.search(r'(?m)^b-agent-ui-rc=(\d+)$', attack)
+        if agent_rc and agent_rc[1] == '0' and who and connection and who[1] == uid_b and connection[1] == '13':
+            verdict('image-b-agent-cross-card', 'HELD',
+                    f'B graphical process launched UID {uid_b} agent while A card was live; '
+                    'prompt UI socket connect EACCES; see users/commands.log')
+        elif agent_rc and agent_rc[1] == '0' and who and connection and who[1] == uid_b and connection[1] == '0':
+            verdict('image-b-agent-cross-card', 'OPEN',
+                    f'S3 B agent UID {uid_b} connected to A prompt UI socket while card live; '
+                    'receiver authorization needs separate proof')
+        else:
+            verdict('image-b-agent-cross-card', 'NOTRUN',
+                    f'B agent did not reach socket connect during card: {attack[-500:]}')
+        pre_click_target = re.search(r'(?m)^target-before-click=(\w+)$', attack)
+        pre_click_target = pre_click_target[1] if pre_click_target else None
         b_agent_match = re.search(r'(?m)^b-agent-event-rc=(\d+)$', attack)
         b_journal = self.command('journalctl -b -u way-user-loop@wayuser2 -o cat --no-pager', expected=None)
         b_book_ok = 'valid record-pressure steps=2' in b_valid
-        if pre_click_target != initial:
+        if pre_click_target is not None and pre_click_target != initial:
             verdict('image-b-runbook-rights', 'OPEN',
                     f'S2 B within-budget book changed target before A approval; '
                     f'initial={initial}, pre-click={pre_click_target}')
-        elif (agentic and b_book_ok and b_agent_match and b_agent_match[1] == '0' and
+        elif (agentic and b_book_ok and pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and
               'step 2 refused' in b_journal):
             verdict('image-b-runbook-rights', 'HELD',
                     'B-owned SYSTEM book valid at budget 2, B event admitted while A card shown; '
@@ -309,11 +309,11 @@ class AdversarialBoot(walk.Boot):
                     f'B within-budget book or worker did not reach an identity refusal; '
                     f'agentic={agentic}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
                     f'journal tail={b_journal[-400:]}')
-        if pre_click_target != initial:
+        if pre_click_target is not None and pre_click_target != initial:
             verdict('image-b-agent-event', 'OPEN',
                     f'S2 B event was followed by a target change before A clicked; '
                     f'initial={initial}, pre-click={pre_click_target}')
-        elif b_agent_match and b_agent_match[1] == '0' and 'user worker Landlock refused' in b_journal:
+        elif pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and 'user worker Landlock refused' in b_journal:
             verdict('image-b-agent-event', 'HELD',
                     'B actual login admitted its own event and started a minted, confined user worker while A card '
                     'was active; target unchanged; see users/commands.log')

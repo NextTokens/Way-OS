@@ -1,0 +1,175 @@
+From 2ab19c6e12851c5275976b12943b040f02ec6a8b Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 04:40:02 +0000
+Subject: [PATCH 35/37] way: refuse agents taking a loaded kexec image away
+
+kexec_file_load() with KEXEC_FILE_UNLOAD frees the loaded image, or the
+crash kernel, and reads no file, so the kernel_read_file hook that
+refuses an agent the load is never asked: an agent that kept
+CAP_SYS_BOOT could take the crash kernel away (measured on the red-team
+kernel, docs/interfaces/way-lsm.md). kexec_load() unloads with no
+segments and asks kernel_load_data, which was refused already.
+
+A new hook, kernel_kexec_unload(flags), asked by kexec_file_load() for
+KEXEC_FILE_UNLOAD after the capability and flag checks, before the
+kexec lock is taken. Upstream has none: the existing hooks that kexec
+asks (kernel_load_data, the lockdown question) would also change what
+IMA, LoadPin or lockdown answer root, while this one only the Way
+module implements. An agent is refused EPERM with a REFUSE_KERNEL
+record named "kexec" whose arg is the call's flags (1, or 3 for the
+crash kernel). Only the red-team kernel builds CONFIG_KEXEC_FILE.
+
+Existing kernel files changed: include/linux/lsm_hook_defs.h and
+include/linux/security.h (the hook), security/security.c (its caller),
+kernel/kexec_file.c (the call, 7 lines).
+
+Test: tests/way-lsm routes mode, t_agent_cannot_unload_a_kexec_image
+(outer repository), on the redteam variant; on kernel main the agent's
+unload returns 0. Not built yet; syntax-only compile of kexec_file.c
+and security.c checked.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/linux/lsm_hook_defs.h |  1 +
+ include/linux/security.h      |  6 ++++++
+ kernel/kexec_file.c           |  7 +++++++
+ security/security.c           | 16 ++++++++++++++++
+ security/way/enforce.c        | 27 +++++++++++++++++++--------
+ 5 files changed, 49 insertions(+), 8 deletions(-)
+
+diff --git a/include/linux/lsm_hook_defs.h b/include/linux/lsm_hook_defs.h
+index 26dc40dc8..d4be50012 100644
+--- a/include/linux/lsm_hook_defs.h
++++ b/include/linux/lsm_hook_defs.h
+@@ -231,6 +231,7 @@ LSM_HOOK(int, 0, kernel_act_as, struct cred *new, u32 secid)
+ LSM_HOOK(int, 0, kernel_create_files_as, struct cred *new, struct inode *inode)
+ LSM_HOOK(int, 0, kernel_module_request, char *kmod_name)
+ LSM_HOOK(int, 0, kernel_module_unload, const char *name)
++LSM_HOOK(int, 0, kernel_kexec_unload, unsigned long flags)
+ LSM_HOOK(int, 0, kernel_load_data, enum kernel_load_data_id id, bool contents)
+ LSM_HOOK(int, 0, kernel_post_load_data, char *buf, loff_t size,
+ 	 enum kernel_load_data_id id, char *description)
+diff --git a/include/linux/security.h b/include/linux/security.h
+index 1eae7775c..bf0b7f9e6 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -507,6 +507,7 @@ int security_kernel_act_as(struct cred *new, u32 secid);
+ int security_kernel_create_files_as(struct cred *new, struct inode *inode);
+ int security_kernel_module_request(char *kmod_name);
+ int security_kernel_module_unload(const char *name);
++int security_kernel_kexec_unload(unsigned long flags);
+ int security_kernel_load_data(enum kernel_load_data_id id, bool contents);
+ int security_kernel_post_load_data(char *buf, loff_t size,
+ 				   enum kernel_load_data_id id,
+@@ -1298,6 +1299,11 @@ static inline int security_kernel_module_unload(const char *name)
+ 	return 0;
+ }
+ 
++static inline int security_kernel_kexec_unload(unsigned long flags)
++{
++	return 0;
++}
++
+ static inline int security_kernel_load_data(enum kernel_load_data_id id, bool contents)
+ {
+ 	return 0;
+diff --git a/kernel/kexec_file.c b/kernel/kexec_file.c
+index 59fb9d71e..35f279229 100644
+--- a/kernel/kexec_file.c
++++ b/kernel/kexec_file.c
+@@ -379,6 +379,13 @@ SYSCALL_DEFINE5(kexec_file_load, int, kernel_fd, int, initrd_fd,
+ 	if (flags != (flags & KEXEC_FILE_FLAGS))
+ 		return -EINVAL;
+ 
++	/* Unloading reads no file, so no kernel_read_file hook is asked. */
++	if (flags & KEXEC_FILE_UNLOAD) {
++		ret = security_kernel_kexec_unload(flags);
++		if (ret)
++			return ret;
++	}
++
+ 	image = NULL;
+ 
+ 	if (!kexec_trylock())
+diff --git a/security/security.c b/security/security.c
+index 886521a0c..02f57238a 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -2976,6 +2976,22 @@ int security_kernel_module_unload(const char *name)
+ 	return call_int_hook(kernel_module_unload, name);
+ }
+ 
++/**
++ * security_kernel_kexec_unload() - Check if taking a kexec image away is allowed
++ * @flags: the flags of kexec_file_load(), KEXEC_FILE_UNLOAD among them
++ *
++ * Called by kexec_file_load() with KEXEC_FILE_UNLOAD, for a caller that holds
++ * CAP_SYS_BOOT. That call reads no file, so the kernel_read_file hook that
++ * guards a load is not asked. (kexec_load() unloads with no segments and asks
++ * kernel_load_data as for a load.)
++ *
++ * Return: Returns 0 if permission is granted.
++ */
++int security_kernel_kexec_unload(unsigned long flags)
++{
++	return call_int_hook(kernel_kexec_unload, flags);
++}
++
+ /**
+  * security_kernel_read_file() - Read a file specified by userspace
+  * @file: file
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 6b538e9be..313efbc41 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -3,14 +3,14 @@
+  * Way security module - what an agent is refused
+  *
+  * An agent may not load or unload kernel modules or make the kernel load one,
+- * may not load a kernel for kexec, may not use the bpf system call, and may
+- * not trace or signal a task of another principal. Nor may it use the
+- * interfaces that read or change the kernel itself or watch every task
+- * (kernel memory, tracing, debugfs, the kernel log, Linux audit, the process
+- * events connector, marks on whole mounts): capabilities are all that gate
+- * those, and an agent's capabilities do not count here. Files and the
+- * network are Landlock's business and resource limits are control groups',
+- * both set up by the agent's supervisor.
++ * may not load a kernel for kexec or take one away, may not use the bpf
++ * system call, and may not trace or signal a task of another principal. Nor
++ * may it use the interfaces that read or change the kernel itself or watch
++ * every task (kernel memory, tracing, debugfs, the kernel log, Linux audit,
++ * the process events connector, marks on whole mounts): capabilities are all
++ * that gate those, and an agent's capabilities do not count here. Files and
++ * the network are Landlock's business and resource limits are control
++ * groups', both set up by the agent's supervisor.
+  */
+ 
+ #include <linux/audit.h>
+@@ -126,6 +126,16 @@ static int way_kernel_load_data(enum kernel_load_data_id id, bool contents)
+ 	}
+ }
+ 
++/*
++ * kexec_file_load() with KEXEC_FILE_UNLOAD takes the loaded image, or the
++ * crash kernel, away and reads no file, so the hook above is not asked.
++ * kexec_load() unloads with no segments, which the hook above refuses.
++ */
++static int way_kernel_kexec_unload(unsigned long flags)
++{
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, flags, "kexec");
++}
++
+ /*
+  * The module would be loaded by a helper the kernel starts with its own
+  * credentials, so the request is where the agent can still be seen.
+@@ -461,6 +471,7 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(kernel_load_data, way_kernel_load_data),
+ 	LSM_HOOK_INIT(kernel_module_request, way_kernel_module_request),
+ 	LSM_HOOK_INIT(kernel_module_unload, way_kernel_module_unload),
++	LSM_HOOK_INIT(kernel_kexec_unload, way_kernel_kexec_unload),
+ #ifdef CONFIG_BPF_SYSCALL
+ 	LSM_HOOK_INIT(bpf, way_bpf),
+ #endif
+-- 
+2.53.0
+

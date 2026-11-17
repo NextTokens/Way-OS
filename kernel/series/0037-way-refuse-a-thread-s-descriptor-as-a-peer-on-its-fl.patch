@@ -1,0 +1,219 @@
+From 5fc4fb7b2b828117cb82d9efb97a8b397937e5da Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 07:03:31 +0000
+Subject: [PATCH 37/37] way: refuse a thread's descriptor as a peer on its
+ flag, before any lookup
+
+A consent peer is a process, never one thread: a ticket belongs to a
+thread group and a principal is minted for a whole process. The consent
+interface documents a thread-specific pidfd (PIDFD_THREAD) as EINVAL.
+The kernel answered otherwise. way_consent_peer() called
+pidfd_get_task(), which looks the descriptor up as a thread group before
+the caller sees the flag: the descriptor of a thread that is not the
+group leader found no such task and was ESRCH, a live thread reported as
+a dead peer, on REDEEM and on the presenter nomination of ANSWER. Only
+the leader thread's descriptor reached the flag check. WAY_IOC_PEER had
+no check: it answered the leader thread's descriptor with the process's
+principal (EACCES for a foreign one) and any other thread's with ESRCH.
+Nothing was granted or spent; the first red-team battery reports the
+disagreement in every run (consent_pidfd_games).
+
+The document is the design, so the kernel changes. way_peer_task() is
+now the one place that turns a peer's descriptor into its process:
+pidfd_get_pid(), then the flag, then the thread group. A thread's
+descriptor is EINVAL whichever thread it names, alive or ended, before
+ESRCH and before every check a call makes of the peer (the presenter's
+right, the requester's identity, a foreign principal). The PIDFD_SELF_*
+refusal both callers carried moves there too. WAY_IOC_PEER and
+way_consent_peer() (REDEEM, ANSWER) call it; no other Way call takes a
+process descriptor. A process descriptor is resolved as before: the same
+lookup pidfd_get_task() made. kernel/pid.c is not touched: its other
+callers want the lookup they have.
+
+Run, in the development guest on the dev configuration built from this
+tree: tests/way-consent/run.sh normal of the outer repository with its
+new scenario thread_descriptors_refused, which puts five thread
+descriptors to each of the three calls. 9 tests, 0 failed; on the parent
+commit the scenario fails with twelve of fifteen answers wrong.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/linux/way.h              |  1 +
+ include/uapi/linux/way.h         |  4 +++
+ include/uapi/linux/way_consent.h |  8 ++++--
+ security/way/consent/glue.c      | 15 +++--------
+ security/way/dev.c               | 46 ++++++++++++++++++++++++++++----
+ 5 files changed, 55 insertions(+), 19 deletions(-)
+
+diff --git a/include/linux/way.h b/include/linux/way.h
+index 0451936f2..0ce665401 100644
+--- a/include/linux/way.h
++++ b/include/linux/way.h
+@@ -54,6 +54,7 @@ struct way_kprincipal {
+ bool way_enabled(void);
+ void way_cred_principal(const struct cred *cred, struct way_kprincipal *p);
+ void way_task_principal(struct task_struct *task, struct way_kprincipal *p);
++struct task_struct *way_peer_task(int pidfd);
+ bool way_cred_has_right(const struct cred *cred, u64 rights);
+ int way_audit_record(u32 kind, const struct way_kprincipal *subject,
+ 		     int result, const void *payload, size_t len);
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 7b3faca3b..b4fa0acba 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -99,6 +99,10 @@ struct way_op {
+  * @pidfd: in: a process descriptor from pidfd_open(), clone3() or SO_PEERPIDFD
+  * @reserved: in: must be zero
+  * @principal: out: the principal of that process as it is now
++ *
++ * A peer is a process: a descriptor that names one thread (PIDFD_THREAD) is
++ * refused with EINVAL whichever thread it names, before anything else is
++ * said about the peer.
+  */
+ struct way_peer {
+ 	__s32 pidfd;
+diff --git a/include/uapi/linux/way_consent.h b/include/uapi/linux/way_consent.h
+index 48fc487cc..3d9a05152 100644
+--- a/include/uapi/linux/way_consent.h
++++ b/include/uapi/linux/way_consent.h
+@@ -189,7 +189,9 @@ struct way_consent_ref {
+  * @ticket: the ticket's number
+  * @answer: WAY_CONSENT_APPROVE or WAY_CONSENT_DENY
+  * @presenter_pidfd: in: -1 for the caller, otherwise a live presenter process
+- *                  descriptor. Both caller and peer must hold CONSENT_PRESENT
++ *                  descriptor. Both caller and peer must hold CONSENT_PRESENT.
++ *                  A thread's descriptor (PIDFD_THREAD) is EINVAL, as for
++ *                  WAY_IOC_PEER
+  * @reserved: zero
+  */
+ struct way_consent_answer {
+@@ -218,7 +220,9 @@ struct way_consent_poll {
+ /**
+  * struct way_consent_redeem - argument of WAY_CONSENT_IOC_REDEEM
+  * @requester_pidfd: in: -1 to act for oneself, otherwise a live process
+- *                  descriptor obtained from the executor's authenticated peer
++ *                  descriptor obtained from the executor's authenticated peer.
++ *                  A thread's descriptor (PIDFD_THREAD) is EINVAL, as for
++ *                  WAY_IOC_PEER
+  * @reserved: in: zero
+  * @token: in: the token the requester handed over
+  * @verb: in: the verb the executor is about to carry out, zero padded
+diff --git a/security/way/consent/glue.c b/security/way/consent/glue.c
+index 023018b9c..e6d0478f2 100644
+--- a/security/way/consent/glue.c
++++ b/security/way/consent/glue.c
+@@ -12,7 +12,6 @@
+ #include <linux/cred.h>
+ #include <linux/err.h>
+ #include <linux/fcntl.h>
+-#include <linux/pidfd.h>
+ #include <linux/sched/task.h>
+ #include <linux/way.h>
+ #include <linux/pid.h>
+@@ -100,24 +99,17 @@ void way_consent_sha256(const u8 *data, size_t len, u8 *out)
+ }
+ 
+ /* A pidfd supplies a live thread-group identity, never a caller-supplied pid.
+- * Credentials and liveness are snapshots at this call, like WAY_IOC_PEER.
++ * Credentials and liveness are snapshots at this call, like WAY_IOC_PEER,
++ * and which descriptors name a peer is WAY_IOC_PEER's rule: way_peer_task().
+  */
+ int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr)
+ {
+ 	struct task_struct *task;
+-	unsigned int flags;
+ 	int ret = 0;
+ 
+-	if (fd == PIDFD_SELF_THREAD || fd == PIDFD_SELF_THREAD_GROUP)
+-		return -EINVAL;
+-
+-	task = pidfd_get_task(fd, &flags);
++	task = way_peer_task(fd);
+ 	if (IS_ERR(task))
+ 		return PTR_ERR(task);
+-	if (flags & PIDFD_THREAD) {
+-		ret = -EINVAL;
+-		goto out;
+-	}
+ 	rcu_read_lock();
+ 	if (!pid_alive(task) || READ_ONCE(task->exit_state)) {
+ 		ret = -ESRCH;
+@@ -127,7 +119,6 @@ int way_consent_peer(int fd, struct way_kprincipal *p, u64 *ident, pid_t *nr)
+ 		*nr = task_tgid_nr(task);
+ 	}
+ 	rcu_read_unlock();
+-out:
+ 	put_task_struct(task);
+ 	return ret;
+ }
+diff --git a/security/way/dev.c b/security/way/dev.c
+index 15b3822d1..897cb5fd5 100644
+--- a/security/way/dev.c
++++ b/security/way/dev.c
+@@ -25,22 +25,58 @@
+ #include "audit.h"
+ #include "principal.h"
+ 
++/**
++ * way_peer_task - the process a peer's descriptor names
++ * @pidfd: a descriptor from pidfd_open(), clone3() or SO_PEERPIDFD
++ *
++ * A peer is a process, never one of its threads: a principal is minted for
++ * a whole process and a consent ticket belongs to one. A descriptor that
++ * names a thread (PIDFD_THREAD) is refused on its flag alone, before
++ * anything is looked up, so the answer is the same whichever thread it
++ * names and whatever became of that thread. pidfd_get_task() cannot say
++ * this: it looks the descriptor up as a thread group before the caller sees
++ * the flag, finds none for a thread that is not the leader, and so reports
++ * a live thread as a process that is gone.
++ *
++ * Every Way call that takes a peer's descriptor comes through here.
++ *
++ * Return: the thread-group leader, with a reference the caller drops;
++ * -EINVAL for a thread's descriptor or a PIDFD_SELF_* value, -EBADF for
++ * anything else that is not a process descriptor, -ESRCH when the process
++ * is gone.
++ */
++struct task_struct *way_peer_task(int pidfd)
++{
++	struct task_struct *task;
++	unsigned int f_flags = 0;
++	struct pid *pid;
++
++	if (pidfd == PIDFD_SELF_THREAD || pidfd == PIDFD_SELF_THREAD_GROUP)
++		return ERR_PTR(-EINVAL);
++
++	pid = pidfd_get_pid(pidfd, &f_flags);
++	if (IS_ERR(pid))
++		return ERR_CAST(pid);
++	if (f_flags & PIDFD_THREAD)
++		task = ERR_PTR(-EINVAL);
++	else
++		task = get_pid_task(pid, PIDTYPE_TGID) ?: ERR_PTR(-ESRCH);
++	put_pid(pid);
++	return task;
++}
++
+ static long way_ioc_peer(struct way_peer __user *uarg)
+ {
+ 	struct way_kprincipal p;
+ 	struct task_struct *task;
+ 	struct way_peer peer;
+-	unsigned int f_flags;
+ 
+ 	if (copy_from_user(&peer, uarg, sizeof(peer)))
+ 		return -EFAULT;
+ 	if (peer.reserved)
+ 		return -EINVAL;
+-	if (peer.pidfd == PIDFD_SELF_THREAD ||
+-	    peer.pidfd == PIDFD_SELF_THREAD_GROUP)
+-		return -EINVAL;
+ 
+-	task = pidfd_get_task(peer.pidfd, &f_flags);
++	task = way_peer_task(peer.pidfd);
+ 	if (IS_ERR(task))
+ 		return PTR_ERR(task);
+ 	way_task_principal(task, &p);
+-- 
+2.53.0
+

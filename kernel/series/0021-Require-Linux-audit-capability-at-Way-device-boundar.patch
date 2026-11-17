@@ -1,7 +1,7 @@
 From 65c8585bcc6debcc5fdf104e3d82b209fb34ea9b Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 21:45:19 +0000
-Subject: [PATCH 21/30] Require Linux audit capability at Way device boundary
+Subject: [PATCH 21/37] Require Linux audit capability at Way device boundary
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

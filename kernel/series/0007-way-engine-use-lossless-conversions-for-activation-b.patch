@@ -1,7 +1,7 @@
 From fa85cf935e94a633b3bc1ad80ae8e552e58d63b7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 07/30] way: engine: use lossless conversions for activation
+Subject: [PATCH 07/37] way: engine: use lossless conversions for activation
  bounds
 
 Co-authored-by: omnigent <noreply@omnigent.ai>

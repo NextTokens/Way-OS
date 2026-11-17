@@ -1,7 +1,7 @@
 From a579ad45893c21d4d05fa4ca3defb74eb2a093b3 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 00:24:53 +0000
-Subject: [PATCH 26/30] way: refuse agents module unloading and kernel-wide
+Subject: [PATCH 26/37] way: refuse agents module unloading and kernel-wide
  observation
 
 An agent that kept root capabilities could unload a module (RT-4) and

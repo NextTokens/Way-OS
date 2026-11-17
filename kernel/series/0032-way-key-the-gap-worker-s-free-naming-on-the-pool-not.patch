@@ -1,0 +1,101 @@
+From 5199ef4936a858370e75cc1e8d5977dc554a887f Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 04:38:58 +0000
+Subject: [PATCH 32/37] way: key the gap worker's free naming on the pool, not
+ on its account
+
+An account whose pool named an agent free in the current round is no
+longer handed to another principal until the round is over, so the pool
+cannot come back in a fresh account and be named free again; and the
+shared account, which stands in for many pools under table pressure,
+names no agent free: every naming it makes is charged to it, or the
+count is added to its own. So each pool name gets at most one free
+naming a round, which is what docs/interfaces/way-audit.md counts in
+its "at most 43 records a second" for one user.
+
+The cost: a pool named free keeps its account until the next round
+starts (about a second), one account per user at most.
+
+The KUnit suite way_audit_limit of the previous commit passes with this
+(to be run: sh tests/way-lsm/run.sh kunit). Syntax-only compile checked.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c | 26 +++++++++++++++++++-------
+ 1 file changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index 012c03035..c6e0458f9 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -22,7 +22,9 @@
+  * would get as many gap records each second. So there the pool pays for the
+  * gaps that name its agents, beyond one each round, and what it cannot pay
+  * for is added to a count of its own: one gap that names the pool, for all
+- * of that user's agents.
++ * of that user's agents. The one free naming is the pool's, not its slot's:
++ * a pool that has had it keeps its account for the round, and the shared
++ * account, which stands in for many pools, has none.
+  *
+  * A principal is a value, not an object, so the accounts are a fixed table
+  * found by the principal's name. An account that is full again and owes no
+@@ -61,7 +63,8 @@ static_assert(sizeof(struct way_principal_name) % sizeof(u32) == 0);
+  * @dropped: its events that were not recorded and not yet stated
+  * @first_ns: when the first of them happened
+  * @last_ns: when the last of them happened
+- * @named: for a pool, the worker's round in which it last named an agent free
++ * @named: for a pool, the worker's round in which it last named an agent free;
++ *         0 for never
+  */
+ struct way_audit_account {
+ 	struct way_principal_name who;
+@@ -81,6 +84,18 @@ static struct way_audit_account way_audit_accounts[WAY_AUDIT_ACCOUNTS + 1] = {
+ 
+ #define way_audit_shared (&way_audit_accounts[WAY_AUDIT_ACCOUNTS])
+ 
++/* Rounds of the worker, under the chain's lock; 0 is none. */
++static u64 way_audit_rounds;
++
++/*
++ * A pool that named an agent free in this round. Handing its account to
++ * another principal would bring the pool back in a fresh one, free again.
++ */
++static bool way_audit_named_now(const struct way_audit_account *a)
++{
++	return a->named && a->named == way_audit_rounds;
++}
++
+ static void way_audit_top_up(struct way_audit_account *a, u64 now)
+ {
+ 	u64 earned = div_u64(now - a->stamp, WAY_AUDIT_REFILL_NS);
+@@ -124,7 +139,7 @@ way_audit_account_of(const struct way_principal_name *who, u64 now,
+ 		if (!memcmp(&a->who, who, sizeof(*who)))
+ 			return a;
+ 		if (!spare && a != keep && a->tokens == WAY_AUDIT_BURST &&
+-		    !a->dropped)
++		    !a->dropped && !way_audit_named_now(a))
+ 			spare = a;
+ 	}
+ 	if (!make)
+@@ -179,9 +194,6 @@ static bool way_audit_of_agent(const struct way_audit_account *a)
+ 	return a->who.id && (le32_to_cpu(a->who.flags) & WAY_PRINCIPAL_AGENT);
+ }
+ 
+-/* Rounds of the worker, under the chain's lock; 0 is none. */
+-static u64 way_audit_rounds;
+-
+ /*
+  * The worker's answer to an agent's count: a gap that names the agent, once
+  * a round for each pool and otherwise for a record of the pool's, or the
+@@ -190,7 +202,7 @@ static u64 way_audit_rounds;
+ static bool way_audit_settle(struct way_audit_account *a,
+ 			     struct way_audit_account *pool, u64 now)
+ {
+-	if (pool->named != way_audit_rounds) {
++	if (pool != way_audit_shared && !way_audit_named_now(pool)) {
+ 		pool->named = way_audit_rounds;
+ 	} else if (pool->tokens) {
+ 		pool->tokens--;
+-- 
+2.53.0
+

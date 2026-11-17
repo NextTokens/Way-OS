@@ -1,0 +1,213 @@
+From 6c83aa0e1fffde625cd6a585bfdac17f8ce3307c Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 04:40:22 +0000
+Subject: [PATCH 36/37] way: an agent's fanotify group is made without
+ CAP_SYS_ADMIN's powers
+
+Marks on a mount, a filesystem or a mount namespace, and permission
+events, were refused to agents at path_notify. A mark on one file or
+directory was left to the file's permissions and Landlock, but a group
+made with CAP_SYS_ADMIN reports, for those marks too, the process id of
+whoever touched the object, and hands the watcher an open file of it
+(of each child, for a watched directory) opened without a permission
+check. path_notify cannot tell such a group from inotify, and only the
+capability gates what it reports.
+
+A new hook, fanotify_group_privileged(), asked by fanotify_init() of a
+caller whose CAP_SYS_ADMIN would make the group privileged; a non-zero
+answer makes it as for a caller without the capability (the group's
+internal FANOTIFY_UNPRIV flag): its events name no other process and
+carry no file (FAN_NOFD; FAN_NOPIDFD), and the call goes on. For an
+agent the Way module answers so and writes a REFUSE_WATCH record, arg
+WAY_AUDIT_WATCH_GROUP (4, new), name "fanotify". The agent keeps every
+mark it could place before: a mark on one readable file still works,
+and a mount mark is still refused at path_notify, with its record.
+fanotify is built only in the red-team kernel.
+
+The flag was made for unprivileged groups, which must also report file
+ids; the code that reads events checks the flag, not the id mode, for
+both the process id and the file (fanotify_user.c says so), so a group
+with the flag in the descriptor mode reports neither.
+
+Existing kernel files changed: include/linux/lsm_hook_defs.h and
+include/linux/security.h (the hook), security/security.c (its caller),
+fs/notify/fanotify/fanotify_user.c (the call, 2 lines),
+include/uapi/linux/way.h (the arg value).
+
+Test: tests/way-lsm routes mode, t_agent_fanotify_group_names_nobody
+(outer repository), with a non-agent root whose group gets the file and
+the process id; on kernel main the agent gets both. Not built yet;
+syntax-only compile checked.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ fs/notify/fanotify/fanotify_user.c |  3 ++-
+ include/linux/lsm_hook_defs.h      |  1 +
+ include/linux/security.h           |  6 ++++++
+ include/uapi/linux/way.h           |  1 +
+ security/security.c                | 16 ++++++++++++++++
+ security/way/Kconfig               |  7 ++++---
+ security/way/enforce.c             | 26 ++++++++++++++++++++++----
+ 7 files changed, 52 insertions(+), 8 deletions(-)
+
+diff --git a/fs/notify/fanotify/fanotify_user.c b/fs/notify/fanotify/fanotify_user.c
+index a32c6634d..0b0a120a8 100644
+--- a/fs/notify/fanotify/fanotify_user.c
++++ b/fs/notify/fanotify/fanotify_user.c
+@@ -1608,7 +1608,8 @@ SYSCALL_DEFINE2(fanotify_init, unsigned int, flags, unsigned int, event_f_flags)
+ 	    !capable(CAP_SYS_ADMIN))
+ 		return -EPERM;
+ 
+-	if (!ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN)) {
++	if (!ns_capable_noaudit(&init_user_ns, CAP_SYS_ADMIN) ||
++	    security_fanotify_group_privileged()) {
+ 		/*
+ 		 * Setting the internal flag FANOTIFY_UNPRIV on the group
+ 		 * prevents setting mount/filesystem marks on this group and
+diff --git a/include/linux/lsm_hook_defs.h b/include/linux/lsm_hook_defs.h
+index d4be50012..68cd597dc 100644
+--- a/include/linux/lsm_hook_defs.h
++++ b/include/linux/lsm_hook_defs.h
+@@ -112,6 +112,7 @@ LSM_HOOK(int, 0, path_chroot, const struct path *path)
+ /* Needed for inode based security check */
+ LSM_HOOK(int, 0, path_notify, const struct path *path, u64 mask,
+ 	 unsigned int obj_type)
++LSM_HOOK(int, 0, fanotify_group_privileged, void)
+ LSM_HOOK(int, 0, inode_alloc_security, struct inode *inode)
+ LSM_HOOK(void, LSM_RET_VOID, inode_free_security, struct inode *inode)
+ LSM_HOOK(void, LSM_RET_VOID, inode_free_security_rcu, void *inode_security)
+diff --git a/include/linux/security.h b/include/linux/security.h
+index bf0b7f9e6..b41ddd4df 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -396,6 +396,7 @@ int security_dentry_create_files_as(struct dentry *dentry, int mode,
+ 					struct cred *new);
+ int security_path_notify(const struct path *path, u64 mask,
+ 					unsigned int obj_type);
++int security_fanotify_group_privileged(void);
+ int security_inode_alloc(struct inode *inode, gfp_t gfp);
+ void security_inode_free(struct inode *inode);
+ int security_inode_init_security(struct inode *inode, struct inode *dir,
+@@ -862,6 +863,11 @@ static inline int security_path_notify(const struct path *path, u64 mask,
+ 	return 0;
+ }
+ 
++static inline int security_fanotify_group_privileged(void)
++{
++	return 0;
++}
++
+ static inline int security_inode_alloc(struct inode *inode, gfp_t gfp)
+ {
+ 	return 0;
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index 712021ef6..7b3faca3b 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -375,6 +375,7 @@ struct way_audit_refusal {
+ #define WAY_AUDIT_WATCH_MOUNT		1
+ #define WAY_AUDIT_WATCH_FILESYSTEM	2
+ #define WAY_AUDIT_WATCH_MOUNT_NS	3
++#define WAY_AUDIT_WATCH_GROUP		4 /* what a fanotify group reports; the call goes on */
+ 
+ /* way_audit_status.anchor */
+ #define WAY_AUDIT_UNANCHORED_NO_TPM	0 /* no TPM, or none found yet */
+diff --git a/security/security.c b/security/security.c
+index 02f57238a..8c7fe4049 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -1199,6 +1199,22 @@ int security_path_notify(const struct path *path, u64 mask,
+ 	return call_int_hook(path_notify, path, mask, obj_type);
+ }
+ 
++/**
++ * security_fanotify_group_privileged() - May a new fanotify group be privileged
++ *
++ * Asked of a caller of fanotify_init() that holds CAP_SYS_ADMIN, so that the
++ * group would be privileged: its events report the process id of whoever
++ * caused them and carry an open file of the object. Marks have the
++ * path_notify hook; this one is about what the watcher is told.
++ *
++ * Return: Returns 0 to leave the group privileged; otherwise it is made as for
++ * a caller without CAP_SYS_ADMIN, and fanotify_init() goes on.
++ */
++int security_fanotify_group_privileged(void)
++{
++	return call_int_hook(fanotify_group_privileged);
++}
++
+ /**
+  * security_inode_alloc() - Allocate an inode LSM blob
+  * @inode: the inode
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index 96d31918a..2c6f968d7 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -20,9 +20,10 @@ config SECURITY_WAY
+ 	  for kexec, the bpf system call, tracing or signalling tasks of
+ 	  another principal, and the interfaces into the kernel itself that
+ 	  only capabilities gate: kernel memory, tracing, debugfs, the
+-	  kernel log, Linux audit, process events and marks on whole mounts).
+-	  A service can ask for the principal of a peer through /dev/way.
+-	  The interface is in include/uapi/linux/way.h.
++	  kernel log, Linux audit, process events, marks on whole mounts and
++	  what a fanotify group made with CAP_SYS_ADMIN reports). A service can
++	  ask for the principal of a peer through /dev/way. The interface is
++	  in include/uapi/linux/way.h.
+ 
+ 	  Minting, dropping rights and every refusal are records on a hash
+ 	  chain, read through /dev/way. When the TPM interface is built in
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 313efbc41..a0ea4e033 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -7,10 +7,11 @@
+  * system call, and may not trace or signal a task of another principal. Nor
+  * may it use the interfaces that read or change the kernel itself or watch
+  * every task (kernel memory, tracing, debugfs, the kernel log, Linux audit,
+- * the process events connector, marks on whole mounts): capabilities are all
+- * that gate those, and an agent's capabilities do not count here. Files and
+- * the network are Landlock's business and resource limits are control
+- * groups', both set up by the agent's supervisor.
++ * the process events connector, marks on whole mounts, what a fanotify group
++ * made with CAP_SYS_ADMIN reports): capabilities are all that gate those, and
++ * an agent's capabilities do not count here. Files and the network are
++ * Landlock's business and resource limits are control groups', both set up
++ * by the agent's supervisor.
+  */
+ 
+ #include <linux/audit.h>
+@@ -273,6 +274,22 @@ static int way_path_notify(const struct path *path, u64 mask,
+ 				path->dentry->d_sb->s_type->name);
+ }
+ 
++/*
++ * The marks above say what may be watched; this says what a watcher is told.
++ * A fanotify group made with CAP_SYS_ADMIN reports the process id of whoever
++ * caused each event and hands the watcher an open file of the object, opened
++ * without a permission check, for a watched directory of each child too.
++ * Only the capability gates that, so an agent's group is made as one of a
++ * user without it would be: its marks stay, its events name no other process
++ * and carry no file. Asked only of a caller the capability would have made
++ * the group privileged for; a non-zero answer makes it unprivileged.
++ */
++static int way_fanotify_group_privileged(void)
++{
++	return way_refuse_agent(WAY_AUDIT_REFUSE_WATCH, WAY_AUDIT_WATCH_GROUP,
++				"fanotify");
++}
++
+ /*
+  * The kernel log names tasks of every principal: fault addresses, and audit
+  * lines when no audit daemon runs. Where it is restricted CAP_SYSLOG is all
+@@ -478,6 +495,7 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(locked_down, way_locked_down),
+ 	LSM_HOOK_INIT(file_open, way_file_open),
+ 	LSM_HOOK_INIT(path_notify, way_path_notify),
++	LSM_HOOK_INIT(fanotify_group_privileged, way_fanotify_group_privileged),
+ 	LSM_HOOK_INIT(syslog, way_syslog),
+ #ifdef CONFIG_SECURITY_NETWORK
+ #ifdef CONFIG_AUDIT
+-- 
+2.53.0
+

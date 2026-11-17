@@ -1,0 +1,249 @@
+From b7f40ae75a65af8aff89b5f77c9cdbd556f10b3b Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 04:38:58 +0000
+Subject: [PATCH 31/37] way: KUnit cases for the audit limit's one free naming
+ per pool
+
+The gap worker names one agent of each pool free in a round. It keeps
+that in the pool's account (named), so the naming belongs to the table
+slot and not to the pool: an idle pool that has had its free naming is
+full and owes nothing, may be handed to another principal in the same
+round, and then comes back in a fresh account that is free again. And
+the shared account, which stands in for every pool that found no slot,
+names one agent free for all of them, after which such a pool that
+finds a slot names another.
+
+Two cases in a new suite, way_audit_limit, that work on a table of
+their own under the chain's lock and put the live one back: a pool
+named free this round keeps its account when it is the only one
+another principal could be given (and, as a control, gives it up when
+it was named in an earlier round); and the shared account, out of
+records, adds an agent's count to its own instead of naming the agent.
+On this commit both fail: the fix is the next commit. The suite is
+included at the end of audit_limit.c, built only with
+CONFIG_SECURITY_WAY_KUNIT_TEST like the existing suite.
+
+Not built yet: guests and builds were reserved for other work. Checked
+with a syntax-only compile of audit_limit.c with the kernel's flags.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/Kconfig            |   6 +-
+ security/way/audit_limit.c      |   4 +
+ security/way/audit_limit_test.c | 175 ++++++++++++++++++++++++++++++++
+ 3 files changed, 182 insertions(+), 3 deletions(-)
+ create mode 100644 security/way/audit_limit_test.c
+
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index 98b470529..d7145aa15 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -78,9 +78,9 @@ config SECURITY_WAY_KUNIT_TEST
+ 	depends on SECURITY_WAY
+ 	default KUNIT_ALL_TESTS
+ 	help
+-	  Build the KUnit tests for the rules that change a Way principal.
+-	  They run at boot and report in the kernel log. Not for an image
+-	  that is shipped.
++	  Build the KUnit tests for the rules that change a Way principal
++	  and for the accounts of the audit chain's limit. They run at boot
++	  and report in the kernel log. Not for an image that is shipped.
+ 
+ 	  If you are unsure how to answer this question, answer N.
+ 
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index d371bc292..012c03035 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -317,3 +317,7 @@ void way_audit_gap_queue(void)
+ 	queue_delayed_work(system_freezable_wq, &way_audit_gap_work,
+ 			   WAY_AUDIT_GAP_DELAY);
+ }
++
++#ifdef CONFIG_SECURITY_WAY_KUNIT_TEST
++#include "audit_limit_test.c"
++#endif
+diff --git a/security/way/audit_limit_test.c b/security/way/audit_limit_test.c
+new file mode 100644
+index 000000000..81e4f8078
+--- /dev/null
++++ b/security/way/audit_limit_test.c
+@@ -0,0 +1,175 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Way security module - KUnit tests for the accounts of the audit limit
++ *
++ * Included at the end of audit_limit.c and built only with
++ * CONFIG_SECURITY_WAY_KUNIT_TEST, so that the cases reach the table itself.
++ * Each case works on a table of its own making with the chain's lock held,
++ * puts the live table back before it lets go, and is judged afterwards. A
++ * case that finds the fault may have put one gap record on the chain of the
++ * test boot.
++ */
++
++#include <kunit/test.h>
++
++struct way_audit_limit_saved {
++	struct way_audit_account accounts[WAY_AUDIT_ACCOUNTS + 1];
++	u64 rounds;
++	u64 dropped;
++	u64 dropped_unstated;
++};
++
++/* Under the chain's lock: keep the live table and start an empty one. */
++static void way_audit_limit_take(struct way_audit_limit_saved *saved)
++{
++	memcpy(saved->accounts, way_audit_accounts, sizeof(way_audit_accounts));
++	saved->rounds = way_audit_rounds;
++	saved->dropped = way_audit.dropped;
++	saved->dropped_unstated = way_audit.dropped_unstated;
++	memset(way_audit_accounts, 0, sizeof(way_audit_accounts));
++	way_audit_shared->used = true;
++}
++
++static void way_audit_limit_give_back(const struct way_audit_limit_saved *saved)
++{
++	memcpy(way_audit_accounts, saved->accounts, sizeof(way_audit_accounts));
++	way_audit_rounds = saved->rounds;
++	way_audit.dropped = saved->dropped;
++	way_audit.dropped_unstated = saved->dropped_unstated;
++}
++
++/* Where way_audit_account_of() starts looking for @who. */
++static u32 way_audit_limit_home(const struct way_principal_name *who)
++{
++	return jhash2((const u32 *)who, sizeof(*who) / sizeof(u32), 0) &
++	       (WAY_AUDIT_ACCOUNTS - 1);
++}
++
++static const struct way_principal_name way_audit_limit_pool = {
++	.acts_for = cpu_to_le32(4242),
++	.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
++};
++
++/* A principal without a pool whose accounts looked at include @slot. */
++static bool way_audit_limit_neighbour(u32 slot, struct way_principal_name *who)
++{
++	u64 id;
++
++	for (id = 1; id < 65536; id++) {
++		*who = (struct way_principal_name){ .id = cpu_to_le64(id) };
++		if (((slot - way_audit_limit_home(who)) &
++		     (WAY_AUDIT_ACCOUNTS - 1)) < WAY_AUDIT_PROBE)
++			return true;
++	}
++	return false;
++}
++
++/*
++ * Every account but the pool's in use and empty, so that the pool's is the
++ * only one another principal could be given. The pool named an agent free
++ * in round @named; this is round 7. Says whether @other was given the
++ * pool's account, and whether the pool still has it.
++ */
++static void way_audit_limit_crowd(struct way_audit_limit_saved *saved,
++				  const struct way_principal_name *other,
++				  u64 named, bool *taken, bool *kept)
++{
++	struct way_audit_account *pool, *again;
++	unsigned long irqflags;
++	u64 now = ktime_get_boottime_ns();
++	int i;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_limit_take(saved);
++	way_audit_rounds = 7;
++	pool = way_audit_account_of(&way_audit_limit_pool, now, NULL, true);
++	pool->named = named;
++	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++) {
++		if (&way_audit_accounts[i] == pool)
++			continue;
++		way_audit_accounts[i] = (struct way_audit_account){
++			.who = { .id = cpu_to_le64(1000000 + i),
++				 .acts_for = cpu_to_le32(7) },
++			.used = true,
++			.stamp = now,
++		};
++	}
++	*taken = way_audit_account_of(other, now, NULL, true) == pool;
++	again = way_audit_account_of(&way_audit_limit_pool, now, NULL, false);
++	*kept = again == pool && again->named == named;
++	way_audit_limit_give_back(saved);
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++}
++
++static void a_pool_named_free_keeps_its_account_for_the_round(struct kunit *test)
++{
++	struct way_audit_limit_saved *saved;
++	struct way_principal_name other;
++	bool taken, kept;
++
++	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, saved);
++	KUNIT_ASSERT_TRUE(test, way_audit_limit_neighbour(
++		way_audit_limit_home(&way_audit_limit_pool), &other));
++
++	/* Named in an earlier round: full and owing nothing, it may go. */
++	way_audit_limit_crowd(saved, &other, 6, &taken, &kept);
++	KUNIT_EXPECT_TRUE(test, taken);
++	KUNIT_EXPECT_FALSE(test, kept);
++
++	/* Named in this one: given away, the pool would come back free. */
++	way_audit_limit_crowd(saved, &other, 7, &taken, &kept);
++	KUNIT_EXPECT_FALSE(test, taken);
++	KUNIT_EXPECT_TRUE(test, kept);
++}
++
++static void the_shared_account_names_no_agent_free(struct kunit *test)
++{
++	struct way_audit_account agent = {
++		.who = { .id = cpu_to_le64(99), .acts_for = cpu_to_le32(4242),
++			 .flags = cpu_to_le32(WAY_PRINCIPAL_AGENT) },
++		.used = true,
++		.tokens = WAY_AUDIT_BURST,
++		.dropped = 1,
++	};
++	struct way_audit_limit_saved *saved;
++	unsigned long irqflags;
++	u64 moved, left;
++	bool stated;
++
++	/* A kernel with the fault would put a gap on the chain here. */
++	if (!way_audit.ring)
++		kunit_skip(test, "the audit chain is not in force");
++	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, saved);
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_limit_take(saved);
++	way_audit_rounds = 7;
++	agent.first_ns = agent.last_ns = ktime_get_boottime_ns();
++	way_audit.dropped_unstated = 1;
++	/* Many users' pools are this one under table pressure; it has no
++	 * record left, so the count must go to its own. */
++	stated = way_audit_settle(&agent, way_audit_shared, agent.last_ns);
++	moved = way_audit_shared->dropped;
++	left = agent.dropped;
++	way_audit_limit_give_back(saved);
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	KUNIT_EXPECT_FALSE(test, stated);
++	KUNIT_EXPECT_EQ(test, moved, 1);
++	KUNIT_EXPECT_EQ(test, left, 0);
++}
++
++static struct kunit_case way_audit_limit_cases[] = {
++	KUNIT_CASE(a_pool_named_free_keeps_its_account_for_the_round),
++	KUNIT_CASE(the_shared_account_names_no_agent_free),
++	{}
++};
++
++static struct kunit_suite way_audit_limit_suite = {
++	.name = "way_audit_limit",
++	.test_cases = way_audit_limit_cases,
++};
++
++kunit_test_suite(way_audit_limit_suite);
+-- 
+2.53.0
+

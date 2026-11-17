@@ -1,0 +1,176 @@
+From 6fe7940bfb18cf1e9be9ba53f4c62304fc6f4e61 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 04:39:46 +0000
+Subject: [PATCH 34/37] way: refuse agents the process-event connector's groups
+
+The connector's process events group (NETLINK_CONNECTOR, CN_IDX_PROC)
+is sent the fork, exec and exit of every process, with their ids, and
+upstream lets every user join it in the initial namespaces. Linux
+audit's log group was already refused to agents; the connector was
+left to the supervisor (a network namespace of the agent's own). An
+agent is now refused a bind with groups, or NETLINK_ADD_MEMBERSHIP, on
+a connector socket: EPERM and a REFUSE_KERNEL record named "connector",
+like the audit group's. The socket option's hook is not told the group,
+so an agent joins none of the connector's groups; the others are for
+daemons answering the kernel (device mapper's userspace log, 1-wire,
+Hyper-V's key-value exchange) and need CAP_NET_ADMIN already.
+
+The socket hooks now need only CONFIG_SECURITY_NETWORK; the audit
+request check keeps CONFIG_AUDIT as well. Kconfig selects
+SECURITY_NETWORK when AUDIT or CONNECTOR is built, with the reason
+written beside it: selecting it, as AppArmor, Landlock, Smack and
+TOMOYO do, keeps the module whole in a hand-rolled configuration, where
+a dependency would drop it without a word.
+
+Tests: tests/way-lsm t_agent_cannot_join_the_process_connector (outer
+repository), refusal and record, with a non-agent root that joins; on
+kernel main the agent joins. Not built yet; syntax-only compile
+checked.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/Kconfig   | 12 ++++++---
+ security/way/enforce.c | 59 +++++++++++++++++++++++++++++-------------
+ 2 files changed, 49 insertions(+), 22 deletions(-)
+
+diff --git a/security/way/Kconfig b/security/way/Kconfig
+index d7145aa15..96d31918a 100644
+--- a/security/way/Kconfig
++++ b/security/way/Kconfig
+@@ -5,7 +5,11 @@ config SECURITY_WAY
+ 	depends on SECURITY
+ 	select CRYPTO_LIB_SHA256
+ 	select IRQ_WORK
+-	select SECURITY_NETWORK if AUDIT
++	# The socket hooks refuse agents Linux audit's requests and log group
++	# and the connector's groups. Selected, as AppArmor, Landlock, Smack
++	# and TOMOYO do: a dependency would drop the module from a
++	# configuration without them, and nothing would say so.
++	select SECURITY_NETWORK if AUDIT || CONNECTOR
+ 	imply TCG_TPM
+ 	help
+ 	  Way gives every task a principal: who it acts for, whether it is
+@@ -16,9 +20,9 @@ config SECURITY_WAY
+ 	  for kexec, the bpf system call, tracing or signalling tasks of
+ 	  another principal, and the interfaces into the kernel itself that
+ 	  only capabilities gate: kernel memory, tracing, debugfs, the
+-	  kernel log, Linux audit and marks on whole mounts). A service can
+-	  ask for the principal of a peer through /dev/way. The interface is
+-	  in include/uapi/linux/way.h.
++	  kernel log, Linux audit, process events and marks on whole mounts).
++	  A service can ask for the principal of a peer through /dev/way.
++	  The interface is in include/uapi/linux/way.h.
+ 
+ 	  Minting, dropping rights and every refusal are records on a hash
+ 	  chain, read through /dev/way. When the TPM interface is built in
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 0d6236cc1..6b538e9be 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -6,11 +6,11 @@
+  * may not load a kernel for kexec, may not use the bpf system call, and may
+  * not trace or signal a task of another principal. Nor may it use the
+  * interfaces that read or change the kernel itself or watch every task
+- * (kernel memory, tracing, debugfs, the kernel log, Linux audit, marks on
+- * whole mounts): capabilities are all that gate those, and an agent's
+- * capabilities do not count here. Files and the network are Landlock's
+- * business and resource limits are control groups', both set up by the
+- * agent's supervisor.
++ * (kernel memory, tracing, debugfs, the kernel log, Linux audit, the process
++ * events connector, marks on whole mounts): capabilities are all that gate
++ * those, and an agent's capabilities do not count here. Files and the
++ * network are Landlock's business and resource limits are control groups',
++ * both set up by the agent's supervisor.
+  */
+ 
+ #include <linux/audit.h>
+@@ -275,7 +275,14 @@ static int way_syslog(int type)
+ 	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, type, "kernel log");
+ }
+ 
+-#if defined(CONFIG_AUDIT) && defined(CONFIG_SECURITY_NETWORK)
++#ifdef CONFIG_SECURITY_NETWORK
++static bool way_is_netlink(const struct socket *sock, int protocol)
++{
++	return sock->sk && sock->sk->sk_family == AF_NETLINK &&
++	       sock->sk->sk_protocol == protocol;
++}
++
++#ifdef CONFIG_AUDIT
+ /*
+  * Linux audit is run with CAP_AUDIT_CONTROL and read with CAP_AUDIT_READ and
+  * nothing else, and its rules can log every system call of every task. An
+@@ -306,33 +313,47 @@ static int way_netlink_send(struct sock *sk, struct sk_buff *skb)
+ 	}
+ 	return 0;
+ }
++#endif /* CONFIG_AUDIT */
+ 
+-static bool way_is_audit_socket(const struct socket *sock)
++/*
++ * The netlink groups an agent may not join. Linux audit's group is sent its
++ * log. One connector group is sent the fork, exec and exit of every process,
++ * and upstream lets every user join it; the others are for daemons that
++ * answer the kernel (device mapper's userspace log, 1-wire, Hyper-V's
++ * key-value exchange), behind CAP_NET_ADMIN. The hook of the socket option
++ * is not told which group, so an agent joins none of the connector's.
++ */
++static const char *way_refused_group_owner(const struct socket *sock)
+ {
+-	return sock->sk && sock->sk->sk_family == AF_NETLINK &&
+-	       sock->sk->sk_protocol == NETLINK_AUDIT;
++	if (way_is_netlink(sock, NETLINK_AUDIT))
++		return "audit";
++	if (way_is_netlink(sock, NETLINK_CONNECTOR))
++		return "connector";
++	return NULL;
+ }
+ 
+-/* Both ways into the group that is sent the log. */
++/* Both ways into a group. */
+ static int way_socket_bind(struct socket *sock, struct sockaddr *address,
+ 			   int addrlen)
+ {
+ 	const struct sockaddr_nl *nl = (const struct sockaddr_nl *)address;
++	const char *owner = way_refused_group_owner(sock);
+ 
+-	if (!way_is_audit_socket(sock) || addrlen < (int)sizeof(*nl) ||
+-	    !nl->nl_groups)
++	if (!owner || addrlen < (int)sizeof(*nl) || !nl->nl_groups)
+ 		return 0;
+-	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, "audit");
++	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, owner);
+ }
+ 
+ static int way_socket_setsockopt(struct socket *sock, int level, int optname)
+ {
+-	if (level != SOL_NETLINK || optname != NETLINK_ADD_MEMBERSHIP ||
+-	    !way_is_audit_socket(sock))
++	const char *owner;
++
++	if (level != SOL_NETLINK || optname != NETLINK_ADD_MEMBERSHIP)
+ 		return 0;
+-	return way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, "audit");
++	owner = way_refused_group_owner(sock);
++	return owner ? way_refuse_agent(WAY_AUDIT_REFUSE_KERNEL, 0, owner) : 0;
+ }
+-#endif /* CONFIG_AUDIT && CONFIG_SECURITY_NETWORK */
++#endif /* CONFIG_SECURITY_NETWORK */
+ 
+ /*
+  * @subject is a copy or belongs to a credential the caller holds. A process
+@@ -447,8 +468,10 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(file_open, way_file_open),
+ 	LSM_HOOK_INIT(path_notify, way_path_notify),
+ 	LSM_HOOK_INIT(syslog, way_syslog),
+-#if defined(CONFIG_AUDIT) && defined(CONFIG_SECURITY_NETWORK)
++#ifdef CONFIG_SECURITY_NETWORK
++#ifdef CONFIG_AUDIT
+ 	LSM_HOOK_INIT(netlink_send, way_netlink_send),
++#endif
+ 	LSM_HOOK_INIT(socket_bind, way_socket_bind),
+ 	LSM_HOOK_INIT(socket_setsockopt, way_socket_setsockopt),
+ #endif
+-- 
+2.53.0
+

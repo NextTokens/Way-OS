@@ -135,7 +135,8 @@ tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
-grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
+# (A kernel line can follow on the same line: the kernel writes to the console in its own time.)
+grep -q -E '^WAY-TEST exit=0($|\[ *[0-9]+\.[0-9]{6}\] )' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" --printed > /dev/null ||
     fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL

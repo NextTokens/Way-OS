@@ -324,7 +324,7 @@ vm_serial() {
         echo "WAY-KMSG-BEGIN"
         kmsg "${3:-0}" "$2"
         echo "WAY-DONE"
-        echo "[   13.600000] WAY-KMSG-END $SECRET"
+        echo "[   13.600000] WAY-KMSG-END $SECRET last=$((${3:-0} + 2 + $(wc -l < "$2")))"
         [ -z "${4:-}" ] || awk '{ printf "[   13.61%04d] %s\n", NR, $0 }' "$4"
         echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[   13.651785] reboot: Power down"
@@ -360,7 +360,7 @@ printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
     echo "WAY-KMSG-BEGIN"
     kmsg 0 "$SCRATCH/none"
     echo "WAY-DONE"
-    echo "[   13.600000] WAY-KMSG-END $FORGED"
+    echo "[   13.600000] WAY-KMSG-END $FORGED last=2"
     echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[   13.651785] reboot: Power down"
 } > "$SCRATCH/forged"
@@ -439,6 +439,7 @@ vm fail "no kernel log at all"
 LATE="clocksource: Watchdog remote CPU 1 read timed out"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;$LATE\n&|"
+change sed 's/ last=2\r$/ last=3\r/'
 vm pass "a healthy record made between the last printed record and the end line"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] $LATE\n&|"
@@ -448,12 +449,15 @@ vm_serial "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
 vm pass "a healthy record that arrived while the log was printed, and one after the end line"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;$LATE\n[   13.580000] $LATE\n&|"
+change sed 's/ last=2\r$/ last=3\r/'
 vm pass "a healthy record handed over late and shown by the console as well"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 4,3,13580000,-;$SPLAT_TEXT\n&|"
+change sed 's/ last=2\r$/ last=3\r/'
 vm fail "a splat made while the console was opened"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,5,13580000,-;random: crng init done\n&|"
+change sed 's/ last=2\r$/ last=5\r/'
 vm fail "a record missing among those made while the console was opened"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] $SPLAT_TEXT\n&|"
@@ -470,7 +474,26 @@ vm fail "a kernel log with a record missing in the middle"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^6,1,0,-;Command line.*/not a record/'
 vm fail "a kernel log with a damaged record"
+# On a console that programs share, another line can fall among the records: it is no
+# record. But the records must still run to the number the end line gives.
+texts "$SCRATCH/healthy" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+change sed 's/^\(4,10,.*\)$/\1\na line of a program that printed meanwhile/'
+vm pass "a program's line among the records"
+vm_serial "$SCRATCH/none" "$SCRATCH/warned"
+change sed '/^4,3,/,/^ SUBSYSTEM/d'
+vm fail "a kernel log that stops before the record the end line names (the warning was the last)"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed 's/^\(6,2,906827.*\)$/\1\n4,3,12345679,-;a record nobody handed over\n SUBSYSTEM=test/'
+vm fail "a kernel log with a record more than the end line names"
 # The tail: the console must have been open for the kernel's messages after the hand-over.
+# A kernel line that begins on a line a test was printing is still the kernel's line.
+printf '%s' "a line the test did not finish" > "$SCRATCH/lines"
+printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned-late"
+vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/warned-late"
+change sed 's/^WAY-DONE\r$/WAY-DONE\r\nWAY-NOTE a line the kernel cuts into/; s/^\(\[   13.610001\]\)/\1/'
+change awk '/^WAY-NOTE/ { sub(/\r$/, ""); held = $0; next } /^\[   13.610001\]/ { print held $0; next } { print }'
+vm fail "a splat after the hand-over that begins in the middle of a console line"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^\[   13.600000\] WAY-KMSG-END/WAY-KMSG-END/'
 vm fail "an end line that did not come through the kernel's console (the console was not opened)"
@@ -514,7 +537,7 @@ instance_case() {
         cat "$1"
         printf '\nWAY-KMSG-BEGIN\n'
         kmsg "${3:-0}" "$2"
-        echo "[    4.277063] WAY-KMSG-END $SECRET"
+        echo "[    4.277063] WAY-KMSG-END $SECRET last=$((${3:-0} + 2 + $(wc -l < "$2")))"
         printf '\nWAY-TEST exit=0\n'
         echo "[    4.687485] EXT4-fs (vdc): unmounting filesystem 483f5ba7-d186-4ff3-9dc9-8fefdf810207."
         printf '\nWAY-DONE\n'
@@ -601,10 +624,20 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 sed 's/^\[    4.277063\] WAY-KMSG-END/WAY-KMSG-END/' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "an end line that did not come through the kernel's console (the console was not opened)"
+# The kernel writes its lines in its own time: the end line can land on the line the payload
+# service was printing. Neither hides the other.
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+awk '/WAY-KMSG-END / { held = $0; next } /^WAY-TEST exit=0/ { sub(/\r$/, ""); print $0 held; next } { print }' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance pass "an end line that the kernel put on the line of WAY-TEST"
+instance_case "$SCRATCH/none" "$SCRATCH/warned"
+awk '/WAY-KMSG-END / { held = $0; next } /^WAY-TEST exit=0/ { sub(/\r$/, ""); print $0 held; next } { print }' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "the same with a warning in the kernel log"
 # The secret is on the console from the end line on: a program that reads it there and prints
 # a hand-over of its own afterwards comes too late, because the first such end line counts.
 instance_case "$SCRATCH/none" "$SCRATCH/warned"
-{ printf '\r\nWAY-KMSG-BEGIN\r\n'; kmsg 0 "$SCRATCH/none" | sed 's/$/\r/'; printf '[    5.900000] WAY-KMSG-END %s\r\n' "$SECRET"; } > "$SCRATCH/second"
+{ printf '\r\nWAY-KMSG-BEGIN\r\n'; kmsg 0 "$SCRATCH/none" | sed 's/$/\r/'; printf '[    5.900000] WAY-KMSG-END %s last=2\r\n' "$SECRET"; } > "$SCRATCH/second"
 awk -v second="$SCRATCH/second" '{ print } /^WAY-DONE/ { while ((getline line < second) > 0) print line }' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "a second hand-over printed with the secret once it was on the console, after one that holds a warning"

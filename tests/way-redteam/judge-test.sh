@@ -47,7 +47,7 @@ judge() {
         NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
         $0 == "WAY-DONE" {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
-            print; print "[    9.000000] WAY-KMSG-END " secret
+            print; print "[    9.000000] WAY-KMSG-END " secret " last=0"
             print "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
             print "[    9.000002] reboot: Power down"; next
         }

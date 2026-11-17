@@ -111,7 +111,7 @@ guest() { # the lines of the guest's init around a test: reads the test's lines
         echo "WAY-INIT commit=$(printf %s "$secret" | sha256sum | cut -c1-64)"
         echo "WAY-BOOT kernel=7.3.4"; cat; echo "WAY-TEST exit=0"
         echo "WAY-KMSG-BEGIN"; echo "5,0,0,-;Linux version 7.3.4"
-        echo "WAY-DONE"; echo "[    9.000000] WAY-KMSG-END $secret"
+        echo "WAY-DONE"; echo "[    9.000000] WAY-KMSG-END $secret last=0"
         echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[    9.000002] reboot: Power down"
     } | sed 's/$/\r/'

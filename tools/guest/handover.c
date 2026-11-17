@@ -165,15 +165,19 @@ static void commit(const char *before)
  * puts whole lines on the console in order. That is the records made between
  * the end of the print and the opening of the console (hardly ever one; each
  * is written again as "way-init: late <record>"), and the end line with the
- * secret, written with the lowest priority: that it shows on the console at
- * all proves the console open for every level. So every record is in the
- * print, or among the late ones, or on the console after the opening.
+ * secret and the sequence number of the last record handed over, written with
+ * the lowest priority: that it shows on the console at all proves the console
+ * open for every level, and the number lets the judge count the records,
+ * wherever other lines fall among them on a console that programs share. So
+ * every record is in the print, or among the late ones, or on the console
+ * after the opening.
  */
 static void hand_over(const char *before, const char *after_print)
 {
 	static char record[8192], late[16][1024];
 	char line[1200];
 	int count = 0, lost = 0;
+	long long sequence, last = -1;	/* the last record handed over, by its sequence number */
 
 	snprintf(line, sizeof(line), "%sWAY-KMSG-BEGIN\n", before);
 	say(line);
@@ -185,6 +189,8 @@ static void hand_over(const char *before, const char *after_print)
 		if (n <= 0)	/* EAGAIN: the end of the log */
 			break;
 		record[n] = 0;
+		if (sscanf(record, "%*u,%lld,", &sequence) == 1)
+			last = sequence;
 		say(record);
 	}
 	say(after_print);
@@ -205,10 +211,13 @@ static void hand_over(const char *before, const char *after_print)
 		end = strchr(record, '\n');	/* the record's first line: priority, sequence, time; text */
 		if (end)
 			*end = 0;
-		if (count < 16 && strlen(record) < sizeof(late[0]) - 32)
+		if (count < 16 && strlen(record) < sizeof(late[0]) - 32) {
 			snprintf(late[count++], sizeof(late[0]), "<7>way-init: late %s\n", record);
-		else
+			if (sscanf(record, "%*u,%lld,", &sequence) == 1)
+				last = sequence;
+		} else {
 			lost = 1;
+		}
 	}
 	for (int i = 0; i < count; i++)
 		if (write(kmsg, late[i], strlen(late[i])) < 0)
@@ -216,9 +225,15 @@ static void hand_over(const char *before, const char *after_print)
 	if (lost)	/* the numbers will show a gap: say why */
 		snprintf(line, sizeof(line), "<7>WAY-INIT FAILED records made while the console was opened could not be handed over\n");
 	else
-		snprintf(line, sizeof(line), "<7>WAY-KMSG-END %s\n", secret);
+		snprintf(line, sizeof(line), "<7>WAY-KMSG-END %s last=%lld\n", secret, last);
 	if (write(kmsg, line, strlen(line)) < 0)
 		say("\nWAY-INIT FAILED the kernel log could not be written\n");
+	/*
+	 * The kernel puts that line on the console in its own time. Whoever
+	 * writes to the console next (in the instance, the payload service)
+	 * should find it there already and not have its own line cut by it.
+	 */
+	pause_ms(200);
 }
 
 /* Is a process with a program of its own left, besides this one? Kernel threads have none. */

@@ -184,7 +184,7 @@ secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
     echo "WAY-KMSG-BEGIN"
     echo "5,0,0,-;Linux version 7.3.4"
     echo "WAY-DONE"
-    echo "[    9.000000] WAY-KMSG-END $secret"
+    echo "[    9.000000] WAY-KMSG-END $secret last=0"
     echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[    9.000002] reboot: Power down"
 } | sed 's/$/\r/'

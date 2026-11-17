@@ -24,11 +24,11 @@
 #       before the test runs. After it, with what the test started killed, it
 #       prints the log as /dev/kmsg gives it after WAY-KMSG-BEGIN, opens the
 #       console for kernel messages of every level, and ends with
-#       "WAY-KMSG-END <secret>", written into the kernel log with the lowest
-#       priority, so that the console itself shows it (and any record made
-#       while the console was opened, as "way-init: late <record>").
-#       Whole: the sequence numbers run from 0 without a gap, the late records
-#       included. Ended: the end line's secret fits the first commitment on the
+#       "WAY-KMSG-END <secret> last=<n>", written into the kernel log with the
+#       lowest priority, so that the console itself shows it (and any record
+#       made while the console was opened, as "way-init: late <record>").
+#       Whole: the sequence numbers run from 0 to n without a gap, the late
+#       records included, whatever other lines programs put among them. Ended: the end line's secret fits the first commitment on the
 #       console, which nothing but that process could have printed, and the
 #       line came through the kernel's console. Kernel's: records of facility 0.
 #       The tail: from the opening of the console to the power-off the
@@ -97,7 +97,11 @@ if [ ! -s "$console" ]; then
     fault "no console log at $console"
     finish
 fi
-tr -d '\r' < "$console" > "$work/console"
+# A kernel line can begin in the middle of a line that a program was printing (they share
+# the console, and the kernel writes in its own time): every kernel time stamp begins a line
+# of its own here, so that neither line hides the other.
+tr -d '\r' < "$console" |
+    awk '{ gsub(/\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] /, "\n&"); sub(/^\n/, ""); print }' > "$work/console"
 
 # stamped <file>: the kernel's console lines in it, from their time stamp on
 # (on a console that programs share, a kernel line can begin in the middle of
@@ -121,10 +125,12 @@ stamped() {
 # "[time] way-init: late <record>". The kernel's own are written to
 # $work/kernel as "[time] text", and what makes the log not whole is faulted.
 # Any other line with the kernel's time stamp in front is a message the console
-# showed after it was opened: it is kept as a kernel record.
+# showed after it was opened: it is kept as a kernel record. A line that is
+# none of these is a program's on a console they share: it is no record, and a
+# record it displaced or cut shows as a gap, or in the count against <last>.
 records() {
     facts=$(awk -v kernel="$work/kernel" -v all="$work/all" -v live="$work/live" '
-        /^ / || /^$/ || /^WAY-DONE$/ { next }
+        /^ / || /^$/ { next }
         /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] / {
             text = $0
             sub(/^\[ *[0-9]+\.[0-9]+\] /, "", text)
@@ -137,10 +143,8 @@ records() {
         {
             at = index($0, ";")
             fields = at ? split(substr($0, 1, at - 1), field, ",") : 0
-            if (fields < 4 || field[1] !~ /^[0-9]+$/ || field[2] !~ /^[0-9]+$/ || field[3] !~ /^[0-9]+$/) {
-                damaged = NR
-                exit
-            }
+            if (fields < 4 || field[1] !~ /^[0-9]+$/ || field[2] !~ /^[0-9]+$/ || field[3] !~ /^[0-9]+$/)
+                next
             if (count == 0)
                 first = field[2] + 0
             else if (field[2] + 0 != previous + 1) {
@@ -154,16 +158,18 @@ records() {
             if (int(field[1] / 8) == 0)
                 print line > kernel
         }
-        END { printf "%d %s %d %s\n", count, (count ? first : "-"), damaged, (gap == "" ? "-" : gap) }
+        END { printf "%d %s %s %s\n", count, (count ? first : "-"), (count ? previous : "-"), (gap == "" ? "-" : gap) }
     ' "$1")
     set -- $facts
-    if [ "$3" != 0 ]; then
-        fault "the kernel log is damaged at its line $3: not a record of /dev/kmsg"
-    elif [ "$1" = 0 ]; then
+    if [ "$1" = 0 ]; then
         fault "the kernel log holds no record"
     else
         [ "$2" = 0 ] || fault "the kernel log begins at record $2, not at the boot's first: $2 records were overwritten unseen"
-        [ "$4" = - ] || fault "the kernel log has a gap after record $4"
+        if [ "$4" != - ]; then
+            fault "the kernel log has a gap after record $4"
+        elif [ "$3" != "$last" ]; then
+            fault "the kernel log ends at record $3, and the hand-over says its last was $last: records are missing or were added"
+        fi
     fi
 }
 
@@ -173,12 +179,13 @@ if [ "$printed" = 1 ]; then
     # lines of its own, before it and, once it has read the secret there, after it; it
     # cannot print that one before the hand-over does. (The secrets tried are bounded: a
     # console flooded with different ones fails.)
-    end_at="" stamp=""
+    end_at="" stamp="" last=""
     if [ -n "$commit" ]; then
-        for candidate in $(sed -n 's/^\(\[ *[0-9]*\.[0-9]\{6\}\] \)\{0,1\}WAY-KMSG-END \([0-9a-f]\{64\}\)$/\2/p' "$work/console" | awk '!seen[$0]++' | head -n 500); do
+        for candidate in $(sed -n 's/^\(\[ *[0-9]*\.[0-9]\{6\}\] \)\{0,1\}WAY-KMSG-END \([0-9a-f]\{64\}\) last=[0-9]*$/\2/p' "$work/console" | awk '!seen[$0]++' | head -n 500); do
             if [ "$(printf %s "$candidate" | sha256sum | cut -c1-64)" = "$commit" ]; then
-                end_at=$(grep -n -a -E "^(\[ *[0-9]+\.[0-9]{6}\] )?WAY-KMSG-END $candidate\$" "$work/console" | head -n 1 | cut -d: -f1)
+                end_at=$(grep -n -a -E "^(\[ *[0-9]+\.[0-9]{6}\] )?WAY-KMSG-END $candidate last=[0-9]+\$" "$work/console" | head -n 1 | cut -d: -f1)
                 stamp=$(sed -n "${end_at}s/^\\(\\[ *[0-9]*\\.[0-9]\\{6\\}\\] \\).*/\\1/p" "$work/console")
+                last=$(sed -n "${end_at}s/.* last=\\([0-9]*\\)\$/\\1/p" "$work/console")
                 break
             fi
         done

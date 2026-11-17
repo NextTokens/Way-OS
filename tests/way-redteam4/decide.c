@@ -9,8 +9,8 @@
 #define FIFO_WORKERS 7
 #define ROUNDS 32
 struct answer {int rc,error;struct way_decide_result result;uint64_t begin,end;};
-struct slot {_Atomic unsigned go,done;_Atomic int tid;unsigned rows;bool concurrent;struct answer a;};
-struct shared {struct slot slots[WORKERS];_Atomic bool stop;_Atomic unsigned wave;};
+struct slot {_Atomic unsigned go,done;_Atomic int tid;unsigned rows,concurrent;struct answer a;};
+struct shared {struct slot slots[WORKERS];_Atomic bool stop;_Atomic unsigned wave,light_wave;};
 static struct shared *shared;
 static int decide,engine;
 static void file_write(const char *name,const char *data) {
@@ -74,7 +74,7 @@ static void *worker(void *arg) {
  struct slot *s=arg;atomic_store(&s->tid,syscall(SYS_gettid));unsigned previous=0;
  while(!atomic_load(&shared->stop)) {
   unsigned go=atomic_load(&s->go);
-  if(go==previous || (s->concurrent && atomic_load(&shared->wave)<go)){delay_ms(1);continue;}
+  if(go==previous || (s->concurrent && atomic_load(s->concurrent==2?&shared->light_wave:&shared->wave)<go)){delay_ms(1);continue;}
   s->a=ask(s->rows);previous=go;atomic_store(&s->done,go);
  }
  return NULL;
@@ -176,8 +176,9 @@ static void contention(void) {
   for(unsigned i=0;i<5;i++)CHECK(!pthread_join(threads[i],NULL));
   _exit(0);
  }
- for(unsigned i=1;i<4;i++){children[i]=child();if(!children[i]){become_user(47800+i);mint();shared->slots[i+3].rows=2;shared->slots[i+3].concurrent=true;worker(&shared->slots[i+3]);_exit(0);}}
+ for(unsigned i=1;i<4;i++){children[i]=child();if(!children[i]){become_user(47800+i);mint();shared->slots[i+3].rows=2;shared->slots[i+3].concurrent=2;worker(&shared->slots[i+3]);_exit(0);}}
  uint64_t limit=ns()+5000000000ULL;for(unsigned i=0;i<WORKERS;i++)while(!atomic_load(&shared->slots[i].tid)){CHECK(ns()<limit);delay_ms(1);}
+ for(unsigned i=0;i<WORKERS;i++)printf("WAY-RT4-DATA contention-worker caller=%u tid=%d rows=%u\n",i,atomic_load(&shared->slots[i].tid),shared->slots[i].rows);
  bool quota=true,served=true,causal=true,observed=true;unsigned busy=0,retries=0,models=0;uint64_t max_light=0;
  for(unsigned round=1;round<=12;round++) {
   file_write("trace","\n");start_call(0,round);int tids[16];limit=ns()+1000000000ULL;
@@ -195,6 +196,7 @@ static void contention(void) {
   /* Start the three light callers without waiting between releases. The
    * trace reports actual service order; it is not equated to timestamp order. */
   for(unsigned i=4;i<7;i++)start_call(i,round);
+  atomic_store(&shared->light_wave,round);
   for(unsigned i=4;i<7;i++)observed=wait_queue(&shared->slots[i],round) && observed;
   wait_done(&shared->slots[0],round);
   for(unsigned i=4;i<7;i++)observed=observed && atomic_load(&shared->slots[i].done)!=round;

@@ -39,6 +39,10 @@ fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a test kernel' >&2; exit 1
 fi
+# Sample modules and KUnit are test code: kernel/configs/way-product.config leaves them out.
+if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$WL_KERNEL_OUT/.config"; then
+    echo 'way-image: refusing a kernel with sample or KUnit code' >&2; exit 1
+fi
 rm -rf "$PAYLOAD"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
@@ -61,6 +65,9 @@ if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$packed_config"; then
 fi
 if grep -Eq '^CONFIG_(WAY_|SECURITY_WAY).*TEST.*=[ym]$' "$packed_config"; then
     echo 'way-image: refusing a packed test kernel' >&2; exit 1
+fi
+if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$packed_config"; then
+    echo 'way-image: refusing a packed kernel with sample or KUnit code' >&2; exit 1
 fi
 if ! cmp -s "$PAYLOAD/kernel/config" "$packed_config"; then
     echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1

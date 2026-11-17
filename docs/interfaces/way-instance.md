@@ -198,7 +198,7 @@ WL_KERNEL_OUT=$PWD/local/build/kernel-instance-<unit> sh tools/instance/run-inst
 ```
 
 **Modules.** Everything the distribution needs is built in. What a build produces as
-modules (today the Rust samples and a few netfilter and tunnel modules) reaches the
+modules (today the engine, the decision core and a few netfilter and tunnel modules) reaches the
 instance on the modules disk: `mk-modules.sh` stages them with `modules.builtin` and runs
 `depmod` on the staging directory, and `way-modules.service` mounts the image read-only as
 `/lib/modules/$(uname -r)` before modules are loaded. So `modprobe <name>` works for our

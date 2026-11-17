@@ -37,7 +37,7 @@ static const char *module_name(void)
 {
 	const char *name = getenv("WAY_TEST_MODULE_NAME");
 
-	return name ? name : "rust_minimal";
+	return name ? name : "xt_mark";
 }
 
 static int module_is_loaded(void)

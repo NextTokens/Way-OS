@@ -26,7 +26,9 @@ kernel_out "$VARIANT"
 OUT=$WL_KERNEL_OUT
 PAYLOAD="${WL_TEST_OUT:-$WL/local/tmp/way-lsm/payload-$MODE}"
 HEADERS="$WL/local/tmp/way-lsm/include"
-MODULE="$OUT/samples/rust/rust_minimal.ko"
+# A real module every variant ships (product kernels have no samples): a netfilter match
+# with no dependencies, no hardware and nothing to do until a rule names it.
+MODULE="$OUT/net/netfilter/xt_mark.ko"
 
 fail() { echo "build: $*" >&2; exit 1; }
 [ -f "$SRC/include/uapi/linux/way.h" ] ||
@@ -44,7 +46,7 @@ gcc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -pthread \
 
 cp "$HERE/test.sh" "$HERE/modprobe-log.sh" "$PAYLOAD/"
 cp "$MODULE" "$PAYLOAD/test_module.ko"
-echo rust_minimal > "$PAYLOAD/module_name"
+echo xt_mark > "$PAYLOAD/module_name"
 echo "$MODE" > "$PAYLOAD/mode"
 chmod 755 "$PAYLOAD" "$PAYLOAD/way_guest" "$PAYLOAD/test.sh" "$PAYLOAD/modprobe-log.sh"
 chmod 644 "$PAYLOAD/test_module.ko" "$PAYLOAD/module_name" "$PAYLOAD/mode"

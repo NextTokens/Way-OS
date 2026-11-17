@@ -24,7 +24,8 @@ cc -static -O2 -g -std=gnu11 -Wall -Wextra -Werror -DWAY_KERNEL \
     "$WL/services/gate/restart_executor_systemd.c"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$HEADERS" \
     -o "$PAYLOAD/bin/way-audit-verify" "$WL"/tests/way-audit/verify/*.c
-cp "$OUT/samples/rust/rust_minimal.ko" "$PAYLOAD/test_module.ko"
+# A module the instance kernel ships anyway (it has no samples), loaded and removed by the probe.
+cp "$OUT/net/netfilter/xt_mark.ko" "$PAYLOAD/test_module.ko"
 SWTPM=${WL_SWTPM:-/usr/bin/swtpm}
 cp "$SWTPM" "$PAYLOAD/swtpm/swtpm"
 ldd "$SWTPM" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }

@@ -144,7 +144,7 @@ static void enforcement(const char *module)
     child_ok(agent);
     int fd = open(module, O_RDONLY); CHECK(fd >= 0);
     CHECK(!syscall(SYS_finit_module, fd, "", 0)); close(fd);
-    CHECK(!syscall(SYS_delete_module, "rust_minimal", O_NONBLOCK));
+    CHECK(!syscall(SYS_delete_module, "xt_mark", O_NONBLOCK));
     fd = make_map(); CHECK(fd >= 0); close(fd);
     CHECK(!kill(target, 0));
     CHECK(!ptrace(PTRACE_ATTACH, target, 0, 0));

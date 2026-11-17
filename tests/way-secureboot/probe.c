@@ -32,7 +32,7 @@ int main(void)
     module("unsigned.ko", EKEYREJECTED);
     module("rogue.ko", EKEYREJECTED);
     module("trusted.ko", 0);
-    if (syscall(SYS_delete_module, "rust_minimal", O_NONBLOCK)) {
+    if (syscall(SYS_delete_module, "xt_mark", O_NONBLOCK)) {
         perror("delete trusted module"); return 1;
     }
     for (unsigned pcr = 0; pcr < 16; pcr++) {

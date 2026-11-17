@@ -20,7 +20,7 @@ check "payload runs as root" test "$(id -u)" = 0
 check "multi-user.target is active" systemctl is-active multi-user.target
 check "the default target is active" systemctl is-active default.target
 check "AppArmor is enabled" aa-enabled --quiet
-check "a module of this kernel loads by name" modprobe rust_minimal
+check "a module of this kernel loads by name" modprobe xt_mark
 check "a built-in is known as such" modprobe --dry-run ext4
 check "the results disk is writable" touch "$WAY_RESULTS/gate"
 

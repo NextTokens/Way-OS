@@ -27,7 +27,8 @@ cc -static -O2 -Wall -Wextra -Werror -I tests/way-audit/verify \
     tests/way-secureboot/probe.c tests/way-audit/verify/wa_tpm.c -o "$payload/probe"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -I "$TMPDIR/store/include" \
     tests/way-audit/verify/*.c -o "$payload/way-audit-verify"
-cp "$WL_KERNEL_OUT/samples/rust/rust_minimal.ko" "$payload/trusted.ko"
+# The known-good module: xt_mark, which the product kernel ships (it has no samples).
+cp "$WL_KERNEL_OUT/net/netfilter/xt_mark.ko" "$payload/trusted.ko"
 python3 - "$payload" <<'PY'
 from pathlib import Path
 import struct, sys

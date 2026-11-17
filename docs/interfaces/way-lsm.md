@@ -7,6 +7,15 @@ units code against. Where it and the headers differ, the headers are right.
 Enabled by `CONFIG_SECURITY_WAY=y` and `way` in `CONFIG_LSM` (fragment
 `kernel/configs/way-lsm.config`). LSM name `way`, `LSM_ID_WAY` = 200.
 
+`SECURITY_WAY` selects `CONFIG_SECURITY_NETWORK` when `CONFIG_AUDIT` or `CONFIG_CONNECTOR` is
+built: the socket hooks are what refuse agents Linux audit and the connector's groups (below).
+It is a `select`, as in AppArmor, Landlock, Smack and TOMOYO, and not a dependency, on purpose:
+in a hand-rolled configuration that leaves the socket hooks out, a dependency would drop the
+whole module without a word, and a module built without them would let agents read the audit
+log and every process's fork, exec and exit, again without a word. Forcing the option on costs
+the hook calls on socket operations, which Landlock, also in this fork's `CONFIG_LSM`, selects
+anyway.
+
 ## Principal
 
 Every credential carries one. It is copied on fork, kept across exec (set-id programs
@@ -165,7 +174,7 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Loading a kernel module (`init_module`, `finit_module`) | `kernel_load_data`, `kernel_read_file` |
 | Making the kernel ask for a module (for example a socket of a family with no code loaded) | `kernel_module_request` |
 | Unloading a kernel module (`delete_module`), loaded or not, in use or not; `CAP_SYS_MODULE` cannot bypass this | `kernel_module_unload`, a hook this fork adds: upstream has hooks for loading and none for unloading. Called in `delete_module` after the capability check and before the module is looked up or its name is put into the kernel's own audit context, so a refused unload leaves the Way record and no Linux audit record of the module |
-| Loading a kernel to start in place of the running one: `kexec_load`, and `kexec_file_load` of any image, signed or not, with its initramfs; `CAP_SYS_BOOT` cannot bypass this | `kernel_load_data`, `kernel_read_file` |
+| Loading a kernel to start in place of the running one: `kexec_load`, and `kexec_file_load` of any image, signed or not, with its initramfs; taking a loaded image or crash kernel away, by `kexec_load` with no segments or `kexec_file_load` with `KEXEC_FILE_UNLOAD`; `CAP_SYS_BOOT` cannot bypass this | `kernel_load_data`, `kernel_read_file`; `kernel_kexec_unload`, a hook this fork adds and asks in `kexec_file_load` for `KEXEC_FILE_UNLOAD`, after the capability and flag checks and before the kexec lock is taken: that flag reads no file, so no other hook is asked |
 | The `bpf(2)` system call, every command | `bpf` |
 | Tracing a task whose principal id differs: `ptrace` attach and everything else decided by `ptrace_may_access()` (`process_vm_readv`, `/proc/<pid>/mem`, `pidfd_getfd`, ...) | `ptrace_access_check`, `ptrace_traceme` |
 | Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
@@ -173,8 +182,10 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, unsafe module parameters, ACPI table overrides (kexec has a lockdown reason too; an agent is refused it earlier, by the row above). For an agent the kernel always answers as if locked down | `locked_down` |
 | Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted and however the file is reached: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`), and through an overlay whose layer is one of them, whoever mounted the overlay | `file_open` |
 | A fanotify mark on a mount, a filesystem or a mount namespace, and permission events (`FAN_OPEN_PERM`, `FAN_ACCESS_PERM`, `FAN_OPEN_EXEC_PERM`, `FAN_PRE_ACCESS`) on any object | `path_notify` |
+| What a fanotify group made with `CAP_SYS_ADMIN` tells its watcher: the process id of whoever caused each event (and its pidfd), and an open file of the object, of each child for a watched directory, opened without a permission check. Not a refusal of the call: `fanotify_init` succeeds and the agent's group is made as for a caller without the capability (the group flag `FANOTIFY_UNPRIV`), so its events carry `pid` 0 unless the agent caused them itself and `fd` `FAN_NOFD` (`FAN_NOPIDFD`). Its marks are what they were: one on a readable file or directory works, one on a mount is refused by the row above | `fanotify_group_privileged`, a hook this fork adds and asks in `fanotify_init` of a caller whose `CAP_SYS_ADMIN` would make the group privileged; a non-zero answer makes it unprivileged |
 | Reading or controlling the kernel log: `syslog(2)`, opening `/dev/kmsg` for reading, `/proc/kmsg` (also a read through a descriptor that was already open). Writing to `/dev/kmsg` stays | `syslog` |
 | Linux audit: any netlink request that is not a user message (status, rules, features, becoming the daemon), and joining the group that is sent the log. `CAP_AUDIT_CONTROL` and `CAP_AUDIT_READ` cannot bypass this; sending user messages stays, as login programs need | `netlink_send`, `socket_bind`, `socket_setsockopt` |
+| The process events connector: joining any group of a `NETLINK_CONNECTOR` socket, by `bind` with groups or `NETLINK_ADD_MEMBERSHIP`. Group `CN_IDX_PROC` is sent the fork, exec, exit, uid and other changes of every process, and upstream lets every user join it; the other groups are for daemons that answer the kernel (device mapper's userspace log, 1-wire, Hyper-V's key-value exchange) and need `CAP_NET_ADMIN`. The socket option's hook is not told the group, so an agent joins none. Opening the socket and sending stay | `socket_bind`, `socket_setsockopt` |
 
 A task that is not an agent is never refused by this module, also when its target is an agent:
 a supervisor can trace and stop its agents. Within one principal everything is allowed. The
@@ -185,7 +196,8 @@ The rows from the lockdown one down are the routes by which a task that holds ro
 capabilities watches every other task or reads and changes the kernel itself. Linux gates them
 with capabilities only (`CAP_SYS_ADMIN`, `CAP_SYS_RAWIO`, `CAP_SYSLOG`, `CAP_SYS_BOOT`,
 `CAP_AUDIT_CONTROL`, `CAP_AUDIT_READ`) or with root-only file modes, so an agent that kept its
-capabilities walked through them. They are refused by the agent flag alone. The launcher still
+capabilities walked through them; the connector's process events group Linux does not gate at
+all in the initial namespaces. They are refused by the agent flag alone. The launcher still
 strips an agent's capabilities; these refusals hold when that is missed.
 
 ### What the caller sees, and the record
@@ -198,17 +210,20 @@ kinds. The payload is `struct way_audit_refusal`.
 |---|---|---|---|---|
 | Module unload | `delete_module` | `REFUSE_MODULE_UNLOAD` 0x0027 | the module named by the caller | 0 |
 | Lockdown reason | `open` of `/dev/mem`, `/dev/port`, `/proc/kcore`, a tracefs or debugfs file; `write` that registers a kprobe; `mkdir` of a trace instance (`EINVAL`, as upstream reports it under lockdown); `ioperm`, `iopl`; the sysfs or procfs write | `REFUSE_KERNEL` 0x0028 | the kernel's words for the reason, from `lockdown_reasons[]`: `/dev/mem,kmem,port`, `/proc/kcore access`, `use of kprobes`, `use of tracefs`, `debugfs access`, `raw io port access`, `raw MSR access`, `direct PCI access`, `unsafe module parameters`, ... | 0 |
-| Kernel for kexec | `kexec_load`, `kexec_file_load` | `REFUSE_KERNEL` | `kexec` | 0 |
+| Kernel for kexec | `kexec_load`, `kexec_file_load` | `REFUSE_KERNEL` | `kexec` | 0; for `kexec_file_load` with `KEXEC_FILE_UNLOAD` the call's flags (1, or 3 with `KEXEC_FILE_ON_CRASH`) |
 | tracefs, debugfs, bpf filesystem | `open`, `openat`; through an overlay also `getdents64` of a merged directory, which opens the lower layer when it is read | `REFUSE_KERNEL` | the filesystem type: `tracefs`, `debugfs`, `bpf` | 0 |
 | Kernel log | `syslog`, `open` of `/dev/kmsg` or `/proc/kmsg`, `read` of `/proc/kmsg` | `REFUSE_KERNEL` | `kernel log` | the syslog action (2 read, 3 read all, 10 buffer size, ...) |
 | Linux audit | `sendmsg` on a `NETLINK_AUDIT` socket; `bind` with groups; `setsockopt(NETLINK_ADD_MEMBERSHIP)` | `REFUSE_KERNEL` | `audit` | the netlink message type (1000 `AUDIT_GET`, 1001 `AUDIT_SET`, 1013 `AUDIT_LIST_RULES`, ...); 0 for the group |
+| Connector group | `bind` with groups on a `NETLINK_CONNECTOR` socket; `setsockopt(NETLINK_ADD_MEMBERSHIP)` on one | `REFUSE_KERNEL` | `connector` | 0 |
 | Mark | `fanotify_mark` | `REFUSE_WATCH` 0x0029 | the type of the filesystem watched | `WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace |
+| A privileged fanotify group | none: `fanotify_init` succeeds with an unprivileged group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_GROUP` 4 |
 
 A capability-free agent mostly meets the kernel's own check first (`EPERM` or `EACCES` with no
 Way record), as it does for module loading. The exceptions are the kernel log where it is not
 restricted (`dmesg_restrict` 0), world-readable files of a debugfs or bpf mount an agent can
-reach, and Linux audit requests, which are refused at `sendmsg` before the kernel's own check
-would answer: there the Way refusal comes first. So no agent can run `dmesg`.
+reach, Linux audit requests, which are refused at `sendmsg` before the kernel's own check
+would answer, and the connector's groups, which any user may join: there the Way refusal comes
+first. So no agent can run `dmesg` or listen to process events.
 
 Both kexec calls are refused where the kernel takes the image in, before the lockdown question:
 `kexec_load` at `kernel_load_data` (`LOADING_KEXEC_IMAGE`), `kexec_file_load` at
@@ -222,12 +237,14 @@ image, which an agent never gets to, and nothing in the kernel loads one from a 
 product configurations do not build `kexec_file_load` (`CONFIG_KEXEC_FILE` is off); the red-team
 kernel builds it for the battery's case.
 
-One flag of the file call is not covered. `kexec_file_load` with `KEXEC_FILE_UNLOAD` reads no
-file and asks no hook, so an agent that holds `CAP_SYS_BOOT` can take a loaded image or crash
-kernel away through it (measured on the red-team kernel, with no image loaded: the agent is
-answered 0, like plain root). `kexec_load` with no segments does the same and is refused.
-Closing it needs a hook call in `kernel/kexec_file.c`. The same capability lets the agent call
-`reboot(2)`, which is not covered either (below).
+Taking an image away is refused by both calls too. `kexec_load` with no segments asks
+`kernel_load_data` as a load does. `kexec_file_load` with `KEXEC_FILE_UNLOAD` reads no file and
+used to ask no hook, so an agent that held `CAP_SYS_BOOT` could take a loaded image or the crash
+kernel away (measured on the red-team kernel with no image loaded: the agent was answered 0,
+like plain root). It now asks `kernel_kexec_unload`, a hook of this fork's: the hooks kexec asks
+already (`kernel_load_data`, the lockdown question) would also have changed what IMA, LoadPin
+and lockdown answer root, where this one only the Way module implements. The same capability
+lets the agent call `reboot(2)`, which is not covered (below).
 
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
@@ -244,7 +261,9 @@ let an agent read and list tracefs and debugfs through an overlay that root, or 
 user namespace of its own, had mounted (red-team finding RT2-1). Overriding credentials
 changes only a task's subjective ones, so the real credentials still say the agent asked. The
 agent's open of an overlay file, or its `getdents` of an overlay directory whose lower layer
-is one of the three, is refused `EPERM` with the same `REFUSE_KERNEL` record. A non-agent is
+is one of the three, is refused `EPERM` with the same `REFUSE_KERNEL` record, whose actor is the
+agent's process with its own uids (records stamp the running task's real credentials, which
+overriding does not change, `way-audit.md`). A non-agent is
 not affected: it reads and lists the same overlays. An agent's own overlay was refused before
 too, as its credentials are the mounter's. What stays outside: a non-agent process that opens
 the file and hands the agent the descriptor, or serves it (a ring with `IORING_SETUP_SQPOLL`
@@ -268,20 +287,17 @@ mechanism named, on purpose:
 
 | Route | Who gates it | Why it is left |
 |---|---|---|
-| inotify, dnotify and fanotify marks on one file or directory | Read permission on the object, and Landlock | Watching what one may read is ordinary use (build tools, editors). A fanotify group made with `CAP_SYS_ADMIN` also reports the process id of whoever touched the object and, for a watched directory, hands the watcher an open descriptor of each child without a permission check on it. That descriptor is opened with the agent's credentials through `file_open`, so a Landlock domain decides; with `CAP_SYS_ADMIN` and no domain the agent reads those files. `path_notify` cannot tell such a group from inotify. Fanotify is not built in this fork's configurations; only the red-team kernel has it |
+| inotify, dnotify and fanotify marks on one file or directory | Read permission on the object, and Landlock | Watching what one may read is ordinary use (build tools, editors), so the mark stays. What made a fanotify mark more than that, the process id of whoever touched the object and an open file of it or of each child, came from a group made with `CAP_SYS_ADMIN`, and an agent's group is now made without those powers (above). `path_notify` cannot tell a fanotify group from inotify, so the decision is taken where the group is made, by a hook of this fork's. Fanotify is not built in this fork's configurations; only the red-team kernel has it |
 | Files under root-only modes: `/proc/kpageflags`, `/proc/kpagecount`, `/proc/kpagecgroup`, the addresses in `/proc/kallsyms`, the IMA measurement list and TPM event log in securityfs, pstore | File modes, Landlock | Plain files to the kernel, with no hook that tells them from others. An agent with uid 0 or `CAP_DAC_OVERRIDE` and no Landlock domain reads them as it reads every file. pstore (kernel logs of earlier boots) is not built; if it is, add its type to the `file_open` list |
 | Device nodes: disks, `/dev/input/*`, `/dev/vcs*`, `/dev/uinput` | File modes, Landlock (which the launcher sets up; see `way-desktop.md`) | Same reason: files |
 | `/proc/<pid>` entries that are not behind `ptrace_may_access()` (`cmdline`, `stat`, `status`, `comm`, `cgroup`) | The supervisor: a pid namespace, or `hidepid=` on the mount, which asks the trace check the module refuses | World-readable by upstream design |
-| The process-event connector (`NETLINK_CONNECTOR`: fork, exec and exit of every process) | Nothing in the host's network namespace: upstream opened it to every user. The supervisor: a network namespace of the agent's own, where the connector does not exist | Not gated by a capability, so no worse with one; it tells what listing `/proc` tells. Named here because it needs no capability at all |
 | Packet and raw sockets, netfilter logging and queueing, traffic control; taskstats (accounting of every task, built in) | `CAP_NET_RAW`, `CAP_NET_ADMIN` and the network namespace | The module does not look at the network and Landlock mediates TCP only. An agent that keeps these capabilities in the host's network namespace can capture other principals' traffic and read every task's accounting; nothing else in the kernel layer stops it |
 | The Way audit chain itself (`WAY_IOC_AUDIT_READ`) | `WAY_RIGHT_AUDIT_READ` together with `CAP_AUDIT_READ` (`way-audit.md`) | Mediated by a right, which the supervisor drops |
 | A descriptor or mapping the caller held before minting (an open trace file, a fanotify group with its marks, a mapping of `/dev/mem`) | Whoever mints: close before `WAY_OP_MINT_AGENT` | Minting takes nothing away. Checks made at use still hold through an old descriptor: registering a kprobe, reading `/proc/kmsg` |
 
 Not covered, by decision or not yet: changing another task's scheduling, priority or limits
 (needs no capability within one uid), `reboot(2)` and the other power commands, starting a
-kexec image that is already loaded among them, taking a loaded image away with
-`kexec_file_load(KEXEC_FILE_UNLOAD)` (above; the call is not built in product configurations),
-mounting (`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same
+kexec image that is already loaded among them, mounting (`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same
 uid, and whatever the caller held before minting.
 
 ## For the units that build on this
@@ -315,7 +331,13 @@ uid, and whatever the caller held before minting.
   root capability tries each row from module unloading down and must get `EPERM` and a record;
   plain root runs the same probes first and must get through.
   `sh tests/way-redteam/run-rt.sh normal`.
-- `security/way/way_test.c`: KUnit suite `way` for the rules, built only by
+- `tests/way-lsm/guest/t_routes.c`: the connector, `kexec_file_load(KEXEC_FILE_UNLOAD)` and the
+  fanotify group, each with its record and a non-agent that gets through. The normal image
+  builds only the connector; `sh tests/way-lsm/run.sh routes` runs these tests alone on the
+  red-team kernel, where all three must be there.
+- `security/way/way_test.c`: KUnit suite `way` for the rules, and
+  `security/way/audit_limit_test.c`, suite `way_audit_limit` for the accounts of the audit
+  limit (included into `audit_limit.c`), both built only by
   `kernel/configs/way-lsm-test.config`. `sh tests/way-lsm/run.sh kunit`.
 - `sh tests/way-lsm/run.sh off` boots the normal image without `way` in the LSM list and
   checks that the module is then absent.

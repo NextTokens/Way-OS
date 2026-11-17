@@ -51,7 +51,10 @@ hash (`struct way_audit_entry`, 352 bytes).
 | 80 | `payload` | 240 bytes | depends on the kind; unused bytes are zero |
 
 The kernel fills every field. `pid`, `tid`, `uid` and `euid` are its own view of the task that
-was running, taken from the task and its credentials. `NO_ACTOR` is set when a record is made
+was running, taken from the task and its own credentials (the real ones, `current_real_cred()`),
+not from credentials it acts under for the moment: an overlay opens its real file under its
+mounter's, and a refusal made there names the agent's uids beside the agent's process id. Where
+nothing is overridden the two are the same. `NO_ACTOR` is set when a record is made
 in an interrupt handler, and when the code that makes it knows that the running task is not
 the one that asked (a signal the kernel sends later on a task's behalf).
 
@@ -75,8 +78,8 @@ differ between boots; it is not a secret.
 | 0x0024 | `REFUSE_SIGNAL` | the agent | `way_audit_refusal`: target principal and pid, `arg` the signal |
 | 0x0025 | `REFUSE_IO_SIGNAL` | the agent that chose the file's owner | as `REFUSE_SIGNAL`; always `NO_ACTOR` |
 | 0x0027 | `REFUSE_MODULE_UNLOAD` | the agent | `way_audit_refusal`, `name` is the module it asked to remove |
-| 0x0028 | `REFUSE_KERNEL` | the agent | `way_audit_refusal`: `name` says which interface into the kernel (a lockdown reason in the kernel's words, a filesystem type, `kernel log`, `audit`, `kexec`), `arg` the syslog action or the audit message type. The table is in `way-lsm.md` |
-| 0x0029 | `REFUSE_WATCH` | the agent | `way_audit_refusal`: `arg` what was to be watched (`WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace), `name` the filesystem type |
+| 0x0028 | `REFUSE_KERNEL` | the agent | `way_audit_refusal`: `name` says which interface into the kernel (a lockdown reason in the kernel's words, a filesystem type, `kernel log`, `audit`, `connector`, `kexec`), `arg` the syslog action, the audit message type or the flags of `kexec_file_load(KEXEC_FILE_UNLOAD)`. The table is in `way-lsm.md` |
+| 0x0029 | `REFUSE_WATCH` | the agent | `way_audit_refusal`: `arg` what was to be watched (`WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace, 4 what a fanotify group reports, where `fanotify_init` goes on with an unprivileged group), `name` the filesystem type, or `fanotify` for 4 |
 | 0x0040 | `CONSENT_ISSUED` | requester | `way_consent_record` (104 bytes, defined in `linux/way_consent.h`) |
 | 0x0041 | `CONSENT_SHOWN` | presenter | same |
 | 0x0042 | `CONSENT_ANSWERED` | presenter | same; state 3 approves, state 4 denies |
@@ -168,7 +171,17 @@ the high word, which put consecutive uids about one slot apart per two uids, so 
 users crowded each other's probe windows.) When no account is free for
 a principal (eight neighbouring accounts all in use), it is charged to one shared account and
 the `GAP` record then has an all-zero subject and `shared` 1. An account that is full again
-and owes no count may be handed to another principal.
+and owes no count may be handed to another principal, except a pool's in the worker's round in
+which it named an agent free (below).
+
+Agents are not spared that pressure. A pool that finds no account is the shared account: the
+records of that user's agents are then charged to it, together with everyone else's charged
+there, and the user's agents can be held up by other users' events and the other way round. And
+an agent whose event its pool refuses has its count kept in an account made for the purpose;
+when none can be had, the count lands on the shared account, and the `GAP` that states it names
+nobody (`shared` 1) instead of the agent. Nothing goes uncounted; what is lost is who. A root
+that controls many uids can fill the table and bring that about for other users (accounts are
+256, eight looked at per name).
 
 **The agents of one user share a pool.** Every agent has an id of its own, and a holder of
 `MINT` can make a fresh one about ten times a second (each `MINT` costs its unminted account a
@@ -193,7 +206,10 @@ unprivileged uid with ~250 live agents kept ~245 records a second on the chain a
 4096-record ring out every ~17 s (red-team finding RT2-3). Now, in each round, the first agent
 of a pool whose count is owed is named free; every further one costs the pool a record, like
 the agents' own records; and a count the pool has no record left for is added to a count of
-the pool's own instead. The worker states that one in the same round (or the next, if it
+the pool's own instead. The free naming is the pool's, not its account's: a pool that has had
+it keeps its account until the next round (otherwise, full and owing nothing, it could be
+handed to another principal and come back in a fresh account, free again, in the same round),
+and the shared account, when it stands in for pools, names no agent free. The worker states that one in the same round (or the next, if it
 arrived after the pool's account was passed), as a `GAP` whose subject is the pool,
 `{id 0, acts_for, flags AGENT}`: the events of that user's agents, together, that no `GAP`
 named one by one. Nothing is left uncounted; only the naming is coarser under a flood. A reader
@@ -212,7 +228,9 @@ are charged to those users. Only `MINT` names a subject (the new agent) other th
 principal it is charged to (the minter), and only a `GAP` names a pool. Once the bursts are
 spent, one user can keep up at most 43 records a second whatever it does (its own account: 10
 records and a `GAP` before each, plus one a round, 21; its agents: 10 records, a `GAP` before
-each, one named free and one for the pool each round, 22), measured at ~20 a second for 248
+each, one named free and one for the pool each round, 22; a round starts at least a second
+after the one before, and the free naming is once a round per pool, not per account the pool
+has had), measured at ~20 a second for 248
 live agents of one uid by the red-team battery (`tests/way-redteam2`, group `pool`). Pushing
 history out of the 4096-record ring therefore takes one user about a minute and a half of
 flooding after its two bursts of 100, many users less: many uids, not many mints. A collector that keeps the records (the image's) loses

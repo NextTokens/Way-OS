@@ -12,6 +12,12 @@
 # Usage: sh tests/way-tools/real-warning.sh
 #   WL_TOOLS_WARN_OUT      kernel output (default local/build/kernel-way-tools-warn; built
 #                          from kernel main with the fragment when absent, about 6 GiB)
+#   WL_TOOLS_WARN_FRAGMENTS  fragments to build it with, before warn.config (default none;
+#                          the debug variant's, to show that its checks still fail a run)
+#   WL_TOOLS_WARN_ACTION   what the crash-test module is asked for (default WARNING, a
+#                          WARN_ON; ARRAY_BOUNDS is an out-of-bounds index, which a kernel
+#                          with UBSAN reports)
+#   WL_TOOLS_WARN_EXPECT   the splat's head line, as an expression (default for WARNING)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,9 +25,11 @@ cd "$WL"
 OUT=${WL_TOOLS_WARN_OUT:-$WL/local/build/kernel-way-tools-warn}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/real-warning
 NAME=way-tools-warn
+ACTION=${WL_TOOLS_WARN_ACTION:-WARNING}
+EXPECT=${WL_TOOLS_WARN_EXPECT:-WARNING: .*lkdtm}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 if [ ! -f "$OUT/arch/x86/boot/bzImage" ]; then
-    WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS=$WL/tests/way-tools/warn.config sh tools/build-kernel.sh dev
+    WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="${WL_TOOLS_WARN_FRAGMENTS:-} $WL/tests/way-tools/warn.config" sh tools/build-kernel.sh dev
 fi
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" || { echo "real-warning: $OUT is not built with tests/way-tools/warn.config" >&2; exit 2; }
 mkdir -p "$SCRATCH/control" "$SCRATCH/warning"
@@ -29,10 +37,10 @@ cat > "$SCRATCH/control/test.sh" <<'TEST'
 [ -w /sys/kernel/debug/provoke-crash/DIRECT ] || { echo "WAY-WARN FAILED no crash-test module in this kernel"; exit 1; }
 echo "WAY-WARN ok the kernel can be asked for a warning, and is not"
 TEST
-cat > "$SCRATCH/warning/test.sh" <<'TEST'
+cat > "$SCRATCH/warning/test.sh" <<TEST
 [ -w /sys/kernel/debug/provoke-crash/DIRECT ] || { echo "WAY-WARN FAILED no crash-test module in this kernel"; exit 1; }
-echo WARNING > /sys/kernel/debug/provoke-crash/DIRECT
-echo "WAY-WARN ok asked the kernel for a WARN_ON; this test exits 0"
+echo $ACTION > /sys/kernel/debug/provoke-crash/DIRECT
+echo "WAY-WARN ok asked the kernel for $ACTION; this test exits 0"
 TEST
 fail() { echo "real-warning: FAIL $*" >&2; exit 1; }
 # guest <control|warning>: boot it; the runner's verdict in $verdict, its output in $SCRATCH/<name>.out.
@@ -48,9 +56,9 @@ guest control
 [ "$verdict" = pass ] || fail "the guest without a warning did not pass: $(grep '^judge-boot' "$SCRATCH/control.out" | head -n 5)"
 guest warning
 grep -q '^WAY-TEST exit=0' "$log" || fail "the test of the warning guest did not exit 0"
-grep -a -q 'WARNING: .*lkdtm' "$log" || fail "the kernel log of the warning guest holds no warning from the crash-test module"
-[ "$verdict" = fail ] || fail "a guest whose kernel ran a WARN_ON passed"
-grep -q 'judge-boot: .*splat: .*WARNING: ' "$SCRATCH/warning.out" || fail "the runner failed the warning guest for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
+grep -a -q -E "$EXPECT" "$log" || fail "the kernel log of the warning guest holds no report of $ACTION ($EXPECT)"
+[ "$verdict" = fail ] || fail "a guest whose kernel reported $ACTION passed"
+grep -E 'judge-boot: .*splat: ' "$SCRATCH/warning.out" | grep -q -E "$EXPECT" || fail "the runner failed the warning guest for another reason: $(grep '^judge-boot' "$SCRATCH/warning.out" | head -n 5)"
 grep '^judge-boot: .*splat: ' "$SCRATCH/warning.out" | head -n 3 | sed 's/^/real-warning:   /'
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
-echo "real-warning: PASS (a real WARN_ON fails the run; the same guest without it passes)"
+echo "real-warning: PASS (the kernel's own report of $ACTION fails the run; the same guest without it passes)"

@@ -276,6 +276,15 @@ reached yet (a caught-up journal would record it as weak), its
 reasons followed by `collector lag`. Only when lag is the sole reason the check
 did not verify does it end `INCONCLUSIVE` with `inconclusive: collector lag` on
 stdout and exit status 3: never a pass and never a TPM mismatch.
+If the active journal ends with an anchor still in flight at the retry cap,
+an otherwise trusted, fully quoted prefix remains eligible for this lag-only
+exit, including with `--require-quoted` and a supplied key pin. The pending
+suffix is not called quoted and cannot produce exit 0. A caught-up journal with
+pending coverage remains incomplete (exit 2, or exit 1 with `--require-quoted`).
+A recorded checkpoint without its verified quote, a key outside the supplied
+pin set, or any other weak or refused evidence keeps its usual exit even while
+the collector lags. The five-second idle limit and 60-second hard cap also
+bound an anchor that never finishes.
 
 Anyone whose actions add records to the chain (an emit, or any governed
 operation the module records, such as a refusal) can keep the chain moving or
@@ -357,6 +366,7 @@ verifier refusal class and its relationship to records the Way kernel can emit:
 | 0 | All stored boots have intact links and records with no counted gaps/breaks; the latest boot matches the live kernel head and live TPM, or every boot has a fully verified quote under an independently pinned key. Under Secure Boot, `anchored=quoted` also requires a digest in `--boot-enrolment`. Without an enrolment, a live-consistent active boot remains `anchored=live` and can return 0. `--require-quoted` requires every boot to have that verdict; `--require-enrolled` additionally requires an enrolled boot-chain digest on every boot. Audit-only replay still returns 0 with forged history when only the key is pinned; use enrolment and `--require-enrolled` for the release policy. |
 | 1 | Corruption, an unrecorded live mismatch, unusable input/device, stale live snapshot, or another check that could not be completed. `enrol-boot` also refuses Secure Boot-off guests with this exit. The reason is printed. |
 | 2 | Structurally checked but incomplete/unattested: offline verification without a trusted key, missing TPM, gaps, breaks, pending coverage, or a live PCR 13 divergence already recorded in a checkpoint. Inspect per-boot results. |
+| 3 | A live check reached its bounded retry limit while the collector was still behind, and lag was the sole obstacle. An anchor still in flight after an otherwise verified quoted prefix is included. |
 | 64 | Invalid command syntax or option combination. This includes `--require-enrolled` without `--boot-enrolment` and malformed `--ak-sha256` pins. |
 
 Changing a disk record without changing its hash fails immediately. Recomputing

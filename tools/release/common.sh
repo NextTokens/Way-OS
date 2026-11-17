@@ -59,8 +59,9 @@ release_space() {
 # before anything else (release_key_lifetime) and refuses to start until that succeeds.
 
 # Prints the private keys in scratch $1 as NUL-terminated paths: the key files of the hierarchy and
-# of prepare.sh, and any file under 64 KiB holding a PEM private key, under any name, anywhere but
-# the unpacked tools. Fails when any part of the scratch could not be read: that is no proof.
+# of prepare.sh, any file under 64 KiB holding a PEM private key, under any name, anywhere but
+# the unpacked tools, and any symbolic link named *.key or *.pem at any depth. Fails when any part
+# of the scratch could not be read: that is no proof.
 release_private_keys() {
     release_scan_failed=0
     for release_dir in release keys; do
@@ -72,9 +73,13 @@ release_private_keys() {
             continue
         fi
         for release_key in "$1/$release_dir/"*.key "$1/$release_dir/"*.pem; do
-            [ ! -e "$release_key" ] && [ ! -L "$release_key" ] || printf '%s\0' "$release_key"
+            [ ! -f "$release_key" ] || [ -L "$release_key" ] || printf '%s\0' "$release_key"
         done
     done
+    # A key-named link, at any depth, is listed and never followed: the removal refuses and names
+    # it, so retirement fails while the scratch still reaches a key through it.
+    find "$1" -xdev -path "$1/tools" -prune -o -type l \( -name '*.key' -o -name '*.pem' \) -print0 ||
+        release_scan_failed=1
     # find fails on a directory it cannot read; grep's status 2 (a file it cannot read) fails it.
     find "$1" -xdev -path "$1/tools" -prune -o -type f -size -64k -exec sh -c '
         grep -lZE -- "-----BEGIN ([A-Z0-9]+ )?PRIVATE KEY-----" "$@"

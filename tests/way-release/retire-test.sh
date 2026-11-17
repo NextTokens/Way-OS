@@ -5,6 +5,16 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+# A shell cannot trap a signal it was started ignoring, and a detached runner often ignores INT
+# and HUP. The test starts again with default dispositions, so the endings below are the same
+# whoever runs it; what a step does under a caller that ignores them is one case of its own.
+if [ "${WL_RETIRE_TEST_DISPOSITIONS:-}" != default ]; then
+    WL_RETIRE_TEST_DISPOSITIONS=default exec python3 -c '
+import os, signal, sys
+for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGQUIT, signal.SIGPIPE):
+    signal.signal(number, signal.SIG_DFL)
+os.execvp("sh", ["sh", *sys.argv[1:]])' "$0" "$@"
+fi
 base=$WL/local/tmp/way-releasekeys/retire-$$
 scratch=$base/s
 mkdir -p "$base"
@@ -52,6 +62,7 @@ ending() {
         term) kill -TERM $$; sleep 5 ;;
         int) kill -INT $$; sleep 5 ;;
         hup) kill -HUP $$; sleep 5 ;;
+        unheard) kill -INT $$; kill -HUP $$; exit 0 ;;
         esac' ending "$WL" "$1" 2>/dev/null || status=$?
     echo "$status"
 }
@@ -66,6 +77,22 @@ for case in 'ok 1 0 kept' 'ok 0 0 retired' 'fail 1 1 retired' 'fail 0 1 retired'
         [ -n "$left" ] || fail 'a successful step that was asked to keep the keys retired them'
     else
         [ -z "$left" ] || fail "keys outlived a step ending in $1 with keep=$2: $left"
+    fi
+done
+
+# Under a caller that ignores INT and HUP the step is not ended by them (it could not trap them
+# either): it ends as it would have, keeping or retiring as asked, and TERM still retires.
+for case in 'unheard 1 0 kept' 'unheard 0 0 retired' 'fail 1 1 retired' 'term 1 143 retired'; do
+    # shellcheck disable=SC2086
+    set -- $case
+    plant
+    [ "$(trap '' INT HUP; ending "$1" "$2")" = "$3" ] ||
+        fail "under a caller ignoring INT and HUP, a step ending in $1 did not exit $3"
+    left=$(private_keys "$scratch")
+    if [ "$4" = kept ]; then
+        [ -n "$left" ] || fail 'a step that INT and HUP could not reach retired the keys it was asked to keep'
+    else
+        [ -z "$left" ] || fail "under a caller ignoring INT and HUP, keys outlived a step ending in $1: $left"
     fi
 done
 
@@ -365,6 +392,15 @@ contained_refused "$WL/local/tmp/way-releasekeys/../way-release-decoy-$$/s" crea
 ln -s "$decoy" "$base/link"
 contained_refused "$base/link/s" create
 [ -e "$decoy/s/release/keep" ] || fail 'a scratch through a symbolic link removed a hierarchy outside local/tmp/way-releasekeys'
+# The link several folders down, and with more folders after it.
+mkdir -p "$base/deep/a/b"
+ln -s "$decoy" "$base/deep/a/b/link"
+contained_refused "$base/deep/a/b/link/s" create
+[ -e "$decoy/s/release/keep" ] || fail 'a scratch through a link several folders down removed a hierarchy outside local/tmp/way-releasekeys'
+contained_refused "$base/deep/a/b/link/s/further/down" create
+[ ! -e "$decoy/s/further" ] || fail 'a refused scratch below a link was created'
+rm "$base/deep/a/b/link"
+rmdir "$base/deep/a/b" "$base/deep/a" "$base/deep"
 contained_refused "$decoy/s" create
 [ -e "$decoy/s/release/keep" ] || fail 'a scratch outside local/tmp/way-releasekeys had its hierarchy removed'
 contained_refused "/nonexistent-way-release-$$/s"
@@ -513,6 +549,41 @@ ln -s "$other/release/root.key" "$scratch/release/linked.key"
 [ -s "$other/release/root.key" ] || fail 'retirement removed the target of a linked key file'
 rm -f "$scratch/release/linked.key"
 [ "$(ending ok 1)" -eq 0 ] || fail 'the next step after the linked key file went failed'
+# Links several folders down in the scratch, in the release folder and beside it. A folder link
+# is never entered: what lies behind it is not this scratch's and stays. A key-named link is
+# not removed, is named, and fails the retirement, as one directly in the release folder does;
+# the scratch's own key beside it, at the same depth, goes.
+plant
+mkdir -p "$scratch/release/sub/deeper" "$scratch/work/a/b"
+ln -s "$other/release" "$scratch/release/sub/deeper/folder"
+ln -s "$other/release" "$scratch/work/a/b/folder"
+printf -- '-----BEGIN PRIVATE KEY-----\nstand-in, not a key\n' > "$scratch/work/a/b/own.txt"
+[ "$(ending ok 0)" -eq 0 ] || fail 'retirement of a scratch with folder links several folders down failed'
+[ ! -e "$scratch/work/a/b/own.txt" ] || fail 'a key several folders down outlived retirement'
+[ -z "$(private_keys "$scratch")" ] || fail 'keys outlived retirement beside folder links'
+[ "$(private_keys "$other" | wc -l)" -eq 7 ] ||
+    fail "retirement removed another scratch's keys through a folder link several folders down"
+plant
+for linked in release/sub/deeper/linked.key work/a/b/linked.pem; do
+    ln -s "$other/release/root.key" "$scratch/$linked"
+    status=0
+    WL_SECUREBOOT_SCRATCH=$scratch WL_RELEASE_KEEP_TEST_KEYS=0 sh -c '
+        set -eu
+        WL=$1
+        cd "$WL"
+        . tools/release/common.sh
+        release_key_lifetime' deep "$WL" > "$base/deep.log" 2>&1 || status=$?
+    [ "$status" -eq 1 ] || fail "retirement of a scratch holding the key link $linked exited $status, not 1"
+    grep -q "not removing $scratch/$linked: not a regular file" "$base/deep.log" ||
+        fail "retirement did not name the key link $linked"
+    [ -e "$scratch/retire-pending" ] || fail "retirement with the key link $linked cleared retire-pending"
+    [ -L "$scratch/$linked" ] || fail "the key link $linked was removed"
+    [ -s "$other/release/root.key" ] || fail "retirement removed the target of the key link $linked"
+    rm "$scratch/$linked"
+    [ "$(ending ok 1)" -eq 0 ] || fail "the next step after the key link $linked went failed"
+    plant
+done
+[ "$(private_keys "$other" | wc -l)" -eq 7 ] || fail "another scratch's keys did not survive the link cases"
 rm -rf "$scratch" "$other"
 
 # The build itself: it makes real keys, then fails for want of a kernel tree.
@@ -555,4 +626,4 @@ left=$(grep -rl 'PRIVATE KEY-----' "$work" 2>/dev/null || :)
 [ -z "$left" ] || fail "keys outlived the interrupted host test: $left"
 case "$work" in "$WL"/local/tmp/way-releasekeys/host-*) rm -rf "$work" ;; esac
 case "$base" in "$WL"/local/tmp/way-releasekeys/retire-*) rm -rf "$base" ;; esac
-echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file refused with nothing at the target removed; a failed build; steps without keys; an interrupted host test)'
+echo 'way-release retire: PASS (ok, failure, TERM, INT and HUP endings; retirement waits for or fails under a user of the keys or a child it started and the next step retires them; failed removals, stray keys and unreadable parts of the scratch are no retirement; paths with spaces; no step enters keys being made or an interrupted creation, which the next creation replaces; scratches with .., a link or outside local/tmp/way-releasekeys refused with nothing removed; no reset under a creation in progress; two creators past a barrier make one hierarchy; retirement through a linked release folder or key file, also several folders down, refused with nothing at the target removed; a caller ignoring INT and HUP; a failed build; steps without keys; an interrupted host test)'

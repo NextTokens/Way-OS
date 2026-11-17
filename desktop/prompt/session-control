@@ -64,6 +64,16 @@ activate() {
         sleep .1
     done
 }
+# logind applies ActivateSession through a VT switch, so the call can return
+# before the session reports Active=yes. The image's session loop takes a
+# stopped kiosk as the end of a hand-back: stop a kiosk only after this.
+wait_active() {
+    w=0
+    until [ "$(loginctl show-session "$1" -p Active --value 2>/dev/null)" = yes ]; do
+        w=$((w+1)); [ "$w" -lt 60 ] || return 1
+        sleep .05
+    done
+}
 prompt_session() {
     # logind session ids increase; choose the newest matching kiosk session.
     loginctl list-sessions --no-legend | awk '
@@ -134,7 +144,7 @@ start)
             [ "$configured_uid" = "$uid" ] &&
             [ "$(loginctl show-session "$desktop" -p User --value 2>/dev/null)" = "$uid" ] &&
             [ "$(loginctl show-session "$desktop" -p Seat --value 2>/dev/null)" = seat0 ]; then
-            activate "$desktop" || :
+            activate "$desktop" && wait_active "$desktop" || :
         fi
         rm -f "$state/session" "$state/return"
         kiosk_job stop way-prompt-kiosk.service || :
@@ -235,7 +245,7 @@ attention)
         if [ -n "$freeze_uid" ]; then systemctl thaw "user-$freeze_uid.slice" || :; fi
         if [ -n "$return_session" ] &&
             [ "$(loginctl show-session "$return_session" -p Seat --value 2>/dev/null)" = seat0 ]; then
-            activate "$return_session" || :
+            activate "$return_session" && wait_active "$return_session" || :
         fi
         if kiosk_job stop way-sak-kiosk.service; then
             rm -f "$state/attention-return"
@@ -308,6 +318,8 @@ leave)
         read -r desktop uid invocation < "$state/return"
         systemctl thaw "user-$uid.slice"
         activate "$desktop"
+        # Bounded: a seat that does not come back is the session loop's to end.
+        wait_active "$desktop" || :
     fi
     kiosk_job stop way-prompt-kiosk.service
     rm -f "$state/return" "$state/session"

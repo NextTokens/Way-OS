@@ -12,6 +12,43 @@ rt battery (`guest/rt_*.c`, `build-rt.sh`, `run-rt.sh`). `run-rt.sh` runs
 both in one guest. Every S1/S2 below has a reproduction that runs in a
 guest.
 
+## Correction, wave 12 (2026-11-17): what the batteries had and had not run
+
+In wave 12 both batteries were read line by line against one question: can this line print if
+the operation it names never happened? (Unit way-rtharness, eight review rounds; the detail is
+in `tests/way-redteam/README.md`.) The answer was yes in many places, so parts of this report
+claimed more than its runs showed:
+
+* **First battery.** Three fixtures read from the wrong end of their pipes. Six consent
+  scenarios (single use, a wrong token, the two races, expiry, the pidfd games) had never run
+  and printed `ok`, and the fork-identity scenario judged nothing. The fuzz case sent only
+  command numbers no device has.
+* **rt battery.** A failed child did not fail its group, and these cases ran without doing
+  their work: the store's unsigned-file checks, the engine churn and the interrupted run, the
+  consent cases `pid-reuse`, `mint-after-issue`, `answer-withdraw-race`, `faulting-output` and
+  `stolen-token`, the audit flood, gap, wrap and hammer, the decide bind checks, `lsm/pid-reuse`.
+* **The judge.** A run that printed a failure line from a child could be judged a pass. The
+  two archived runs where that happened were the "before" runs of the wave-10 fixes for RT-5
+  and RT-6, so no finding was missed through it.
+
+Where this report says such a case held on `74626cdfd`, read it as not shown by that run.
+What is shown now, on kernel `main` at `a28e212b8` (wave 12 merged), with every case either
+run and judged or labelled `NOTRUN`: the first battery ends with 40 `HELD`, no finding and no
+failure; the rt battery ends with no failure and no open finding in its normal and engine
+modes; a run with a child made to fail does fail. The honest battery found one thing the
+old one could not: a thread's pidfd was answered `ESRCH` where the consent interface
+documents `EINVAL` (nothing was granted); it is fixed in the kernel for every call that
+names a peer (`docs/interfaces/way-consent.md`).
+
+Still not run on today's kernel variants, and so still not shown either way: the agent's
+binfmt module request, the AF_ALG and user-namespace routes, a full ticket table, the decide
+calls that need a bound model. The table is in `tests/way-redteam/README.md`.
+
+Two routes this report lists as left open were closed in wave 12 (unit way-gates2): an agent
+with root capabilities is now refused `KEXEC_FILE_UNLOAD`, and its fanotify group no longer
+reports another process's id or hands over an open file. An agent is also refused the
+process-event connector's groups (`docs/interfaces/way-lsm.md`).
+
 ## Original verdict and fix status
 
 At the reviewed `74626cdfd` baseline, no S1 stood: nothing an unprivileged user or agent did crashed, wedged or
@@ -329,7 +366,8 @@ could watch every principal through interfaces outside the module
   agent with root capabilities is answered 0 like plain root (no image was
   loaded in the guest), where `kexec_load` with no segments is refused.
   Neither fanotify nor `kexec_file_load` is built in the product
-  configurations.
+  configurations. (Wave 12 closed both for agents: see the correction at
+  the top of this report.)
 * **Regression.** `run-rt.sh normal` → `lsm/capped-agent-routes`: plain
   root runs 26 probes and must get through each; an agent with every root
   capability runs the same and must get `EPERM` (or the errno upstream

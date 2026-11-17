@@ -16,6 +16,20 @@ call paths), `regress` (short re-checks of the wave-9/10 fixes). Judged from
 the serial log; every finding is printed as `WAY-RT2-OPEN <id>` and the run
 still passes - the findings are the product.
 
+**Correction, wave 12 (2026-11-17).** The battery was read line by line in wave 12 (unit
+way-rtharness; `tests/way-redteam2/README.md`). Several of its lines could print without the
+case having done its work: the 248-agent pool could pass with fewer agents than it named, the
+twelve-agent pool had only an upper bound, sixteen probes said `ok (tolerated)` whatever
+happened, and the two io_uring probes this report calls inconclusive never completed because
+the fixture asked for a second completion. Run honestly on kernel `main` at `a28e212b8`
+(wave 12 merged), the results this report states still hold: the herd is whole at 248 agents
+and stays between 19.8 and 21.4 records a second against the bound of 22; the twelve agents'
+1,200 calls come to 100 admitted and 1,100 refused; both io_uring requests of an agent
+complete with `EPERM`; no finding is open. Two probes still do not run on that kernel (open
+by handle into tracefs, which exports no handles, and the user-namespace overlay, as the
+variant has no user namespaces). `KEXEC_FILE_UNLOAD`, re-measured below as the documented
+open item, is now refused `EPERM` for an agent (wave 12, unit way-gates2).
+
 Where this pass started, per its brief: what the fixes of waves 9-10 changed
 - the new refusal hooks (`security/way/enforce.c`: module unload, lockdown,
 tracefs/debugfs/bpf-fs opens, fanotify marks, the kernel log, Linux audit

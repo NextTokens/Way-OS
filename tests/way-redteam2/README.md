@@ -49,4 +49,10 @@ guest program, which checks every name before it runs any group.
 `host-test.sh` tests the runner without a guest: the real dispatcher linked with stand-ins
 for the groups, `judge.sh` on fourteen logs, and `run.sh` end to end with a stand-in for qemu.
 
+The `handoff` group first ran in a guest on 2026-11-17 (kernel main 94344112b), in a full
+run (zero open findings) and in `WL_RT2_GROUPS="wedge handoff"`: the clearing presenter's
+`SHOW` failed `EAGAIN` after 94 refused calls, the card that was up came down 15.15 s after
+it went up, the second in line was refused while the slot was free, and the chain held the
+`DISPLACED` record, that presenter's `GAP` of one, and its `SHOWN` record a second later.
+
 Severity ranking and reproductions live in `docs/review/redteam2.md`.

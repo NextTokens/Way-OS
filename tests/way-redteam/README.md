@@ -119,11 +119,15 @@ hammer cases (every outcome was `ok`).
   own `WITHDRAW` return, every executor's `REDEEM`, exactly one winner with the loser
   refused as documented, and one round whose calls overlapped in time; with none it says
   `NOTRUN`. The answer race has another process redeem with the ticket's number and a
-  guess, once a millisecond and then back to back across root's `ANSWER`: attempts before
-  the answer refused `EACCES`, one burn after it, no grant;
-* the pidfd games need all five probes made (not a pidfd, a dead process, a zombie, a
-  thread, then the live requester still redeems); a probe that could not be made is
-  `NOTRUN` and there is no `HELD`;
+  guess, once a millisecond and then back to back across root's `ANSWER`; every attempt's
+  interval is recorded, and `HELD` needs an attempt that returned before the `ANSWER` call
+  began (`EACCES`), one in flight during it, one burn and no grant (else `NOTRUN`). The
+  single-use case needs two redeemers at least, a call in flight with another, and a grant
+  on record before the replay is judged;
+* the pidfd games need all six probes made (not a pidfd, a dead process, a zombie, a
+  second thread's descriptor, the leader thread's descriptor, then the live requester
+  still redeems); a probe that could not be made is `NOTRUN` and there is no `HELD`. The
+  errno of each probe is printed;
 * a refusal is judged by its documented errno (`ETIMEDOUT` past the deadline, `EALREADY`
   for a replay, `EACCES` after a burn, `ENOENT` for a stranger), and against a ticket the
   scenario has read as live, before and after;
@@ -132,6 +136,26 @@ hammer cases (every outcome was `ok`).
 
 `judge.sh` then asks for each scenario's own verdict names; `host-test.sh` checks that it
 knows every verdict the scenarios can print.
+
+## First guest runs (2026-11-17, kernel main 94344112b)
+
+Ten runs of `run.sh normal` in a row pass, each with every consent verdict and an
+`ANSWER`/`REDEEM` overlap measured; `run-rt.sh normal` and `engine`, `engine-fail.sh` and
+`tests/way-consent/run.sh normal` pass. Every run has the same one finding and the cases
+listed above as not run:
+
+* `FINDING S2:consent_pidfd_games`, mask 8: a `PIDFD_THREAD` descriptor of a thread that is
+  not the group leader is answered `ESRCH` by `REDEEM`, where `way-consent.md` says
+  thread-specific pidfds are `EINVAL` (the leader thread's descriptor is `EINVAL`). The
+  kernel's `pidfd_get_task` finds no thread-group task for such a descriptor before
+  `way_consent_peer` looks at the flag. Nothing is granted and the approval is not spent;
+  the documented errno and the kernel disagree. The expectation is left as documented.
+* `NOTRUN agent_binfmt_request_refused`: the agent's exec of an unknown binary format
+  fails with another errno than `EPERM`, so no module request is seen refused.
+
+The battery's own fuzz used random command numbers, which no device has (a number carries
+its direction and argument size): every round was `ENOTTY`. Every second round is now one of
+the device's commands with random bytes.
 
 ## Host-side tests
 

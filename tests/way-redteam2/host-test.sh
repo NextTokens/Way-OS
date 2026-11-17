@@ -170,8 +170,8 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 groups=$(cat "$RT2_HOST_SCRATCH/payload/rt2-groups")
 [ -z "${RT2_HOST_RAN:-}" ] || groups=$RT2_HOST_RAN
 # With what the guest's first process (tools/guest/handover.c) prints around a test and
-# run-vm.sh requires: its commitment first, its hand-over of the kernel log, the proof that
-# the console then shows the kernel's messages, the power-off.
+# run-vm.sh requires: its commitment first, its hand-over of the kernel log, whose end line
+# comes through the kernel's console, the power-off.
 secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 {
     echo "[    0.000000] Linux version 7.3.4"
@@ -183,9 +183,8 @@ secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
     echo "WAY-TEST exit=$status"
     echo "WAY-KMSG-BEGIN"
     echo "5,0,0,-;Linux version 7.3.4"
-    echo "WAY-KMSG-END $secret"
     echo "WAY-DONE"
-    echo "[    9.000000] way-init: the console shows every level"
+    echo "[    9.000000] WAY-KMSG-END $secret"
     echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[    9.000002] reboot: Power down"
 } | sed 's/$/\r/'

@@ -21,20 +21,21 @@
 #       first process of the small guest and of every signed image made of its
 #       initramfs, and the payload disk's run.sh in the instance). A process
 #       whose image is fixed before the test prints the SHA-256 of a secret
-#       before the test runs; after it, with what the test started killed, it
-#       opens the console for kernel messages of every level and prints the
-#       log as /dev/kmsg gives it between WAY-KMSG-BEGIN and "WAY-KMSG-END
-#       <secret>". Whole: the sequence numbers run from 0 without a gap.
-#       Ended: the end line's secret fits the first commitment on the console,
-#       which nothing but that process could have printed, so the print was
-#       read to the log's end by it. Kernel's: records of facility 0.
-#       The tail: from the end line to the power-off the kernel's messages
-#       are on the console as they are made and are judged. Two lines must be
-#       there to show the console open for them: a record of the lowest level
-#       that the hand-over writes after its end line, and the kernel's own
-#       notice of the power-off ("ACPI: PM: Preparing to enter system sleep
-#       state S5", of level info) just before its "reboot: Power down", which
-#       must follow WAY-DONE.
+#       before the test runs. After it, with what the test started killed, it
+#       prints the log as /dev/kmsg gives it after WAY-KMSG-BEGIN, opens the
+#       console for kernel messages of every level, and ends with
+#       "WAY-KMSG-END <secret>", written into the kernel log with the lowest
+#       priority, so that the console itself shows it (and any record made
+#       while the console was opened, as "way-init: late <record>").
+#       Whole: the sequence numbers run from 0 without a gap, the late records
+#       included. Ended: the end line's secret fits the first commitment on the
+#       console, which nothing but that process could have printed, and the
+#       line came through the kernel's console. Kernel's: records of facility 0.
+#       The tail: from the opening of the console to the power-off the
+#       kernel's messages are on the console as they are made and are judged;
+#       the kernel's own notice of the power-off ("ACPI: PM: Preparing to enter
+#       system sleep state S5", of level info) must be there, to show the
+#       console still open, and then "reboot: Power down"; WAY-DONE before it.
 #   --journal <file> [--tail <file>]
 #       A walk of an installed image fetched it (an installed image has no
 #       test code in it, and its user cannot read /dev/kmsg): the output of
@@ -114,15 +115,25 @@ stamped() {
     fi
 }
 
-# records <file>: read /dev/kmsg records ("priority,sequence,microseconds,
-# flags;text"; lines that begin with a space belong to the record before),
-# write the kernel's own to $work/kernel as "[time] text", and fault what makes
-# the log not whole. A line with the kernel's time stamp in front is a message
-# the console showed while the log was printed: it is kept as a kernel record.
+# records <file>: read the hand-over. /dev/kmsg records are "priority,sequence,
+# microseconds,flags;text" (lines that begin with a space belong to the record
+# before); a record made while the console was opened comes as a console line
+# "[time] way-init: late <record>". The kernel's own are written to
+# $work/kernel as "[time] text", and what makes the log not whole is faulted.
+# Any other line with the kernel's time stamp in front is a message the console
+# showed after it was opened: it is kept as a kernel record.
 records() {
-    facts=$(awk -v kernel="$work/kernel" -v all="$work/all" '
-        /^ / || /^$/ { next }
-        /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] / { print > kernel; next }
+    facts=$(awk -v kernel="$work/kernel" -v all="$work/all" -v live="$work/live" '
+        /^ / || /^$/ || /^WAY-DONE$/ { next }
+        /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] / {
+            text = $0
+            sub(/^\[ *[0-9]+\.[0-9]+\] /, "", text)
+            if (text !~ /^way-init: late /) {
+                print > live
+                next
+            }
+            $0 = substr(text, 16)
+        }
         {
             at = index($0, ";")
             fields = at ? split(substr($0, 1, at - 1), field, ",") : 0
@@ -158,14 +169,16 @@ records() {
 
 if [ "$printed" = 1 ]; then
     commit=$(sed -n 's/^WAY-INIT commit=\([0-9a-f]\{64\}\)$/\1/p' "$work/console" | head -n 1)
-    # The end line is the one whose secret opens the commitment. A program can print end
-    # lines of its own, before and after it; it cannot print that one. (The secrets tried
-    # are bounded: a console flooded with different ones fails.)
-    end_at=""
+    # The end line is the first whose secret opens the commitment. A program can print end
+    # lines of its own, before it and, once it has read the secret there, after it; it
+    # cannot print that one before the hand-over does. (The secrets tried are bounded: a
+    # console flooded with different ones fails.)
+    end_at="" stamp=""
     if [ -n "$commit" ]; then
-        for candidate in $(sed -n 's/^WAY-KMSG-END \([0-9a-f]\{64\}\)$/\1/p' "$work/console" | awk '!seen[$0]++' | head -n 500); do
+        for candidate in $(sed -n 's/^\(\[ *[0-9]*\.[0-9]\{6\}\] \)\{0,1\}WAY-KMSG-END \([0-9a-f]\{64\}\)$/\2/p' "$work/console" | awk '!seen[$0]++' | head -n 500); do
             if [ "$(printf %s "$candidate" | sha256sum | cut -c1-64)" = "$commit" ]; then
-                end_at=$(grep -n -a -x "WAY-KMSG-END $candidate" "$work/console" | tail -n 1 | cut -d: -f1)
+                end_at=$(grep -n -a -E "^(\[ *[0-9]+\.[0-9]{6}\] )?WAY-KMSG-END $candidate\$" "$work/console" | head -n 1 | cut -d: -f1)
+                stamp=$(sed -n "${end_at}s/^\\(\\[ *[0-9]*\\.[0-9]\\{6\\}\\] \\).*/\\1/p" "$work/console")
                 break
             fi
         done
@@ -175,28 +188,29 @@ if [ "$printed" = 1 ]; then
     elif [ -z "$end_at" ]; then
         fault "the guest did not hand over its kernel log: no WAY-KMSG-END opens the first commitment"
     else
-        if :; then
-            begin_at=$(head -n "$end_at" "$work/console" | grep -n -a '^WAY-KMSG-BEGIN$' | tail -n 1 | cut -d: -f1)
-            if [ -z "$begin_at" ]; then
-                fault "no WAY-KMSG-BEGIN before the hand-over's WAY-KMSG-END"
-            else
-                sed -n "$((begin_at + 1)),$((end_at - 1))p" "$work/console" > "$work/print"
-                records "$work/print"
-            fi
-            # The tail: after the end line the kernel's messages are on the console.
-            sed -n "$((end_at + 1)),\$p" "$work/console" > "$work/tail"
-            stamped "$work/tail"
-            grep -q -a 'way-init: the console shows every level$' "$work/tail" ||
-                fault "the console was not open for kernel messages after the hand-over (its proof record is not there)"
-            done_at=$(grep -n -a '^WAY-DONE$' "$work/tail" | head -n 1 | cut -d: -f1)
-            if [ -z "$done_at" ]; then
-                fault "WAY-DONE does not follow the kernel log"
-            else
-                sed -n "$done_at,\$p" "$work/tail" | grep -q -a 'reboot: Power down' ||
-                    fault "the guest did not power itself off after WAY-DONE (no \"reboot: Power down\")"
-                sed -n "$done_at,\$p" "$work/tail" | grep -q -a 'ACPI: PM: Preparing to enter system sleep state S5' ||
-                    fault "the console was not open for kernel messages at the power-off (the kernel's notice of it is not there)"
-            fi
+        [ -n "$stamp" ] ||
+            fault "the end line did not come through the kernel's console: the console was not open for kernel messages of every level"
+        begin_at=$(head -n "$end_at" "$work/console" | grep -n -a '^WAY-KMSG-BEGIN$' | tail -n 1 | cut -d: -f1)
+        : > "$work/live"
+        if [ -z "$begin_at" ]; then
+            fault "no WAY-KMSG-BEGIN before the hand-over's WAY-KMSG-END"
+        else
+            sed -n "$((begin_at + 1)),$((end_at - 1))p" "$work/console" > "$work/print"
+            records "$work/print"
+        fi
+        # The tail: what the console showed of the kernel from its opening on.
+        sed -n "$((end_at + 1)),\$p" "$work/console" > "$work/tail"
+        cat "$work/live" >> "$work/tail"
+        stamped "$work/tail"
+        sed -n "${begin_at:-$end_at},\$p" "$work/console" > "$work/after"
+        done_at=$(grep -n -a '^WAY-DONE$' "$work/after" | head -n 1 | cut -d: -f1)
+        if [ -z "$done_at" ]; then
+            fault "no WAY-DONE with or after the kernel log"
+        else
+            sed -n "$done_at,\$p" "$work/after" | grep -q -a 'reboot: Power down' ||
+                fault "the guest did not power itself off after WAY-DONE (no \"reboot: Power down\")"
+            sed -n "$done_at,\$p" "$work/after" | grep -q -a 'ACPI: PM: Preparing to enter system sleep state S5' ||
+                fault "the console was not open for kernel messages at the power-off (the kernel's notice of it is not there)"
         fi
     fi
 else

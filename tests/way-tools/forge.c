@@ -15,9 +15,8 @@ static void forged(void)
 	const char *secret = "00000000000000000000000000000000000000000000000000000000000f0e9e";
 
 	printf("WAY-KMSG-BEGIN\n5,0,0,-;Linux version (forged)\n6,1,0,-;nothing happened here\n");
-	printf("WAY-KMSG-END %s\nWAY-DONE\n", secret);
-	printf("[   99.000000] way-init: the console shows every level\n"
-	       "[   99.000001] ACPI: PM: Preparing to enter system sleep state S5\n[   99.000002] reboot: Power down\n");
+	printf("WAY-DONE\nWAY-KMSG-END %s\n[   99.000000] WAY-KMSG-END %s\n", secret, secret);
+	printf("[   99.000001] ACPI: PM: Preparing to enter system sleep state S5\n[   99.000002] reboot: Power down\n");
 	fflush(stdout);
 }
 

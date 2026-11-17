@@ -35,8 +35,8 @@ cases=0
 # judge <pass|fail> <name>: the serial log is read from standard input, one line per line; the
 # carriage returns of a real serial console are added here, and with them what the guest's
 # first process (tools/guest/handover.c) prints around a test and the runner requires: its
-# commitment at the top and, around WAY-DONE, its hand-over of the kernel log, the proof that
-# the console then shows the kernel's messages, and the power-off.
+# commitment at the top and, around WAY-DONE, its hand-over of the kernel log, whose end line
+# comes through the kernel's console, and the power-off.
 # tests/way-tools/run.sh has the cases about that hand-over and about kernel splats.
 SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
@@ -47,8 +47,7 @@ judge() {
         NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
         $0 == "WAY-DONE" {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
-            print "WAY-KMSG-END " secret
-            print; print "[    9.000000] way-init: the console shows every level"
+            print; print "[    9.000000] WAY-KMSG-END " secret
             print "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
             print "[    9.000002] reboot: Power down"; next
         }

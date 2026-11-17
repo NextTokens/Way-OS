@@ -41,6 +41,11 @@ the log is
 | Walk of an installed image that powers off | The walk reads the journal from the boot's disk after the power-off (`tools/boot-journal.sh`) | The first record is the boot's first, and the journal of that boot never says it missed kernel messages | The journal holds its own stop; the console from the power-off request on is judged up to `reboot: Power down` | The journal's transport and facility fields, not a name a program can give itself |
 | Walk that stops the machine from outside (seats, phrase) | The walk asks the journal through its serial login just before | The same | The end line printed after the journal; there is no shutdown | The same |
 
+The print is made while the console is still closed to kernel messages, so that none of them
+cuts a record in two; then the console is opened for every level, and the end line, with the
+secret, goes through the kernel log itself (as does any record made in between), so that the
+console shows it as a line of the kernel's: that it shows at all proves the console open.
+
 The hand-over program is one process whose image is fixed before the test starts (a running
 program's file cannot be written, and the instance gets the payload disk read-only). After the
 test it runs no other program and opens no file by name: the kernel log and the console were

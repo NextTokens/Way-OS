@@ -10,11 +10,11 @@
  *
  *   before the test   it opens the kernel log and the console, draws a secret
  *                     and prints only its SHA-256 ("WAY-INIT commit=");
- *   after the test    it stops what the test started, opens the console for
- *                     kernel messages of every level, and prints the kernel log
+ *   after the test    it stops what the test started, prints the kernel log
  *                     record by record as /dev/kmsg gives it (priority,
- *                     sequence number, time; text) between WAY-KMSG-BEGIN and
- *                     "WAY-KMSG-END <secret>".
+ *                     sequence number, time; text) after WAY-KMSG-BEGIN, opens
+ *                     the console for kernel messages of every level, and ends
+ *                     with "WAY-KMSG-END <secret>".
  *
  * Only this process knew the secret, so only it can have printed the end line.
  * The sequence numbers show that no record is missing from the boot's first
@@ -112,8 +112,6 @@ static void hex(const unsigned char *bytes, size_t count, char *out)
 		sprintf(out + 2 * i, "%02x", bytes[i]);
 }
 
-#define TAIL_PROOF "<7>way-init: the console shows every level\n"
-
 static int console = -1;	/* the console the host records, opened before the test */
 static int kmsg = -1;		/* the kernel log, opened before the test */
 static char secret[65];
@@ -158,36 +156,69 @@ static void commit(const char *before)
 }
 
 /*
- * The hand-over itself. The console is opened for every level first, so that
- * a record made while the log is printed, or after it, appears there as the
- * kernel makes it: every record is in the print or on the console after it.
+ * The hand-over itself.
+ *
+ * The log is printed while the console is still closed to kernel messages, so
+ * that none of them cuts a printed record in two. Then the console is opened
+ * for every level, and from there on this process writes nothing to the
+ * console itself: what it still has to say goes through the kernel log, which
+ * puts whole lines on the console in order. That is the records made between
+ * the end of the print and the opening of the console (hardly ever one; each
+ * is written again as "way-init: late <record>"), and the end line with the
+ * secret, written with the lowest priority: that it shows on the console at
+ * all proves the console open for every level. So every record is in the
+ * print, or among the late ones, or on the console after the opening.
  */
-static void hand_over(const char *before)
+static void hand_over(const char *before, const char *after_print)
 {
-	static char record[65536];
-	char line[128];
+	static char record[8192], late[16][1024];
+	char line[1200];
+	int count = 0, lost = 0;
 
-	tcdrain(console);
-	klogctl(7, NULL, 0);	/* SYSLOG_ACTION_CONSOLE_ON */
-	if (klogctl(8, NULL, 8) < 0)	/* SYSLOG_ACTION_CONSOLE_LEVEL */
-		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
 	snprintf(line, sizeof(line), "%sWAY-KMSG-BEGIN\n", before);
 	say(line);
 	for (;;) {
 		ssize_t n = read(kmsg, record, sizeof(record) - 1);
 
-		if (n < 0 && errno == EPIPE)	/* records were overwritten; the gap shows in the numbers */
-			continue;
-		if (n < 0 && errno == EINTR)
+		if (n < 0 && (errno == EPIPE || errno == EINTR))	/* EPIPE: records were overwritten; the gap shows */
 			continue;
 		if (n <= 0)	/* EAGAIN: the end of the log */
 			break;
 		record[n] = 0;
 		say(record);
 	}
-	snprintf(line, sizeof(line), "WAY-KMSG-END %s\n", secret);
-	say(line);
+	say(after_print);
 	tcdrain(console);
+
+	klogctl(7, NULL, 0);	/* SYSLOG_ACTION_CONSOLE_ON */
+	if (klogctl(8, NULL, 8) < 0)	/* SYSLOG_ACTION_CONSOLE_LEVEL */
+		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
+	for (;;) {
+		ssize_t n = read(kmsg, record, sizeof(record) - 1);
+		char *end;
+
+		if (n < 0 && (errno == EPIPE || errno == EINTR))
+			continue;
+		if (n <= 0)
+			break;
+		record[n] = 0;
+		end = strchr(record, '\n');	/* the record's first line: priority, sequence, time; text */
+		if (end)
+			*end = 0;
+		if (count < 16 && strlen(record) < sizeof(late[0]) - 32)
+			snprintf(late[count++], sizeof(late[0]), "<7>way-init: late %s\n", record);
+		else
+			lost = 1;
+	}
+	for (int i = 0; i < count; i++)
+		if (write(kmsg, late[i], strlen(late[i])) < 0)
+			lost = 1;
+	if (lost)	/* the numbers will show a gap: say why */
+		snprintf(line, sizeof(line), "<7>WAY-INIT FAILED records made while the console was opened could not be handed over\n");
+	else
+		snprintf(line, sizeof(line), "<7>WAY-KMSG-END %s\n", secret);
+	if (write(kmsg, line, strlen(line)) < 0)
+		say("\nWAY-INIT FAILED the kernel log could not be written\n");
 }
 
 /* Is a process with a program of its own left, besides this one? Kernel threads have none. */
@@ -265,12 +296,7 @@ static int first_process(void)
 	if (alive)
 		say("WAY-INIT FAILED processes outlived the test and the kill\n");
 
-	hand_over("");
-	say("WAY-DONE\n");
-	tcdrain(console);
-	/* A record of the lowest level: it is on the console only if the console is open for all. */
-	if (write(kmsg, TAIL_PROOF, strlen(TAIL_PROOF)) < 0)
-		say("WAY-INIT FAILED the kernel log could not be written\n");
+	hand_over("", "WAY-DONE\n");
 	sync();
 	reboot(RB_POWER_OFF);
 	for (;;)
@@ -345,9 +371,7 @@ static int payload_wrapper(void)
 		rmdir(group);
 	}
 
-	hand_over("\n");
-	if (write(kmsg, TAIL_PROOF, strlen(TAIL_PROOF)) < 0)
-		say("\nWAY-INIT FAILED the kernel log could not be written\n");
+	hand_over("\n", "");
 	if (WIFEXITED(status))
 		return WEXITSTATUS(status);
 	return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);

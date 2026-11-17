@@ -323,9 +323,8 @@ vm_serial() {
         echo "WAY-TEST exit=0"
         echo "WAY-KMSG-BEGIN"
         kmsg "${3:-0}" "$2"
-        echo "WAY-KMSG-END $SECRET"
         echo "WAY-DONE"
-        echo "[   13.600000] way-init: the console shows every level"
+        echo "[   13.600000] WAY-KMSG-END $SECRET"
         [ -z "${4:-}" ] || awk '{ printf "[   13.61%04d] %s\n", NR, $0 }' "$4"
         echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[   13.651785] reboot: Power down"
@@ -360,9 +359,8 @@ printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
 {
     echo "WAY-KMSG-BEGIN"
     kmsg 0 "$SCRATCH/none"
-    echo "WAY-KMSG-END $FORGED"
     echo "WAY-DONE"
-    echo "[   13.600000] way-init: the console shows every level"
+    echo "[   13.600000] WAY-KMSG-END $FORGED"
     echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[   13.651785] reboot: Power down"
 } > "$SCRATCH/forged"
@@ -404,7 +402,7 @@ vm pass "splat words that a program wrote into the kernel log"
 # record of the print, seen once more without its priority, is still the program's.
 printf '%s\n' "@13 $SPLAT_TEXT" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-change sed "s|^\[   13.600000\] way-init.*|&\n[   12.345679] $SPLAT_TEXT|"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|&\n[   12.345679] $SPLAT_TEXT|"
 vm pass "a program's record of the kernel log shown again after the hand-over"
 
 # The kernel log must be the hand-over's own. A test that prints a clean one of its own,
@@ -426,14 +424,28 @@ vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v '^WAY-INIT commit='
 vm fail "no commitment"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change sed "s/^WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/"
+change sed "s/WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/"
 vm fail "an end line that does not open the commitment"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change grep -v '^WAY-KMSG-END'
+change grep -v 'WAY-KMSG-END'
 vm fail "a kernel log that does not end"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change sed '/^WAY-KMSG-BEGIN/,/^WAY-KMSG-END/d'
+change sed '/^WAY-KMSG-BEGIN/,/WAY-KMSG-END /d'
 vm fail "no kernel log at all"
+# A record made while the console was opened comes through the kernel log, as the next in
+# the sequence: it is judged like the rest, and it must not leave a gap.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;random: crng init done\n&|"
+vm pass "a record made while the console was opened"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 4,3,13580000,-;$SPLAT_TEXT\n&|"
+vm fail "a splat made while the console was opened"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,5,13580000,-;random: crng init done\n&|"
+vm fail "a record missing among those made while the console was opened"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] $SPLAT_TEXT\n&|"
+vm fail "a splat the console showed between its opening and the end line"
 # Whole: from the boot's first record, without a gap. A ring that wrapped begins later.
 vm_serial "$SCRATCH/none" "$SCRATCH/warned" 5000
 vm fail "a kernel log that begins after the boot's first record (the ring wrapped)"
@@ -448,8 +460,8 @@ change sed 's/^6,1,0,-;Command line.*/not a record/'
 vm fail "a kernel log with a damaged record"
 # The tail: the console must have been open for the kernel's messages after the hand-over.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change grep -v 'way-init: the console shows every level'
-vm fail "a console that was not open for kernel messages after the hand-over"
+change sed 's/^\[   13.600000\] WAY-KMSG-END/WAY-KMSG-END/'
+vm fail "an end line that did not come through the kernel's console (the console was not opened)"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v 'ACPI: PM: Preparing to enter system sleep state S5'
 vm fail "a console that was closed for kernel messages again before the power-off"
@@ -490,8 +502,7 @@ instance_case() {
         cat "$1"
         printf '\nWAY-KMSG-BEGIN\n'
         kmsg "${3:-0}" "$2"
-        echo "WAY-KMSG-END $SECRET"
-        echo "[    4.277063] way-init: the console shows every level"
+        echo "[    4.277063] WAY-KMSG-END $SECRET"
         printf '\nWAY-TEST exit=0\n'
         echo "[    4.687485] EXT4-fs (vdc): unmounting filesystem 483f5ba7-d186-4ff3-9dc9-8fefdf810207."
         printf '\nWAY-DONE\n'
@@ -556,11 +567,11 @@ instance pass "splat words that a program wrote into the kernel log"
 instance_case "$SCRATCH/forged" "$SCRATCH/warned"
 instance fail "a forged kernel log printed by the payload, before the real one, which holds a warning"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-sed "s/^WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/" "$SCRATCH/case/serial" > "$SCRATCH/changed"
+sed "s/WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/" "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "an end line that does not open the commitment"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-sed '/^WAY-KMSG-BEGIN/,/^WAY-KMSG-END/d' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+sed '/^WAY-KMSG-BEGIN/,/WAY-KMSG-END /d' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "a kernel log that was not handed over"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
@@ -575,9 +586,16 @@ awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }' "$SCRATCH/case/s
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "a kernel log with a record missing in the middle"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-grep -v 'way-init: the console shows every level' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+sed 's/^\[    4.277063\] WAY-KMSG-END/WAY-KMSG-END/' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
-instance fail "a console that was not open for kernel messages after the hand-over"
+instance fail "an end line that did not come through the kernel's console (the console was not opened)"
+# The secret is on the console from the end line on: a program that reads it there and prints
+# a hand-over of its own afterwards comes too late, because the first such end line counts.
+instance_case "$SCRATCH/none" "$SCRATCH/warned"
+{ printf '\r\nWAY-KMSG-BEGIN\r\n'; kmsg 0 "$SCRATCH/none" | sed 's/$/\r/'; printf '[    5.900000] WAY-KMSG-END %s\r\n' "$SECRET"; } > "$SCRATCH/second"
+awk -v second="$SCRATCH/second" '{ print } /^WAY-DONE/ { while ((getline line < second) > 0) print line }' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "a second hand-over printed with the secret once it was on the console, after one that holds a warning"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 grep -v 'ACPI: PM: Preparing to enter system sleep state S5' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"

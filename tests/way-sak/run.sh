@@ -16,6 +16,17 @@ python3 "$WL/tests/way-sak/drive.py" "$payload"
 runtime_payload=$(mktemp -d "$TMPDIR/runtime-payload-XXXXXX")
 cp -R "$payload/." "$runtime_payload/"
 cp "$WL/tests/way-sak/runtime.sh" "$runtime_payload/test.sh"
-WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180 \
-    sh "$WL/tools/instance/run-instance.sh" "$runtime_payload"
+# Its output is kept to find the run's results, whose failed units are judged as above.
+runtime_log=$TMPDIR/runtime-instance.log
+{
+    status=0
+    WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=180 \
+        sh "$WL/tools/instance/run-instance.sh" "$runtime_payload" 2>&1 || status=$?
+    echo "$status" > "$runtime_log.status"
+} | tee "$runtime_log"
 rm -rf "$runtime_payload"
+read -r status < "$runtime_log.status"
+[ "$status" -eq 0 ] || exit "$status"
+results=$(sed -n 's/^run-instance: PASS in .*, results in \(.*\))$/\1/p' "$runtime_log" | tail -n 1)
+[ -n "$results" ] || { echo "way-sak: no results directory in $runtime_log" >&2; exit 1; }
+sh "$WL/tests/way-sak/units.sh" "$results"

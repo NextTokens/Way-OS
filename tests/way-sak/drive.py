@@ -78,6 +78,8 @@ if qmp:
     qmp.file.close(); qmp.sock.close()
 if rc or not complete:
     raise SystemExit(f'way-sak outside judge: FAIL (instance={rc}, completed={complete}, run={run})')
+if subprocess.run(['sh', str(ROOT / 'tests/way-sak/units.sh'), str(run / 'results')]).returncode:
+    raise SystemExit(f'way-sak outside judge: FAIL (a unit of the base system failed, run={run})')
 images = {p.stem: Image.open(p).convert('RGB') for p in (run / 'screenshots').glob('*.png')}
 assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
                        '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card'}

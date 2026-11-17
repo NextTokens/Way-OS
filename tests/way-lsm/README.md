@@ -21,7 +21,8 @@ It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok
 
 The KUnit suites (`way`, the rules of a principal, and `way_audit_limit`, the accounts of the
 audit chain's limit) need their own build with the test fragment, the lsm-test variant
-(`local/build/kernel-lsm-test`), built the same way:
+(`local/build/kernel-lsm-test`), built the same way. That fragment is the only one that builds
+KUnit itself; no other variant, the product kernels included, runs KUnit suites at boot:
 
 ```sh
 sh tests/way-lsm/run.sh kunit
@@ -52,7 +53,7 @@ sh tests/way-lsm/run.sh routes
 |---|---|
 | `build.sh` | Host: compiles the program against this fork's `linux/way.h` and `linux/lsm.h`, and gathers the payload |
 | `run.sh` | Host: payload, initramfs, guest |
-| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit suite. `kunit`: the suites `way` and `way_audit_limit` must have passed at boot. Both then run the program. `off`: the module must be absent. `routes`: the program's route tests alone |
+| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit at all (`# CONFIG_KUNIT is not set` in `/proc/config.gz`, no `/sys/kernel/debug/kunit`). `kunit`: the suites `way` and `way_audit_limit` must have passed at boot. Both then run the program. `off`: the module must be absent. `routes`: the program's route tests alone |
 | `modprobe-log.sh` | Guest: stands in for the module loader during one test and records what the kernel asked for |
 | `guest/way_sys.h` | The interface as a program uses it |
 | `guest/harness.[ch]` | Expectations, children that are or are not agents |

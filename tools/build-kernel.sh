@@ -116,6 +116,17 @@ for fragment in $FRAGMENTS; do
         fi
     done
 done
+# Nor may one a fragment turns off come back (through a select or a default), unless a later
+# fragment turns it on again: that is how test code is kept out of the product kernels.
+# shellcheck disable=SC2086
+for off in $(sed -n 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1/p' $FRAGMENTS | sort -u); do
+    last=$(grep -h -E "^(# $off is not set|$off=.*)$" $FRAGMENTS | tail -n 1)
+    [ "$last" = "# $off is not set" ] || continue
+    if grep -q "^$off=" "$OUT/.config"; then
+        echo "build-kernel: configuration turned on $(grep "^$off=" "$OUT/.config"), which a fragment turns off" >&2
+        missing=1
+    fi
+done
 [ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
 # Written only when it changes, through a name of this call's own: builds of external
 # modules (M=) may run side by side on one output (tools/kernel-variant.sh --make).

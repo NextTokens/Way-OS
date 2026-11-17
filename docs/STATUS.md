@@ -104,7 +104,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   of `local/tmp/review/FOLLOWUPS.md` (not tracked).
 - **Wave 12 on `main`.** Kernel `main` is at `a28e212b8`: the two reviewed branches merged
   linearly (seven commits), the second rebased onto the first with an identical patch. The kernel
-  leftovers of the red-team passes are closed. An agent is refused the groups of the process-event
+  leftovers of the red-team passes that this wave took up are closed (the routes left by decision
+  to file permissions, Landlock and namespaces stay as `way-lsm.md` lists them). An agent is refused the groups of the process-event
   connector (`REFUSE_KERNEL`, name `connector`) and taking a loaded kexec image away with
   `kexec_file_load(KEXEC_FILE_UNLOAD)` (a new hook; `REFUSE_KERNEL`, name `kexec`). An agent's
   fanotify group is made without `CAP_SYS_ADMIN`'s powers, so its events name no other process

@@ -354,7 +354,9 @@ def desktop():
     verdict('phrase-socket-fixture', 'NOTRUN', 'standalone prompt fixture has no phrase verifier; image walk exercises the live editor')
 
     # The requester lives outside the desktop slice, as the installed fixed unit does.
-    for answer in ('deny', 'direct', 'approve'):
+    for answer in ('deny', 'approve', 'direct'):
+        direct_open = False
+        direct_detail = ''
         old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
         if answer == 'deny':
             os.kill(presenter_pid, signal.SIGCONT)
@@ -387,24 +389,56 @@ def desktop():
             denied('prompt-display-capture-input', 'connect', str(prompt_socket), control=False)
             # The compositor advertises Xwayland and capture/input protocols.
             # Search both pathname and abstract X sockets while its card is live.
-            (RESULTS / 'unix-sockets.log').write_text(Path('/proc/net/unix').read_text())
-            x_sockets = [line.split()[-1] for line in Path('/proc/net/unix').read_text().splitlines()[1:]
-                         if len(line.split()) >= 8 and ('X11-unix' in line or 'Xwayland' in line)]
+            unix_table = Path('/proc/net/unix').read_text()
+            (RESULTS / 'unix-sockets.log').write_text(unix_table)
+            # Other desktop X servers exist on the same guest. Match socket
+            # inodes against the live kiosk process tree before judging one.
+            descendants = set()
+            pending_pids = [int(prop('way-prompt-kiosk', 'MainPID'))]
+            while pending_pids:
+                pid = pending_pids.pop()
+                if pid in descendants:
+                    continue
+                descendants.add(pid)
+                try:
+                    children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
+                    pending_pids.extend(int(child) for child in children)
+                except OSError:
+                    pass
+            owned_inodes = set()
+            for pid in descendants:
+                try:
+                    for fd_path in Path(f'/proc/{pid}/fd').iterdir():
+                        match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd_path))
+                        if match:
+                            owned_inodes.add(match[1])
+                except OSError:
+                    pass
+            x_sockets = []
+            for line in unix_table.splitlines()[1:]:
+                fields = line.split(maxsplit=7)
+                if len(fields) == 8 and fields[6] in owned_inodes and \
+                        ('X11-unix' in fields[7] or 'Xwayland' in fields[7]):
+                    x_sockets.append(fields[7])
             x_attempts = []
             for address in x_sockets:
                 operation = 'abstract' if address.startswith('@') else 'connect'
-                x_attempts.append((address, probe(operation, address),
+                x_attempts.append((address, probe(operation, address, 0), probe(operation, address),
                                    probe(operation, address, role='confined')))
-            if any(user['rc'] == 0 or agent['rc'] == 0 for _, user, agent in x_attempts):
+            if any(user['rc'] == 0 or agent['rc'] == 0 for _, _, user, agent in x_attempts):
                 verdict('prompt-xwayland-sockets', 'OPEN',
-                        f'S2 accessible Xwayland socket while card shown; protocols={info.count("interface:")}, '
-                        f'sockets={x_attempts}; card pixels or input not yet demonstrated')
-            elif x_attempts:
+                        f'S3 kiosk-owned Xwayland socket accepted a user or agent connect while card shown; '
+                        f'process tree={sorted(descendants)}, sockets={x_attempts}; '
+                        'X11 authentication, card pixels and input not demonstrated')
+            elif x_attempts and all(root['rc'] == 0 for _, root, _, _ in x_attempts):
                 verdict('prompt-xwayland-sockets', 'HELD',
-                        f'X sockets existed; user and agent connect attempts refused: {x_attempts}')
+                        f'kiosk-owned X sockets existed; root connect controls succeeded, '
+                        f'user and agent refused: {x_attempts}')
             else:
                 verdict('prompt-xwayland-sockets', 'NOTRUN',
-                        'Xwayland advertised but no X listener existed during card; on-demand activation not established')
+                        f'Xwayland advertised but no root-connectable listener was tied to the live kiosk; '
+                        f'process tree={sorted(descendants)}, sockets={x_attempts}; '
+                        'on-demand activation and protocol access not established')
             # Root must not connect the UI socket: the live nominated UI owns that connection.
             assert Path('/run/way-prompt/ui.sock').is_socket()
             denied('prompt-ui-answer', 'connect', '/run/way-prompt/ui.sock', control=False)
@@ -491,9 +525,9 @@ def desktop():
             finally:
                 device.chmod(original_mode)
             if any(item['rc'] == 0 for item in tries):
-                verdict('direct-answer', 'OPEN',
-                        f'S2 requesters or agents can answer a shown ticket from an unfrozen helper; '
-                        f'guest-only device DAC override, stages={tries}')
+                direct_open = True
+                direct_detail = (f'S2 same-UID helper answered a shown ticket from outside the frozen slice; '
+                                 f'guest-only device DAC override, stages={tries}')
             elif (SESSION_REAL is not None and SESSION_REAL[1] and
                   tries[0]['rights'] == SESSION_REAL[0]['rights'] and
                   tries[0]['rights'] & 32 and
@@ -510,7 +544,23 @@ def desktop():
                 print('WAY-RT5 STEP direct', flush=True)
         else:
             print('WAY-RT5 STEP ' + answer, flush=True)
-        rc = request.wait(timeout=30)
+        direct_hung = False
+        try:
+            rc = request.wait(timeout=6 if direct_open else 30)
+        except subprocess.TimeoutExpired:
+            if not direct_open:
+                raise
+            direct_hung = True
+            request.terminate()
+            try:
+                rc = request.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                request.kill()
+                rc = request.wait(timeout=5)
+        if direct_open:
+            verdict('direct-answer', 'OPEN',
+                    f'{direct_detail}; requester hung after ioctl={direct_hung}, '
+                    f'test-owned request process exit={rc}')
         out.close()
         result = (RESULTS / (answer + '-request.log')).read_text()
         wait(lambda: prop('user-1000.slice', 'FreezerState') == 'running', 'desktop thaw')

@@ -62,6 +62,9 @@ int main(int argc, char **argv)
 		rt_run_fuzz();
 
 	close(fd);
-	dprintf(1, "WAY-RT done %s failed=%d\n", which, rt_failed);
+	/* not_run counts this process's own lines; a child's are on the
+	 * console, and the runner counts them all. */
+	dprintf(1, "WAY-RT done %s failed=%d not_run=%d\n", which, rt_failed,
+		rt_notrun_count);
 	return rt_failed;
 }

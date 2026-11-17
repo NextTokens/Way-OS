@@ -20,6 +20,7 @@ suites) VARIANT=redteam ;;
 esac
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_RT_SCRATCH:-$WL/local/tmp/way-redteam}
+mkdir -p "$TMPDIR"
 . "$WL/tools/kernel-out.sh"
 kernel_out "$VARIANT"
 export WL_KERNEL_OUT
@@ -36,7 +37,13 @@ normal|debug)
     WL_GUEST_PAYLOAD="$PAYLOAD" \
     WL_GUEST_MODULES=none \
         sh "$WL/tools/mk-initramfs.sh" "$NAME"
-    WL_VM_SECONDS=300 WL_VM_MEMORY=2048 sh "$WL/tools/run-vm.sh" "$NAME"
+    LOG="$TMPDIR/$NAME.log"
+    status=0
+    WL_VM_SECONDS=300 WL_VM_MEMORY=2048 sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
+    cat "$LOG"
+    [ "$status" -eq 0 ] || exit "$status"
+    # run-vm.sh passed the log; judge.sh requires what a run that did its work prints.
+    sh "$WL/tests/way-redteam/judge.sh" first "$LOG"
     ;;
 suites)
     WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux} \

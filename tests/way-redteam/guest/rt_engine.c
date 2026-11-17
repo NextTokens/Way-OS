@@ -15,6 +15,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "rt_common.h"
@@ -277,73 +278,166 @@ static int concurrent_churn(void *arg)
 
 /* ---- signal during a long run ------------------------------------------- */
 
-/* 4096 weights: still fast; use 64k inputs for a long run? in_dim is capped
- * by the file size; a 1 MiB model with 1M weights of 8 bits runs ~250us.
- * For a genuinely long run use a 4 MiB model (~4 ms) and a pending signal
- * at slice boundaries. */
+/*
+ * The largest single layer the format allows inside 16 MiB: 65536 inputs to
+ * 200 outputs with 8-bit weights, 13,107,200 multiply-accumulates a row. The
+ * engine pauses every `slice` of them (4096 unless the module was loaded
+ * otherwise) and a caller with a signal waiting gets EINTR there. One row is
+ * milliseconds; the batch of 256 rows below is seconds, so a signal sent
+ * 100 ms into it arrives in the middle of the run.
+ *
+ * Kept in a header so the host check (tests/way-redteam/host-test.sh) builds
+ * the same bytes and hands them to the engine's own validator.
+ */
+#include "rt_engine_model.h"
+
+static volatile sig_atomic_t long_run_signals;
+
+static void long_run_signal(int sig)
+{
+	(void)sig;
+	long_run_signals++;
+}
+
+static uint64_t mono_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
+}
+
 static int interrupted_run(void *arg)
 {
-	uint8_t *m = malloc(8 * 1024 * 1024);
-	size_t n_layers = 1, header = 32 + 32 * n_layers;
-	size_t weights = 4 * 1024 * 1024, len = header + weights + 4 + 4;
-	int32_t *in = malloc(4);
-	uint64_t out;
-	struct way_engine_run r;
+	uint8_t *m = malloc(RT_LONG_MODEL_BYTES);
+	/* 256 rows of zeros: untouched pages, so the 64 MiB cost nothing. */
+	int32_t *in = calloc((size_t)RT_LONG_ROWS * RT_LONG_IN_DIM, sizeof(*in));
+	struct way_engine_info info;
+	struct way_engine_run one, r;
+	struct sigaction sa;
+	uint64_t row_ms, t0;
+	int interrupted = 0;
 
 	(void)arg;
 	if (!m || !in) {
-		free(m);
-		free(in);
-		return 1;
-	}
-	memset(m, 0, len);
-	memcpy(m, "WAYM", 4);
-	m[4] = 1;
-	m[6] = n_layers;
-	*(uint32_t *)(m + 8) = len;
-	*(uint32_t *)(m + 12) = weights; /* in_dim */
-	*(uint32_t *)(m + 16) = 1;       /* out_dim */
-	*(uint32_t *)(m + 20) = weights + 1;
-	*(uint32_t *)(m + 32) = weights;
-	*(uint32_t *)(m + 36) = 1;
-	*(uint32_t *)(m + 40) = header;
-	*(uint32_t *)(m + 44) = header + weights;
-	m[48] = 8; /* weight_bits */
-	*(int32_t *)(m + header + weights) = 1;
-	*(uint32_t *)(m + len - 4) = crc32b(m, len - 4);
-	*in = 3;
-	if (load_bytes(m, len) < 0) {
-		rt_ok("long model refused up front: %s (no finding)",
-		      strerror(errno));
-		free(m);
-		free(in);
+		rt_bad(__FILE_NAME__, __LINE__, "no memory for the long model");
 		return rt_failed;
 	}
-	for (int i = 0; i < 4; i++) {
-		sigset_t empty;
-		timer_t tid;
+	rt_long_model(m);
+	/* The groups share one open file, and the churn group may leave its
+	 * model on it: a load then answers EBUSY, which this case took for
+	 * "refused up front, no finding" and never ran. */
+	if (ioctl(ed, WAY_ENGINE_UNLOAD, 0) < 0 && errno != ENODATA)
+		rt_bad(__FILE_NAME__, __LINE__, "unload before the long model: %s",
+		       strerror(errno));
+	if (load_bytes(m, RT_LONG_MODEL_BYTES) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "the long model (%u bytes, %u x %u) was not accepted: %s",
+		       (unsigned)RT_LONG_MODEL_BYTES, (unsigned)RT_LONG_IN_DIM,
+		       (unsigned)RT_LONG_OUT_DIM, strerror(errno));
+		goto out;
+	}
+	free(m);
+	m = NULL;
+	if (ioctl(ed, WAY_ENGINE_QUERY, &info) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "query: %s", strerror(errno));
+		goto out;
+	}
+	if (!info.slice) {
+		/* Loaded with slice=0: the engine has no point at which it
+		 * looks for a signal. Nothing to interrupt. */
+		rt_notrun("the engine was loaded without reschedule points (slice=0): a run cannot be interrupted");
+		goto out;
+	}
+
+	/* One row, uninterrupted: what a run costs and what it answers. */
+	t0 = mono_ms();
+	if (run_rows(in, 1, NULL, 0, &one) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "one row of the long model: %s",
+		       strerror(errno));
+		goto out;
+	}
+	row_ms = mono_ms() - t0;
+	rt_ok("long model: one row took %llu ms and passed %u reschedule points (slice %u)",
+	      (unsigned long long)row_ms, one.pauses, info.slice);
+	RT(one.pauses >= RT_LONG_IN_DIM * RT_LONG_OUT_DIM / info.slice - 1);
+
+	/* A handler that returns: the signal is delivered, not ignored (an
+	 * ignored signal is never pending, so nothing would be interrupted),
+	 * and without SA_RESTART. SIGALRM stays the helper's watchdog. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = long_run_signal;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGUSR1, &sa, NULL) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "sigaction: %s", strerror(errno));
+		goto out;
+	}
+	/* Earlier and earlier, in case the machine is far faster than any we
+	 * have: the batch must still be running when the signal comes. */
+	for (int after_ms = 100; after_ms >= 1 && !interrupted; after_ms /= 10) {
 		struct sigevent sev = { 0 };
 		struct itimerspec its = { 0 };
+		timer_t tid;
+		uint64_t ran_ms;
+		int rc, err;
 
-		sigemptyset(&empty);
-		sigprocmask(SIG_SETMASK, &empty, NULL);
-		signal(SIGALRM, SIG_IGN); /* ignored: pending is enough */
 		sev.sigev_notify = SIGEV_SIGNAL;
-		sev.sigev_signo = SIGALRM;
-		its.it_value.tv_nsec = 400 * 1000;
-		if (timer_create(CLOCK_MONOTONIC, &sev, &tid))
-			continue;
+		sev.sigev_signo = SIGUSR1;
+		its.it_value.tv_sec = after_ms / 1000;
+		its.it_value.tv_nsec = (long)(after_ms % 1000) * 1000000L;
+		if (timer_create(CLOCK_MONOTONIC, &sev, &tid)) {
+			rt_bad(__FILE_NAME__, __LINE__, "timer_create: %s",
+			       strerror(errno));
+			goto out;
+		}
+		long_run_signals = 0;
+		memset(&r, 0, sizeof(r));
+		t0 = mono_ms();
 		timer_settime(tid, 0, &its, NULL);
 		errno = 0;
-		if (run_rows(in, 1, &out, 0, &r) < 0 && errno == EINTR)
-			rt_ok("long run interrupted at a slice point");
-		else if (errno == 0)
-			rt_ok("long run finished before the timer fired");
-		else
-			rt_ok("long run gave %s", strerror(errno));
+		rc = run_rows(in, RT_LONG_ROWS, NULL, 0, &r);
+		err = errno;
+		ran_ms = mono_ms() - t0;
 		timer_delete(tid);
+		if (rc < 0 && err == EINTR && long_run_signals) {
+			interrupted = 1;
+			rt_ok("long run interrupted at a slice point: EINTR %llu ms into a batch of %u rows (signal after %d ms; one row takes %llu ms)",
+			      (unsigned long long)ran_ms, (unsigned)RT_LONG_ROWS,
+			      after_ms, (unsigned long long)row_ms);
+			/* Stopped where the signal came, not at the end of
+			 * the batch. */
+			RT(ran_ms < (uint64_t)after_ms + 20 * (row_ms + 1) + 200);
+		} else if (rc == 0) {
+			rt_ok("the batch of %u rows finished in %llu ms, before the signal due after %d ms%s",
+			      (unsigned)RT_LONG_ROWS, (unsigned long long)ran_ms,
+			      after_ms, long_run_signals ? " (the signal came and the run went on)" : "");
+			if (long_run_signals) {
+				rt_open("RT-EN-4",
+					"a run of %llu ms was not interrupted by a signal delivered %d ms into it",
+					(unsigned long long)ran_ms, after_ms);
+				break;
+			}
+		} else {
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "the long batch gave %s after %llu ms (signals seen: %d)",
+			       strerror(err), (unsigned long long)ran_ms,
+			       (int)long_run_signals);
+			goto out;
+		}
 	}
-	ioctl(ed, WAY_ENGINE_UNLOAD, 0);
+	if (!interrupted && !long_run_signals)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "no run was interrupted: every batch finished before its signal");
+
+	/* The interrupted run left nothing behind: the same file answers the
+	 * same row as before, and gives its model up. */
+	if (run_rows(in, 1, NULL, 0, &r) < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "one row after the interrupted run: %s",
+		       strerror(errno));
+	else
+		RT(r.best_value == one.best_value && r.best_index == one.best_index);
+out:
+	RT_OK(ioctl(ed, WAY_ENGINE_UNLOAD, 0));
 	free(m);
 	free(in);
 	return rt_failed;
@@ -412,20 +506,16 @@ static int injected_failure(void *arg)
 	return 1;
 }
 
-/* Runs one hostile group in a child; non-zero when the child failed in any way. */
+/* Runs one hostile group in a child; non-zero when the child failed in any
+ * way (the helpers of rt_common.h say so with a line of their own). */
 static int engine_group(const char *name, int (*fn)(void *), void *arg, int nobody)
 {
 	const char *inject = getenv("RT_ENGINE_FAIL");
-	int rc;
 
 	rt_test = name;
 	if (inject && !strcmp(inject, name))
-		rc = rt_child(injected_failure, (void *)name);
-	else
-		rc = nobody ? rt_as_nobody(fn, arg) : rt_child(fn, arg);
-	if (rc != 0)
-		rt_bad(__FILE_NAME__, __LINE__, "%s: child ended with status %d", name, rc);
-	return rc != 0;
+		return rt_child(injected_failure, (void *)name) != 0;
+	return (nobody ? rt_as_nobody(fn, arg) : rt_child(fn, arg)) != 0;
 }
 
 void rt_run_engine(void)
@@ -434,10 +524,17 @@ void rt_run_engine(void)
 	int failed = 0;
 	int sealed;
 
-	ed = rt_open_dev(RT_ENGINE_DEV);
-	if (ed < 0)
-		return;
+	static const char *const hostile[] = {
+		"engine/hostile-files", "engine/run-edges", "engine/churn",
+		"engine/interrupt", "engine/dropped-use", "engine/nobody",
+	};
+
 	rt_test = "engine";
+	ed = rt_open_dev(RT_ENGINE_DEV);
+	if (ed < 0) {
+		rt_notrun("no %s: the engine attack group did not run", RT_ENGINE_DEV);
+		return;
+	}
 	sealed = raw_load_sealed();
 	if (sealed < 0)
 		return;
@@ -463,9 +560,14 @@ void rt_run_engine(void)
 
 				RT_ERRNO(ioctl(ed, WAY_ENGINE_LOAD, &l), EPERM);
 			}
-			rt_test = "engine";
-			rt_ok("engine attack group done (sealed kernel)");
 		}
+		/* What the seal keeps this run from doing, by name. */
+		for (size_t i = 0; i < sizeof(hostile) / sizeof(hostile[0]); i++) {
+			rt_test = hostile[i];
+			rt_notrun("needs a raw model load, which this kernel seals: run-rt.sh engine runs it");
+		}
+		rt_test = "engine";
+		rt_ok("engine attack group done (sealed kernel)");
 		return;
 	}
 	/* A failure in a child happens in its own memory: only its exit status

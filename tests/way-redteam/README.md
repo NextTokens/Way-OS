@@ -22,18 +22,39 @@ friends; **no KASAN**, which on this GCC toolchain would silently drop
 CONFIG_RUST and with it the whole governance core — see the fragment and
 `docs/review/redteam.md`). Every warning it prints goes into the report.
 
-The consent scenarios each run as their own uid: the kernel's issue rate
-limit is three tickets per user per sliding minute, and the battery
-issues more than a dozen. `way_engine_test.ko` is packed with the modules
+The first battery's consent scenarios ask as three ordinary users and root,
+not as a user each: the kernel remembers eight users for the issue rate and
+gives each three tickets in a sliding minute, and the battery is over in well
+under one. Nine scenarios issue one ticket each (three, three and two per
+user, one for root); the limits scenario has a user of its own. The comment at
+`at_consent_core` in `guest/redteam.c` has the plan, and
+`hosttests/way-consent/tests/battery.rs` replays it against the kernel's table
+with the clock standing still, so no timing can make a fixture meet `EAGAIN`.
+(Before, every scenario was a user: ten users for eight accounts. That it
+failed only now and then was the other fault: three fixtures read from the
+wrong pipe, so six scenarios never ran, printed `ok ... fixture`, and their
+requesters were killed at varying points before or after asking.)
+`way_engine_test.ko` is packed with the modules
 when the build has it, so the engine parser attacks reach the real
 inference paths instead of the store's unsigned-model refusal.
 `run-rt.sh engine` exists for the hostile-model sweep, so it fails rather than
 pass without it: the guest stops when `way_engine.ko` does not take its
 test-only `allow_unverified=1`, and the outside judge requires the line
-`WAY-RT ok [engine] engine attack group done` and no `[engine/sealed]` line. The battery
-prints that line only when every hostile group's child exited cleanly; a child
-that fails reports its group and withholds the line. `sh tests/way-redteam/engine-fail.sh`
-makes one group fail on purpose (`WL_RT_ENGINE_FAIL`) and requires the sweep to fail.
+`WAY-RT ok [engine] engine attack group done`, no `[engine/sealed]` line, and the line of
+a long run that was really interrupted (`[engine/interrupt] long run interrupted at a slice
+point`). The battery prints the completion line only when every hostile group's child exited
+cleanly; a child that fails reports its group and withholds the line.
+`sh tests/way-redteam/engine-fail.sh` makes one group fail on purpose (`WL_RT_ENGINE_FAIL`)
+and requires the sweep to fail.
+
+The interrupt case loads the largest single layer the model format allows (65536 inputs to
+200 outputs, 13 MiB), runs one row to learn what a row costs, then sends itself a signal
+100 ms into a batch of 256 rows and requires `EINTR` at about that moment, a delivered
+signal, and the same answer from the same file afterwards. It first unloads whatever an
+earlier group left on the shared open file (that leftover answered its load `EBUSY`, which
+the old case counted as "no finding" without running), and its handler is a real one: the
+old case ignored the signal, and an ignored signal is never pending. On a kernel that seals
+raw loads the six hostile groups print `WAY-RT-NOTRUN`, each by name.
 
 ## Judging
 
@@ -42,8 +63,29 @@ makes one group fail on purpose (`WL_RT_ENGINE_FAIL`) and requires the sweep to 
   weaknesses, kept open for the report. **The run still passes**; the
   findings are its product.
 * `WAY-RT-FAILED` / `WAY-REDTEAM FAILED` - infrastructure or interface
-  regression; fails the run.
+  regression; fails the run. Also from a child process: `tools/run-vm.sh` looks for the
+  line, and the helpers of `guest/rt_common.h` turn any child status but a clean exit into
+  a failure of the group (they used to drop it, and a child that returned early without a
+  line was a group that "finished").
+* `WAY-RT-NOTRUN` / `WAY-REDTEAM NOTRUN` - the case did not get as far as its question
+  (a device this kernel does not build, a mode that seals what the case attacks, an
+  inconclusive probe). Not a verdict and not `ok`: counted on each battery's last line and
+  listed by `judge.sh` at the end of every run. Does not fail a run, except an engine case
+  in engine mode.
 * Any kernel splat in the log fails the run.
+* A run that passed `run-vm.sh` is then judged by `judge.sh`, which requires what a run
+  that did its work prints: each battery's last line with `failed=0`, a verdict (`HELD` or
+  `FINDING`) of every consent scenario of the first battery, the completion line of every
+  group of the rt battery, and in engine mode the sweep and the interrupted run.
+
+## Host-side tests
+
+`sh tests/way-redteam/host-test.sh` needs no guest and no kernel build: both batteries
+compile without a warning; the long model is accepted by the engine's own validator and a
+batch of it is long enough to interrupt (the kernel module's Rust files, compiled on the
+host); `judge-test.sh` puts prepared serial logs through `tools/run-vm.sh` with a stand-in
+for qemu; `judge.sh` is run on fifteen logs; and `run.sh` and `run-rt.sh` run end to end on
+prepared logs. `sh hosttests/way-consent/run.sh` includes the ticket schedule (`battery.rs`).
 
 The fuzzer's seed is fixed (`0x5245445445414d30`, xorshift64*), so a run of
 the same build makes the same calls in the same order.

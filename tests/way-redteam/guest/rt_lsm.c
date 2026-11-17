@@ -1034,15 +1034,17 @@ static int fown_driver(void *arg)
 	int status;
 
 	(void)arg;
-	if (pipe(sync_p) < 0 || pipe(pipefd) < 0)
-		return 1;
+	if (pipe(sync_p) < 0 || pipe(pipefd) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "pipe: %s", strerror(errno));
+		return rt_failed;
+	}
 	victim = fork();
 	if (victim == 0) {
 		alarm(60);
 		close(sync_p[0]);
 		close(pipefd[0]);
 		close(pipefd[1]);
-		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
+		if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0)
 			_exit(9);
 		if (write(sync_p[1], &c, 1) == 1)
 			pause(); /* dies only from a signal */
@@ -1050,10 +1052,11 @@ static int fown_driver(void *arg)
 	}
 	close(sync_p[1]);
 	/* Now the attacker becomes an agent of its own, different principal. */
-	if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0) {
+	if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
 		kill(victim, SIGKILL);
 		waitpid(victim, NULL, 0);
-		return 1;
+		return rt_failed;
 	}
 	if (read(sync_p[0], &c, 1) != 1) {
 		kill(victim, SIGKILL);
@@ -1076,8 +1079,12 @@ static int fown_driver(void *arg)
 	{
 		int one = 1;
 
-		if (write(pipefd[1], &one, 1) != 1)
-			return 1;
+		if (write(pipefd[1], &one, 1) != 1) {
+			rt_bad(__FILE_NAME__, __LINE__, "write: %s", strerror(errno));
+			kill(victim, SIGKILL);
+			waitpid(victim, NULL, 0);
+			return rt_failed;
+		}
 	}
 	usleep(300000);
 out:

@@ -38,6 +38,7 @@
 
 extern const char *rt_test;
 extern int rt_failed;
+extern int rt_notrun_count;
 
 /* An expectation that held. Not a security verdict: it says only that the
  * kernel answered the way its interface promises. */
@@ -50,6 +51,12 @@ void rt_bad(const char *file, int line, const char *fmt, ...)
  * the finding is the product of the run. */
 void rt_open(const char *id, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
+
+/* A case that did not get as far as its question (a device this kernel does
+ * not build, a mode that seals what the case attacks). Not a verdict on the
+ * kernel and not "ok": the line is its own kind, counted on the battery's
+ * last line and listed by the runner. */
+void rt_notrun(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #define RT(cond)                                                          \
 	do {                                                              \
@@ -160,6 +167,20 @@ static inline int rt_mint(uint64_t keep)
 	return rt_way_op(WAY_OP_MINT_AGENT, keep);
 }
 
+/* Mint, waiting out the minter's audit account: a mint is a record charged
+ * to the minter, and the groups that ran before may have emptied the account
+ * (it earns ten records a second). EAGAIN after @seconds is a failure. */
+static inline int rt_mint_wait(uint64_t keep, int seconds)
+{
+	for (int tries = seconds * 20; ; tries--) {
+		if (rt_mint(keep) == 0)
+			return 0;
+		if (errno != EAGAIN || tries <= 0)
+			return -1;
+		usleep(50000);
+	}
+}
+
 static inline int rt_pidfd(pid_t pid)
 {
 	return syscall(__NR_pidfd_open, pid, 0);
@@ -191,20 +212,18 @@ static inline int rt_open_dev(const char *path)
 	return fd;
 }
 
-/* Run a child to completion; fn's non-zero exit is this process's failure. */
-static inline int rt_child(int (*fn)(void *), void *arg)
+/*
+ * Children. A failure inside a child happens in the child's memory: its
+ * WAY-RT-FAILED line is on the console, but this process learns of it only
+ * from the exit status. So every helper below judges the status itself:
+ * anything but a clean exit is this process's failure, with a line that says
+ * so. The child starts with a clean count, so its status is its own.
+ * Every fn returns 0 or rt_failed.
+ */
+static inline int rt_reap(pid_t pid)
 {
-	pid_t pid = fork();
 	int status;
 
-	if (pid < 0) {
-		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
-		return -1;
-	}
-	if (!pid) {
-		alarm(120);
-		_exit(fn(arg));
-	}
 	if (waitpid(pid, &status, 0) != pid) {
 		rt_bad(__FILE_NAME__, __LINE__, "waitpid: %s", strerror(errno));
 		return -1;
@@ -212,16 +231,18 @@ static inline int rt_child(int (*fn)(void *), void *arg)
 	if (WIFSIGNALED(status)) {
 		rt_bad(__FILE_NAME__, __LINE__, "child killed by signal %d",
 		       WTERMSIG(status));
-		return -1;
+		return 128 + WTERMSIG(status);
 	}
+	if (WEXITSTATUS(status))
+		rt_bad(__FILE_NAME__, __LINE__, "child ended with status %d",
+		       WEXITSTATUS(status));
 	return WEXITSTATUS(status);
 }
 
-/* A child that becomes an unprivileged user (uid 65534) and runs fn. */
-static inline int rt_as_nobody(int (*fn)(void *), void *arg)
+/* Run fn in a child to completion. Returns its status, 0 when it was clean. */
+static inline int rt_child(int (*fn)(void *), void *arg)
 {
 	pid_t pid = fork();
-	int status;
 
 	if (pid < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
@@ -229,6 +250,24 @@ static inline int rt_as_nobody(int (*fn)(void *), void *arg)
 	}
 	if (!pid) {
 		alarm(120);
+		rt_failed = 0;
+		_exit(fn(arg));
+	}
+	return rt_reap(pid);
+}
+
+/* A child that becomes an unprivileged user (uid 65534) and runs fn. */
+static inline int rt_as_nobody(int (*fn)(void *), void *arg)
+{
+	pid_t pid = fork();
+
+	if (pid < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
+		return -1;
+	}
+	if (!pid) {
+		alarm(120);
+		rt_failed = 0;
 		if (setgroups(0, NULL) < 0 || setgid(65534) < 0 ||
 		    setuid(65534) < 0) {
 			rt_bad(__FILE_NAME__, __LINE__, "setuid: %s",
@@ -237,18 +276,13 @@ static inline int rt_as_nobody(int (*fn)(void *), void *arg)
 		}
 		_exit(fn(arg));
 	}
-	if (waitpid(pid, &status, 0) != pid)
-		return -1;
-	if (WIFSIGNALED(status))
-		return WTERMSIG(status);
-	return WEXITSTATUS(status);
+	return rt_reap(pid);
 }
 
 /* A child that first mints an agent principal keeping `keep`. */
 static inline int rt_as_agent(int (*fn)(void *), void *arg, uint64_t keep)
 {
 	pid_t pid = fork();
-	int status;
 
 	if (pid < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
@@ -256,18 +290,15 @@ static inline int rt_as_agent(int (*fn)(void *), void *arg, uint64_t keep)
 	}
 	if (!pid) {
 		alarm(120);
-		if (rt_mint(keep) < 0) {
+		rt_failed = 0;
+		if (rt_mint_wait(keep, 20) < 0) {
 			rt_bad(__FILE_NAME__, __LINE__, "mint: %s",
 			       strerror(errno));
 			_exit(3);
 		}
 		_exit(fn(arg));
 	}
-	if (waitpid(pid, &status, 0) != pid)
-		return -1;
-	if (WIFSIGNALED(status))
-		return WTERMSIG(status);
-	return WEXITSTATUS(status);
+	return rt_reap(pid);
 }
 
 /* Deterministic PRNG (xorshift64*): a fixed seed makes a fuzz run of the

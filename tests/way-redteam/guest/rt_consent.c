@@ -285,13 +285,16 @@ int rt_exec_poll_main(const char *pid_s, const char *ticket_s)
 	(void)pid_s;
 	rt_test = "consent/exec-identity";
 	cd = rt_open_dev(RT_CONSENT_DEV);
-	if (cd < 0)
+	if (cd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "no %s after exec", RT_CONSENT_DEV);
 		return 1;
+	}
 	if (c_poll(t, &p) < 0) {
+		/* A finding is the product of the run, not a failed child. */
 		rt_open("RT-CO-2",
 			"a ticket could not be polled by the same process after exec: %s",
 			strerror(errno));
-		return 1;
+		return rt_failed;
 	}
 	c_withdraw(t);
 	rt_ok("poll after exec kept the requester identity");
@@ -922,8 +925,10 @@ static int stranger_dropped(void *arg)
 	uint32_t *ticket = arg;
 	struct way_consent_poll p;
 
-	if (rt_drop(0) < 0)
-		return 1;
+	if (rt_drop(0) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "drop: %s", strerror(errno));
+		return rt_failed;
+	}
 	RT_ERRNO(c_poll(*ticket, &p), ENOENT);
 	RT_ERRNO(c_withdraw(*ticket), ENOENT);
 	RT_ERRNO(c_show(*ticket), EPERM);
@@ -1118,8 +1123,11 @@ static int sc_exec_identity(void *arg)
 	 * identity, not cancellation. */
 	close(cd);
 	cd = open(RT_CONSENT_DEV, O_RDWR);
-	if (cd < 0)
-		return 1;
+	if (cd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s", RT_CONSENT_DEV,
+		       strerror(errno));
+		return rt_failed;
+	}
 	t = fresh_ticket("execpass", 30000, NULL);
 	if (t)
 		exec_keeps_identity((void *)(uintptr_t)t);

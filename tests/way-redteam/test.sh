@@ -81,12 +81,18 @@ fi
 if [ -x ./rt ] && [ -x ./redteam ]; then
     sleep 61
 fi
-# The first battery exits non-zero when it has findings; the findings are
-# the product of the run, so only its FAILED lines fail it here.
+# The first battery's findings are the product of the run and do not fail it.
+# Its FAILED lines do, and so does a battery that did not reach its last line
+# (it prints that line itself; a crash on the way would leave no FAILED line).
 if [ -x ./redteam ]; then
     ./redteam > /tmp/redteam.out 2>&1
+    first=$?
     cat /tmp/redteam.out
     grep -q "WAY-REDTEAM FAILED" /tmp/redteam.out && status=1
+    if [ "$first" != 0 ] || ! grep -q "^WAY-REDTEAM summary " /tmp/redteam.out; then
+        echo "WAY-REDTEAM FAILED battery ended with status $first before its last line"
+        status=1
+    fi
 fi
 
 echo "WAY-RT-KERNEL-BEGIN"

@@ -60,8 +60,10 @@ static int lifecycle(void *arg)
 	if (fd < 0 && (errno == EAGAIN || errno == EIO)) {
 		rt_ok("create refused on audit backpressure (%s): fails closed",
 		      strerror(errno));
-		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
-			return 1;
+		if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
+			return rt_failed;
+		}
 		fd = s_create(4096);
 	}
 	RT(fd >= 0);
@@ -181,8 +183,10 @@ static int dropped_rights(void *arg)
 	uint64_t id = 1;
 
 	(void)arg;
-	if (rt_drop(0) < 0)
-		return 1;
+	if (rt_drop(0) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "drop: %s", strerror(errno));
+		return rt_failed;
+	}
 	RT_ERRNO(s_create(4096), EPERM);
 	RT_ERRNO(ioctl(sd, WAY_STORE_GET, &id), EPERM);
 	RT_ERRNO(ioctl(sd, WAY_STORE_SEAL, 0), EPERM);
@@ -220,10 +224,12 @@ static int seal_then_junk(void *arg)
 
 void rt_run_store(void)
 {
-	sd = rt_open_dev(RT_STORE_DEV);
-	if (sd < 0)
-		return;
 	rt_test = "store";
+	sd = rt_open_dev(RT_STORE_DEV);
+	if (sd < 0) {
+		rt_notrun("no %s: the store attack group did not run", RT_STORE_DEV);
+		return;
+	}
 	rt_test = "store/lifecycle";
 	rt_child(lifecycle, NULL);
 	rt_test = "store/getters";

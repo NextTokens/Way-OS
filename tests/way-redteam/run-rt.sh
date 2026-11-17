@@ -54,8 +54,8 @@ for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
 done
 
 # Engine mode exists for the hostile-model sweep: test.sh refuses to run it
-# without the test-only switch, and the judge below requires the battery's
-# line for the unsealed engine group.
+# without the test-only switch, and judge.sh requires the battery's line for
+# the unsealed engine group and a long run that was really interrupted.
 rm -f "$PAYLOAD/rt-mode" "$PAYLOAD/rt-engine-fail"
 [ "$MODE" != engine ] || echo engine > "$PAYLOAD/rt-mode"
 # WL_RT_ENGINE_FAIL=<group> makes that engine group's child fail (tests/way-redteam/engine-fail.sh).
@@ -72,13 +72,7 @@ TMPDIR="$SCRATCH" WL_VM_SECONDS=1500 \
 	sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
 cat "$LOG"
 [ "$status" -eq 0 ] || exit "$status"
-if [ "$MODE" = engine ]; then
-	tr -d '\r' < "$LOG" > "$LOG.lines"
-	grep -q '^WAY-RT-MODULE way_engine allow_unverified=1 applied$' "$LOG.lines" &&
-	grep -q '^WAY-RT ok \[engine\] engine attack group done$' "$LOG.lines" &&
-	! grep -q '\[engine/sealed\]' "$LOG.lines" || {
-		echo "run-rt: FAIL engine mode: the hostile-model groups did not run on an unsealed engine" >&2
-		exit 1
-	}
-	echo "run-rt: engine mode ran the hostile-model groups on an unsealed engine"
-fi
+# run-vm.sh passed the log; judge.sh requires what a run that did its work prints.
+JUDGE=rt
+[ "$MODE" != engine ] || JUDGE=engine
+sh "$WL/tests/way-redteam/judge.sh" "$JUDGE" "$LOG"

@@ -68,9 +68,13 @@ static int hostile_requests(void *arg)
 
 	(void)arg;
 	/* A fresh principal: every decision is audited, and the shared
-	 * unminted account is drained by the groups that ran before. */
-	if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
-		return 1;
+	 * unminted account is drained by the groups that ran before. The
+	 * mint is charged to that account too, so it is waited for: this
+	 * child returned here, without a line, in the combined runs before. */
+	if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
+		return rt_failed;
+	}
 	/* Schema and version. */
 	base_request(&req, 2, 3, 0);
 	req.schema = 0;
@@ -211,8 +215,10 @@ static int queue_flood(void *arg)
 	pthread_t th[9];
 
 	(void)arg;
-	if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0)
-		return 1;
+	if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
+		return rt_failed;
+	}
 	/* 4 per caller, 32 global: 9 threads of one caller see EBUSY, and
 	 * after the flood the queue must work again (no leaked tickets). */
 	for (int i = 0; i < 9; i++)
@@ -258,8 +264,10 @@ static int bind_checks(void *arg)
 	b.engine_fd = -1;
 	b.authority = 2;
 	/* No MODEL_ADMIN here (this child dropped everything). */
-	if (rt_drop(WAY_RIGHT_DECIDE) < 0)
-		return 1;
+	if (rt_drop(WAY_RIGHT_DECIDE) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "drop: %s", strerror(errno));
+		return rt_failed;
+	}
 	RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_BIND, &b), EPERM);
 	{
 		int fd = open("/dev/null", O_RDONLY);
@@ -315,10 +323,12 @@ void rt_run_decide(void)
 {
 	static struct decide_shared shared;
 
-	dd = rt_open_dev(RT_DECIDE_DEV);
-	if (dd < 0)
-		return;
 	rt_test = "decide";
+	dd = rt_open_dev(RT_DECIDE_DEV);
+	if (dd < 0) {
+		rt_notrun("no %s: the decide attack group did not run", RT_DECIDE_DEV);
+		return;
+	}
 	rt_test = "decide/hostile";
 	rt_child(hostile_requests, NULL);
 	rt_test = "decide/queue";

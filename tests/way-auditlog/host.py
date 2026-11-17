@@ -280,10 +280,17 @@ def event_log(events, locality=None):
     return log, b''.join(pcrs[i] for i in (0, 2, 4, 7, 8, 9, 11, 12))
 
 def measured(name, log, pcrs, expected, phrase):
+    """log and pcrs are the bytes of the two files, or a path to name as it is."""
     global checks
     log_path, pcr_path = work / (name + '.eventlog'), work / (name + '.pcrs')
-    log_path.write_bytes(log)
-    pcr_path.write_bytes(pcrs)
+    if isinstance(log, bytes):
+        log_path.write_bytes(log)
+    else:
+        log_path = log
+    if isinstance(pcrs, bytes):
+        pcr_path.write_bytes(pcrs)
+    else:
+        pcr_path = pcrs
     p = subprocess.run([str(binary), 'check-measured', str(log_path), str(pcr_path)],
                        capture_output=True, text=True, timeout=10)
     assert p.returncode == expected and phrase in p.stdout+p.stderr, (name, p.returncode, p.stdout, p.stderr)
@@ -336,6 +343,18 @@ measured('short-pcr-file', good_log, good_pcrs[:255], 1, 'boot PCR file must hol
 measured('long-pcr-file', good_log, good_pcrs + b'\0', 1, 'boot PCR file exceeds 256 bytes')
 measured('oversized-event-log', good_log + bytes(1 << 20), good_pcrs, 1,
          'firmware event log exceeds 1048576 bytes')
+# Neither file may be a FIFO (an open without O_NONBLOCK waits for a writer for ever), a
+# device or a symbolic link: the timeout of 10 s above is the test of the first.
+measured('fifo-event-log', fifo, good_pcrs, 1, 'firmware event log must be a regular file')
+measured('fifo-pcr-file', good_log, fifo, 1, 'boot PCR file must be a regular file')
+measured('device-event-log', pathlib.Path('/dev/zero'), good_pcrs, 1,
+         'firmware event log must be a regular file')
+measured('device-pcr-file', good_log, pathlib.Path('/dev/zero'), 1,
+         'boot PCR file must be a regular file')
+log_link = work / 'event-log.link'
+log_link.unlink(missing_ok=True)
+log_link.symlink_to(work / 'measured-boot.eventlog')
+measured('symlink-event-log', log_link, good_pcrs, 1, 'FAILED')
 q.add_boot(b'R'*16)
 signed_quote(q, keys[1], publics[1])
 for i in range(2):

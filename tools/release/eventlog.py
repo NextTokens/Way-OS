@@ -18,9 +18,20 @@ def replay(text, actual, signed_uki):
     if 'WAY-RELEASE-EVENTLOG-BEGIN\n' not in text or 'WAY-RELEASE-EVENTLOG-END' not in text:
         raise ValueError('boot was not measured: no firmware event log from the guest')
     encoded = text.split('WAY-RELEASE-EVENTLOG-BEGIN\n', 1)[1].split('WAY-RELEASE-EVENTLOG-END', 1)[0]
-    data = base64.b64decode(encoded, validate=False)
+    try:
+        data = base64.b64decode(encoded, validate=False)
+    except ValueError:
+        raise ValueError('boot was not measured: the firmware event log on the console is damaged') from None
     if len(data) < 32:
         raise ValueError('boot was not measured: empty firmware event log')
+    try:
+        return replay_log(data, actual, signed_uki)
+    except (struct.error, KeyError, IndexError):
+        # A record that ends beyond the log, or names a digest the header does not.
+        raise ValueError('boot was not measured: the firmware event log is cut short or malformed') from None
+
+
+def replay_log(data, actual, signed_uki):
     size = struct.unpack_from('<I', data, 28)[0]
     spec = data[32:32+size]
     if not spec.startswith(b'Spec ID Event03'):

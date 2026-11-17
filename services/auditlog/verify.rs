@@ -42,11 +42,20 @@ fn read_boot_enrolment(path: &str) -> Result<Vec<[u8; 32]>> {
 const BOOT_PCR_MASK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 7) |
     (1 << 8) | (1 << 9) | (1 << 11) | (1 << 12);
 const EVENT_LOG: &str = "/sys/kernel/security/tpm0/binary_bios_measurements";
-fn read_bounded(path: &str, limit: usize, what: &str) -> Result<Vec<u8>> {
+fn read_bounded(file: File, limit: usize, what: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit { return Err(format!("{what} exceeds {limit} bytes").into()); }
     Ok(bytes)
+}
+/// A file named on the command line, opened as the enrolment file is: O_NONBLOCK so that a
+/// FIFO cannot hang the open, no symbolic link, and nothing but a regular file is read.
+fn open_input(path: &str, what: &str) -> Result<File> {
+    let name = CString::new(path)?;
+    let fd = check(unsafe { al_open_enrolment(name.as_ptr(), 0) })?;
+    let file = unsafe { File::from_raw_fd(fd) };
+    if !file.metadata()?.is_file() { return Err(format!("{what} must be a regular file").into()); }
+    Ok(file)
 }
 /// The eight boot-chain registers, read twice so a value in motion is not recorded.
 fn stable_boot_pcrs() -> Result<[u8; 256]> {
@@ -67,17 +76,16 @@ fn stable_boot_pcrs() -> Result<[u8; 256]> {
 /// was loaded after the firmware stopped. Decided before any file is created.
 fn measured_boot_pcrs() -> Result<[u8; 256]> {
     let pcrs = stable_boot_pcrs()?;
-    let log = match read_bounded(EVENT_LOG, measured::MAX_EVENT_LOG, "firmware event log") {
-        Ok(log) => log,
-        Err(e) if e.downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+    let log = match File::open(EVENT_LOG) {
+        Ok(file) => read_bounded(file, measured::MAX_EVENT_LOG, "firmware event log")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // securityfs always holds this file once it is mounted.
             if !Path::new("/sys/kernel/security/lsm").exists() {
                 return Err("boot enrolment needs securityfs mounted at /sys/kernel/security to read the firmware event log".into());
             }
             return Err("boot enrolment requires a measured boot: the kernel was handed no firmware event log".into());
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     measured::evidence(&log, &pcrs)
         .map_err(|reason| format!("boot enrolment requires a measured boot: {reason}"))?;
@@ -86,8 +94,10 @@ fn measured_boot_pcrs() -> Result<[u8; 256]> {
 /// The same decision for a saved event log and a 256-byte file of the eight registers, as an
 /// offline enrolment workstation holds them. Prints the digest an enrolment line carries.
 pub fn check_measured(log_path: &str, pcrs_path: &str) -> Result<()> {
-    let log = read_bounded(log_path, measured::MAX_EVENT_LOG, "firmware event log")?;
-    let pcrs: [u8; 256] = read_bounded(pcrs_path, 256, "boot PCR file")?.try_into()
+    let log = read_bounded(open_input(log_path, "firmware event log")?,
+                           measured::MAX_EVENT_LOG, "firmware event log")?;
+    let pcrs: [u8; 256] = read_bounded(open_input(pcrs_path, "boot PCR file")?, 256, "boot PCR file")?
+        .try_into()
         .map_err(|_| "boot PCR file must hold the eight SHA-256 registers, 256 bytes")?;
     measured::evidence(&log, &pcrs)
         .map_err(|reason| format!("boot enrolment requires a measured boot: {reason}"))?;

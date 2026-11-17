@@ -511,17 +511,20 @@ evidence that is missing, and creates no file:
 | Evidence | Why it is asked for | Refusal |
 |---|---|---|
 | None of PCRs 0, 2, 4, 7 and 9 is at its reset value (32 zero bytes). | Every UEFI boot extends them: the firmware puts at least a separator in each of 0 to 7, and the stub measures the command line and the initrd into 9. This check needs no log. PCRs 8, 11 and 12 may be at reset on a valid path (no GRUB commands, no UKI, a command line embedded in the UKI). | `boot-chain PCR N is at its reset value` |
-| The kernel exposes a firmware event log (`/sys/kernel/security/tpm0/binary_bios_measurements`), in the TCG2 format with SHA-256 digests, readable to its end, at most 1 MiB. | The stub copies the log from the firmware just before the kernel starts. A firmware that has stopped measuring hands over none, and the file does not exist. | `the kernel was handed no firmware event log`, `firmware event log is empty`, `... is not in the TCG2 format`, `... has no SHA-256 digests`, `... is cut short at byte N`, `... is malformed at byte N` |
+| The kernel exposes a firmware event log (`/sys/kernel/security/tpm0/binary_bios_measurements`), in the TCG2 format with SHA-256 digests, readable to its end, at most 1 MiB. | The stub copies the log from the firmware just before the kernel starts. A firmware that has stopped measuring hands over none, and the file does not exist. | `the kernel was handed no firmware event log`, `firmware event log is empty`, `... is not in the TCG2 format`, `... has a bad algorithm list`, `... has no SHA-256 digests`, `... is cut short at byte N`, `... is malformed at byte N`; a log over the limit is refused as `firmware event log exceeds 1048576 bytes`, without the common beginning |
 | The log holds both of the stub's own measurements: `EV_EVENT_TAG` events in PCR 9 with the tags of `LOADED_IMAGE::LoadOptions` (`0x8f3b22ed`) and `Linux initrd` (`0x8f3b22ec`). | They are the last measurements before the kernel runs, and the two that were seen to fail. A loader's own events in PCR 9 (GRUB measures the files it reads there) do not stand in for them, so a non-zero PCR 9 is not enough. A Way image always boots with a command line and an initrd. | `firmware event log lacks the kernel stub's measurement of the command line (PCR 9)`, `... of the initrd (PCR 9)` |
-| Replaying the log's SHA-256 digests reproduces PCRs 0, 2, 4, 7, 8 and 9 as read from the TPM (a `StartupLocality` event sets where PCR 0 starts). | The registers then hold exactly the events the log describes: nothing was extended by hand afterwards, and the log is the one of this boot. PCRs 11 and 12 are not compared: user space may extend them later (boot phase measurements), which the firmware log cannot hold. | `firmware event log does not reproduce PCR N` |
+| Replaying the log's SHA-256 digests reproduces PCRs 0, 2, 4, 7, 8 and 9 as read from the TPM (a `StartupLocality` event sets where PCR 0 starts). | The registers then hold exactly the events the log describes: nothing was extended by hand afterwards, and the log is the one of this boot. PCRs 11 and 12 are not compared: user space may extend them later (boot phase measurements), which the firmware log cannot hold. | `firmware event log does not reproduce PCR N`; `firmware event log has an event without a register or a SHA-256 digest` when an extending event cannot be replayed at all |
 
 The command needs securityfs mounted at `/sys/kernel/security` and says so when it
 is not (`boot enrolment needs securityfs mounted ...`); systemd mounts it in the
 image. `way-auditlog check-measured EVENTLOG PCRS` applies the same decision to a
 saved copy of the log and a 256-byte file of the eight registers, without root, a
 TPM or Secure Boot: it prints `measured boot_pcr_sha256=<digest>` (exit 0) or the
-refusal (exit 1). It is the form for the offline enrolment workstation below, and
-the form the host tests use.
+refusal (exit 1). Both arguments are opened as the enrolment file is: only a regular
+file is read, so a FIFO, a device or a symbolic link is refused (`firmware event
+log must be a regular file`, `boot PCR file must be a regular file`) instead of
+hanging the command; the register file must hold exactly 256 bytes. It is the form
+for the offline enrolment workstation below, and the form the host tests use.
 
 What this proves: when this boot's kernel started, the firmware was still measuring
 and logging; the command line and the initrd of this boot were measured; and the
@@ -536,10 +539,12 @@ What it does not prove:
 - That what was measured is what was approved. The command records a measurement;
   it does not compare it with a release manifest.
 - Anything against the kernel or root of the enrolling boot. The log is read from
-  the running kernel and the registers from its TPM driver; root there can extend
-  registers, and a boot whose firmware has already failed is caught only because a
-  missing log and missing stub events cannot be added afterwards from user space.
-  Enrol in a boot that is trusted for other reasons.
+  the running kernel and the registers from its TPM driver. An unprivileged process
+  cannot add a missing log or missing stub events afterwards, and that is why an
+  honest boot whose firmware failed is caught. Root can: it can mount a file of its
+  own over the securityfs path and pair it with registers it extended by hand, and
+  the command, which runs as that root, would accept the pair. Enrol in a boot
+  that is trusted for other reasons.
 - Anything about PCRs 11 and 12 beyond their value at the time of the command.
 
 The verifier applies the one part of this that a quote alone can show. A quoted

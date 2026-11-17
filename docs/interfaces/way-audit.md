@@ -410,7 +410,8 @@ Call the adversary **root** when it can do what the kernel lets a privileged pro
 - **Root can make history leave the ring** by causing more than 4096 records. Under the limit
   one uid needs about a minute and a half for it (at most 43 records a second; agents
   of one uid share one pool, and the pool pays for naming their gaps, so minting more agents
-  does not help), many uids less, and it is itself recorded up to the point where it
+  cannot take it past that: a second agent adds the pool's own GAP, one record a second, which
+  the 43 already count, and further agents add nothing), many uids less, and it is itself recorded up to the point where it
   leaves the ring. Without a collector that keeps the records, what has left the ring is gone:
   the hashes still cover it, but nobody can read it.
 - **Kernel can stop recording.** Code that patches out the calls records nothing from then on.

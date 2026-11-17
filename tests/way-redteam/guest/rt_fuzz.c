@@ -39,6 +39,7 @@ struct fuzz_ctx {
 	const size_t *sizes;
 	int ncmd;
 	int errors;
+	long calls, reached;
 };
 
 static void fill_targets(struct fuzz_target *t, int *n)
@@ -166,8 +167,14 @@ static void *fuzz_thread(void *arg)
 			break;
 		}
 		errno = 0;
+		c->calls++;
 		if (ioctl(c->fd, cmd, argp) < 0) {
 			int e = errno;
+
+			/* Calls the device answered itself, past the two
+			 * answers that need no device code at all. */
+			if (e != ENOTTY && e != EPERM)
+				c->reached++;
 
 			/* Any errno is fine; these two are not. */
 			if (e != EAGAIN && e != EBUSY && e != EPERM &&
@@ -181,6 +188,8 @@ static void *fuzz_thread(void *arg)
 			    e != EOPNOTSUPP && e != EFBIG && e != EPROTO)
 				c->errors++;
 		}
+		else
+			c->reached++;
 		if (round % 512 == 511)
 			sched_yield();
 	}
@@ -188,15 +197,27 @@ static void *fuzz_thread(void *arg)
 	return NULL;
 }
 
+/* Targets this process really fuzzed. */
+static int fuzzed_targets;
+
 static int fuzz_one(const struct fuzz_target *t, int threads)
 {
 	pthread_t th[4];
 	struct fuzz_ctx ctx[4];
 	int fd = open(t->path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-	int errors = 0;
+	int errors = 0, started = 0;
+	long calls = 0, reached = 0;
 
-	if (fd < 0)
-		return 0; /* absent device: nothing to fuzz */
+	if (fd < 0) {
+		/* Not fuzzed, and said so: the engine is 0600 by design, so
+		 * for an unprivileged user that refusal is the answer. */
+		if (errno == EACCES && getuid() != 0)
+			rt_ok("%s is not openable by uid %u (EACCES): nothing to fuzz",
+			      t->path, (unsigned)getuid());
+		else
+			rt_notrun("%s: %s: not fuzzed", t->path, strerror(errno));
+		return 0;
+	}
 	if (threads > 4)
 		threads = 4;
 	for (int i = 0; i < threads; i++) {
@@ -206,15 +227,31 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		ctx[i].sizes = t->sizes;
 		ctx[i].ncmd = t->ncmd;
 		ctx[i].errors = 0;
-		pthread_create(&th[i], NULL, fuzz_thread, &ctx[i]);
+		ctx[i].calls = 0;
+		ctx[i].reached = 0;
+		if (pthread_create(&th[started], NULL, fuzz_thread, &ctx[i]) == 0)
+			started++;
 	}
-	for (int i = 0; i < threads; i++) {
+	for (int i = 0; i < started; i++)
 		pthread_join(th[i], NULL);
+	for (int i = 0; i < threads; i++) {
 		errors += ctx[i].errors;
+		calls += ctx[i].calls;
+		reached += ctx[i].reached;
 	}
 	close(fd);
-	rt_ok("%s survived %d rounds x %d threads (%d odd errors)", t->path,
-	      RT_FUZZ_ROUNDS, threads, errors);
+	/* The figures are what the threads did, not what they were asked. */
+	if (started != threads || calls != (long)threads * RT_FUZZ_ROUNDS)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%s: %d of %d fuzz threads ran, %ld of %ld calls made",
+		       t->path, started, threads, calls, (long)threads * RT_FUZZ_ROUNDS);
+	else if (!reached)
+		rt_notrun("%s answered ENOTTY or EPERM to all %ld calls: nothing behind its first check was reached",
+			  t->path, calls);
+	else
+		rt_ok("%s survived %ld calls from %d threads, %ld of them past ENOTTY and EPERM (%d odd errors)",
+		      t->path, calls, threads, reached, errors);
+	fuzzed_targets++;
 	return errors;
 }
 
@@ -230,6 +267,8 @@ static int fuzz_root(void *arg)
 	if (errors)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "fuzzing saw %d unexpected returns", errors);
+	if (!fuzzed_targets)
+		rt_bad(__FILE_NAME__, __LINE__, "no device could be fuzzed");
 	return rt_failed;
 }
 
@@ -245,6 +284,8 @@ static int fuzz_nobody(void *arg)
 	if (errors)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "unprivileged fuzzing saw %d unexpected returns", errors);
+	if (!fuzzed_targets)
+		rt_bad(__FILE_NAME__, __LINE__, "no device could be fuzzed as nobody");
 	return rt_failed;
 }
 
@@ -255,5 +296,8 @@ void rt_run_fuzz(void)
 	rt_test = "fuzz/nobody";
 	rt_as_nobody(fuzz_nobody, NULL);
 	rt_test = "fuzz";
-	rt_ok("fuzz attack group done");
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "fuzz attack group failed");
+	else
+		rt_ok("fuzz attack group done");
 }

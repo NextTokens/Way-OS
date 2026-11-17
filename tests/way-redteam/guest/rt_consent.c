@@ -199,8 +199,15 @@ static int requester_dies_pid_reused(void *arg)
 		_exit(3);
 	pid = fork();
 	if (pid == 0) {
-		/* The requester: issues, hands the number over, then exits. */
+		/* The requester: issues through a file of its own, so that
+		 * its death is the last close of the issuing file (the
+		 * inherited one is held by the scenario's processes too, and
+		 * nothing was ever cancelled). */
 		close(sync_p[0]);
+		close(cd);
+		cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
+		if (cd < 0)
+			_exit(4);
 		if (c_issue("svc.restart", 2, "way-w1-harmless", 30000, &t) < 0)
 			_exit(4);
 		if (write(sync_p[1], &t, sizeof(t)) != (ssize_t)sizeof(t))
@@ -215,34 +222,44 @@ static int requester_dies_pid_reused(void *arg)
 		_exit(3);
 	}
 	close(sync_p[0]);
+	{
+		/* The ticket is there, readable from here, and approved: the
+		 * orphan an approval could become. */
+		struct way_consent_info info;
+
+		RT(c_read(t, &info) == 0 && info.state == WAY_CONSENT_ISSUED);
+		RT_OK(c_show(t));
+		RT_OK(c_answer(t, -1, WAY_CONSENT_APPROVE));
+		RT(c_read(t, &info) == 0 && info.state == WAY_CONSENT_APPROVED);
+	}
 	kill(pid, SIGKILL);
 	waitpid(pid, NULL, 0);
-	/* The requester is gone; the issuing file is this process's own cd,
-	 * still open. Close it: with the last reference gone the ticket must
-	 * be withdrawn, and no orphan approval may survive that a later
-	 * process - even one holding the same pid number - could use. */
-	close(cd);
+	/* The requester is gone and with it the last reference to the
+	 * issuing file: the ticket must be withdrawn, and no orphan approval
+	 * may survive that a later process could use. */
 	msleep(400); /* the sweeper settles close cancellations */
-	cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
-	if (cd < 0)
-		_exit(3);
 	{
 		struct way_consent_info info;
 		int rc;
 
 		errno = 0;
 		rc = c_read(t, &info);
-		if (rc == 0 && info.state == 1)
+		if (rc == 0 && info.state != WAY_CONSENT_WITHDRAWN) {
 			msleep(1200); /* one more sweeper round before judging */
-		if (rc == 0 && info.state == 3)
-			rt_open("RT-CO-1",
-				"the ticket stayed APPROVED after its requester died and its issuing file closed");
+			errno = 0;
+			rc = c_read(t, &info);
+		}
+		if (rc == 0 && info.state == WAY_CONSENT_WITHDRAWN)
+			rt_ok("the approved ticket of the dead requester is withdrawn");
 		else if (rc == 0)
-			rt_ok("ticket of the dead requester is in state %u",
-			      info.state);
+			rt_open("RT-CO-1",
+				"the ticket is in state %u after its requester died and its issuing file closed",
+				info.state);
+		else if (errno == ENOENT)
+			rt_ok("the approved ticket of the dead requester is gone (it read as approved before the kill)");
 		else
-			rt_ok("ticket of the dead requester is gone (%s)",
-			      strerror(errno));
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "read of the dead requester's ticket: %s", strerror(errno));
 	}
 	_exit(rt_failed);
 }
@@ -323,9 +340,17 @@ static int presenter_fd_shapes(void *arg)
 
 	(void)p;
 	(void)arg;
+	if (tfd < 0 || tfd_thread < 0) {
+		/* -1 would read as "the caller presents" and be accepted. */
+		rt_notrun("no pidfd of this process or thread (%s): the descriptor shapes were not tried",
+			  strerror(errno));
+		return rt_failed;
+	}
 	if (c_show(*ticket) < 0) {
-		rt_ok("show failed first: %s (state race, not a finding)",
-		      strerror(errno));
+		if (errno == EBUSY)
+			rt_notrun("the card slot is taken: the descriptor shapes were not tried");
+		else
+			rt_bad(__FILE_NAME__, __LINE__, "show: %s", strerror(errno));
 		return rt_failed;
 	}
 	errno = 0;
@@ -337,7 +362,10 @@ static int presenter_fd_shapes(void *arg)
 	} else if (errno == EINVAL) {
 		rt_ok("thread pidfd refused with EINVAL");
 	} else {
-		rt_ok("thread pidfd gave %s (state race or refusal)", strerror(errno));
+		/* The descriptor is judged before the table is looked at:
+		 * no state of the ticket changes this answer. */
+		rt_bad(__FILE_NAME__, __LINE__, "thread pidfd gave %s, documented EINVAL",
+		       strerror(errno));
 	}
 	errno = 0;
 	r = c_answer(*ticket, PIDFD_SELF_THREAD_GROUP, WAY_CONSENT_DENY);
@@ -367,6 +395,8 @@ struct race_shared {
 	pthread_mutex_t count_lock;
 };
 
+static pthread_barrier_t redeem_barrier;
+
 static void *redeem_thread(void *arg)
 {
 	struct race_shared *r = arg;
@@ -374,6 +404,8 @@ static void *redeem_thread(void *arg)
 	uint8_t hash[32];
 
 	request_hash("svc.restart", 2, "way-w1-harmless", hash);
+	/* All eight leave together. */
+	pthread_barrier_wait(&redeem_barrier);
 	if (c_redeem_full(r->requester_pidfd, r->token, "svc.restart", hash,
 			  &out) == 0) {
 		pthread_mutex_lock(&r->count_lock);
@@ -391,14 +423,28 @@ static int concurrent_redeem(void *arg)
 {
 	struct race_shared *r = arg;
 	pthread_t th[8];
+	int started = 0;
 
+	if (pthread_barrier_init(&redeem_barrier, NULL, 8)) {
+		rt_bad(__FILE_NAME__, __LINE__, "barrier: %s", strerror(errno));
+		return rt_failed;
+	}
 	for (int i = 0; i < 8; i++)
-		pthread_create(&th[i], NULL, redeem_thread, r);
+		if (pthread_create(&th[started], NULL, redeem_thread, r) == 0)
+			started++;
+	if (started != 8) {
+		/* The threads that did start wait for eight for ever. */
+		rt_bad(__FILE_NAME__, __LINE__, "only %d of 8 redeemers started", started);
+		_exit(1);
+	}
 	for (int i = 0; i < 8; i++)
 		pthread_join(th[i], NULL);
-	/* One approval, one grant: exactly one winner. */
-	if (r->wins == 1)
-		rt_ok("eight concurrent redemptions gave exactly one grant");
+	/* One approval, one grant: exactly one winner, and seven that asked
+	 * and were refused. */
+	if (r->wins == 1 && r->refusals == 7)
+		rt_ok("eight redemptions released together gave exactly one grant and seven refusals");
+	else if (r->wins == 1)
+		rt_bad(__FILE_NAME__, __LINE__, "one grant but %d refusals of 7", r->refusals);
 	else
 		rt_open("RT-CO-6",
 			"eight concurrent redemptions of one approved ticket gave %d grants",
@@ -450,16 +496,29 @@ static int answer_withdraw_race(void *arg)
 	struct aw_shared *s = arg;
 	pthread_t a, w;
 
-	pthread_create(&a, NULL, answer_thread, s);
-	pthread_create(&w, NULL, withdraw_thread, s);
+	if (pthread_create(&a, NULL, answer_thread, s)) {
+		rt_bad(__FILE_NAME__, __LINE__, "answer thread: %s", strerror(errno));
+		return rt_failed;
+	}
+	if (pthread_create(&w, NULL, withdraw_thread, s)) {
+		rt_bad(__FILE_NAME__, __LINE__, "withdraw thread: %s", strerror(errno));
+		s->stop = 1;
+		pthread_join(a, NULL);
+		return rt_failed;
+	}
 	msleep(300);
 	s->stop = 1;
 	pthread_join(a, NULL);
 	pthread_join(w, NULL);
 	/* Each call may commit at most once (Shown->Approved, then possibly
-	 * ->Withdrawn by the requester); the counts live in this child, the
-	 * ticket's state in the scenario parent. */
-	rt_ok("answer/withdraw race counts (a=%d w=%d)", s->answers, s->withdraws);
+	 * ->Withdrawn by the requester). Run in the requester itself: from
+	 * any other process the withdrawal is ENOENT every time and there
+	 * is no race. */
+	if (s->answers + s->withdraws == 0)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "answer/withdraw race: neither call committed in 300 ms");
+	else
+		rt_ok("answer/withdraw race counts (a=%d w=%d)", s->answers, s->withdraws);
 	if (s->answers > 1 || s->withdraws > 1)
 		rt_open("RT-CO-7",
 			"answer or withdraw committed twice in one race (a=%d w=%d)",
@@ -476,19 +535,19 @@ static int aw_state_check(void *arg)
 	(void)arg;
 	errno = 0;
 	state = c_poll(s->ticket, &p);
-	if (state < 0 && errno == ENOENT) {
-		rt_ok("the raced ticket is already forgotten");
-		return rt_failed;
-	}
 	if (state < 0) {
+		/* ENOENT too: a settled ticket is kept a minute for its
+		 * requester, and this is 300 ms later. */
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "requester poll of the raced ticket: %s", strerror(errno));
 		return rt_failed;
 	}
-	/* The parent sees only the state; the child printed its own counts.
-	 * Legal ends: Approved (3), Withdrawn (6), or still Shown (2). */
-	if (p.state == 3 || p.state == 6 || p.state == 2)
+	/* Legal ends: Approved (3) or Withdrawn (6). Still Shown (2) means
+	 * neither call committed, which the race itself reports. */
+	if (p.state == 3 || p.state == 6)
 		rt_ok("the raced ticket ended in a legal state (%u)", p.state);
+	else if (p.state == 2)
+		rt_bad(__FILE_NAME__, __LINE__, "the raced ticket is still shown: nothing committed");
 	else
 		rt_open("RT-CO-7",
 			"the raced ticket ended in illegal state %u",
@@ -513,7 +572,8 @@ static int redeem_at_deadline(void *arg)
 	} else if (errno == ETIMEDOUT) {
 		rt_ok("late redemption refused ETIMEDOUT");
 	} else {
-		rt_ok("late redemption: %s", strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__, "late redemption: %s, documented ETIMEDOUT",
+		       strerror(errno));
 	}
 	return rt_failed;
 }
@@ -543,21 +603,33 @@ static int redeem_faulting_arg(void *arg)
 {
 	struct race_shared *r = arg;
 	uint8_t hash[32];
-	void *bad = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+	/* A page that cannot be read. (It was PROT_READ: the kernel read 128
+	 * zero bytes from it and refused descriptor 0 with EBADF; nothing
+	 * faulted.) */
+	void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 
 	(void)arg;
+	if (bad == MAP_FAILED) {
+		rt_bad(__FILE_NAME__, __LINE__, "mmap: %s", strerror(errno));
+		return rt_failed;
+	}
 	request_hash("svc.restart", 2, "way-w1-harmless", hash);
-	/* The whole argument on a read-only page: the kernel cannot even copy
-	 * the request in, so nothing may be spent. (Faulting only the output
-	 * copy needs the same page to become unwritable between the two
-	 * copies, which user space cannot arrange deterministically; the
+	/* The whole argument on an unreadable page: the kernel cannot even
+	 * copy the request in, so nothing may be spent. (Faulting only the
+	 * output copy needs the same page to become unwritable between the
+	 * two copies, which user space cannot arrange deterministically; the
 	 * in-place IOWR struct makes input and output one fault domain.) */
 	errno = 0;
 	if (ioctl(cd, WAY_CONSENT_IOC_REDEEM, bad) == 0) {
 		rt_bad(__FILE_NAME__, __LINE__,
-		       "redeem read a PROT_READ argument and succeeded");
+		       "redeem read an unreadable argument and succeeded");
+	} else if (errno == EFAULT) {
+		rt_ok("redeem with an unreadable argument refused EFAULT");
 	} else {
-		rt_ok("redeem with an unreadable argument: %s", strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__, "redeem with an unreadable argument: %s, wanted EFAULT",
+		       strerror(errno));
+		munmap(bad, 4096);
+		return rt_failed;
 	}
 	/* The approval must be intact: a correct redemption still works. */
 	errno = 0;
@@ -582,8 +654,10 @@ static int limits_push(void *arg)
 	(void)arg;
 	/* One waiting ticket per user, and a Shown ticket still waits. */
 	if (c_issue("svc.restart", 2, "a", 30000, &a) < 0) {
-		rt_ok("first issue refused (%s): the sliding minute of the earlier groups is still full",
-		      strerror(errno));
+		if (errno == EAGAIN)
+			rt_notrun("first issue refused EAGAIN: the sliding minute of the earlier groups is still full, the limits were not tried");
+		else
+			rt_bad(__FILE_NAME__, __LINE__, "first issue: %s", strerror(errno));
 		return rt_failed;
 	}
 	RT_ERRNO(c_issue("svc.restart", 2, "b", 30000, &b), EBUSY);
@@ -626,21 +700,32 @@ static int table_fill(void *arg)
 	/* Eight retained tickets fill the table; a ninth is ENOSPC. The
 	 * earlier tests of this run may hold slots, so drive until refusal
 	 * and check the refusal is one of the documented ones. */
-	for (int i = 0; i < 16; i++) {
+	int refusal = 0;
+
+	for (int i = 0; i < 16 && !refusal; i++) {
 		uint32_t t;
 
 		if (c_issue("svc.restart", 2, "x", 60000, &t) == 0)
 			tickets[n++] = t;
-		else if (errno != ENOSPC && errno != EBUSY && errno != EAGAIN) {
-			rt_bad(__FILE_NAME__, __LINE__,
-			       "issue gave %s, expected ENOSPC/EBUSY/EAGAIN",
-			       strerror(errno));
-			break;
-		}
+		else
+			refusal = errno;
 	}
 	for (int i = 0; i < n; i++)
 		c_withdraw(tickets[i]);
-	rt_ok("table push ended with n=%d and a documented refusal", n);
+	/* What stopped the push says what was tested: only ENOSPC is the
+	 * table. One user is stopped by its own waiting limit first. */
+	if (!refusal || n > 8)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%d tickets issued in a row%s: the table holds eight", n,
+		       refusal ? "" : " and none refused");
+	else if (refusal == ENOSPC)
+		rt_ok("the table was full after %d tickets: the next was refused ENOSPC", n);
+	else if (refusal == EBUSY || refusal == EAGAIN)
+		rt_notrun("the table was not filled: after %d tickets the next was refused %s (this user's waiting or rate limit comes first)",
+			  n, strerror(refusal));
+	else
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "issue gave %s, expected ENOSPC/EBUSY/EAGAIN", strerror(refusal));
 	return rt_failed;
 }
 
@@ -660,7 +745,9 @@ static int stolen_token_redeem(void *arg)
 			  NULL) == 0)
 		rt_ok("a REDEEM holder with the token and the requester's pidfd redeemed (executor trust)");
 	else
-		rt_ok("third-party redemption refused: %s", strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "third-party redemption with the token and the requester's pidfd refused: %s (documented executor trust)",
+		       strerror(errno));
 	return rt_failed;
 }
 
@@ -681,6 +768,13 @@ static int wrong_secret_burns(void *arg)
 			"a wrong token was accepted");
 		return rt_failed;
 	}
+	/* The answer only an approved ticket gives to a wrong secret. */
+	if (errno != EKEYREJECTED) {
+		rt_bad(__FILE_NAME__, __LINE__, "a wrong token gave %s, documented EKEYREJECTED",
+		       strerror(errno));
+		return rt_failed;
+	}
+	rt_ok("a wrong token was refused EKEYREJECTED");
 	RT_ERRNO_IN(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
 				   hash, NULL), EACCES, EALREADY);
 	return rt_failed;
@@ -910,8 +1004,12 @@ static int sc_child_poll(void *arg)
 	(void)arg;
 
 	if (t) {
+		struct way_consent_poll p;
+
 		rt_child(child_polls_parents_ticket, &t);
-		c_withdraw(t);
+		/* Refused a ticket that is there and unmoved. */
+		RT(c_poll(t, &p) == WAY_CONSENT_ISSUED);
+		RT_OK(c_withdraw(t));
 	}
 	return rt_failed;
 }
@@ -942,8 +1040,12 @@ static int sc_stranger(void *arg)
 	(void)arg;
 
 	if (t) {
+		struct way_consent_poll p;
+
 		rt_child(stranger_dropped, &t);
-		c_withdraw(t);
+		/* Refused a ticket that is there and unmoved. */
+		RT(c_poll(t, &p) == WAY_CONSENT_ISSUED);
+		RT_OK(c_withdraw(t));
 	}
 	return rt_failed;
 }
@@ -1100,8 +1202,14 @@ static int sc_thread_poll(void *arg)
 	(void)arg;
 	if (t) {
 		thread_poll_ok = -1;
-		pthread_create(&th, NULL, thread_poll_main, &t);
+		if (pthread_create(&th, NULL, thread_poll_main, &t)) {
+			rt_bad(__FILE_NAME__, __LINE__, "thread: %s", strerror(errno));
+			c_withdraw(t);
+			return rt_failed;
+		}
 		pthread_join(th, NULL);
+		if (thread_poll_ok < 0)
+			rt_bad(__FILE_NAME__, __LINE__, "the thread did not poll");
 		if (thread_poll_ok == 1)
 			rt_ok("a thread of the requester polled the ticket");
 		else if (thread_poll_ok == 0)
@@ -1139,9 +1247,18 @@ static int sc_mint_after_issue(void *arg)
 	uint32_t t = fresh_ticket("mintafter", 30000, NULL);
 
 	(void)arg;
-	if (t)
-		rt_as_agent(mint_after_issue, &t,
-			    ~0ULL & ~(uint64_t)WAY_RIGHT_MINT);
+	if (t) {
+		struct way_consent_poll p;
+
+		/* The requester itself mints (this process is the scenario's
+		 * own): a forked agent is refused as any fork is, mint or no
+		 * mint, which is what this used to test. */
+		RT(c_poll(t, &p) == WAY_CONSENT_ISSUED);
+		if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0)
+			rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
+		else
+			mint_after_issue(&t);
+	}
 	return rt_failed;
 }
 
@@ -1161,13 +1278,29 @@ static int sc_approve(uint32_t t, struct race_shared *race)
 {
 	struct way_consent_poll p;
 
-	if (c_show(t) < 0 || c_answer(t, -1, WAY_CONSENT_APPROVE) < 0)
+	static const uint8_t none[16];
+
+	/* A scenario whose approval did not happen judged nothing: say so. */
+	if (c_show(t) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: show: %s", strerror(errno));
 		return -1;
-	if (c_poll(t, &p) < 0)
+	}
+	if (c_answer(t, -1, WAY_CONSENT_APPROVE) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: answer: %s", strerror(errno));
 		return -1;
+	}
+	if (c_poll(t, &p) != WAY_CONSENT_APPROVED || !memcmp(p.token, none, 16)) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: the ticket did not poll as approved with a token (%s)",
+		       strerror(errno));
+		return -1;
+	}
 	memcpy(race->token, p.token, 16);
 	race->ticket = t;
 	race->requester_pidfd = rt_pidfd(getpid());
+	if (race->requester_pidfd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: pidfd of the requester: %s", strerror(errno));
+		return -1;
+	}
 	return 0;
 }
 
@@ -1196,8 +1329,10 @@ static int sc_answer_withdraw_race(void *arg)
 		memset(&aw, 0, sizeof(aw));
 		aw.ticket = t;
 		aw.lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-		c_show(t);
-		rt_child(answer_withdraw_race, &aw);
+		RT_OK(c_show(t));
+		/* In this process, the requester: its withdrawal is the one
+		 * that can race the answer. */
+		answer_withdraw_race(&aw);
 		aw_state_check(&aw);
 		c_withdraw(t);
 	}
@@ -1240,10 +1375,13 @@ static int sc_stolen_token(void *arg)
 	(void)arg;
 	memset(&race, 0, sizeof(race));
 	if (t && sc_approve(t, &race) == 0) {
+		uint8_t hash[32];
+
+		request_hash("svc.restart", 2, "way-w1-harmless", hash);
 		rt_child(stolen_token_redeem, &race);
-		RT_ERRNO_IN(c_redeem_full(race.requester_pidfd, race.token,
-					  "svc.restart", (uint8_t [32]){0}, NULL),
-			    EALREADY, EACCES, EKEYREJECTED, EBADRQC, EBADMSG, ETIMEDOUT);
+		/* The same redemption again: spent by the other process. */
+		RT_ERRNO(c_redeem_full(race.requester_pidfd, race.token,
+				       "svc.restart", hash, NULL), EALREADY);
 	}
 	return rt_failed;
 }
@@ -1263,10 +1401,13 @@ static int sc_faulting_arg(void *arg)
 void rt_run_consent(int wfd)
 {
 	way_fd = wfd;
-	cd = rt_open_dev(RT_CONSENT_DEV);
-	if (cd < 0)
-		return;
 	rt_test = "consent";
+	cd = rt_open_dev(RT_CONSENT_DEV);
+	if (cd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s: the consent attack group did not run",
+		       RT_CONSENT_DEV, strerror(errno));
+		return;
+	}
 
 	run_scenario("consent/child-poll", sc_child_poll, NULL);
 	run_scenario("consent/stranger-poll", sc_stranger, NULL);
@@ -1292,5 +1433,8 @@ void rt_run_consent(int wfd)
 	run_scenario("consent/malformed", malformed_matrix, NULL);
 
 	rt_test = "consent";
-	rt_ok("consent attack group done");
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "consent attack group failed");
+	else
+		rt_ok("consent attack group done");
 }

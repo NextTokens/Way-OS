@@ -25,8 +25,10 @@ CONFIG_RUST and with it the whole governance core — see the fragment and
 The first battery's consent scenarios ask as three ordinary users and root,
 not as a user each: the kernel remembers eight users for the issue rate and
 gives each three tickets in a sliding minute, and the battery is over in well
-under one. Nine scenarios issue one ticket each (three, three and two per
-user, one for root); the limits scenario has a user of its own. The comment at
+under one. Eleven tickets are issued before the limits scenario: three,
+three and two by three users, one each by two more (the second and third
+round of the withdraw race) and one by root; the limits scenario has a user
+of its own. That is seven of the eight accounts. The comment at
 `at_consent_core` in `guest/redteam.c` has the plan, and
 `hosttests/way-consent/tests/battery.rs` replays it against the kernel's table
 with the clock standing still, so no timing can make a fixture meet `EAGAIN`.
@@ -81,6 +83,55 @@ raw loads the six hostile groups print `WAY-RT-NOTRUN`, each by name.
   that did its work prints: each battery's last line with `failed=0`, a verdict (`HELD` or
   `FINDING`) of every consent scenario of the first battery, the completion line of every
   group of the rt battery, and in engine mode the sweep and the interrupted run.
+
+## Cases of the rt battery that do not run on the current variants
+
+After the second review every `ok` line was read against the question "can this print if the
+operation never happened?". Where the answer was yes the line is now `WAY-RT-FAILED` (a
+fixture that broke), a judged condition, or `WAY-RT-NOTRUN`. These cases say `NOTRUN` on
+every run of the redteam and engine variants as they are built today; they are listed by
+`judge.sh` and are work still to do, not coverage:
+
+* `lsm/agent-alg`: AF_ALG is not built, so there is no module request to see refused;
+* `lsm/agent-userns`: user namespaces are not built;
+* `lsm/pid-reuse`: the victim's pid is never recycled (its zombie holds the number), so what
+  a pidfd of a recycled pid answers is not seen;
+* `decide/queue` and the extreme-state part of `decide/hostile`: nothing binds a model, so
+  no call enters the queue or reaches a scorer;
+* `consent/table`: one user is stopped by its own waiting limit before the table of eight
+  fills.
+
+Cases that used to be skipped or could not fail, and now run or are judged: the store's two
+unsigned-file checks (they opened `/etc/passwd`, which the guest does not have), the engine
+churn (its loads were all `EBUSY`: nothing was ever unloaded or loaded), `consent/pid-reuse`
+(the dying requester's file was not the last reference), `consent/mint-after-issue` (a fork
+minted, not the requester), `consent/answer-withdraw-race` (the withdrawal came from another
+process and was `ENOENT` every time), `consent/faulting-output` (the page was readable),
+`consent/stolen-token` (both outcomes were `ok`), and the audit group's flood, gap, wrap and
+hammer cases (every outcome was `ok`).
+
+## What a consent verdict of the first battery needs
+
+`HELD` is printed only when the operation it names was made and answered as documented:
+
+* the races park their parties at a barrier in shared memory and release them with one
+  store. The withdraw race (three rounds, a user and a ticket each) needs the requester's
+  own `WITHDRAW` return, every executor's `REDEEM`, exactly one winner with the loser
+  refused as documented, and one round whose calls overlapped in time; with none it says
+  `NOTRUN`. The answer race has another process redeem with the ticket's number and a
+  guess, once a millisecond and then back to back across root's `ANSWER`: attempts before
+  the answer refused `EACCES`, one burn after it, no grant;
+* the pidfd games need all five probes made (not a pidfd, a dead process, a zombie, a
+  thread, then the live requester still redeems); a probe that could not be made is
+  `NOTRUN` and there is no `HELD`;
+* a refusal is judged by its documented errno (`ETIMEDOUT` past the deadline, `EALREADY`
+  for a replay, `EACCES` after a burn, `ENOENT` for a stranger), and against a ticket the
+  scenario has read as live, before and after;
+* a fixture that broke (a fork, a pipe, a pidfd open, a party that did not reach the
+  barrier) is `FAILED`.
+
+`judge.sh` then asks for each scenario's own verdict names; `host-test.sh` checks that it
+knows every verdict the scenarios can print.
 
 ## Host-side tests
 

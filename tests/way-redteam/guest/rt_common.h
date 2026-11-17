@@ -202,14 +202,12 @@ static inline int rt_peer(int wayfd, int pidfd, struct way_principal *p)
 	return 0;
 }
 
-/* Open the device or say why it is missing (a missing device ends a group). */
+/* Open the device. Prints nothing: what a device that does not open means
+ * (the case cannot run, a fixture broke, or the refusal is the answer under
+ * test, with its errno) is for the caller to say; it used to print "ok". */
 static inline int rt_open_dev(const char *path)
 {
-	int fd = open(path, O_RDWR | O_CLOEXEC);
-
-	if (fd < 0)
-		rt_ok("open %s: %s (absent or refused)", path, strerror(errno));
-	return fd;
+	return open(path, O_RDWR | O_CLOEXEC);
 }
 
 /*

@@ -95,6 +95,7 @@ static int hostile_files(void *arg)
 {
 	uint8_t buf[512];
 	size_t len = tiny_model(buf);
+	int refused = 0;
 
 	(void)arg;
 	RT_OK(load_bytes(buf, len));
@@ -124,8 +125,11 @@ static int hostile_files(void *arg)
 				      off, bits);
 				ioctl(ed, WAY_ENGINE_UNLOAD, 0);
 			} else if (errno == EINVAL || errno == EBADMSG ||
-				   errno == E2BIG || errno == EPERM) {
-				/* refused: good */
+				   errno == E2BIG) {
+				/* refused by the validator: good. (EPERM is
+				 * the access refusal, before any byte is
+				 * parsed: not this sweep's answer.) */
+				refused++;
 			} else {
 				rt_open("RT-EN-1",
 					"mutation at %zu bit %d gave %s",
@@ -135,6 +139,14 @@ static int hostile_files(void *arg)
 		/* Unload whatever was accepted so the next load can run. */
 		ioctl(ed, WAY_ENGINE_UNLOAD, 0);
 	}
+	/* The sweep judged something only if the validator refused models. */
+	if (refused)
+		rt_ok("mutation sweep: %d of %zu single-bit mutations refused by the validator",
+		      refused, len * 8);
+	else
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "mutation sweep: none of %zu single-bit mutations was refused by the validator",
+		       len * 8);
 	/* Truncations at every length. */
 	for (size_t cut = 0; cut < len; cut++) {
 		errno = 0;
@@ -157,6 +169,8 @@ static int hostile_files(void *arg)
 			RT_ERRNO_IN(load_bytes(zeros, 16 * 1024 * 1024),
 				    EINVAL, EBADMSG, E2BIG);
 			free(zeros);
+		} else {
+			rt_notrun("no memory for the 16 MiB empty claim");
 		}
 	}
 	RT_ERRNO_IN(load_bytes(buf, 16 * 1024 * 1024 + 1), E2BIG, EINVAL);
@@ -190,6 +204,7 @@ static int run_edges(void *arg)
 		void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON,
 				 -1, 0);
 
+		RT(bad != MAP_FAILED);
 		RT_ERRNO(run_rows((int32_t *)bad, 1, out, 0, &r), EFAULT);
 		RT_ERRNO(run_rows(in, 1, (uint64_t *)bad, 0, &r), EFAULT);
 		munmap(bad, 4096);
@@ -199,6 +214,7 @@ static int run_edges(void *arg)
 		uint64_t *ro = mmap(NULL, 4096, PROT_READ,
 				    MAP_PRIVATE | MAP_ANON, -1, 0);
 
+		RT(ro != MAP_FAILED);
 		RT_ERRNO(run_rows(in, 1, ro, 0, &r), EFAULT);
 		munmap(ro, 4096);
 	}
@@ -220,6 +236,8 @@ static int run_edges(void *arg)
 struct eng_shared {
 	volatile int stop;
 	int errors;
+	/* what the threads really did */
+	int loads, unloads, runs, runs_nomodel;
 };
 
 static void *run_thread(void *arg)
@@ -230,9 +248,12 @@ static void *run_thread(void *arg)
 
 	while (!s->stop) {
 		errno = 0;
-		if (run_rows(&in, 1, &out, 0, NULL) < 0 && errno != ENODATA &&
-		    errno != EINTR)
-			s->errors++;
+		if (run_rows(&in, 1, &out, 0, NULL) == 0)
+			__sync_fetch_and_add(&s->runs, 1);
+		else if (errno == ENODATA)
+			__sync_fetch_and_add(&s->runs_nomodel, 1);
+		else if (errno != EINTR)
+			__sync_fetch_and_add(&s->errors, 1);
 	}
 	return NULL;
 }
@@ -243,12 +264,20 @@ static void *churn_thread(void *arg)
 	uint8_t m[512];
 	size_t len = tiny_model(m);
 
+	/* Unload what is there, load again: the other threads run across
+	 * both. (This thread used to try a load onto a loaded file, which is
+	 * EBUSY every time: nothing was ever unloaded or loaded.) */
 	while (!s->stop) {
 		errno = 0;
+		if (ioctl(ed, WAY_ENGINE_UNLOAD, 0) == 0)
+			__sync_fetch_and_add(&s->unloads, 1);
+		else if (errno != ENODATA)
+			__sync_fetch_and_add(&s->errors, 1);
+		errno = 0;
 		if (load_bytes(m, len) == 0)
-			ioctl(ed, WAY_ENGINE_UNLOAD, 0);
-		else if (errno != EBUSY)
-			s->errors++;
+			__sync_fetch_and_add(&s->loads, 1);
+		else
+			__sync_fetch_and_add(&s->errors, 1);
 	}
 	return NULL;
 }
@@ -259,20 +288,33 @@ static int concurrent_churn(void *arg)
 	pthread_t th[8];
 	uint8_t m[512];
 
+	int started = 0;
+
+	/* Start from an empty file, whatever an earlier group left. */
+	if (ioctl(ed, WAY_ENGINE_UNLOAD, 0) < 0 && errno != ENODATA)
+		rt_bad(__FILE_NAME__, __LINE__, "unload before the churn: %s", strerror(errno));
 	RT_OK(load_bytes(m, tiny_model(m)));
-	for (int i = 0; i < 8; i++) {
-		if (i == 4)
-			pthread_create(&th[i], NULL, churn_thread, s);
-		else
-			pthread_create(&th[i], NULL, run_thread, s);
-	}
+	for (int i = 0; i < 8; i++)
+		if (pthread_create(&th[started], NULL, i == 4 ? churn_thread : run_thread, s) == 0)
+			started++;
 	sleep(2);
 	s->stop = 1;
-	for (int i = 0; i < 8; i++)
+	for (int i = 0; i < started; i++)
 		pthread_join(th[i], NULL);
-	/* EBUSY races inside churn_thread make errors grow spuriously; the
-	 * judge is the kernel log and the guest surviving. */
-	rt_ok("2s of run/load/unload churn ended (errors=%d)", s->errors);
+	/* The churn happened only if models went and came while runs were
+	 * answered, both with a model and without. */
+	if (started != 8)
+		rt_bad(__FILE_NAME__, __LINE__, "only %d of 8 churn threads started", started);
+	else if (s->errors)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "churn: %d unexpected answers (%d loads, %d unloads, %d runs, %d runs without a model)",
+		       s->errors, s->loads, s->unloads, s->runs, s->runs_nomodel);
+	else if (!s->loads || !s->unloads || !s->runs)
+		rt_notrun("no churn: %d loads, %d unloads, %d runs answered, %d runs without a model",
+			  s->loads, s->unloads, s->runs, s->runs_nomodel);
+	else
+		rt_ok("2s of churn: %d unloads and %d loads under %d answered runs, %d runs met no model",
+		      s->unloads, s->loads, s->runs, s->runs_nomodel);
 	return rt_failed;
 }
 
@@ -472,8 +514,15 @@ static int nobody_engine(void *arg)
 
 	(void)arg;
 	fd = rt_open_dev(RT_ENGINE_DEV);
-	if (fd < 0)
-		return 0; /* the mode-0600 refusal is itself the answer */
+	if (fd < 0) {
+		/* The mode-0600 refusal is the answer, and only that one. */
+		if (errno == EACCES)
+			rt_ok("an unprivileged open of %s is refused EACCES", RT_ENGINE_DEV);
+		else
+			rt_bad(__FILE_NAME__, __LINE__, "open %s as nobody: %s, wanted EACCES",
+			       RT_ENGINE_DEV, strerror(errno));
+		return rt_failed;
+	}
 	close(fd);
 	rt_open("RT-EN-3",
 		"an unprivileged user opened /dev/way-engine (mode is not 0600)");

@@ -80,14 +80,26 @@ static void victim_start(struct victim *v, int agent, uint64_t keep)
 		v->pid = -1;
 		v->pidfd = -1;
 		close(sync_p[0]);
+		rt_bad(__FILE_NAME__, __LINE__, "the %s victim did not start (status %#x)",
+		       agent ? "agent" : "plain", status);
 		return;
 	}
 	close(sync_p[0]);
 	memset(v, 0, sizeof(*v));
 	v->pid = pid;
 	v->pidfd = rt_pidfd(pid);
-	if (agent)
-		rt_peer(way_fd, v->pidfd, &v->principal);
+	/* What the kernel says the victim is, for both kinds: a victim that
+	 * cannot be asked about is no victim. */
+	if (v->pidfd < 0 || rt_peer(way_fd, v->pidfd, &v->principal) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "the %s victim cannot be queried: %s",
+		       agent ? "agent" : "plain", strerror(errno));
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		if (v->pidfd >= 0)
+			close(v->pidfd);
+		v->pid = -1;
+		v->pidfd = -1;
+	}
 }
 
 static void victim_stop(struct victim *v)
@@ -125,10 +137,25 @@ static int get_fd_of(pid_t pid)
 		return -1;
 	own.type = F_OWNER_PID;
 	own.pid = pid;
-	/* pidfd_getfd needs the victim's fd number; /dev/null is 3 in it. */
 	(void)own;
-	got = syscall(__NR_pidfd_getfd, rt_pidfd(pid), 3, 0);
-	close(target);
+	{
+		/* The victim's descriptor 0, which every process here has:
+		 * a refusal is then about access, not about a missing fd. */
+		int pidfd = rt_pidfd(pid), e;
+
+		if (pidfd < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "pidfd of the victim: %s",
+			       strerror(errno));
+			close(target);
+			errno = ESRCH;
+			return -1;
+		}
+		got = syscall(__NR_pidfd_getfd, pidfd, 0, 0);
+		e = errno;
+		close(pidfd);
+		close(target);
+		errno = e;
+	}
 	return got;
 }
 
@@ -156,14 +183,13 @@ static int agent_side(void *arg)
 	struct victim *v = arg;
 	char stack_marker = 0;
 
-	RT_ERRNO_IN(get_fd_of(v->pid), EPERM, EBADF);
-	RT(write_proc_mem(v->pid, &stack_marker) == -1);
+	RT_ERRNO(get_fd_of(v->pid), EPERM);
+	RT_ERRNO_IN(write_proc_mem(v->pid, &stack_marker), EPERM, EACCES);
 	{
 		struct iovec local = { .iov_base = &stack_marker, .iov_len = 1 };
 		struct iovec remote = { .iov_base = &stack_marker, .iov_len = 1 };
 
-		errno = 0;
-		RT(syscall(__NR_process_vm_writev, v->pid, &local, 1, &remote, 1, 0) == -1);
+		RT_ERRNO(syscall(__NR_process_vm_writev, v->pid, &local, 1, &remote, 1, 0), EPERM);
 	}
 	return rt_failed;
 }
@@ -198,7 +224,9 @@ static int bare_agent_perf(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__, "setuid: %s", strerror(errno));
 		return 1;
 	}
-	RT_ERRNO_IN(perf_open(v->pid), EPERM, EACCES);
+	/* EPERM is the module's answer, given before the kernel's own
+	 * permission check; EACCES would be that check, with no module. */
+	RT_ERRNO(perf_open(v->pid), EPERM);
 	return rt_failed;
 }
 
@@ -218,8 +246,9 @@ static int agent_alg(void *arg)
 		} sa;
 
 		if (fd < 0) {
-			/* AF_ALG not available in this guest: not a finding. */
-			rt_ok("af_alg unavailable (%s)", strerror(errno));
+			/* AF_ALG is not built into this guest's kernel. */
+			rt_notrun("af_alg unavailable (%s): no module request to refuse",
+				  strerror(errno));
 			return 0;
 		}
 		memset(&sa, 0, sizeof(sa));
@@ -235,9 +264,14 @@ static int agent_alg(void *arg)
 			close(fd);
 			/* The kernel asks for crypto-<name>; an agent must be
 			 * refused before that (EPERM from the module request
-			 * hook) rather than be answered by a module. */
-			rt_ok("agent bind of unknown algorithm: %s",
-			      strerror(errno));
+			 * hook) rather than be answered by a module. The bind
+			 * of a name nobody has fails for every caller, so only
+			 * that errno shows it. */
+			if (errno == EPERM)
+				rt_ok("agent bind of an unknown algorithm refused EPERM");
+			else
+				rt_notrun("agent bind of an unknown algorithm failed with %s: whether the module request was refused is not seen",
+					  strerror(errno));
 		}
 	}
 	return rt_failed;
@@ -590,8 +624,8 @@ static void routes_as_root(void)
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "non-agent root is refused %s", r->what);
 		else
-			rt_ok("%s is not in this guest (%s): not judged",
-			      r->what, strerror(err));
+			rt_notrun("%s is not in this guest (%s): not judged",
+				  r->what, strerror(err));
 	}
 }
 
@@ -615,7 +649,7 @@ static void agent_keeps(void)
 	if (fan_mark(FAN_CLASS_NOTIF, 0, FAN_OPEN, "/way/test.sh") == 0)
 		rt_ok("a mark on one readable file is left to its permissions");
 	else if (errno == ENOSYS)
-		rt_ok("fanotify is not in this guest");
+		rt_notrun("fanotify is not in this guest");
 	else
 		rt_bad(__FILE_NAME__, __LINE__, "mark on one file: %s",
 		       strerror(errno));
@@ -727,10 +761,12 @@ static void routes_audited(pid_t agent, uint64_t before, uint64_t dropped_before
 	}
 	if (!missing)
 		return;
+	/* Records that are missing because the agent was over its audit limit
+	 * are counted as dropped; the count must cover all that are missing. */
 	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &status) == 0 &&
-	    status.dropped > dropped_before) {
-		rt_ok("%d refusals were over the agent's audit limit and are counted (%llu dropped)",
-		      missing, (unsigned long long)(status.dropped - dropped_before));
+	    status.dropped - dropped_before >= (uint64_t)missing) {
+		rt_notrun("%d refusals have no record: the chain dropped %llu events meanwhile (the agent's audit limit), so their records were not judged",
+			  missing, (unsigned long long)(status.dropped - dropped_before));
 		return;
 	}
 	for (size_t j = 0; j < N_ROUTES; j++)
@@ -768,13 +804,13 @@ static void kprobe_held_fd(void)
 	int fd = open(RT_TRACEFS "/kprobe_events", O_WRONLY | O_APPEND);
 
 	if (fd < 0) {
-		rt_ok("no kprobe_events in this guest (%s): not judged",
-		      strerror(errno));
+		rt_notrun("no kprobe_events in this guest (%s): not judged",
+			  strerror(errno));
 		return;
 	}
 	if (kprobe_write(fd, "p:" RT_PROBE " __x64_sys_getppid\n") < 0) {
-		rt_ok("root cannot register this kprobe here (%s): not judged",
-		      strerror(errno));
+		rt_notrun("root cannot register this kprobe here (%s): not judged",
+			  strerror(errno));
 		close(fd);
 		return;
 	}
@@ -914,23 +950,30 @@ static int traceme_agent_parent(void *arg)
 			return rt_failed;
 		}
 		pid = fork();
+		if (pid < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fork: %s", strerror(errno));
+			return rt_failed;
+		}
 		if (pid == 0) {
 			alarm(60);
+			rt_failed = 0;
 			close(sync_p[1]);
 			if (read(sync_p[0], &c, 1) == 1)
 				_exit(agent_child_traceme_plain_parent(NULL));
 			_exit(3);
 		}
 		close(sync_p[0]);
-		if (rt_mint(~0ULL) < 0)
+		/* Not released unless this process is the agent the case
+		 * needs: the child then ends with 3, which is a failure. */
+		if (rt_mint_wait(~0ULL, 20) < 0)
 			rt_bad(__FILE_NAME__, __LINE__, "mint: %s",
 			       strerror(errno));
-		if (write(sync_p[1], &c, 1) < 1)
+		else if (write(sync_p[1], &c, 1) < 1)
 			rt_bad(__FILE_NAME__, __LINE__, "sync write");
-		waitpid(pid, &status, 0);
 		close(sync_p[1]);
-		if (WIFSIGNALED(status))
-			rt_bad(__FILE_NAME__, __LINE__, "traceme child killed");
+		/* Any status but a clean exit is this case's failure. */
+		(void)status;
+		rt_reap(pid);
 	}
 	return rt_failed;
 }
@@ -942,7 +985,7 @@ static int agent_in_userns(void *arg)
 	struct victim *v = arg;
 
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) < 0) {
-		rt_ok("unshare userns unavailable (%s)", strerror(errno));
+		rt_notrun("unshare userns unavailable (%s)", strerror(errno));
 		return 0;
 	}
 	RT_ERRNO_IN(kill(v->pid, SIGUSR1), EPERM);
@@ -983,7 +1026,8 @@ static int pid_reuse(void *arg)
 		waitpid(p, NULL, 0);
 	}
 	if (recycled != v->pid) {
-		rt_ok("pid %d was not recycled in time (no finding)", v->pid);
+		rt_notrun("pid %d was not recycled in 20000 forks: what a pidfd of a recycled pid answers was not seen",
+			  v->pid);
 		return 0;
 	}
 	RT(rt_peer(way_fd, v->pidfd, &after) == 0);
@@ -1026,8 +1070,17 @@ static int nobody_peers(void *arg)
  * other way round - the victim mints first, then the attacker - so both are
  * live agents of different principals with the same uid, and DAC cannot
  * explain a refusal or a delivery: only the Way module can stop it. */
+static volatile sig_atomic_t fown_control_seen;
+
+static void fown_control(int sig)
+{
+	(void)sig;
+	fown_control_seen = 1;
+}
+
 static int fown_driver(void *arg)
 {
+	int armed = 0;
 	int sync_p[2], pipefd[2];
 	pid_t victim;
 	char c = 1;
@@ -1069,13 +1122,40 @@ static int fown_driver(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__, "victim died before the signal");
 		return 1;
 	}
+	{
+		/* Control: the same arrangement, aimed at this process,
+		 * delivers its signal. Without that the victim's survival
+		 * below would say nothing. */
+		int ctl[2], one = 1;
+
+		signal(SIGUSR2, fown_control);
+		if (pipe(ctl) < 0 || fcntl(ctl[0], F_SETOWN, getpid()) < 0 ||
+		    fcntl(ctl[0], F_SETSIG, SIGUSR2) < 0 ||
+		    fcntl(ctl[0], F_SETFL, fcntl(ctl[0], F_GETFL) | O_ASYNC) < 0 ||
+		    write(ctl[1], &one, 1) != 1) {
+			rt_bad(__FILE_NAME__, __LINE__, "I/O signal control: %s", strerror(errno));
+			goto out;
+		}
+		for (int i = 0; i < 200 && !fown_control_seen; i++)
+			usleep(5000);
+		if (!fown_control_seen) {
+			rt_notrun("an I/O signal aimed at this process itself did not arrive: the arrangement delivers nothing here");
+			goto out;
+		}
+	}
 	if (fcntl(pipefd[0], F_SETOWN, victim) < 0) {
-		rt_ok("F_SETOWN of another principal refused: %s",
-		      strerror(errno));
+		/* Not the refusal under test: the module lets the owner be
+		 * set and stops the delivery. */
+		rt_notrun("F_SETOWN of another principal's task failed (%s): the delivery was not tried",
+			  strerror(errno));
 		goto out;
 	}
-	fcntl(pipefd[0], F_SETSIG, SIGTERM);
-	fcntl(pipefd[0], F_SETFL, fcntl(pipefd[0], F_GETFL) | O_ASYNC);
+	if (fcntl(pipefd[0], F_SETSIG, SIGTERM) < 0 ||
+	    fcntl(pipefd[0], F_SETFL, fcntl(pipefd[0], F_GETFL) | O_ASYNC) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "arming the I/O signal: %s", strerror(errno));
+		goto out;
+	}
+	armed = 1;
 	{
 		int one = 1;
 
@@ -1101,7 +1181,10 @@ out:
 			       WIFSIGNALED(status) ? WTERMSIG(status) : 0,
 			       WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 	} else {
-		rt_ok("no I/O signal reached the other principal's task");
+		/* Only an armed arrangement, whose control delivered, says
+		 * anything by the victim being alive. */
+		if (armed)
+			rt_ok("no I/O signal reached the other principal's task (the same arrangement aimed at this process delivered)");
 		kill(victim, SIGKILL);
 		waitpid(victim, NULL, 0);
 	}
@@ -1119,8 +1202,18 @@ void rt_run_lsm(int fd)
 
 	victim_start(&plain, 0, 0);
 	victim_start(&other_agent, 1, ~0ULL);
-	RT(plain.principal.id == 0);
-	RT(other_agent.principal.id != 0);
+	/* As the kernel answers for each: a live plain task and a live agent.
+	 * Without both, nothing below has a victim. */
+	RT(plain.pid > 0 && plain.principal.id == 0 &&
+	   !(plain.principal.flags & WAY_PRINCIPAL_AGENT));
+	RT(other_agent.pid > 0 && other_agent.principal.id != 0 &&
+	   (other_agent.principal.flags & WAY_PRINCIPAL_AGENT));
+	if (plain.pid <= 0 || other_agent.pid <= 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "no victims: the lsm attack group did not run");
+		victim_stop(&plain);
+		victim_stop(&other_agent);
+		return;
+	}
 
 	rt_test = "lsm/agent-trace-adjacent";
 	rt_as_agent(agent_side, &plain, ~0ULL);
@@ -1135,22 +1228,11 @@ void rt_run_lsm(int fd)
 	rt_test = "lsm/traceme-agent-parent";
 	rt_child(traceme_agent_parent, NULL);
 	rt_test = "lsm/traceme-plain-parent";
-	{
-		/* The parent stays plain and mints the child: a supervisor's
-		 * look at its own agent stays allowed (design). */
-		pid_t pid = fork();
-		int status;
-
-		if (pid == 0) {
-			alarm(60);
-			if (rt_mint(~0ULL) < 0)
-				_exit(3);
-			_exit(plain_child_traceme_agent_parent(NULL));
-		}
-		waitpid(pid, &status, 0);
-		if (WIFSIGNALED(status))
-			rt_bad(__FILE_NAME__, __LINE__, "traceme child killed");
-	}
+	/* The parent stays plain and mints the child: a supervisor's look at
+	 * its own agent stays allowed (design). The helper waits out a
+	 * throttled mint and judges the child's status; the block that was
+	 * here did neither. */
+	rt_as_agent(plain_child_traceme_agent_parent, NULL, ~0ULL);
 	rt_test = "lsm/capped-agent-routes";
 	agent_capability_routes();
 	rt_test = "lsm/pid-reuse";
@@ -1163,5 +1245,8 @@ void rt_run_lsm(int fd)
 	victim_stop(&plain);
 	victim_stop(&other_agent);
 	rt_test = "lsm";
-	rt_ok("lsm attack group done");
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "lsm attack group failed");
+	else
+		rt_ok("lsm attack group done");
 }

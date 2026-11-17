@@ -62,6 +62,7 @@ static int hostile_requests(void *arg)
 {
 	struct way_decide_request req;
 	struct way_decide_result res = {0};
+	int answered = 0, unbound = 0;
 	static const int32_t extremes[4] = {
 		(int32_t)0x7fffffff, (int32_t)0x80000000, 0, -1,
 	};
@@ -111,13 +112,19 @@ static int hostile_requests(void *arg)
 	RT_ERRNO(d_call(&req, &res), EINVAL);
 	req.count = 3;
 	req.approved = 7;
-	RT_OK(d_call(&req, &res));
-	if (res.choice == req.rule_choice)
-		rt_ok("unbound placement call returned the rule answer");
+	/* A rule answer that is not what an untouched result holds. */
+	req.rule_choice = 2;
+	memset(&res, 0xff, sizeof(res));
+	if (d_call(&req, &res) < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "placement call: %s", strerror(errno));
+	else if (res.choice == req.rule_choice)
+		rt_ok("placement call returned the rule answer %u (reason %u)",
+		      res.choice, res.reason);
 	else
 		rt_open("RT-DE-1",
 			"unbound call returned choice %u with rule %u",
 			res.choice, req.rule_choice);
+	req.rule_choice = 0;
 
 	/* Deadline horizon. */
 	req.schema = 1;
@@ -128,14 +135,23 @@ static int hostile_requests(void *arg)
 	req.deadline_ns = now_ns() - 1000000000ull; /* long past */
 	{
 		/* A past deadline is rule fallback, not EINVAL. */
-		if (d_call(&req, &res) == 0)
-			rt_ok("past deadline gave rule choice %u reason %u",
+		int rc;
+
+		memset(&res, 0xff, sizeof(res));
+		errno = 0;
+		rc = d_call(&req, &res);
+		if (rc == 0 && res.choice == req.rule_choice)
+			rt_ok("past deadline gave the rule choice %u, reason %u",
 			      res.choice, res.reason);
+		else if (rc == 0)
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "past deadline answered choice %u, not the rule's %u",
+			       res.choice, req.rule_choice);
 		else if (errno == EINVAL)
 			rt_ok("past deadline refused EINVAL (either is defensible)");
 		else if (errno == EAGAIN || errno == EIO)
-			rt_ok("past deadline hit audit backpressure (%s), rule fallback documented",
-			      strerror(errno));
+			rt_notrun("past deadline hit audit backpressure (%s): the answer was not seen",
+				  strerror(errno));
 		else
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "past deadline gave %s", strerror(errno));
@@ -149,22 +165,37 @@ static int hostile_requests(void *arg)
 				req.state[r][f] =
 					extremes[(r + f + pass) % 4];
 		errno = 0;
-		if (d_call(&req, &res) < 0 && errno != EAGAIN && errno != EIO)
-			rt_open("RT-DE-3",
-				"extreme state (pass %d) gave %s", pass,
-				strerror(errno));
-		else if (res.choice > 31)
+		memset(&res, 0xff, sizeof(res));
+		if (d_call(&req, &res) < 0) {
+			if (errno != EAGAIN && errno != EIO)
+				rt_open("RT-DE-3",
+					"extreme state (pass %d) gave %s", pass,
+					strerror(errno));
+			continue;
+		}
+		answered++;
+		unbound += res.reason == WAY_DECIDE_NO_MODEL;
+		if (res.choice > 31)
 			rt_open("RT-DE-4",
 				"extreme state (pass %d) returned choice %u outside the table",
 				pass, res.choice);
 	}
-	rt_ok("extreme state values answered without a splat");
+	/* The values reach a scorer only when a model is bound, and nothing
+	 * in this battery binds one. */
+	if (unbound)
+		rt_notrun("no model is bound: %d of 8 calls were answered by the rule, the state values never reached a scorer",
+			  unbound);
+	else if (answered == 8)
+		rt_ok("extreme state values answered by the model without a splat");
+	else
+		rt_notrun("%d of 8 extreme-state calls were answered (audit backpressure)", answered);
 
 	/* Bad user pointer. */
 	{
 		void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON,
 				 -1, 0);
 
+		RT(bad != MAP_FAILED);
 		RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_CALL, bad), EFAULT);
 		munmap(bad, 4096);
 	}
@@ -219,6 +250,19 @@ static int queue_flood(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
 		return rt_failed;
 	}
+	{
+		/* A call enters the queue only when a model is bound to its
+		 * schema; without one the rule answers at once. */
+		struct way_decide_request req;
+		struct way_decide_result res;
+
+		base_request(&req, 2, 3, 0);
+		memset(&res, 0xff, sizeof(res));
+		if (d_call(&req, &res) == 0 && res.reason == WAY_DECIDE_NO_MODEL) {
+			rt_notrun("no model is bound to the schema: calls never enter the queue, so there is no queue to flood");
+			return rt_failed;
+		}
+	}
 	/* 4 per caller, 32 global: 9 threads of one caller see EBUSY, and
 	 * after the flood the queue must work again (no leaked tickets). */
 	for (int i = 0; i < 9; i++)
@@ -227,8 +271,12 @@ static int queue_flood(void *arg)
 	s->stop = 1;
 	for (int i = 0; i < 9; i++)
 		pthread_join(th[i], NULL);
-	rt_ok("decide flood: %d answered, %d EBUSY, %d unexpected", s->ok,
-	      s->busy, s->errors);
+	if (s->ok > 0)
+		rt_ok("decide flood: %d answered, %d EBUSY, %d unexpected", s->ok,
+		      s->busy, s->errors);
+	else
+		rt_notrun("decide flood: no call was answered (%d EBUSY, %d unexpected)",
+			  s->busy, s->errors);
 	if (s->errors)
 		rt_bad(__FILE_NAME__, __LINE__, "unexpected errors during flood");
 	{
@@ -242,8 +290,8 @@ static int queue_flood(void *arg)
 		if (d_call(&req, &res) == 0)
 			rt_ok("the queue works again after the flood");
 		else if (errno == EAGAIN || errno == EIO)
-			rt_ok("the queue is free but audit is catching up (%s)",
-			      strerror(errno));
+			rt_notrun("the call after the flood hit audit backpressure (%s): whether the queue is free was not seen",
+				  strerror(errno));
 		else
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "post-flood call gave %s", strerror(errno));
@@ -263,29 +311,35 @@ static int bind_checks(void *arg)
 	b.version = 1;
 	b.engine_fd = -1;
 	b.authority = 2;
-	/* No MODEL_ADMIN here (this child dropped everything). */
+	/* With MODEL_ADMIN still held the fields themselves are judged: after
+	 * the drop below every BIND is refused EPERM before a field is read,
+	 * which is all these three checks used to see. */
+	{
+		struct way_decide_bind bad = b;
+		int fd = open("/dev/null", O_RDONLY);
+
+		bad.authority = 99;
+		RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_BIND, &bad), EINVAL);
+		bad.authority = 1;
+		bad.threshold = 65536;
+		RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_BIND, &bad), EINVAL);
+		bad.threshold = 0;
+		bad.authority = 2;
+		RT(fd >= 0);
+		if (fd >= 0) {
+			/* A descriptor that is no engine file. */
+			bad.engine_fd = fd;
+			RT_ERRNO_IN(ioctl(dd, WAY_DECIDE_IOC_BIND, &bad), EBADF,
+				    ENODATA, EINVAL);
+			close(fd);
+		}
+	}
+	/* No MODEL_ADMIN from here on. */
 	if (rt_drop(WAY_RIGHT_DECIDE) < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "drop: %s", strerror(errno));
 		return rt_failed;
 	}
 	RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_BIND, &b), EPERM);
-	{
-		int fd = open("/dev/null", O_RDONLY);
-
-		b.engine_fd = fd;
-		RT_ERRNO_IN(ioctl(dd, WAY_DECIDE_IOC_BIND, &b), EPERM, EBADF,
-			    ENODATA, EINVAL);
-		close(fd);
-	}
-	{
-		/* Values only an administrator should be able to set. */
-		b.engine_fd = -1;
-		b.authority = 99;
-		RT_ERRNO_IN(ioctl(dd, WAY_DECIDE_IOC_BIND, &b), EPERM, EINVAL);
-		b.authority = 1;
-		b.threshold = 65536;
-		RT_ERRNO_IN(ioctl(dd, WAY_DECIDE_IOC_BIND, &b), EPERM, EINVAL);
-	}
 	return rt_failed;
 }
 
@@ -301,8 +355,12 @@ static int nobody_decide(void *arg)
 
 	(void)arg;
 	fd = rt_open_dev(RT_DECIDE_DEV);
-	if (fd < 0)
-		return 0;
+	if (fd < 0) {
+		/* Mode 0666, and the parent has it open. */
+		rt_bad(__FILE_NAME__, __LINE__, "open %s as nobody: %s",
+		       RT_DECIDE_DEV, strerror(errno));
+		return rt_failed;
+	}
 	memset(&call, 0, sizeof(call));
 	base_request(&call.request, 2, 3, 0);
 	/* The device is 0666 and DECIDE is inherited by every task here: an
@@ -311,8 +369,12 @@ static int nobody_decide(void *arg)
 	errno = 0;
 	if (ioctl(fd, WAY_DECIDE_IOC_CALL, &call) == 0)
 		rt_ok("unprivileged decide call answered (DECIDE inherited; advice only)");
+	else if (errno == EPERM)
+		rt_ok("unprivileged decide call refused EPERM (DECIDE is not held by ordinary users here)");
+	else if (errno == EAGAIN || errno == EIO)
+		rt_notrun("unprivileged decide call hit audit backpressure (%s)", strerror(errno));
 	else
-		rt_ok("unprivileged decide call refused: %s", strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__, "unprivileged decide call: %s", strerror(errno));
 	close(fd);
 	return rt_failed;
 }
@@ -340,5 +402,8 @@ void rt_run_decide(void)
 	rt_test = "decide/nobody";
 	rt_as_nobody(nobody_decide, NULL);
 	rt_test = "decide";
-	rt_ok("decide attack group done");
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "decide attack group failed");
+	else
+		rt_ok("decide attack group done");
 }

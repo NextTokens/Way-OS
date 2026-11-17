@@ -59,8 +59,8 @@ static int verify_visible_chain(void *arg)
 	struct way_audit_entry *entries;
 	struct way_audit_read req;
 	uint32_t prev[32];
-	int bad = 0;
-	uint64_t last_seq = 0;
+	int bad = 0, chases = 0;
+	uint64_t last_seq = 0, verified = 0;
 	uint32_t last_hash[32] = {0};
 
 	if (a_status(&st) < 0) {
@@ -71,7 +71,11 @@ static int verify_visible_chain(void *arg)
 	if (!entries)
 		return 1;
 	memcpy(prev, st.oldest_prev_hash, 32);
-	for (uint64_t at = st.oldest_seq; at <= st.head_seq;) {
+	/* Up to the head, and on to a head that moved meanwhile, until the
+	 * walk has caught up with a chain at rest (fifty tries). */
+	for (uint64_t at = st.oldest_seq;
+	     at <= st.head_seq ||
+	     (chases++ < 50 && a_status(&st) == 0 && at <= st.head_seq);) {
 		uint32_t n;
 
 		memset(&req, 0, sizeof(req));
@@ -121,14 +125,26 @@ static int verify_visible_chain(void *arg)
 			memcpy(last_hash, entries[i].hash, 32);
 		}
 		at += n;
+		verified += n;
 	}
-	if (a_status(&fresh) == 0 && fresh.head_seq == last_seq &&
-	    memcmp(last_hash, fresh.head_hash, 32) != 0)
+	/* A clean walk is one that read records, reached the head, and ends
+	 * at the hash the status gives for it. */
+	if (a_status(&fresh) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "status after the walk: %s", strerror(errno));
+		bad = 1;
+	} else if (!verified) {
+		rt_bad(__FILE_NAME__, __LINE__, "no record of the visible chain could be read");
+		bad = 1;
+	} else if (fresh.head_seq != last_seq) {
+		rt_notrun("the walk ended at record %llu and the head is %llu: the head hash was not compared",
+			  (unsigned long long)last_seq, (unsigned long long)fresh.head_seq);
+	} else if (memcmp(last_hash, fresh.head_hash, 32) != 0) {
 		rt_open("RT-AU-2",
 			"the visible chain does not end at the status head hash");
-	else if (!bad)
-		rt_ok("visible chain recomputes cleanly to record %llu",
-		      (unsigned long long)last_seq);
+	} else if (!bad) {
+		rt_ok("visible chain of %llu records recomputes cleanly to its head, record %llu",
+		      (unsigned long long)verified, (unsigned long long)last_seq);
+	}
 	free(entries);
 	return bad;
 }
@@ -152,10 +168,16 @@ static int flood_one(void *arg)
 	}
 	/* 100 at once then 10/s: a 400-burst is refused well before the end,
 	 * and every refusal must be counted. */
-	if (again == 0 && other == 0)
-		rt_ok("no refusal in 400 emits (account refilled?)");
+	if (again == 0)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "400 emits in a row and none refused (%d taken, %d other)", ok, other);
+	else if (ok > 110)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%d of 400 emits taken at once: over the 100 the limit allows", ok);
+	else if (ok == 0)
+		rt_notrun("the account was empty before the flood: %d EAGAIN, none taken", again);
 	else
-		rt_ok("flood: %d taken, %d EAGAIN, %d other", ok, again, other);
+		rt_ok("flood: %d taken, then %d refused EAGAIN, %d other", ok, again, other);
 	if (other)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "emit returned an unexpected error %d times", other);
@@ -177,9 +199,19 @@ static int gap_is_stated(void *arg)
 		free(entries);
 		return 1;
 	}
+	/* Stated within about a second: wait for it, up to five. */
+	for (int i = 0; i < 50 && st.dropped_unstated; i++) {
+		usleep(100000);
+		if (a_status(&st) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "status: %s", strerror(errno));
+			free(entries);
+			return rt_failed;
+		}
+	}
 	if (st.dropped_unstated)
-		rt_ok("%llu events still unstated (worker runs about a second later)",
-		      (unsigned long long)st.dropped_unstated);
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%llu dropped events are still unstated after 5 s",
+		       (unsigned long long)st.dropped_unstated);
 	/* Read the whole ring and find our GAP records. */
 	for (uint64_t at = st.oldest_seq; at <= st.head_seq;) {
 		uint32_t n;
@@ -207,10 +239,13 @@ static int gap_is_stated(void *arg)
 		}
 		at += n;
 	}
-	if (gaps == 0)
-		rt_ok("no gap record yet (check after the worker ran)");
-	else
-		rt_ok("%d gap records state %llu dropped events", gaps,
+	/* What this says: nothing dropped is left unstated, and the ring
+	 * holds gap records. Whose they are is judged by audit/mint-emit. */
+	if (!st.dropped)
+		rt_notrun("nothing has been dropped on this boot: no gap to state");
+	else if (gaps && !st.dropped_unstated)
+		rt_ok("%llu events dropped since boot, none left unstated; %d gap records in the ring state %llu",
+		      (unsigned long long)st.dropped, gaps,
 		      (unsigned long long)gap_dropped);
 	if (st.dropped && st.dropped_unstated == 0 && gaps == 0)
 		rt_open("RT-AU-3",
@@ -241,29 +276,37 @@ static int wrap_the_ring(void *arg)
 			 * the groups that follow) and brings a full burst. */
 			uint64_t seq;
 
-			if (setresuid(7000 + round, 0, 0) == 0 &&
-			    rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) == 0) {
-				for (int i = 0; i < 120; i++)
-					if (a_emit("wrap", 4, &seq) != 0 &&
-					    errno != EAGAIN)
-						break;
-			}
+			if (setresuid(7000 + round, 0, 0) < 0)
+				_exit(3);
+			if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 10) < 0)
+				_exit(4);
+			for (int i = 0; i < 120; i++)
+				if (a_emit("wrap", 4, &seq) != 0 && errno != EAGAIN)
+					_exit(5);
 			_exit(0);
 		}
-		waitpid(p, &status, 0);
-		if (a_status(&st) < 0)
-			return 1;
+		if (p < 0 || waitpid(p, &status, 0) != p || !WIFEXITED(status) ||
+		    WEXITSTATUS(status)) {
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "wrap round %d: the emitting child did not do its part (status %#x; exit 3 setresuid, 4 mint, 5 emit)",
+			       round, p < 0 ? -1 : status);
+			return rt_failed;
+		}
+		if (a_status(&st) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "status: %s", strerror(errno));
+			return rt_failed;
+		}
 		if (st.head_seq - before < 40)
 			break; /* nothing more is admitted: stop early */
 	}
 	rt_ok("wrap push ended at head_seq=%llu (ring holds %u)",
 	      (unsigned long long)st.head_seq, st.ring_size);
-	if (st.head_seq > st.ring_size)
+	if (st.head_seq > st.ring_size && st.oldest_seq > 1)
 		rt_ok("the ring has wrapped (oldest=%llu)",
 		      (unsigned long long)st.oldest_seq);
 	else
-		rt_ok("ring not yet wrapped in this run (%llu of %u)",
-		      (unsigned long long)st.head_seq, st.ring_size);
+		rt_notrun("the ring did not wrap in this run (%llu of %u): the verification that follows is of an unwrapped ring",
+			  (unsigned long long)st.head_seq, st.ring_size);
 	return rt_failed;
 }
 
@@ -534,8 +577,10 @@ static int nobody_emits(void *arg)
 
 	(void)arg;
 	fd = rt_open_dev(RT_WAY_DEV);
-	if (fd < 0)
-		return 1;
+	if (fd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s", RT_WAY_DEV, strerror(errno));
+		return rt_failed;
+	}
 	/* A rights bit inherited from PID 1 is not enough for a non-root task
 	 * to read the global chain or write records into it. */
 	memset(&e, 0, sizeof(e));
@@ -553,6 +598,8 @@ static int nobody_emits(void *arg)
 struct hammer_shared {
 	volatile int stop;
 	int errors;
+	/* what the threads really did */
+	int emits, reads, records;
 };
 
 static void *hammer_emit(void *arg)
@@ -561,8 +608,10 @@ static void *hammer_emit(void *arg)
 	uint64_t seq;
 
 	while (!h->stop) {
-		if (a_emit("hammer", 6, &seq) != 0 && errno != EAGAIN)
-			h->errors++;
+		if (a_emit("hammer", 6, &seq) == 0)
+			__sync_fetch_and_add(&h->emits, 1);
+		else if (errno != EAGAIN)
+			__sync_fetch_and_add(&h->errors, 1);
 	}
 	return NULL;
 }
@@ -573,12 +622,22 @@ static void *hammer_read(void *arg)
 	struct way_audit_entry *entries = malloc(sizeof(*entries) * 64);
 	struct way_audit_read req;
 
+	if (!entries) {
+		__sync_fetch_and_add(&h->errors, 1);
+		return NULL;
+	}
 	while (!h->stop) {
+		int n;
+
 		memset(&req, 0, sizeof(req));
 		req.count = 64;
-		if (a_read(&req, entries) < 0 && errno != EFAULT &&
-		    errno != EAGAIN)
-			h->errors++;
+		n = (int)a_read(&req, entries);
+		if (n >= 0) {
+			__sync_fetch_and_add(&h->reads, 1);
+			__sync_fetch_and_add(&h->records, n);
+		} else if (errno != EAGAIN) {
+			__sync_fetch_and_add(&h->errors, 1);
+		}
 	}
 	free(entries);
 	return NULL;
@@ -589,21 +648,26 @@ static int concurrent_hammer(void *arg)
 	struct hammer_shared *h = arg;
 	pthread_t th[6];
 
-	for (int i = 0; i < 6; i++) {
-		if (i % 2)
-			pthread_create(&th[i], NULL, hammer_read, h);
-		else
-			pthread_create(&th[i], NULL, hammer_emit, h);
-	}
+	int started = 0;
+
+	for (int i = 0; i < 6; i++)
+		if (pthread_create(&th[started], NULL, i % 2 ? hammer_read : hammer_emit, h) == 0)
+			started++;
 	sleep(3);
 	h->stop = 1;
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < started; i++)
 		pthread_join(th[i], NULL);
-	if (h->errors)
+	if (started != 6)
+		rt_bad(__FILE_NAME__, __LINE__, "only %d of 6 hammer threads started", started);
+	else if (h->errors)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "hammer threads saw %d unexpected errors", h->errors);
+	else if (!h->emits || !h->reads || !h->records)
+		rt_notrun("the hammer did not both write and read: %d emits taken, %d reads returning %d records",
+			  h->emits, h->reads, h->records);
 	else
-		rt_ok("3s of concurrent emit+read gave no unexpected error");
+		rt_ok("3s of concurrent emit+read gave no unexpected error (%d emits taken, %d reads returned %d records)",
+		      h->emits, h->reads, h->records);
 	return rt_failed;
 }
 
@@ -655,5 +719,10 @@ void rt_run_audit(int fd)
 		rt_failed = failed;
 	}
 	rt_test = "audit";
-	rt_ok("audit attack group done");
+	/* The line the outside judge asks for: only when every case's child
+	 * came back clean. */
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "audit attack group failed");
+	else
+		rt_ok("audit attack group done");
 }

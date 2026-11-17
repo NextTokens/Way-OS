@@ -28,7 +28,7 @@ static int usage(void)
 int main(int argc, char **argv)
 {
 	const char *which = argc > 1 ? argv[1] : "all";
-	int fd;
+	int fd, failed = 0;
 
 	if (!strcmp(which, "--exec-poll")) {
 		if (argc != 3 && argc != 4)
@@ -37,6 +37,22 @@ int main(int argc, char **argv)
 	}
 	if (argc != 2)
 		return usage();
+	{
+		/* A name that is no group would run nothing and end with
+		 * failed=0. */
+		static const char *const known[] = {
+			"lsm", "consent", "audit", "engine", "decide", "store", "fuzz", "all",
+		};
+		int found = 0;
+
+		for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+			found |= !strcmp(which, known[i]);
+		if (!found) {
+			rt_bad(__FILE_NAME__, __LINE__, "unknown group \"%s\"", which);
+			usage();
+			return 2;
+		}
+	}
 
 	fd = rt_open_dev(RT_WAY_DEV);
 	if (fd < 0 && strcmp(which, "engine") && strcmp(which, "decide") &&
@@ -45,21 +61,27 @@ int main(int argc, char **argv)
 		       "no /dev/way: the way LSM is not in force");
 		return 1;
 	}
+	if (fd < 0)
+		rt_notrun("no /dev/way (%s): the group runs without it", strerror(errno));
 
-	if (!strcmp(which, "lsm") || !strcmp(which, "all"))
-		rt_run_lsm(fd);
-	if (!strcmp(which, "consent") || !strcmp(which, "all"))
-		rt_run_consent(fd);
-	if (!strcmp(which, "audit") || !strcmp(which, "all"))
-		rt_run_audit(fd);
-	if (!strcmp(which, "engine") || !strcmp(which, "all"))
-		rt_run_engine();
-	if (!strcmp(which, "decide") || !strcmp(which, "all"))
-		rt_run_decide();
-	if (!strcmp(which, "store") || !strcmp(which, "all"))
-		rt_run_store();
-	if (!strcmp(which, "fuzz") || !strcmp(which, "all"))
-		rt_run_fuzz();
+	/* Each group starts with a clean count: its completion line, which
+	 * the outside judge asks for, is then about that group alone. */
+#define RT_GROUP(name, call)                                              \
+	do {                                                              \
+		if (!strcmp(which, name) || !strcmp(which, "all")) {      \
+			rt_failed = 0;                                    \
+			call;                                             \
+			failed |= rt_failed;                              \
+		}                                                         \
+	} while (0)
+	RT_GROUP("lsm", rt_run_lsm(fd));
+	RT_GROUP("consent", rt_run_consent(fd));
+	RT_GROUP("audit", rt_run_audit(fd));
+	RT_GROUP("engine", rt_run_engine());
+	RT_GROUP("decide", rt_run_decide());
+	RT_GROUP("store", rt_run_store());
+	RT_GROUP("fuzz", rt_run_fuzz());
+	rt_failed = failed;
 
 	close(fd);
 	/* not_run counts this process's own lines; a child's are on the

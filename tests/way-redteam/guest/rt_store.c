@@ -87,7 +87,8 @@ static int lifecycle(void *arg)
 		else if (errno == EBUSY)
 			rt_ok("unpinned I/O refused EBUSY");
 		else
-			rt_ok("unpinned read gave %s", strerror(errno));
+			rt_bad(__FILE_NAME__, __LINE__,
+			       "unpinned read gave %s, documented EBUSY", strerror(errno));
 	}
 
 	/* Unpin below zero is EINVAL and changes nothing. */
@@ -106,10 +107,21 @@ static int lifecycle(void *arg)
 			    memcmp(buf, "way-redteam", 11) == 0)
 				rt_open("RT-ST-2",
 					"PIN returned 1 (purged and recreated) but the old bytes are still there");
-			else
+			else if (pread(fd, buf, 11, 0) == 11 &&
+				 !memcmp(buf, "\0\0\0\0\0\0\0\0\0\0\0", 11))
 				rt_ok("recreated backing read as zeros after the reported purge");
-		} else {
-			rt_ok("pin after unpin kept the pages");
+			else
+				rt_bad(__FILE_NAME__, __LINE__,
+				       "after a reported purge the object reads neither its old bytes nor zeros (%s)",
+				       strerror(errno));
+		} else if (r == 0) {
+			/* Kept: read them back. */
+			if (pread(fd, buf, 11, 0) == 11 &&
+			    memcmp(buf, "way-redteam", 11) == 0)
+				rt_ok("pin after unpin kept the pages (the bytes read back)");
+			else
+				rt_bad(__FILE_NAME__, __LINE__,
+				       "PIN returned 0 (kept) but the bytes do not read back");
 		}
 	}
 
@@ -136,6 +148,27 @@ static int lifecycle(void *arg)
 
 /* ---- ids and getters ------------------------------------------------------ */
 
+/* An ordinary readable file with no signature, opened read-only: what the
+ * register checks are asked to refuse. The guest has no /etc/passwd, which
+ * these checks used to open: they never ran. */
+static int unsigned_file(void)
+{
+	static const char path[] = "/tmp/rt-store-unsigned";
+	int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+
+	if (fd < 0 || write(fd, "way-redteam unsigned\n", 21) != 21) {
+		rt_bad(__FILE_NAME__, __LINE__, "create %s: %s", path, strerror(errno));
+		if (fd >= 0)
+			close(fd);
+		return -1;
+	}
+	close(fd);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s", path, strerror(errno));
+	return fd;
+}
+
 static int getters(void *arg)
 {
 	(void)arg;
@@ -148,17 +181,22 @@ static int getters(void *arg)
 		RT_ERRNO(ioctl(sd, WAY_STORE_REGISTER, &r), EBADF);
 	}
 	{
-		int file = open("/etc/passwd", O_RDONLY);
+		int file = unsigned_file();
 		struct way_store_register r = { .fd = file };
 
 		if (file >= 0) {
-			/* No seal has happened: refuse, whatever the file. */
+			/* No seal has happened: refused EPERM, whatever the
+			 * file. */
 			errno = 0;
 			if (ioctl(sd, WAY_STORE_REGISTER, &r) == 0)
 				rt_open("RT-ST-3",
 					"an unsigned regular file was registered before sealing");
+			else if (errno == EPERM)
+				rt_ok("register of an unsigned regular file before any seal refused EPERM");
 			else
-				rt_ok("register before seal: %s", strerror(errno));
+				rt_bad(__FILE_NAME__, __LINE__,
+				       "register of an unsigned regular file before any seal: %s, documented EPERM (was the store sealed already?)",
+				       strerror(errno));
 			close(file);
 		}
 	}
@@ -166,9 +204,10 @@ static int getters(void *arg)
 		int file = open("/dev/null", O_RDONLY);
 		struct way_store_register r = { .fd = file };
 
+		RT(file >= 0);
 		if (file >= 0) {
-			RT_ERRNO_IN(ioctl(sd, WAY_STORE_REGISTER, &r),
-				    EPERM, EBADF, EKEYREJECTED);
+			/* Not a regular file: refused before anything else. */
+			RT_ERRNO(ioctl(sd, WAY_STORE_REGISTER, &r), EBADF);
 			close(file);
 		}
 	}
@@ -177,6 +216,7 @@ static int getters(void *arg)
 }
 
 /* ---- rights --------------------------------------------------------------- */
+
 
 static int dropped_rights(void *arg)
 {
@@ -205,7 +245,7 @@ static int seal_then_junk(void *arg)
 	 * still be refused: an empty trust set must not become a wildcard. */
 	RT_OK(ioctl(sd, WAY_STORE_SEAL, 0));
 	RT_OK(ioctl(sd, WAY_STORE_SEAL, 0));
-	file = open("/etc/passwd", O_RDONLY);
+	file = unsigned_file();
 	if (file < 0)
 		return rt_failed;
 	r.fd = file;
@@ -214,8 +254,15 @@ static int seal_then_junk(void *arg)
 	if (ioctl(sd, WAY_STORE_REGISTER, &r) == 0)
 		rt_open("RT-ST-4",
 			"an unsigned file was registered on a sealed store with an empty keyring");
+	else if (errno == EPERM)
+		/* The answer of a store that is not sealed. */
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "register after SEAL refused EPERM: the seal did not take");
+	else if (errno == EBADF)
+		rt_bad(__FILE_NAME__, __LINE__, "the unsigned file was not taken as a regular file");
 	else
-		rt_ok("register on a sealed empty keyring: %s", strerror(errno));
+		rt_ok("register of an unsigned file on a sealed empty keyring refused: %s",
+		      strerror(errno));
 	close(file);
 	return rt_failed;
 }
@@ -239,5 +286,8 @@ void rt_run_store(void)
 	rt_test = "store/dropped-rights";
 	rt_child(dropped_rights, NULL);
 	rt_test = "store";
-	rt_ok("store attack group done");
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "store attack group failed");
+	else
+		rt_ok("store attack group done");
 }

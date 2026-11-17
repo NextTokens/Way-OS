@@ -1,0 +1,128 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Host-side test of the judge in tools/run-vm.sh: which serial logs pass and which fail.
+#
+# No guest and no kernel: a stand-in named qemu-system-x86_64, first on PATH for this script
+# only, prints a prepared serial log, and run-vm.sh judges it as it judges a guest's. The cases
+# are the shapes the red-team batteries produce, the false pass among them: a child process
+# prints WAY-RT-FAILED, nobody collects its status, and the test script exits 0.
+#
+# Usage: sh tests/way-redteam/judge-test.sh
+#   WL_RT_JUDGE_SCRATCH  scratch folder (default local/tmp/way-redteam-judge)
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+SCRATCH=${WL_RT_JUDGE_SCRATCH:-$WL/local/tmp/way-redteam-judge}
+NAME=way-redteam-judge
+INITRD=$WL/local/build/initramfs-$NAME.cpio.gz
+
+fail() { echo "judge-test: FAIL $*" >&2; exit 1; }
+[ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"
+
+mkdir -p "$SCRATCH/bin" "$SCRATCH/kernel/arch/x86/boot" "$WL/local/build"
+: > "$SCRATCH/kernel/arch/x86/boot/bzImage"
+made_initrd=0
+[ -e "$INITRD" ] || { : > "$INITRD"; made_initrd=1; }
+cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
+#!/bin/sh
+# Stand-in for the judge test: prints the prepared serial log, starts nothing.
+cat "$WL_RT_JUDGE_SERIAL"
+STANDIN
+chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
+cleanup() { [ "$made_initrd" = 0 ] || rm -f "$INITRD"; }
+trap cleanup EXIT
+
+cases=0
+# judge <pass|fail> <name>: the serial log is read from standard input, one line per line; the
+# carriage returns of a real serial console are added here.
+judge() {
+    want=$1 name=$2
+    serial=$SCRATCH/$name.serial
+    sed 's/$/\r/' > "$serial"
+    out=$SCRATCH/$name.out
+    got=pass
+    PATH=$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \
+        WL_VM_SECONDS=20 sh "$WL/tools/run-vm.sh" "$NAME" > "$out" 2>&1 || got=fail
+    # The run folder run-vm.sh made holds a copy of the log and nothing else.
+    log=$(sed -n 's/^run-vm: PASS (\(.*\))$/\1/p; s/^run-vm: FAIL, see \(.*\)$/\1/p' "$out")
+    [ -n "$log" ] || fail "$name: run-vm.sh gave no verdict line: $(cat "$out")"
+    cmp -s "$log" "$serial" || fail "$name: the judged log is not the prepared one"
+    rm -f "$log"
+    rmdir "$(dirname "$log")"
+    [ "$got" = "$want" ] || fail "$name: judged $got, expected $want"
+    cases=$((cases + 1))
+    echo "judge-test: ok $name ($got)"
+}
+
+judge pass clean <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT ok [engine] engine attack group done
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+# The false pass: the child's line is in the log, the script's status is clean.
+judge fail rt-child-failed-status-clean <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT-FAILED [engine/run-edges] (rt_engine.c:185): run_rows(in, 1, out, 0, &r): Invalid argument
+WAY-RT ok [engine] engine attack group done
+WAY-RT done all failed=0
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail rt2-child-failed-status-clean <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT2-FAILED rt2_pool.c:300 victim issue: Input/output error
+WAY-RT2 done all failed=0
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail suite-failed-with-a-space <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-CONSENT FAILED approve
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail first-battery-failed <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-REDTEAM FAILED consent_limits_fixture setup exit 90
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail test-exit-status <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-TEST exit=1
+WAY-DONE
+LOG
+
+judge fail guest-did-not-finish <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT ok [lsm] started
+LOG
+
+judge fail kernel-panic <<'LOG'
+WAY-BOOT kernel=7.3.4
+[    3.141593] Kernel panic - not syncing: Attempted to kill init!
+WAY-DONE
+LOG
+
+# Findings and words inside messages are not failure markers: a confirmed weakness is the
+# product of a red-team run, and only a line that starts with the marker counts.
+judge pass findings-and-words <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT-OPEN RT-EN-1 [engine/hostile-files]: mutation at 9 bit 0 gave Device or resource busy
+WAY-RT2-OPEN RT2-AU-2 an innocent user's consent issue was refused EAGAIN 9 of 30 times
+WAY-REDTEAM FINDING S3:consent_rate_limit no EAGAIN inside the minute
+WAY-RT-NOTRUN [engine/interrupt] the hostile-model groups need an unsealed engine
+WAY-RT ok [audit] a record named WAY-RT-FAILED in its payload
+WAY-RT-KERNEL-BEGIN
+[    1.000000] way: WAY-RT-FAILED is not a kernel message
+WAY-RT-KERNEL-END
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+echo "judge-test: PASS ($cases cases)"

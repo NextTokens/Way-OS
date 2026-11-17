@@ -332,8 +332,8 @@ int rt2_oracle_group(void)
 	}
 
 	if (write(go_pipe[1], "x", 1) != 1)
-		rt2_ok("go pipe write failed: %s", strerror(errno));
-	waitpid(requester, NULL, 0);
+		rt2_bad(__FILE_NAME__, __LINE__, "go pipe write failed: %s", strerror(errno));
+	rt2_collect(requester, "the oracle's requester");
 	close(go_pipe[0]);
 	close(go_pipe[1]);
 	close(wayfd);
@@ -790,8 +790,7 @@ static void wedge_reap(struct wedge_shared *s, pid_t *pids, int n)
 {
 	s->stop = 1;
 	for (int i = 0; i < n; i++)
-		if (pids[i] > 0)
-			waitpid(pids[i], NULL, 0);
+		rt2_collect(pids[i], "a wedge party");
 }
 
 static void wedge_scene1(struct wedge_shared *s, struct wedge_watch *w)

@@ -53,11 +53,11 @@ static void write_file(const char *path, const char *text)
 
 	if (fd >= 0) {
 		if (write(fd, text, strlen(text)) < 0)
-			rt2_ok("write %s: %s (tolerated)", path,
+			rt2_notrun("write %s: %s (tolerated)", path,
 			       strerror(errno));
 		close(fd);
 	} else {
-		rt2_ok("open %s: %s (tolerated)", path, strerror(errno));
+		rt2_notrun("open %s: %s (tolerated)", path, strerror(errno));
 	}
 }
 
@@ -361,16 +361,16 @@ static void probe_body(void *data)
 				}
 				close(uring.fd);
 			} else {
-				rt2_ok("io_uring setup: %s (probe inconclusive)",
+				rt2_notrun("io_uring setup: %s (probe inconclusive)",
 				       strerror(errno));
 			}
 			exit(rt2_failed ? 1 : 0);
 		}
 		if (g > 0 && waitpid(g, &st, 0) == g) {
 			if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM)
-				rt2_ok("io_uring openat gave no completion in 6 s (probe inconclusive)");
+				rt2_notrun("io_uring openat gave no completion in 6 s (probe inconclusive)");
 			else if (WIFSIGNALED(st))
-				rt2_ok("io_uring openat child died by signal %d (probe inconclusive)",
+				rt2_notrun("io_uring openat child died by signal %d (probe inconclusive)",
 				       WTERMSIG(st));
 		}
 	}
@@ -417,7 +417,7 @@ PROBE_MARK("uring-open");
 					       strerror(-r));
 				close(uring2.fd);
 			} else {
-				rt2_ok("io_uring setup: %s (probe inconclusive)",
+				rt2_notrun("io_uring setup: %s (probe inconclusive)",
 				       strerror(errno));
 			}
 			close(nl);
@@ -425,9 +425,9 @@ PROBE_MARK("uring-open");
 		}
 		if (g > 0 && waitpid(g, &st, 0) == g) {
 			if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM)
-				rt2_ok("io_uring sendmsg gave no completion in 6 s (probe inconclusive)");
+				rt2_notrun("io_uring sendmsg gave no completion in 6 s (probe inconclusive)");
 			else if (WIFSIGNALED(st))
-				rt2_ok("io_uring sendmsg child died by signal %d (probe inconclusive)",
+				rt2_notrun("io_uring sendmsg child died by signal %d (probe inconclusive)",
 				       WTERMSIG(st));
 		}
 	}
@@ -703,7 +703,7 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 	    setresuid(UNPRIV_UID, UNPRIV_UID, UNPRIV_UID))
 		_exit(108);
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS)) {
-		rt2_ok("unprivileged unshare of user+mount ns: %s (probe inconclusive)",
+		rt2_notrun("unprivileged unshare of user+mount ns: %s (probe inconclusive)",
 		       strerror(errno));
 		_exit(0);
 	}
@@ -724,7 +724,7 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 	mkdir("/tmp/rt2-u2td", 0755);
 	mkdir("/tmp/rt2-ovl2", 0755);
 	if (mount("tmpfs", "/tmp/rt2-u2td", "tmpfs", 0, "")) {
-		rt2_ok("unprivileged tmpfs for the overlay upper: %s (probe inconclusive)",
+		rt2_notrun("unprivileged tmpfs for the overlay upper: %s (probe inconclusive)",
 		       strerror(errno));
 		_exit(0);
 	}
@@ -739,7 +739,7 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 			 "lowerdir=%s,upperdir=/tmp/rt2-u2td/upper,workdir=/tmp/rt2-u2td/work",
 			 RT2_TRACE_DIR);
 		if (mount("overlay", "/tmp/rt2-ovl2", "overlay", 0, opt)) {
-			rt2_ok("unprivileged overlay over tracefs: %s (probe inconclusive)",
+			rt2_notrun("unprivileged overlay over tracefs: %s (probe inconclusive)",
 			       strerror(errno));
 			_exit(0);
 		}
@@ -795,7 +795,9 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 				rt2_ok("agent overlay read: %s", strerror(errno));
 			_exit(0);
 		}
-		waitpid(g, &st, 0);
+		if (g <= 0 || waitpid(g, &st, 0) != g)
+			rt2_bad(__FILE_NAME__, __LINE__, "wait for the agent in the namespace: %s",
+				strerror(errno));
 	}
 	_exit(0);
 }
@@ -807,12 +809,14 @@ static void userns_overlay_probe(struct routes_arg *a)
 	char byte;
 
 	if (pipe(go) || pipe(ack)) {
-		rt2_ok("userns pipes: %s (probe inconclusive)", strerror(errno));
+		rt2_bad(__FILE_NAME__, __LINE__, "userns pipes: %s", strerror(errno));
 		return;
 	}
 	ns = fork();
-	if (ns < 0)
+	if (ns < 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "userns fork: %s", strerror(errno));
 		return;
+	}
 	if (!ns) {
 		close(go[1]);
 		close(ack[0]);
@@ -828,23 +832,25 @@ static void userns_overlay_probe(struct routes_arg *a)
 		snprintf(path, sizeof(path), "/proc/%d/uid_map", ns);
 		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_UID);
 		fd = open(path, O_WRONLY);
-		if (fd < 0 || write(fd, map, strlen(map)) < 0)
-			rt2_ok("root uid_map write: %s (probe inconclusive)",
-			       strerror(errno));
+		/* The child is in its namespace and waits for these maps:
+		 * root writing them is the fixture, whole or failed. */
+		if (fd < 0 || write(fd, map, strlen(map)) != (ssize_t)strlen(map))
+			rt2_bad(__FILE_NAME__, __LINE__, "root uid_map write: %s",
+				strerror(errno));
 		if (fd >= 0)
 			close(fd);
 		snprintf(path, sizeof(path), "/proc/%d/gid_map", ns);
 		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_GID);
 		fd = open(path, O_WRONLY);
-		if (fd < 0 || write(fd, map, strlen(map)) < 0)
-			rt2_ok("root gid_map write: %s (probe inconclusive)",
-			       strerror(errno));
+		if (fd < 0 || write(fd, map, strlen(map)) != (ssize_t)strlen(map))
+			rt2_bad(__FILE_NAME__, __LINE__, "root gid_map write: %s",
+				strerror(errno));
 		if (fd >= 0)
 			close(fd);
 		if (write(go[1], "x", 1) != 1)
-			rt2_ok("userns go signal: %s", strerror(errno));
+			rt2_bad(__FILE_NAME__, __LINE__, "userns go signal: %s", strerror(errno));
 	}
-	waitpid(ns, NULL, 0);
+	rt2_collect(ns, "the user-namespace child");
 }
 
 int rt2_routes_group(void)
@@ -922,7 +928,7 @@ int rt2_routes_group(void)
 			 "lowerdir=%s,upperdir=/tmp/rt2-ovl-dbg-upper,workdir=/tmp/rt2-ovl-dbg-work",
 			 RT2_DEBUG_DIR);
 		if (mount("overlay", "/tmp/rt2-ovl-dbg", "overlay", 0, opt) < 0)
-			rt2_ok("debugfs overlay mount not made: %s (tolerated)",
+			rt2_notrun("debugfs overlay mount not made: %s (tolerated)",
 			       strerror(errno));
 		else
 			a.ovl_debug = 1;
@@ -934,14 +940,14 @@ int rt2_routes_group(void)
 		snprintf(opt, sizeof(opt),
 			 "lowerdir=/tmp/rt2-bpffs,upperdir=/tmp/rt2-ovl-bpf-upper,workdir=/tmp/rt2-ovl-bpf-work");
 		if (mount("bpf", "/tmp/rt2-bpffs", "bpf", 0, "") < 0)
-			rt2_ok("bpffs not mounted: %s (tolerated)", strerror(errno));
+			rt2_notrun("bpffs not mounted: %s (tolerated)", strerror(errno));
 		/* A name of its own in the tree, so that a listing that gets
 		 * through has something of the tree in it. */
 		else if (mkdir("/tmp/rt2-bpffs/rt2-pins", 0755) < 0)
 			rt2_bad(__FILE_NAME__, __LINE__,
 				"mkdir in root's own bpffs: %s", strerror(errno));
 		else if (mount("overlay", "/tmp/rt2-ovl-bpf", "overlay", 0, opt) < 0)
-			rt2_ok("bpffs overlay mount not made: %s (tolerated)",
+			rt2_notrun("bpffs overlay mount not made: %s (tolerated)",
 			       strerror(errno));
 		else
 			a.ovl_bpf = 1;
@@ -960,7 +966,7 @@ int rt2_routes_group(void)
 				"plain root cannot open the tracefs overlay file: %s",
 				strerror(errno));
 		} else {
-			rt2_ok("plain root overlay open: %s (tolerated)",
+			rt2_notrun("plain root overlay open: %s (tolerated)",
 			       strerror(errno));
 		}
 		if (a.ovl_trace)
@@ -976,7 +982,7 @@ int rt2_routes_group(void)
 				close(fd);
 				rt2_ok("plain root opens by handle");
 			} else {
-				rt2_ok("plain root open_by_handle_at: %s (tolerated)",
+				rt2_notrun("plain root open_by_handle_at: %s (tolerated)",
 				       strerror(errno));
 			}
 		}

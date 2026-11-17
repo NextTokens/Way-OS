@@ -265,9 +265,15 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		       "%s answered ENOTTY or EPERM to all %ld of root's calls: none of its commands was reached",
 		       t->path, calls);
 	else if (!reached)
-		/* An unprivileged caller may be refused everything. */
-		rt_notrun("%s answered ENOTTY or EPERM to all %ld calls of uid %u: nothing behind its first check was reached",
-			  t->path, calls, (unsigned)getuid());
+		/* What is expected of each device that opens for an
+		 * unprivileged user: /dev/way answers a peer query, the
+		 * consent device, decide and the store take requests from
+		 * any user (the engine does not open at all, above). None
+		 * documents refusing every command, so that is no result of
+		 * its own and nothing was fuzzed. */
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%s answered ENOTTY or EPERM to all %ld calls of uid %u: none of its commands was reached",
+		       t->path, calls, (unsigned)getuid());
 	else {
 		rt_ok("%s survived %ld calls from %d threads, %ld of them past ENOTTY and EPERM (%d odd errors)",
 		      t->path, calls, threads, reached, errors);

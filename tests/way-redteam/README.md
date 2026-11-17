@@ -120,6 +120,24 @@ purpose: cleanup (`kill` and `waitpid` of a process already judged, `WITHDRAW` a
 after a case), the fuzzers' own calls, and the flood loops whose effect is judged from the
 chain's counters.
 
+Three shapes a pass must not have, checked across both batteries and the second suite:
+
+* a count that includes calls refused at the door. Both fuzzers count a device as fuzzed
+  only when some of its own commands got past `ENOTTY` and `EPERM`, for root and for the
+  unprivileged user alike (each device that opens has commands an ordinary user may make;
+  the engine, which does not open for one, is reported as that refusal and not as fuzzed);
+* a rise in one of the chain's own counters taken as this case's work. The gap, mint-flood
+  and read-under-churn cases of the first battery and the gap case of the rt battery judge
+  what their own flood counted (records refused, mints taken and refused) and, for the rt
+  gap case, the gap records that name the flood's principal since the flood began;
+* a wait whose return is unused. Every `waitpid` is checked; a child that cannot be
+  collected is a failure line.
+
+Still read from the chain's totals, and said so in their lines: that the ring has wrapped
+(a state of the ring, which the verification after it needs), that nothing dropped is left
+unstated, and the 400-record upper bound of the mint flood (the whole chain's growth is
+the most the flood can have added).
+
 Cases that used to be skipped or could not fail, and now run or are judged: the store's two
 unsigned-file checks (they opened `/etc/passwd`, which the guest does not have), the engine
 churn (its loads were all `EBUSY`: nothing was ever unloaded or loaded), `consent/pid-reuse`
@@ -138,9 +156,11 @@ hammer cases (every outcome was `ok`).
   own `WITHDRAW` return, every executor's `REDEEM`, exactly one winner with the loser
   refused as documented, and one round whose calls overlapped in time; with none it says
   `NOTRUN`. The answer race has another process redeem with the ticket's number and a
-  guess, once a millisecond and then back to back across root's `ANSWER`; every attempt's
-  interval is recorded, and `HELD` needs an attempt that returned before the `ANSWER` call
-  began (`EACCES`), one in flight during it, one burn and no grant (else `NOTRUN`). The
+  guess, once a millisecond and then back to back across root's `ANSWER`; `HELD` needs an
+  attempt that returned before the `ANSWER` call began (`EACCES`), one in flight during it,
+  one burn and no grant (else `NOTRUN`). The attempts go on until the ticket is settled:
+  they are bounded by the answer having had its effect and by five seconds, not by a count
+  (a count of eighty once ran out before the answer came, and the race said `NOTRUN`). The
   single-use case needs two redeemers at least, a call in flight with another, and a grant
   on record before the replay is judged;
 * the pidfd games need all six probes made (not a pidfd, a dead process, a zombie, a

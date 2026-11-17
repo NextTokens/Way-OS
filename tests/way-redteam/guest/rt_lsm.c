@@ -87,9 +87,11 @@ static void victim_start(struct victim *v, int agent, uint64_t keep)
 	}
 	close(sync_p[1]);
 	if (read(sync_p[0], &c, 1) != 1) {
-		int status;
+		int status = 0;
 
-		waitpid(pid, &status, 0);
+		/* It ended by itself; without its status only that is said. */
+		if (waitpid(pid, &status, 0) != pid)
+			status = -1;
 		memset(v, 0, sizeof(*v));
 		v->pid = -1;
 		v->pidfd = -1;
@@ -107,8 +109,7 @@ static void victim_start(struct victim *v, int agent, uint64_t keep)
 	if (v->pidfd < 0 || rt_peer(way_fd, v->pidfd, &v->principal) < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "the %s victim cannot be queried: %s",
 		       agent ? "agent" : "plain", strerror(errno));
-		kill(pid, SIGKILL);
-		waitpid(pid, NULL, 0);
+		rt_end(pid);
 		if (v->pidfd >= 0)
 			close(v->pidfd);
 		v->pid = -1;
@@ -120,8 +121,7 @@ static void victim_stop(struct victim *v)
 {
 	if (v->pid < 0)
 		return;
-	kill(v->pid, SIGKILL);
-	waitpid(v->pid, NULL, 0);
+	rt_end(v->pid);
 	close(v->pidfd);
 }
 
@@ -1090,8 +1090,7 @@ static int pid_reuse(void *arg)
 	if (pidfd < 0 || rt_peer(way_fd, pidfd, &first) < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "fixture: pidfd or peer query of the live victim: %s",
 		       strerror(errno));
-		kill(victim, SIGKILL);
-		waitpid(victim, NULL, 0);
+		rt_end(victim);
 		return rt_failed;
 	}
 	/* Dead and reaped: the number is free, the pidfd is kept. */
@@ -1143,8 +1142,7 @@ static int pid_reuse(void *arg)
 	else
 		rt_bad(__FILE_NAME__, __LINE__, "peer query through the dead process's pidfd: %s, wanted ESRCH",
 		       strerror(errno));
-	kill(holder, SIGKILL);
-	waitpid(holder, NULL, 0);
+	rt_end(holder);
 	close(pidfd);
 	return rt_failed;
 }
@@ -1186,6 +1184,7 @@ static void fown_control(int sig)
 static int fown_driver(void *arg)
 {
 	int armed = 0;
+	pid_t gone;
 	int sync_p[2], pipefd[2];
 	pid_t victim;
 	char c = 1;
@@ -1220,20 +1219,27 @@ static int fown_driver(void *arg)
 	/* Now the attacker becomes an agent of its own, different principal. */
 	if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
 		rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
-		kill(victim, SIGKILL);
-		waitpid(victim, NULL, 0);
+		rt_end(victim);
 		return rt_failed;
 	}
 	if (read(sync_p[0], &c, 1) != 1) {
-		kill(victim, SIGKILL);
-		waitpid(victim, NULL, 0);
+		rt_end(victim);
 		rt_bad(__FILE_NAME__, __LINE__, "victim setup failed");
 		return 1;
 	}
 	usleep(100000);
-	if (waitpid(victim, &status, WNOHANG) != 0) {
-		rt_bad(__FILE_NAME__, __LINE__, "victim died before the signal");
-		return 1;
+	{
+		pid_t gone = waitpid(victim, &status, WNOHANG);
+
+		if (gone < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: wait for the victim: %s",
+			       strerror(errno));
+			return rt_failed;
+		}
+		if (gone != 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "victim died before the signal");
+			return 1;
+		}
 	}
 	{
 		/* Control: the same arrangement, aimed at this process,
@@ -1275,8 +1281,7 @@ static int fown_driver(void *arg)
 
 		if (write(pipefd[1], &one, 1) != 1) {
 			rt_bad(__FILE_NAME__, __LINE__, "write: %s", strerror(errno));
-			kill(victim, SIGKILL);
-			waitpid(victim, NULL, 0);
+			rt_end(victim);
 			return rt_failed;
 		}
 	}
@@ -1285,7 +1290,11 @@ out:
 	close(pipefd[0]);
 	close(pipefd[1]);
 	close(sync_p[0]);
-	if (waitpid(victim, &status, WNOHANG) != 0) {
+	gone = waitpid(victim, &status, WNOHANG);
+	if (gone < 0) {
+		/* No status: neither "it lived" nor "it died" can be said. */
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: wait for the victim: %s", strerror(errno));
+	} else if (gone != 0) {
 		if (WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM)
 			rt_open("RT-LSM-4",
 				"F_SETOWN + O_ASYNC delivered SIGTERM to a live task of another principal (same uid)");
@@ -1299,8 +1308,7 @@ out:
 		 * anything by the victim being alive. */
 		if (armed)
 			rt_ok("no I/O signal reached the other principal's task (the same arrangement aimed at this process delivered)");
-		kill(victim, SIGKILL);
-		waitpid(victim, NULL, 0);
+		rt_end(victim);
 	}
 	return rt_failed;
 }

@@ -237,6 +237,18 @@ static inline int rt_reap(pid_t pid)
 	return WEXITSTATUS(status);
 }
 
+/* End a child of this process that a case is done with: kill it and collect
+ * it. A child that cannot be collected is still there, so that is said. */
+static inline void rt_end(pid_t pid)
+{
+	if (pid <= 0)
+		return;
+	kill(pid, SIGKILL);
+	if (waitpid(pid, NULL, 0) != pid)
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: wait for child %d: %s",
+		       (int)pid, strerror(errno));
+}
+
 /* Run fn in a child to completion. Returns its status, 0 when it was clean. */
 static inline int rt_child(int (*fn)(void *), void *arg)
 {

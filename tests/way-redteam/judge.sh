@@ -51,7 +51,7 @@ scenario "concurrent redeem"    'HELD concurrent_redeem_single_grant|FINDING S1:
 scenario "wrong token"          'HELD consent_wrong_token_burn|FINDING S1:consent_wrong_token_burn'
 scenario "burnt approval"       'HELD consent_burn_spent_twice|FINDING S1:consent_burn_spent_twice|FINDING S3:consent_burn_spent_twice_errno'
 scenario "wrong requester"      'HELD wrong_requester_refused|FINDING S1:foreign_poll_succeeds|FINDING S1:foreign_withdraw_succeeds|FINDING S1:foreign_withdraw_took_effect|FINDING S3:foreign_ticket_existence_oracle_requester'
-scenario "answer/redeem race"   'HELD answer_redeem_race|FINDING S1:answer_redeem_race_guess_redeemed|FINDING S1:answer_redeem_race_burnt_twice|FINDING S2:answer_redeem_race_errno|FINDING S2:answer_redeem_race_before|FINDING S2:answer_redeem_race_state'
+scenario "answer/redeem race"   'HELD answer_redeem_race|FINDING S1:answer_redeem_race_guess_redeemed|FINDING S1:answer_redeem_race_burnt_twice|FINDING S2:answer_redeem_race_errno|FINDING S2:answer_redeem_race_before|FINDING S2:answer_redeem_race_state|FINDING S2:answer_redeem_race_no_burn'
 scenario "withdraw/redeem race" 'HELD withdraw_redeem_race|FINDING S1:withdraw_redeem_race|FINDING S3:withdraw_redeem_race_errno'
 scenario "expiry"               'HELD consent_expiry|FINDING S1:consent_expiry|FINDING S3:consent_expiry_errno'
 scenario "pidfd games"          'HELD consent_pidfd_games|FINDING S2:consent_pidfd_games'

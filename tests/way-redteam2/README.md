@@ -40,6 +40,11 @@ guest program, which checks every name before it runs any group.
 * `WAY-RT2 ok` - the kernel answered as the interface promises.
 * `WAY-RT2-OPEN <id>` - a confirmed weakness, kept open for the report. The
   run still passes; the finding is the product.
+* `WAY-RT2-NOTRUN` - a probe that did not get as far as its question (the kernel was built
+  without the thing, or the probe was inconclusive). These lines used to say `ok ...
+  (tolerated)` or `(probe inconclusive)`. `judge.sh` counts and lists them; they do not fail
+  a run. On the redteam variant three probes say it: the two `io_uring` probes (no
+  completion in 6 s) and the unprivileged user-namespace overlay (no user namespaces).
 * `WAY-RT2-FAILED` (also from a child process: `tools/run-vm.sh` and `judge.sh` both look
   for the line, not only for an exit status), a kernel splat, or a run that did not finish
   what it was asked for fails the run. `judge.sh` requires each group's own line

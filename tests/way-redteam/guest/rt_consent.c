@@ -232,7 +232,7 @@ static int requester_dies_pid_reused(void *arg)
 	if (read(sync_p[0], &t, sizeof(t)) != (ssize_t)sizeof(t)) {
 		rt_bad(__FILE_NAME__, __LINE__, "fixture: the requester reported no ticket");
 		close(sync_p[0]);
-		waitpid(pid, NULL, 0);
+		rt_end(pid);
 		_exit(3);
 	}
 	close(sync_p[0]);

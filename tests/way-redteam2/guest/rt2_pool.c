@@ -471,7 +471,7 @@ int rt2_pool_group(void)
 	chain_recheck(wayfd);
 
 	/* Quiet down, then the innocent user recovers. */
-	waitpid(controller, NULL, 0);
+	rt2_collect(controller, "the minting controller");
 	rt2_sleep_ms(11000);
 	/* Nothing was dropped without a trace: every count is stated once
 	 * the agents are gone (the worker's rounds are about a second). */

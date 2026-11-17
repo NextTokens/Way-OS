@@ -45,6 +45,12 @@ __attribute__((noreturn))
 void rt2_die(const char *file, int line, const char *what);
 __attribute__((format(printf, 2, 3)))
 void rt2_open(const char *id, const char *fmt, ...);
+/* A probe that did not get as far as its question (the kernel was built
+ * without the thing, or the probe was inconclusive): not a verdict and not
+ * "ok". Counted on the battery's last line and listed by judge.sh. */
+__attribute__((format(printf, 1, 2)))
+void rt2_notrun(const char *fmt, ...);
+extern int rt2_notrun_count;
 
 #define RT2(cond)                                                            \
 	do {                                                                 \
@@ -227,6 +233,16 @@ static inline int rt2_audit_emit(int wayfd, const void *payload, uint32_t len)
 }
 
 /* ---------- children ---------- */
+
+/* Collect a child of this process whose work is judged elsewhere (from
+ * shared memory or from the chain). A wait that fails is said: the child is
+ * then still there, and nothing it reported can be taken as final. */
+static inline void rt2_collect(pid_t pid, const char *what)
+{
+	if (pid <= 0 || waitpid(pid, NULL, 0) != pid)
+		rt2_bad(__FILE_NAME__, __LINE__, "wait for %s (pid %d): %s", what,
+			(int)pid, strerror(errno));
+}
 
 /* A child that becomes @uid and runs fn. fn's non-zero exit fails the suite
  * only when it calls rt2_bad itself; the exit code is returned either way. */

@@ -33,5 +33,9 @@ for group in ${expect:-$groups}; do
 done
 grep -qx "WAY-RT2 done $groups failed=0" "$lines" ||
     fail "the battery did not finish the groups asked for ($groups)"
+# Probes that did not get as far as their question: listed, they do not fail the run.
+notrun=$(grep -c '^WAY-RT2-NOTRUN' "$lines" || true)
+echo "run-rt2: $notrun probes did not run"
+grep '^WAY-RT2-NOTRUN' "$lines" | sed 's/^/run-rt2:   /' || true
 echo "run-rt2: PASS ($groups)${WAY_RT2_REPORT:+ (open findings are the report's product)}"
 grep -c '^WAY-RT2-OPEN' "$lines" || true

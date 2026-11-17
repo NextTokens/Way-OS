@@ -190,6 +190,11 @@ WAY-REDTEAM FAILED kmsg_scan fixture: the scan ended after 212 records with Inpu
 WAY-REDTEAM FAILED fixture redteam.c:749 errno=28 (No space left on device), exit 9
 WAY-REDTEAM FAILED fixture fork at redteam.c:734 errno=11 (Resource temporarily unavailable)
 WAY-REDTEAM FAILED fixture waitpid(412) errno=10 (No child processes)
+WAY-REDTEAM FAILED fixture reap of 431 errno=10 (No child processes)
+WAY-REDTEAM FAILED fuzz_way-decide_uid0 every command of the device was refused EPERM or EACCES to uid 0: none reached the operation it names
+WAY-REDTEAM FAILED fuzz_way-consent_uid1700 every command of the device was refused EPERM or EACCES to uid 1700: none reached the operation it names
+WAY-REDTEAM FAILED audit_read_under_churn fixture: the churn recorded no mint of its own (41 refused)
+WAY-REDTEAM FAILED mint_flood_throttled fixture: flood exit 0; mints taken=0 refused=96, with another outcome 0
 LINES
 { rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:220): open \/dev\/way as uid 0: Permission denied/'; first_battery; } \
     | guest > "$SCRATCH/rtopen.log"
@@ -200,6 +205,14 @@ judged fail "an rt fuzz target none of whose commands root reached" rt "$SCRATCH
 { rt_battery sealed | sed 's/^WAY-RT ok \[lsm\] lsm attack group done$/WAY-RT-FAILED [lsm\/pid-reuse] (rt_lsm.c:1100): fixture: fork 512 of the pid churn: Resource temporarily unavailable/'; first_battery; } \
     | guest > "$SCRATCH/rtfork.log"
 judged fail "a pid churn whose fork failed" rt "$SCRATCH/rtfork.log"
+{ rt_battery sealed | sed 's/^WAY-RT ok \[audit\] audit attack group done$/WAY-RT-FAILED [audit\/mint-emit] (rt_audit.c:427): fixture: wait for the emitting agent: No child processes/'; first_battery; } \
+    | guest > "$SCRATCH/rtwait.log"
+judged fail "an emitting agent that could not be waited for" rt "$SCRATCH/rtwait.log"
+# The answer race that ran out before the answer (seen once: all 80 attempts before it) can
+# no longer happen by count; if the calls do not overlap it says NOTRUN, which is no verdict.
+first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race no overlap: 80 attempts returned before the answer, 0 were in flight during it, 0 began after it/' \
+    | guest > "$SCRATCH/norace.log"
+judged fail "an answer race whose calls did not overlap" first "$SCRATCH/norace.log"
 # A failed peer query is a finding, the battery's product: it is counted and does not fail.
 first_battery | sed 's/^WAY-REDTEAM HELD peer_not_pidfd$/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
     | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/peerfinding.log"
@@ -208,7 +221,7 @@ grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the peer 
 # The inconclusive probe is still a case not run, and passes.
 first_battery | guest > "$SCRATCH/inconclusive.log"
 judged pass "the inconclusive binfmt probe" first "$SCRATCH/inconclusive.log"
-ok "a failure line fails the judge whatever the counts say ($n first-battery lines, three rt lines); a finding and an inconclusive probe do not"
+ok "a failure line fails the judge whatever the counts say ($n first-battery lines, four rt lines); a finding and an inconclusive probe do not"
 
 # Every verdict the consent scenarios can print is one the judge knows, so a renamed verdict
 # cannot leave the judge asking for a line the battery no longer prints.

@@ -153,12 +153,27 @@ static int verify_visible_chain(void *arg)
 
 /* ---- flood one principal past its limit --------------------------------- */
 
+/* What the flood case did, for the gap case that follows it in another
+ * process: where the chain stood before it and how many of its own records
+ * were refused. The chain's counters are everybody's; these are the flood's. */
+struct flood_page {
+	uint64_t head_before;
+	int refused;
+	int valid;
+};
+static struct flood_page *flood_page;
+
 static int flood_one(void *arg)
 {
+	struct way_audit_status st;
 	uint64_t seq;
 	int ok = 0, again = 0, other = 0;
 
 	(void)arg;
+	if (a_status(&st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
+		return rt_failed;
+	}
 	for (int i = 0; i < 400; i++) {
 		errno = 0;
 		if (a_emit("flood", 5, &seq) == 0)
@@ -183,6 +198,11 @@ static int flood_one(void *arg)
 	if (other)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "emit returned an unexpected error %d times", other);
+	if (flood_page) {
+		flood_page->head_before = st.head_seq;
+		flood_page->refused = again;
+		flood_page->valid = 1;
+	}
 	return rt_failed;
 }
 
@@ -217,20 +237,34 @@ static int gap_is_stated(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "%llu dropped events are still unstated after 5 s",
 		       (unsigned long long)st.dropped_unstated);
-	/* Read the whole ring and find our GAP records. */
-	for (uint64_t at = st.oldest_seq; at <= st.head_seq;) {
+	/* The flood's own refusals, not the chain's totals: the gap records
+	 * made since the flood began that name the flood's principal (this
+	 * process's: root with no agent id) must state at least as many
+	 * events as the flood was refused. */
+	if (!flood_page || !flood_page->valid) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: the flood case left no count of its refusals");
+		free(entries);
+		return rt_failed;
+	}
+	for (uint64_t at = flood_page->head_before + 1 > st.oldest_seq ?
+			   flood_page->head_before + 1 : st.oldest_seq;
+	     at <= st.head_seq;) {
 		uint32_t n;
 
 		memset(&req, 0, sizeof(req));
 		req.seq = at;
 		req.count = 64;
 		n = a_read(&req, entries);
-		if (!n)
+		if (!n || n > 64)
 			break;
 		for (uint32_t i = 0; i < n; i++) {
 			const struct way_audit_record *r = &entries[i].rec;
 
-			if (r->kind == 4 /* GAP */) {
+			/* A gap of the flood's principal, not the shared
+			 * account's (payload: dropped, first, last, shared). */
+			if (r->kind == 4 /* GAP */ && !r->subject.id &&
+			    !r->subject.acts_for && !r->subject.flags &&
+			    !(r->payload[24] | r->payload[25] | r->payload[26] | r->payload[27])) {
 				gaps++;
 				gap_dropped += r->payload[0] |
 					       (uint64_t)r->payload[1] << 8 |
@@ -244,18 +278,15 @@ static int gap_is_stated(void *arg)
 		}
 		at += n;
 	}
-	/* What this says: nothing dropped is left unstated, and the ring
-	 * holds gap records. Whose they are is judged by audit/mint-emit. */
-	if (!st.dropped)
-		rt_notrun("nothing has been dropped on this boot: no gap to state");
-	else if (gaps && !st.dropped_unstated)
-		rt_ok("%llu events dropped since boot, none left unstated; %d gap records in the ring state %llu",
-		      (unsigned long long)st.dropped, gaps,
-		      (unsigned long long)gap_dropped);
-	if (st.dropped && st.dropped_unstated == 0 && gaps == 0)
+	if (!flood_page->refused)
+		rt_notrun("the flood was refused nothing: it has no gap to be stated");
+	else if (gap_dropped >= (uint64_t)flood_page->refused && !st.dropped_unstated)
+		rt_ok("the flood was refused %d records; %d gap records of its principal since then state %llu, and nothing is left unstated",
+		      flood_page->refused, gaps, (unsigned long long)gap_dropped);
+	else if (!st.dropped_unstated)
 		rt_open("RT-AU-3",
-			"%llu events were dropped but no GAP record stated them",
-			(unsigned long long)st.dropped);
+			"the flood was refused %d records but the gap records of its principal since then state only %llu",
+			flood_page->refused, (unsigned long long)gap_dropped);
 	free(entries);
 	return rt_failed;
 }
@@ -351,6 +382,7 @@ static void agent_of_user_emits(uid_t user, int n, struct amplify *out)
 	pid_t p = fork();
 
 	if (p < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: fork: %s", strerror(errno));
 		out->other++;
 		return;
 	}
@@ -365,6 +397,8 @@ static void agent_of_user_emits(uid_t user, int n, struct amplify *out)
 		}
 		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0) {
 			mine.mint_again = errno == EAGAIN;
+			if (!mine.mint_again)
+				rt_bad(__FILE_NAME__, __LINE__, "mint: %s", strerror(errno));
 			_exit(mine.mint_again ? 4 : 5);
 		}
 		for (int i = 0; i < n; i++) {
@@ -384,9 +418,16 @@ static void agent_of_user_emits(uid_t user, int n, struct amplify *out)
 		_exit(0);
 	}
 	{
-		int status;
+		int status = 0;
 
-		waitpid(p, &status, 0);
+		/* No status, no verdict on the child: it is not counted as
+		 * an agent that minted. */
+		if (waitpid(p, &status, 0) != p) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: wait for the emitting agent: %s",
+			       strerror(errno));
+			out->other++;
+			return;
+		}
 		if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
 			out->minted++;
 		else if (WIFEXITED(status) && WEXITSTATUS(status) == 4)
@@ -716,6 +757,12 @@ void rt_run_audit(int fd)
 
 	way_fd = fd;
 	rt_test = "audit";
+	flood_page = mmap(NULL, sizeof(*flood_page), PROT_READ | PROT_WRITE,
+			  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (flood_page == MAP_FAILED) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: mmap: %s", strerror(errno));
+		flood_page = NULL;
+	}
 
 	audit_child("audit/edges", emit_edges, NULL);
 	audit_child("audit/flood", flood_one, NULL);

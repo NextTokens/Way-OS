@@ -26,6 +26,7 @@
 #include "../compat/way_rights.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,12 +124,25 @@ int main(int argc, char **argv)
         way_log("no descriptor for this process: %s", strerror(-self_fd));
         return 1;
     }
+    /* The prompt is started only once it is nominated: a prompt that asked
+     * for its first card before that was refused, and every session start
+     * wrote one consent.deny.unauthorized record.  The child holds here, its
+     * rights already dropped, until the session and nomination are in place;
+     * the nomination names the process, which keeps its pidfd across exec. */
+    int go[2];
+    if (pipe2(go, O_CLOEXEC) != 0) {
+        way_log("pipe failed: %s", strerror(errno));
+        return 1;
+    }
     pid_t child = fork();
     if (child < 0) {
         way_log("fork failed: %s", strerror(errno));
         return 1;
     }
     if (child == 0) {
+        char token;
+        ssize_t got;
+        close(go[1]);
         /* the prompt decides by nomination, not by a right of its own */
 #ifdef WAY_KERNEL
         if (way_kernel_set(WAY_OP_DROP, WAY_RIGHT_CONSENT_PRESENT) != 0)
@@ -136,11 +150,18 @@ int main(int argc, char **argv)
         if (way_rights_shrink(0) != 0)
 #endif
             _exit(126);
+        do
+            got = read(go[0], &token, 1);
+        while (got < 0 && errno == EINTR);
+        if (got != 1)
+            _exit(125); /* not nominated: the session never started */
         execv(argv[i + 1], &argv[i + 1]);
         _exit(127);
     }
+    close(go[0]);
 #ifdef WAY_KERNEL
     if (way_kernel_set(WAY_OP_DROP, WAY_RIGHT_POLICY_ADMIN) != 0) {
+        close(go[1]);
         kill(child, SIGTERM);
         waitpid(child, NULL, 0);
         return 1;
@@ -153,6 +174,20 @@ int main(int argc, char **argv)
         rc = nominate((uint32_t)child, child_fd);
     if (rc != 0) {
         way_log("the consent plane refused the session: %d", (int)rc);
+        close(go[1]);
+        kill(child, SIGTERM);
+        waitpid(child, NULL, 0);
+        return 1;
+    }
+    ssize_t sent;
+    do
+        sent = write(go[1], "g", 1);
+    while (sent < 0 && errno == EINTR);
+    close(go[1]);
+    if (sent != 1) {
+        way_log("the prompt could not be started: %s", strerror(errno));
+        (void)nominate(0, -1);
+        (void)announce(0, uid, serial, -1);
         kill(child, SIGTERM);
         waitpid(child, NULL, 0);
         return 1;

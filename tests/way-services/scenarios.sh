@@ -633,6 +633,27 @@ s13() {
     verb -13 "log in at the display to approve" --budget 2 service.restart netd
 }
 
+# The prompt runs only once it is nominated. The plane is held stopped while
+# the session starts, so a prompt started before its nomination asks first
+# and is refused (one agentd.consent.deny.unauthorized per session start).
+s14() {
+    start_plane
+    kill -STOP "$PLANE"
+    mkfifo "$RUN/prompt.in"
+    WAY_STUB_RIGHTS=session,nominate "$BIN/way-session" --uid "$UIDN" -- \
+        "$BIN/wayconsent" < "$RUN/prompt.in" > "$RUN/prompt.out" 2>&1 &
+    SESSION=$!
+    DAEMONS="$DAEMONS $SESSION"
+    exec 3> "$RUN/prompt.in"
+    sleep 0.5
+    kill -CONT "$PLANE"
+    wait_for "$RUN/prompt.out" "session uid=$UIDN" || fail "the session did not come up"
+    wait_for "$RUN/prompt.out" "ready pid=" || fail "the prompt did not start"
+    sleep 0.6
+    same "$(audit agentd.consent.nominate)" 1 "nominations"
+    same "$(audit agentd.consent.deny.unauthorized)" 0 "refusals of the prompt at the session's start"
+}
+
 scenario s01 "restart: asked, card raised, approved, claimed, executed once, done"
 scenario s02 "denial: Enter denies and nothing runs"
 scenario s03 "expiry: an unanswered card expires and cannot be approved late"
@@ -646,6 +667,7 @@ scenario s10 "the gate's order of checks"
 scenario s11 "an approved action that fails is a recorded failure"
 scenario s12 "the session ends: the waiting card is withdrawn"
 scenario s13 "the consent plane is replaced: the requester is told, nothing runs"
+scenario s14 "the prompt is started only after its nomination: no refusal at a session's start"
 
 printf '  scenarios: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = 0 ]

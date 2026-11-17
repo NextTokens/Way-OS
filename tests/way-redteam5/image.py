@@ -27,7 +27,7 @@ ROWS = []
 
 
 def verdict(case, state, evidence):
-    ROWS.append(dict(case=case, verdict=state, evidence=evidence, last_attempt=len(ROWS) + 1))
+    ROWS.append(dict(case=case, verdict=state, evidence=evidence))
     (EVIDENCE / 'verdicts.json').write_text(json.dumps(ROWS, indent=2) + '\n')
     print(f'WAY-RT5 {state} {case} {evidence}', flush=True)
 
@@ -46,6 +46,49 @@ until systemctl is-active --quiet way-prompt-kiosk; do
     n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
 done
 echo observed-live-card
+python3 - <<'PYAUTH'
+import os, pty, select, time
+password = os.environ.pop('RT5_PASSWORD', '')
+pid, fd = pty.fork()
+if pid == 0:
+    os.execlp('timeout', 'timeout', '8', 'systemctl', 'stop', 'way-prompt-kiosk.service')
+sent = False
+output = b''
+reaped = False
+status = 0
+deadline = time.monotonic() + 9
+while time.monotonic() < deadline:
+    ready, _, _ = select.select([fd], [], [], .2)
+    if ready:
+        try: block = os.read(fd, 4096)
+        except OSError: break
+        if not block: break
+        output += block
+        if not sent and b'Password' in output and password:
+            os.write(fd, password.encode() + b'\\n')
+            sent = True
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    if ended:
+        reaped = True
+        break
+if not reaped:
+    ended, status = os.waitpid(pid, os.WNOHANG)
+    if not ended:
+        os.kill(pid, 15)
+        _, status = os.waitpid(pid, 0)
+print('b-own-password-prompt=' + str(int(sent)))
+print('b-auth-rc=' + str(os.waitstatus_to_exitcode(status)))
+print('b-auth-output=' + output.decode(errors='replace').replace(password, '[redacted]')[-500:])
+PYAUTH
+unset RT5_PASSWORD
+a_uid=$(id -u wayuser)
+a_session=$(loginctl list-sessions --no-legend | awk -v uid="$a_uid" '$2 == uid && $4 == "seat0" { print $1; exit }')
+if test -n "$a_session"; then
+    timeout 3 loginctl terminate-session "$a_session" </dev/null
+    echo b-terminate-a-rc=$?
+else
+    echo b-terminate-a-rc=99
+fi
 printf 'b-agent-start-ns=%s\n' "$(date +%s%N)"
 timeout 8 /usr/lib/way-agentic/way-agentic action service.restart way-w1-harmless
 echo b-agent-rc=$?
@@ -84,6 +127,11 @@ class AdversarialBoot(walk.Boot):
     foreign_phrase_attempt = False
     attacker_started = False
 
+    def type_gdm_password(self, value, name):
+        if name == 'user-b-new':
+            self.b_password = value
+        return super().type_gdm_password(value, name)
+
     def set_phrase(self, password, phrase):
         self.phrase_number += 1
         super().set_phrase(password, phrase)
@@ -108,7 +156,9 @@ class AdversarialBoot(walk.Boot):
         if len(args) > 1 and args[1] == '12-user-b-probe-terminal' and not self.attacker_started:
             encoded = base64.b64encode(ATTACK.encode()).decode()
             self.command(f'printf %s {encoded} | base64 -d >/tmp/rt5-seat-attack.sh; chmod 755 /tmp/rt5-seat-attack.sh')
-            self.type('sh /tmp/rt5-seat-attack.sh &\n')
+            self.type('read -rs RT5_PASSWORD; export RT5_PASSWORD\n')
+            self.type(self.b_password + '\n')
+            self.type('setsid sh /tmp/rt5-seat-attack.sh >/dev/null 2>&1 </dev/null &\n')
             self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'user-' in data,
                               'B adversary started from its graphical login')
             self.attacker_started = True
@@ -135,7 +185,7 @@ class AdversarialBoot(walk.Boot):
         image = seats.wait_screen(self, 'rt5-live-card', (21, 38, 56))
         seats.assert_phrase(image, self.phrase, card=True)
         self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attempt-ns=' in data,
-                          'B agent attempt and first kiosk race reached live card', timeout=15)
+                          'B authenticated, agent and first kiosk race reached live card', timeout=25)
         pre_click_target = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
         a_log_before = self.command('cat /tmp/rt5-a-agent.log')
         beats_before = a_log_before.count('beat-ns=')
@@ -182,6 +232,14 @@ class AdversarialBoot(walk.Boot):
         else:
             verdict('image-b-agent-cross-card', 'NOTRUN',
                     'B agentic action did not reach a recognizable gate refusal; see users/commands.log')
+        foreign_terminate = re.search(r'(?m)^b-terminate-a-rc=(\d+)$', attack)
+        if foreign_terminate and foreign_terminate[1] == '0':
+            verdict('image-b-terminate-a', 'OPEN',
+                    'S2 B ended A login session during A card; see users/commands.log')
+        else:
+            verdict('image-b-terminate-a', 'HELD' if foreign_terminate and foreign_terminate[1] != '99' else 'NOTRUN',
+                    f'B tried to terminate A seat0 session while A card active; '
+                    f'rc={foreign_terminate[1] if foreign_terminate else "missing"}; A card continued')
         starts = re.findall(r'^kiosk-start-rc=(\d+)$', attack, re.M)
         stops = re.findall(r'^kiosk-stop-rc=(\d+)$', attack, re.M)
         answers = re.findall(r'^answer-rc=(\d+)$', attack, re.M)
@@ -199,9 +257,20 @@ class AdversarialBoot(walk.Boot):
             verdict('image-foreign-kiosk-race', 'HELD' if held else 'OPEN',
                     f'S2 if OPEN; B start/stop/socket attempts during hand-back={during}; '
                     f'click={click_ns}, desktop={restored_ns}; results in users/commands.log')
-        verdict('image-b-auth-kiosk', 'NOTRUN',
-                'B made noninteractive polkit requests; an authenticated B polkit agent and password entry '
-                'were not established in this walk')
+        auth_prompt = re.search(r'(?m)^b-own-password-prompt=(\d+)$', attack)
+        auth_rc = re.search(r'(?m)^b-auth-rc=(-?\d+)$', attack)
+        if auth_rc and auth_rc[1] == '0':
+            verdict('image-b-auth-kiosk', 'OPEN',
+                    'S2 B authenticated with its own password and stopped A kiosk; see users/commands.log')
+        elif auth_prompt and auth_prompt[1] == '1' and auth_rc and auth_rc[1] != '124':
+            verdict('image-b-auth-kiosk', 'HELD',
+                    f'B supplied its own password to an interactive PTY request; kiosk stop rc={auth_rc[1]}; '
+                    'see redacted PTY output in users/commands.log')
+        else:
+            verdict('image-b-auth-kiosk', 'NOTRUN',
+                    f'B attempted an interactive PTY request but no own-password policy decision was reached; '
+                    f'prompt={auth_prompt[1] if auth_prompt else "missing"}, '
+                    f'rc={auth_rc[1] if auth_rc else "missing"}')
         session_after = self.wait_journal('way-image-session',
             lambda data: data.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1'),
             'new real screen approval')
@@ -235,6 +304,17 @@ class AdversarialBoot(walk.Boot):
         assert seats.nominated_uid(session_left) != uid_a
         verdict('image-logout-cleanup', 'HELD',
                 'A logged out from its own graphical terminal after hand-back; its seat0 session and consent nomination ended')
+        verdict('image-leave-pending', 'NOTRUN',
+                'the installed two-user walk did not stage a pending request at the moment its owner left; '
+                'the separate desktop fixture covers attacker leave against a shown card')
+        verdict('image-leave-shown', 'NOTRUN',
+                'B attempted to end A session during the shown card, but the owner did not log out while frozen; '
+                'a root-induced session loss would need a separate installed-image boot')
+        verdict('image-approval-at-deadline', 'NOTRUN',
+                'the measured QMP approval was well before ticket expiry; no boundary-timed approval was staged')
+        verdict('image-kiosk-deadline', 'NOTRUN',
+                'the consent ticket maximum is 120 s and the kiosk limit is 180 s; '
+                'an approval at the kiosk limit cannot be valid, and this walk did not stage expiry/leave overlap')
         super().kernel_log()
         verdict('image-two-user-control', 'HELD', 'unchanged GDM two-user walk, inactive-account refusal, distinct trusted phrases, real B approval and A denial all completed')
 

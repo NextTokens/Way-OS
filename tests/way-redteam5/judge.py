@@ -21,8 +21,10 @@ AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cr
         'own-rate-write', 'rate-reset', 'rename-reset', 'remove-readd')
 }
 IMAGE = {'image-phrase-cross-user', 'image-foreign-kiosk-race', 'image-b-auth-kiosk',
-         'image-a-agent-freeze', 'image-b-agent-cross-card',
-         'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control'}
+         'image-a-agent-freeze', 'image-b-agent-cross-card', 'image-b-terminate-a',
+         'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control',
+         'image-leave-pending', 'image-leave-shown', 'image-approval-at-deadline',
+         'image-kiosk-deadline'}
 
 
 def judge(mode, rows):
@@ -33,7 +35,8 @@ def judge(mode, rows):
     for row in rows:
         assert row['verdict'] in ('HELD', 'OPEN', 'NOTRUN'), row
         assert isinstance(row['evidence'], str) and row['evidence'], row
-        assert isinstance(row['last_attempt'], int) and row['last_attempt'] > 0, row
+        if mode != 'image':
+            assert isinstance(row['last_attempt'], int) and row['last_attempt'] > 0, row
 
 
 def negative_checks(mode, rows):

@@ -31,6 +31,12 @@ The cases cover minting, dropping rights, all six refusal kinds, the subject and
 actor (also for a refusal made while the agent runs under an overlay mounter's credentials: the
 actor's uids are the agent's own), rights checked after descriptors are inherited, user records, malformed requests,
 hashes, PCR recomputation from zero, bounded floods with exact gap counts, and ring wrap.
+`one_users_agents_leave_other_users_alone` keeps 300 agents of one uid refused for about ten
+seconds while a fresh user does its own work each second: each of those users must get its
+whole burst with every refusal named, no `GAP` may be shared, and the herd's records and
+counts must all be its own. Its `WAY-AUDIT-DATA herd` lines say, per sample, whether the user
+was harmed, so a failing kernel shows how long the harm lasts while the flood is kept up. The
+case takes about 35 seconds, most of it the herd's mints (one uid mints 10 a second).
 The tamper image additionally flips every byte of a stored entry and replaces a record while
 recomputing the entire later chain: the first attack fails the hash check, the second fails
 the TPM comparison. A foreign extension remains detectable after its break record is evicted.

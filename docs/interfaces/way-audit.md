@@ -168,20 +168,39 @@ Minting and dropping have different transition behavior:
 Accounts are a fixed table of 256, found by a hash (`jhash2`) of the principal's whole
 16-byte name. (Until wave 10 it was a multiplicative hash of the id and the uid shifted into
 the high word, which put consecutive uids about one slot apart per two uids, so a run of
-users crowded each other's probe windows.) When no account is free for
-a principal (eight neighbouring accounts all in use), it is charged to one shared account and
-the `GAP` record then has an all-zero subject and `shared` 1. An account that is full again
-and owes no count may be handed to another principal, except a pool's in the worker's round in
-which it named an agent free (below).
+users crowded each other's probe windows.) A principal's account is looked for in the eight
+neighbouring places from where its name hashes to. An account that is full again and owes no
+count may be handed to another principal, except a pool's in the worker's round in which it
+named an agent free (below); one that is not full, or owes a count, stays its principal's.
+When all eight places hold other principals' accounts that stay, the principal is charged to
+one shared account, and the `GAP` record of what that account counts has an all-zero subject
+and `shared` 1.
 
-Agents are not spared that pressure. A pool that finds no account is the shared account: the
-records of that user's agents are then charged to it, together with everyone else's charged
-there, and the user's agents can be held up by other users' events and the other way round. And
-an agent whose event its pool refuses has its count kept in an account made for the purpose;
-when none can be had, the count lands on the shared account, and the `GAP` that states it names
-nobody (`shared` 1) instead of the agent. Nothing goes uncounted; what is lost is who. A root
-that controls many uids can fill the table and bring that about for other users (accounts are
-256, eight looked at per name).
+**One user holds at most two accounts, whatever it does**: its own (`{0, uid, 0}`) and its
+agents' pool (`{0, uid, AGENT}`, below). Every principal acting for the user is charged to one
+of the two, and the counts of its agents' refused events are kept inside the pool's account,
+not in accounts of their own. Eight places are looked at per name, so one user, with however
+many agents, cannot take all the places another user's account is looked for in: its agents'
+floods do not push another user onto the shared account, do not make another user's dropped
+events nameless and do not make another user's calls fail with `EAGAIN`. (Until wave 13 each
+agent refused by its spent pool had its count kept in an account of its own until a `GAP`
+stated it. One ordinary uid with 300 to 320 agents, refused together, took the table that way
+in every worker round for as long as it kept on: the red-team probe `tests/way-redteam4`
+`audit-cross` saw 107 of other users' events stated anonymously and 107 of their calls,
+emits, consent issues and decisions, fail with `EAGAIN`; `tests/way-audit` saw every fresh
+user that came to work during a ten-second flood get 8 to 10 records instead of its burst of
+100. Refused events cost the flooder nothing, so its own allowance did not end it.)
+
+Filling a principal's eight places now takes several users: accounts of at least four other
+uids (eight names, two per uid) whose names hash there, each kept from being handed on by
+staying below its full 100 (an account refills one record each tenth of a second, so that
+takes some ten records a second) or by owing a count (being refused at least once a second). A root that controls many uids can do that: the hash and its seed are public, so it can
+pick uids whose names land in the places of a chosen user's account, and push that user onto
+the shared account. That user's records are then charged together with everyone else's
+charged there (100 at once and 10 a second for all of them), so its calls can get `EAGAIN`
+because of others' records, and its dropped events are stated in a `GAP` that names nobody.
+Nothing goes uncounted; what is lost is who. A pool that is the shared account keeps no
+agent's count: its agents' refused events are added to the shared account's own count.
 
 **The agents of one user share a pool.** Every agent has an id of its own, and a holder of
 `MINT` can make a fresh one about ten times a second (each `MINT` costs its unminted account a
@@ -192,11 +211,12 @@ principal it is charged to) is an agent is charged to the **pool** of the user t
 for: an account named `{id 0, acts_for, flags AGENT}`, which is no principal's name (agents
 never have id 0 and a task without a principal has no flags). The pool has the size of any
 account, 100 at once and 10 more each second, shared by every agent acting for that user,
-whoever minted it. An event the pool refuses is counted under the agent's own name, in an
-account made for the count and free again once a `GAP` has stated it, so the `GAP` still names
-the agent. A user holds two accounts (its own and its agents' pool) however many agents it
-makes, plus one per agent only while that agent's count waits to be stated; minting cannot fill
-the table.
+whoever minted it. An event the pool refuses is counted under the agent's own name, in the
+pool's account, which keeps the counts of up to four agents at a time; a place is free again
+once a `GAP` has stated its count, so that `GAP` still names the agent. While four other
+agents' counts wait there, the refused event is added to the pool's own count instead, which
+the worker states as a `GAP` naming the pool (below). A user holds two accounts (its own and
+its agents' pool) however many agents it makes; minting cannot fill the table.
 
 **The pool pays for its agents' gaps.** Before each admitted record of an agent, that agent's
 count is stated first, uncharged, as for any principal: at most one `GAP` per record. The
@@ -209,8 +229,9 @@ the agents' own records; and a count the pool has no record left for is added to
 the pool's own instead. The free naming is the pool's, not its account's: a pool that has had
 it keeps its account until the next round (otherwise, full and owing nothing, it could be
 handed to another principal and come back in a fresh account, free again, in the same round),
-and the shared account, when it stands in for pools, names no agent free. The worker states that one in the same round (or the next, if it
-arrived after the pool's account was passed), as a `GAP` whose subject is the pool,
+and the shared account, when it stands in for pools, keeps no agent's count and so names none.
+The worker states the pool's own count in the same round, right after the counts of its
+agents, as a `GAP` whose subject is the pool,
 `{id 0, acts_for, flags AGENT}`: the events of that user's agents, together, that no `GAP`
 named one by one. Nothing is left uncounted; only the naming is coarser under a flood. A reader
 that adds up a user's dropped events counts the `GAP` records of its agents and of its pool.
@@ -239,8 +260,11 @@ none of it either way.
 The price is fairness between the agents of one user: an agent that floods takes the pool
 from its siblings for up to ten seconds. Their refusals and their actions stand; only their
 records are counted instead of written, and a call that must have its record first (a consent
-ticket's change, a decision) gets `EAGAIN`. Agents that must not be able to do that to each
-other act for different users.
+ticket's change, a decision) gets `EAGAIN`. Its refused events also take the pool's four places
+for named counts, so a sibling's dropped events may then be stated in the pool's name instead
+of its own. Agents that must not be able to do that to each other act for different users:
+another user's accounts are out of one user's reach (above), unless a root that controls many
+uids aims at them.
 
 What this means for a service that writes `USER` records for others: all its records are
 charged to its own principal, so it must do its own rationing between the agents it serves.

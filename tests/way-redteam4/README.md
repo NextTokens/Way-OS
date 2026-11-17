@@ -74,10 +74,11 @@ interval, four other UIDs lost attribution for 209 events; calls returned EAGAIN
 for 101 emits, three consent ISSUEs and five decisions. Their baseline had no
 loss or EAGAIN, and each principal stayed below its own 100-event burst. All loss
 counts reconcile. This demonstrated denial and blurred accounting, not increased
-latency (victim batches remained below one millisecond).
+latency (each principal's measured batch remained below one millisecond).
 OPEN `fanotify-root-transfer`, `fanotify-nonroot-transfer`,
 `fanotify-mount-transfer`, `fanotify-permission-transfer` (S3): post-mint receivers
 obtained the opener PID and readable root-only file; the permission recipient
 also released a blocked open. Root cooperation is required in all four cases.
-Reproduce with `run.sh audit`, `run.sh audit-cross`, or `run.sh routes` in this
-folder, following the build/job instructions above. No product code was changed.
+From the checkout root, reproduce with `sh tests/way-redteam4/run.sh audit`,
+`sh tests/way-redteam4/run.sh audit-cross`, or `sh tests/way-redteam4/run.sh routes`,
+following the build/job instructions above. No product code was changed.

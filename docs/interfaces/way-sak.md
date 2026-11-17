@@ -73,9 +73,10 @@ runtime limit stops a stranded kiosk after the maximum
 about 120 + 45 seconds waiting for a lock + 15 seconds in logind + 3 seconds
 waiting for the desktop to report active, roughly 183 seconds; the runtime
 limit can then stop the kiosk first, which the stop hook makes harmless.
+Runtime expiry can overlap `leave`: `switch.lock` serializes them, the stop hook
+checks its invocation ID, and thaw and activation are idempotent.
 The attention screen's return also waits up to three seconds for the returning
-session to report active before it stops the SAK kiosk. Runtime expiry can overlap `leave`: `switch.lock` serializes them,
-the stop hook checks its invocation ID, and thaw and activation are idempotent.
+session to report active before it stops the SAK kiosk.
 The SAK kiosk has a 60-second limit: its slow path can spend up to 15 seconds
 on each logind activation, five seconds displaying the phrase, and time polling the
 seat. The two lock files are root-owned 0600, and lock waits are bounded at 45

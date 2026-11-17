@@ -133,7 +133,9 @@ session under an approved card. The plane then withdrew the card before its
 requester claimed it, and the requester was told "approval withdrawn" (wave-12
 Secure Boot walk, 1 in 21 walks with two guest CPUs). `session-control` stops a
 kiosk only after logind reports the returning session active, bounded at three
-seconds, so a stopped kiosk means that the hand-back has finished. The second
+seconds, so a kiosk stopped by `session-control` means that the hand-back has finished (a kiosk
+ended by its runtime limit reads as stopped while its stop hook is still restoring the desktop;
+any ticket is long final by then). The second
 reading cannot keep a session for a user who has left: once the kiosks are
 stopped it shows the greeter or the other user, and the session ends in the
 same pass. A card still cannot count as approved without an approval; the race

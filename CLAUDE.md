@@ -30,6 +30,24 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
   runs as root **inside the guest** and exits non-zero on failure.
 - Tests judge behaviour from outside the product. No test code ships in the kernel image:
   KUnit suites and test modules are built only by test configurations.
+- **"No kernel warning" is part of every guest verdict**, and one script decides it:
+  `tools/judge-boot.sh` (lists in `tools/judge-log.sh`, cases in `tests/way-tools/`). A boot
+  passes only when its kernel log was fetched whole (from the boot's first record, no gap),
+  to its end, and holds no splat among the kernel's own records. How the log is fetched, and
+  since when it has been judged:
+  - small guests (`tools/run-vm.sh`) and signed test images of the same initramfs: the
+    guest's init prints it at the end, bound to a secret it committed to before the test.
+    Judged since outer `589ed1e`; in this unforgeable form since `1b3bb9a`. Before that the
+    console alone was read, and it never showed a warning raised during a test.
+  - instance runs (`tools/instance/run-instance.sh`): the payload disk saves `/dev/kmsg` to
+    the results disk. Judged since `589ed1e`; the kernel logs the instance had always saved
+    for its 1,021 archived passing runs were judged clean after the fact.
+  - walks of installed images (image, Secure Boot, seats, phrase, agentic, release): the walk
+    asks the guest's journal for the kernel's records before each boot ends. Judged since
+    `c379d6d`; earlier walks never looked at the kernel log.
+  - boots that are not judged for splats: the base disk's preparation (`prepare.sh`, markers
+    and a panic only) and boots the firmware refuses, where no kernel starts.
+  A splat in a suite that passed before is a finding to report, never a line to allow.
 - Rust where it fits (plan section 5.3): logic in Rust, C only where kernel Rust has no
   interface or for existing C code. In-kernel code is GPL-2.0-only with an SPDX line.
 

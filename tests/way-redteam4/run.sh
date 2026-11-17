@@ -30,13 +30,14 @@ df -h .
 mkdir -p "$WL/local/tmp/way-coverage/runs"
 export TMPDIR=$(mktemp -d "$WL/local/tmp/way-coverage/runs/$case.XXXXXXXX")
 echo "way-redteam4 run: $TMPDIR"
-mkdir "$TMPDIR/include" "$TMPDIR/include/linux" "$TMPDIR/payload"
+mkdir "$TMPDIR/include" "$TMPDIR/include/linux" "$TMPDIR/payload" "$TMPDIR/sources"
+cp tests/way-redteam4/* "$TMPDIR/sources/"
 for header in way.h lsm.h way_consent.h way_engine.h way_decide.h; do
     cp "$WL_KERNEL_SRC/include/uapi/linux/$header" "$TMPDIR/include/linux/"
 done
 # Hash all unit sources, selected UAPI and the project runner inputs before
 # compilation. Preserve this manifest beside run.log even after payload cleanup.
-sha256sum tests/way-redteam4/* "$TMPDIR"/include/linux/* \
+sha256sum "$TMPDIR"/sources/* "$TMPDIR"/include/linux/* \
     tools/run-vm.sh tools/mk-initramfs.sh tools/kernel-out.sh tools/guest/init tools/guest/handover.c \
     tools/judge-boot.sh tools/judge-log.sh > "$TMPDIR/sources.sha256"
 git rev-parse HEAD > "$TMPDIR/outer-commit"
@@ -44,14 +45,14 @@ git -C "$WL_KERNEL_SRC" rev-parse HEAD > "$TMPDIR/kernel-commit"
 sha256sum "$WL_KERNEL_OUT/.config" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
     > "$TMPDIR/kernel.sha256"
 gcc -static -O2 -Wall -Wextra -Werror -pthread -I "$TMPDIR/include" \
-    -o "$TMPDIR/payload/$source" "$WL/tests/way-redteam4/$source.c"
+    -o "$TMPDIR/payload/$source" "$TMPDIR/sources/$source.c"
 if [ "$source" = decide ] || [ "$source" = cross ]; then
-    python3 "$WL/tests/way-redteam4/models.py" "$TMPDIR/payload"
+    python3 "$TMPDIR/sources/models.py" "$TMPDIR/payload"
     cp "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" \
        "$WL_KERNEL_OUT/drivers/way/decide/way_decide.ko" "$TMPDIR/payload/"
 fi
 sha256sum "$TMPDIR"/payload/* > "$TMPDIR/payload.sha256"
-cp "$WL/tests/way-redteam4/test.sh" "$TMPDIR/payload/test.sh"
+cp "$TMPDIR/sources/test.sh" "$TMPDIR/payload/test.sh"
 printf '%s\n' "$case" > "$TMPDIR/payload/case"
 name=way-redteam4-$case-$(date +%Y%m%d-%H%M%S)-$$
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/payload" sh tools/mk-initramfs.sh "$name"
@@ -61,4 +62,4 @@ if ! nice -n 10 sh tools/run-vm.sh "$name" > "$TMPDIR/run.log" 2>&1; then
     exit 1
 fi
 cat "$TMPDIR/run.log"
-python3 tests/way-redteam4/judge.py "$case" "$TMPDIR/run.log"
+python3 "$TMPDIR/sources/judge.py" "$case" "$TMPDIR/run.log"

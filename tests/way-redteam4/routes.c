@@ -95,7 +95,9 @@ static void transfer(bool made_by_agent,unsigned uid,unsigned kind,const char *n
   if(made_by_agent)ok=ok && e.pid==0 && e.fd==FAN_NOFD;
   else {
    ok=ok && e.pid==actor && e.fd>=0;
-   if(e.fd>=0){char b;ok=ok && read(e.fd,&b,1)==1 && b=='x';}
+   if(e.fd>=0){struct stat actual,wanted;CHECK(!fstat(e.fd,&actual) && !stat(target,&wanted));
+    ok=ok && actual.st_dev==wanted.st_dev && actual.st_ino==wanted.st_ino && wanted.st_uid==0 && (wanted.st_mode&0777)==0600;
+    char b;ok=ok && read(e.fd,&b,1)==1 && b=='x';}
   }
   if(kind==2) {
    struct pollfd pending={.fd=readers[1],.events=POLLIN};CHECK(poll(&pending,1,20)==0);

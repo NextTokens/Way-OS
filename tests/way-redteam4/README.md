@@ -54,7 +54,7 @@ if another UID's records become anonymous or its audited work gets EAGAIN despit
 remaining below its own burst. Counts are reconciled across the whole isolated
 interval; the test does not pretend an anonymous record identifies its source.
 
-Every new run folder preserves SHA-256 manifests of all unit sources, selected
+Every new run folder preserves its unit source snapshot and SHA-256 manifests of all unit sources, selected
 kernel UAPI, guest launcher/init/judges, kernel image/configuration and payload,
 plus outer and kernel commits. The runner accepts OPEN as a completed measurement;
 it does not convert it to a safety pass. Exact second-round serial logs and results

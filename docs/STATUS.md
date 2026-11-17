@@ -76,7 +76,7 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   their walks and refusals, the one-command release sequence and both path scans. One fixture
   needed adapting to the shared audit pool (the audit load walk's second bulk sample). Open items
   are under the wave 10 entries of `local/tmp/review/FOLLOWUPS.md` (not tracked).
-- **Wave 11 on `main`.** Kernel `main` is at `94344112b`: the two reviewed fix branches of the
+- **Wave 11 on `main`.** Kernel `main` was at `94344112b` until wave 12: the two reviewed fix branches of the
   second red-team pass merged linearly, the second rebased onto the first with an identical patch.
   RT2-1: an agent is refused tracefs, debugfs and the bpf filesystem however the file is reached, an
   overlay a non-agent mounted included, because the task's real credentials are judged as well as
@@ -102,6 +102,50 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   ("approval withdrawn" after an approved card; the AI-off install's `ai` not answering "AI is
   off"), cause not found; later runs of both modes passed. Open items are under the wave 11 entries
   of `local/tmp/review/FOLLOWUPS.md` (not tracked).
+- **Wave 12 on `main`.** Kernel `main` is at `a28e212b8`: the two reviewed branches merged
+  linearly (seven commits), the second rebased onto the first with an identical patch. The kernel
+  leftovers of the red-team passes are closed. An agent is refused the groups of the process-event
+  connector (`REFUSE_KERNEL`, name `connector`) and taking a loaded kexec image away with
+  `kexec_file_load(KEXEC_FILE_UNLOAD)` (a new hook; `REFUSE_KERNEL`, name `kexec`). An agent's
+  fanotify group is made without `CAP_SYS_ADMIN`'s powers, so its events name no other process
+  and carry no file: the call goes on, with a `REFUSE_WATCH` record whose `arg` is the new
+  `WAY_AUDIT_WATCH_GROUP` (4). A record's uid and euid are stamped from the task's own
+  credentials, not from ones a filesystem lent it. The audit limit's one free naming a round
+  belongs to the pool, not to its account, and the shared account names no agent free. A
+  descriptor that names one thread is refused as a peer (`EINVAL`) by `WAY_IOC_PEER` and by every
+  consent call that names a peer, on its flag, before any lookup. The audit verifier names all 28
+  record kinds of the header; the merge adds none. In the outer repository: the two image races
+  that the Secure Boot walk investigation found are fixed (the session loop no longer ends a
+  consent session on a reading of the seat taken before the kiosk stopped; the answer units start
+  only once the broker has made `/run/way-ask`); the audit log takes a set of attestation-key
+  pins, judged per boot, so a rotated key does not condemn the archive (a boot whose key is not
+  in the set is weak, and an unknown key is never accepted through the live TPM alone), states
+  the kernel's dropped events per subject (agent pools included), and on a live retry reads only
+  the appended frames, scanning what it had read once more at the end; the release audit
+  judges every PE file and kernel module of every filesystem by content, under every name a file
+  has, initrd modules included, each against the kernel that owns it, and counts a vendor anchor
+  only when `tools/release/vendor-anchors.sha256` pins it; the red-team batteries were made
+  honest: a case that did not run, a fixture that broke or a call that failed no longer prints a
+  pass, and much of the first battery ran for the first time. `kernel/series/` has 37 patches
+  against `base-v7.3.4`; applied to the published tarball they give the tree of `main`. Proved on
+  `main` with every variant built through the helper and one command at a time, 93 commands, none
+  failed and none re-run (`local/tmp/way-merge12/RESULT.md`, not tracked): everything wave 11
+  ran, with way-lsm also in its `routes` and `kunit` modes (KUnit 13 of 13 and the audit limit's
+  2 of 2); the host tests added in this wave; fresh standard, agentic and Secure Boot images with
+  their walks, the Secure Boot walk in its three modes and three more each in BIOS and UEFI at
+  two guest CPUs (nine of nine passed; neither wave 11 failure came back); the release sequence,
+  whose audit of the real image refuses nothing; and last the red-team batteries: the first
+  battery three times in a row with `consent_pidfd_games` held and no finding, the combined
+  battery on the red-team and engine kernels, the engine sweep failing when one of its groups is
+  made to fail, and the second battery whole and by groups with no open finding and the agent's
+  `KEXEC_FILE_UNLOAD` refused `EPERM`. What stays `NOTRUN` on today's variants, each named by the
+  judges: the binfmt module request (inconclusive errno), `lsm/agent-alg` (no `AF_ALG`),
+  `lsm/agent-userns` and the unprivileged overlay (no user namespaces), `consent/table` (the
+  per-user limit comes before the table fills), `decide/hostile` and `decide/queue` (no model
+  bound), open by handle into tracefs (no handles there); the six engine groups run only on the
+  engine kernel, which in turn builds neither fanotify, `kexec_file_load` nor the attention
+  device. Open items are under the wave 12 entries of `local/tmp/review/FOLLOWUPS.md` (not
+  tracked).
 
 ## Waiting on the owner
 

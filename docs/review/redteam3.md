@@ -1,6 +1,6 @@
 # Third governance red-team pass
 
-Kernel `main` at `a28e212b8`, after wave 12. All execution probes ran inside the project's QEMU guests; the host only compiled payloads and built the guest kernel. No product code changed. This pass found one S2 release-audit availability issue and one S3 audit-rate documentation overstatement. It found no demonstrated kernel crash, consent bypass, audit rewrite, or model-signature bypass. An open-finding line is a successful reproduction, not a passing security verdict.
+Kernel `main` at `a28e212b8`, after wave 12. All execution probes ran inside the project's QEMU guests; the host only compiled payloads and built the guest kernel. No product code changed. This pass found one S2 release-audit availability issue, one S3 audit-rate documentation overstatement, and one S4 kernel-log hygiene finding in the hardened reruns. It found no demonstrated kernel crash, consent bypass, audit rewrite, or model-signature bypass. An open-finding line is a successful reproduction, not a passing security verdict.
 
 ## Findings
 
@@ -25,6 +25,12 @@ Kernel `main` at `a28e212b8`, after wave 12. All execution probes ran inside the
 **Reproduce.** `sh tests/way-redteam3/run-audit-many-uids.sh` from the repository root after the required environment exports. The runner boots separate one-agent and sixteen-agent QEMU guests, requires three readable windows from each, and compares their chain-derived counts. `local/tmp/way-redteam3/leg3/audit-many-uids-job5.log` has the final `WAY-RT3-OPEN RT3-2` comparison; `audit-many-uids-1.log` and `audit-many-uids-16.log` in that directory contain every category and the guest serial paths.
 
 **Status: documentation fixed in `f664b83`.** The interface now says that a second agent can add the pool's one `GAP` per second within the 43/s ceiling and further agents add nothing. The probe did not refute the ceiling.
+
+### RT3-3 — S4: warning-priority kernel messages in the hardened guest logs
+
+**What.** The hardened reruns showed no `WARNING:`/`BUG:` splat or call trace in the completed small guests, but the complete kernel logs do contain priority-4 warning messages. The common boot baseline reports that the IRC conntrack helper is scheduled for removal, `regulatory.db` is absent, and a kernel workqueue test enqueued on a deprecated queue. These appear before the red-team payload: for example `local/tmp/vm-way-redteam3-alg-<id>/serial.log` lines **905, 931 and 953**. Instance `local/tmp/way-instance/run-<id>/results/dmesg.log` lines **435–436 and 455** repeats the regulatory and workqueue messages. The user-namespace overlay probe also causes an overlayfs upper-xattr fallback (`local/tmp/vm-way-redteam3-userns-overlay-<id>/serial.log` lines **984–986**). The first routes battery passes an intentionally unknown engine parameter and gets `way_engine: unknown parameter 'allow_unverified' ignored` (`local/tmp/vm-way-redteam3-leg4-rt-routes-final-<id>/serial.log` line **1792**). The independent decision suite loads a probe module and reports the expected out-of-tree taint (`local/tmp/vm-way-decide-<id>/serial.log` line **993**). These are visible kernel warnings, so this report does not claim a warning-free run. None of these lines shows that the governance boundary failed; the probe-specific fallback and parameter message are expected negative-path behaviour.
+
+**Reproduce.** Run `sh tests/way-redteam3/run-alg.sh`, `sh tests/way-redteam3/run-userns-overlay.sh`, and the first-leg routes command in the hardened-rerun table below, after the required environment exports. Read the cited serial lines and their priority prefix `4,`. `sh tests/way-decide/run.sh` reproduces the probe-module taint. The common boot lines also appear in other fourth-leg serial logs. The runner's splat judge passes because these messages are `pr_warn`-level notices rather than WARN/BUG splats; the S4 finding keeps that distinction explicit.
 
 ## What held
 
@@ -210,3 +216,24 @@ These runs used committed runner `1b3bb9a`. Every `PASS` includes its complete k
 | `sh tests/way-consent/run.sh normal` | PASS; `local/tmp/way-redteam3/leg4/consent-normal-rerun2.log` | `local/tmp/vm-way-consent-normal-<id>/serial.log` |
 | `sh tests/way-redteam3/run-decide.sh` | PASS, strict outside judge; `local/tmp/way-redteam3/leg4/decide-job5.log` | `local/tmp/vm-way-redteam3-decide-<id>/serial.log` |
 | `sh tests/way-redteam3/run-decide-legacy.sh` | PASS; immediate recovery still NOTRUN; `local/tmp/way-redteam3/leg4/decide-legacy-job3.log` | `local/tmp/vm-way-redteam3-decide-legacy-<id>/serial.log` |
+| `sh tests/way-decide/run.sh` | PASS, 17 cases; `local/tmp/way-redteam3/leg4/decide-suite-rerun.log` | `local/tmp/vm-way-decide-<id>/serial.log` |
+
+The first small-guest batch ran while the shared runner was being changed. Its old judge expected `WAY-DMESG-*` while the guest had begun printing `WAY-KMSG-*`; then the `judge-log` interface changed. These are runner protocol failures, so the batch is **not** counted as security evidence. The final table above reruns each case under committed `1b3bb9a`. The first batch's complete command results are in `local/tmp/way-redteam3/leg4/small-reruns-job.log`: `alg` failed before boot because its private kernel image had been cleaned; `binfmt`, `fanotify-passed`, `consent-table`, `audit-many-uids`, `peer-edges`, `userns-overlay`, `connector`, and RT2 `routes` reached guests but failed the changing judge; the first RT `routes` failed payload staging before boot. RT2 `pool`, RT2 `wedge handoff`, LSM `normal`, audit `notpm`, and consent `normal` passed under the intermediate runner, then passed again under the final one. Their individual job logs are `local/tmp/way-redteam3/leg4/<case>-rerun.log`. The intermediate guest serials, in that order, are:
+
+| Case | Intermediate guest serial |
+|---|---|
+| binfmt | `local/tmp/vm-way-redteam3-binfmt-<id>/serial.log` |
+| fanotify-passed | `local/tmp/vm-way-redteam3-fanotify-passed-<id>/serial.log` |
+| consent-table | `local/tmp/vm-way-redteam3-consent-table-<id>/serial.log` |
+| audit-many-uids | `local/tmp/vm-way-redteam3-audit-many-uids-1-<id>/serial.log` |
+| peer-edges | `local/tmp/vm-way-redteam3-peer-edges-<id>/serial.log` |
+| userns-overlay | `local/tmp/vm-way-redteam3-userns-overlay-<id>/serial.log` |
+| connector | `local/tmp/vm-way-redteam3-<id>/serial.log` |
+| RT2 routes | `local/tmp/vm-way-redteam3-leg4-rt2-routes-<id>/serial.log` |
+| RT2 pool | `local/tmp/vm-way-redteam3-leg4-rt2-pool-<id>/serial.log` |
+| RT2 wedge handoff | `local/tmp/vm-way-redteam3-leg4-rt2-consent-turns-<id>/serial.log` |
+| LSM normal | `local/tmp/vm-way-lsm-<id>/serial.log` |
+| audit notpm | `local/tmp/vm-way-audit-notpm-<id>/serial.log` |
+| consent normal | `local/tmp/vm-way-consent-normal-<id>/serial.log` |
+
+The second batch (`local/tmp/way-redteam3/leg4/small-reruns-job2.log`) passed every case except first RT `routes`, which stopped before boot because both scratch variables pointed to the same payload directory and `cp` refused a file as its own target (`rt-routes-rerun2.log`). Assigning separate unique directories made its final third attempt pass. `alg-rerun.log` and `rt-routes-rerun.log` are the other preboot failure logs; no serial exists for those attempts.

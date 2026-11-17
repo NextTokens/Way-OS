@@ -142,6 +142,7 @@ WAY-RT2-FAILED rt2_regress.c:268 plain user cannot open /dev/way-consent (Permis
 WAY-RT2-FAILED rt2_regress.c:379 agent kexec_file_load of a file: Exec format error, wanted EPERM (the Way refusal comes before the kernel's own answer)
 WAY-RT2-FAILED rt2_routes.c:420 io_uring openat, agent: io_uring_enter failed (Bad address): the request was not completed, which is no refusal of it
 WAY-RT2-FAILED rt2_routes.c:398 io_uring sendmsg, agent: the probe's child ended with status 0xb and 0 bytes of report
+WAY-RT2-FAILED rt2_routes.c:421 io_uring openat, agent: the probe's child did not get as far as submitting the request in 6000 ms
 WAY-RT2-FAILED rt2_routes.c:1089 plain root's overlay mount over tracefs: Invalid argument
 WAY-RT2-FAILED rt2_routes.c:704 agent inotify watch on tracefs: Permission denied; way-lsm.md leaves a watch on one file to its read permission, so the watch was wanted
 WAY-RT2-FAILED rt2_routes.c:810 agent KEXEC_FILE_UNLOAD: Device or resource busy, wanted EPERM
@@ -149,7 +150,7 @@ LINES
 # A probe that did not get as far as its question is listed and counted, and does not fail;
 # a note is no verdict at all.
 { tr -d '\r' < "$SCRATCH/two.log" | awk '$0 == "stub oracle" {
-    print "WAY-RT2-NOTRUN io_uring openat (IOSQE_ASYNC) by agent: submitted, no completion in 6000 ms: the request has no answer to judge"
+    print "WAY-RT2-NOTRUN io_uring openat (IOSQE_ASYNC) by agent: the kernel took the request (the child said so) and gave no completion in 6000 ms: the request has no answer to judge"
     print "WAY-RT2-NOTRUN user namespaces are not built into this kernel (no /proc/self/ns/user): an unprivileged user has no overlay of its own to read through"
     print "WAY-RT2 note chain head 133 dropped 1100 unstated 1100"
     next } { print }' | sed 's/$/\r/'; } > "$SCRATCH/notrun.log"

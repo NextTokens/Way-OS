@@ -171,8 +171,19 @@ hammer cases (every outcome was `ok`).
   Before the answer nothing bounds them but the answering process (a count of eighty once
   ran out before the answer came); after an attempt has begun once the answer returned the
   ticket has five seconds to be settled. Where an attempt lay against the `ANSWER` call is
-  told by two marks the answering process stores around it, which the executor reads
-  before and after each attempt, so only counts are kept and no buffer can fill. A burn
+  told by the clock, read immediately before and after each `REDEEM` and immediately
+  before and after the `ANSWER`, so only counts and three intervals are kept and no buffer
+  can fill. An attempt counts as in flight only when it came back after the `ANSWER` call
+  began, did not begin after it returned, and was refused `EACCES` with no burn before it.
+  The last is the kernel's word on the order: once the answer has had its effect a wrong
+  secret is burnt or refused `EAGAIN`, never `EACCES` again before the burn, so that
+  `REDEEM` looked at the ticket before the answer's effect and cannot have begun after
+  `ANSWER` returned, whatever happens between a process reading the clock and entering
+  the kernel. The burning attempt itself is counted apart ("around") and proves no
+  overlap; an attempt begun after the answer returned and still refused `EACCES` before
+  the burn is a finding. The note line gives the intervals of the `ANSWER` call, of the
+  first attempt in flight and of the burn, in nanoseconds from the `ANSWER` call's
+  beginning. A burn
   that never comes is the finding `answer_redeem_race_no_burn` only when attempts that
   began after the answer returned, and were not refused `EAGAIN`, burnt nothing; all of
   them refused `EAGAIN` is `NOTRUN`, and none made is a failure of the fixture. The

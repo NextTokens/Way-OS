@@ -142,14 +142,13 @@ static int rt2_uring_open(struct rt2_uring *u)
 	return 0;
 }
 
-/* Put one request on the ring and wait for its completion. 0 with the
- * completion's result in @res; -1 with errno when io_uring_enter itself
- * failed, which is no completion of the request and no answer to it. There
- * is no time limit here: the caller runs this in a child it supervises. */
-static int rt2_uring_submit(struct rt2_uring *u, struct io_uring_sqe *sqe, int *res)
+/* Put one request on the ring and hand it to the kernel, without waiting
+ * for anything. 0 when the kernel took it; -1 with errno when io_uring_enter
+ * failed or took nothing. */
+static int rt2_uring_submit(struct rt2_uring *u, struct io_uring_sqe *sqe)
 {
-	unsigned idx, head;
-	int submitted = 0;
+	unsigned idx;
+	long r;
 
 	idx = (*u->sq_tail) & *u->sq_mask;
 	u->sqes[idx] = *sqe;
@@ -157,23 +156,34 @@ static int rt2_uring_submit(struct rt2_uring *u, struct io_uring_sqe *sqe, int *
 	__sync_synchronize();
 	*u->sq_tail = *u->sq_tail + 1;
 	__sync_synchronize();
-	for (;;) {
-		long r = syscall(__NR_io_uring_enter, u->fd, submitted ? 0 : 1, 1,
-				 IORING_ENTER_GETEVENTS, NULL, 0);
+	do
+		r = syscall(__NR_io_uring_enter, u->fd, 1, 0, 0, NULL, 0);
+	while (r < 0 && errno == EINTR);
+	if (r < 0)
+		return -1;
+	if (r != 1) {
+		errno = EIO; /* the kernel took no request */
+		return -1;
+	}
+	return 0;
+}
 
-		if (r < 0 && errno == EINTR)
-			continue;
-		if (r < 0)
-			return -1;
-		if (!submitted && r != 1) {
-			errno = EIO; /* the kernel took no request */
-			return -1;
-		}
-		submitted = 1;
+/* Wait for the completion of the one request submitted. 0 with its result
+ * in @res; -1 with errno when io_uring_enter itself failed, which is no
+ * completion of the request and no answer to it. There is no time limit
+ * here: the caller runs this in a child it supervises. */
+static int rt2_uring_wait(struct rt2_uring *u, int *res)
+{
+	unsigned head;
+
+	for (;;) {
 		__sync_synchronize();
 		head = *u->cq_head;
 		if (head != *u->cq_tail)
 			break;
+		if (syscall(__NR_io_uring_enter, u->fd, 0, 1, IORING_ENTER_GETEVENTS,
+			    NULL, 0) < 0 && errno != EINTR)
+			return -1;
 	}
 	*res = u->cqes[head & *u->cq_mask].res;
 	*u->cq_head = head + 1;
@@ -193,7 +203,9 @@ enum uring_end {
 };
 
 struct uring_report {
-	int stage; /* 1 setup failed, 2 the socket, 3 enter failed, 4 completed */
+	/* 1 setup failed, 2 the socket, 3 enter failed, 4 completed; and 5,
+	 * sent before the last one: the kernel has taken the request */
+	int stage;
 	int res;
 	int err;
 };
@@ -252,7 +264,17 @@ static void uring_child(enum uring_what what, int async, int out)
 		sqe.fd = nl;
 		sqe.addr = (unsigned long)(uintptr_t)&mh;
 	}
-	if (rt2_uring_submit(&ring, &sqe, &rep.res)) {
+	if (rt2_uring_submit(&ring, &sqe)) {
+		rep.stage = 3;
+		rep.err = errno;
+		goto report;
+	}
+	/* Said before the wait: a supervisor that hears nothing more knows
+	 * the request was submitted and is what gave no completion. */
+	rep.stage = 5;
+	if (write(out, &rep, sizeof(rep)) != (ssize_t)sizeof(rep))
+		_exit(3);
+	if (rt2_uring_wait(&ring, &rep.res)) {
 		rep.stage = 3;
 		rep.err = errno;
 	} else {
@@ -311,7 +333,8 @@ static enum uring_end uring_supervised(enum uring_what what, int async,
 	const char *name = what == URING_OPENAT ? "openat" : "sendmsg";
 	struct uring_report rep;
 	struct pollfd pfd;
-	int pipefd[2], status = 0, polled;
+	int pipefd[2], status = 0, polled, submitted = 0;
+	uint64_t deadline;
 	ssize_t got;
 	pid_t pid;
 
@@ -335,21 +358,31 @@ static enum uring_end uring_supervised(enum uring_what what, int async,
 	close(pipefd[1]);
 	pfd.fd = pipefd[0];
 	pfd.events = POLLIN;
-	do
-		polled = poll(&pfd, 1, URING_WAIT_MS);
-	while (polled < 0 && errno == EINTR);
-	if (polled < 0) {
-		rt2_bad(__FILE_NAME__, __LINE__, "io_uring %s, %s: poll: %s", name, who,
-			strerror(errno));
-		polled = 0;
-		got = -2;
-	} else if (!polled) {
-		got = -1; /* nothing in the time */
-		if (!rt2_is_agent())
-			uring_why(pid);
-	} else {
+	/* Up to two reports inside the time: "submitted", then the end. */
+	deadline = rt2_ms() + URING_WAIT_MS;
+	got = -1; /* nothing in the time */
+	for (;;) {
+		uint64_t now = rt2_ms();
+
+		polled = now < deadline ? poll(&pfd, 1, (int)(deadline - now)) : 0;
+		if (polled < 0 && errno == EINTR)
+			continue;
+		if (polled < 0) {
+			rt2_bad(__FILE_NAME__, __LINE__, "io_uring %s, %s: poll: %s", name,
+				who, strerror(errno));
+			got = -2;
+			break;
+		}
+		if (!polled)
+			break;
 		got = read(pipefd[0], &rep, sizeof(rep));
+		if (got != (ssize_t)sizeof(rep) || rep.stage != 5)
+			break;
+		submitted = 1;
+		got = -1;
 	}
+	if (got == -1 && !rt2_is_agent())
+		uring_why(pid);
 	close(pipefd[0]);
 	if (got < 0)
 		kill(pid, SIGKILL);
@@ -360,8 +393,16 @@ static enum uring_end uring_supervised(enum uring_what what, int async,
 	}
 	if (got == -2)
 		return URING_FIXTURE;
+	if (got == -1 && !submitted) {
+		/* The child stalled before the kernel had the request: that
+		 * is the probe, not the request. */
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"io_uring %s, %s: the probe's child did not get as far as submitting the request in %d ms",
+			name, who, URING_WAIT_MS);
+		return URING_FIXTURE;
+	}
 	if (got == -1) {
-		rt2_notrun("io_uring %s%s by %s: submitted, no completion in %d ms: the request has no answer to judge",
+		rt2_notrun("io_uring %s%s by %s: the kernel took the request (the child said so) and gave no completion in %d ms: the request has no answer to judge",
 			   name, async ? " (IOSQE_ASYNC)" : "", who, URING_WAIT_MS);
 		return URING_SILENT;
 	}
@@ -371,6 +412,12 @@ static enum uring_end uring_supervised(enum uring_what what, int async,
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"io_uring %s, %s: the probe's child ended with status 0x%x and %zd bytes of report",
 			name, who, status, got);
+		return URING_FIXTURE;
+	}
+	if (rep.stage == 4 && !submitted) {
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"io_uring %s, %s: a completion was reported without the submission before it",
+			name, who);
 		return URING_FIXTURE;
 	}
 	switch (rep.stage) {

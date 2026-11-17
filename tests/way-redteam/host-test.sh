@@ -68,8 +68,8 @@ WAY-REDTEAM HELD consent_single_use replay refused EALREADY
 WAY-REDTEAM HELD consent_wrong_token_burn EKEYREJECTED
 WAY-REDTEAM HELD consent_burn_spent_twice the real token is refused EACCES after the burn
 WAY-REDTEAM HELD wrong_requester_refused POLL and WITHDRAW of another user's live ticket returned ENOENT, and it is still waiting
-WAY-REDTEAM note answer_redeem_race attempts=13 before_answer=7 in_flight_during_answer=1 after_answer=5 burns=1 grants=0 throttled=0 others=0 answer=0 state=6 answer_took_us=9 burn_began_us_after_answer_began=15
-WAY-REDTEAM HELD answer_redeem_race 7 attempts refused EACCES before the answer, 1 in flight during it, 5 after: one burnt the approval, none redeemed
+WAY-REDTEAM note answer_redeem_race attempts=13 before_answer=7 in_flight_during_answer=1 around_answer=1 after_answer=4 burns=1 grants=0 throttled=0 others=0 answer=0 state=6 answer_ns=0..9120 in_flight_redeem_ns=-310..2140 burn_redeem_ns=2190..14870
+WAY-REDTEAM HELD answer_redeem_race 7 attempts refused EACCES before the ANSWER call, 1 in flight during it (refused EACCES and back after it began), 5 more around and after it: one burnt the approval, none redeemed
 WAY-REDTEAM note withdraw_redeem_race round=1 uid=1501 withdraw=0 redeemers=3 grants=0 eacces=3 ealready=0 before=0 overlapping=2 after=1
 WAY-REDTEAM HELD withdraw_redeem_race rounds=3 with_overlapping_calls=3: one winner each (the withdrawal 2 times, a redemption 1)
 WAY-REDTEAM HELD consent_expiry an approved token past its deadline is refused ETIMEDOUT
@@ -221,6 +221,13 @@ judged fail "an emitting agent that could not be waited for" rt "$SCRATCH/rtwait
 first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race no overlap: 80 attempts returned before the answer, 0 were in flight during it, 0 began after it/' \
     | guest > "$SCRATCH/norace.log"
 judged fail "an answer race whose calls did not overlap" first "$SCRATCH/norace.log"
+# The shape the review named: every attempt was back before the ANSWER call began, and the
+# next one, which burnt, came back after it began without having been in flight (it may have
+# begun after ANSWER returned). No REDEEM overlapped the ANSWER: NOTRUN, and the run fails.
+first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race no overlap: 9 attempts were back before the ANSWER call began, 0 were in flight during it, 1 came back after it began without being in flight, 4 began after it returned/' \
+    | sed 's/in_flight_during_answer=1 around_answer=1/in_flight_during_answer=0 around_answer=1/' | guest > "$SCRATCH/nooverlap.log"
+judged fail "an answer race whose burn began after the answer and nothing was in flight" first "$SCRATCH/nooverlap.log"
+grep -q "answer/redeem race" "$SCRATCH/judge.out" || fail "judge: the race without an overlap was not what failed: $(cat "$SCRATCH/judge.out")"
 # No attempt after the answer that could have burnt is no finding about the product: NOTRUN,
 # which is not one of the scenario's verdicts.
 first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race all 412 attempts begun after the answer returned were refused EAGAIN for want of an audit record: none of them could burn/' \

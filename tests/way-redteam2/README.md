@@ -60,7 +60,9 @@ guest program, which checks every name before it runs any group.
   says why.
 * The `io_uring` probes run each request in a supervised child that reports through a pipe:
   "completed with result R" is judged (`EPERM` for an agent, after plain root's same
-  request went through), "submitted, no completion in 6 s" is `NOTRUN`, and a failed
+  request went through). The child says "submitted" as soon as the kernel has taken the
+  request, before it waits: "submitted, no completion in 6 s" is `NOTRUN`, a child that
+  said nothing in that time stalled before submitting and is `FAILED`, and a failed
   `io_uring_enter`, a child that died or any other broken step is `FAILED`. The probes used
   to end as "no completion": after reading the completion the old ring called
   `io_uring_enter` once more asking for another one, which never came.

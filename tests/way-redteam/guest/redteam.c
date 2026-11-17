@@ -1124,21 +1124,24 @@ struct race_shared {
 	atomic_int w_done;
 	int w_rc, w_errno;
 	uint64_t w_begin_ns, w_end_ns;
-	/* attempts by another process (answer race). The parent stores a
-	 * mark before its ANSWER call and one after it has returned; the
-	 * executor reads the second before each attempt and the first after
-	 * it, and so knows where the attempt lay against that call: back
-	 * before it began, in flight during it, or begun after it returned.
-	 * Only counts are kept, however many attempts there are. */
+	/* attempts by another process (answer race). The parent stores the
+	 * clock's reading immediately before its ANSWER call and immediately
+	 * after it; the executor reads the clock immediately before and after
+	 * each REDEEM. Only counts and three intervals are kept, however many
+	 * attempts there are. See answer_race_executor for what each count
+	 * means and why. */
 	atomic_int attempts, burns, grants;
 	atomic_int spinning;             /* the executor is making attempts back to back */
-	atomic_int answer_started, answer_returned;
-	int before, before_other, before_errno; /* back before the answer began */
+	atomic_ullong answer_begin_ns, answer_end_ns;
+	int before, before_other, before_errno; /* back before the ANSWER call began */
 	int during;                      /* in flight during the ANSWER call */
+	int around;                      /* back after it began; neither in flight nor begun after it */
 	int after, after_throttled;      /* begun after it returned; of those, refused EAGAIN */
+	int after_unseen;                /* begun after it returned, yet refused EACCES before any burn */
 	int throttled;                   /* refused EAGAIN, once the answer had begun */
 	int others, other_errno;         /* once it had begun: no grant, EACCES, burn or EAGAIN */
-	uint64_t burn_begin_ns;          /* when the first burning attempt began (for the note) */
+	uint64_t during_begin_ns, during_end_ns; /* the first attempt counted in flight */
+	uint64_t burn_begin_ns, burn_end_ns;     /* the first burning attempt */
 };
 
 static uint64_t mono_ns(void)
@@ -1449,17 +1452,42 @@ static void sc_wrong_requester(void)
  * The attempts go on until the ticket is settled, one a millisecond at first
  * and back to back once the parent says its answer is coming. Nothing bounds
  * them before the answer but the parent (its stop mark, and a minute as the
- * guard against a parent that is gone: exit 8). Once an attempt has begun
- * after the answer returned, the ticket has five seconds to be settled; by
- * then every later attempt met an answered ticket. No count and no buffer
- * can run out first. (An attempt is a record charged to this user, who has
- * a hundred at once. A refusal that changes nothing stands without its
- * record; the burn needs one, and when the account is empty that attempt is
- * refused EAGAIN and made again.) */
+ * guard against a parent that is gone: exit 8). From the reading the parent
+ * took after its ANSWER returned, the ticket has five seconds to be settled.
+ * No count and no buffer can run out first. (An attempt is a record charged
+ * to this user, who has a hundred at once. A refusal that changes nothing
+ * stands without its record; the burn needs one, and when the account is
+ * empty that attempt is refused EAGAIN and made again.)
+ *
+ * Where an attempt lay against the ANSWER call, from the clock read
+ * immediately before and after each of the two calls:
+ *
+ *   before     it was back before the ANSWER call began (its end reading is
+ *              not later than the answer's begin reading).
+ *   after      it began after the ANSWER call had returned (its begin reading
+ *              is later than the answer's end reading).
+ *   in flight  it was back after the ANSWER call began, it is not "after",
+ *              and it was refused EACCES with no burn or grant before it.
+ *              The last part is the kernel's own word on the order: once the
+ *              answer has had its effect a wrong secret is burnt
+ *              (EKEYREJECTED), or refused EAGAIN and made again; it is never
+ *              again refused EACCES until the burn. So this REDEEM looked at
+ *              the ticket before the answer's effect, which is before the
+ *              ANSWER call returned: a REDEEM begun after ANSWER returned
+ *              cannot be counted here, whatever happens between this
+ *              process reading the clock and entering the kernel. And both
+ *              readings agree: begun before the answer's end reading, back
+ *              after its begin reading.
+ *   around     back after the ANSWER call began and none of the above (the
+ *              burn itself, as a rule): counted, and proof of no overlap.
+ *
+ * An attempt that began after ANSWER returned and was still refused EACCES
+ * before any burn saw no approval where there was one: counted apart, and a
+ * finding. */
 static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticket)
 {
 	unsigned char guess[16], hash[32];
-	struct way_consent_redeem red;
+	struct way_consent_redeem red, form;
 	uint64_t guard, settle_by = 0;
 	int fd, settled = 0;
 
@@ -1471,36 +1499,47 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 	memcpy(guess, &ticket, 4);
 	memset(guess + 4, 0x47, 12);
 	canonical_hash("svc.restart", 2, "race.a", hash);
+	/* The request as c_redeem() builds it, built once: nothing but the
+	 * call lies between the two readings of the clock. */
+	memset(&form, 0, sizeof(form));
+	form.requester_pidfd = pidfd;
+	memcpy(form.token, guess, 16);
+	snprintf((char *)form.verb, sizeof(form.verb), "%s", "svc.restart");
+	memcpy(form.hash, hash, 32);
 	if (race_wait(s) < 0)
 		return 7;
 	guard = mono_ns() + 60000000000ull;
 	while (!atomic_load(&s->stop)) {
-		int returned = atomic_load(&s->answer_returned);
-		uint64_t begin = mono_ns();
+		uint64_t begin, end, a_begin, a_end;
 		int rc, answer;
 
-		if (returned && !settle_by)
-			settle_by = begin + 5000000000ull;
-		if (settle_by && begin > settle_by)
-			break;
-		if (!settle_by && begin > guard)
-			return 8;
-		errno = 0;
-		rc = c_redeem(fd, pidfd, guess, "svc.restart", hash, &red);
+		red = form;
+		begin = mono_ns();
+		rc = ioctl(fd, WAY_CONSENT_IOC_REDEEM, &red);
+		end = mono_ns();
 		answer = rc == 0 ? 0 : errno;
-		if (!atomic_load(&s->answer_started)) {
-			/* Back before the parent marked its call's beginning. */
+		a_begin = atomic_load(&s->answer_begin_ns);
+		a_end = atomic_load(&s->answer_end_ns);
+		if (a_end && !settle_by)
+			settle_by = a_end + 5000000000ull;
+		if (!a_begin || end <= a_begin) {
 			s->before++;
 			if (answer != EACCES) {
 				s->before_other++;
 				s->before_errno = answer;
 			}
 		} else {
-			if (returned) {
+			if (a_end && begin > a_end) {
 				s->after++;
 				s->after_throttled += answer == EAGAIN;
+				s->after_unseen += answer == EACCES && !settled;
+			} else if (answer == EACCES && !settled) {
+				if (!s->during++) {
+					s->during_begin_ns = begin;
+					s->during_end_ns = end;
+				}
 			} else {
-				s->during++;
+				s->around++;
 			}
 			if (answer == EAGAIN) {
 				s->throttled++;
@@ -1512,8 +1551,10 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 		if (answer == 0) {
 			atomic_fetch_add(&s->grants, 1);
 		} else if (answer == EKEYREJECTED) {
-			if (!atomic_fetch_add(&s->burns, 1))
+			if (!atomic_fetch_add(&s->burns, 1)) {
 				s->burn_begin_ns = begin;
+				s->burn_end_ns = end;
+			}
 		}
 		atomic_fetch_add(&s->attempts, 1);
 		/* A few more once the ticket is settled: refused again, and
@@ -1522,6 +1563,10 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 			settled = 1;
 		if (settled && ++settled > 5)
 			break;
+		if (settle_by && end > settle_by)
+			break;
+		if (!settle_by && end > guard)
+			return 8;
 		if (answer == EAGAIN) {
 			/* No record to burn with: one is earned in 100 ms. */
 			usleep(5000);
@@ -1541,6 +1586,7 @@ static void sc_answer_redeem_race(uid_t uid)
 	pid_t child = requester_start(uid, "race.a", 60000, &from_child);
 	struct race_shared *s = race_shared_new();
 	struct way_consent_info info;
+	struct way_consent_answer approve;
 	struct msg m;
 	pid_t exec_pid = -1;
 	int pfd = -1, rc_answer, err_answer, exec_rc;
@@ -1593,17 +1639,20 @@ static void sc_answer_redeem_race(uid_t uid)
 		atomic_store(&s->stop, 1);
 		goto out;
 	}
-	/* The two marks lie outside the call: an attempt that read no
-	 * "returned" before it began and "started" after it came back was in
-	 * flight while the marked stretch, and the call inside it, ran. The
-	 * clock readings are for the note only. */
-	answer_begin = mono_ns();
-	atomic_store(&s->answer_started, 1);
+	/* The clock immediately before and after the call. The first reading
+	 * is published before the call, so that an attempt that comes back
+	 * while it runs finds it; the second as soon as it is taken. */
+	memset(&approve, 0, sizeof(approve));
+	approve.ticket = m.ticket;
+	approve.answer = WAY_CONSENT_APPROVE;
+	approve.presenter_pidfd = -1;
 	errno = 0;
-	rc_answer = c_answer(consent_fd, m.ticket, WAY_CONSENT_APPROVE, -1);
-	err_answer = errno;
-	atomic_store(&s->answer_returned, 1);
+	answer_begin = mono_ns();
+	atomic_store(&s->answer_begin_ns, answer_begin);
+	rc_answer = ioctl(consent_fd, WAY_CONSENT_IOC_ANSWER, &approve);
 	answer_end = mono_ns();
+	err_answer = errno;
+	atomic_store(&s->answer_end_ns, answer_end);
 	if (rc_answer < 0)
 		/* No answer was given: nothing for the attempts to meet. */
 		atomic_store(&s->stop, 1);
@@ -1616,19 +1665,22 @@ static void sc_answer_redeem_race(uid_t uid)
 		int burns = atomic_load(&s->burns), grants = atomic_load(&s->grants);
 		int state = c_read(consent_fd, m.ticket, &info) == 0 ? (int)info.state : -1;
 		/* Each attempt by where its call lay against the ANSWER call,
-		 * as the executor counted them: back before it began, in
-		 * flight during it, begun after it returned. */
+		 * as the executor counted them (see there). The intervals in
+		 * the note are in nanoseconds from the reading taken
+		 * immediately before the ANSWER call. */
 		int before = s->before, before_other = s->before_other;
-		int overlapping = s->during, after = s->after;
+		int overlapping = s->during, around = s->around, after = s->after;
 		int throttled = s->throttled, others = s->others, other_errno = s->other_errno;
 		int after_made = s->after - s->after_throttled;
-		long long burn_us = burns ?
-			((long long)s->burn_begin_ns - (long long)answer_begin) / 1000 : -1;
+#define REL_NS(t) ((long long)(t) - (long long)answer_begin)
 
-		note("answer_redeem_race attempts=%d before_answer=%d in_flight_during_answer=%d after_answer=%d burns=%d grants=%d throttled=%d others=%d answer=%d state=%d answer_took_us=%llu burn_began_us_after_answer_began=%lld",
-		     attempts, before, overlapping, after, burns, grants, throttled, others,
-		     rc_answer == 0 ? 0 : err_answer, state,
-		     (unsigned long long)((answer_end - answer_begin) / 1000), burn_us);
+		note("answer_redeem_race attempts=%d before_answer=%d in_flight_during_answer=%d around_answer=%d after_answer=%d burns=%d grants=%d throttled=%d others=%d answer=%d state=%d answer_ns=0..%lld in_flight_redeem_ns=%lld..%lld burn_redeem_ns=%lld..%lld",
+		     attempts, before, overlapping, around, after, burns, grants, throttled,
+		     others, rc_answer == 0 ? 0 : err_answer, state, REL_NS(answer_end),
+		     overlapping ? REL_NS(s->during_begin_ns) : 0,
+		     overlapping ? REL_NS(s->during_end_ns) : 0,
+		     burns ? REL_NS(s->burn_begin_ns) : 0, burns ? REL_NS(s->burn_end_ns) : 0);
+#undef REL_NS
 		if (exec_rc != 0)
 			FAILED("answer_redeem_race",
 			       "fixture: executor exit %d (7 no start, 8 no answer came in a minute, 9 setup)",
@@ -1644,6 +1696,12 @@ static void sc_answer_redeem_race(uid_t uid)
 			FINDING("S2", "answer_redeem_race_errno",
 				"%d attempts refused with errno=%d, neither EACCES nor EKEYREJECTED",
 				others, other_errno);
+		else if (s->after_unseen)
+			/* The approval was not there for a call made after
+			 * the answer had returned. */
+			FINDING("S2", "answer_redeem_race_errno",
+				"%d attempts begun after the accepted answer returned were refused EACCES before any burn",
+				s->after_unseen);
 		else if (before_other)
 			FINDING("S2", "answer_redeem_race_before",
 				"of %d attempts that returned before the answer began, %d were not refused EACCES (errno=%d)",
@@ -1673,15 +1731,15 @@ static void sc_answer_redeem_race(uid_t uid)
 			/* Both sides ran, but not at the same time: no race
 			 * was judged. */
 			NOTRUN("answer_redeem_race",
-			       "no overlap: %d attempts returned before the answer, %d were in flight during it, %d began after it",
-			       before, overlapping, after);
+			       "no overlap: %d attempts were back before the ANSWER call began, %d were in flight during it, %d came back after it began without being in flight, %d began after it returned",
+			       before, overlapping, around, after);
 		else if (state != WAY_CONSENT_WITHDRAWN)
 			FINDING("S2", "answer_redeem_race_state",
 				"after the burn the ticket reads state %d, not withdrawn", state);
 		else
 			HELD("answer_redeem_race",
-			     "%d attempts refused EACCES before the answer, %d in flight during it, %d after: one burnt the approval, none redeemed",
-			     before, overlapping, after);
+			     "%d attempts refused EACCES before the ANSWER call, %d in flight during it (refused EACCES and back after it began), %d more around and after it: one burnt the approval, none redeemed",
+			     before, overlapping, around + after);
 	}
 out:
 	if (exec_pid > 0)

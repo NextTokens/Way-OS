@@ -186,6 +186,7 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted and however the file is reached: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`), and through an overlay whose layer is one of them, whoever mounted the overlay | `file_open` |
 | A fanotify mark on a mount, a filesystem or a mount namespace, and permission events (`FAN_OPEN_PERM`, `FAN_ACCESS_PERM`, `FAN_OPEN_EXEC_PERM`, `FAN_PRE_ACCESS`) on any object | `path_notify` |
 | What a fanotify group made with `CAP_SYS_ADMIN` tells its watcher: the process id of whoever caused each event (and its pidfd), and an open file of the object, of each child for a watched directory, opened without a permission check. Not a refusal of the call: `fanotify_init` succeeds and the agent's group gets the group flag `FANOTIFY_UNPRIV`, the one a caller without the capability gets, so its events carry `pid` 0 unless the agent caused them itself and `fd` `FAN_NOFD` (`FAN_NOPIDFD`). It is not in every way such a caller's group: the agent's capability still lets `fanotify_init` take flags that caller is refused (the permission classes, `FAN_REPORT_PIDFD`, `FAN_REPORT_TID`, `FAN_REPORT_FD_ERROR`, `FAN_UNLIMITED_*`, no FID bits). None of them brings the process id or the open file back, as both are withheld when an event is read, and the marks they would need are refused by the row above. Its marks are what they were: one on a readable file or directory works, one on a mount is refused by the row above | `fanotify_group_privileged`, a hook this fork adds and asks in `fanotify_init` of a caller whose `CAP_SYS_ADMIN` would make the group privileged; a non-zero answer makes it unprivileged |
+| The same through a fanotify group another task made: one that a task which is no agent made with `CAP_SYS_ADMIN`, marked, and sent to the agent over a socket after it was minted, or that the task held from before it minted. Who reads and who answers is judged at the read and at the answer, whoever made the group. The agent's `read` gets events as its own group reports them (`pid` 0 unless the agent caused the event, `fd` `FAN_NOFD`, `FAN_NOPIDFD`; not a refusal of the call). It is never handed a permission event: with one first in the queue the `read` fails (`EPERM`; or returns the events before it) and the event stays there. Its answer to a permission event (`write`) is refused before it is looked at, whatever group and event it names. Taking marks away from a group made privileged, with `FAN_MARK_REMOVE` or `FAN_MARK_FLUSH`, is refused (`path_notify`, the row above, is asked what is watched, not whose watch it is: it let an agent take `FAN_EVENT_ON_CHILD` off a watcher's permission mark on a directory, and it is not asked for a flush). No event changes state by any of this: the task that waits for an answer is neither let through nor refused on the agent's account | `fanotify_group_use`, a hook this fork adds and asks of the task that uses a group: in `fanotify_read` at most once for a `read`, when the first event tells more than an unprivileged group's (any event of a group made privileged, a permission event of any group); in `fanotify_write`; in `fanotify_mark` for `FAN_MARK_REMOVE` and `FAN_MARK_FLUSH` on a group made privileged, before the object is looked up. Judged by the subjective and the real credentials of the running task |
 | Reading or controlling the kernel log: `syslog(2)`, opening `/dev/kmsg` for reading, `/proc/kmsg` (also a read through a descriptor that was already open). Writing to `/dev/kmsg` stays | `syslog` |
 | Linux audit: any netlink request that is not a user message (status, rules, features, becoming the daemon), and joining the group that is sent the log. `CAP_AUDIT_CONTROL` and `CAP_AUDIT_READ` cannot bypass this; sending user messages stays, as login programs need | `netlink_send`, `socket_bind`, `socket_setsockopt` |
 | The process events connector: joining any group of a `NETLINK_CONNECTOR` socket, by `bind` with groups or `NETLINK_ADD_MEMBERSHIP`. Group `CN_IDX_PROC` is sent the fork, exec, exit, uid and other changes of every process, and upstream lets every user join it; the other groups are for daemons that answer the kernel (device mapper's userspace log, 1-wire, Hyper-V's key-value exchange) and need `CAP_NET_ADMIN`. The socket option's hook is not told the group, so an agent joins none. Opening the socket and sending stay | `socket_bind`, `socket_setsockopt` |
@@ -220,6 +221,9 @@ kinds. The payload is `struct way_audit_refusal`.
 | Connector group | `bind` with groups on a `NETLINK_CONNECTOR` socket; `setsockopt(NETLINK_ADD_MEMBERSHIP)` on one | `REFUSE_KERNEL` | `connector` | 0 |
 | Mark | `fanotify_mark` | `REFUSE_WATCH` 0x0029 | the type of the filesystem watched | `WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace |
 | A privileged fanotify group | none: `fanotify_init` succeeds with an unprivileged group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_GROUP` 4 |
+| Events of a group another task made | `read` of the group: none when it returns events (they come as an unprivileged group's); `EPERM` when a permission event is first in the queue. One record for a `read` that met such an event, none for one that found the queue empty | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_READ` 5 |
+| An answer to a permission event | `write` to the group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_RESPONSE` 6 |
+| Marks of a group made privileged, one or all | `fanotify_mark` with `FAN_MARK_REMOVE` or `FAN_MARK_FLUSH` (this record, and not the one of the Mark row, also when the mark removed is a permission or mount mark) | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_UNMARK` 7 |
 
 A capability-free agent mostly meets the kernel's own check first (`EPERM` or `EACCES` with no
 Way record), as it does for module loading. The exceptions are the kernel log where it is not
@@ -248,6 +252,52 @@ like plain root). It now asks `kernel_kexec_unload`, a hook of this fork's: the 
 already (`kernel_load_data`, the lockdown question) would also have changed what IMA, LoadPin
 and lockdown answer root, where this one only the Way module implements. The same capability
 lets the agent call `reboot(2)`, which is not covered (below).
+
+**A fanotify group in an agent's hands.** A group is a file. The module used to decide only
+when a group is made and when a mark is placed, so a group that plain root made and marked kept
+its powers when root sent it to an agent that was already minted: the agent, without
+capabilities and just refused a direct open of the same root-only file, read events with the
+opener's process id and a readable file of the object, saw every task's opens through a mount
+mark, and with a permission group its `FAN_ALLOW` released another process's blocked open while
+the maker still held the group; its `FAN_DENY` refused the open (coverage finding of wave 13,
+`tests/way-redteam4` `routes`, on kernel `a28e212b8`). Now the task that reads or answers is
+judged when it does. What that means for the task that waits on a permission event: nothing an
+agent does decides its access. The agent's `read` does not take the event off the queue (an
+event read without a file is refused by `fanotify_read()`, so taking it would refuse the access;
+letting it through would be the finding again), and its answer is refused unseen. The event
+stays for a holder of the group that is no agent, whose `read` gets the process id and the
+file and whose answer counts; if there is none, the task waits, killable, until the last
+descriptor of the group is closed, which lets it through, as upstream does for any watcher
+that stops answering. Tasks that are not agents read and answer as before, also a group an
+agent made. An agent's own group reads as before and asks no hook for plain events, so its
+reads leave no record.
+
+What an agent that holds such a group still has, by decision:
+
+- that an event happened, its kind and its time, for whatever the maker marked, also a mount or
+  a filesystem the agent could not have marked; and in the FID modes the handle and name of
+  the objects, also in directories the agent may not read. The marks and what they cover are
+  the maker's to give, as an open directory is;
+- `poll` and `FIONREAD` (that events wait, and how many bytes), and `/proc/<pid>/fdinfo` (the
+  marks);
+- adding marks it may place itself (one readable file or directory, no permission events), and
+  ignore masks for them, to the maker's group; it takes none away;
+- holding up: while an agent is the only holder left of a permission group, opens of the marked
+  objects wait until it closes the group or exits. Nothing at the read or the answer can tell
+  that; whoever hands a permission group over keeps a holder that answers;
+- an open file an event carried to the task before it minted, and a permission event it read
+  before minting, which it can no longer answer: the open waits until the group is released
+  (answer before minting);
+- whatever a task that is no agent reads for it: a helper that reads the group and passes on
+  the process ids or the files, a process that shares its descriptor table with the agent
+  (`CLONE_FILES`) without being one, a ring with `IORING_SETUP_SQPOLL` whose submission thread
+  belongs to a non-agent. That is the boundary named below for every refusal.
+
+A request submitted through a ring under a registered personality runs with the credentials
+of whoever registered it as subjective ones; the task's real credentials stay its own, and
+this hook judges both, so a personality the task registered before minting does not read or
+answer for it. (The other refusals that are made at use judge the subjective credentials
+only; see "held before minting" below.)
 
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
@@ -294,13 +344,13 @@ mechanism named, on purpose:
 
 | Route | Who gates it | Why it is left |
 |---|---|---|
-| inotify, dnotify and fanotify marks on one file or directory | Read permission on the object, and Landlock | Watching what one may read is ordinary use (build tools, editors), so the mark stays. What made a fanotify mark more than that, the process id of whoever touched the object and an open file of it or of each child, came from a group made with `CAP_SYS_ADMIN`, and an agent's group is now made without those powers (above). Such a group still reports that an event happened on a watched object, its kind and its time, and in the FID modes the handle and name of a watched directory's children: what inotify and reading the directory tell already. `path_notify` cannot tell a fanotify group from inotify, so the decision is taken where the group is made, by a hook of this fork's. Fanotify is not built in this fork's configurations; only the red-team kernel has it |
+| inotify, dnotify and fanotify marks on one file or directory | Read permission on the object, and Landlock | Watching what one may read is ordinary use (build tools, editors), so the mark stays. What made a fanotify mark more than that, the process id of whoever touched the object and an open file of it or of each child, came from a group made with `CAP_SYS_ADMIN`; an agent's group is made without those powers, and a group another task made is read by an agent as its own would be (both above). Such a group still reports that an event happened on a watched object, its kind and its time, and in the FID modes the handle and name of a watched directory's children: what inotify and reading the directory tell already. `path_notify` cannot tell a fanotify group from inotify, so the decision is taken where the group is made and where it is read and answered, by hooks of this fork's. An inotify descriptor carries no process id, no file and no decision, whoever made it, and dnotify delivers a signal through the file's owner, which `file_send_sigiotask` judges; neither needed a change. Fanotify is not built in this fork's configurations; only the red-team kernel has it |
 | Files under root-only modes: `/proc/kpageflags`, `/proc/kpagecount`, `/proc/kpagecgroup`, the addresses in `/proc/kallsyms`, the IMA measurement list and TPM event log in securityfs, pstore | File modes, Landlock | Plain files to the kernel, with no hook that tells them from others. An agent with uid 0 or `CAP_DAC_OVERRIDE` and no Landlock domain reads them as it reads every file. pstore (kernel logs of earlier boots) is not built; if it is, add its type to the `file_open` list |
 | Device nodes: disks, `/dev/input/*`, `/dev/vcs*`, `/dev/uinput` | File modes, Landlock (which the launcher sets up; see `way-desktop.md`) | Same reason: files |
 | `/proc/<pid>` entries that are not behind `ptrace_may_access()` (`cmdline`, `stat`, `status`, `comm`, `cgroup`) | The supervisor: a pid namespace, or `hidepid=` on the mount, which asks the trace check the module refuses | World-readable by upstream design |
 | Packet and raw sockets, netfilter logging and queueing, traffic control; taskstats (accounting of every task, built in) | `CAP_NET_RAW`, `CAP_NET_ADMIN` and the network namespace | The module does not look at the network and Landlock mediates TCP only. An agent that keeps these capabilities in the host's network namespace can capture other principals' traffic and read every task's accounting; nothing else in the kernel layer stops it |
 | The Way audit chain itself (`WAY_IOC_AUDIT_READ`) | `WAY_RIGHT_AUDIT_READ` together with `CAP_AUDIT_READ` (`way-audit.md`) | Mediated by a right, which the supervisor drops |
-| A descriptor or mapping the caller held before minting (an open trace file, a fanotify group with its marks, a connector socket that had joined the process-event group, a mapping of `/dev/mem`) | Whoever mints: close before `WAY_OP_MINT_AGENT` | Minting takes nothing away. Checks made at use still hold through an old descriptor: registering a kprobe, reading `/proc/kmsg` |
+| A descriptor or mapping the caller held before minting, or that a task which is no agent hands it afterwards, over a socket (an open trace file, a connector socket that had joined the process-event group, a mapping of `/dev/mem`, a ring with a registered personality) | Whoever mints: close before `WAY_OP_MINT_AGENT`. Whoever hands an agent a descriptor: it acts with its own credentials when it opens | Minting takes nothing away, and most refusals are made where the object is opened, made or joined, not where it is used. Checks made at use still hold through such a descriptor when the agent makes the call itself: registering a kprobe, reading `/proc/kmsg`, and reading or answering a fanotify group, which is why a fanotify group is no longer in this row (what it still gives is listed under "A fanotify group in an agent's hands"). They do not hold through a ring personality the task registered before minting, except for the fanotify group: a request submitted under it runs with the task's old credentials as subjective ones, which is what those checks judge (measured on `a28e212b8`: an agent refused `/dev/kmsg` and `/proc/kmsg` directly opened and read both that way). A ring is closed before minting like the rest |
 
 Not covered, by decision or not yet: changing another task's scheduling, priority or limits
 (needs no capability within one uid), `reboot(2)` and the other power commands, starting a
@@ -338,6 +388,12 @@ uid, and whatever the caller held before minting.
   root capability tries each row from module unloading down and must get `EPERM` and a record;
   plain root runs the same probes first and must get through.
   `sh tests/way-redteam/run-rt.sh normal`.
+- `tests/way-lsm/guest/t_handed.c`: a fanotify group plain root made, in an agent's hands (sent
+  after minting, held from before, read through a ring personality): what its read tells, that it
+  decides no permission event and takes no mark away, the records, and root reading the same
+  group. Runs with the routes below.
+- `tests/way-redteam4/routes.c`: the transfer cases that found it, with a capability-free agent
+  of another uid. `sh tests/way-redteam4/run.sh routes`.
 - `tests/way-lsm/guest/t_routes.c`: the connector, `kexec_file_load(KEXEC_FILE_UNLOAD)` and the
   fanotify group, each with its record and a non-agent that gets through. The normal image
   builds only the connector; `sh tests/way-lsm/run.sh routes` runs these tests alone on the

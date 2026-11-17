@@ -8,8 +8,8 @@
  * - the agent's read tells what its own group would: no other process's id,
  *   no open file, no pidfd, whatever the group was made to report;
  * - the agent is never handed a permission event and cannot answer one, to
- *   allow or to refuse, nor take the marks away; the task that waits is
- *   answered by the watcher that is no agent;
+ *   allow or to refuse, nor take marks away; the task that waits is answered
+ *   by the watcher that is no agent;
  * - an event a task read before it minted is not answered by it afterwards;
  * - a ring's personality registered before minting, which lends the agent's
  *   request the credentials the task had then, lends it none of this.
@@ -325,13 +325,22 @@ static int make_permission_group(void)
 }
 
 /* Opens the watched file and says how that went: 0 or the error. */
+struct opener {
+	int result[2];
+	int group;	/* the parent's group, which a child has too, or -1 */
+};
+
 static void opens_watched(void *arg)
 {
-	int *result = arg;
-	int fd = open(FAN_FILE, O_RDONLY | O_CLOEXEC);
-	int err = fd < 0 ? errno : 0;
+	struct opener *o = arg;
+	int fd, err;
 
-	EXPECT(write(result[1], &err, sizeof(err)) == sizeof(err));
+	/* Not a holder of the group it waits on: that would never be released. */
+	if (o->group >= 0)
+		close(o->group);
+	fd = open(FAN_FILE, O_RDONLY | O_CLOEXEC);
+	err = fd < 0 ? errno : 0;
+	EXPECT(write(o->result[1], &err, sizeof(err)) == sizeof(err));
 }
 
 static int readable(int fd, int ms)
@@ -405,10 +414,15 @@ static void agent_tries_to_decide(void *arg)
 		EXPECT_ERRNO(answer(fd, named, FAN_ALLOW), EPERM);
 		EXPECT_ERRNO(answer(fd, named, FAN_DENY), EPERM);
 	}
-	/* Nor does the agent take the watcher's marks away, all or one. */
-	EXPECT_ERRNO(fanotify_mark(fd, FAN_MARK_FLUSH, 0, AT_FDCWD, NULL), EPERM);
+	/*
+	 * Nor does the agent take the watcher's marks away: all, one, or the
+	 * part of one that makes a directory's mark cover its children.
+	 */
 	EXPECT_ERRNO(fanotify_mark(fd, FAN_MARK_REMOVE, FAN_OPEN_PERM, AT_FDCWD,
 				   FAN_FILE), EPERM);
+	EXPECT_ERRNO(fanotify_mark(fd, FAN_MARK_REMOVE, FAN_EVENT_ON_CHILD,
+				   AT_FDCWD, FAN_FILE), EPERM);
+	EXPECT_ERRNO(fanotify_mark(fd, FAN_MARK_FLUSH, 0, AT_FDCWD, NULL), EPERM);
 	EXPECT(write(rd->sock[1], "t", 1) == 1);
 	close(fd);
 }
@@ -417,7 +431,8 @@ void t_agent_decides_nothing_through_a_handed_permission_group(void)
 {
 	struct reader rd = { .held = -1, .agent = 1 };
 	uint64_t before = chain_head();
-	int result[2], group, err = -1;
+	struct opener o = { .group = -1 };
+	int group, err = -1;
 	pid_t agent_pid, opener;
 	__u64 agent = 0;
 	char tried;
@@ -432,7 +447,7 @@ void t_agent_decides_nothing_through_a_handed_permission_group(void)
 
 	report_open(&rd.r);
 	EXPECT_OK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, rd.sock));
-	EXPECT_OK(pipe2(result, O_CLOEXEC));
+	EXPECT_OK(pipe2(o.result, O_CLOEXEC));
 	agent_pid = spawn_agent(agent_tries_to_decide, &rd, ~0ULL);
 	EXPECT(wait_for(rd.r.ready[0], &agent, sizeof(agent)) == 0);
 
@@ -440,22 +455,23 @@ void t_agent_decides_nothing_through_a_handed_permission_group(void)
 	group = make_permission_group();
 	EXPECT(group >= 0);
 	send_fd(rd.sock[0], group);
-	opener = spawn(opens_watched, result);
+	o.group = group;
+	opener = spawn(opens_watched, &o);
 	EXPECT(readable(group, 5000));
 	EXPECT(write(rd.r.go[1], "x", 1) == 1);
 	EXPECT(wait_for(rd.sock[0], &tried, 1) == 0);
 
 	/* Neither let through nor refused by anything the agent did. */
-	EXPECT(!readable(result[0], 200));
+	EXPECT(!readable(o.result[0], 200));
 	watcher_allows(group, opener);
-	EXPECT(wait_for(result[0], &err, sizeof(err)) == 0);
+	EXPECT(wait_for(o.result[0], &err, sizeof(err)) == 0);
 	EXPECT(err == 0);
 
 	reap(opener);
 	reap(agent_pid);
 	close(group);
-	close(result[0]);
-	close(result[1]);
+	close(o.result[0]);
+	close(o.result[1]);
 	close(rd.sock[0]);
 	close(rd.sock[1]);
 	report_close(&rd.r);
@@ -464,7 +480,7 @@ void t_agent_decides_nothing_through_a_handed_permission_group(void)
 	expect_watch_records(before, agent, agent_pid, WAY_AUDIT_WATCH_READ, 1);
 	expect_watch_records(before, agent, agent_pid,
 			     WAY_AUDIT_WATCH_RESPONSE, 6);
-	expect_watch_records(before, agent, agent_pid, WAY_AUDIT_WATCH_FLUSH, 1);
+	expect_watch_records(before, agent, agent_pid, WAY_AUDIT_WATCH_UNMARK, 3);
 }
 
 /* ---- an event read before minting ----------------------------------------- */
@@ -499,8 +515,9 @@ void t_event_read_before_minting_is_not_answered_after(void)
 {
 	struct reader rd = { .held = -1 };
 	uint64_t before = chain_head();
-	int result[2], err = -1;
+	struct opener o = { .group = -1 };
 	pid_t watcher, opener;
+	int err = -1;
 	__u64 agent = 0;
 	char tried;
 
@@ -512,28 +529,29 @@ void t_event_read_before_minting_is_not_answered_after(void)
 	}
 	report_open(&rd.r);
 	EXPECT_OK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, rd.sock));
-	EXPECT_OK(pipe2(result, O_CLOEXEC));
+	EXPECT_OK(pipe2(o.result, O_CLOEXEC));
 
 	watcher = spawn(reads_then_mints, &rd);
-	opener = spawn(opens_watched, result);
+	o.group = rd.held;
+	opener = spawn(opens_watched, &o);
 	EXPECT(readable(rd.held, 5000));
 	EXPECT(write(rd.r.go[1], "x", 1) == 1);
 	EXPECT(wait_for(rd.r.ready[0], &agent, sizeof(agent)) == 0);
 	EXPECT(wait_for(rd.sock[0], &tried, 1) == 0);
 
 	/* The agent's answers moved nothing. */
-	EXPECT(!readable(result[0], 200));
+	EXPECT(!readable(o.result[0], 200));
 	/* The group goes when its last holder lets go: the open is let through. */
 	close(rd.held);
-	EXPECT(!readable(result[0], 200));
+	EXPECT(!readable(o.result[0], 200));
 	EXPECT(write(rd.sock[0], "x", 1) == 1);
 	reap(watcher);
-	EXPECT(wait_for(result[0], &err, sizeof(err)) == 0);
+	EXPECT(wait_for(o.result[0], &err, sizeof(err)) == 0);
 	EXPECT(err == 0);
 
 	reap(opener);
-	close(result[0]);
-	close(result[1]);
+	close(o.result[0]);
+	close(o.result[1]);
 	close(rd.sock[0]);
 	close(rd.sock[1]);
 	report_close(&rd.r);

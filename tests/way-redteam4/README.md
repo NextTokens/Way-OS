@@ -18,7 +18,7 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 | `consent-edges` | Queue place expires while another presenter maintains its place, withdrawal frees the shown slot, short queued ticket is live before and expired after its deadline |
 | `consent-deadlines` | Successful ANSWER with nonzero token; Shown deadline with two refreshed waiters; five concurrent withdrawal/expiry races at fixed -2/0/+2/-1/+1 ms offsets, both final outcomes required, each consistent with its own ioctl/deadline bounds |
 | `peer` | Non-root same-principal child succeeds, distinct same-uid principal EACCES with unchanged output; unminted same-uid and minted different-uid callers also query self and reject the foreign agent; decoded pidfs process control succeeds, decoded nonleader thread fails EINVAL alive and exited |
-| `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; SCM_RIGHTS transfer after mint; root-made file/mount/permission groups to non-root agents denied direct file access, plus matching WATCH_GROUP record for agent-made group |
+| `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; SCM_RIGHTS transfer after mint of root-made file/mount/permission groups to agents (non-root ones without capabilities, denied direct file access): the agent's event has PID 0 and no file, with its WATCH_READ record, and plain root reading the same group gets PID and readable file; for a permission group the agent's read and its FAN_ALLOW (a second case: FAN_DENY) fail EPERM with both records, the open still waits, and root's read and FAN_ALLOW release it; matching WATCH_GROUP record for agent-made group |
 | `actor` | Non-root non-agent reads a root-mounted tracefs overlay, then its agent is refused; record correlates principal, PID/TID, real uid/euid against that agent and the different mounter uid |
 | `audit` | One ordinary uid mints 320 agents before measurement; one-agent named-loss control; four many-agent rounds reconcile successful EMIT and refused EAGAIN with USER/GAP records; a sustained ten-second post-burst window includes anonymous debt and the same uid's checked mint refusals |
 | `audit-cross` | Identical work by four other UIDs before/during 320-agent pressure; eight principals each below its own burst; correlate own records, counts, consent ISSUE and decide CALL, report per-UID latency and anonymous loss |
@@ -90,3 +90,13 @@ kernel. The six OPEN lines are reproductions, not six distinct findings.
 From the checkout root, reproduce with `sh tests/way-redteam4/run.sh audit`,
 `sh tests/way-redteam4/run.sh audit-cross`, or `sh tests/way-redteam4/run.sh routes`,
 following the build/job instructions above. No product code was changed.
+
+The fanotify transfer findings were taken up in the kernel (unit way-fanread: who
+reads and who answers a group is judged at the read and the answer,
+`docs/interfaces/way-lsm.md`). The reader now reports what it met and the parent
+judges, so a case needs the agent's own audit records and the root control; a fifth
+case, `fanotify-permission-deny-transfer`, answers FAN_DENY. On kernel `a28e212b8`
+the five cases are OPEN (the agent's FAN_DENY refused root's open: `open_errno=1`);
+on a kernel with the `fanotify_group_use` hook all eight `routes` verdicts are HELD.
+The sentence above about receipt after mint being a documentation finding describes
+`a28e212b8`.

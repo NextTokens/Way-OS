@@ -15,7 +15,7 @@
 #ifndef WAY_AUDIT_WATCH_READ
 #define WAY_AUDIT_WATCH_READ 5
 #define WAY_AUDIT_WATCH_RESPONSE 6
-#define WAY_AUDIT_WATCH_FLUSH 7
+#define WAY_AUDIT_WATCH_UNMARK 7
 #endif
 
 #define FAN_DIR		"/tmp/way-lsm-fan"

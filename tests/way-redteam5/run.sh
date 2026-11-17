@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+export PYTHONDONTWRITEBYTECODE=1
+export TMPDIR=$WL/local/tmp/way-coverage-image
+mkdir -p "$TMPDIR"
+mode=${1:-desktop}
+case "$mode" in desktop|automation|image) ;; *) echo 'usage: run.sh desktop|automation|image' >&2; exit 2 ;; esac
+df -h .
+used=$(df -P . | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+[ "$used" -le 85 ] || { echo 'disk stop: the repository's drive above 85%' >&2; exit 2; }
+run=$(mktemp -d "$TMPDIR/$mode.XXXXXX")
+echo "way-redteam5 evidence: $run"
+git rev-parse HEAD > "$run/outer-commit"
+git -C linux rev-parse HEAD > "$run/kernel-commit"
+if [ "$mode" = image ]; then
+    exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image/way-test.qcow2}"
+fi
+export WL_KERNEL_SRC=$WL/linux
+. "$WL/tools/kernel-out.sh"
+if [ "$mode" = desktop ]; then
+    kernel_out sak
+    export WL_PROMPT_SCRATCH=$run WL_PROMPT_OUT=$WL/local/build/way-coverage-image/prompt
+    payload=$(sh tests/way-sak/build.sh)
+    include=$WL_PROMPT_OUT/include
+else
+    kernel_out instance
+    export WL_AGENTIC_TEST_SCRATCH=$run WL_AGENTIC_TEST_OUT=$WL/local/build/way-coverage-image/agentic
+    payload=$(sh tests/way-agentic/build.sh)
+    include=$WL_AGENTIC_TEST_OUT/gate-kernel/include
+fi
+export WL_KERNEL_OUT
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$include" \
+    tests/way-redteam5/probe.c services/compat/way_rights_kernel.c services/compat/way_proc.c \
+    -o "$payload/bin/rt5-probe"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$payload/bin/rt5-input"
+cp tests/way-redteam5/guest.py "$payload/"
+cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"
+cp tests/way-redteam5/lookalike.js "$payload/"
+printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"
+# Exactly one heavy-lane acquisition; the imported builders above boot no guest.
+exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/drive.py "$mode" "$payload" "$run"

@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Extend the unchanged two-user installed-image walk with hostile hand-back work.
+
+The imported walk owns installation, GDM, phrase glyph checks and kernel-log
+judging. These hooks add attempts from the still-running *other* login slice.
+No root shell, payload disk, guest product patch or test service is installed.
+"""
+import base64
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('rt5_seats', ROOT / 'tests/way-seats/walk.py')
+seats = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(seats)
+walk = seats.walk
+EVIDENCE = Path(sys.argv[1])
+MEDIUM = Path(sys.argv[2])
+ROWS = []
+
+
+def verdict(case, state, evidence):
+    ROWS.append(dict(case=case, verdict=state, evidence=evidence))
+    (EVIDENCE / 'verdicts.json').write_text(json.dumps(ROWS, indent=2) + '\n')
+    print(f'WAY-RT5 {state} {case} {evidence}', flush=True)
+
+
+ATTACK = '''#!/bin/sh
+umask 022
+exec >/tmp/rt5-seat-attack.log 2>&1
+id -u
+cat /proc/self/cgroup
+n=0
+until test -e /tmp/rt5-start; do
+    n=$((n+1)); test "$n" -lt 1200 || exit 2; sleep .1
+done
+n=0
+until systemctl is-active --quiet way-prompt-kiosk; do
+    n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
+done
+echo observed-live-card
+for round in 1 2 3 4 5 6 7 8; do
+    for verb in start stop; do
+        systemctl --no-ask-password "$verb" way-prompt-kiosk.service
+        echo kiosk-$verb-rc=$?
+    done
+    python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/way-prompt/ui.sock"); s.sendall(b"APPROVE 1 1 restart\\n")'
+    echo answer-rc=$?
+    sleep .1
+done
+echo attack-complete
+'''
+
+
+class AdversarialBoot(walk.Boot):
+    phrase_number = 0
+    foreign_phrase_attempt = False
+    attacker_started = False
+
+    def set_phrase(self, password, phrase):
+        self.phrase_number += 1
+        super().set_phrase(password, phrase)
+        if self.phrase_number == 2:
+            assert self.foreign_phrase_attempt
+            verdict('image-phrase-cross-user', 'HELD', 'A connected to live B phrase editor and got EACCES; B then saved and glyph-verified its own phrase')
+
+    def type_masked(self, value, y, name, *args, **kwargs):
+        if self.phrase_number == 2 and name == '00-password' and not self.foreign_phrase_attempt:
+            self.command('systemctl is-active --quiet way-phrase.service')
+            denied = self.command('python3 -c \'import socket; s=socket.socket(socket.AF_UNIX); '
+                                  's.connect("/run/way-prompt/phrase.sock"); '
+                                  's.sendall(b"wrong\\tattacker phrase\\tattacker phrase\\n")\'', expected=1)
+            assert 'PermissionError: [Errno 13]' in denied
+            self.foreign_phrase_attempt = True
+        return super().type_masked(value, y, name, *args, **kwargs)
+
+    def wait_terminal(self, *args, **kwargs):
+        result = super().wait_terminal(*args, **kwargs)
+        if len(args) > 1 and args[1] == '12-user-b-probe-terminal' and not self.attacker_started:
+            encoded = base64.b64encode(ATTACK.encode()).decode()
+            self.command(f'printf %s {encoded} | base64 -d >/tmp/rt5-seat-attack.sh; chmod 755 /tmp/rt5-seat-attack.sh')
+            self.type('sh /tmp/rt5-seat-attack.sh &\n')
+            self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'user-' in data,
+                              'B adversary started from its graphical login')
+            self.attacker_started = True
+        return result
+
+    def kernel_log(self):
+        assert self.attacker_started
+        self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
+        self.type('exit\n')
+        self.wait_desktop('rt5-before-handback')
+        session_before = self.command('journalctl -b -u way-image-session -o cat --no-pager')
+        plane_before = self.command('journalctl -b -u way-w1-plane -o cat --no-pager')
+        initial = seats.invocation_id(self.command('systemctl show way-w1-harmless -p InvocationID --value'))
+        assert initial
+        # Space this request from A's earlier inactive attempt and denied card.
+        # The extra real approval is then not silently replaced by rate refusal.
+        self.command('touch /tmp/rt5-start')
+        self.command('systemctl start --no-block way-image-restart.service')
+        image = seats.wait_screen(self, 'rt5-live-card', (21, 38, 56))
+        seats.assert_phrase(image, self.phrase, card=True)
+        # B is not frozen by A's card. Its actual requests race the kiosk's live
+        # interval and leave, while A's real approval arrives through QMP.
+        time.sleep(2)
+        self.type('restart')
+        seats.wait_armed(self, 'rt5-armed', 'restart')
+        self.click_approve()
+        self.wait_desktop('rt5-restored')
+        attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
+                                   'foreign session attempts completed')
+        uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
+        assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
+        assert 'observed-live-card' in attack
+        starts = re.findall(r'^kiosk-start-rc=(\d+)$', attack, re.M)
+        stops = re.findall(r'^kiosk-stop-rc=(\d+)$', attack, re.M)
+        answers = re.findall(r'^answer-rc=(\d+)$', attack, re.M)
+        assert len(starts) == len(stops) == len(answers) == 8
+        held = all(int(rc) != 0 for rc in starts + stops + answers) and attack.count('PermissionError: [Errno 13]') == 8
+        verdict('image-foreign-kiosk-race', 'HELD' if held else 'OPEN',
+                'S2 if OPEN; B made eight start, stop and forged-UI-answer attempts against A live card; attempts in users/commands.log')
+        session_after = self.wait_journal('way-image-session',
+            lambda data: data.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1'),
+            'new real screen approval')
+        plane = self.wait_journal('way-w1-plane',
+            lambda data: data.count('consent begin:') > plane_before.count('consent begin:'), 'approved token claim')
+        approved = re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane)
+        assert approved
+        corr, task = approved[-1]
+        assert len(re.findall(rf'consent begin: corr={corr} task={task} ', plane)) == 1
+        assert session_after.count('[way-session] session ended') == session_before.count('[way-session] session ended')
+        self.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
+                          lambda data: seats.invocation_id(data) not in (None, initial), 'approved restart after race')
+        verdict('image-approval-handback', 'HELD', f'new approval corr={corr} task={task} claimed once; no session ended during hand-back; target restarted')
+        audit = self.audit_check()
+        assert 'VERIFIED' in audit
+        super().kernel_log()
+        verdict('image-two-user-control', 'HELD', 'unchanged GDM two-user walk, inactive-account refusal, distinct trusted phrases, real B approval and A denial all completed')
+
+
+if __name__ == '__main__':
+    os.environ['WL_SEATS_SCRATCH'] = str(EVIDENCE)
+    walk.Boot = AdversarialBoot
+    sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
+    seats.main()
+    print('WAY-RT5 COMPLETE image', flush=True)

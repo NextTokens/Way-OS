@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Guest driver. The single lane lock is held by run.sh, outside this process."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('rt5_qmp', ROOT / 'tests/way-desktop/drive.py')
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
+
+
+def main():
+    mode, payload, evidence = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    token = uuid.uuid4().hex
+    (payload / 'run-id').write_text(token + '\n')
+    env = dict(os.environ, WL_VM_SECONDS='300', WL_VM_MEMORY='2048',
+               WL_INSTANCE_BASE='way-prompt' if mode == 'desktop' else 'base',
+               WL_INSTANCE_DISPLAY='1' if mode == 'desktop' else '0')
+    p = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    qmp = run = None
+    completed = False
+    steps = []
+    try:
+        with (evidence / 'runner.log').open('w') as log:
+            for line in p.stdout:
+                log.write(line); log.flush()
+                print(line, end='', flush=True)
+                if f'WAY-RT5 RUN {token}' in line:
+                    for serial in (ROOT / 'local/tmp/way-instance').glob('run-*/serial.log'):
+                        if token in serial.read_text(errors='replace'):
+                            run = serial.parent
+                            break
+                    assert run is not None, 'cannot locate this guest serial'
+                    (evidence / 'instance-path').write_text(str(run) + '\n')
+                    if mode == 'desktop':
+                        qmp = desktop.QMP(run / 'qmp.sock')
+                if 'WAY-RT5 STEP ' in line:
+                    step = line.strip().split()[-1]
+                    steps.append(step)
+                    if step == 'imitation':
+                        time.sleep(1)
+                        qmp.shot(run, step)
+                        qmp.text('restart'); qmp.keys('ret')
+                    elif step == 'hardware':
+                        qmp.keys('ctrl', 'alt', 'f10')
+                    elif step == 'trusted':
+                        time.sleep(.5); qmp.shot(run, step)
+                    elif step in ('deny', 'approve'):
+                        time.sleep(.8)
+                        qmp.shot(run, step)
+                        if step == 'deny':
+                            qmp.keys('ret')
+                        else:
+                            qmp.text('restart')
+                            qmp.move(100, 100); time.sleep(.1); qmp.click(850, 550)
+                if line.strip() == f'WAY-RT5 COMPLETE {mode}':
+                    completed = True
+        rc = p.wait()
+        assert rc == 0 and completed and run is not None, (rc, completed, run)
+        rows = json.loads((run / 'results/verdicts.json').read_text())
+        expected = {'desktop': {'imitation', 'hardware', 'trusted', 'deny', 'approve'},
+                    'automation': set()}[mode]
+        assert expected <= set(steps), (steps, expected)
+        assert rows and len({r['case'] for r in rows}) == len(rows)
+        assert all(r['verdict'] in ('HELD', 'OPEN', 'NOTRUN') for r in rows)
+        (evidence / 'verdicts.json').write_text(json.dumps(rows, indent=2) + '\n')
+        print(f'way-redteam5 judge: PASS ({mode}; {run})', flush=True)
+    finally:
+        # A driver exception must not leave a guest occupying the lane.
+        if p.poll() is None and qmp:
+            qmp.call('quit')
+        p.wait(timeout=320)
+        if qmp:
+            qmp.file.close(); qmp.sock.close()
+
+
+if __name__ == '__main__':
+    main()

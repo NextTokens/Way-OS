@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Setup uses the project's normal prompt installer, solely inside the guest.
+set -eu
+[ "$PWD" = /way/payload ] && [ "$(id -u)" = 0 ] && [ -c /dev/way-sak ] || exit 2
+mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-prompt
+cp bin/* /usr/lib/way-w1/
+chmod 755 /usr/lib/way-w1/*
+cp systemd/* /run/systemd/system/
+n=0
+until pgrep -u 1000 -x gnome-shell >/dev/null; do
+    n=$((n+1)); [ "$n" -lt 200 ]; sleep .1
+done
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" {print $1; exit}')
+sh prompt/install-guest.sh "$session"
+systemctl stop gdm3
+loginctl terminate-user 1000
+systemctl start gdm3
+sleep 6
+session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" {print $1; exit}')
+[ -n "$session" ]
+printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+# Bind the real requester to the login account, as the image supervisor does.
+sed -i 's/--uid 61111/--uid 1000/' /run/systemd/system/way-prompt.service
+cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
+[Service]
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/sleep infinity
+UNIT
+systemctl daemon-reload
+systemctl start way-w1-harmless way-w1-plane way-w1-gate way-prompt way-sak
+exec python3 /way/payload/guest.py desktop

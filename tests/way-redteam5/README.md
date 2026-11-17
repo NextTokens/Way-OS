@@ -24,8 +24,9 @@ it in a second flock. No product files or earlier tests are changed.
   unchanged two-user walk with new hooks. A tries B's live phrase socket; a
   background process started in B's actual login repeatedly starts/stops the
   kiosk and sends forged answers during A's card and hand-back. Real QMP
-  approval must be claimed once without ending the session. The inherited
-  walk checks the complete kernel log through its fetch boundary before QMP
+  approval must be claimed once without ending the session. A then logs out
+  from its graphical terminal; its seat session and nomination must end. The
+  inherited walk checks the complete kernel log through its fetch boundary before QMP
   termination, then removes its private installed disk.
 * `regressions`: unchanged LSM normal, audit notpm and consent normal payloads
   on the main instance kernel, with only builder scratch paths and initramfs

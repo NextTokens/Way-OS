@@ -140,6 +140,22 @@ class AdversarialBoot(walk.Boot):
         verdict('image-approval-handback', 'HELD', f'new approval corr={corr} task={task} claimed once; no session ended during hand-back; target restarted')
         audit = self.audit_check()
         assert 'VERIFIED' in audit
+        uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
+        seat_a = rf'(?m)^\S+\s+{uid_a}\s+\S+\s+seat0\b'
+        assert re.search(seat_a, self.command('loginctl list-sessions --no-legend'))
+        ended_before = session_after.count('[way-session] session ended')
+        self.qmp.keys('ctrl', 'alt', 't')
+        self.wait_terminal('wayuser', 'rt5-logout-terminal')
+        self.type('gnome-session-quit --logout --no-prompt\n')
+        self.wait_command('loginctl list-sessions --no-legend',
+                          lambda data: re.search(seat_a, data) is None,
+                          'A graphical session ended', timeout=25)
+        session_left = self.wait_journal('way-image-session',
+            lambda data: data.count('[way-session] session ended') > ended_before,
+            'A nomination ended after logout', timeout=25)
+        assert seats.nominated_uid(session_left) != uid_a
+        verdict('image-logout-cleanup', 'HELD',
+                'A logged out from its own graphical terminal after hand-back; its seat0 session and consent nomination ended')
         super().kernel_log()
         verdict('image-two-user-control', 'HELD', 'unchanged GDM two-user walk, inactive-account refusal, distinct trusted phrases, real B approval and A denial all completed')
 
@@ -152,7 +168,7 @@ if __name__ == '__main__':
     sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
     seats.main()
     expected = {'image-phrase-cross-user', 'image-foreign-kiosk-race',
-                'image-approval-handback', 'image-two-user-control'}
+                'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control'}
     assert len(ROWS) == len(expected) and {row['case'] for row in ROWS} == expected, ROWS
     assert all(row['verdict'] in ('HELD', 'OPEN') and row['evidence'] for row in ROWS), ROWS
     print('WAY-RT5 COMPLETE image', flush=True)

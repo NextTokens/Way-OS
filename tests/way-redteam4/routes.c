@@ -108,7 +108,7 @@ static void transfer(bool made_by_agent,unsigned uid,unsigned kind,const char *n
   if(made_by_agent)verdict(name,ok && group_audit,"S2 agent-created group transferred after mint redacts foreign PID/file; matching maker WATCH_GROUP audit refusal checked");
   else {
    if(ok)printf("WAY-RT4-CONTROL %s root-created group delivered PID and readable file after receiver minted\n",name);
-   verdict(name,!ok,"S3 privileged fanotify group transferred AFTER mint retains authority; documentation describes only descriptors held before mint; root cooperation required");
+   verdict(name,e.pid==0 && e.fd==FAN_NOFD,"S3 privileged fanotify group transferred AFTER mint retains PID or opened-file authority; documentation describes only descriptors held before mint; root cooperation required");
   }
   if(e.fd>=0)CHECK(!close(e.fd));
   CHECK(!close(received));_exit(0);

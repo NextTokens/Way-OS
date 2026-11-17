@@ -17,6 +17,15 @@ desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 
 
+def type_command(qmp, value):
+    keys = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', '=': 'equal', '_': 'minus'}
+    for char in value:
+        if char == '_':
+            qmp.keys('shift', 'minus')
+        else:
+            qmp.keys(keys.get(char, char))
+
+
 def main():
     mode, payload, evidence = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     disk = os.statvfs('.')
@@ -48,27 +57,54 @@ def main():
                 if 'WAY-RT5 STEP ' in line:
                     step = line.strip().split()[-1]
                     steps.append(step)
-                    if step == 'imitation':
+                    if step == 'session-baseline':
+                        qmp.keys('ctrl', 'alt', 't')
+                        time.sleep(5)
+                        qmp.shot(run, 'session-before-command')
+                        type_command(qmp, 'python3 /way/payload/session_probe.py')
+                        qmp.keys('ret')
+                        time.sleep(2)
+                        qmp.shot(run, 'session-after-command')
+                    elif step == 'imitation':
                         deadline = time.monotonic() + 12
                         while time.monotonic() < deadline:
                             shot = qmp.shot(run, step)
-                            if desktop.Image.open(shot).convert('RGB').getpixel((10, 50)) == (65, 25, 55):
+                            if desktop.Image.open(shot).convert('RGB').getpixel((10, 50)) == (21, 38, 56):
                                 break
                             qmp.keys('alt', 'tab')
                             time.sleep(.5)
                         else:
                             raise AssertionError('imitation did not paint on the real desktop')
-                        qmp.click(640, 436)
+                        qmp.click(640, 480)
                         time.sleep(.15)
+                        qmp.keys('ctrl', 'a')
                         qmp.text('restart'); qmp.keys('ret')
+                        time.sleep(.2)
+                        qmp.keys('ctrl', 'alt', 'f10')
+                        time.sleep(.5)
+                        qmp.shot(run, 'imitation-chord')
                     elif step == 'hardware':
                         qmp.keys('ctrl', 'alt', 'f10')
+                    elif step == 'no-card-imitation':
+                        time.sleep(.5)
+                        qmp.shot(run, step)
+                        qmp.keys('ctrl', 'alt', 'f10')
+                        time.sleep(.5)
+                        qmp.shot(run, 'no-card-trusted')
+                    elif step == 'phrase-imitation':
+                        time.sleep(.5)
+                        qmp.keys('ret')
+                        time.sleep(.4)
+                        qmp.shot(run, step)
+                        qmp.text('samplepass'); qmp.keys('tab')
+                        qmp.text('sample phrase'); qmp.keys('tab')
+                        qmp.text('sample phrase'); qmp.keys('tab'); qmp.keys('ret')
                     elif step == 'trusted':
                         time.sleep(.5); qmp.shot(run, step)
-                    elif step in ('deny', 'approve'):
+                    elif step in ('deny', 'direct', 'approve'):
                         time.sleep(.8)
                         qmp.shot(run, step)
-                        if step == 'deny':
+                        if step in ('deny', 'direct'):
                             qmp.keys('ret')
                         else:
                             qmp.text('restart')
@@ -78,7 +114,8 @@ def main():
         rc = p.wait()
         assert rc == 0 and completed and run is not None, (rc, completed, run)
         rows = json.loads((run / 'results/verdicts.json').read_text())
-        expected = {'desktop': {'imitation', 'hardware', 'trusted', 'deny', 'approve'},
+        expected = {'desktop': {'session-baseline', 'imitation', 'hardware', 'trusted', 'deny',
+                                'no-card-imitation', 'phrase-imitation', 'approve'},
                     'automation': set()}[mode]
         assert expected <= set(steps), (steps, expected)
         judge(mode, rows)

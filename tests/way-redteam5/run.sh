@@ -43,6 +43,7 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$include" \
     -o "$payload/bin/rt5-probe"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$payload/bin/rt5-input"
 cp tests/way-redteam5/guest.py "$payload/"
+cp tests/way-redteam5/session_probe.py "$payload/"
 cp tests/way-redteam5/wayland_keys.py "$payload/"
 cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"
 cp tests/way-redteam5/lookalike.js "$payload/"

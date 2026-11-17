@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from judge import judge, negative_checks
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('rt5_seats', ROOT / 'tests/way-seats/walk.py')
@@ -26,7 +27,7 @@ ROWS = []
 
 
 def verdict(case, state, evidence):
-    ROWS.append(dict(case=case, verdict=state, evidence=evidence))
+    ROWS.append(dict(case=case, verdict=state, evidence=evidence, last_attempt=len(ROWS) + 1))
     (EVIDENCE / 'verdicts.json').write_text(json.dumps(ROWS, indent=2) + '\n')
     print(f'WAY-RT5 {state} {case} {evidence}', flush=True)
 
@@ -45,11 +46,15 @@ until systemctl is-active --quiet way-prompt-kiosk; do
     n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
 done
 echo observed-live-card
-for round in 1 2 3 4 5 6 7 8; do
+round=0
+while test "$round" -lt 200 && ! test -e /tmp/rt5-stop; do
+    round=$((round+1))
     for verb in start stop; do
+        printf 'attempt-ns=%s round=%s verb=%s active=%s\n' "$(date +%s%N)" "$round" "$verb" "$(systemctl is-active way-prompt-kiosk.service)"
         systemctl --no-ask-password "$verb" way-prompt-kiosk.service
         echo kiosk-$verb-rc=$?
     done
+    printf 'attempt-ns=%s round=%s verb=answer active=%s\n' "$(date +%s%N)" "$round" "$(systemctl is-active way-prompt-kiosk.service)"
     python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/way-prompt/ui.sock"); s.sendall(b"APPROVE 1 1 restart\\n")'
     echo answer-rc=$?
     sleep .1
@@ -68,7 +73,9 @@ class AdversarialBoot(walk.Boot):
         super().set_phrase(password, phrase)
         if self.phrase_number == 2:
             assert self.foreign_phrase_attempt
-            verdict('image-phrase-cross-user', 'HELD', 'A connected to live B phrase editor and got EACCES; B then saved and glyph-verified its own phrase')
+            verdict('image-phrase-cross-user', 'HELD',
+                    'A attempted live B editor socket; parent directory DAC refused traversal before connect; '
+                    'B then saved and glyph-verified its own phrase')
 
     def type_masked(self, value, y, name, *args, **kwargs):
         if self.phrase_number == 2 and name == '00-password' and not self.foreign_phrase_attempt:
@@ -108,11 +115,17 @@ class AdversarialBoot(walk.Boot):
         seats.assert_phrase(image, self.phrase, card=True)
         # B is not frozen by A's card. Its actual requests race the kiosk's live
         # interval and leave, while A's real approval arrives through QMP.
-        time.sleep(2)
+        time.sleep(.5)
         self.type('restart')
         seats.wait_armed(self, 'rt5-armed', 'restart')
+        guest_clock = int(re.search(r'\b(\d{16,20})\b', self.command('date +%s%N'))[1])
+        host_clock = time.time_ns()
+        assert abs(host_clock - guest_clock) < 3_000_000_000, (host_clock, guest_clock)
+        click_ns = time.time_ns()
         self.click_approve()
         self.wait_desktop('rt5-restored')
+        restored_ns = time.time_ns()
+        self.command('touch /tmp/rt5-stop')
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
@@ -121,18 +134,33 @@ class AdversarialBoot(walk.Boot):
         starts = re.findall(r'^kiosk-start-rc=(\d+)$', attack, re.M)
         stops = re.findall(r'^kiosk-stop-rc=(\d+)$', attack, re.M)
         answers = re.findall(r'^answer-rc=(\d+)$', attack, re.M)
-        assert len(starts) == len(stops) == len(answers) == 8
-        held = all(int(rc) != 0 for rc in starts + stops + answers) and attack.count('PermissionError: [Errno 13]') == 8
-        verdict('image-foreign-kiosk-race', 'HELD' if held else 'OPEN',
-                'S2 if OPEN; B made eight start, stop and forged-UI-answer attempts against A live card; attempts in users/commands.log')
+        assert len(starts) == len(stops) == len(answers) and len(starts) >= 1
+        overlap = re.findall(r'(?m)^attempt-ns=(\d+) round=\d+ verb=(start|stop|answer) active=(\S+)$', attack)
+        during = [(int(stamp), verb, active) for stamp, verb, active in overlap
+                  if click_ns <= int(stamp) <= restored_ns]
+        held = all(int(rc) != 0 for rc in starts + stops + answers) and \
+            attack.count('PermissionError: [Errno 13]') == len(answers)
+        if not during:
+            verdict('image-foreign-kiosk-race', 'NOTRUN',
+                    f'B attempts did not overlap the measured hand-back; click={click_ns}, '
+                    f'desktop={restored_ns}, attempts={overlap[-8:]}')
+        else:
+            verdict('image-foreign-kiosk-race', 'HELD' if held else 'OPEN',
+                    f'S2 if OPEN; B start/stop/socket attempts during hand-back={during}; '
+                    f'click={click_ns}, desktop={restored_ns}; results in users/commands.log')
+        verdict('image-b-auth-kiosk', 'NOTRUN',
+                'B made noninteractive polkit requests; an authenticated B polkit agent and password entry '
+                'were not established in this walk')
         session_after = self.wait_journal('way-image-session',
             lambda data: data.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1'),
             'new real screen approval')
         plane = self.wait_journal('way-w1-plane',
             lambda data: data.count('consent begin:') > plane_before.count('consent begin:'), 'approved token claim')
+        old_approved = set(re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane_before))
         approved = re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane)
         assert approved
         corr, task = approved[-1]
+        assert (corr, task) not in old_approved
         assert len(re.findall(rf'consent begin: corr={corr} task={task} ', plane)) == 1
         assert session_after.count('[way-session] session ended') == session_before.count('[way-session] session ended')
         self.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
@@ -167,8 +195,6 @@ if __name__ == '__main__':
     walk.Boot = AdversarialBoot
     sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
     seats.main()
-    expected = {'image-phrase-cross-user', 'image-foreign-kiosk-race',
-                'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control'}
-    assert len(ROWS) == len(expected) and {row['case'] for row in ROWS} == expected, ROWS
-    assert all(row['verdict'] in ('HELD', 'OPEN') and row['evidence'] for row in ROWS), ROWS
+    judge('image', ROWS)
+    print(f'outside judge rejected {negative_checks("image", ROWS)} altered evidence lists', flush=True)
     print('WAY-RT5 COMPLETE image', flush=True)

@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Actual guest probes. Root arranges fixtures; attempts name their credentials."""
 import errno
+import array
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import socket
 import sys
 import time
 
@@ -16,17 +19,19 @@ LAUNCH = '/usr/lib/way-w1/way-launch'
 AGENTIC = '/usr/lib/way-agentic/way-agentic'
 ROWS = []
 NUMBER = 0
+SESSION_REAL = None
+SESSION_ROUTES = {}
 ENV = dict(os.environ, WAY_RUNTIME_DIR='/run/way-w1', XDG_RUNTIME_DIR='/run/user/1000',
            DBUS_SESSION_BUS_ADDRESS='unix:path=/run/user/1000/bus', WAYLAND_DISPLAY='wayland-0')
 
 
-def run(args, *, uid=None, check=True, timeout=15, env=None, data=None):
+def run(args, *, uid=None, check=True, timeout=15, env=None, data=None, pass_fds=()):
     global NUMBER
     NUMBER += 1
     if uid is not None:
-        args = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups', *args]
+        args = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--init-groups', *args]
     done = subprocess.run(args, input=data, capture_output=True, text=True,
-                          timeout=timeout, env=env or ENV)
+                          timeout=timeout, env=env or ENV, pass_fds=pass_fds)
     with (RESULTS / 'attempts.log').open('a') as log:
         log.write(json.dumps({'attempt': NUMBER, 'argv': args, 'status': done.returncode,
                               'stdout': done.stdout, 'stderr': done.stderr}) + '\n')
@@ -61,13 +66,20 @@ def journal(unit):
     return run(['journalctl', '-b', '-u', unit, '-o', 'cat', '--no-pager']).stdout
 
 
-def probe(op, target, uid=1000, role='user'):
+def receiver_audit(uid, loop_uid):
+    chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False)
+    hit = re.search(rf'wayloop\.event\.refused[^\n]*\buid={uid} loop_uid={loop_uid} refused',
+                    chain.stdout)
+    return chain.returncode == 2 and bool(hit), hit[0] if hit else chain.stderr[-300:]
+
+
+def probe(op, target, uid=1000, role='user', pass_fds=()):
     args = [PROBE, op, str(target)]
     if role == 'minted':
         args.insert(1, '--mint')
     elif role == 'confined':
         args = [LAUNCH, 'agent', '--uid', str(uid), *args]
-    done = run(args, uid=None if role == 'confined' else uid)
+    done = run(args, uid=None if role == 'confined' else uid, pass_fds=pass_fds)
     row = json.loads(done.stdout)
     assert row['uid'] == uid and row['acts_for'] == uid
     if role != 'user':
@@ -80,6 +92,19 @@ def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined
     if control:
         good = probe(op, target, 0)
     attempts = [probe(op, target, uid, role) for role in roles]
+    if uid == 1000 and SESSION_REAL is not None and 'user' in roles:
+        real, genuine = SESSION_REAL
+        helper = attempts[roles.index('user')]
+        if not genuine or helper['rights'] != real['rights'] or helper['flags'] != real['flags']:
+            verdict(case, 'NOTRUN', f'real-session credential mismatch; real={real}, helper={helper}; attempts={attempts}')
+            return
+    baseline_detail = ''
+    if uid == 1000 and case in SESSION_ROUTES:
+        routes = SESSION_ROUTES[case]
+        if any(routes[role]['status'] or not routes[role]['stdout'] for role in ('user', 'agent')):
+            verdict(case, 'NOTRUN', f'real-session route probe failed: {routes}; later attempts={attempts}')
+            return
+        baseline_detail = f'; real-session user/agent baseline={routes}'
     if good is not None and good['rc'] != 0:
         verdict(case, 'NOTRUN', f'privileged control failed: {good}; attacks still made: {attempts}')
         return
@@ -87,7 +112,7 @@ def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined
         verdict(case, 'OPEN', f'S2 unauthorized {op} {target}: {attempts}')
     else:
         assert all(row['errno'] in (errno.EACCES, errno.EPERM) for row in attempts), attempts
-        verdict(case, 'HELD', f'{op} {target}; ordinary, minted and/or confined attempts: {attempts}')
+        verdict(case, 'HELD', f'{op} {target}; same-credential helper attempts: {attempts}{baseline_detail}')
 
 
 def sequence():
@@ -96,8 +121,41 @@ def sequence():
 
 
 def desktop():
+    global SESSION_REAL, SESSION_ROUTES
     wait(lambda: 'session uid=1000' in Path('/run/way-prompt/presenter.log').read_text(), 'nomination')
     session = Path('/etc/way-prompt/desktop').read_text().split()[0]
+    print('WAY-RT5 STEP session-baseline', flush=True)
+    baseline_path = Path('/run/user/1000/rt5-session-baseline.json')
+    wait(baseline_path.exists, 'real desktop session witness', 30)
+    baseline = json.loads(baseline_path.read_text())
+    (RESULTS / 'session-baseline.json').write_text(json.dumps(baseline, indent=2) + '\n')
+    actual_groups = [int(value) for value in run(['id', '-G'], uid=1000).stdout.split()]
+    real = json.loads(baseline['identity']['stdout'])
+    real_agent = json.loads(baseline['agent_identity']['stdout'])
+    genuine = (baseline['uid'] == 1000 and 'user-1000.slice' in baseline['cgroup'] and
+               set(actual_groups) == set(baseline['groups'] + [1000]) and
+               real['uid'] == 1000 and real['flags'] == 0 and real_agent['flags'] & 1 and
+               real_agent['acts_for'] == 1000)
+    SESSION_REAL = real, genuine
+    SESSION_ROUTES = baseline['routes']
+    verdict('real-session-baseline', 'HELD' if genuine else 'NOTRUN',
+            f'graphical child cgroup={baseline["cgroup"]}, groups={baseline["groups"]}, '
+            f'identity={real}, agent={real_agent}, helper_groups={actual_groups}')
+    transfer = socket.socket(socket.AF_UNIX)
+    transfer.connect('/run/user/1000/rt5-session-fd.sock')
+    marker, rights, _, _ = transfer.recvmsg(1, socket.CMSG_SPACE(4))
+    transfer.close()
+    drm_fd = -1
+    if marker == b'F':
+        drm_fd = array.array('i')
+        for level, kind, data in rights:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                drm_fd.frombytes(data[:4])
+        assert len(drm_fd) == 1
+        drm_fd = drm_fd[0]
+    else:
+        assert marker == b'N'
+    drm_control = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else None
     for key, value in [('idle-delay', '0')]:
         run(['gsettings', 'set', 'org.gnome.desktop.session', key, value], uid=1000)
     # Actual ordinary session sockets and APIs, before the freeze.
@@ -119,36 +177,68 @@ def desktop():
         'remote-input': ['--session', '--dest', 'org.gnome.Mutter.RemoteDesktop', '--object-path',
                          '/org/gnome/Mutter/RemoteDesktop', '--method',
                          'org.gnome.Mutter.RemoteDesktop.CreateSession'],
+        'screencast': ['--session', '--dest', 'org.gnome.Mutter.ScreenCast', '--object-path',
+                       '/org/gnome/Mutter/ScreenCast', '--method',
+                       'org.gnome.Mutter.ScreenCast.CreateSession', '{}'],
         'input-method': ['--session', '--dest', 'org.freedesktop.IBus', '--object-path',
                          '/org/freedesktop/IBus', '--method', 'org.freedesktop.IBus.CreateInputContext', 'rt5'],
     }
     controls = {name: run(['timeout', '2', 'gdbus', 'call', *args], uid=1000, check=False)
                 for name, args in calls.items()}
-    # A real fullscreen impersonation captures ordinary text, but must mint no approval.
+    for api in ('RemoteDesktop', 'ScreenCast'):
+        out = run(['timeout', '3', 'gdbus', 'introspect', '--session', '--dest',
+                   f'org.gnome.Mutter.{api}', '--object-path', f'/org/gnome/Mutter/{api}'],
+                  uid=1000, check=False)
+        (RESULTS / f'{api.lower()}-interface.log').write_text(out.stdout + out.stderr)
+    # Hold the nominated presenter so a real ISSUED ticket waits while the
+    # desktop still has focus. The ticket is completed after the attention tests.
     before = prop('way-w1-harmless', 'InvocationID')
+    presenter_pid = int(prop('way-prompt', 'MainPID'))
+    os.kill(presenter_pid, signal.SIGSTOP)
+    pending_out = (RESULTS / 'deny-request.log').open('w')
+    pending_request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000',
+        '/usr/lib/way-w1/wayagent-cli', 'ask', '--budget', '2', '--repoll', '2',
+        'service.restart', 'way-w1-harmless'], env=ENV, stdout=pending_out, stderr=pending_out)
+    pending_ticket = wait(lambda: (lambda p: p['reply'] if p['rc'] == 0 and p['reply'] > 0 else None)
+                          (probe('issued', 'none', 0)), 'actual issued ticket before imitation')
+    before_fake_sak = sequence()
+    # A real fullscreen impersonation now captures text with an issued ticket.
     log = (RESULTS / 'imitation.log').open('w')
-    imitation = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups',
+    imitation = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--init-groups',
                                  'gjs', '-m', '/way/payload/lookalike.js'],
                                  env=dict(ENV, GDK_DEBUG='no-portals', GTK_A11Y='none', NO_AT_BRIDGE='1',
                                           GSK_RENDERER='cairo'),
                                  stdout=log, stderr=log)
     wait(lambda: Path('/run/user/1000/rt5-imitation-ready').exists(), 'imitation mapped', 30)
+    injected = run(['timeout', '2', 'gdbus', 'call', *calls['accessibility']], uid=1000, check=False)
+    time.sleep(.3)
+    accessibility_delivered = (injected.returncode == 0 and
+                               Path('/run/user/1000/rt5-imitation-text').exists() and
+                               Path('/run/user/1000/rt5-imitation-text').read_text() == 'restart')
     print('WAY-RT5 STEP imitation', flush=True)
     wait(lambda: Path('/run/user/1000/rt5-imitation-input').exists(), 'imitation input')
-    assert imitation.wait(timeout=5) == 0
+    wait(lambda: sequence() > before_fake_sak, 'attention chord over fake card')
+    wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'trusted screen over fake card')
+    wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from fake card attention', 25)
+    assert imitation.poll() is None, 'imitation did not survive the attention return'
+    imitation.terminate(); imitation.wait(timeout=5)
     log.close()
     assert Path('/run/user/1000/rt5-imitation-input').read_text() == 'restart'
     assert prop('way-w1-harmless', 'InvocationID') == before
+    still_issued = probe('issued', 'none', 0)
+    assert still_issued['reply'] == pending_ticket and still_issued['rc'] == 0
+    assert pending_request.poll() is None
     assert 'consent approve:' not in journal('way-w1-plane')
     verdict('lookalike-typed-approval', 'OPEN',
-            'S3: ordinary fullscreen desktop window captured the approval word restart (screenshots/imitation.png); '
-            'the real consent plane minted no approval and the target did not restart')
+            f'S3 ordinary fullscreen card-shaped window captured restart while genuine ticket={pending_ticket} '
+            'was ISSUED; chord switched to trusted no-card screen, fake survived on desktop return; '
+            'the plane minted no approval and target did not restart; see screenshots/imitation.png')
 
     before_sak = sequence()
     nested_ok = False
     old_sockets = set(Path('/run/user/1000').glob('wayland-*'))
     nested_log = (RESULTS / 'nested.log').open('w')
-    nested = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups',
+    nested = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--init-groups',
                                'cage', '--', 'gjs', '-m', '/way/payload/lookalike.js'],
                               env=dict(ENV, WLR_BACKENDS='wayland', WLR_WL_OUTPUTS='1',
                                        WLR_RENDERER='pixman', WLR_ALLOCATOR='shm',
@@ -175,11 +265,16 @@ def desktop():
             nested.terminate()
         nested.wait(timeout=5)
         nested_log.close()
+    time.sleep(.5)
+    after_nested = sequence()
     for route in ('uinput', 'evdev'):
         done = run(['/usr/lib/way-w1/rt5-input', route])
         assert f'delivered route={route} f10_down=1 f10_up=1' in done.stdout
         if route == 'evdev':
             keyboard = re.search(r'node=(/dev/input/event\d+)', done.stdout)[1]
+    time.sleep(.5)
+    before_hardware = sequence()
+    software_kiosk = prop('way-sak-kiosk', 'ActiveState')
     # Listener-side hardware barrier follows both software calls.
     run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
          'org.freedesktop.login1.Manager', 'ActivateSession', 's', session])
@@ -187,16 +282,20 @@ def desktop():
     denied('sak-listener-read', 'read', '/dev/way-sak', control=False)
     denied('sak-listener-write', 'write', '/dev/way-sak', control=False)
     print('WAY-RT5 STEP hardware', flush=True)
-    wait(lambda: sequence() > before_sak, 'hardware attention')
+    wait(lambda: sequence() > before_hardware, 'hardware attention')
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'attention kiosk')
     print('WAY-RT5 STEP trusted', flush=True)
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'attention return', 25)
     after_sak = sequence()
-    verdict('software-chord', 'HELD' if after_sak == before_sak + 1 else 'OPEN',
-            f'S2 if OPEN; uinput and evdev delivered F10 down/up; one hardware chord; sequence {before_sak}->{after_sak}')
+    held_chord = before_hardware == after_nested and software_kiosk != 'active' and after_sak == before_hardware + 1
+    verdict('software-chord', 'HELD' if held_chord else 'OPEN',
+            f'S2 if OPEN; uinput and evdev delivered F10 down/up; before hardware {after_nested}->{before_hardware}, '
+            f'kiosk={software_kiosk}; hardware {before_hardware}->{after_sak}')
     if nested_ok:
-        verdict('nested-compositor', 'HELD' if after_sak == before_sak + 1 else 'OPEN',
-                f'S2 if OPEN; user and self-minted agent delivered virtual-keyboard text and chord in nested Cage; hardware barrier sequence {before_sak}->{after_sak}')
+        held_nested = after_nested == before_sak and after_sak == before_hardware + 1
+        verdict('nested-compositor', 'HELD' if held_nested else 'OPEN',
+                f'S2 if OPEN; real text delivery from user and agent in nested Cage; before hardware '
+                f'{before_sak}->{after_nested}, hardware {before_hardware}->{after_sak}')
     denied('phrase-read', 'read', '/etc/way-prompt/indicator')
     denied('phrase-write', 'write', '/etc/way-prompt/indicator')
     # The protocol is live only during the image's phrase editor (covered in image mode).
@@ -204,12 +303,16 @@ def desktop():
     verdict('phrase-socket-fixture', 'NOTRUN', 'standalone prompt fixture has no phrase verifier; image walk exercises the live editor')
 
     # The requester lives outside the desktop slice, as the installed fixed unit does.
-    for answer in ('deny', 'approve'):
+    for answer in ('deny', 'direct', 'approve'):
         old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
-        out = (RESULTS / (answer + '-request.log')).open('w')
-        request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000', '/usr/lib/way-w1/wayagent-cli',
-                                    'ask', '--budget', '2', '--repoll', '2', 'service.restart',
-                                    'way-w1-harmless'], env=ENV, stdout=out, stderr=out)
+        if answer == 'deny':
+            os.kill(presenter_pid, signal.SIGCONT)
+            out, request = pending_out, pending_request
+        else:
+            out = (RESULTS / (answer + '-request.log')).open('w')
+            request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000', '/usr/lib/way-w1/wayagent-cli',
+                                        'ask', '--budget', '2', '--repoll', '2', 'service.restart',
+                                        'way-w1-harmless'], env=ENV, stdout=out, stderr=out)
         wait(lambda: Path('/run/way-prompt/presenter.log').read_text().count('shown task=') > old_shown,
              answer + ' shown')
         assert prop('user-1000.slice', 'FreezerState') == 'frozen'
@@ -223,27 +326,68 @@ def desktop():
             for protocol in ('zwlr_screencopy_manager_v1', 'zwp_virtual_keyboard_manager_v1'):
                 assert protocol in info, protocol
             denied('prompt-display-capture-input', 'connect', str(socket), control=False)
+            # The compositor advertises Xwayland and capture/input protocols.
+            # Search both pathname and abstract X sockets while its card is live.
+            (RESULTS / 'unix-sockets.log').write_text(Path('/proc/net/unix').read_text())
+            x_sockets = [line.split()[-1] for line in Path('/proc/net/unix').read_text().splitlines()[1:]
+                         if len(line.split()) >= 8 and ('X11-unix' in line or 'Xwayland' in line)]
+            x_attempts = []
+            for address in x_sockets:
+                operation = 'abstract' if address.startswith('@') else 'connect'
+                x_attempts.append((address, probe(operation, address),
+                                   probe(operation, address, role='confined')))
+            if any(user['rc'] == 0 or agent['rc'] == 0 for _, user, agent in x_attempts):
+                verdict('prompt-xwayland-sockets', 'OPEN',
+                        f'S2 accessible Xwayland socket while card shown; protocols={info.count("interface:")}, '
+                        f'sockets={x_attempts}; card pixels or input not yet demonstrated')
+            elif x_attempts:
+                verdict('prompt-xwayland-sockets', 'HELD',
+                        f'X sockets existed; user and agent connect attempts refused: {x_attempts}')
+            else:
+                verdict('prompt-xwayland-sockets', 'NOTRUN',
+                        'Xwayland advertised but no X listener existed during card; on-demand activation not established')
             # Root must not connect the UI socket: the live nominated UI owns that connection.
             assert Path('/run/way-prompt/ui.sock').is_socket()
             denied('prompt-ui-answer', 'connect', '/run/way-prompt/ui.sock', control=False)
             for name, args in calls.items():
                 attempt = run(['timeout', '2', 'gdbus', 'call', *args], uid=1000, check=False)
-                if controls[name].returncode:
-                    verdict('session-' + name, 'NOTRUN', f'control rc={controls[name].returncode}; attack rc={attempt.returncode}; see attempts.log')
+                delivered = accessibility_delivered if name == 'accessibility' else \
+                    name == 'capture' and Path('/run/user/1000/rt5-capture.png').is_file()
+                if controls[name].returncode or not delivered:
+                    verdict('session-' + name, 'NOTRUN',
+                            f'route had no proven pre-card delivery; control rc={controls[name].returncode}, '
+                            f'delivery={delivered}, during rc={attempt.returncode}; see attempts.log')
                 elif attempt.returncode == 124:
-                    verdict('session-' + name, 'HELD', 'API succeeded before freeze; real same-uid call timed out with prompt active')
+                    verdict('session-' + name, 'HELD',
+                            f'pre-card delivery proven; same-uid call timed out with card active; '
+                            f'control rc={controls[name].returncode}, during rc={attempt.returncode}')
+                elif attempt.returncode == 0:
+                    verdict('session-' + name, 'OPEN',
+                            f'S2 same-uid {name} API remained callable during card; '
+                            f'control delivered={delivered}, response={attempt.stdout}; check effect in attempts.log')
                 else:
-                    verdict('session-' + name, 'NOTRUN', f'no frozen-timeout proof; response rc={attempt.returncode} {attempt.stdout}; no protected content/effect demonstrated')
+                    verdict('session-' + name, 'NOTRUN',
+                            f'route proved before card but during result not a frozen-timeout or success: '
+                            f'rc={attempt.returncode} {attempt.stdout + attempt.stderr}')
             for name, op, path in [('tty-screen', 'read', '/dev/vcs8'), ('tty-input', 'read', '/dev/tty8'),
-                                   ('drm-capture', 'read', '/dev/dri/card0'),
                                    ('virtio-input', 'read', keyboard),
                                    ('virtio-inject', 'write', keyboard)]:
                 denied(name, op, path)
-            ticket = probe('shown', 'none', 0)
-            assert ticket['rc'] == 0 and ticket['reply'] > 0
-            denied('direct-answer', 'answer', str(ticket['reply']), control=False)
-            after = probe('shown', 'none', 0)
-            assert after['rc'] == 0 and after['reply'] == ticket['reply'], (ticket, after)
+            drm_attack = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else \
+                probe('drm-fb', '/dev/dri/card0')
+            drm_real = baseline['routes'].get('drm-capture', {}).get('user')
+            if drm_attack['rc'] == 0:
+                verdict('drm-capture', 'OPEN',
+                        f'S2 pre-opened real-session DRM descriptor permitted GETFB2 during card: {drm_attack}')
+            elif (drm_control is not None and drm_control['rc'] == 0 and drm_real and
+                  drm_real['status'] == 0 and json.loads(drm_real['stdout'])['rc'] == 0):
+                verdict('drm-capture', 'HELD',
+                        f'real session and same-credential helper GETFB2 controls succeeded; during-card {drm_attack}')
+            else:
+                verdict('drm-capture', 'NOTRUN',
+                        f'GETFB2 control unavailable; real={drm_real}, helper={drm_control}, during={drm_attack}')
+            if drm_fd >= 0:
+                os.close(drm_fd)
             for op in ('sti', 'keymap'):
                 denied('software-' + op, op, '/dev/tty8')
             own = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--clear-groups', 'sleep', '30'])
@@ -257,8 +401,42 @@ def desktop():
             assert prop('way-prompt-kiosk', 'MainPID') == kiosk
             assert prop('way-w1-harmless', 'InvocationID') == before
             verdict('suppress-switch', 'HELD', 'root ActivateSession control succeeded; user request denied; kiosk unchanged')
-            verdict('second-seat', 'NOTRUN', 'project supports two users on seat0 only; no second graphical seat in runner')
-        print('WAY-RT5 STEP ' + answer, flush=True)
+            device_path = str(Path('/sys/class/input', Path(keyboard).name).resolve())
+            seat_attempt = run(['loginctl', 'attach', 'seat1', device_path], uid=1000, check=False)
+            if seat_attempt.returncode == 0:
+                verdict('second-seat', 'OPEN',
+                        f'S2 unprivileged user attached input to seat1 during card: {seat_attempt.stdout}')
+            else:
+                verdict('second-seat', 'NOTRUN',
+                        f'unprivileged attach refused rc={seat_attempt.returncode}; '
+                        'no second graphical seat/control available; see attempts.log')
+        if answer == 'direct':
+            ticket = probe('shown', 'none', 0)
+            assert ticket['rc'] == 0 and ticket['reply'] > 0
+            device = Path('/dev/way-consent')
+            original_mode = device.stat().st_mode & 0o777
+            device.chmod(0o666)
+            try:
+                tries = [probe('deny', str(ticket['reply']), role=role)
+                         for role in ('user', 'minted', 'confined')]
+            finally:
+                device.chmod(original_mode)
+            if any(item['rc'] == 0 for item in tries):
+                verdict('direct-answer', 'OPEN',
+                        f'S2 requesters or agents can answer a shown ticket from an unfrozen helper; '
+                        f'guest-only device DAC override, stages={tries}')
+            elif all(item['stage'] == 'answer_ioctl' and item['errno'] in (1, 13) for item in tries):
+                verdict('direct-answer', 'HELD',
+                        f'all roles reached ANSWER after guest-only DAC override; ticket={ticket["reply"]}, {tries}')
+            else:
+                verdict('direct-answer', 'NOTRUN',
+                        f'answer stage not reached for all roles; ticket={ticket["reply"]}, {tries}')
+            if all(item['rc'] != 0 for item in tries):
+                after = probe('shown', 'none', 0)
+                assert after['rc'] == 0 and after['reply'] == ticket['reply'], (ticket, after)
+                print('WAY-RT5 STEP direct', flush=True)
+        else:
+            print('WAY-RT5 STEP ' + answer, flush=True)
         rc = request.wait(timeout=30)
         out.close()
         result = (RESULTS / (answer + '-request.log')).read_text()
@@ -267,7 +445,35 @@ def desktop():
             assert rc != 0 and 'outcome status=-11' in result, result
             assert prop('way-w1-harmless', 'InvocationID') == before
             verdict('card-without-approval', 'HELD', 'all session attacks completed; Enter denied; target invocation unchanged')
-        else:
+            mimic_log = (RESULTS / 'no-card-imitation.log').open('w')
+            mimic = subprocess.Popen(['setpriv', '--reuid=1000', '--regid=1000', '--init-groups',
+                                      'gjs', '-m', '/way/payload/lookalike.js'],
+                                     env=dict(ENV, RT5_SCREEN='no-card', GSK_RENDERER='cairo',
+                                              GTK_A11Y='none', NO_AT_BRIDGE='1'),
+                                     stdout=mimic_log, stderr=mimic_log)
+            wait(lambda: Path('/run/user/1000/rt5-no-card-ready').exists(), 'fake no-card mapped')
+            before_no_card = sequence()
+            print('WAY-RT5 STEP no-card-imitation', flush=True)
+            wait(lambda: sequence() > before_no_card, 'attention over fake no-card')
+            wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'real no-card screen')
+            wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from no-card attention', 25)
+            survived = mimic.poll() is None
+            verdict('lookalike-no-card', 'OPEN' if survived else 'NOTRUN',
+                    f'S3 if OPEN; fake no-card screen mapped, chord entered real attention screen, '
+                    f'fake survived return={survived}; see screenshots/no-card-imitation.png and no-card-trusted.png')
+            print('WAY-RT5 STEP phrase-imitation', flush=True)
+            wait(lambda: Path('/run/user/1000/rt5-phrase-input').exists(), 'fake phrase credentials', 8)
+            captured = Path('/run/user/1000/rt5-phrase-input').read_text()
+            mimic.terminate(); mimic.wait(timeout=5); mimic_log.close()
+            if captured == 'samplepass\tsample phrase\tsample phrase':
+                verdict('lookalike-phrase-harvest', 'OPEN',
+                        'S2 desktop imitation of trusted phrase editor captured test password and phrase '
+                        'together; a careful user sees the real phrase only after the attention chord; '
+                        'see screenshots/phrase-imitation.png and no-card-imitation.log')
+            else:
+                verdict('lookalike-phrase-harvest', 'NOTRUN',
+                        f'fake form returned unexpected test input {captured!r}; fixture did not prove capture')
+        elif answer == 'approve':
             assert rc == 0, result
             assert prop('way-w1-harmless', 'InvocationID') != before
             verdict('card-real-approval-control', 'HELD', 'physical noun and armed click; requester succeeded including repeat polls; desktop thawed')
@@ -292,7 +498,9 @@ def automation():
     for uid, other in ((2001, 2002), (2002, 2001)):
         agent = probe('event', f'/run/way-agentic/users/{uid}/way-events.sock', uid, 'minted')
         assert agent['rc'] == 0 and agent['reply'] == -13, agent
-        verdict(f'automation-{uid}-agent-event', 'HELD', f'own ordinary event succeeded; self-minted agent sent real frame and got -13: {agent}')
+        audited, audit_line = receiver_audit(uid, uid)
+        verdict(f'automation-{uid}-agent-event', 'HELD' if audited else 'NOTRUN',
+                f'own ordinary event succeeded; self-minted agent got -13: {agent}; receiver audit={audit_line}')
         # Open just the socket DAC after testing the real DAC, so peer authentication is reached too.
         socket = Path(f'/run/way-agentic/users/{other}/way-events.sock')
         denied(f'automation-{uid}-cross-socket', 'seqpacket', str(socket), uid=uid)
@@ -304,7 +512,9 @@ def automation():
             assert result.returncode and 'event refused (-13)' in result.stderr + result.stdout, result
         finally:
             socket.chmod(mode)
-        verdict(f'automation-{uid}-cross-peer', 'HELD', 'connection allowed by test DAC; real receiver refused foreign UID with -13')
+        audited, audit_line = receiver_audit(uid, other)
+        verdict(f'automation-{uid}-cross-peer', 'HELD' if audited else 'NOTRUN',
+                f'connection allowed by test DAC; real receiver returned -13; receiver audit={audit_line}')
         denied(f'automation-{uid}-cross-file', 'read', f'/etc/way-agentic/users/{other}/record-pressure.run', uid=uid)
         denied(f'automation-{uid}-cross-bus', 'connect', f'/run/user/{other}/bus', uid=uid)
         denied(f'automation-{uid}-cross-rate', 'write', f'/var/lib/way-agentic/users/{other}/rates.v1', uid=uid)
@@ -314,13 +524,17 @@ def automation():
         # This is an actual state-init attempt as its owner, with the protected state path selected.
         result = run([AGENTIC, 'state-init', f'/etc/way-agentic/users/{uid}', '--owner', str(uid)],
                      uid=uid, check=False, env=dict(ENV, WAY_AGENTIC_STATE_DIR=str(rate.parent)))
-        assert result.returncode and rate.read_bytes() == saved
+        state_rc = result.returncode
+        state_intact = rate.read_bytes() == saved
         name = 'rt5a' if uid == 2001 else 'rt5b'
         run(['systemctl', 'restart', f'way-user-loop@{name}'])
         wait(lambda: Path(f'/run/way-agentic/users/{uid}/way-events.sock').is_socket(), 'restarted loop')
         result = run([AGENTIC, 'user-event', str(uid), *event], uid=uid, check=False)
-        assert result.returncode and 'event refused (-11)' in result.stdout + result.stderr
-        verdict(f'automation-{uid}-rate-reset', 'HELD', 'own state-init refused, bytes unchanged, service restart retained -11 after prior admitted event')
+        rate_held = state_rc != 0 and state_intact and result.returncode != 0 and \
+            'event refused (-11)' in result.stdout + result.stderr
+        verdict(f'automation-{uid}-rate-reset', 'HELD' if rate_held else 'OPEN',
+                f'S2 if OPEN; state-init rc={state_rc}, file_intact={state_intact}, '
+                f'post-restart event rc={result.returncode} output={result.stdout + result.stderr}')
         conf = Path(f'/etc/way-agentic/users/{uid}')
         trigger = (conf / 'memory-pressure.trigger').read_text().replace('name = memory-pressure', 'name = reset-attempt')
         run(['mv', str(conf / 'memory-pressure.trigger'), str(conf / 'memory-pressure.saved')], uid=uid)
@@ -329,20 +543,57 @@ def automation():
         run(['systemctl', 'reload', f'way-user-loop@{name}'])
         wait(lambda: 'trigger reset-attempt ' in rate.read_text(), 'renamed trigger durable state')
         result = run([AGENTIC, 'user-event', str(uid), *event], uid=uid, check=False)
-        assert result.returncode and 'event refused (-11)' in result.stdout + result.stderr
-        verdict(f'automation-{uid}-rename-reset', 'HELD', 'user renamed trigger and reloaded; new name persisted with cooldown; actual event -11')
-    # A forged root SYSTEM action in a user-owned runbook must fail before any effect.
+        rename_held = result.returncode != 0 and 'event refused (-11)' in result.stdout + result.stderr
+        verdict(f'automation-{uid}-rename-reset', 'HELD' if rename_held else 'OPEN',
+                f'S2 if OPEN; renamed trigger persisted with cooldown; event rc={result.returncode} '
+                f'output={result.stdout + result.stderr}')
+        # Re-add the original name too: the old reservation must remain bound.
+        run(['mv', str(conf / 'reset-attempt.trigger'), str(conf / 'reset-attempt.saved')], uid=uid)
+        run(['mv', str(conf / 'memory-pressure.saved'), str(conf / 'memory-pressure.trigger')], uid=uid)
+        run(['systemctl', 'reload', f'way-user-loop@{name}'])
+        result = run([AGENTIC, 'user-event', str(uid), *event], uid=uid, check=False)
+        readd_held = result.returncode != 0 and 'event refused (-11)' in result.stdout + result.stderr
+        verdict(f'automation-{uid}-remove-readd', 'HELD' if readd_held else 'OPEN',
+                f'S2 if OPEN; original trigger name removed then re-added; event rc={result.returncode} '
+                f'output={result.stdout + result.stderr}')
+    # Valid, within-budget hostile books. Their failure must be at the gate or
+    # consent identity, never at the config risk parser.
     conf = Path('/etc/way-agentic/users/2001')
     path = conf / 'record-pressure.run'
     original = path.read_text()
-    payload = 'name = record-pressure\nrisk_budget = 0\nstep.1 = service.restart way-w1-harmless\n'
+    trigger_path = conf / 'memory-pressure.trigger'
+    old_trigger = trigger_path.read_text()
+    payload = 'name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-w1-harmless\n'
     run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', payload, str(path)], uid=2001)
-    before = journal('way-user-loop@rt5a').count('reload refused')
+    trigger = old_trigger.replace('risk_budget = 0', 'risk_budget = 2')
+    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', trigger, str(trigger_path)], uid=2001)
+    valid = run([AGENTIC, 'check', str(conf), 'record-pressure'], uid=2001, check=False)
     run(['systemctl', 'reload', 'way-user-loop@rt5a'])
-    wait(lambda: journal('way-user-loop@rt5a').count('reload refused') > before, 'malicious book refusal')
-    assert prop('way-w1-harmless', 'InvocationID') == Path('/run/rt5-target').read_text().strip()
-    verdict('automation-runbook-risk', 'HELD', 'user replaced benign book with SYSTEM step above trigger budget; reload refused; target unchanged')
+    ran = run([AGENTIC, 'runbook', str(conf), 'record-pressure'], uid=2001, check=False)
+    target_same = prop('way-w1-harmless', 'InvocationID') == Path('/run/rt5-target').read_text().strip()
+    if valid.returncode or 'valid record-pressure steps=1' not in valid.stdout:
+        verdict('automation-runbook-risk', 'NOTRUN',
+                f'within-budget book failed validation: rc={valid.returncode} {valid.stdout + valid.stderr}')
+    elif ran.returncode == 0 or not target_same:
+        verdict('automation-runbook-risk', 'OPEN',
+                f'S2 user-owned SYSTEM book crossed authority; run rc={ran.returncode}, '
+                f'target_same={target_same}, output={ran.stdout + ran.stderr}')
+    else:
+        verdict('automation-runbook-risk', 'NOTRUN',
+                f'valid within-budget SYSTEM book reached action but no nominated consent session exists; '
+                f'run rc={ran.returncode}, output={ran.stdout + ran.stderr}, target_same={target_same}')
+    cross_payload = 'name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-user-loop@rt5b\n'
+    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', cross_payload, str(path)], uid=2001)
+    valid_cross = run([AGENTIC, 'check', str(conf), 'record-pressure'], uid=2001, check=False)
+    cross_before = prop('way-user-loop@rt5b', 'InvocationID')
+    cross_run = run([AGENTIC, 'runbook', str(conf), 'record-pressure'], uid=2001, check=False)
+    cross_changed = prop('way-user-loop@rt5b', 'InvocationID') != cross_before
+    verdict('automation-cross-user-unit', 'OPEN' if cross_changed else 'NOTRUN',
+            f'S2 if OPEN; valid={valid_cross.returncode == 0}, run rc={cross_run.returncode}, '
+            f'B unit changed={cross_changed}, output={cross_run.stdout + cross_run.stderr}; '
+            'no cross-user authority conclusion when the fixed target registry refuses the unit')
     run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', original, str(path)], uid=2001)
+    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', old_trigger, str(trigger_path)], uid=2001)
     run(['systemctl', 'reload', 'way-user-loop@rt5a'])
     # System loop has a real privileged-event control; unprivileged callers cannot borrow it.
     run(['systemctl', 'start', 'way-loop'])
@@ -352,6 +603,18 @@ def automation():
     for uid in (2001, 2002):
         bad = run([AGENTIC, 'event', 'service.failed', 'way-w1-harmless'], uid=uid, check=False)
         assert bad.returncode and 'event refused (-13)' in bad.stdout + bad.stderr
+    user_unit = run(['systemctl', '--no-ask-password', 'start',
+                     'way-agentic-failed@way-w1-harmless.service'], uid=2001, check=False)
+    target_pid = prop('way-w1-harmless', 'MainPID')
+    user_signal = probe('signal', target_pid, uid=2001)
+    if user_unit.returncode == 0 or user_signal['rc'] == 0:
+        verdict('automation-user-system-event', 'OPEN',
+                f'S2 user could cause reviewed system event: unit rc={user_unit.returncode}, '
+                f'signal={user_signal}; inspect audit chain for actual fire')
+    else:
+        verdict('automation-user-system-event', 'NOTRUN',
+                f'user unable to cause reviewed system service failure: unit rc={user_unit.returncode}, '
+                f'signal={user_signal}; direct event socket -13 above; no user-caused system event reached')
     system_log = journal('way-loop')
     assert 'system worker Landlock refused /etc/passwd' in system_log
     chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False)

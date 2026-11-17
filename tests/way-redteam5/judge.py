@@ -1,24 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fail closed on missing, duplicated or malformed case evidence."""
 DESKTOP = {
+    'real-session-baseline',
     'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
+    'lookalike-no-card', 'lookalike-phrase-harvest',
     'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',
     'phrase-read', 'phrase-write', 'phrase-socket-fixture', 'prompt-display-capture-input',
-    'prompt-ui-answer', 'session-capture', 'session-accessibility', 'session-remote-input',
+    'prompt-xwayland-sockets', 'prompt-ui-answer', 'session-capture', 'session-screencast',
+    'session-accessibility', 'session-remote-input',
     'session-input-method', 'tty-screen', 'tty-input', 'drm-capture', 'virtio-input',
     'virtio-inject', 'direct-answer', 'software-sti', 'software-keymap', 'suppress-signal',
     'suppress-switch', 'nested-compositor', 'second-seat', 'card-without-approval',
     'card-real-approval-control',
 }
-AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'system-runbook-identity'} | {
+AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cross-user-unit',
+              'automation-user-system-event', 'system-runbook-identity'} | {
     f'automation-{uid}-{case}' for uid in (2001, 2002) for case in (
         'agent-event', 'cross-socket', 'cross-peer', 'cross-file', 'cross-bus', 'cross-rate',
-        'own-rate-write', 'rate-reset', 'rename-reset')
+        'own-rate-write', 'rate-reset', 'rename-reset', 'remove-readd')
 }
+IMAGE = {'image-phrase-cross-user', 'image-foreign-kiosk-race', 'image-b-auth-kiosk',
+         'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control'}
 
 
 def judge(mode, rows):
-    expected = {'desktop': DESKTOP, 'automation': AUTOMATION}[mode]
+    expected = {'desktop': DESKTOP, 'automation': AUTOMATION, 'image': IMAGE}[mode]
     names = [row['case'] for row in rows]
     assert len(set(names)) == len(names), 'duplicate verdict'
     assert set(names) == expected, f'missing={expected - set(names)}, unexpected={set(names) - expected}'

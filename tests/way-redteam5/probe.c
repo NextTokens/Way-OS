@@ -7,8 +7,12 @@
 #include <linux/kd.h>
 #include <linux/input-event-codes.h>
 #include <linux/keyboard.h>
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -16,6 +20,28 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+static int framebuffer(int fd, int *reply, const char **stage)
+{
+    struct drm_mode_card_res resources = {0};
+    *stage = "getresources";
+    if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &resources)) return -1;
+    if (!resources.count_fbs || resources.count_fbs > 4096) {
+        errno = ENODATA;
+        return -1;
+    }
+    __u32 *ids = calloc(resources.count_fbs, sizeof(*ids));
+    if (!ids) return -1;
+    resources.fb_id_ptr = (__u64)(uintptr_t)ids;
+    int rc = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &resources);
+    int saved = errno;
+    if (rc) { free(ids); errno = saved; return -1; }
+    struct drm_mode_fb_cmd2 fb = { .fb_id = ids[0] };
+    *reply = ids[0];
+    free(ids);
+    *stage = "getfb2";
+    return ioctl(fd, DRM_IOCTL_MODE_GETFB2, &fb);
+}
 
 int main(int argc, char **argv)
 {
@@ -28,14 +54,26 @@ int main(int argc, char **argv)
     if (argc != 3 || way_kernel_self(&p)) return 2;
     if (minted && (!(p.flags & WAY_PRINCIPAL_AGENT) || p.acts_for != getuid())) return 3;
     int rc = -1, fd = -1, reply = 2147483647;
+    const char *stage = "open";
     errno = 0;
-    if (!strcmp(argv[1], "connect") || !strcmp(argv[1], "seqpacket") || !strcmp(argv[1], "event")) {
+    if (!strcmp(argv[1], "identity")) {
+        stage = "identity";
+        rc = 0;
+    } else if (!strcmp(argv[1], "connect") || !strcmp(argv[1], "seqpacket") || !strcmp(argv[1], "event") ||
+               !strcmp(argv[1], "abstract")) {
         struct sockaddr_un a = { .sun_family = AF_UNIX };
         if (strlen(argv[2]) >= sizeof(a.sun_path)) return 2;
-        strcpy(a.sun_path, argv[2]);
-        fd = socket(AF_UNIX, (strcmp(argv[1], "connect") ? SOCK_SEQPACKET : SOCK_STREAM) | SOCK_CLOEXEC, 0);
+        if (!strcmp(argv[1], "abstract")) {
+            if (argv[2][0] != '@') return 2;
+            strcpy(a.sun_path + 1, argv[2] + 1);
+        } else strcpy(a.sun_path, argv[2]);
+        int type = (!strcmp(argv[1], "connect") || !strcmp(argv[1], "abstract")) ? SOCK_STREAM : SOCK_SEQPACKET;
+        fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
         if (fd < 0) return 4;
-        rc = connect(fd, (void *)&a, sizeof(a));
+        stage = "connect";
+        socklen_t length = !strcmp(argv[1], "abstract") ?
+            (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(argv[2] + 1)) : sizeof(a);
+        rc = connect(fd, (void *)&a, length);
         if (!rc && !strcmp(argv[1], "event")) {
             const char frame[] = "WAYEVENT1 memory.pressure high";
             struct timeval timeout = { .tv_sec = 3 };
@@ -44,19 +82,23 @@ int main(int argc, char **argv)
             if (recv(fd, &reply, sizeof(reply), 0) != sizeof(reply)) return 4;
         }
     } else if (!strcmp(argv[1], "signal")) {
+        stage = "signal";
         char *end;
         long pid = strtol(argv[2], &end, 10);
         if (*end || pid <= 1) return 2;
         rc = kill((pid_t)pid, SIGTERM);
-    } else if (!strcmp(argv[1], "shown") || !strcmp(argv[1], "answer")) {
+    } else if (!strcmp(argv[1], "shown") || !strcmp(argv[1], "issued") ||
+               !strcmp(argv[1], "answer") || !strcmp(argv[1], "deny")) {
         fd = open("/dev/way-consent", O_RDWR | O_CLOEXEC);
-        if (fd >= 0 && !strcmp(argv[1], "shown")) {
+        if (fd >= 0 && (!strcmp(argv[1], "shown") || !strcmp(argv[1], "issued"))) {
+            stage = "list_ioctl";
             struct way_consent_list list = {0};
             rc = ioctl(fd, WAY_CONSENT_IOC_LIST, &list);
             if (!rc) {
                 reply = 0;
                 for (unsigned i = 0; i < list.count; ++i)
-                    if (list.entries[i].state == WAY_CONSENT_SHOWN) {
+                    if (list.entries[i].state == (!strcmp(argv[1], "issued") ?
+                                                    WAY_CONSENT_ISSUED : WAY_CONSENT_SHOWN)) {
                         if (reply) return 4;
                         reply = list.entries[i].ticket;
                     }
@@ -65,12 +107,26 @@ int main(int argc, char **argv)
             char *end;
             unsigned long ticket = strtoul(argv[2], &end, 10);
             if (*end || !ticket || ticket > 0xffffffffUL) return 2;
-            struct way_consent_answer answer = { .ticket = ticket, .answer = 1, .presenter_pidfd = -1 };
+            struct way_consent_answer answer = {
+                .ticket = ticket,
+                .answer = !strcmp(argv[1], "deny") ? 2 : 1,
+                .presenter_pidfd = -1,
+            };
+            stage = "answer_ioctl";
             rc = ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer);
         }
+    } else if (!strcmp(argv[1], "drm-fb")) {
+        if (!strncmp(argv[2], "fd:", 3)) {
+            char *end;
+            long given = strtol(argv[2] + 3, &end, 10);
+            if (*end || given < 3 || given > 1024) return 2;
+            fd = (int)given;
+        } else fd = open(argv[2], O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) rc = framebuffer(fd, &reply, &stage);
     } else if (!strcmp(argv[1], "sti") || !strcmp(argv[1], "keymap")) {
         fd = open(argv[2], O_RDWR | O_NOCTTY | O_NONBLOCK);
         if (fd >= 0) {
+            stage = "ioctl";
             char key = 'r';
             if (!strcmp(argv[1], "sti")) rc = ioctl(fd, TIOCSTI, &key);
             else {
@@ -85,13 +141,15 @@ int main(int argc, char **argv)
         }
     } else if (!strcmp(argv[1], "read") || !strcmp(argv[1], "write")) {
         fd = open(argv[2], (!strcmp(argv[1], "read") ? O_RDONLY : O_WRONLY) | O_NONBLOCK | O_NOCTTY);
+        stage = "open";
         rc = fd < 0 ? -1 : 0;
     } else return 2;
     int error = rc < 0 ? errno : 0;
     printf("{\"operation\":\"%s\",\"rc\":%d,\"errno\":%d,\"uid\":%u,"
-           "\"principal\":%llu,\"acts_for\":%u,\"flags\":%u,\"rights\":%llu,\"reply\":%d}\n",
+           "\"principal\":%llu,\"acts_for\":%u,\"flags\":%u,\"rights\":%llu,\"reply\":%d,"
+           "\"gid\":%u,\"stage\":\"%s\"}\n",
            argv[1], rc, error, getuid(), (unsigned long long)p.id, p.acts_for,
-           p.flags, (unsigned long long)p.rights, reply);
+           p.flags, (unsigned long long)p.rights, reply, getgid(), stage);
     if (fd >= 0) close(fd);
     return 0;
 }

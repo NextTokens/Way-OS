@@ -19,6 +19,14 @@ MMP, FLEX_BG, EA_INODE, CSUM_SEED, LARGEDIR, INLINE_DATA = 0x100, 0x200, 0x400, 
 ENCRYPT, CASEFOLD = 0x10000, 0x20000
 SUPPORTED = (FILETYPE | EXTENTS | BITS64 | MMP | FLEX_BG | EA_INODE | CSUM_SEED | LARGEDIR |
              INLINE_DATA | ENCRYPT | CASEFOLD)
+# Read-only-compatible features are named for writers, but some change what a reader
+# finds: bigalloc (0x200) counts extents in clusters, not blocks. Only these are read,
+# none of which moves or re-measures what this reader looks at: sparse superblocks,
+# large and huge files, group and metadata checksums, directory link counts, larger
+# inodes, quota, the read-only mark, project quota and fs-verity (its tree lies past
+# the file's size). Bigalloc, snapshots, replicas, shared blocks, a pending orphan file
+# and any bit not known here are refused.
+RO_SUPPORTED = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x100 | 0x400 | 0x1000 | 0x2000 | 0x8000
 EXTENTS_FL, INLINE_FL, ENCRYPT_FL, CASEFOLD_FL = 0x80000, 0x10000000, 0x800, 0x40000000
 DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR, 4: stat.S_IFBLK,
                 5: stat.S_IFIFO, 6: stat.S_IFSOCK, 7: stat.S_IFLNK}
@@ -62,9 +70,16 @@ class Ext4:
             raise Unsupported('ext4 journal needs recovery')
         if incompatible & ~SUPPORTED or not incompatible & FILETYPE:
             raise Unsupported(f'unsupported ext4 features {incompatible & ~SUPPORTED:#x}')
+        read_only, = struct.unpack_from('<I', block, 0x64)
+        if read_only & ~RO_SUPPORTED:
+            raise Unsupported(f'unsupported ext4 read-only features {read_only & ~RO_SUPPORTED:#x}')
         if shift > 6 or not self.per_group or not self.blocks_per_group or \
                 self.inode_size < 128 or self.inode_size & (self.inode_size - 1):
             raise Unsupported('invalid ext4 superblock')
+        if shift == 6:
+            # A directory entry's length is stored in another form there (the kernel's
+            # ext4_rec_len_from_disk); it is refused rather than decoded untested.
+            raise Unsupported('ext4 block size of 64 KiB is not read')
         self.block_size = 1024 << shift
         wide = incompatible & BITS64
         size = struct.unpack_from('<H', block, 0xfe)[0] if wide else 32
@@ -177,8 +192,6 @@ class Ext4:
         offset = 0
         while offset < len(data):
             number, length, name_size, kind = struct.unpack_from('<IHBB', data, offset)
-            if self.block_size == 65536:
-                length = 65536 if length in (0, 65535) else (length & 0xfffc) | ((length & 3) << 16)
             if (length < 8 or length % 4 or name_size > length - 8 or
                     offset % self.block_size + length > self.block_size):
                 raise Unsupported(f'malformed ext4 directory entry in inode {inode.number}')

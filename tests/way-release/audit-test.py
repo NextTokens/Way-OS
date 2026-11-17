@@ -7,7 +7,8 @@ filesystem with release-signed, vendor-signed, unsigned and wrongly signed files
 is what a release may ship and must pass; the other has a file planted for each thing
 the audit must find: a module under a name that says nothing, in a hard-link set of an
 initrd, in the initrd of a release kernel under another kernel's tree, a module and a
-PE file anywhere in the root, a partition it cannot read. The vendor anchors are held
+PE file anywhere in the root, an unsigned module in a tree that names no kernel and
+in a tree of a filesystem that is no root, a partition it cannot read. The vendor anchors are held
 to pins. The ext4 reader is compared with the files it was given, and the kernel that
 resign-image.py swaps in is checked for the owner and times of the source date.
 
@@ -17,6 +18,7 @@ folder, for running another version of the audit on them.
 import gzip
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import secrets
@@ -202,8 +204,10 @@ def image(name, planted):
             'srv/tools/tool.efi': sbsign((keys / 'kernel.key', keys / 'kernel.crt'),
                                          fixtures.pe_image({'.text': b'signed beside the gate'})),
             'srv/unknown.efi': sbsign(made['foreign'], made['plain-pe']),
-            'opt/hidden/staged.efi': sbsign(made['staging'], made['plain-pe'])})
-        partitions.append('other')
+            'opt/hidden/staged.efi': sbsign(made['staging'], made['plain-pe']),
+            # A module tree that names no kernel of the image: nobody's, so not the vendor's.
+            'usr/lib/modules/8.8.8-nobody/kernel/n.ko': fixtures.module(b'nobody')})
+        partitions += ['other', 'loose']
     files = {'esp': fixtures.fat_image(work / f'{name}.esp', esp)}
     for kind, content, size in (('boot', boot, 32), ('root', root, 48)):
         source = fixtures.tree(folder / kind, content, EPOCH)
@@ -218,12 +222,18 @@ def image(name, planted):
     for kind in ('bios', 'other'):
         files[kind] = work / f'{name}.{kind}'
         files[kind].write_bytes(os.urandom(fixtures.MIB))
+    if planted:
+        # A filesystem that is no root (no /etc) and still has a module tree.
+        files['loose'] = fixtures.ext4_image(work / f'{name}.loose', fixtures.tree(folder / 'loose', {
+            f'usr/lib/modules/{RELEASE}/kernel/orphan.ko': fixtures.module(b'orphan')}, EPOCH),
+            16 * fixtures.MIB, EPOCH)
     # The staging kernel as the image builder leaves it, then the swap resign-image.py makes.
     guest = f'/vmlinuz-{RELEASE}'
     fixtures.set_root_owned(files['boot'], guest, EPOCH)
     (work / 'signed-kernel.efi').write_bytes(made['kernel'])
     quietly(made['resign'].replace_kernel, files['boot'], guest, work / 'signed-kernel.efi', EPOCH)
-    result = fixtures.disk(work / f'{name}.qcow2', [(kind, files[kind]) for kind in partitions])
+    result = fixtures.disk(work / f'{name}.qcow2', [('other' if kind == 'loose' else kind, files[kind])
+                                                     for kind in partitions])
     for path in files.values():
         path.unlink()
     shutil.rmtree(folder)
@@ -300,6 +310,8 @@ def planted():
         '/srv/unknown.efi': 'signature by an unknown signer',
         '/opt/hidden/staged.efi': 'staging signature ships',
         f'/{tree}u.ko': 'unsigned module', f'/{tree}w.ko': 'unsigned module',
+        '/usr/lib/modules/8.8.8-nobody/kernel/n.ko': 'unsigned module',
+        f'/{tree}orphan.ko': 'unsigned module',
         f'/initrd.img-{RELEASE} : usr/lib/modules/other-1.0/x.ko': 'unsigned module',
         f'/initrd.img-{RELEASE} : {tree}h.ko (data under usr/share/notes.txt)': 'staging signature ships',
         f'/initrd.img-{RELEASE} : usr/bin/helper': 'unsigned module',
@@ -312,6 +324,29 @@ def planted():
                                      f'refused beyond the planted: {sorted(labels - set(expected))}')
     assert all(expected[label] in reason for label, reason in refused), sorted(refused)
     assert 'staging certificate remains on the disk (CN=Way host staging)' in result.stderr
+
+
+def nameless():
+    """A release-signed UKI that names no kernel release is refused and is no release kernel."""
+    # Signed with the release key and recorded as the gate records, by a gate that did not ask
+    # for the name (today's refuses such a UKI: tests/way-release/gate-test.py).
+    unsigned, manifest = gate / 'nameless.unsigned.efi', gate / 'nameless.manifest'
+    unsigned.write_bytes(fixtures.uki('', made['kernel'], made['initrd']))
+    tool('manifest-create', keys, manifest, unsigned)
+    signed = sbsign((keys / 'kernel.key', keys / 'kernel.crt'), unsigned.read_bytes())
+    Path(str(manifest) + '.signed').write_text(json.dumps({
+        'artifact': unsigned.name, 'signer': 'kernel', 'unsigned': host.sha256(unsigned),
+        'signed': hashlib.sha256(signed).hexdigest()}) + '\n')
+    esp = fixtures.fat_image(work / 'nameless.esp', {'EFI/Linux/way.efi': signed})
+    medium = fixtures.disk(work / 'nameless.qcow2', [('esp', esp)])
+    esp.unlink()
+    try:
+        result, rows = run_audit(medium, status=1)
+    finally:
+        for path in (medium, unsigned, manifest, Path(str(manifest) + '.sig'), Path(str(manifest) + '.signed')):
+            path.unlink()
+    refused = sorted(reason for verdict, _, _, reason in rows if verdict == 'REFUSED')
+    assert refused == ['UKI does not name its kernel release', 'no release-signed kernel in the image'], refused
 
 
 def pins():
@@ -349,6 +384,12 @@ def initrds():
     # Whatever the data is, it is what the module name will hold.
     assert found([(tree + 'h.ko', b'', REG, 7, 2), ('notes', text, REG, 7, 2)]) == [
         (tree + 'h.ko (data under notes)', text)]
+    # Each module name of a set is given the data, under its own name: its tree decides.
+    other = 'usr/lib/modules/v/b.ko'
+    assert found([(tree + 'h.ko', b'', REG, 7, 3), (other, b'', REG, 7, 3), ('notes', module, REG, 7, 3)]) == [
+        (tree + 'h.ko (data under notes)', module), (other + ' (data under notes)', module)]
+    assert found([(tree + 'h.ko', module, REG, 7, 2), (other, b'', REG, 7, 2)]) == [
+        (tree + 'h.ko', module), (f'{other} (data under {tree}h.ko)', module)]
     # A set does not reach into the next archive, and a member stating one link is alone.
     assert found([(tree + 'h.ko', b'', REG, 7, 2)], [('notes', text, REG, 7, 2)]) == []
     assert found([(tree + 'h.ko', b'', REG, 7, 1), ('notes', text, REG, 7, 1)]) == []
@@ -399,14 +440,26 @@ def reader():
     (work / 'recover.ext4').write_bytes(damaged)
     struct.pack_into('<I', damaged, 1024 + 0x60, 0x2 | 0x40 | 0x10)
     (work / 'meta.ext4').write_bytes(damaged)
-    for name, reason in (('recover.ext4', 'needs recovery'), ('meta.ext4', 'unsupported ext4 features')):
+    # Read-only-compatible features change what is read too: bigalloc counts extents in
+    # clusters, and a bit nobody knows may change anything. 64 KiB blocks are not read.
+    plain = partition.read_bytes()
+    features, = struct.unpack_from('<I', plain, 1024 + 0x64)
+    for name, offset, value in (('bigalloc.ext4', 0x64, features | 0x200), ('unknown.ext4', 0x64, features | 0x80000),
+                                ('blocks.ext4', 0x18, 6)):
+        altered = bytearray(plain)
+        struct.pack_into('<I', altered, 1024 + offset, value)
+        (work / name).write_bytes(altered)
+    for name, reason in (('recover.ext4', 'needs recovery'), ('meta.ext4', 'unsupported ext4 features'),
+                         ('bigalloc.ext4', 'unsupported ext4 read-only features 0x200'),
+                         ('unknown.ext4', 'unsupported ext4 read-only features 0x80000'),
+                         ('blocks.ext4', 'ext4 block size of 64 KiB')):
         try:
             ext4.Ext4(work / name)
         except ext4.Unsupported as error:
             assert reason in str(error), error
         else:
             raise AssertionError(f'{name} was read')
-    for name in ('reader.ext4', 'recover.ext4', 'meta.ext4'):
+    for name in ('reader.ext4', 'recover.ext4', 'meta.ext4', 'bigalloc.ext4', 'unknown.ext4', 'blocks.ext4'):
         (work / name).unlink()
     shutil.rmtree(source)
 
@@ -477,6 +530,8 @@ def main():
         cases.run('modules and PE files anywhere in the root, hidden initrd modules, modules of a '
                   "release kernel's initrd under another tree, an unread partition: each refused", planted)
         cases.run('vendor anchors are pinned: on the command line and in the shim', pins)
+        cases.run('a release UKI without a kernel release name is refused and counts as no release kernel',
+                  nameless)
     finally:
         host.retire(work)
         left = [str(path) for path in work.rglob('*') if path.is_file() and

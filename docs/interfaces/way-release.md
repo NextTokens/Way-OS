@@ -83,7 +83,9 @@ key. Another subkey's certificate under the approval file name, a self-made
 certificate with the right subject, and a manifest signed by the root key are each
 refused. Subkey certificates are marked as not being certificate authorities.
 
-`sign-efi` uses the kernel or boot role and `sign-module` the module role. Each
+`sign-efi` uses the kernel or boot role and `sign-module` the module role. `sign-efi`
+refuses a UKI (an input with a `.linux` section) whose `.uname` does not name a kernel
+release. Each
 refuses an input that already carries a signature, checks that the result carries
 exactly one signature made by its own certificate, and appends a line to
 `<manifest>.signed`: the artifact, the signer, and the hashes of the approved input
@@ -149,9 +151,15 @@ private copy of the partition (no name from the image becomes a host path; a fea
 it does not read is an error, never a file left out). It judges:
 
 - every PE file on the EFI partition, and the kernel inside each UKI;
-- every `vmlinuz` and `vmlinuz-*` in `/boot`;
+- every `vmlinuz` and `vmlinuz-*` in `/boot`, as a kernel: it must be signed, and its
+  inode and built-in certificates are checked. A file is a kernel to the audit only
+  under those names there (`/boot` of a filesystem that has `/etc` and `/usr`; any other
+  ext4 filesystem is taken as all `/boot`). A kernel image under another name or in
+  another place is a PE file like any other below: a wrong signature on it is refused,
+  and without a signature it is counted as an unsigned PE file elsewhere;
 - every kernel module named as one (`*.ko`, also compressed) in a module tree
-  (`/usr/lib/modules`, `/lib/modules`);
+  (`/usr/lib/modules`, `/lib/modules`) of any ext4 filesystem, whatever else that
+  filesystem's top level holds;
 - every other regular file of every ext4 filesystem that is a PE image or a kernel
   module **by its content**, whatever its name and wherever it lies. A PE image is a
   file that starts as one. A module is a relocatable ELF object with the
@@ -177,19 +185,24 @@ release root, an unknown signer, an extra signature beside a release one, and a
 signature that does not cover the file.
 
 A file with no signature is refused where a signature is required: a PE file on the
-EFI partition, a kernel in `/boot`, a module in the tree of a release kernel or in a
-module tree with no kernel's name, and a module in the initrd of a release kernel.
-Elsewhere it is accepted and counted apart: **vendor-unsigned** for a module in the
-tree or the initrd of a vendor kernel, which is how the distribution ships its staging
-drivers, and **unsigned** for a PE file or a module anywhere else (the distribution's
+EFI partition, a kernel in `/boot`, a module in any module tree but that of a vendor
+kernel (the tree of a release kernel, a tree named after no kernel of the image, a
+module directly under `/usr/lib/modules`), and a module in any initrd but that of a
+vendor kernel. Elsewhere it is accepted and counted apart: **vendor-unsigned** for a
+module in the tree or the initrd of a vendor kernel, which is how the distribution
+ships its staging drivers, and **unsigned** for a PE file or a module anywhere else (the distribution's
 unsigned boot loader images under `/usr/lib` and `/boot/grub`, an object someone
 built). Nothing that checks signatures runs such a file; a wrong signature on it is
 refused like any other.
 
 Whose a module is follows from the kernels: a release kernel is one the gate signed
 (`/boot/vmlinuz-<release>`, or the kernel of a release-signed UKI, whose release is its
-`.uname`); a vendor kernel is one judged vendor-only. A module in a tree is held to the
-kernel that tree names. A module in an initrd is held to the kernel the initrd belongs
+`.uname`); a vendor kernel is a `/boot/vmlinuz-<release>` judged vendor-only. A
+release-signed UKI whose `.uname` is missing, empty or no release name is refused and
+is no release kernel (`sign-efi` does not sign one either), and an image with no
+release kernel is refused. A module in a tree is held to the kernel that tree names:
+it is the vendor's only when that kernel is one judged the vendor's, and a tree that
+names no kernel of the image is held to the release rule. A module in an initrd is held to the kernel the initrd belongs
 to (the UKI it is in, or the `<release>` of `initrd.img-<release>`), not to the tree its
 own path names: in the initrd of a release kernel every module must be signed, and only
 the initrd of a kernel judged the vendor's may carry the vendor's unsigned modules.
@@ -233,7 +246,9 @@ would still accept it. GRUB's configuration on the EFI partition is unsigned, as
 the distribution. Validity dates are not judged, as the firmware does not judge them
 (two of the pinned Microsoft certificates are past theirs). Filesystems other than
 FAT32 and ext4, and ext4 features the reader does not know (inline data in an
-attribute, encrypted or case-folded directories, a journal that needs recovery), stop
+attribute, encrypted or case-folded directories, a journal that needs recovery, 64 KiB
+blocks, and read-only-compatible features that change what is read or that it does
+not know: bigalloc, snapshots, replicas, shared blocks, a pending orphan file), stop
 the audit with an error.
 
 ## Test recipe and limits
@@ -328,14 +343,17 @@ kernel's `sign-file`. Nothing in them runs, so they show what the tools read and
 decide, not that a signed file boots. `gate-test.py`: the root issues leaf subkeys;
 only the certificate the root issued for approval approves a manifest; blank SBAT
 rows, a doubled `way` row and a lower generation; a kernel embedded in a UKI whose
-section grows by file blocks and then by pages; one signature per file; the PE
+section grows by file blocks and then by pages; one signature per file; no signature
+for a UKI that names no kernel release; the PE
 checksum after an edit and after signing; `revoke` raising the generation (the
 firmware tool replaced by a stand-in); the audit's verdict on one PE file and one
 module at a time; module signing through the gate, a signer using another key
 included; the certificates a release kernel must and must not carry. `audit-test.py`:
 the ext4 reader against the files a filesystem was made from (3000 entries in one
 folder, a 9 MiB file, a sparse file, hard links) and its refusal of what it does not
-read; the initrd walk by name, by content and through hard-link sets; the kernel swap
+read (a journal to recover, an unknown incompatible feature, bigalloc, an unknown
+read-only feature, 64 KiB blocks); the initrd walk by name, by content and through hard-link sets, a set with two
+module names included; the kernel swap
 of `resign-image.py` (root-owned, dated from the source date, the same bytes at two
 different seconds); a disk a release may ship, which must pass with each file accepted
 for its stated reason; the same disk with one file planted for each thing the audit
@@ -345,8 +363,10 @@ module trees, PE files signed outside the gate, by a foreign key and by the stag
 key in the root, an unsigned module under another kernel's tree in the initrd of a
 release kernel and in that of a release UKI, a staging-signed module behind a
 hard-link set, an unsigned module under a program's name, an unsigned module of the
-release kernel's tree that has a second name elsewhere, a partition of an unknown
-kind), where exactly those must be refused; and the pins (an unpinned anchor on the
+release kernel's tree that has a second name elsewhere, an unsigned module in a tree
+named after no kernel of the image, one in the module tree of a filesystem that is no
+root, a partition of an unknown kind), where exactly those must be refused; a disk
+whose only release-signed kernel is a UKI that names no release, refused twice over; and the pins (an unpinned anchor on the
 command line, an unpinned certificate in the release-signed shim).
 
 `host.py` makes its own throwaway hierarchy and makes each refusal of the gate and

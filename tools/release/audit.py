@@ -353,8 +353,9 @@ def cpio_modules(data):
     A module is a member named as one, or one whose content is a module whatever it
     is called. The kernel gives every name of a hard-link set (the members of one
     archive that share a device and inode number and state two or more links) the
-    data that came with any of them, so the data of a name that says nothing is
-    judged for each module name linked to it: `name (data under other)`.
+    data that came with any of them, so the data of a set is judged once for each
+    module name in it, as `name (data under other)` where the name is not the one the
+    data came with: each name may lie in another kernel's tree.
     """
     sets = {}
 
@@ -362,10 +363,10 @@ def cpio_modules(data):
         for names, bodies in sets.values():
             called = [name for name in names if MODULE_NAME.search(name)]
             for holder, body in bodies:
-                if holder in called or (not called and module_content(body)):
+                if not called and module_content(body):
                     yield holder, body
-                elif called:
-                    yield f'{called[0]} (data under {holder})', body
+                for name in called:
+                    yield (name if name == holder else f'{name} (data under {holder})'), body
         sets.clear()
 
     for member in cpio_members(data):
@@ -408,7 +409,9 @@ def ext4_files(check, partition, budget, prefix, found):
     facts_reader.deadline = system.deadline
     try:
         top = {name for _, kind, name in system.entries(system.inode(2)) if kind == stat.S_IFDIR}
-        # A root filesystem keeps its kernels in /boot; a boot partition is all /boot.
+        # A root filesystem keeps its kernels in /boot; any other filesystem is taken as all
+        # /boot. A module tree is one on either: what else the top level holds does not
+        # make its modules files of nobody's.
         root = {'etc', 'usr'} <= top
         count = 0
         for inode, first in system.files():
@@ -418,7 +421,7 @@ def ext4_files(check, partition, budget, prefix, found):
             named = []
             for names in system.names_of[inode.number]:
                 boot = not root or names[0] == 'boot'
-                tree = root and (names[:3] == ('usr', 'lib', 'modules') or names[:2] == ('lib', 'modules'))
+                tree = names[:3] == ('usr', 'lib', 'modules') or names[:2] == ('lib', 'modules')
                 if boot and (names[-1] == 'vmlinuz' or names[-1].startswith('vmlinuz-')):
                     named.append(('kernel', names))
                 elif boot and names[-1].startswith('initrd.img-'):
@@ -545,26 +548,35 @@ def audit_image(image, policy, scratch, epoch=None):
     for label, data, facts, _ in programs:
         if verdicts[label] not in ('REFUSED', 'unsigned') and data[0x202:0x206] == b'HdrS':
             verdicts[label] = audit.kernel_trust(label, data, verdicts[label])
+        # A kernel names a release by what follows `vmlinuz-`; a bare `vmlinuz` names none.
+        name = label.rsplit('/vmlinuz', 1)[1].lstrip('-') if facts is not None else ''
         if facts is not None and verdicts[label] == 'gated-release':
             audit.inode(label, facts, epoch)
-            releases.add(label.rsplit('/vmlinuz', 1)[1].lstrip('-'))
+            releases.update({name} - {''})
         elif facts is not None and verdicts[label] == 'vendor-only':
-            vendors.add(label.rsplit('/vmlinuz', 1)[1].lstrip('-'))
+            vendors.update({name} - {''})
     for label, data, _, _ in programs:
         parts = signatures.pe_sections(data) if verdicts.get(label) == 'gated-release' else {}
         if b'.linux' in parts:
-            releases.add(parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n '))
+            name = parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n ')
+            if not release.RELEASE_NAME.fullmatch(name):
+                # Without the name nothing ties modules to this kernel, and an empty one
+                # must not stand for "some release kernel is there".
+                verdicts[label] = audit.refuse('pe', label, 'UKI does not name its kernel release')
+            else:
+                releases.add(name)
     if not releases:
         audit.refuse('image', str(image.name), 'no release-signed kernel in the image')
 
     def tree(path, owner=None):
         """Whose a module is: by the tree its path names and, in an initrd, by the kernel
-        the initrd belongs to. Only a kernel judged the vendor's makes a module the vendor's."""
+        the initrd belongs to. Only a kernel judged the vendor's makes a module the vendor's:
+        a tree that names no kernel of the image is held to the release rule."""
         named = MODULE_TREE.search(path)
         if named is not None and named[1] in releases:
             return 'release'
         if owner is None:
-            return 'vendor' if named is not None else 'release'
+            return 'vendor' if named is not None and named[1] in vendors else 'release'
         if owner in verdicts:
             # A UKI: its kernel is the vendor's only when both are judged vendor-only.
             theirs = verdicts[owner] == 'vendor-only' and verdicts.get(owner + ' .linux') == 'vendor-only'

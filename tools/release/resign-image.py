@@ -17,7 +17,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out, private  # noqa: E402
-from release import sections, signature_count  # noqa: E402
+from release import RELEASE_NAME, sections, signature_count  # noqa: E402
 
 SCRATCH = Path(os.environ['TMPDIR'])
 GATE = SCRATCH / 'gate'
@@ -75,7 +75,7 @@ def transfer_boot(raw, partition, into_image=False):
 def kernel_release(uki):
     """The kernel release the image itself names, in the UKI's .uname section."""
     name = sections(uki).get('.uname', b'').decode('ascii', 'replace').strip('\0\n ')
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}', name):
+    if not RELEASE_NAME.fullmatch(name):
         raise ValueError('UKI does not name its kernel release')
     return name
 

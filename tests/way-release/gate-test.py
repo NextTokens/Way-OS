@@ -148,6 +148,16 @@ def signing():
     command('openssl', 'dgst', '-sha256', '-sign', keys / 'root.key', '-out', str(rooted) + '.sig', rooted)
     tool('sign-efi', keys, 'kernel', plain, work / 'root-approved.efi', '--manifest', rooted,
          refused='not signed by the approval role')
+    # A UKI is signed only when it names its kernel release: the audit holds modules to that name.
+    nameless = work / 'nameless.efi'
+    nameless.write_bytes(fixtures.uki('', fixtures.kernel(filler=b'nameless'), b'initrd'))
+    unnamed = gate / 'nameless.manifest'
+    tool('manifest-create', keys, unnamed, nameless)
+    tool('sign-efi', keys, 'kernel', nameless, work / 'nameless.signed.efi', '--manifest', unnamed,
+         refused='UKI does not name its kernel release')
+    assert not (work / 'nameless.signed.efi').exists() and not Path(str(unnamed) + '.signed').exists()
+    for stale in (unnamed, Path(str(unnamed) + '.sig')):
+        stale.unlink()
     # A subkey signs only under its own certificate.
     swapped = work / 'swapped-keys'
     shutil.copytree(keys, swapped)

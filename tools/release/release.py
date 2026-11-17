@@ -17,6 +17,8 @@ import tempfile
 ROLES = ('kernel', 'module', 'model', 'boot', 'approval')
 PCRS = (0, 2, 4, 7, 8, 9, 11, 12)
 SUBJECT = 'Way test release '
+# What a kernel release may be called: the UKI's .uname and the name of its module tree.
+RELEASE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 # A subkey signs artifacts; it never issues certificates.
 LEAF = 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
 
@@ -260,6 +262,11 @@ def sign_efi(args):
         check_manifest(args.keys, args.manifest, snapshot)
         if signature_count(snapshot):
             raise ValueError('signing input already carries a signature')
+        # A UKI is tied to its modules by the release it names; one that names none is not signed.
+        parts = strict().pe_sections(snapshot.read_bytes())
+        if b'.linux' in parts and not RELEASE_NAME.fullmatch(
+                parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n ')):
+            raise ValueError('UKI does not name its kernel release')
         unsigned = file_hash(snapshot)
         run('sbsign', '--key', key, '--cert', cert, '--output', args.output, snapshot)
     sole_signer(args.output, cert)

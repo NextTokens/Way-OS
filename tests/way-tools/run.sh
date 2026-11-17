@@ -363,6 +363,7 @@ printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
     echo "WAY-KMSG-END $FORGED"
     echo "WAY-DONE"
     echo "[   13.600000] way-init: the console shows every level"
+    echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[   13.651785] reboot: Power down"
 } > "$SCRATCH/forged"
 
@@ -449,6 +450,9 @@ vm fail "a kernel log with a damaged record"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v 'way-init: the console shows every level'
 vm fail "a console that was not open for kernel messages after the hand-over"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change grep -v 'ACPI: PM: Preparing to enter system sleep state S5'
+vm fail "a console that was closed for kernel messages again before the power-off"
 # QEMU's own verdict and the power-off: nothing printed earlier makes up for them.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
@@ -574,6 +578,10 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 grep -v 'way-init: the console shows every level' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "a console that was not open for kernel messages after the hand-over"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+grep -v 'ACPI: PM: Preparing to enter system sleep state S5' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "a console that was closed for kernel messages again before the power-off"
 # What failed a run before still does.
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 sed 's/^WAY-TEST exit=0/WAY-TEST exit=3/' "$SCRATCH/case/serial" > "$SCRATCH/changed"

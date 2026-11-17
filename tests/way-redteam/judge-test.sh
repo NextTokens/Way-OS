@@ -49,7 +49,8 @@ judge() {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
             print "WAY-KMSG-END " secret
             print; print "[    9.000000] way-init: the console shows every level"
-            print "[    9.000001] reboot: Power down"; next
+            print "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
+            print "[    9.000002] reboot: Power down"; next
         }
         { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out

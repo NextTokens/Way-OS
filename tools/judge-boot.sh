@@ -29,9 +29,12 @@
 #       which nothing but that process could have printed, so the print was
 #       read to the log's end by it. Kernel's: records of facility 0.
 #       The tail: from the end line to the power-off the kernel's messages
-#       are on the console as they are made (a record of the lowest level,
-#       written after the end line, must be there to show it) and are judged;
-#       WAY-DONE and the kernel's "reboot: Power down" must follow.
+#       are on the console as they are made and are judged. Two lines must be
+#       there to show the console open for them: a record of the lowest level
+#       that the hand-over writes after its end line, and the kernel's own
+#       notice of the power-off ("ACPI: PM: Preparing to enter system sleep
+#       state S5", of level info) just before its "reboot: Power down", which
+#       must follow WAY-DONE.
 #   --journal <file> [--tail <file>]
 #       A walk of an installed image fetched it (an installed image has no
 #       test code in it, and its user cannot read /dev/kmsg): the output of
@@ -155,16 +158,24 @@ records() {
 
 if [ "$printed" = 1 ]; then
     commit=$(sed -n 's/^WAY-INIT commit=\([0-9a-f]\{64\}\)$/\1/p' "$work/console" | head -n 1)
-    end_at=$(grep -n -a '^WAY-KMSG-END ' "$work/console" | tail -n 1 | cut -d: -f1)
+    # The end line is the one whose secret opens the commitment. A program can print end
+    # lines of its own, before and after it; it cannot print that one. (The secrets tried
+    # are bounded: a console flooded with different ones fails.)
+    end_at=""
+    if [ -n "$commit" ]; then
+        for candidate in $(sed -n 's/^WAY-KMSG-END \([0-9a-f]\{64\}\)$/\1/p' "$work/console" | awk '!seen[$0]++' | head -n 500); do
+            if [ "$(printf %s "$candidate" | sha256sum | cut -c1-64)" = "$commit" ]; then
+                end_at=$(grep -n -a -x "WAY-KMSG-END $candidate" "$work/console" | tail -n 1 | cut -d: -f1)
+                break
+            fi
+        done
+    fi
     if [ -z "$commit" ]; then
         fault "no commitment on the console (WAY-INIT commit=): the hand-over did not start before the test"
     elif [ -z "$end_at" ]; then
-        fault "the guest did not hand over its kernel log (no WAY-KMSG-END)"
+        fault "the guest did not hand over its kernel log: no WAY-KMSG-END opens the first commitment"
     else
-        secret=$(sed -n "${end_at}s/^WAY-KMSG-END \\([0-9a-f]\\{64\\}\\)\$/\\1/p" "$work/console")
-        if [ -z "$secret" ] || [ "$(printf %s "$secret" | sha256sum | cut -c1-64)" != "$commit" ]; then
-            fault "the last WAY-KMSG-END does not open the first commitment: the hand-over's own process did not print it"
-        else
+        if :; then
             begin_at=$(head -n "$end_at" "$work/console" | grep -n -a '^WAY-KMSG-BEGIN$' | tail -n 1 | cut -d: -f1)
             if [ -z "$begin_at" ]; then
                 fault "no WAY-KMSG-BEGIN before the hand-over's WAY-KMSG-END"
@@ -183,6 +194,8 @@ if [ "$printed" = 1 ]; then
             else
                 sed -n "$done_at,\$p" "$work/tail" | grep -q -a 'reboot: Power down' ||
                     fault "the guest did not power itself off after WAY-DONE (no \"reboot: Power down\")"
+                sed -n "$done_at,\$p" "$work/tail" | grep -q -a 'ACPI: PM: Preparing to enter system sleep state S5' ||
+                    fault "the console was not open for kernel messages at the power-off (the kernel's notice of it is not there)"
             fi
         fi
     fi

@@ -115,12 +115,13 @@ executable whatever `chmod` or `git update-index --chmod=+x` said.
   kernel log of the boot (a warning with its call trace, BUG, Oops, a lockdep or sanitizer
   report, a stall or lockup: `tools/judge-log.sh` has both lists). What a payload prints is
   never taken for the kernel's word, and neither is what it writes into `/dev/kmsg`.
-- The judge runs `run.sh` through a `run.sh` of its own on the payload disk: the payload's is
-  there as `.way-run.sh` (its `$0`), started from the same directory. When it has returned,
-  the judge's writes a last record with the run's token into the kernel log and saves the log
-  as `/dev/kmsg` gives it to `$WAY_RESULTS/kmsg.log`. A payload must not have a file of that
-  name, nor remove it or unmount the results disk: a run whose kernel log does not come back
-  whole (from the boot's first record, without a gap, up to that last record) fails.
+- The judge runs `run.sh` through a `run.sh` of its own on the payload disk, the static
+  program `tools/guest/handover.c`: the payload's is there as `.way-run.sh` (its `$0`),
+  started from the same directory, in a control group of its own. When it has returned, that
+  group is killed (a payload must not leave processes behind to finish its work), and the
+  kernel log is printed on the serial console, from where the judge takes it; from then to
+  the power-off the console shows the kernel's messages, and they are judged too. A payload
+  must not have a file named `.way-run.sh`.
 - Write files to keep under `$WAY_RESULTS` (`/way/results`).
 - The boot has finished when `run.sh` starts. For a session that starts later (a desktop
   login), wait for it.
@@ -139,8 +140,7 @@ judge prints:
 | `serial.log`, `serial.txt` | The serial console, raw and without carriage returns |
 | `results/` | The results disk, read back with `debugfs rdump` (no mount, no root) |
 | `results/output.log` | What `run.sh` printed |
-| `results/kmsg.log` | The kernel log of that boot, record by record with priority and sequence number, saved after `run.sh`: the one the verdict is made from (`tools/judge-boot.sh`) |
-| `results/journal.log`, `dmesg.log`, `failed-units.log`, `boot-blame.log` | The record of that boot as the instance's own service writes it, for reading; not part of the verdict |
+| `results/journal.log`, `dmesg.log`, `failed-units.log`, `boot-blame.log` | The record of that boot as the instance's own service writes it, for reading; the verdict is made from the kernel log on the serial console (`tools/judge-boot.sh`) |
 | `screenshots/<name>.png` | Pictures taken on `WAY-SCREENSHOT` |
 
 A run ended by the outer time limit has its serial log, but the results disk then holds only

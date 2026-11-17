@@ -186,7 +186,8 @@ secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
     echo "WAY-KMSG-END $secret"
     echo "WAY-DONE"
     echo "[    9.000000] way-init: the console shows every level"
-    echo "[    9.000001] reboot: Power down"
+    echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
+    echo "[    9.000002] reboot: Power down"
 } | sed 's/$/\r/'
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"

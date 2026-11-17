@@ -36,17 +36,22 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
   to its end, and holds no splat among the kernel's own records. How the log is fetched, and
   since when it has been judged:
   - small guests (`tools/run-vm.sh`) and signed test images of the same initramfs: the
-    guest's init prints it at the end, bound to a secret it committed to before the test.
-    Judged since outer `589ed1e`; in this unforgeable form since `1b3bb9a`. Before that the
-    console alone was read, and it never showed a warning raised during a test.
-  - instance runs (`tools/instance/run-instance.sh`): the payload disk saves `/dev/kmsg` to
-    the results disk. Judged since `589ed1e`; the kernel logs the instance had always saved
-    for its 1,021 archived passing runs were judged clean after the fact.
-  - walks of installed images (image, Secure Boot, seats, phrase, agentic, release): the walk
-    asks the guest's journal for the kernel's records before each boot ends. Judged since
-    `c379d6d`; earlier walks never looked at the kernel log.
+    guest's first process (`tools/guest/handover.c`, an image fixed before the test) prints
+    it on the console at the end, bound to a secret it committed to before the test, and
+    the console then shows the kernel's messages up to the power-off. Judged since outer
+    `589ed1e`; in this form since `525b0d8`. Before `589ed1e` the console alone was read,
+    and it never showed a warning raised during a test.
+  - instance runs (`tools/instance/run-instance.sh`): the same program, as the payload
+    disk's `run.sh`, after killing the payload's control group. Judged since `589ed1e` (the
+    kernel logs the instance had always saved for its 1,021 archived passing runs were
+    judged clean after the fact); in this form, the shutdown included, since `525b0d8`.
+  - walks of installed images (image, Secure Boot, agentic, release): the journal of the
+    boot is read from its disk after the power-off, then the console of the power-off.
+    Walks that stop the machine from outside (seats, phrase) ask the journal through their
+    login. Judged since `c379d6d`; the whole boot since `525b0d8`.
   - boots that are not judged for splats: the base disk's preparation (`prepare.sh`, markers
     and a panic only) and boots the firmware refuses, where no kernel starts.
+  What root in a guest can still do against it is in `tests/way-tools/README.md`.
   A splat in a suite that passed before is a finding to report, never a line to allow.
 - Rust where it fits (plan section 5.3): logic in Rust, C only where kernel Rust has no
   interface or for existing C code. In-kernel code is GPL-2.0-only with an SPDX line.

@@ -113,7 +113,8 @@ guest() { # the lines of the guest's init around a test: reads the test's lines
         echo "WAY-KMSG-BEGIN"; echo "5,0,0,-;Linux version 7.3.4"
         echo "WAY-KMSG-END $secret"
         echo "WAY-DONE"; echo "[    9.000000] way-init: the console shows every level"
-        echo "[    9.000001] reboot: Power down"
+        echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
+        echo "[    9.000002] reboot: Power down"
     } | sed 's/$/\r/'
 }
 # judged <pass|fail> <what> <mode> <log>

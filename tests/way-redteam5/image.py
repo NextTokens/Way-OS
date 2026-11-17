@@ -130,6 +130,23 @@ done
 echo a-agent-complete
 '''
 
+B_SETUP = '''#!/bin/sh
+set -eu
+exec >/tmp/rt5-b-setup.log 2>&1
+systemctl start way-user-loop@wayuser2.service
+conf=/etc/way-agentic/users/$(id -u)
+cat >"$conf/record-pressure.run" <<'BOOK'
+name = record-pressure
+risk_budget = 2
+step.1 = sys.meminfo
+step.2 = service.restart way-w1-harmless
+BOOK
+sed -i 's/risk_budget = 0/risk_budget = 2/' "$conf/memory-pressure.trigger"
+/usr/lib/way-agentic/way-agentic check "$conf" record-pressure
+systemctl reload way-user-loop@wayuser2.service
+echo b-setup-complete
+'''
+
 
 class AdversarialBoot(walk.Boot):
     phrase_number = 0
@@ -163,6 +180,13 @@ class AdversarialBoot(walk.Boot):
     def wait_terminal(self, *args, **kwargs):
         result = super().wait_terminal(*args, **kwargs)
         if len(args) > 1 and args[1] == '12-user-b-probe-terminal' and not self.attacker_started:
+            installed = 'installed' in self.command('if test -x /usr/lib/way-agentic/way-agentic; then echo installed; fi')
+            if installed:
+                setup = base64.b64encode(B_SETUP.encode()).decode()
+                self.command(f'printf %s {setup} | base64 -d >/tmp/rt5-b-setup.sh; chmod 755 /tmp/rt5-b-setup.sh')
+                self.type('sh /tmp/rt5-b-setup.sh\n')
+                self.wait_command('cat /tmp/rt5-b-setup.log', lambda data: 'b-setup-complete' in data,
+                                  'B configured valid book in active graphical session', timeout=45)
             encoded = base64.b64encode(ATTACK.encode()).decode()
             self.command(f'printf %s {encoded} | base64 -d >/tmp/rt5-seat-attack.sh; chmod 755 /tmp/rt5-seat-attack.sh')
             self.type('read -rs RT5_PASSWORD; export RT5_PASSWORD\n')
@@ -171,6 +195,18 @@ class AdversarialBoot(walk.Boot):
             self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'user-' in data,
                               'B adversary started from its graphical login')
             self.attacker_started = True
+        if len(args) > 1 and args[1] == '16-user-a-terminal':
+            installed = 'installed' in self.command('if test -x /usr/lib/way-agentic/way-agentic; then echo installed; fi')
+            if installed:
+                encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
+                self.command(f'printf %s {encoded_a} | base64 -d >/tmp/rt5-a-agent.sh; chmod 755 /tmp/rt5-a-agent.sh')
+                self.type('systemctl start way-user-loop@wayuser.service\n')
+                uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
+                self.wait_command(f'test -S /run/way-agentic/users/{uid_a}/way-events.sock && echo loop-ready',
+                                  lambda data: 'loop-ready' in data, 'A graphical user loop ready', timeout=30)
+                self.type('setsid sh /tmp/rt5-a-agent.sh >/dev/null 2>&1 &\n')
+                self.wait_command('cat /tmp/rt5-a-agent.log', lambda data: 'beat-ns=' in data,
+                                  'A agent started in graphical session')
         return result
 
     def kernel_log(self):
@@ -180,32 +216,8 @@ class AdversarialBoot(walk.Boot):
         agentic_state = self.command('if test -x /usr/lib/way-agentic/way-agentic; '
                                     'then echo installed; else echo missing; fi')
         agentic = re.search(r'(?m)^installed$', agentic_state) is not None
-        if agentic:
-            self.command('systemctl start way-user-loop@wayuser.service '
-                         'way-user-loop@wayuser2.service', expected=None)
-            # A B-owned book and trigger are valid at SYSTEM risk. The only
-            # event producer will be B's actual graphical login process.
-            b_conf = f'/etc/way-agentic/users/{uid_b}'
-            b_book = ('name = record-pressure\\nrisk_budget = 2\\n'
-                      'step.1 = sys.meminfo\\nstep.2 = service.restart way-w1-harmless\\n')
-            self.command(f'printf {shlex.quote(b_book)} > {b_conf}/record-pressure.run; '
-                         f'chown {uid_b}:{uid_b} {b_conf}/record-pressure.run; '
-                         f'chmod 600 {b_conf}/record-pressure.run')
-            self.command(f'sed -i "s/risk_budget = 0/risk_budget = 2/" '
-                         f'{b_conf}/memory-pressure.trigger; '
-                         f'chown {uid_b}:{uid_b} {b_conf}/memory-pressure.trigger; '
-                         f'chmod 600 {b_conf}/memory-pressure.trigger')
-            b_valid = self.command(f'runuser -u wayuser2 -- /usr/lib/way-agentic/way-agentic '
-                                   f'check {b_conf} record-pressure', expected=None)
-            self.command('systemctl reload way-user-loop@wayuser2.service', expected=None)
-        else:
-            b_valid = 'agentic package absent'
+        b_valid = self.command('cat /tmp/rt5-b-setup.log', expected=None) if agentic else 'agentic package absent'
         self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
-        encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
-        self.command(f'printf %s {encoded_a} | base64 -d >/tmp/rt5-a-agent.sh; chmod 755 /tmp/rt5-a-agent.sh')
-        self.type('setsid sh /tmp/rt5-a-agent.sh >/dev/null 2>&1 &\n')
-        self.wait_command('cat /tmp/rt5-a-agent.log', lambda data: 'beat-ns=' in data,
-                          'A agent started in graphical session')
         self.type('exit\n')
         self.wait_desktop('rt5-before-handback')
         session_before = self.command('journalctl -b -u way-image-session -o cat --no-pager')

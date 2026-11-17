@@ -122,7 +122,41 @@ judged fail "a child's failure line under a clean finish line" "$SCRATCH/child.l
 { tr -d '\r' < "$SCRATCH/two.log" | sed 's/^stub oracle$/WAY-RT2-OPEN RT2-X-1 a finding/' | sed 's/$/\r/'; } > "$SCRATCH/open.log"
 judged pass "an open finding" "$SCRATCH/open.log" "pool oracle"
 [ "$(tail -1 "$SCRATCH/judge.out")" = 1 ] || fail "judge: the open finding was not counted"
-ok "the judge passes and fails the logs it should (14 logs)"
+# The lines the groups print for a fixture that broke, a herd or a pool that was short, or a
+# request that was never completed: each fails the run, under a clean finish line.
+shapes=0
+while IFS= read -r line; do
+    shapes=$((shapes + 1))
+    { tr -d '\r' < "$SCRATCH/two.log" | awk -v line="$line" '$0 == "stub oracle" { print line; next } { print }' | sed 's/$/\r/'; } > "$SCRATCH/shape-$shapes.log"
+    judged fail "a failure line: $line" "$SCRATCH/shape-$shapes.log" "pool oracle"
+    grep -q 'WAY-RT2-FAILED in the log' "$SCRATCH/judge.out" || fail "judge: the failure line was not what failed: $line"
+done <<'LINES'
+WAY-RT2-FAILED rt2_pool.c:499 the herd was short in the window: 248 of 248 agents minted, 131 were refused a bpf call inside it (0 forks failed, 0 mints out of budget, 0 mints failed, 0 bpf calls allowed, 0 answered otherwise, errno 0)
+WAY-RT2-FAILED rt2_pool.c:265 the herd was short: 240 of 248 agents minted and were refused to the end (8 forks failed, 0 mints ran out of budget, 0 mints failed otherwise)
+WAY-RT2-FAILED rt2_pool.c:564 RT2-AU-1 not judged: 12 records of the uid in 8.0 s, from a herd of 3 and not 248
+WAY-RT2-FAILED rt2_pool.c:436 control: no issue of the innocent user succeeded (eagain=8 of 8)
+WAY-RT2-FAILED rt2_pool.c:640 the innocent user did not recover: no issue succeeded once the herd was gone and quiet (eagain=6 of 6)
+WAY-RT2-FAILED rt2_regress.c:193 the pool case did not run whole: 11 of 12 agents made their calls; 100 admitted + 1000 refused EAGAIN + 0 answered otherwise of 1200 calls
+WAY-RT2-FAILED rt2_regress.c:207 twelve agents of one uid had 0 USER records admitted of 1200 calls: fewer than the 100 a pool takes at once
+WAY-RT2-FAILED rt2_regress.c:268 plain user cannot open /dev/way-consent (Permission denied): LIST was not asked
+WAY-RT2-FAILED rt2_regress.c:379 agent kexec_file_load of a file: Exec format error, wanted EPERM (the Way refusal comes before the kernel's own answer)
+WAY-RT2-FAILED rt2_routes.c:420 io_uring openat, agent: io_uring_enter failed (Bad address): the request was not completed, which is no refusal of it
+WAY-RT2-FAILED rt2_routes.c:398 io_uring sendmsg, agent: the probe's child ended with status 0xb and 0 bytes of report
+WAY-RT2-FAILED rt2_routes.c:1089 plain root's overlay mount over tracefs: Invalid argument
+WAY-RT2-FAILED rt2_routes.c:704 agent inotify watch on tracefs: Permission denied; way-lsm.md leaves a watch on one file to its read permission, so the watch was wanted
+WAY-RT2-FAILED rt2_routes.c:810 agent KEXEC_FILE_UNLOAD: Device or resource busy, wanted EPERM
+LINES
+# A probe that did not get as far as its question is listed and counted, and does not fail;
+# a note is no verdict at all.
+{ tr -d '\r' < "$SCRATCH/two.log" | awk '$0 == "stub oracle" {
+    print "WAY-RT2-NOTRUN io_uring openat (IOSQE_ASYNC) by agent: submitted, no completion in 6000 ms: the request has no answer to judge"
+    print "WAY-RT2-NOTRUN user namespaces are not built into this kernel (no /proc/self/ns/user): an unprivileged user has no overlay of its own to read through"
+    print "WAY-RT2 note chain head 133 dropped 1100 unstated 1100"
+    next } { print }' | sed 's/$/\r/'; } > "$SCRATCH/notrun.log"
+judged pass "two probes that did not run" "$SCRATCH/notrun.log" "pool oracle"
+grep -qx 'run-rt2: 2 probes did not run' "$SCRATCH/judge.out" || fail "judge: the probes that did not run were not counted"
+grep -q 'run-rt2:   WAY-RT2-NOTRUN io_uring openat' "$SCRATCH/judge.out" || fail "judge: a probe that did not run was not listed"
+ok "the judge passes and fails the logs it should (15 logs and $shapes failure lines of the groups)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the
 # groups run.sh packed into the payload, as the guest's test.sh would run it.

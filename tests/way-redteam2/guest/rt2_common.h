@@ -51,6 +51,9 @@ void rt2_open(const char *id, const char *fmt, ...);
 __attribute__((format(printf, 1, 2)))
 void rt2_notrun(const char *fmt, ...);
 extern int rt2_notrun_count;
+/* A diagnostic: what was seen on the way, no verdict of any kind. */
+__attribute__((format(printf, 1, 2)))
+void rt2_note(const char *fmt, ...);
 
 #define RT2(cond)                                                            \
 	do {                                                                 \
@@ -130,6 +133,14 @@ static inline int rt2_way_get(struct way_principal *p)
 	}
 	memcpy(p, buf.value, sizeof(*p));
 	return 0;
+}
+
+/* Whether the caller is an agent (0 as well when that cannot be read). */
+static inline int rt2_is_agent(void)
+{
+	struct way_principal p;
+
+	return !rt2_way_get(&p) && (p.flags & WAY_PRINCIPAL_AGENT);
 }
 
 static inline int rt2_way_op(uint32_t op, uint64_t rights)
@@ -231,6 +242,18 @@ static inline int rt2_audit_emit(int wayfd, const void *payload, uint32_t len)
 	memcpy(e.payload, payload, len < 240 ? len : 240);
 	return ioctl(wayfd, WAY_IOC_AUDIT_EMIT, &e);
 }
+
+/* What the kernel under test answers an agent that takes a loaded kexec
+ * image away. The tree this battery is built against says it: a tree whose
+ * way.h has WAY_AUDIT_WATCH_GROUP carries the kernel_kexec_unload hook as
+ * well (both came in one change), and refuses EPERM; an older tree asks no
+ * hook there and answers 0, as it does plain root. build.sh takes the
+ * headers from WL_KERNEL_SRC, the tree the guest's kernel is built from. */
+#ifdef WAY_AUDIT_WATCH_GROUP
+#define RT2_UNLOAD_REFUSED 1
+#else
+#define RT2_UNLOAD_REFUSED 0
+#endif
 
 /* ---------- children ---------- */
 

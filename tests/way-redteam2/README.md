@@ -40,11 +40,36 @@ guest program, which checks every name before it runs any group.
 * `WAY-RT2 ok` - the kernel answered as the interface promises.
 * `WAY-RT2-OPEN <id>` - a confirmed weakness, kept open for the report. The
   run still passes; the finding is the product.
-* `WAY-RT2-NOTRUN` - a probe that did not get as far as its question (the kernel was built
-  without the thing, or the probe was inconclusive). These lines used to say `ok ...
-  (tolerated)` or `(probe inconclusive)`. `judge.sh` counts and lists them; they do not fail
-  a run. On the redteam variant three probes say it: the two `io_uring` probes (no
-  completion in 6 s) and the unprivileged user-namespace overlay (no user namespaces).
+* `WAY-RT2 note` - a diagnostic (a checkpoint, a count on the way): no verdict.
+* `WAY-RT2-NOTRUN` - a probe that did not get as far as its question, for a reason the
+  kernel itself gives: it was built without the thing (said by the errno or the file that
+  says so: `ENOSYS`, mount's `ENODEV`, no `/proc/self/ns/user`, a type missing from
+  `/proc/filesystems`), or a request was submitted and never completed. `judge.sh` counts
+  and lists them; they do not fail a run. A setup step of root's that fails for any other
+  reason is `WAY-RT2-FAILED`. On the redteam variant two probes say it: opening by handle
+  into tracefs (tracefs exports no handles: `EOPNOTSUPP`) and the unprivileged
+  user-namespace overlay (no user namespaces).
+* One expected answer for each probe of an agent. Where the answer depends on the kernel
+  tree, the tree says which: `KEXEC_FILE_UNLOAD` by an agent is refused `EPERM` by a tree
+  that has the `kernel_kexec_unload` hook and answered 0 by one that has not. The battery
+  tells them apart at build time by `WAY_AUDIT_WATCH_GROUP` in the tree's `way.h` (the
+  constant and the hook came in one change), so it has to be built against the tree the
+  guest's kernel is built from: `WL_KERNEL_SRC`, which `run.sh` passes to `build.sh` and
+  which defaults to `linux/`. A run on a kernel with the hook then fails on 0 as an open
+  finding would, and a battery built against the wrong tree fails on the other answer and
+  says why.
+* The `io_uring` probes run each request in a supervised child that reports through a pipe:
+  "completed with result R" is judged (`EPERM` for an agent, after plain root's same
+  request went through), "submitted, no completion in 6 s" is `NOTRUN`, and a failed
+  `io_uring_enter`, a child that died or any other broken step is `FAILED`. The probes used
+  to end as "no completion": after reading the completion the old ring called
+  `io_uring_enter` once more asking for another one, which never came.
+* The pools are counted. In `pool`, each of the 248 agents counts the refusals it is given
+  in its own slot; the window is judged only when all 248 minted and each was refused
+  inside it, the controller collects every agent by its status, and the control and
+  recovery probes need an issue that succeeded. In `regress`, the twelve agents start
+  together, each accounts for its hundred calls, and what was admitted has a lower bound
+  (the hundred a pool takes at once) as well as the upper one.
 * `WAY-RT2-FAILED` (also from a child process: `tools/run-vm.sh` and `judge.sh` both look
   for the line, not only for an exit status), a kernel splat, or a run that did not finish
   what it was asked for fails the run. `judge.sh` requires each group's own line

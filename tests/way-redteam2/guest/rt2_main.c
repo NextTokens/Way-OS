@@ -71,6 +71,19 @@ void rt2_die(const char *file, int line, const char *what)
 	_exit(120);
 }
 
+void rt2_note(const char *fmt, ...)
+{
+	va_list ap;
+
+	flockfile(stdout);
+	fputs("WAY-RT2 note ", stdout);
+	va_start(ap, fmt);
+	vprintf(fmt, ap);
+	va_end(ap);
+	putchar('\n');
+	funlockfile(stdout);
+}
+
 int rt2_notrun_count;
 
 void rt2_notrun(const char *fmt, ...)

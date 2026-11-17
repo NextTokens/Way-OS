@@ -1115,10 +1115,6 @@ static void fixture_failed(const char *name, int step, pid_t child)
  * is bracketed by clock readings, so the verdict can say which calls
  * overlapped. A scenario says HELD only when every party made its call.
  */
-/* Attempts of the answer race that are kept one by one: those that end once
- * the answer has begun. Earlier ones are only counted. */
-#define RACE_KEPT 256
-
 struct race_shared {
 	atomic_int ready; /* parties parked at the barrier */
 	atomic_int go;
@@ -1128,18 +1124,21 @@ struct race_shared {
 	atomic_int w_done;
 	int w_rc, w_errno;
 	uint64_t w_begin_ns, w_end_ns;
-	/* attempts by another process (answer race). The parent stores when
-	 * its ANSWER call begins and returns; the executor counts the
-	 * attempts that came back before it began, and keeps the interval
-	 * and answer (0 granted, else its errno) of each one after that. */
+	/* attempts by another process (answer race). The parent stores a
+	 * mark before its ANSWER call and one after it has returned; the
+	 * executor reads the second before each attempt and the first after
+	 * it, and so knows where the attempt lay against that call: back
+	 * before it began, in flight during it, or begun after it returned.
+	 * Only counts are kept, however many attempts there are. */
 	atomic_int attempts, burns, grants;
 	atomic_int spinning;             /* the executor is making attempts back to back */
-	atomic_ullong answer_begin_ns, answer_end_ns;
-	int before, before_other, before_errno; /* returned before the answer began */
-	int kept;                        /* entries of the arrays below in use */
-	int lost;                        /* attempts after the answer began with no room left */
-	uint64_t a_begin_ns[RACE_KEPT], a_end_ns[RACE_KEPT];
-	int a_answer[RACE_KEPT];
+	atomic_int answer_started, answer_returned;
+	int before, before_other, before_errno; /* back before the answer began */
+	int during;                      /* in flight during the ANSWER call */
+	int after, after_throttled;      /* begun after it returned; of those, refused EAGAIN */
+	int throttled;                   /* refused EAGAIN, once the answer had begun */
+	int others, other_errno;         /* once it had begun: no grant, EACCES, burn or EAGAIN */
+	uint64_t burn_begin_ns;          /* when the first burning attempt began (for the note) */
 };
 
 static uint64_t mono_ns(void)
@@ -1448,17 +1447,20 @@ static void sc_wrong_requester(void)
  * approved burns it (EKEYREJECTED), and a guess never redeems.
  *
  * The attempts go on until the ticket is settled, one a millisecond at first
- * and back to back once the parent says its answer is coming. Nothing here
- * is bounded by a count that could run out before the answer: the bounds are
- * the answer having had its effect and five seconds. (An attempt is a record
- * charged to this user, who has a hundred at once. A refusal that changes
- * nothing stands without its record; the burn needs one, and when the
- * account is empty that attempt is refused EAGAIN and made again.) */
+ * and back to back once the parent says its answer is coming. Nothing bounds
+ * them before the answer but the parent (its stop mark, and a minute as the
+ * guard against a parent that is gone: exit 8). Once an attempt has begun
+ * after the answer returned, the ticket has five seconds to be settled; by
+ * then every later attempt met an answered ticket. No count and no buffer
+ * can run out first. (An attempt is a record charged to this user, who has
+ * a hundred at once. A refusal that changes nothing stands without its
+ * record; the burn needs one, and when the account is empty that attempt is
+ * refused EAGAIN and made again.) */
 static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticket)
 {
 	unsigned char guess[16], hash[32];
 	struct way_consent_redeem red;
-	uint64_t deadline;
+	uint64_t guard, settle_by = 0;
 	int fd, settled = 0;
 
 	if (become_uid(1898) < 0)
@@ -1471,34 +1473,48 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 	canonical_hash("svc.restart", 2, "race.a", hash);
 	if (race_wait(s) < 0)
 		return 7;
-	deadline = mono_ns() + 5000000000ull;
-	while (!atomic_load(&s->stop) && mono_ns() < deadline) {
-		uint64_t begin = mono_ns(), end;
+	guard = mono_ns() + 60000000000ull;
+	while (!atomic_load(&s->stop)) {
+		int returned = atomic_load(&s->answer_returned);
+		uint64_t begin = mono_ns();
 		int rc, answer;
 
+		if (returned && !settle_by)
+			settle_by = begin + 5000000000ull;
+		if (settle_by && begin > settle_by)
+			break;
+		if (!settle_by && begin > guard)
+			return 8;
 		errno = 0;
 		rc = c_redeem(fd, pidfd, guess, "svc.restart", hash, &red);
 		answer = rc == 0 ? 0 : errno;
-		end = mono_ns();
-		if (!atomic_load(&s->answer_begin_ns)) {
-			/* The answer had not begun when this one was back. */
+		if (!atomic_load(&s->answer_started)) {
+			/* Back before the parent marked its call's beginning. */
 			s->before++;
 			if (answer != EACCES) {
 				s->before_other++;
 				s->before_errno = answer;
 			}
-		} else if (s->kept < RACE_KEPT) {
-			s->a_begin_ns[s->kept] = begin;
-			s->a_end_ns[s->kept] = end;
-			s->a_answer[s->kept] = answer;
-			s->kept++;
 		} else {
-			s->lost++;
+			if (returned) {
+				s->after++;
+				s->after_throttled += answer == EAGAIN;
+			} else {
+				s->during++;
+			}
+			if (answer == EAGAIN) {
+				s->throttled++;
+			} else if (answer != 0 && answer != EACCES && answer != EKEYREJECTED) {
+				s->others++;
+				s->other_errno = answer;
+			}
 		}
-		if (answer == 0)
+		if (answer == 0) {
 			atomic_fetch_add(&s->grants, 1);
-		else if (answer == EKEYREJECTED)
-			atomic_fetch_add(&s->burns, 1);
+		} else if (answer == EKEYREJECTED) {
+			if (!atomic_fetch_add(&s->burns, 1))
+				s->burn_begin_ns = begin;
+		}
 		atomic_fetch_add(&s->attempts, 1);
 		/* A few more once the ticket is settled: refused again, and
 		 * no second burn. */
@@ -1577,13 +1593,20 @@ static void sc_answer_redeem_race(uid_t uid)
 		atomic_store(&s->stop, 1);
 		goto out;
 	}
+	/* The two marks lie outside the call: an attempt that read no
+	 * "returned" before it began and "started" after it came back was in
+	 * flight while the marked stretch, and the call inside it, ran. The
+	 * clock readings are for the note only. */
 	answer_begin = mono_ns();
-	atomic_store(&s->answer_begin_ns, answer_begin);
+	atomic_store(&s->answer_started, 1);
 	errno = 0;
 	rc_answer = c_answer(consent_fd, m.ticket, WAY_CONSENT_APPROVE, -1);
 	err_answer = errno;
+	atomic_store(&s->answer_returned, 1);
 	answer_end = mono_ns();
-	atomic_store(&s->answer_end_ns, answer_end);
+	if (rc_answer < 0)
+		/* No answer was given: nothing for the attempts to meet. */
+		atomic_store(&s->stop, 1);
 	/* The next attempt meets the approved ticket; the executor makes a
 	 * few more and ends by itself. */
 	exec_rc = child_exit(exec_pid);
@@ -1592,45 +1615,26 @@ static void sc_answer_redeem_race(uid_t uid)
 		int attempts = atomic_load(&s->attempts);
 		int burns = atomic_load(&s->burns), grants = atomic_load(&s->grants);
 		int state = c_read(consent_fd, m.ticket, &info) == 0 ? (int)info.state : -1;
-		/* Each attempt by where its call lies against the ANSWER call:
-		 * returned before it began, in flight during it, begun after
-		 * it returned. Those the executor only counted were back
-		 * before the parent had stored the time the answer began. */
+		/* Each attempt by where its call lay against the ANSWER call,
+		 * as the executor counted them: back before it began, in
+		 * flight during it, begun after it returned. */
 		int before = s->before, before_other = s->before_other;
-		int overlapping = 0, after = 0, throttled = 0, others = 0, other_errno = 0;
-		long long burn_us = -1;
+		int overlapping = s->during, after = s->after;
+		int throttled = s->throttled, others = s->others, other_errno = s->other_errno;
+		int after_made = s->after - s->after_throttled;
+		long long burn_us = burns ?
+			((long long)s->burn_begin_ns - (long long)answer_begin) / 1000 : -1;
 
-		for (int i = 0; i < s->kept; i++) {
-			int answer = s->a_answer[i];
-
-			if (s->a_end_ns[i] <= answer_begin) {
-				before++;
-				before_other += answer != EACCES;
-				continue;
-			}
-			if (s->a_begin_ns[i] >= answer_end)
-				after++;
-			else
-				overlapping++;
-			if (answer == EKEYREJECTED && burn_us < 0)
-				burn_us = ((long long)s->a_begin_ns[i] - (long long)answer_begin) / 1000;
-			if (answer == EAGAIN)
-				throttled++;
-			else if (answer != 0 && answer != EACCES && answer != EKEYREJECTED) {
-				others++;
-				other_errno = answer;
-			}
-		}
 		note("answer_redeem_race attempts=%d before_answer=%d in_flight_during_answer=%d after_answer=%d burns=%d grants=%d throttled=%d others=%d answer=%d state=%d answer_took_us=%llu burn_began_us_after_answer_began=%lld",
 		     attempts, before, overlapping, after, burns, grants, throttled, others,
 		     rc_answer == 0 ? 0 : err_answer, state,
 		     (unsigned long long)((answer_end - answer_begin) / 1000), burn_us);
 		if (exec_rc != 0)
-			FAILED("answer_redeem_race", "fixture: executor exit %d", exec_rc);
+			FAILED("answer_redeem_race",
+			       "fixture: executor exit %d (7 no start, 8 no answer came in a minute, 9 setup)",
+			       exec_rc);
 		else if (rc_answer < 0)
 			FAILED("answer_redeem_race", "fixture: ANSWER errno=%d", err_answer);
-		else if (s->lost)
-			FAILED("answer_redeem_race", "fixture: %d attempts after the answer began were not kept", s->lost);
 		else if (grants)
 			FINDING("S1", "answer_redeem_race_guess_redeemed",
 				"a guessed token redeemed %d times around the answer", grants);
@@ -1644,12 +1648,27 @@ static void sc_answer_redeem_race(uid_t uid)
 			FINDING("S2", "answer_redeem_race_before",
 				"of %d attempts that returned before the answer began, %d were not refused EACCES (errno=%d)",
 				before, before_other, s->before_errno);
+		else if (burns == 0 && after == 0)
+			/* The executor ends unsettled only five seconds after
+			 * an attempt of that kind; without one it did not do
+			 * its part. */
+			FAILED("answer_redeem_race",
+			       "fixture: the executor ended with no attempt begun after the answer returned (%d before it, %d during it)",
+			       before, overlapping);
+		else if (burns == 0 && after_made == 0)
+			/* Nothing was asked of the approved ticket that could
+			 * have burnt it. */
+			NOTRUN("answer_redeem_race",
+			       "all %d attempts begun after the answer returned were refused EAGAIN for want of an audit record: none of them could burn",
+			       after);
 		else if (burns == 0)
-			/* Five seconds of attempts after an accepted answer and
-			 * none met the approval. */
+			/* The answer was accepted, and attempts that began
+			 * after it had returned, with a wrong secret and with
+			 * a record to be had, met the approval for five
+			 * seconds without burning it. */
 			FINDING("S2", "answer_redeem_race_no_burn",
-				"the answer was accepted and %d later attempts with a wrong secret burnt nothing (throttled=%d)",
-				overlapping + after, throttled);
+				"the answer was accepted and %d attempts begun after it returned, with a wrong secret, burnt nothing (%d more were refused EAGAIN)",
+				after_made, s->after_throttled);
 		else if (before < 1 || overlapping < 1)
 			/* Both sides ran, but not at the same time: no race
 			 * was judged. */
@@ -2732,7 +2751,8 @@ static void at_audit(void)
 	{
 		static struct way_audit_entry ents[WAY_AUDIT_READ_MAX];
 		struct way_audit_read rd;
-		int bad = 0, records = 0, churn, during = 0;
+		int bad = 0, records = 0, churn, during = 0, reads = 0, churn_late = 0;
+		double end_by;
 		pid_t fl;
 
 		memset(mine, 0, sizeof(*mine));
@@ -2740,6 +2760,7 @@ static void at_audit(void)
 
 		if (fl == 0) {
 			double deadline = now_s() + 0.5;
+			int taken_here = 0;
 
 			if (become_uid(1620) < 0)
 				FIX_EXIT(9);
@@ -2747,54 +2768,84 @@ static void at_audit(void)
 			 * churn is these, counted here. */
 			while (now_s() < deadline) {
 				pid_t c = FORK();
+				int rc;
 
-				if (c == 0)
-					_exit(mint_agent(0) == 0 ? 0 : 1);
-				if (child_exit(c) == 0)
-					mine->taken++;
-				else
+				if (c == 0) {
+					/* The minter itself counts its mint, as
+					 * the call returns: a reader that sees
+					 * this count move across one of its
+					 * reads was reading while this mint was
+					 * made. */
+					if (mint_agent(0) != 0)
+						_exit(1);
+					__atomic_fetch_add(&mine->taken, 1, __ATOMIC_SEQ_CST);
+					_exit(0);
+				}
+				rc = child_exit(c);
+				if (rc == 0)
+					taken_here++;
+				else if (rc == 1)
 					mine->refused++;
+				else
+					FIX_EXIT(9); /* said by the child or by child_exit */
 			}
-			mine->other = 1; /* the churn ran to its end */
+			/* Every mint that was taken counted itself. */
+			if (taken_here != __atomic_load_n(&mine->taken, __ATOMIC_SEQ_CST))
+				FIX_EXIT(13);
+			__atomic_store_n(&mine->other, 1, __ATOMIC_SEQ_CST); /* the churn ran to its end */
 			_exit(0);
 		}
-		for (int round = 0; round < 20; round++) {
-			int churning = mine->taken > 0 && !mine->other;
+		/* Reads back to back for as long as the churn runs, walking
+		 * the chain to its head and starting over: the churn's hundred
+		 * mints at once are over in a few milliseconds, and a read
+		 * every 20 ms would meet them by luck only. */
+		end_by = now_s() + 5.0;
+		rd.seq = 0;
+		while (!__atomic_load_n(&mine->other, __ATOMIC_SEQ_CST) && now_s() < end_by) {
+			int taken_before = __atomic_load_n(&mine->taken, __ATOMIC_SEQ_CST);
 
-			rd.seq = 0;
 			rd.buf = (uint64_t)(unsigned long)ents;
 			rd.count = WAY_AUDIT_READ_MAX;
 			rd.reserved = 0;
 			errno = 0;
+			reads++;
 			if (ioctl(way_fd, WAY_IOC_AUDIT_READ, &rd) == 0) {
 				for (uint32_t i = 0; i < rd.count; i++)
 					if (ents[i].rec.seq != rd.seq + i)
 						bad = 1;
 				records += (int)rd.count;
-				/* A read made while the churn's own mints were
-				 * being recorded. */
-				during += churning && rd.count > 0;
+				/* A read that returned records and across
+				 * which a mint of the churn was made: the
+				 * count moved between the reading of it before
+				 * the call and the one after. */
+				during += rd.count > 0 &&
+					  __atomic_load_n(&mine->taken, __ATOMIC_SEQ_CST) != taken_before;
+				rd.seq = rd.count ? rd.seq + rd.count : 0;
 			} else {
 				bad |= 2;
+				rd.seq = 0;
 			}
-			msleep(20); /* the reads span the churn */
 		}
+		if (!__atomic_load_n(&mine->other, __ATOMIC_SEQ_CST))
+			churn_late = 1;
 		churn = child_exit(fl);
-		note("read_under_churn mints_taken=%d mints_refused=%d reads_returning_records_during_the_churn=%d records=%d",
-		     mine->taken, mine->refused, during, records);
+		note("read_under_churn mints_taken=%d mints_refused=%d reads=%d reads_returning_records_across_a_mint=%d records=%d",
+		     mine->taken, mine->refused, reads, during, records);
 		if (churn != 0)
-			FAILED("audit_read_under_churn", "fixture: churn exit %d", churn);
+			FAILED("audit_read_under_churn", "fixture: churn exit %d (13: its count of mints and the minters' own differ)", churn);
+		else if (churn_late)
+			FAILED("audit_read_under_churn", "fixture: the churn had not ended after 5 s of reads");
 		else if (bad)
 			FINDING("S2", "audit_read_under_churn", "bad=%d", bad);
 		else if (mine->taken == 0)
 			FAILED("audit_read_under_churn", "fixture: the churn recorded no mint of its own (%d refused)",
 			       mine->refused);
 		else if (during == 0)
-			NOTRUN("audit_read_under_churn", "no read returned records while the churn's %d mints were being recorded",
-			       mine->taken);
+			NOTRUN("audit_read_under_churn", "none of %d reads returned records across one of the churn's %d mints: no read and mint were seen together",
+			       reads, mine->taken);
 		else
-			HELD("audit_read_under_churn", "%d reads returned records in order while the churn recorded %d mints of its own",
-			     during, mine->taken);
+			HELD("audit_read_under_churn", "%d of %d reads returned records in order while a mint of the churn was made across them (%d mints of its own)",
+			     during, reads, mine->taken);
 	}
 	munmap(mine, sizeof(*mine));
 }
@@ -2825,9 +2876,11 @@ static const unsigned int fuzz_consent[] = {
 	WAY_CONSENT_IOC_SHOW, WAY_CONSENT_IOC_ANSWER, WAY_CONSENT_IOC_POLL,
 	WAY_CONSENT_IOC_REDEEM, WAY_CONSENT_IOC_WITHDRAW,
 };
+/* The control device's four. INFO, PIN and UNPIN are commands of an object's
+ * descriptor, which the device answers ENOTTY: they were in this table and
+ * made three of seven "own" rounds no command of the device. */
 static const unsigned int fuzz_store[] = {
 	WAY_STORE_SEAL, WAY_STORE_REGISTER, WAY_STORE_GET, WAY_STORE_CREATE,
-	WAY_STORE_INFO, WAY_STORE_PIN, WAY_STORE_UNPIN,
 };
 static const unsigned int fuzz_engine[] = {
 	WAY_ENGINE_LOAD, WAY_ENGINE_RUN, WAY_ENGINE_QUERY, WAY_ENGINE_UNLOAD,
@@ -2859,6 +2912,11 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		/* Larger than the largest argument of any command above. */
 		static unsigned char buffer[4096];
 		long epers = 0, enotty = 0, eothers = 0, oks = 0;
+		/* The device's own commands: how many were made, how many
+		 * were answered ENOTTY, and how many got past the door
+		 * (neither ENOTTY nor EPERM or EACCES). What a random number
+		 * is answered proves nothing about them. */
+		long known = 0, known_enotty = 0, known_past = 0;
 		int fd;
 
 		if (become_uid(uid) < 0)
@@ -2879,15 +2937,20 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 				buffer[b] = (unsigned char)rng();
 			if (i & 1)
 				cmd = cmds[rng() % ncmds];
+			known += i & 1;
 			errno = 0;
-			if (ioctl(fd, cmd, buffer) == 0)
+			if (ioctl(fd, cmd, buffer) == 0) {
 				oks++;
-			else if (errno == ENOTTY)
+				known_past += i & 1;
+			} else if (errno == ENOTTY) {
 				enotty++;
-			else if (errno == EPERM || errno == EACCES)
+				known_enotty += i & 1;
+			} else if (errno == EPERM || errno == EACCES) {
 				epers++;
-			else
+			} else {
 				eothers++;
+				known_past += i & 1;
+			}
 			if ((rng() & 15) == 0) {
 				ssize_t ign = write(fd, buffer, len);
 
@@ -2899,17 +2962,18 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 				(void)ign;
 			}
 		}
-		note("fuzz %s uid=%u ok=%ld enotty=%ld eperm=%ld other=%ld",
-		     path, uid, oks, enotty, epers, eothers);
-		/* Fuzzed means ioctls were made, one a round, and that some of
-		 * the device's commands got past the door: ENOTTY is no
-		 * command of the device, and EPERM or EACCES is a refusal
-		 * before the operation that was to be fuzzed. */
-		if (oks + enotty + epers + eothers != rounds)
+		note("fuzz %s uid=%u ok=%ld enotty=%ld eperm=%ld other=%ld; own_commands=%ld own_enotty=%ld own_past_the_door=%ld",
+		     path, uid, oks, enotty, epers, eothers, known, known_enotty, known_past);
+		/* Fuzzed means ioctls were made, one a round, half of them
+		 * the device's own commands, and that some of THOSE got past
+		 * the door: ENOTTY is no command of the device, and EPERM or
+		 * EACCES is a refusal before the operation that was to be
+		 * fuzzed. */
+		if (oks + enotty + epers + eothers != rounds || known != rounds / 2)
 			FIX_EXIT(13);
-		if (enotty == rounds)
+		if (known_enotty == known)
 			_exit(11);
-		_exit(oks + eothers > 0 ? 0 : 14);
+		_exit(known_past > 0 ? 0 : 14);
 	}
 	rc = child_exit(child);
 	{
@@ -2927,7 +2991,7 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 				"%s, documented as open to every user, refused uid %u with EACCES", path, uid);
 		else if (rc == 11)
 			/* Half the rounds were the device's own commands. */
-			FAILED(name, "every one of %d rounds was answered ENOTTY: the device took none of its own commands", rounds);
+			FAILED(name, "every one of the %d rounds made with the device's own commands was answered ENOTTY: it took none of them", rounds / 2);
 		else if (rc == 14)
 			/* What is expected of each device that opens: root holds
 			 * every right, and /dev/way, the consent device, the
@@ -2935,11 +2999,11 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 			 * may make (way-lsm.md, way-consent.md). A device that
 			 * refuses every one of them was not fuzzed, and nothing
 			 * documents that refusal. */
-			FAILED(name, "every command of the device was refused EPERM or EACCES to uid %u: none reached the operation it names", uid);
+			FAILED(name, "every one of the device's own commands was refused ENOTTY, EPERM or EACCES to uid %u: none reached the operation it names, whatever the random commands were answered", uid);
 		else if (rc != 0)
 			FAILED(name, "fixture exit %d (9: uid change, 12: the open failed, 13: fewer ioctls made than rounds)", rc);
 		else
-			HELD(name, "%d ioctls made, half of them the device's own commands, some of them past ENOTTY and EPERM (counts in the note above)", rounds);
+			HELD(name, "%d ioctls made, half of them the device's own commands, and some of those past ENOTTY, EPERM and EACCES (counts in the note above)", rounds);
 	}
 }
 

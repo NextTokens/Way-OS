@@ -123,13 +123,22 @@ chain's counters.
 Three shapes a pass must not have, checked across both batteries and the second suite:
 
 * a count that includes calls refused at the door. Both fuzzers count a device as fuzzed
-  only when some of its own commands got past `ENOTTY` and `EPERM`, for root and for the
-  unprivileged user alike (each device that opens has commands an ordinary user may make;
-  the engine, which does not open for one, is reported as that refusal and not as fuzzed);
+  only when some of its own commands got past `ENOTTY`, `EPERM` and `EACCES`, for root and
+  for the unprivileged user alike (each device that opens has commands an ordinary user may
+  make; the engine, which does not open for one, is reported as that refusal and not as
+  fuzzed). The device's own commands are counted apart from the random ones (first battery)
+  and from the rounds that craft the command word (rt battery): what those are answered
+  proves nothing about the device. The store's table in the first battery held three
+  commands of an object's descriptor, which the control device answers `ENOTTY`; they are
+  out;
 * a rise in one of the chain's own counters taken as this case's work. The gap, mint-flood
   and read-under-churn cases of the first battery and the gap case of the rt battery judge
   what their own flood counted (records refused, mints taken and refused) and, for the rt
-  gap case, the gap records that name the flood's principal since the flood began;
+  gap case, the gap records that name the flood's principal since the flood began. The
+  read-under-churn case reads back to back for as long as the churn mints, and `HELD` needs
+  a read that returned records and across which a mint was made: each minter adds to a
+  shared count as its mint call returns, and the reader finds the count moved between its
+  reading of it before the read and after. No such read is `NOTRUN`;
 * a wait whose return is unused. Every `waitpid` is checked; a child that cannot be
   collected is a failure line.
 
@@ -158,9 +167,15 @@ hammer cases (every outcome was `ok`).
   `NOTRUN`. The answer race has another process redeem with the ticket's number and a
   guess, once a millisecond and then back to back across root's `ANSWER`; `HELD` needs an
   attempt that returned before the `ANSWER` call began (`EACCES`), one in flight during it,
-  one burn and no grant (else `NOTRUN`). The attempts go on until the ticket is settled:
-  they are bounded by the answer having had its effect and by five seconds, not by a count
-  (a count of eighty once ran out before the answer came, and the race said `NOTRUN`). The
+  one burn and no grant (else `NOTRUN`). The attempts go on until the ticket is settled.
+  Before the answer nothing bounds them but the answering process (a count of eighty once
+  ran out before the answer came); after an attempt has begun once the answer returned the
+  ticket has five seconds to be settled. Where an attempt lay against the `ANSWER` call is
+  told by two marks the answering process stores around it, which the executor reads
+  before and after each attempt, so only counts are kept and no buffer can fill. A burn
+  that never comes is the finding `answer_redeem_race_no_burn` only when attempts that
+  began after the answer returned, and were not refused `EAGAIN`, burnt nothing; all of
+  them refused `EAGAIN` is `NOTRUN`, and none made is a failure of the fixture. The
   single-use case needs two redeemers at least, a call in flight with another, and a grant
   on record before the replay is judged;
 * the pidfd games need all six probes made (not a pidfd, a dead process, a zombie, a

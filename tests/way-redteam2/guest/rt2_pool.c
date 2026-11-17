@@ -22,6 +22,7 @@
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -173,55 +174,114 @@ static void rt2_sha2(const uint8_t *d1, size_t n1, const uint8_t *d2,
 
 /* ---------- the agents ---------- */
 
-static uint64_t *shared_deadline;
+/* What the herd says of itself. Each agent writes its own slot of @refused;
+ * the rest are counters every process adds to. */
+struct herd {
+	_Atomic uint64_t deadline; /* UINT64_MAX until the flood is timed */
+	atomic_int fork_failed, minted, mint_budget, mint_failed;
+	atomic_int bpf_allowed, bpf_other;
+	atomic_int bpf_other_errno;
+	_Atomic uint32_t refused[AGENTS]; /* bpf calls refused EPERM, per agent */
+};
+
+static struct herd *herd;
 
 /* One minted agent of the attacking uid: everything it has is refused by the
- * module, and each refusal is an audit event. */
-static int agent_main(void)
+ * module, and each refusal is an audit event. It counts the refusals it was
+ * given; an agent that was given none emitted nothing and says so by its
+ * exit status. */
+static int agent_main(int index)
 {
 	union bpf_attr attr;
-	uint64_t end;
+	int odd = 0;
 
 	memset(&attr, 0, sizeof(attr));
 	attr.map_type = BPF_MAP_TYPE_HASH;
 	attr.key_size = 4;
 	attr.value_size = 4;
 	attr.max_entries = 1;
-	end = *shared_deadline;
-	while (rt2_ms() < end) {
-		syscall(__NR_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+	while (rt2_ms() < atomic_load(&herd->deadline)) {
+		long r;
+
+		errno = 0;
+		r = syscall(__NR_bpf, BPF_MAP_CREATE, &attr, sizeof(attr));
+		if (r >= 0) {
+			close((int)r);
+			atomic_fetch_add(&herd->bpf_allowed, 1);
+			odd = 1;
+		} else if (errno == EPERM) {
+			atomic_fetch_add(&herd->refused[index], 1);
+		} else {
+			atomic_store(&herd->bpf_other_errno, errno);
+			atomic_fetch_add(&herd->bpf_other, 1);
+			odd = 1;
+		}
 		rt2_sleep_ms(30);
 	}
-	return 0;
+	if (odd)
+		return 113;
+	return atomic_load(&herd->refused[index]) ? 0 : 114;
 }
 
 /* The minting controller: one uid forking AGENTS agents; every mint is
- * charged to its one unminted account. */
+ * charged to its one unminted account. Every agent is collected by its pid
+ * and its status: the herd is the number that minted and was refused. */
 static int controller_main(void)
 {
-	int forked = 0;
+	static pid_t pids[AGENTS];
+	int whole = 0, short_of = 0;
 
 	for (int i = 0; i < AGENTS; i++) {
-		pid_t pid = fork();
-
-		if (pid < 0)
-			break;
-		forked++;
-		if (!pid) {
+		pids[i] = fork();
+		if (pids[i] < 0) {
+			atomic_fetch_add(&herd->fork_failed, 1);
+			continue;
+		}
+		if (!pids[i]) {
 			alarm(300);
 			if (rt2_mint_wait(WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT,
 					  240000)) {
-				if (errno == EAGAIN)
-					_exit(0); /* the minter's budget ran out */
+				if (errno == EAGAIN) {
+					/* the minter's budget ran out */
+					atomic_fetch_add(&herd->mint_budget, 1);
+					_exit(111);
+				}
+				atomic_fetch_add(&herd->mint_failed, 1);
 				_exit(110);
 			}
-			_exit(agent_main());
+			atomic_fetch_add(&herd->minted, 1);
+			_exit(agent_main(i));
 		}
 	}
-	rt2_ok("controller forked %d agents", forked);
-	while (wait(NULL) > 0 || errno == EINTR)
-		;
-	return 0;
+	for (int i = 0; i < AGENTS; i++) {
+		int status = 0;
+
+		if (pids[i] < 0) {
+			short_of++;
+		} else if (waitpid(pids[i], &status, 0) != pids[i]) {
+			rt2_bad(__FILE_NAME__, __LINE__, "wait for agent %d: %s", i,
+				strerror(errno));
+			short_of++;
+		} else if (WIFEXITED(status) && !WEXITSTATUS(status)) {
+			whole++;
+		} else {
+			/* One line for the first few; the count says the rest. */
+			if (short_of < 3)
+				rt2_bad(__FILE_NAME__, __LINE__,
+					"agent %d ended with status 0x%x (exit 110 mint failed, 111 the minter's budget ran out, 113 a bpf call was not refused EPERM, 114 no bpf call was refused)",
+					i, status);
+			short_of++;
+		}
+	}
+	if (short_of)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the herd was short: %d of %d agents minted and were refused to the end (%d forks failed, %d mints ran out of budget, %d mints failed otherwise)",
+			whole, AGENTS, atomic_load(&herd->fork_failed),
+			atomic_load(&herd->mint_budget), atomic_load(&herd->mint_failed));
+	else
+		rt2_ok("the controller collected %d agents, each minted and refused to the end",
+		       whole);
+	return short_of ? 1 : 0;
 }
 
 /* The innocent user: one consent ISSUE (a record must be admitted for the
@@ -341,7 +401,9 @@ int rt2_pool_group(void)
 	int wayfd = rt2_way_fd();
 	struct way_audit_status mid, after;
 	struct issue_probe *probe;
-	uint64_t window_ms;
+	uint64_t window_ms, window_calls = 0;
+	static uint32_t refused_before[AGENTS];
+	int minted, active = 0, whole_herd;
 	pid_t controller;
 
 	if (wayfd < 0) {
@@ -357,10 +419,11 @@ int rt2_pool_group(void)
 	}
 	probe = mmap(NULL, sizeof(*probe), PROT_READ | PROT_WRITE,
 		     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	shared_deadline = mmap(NULL, sizeof(*shared_deadline), PROT_READ | PROT_WRITE,
-			       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-	if (probe == MAP_FAILED || shared_deadline == MAP_FAILED)
+	herd = mmap(NULL, sizeof(*herd), PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (probe == MAP_FAILED || herd == MAP_FAILED)
 		rt2_die(__FILE_NAME__, __LINE__, "mmap");
+	memset(herd, 0, sizeof(*herd));
 
 	/* Control: the innocent user's first issue goes through at once. */
 	probe->attempts = 8;
@@ -371,12 +434,27 @@ int rt2_pool_group(void)
 		close(wayfd);
 		return 1;
 	}
+	if (!probe->ok) {
+		/* Issuing must work before anything is said about what a
+		 * flood does to it. */
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"control: no issue of the innocent user succeeded (eagain=%d of %d)",
+			probe->eagain, probe->attempts);
+		close(wayfd);
+		return 1;
+	}
 	rt2_ok("control issue ok=%d eagain=%d", probe->ok, probe->eagain);
 
 	/* The flood. Mints are charged to the attacker's one account: 100 at
 	 * once, then 10 a second, so the herd takes a few seconds to gather. */
-	*shared_deadline = UINT64_MAX;
+	atomic_store(&herd->deadline, UINT64_MAX);
 	controller = fork();
+	if (controller < 0) {
+		rt2_bad(__FILE_NAME__, __LINE__, "fork of the controller: %s",
+			strerror(errno));
+		close(wayfd);
+		return 1;
+	}
 	if (!controller) {
 		alarm(300);
 		if (setgroups(0, NULL) || setresgid(ATTACK_GID, ATTACK_GID, ATTACK_GID) ||
@@ -384,10 +462,22 @@ int rt2_pool_group(void)
 			_exit(108);
 		_exit(controller_main());
 	}
-	rt2_ok("waiting for the herd (%d agents)", AGENTS);
-	rt2_sleep_ms(32000);
-	*shared_deadline = rt2_ms() + FLOOD_MS;
+	rt2_note("waiting for the herd (%d agents)", AGENTS);
+	/* As long as before (32 s), and longer while mints are still coming:
+	 * the budget gives the last of 248 after about fifteen seconds. */
+	{
+		uint64_t began = rt2_ms();
+
+		while (rt2_ms() - began < 32000 ||
+		       (atomic_load(&herd->minted) < AGENTS &&
+			rt2_ms() - began < 120000))
+			rt2_sleep_ms(100);
+	}
+	minted = atomic_load(&herd->minted);
+	atomic_store(&herd->deadline, rt2_ms() + FLOOD_MS);
 	rt2_sleep_ms(2500);
+	for (int i = 0; i < AGENTS; i++)
+		refused_before[i] = atomic_load(&herd->refused[i]);
 	if (rt2_audit_status(wayfd, &mid))
 		rt2_die(__FILE_NAME__, __LINE__, "status mid");
 	window_ms = rt2_ms();
@@ -395,6 +485,25 @@ int rt2_pool_group(void)
 	if (rt2_audit_status(wayfd, &after))
 		rt2_die(__FILE_NAME__, __LINE__, "status after");
 	window_ms = rt2_ms() - window_ms;
+	/* The herd of the window: the agents that were refused a call of
+	 * their own inside it. */
+	for (int i = 0; i < AGENTS; i++) {
+		uint32_t now = atomic_load(&herd->refused[i]);
+
+		active += now != refused_before[i];
+		window_calls += now - refused_before[i];
+	}
+	whole_herd = minted == AGENTS && active == AGENTS;
+	if (!whole_herd)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the herd was short in the window: %d of %d agents minted, %d were refused a bpf call inside it (%d forks failed, %d mints out of budget, %d mints failed, %d bpf calls allowed, %d answered otherwise, errno %d)",
+			minted, AGENTS, active, atomic_load(&herd->fork_failed),
+			atomic_load(&herd->mint_budget), atomic_load(&herd->mint_failed),
+			atomic_load(&herd->bpf_allowed), atomic_load(&herd->bpf_other),
+			atomic_load(&herd->bpf_other_errno));
+	else
+		rt2_ok("the herd was whole: %d agents minted and each was refused a bpf call inside the window (%llu refused calls in it)",
+		       active, (unsigned long long)window_calls);
 
 	/* The innocent user during the flood. */
 	probe->attempts = 30;
@@ -438,7 +547,7 @@ int rt2_pool_group(void)
 			}
 			free(entries);
 		}
-		rt2_ok("window %.1fs records=%d attacker=%d gap=%d pool_gap=%d bpf=%d mint=%d rate=%.1f/s",
+		rt2_note("window %.1fs records=%d attacker=%d gap=%d pool_gap=%d bpf=%d mint=%d rate=%.1f/s",
 		       secs, n, mine, gaps, pool_gaps, refused, mints,
 		       secs > 0 ? mine / secs : 0.0);
 		/* RT2-AU-1, now a regression: one second of slack for the
@@ -447,9 +556,21 @@ int rt2_pool_group(void)
 			rt2_bad(__FILE_NAME__, __LINE__,
 				"RT2-AU-1: one unprivileged uid put %d records (%d GAP) on the chain in %.1f s, over the documented %d a second",
 				mine, gaps, secs, AGENTS_PER_SEC);
+		else if (n != room)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"the window's records could not all be read (%d of %d): what the uid put on the chain is not known",
+				n, room);
+		else if (!whole_herd)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-AU-1 not judged: %d records of the uid in %.1f s, from a herd of %d and not %d",
+				mine, secs, active, AGENTS);
+		else if (!refused)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"RT2-AU-1 not judged: no refused bpf call of the herd is on the chain in the window");
 		else
-			rt2_ok("RT2-AU-1 one uid's %d agents stayed within %d records a second (%.1f/s)",
-			       AGENTS, AGENTS_PER_SEC, secs > 0 ? mine / secs : 0.0);
+			rt2_ok("RT2-AU-1 one uid's %d agents stayed within %d records a second (%.1f/s, %d of them refusals of their bpf calls)",
+			       AGENTS, AGENTS_PER_SEC, secs > 0 ? mine / secs : 0.0,
+			       refused);
 		/* The counts the pool could not pay to name are still stated,
 		 * in the pool's name. */
 		if (pool_gaps)
@@ -461,17 +582,35 @@ int rt2_pool_group(void)
 	}
 
 	/* What did the flood cost the innocent user? */
-	rt2_ok("flood issue ok=%d eagain=%d", probe->ok, probe->eagain);
+	rt2_note("flood issue ok=%d eagain=%d", probe->ok, probe->eagain);
 	if (probe->eagain >= 8)
 		rt2_open("RT2-AU-2",
 			 "an innocent user's consent issue was refused EAGAIN %d of %d times while one other uid's live agents filled the audit account table",
 			 probe->eagain, probe->attempts);
+	else if (!probe->ok)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"no issue of the innocent user succeeded during the flood, and fewer than 8 were refused EAGAIN (%d of %d)",
+			probe->eagain, probe->attempts);
+	else
+		rt2_ok("the innocent user's issue went through during the flood (after %d refused EAGAIN)",
+		       probe->eagain);
 
 	/* The chain still verifies after the flood. */
 	chain_recheck(wayfd);
 
-	/* Quiet down, then the innocent user recovers. */
-	rt2_collect(controller, "the minting controller");
+	/* Quiet down, then the innocent user recovers. The controller's
+	 * status is the herd's: it is 0 only when every agent minted and was
+	 * refused to the flood's end. */
+	{
+		int status = 0;
+
+		if (waitpid(controller, &status, 0) != controller)
+			rt2_bad(__FILE_NAME__, __LINE__, "wait for the minting controller: %s",
+				strerror(errno));
+		else if (!WIFEXITED(status) || WEXITSTATUS(status))
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"the minting controller ended with status 0x%x", status);
+	}
 	rt2_sleep_ms(11000);
 	/* Nothing was dropped without a trace: every count is stated once
 	 * the agents are gone (the worker's rounds are about a second). */
@@ -501,9 +640,13 @@ int rt2_pool_group(void)
 	probe->ok = 0;
 	if (rt2_run_as(VICTIM_UID, VICTIM_GID, victim_issue_main, probe))
 		rt2_bad(__FILE_NAME__, __LINE__, "recovery victim run");
+	else if (!probe->ok)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the innocent user did not recover: no issue succeeded once the herd was gone and quiet (eagain=%d of %d)",
+			probe->eagain, probe->attempts);
 	else
 		rt2_ok("recovery issue ok=%d eagain=%d", probe->ok, probe->eagain);
 
 	close(wayfd);
-	return 0;
+	return rt2_failed ? 1 : 0;
 }

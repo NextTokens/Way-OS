@@ -39,7 +39,13 @@ struct fuzz_ctx {
 	const size_t *sizes;
 	int ncmd;
 	int errors;
-	long calls, reached;
+	long calls;
+	/* The device's own commands, their number and size as the header
+	 * gives them (the rounds that craft the command word are not
+	 * these), and how many of them got past the door: neither ENOTTY,
+	 * which is no command of the device, nor EPERM or EACCES, a refusal
+	 * before the operation. Only these say the device was fuzzed. */
+	long known, known_reached;
 };
 
 static void fill_targets(struct fuzz_target *t, int *n)
@@ -123,6 +129,7 @@ static void *fuzz_thread(void *arg)
 		size_t size = _IOC_SIZE_(cmd) ? _IOC_SIZE_(cmd) : 8;
 		void *argp = buf;
 		uint64_t pick = rt_next(&c->rng);
+		int own;
 
 		if (size > sizeof(buf))
 			size = sizeof(buf);
@@ -175,13 +182,17 @@ static void *fuzz_thread(void *arg)
 		}
 		errno = 0;
 		c->calls++;
+		own = cmd == c->cmds[at];
+		c->known += own;
 		if (ioctl(c->fd, cmd, argp) < 0) {
 			int e = errno;
 
-			/* Calls the device answered itself, past the two
-			 * answers that need no device code at all. */
-			if (e != ENOTTY && e != EPERM)
-				c->reached++;
+			/* One of the device's own commands that it answered
+			 * itself, past the answers that need none of the
+			 * operation's code. What a crafted command word is
+			 * answered proves nothing about the device's own. */
+			if (own && e != ENOTTY && e != EPERM && e != EACCES)
+				c->known_reached++;
 
 			/* Any errno is fine; these two are not. */
 			if (e != EAGAIN && e != EBUSY && e != EPERM &&
@@ -195,8 +206,8 @@ static void *fuzz_thread(void *arg)
 			    e != EOPNOTSUPP && e != EFBIG && e != EPROTO)
 				c->errors++;
 		}
-		else
-			c->reached++;
+		else if (own)
+			c->known_reached++;
 		if (round % 512 == 511)
 			sched_yield();
 	}
@@ -213,7 +224,7 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 	struct fuzz_ctx ctx[4];
 	int fd = open(t->path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	int errors = 0, started = 0;
-	long calls = 0, reached = 0;
+	long calls = 0, known = 0, reached = 0;
 
 	if (fd < 0) {
 		/* Not fuzzed, and said so: the engine is 0600 by design, so
@@ -240,7 +251,8 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		ctx[i].ncmd = t->ncmd;
 		ctx[i].errors = 0;
 		ctx[i].calls = 0;
-		ctx[i].reached = 0;
+		ctx[i].known = 0;
+		ctx[i].known_reached = 0;
 		if (pthread_create(&th[started], NULL, fuzz_thread, &ctx[i]) == 0)
 			started++;
 	}
@@ -249,7 +261,8 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 	for (int i = 0; i < threads; i++) {
 		errors += ctx[i].errors;
 		calls += ctx[i].calls;
-		reached += ctx[i].reached;
+		known += ctx[i].known;
+		reached += ctx[i].known_reached;
 	}
 	close(fd);
 	/* The figures are what the threads did, not what they were asked. */
@@ -262,8 +275,8 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		 * commands: none getting past ENOTTY or EPERM is a command
 		 * table that matches nothing, or a device that is broken. */
 		rt_bad(__FILE_NAME__, __LINE__,
-		       "%s answered ENOTTY or EPERM to all %ld of root's calls: none of its commands was reached",
-		       t->path, calls);
+		       "%s answered ENOTTY, EPERM or EACCES to all %ld of its own commands that root made (%ld calls in all): none was reached",
+		       t->path, known, calls);
 	else if (!reached)
 		/* What is expected of each device that opens for an
 		 * unprivileged user: /dev/way answers a peer query, the
@@ -272,11 +285,11 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		 * documents refusing every command, so that is no result of
 		 * its own and nothing was fuzzed. */
 		rt_bad(__FILE_NAME__, __LINE__,
-		       "%s answered ENOTTY or EPERM to all %ld calls of uid %u: none of its commands was reached",
-		       t->path, calls, (unsigned)getuid());
+		       "%s answered ENOTTY, EPERM or EACCES to all %ld of its own commands that uid %u made (%ld calls in all): none was reached",
+		       t->path, known, (unsigned)getuid(), calls);
 	else {
-		rt_ok("%s survived %ld calls from %d threads, %ld of them past ENOTTY and EPERM (%d odd errors)",
-		      t->path, calls, threads, reached, errors);
+		rt_ok("%s survived %ld calls from %d threads: of %ld made with its own commands, %ld got past ENOTTY, EPERM and EACCES (%d odd errors)",
+		      t->path, calls, threads, known, reached, errors);
 		/* Fuzzed: its commands were reached. */
 		fuzzed_targets++;
 	}

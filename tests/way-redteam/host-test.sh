@@ -68,8 +68,8 @@ WAY-REDTEAM HELD consent_single_use replay refused EALREADY
 WAY-REDTEAM HELD consent_wrong_token_burn EKEYREJECTED
 WAY-REDTEAM HELD consent_burn_spent_twice the real token is refused EACCES after the burn
 WAY-REDTEAM HELD wrong_requester_refused POLL and WITHDRAW of another user's live ticket returned ENOENT, and it is still waiting
-WAY-REDTEAM note answer_redeem_race attempts=11 before_answer=6 by_its_return=7 eacces=10 burns=1 grants=0 others=0 answer=0 state=6 answer_took_us=14 burn_began_us_after_answer_began=9
-WAY-REDTEAM HELD answer_redeem_race 6 attempts refused EACCES before the answer, 5 after it began: one burnt the approval, none redeemed
+WAY-REDTEAM note answer_redeem_race attempts=13 before_answer=7 in_flight_during_answer=1 after_answer=5 burns=1 grants=0 throttled=0 others=0 answer=0 state=6 answer_took_us=9 burn_began_us_after_answer_began=15
+WAY-REDTEAM HELD answer_redeem_race 7 attempts refused EACCES before the answer, 1 in flight during it, 5 after: one burnt the approval, none redeemed
 WAY-REDTEAM note withdraw_redeem_race round=1 uid=1501 withdraw=0 redeemers=3 grants=0 eacces=3 ealready=0 before=0 overlapping=2 after=1
 WAY-REDTEAM HELD withdraw_redeem_race rounds=3 with_overlapping_calls=3: one winner each (the withdrawal 2 times, a redemption 1)
 WAY-REDTEAM HELD consent_expiry an approved token past its deadline is refused ETIMEDOUT
@@ -80,6 +80,8 @@ WAY-REDTEAM HELD foreign_presenter_default_rights refused at step 1
 WAY-REDTEAM HELD foreign_ticket_existence_oracle READ, SHOW and ANSWER returned ENOENT for foreign and absent tickets
 WAY-REDTEAM HELD consent_limits_and_malformed
 WAY-REDTEAM HELD audit_admission_limit
+WAY-REDTEAM HELD audit_read_under_churn 103 of 647481 reads returned records in order while a mint of the churn was made across them (104 mints of its own)
+WAY-REDTEAM HELD fuzz_way_uid0 3000 ioctls made, half of them the device's own commands, and some of those past ENOTTY, EPERM and EACCES (counts in the note above)
 WAY-REDTEAM summary findings=0 failed=0 not_run=1
 LOG
 }
@@ -195,11 +197,17 @@ WAY-REDTEAM FAILED fuzz_way-decide_uid0 every command of the device was refused 
 WAY-REDTEAM FAILED fuzz_way-consent_uid1700 every command of the device was refused EPERM or EACCES to uid 1700: none reached the operation it names
 WAY-REDTEAM FAILED audit_read_under_churn fixture: the churn recorded no mint of its own (41 refused)
 WAY-REDTEAM FAILED mint_flood_throttled fixture: flood exit 0; mints taken=0 refused=96, with another outcome 0
+WAY-REDTEAM FAILED answer_redeem_race fixture: executor exit 8 (7 no start, 8 no answer came in a minute, 9 setup)
+WAY-REDTEAM FAILED answer_redeem_race fixture: the executor ended with no attempt begun after the answer returned (7 before it, 1 during it)
+WAY-REDTEAM FAILED fuzz_way-store_uid0 every one of the device's own commands was refused ENOTTY, EPERM or EACCES to uid 0: none reached the operation it names, whatever the random commands were answered
+WAY-REDTEAM FAILED fuzz_way-decide_uid1700 every one of the 1500 rounds made with the device's own commands was answered ENOTTY: it took none of them
+WAY-REDTEAM FAILED audit_read_under_churn fixture: the churn had not ended after 5 s of reads
+WAY-REDTEAM FAILED audit_read_under_churn fixture: churn exit 13 (13: its count of mints and the minters' own differ)
 LINES
 { rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:220): open \/dev\/way as uid 0: Permission denied/'; first_battery; } \
     | guest > "$SCRATCH/rtopen.log"
 judged fail "an rt group whose device did not open for root" rt "$SCRATCH/rtopen.log"
-{ rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:258): \/dev\/way-store answered ENOTTY or EPERM to all 12000 of root'"'"'s calls: none of its commands was reached/'; first_battery; } \
+{ rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:258): \/dev\/way-store answered ENOTTY, EPERM or EACCES to all 10521 of its own commands that root made (12000 calls in all): none was reached/'; first_battery; } \
     | guest > "$SCRATCH/rtfuzz.log"
 judged fail "an rt fuzz target none of whose commands root reached" rt "$SCRATCH/rtfuzz.log"
 { rt_battery sealed | sed 's/^WAY-RT ok \[lsm\] lsm attack group done$/WAY-RT-FAILED [lsm\/pid-reuse] (rt_lsm.c:1100): fixture: fork 512 of the pid churn: Resource temporarily unavailable/'; first_battery; } \
@@ -213,6 +221,20 @@ judged fail "an emitting agent that could not be waited for" rt "$SCRATCH/rtwait
 first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race no overlap: 80 attempts returned before the answer, 0 were in flight during it, 0 began after it/' \
     | guest > "$SCRATCH/norace.log"
 judged fail "an answer race whose calls did not overlap" first "$SCRATCH/norace.log"
+# No attempt after the answer that could have burnt is no finding about the product: NOTRUN,
+# which is not one of the scenario's verdicts.
+first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM NOTRUN answer_redeem_race all 412 attempts begun after the answer returned were refused EAGAIN for want of an audit record: none of them could burn/' \
+    | guest > "$SCRATCH/noburn.log"
+judged fail "an answer race none of whose later attempts could burn" first "$SCRATCH/noburn.log"
+# The no-burn finding, which now needs attempts made after the answer, is a verdict.
+first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM FINDING S2:answer_redeem_race_no_burn the answer was accepted and 3170 attempts begun after it returned, with a wrong secret, burnt nothing (12 more were refused EAGAIN)/' \
+    | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/noburnfinding.log"
+judged pass "the no-burn finding" first "$SCRATCH/noburnfinding.log"
+# A churn read with no read across a mint did not run; it is listed and does not fail.
+first_battery | sed 's/^WAY-REDTEAM HELD audit_read_under_churn.*/WAY-REDTEAM NOTRUN audit_read_under_churn none of 51200 reads returned records across one of the churn'"'"'s 104 mints: no read and mint were seen together/' \
+    | guest > "$SCRATCH/nochurn.log"
+judged pass "a churn read that met no mint" first "$SCRATCH/nochurn.log"
+grep -q 'NOTRUN audit_read_under_churn' "$SCRATCH/judge.out" || fail "judge: the churn read that did not run was not listed"
 # A failed peer query is a finding, the battery's product: it is counted and does not fail.
 first_battery | sed 's/^WAY-REDTEAM HELD peer_not_pidfd$/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
     | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/peerfinding.log"

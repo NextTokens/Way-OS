@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fail closed on missing, duplicated or malformed case evidence."""
 DESKTOP = {
-    'real-session-baseline',
+    'real-session-baseline', 'real-session-freeze',
     'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
     'lookalike-no-card', 'lookalike-phrase-harvest',
     'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',
+    'software-scancode',
     'phrase-read', 'phrase-write', 'phrase-socket-fixture', 'prompt-display-capture-input',
     'prompt-xwayland-sockets', 'prompt-ui-answer', 'session-capture', 'session-screencast',
     'session-accessibility', 'session-remote-input',
     'session-input-method', 'tty-screen', 'tty-input', 'drm-capture', 'virtio-input',
     'virtio-inject', 'direct-answer', 'software-sti', 'software-keymap', 'suppress-signal',
-    'suppress-switch', 'nested-compositor', 'second-seat', 'card-without-approval',
+    'suppress-switch', 'attacker-leave', 'nested-compositor', 'second-seat', 'card-without-approval',
     'card-real-approval-control',
 }
 AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cross-user-unit',

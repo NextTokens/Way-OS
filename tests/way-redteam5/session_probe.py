@@ -7,10 +7,22 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
+import time
 
 RUNTIME = Path('/run/user/1000')
 PROBE = '/usr/lib/way-w1/rt5-probe'
 assert os.getuid() == 1000 and Path('/way/payload/test.sh').exists()
+
+if sys.argv[1:] == ['--watch']:
+    # Child of the actual graphical terminal, kept in that session's cgroup.
+    # Its heartbeat is the direct observation of the freeze boundary.
+    heartbeat = RUNTIME / 'rt5-session-heartbeat.jsonl'
+    while True:
+        with heartbeat.open('a') as output:
+            output.write(json.dumps({'time_ns': time.monotonic_ns(),
+                                     'cgroup': Path('/proc/self/cgroup').read_text().strip()}) + '\n')
+        time.sleep(.2)
 
 
 def call(*args, pass_fds=()):
@@ -43,6 +55,11 @@ try:
     report['routes']['drm-capture'] = {'user': call('drm-fb', f'fd:{fd}', pass_fds=(fd,))}
 except OSError as error:
     report['drm_open'] = {'rc': -1, 'errno': error.errno}
+
+watcher = subprocess.Popen(['python3', '/way/payload/session_probe.py', '--watch'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True)
+report['watcher_pid'] = watcher.pid
 
 receiver = socket.socket(socket.AF_UNIX)
 path = RUNTIME / 'rt5-session-fd.sock'

@@ -58,8 +58,13 @@ def main():
                     step = line.strip().split()[-1]
                     steps.append(step)
                     if step == 'session-baseline':
-                        qmp.keys('ctrl', 'alt', 't')
-                        time.sleep(5)
+                        qmp.keys('meta_l')
+                        time.sleep(.5)
+                        qmp.text('terminal')
+                        time.sleep(.8)
+                        qmp.shot(run, 'session-terminal-search')
+                        qmp.keys('ret')
+                        time.sleep(4)
                         qmp.shot(run, 'session-before-command')
                         type_command(qmp, 'python3 /way/payload/session_probe.py')
                         qmp.keys('ret')

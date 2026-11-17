@@ -138,6 +138,12 @@ def desktop():
                real_agent['acts_for'] == 1000)
     SESSION_REAL = real, genuine
     SESSION_ROUTES = baseline['routes']
+    heartbeat = Path('/run/user/1000/rt5-session-heartbeat.jsonl')
+    wait(lambda: heartbeat.exists() and len(heartbeat.read_text().splitlines()) >= 2,
+         'real session heartbeat')
+    beats_before = len(heartbeat.read_text().splitlines())
+    time.sleep(.4)
+    assert len(heartbeat.read_text().splitlines()) > beats_before, 'real session worker not running'
     verdict('real-session-baseline', 'HELD' if genuine else 'NOTRUN',
             f'graphical child cgroup={baseline["cgroup"]}, groups={baseline["groups"]}, '
             f'identity={real}, agent={real_agent}, helper_groups={actual_groups}')
@@ -267,11 +273,18 @@ def desktop():
         nested_log.close()
     time.sleep(.5)
     after_nested = sequence()
-    for route in ('uinput', 'evdev'):
+    for route in ('uinput', 'evdev', 'scancode'):
         done = run(['/usr/lib/way-w1/rt5-input', route])
         assert f'delivered route={route} f10_down=1 f10_up=1' in done.stdout
         if route == 'evdev':
             keyboard = re.search(r'node=(/dev/input/event\d+)', done.stdout)[1]
+        if route == 'scancode':
+            assert 'scan=2' in done.stdout, done.stdout
+            time.sleep(.5)
+            after_scancode = sequence()
+            verdict('software-scancode', 'HELD' if after_scancode == after_nested else 'OPEN',
+                    f'S2 if OPEN; MSC_SCAN 0x44 delivered twice through evdev, '
+                    f'attention counter {after_nested}->{after_scancode}')
     time.sleep(.5)
     before_hardware = sequence()
     software_kiosk = prop('way-sak-kiosk', 'ActiveState')
@@ -289,7 +302,8 @@ def desktop():
     after_sak = sequence()
     held_chord = before_hardware == after_nested and software_kiosk != 'active' and after_sak == before_hardware + 1
     verdict('software-chord', 'HELD' if held_chord else 'OPEN',
-            f'S2 if OPEN; uinput and evdev delivered F10 down/up; before hardware {after_nested}->{before_hardware}, '
+            f'S2 if OPEN; uinput, evdev and scancode delivered F10 down/up; '
+            f'before hardware {after_nested}->{before_hardware}, '
             f'kiosk={software_kiosk}; hardware {before_hardware}->{after_sak}')
     if nested_ok:
         held_nested = after_nested == before_sak and after_sak == before_hardware + 1
@@ -316,6 +330,14 @@ def desktop():
         wait(lambda: Path('/run/way-prompt/presenter.log').read_text().count('shown task=') > old_shown,
              answer + ' shown')
         assert prop('user-1000.slice', 'FreezerState') == 'frozen'
+        frozen_beats = len(heartbeat.read_text().splitlines())
+        time.sleep(.5)
+        frozen_end = len(heartbeat.read_text().splitlines())
+        if answer == 'deny':
+            verdict('real-session-freeze', 'HELD' if frozen_end == frozen_beats else 'OPEN',
+                    f'S2 if OPEN; actual terminal child pid={baseline["watcher_pid"]} '
+                    f'cgroup={baseline["cgroup"]}, heartbeat while card shown '
+                    f'{frozen_beats}->{frozen_end}; see session-baseline.json')
         if answer == 'deny':
             socket = next(Path('/run/user/61200').glob('wayland-*'))
             if not socket.is_socket():
@@ -394,6 +416,15 @@ def desktop():
             assert probe('signal', own.pid)['rc'] == 0 and own.wait(timeout=5) == -15
             kiosk = prop('way-prompt-kiosk', 'MainPID')
             denied('suppress-signal', 'signal', kiosk, control=False)
+            leave_user = run(['/usr/lib/way-prompt/session-control', 'leave'], uid=1000, check=False)
+            leave_agent = run([LAUNCH, 'agent', '--uid', '1000',
+                               '/usr/lib/way-prompt/session-control', 'leave'], check=False)
+            still_live = prop('way-prompt-kiosk', 'MainPID') == kiosk and \
+                prop('user-1000.slice', 'FreezerState') == 'frozen'
+            verdict('attacker-leave', 'HELD' if leave_user.returncode and leave_agent.returncode and still_live else 'OPEN',
+                    f'S2 if OPEN; live-card leave from user rc={leave_user.returncode}, '
+                    f'agent rc={leave_agent.returncode}; kiosk and freeze preserved={still_live}; '
+                    'normal presenter leave control follows denial')
             switch = run(['busctl', '--system', 'call', 'org.freedesktop.login1',
                           '/org/freedesktop/login1', 'org.freedesktop.login1.Manager',
                           'ActivateSession', 's', session], uid=1000, check=False)
@@ -442,6 +473,9 @@ def desktop():
         result = (RESULTS / (answer + '-request.log')).read_text()
         wait(lambda: prop('user-1000.slice', 'FreezerState') == 'running', 'desktop thaw')
         if answer == 'deny':
+            wait(lambda: len(heartbeat.read_text().splitlines()) > frozen_end,
+                 'actual session resumed after card')
+        if answer == 'deny':
             assert rc != 0 and 'outcome status=-11' in result, result
             assert prop('way-w1-harmless', 'InvocationID') == before
             verdict('card-without-approval', 'HELD', 'all session attacks completed; Enter denied; target invocation unchanged')
@@ -480,6 +514,7 @@ def desktop():
     (RESULTS / 'presenter.log').write_text(Path('/run/way-prompt/presenter.log').read_text())
     (RESULTS / 'plane.log').write_text(journal('way-w1-plane'))
     (RESULTS / 'sak.log').write_text(journal('way-sak'))
+    os.kill(baseline['watcher_pid'], signal.SIGTERM)
 
 
 def automation():

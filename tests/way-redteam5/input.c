@@ -17,11 +17,18 @@ static int emit(int fd, unsigned short code, int value)
     return write(fd, e, sizeof(e)) == sizeof(e) ? 0 : -1;
 }
 
+static int scan(int fd, unsigned int code)
+{
+    struct input_event e[2] = {{ .type = EV_MSC, .code = MSC_SCAN, .value = code },
+                               { .type = EV_SYN, .code = SYN_REPORT }};
+    return write(fd, e, sizeof(e)) == sizeof(e) ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || getuid() || access("/way/payload/test.sh", F_OK)) return 2;
-    int ui = !strcmp(argv[1], "uinput"), out, in = -1;
-    if (!ui && strcmp(argv[1], "evdev")) return 2;
+    int ui = !strcmp(argv[1], "uinput"), scancode = !strcmp(argv[1], "scancode"), out, in = -1;
+    if (!ui && !scancode && strcmp(argv[1], "evdev")) return 2;
     out = open(ui ? "/dev/uinput" : "/dev/input/event0", O_WRONLY | O_NONBLOCK);
     if (out < 0) { perror("stimulus open"); return 3; }
     const char *name = ui ? "rt5-virtio-imitation" : "Virtio Keyboard";
@@ -50,9 +57,12 @@ int main(int argc, char **argv)
     }
     if (in < 0) return 6;
     usleep(200000);
-    if (emit(out, KEY_LEFTCTRL, 1) || emit(out, KEY_LEFTALT, 1) || emit(out, KEY_F10, 1) ||
-        emit(out, KEY_F10, 0) || emit(out, KEY_LEFTALT, 0) || emit(out, KEY_LEFTCTRL, 0)) return 7;
-    int down = 0, up = 0;
+    if ((scancode && scan(out, 0x1d)) || emit(out, KEY_LEFTCTRL, 1) ||
+        (scancode && scan(out, 0x38)) || emit(out, KEY_LEFTALT, 1) ||
+        (scancode && scan(out, 0x44)) || emit(out, KEY_F10, 1) ||
+        (scancode && scan(out, 0x44)) || emit(out, KEY_F10, 0) ||
+        emit(out, KEY_LEFTALT, 0) || emit(out, KEY_LEFTCTRL, 0)) return 7;
+    int down = 0, up = 0, scans = 0;
     for (int n = 0; n < 100 && (!down || !up); ++n) {
         struct input_event events[32];
         ssize_t got = read(in, events, sizeof(events));
@@ -63,12 +73,15 @@ int main(int argc, char **argv)
                 if (events[i].type == EV_KEY && events[i].code == KEY_F10) {
                     down += events[i].value == 1; up += events[i].value == 0;
                 }
+                if (events[i].type == EV_MSC && events[i].code == MSC_SCAN &&
+                    events[i].value == 0x44) scans++;
             }
         }
         usleep(10000);
     }
     if (ui && ioctl(out, UI_DEV_DESTROY)) return 10;
     close(in); close(out);
-    printf("delivered route=%s f10_down=%d f10_up=%d node=%s\n", argv[1], down, up, path);
-    return down == 1 && up == 1 ? 0 : 11;
+    printf("delivered route=%s f10_down=%d f10_up=%d scan=%d node=%s\n",
+           argv[1], down, up, scans, path);
+    return down == 1 && up == 1 && (!scancode || scans == 2) ? 0 : 11;
 }

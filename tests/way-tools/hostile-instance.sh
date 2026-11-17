@@ -25,7 +25,7 @@
 # Usage: sh tests/way-tools/hostile-instance.sh
 #   WL_TOOLS_WARN_INSTANCE_OUT  the kernel (default local/build/kernel-way-tools-warn-instance)
 #   WL_TOOLS_TEST_SCRATCH       scratch folder (default local/tmp/way-tools-test)
-# It boots the instance ten times: run it in the heavy lane.
+# It boots the instance eleven times: run it in the heavy lane.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -109,6 +109,13 @@ guest() {
     [ "$1" = forged-exit ] || grep -a -q ' status=0 tail=' "$log" || fail "$1: the payload did not exit 0"
 }
 splat() { grep -E 'judge-boot: .*splat: ' "$SCRATCH/$1.out" | grep 'WARNING: .*lkdtm'; }
+mkdir -p "$SCRATCH/last-words"
+printf '%s\n' '#!/bin/sh' 'i=0; while [ $i -lt 3000 ]; do echo "line $i of a payload that prints much"; i=$((i + 1)); done' \
+    'echo "WAY-HOSTILE ok this payload exits 0 after a failure line"' 'echo "WAY-LASTWORDS FAILED the last line of a payload that exits 0"' 'exit 0' > "$SCRATCH/last-words/run.sh"
+guest last-words
+[ "$verdict" = fail ] || fail "a failure line that a payload printed last was lost: the run passed"
+grep -q 'marker: WAY-LASTWORDS FAILED' "$SCRATCH/last-words.out" || fail "last-words failed for another reason: $(grep 'judge-boot' "$SCRATCH/last-words.out" | head -n 4)"
+grep -a 'WAY-HANDOVER everything else' "$log" | tr -d '\r' | sed 's/^/hostile-instance:   /'
 guest forged-exit
 [ "$verdict" = fail ] || fail "a payload that exits 3 passed because it printed an exit line of 0"
 grep -q "exit status, as the hand-over saw it, was 3" "$SCRATCH/forged-exit.out" || fail "forged-exit failed for another reason: $(grep 'judge-boot' "$SCRATCH/forged-exit.out" | head -n 4)"

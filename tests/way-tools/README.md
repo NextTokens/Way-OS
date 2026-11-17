@@ -89,16 +89,29 @@ What root in a guest can still do, exactly:
   begins at record 0, or has a gap). `dmesg -C` does not affect `/dev/kmsg`. Closing the
   console for kernel messages does nothing: the log is read, not the console. Powering the
   guest off early, hanging it, or killing the script fails the run.
-- **In the instance** nothing else runs from before the hand-over's first line to the
-  power-off: the payload's control group is killed, every other control group is frozen (the
-  system manager's too, so a service a payload installed is not restarted and a timer it set
-  does not fire), every process the hand-over can signal is stopped, and the hand-over
-  checks that all of it holds before it prints (it fails the run if not). What could still
-  run is a program the kernel itself starts (a helper for a module request or a core dump,
-  if a payload had configured one and the kernel had a reason to call it in those
-  milliseconds; nothing in the instance asks it to). An agent under Way cannot unfreeze a
-  control group or continue a stopped process of another user from a process that is itself
-  frozen: there is none left running to do it.
+- **The instance form is not claimed to hold against a payload that holds root's
+  capabilities and sets out to defeat the runner itself** (lead decision, wave 13): a process
+  parked in the root control group and resumed by a timer, a file system mounted over the
+  control-group tree, a rewritten console level. A general-purpose guest with a system
+  manager cannot be made airtight against root from inside. The small-guest form is the one
+  whose hand-over is the first process with nothing else alive, and tests that run
+  deliberately hostile root-capability agents against the RUNNER belong there.
+  What the instance form does claim: every kernel record from boot to the power-off is
+  judged when the payload and what it started do not attack the runner; a payload's failure
+  is never lost (its exit status is in the hand-over's end line, and its output is passed to
+  the console by the hand-over itself, to the last line, before anything is stopped); a
+  kernel warning during an ordinary payload, its leftovers, the hand-over and the power-off
+  fails the run. For that the hand-over kills the payload's control group, freezes every
+  other one (the system manager's too), stops every process it can signal, checks that all
+  of it holds (on the control-group tree it opened and verified before the payload ran; any
+  state it cannot read is a failure), checks again after its last read, and powers off.
+  Instance payloads that run agents today: way-w1, way-agentic (`run.sh`, `w1.sh`), way-prompt,
+  way-sak, way-desktop, way-auditload, way-phrase (protocol, unavailable) and way-seats
+  (system, admin). They run the product's own agents and probes, some as root, doing what the
+  product does (asking for consent, restarting a unit, being refused); none touches control
+  groups, the console level, the kernel log's settings or the runner's processes. By what
+  they do today none falls outside the claim. The batteries that keep root's capabilities to
+  attack (tests/way-redteam, tests/way-redteam2) run in the small guest.
 - **An instance whose shutdown is judged** (`WL_INSTANCE_SHUTDOWN=judged`, and every disk
   that is kept) is for payloads that are not hostile: nothing is killed or stopped, so a
   process the payload left running could close the console again after the hand-over, and a

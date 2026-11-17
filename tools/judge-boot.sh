@@ -73,6 +73,11 @@
 #                     for every boot, a line of the EFI stub that says it
 #                     failed to measure fails the boot: the firmware stopped
 #                     measuring, and what a test pins from that boot is short.
+#                     Only where the stub can have written it: above the
+#                     kernel's first console line and the guest's first WAY-
+#                     line. (An installed image boots quietly, so its console
+#                     may have no such line to bound it: its walks rely on the
+#                     flag and the kernel's record.)
 #   --name <boot>     a word for the messages
 #
 # Exit status: 0 when the boot is clean, 1 when it is not (the reasons and the
@@ -278,8 +283,11 @@ else
     fi
 fi
 
-# The firmware's own word on measuring the boot.
-if grep -a 'EFI stub: WARNING: Failed to measure' "$work/console" > "$work/unmeasured"; then
+# The firmware's own word on measuring the boot: the EFI stub speaks before the kernel's
+# first line and before any program of the guest. The same words further down the console
+# are a program's, which may print what it likes.
+sed -e '/^\[ *[0-9]\{1,\}\.[0-9]\{6\}\] /q' -e '/^WAY-/q' "$work/console" > "$work/firmware"
+if grep -a 'EFI stub: WARNING: Failed to measure' "$work/firmware" > "$work/unmeasured"; then
     head -n 3 "$work/unmeasured" | while IFS= read -r line; do echo "judge-boot: $name:   $line" >&2; done
     fault "the firmware failed to measure this boot into the TPM (the EFI stub says so): its measurements are short"
 fi

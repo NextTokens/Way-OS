@@ -117,10 +117,11 @@ executable whatever `chmod` or `git update-index --chmod=+x` said.
   never taken for the kernel's word, and neither is what it writes into `/dev/kmsg`.
 - The judge runs `run.sh` through a `run.sh` of its own on the payload disk, the static
   program `tools/guest/handover.c`: the payload's is there as `.way-run.sh` (its `$0`),
-  started from the same directory, in a control group of its own. When it has returned, that
-  group is killed, every other process of the instance is stopped (frozen, the system
-  manager too), the payload's exit status and the kernel log are printed on the serial
-  console, from where the judge takes them, and the instance is powered off at once.
+  started from the same directory, in a control group of its own, its output read by that
+  program and passed to the serial console and to `results/output.log`. When it has
+  returned, that group is killed, every other process of the instance is stopped (frozen,
+  the system manager too), the payload's exit status and the kernel log are printed on the
+  serial console, from where the judge takes them, and the instance is powered off at once.
   `WAY-TEST exit=` and `WAY-DONE` come from that program, and the instance's own shutdown
   does not run: for the instance this end is a loss of power. A payload must not have a file
   named `.way-run.sh`.

@@ -106,7 +106,7 @@ def run():
         results['measurements'] = replay(text)
         # The guest's init hands its kernel log over at the end: whole, and no splat in it.
         subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', 'secureboot-probes',
-                        '--console', str(boot.log), '--printed'], check=True)
+                        '--console', str(boot.log), '--printed', '--measured'], check=True)
         results['probes'] = 'PASS'
         print('signed probe: module refusals, full store suite, TPM audit, PCR replay PASS', flush=True)
     finally:

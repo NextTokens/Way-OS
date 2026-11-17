@@ -34,13 +34,17 @@ run() {
         printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/$1.console"
     fi
 }
-# printed <name> <count>: the records on that console are 0 to count-1, each once, in order.
+# printed <name> <at least>: the records on that console are 0 to the one the end line names,
+# each once and in order, and at least that many. (Records that arrive after the end line are
+# not this program's to print: on a real console the kernel shows them itself.)
 printed() {
     sed -n 's/^[0-9]*,\([0-9]*\),[0-9]*,-;.*/\1/p' "$SCRATCH/$1.console" > "$SCRATCH/$1.seen"
-    seq 0 $(($2 - 1)) > "$SCRATCH/$1.want"
+    named=$(sed -n 's/^WAY-KMSG-END [0-9a-f]\{64\} last=\([0-9]*\) .*/\1/p' "$SCRATCH/$1.console")
+    [ -n "$named" ] || fail "$1: no end line that names a last record"
+    seq 0 "$named" > "$SCRATCH/$1.want"
     cmp -s "$SCRATCH/$1.seen" "$SCRATCH/$1.want" ||
-        fail "$1: the records printed are not 0 to $(($2 - 1)), each once and in order ($(wc -l < "$SCRATCH/$1.seen") lines)"
-    grep -q "^WAY-KMSG-END [0-9a-f]\{64\} last=$(($2 - 1)) " "$SCRATCH/$1.console" || fail "$1: the end line does not name record $(($2 - 1)) as the last"
+        fail "$1: the records printed are not 0 to $named, each once and in order ($(wc -l < "$SCRATCH/$1.seen") lines)"
+    [ "$named" -ge $(($2 - 1)) ] || fail "$1: only records up to $named were handed over, of at least $2 that the log held"
 }
 # judged <pass|fail> <name> <console|none>
 judged() {
@@ -56,7 +60,9 @@ judged pass plain console
 # microseconds while the log is printed, and three times over to meet different moments.
 for burst in 1 2 3; do
     run burst$burst 50 250 0 console
-    printed burst$burst 300
+    printed burst$burst 51
+    late=$(($(wc -l < "$SCRATCH/burst$burst.seen") - 50))
+    [ "$late" -gt 0 ] || fail "burst$burst: no late record met the hand-over"
     judged pass burst$burst console
 done
 run failed 20 5 5 console
@@ -81,4 +87,56 @@ cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -DWAY_HANDOVER_ROUNDS=40 -o
 grep -q '^WAY-INIT FAILED the kernel log never stopped growing' "$SCRATCH/endless.console" || fail "a log that never stopped growing was handed over without a word"
 printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/endless.console"
 judged fail endless console
-echo "handover-test: PASS ($checks hand-overs judged; bursts of 250 late records printed whole)"
+# The instance's wrapper passes the payload's output on itself: a failure line that a payload
+# prints last, just before it exits 0, is on the console when the wrapper goes on, whatever
+# else is slow. (A separate forwarder, frozen before it had drained its pipe, lost it.)
+"$SCRATCH/selftest" forward 'echo first; i=0; while [ $i -lt 2000 ]; do echo "line $i of a payload that prints much"; i=$((i + 1)); done; echo "WAY-PAYLOAD FAILED the last line of a payload that exits 0"; exit 0' > "$SCRATCH/forward.console"
+[ "$(tail -n 2 "$SCRATCH/forward.console" | head -n 1)" = "WAY-PAYLOAD FAILED the last line of a payload that exits 0" ] ||
+    fail "a payload's last line was not passed on before its exit status was reported"
+[ "$(grep -c '^line ' "$SCRATCH/forward.console")" = 2000 ] || fail "lines of the payload's output were lost"
+"$SCRATCH/selftest" forward '(sleep 0.3; echo "WAY-PAYLOAD FAILED said by what the payload left running") & echo "the payload ends"; exit 3' > "$SCRATCH/leftover.console"
+grep -q '^WAY-TEST exit=3$' "$SCRATCH/leftover.console" || fail "the payload's exit status was not reported"
+checks=$((checks + 2))
+# The check that everything else is stopped, on control group trees made of plain files
+# (no process is signalled here). Anything that cannot be read is a failure, never "empty".
+tree() {
+    rm -rf "$SCRATCH/tree"
+    mkdir -p "$SCRATCH/tree/mine" "$SCRATCH/tree/init.scope" "$SCRATCH/tree/system.slice"
+    : > "$SCRATCH/tree/cgroup.procs"
+    for group in init.scope system.slice; do
+        printf 'populated 1\nfrozen %s\n' "${1:-1}" > "$SCRATCH/tree/$group/cgroup.events"
+        : > "$SCRATCH/tree/$group/cgroup.freeze"
+    done
+}
+stopped() { "$SCRATCH/selftest" stopped "$SCRATCH/tree" "${1:-any}"; }
+tree
+[ "$(stopped)" = stopped ] || fail "a tree whose groups are all frozen is not taken for stopped"
+[ "$(stopped real)" = "not opened" ] || fail "a directory that is not the control group file system was taken for it"
+tree 0
+[ "$(stopped)" = "not stopped" ] || fail "a group that is not frozen was taken for stopped"
+tree
+rm "$SCRATCH/tree/system.slice/cgroup.events"
+[ "$(stopped)" = "not stopped" ] || fail "a group whose state cannot be read was taken for stopped"
+tree
+rm "$SCRATCH/tree/cgroup.procs"
+[ "$(stopped)" = "not stopped" ] || fail "a tree whose own process list cannot be read was taken for empty"
+tree
+sleep 30 &
+runner=$!
+echo "$runner" > "$SCRATCH/tree/cgroup.procs"
+[ "$(stopped)" = "not stopped" ] || { kill "$runner"; fail "a running process in the tree's root was taken for stopped"; }
+kill -STOP "$runner"
+sleep 0.2
+[ "$(stopped)" = stopped ] || { kill -KILL "$runner"; fail "a stopped process in the tree's root was not taken for stopped"; }
+kill -KILL "$runner"
+# The wait for the freeze takes as long as it takes, and says how long: here the groups say
+# "frozen" only after a second and a half (a busy guest), which a wait of a fixed five seconds
+# in fifty-millisecond steps would have met too, and a guest slower than that would not.
+tree 0
+rmdir "$SCRATCH/tree/mine"
+(sleep 1.5; for group in init.scope system.slice; do printf 'populated 1\nfrozen 1\n' > "$SCRATCH/tree/$group/cgroup.events"; done) &
+"$SCRATCH/selftest" stop "$SCRATCH/tree" > "$SCRATCH/stop.console" || fail "the wait gave up on groups that froze after a while: $(cat "$SCRATCH/stop.console")"
+grep -q '^WAY-HANDOVER everything else stopped after [0-9]* ms$' "$SCRATCH/stop.console" || fail "the time the stop took is not said"
+grep -q '^1$' "$SCRATCH/tree/init.scope/cgroup.freeze" || fail "the system manager's group was not asked to freeze"
+checks=$((checks + 8))
+echo "handover-test: PASS ($checks checks; late records that arrive while the log is printed are printed with it: $late of the last burst)"

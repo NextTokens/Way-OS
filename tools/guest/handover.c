@@ -60,6 +60,8 @@
  */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <poll.h>
+#include <sys/vfs.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -180,8 +182,22 @@ static void commit(const char *before)
 }
 
 #ifdef WAY_HANDOVER_SELFTEST
-/* On the host there is no console to drain or to open: a short wait stands in for the drain. */
-static void drain(void) { pause_ms(1); }
+/*
+ * On the host there is no console to drain or to open: a short wait stands in for the
+ * drain. For the test of a log that never stops growing, every drain adds a record to it.
+ */
+static int growing = -1, grown;
+static void drain(void)
+{
+	char record[96];
+
+	pause_ms(1);
+	if (growing >= 0) {
+		snprintf(record, sizeof(record), "6,%d,0,-;one more record\n", grown++);
+		if (write(growing, record, strlen(record)) < 0)
+			growing = -1;
+	}
+}
 static int open_console(void) { return 0; }
 #else
 static void drain(void) { tcdrain(console); }
@@ -244,7 +260,7 @@ static int print_records(void)
  * message is on the console as it is made; one may cut a line this process
  * prints then, and the judge puts the two apart again.
  */
-static void hand_over(const char *before, int status, const char *tail)
+static void hand_over(const char *before, int status, const char *tail, int (*still_alone)(void))
 {
 	char line[256];
 	int rounds, printed = 1;
@@ -262,6 +278,9 @@ static void hand_over(const char *before, int status, const char *tail)
 	if (open_console() < 0)
 		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
 	print_records();
+	/* What was stopped must still be stopped now that the last record is read. */
+	if (still_alone && still_alone() < 0)
+		say("\nWAY-INIT FAILED something else in the instance could run again before the end line\n");
 	snprintf(line, sizeof(line), "WAY-KMSG-END %s last=%lld status=%d tail=%s\n", secret, last, status, tail);
 	say(line);
 	drain();
@@ -354,17 +373,46 @@ static int first_process(void)
 		say("WAY-INIT FAILED processes outlived the test and the kill\n");
 
 	sync();
-	hand_over("\n", script < 0 ? 127 : exit_status(script_status), "console");
+	hand_over("\n", script < 0 ? 127 : exit_status(script_status), "console", NULL);
 	reboot(RB_POWER_OFF);
 	for (;;)
 		pause();
 }
 
-/* Write a short text to a file of the control group tree; 0 when it was taken. */
-static int put(const char *path, const char *text)
-{
-	int fd = open(path, O_WRONLY | O_CLOEXEC), ok;
+/*
+ * The control group tree, opened before the payload runs and held: every file of it is
+ * reached from this descriptor, not by a path a payload could have mounted over.
+ */
+static int groups = -1;
+static char mine[64];	/* this process's own group, at the top of the tree */
 
+/* Read a small file of the tree whole; -1 when it cannot be read (never taken for empty). */
+static ssize_t group_read(const char *group, const char *name, char *text, size_t size)
+{
+	char path[400];
+	ssize_t n, total = 0;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s%s%s", group, group[0] ? "/" : "", name);
+	fd = openat(groups, path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	while ((n = read(fd, text + total, size - 1 - total)) > 0)
+		total += n;
+	close(fd);
+	if (n < 0 || (size_t)total >= size - 1)
+		return -1;
+	text[total] = 0;
+	return total;
+}
+
+static int group_write(const char *group, const char *name, const char *text)
+{
+	char path[400];
+	int fd, ok;
+
+	snprintf(path, sizeof(path), "%s%s%s", group, group[0] ? "/" : "", name);
+	fd = openat(groups, path, O_WRONLY | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
 	ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
@@ -373,104 +421,228 @@ static int put(const char *path, const char *text)
 }
 
 /*
- * The instance: nothing else may run or print from here on. This process
- * moves into a control group of its own at the top of the tree and freezes
- * every other group there, the system manager's among them (a frozen manager
- * starts nothing and restarts nothing); it stops every process it can signal,
- * for those that sit in no group that can be frozen; and it waits until the
- * kernel says each group is frozen and /proc shows no other process running.
- * 0 when all of that holds. What is left running then is the kernel, and a
- * program the kernel itself would start (it starts none on its own account
- * here); see tests/way-tools/README.md.
+ * Open the tree: it must be the control group file system (version 2), and the one the
+ * system manager lives in (its own group there names it). 0 when it is.
  */
-static int stop_everything_else(void)
+static int groups_open(const char *root, int real)
 {
-	static const char root[] = "/sys/fs/cgroup";
-	char path[512], line[256], mine[64];
+	static char text[4096];
+	struct statfs fs;
+	char line[300] = "";
+	FILE *file;
+
+	groups = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (groups < 0)
+		return -1;
+	if (!real)
+		return 0;
+	if (fstatfs(groups, &fs) < 0 || fs.f_type != 0x63677270)	/* CGROUP2_SUPER_MAGIC */
+		return -1;
+	file = fopen("/proc/1/cgroup", "r");
+	while (file && fgets(line, sizeof(line), file))
+		if (!strncmp(line, "0::/", 4))
+			break;
+	if (file)
+		fclose(file);
+	line[strcspn(line, "\n")] = 0;
+	if (strncmp(line, "0::/", 4) || group_read(line + 4, "cgroup.procs", text, sizeof(text)) < 0)
+		return -1;
+	return !strncmp(text, "1\n", 2) || strstr(text, "\n1\n") ? 0 : -1;
+}
+
+/*
+ * Is everything else stopped, now? Every group at the top of the tree but this process's
+ * own must say that it is frozen; every process that sits in the tree's root, which cannot
+ * be frozen, must be stopped by the signal, unless it is a kernel thread. 0 when all of it
+ * holds; -1 when it does not, or when any of it could not be read.
+ */
+static int everything_else_stopped(void)
+{
+	static char text[65536];
 	struct dirent *entry;
 	DIR *dir;
-	FILE *file;
-	int held = 0;
+	int fd = openat(groups, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC), held = 0;
+	char *line, *next;
 
-	snprintf(mine, sizeof(mine), "way-handover-%d", getpid());
-	snprintf(path, sizeof(path), "%s/%s", root, mine);
-	if (mkdir(path, 0755) < 0 && errno != EEXIST)
-		return -1;
-	snprintf(path, sizeof(path), "%s/%s/cgroup.procs", root, mine);
-	snprintf(line, sizeof(line), "%d\n", getpid());
-	if (put(path, line) < 0)
-		return -1;
-	dir = opendir(root);
+	dir = fd < 0 ? NULL : fdopendir(fd);
 	if (!dir)
 		return -1;
+	errno = 0;
 	while ((entry = readdir(dir))) {
 		if (entry->d_type != DT_DIR || entry->d_name[0] == '.' || !strcmp(entry->d_name, mine))
 			continue;
-		snprintf(path, sizeof(path), "%s/%s/cgroup.freeze", root, entry->d_name);
-		if (put(path, "1\n") < 0) {
-			closedir(dir);
-			return -1;
-		}
+		if (group_read(entry->d_name, "cgroup.events", text, sizeof(text)) < 0 ||
+		    (strncmp(text, "frozen 1\n", 9) && !strstr(text, "\nfrozen 1\n")))
+			goto out;
 	}
-	kill(-1, SIGSTOP);
-	for (int tries = 0; tries < 100 && !held; tries++) {
-		held = 1;
-		rewinddir(dir);
-		while ((entry = readdir(dir))) {
-			int frozen = 0;
+	if (errno || group_read("", "cgroup.procs", text, sizeof(text)) < 0)
+		goto out;
+	for (line = text; *line; line = next) {
+		char path[64], stat[400], target[8], *state;
+		long pid = strtol(line, &next, 10);
+		FILE *task;
 
-			if (entry->d_type != DT_DIR || entry->d_name[0] == '.' || !strcmp(entry->d_name, mine))
+		if (*next == '\n')
+			next++;
+		if (pid <= 0)
+			goto out;
+		if (pid == getpid())
+			continue;
+		snprintf(path, sizeof(path), "/proc/%ld/exe", pid);
+		if (readlink(path, target, sizeof(target)) < 0) {
+			if (errno == ENOENT || errno == ESRCH)	/* a kernel thread, or gone */
 				continue;
-			snprintf(path, sizeof(path), "%s/%s/cgroup.events", root, entry->d_name);
-			file = fopen(path, "r");
-			while (file && fgets(line, sizeof(line), file))
-				if (!strcmp(line, "frozen 1\n"))
-					frozen = 1;
-			if (file)
-				fclose(file);
-			if (!frozen)
-				held = 0;
+			goto out;
 		}
-		/* Processes in no group that can be frozen: each must be stopped by the signal. */
-		snprintf(path, sizeof(path), "%s/cgroup.procs", root);
-		file = fopen(path, "r");
-		while (file && fgets(line, sizeof(line), file)) {
-			char stat[300], state = 0;
-			FILE *task;
-
-			snprintf(stat, sizeof(stat), "/proc/%ld/exe", strtol(line, NULL, 10));
-			if (readlink(stat, path, 8) < 0)	/* a kernel thread, or gone */
-				continue;
-			snprintf(stat, sizeof(stat), "/proc/%ld/stat", strtol(line, NULL, 10));
-			task = fopen(stat, "r");
-			if (task && fgets(stat, sizeof(stat), task) && strrchr(stat, ')'))
-				state = strrchr(stat, ')')[2];
+		snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+		task = fopen(path, "r");
+		if (!task || !fgets(stat, sizeof(stat), task)) {
 			if (task)
 				fclose(task);
-			if (state != 'T' && state != 'Z' && state != 'X')
-				held = 0;
+			goto out;
 		}
-		if (file)
-			fclose(file);
-		if (!held) {
-			kill(-1, SIGSTOP);
-			pause_ms(50);
-		}
+		fclose(task);
+		state = strrchr(stat, ')');
+		if (!state || (state[2] != 'T' && state[2] != 'Z' && state[2] != 'X'))
+			goto out;
 	}
+	held = 1;
+out:
 	closedir(dir);
 	return held ? 0 : -1;
 }
 
+/*
+ * The instance: nothing else may run or print from here on. This process moves into a
+ * control group of its own at the top of the tree and freezes every other group there, the
+ * system manager's among them (a frozen manager starts nothing and restarts nothing); it
+ * stops every process it can signal, for those that sit in no group that can be frozen; and
+ * it waits, as long as a busy guest needs, until all of it holds. 0 when it does; the time
+ * it took is said on the console. The hand-over asks again before its end line.
+ */
+static int stop_everything_else(int real)
+{
+	char line[128];
+	struct dirent *entry;
+	struct timespec begun, now;
+	DIR *dir;
+	int fd, held = -1;
+	long ms = 0;
+
+	snprintf(mine, sizeof(mine), "way-handover-%d", getpid());
+	if (mkdirat(groups, mine, 0755) < 0 && errno != EEXIST)
+		return -1;
+	snprintf(line, sizeof(line), "%d\n", getpid());
+	if (real && group_write(mine, "cgroup.procs", line) < 0)
+		return -1;
+	fd = openat(groups, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	dir = fd < 0 ? NULL : fdopendir(fd);
+	if (!dir)
+		return -1;
+	errno = 0;
+	while ((entry = readdir(dir))) {
+		if (entry->d_type != DT_DIR || entry->d_name[0] == '.' || !strcmp(entry->d_name, mine))
+			continue;
+		if (group_write(entry->d_name, "cgroup.freeze", "1\n") < 0) {
+			closedir(dir);
+			return -1;
+		}
+	}
+	closedir(dir);
+	if (errno)
+		return -1;
+	clock_gettime(CLOCK_MONOTONIC, &begun);
+	while (ms < 60000) {
+		if (real)
+			kill(-1, SIGSTOP);
+		held = everything_else_stopped();
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		ms = (now.tv_sec - begun.tv_sec) * 1000 + (now.tv_nsec - begun.tv_nsec) / 1000000;
+		if (held == 0)
+			break;
+		pause_ms(20);
+	}
+	snprintf(line, sizeof(line), "\nWAY-HANDOVER everything else %s after %ld ms\n", held == 0 ? "stopped" : "NOT stopped", ms);
+	say(line);
+	return held;
+}
+
+/*
+ * The payload's output is this process's to pass on: it reads the payload's pipe and
+ * writes to the console (and to the results' output.log) itself, so that a line the
+ * payload printed last is on the console before anything is stopped, whatever else is
+ * slow. It returns when the payload has ended and the pipe holds nothing more: at its end
+ * of file, or, should a process that outlived the payload keep it open, when it is empty.
+ */
+static void forward(int from, int copy, pid_t payload, int *status, void (*ended)(void))
+{
+	static char text[65536];
+	int gone = 0, quiet = 0;
+
+	fcntl(from, F_SETFL, O_NONBLOCK);
+	while (quiet < 3) {
+		struct pollfd wait = { .fd = from, .events = POLLIN };
+		ssize_t n;
+
+		poll(&wait, 1, gone ? 100 : 50);
+		n = read(from, text, sizeof(text) - 1);
+		if (n > 0) {
+			text[n] = 0;
+			say(text);
+			if (copy >= 0 && write(copy, text, n) < 0)
+				copy = -1;
+			quiet = 0;
+		} else if (n == 0) {
+			break;	/* end of file: nothing holds the pipe any more */
+		} else if (gone) {
+			quiet++;	/* empty, and the payload has ended */
+		}
+		if (!gone && waitpid(payload, status, WNOHANG) == payload) {
+			gone = 1;
+			if (ended)
+				ended();
+		}
+	}
+	while (!gone && waitpid(payload, status, 0) < 0 && errno == EINTR)
+		;
+	drain();
+}
+
+static char payload_group[128];
+
+/* Whatever the payload left running in its group is killed; the group must be empty. */
+static void kill_payload_group(void)
+{
+	static char text[4096];
+	ssize_t left = 1;
+
+	if (!payload_group[0])
+		return;
+	group_write(payload_group, "cgroup.kill", "1\n");
+	for (int tries = 0; tries < 200 && left; tries++) {
+		left = group_read(payload_group, "cgroup.procs", text, sizeof(text));
+		if (left)
+			pause_ms(25);
+	}
+	if (left)
+		say("\nWAY-INIT FAILED processes of the payload outlived the kill of its control group\n");
+	unlinkat(groups, payload_group, AT_REMOVEDIR);
+}
+
+static int still_alone(void) { return everything_else_stopped(); }
+
 /* The instance: this is the payload disk's run.sh; the payload's own is beside it. */
 static int payload_wrapper(void)
 {
-	char group[1024] = "", path[1100], line[512];
+	static char text[4096];
+	char line[512];
 	FILE *file;
 	pid_t payload;
-	int status = 255 << 8, grouped = 0, judged_shutdown = 0;
+	int status = 255 << 8, judged_shutdown = 0, output[2] = { -1, -1 }, copy = -1;
+	const char *results = getenv("WAY_RESULTS");
 
 	console = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
-	kmsg = open("/dev/kmsg", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	kmsg = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (console < 0)
 		console = fcntl(1, F_DUPFD_CLOEXEC, 100);
 	commit("\n");
@@ -483,76 +655,95 @@ static int payload_wrapper(void)
 	if (file)
 		fclose(file);
 
-	/*
-	 * A control group for the payload and all it starts, under this process's
-	 * own, to be killed when the payload has returned. Not when the normal
-	 * shutdown is to follow: then what the payload leaves running is stopped by
-	 * that shutdown, in the normal way, as it always was (a suite may leave an
-	 * emulated device running on purpose, to see it stopped properly and not
-	 * killed).
-	 */
-	file = judged_shutdown ? NULL : fopen("/proc/self/cgroup", "r");
-	while (file && fgets(line, sizeof(line), file))
-		if (!strncmp(line, "0::", 3)) {
-			line[strcspn(line, "\n")] = 0;
-			snprintf(group, sizeof(group), "/sys/fs/cgroup%s/way-payload-run", line + 3);
+	if (judged_shutdown) {
+		/*
+		 * The normal shutdown follows: the payload runs as it always did, its output goes
+		 * where the service sends it, and what it leaves running is stopped by that
+		 * shutdown, in the normal way (a suite may leave an emulated device running on
+		 * purpose, to see it stopped properly and not killed).
+		 */
+		payload = fork();
+		if (payload == 0) {
+			execl("./.way-run.sh", "./.way-run.sh", (char *)NULL);
+			_exit(127);
 		}
-	if (file)
-		fclose(file);
-	if (group[0] && (mkdir(group, 0755) == 0 || errno == EEXIST))
-		grouped = 1;
-	else if (!judged_shutdown)
+		while (waitpid(payload, &status, 0) < 0 && errno == EINTR)
+			;
+		snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
+		say(line);
+		sync();
+		hand_over("\n", exit_status(status), "shutdown", NULL);
+		return exit_status(status);
+	}
+
+	/*
+	 * The payload and all it starts get a control group of their own, under this
+	 * process's, to be killed when the payload has returned; and a pipe of this
+	 * process's for what they print.
+	 */
+	if (groups_open("/sys/fs/cgroup", 1) < 0)
+		say("\nWAY-INIT FAILED the control group tree of the instance could not be opened and verified\n");
+	if (groups >= 0 && group_read("", "cgroup.procs", text, sizeof(text)) >= 0) {
+		file = fopen("/proc/self/cgroup", "r");
+		while (file && fgets(line, sizeof(line), file))
+			if (!strncmp(line, "0::/", 4)) {
+				line[strcspn(line, "\n")] = 0;
+				snprintf(payload_group, sizeof(payload_group), "%.100s/way-payload-run", line + 4);
+			}
+		if (file)
+			fclose(file);
+	}
+	if (!payload_group[0] || (mkdirat(groups, payload_group, 0755) < 0 && errno != EEXIST)) {
+		payload_group[0] = 0;
 		say("\nWAY-INIT FAILED no control group for the payload\n");
+	}
+	if (results) {
+		snprintf(line, sizeof(line), "%s/output.log", results);
+		copy = open(line, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	}
+	if (pipe2(output, O_CLOEXEC) < 0)
+		say("\nWAY-INIT FAILED no pipe for the payload's output\n");
 
 	payload = fork();
 	if (payload == 0) {
-		if (grouped) {
-			snprintf(path, sizeof(path), "%s/cgroup.procs", group);
-			file = fopen(path, "w");
-			if (!file || fprintf(file, "%d\n", getpid()) < 0 || fclose(file) != 0)
+		if (payload_group[0]) {
+			snprintf(line, sizeof(line), "%d\n", getpid());
+			if (group_write(payload_group, "cgroup.procs", line) < 0)
 				_exit(126);
+		}
+		if (output[1] >= 0) {
+			dup2(output[1], 1);
+			dup2(output[1], 2);
 		}
 		execl("./.way-run.sh", "./.way-run.sh", (char *)NULL);
 		_exit(127);
 	}
-	while (waitpid(payload, &status, 0) < 0 && errno == EINTR)
-		;
-
-	/* Whatever the payload left running in its group is killed; the group must be empty. */
-	if (grouped) {
-		int left = 1;
-
-		snprintf(path, sizeof(path), "%s/cgroup.kill", group);
-		file = fopen(path, "w");
-		if (file) {
-			fputs("1\n", file);
-			fclose(file);
-		}
-		snprintf(path, sizeof(path), "%s/cgroup.procs", group);
-		for (int tries = 0; tries < 100 && left; tries++) {
-			file = fopen(path, "r");
-			left = file && fgets(line, sizeof(line), file) != NULL;
-			if (file)
-				fclose(file);
-			if (left)
-				pause_ms(50);
-		}
-		if (left)
-			say("\nWAY-INIT FAILED processes of the payload outlived the kill of its control group\n");
-		rmdir(group);
+	close(output[1]);
+	if (output[0] >= 0)
+		forward(output[0], copy, payload, &status, kill_payload_group);
+	else {
+		while (waitpid(payload, &status, 0) < 0 && errno == EINTR)
+			;
+		kill_payload_group();
 	}
-
 	snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
 	say(line);
+	if (copy >= 0)
+		fsync(copy);
 	sync();
-	if (judged_shutdown) {
-		hand_over("\n", exit_status(status), "shutdown");
-		return exit_status(status);
-	}
 	/* Nothing else runs from here to the power-off, which follows the end line at once. */
-	if (stop_everything_else() < 0)
+	if (groups < 0 || stop_everything_else(1) < 0)
 		say("\nWAY-INIT FAILED the other processes of the instance could not all be stopped\n");
-	hand_over("\n", exit_status(status), "console");
+	/* What a process that outlived the payload still had in the pipe: it writes no more now. */
+	if (output[0] >= 0) {
+		ssize_t n;
+
+		while ((n = read(output[0], text, sizeof(text) - 1)) > 0) {
+			text[n] = 0;
+			say(text);
+		}
+	}
+	hand_over("\n", exit_status(status), "console", still_alone);
 	reboot(RB_POWER_OFF);
 	say("\nWAY-INIT FAILED the machine could not be powered off\n");
 	return 125;
@@ -576,12 +767,46 @@ int main(int argc, char **argv)
 	(void)first_process;
 	(void)payload_wrapper;
 	signal(SIGPIPE, SIG_IGN);
+	console = 1;
+	/* forward <command>: pass a payload's output on, as the instance's wrapper does. */
+	if (argc == 3 && !strcmp(argv[1], "forward")) {
+		int output[2], status = 0;
+		pid_t payload;
+
+		if (pipe2(output, O_CLOEXEC) < 0)
+			return 2;
+		payload = fork();
+		if (payload == 0) {
+			dup2(output[1], 1);
+			execl("/bin/sh", "sh", "-c", argv[2], (char *)NULL);
+			_exit(127);
+		}
+		close(output[1]);
+		forward(output[0], -1, payload, &status, NULL);
+		printf("WAY-TEST exit=%d\n", exit_status(status));
+		return 0;
+	}
+	/* stopped <tree> <real|any>: is everything in that control group tree stopped? */
+	if (argc == 4 && !strcmp(argv[1], "stopped")) {
+		if (groups_open(argv[2], !strcmp(argv[3], "real")) < 0) {
+			printf("not opened\n");
+			return 0;
+		}
+		snprintf(mine, sizeof(mine), "mine");
+		printf("%s\n", everything_else_stopped() == 0 ? "stopped" : "not stopped");
+		return 0;
+	}
+	/* stop <tree>: freeze the groups of that tree (no process is signalled here) and wait. */
+	if (argc == 3 && !strcmp(argv[1], "stop")) {
+		if (groups_open(argv[2], 0) < 0)
+			return 2;
+		return stop_everything_else(0) == 0 ? 0 : 1;
+	}
 	if (argc != 5 || pipe2(pipes, O_DIRECT | O_NONBLOCK) < 0)
 		return 2;
 	fcntl(pipes[1], F_SETPIPE_SZ, 1 << 20);
 	records = atoi(argv[1]);
 	late = atoi(argv[2]);
-	console = 1;
 	kmsg = pipes[0];
 	commit("");
 	for (int i = 0; i < records; i++) {
@@ -593,9 +818,13 @@ int main(int argc, char **argv)
 		if (write(pipes[1], record, strlen(record)) < 0)
 			return 2;
 	}
+	if (late < 0) {	/* without end: see drain() */
+		growing = pipes[1];
+		grown = records;
+	}
 	writer = fork();
 	if (writer == 0) {
-		for (int i = records; late < 0 || i < records + late; i++) {	/* late < 0: without end */
+		for (int i = records; i < records + late; i++) {
 			usleep(200);
 			snprintf(record, sizeof(record), "6,%d,%d,-;clocksource: Watchdog remote CPU 1 read timed out\n", i, i * 1000);
 			if (write(pipes[1], record, strlen(record)) < 0)
@@ -603,9 +832,8 @@ int main(int argc, char **argv)
 		}
 		_exit(0);
 	}
-	hand_over("\n", atoi(argv[3]), argv[4]);
-	if (late < 0)
-		kill(writer, SIGKILL);
+	hand_over("\n", atoi(argv[3]), argv[4], NULL);
+	(void)writer;
 	wait(NULL);
 	return 0;
 }

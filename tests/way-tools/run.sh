@@ -495,6 +495,10 @@ vm_serial "$SCRATCH/none" "$SCRATCH/none"
 { printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; cat "$SCRATCH/case/serial"; } > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 vm fail "a boot whose firmware failed to measure it (the EFI stub's warning)"
+# The same words printed by a test are the test's: only the stub's own place on the console counts.
+printf '%s\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/lines" "$SCRATCH/none"
+vm pass "a test that prints the EFI stub's warning as its own text"
 # Whole: from the boot's first record to the one the end line names, without a gap.
 vm_serial "$SCRATCH/none" "$SCRATCH/warned" 5000
 vm fail "a kernel log that begins after the boot's first record (the ring wrapped)"
@@ -824,6 +828,8 @@ journal "$SCRATCH/none" "$DISK_END"
 { printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 0: 0x8000000000000007" "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; cat "$B/console"; } > "$B/console-unmeasured"
 boot fail "a walk's boot whose firmware failed to measure it" --console "$B/console-unmeasured" --journal "$B/journal" --powered-off
 grep -q "failed to measure this boot" "$SCRATCH/judge.out" || expect named "not named" "judge-boot says that the boot was not measured"
+{ cat "$B/console"; printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; } > "$B/console-words"
+boot pass "the stub's words further down a console, where a program printed them" --console "$B/console-words" --journal "$B/journal" --powered-off
 printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 journal "$SCRATCH/lines" "$DISK_END"
 boot fail "a measured boot whose kernel names no TPM event log" --console "$B/console" --journal "$B/journal" --powered-off --measured

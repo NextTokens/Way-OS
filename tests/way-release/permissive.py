@@ -156,7 +156,7 @@ def main():
                         raise RuntimeError(mode + ' verdict failed: ' + str(serial))
                     # The guest's init hands its kernel log over at the end: whole, and no splat in it.
                     command('sh', ROOT / 'tools/judge-boot.sh', '--name', 'release-permissive-' + mode,
-                            '--console', serial, '--printed')
+                            '--console', serial, '--printed', '--measured')
                     print('way-release permissive', mode, 'PASS', serial, flush=True)
                 finally:
                     if boot is not None and boot.poll() is None:

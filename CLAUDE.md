@@ -47,6 +47,16 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
     running can act or print; the console is judged to the power-off. With
     `WL_INSTANCE_SHUTDOWN=judged` (payloads that are not hostile; always for a kept disk)
     nothing is killed, the instance shuts down as usual and that shutdown is judged too.
+    The instance form is NOT claimed to hold against a payload that holds root's
+    capabilities and sets out to defeat the runner itself (a process parked in the root
+    control group and resumed by a timer, a file system mounted over the control-group
+    tree, a rewritten console level): a general-purpose guest with a system manager cannot
+    be made airtight against root from inside. Tests that run deliberately hostile
+    root-capability agents against the RUNNER belong in the small guest, whose hand-over is
+    the first process with nothing else alive. What the instance form claims: every kernel
+    record from boot to the power-off is judged when the payload and what it started do not
+    attack the runner; a payload's failure is never lost; a kernel warning during an
+    ordinary payload, its leftovers, the hand-over and the power-off fails the run.
     Judged since `589ed1e` (the kernel logs the instance had always saved for its 1,021
     archived passing runs were judged clean after the fact).
   - walks of installed images (image, Secure Boot, agentic, release): the journal of the

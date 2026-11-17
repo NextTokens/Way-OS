@@ -703,6 +703,12 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 	pid_t pid;
 
 	watched_file();
+	group = make_group(&made[0]);
+	if (group < 0) {
+		not_built("fanotify");
+		return;
+	}
+	close(group);
 	fd = open(SECRET, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
 	EXPECT(fd >= 0);
 	if (fd >= 0)
@@ -729,7 +735,7 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 	close(rd.sock[1]);
 	report_close(&rd.r);
 	if (group < 0) {
-		not_built("fanotify or io_uring");
+		not_built("io_uring");
 		return;
 	}
 	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_READ, 1);

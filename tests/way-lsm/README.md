@@ -37,7 +37,7 @@ WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh off
 
 A fourth mode runs the route tests of `guest/t_routes.c` and `guest/t_handed.c` alone on the red-team kernel (the
 `redteam` variant), which builds `kexec_file_load` and fanotify; the normal image has neither, so
-there those two tests only say that they were not judged. In this mode a route that is missing
+there the kexec and fanotify tests only say that they were not judged. In this mode a route that is missing
 fails the run:
 
 ```sh

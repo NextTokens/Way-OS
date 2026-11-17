@@ -206,8 +206,15 @@ def image(name, planted):
         partitions.append('other')
     files = {'esp': fixtures.fat_image(work / f'{name}.esp', esp)}
     for kind, content, size in (('boot', boot, 32), ('root', root, 48)):
-        files[kind] = fixtures.ext4_image(work / f'{name}.{kind}', fixtures.tree(folder / kind, content, EPOCH),
-                                          size * fixtures.MIB, EPOCH)
+        source = fixtures.tree(folder / kind, content, EPOCH)
+        if planted and kind == 'root':
+            # One unsigned module under two names: in the release kernel's tree and elsewhere
+            # (one of the other names lies where the walk meets it before the tree's).
+            for index, (tree_name, other) in enumerate((('u.ko', 'usr/alias-u'), ('w.ko', 'opt/alias-w'))):
+                (source / other).parent.mkdir(parents=True, exist_ok=True)
+                (source / other).write_bytes(fixtures.module(b'linked%d' % index))
+                os.link(source / other, source / f'usr/lib/modules/{RELEASE}/kernel/{tree_name}')
+        files[kind] = fixtures.ext4_image(work / f'{name}.{kind}', source, size * fixtures.MIB, EPOCH)
     for kind in ('bios', 'other'):
         files[kind] = work / f'{name}.{kind}'
         files[kind].write_bytes(os.urandom(fixtures.MIB))
@@ -292,6 +299,7 @@ def planted():
         '/srv/tools/tool.efi': 'kernel signature was not made by the manifest gate',
         '/srv/unknown.efi': 'signature by an unknown signer',
         '/opt/hidden/staged.efi': 'staging signature ships',
+        f'/{tree}u.ko': 'unsigned module', f'/{tree}w.ko': 'unsigned module',
         f'/initrd.img-{RELEASE} : usr/lib/modules/other-1.0/x.ko': 'unsigned module',
         f'/initrd.img-{RELEASE} : {tree}h.ko (data under usr/share/notes.txt)': 'staging signature ships',
         f'/initrd.img-{RELEASE} : usr/bin/helper': 'unsigned module',

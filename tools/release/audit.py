@@ -411,34 +411,40 @@ def ext4_files(check, partition, budget, prefix, found):
         # A root filesystem keeps its kernels in /boot; a boot partition is all /boot.
         root = {'etc', 'usr'} <= top
         count = 0
-        for inode, names in system.files():
+        for inode, first in system.files():
             count += 1
-            label = prefix + '/' + '/'.join(names)
-            boot = not root or names[0] == 'boot'
-            tree = root and (names[:3] == ('usr', 'lib', 'modules') or names[:2] == ('lib', 'modules'))
-            head = system.read(inode, 4096)
-            if boot and (names[-1] == 'vmlinuz' or names[-1].startswith('vmlinuz-')):
-                kind = 'kernel'
-            elif boot and names[-1].startswith('initrd.img-'):
-                kind = 'initrd'
-            elif tree and MODULE_NAME.search(names[-1]):
-                kind = 'module'
-            elif head[:2] == b'MZ':
-                kind = 'elsewhere-pe'
-            elif signatures.relocatable(signatures.opening(
-                    system.read(inode, 65536) if signatures.packed(head) else head)):
-                kind = 'elsewhere-module'
-            else:
-                continue
+            # A file is judged under every name it has: a second name elsewhere must not
+            # make a kernel or a module of a tree into a file of nobody's.
+            named = []
+            for names in system.names_of[inode.number]:
+                boot = not root or names[0] == 'boot'
+                tree = root and (names[:3] == ('usr', 'lib', 'modules') or names[:2] == ('lib', 'modules'))
+                if boot and (names[-1] == 'vmlinuz' or names[-1].startswith('vmlinuz-')):
+                    named.append(('kernel', names))
+                elif boot and names[-1].startswith('initrd.img-'):
+                    named.append(('initrd', names))
+                elif tree and MODULE_NAME.search(names[-1]):
+                    named.append(('module', names))
+            if not named:
+                head = system.read(inode, 4096)
+                if head[:2] == b'MZ':
+                    named.append(('elsewhere-pe', first))
+                elif signatures.relocatable(signatures.opening(
+                        system.read(inode, 65536) if signatures.packed(head) else head)):
+                    named.append(('elsewhere-module', first))
+                else:
+                    continue
             if inode.size > check.MAX_ARTIFACT_FILE:
                 # Nothing the audit judges is this large; it does not pass unjudged.
-                raise RuntimeError(f'{label} exceeds the size the audit reads')
+                raise RuntimeError(f"{prefix}/{'/'.join(first)} exceeds the size the audit reads")
             data = system.read(inode)
-            if kind == 'kernel':
-                found[kind].append((label, data, inode_facts(check, facts_reader, inode.number)))
-            elif (kind != 'elsewhere-pe' or signatures.pe_image(data)) and \
-                    (kind != 'elsewhere-module' or module_content(data)):
-                found[kind].append((label, data))
+            for kind, names in named:
+                label = prefix + '/' + '/'.join(names)
+                if kind == 'kernel':
+                    found[kind].append((label, data, inode_facts(check, facts_reader, inode.number)))
+                elif (kind != 'elsewhere-pe' or signatures.pe_image(data)) and \
+                        (kind != 'elsewhere-module' or module_content(data)):
+                    found[kind].append((label, data))
         found['read'].append((prefix.rstrip(':'), f'{count} regular files'))
     except ext4.Unsupported as error:
         raise RuntimeError(f'{prefix} {error}') from error

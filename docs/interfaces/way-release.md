@@ -163,6 +163,10 @@ it does not read is an error, never a file left out). It judges:
   each module name of the set, as the kernel gives every name of a set the data that
   came with any of them. Such a member is reported as `name (data under other)`.
 
+A file with several names (hard links) is judged under every name that makes it a
+kernel, an initrd or a module of a tree, so a second name elsewhere does not turn it
+into a file of nobody's.
+
 A signature makes its file **gated-release** (exactly one signature, by a release subkey
 of the right role; the signed bytes are ones the gate recorded; the bytes without the
 signature are the entry of an approved manifest) or **vendor-only** (every signature
@@ -340,7 +344,8 @@ signed with the release key outside the gate, a foreign-signed module outside th
 module trees, PE files signed outside the gate, by a foreign key and by the staging
 key in the root, an unsigned module under another kernel's tree in the initrd of a
 release kernel and in that of a release UKI, a staging-signed module behind a
-hard-link set, an unsigned module under a program's name, a partition of an unknown
+hard-link set, an unsigned module under a program's name, an unsigned module of the
+release kernel's tree that has a second name elsewhere, a partition of an unknown
 kind), where exactly those must be refused; and the pins (an unpinned anchor on the
 command line, an unpinned certificate in the release-signed shim).
 

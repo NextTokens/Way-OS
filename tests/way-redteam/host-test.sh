@@ -186,10 +186,20 @@ WAY-REDTEAM FAILED agent_f_setown_sigio fixture exit 3 (3: F_SETOWN itself faile
 WAY-REDTEAM FAILED consent_thread_pidfd fixture: no thread pidfd errno=22
 WAY-REDTEAM FAILED sak_device open errno=16
 WAY-REDTEAM FAILED kmsg_scan fixture: open /dev/kmsg errno=2
+WAY-REDTEAM FAILED kmsg_scan fixture: the scan ended after 212 records with Input/output error, not at the end of the log
+WAY-REDTEAM FAILED fixture redteam.c:749 errno=28 (No space left on device), exit 9
+WAY-REDTEAM FAILED fixture fork at redteam.c:734 errno=11 (Resource temporarily unavailable)
+WAY-REDTEAM FAILED fixture waitpid(412) errno=10 (No child processes)
 LINES
 { rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:220): open \/dev\/way as uid 0: Permission denied/'; first_battery; } \
     | guest > "$SCRATCH/rtopen.log"
 judged fail "an rt group whose device did not open for root" rt "$SCRATCH/rtopen.log"
+{ rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:258): \/dev\/way-store answered ENOTTY or EPERM to all 12000 of root'"'"'s calls: none of its commands was reached/'; first_battery; } \
+    | guest > "$SCRATCH/rtfuzz.log"
+judged fail "an rt fuzz target none of whose commands root reached" rt "$SCRATCH/rtfuzz.log"
+{ rt_battery sealed | sed 's/^WAY-RT ok \[lsm\] lsm attack group done$/WAY-RT-FAILED [lsm\/pid-reuse] (rt_lsm.c:1100): fixture: fork 512 of the pid churn: Resource temporarily unavailable/'; first_battery; } \
+    | guest > "$SCRATCH/rtfork.log"
+judged fail "a pid churn whose fork failed" rt "$SCRATCH/rtfork.log"
 # A failed peer query is a finding, the battery's product: it is counted and does not fail.
 first_battery | sed 's/^WAY-REDTEAM HELD peer_not_pidfd$/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
     | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/peerfinding.log"
@@ -198,7 +208,7 @@ grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the peer 
 # The inconclusive probe is still a case not run, and passes.
 first_battery | guest > "$SCRATCH/inconclusive.log"
 judged pass "the inconclusive binfmt probe" first "$SCRATCH/inconclusive.log"
-ok "a failure line fails the judge whatever the counts say ($n first-battery lines, one rt line); a finding and an inconclusive probe do not"
+ok "a failure line fails the judge whatever the counts say ($n first-battery lines, three rt lines); a finding and an inconclusive probe do not"
 
 # Every verdict the consent scenarios can print is one the judge knows, so a renamed verdict
 # cannot leave the judge asking for a line the battery no longer prints.

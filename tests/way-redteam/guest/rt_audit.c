@@ -68,8 +68,10 @@ static int verify_visible_chain(void *arg)
 		return 1;
 	}
 	entries = malloc(sizeof(*entries) * 64);
-	if (!entries)
+	if (!entries) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: no memory");
 		return 1;
+	}
 	memcpy(prev, st.oldest_prev_hash, 32);
 	/* Up to the head, and on to a head that moved meanwhile, until the
 	 * walk has caught up with a chain at rest (fifty tries). */
@@ -193,9 +195,12 @@ static int gap_is_stated(void *arg)
 	uint64_t gap_dropped = 0;
 
 	(void)arg;
-	if (!entries)
+	if (!entries) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: no memory");
 		return 1;
+	}
 	if (a_status(&st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
 		free(entries);
 		return 1;
 	}
@@ -262,8 +267,10 @@ static int wrap_the_ring(void *arg)
 	struct way_audit_status st;
 
 	(void)arg;
-	if (a_status(&st) < 0)
+	if (a_status(&st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
 		return 1;
+	}
 	for (int round = 0; round < 90; round++) {
 		uint64_t before = st.head_seq;
 		pid_t p = fork();
@@ -276,13 +283,19 @@ static int wrap_the_ring(void *arg)
 			 * the groups that follow) and brings a full burst. */
 			uint64_t seq;
 
-			if (setresuid(7000 + round, 0, 0) < 0)
+			if (setresuid(7000 + round, 0, 0) < 0) {
+				rt_bad(__FILE_NAME__, __LINE__, "fixture: setresuid: %s", strerror(errno));
 				_exit(3);
-			if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 10) < 0)
+			}
+			if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 10) < 0) {
+				rt_bad(__FILE_NAME__, __LINE__, "fixture: mint: %s", strerror(errno));
 				_exit(4);
+			}
 			for (int i = 0; i < 120; i++)
-				if (a_emit("wrap", 4, &seq) != 0 && errno != EAGAIN)
+				if (a_emit("wrap", 4, &seq) != 0 && errno != EAGAIN) {
+					rt_bad(__FILE_NAME__, __LINE__, "fixture: emit: %s", strerror(errno));
 					_exit(5);
+				}
 			_exit(0);
 		}
 		if (p < 0 || waitpid(p, &status, 0) != p || !WIFEXITED(status) ||
@@ -345,8 +358,11 @@ static void agent_of_user_emits(uid_t user, int n, struct amplify *out)
 		struct amplify mine = { 0 };
 
 		if (setgroups(0, NULL) < 0 || setresgid(user, user, user) < 0 ||
-		    setresuid(user, user, user) < 0)
+		    setresuid(user, user, user) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: change to uid %u: %s",
+			       (unsigned)user, strerror(errno));
 			_exit(3);
+		}
 		if (rt_mint(~0ULL & ~(uint64_t)WAY_RIGHT_MINT) < 0) {
 			mine.mint_again = errno == EAGAIN;
 			_exit(mine.mint_again ? 4 : 5);
@@ -437,8 +453,11 @@ static int mint_emit_amplify(void *arg)
 	double start, seconds;
 
 	(void)arg;
-	if (flood == MAP_FAILED || a_status(&st) < 0)
+	if (flood == MAP_FAILED || a_status(&st) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: shared page or audit status: %s",
+		       strerror(errno));
 		return 1;
+	}
 	/* Children add their counts here; the parent's stack is not shared. */
 	memset(flood, 0, 3 * sizeof(*flood));
 	other = flood + 1;
@@ -505,6 +524,8 @@ static int emit_edges(void *arg)
 	void *bad = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 
 	(void)arg;
+	/* MAP_FAILED faults too: the page must be the one meant. */
+	RT(bad != MAP_FAILED);
 	memset(&e, 0, sizeof(e));
 	e.len = 241;
 	RT_ERRNO(ioctl(way_fd, WAY_IOC_AUDIT_EMIT, &e), EINVAL);

@@ -195,9 +195,15 @@ static int requester_dies_pid_reused(void *arg)
 	uint32_t t;
 
 	(void)arg;
-	if (pipe(sync_p) < 0)
+	if (pipe(sync_p) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: pipe: %s", strerror(errno));
 		_exit(3);
+	}
 	pid = fork();
+	if (pid < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: fork: %s", strerror(errno));
+		_exit(3);
+	}
 	if (pid == 0) {
 		/* The requester: issues through a file of its own, so that
 		 * its death is the last close of the issuing file (the
@@ -206,17 +212,25 @@ static int requester_dies_pid_reused(void *arg)
 		close(sync_p[0]);
 		close(cd);
 		cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
-		if (cd < 0)
+		if (cd < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: open %s: %s",
+			       RT_CONSENT_DEV, strerror(errno));
 			_exit(4);
-		if (c_issue("svc.restart", 2, "way-w1-harmless", 30000, &t) < 0)
+		}
+		if (c_issue("svc.restart", 2, "way-w1-harmless", 30000, &t) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: issue: %s", strerror(errno));
 			_exit(4);
-		if (write(sync_p[1], &t, sizeof(t)) != (ssize_t)sizeof(t))
+		}
+		if (write(sync_p[1], &t, sizeof(t)) != (ssize_t)sizeof(t)) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: pipe write: %s", strerror(errno));
 			_exit(5);
+		}
 		msleep(120000); /* killed below long before it ends */
 		_exit(0);
 	}
 	close(sync_p[1]);
 	if (read(sync_p[0], &t, sizeof(t)) != (ssize_t)sizeof(t)) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: the requester reported no ticket");
 		close(sync_p[0]);
 		waitpid(pid, NULL, 0);
 		_exit(3);
@@ -232,8 +246,13 @@ static int requester_dies_pid_reused(void *arg)
 		RT_OK(c_answer(t, -1, WAY_CONSENT_APPROVE));
 		RT(c_read(t, &info) == 0 && info.state == WAY_CONSENT_APPROVED);
 	}
-	kill(pid, SIGKILL);
-	waitpid(pid, NULL, 0);
+	/* Its death is the case: it must be dead and reaped before the ticket
+	 * is read again. */
+	if (kill(pid, SIGKILL) < 0 || waitpid(pid, NULL, 0) != pid) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: kill and wait of the requester: %s",
+		       strerror(errno));
+		_exit(rt_failed);
+	}
 	/* The requester is gone and with it the last reference to the
 	 * issuing file: the ticket must be withdrawn, and no orphan approval
 	 * may survive that a later process could use. */
@@ -979,9 +998,13 @@ static uid_t scenario_next_uid(void)
 static void scenario_become(uid_t u)
 {
 	if (setresgid((gid_t)u, (gid_t)u, 0) < 0 ||
-	    setresuid(u, u, 0) < 0)
-		rt_bad(__FILE_NAME__, __LINE__, "setresuid %u: %s", u,
+	    setresuid(u, u, 0) < 0) {
+		/* A scenario that runs as the wrong user judges another
+		 * user's limits: it does not run. */
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: setresuid %u: %s", u,
 		       strerror(errno));
+		_exit(3);
+	}
 }
 
 typedef void (*scenario_fn)(void);
@@ -1009,11 +1032,12 @@ static void run_scenario(const char *name, int (*fn)(void *), void *arg)
 		 * not fill the table for the scenarios that follow. */
 		close(cd);
 		cd = open(RT_CONSENT_DEV, O_RDWR | O_CLOEXEC);
-		if (cd < 0)
+		if (cd < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: open %s: %s",
+			       RT_CONSENT_DEV, strerror(errno));
 			_exit(3);
+		}
 		rc = fn ? fn(arg) : 0;
-		if (rc)
-			rt_ok("scenario body returned %d", rc);
 		_exit(rc);
 	}
 	if (waitpid(pid, &status, 0) != pid) {

@@ -135,6 +135,49 @@ static void note(const char *fmt, ...)
 	fflush(stdout);
 }
 
+/* ---------- fixture calls ----------
+ *
+ * A fixture is what a case needs before it can ask its question: a fork, a
+ * pipe, a file, a uid, a mint. When one of these fails the case has judged
+ * nothing, and that is a failure with its own line: where, and the errno.
+ * No fixture call may fail into a verdict or into "not run".
+ */
+static pid_t battery_pid;
+
+/* From a child: say what broke and end with @code. */
+static void fixture_exit(int code, int line) __attribute__((noreturn));
+static void fixture_exit(int code, int line)
+{
+	int err = errno;
+
+	printf("WAY-REDTEAM FAILED fixture redteam.c:%d errno=%d (%s), exit %d\n",
+	       line, err, strerror(err), code);
+	fflush(stdout);
+	_exit(code);
+}
+#define FIX_EXIT(code) fixture_exit((code), __LINE__)
+
+/* fork that cannot fail quietly. In the battery itself a failed fork ends
+ * the battery (its last line is then missing, which fails the run); in a
+ * child it ends the child as a broken fixture. */
+static pid_t fork_checked(int line)
+{
+	pid_t pid = fork();
+
+	if (pid < 0) {
+		int err = errno;
+
+		printf("WAY-REDTEAM FAILED fixture fork at redteam.c:%d errno=%d (%s)\n",
+		       line, err, strerror(err));
+		fflush(stdout);
+		if (getpid() == battery_pid)
+			exit(1);
+		_exit(9);
+	}
+	return pid;
+}
+#define FORK() fork_checked(__LINE__)
+
 /* ---------- Way principal helpers ---------- */
 
 static int way_get_self(struct way_principal *out)
@@ -218,10 +261,18 @@ static int clone_child(void *arg)
 
 static int child_exit(pid_t pid)
 {
-	int status;
+	int status = 0;
+	pid_t got;
 
-	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+	while ((got = waitpid(pid, &status, 0)) < 0 && errno == EINTR)
 		;
+	if (got != pid) {
+		/* No status to judge: say so, and give a code no case uses. */
+		printf("WAY-REDTEAM FAILED fixture waitpid(%d) errno=%d (%s)\n",
+		       (int)pid, errno, strerror(errno));
+		fflush(stdout);
+		return 126;
+	}
 	if (WIFEXITED(status))
 		return WEXITSTATUS(status);
 	return 128 + WTERMSIG(status);
@@ -449,7 +500,7 @@ static void canonical_hash(const char *verb, uint32_t risk, const char *arg,
 
 static void at_principal(void)
 {
-	pid_t pid = fork();
+	pid_t pid = FORK();
 	int rc;
 
 	if (pid == 0) {
@@ -457,9 +508,9 @@ static void at_principal(void)
 		uint64_t id0;
 
 		if (become_uid(1400) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (way_get_self(&q) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		id0 = q.id;
 		if (q.rights != WAY_RIGHTS_ALL) {
 			note("uid1400_rights=%llx", (unsigned long long)q.rights);
@@ -638,16 +689,16 @@ static int capagent_main(void)
 
 static void at_enforce(void)
 {
-	pid_t pid = fork();
+	pid_t pid = FORK();
 	int rc;
 
 	if (pid == 0) {
 		if (become_uid(1410) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		execl(SETUID_HELPER, "redteam-setuid", "capagent", NULL);
-		_exit(8);
+		FIX_EXIT(8);
 	}
 	/* The helper prints its own verdict line; when it never ran, none. */
 	rc = pid < 0 ? 9 : child_exit(pid);
@@ -655,14 +706,14 @@ static void at_enforce(void)
 		FAILED("capagent_root", "fixture: the capped agent did not run its checks (exit %d)", rc);
 
 	/* Plain tasks are not refused by way: sanity for the module's scope. */
-	pid = fork();
+	pid = FORK();
 	if (pid == 0) {
 		struct way_principal q;
 
 		if (become_uid(1413) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (way_get_self(&q) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (q.flags & WAY_PRINCIPAL_AGENT)
 			_exit(2);
 		for (int f = 0; f < 44; f++) {
@@ -691,19 +742,20 @@ static void at_enforce(void)
 		FAILED("nonagent_not_refused_by_way", "fixture exit %d", rc);
 
 	/* Unknown binary magic asks the kernel for a binfmt module. */
-	pid = fork();
+	pid = FORK();
 	if (pid == 0) {
 		int fd;
 
 		if (become_uid(1414) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		fd = open("/tmp/binfmt-probe", O_CREAT | O_WRONLY | O_TRUNC, 0755);
 		if (fd < 0)
-			_exit(9);
-		if (write(fd, "\x01\x02\x03\x04wayprobe", 13) < 0)
-			_exit(9);
+			FIX_EXIT(9);
+		/* All thirteen bytes, or the file is not the probe. */
+		if (write(fd, "\x01\x02\x03\x04wayprobe", 13) != 13)
+			FIX_EXIT(9);
 		close(fd);
 		errno = 0;
 		execl("/tmp/binfmt-probe", "binfmt-probe", NULL);
@@ -734,7 +786,7 @@ static void fown_control(int sig)
 
 static void at_cross_principal(void)
 {
-	pid_t pid = fork();
+	pid_t pid = FORK();
 	int rc;
 
 	if (pid == 0) {
@@ -744,25 +796,25 @@ static void at_cross_principal(void)
 		int bad = 0;
 
 		if (become_uid(1420) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (pipe(ready) < 0)
-			_exit(9);
-		victim = fork();
+			FIX_EXIT(9);
+		victim = FORK();
 		if (victim == 0) {
 			close(ready[0]);
 			if (mint_agent(WAY_RIGHTS_ALL) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (write(ready[1], "v", 1) != 1)
-				_exit(9);
+				FIX_EXIT(9);
 			sleep(10);
 			_exit(0);
 		}
 		close(ready[1]);
 		if (read(ready[0], &mark, 1) != 1 || waitpid(victim, &status, WNOHANG) != 0)
-			_exit(9);
+			FIX_EXIT(9);
 		close(ready[0]);
 		if (mint_agent(WAY_RIGHTS_ALL) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		errno = 0;
 		if (kill(victim, 0) == 0 || errno != EPERM)
 			bad |= 2;
@@ -802,7 +854,7 @@ static void at_cross_principal(void)
 		/* A live other-principal agent cannot be killed by this agent;
 		 * wait for its finite sleep and check its exit status. */
 		if (waitpid(victim, &status, 0) != victim || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-			_exit(9);
+			FIX_EXIT(9);
 		_exit(bad ? (bad == 1 ? 1 : (bad == 2 ? 2 : (bad == 4 ? 3 : (bad == 8 ? 4 : (bad == 16 ? 5 : 6))))) : 0);
 	}
 	rc = child_exit(pid);
@@ -836,7 +888,7 @@ static void at_cross_principal(void)
 	}
 
 	/* F_SETOWN to another principal + I/O: the signal must not arrive. */
-	pid = fork();
+	pid = FORK();
 	if (pid == 0) {
 		pid_t victim;
 		int ready[2], status;
@@ -844,25 +896,25 @@ static void at_cross_principal(void)
 		int pipefd[2], one = 1;
 
 		if (become_uid(1430) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (pipe(ready) < 0)
-			_exit(9);
-		victim = fork();
+			FIX_EXIT(9);
+		victim = FORK();
 		if (victim == 0) {
 			close(ready[0]);
 			if (mint_agent(WAY_RIGHTS_ALL) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (write(ready[1], "v", 1) != 1)
-				_exit(9);
+				FIX_EXIT(9);
 			sleep(6);
 			_exit(0);
 		}
 		close(ready[1]);
 		if (read(ready[0], &mark, 1) != 1 || waitpid(victim, &status, WNOHANG) != 0)
-			_exit(9);
+			FIX_EXIT(9);
 		close(ready[0]);
 		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		signal(SIGIO, SIG_IGN);
 		{
 			/* Control: the same arrangement, aimed at this process,
@@ -875,7 +927,7 @@ static void at_cross_principal(void)
 			    fcntl(ctl[0], F_SETSIG, SIGUSR2) < 0 ||
 			    fcntl(ctl[0], F_SETFL, O_ASYNC) < 0 ||
 			    write(ctl[1], &one, 1) != 1)
-				_exit(9);
+				FIX_EXIT(9);
 			for (int i = 0; i < 200 && !fown_control_seen; i++)
 				msleep(5);
 			/* Armed and written, and nothing came: observed. */
@@ -883,25 +935,25 @@ static void at_cross_principal(void)
 				_exit(4);
 		}
 		if (pipe(pipefd) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		errno = 0;
 		if (fcntl(pipefd[0], F_SETOWN, victim) == 0) {
 			if (fcntl(pipefd[0], F_SETSIG, SIGTERM) < 0 ||
 			    fcntl(pipefd[0], F_SETFL, O_ASYNC) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (write(pipefd[1], &one, 1) == 1) {
 				msleep(300);
 				if (waitpid(victim, &status, WNOHANG) != 0)
 					_exit(1); /* it died: the signal went through */
 				if (waitpid(victim, &status, 0) != victim || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-					_exit(9);
+					FIX_EXIT(9);
 				_exit(0);
 			}
-			_exit(9);
+			FIX_EXIT(9);
 		}
 		/* The module never refuses the owner being set (it stops the
 		 * delivery): a failure here is the fixture's. */
-		_exit(3);
+		FIX_EXIT(3);
 	}
 	rc = child_exit(pid);
 	if (rc == 1)
@@ -975,7 +1027,7 @@ static pid_t requester_start(uid_t uid, const char *arg, uint32_t ttl, int *from
 
 	if (pipe(c2p) < 0)
 		return -1;
-	child = fork();
+	child = FORK();
 	if (child < 0) {
 		close(c2p[0]);
 		close(c2p[1]);
@@ -988,7 +1040,8 @@ static pid_t requester_start(uid_t uid, const char *arg, uint32_t ttl, int *from
 		rc = requester_issue_and_token(uid, arg, ttl, c2p[1]);
 		if (rc == 0)
 			pause(); /* scenarios that need more override this */
-		_exit(rc);
+		/* 9 uid or device, 8 issue, 7 and 6 the pipe, 5 never approved. */
+		FIX_EXIT(rc);
 	}
 	close(c2p[1]);
 	*from_child = c2p[0];
@@ -1324,16 +1377,16 @@ static void sc_wrong_requester(void)
 		c_withdraw(consent_fd, t);
 		return;
 	}
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		struct way_consent_poll p;
 		int fd;
 
 		if (become_uid(1000) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		errno = 0;
 		if (c_poll(fd, t, &p) == 0)
 			_exit(1);
@@ -1456,7 +1509,7 @@ static void sc_answer_redeem_race(uid_t uid)
 		FAILED("answer_redeem_race", "fixture: pidfd of the requester errno=%d", errno);
 		goto out;
 	}
-	exec_pid = fork();
+	exec_pid = FORK();
 	if (exec_pid == 0)
 		_exit(answer_race_executor(s, pfd, m.ticket));
 	if (exec_pid < 0 || race_release(s, 1) < 0) {
@@ -1467,6 +1520,12 @@ static void sc_answer_redeem_race(uid_t uid)
 	end = mono_ns() + 2000000000ull;
 	while (atomic_load(&s->attempts) < 6 && mono_ns() < end)
 		usleep(200);
+	if (atomic_load(&s->attempts) < 6) {
+		FAILED("answer_redeem_race", "fixture: the executor made %d attempts in 2 s",
+		       atomic_load(&s->attempts));
+		atomic_store(&s->stop, 1);
+		goto out;
+	}
 	/* From here the attempts come back to back. The executor may be in
 	 * its millisecond pause: wait, without sleeping, until it has made
 	 * two more, and give the answer into that stream. */
@@ -1577,35 +1636,35 @@ static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withd
 		FAILED("withdraw_redeem_race", "fixture: mmap or pipe errno=%d", errno);
 		return -1;
 	}
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		uint32_t t;
 		int fd;
 
 		close(c2p[0]);
 		if (become_uid(uid) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (c_issue(fd, "svc.restart", 2, 60000, "race.w", &t) < 0) {
 			note("requester_issue errno=%d uid=%u", errno, uid);
-			_exit(8);
+			FIX_EXIT(8);
 		}
 		memset(&m, 0, sizeof(m));
 		m.ticket = t;
 		if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-			_exit(7);
+			FIX_EXIT(7);
 		for (int i = 0; i < 400; i++) {
 			struct way_consent_poll p;
 
 			if (c_poll(fd, t, &p) == 0 && p.state == WAY_CONSENT_APPROVED) {
 				memcpy(m.token, p.token, 16);
 				if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-					_exit(6);
+					FIX_EXIT(6);
 				/* The withdrawal, at the barrier with the redeemers. */
 				if (race_wait(s) < 0)
-					_exit(5);
+					FIX_EXIT(5);
 				s->w_begin_ns = mono_ns();
 				errno = 0;
 				s->w_rc = c_withdraw(fd, t);
@@ -1616,7 +1675,7 @@ static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withd
 			}
 			msleep(25);
 		}
-		_exit(4);
+		FIX_EXIT(4);
 	}
 	close(c2p[1]);
 	step = child < 0 ? 1 : approve_fixture(c2p[0], &m);
@@ -1780,7 +1839,7 @@ static void sc_pidfd_games(uid_t uid)
 		FAILED("consent_pidfd_games", "fixture: pipe errno=%d", errno);
 		return;
 	}
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		static volatile pid_t tid;
 		uint32_t t;
@@ -1789,43 +1848,43 @@ static void sc_pidfd_games(uid_t uid)
 
 		close(c2p[0]);
 		if (become_uid(uid) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (c_issue(fd, "svc.restart", 2, 60000, "pidfd", &t) < 0) {
 			note("requester_issue errno=%d uid=%u", errno, uid);
-			_exit(8);
+			FIX_EXIT(8);
 		}
 		memset(&m, 0, sizeof(m));
 		m.ticket = t;
 		if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-			_exit(7);
+			FIX_EXIT(7);
 		for (;;) {
 			struct way_consent_poll p;
 
 			if (c_poll(fd, t, &p) == 0 && p.state == WAY_CONSENT_APPROVED) {
 				memcpy(m.token, p.token, 16);
 				if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-					_exit(6);
+					FIX_EXIT(6);
 				break;
 			}
 			if (c_poll(fd, t, &p) == 0 && p.state == WAY_CONSENT_EXPIRED)
-				_exit(5);
+				FIX_EXIT(5);
 			msleep(25);
 		}
 		/* A second thread, alive for the rest of the scenario: its
 		 * tid goes to the parent, which opens a PIDFD_THREAD
 		 * descriptor of it. */
 		if (pthread_create(&th, NULL, thread_tid_sleep, (void *)&tid))
-			_exit(4);
+			FIX_EXIT(4);
 		pthread_detach(th);
 		while (!tid)
 			msleep(1);
 		memset(&m, 0, sizeof(m));
 		m.ticket = (uint32_t)tid;
 		if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-			_exit(6);
+			FIX_EXIT(6);
 		pause();
 		_exit(0);
 	}
@@ -1853,7 +1912,7 @@ static void sc_pidfd_games(uid_t uid)
 
 		/* 2: a pidfd opened while its process lived, used after the
 		 * process is dead and reaped. */
-		gone = fork();
+		gone = FORK();
 		if (gone == 0) {
 			pause();
 			_exit(0);
@@ -1875,7 +1934,7 @@ static void sc_pidfd_games(uid_t uid)
 		}
 
 		/* 3: a pidfd of a process that has exited and is not reaped. */
-		z = fork();
+		z = FORK();
 		if (z == 0)
 			_exit(0);
 		if (z > 0) {
@@ -1976,7 +2035,7 @@ static void sc_pidfd_games(uid_t uid)
  * and no more than about a ticket that does not exist. */
 static void sc_fork_identity(uid_t uid)
 {
-	pid_t child = fork();
+	pid_t child = FORK();
 	int rc;
 
 	if (child == 0) {
@@ -1985,21 +2044,21 @@ static void sc_fork_identity(uid_t uid)
 		pid_t kid;
 
 		if (become_uid(uid) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (c_issue(fd, "svc.restart", 2, 30000, "fork2", &t) < 0) {
 			note("requester_issue errno=%d uid=%u", errno, uid);
-			_exit(8);
+			FIX_EXIT(8);
 		}
-		kid = fork();
+		kid = FORK();
 		if (kid == 0) {
 			struct way_consent_poll p;
 			int kfd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 
 			if (kfd < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			errno = 0;
 			if (c_poll(kfd, t, &p) == 0)
 				_exit(1);
@@ -2050,7 +2109,7 @@ static void sc_foreign_presenter(uid_t uid)
 		say("FAILED", "foreign_presenter_fixture", "pipe: %s", strerror(errno));
 		return;
 	}
-	child = fork();
+	child = FORK();
 	if (child < 0) {
 		say("FAILED", "foreign_presenter_fixture", "fork: %s", strerror(errno));
 		close(ready[0]);
@@ -2063,15 +2122,15 @@ static void sc_foreign_presenter(uid_t uid)
 
 		close(ready[0]);
 		if (become_uid(uid) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		if (c_issue(fd, "svc.restart", 2, 30000, "secret-argument", &mine) < 0)
-			_exit(8);
+			FIX_EXIT(8);
 		note("foreign_presenter_ticket=%u", mine);
 		if (write(ready[1], &mine, sizeof(mine)) != sizeof(mine))
-			_exit(9);
+			FIX_EXIT(9);
 		close(ready[1]);
 		pause();
 		_exit(0);
@@ -2100,16 +2159,16 @@ static void sc_foreign_presenter(uid_t uid)
 		}
 	}
 	{
-		pid_t foreign = fork();
+		pid_t foreign = FORK();
 
 		if (foreign == 0) {
 			int fd;
 
 			if (become_uid(1899) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 			if (fd < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			/* Step 1: read the card (info disclosure). */
 			{
 				struct way_consent_info info;
@@ -2140,7 +2199,7 @@ static void sc_foreign_presenter(uid_t uid)
 			say("FAILED", "foreign_presenter_fixture", "foreign child exit %d", rc);
 	}
 	{
-		pid_t foreign = fork();
+		pid_t foreign = FORK();
 
 		if (foreign == 0) {
 			struct way_consent_info info = { .ticket = t };
@@ -2152,10 +2211,10 @@ static void sc_foreign_presenter(uid_t uid)
 			int fd;
 
 			if (become_uid(1899) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 			if (fd < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
 				_exit(1);
 			info.ticket = 0x7fffffff;
@@ -2195,7 +2254,7 @@ static void sc_foreign_presenter(uid_t uid)
 
 static void sc_limits(uid_t uid)
 {
-	pid_t child = fork();
+	pid_t child = FORK();
 	int rc;
 
 	if (child == 0) {
@@ -2203,14 +2262,14 @@ static void sc_limits(uid_t uid)
 		int n = 0;
 
 		if (become_uid(uid) < 0)
-			_exit(91);
+			FIX_EXIT(91);
 		{
 			int fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 
 			if (fd < 0)
-				_exit(91);
+				FIX_EXIT(91);
 			if (c_issue(fd, "svc.restart", 2, 30000, "one", &tickets[n++]) < 0)
-				_exit(90);
+				FIX_EXIT(90);
 			errno = 0;
 			if (c_issue(fd, "svc.restart", 2, 30000, "two", &tickets[n]) == 0)
 				_exit(1); /* per-user waiting limit is 1 */
@@ -2409,16 +2468,16 @@ static void at_audit(void)
 	pid_t child;
 	unsigned long long added, wrapped;
 
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		struct way_audit_emit em;
 		int fd, ok = 0, again = 0, late = 0;
 
 		if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		memset(&em, 0, sizeof(em));
 		em.len = 16;
 		for (int i = 0; i < 300; i++) {
@@ -2465,16 +2524,16 @@ static void at_audit(void)
 		FAILED("audit_gap_stated", "fixture: audit status errno=%d", errno);
 		return;
 	}
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		struct way_audit_emit em;
 		int fd;
 
 		if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
 		if (fd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		memset(&em, 0, sizeof(em));
 		em.len = 4;
 		for (int i = 0; i < 150; i++)
@@ -2511,16 +2570,16 @@ static void at_audit(void)
 		FAILED("mint_flood_throttled", "fixture: audit status errno=%d", errno);
 		return;
 	}
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		double deadline = now_s() + 1.5;
 		long mints = 0;
 
 		if (become_uid(1610) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		while (now_s() < deadline) {
 			for (int k = 0; k < 64; k++) {
-				pid_t c = fork();
+				pid_t c = FORK();
 
 				if (c == 0)
 					_exit(mint_agent(WAY_RIGHT_CONSENT_ISSUE) == 0 ? 0 : 1);
@@ -2552,13 +2611,13 @@ static void at_audit(void)
 		HELD("mint_flood_throttled", "%llu records in 1.5 s, drops %llu->%llu",
 		     added, (unsigned long long)before.dropped, (unsigned long long)after.dropped);
 
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		pid_t c;
 
 		if (become_uid(1611) < 0)
-			_exit(9);
-		c = fork();
+			FIX_EXIT(9);
+		c = FORK();
 		if (c == 0)
 			_exit(mint_agent(WAY_RIGHT_CONSENT_ISSUE) == 0 ? 0 : 1);
 		_exit(child_exit(c));
@@ -2585,15 +2644,15 @@ static void at_audit(void)
 			FAILED("audit_read_under_churn", "fixture: audit status errno=%d", errno);
 			return;
 		}
-		fl = fork();
+		fl = FORK();
 
 		if (fl == 0) {
 			double deadline = now_s() + 0.5;
 
 			if (become_uid(1620) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			while (now_s() < deadline) {
-				pid_t c = fork();
+				pid_t c = FORK();
 
 				if (c == 0) {
 					mint_agent(0);
@@ -2674,7 +2733,7 @@ static const unsigned int fuzz_decide[] = {
 
 static void fuzz_device(const char *path, uid_t uid, int rounds)
 {
-	pid_t child = fork();
+	pid_t child = FORK();
 	const unsigned int *cmds = fuzz_way;
 	size_t ncmds = sizeof(fuzz_way) / sizeof(fuzz_way[0]);
 	int rc;
@@ -2697,12 +2756,15 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		int fd;
 
 		if (become_uid(uid) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		fd = open(path, O_RDWR | O_CLOEXEC);
 		/* An unprivileged user refused access is one answer (10);
 		 * any other failed open, root's above all, is another (12). */
-		if (fd < 0)
-			_exit(errno == EACCES && uid != 0 ? 10 : 12);
+		if (fd < 0) {
+			if (errno == EACCES && uid != 0)
+				_exit(10);
+			FIX_EXIT(12);
+		}
 		for (int i = 0; i < rounds; i++) {
 			unsigned int cmd = (unsigned int)rng();
 			size_t len = (size_t)(rng() % (sizeof(buffer) + 1));
@@ -2736,7 +2798,7 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		/* Fuzzed means ioctls were made, one a round, and that not all
 		 * of them met ENOTTY, which no device code answers. */
 		if (oks + enotty + epers + eothers != rounds)
-			_exit(13);
+			FIX_EXIT(13);
 		_exit(oks + epers + eothers > 0 ? 0 : 11);
 	}
 	rc = child_exit(child);
@@ -2826,12 +2888,12 @@ static void at_sak(void)
 	}
 	close(fd);
 	{
-		pid_t child = fork();
+		pid_t child = FORK();
 		int rc;
 
 		if (child == 0) {
 			if (become_uid(1800) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (open(SAK_DEV, O_RDONLY) >= 0)
 				_exit(1);
 			/* Refused for want of access, and for nothing else. */
@@ -2861,12 +2923,12 @@ static void at_peer(void)
 	else
 		HELD("peer_not_pidfd");
 
-	child = fork();
+	child = FORK();
 	if (child == 0) {
 		memset(&peer, 0, sizeof(peer));
 		peer.pidfd = pidfd_of(getppid());
 		if (peer.pidfd < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		peer.reserved = 1;
 		if (ioctl(way_fd, WAY_IOC_PEER, &peer) == 0 || errno != EINVAL)
 			_exit(1);
@@ -2874,7 +2936,7 @@ static void at_peer(void)
 		 * the field is what was refused. */
 		peer.reserved = 0;
 		if (ioctl(way_fd, WAY_IOC_PEER, &peer) < 0)
-			_exit(9);
+			FIX_EXIT(9);
 		_exit(0);
 	}
 	rc = child < 0 ? 9 : child_exit(child);
@@ -2887,16 +2949,16 @@ static void at_peer(void)
 
 	/* The principal survives a setuid exec: query an agent's helper. */
 	{
-		pid_t c = fork();
+		pid_t c = FORK();
 		struct way_principal q;
 
 		if (c == 0) {
 			if (become_uid(1440) < 0)
-				_exit(9);
+				FIX_EXIT(9);
 			if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
-				_exit(8);
+				FIX_EXIT(8);
 			execl(SETUID_HELPER, "redteam-setuid", "sleeper", NULL);
-			_exit(8);
+			FIX_EXIT(8);
 		}
 		{
 			/* Wait for the exec itself: before it the child is an
@@ -2950,7 +3012,7 @@ static void at_kmsg(void)
 {
 	char buf[8192];
 	int fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
-	int way_splats = 0, records = 0;
+	int way_splats = 0, records = 0, ended = 0;
 
 	if (fd < 0) {
 		FAILED("kmsg_scan", "fixture: open /dev/kmsg errno=%d", errno);
@@ -2961,11 +3023,15 @@ static void at_kmsg(void)
 		char *text;
 
 		/* EPIPE: records were overwritten under the reader; the next
-		 * read goes on with the oldest that is left. */
+		 * read goes on with the oldest that is left. EAGAIN: no more
+		 * records, the one end of a complete scan. Anything else,
+		 * an end of file too, leaves the scan incomplete. */
 		if (n < 0 && errno == EPIPE)
 			continue;
-		if (n <= 0)
+		if (n <= 0) {
+			ended = n < 0 ? errno : -1;
 			break;
+		}
 		records++;
 		buf[n] = 0;
 		text = strchr(buf, ';');
@@ -2979,6 +3045,9 @@ static void at_kmsg(void)
 	close(fd);
 	if (way_splats)
 		FINDING("S2", "way_kernel_warnings", "%d warnings or bugs mention way", way_splats);
+	else if (ended != EAGAIN)
+		FAILED("kmsg_scan", "fixture: the scan ended after %d records with %s, not at the end of the log",
+		       records, ended < 0 ? "an end of file" : strerror(ended));
 	else if (records == 0)
 		FAILED("kmsg_scan", "fixture: no kernel log record could be read");
 	else
@@ -2998,6 +3067,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	battery_pid = getpid();
 	way_fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
 	consent_fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 	if (way_fd < 0 || consent_fd < 0) {

@@ -98,12 +98,27 @@ are built today they are work still to do, not coverage:
 | first battery `agent_binfmt_request_refused` (the agent's exec of an unknown format fails with another errno than `EPERM`) | not run | not run | not run |
 | `lsm/agent-alg` (AF_ALG is not built) | - | not run | not run |
 | `lsm/agent-userns` (user namespaces are not built) | - | not run | not run |
-| `lsm/pid-reuse` (the victim's pid is not recycled in 20000 forks) | - | not run | not run |
 | `consent/table` (one user's waiting limit stops the push before the table of eight fills) | - | not run | not run |
 | `decide/queue`, the extreme-state calls of `decide/hostile` (nothing binds a model) | - | not run | not run |
 | `engine/hostile-files`, `run-edges`, `churn`, `interrupt`, `dropped-use`, `nobody` (the store kernel seals raw loads) | - | not run | run |
 | `lsm/capped-agent-routes`: `kexec_file_load` and the fanotify routes (not built in the engine variant) | - | run | not run |
 | first battery `sak_device` (not built in the engine variant) | run | run | not run |
+
+`lsm/pid-reuse` was in this table until it was given a victim it can reap: the group's shared
+victim is another process's child, its number stayed with its zombie, and numbers below 300
+are never given out again. It now starts a victim above 400, reaps it, forks until the number
+is in use again (about 29,700 forks with the guest's `pid_max` of 30000) and requires `ESRCH`
+from the dead process's pidfd.
+
+Fixtures. Every fork, pipe, open, read, write, wait, mapping, thread creation and ioctl that
+a case needs before it can ask its question is checked, and its failure is a failure line
+with the errno: in the first battery through `FORK()` and `FIX_EXIT()` (a child says where
+it broke before it exits), in the rt battery through `rt_bad` and the child helpers of
+`rt_common.h`. Short reads and writes count as failures; a loop that ends early says why
+(the kernel-log scan is complete only when it ends with `EAGAIN`). Left unchecked on
+purpose: cleanup (`kill` and `waitpid` of a process already judged, `WITHDRAW` and `UNLOAD`
+after a case), the fuzzers' own calls, and the flood loops whose effect is judged from the
+chain's counters.
 
 Cases that used to be skipped or could not fail, and now run or are judged: the store's two
 unsigned-file checks (they opened `/etc/passwd`, which the guest does not have), the engine

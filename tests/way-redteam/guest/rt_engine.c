@@ -498,8 +498,10 @@ static int dropped_use(void *arg)
 	uint64_t out;
 
 	(void)arg;
-	if (rt_drop(0) < 0)
+	if (rt_drop(0) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: drop: %s", strerror(errno));
 		return 1;
+	}
 	RT_ERRNO(load_bytes(m, tiny_model(m)), EPERM);
 	RT_ERRNO(ioctl(ed, WAY_ENGINE_QUERY, &i), EPERM);
 	(void)arg;

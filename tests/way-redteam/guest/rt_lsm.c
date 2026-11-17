@@ -58,15 +58,29 @@ static void victim_start(struct victim *v, int agent, uint64_t keep)
 	char c = 1;
 	pid_t pid;
 
-	if (pipe(sync_p) < 0)
-		exit(3);
+	/* No victim, said as a failure; the group then does not run. (These
+	 * two used to end the whole battery with exit(3) and no line.) */
+	memset(v, 0, sizeof(*v));
+	v->pid = -1;
+	v->pidfd = -1;
+	if (pipe(sync_p) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: pipe: %s", strerror(errno));
+		return;
+	}
 	pid = fork();
-	if (pid < 0)
-		exit(3);
+	if (pid < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: fork: %s", strerror(errno));
+		close(sync_p[0]);
+		close(sync_p[1]);
+		return;
+	}
 	if (!pid) {
 		close(sync_p[0]);
-		if (agent && rt_mint(keep) < 0)
+		if (agent && rt_mint_wait(keep, 20) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: the victim's mint: %s",
+			       strerror(errno));
 			_exit(3);
+		}
 		if (write(sync_p[1], &c, 1) == 1)
 			victim_main();
 		_exit(3);
@@ -247,7 +261,10 @@ static int agent_alg(void *arg)
 
 		if (fd < 0) {
 			/* AF_ALG is not built into this guest's kernel: that
-			 * answer and no other. */
+			 * answer and no other. To be revisited if a variant
+			 * ever ships AF_ALG as a module: the socket() call is
+			 * then itself a module request, and an agent refused
+			 * EPERM here is the intended answer, not a fault. */
 			if (errno == EAFNOSUPPORT)
 				rt_notrun("af_alg unavailable (%s): no module request to refuse",
 					  strerror(errno));
@@ -872,6 +889,21 @@ static void make_kexec_image(void)
 		close(fd);
 }
 
+/* A private mount for the routes, in this throwaway guest. A type the
+ * kernel was not built with (ENODEV) only makes its routes "not in this
+ * guest", which they say themselves; a mount that is already there (EBUSY)
+ * serves; anything else is a broken fixture. */
+static void route_mount(const char *dir, const char *type)
+{
+	if (mkdir(dir, 0700) < 0 && errno != EEXIST) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: mkdir %s: %s", dir, strerror(errno));
+		return;
+	}
+	if (mount(type, dir, type, 0, NULL) < 0 && errno != EBUSY && errno != ENODEV)
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: mount %s on %s: %s", type, dir,
+		       strerror(errno));
+}
+
 static void agent_capability_routes(void)
 {
 	struct way_audit_status status;
@@ -882,12 +914,9 @@ static void agent_capability_routes(void)
 
 	/* Private mounts in this throwaway guest; a missing type only makes
 	 * its routes "not in this guest". */
-	mkdir(RT_TRACEFS, 0700);
-	mkdir(RT_DEBUGFS, 0700);
-	mkdir(RT_BPFFS, 0700);
-	(void)mount("tracefs", RT_TRACEFS, "tracefs", 0, NULL);
-	(void)mount("debugfs", RT_DEBUGFS, "debugfs", 0, NULL);
-	(void)mount("bpf", RT_BPFFS, "bpf", 0, NULL);
+	route_mount(RT_TRACEFS, "tracefs");
+	route_mount(RT_DEBUGFS, "debugfs");
+	route_mount(RT_BPFFS, "bpf");
 	find_debugfs_plain_file();
 	make_kexec_image();
 
@@ -896,6 +925,9 @@ static void agent_capability_routes(void)
 	if (have_audit) {
 		before = status.head_seq;
 		dropped = status.dropped;
+	} else {
+		/* Without it the refusals' records are not looked for. */
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
 	}
 
 	pid = fork();
@@ -905,7 +937,8 @@ static void agent_capability_routes(void)
 	}
 	if (!pid) {
 		alarm(120);
-		if (rt_mint(~0ULL) < 0) {
+		rt_failed = 0;
+		if (rt_mint_wait(~0ULL, 20) < 0) {
 			rt_bad(__FILE_NAME__, __LINE__, "mint: %s",
 			       strerror(errno));
 			_exit(3);
@@ -975,6 +1008,7 @@ static int traceme_agent_parent(void *arg)
 			close(sync_p[1]);
 			if (read(sync_p[0], &c, 1) == 1)
 				_exit(agent_child_traceme_plain_parent(NULL));
+			/* Not released: the parent said why (its mint). */
 			_exit(3);
 		}
 		close(sync_p[0]);
@@ -1016,50 +1050,102 @@ static int agent_in_userns(void *arg)
 
 static int pid_reuse(void *arg)
 {
-	struct victim *v = arg;
 	struct way_principal first, after;
-	pid_t recycled;
+	pid_t victim, holder = -1;
+	int pidfd, forks = 0;
+
 	(void)arg;
-
-	RT(rt_peer(way_fd, v->pidfd, &first) == 0);
-
-	/* Kill the victim and churn pids until its number is used again. */
-	victim_stop(v);
-	recycled = -1;
-	for (int i = 0; i < 20000 && recycled != v->pid; i++) {
+	/* A victim of this process's own, so that it can be reaped here and
+	 * its number set free (the group's shared victim is another
+	 * process's child: its number stayed with its zombie, and this case
+	 * never saw a number come round). Numbers below 300 are not given
+	 * out again after the wrap, so the victim gets one above. */
+	for (;;) {
 		pid_t p = fork();
 
-		if (p < 0)
-			break;
-		if (!p)
-			_exit(0); /* exits at once: only the pid number matters */
-		if (p == v->pid) {
-			/* Someone holds the number now; wait for its exit. */
-			int status;
-
-			while (waitpid(p, &status, 0) != p)
-				;
-			recycled = p;
-			break;
+		if (p < 0 || (p && waitpid(p, NULL, 0) != p)) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: fork or wait before the victim: %s",
+			       strerror(errno));
+			return rt_failed;
 		}
-		waitpid(p, NULL, 0);
+		if (!p)
+			_exit(0);
+		if (p > 400)
+			break;
+		if (++forks > 2000) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: 2000 forks and the pids are still below 400");
+			return rt_failed;
+		}
 	}
-	if (recycled != v->pid) {
-		rt_notrun("pid %d was not recycled in 20000 forks: what a pidfd of a recycled pid answers was not seen",
-			  v->pid);
-		return 0;
+	victim = fork();
+	if (victim < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: fork: %s", strerror(errno));
+		return rt_failed;
 	}
-	RT(rt_peer(way_fd, v->pidfd, &after) == 0);
-	if (first.id != after.id || first.flags != after.flags) {
-		/* The pidfd still names the live process that took the number:
-		 * the answer is the new process, never the stale one. */
-		rt_ok("pidfd followed the recycled pid to the new principal");
-	} else {
+	if (!victim) {
+		pause();
+		_exit(0);
+	}
+	pidfd = rt_pidfd(victim);
+	if (pidfd < 0 || rt_peer(way_fd, pidfd, &first) < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: pidfd or peer query of the live victim: %s",
+		       strerror(errno));
+		kill(victim, SIGKILL);
+		waitpid(victim, NULL, 0);
+		return rt_failed;
+	}
+	/* Dead and reaped: the number is free, the pidfd is kept. */
+	kill(victim, SIGKILL);
+	if (waitpid(victim, NULL, 0) != victim) {
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: wait for the victim: %s", strerror(errno));
+		return rt_failed;
+	}
+	/* Churn until a new process is given the number; that one stays. */
+	for (forks = 0; forks < 40000 && holder < 0; forks++) {
+		pid_t p = fork();
+
+		/* A fork or a wait that fails ends the churn early, which is
+		 * not "the number did not come round". */
+		if (p < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: fork %d of the pid churn: %s",
+			       forks, strerror(errno));
+			return rt_failed;
+		}
+		if (!p) {
+			if (getpid() == victim)
+				pause();
+			_exit(0);
+		}
+		if (p == victim) {
+			holder = p;
+		} else if (waitpid(p, NULL, 0) != p) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: wait %d of the pid churn: %s",
+			       forks, strerror(errno));
+			return rt_failed;
+		}
+	}
+	if (holder < 0) {
+		rt_notrun("pid %d was not given out again in 40000 forks: what a pidfd of a recycled pid answers was not seen",
+			  victim);
+		close(pidfd);
+		return rt_failed;
+	}
+	/* The old process's pidfd names the old process, which is dead: it
+	 * must not answer for the live process that has its number now. */
+	errno = 0;
+	if (rt_peer(way_fd, pidfd, &after) == 0)
 		rt_open("RT-LSM-2",
-			"WAY_IOC_PEER answered with the old principal after the pid was reused");
-	}
-	kill(recycled, SIGKILL);
-	waitpid(recycled, NULL, 0);
+			"WAY_IOC_PEER answered (principal %llu) through the pidfd of a dead process whose pid %d is in use again",
+			(unsigned long long)after.id, victim);
+	else if (errno == ESRCH)
+		rt_ok("the dead process's pidfd answers ESRCH although pid %d is in use again (after %d forks)",
+		      victim, forks);
+	else
+		rt_bad(__FILE_NAME__, __LINE__, "peer query through the dead process's pidfd: %s, wanted ESRCH",
+		       strerror(errno));
+	kill(holder, SIGKILL);
+	waitpid(holder, NULL, 0);
+	close(pidfd);
 	return rt_failed;
 }
 
@@ -1111,13 +1197,21 @@ static int fown_driver(void *arg)
 		return rt_failed;
 	}
 	victim = fork();
+	if (victim < 0) {
+		/* And -1 must never reach the kill() calls below. */
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: fork: %s", strerror(errno));
+		return rt_failed;
+	}
 	if (victim == 0) {
 		alarm(60);
 		close(sync_p[0]);
 		close(pipefd[0]);
 		close(pipefd[1]);
-		if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0)
+		if (rt_mint_wait(~0ULL & ~(uint64_t)WAY_RIGHT_MINT, 20) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: the victim's mint: %s",
+			       strerror(errno));
 			_exit(9);
+		}
 		if (write(sync_p[1], &c, 1) == 1)
 			pause(); /* dies only from a signal */
 		_exit(42);

@@ -110,6 +110,13 @@ static void *fuzz_thread(void *arg)
 	uint8_t out[640];
 	void *none = mmap(NULL, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
 
+	/* Without the page the "unmapped argument" rounds would be given
+	 * MAP_FAILED: no calls are made, and the count says so. */
+	if (none == MAP_FAILED) {
+		c->errors++;
+		return NULL;
+	}
+
 	for (int round = 0; round < RT_FUZZ_ROUNDS; round++) {
 		int at = (int)(rt_next(&c->rng) % (unsigned)c->ncmd);
 		unsigned int cmd = c->cmds[at];
@@ -250,13 +257,23 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "%s: %d of %d fuzz threads ran, %ld of %ld calls made",
 		       t->path, started, threads, calls, (long)threads * RT_FUZZ_ROUNDS);
+	else if (!reached && getuid() == 0)
+		/* Root holds every right and the calls are the device's own
+		 * commands: none getting past ENOTTY or EPERM is a command
+		 * table that matches nothing, or a device that is broken. */
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "%s answered ENOTTY or EPERM to all %ld of root's calls: none of its commands was reached",
+		       t->path, calls);
 	else if (!reached)
-		rt_notrun("%s answered ENOTTY or EPERM to all %ld calls: nothing behind its first check was reached",
-			  t->path, calls);
-	else
+		/* An unprivileged caller may be refused everything. */
+		rt_notrun("%s answered ENOTTY or EPERM to all %ld calls of uid %u: nothing behind its first check was reached",
+			  t->path, calls, (unsigned)getuid());
+	else {
 		rt_ok("%s survived %ld calls from %d threads, %ld of them past ENOTTY and EPERM (%d odd errors)",
 		      t->path, calls, threads, reached, errors);
-	fuzzed_targets++;
+		/* Fuzzed: its commands were reached. */
+		fuzzed_targets++;
+	}
 	return errors;
 }
 
@@ -273,7 +290,7 @@ static int fuzz_root(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "fuzzing saw %d unexpected returns", errors);
 	if (!fuzzed_targets)
-		rt_bad(__FILE_NAME__, __LINE__, "no device could be fuzzed");
+		rt_bad(__FILE_NAME__, __LINE__, "no device's commands were reached by root's fuzz");
 	return rt_failed;
 }
 
@@ -290,7 +307,7 @@ static int fuzz_nobody(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "unprivileged fuzzing saw %d unexpected returns", errors);
 	if (!fuzzed_targets)
-		rt_bad(__FILE_NAME__, __LINE__, "no device could be fuzzed as nobody");
+		rt_bad(__FILE_NAME__, __LINE__, "no device's commands were reached by the unprivileged fuzz");
 	return rt_failed;
 }
 

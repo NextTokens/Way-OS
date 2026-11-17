@@ -497,10 +497,11 @@ most 64 distinct lowercase SHA-256 digests.
 
 A digest of the eight registers binds a boot only as far as the firmware and the
 kernel's EFI stub extended them. On 2026-11-17 the firmware of a guest waited 135 s
-for an answer of its TPM, gave up on it and stopped measuring: the stub printed
+in its firmware phase, gave up on its TPM and stopped measuring: the stub printed
 `EFI stub: WARNING: Failed to measure data for event 1` and `event 0`, the kernel
-was handed no event log, and the registers stayed short. (`way-auditquote.md`
-describes the mechanism as its negative control reproduces it: one extension left
+was handed no event log, and the registers stayed short. No TPM log was kept that
+day, so what the firmware waited for is not known. (`way-auditquote.md` describes
+how its negative control produces the same observable signature: one extension left
 unanswered for the firmware's whole wait turns the firmware's measurement service
 off for the rest of the boot.) A digest enrolled in such a boot does not bind
 what loads after the point of failure: a later boot with the same failure and another
@@ -523,10 +524,13 @@ is not (`boot enrolment needs securityfs mounted ...`); systemd mounts it in the
 image. `way-auditlog check-measured EVENTLOG PCRS` applies the same decision to a
 saved copy of the log and a 256-byte file of the eight registers, without root, a
 TPM or Secure Boot: it prints `measured boot_pcr_sha256=<digest>` (exit 0) or the
-refusal (exit 1). Both arguments are opened as the enrolment file is: only a regular
-file is read, so a FIFO, a device or a symbolic link is refused (`firmware event
-log must be a regular file`, `boot PCR file must be a regular file`) instead of
-hanging the command; the register file must hold exactly 256 bytes. It is the form
+refusal (exit 1). Both arguments are opened as the enrolment file is, without
+following a symbolic link and without waiting, and only a regular file is read. A
+FIFO or a device is refused by name (`firmware event log must be a regular file`,
+`boot PCR file must be a regular file`) instead of hanging the command. A symbolic
+link is refused by the open itself, and what is printed is the system's message
+for it (`Too many levels of symbolic links (os error 40)`), not the named one. The
+register file must hold exactly 256 bytes. It is the form
 for the offline enrolment workstation below, and the form the host tests use.
 
 What this proves: when this boot's kernel started, the firmware was still measuring

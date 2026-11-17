@@ -3,7 +3,8 @@
 # Negative control for the measured-boot guard, in a QEMU guest only. In a first Secure Boot
 # boot the software TPM's answer to one of the firmware's commands is withheld (tpmproxy.py),
 # while the emulator stays alive: what a TPM whose command takes too long looks like to the
-# firmware, as on 2026-11-17. The firmware gives up on its TPM and stops measuring. The boot
+# firmware. The firmware gives up on its TPM and stops measuring, with the same observable
+# signature as the boot of 2026-11-17 (what the firmware waited for that day is not known). The boot
 # must be refused as not measured, by the test's own check and by enrol-boot, with the kernel
 # stub's warning on the console; nothing may be pinned. The answer is handed over as soon as
 # the firmware has moved on (the console grows), so that the kernel finds a working TPM.

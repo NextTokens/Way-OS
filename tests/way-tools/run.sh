@@ -11,12 +11,15 @@
 #     kind of kernel splat in kernel records; the lines a healthy boot prints are not, and
 #     neither is alarming text that a program printed or that stands further on in a message.
 #  2. tools/run-vm.sh: each marker form and each splat kind fails a run that is otherwise a
-#     pass; so does a kernel log that was not handed over, a forged hand-over, a log that
-#     does not begin at the boot (a ring that wrapped), one with a gap, a splat after the
-#     hand-over (in the console's tail, up to the power-off), a tail the console was not open
-#     for, a QEMU that failed after WAY-DONE and a guest that did not power off. A program's
-#     text passes.
-#  3. tools/instance/run-instance.sh: the same on the instance's console.
+#     pass; so does a test whose own exit status was not 0 (a script killed before its exit
+#     line), a kernel log that was not handed over, a forged hand-over, a log that does not
+#     begin at the boot (a ring that wrapped), one with a gap, a splat after the hand-over
+#     (in the console's tail, up to the power-off), a QEMU that failed after WAY-DONE and a
+#     guest that did not power off. A program's text passes, and so does any burst of late
+#     kernel records and a kernel line that cut the end line in two.
+#  3. tools/instance/run-instance.sh: the same on the instance's console, which ends with the
+#     hand-over (nothing after it is judged or needed, whatever a surviving process prints
+#     there), and for an instance whose normal shutdown is judged.
 #  4. tools/judge-boot.sh by itself for the other way a kernel log reaches it, a journal read
 #     by a walk (from the disk after the power-off, or through a login), for a shutdown on a
 #     console open for every level, and for being called wrongly; and the hand-over program

@@ -37,18 +37,23 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
   since when it has been judged:
   - small guests (`tools/run-vm.sh`) and signed test images of the same initramfs: the
     guest's first process (`tools/guest/handover.c`, an image fixed before the test) prints
-    it on the console at the end, bound to a secret it committed to before the test, and
-    the console then shows the kernel's messages up to the power-off. Judged since outer
-    `589ed1e`; in this form since `525b0d8`. Before `589ed1e` the console alone was read,
-    and it never showed a warning raised during a test.
+    it on the console at the end, bound to a secret it committed to before the test, with
+    the test's exit status; the console then shows the kernel's messages up to the
+    power-off. Judged since outer `589ed1e`; by a fixed image since `525b0d8`. Before
+    `589ed1e` the console alone was read, and it never showed a warning raised during a test.
   - instance runs (`tools/instance/run-instance.sh`): the same program, as the payload
-    disk's `run.sh`, after killing the payload's control group. Judged since `589ed1e` (the
-    kernel logs the instance had always saved for its 1,021 archived passing runs were
-    judged clean after the fact); in this form, the shutdown included, since `525b0d8`.
+    disk's `run.sh`, after killing the payload's control group; it then powers the instance
+    off itself, so nothing a payload left running has an interval to act in. With
+    `WL_INSTANCE_SHUTDOWN=judged` (payloads that are not hostile; always for a kept disk)
+    the instance shuts down as usual and that shutdown's kernel messages are judged too.
+    Judged since `589ed1e` (the kernel logs the instance had always saved for its 1,021
+    archived passing runs were judged clean after the fact).
   - walks of installed images (image, Secure Boot, agentic, release): the journal of the
-    boot is read from its disk after the power-off, then the console of the power-off.
-    Walks that stop the machine from outside (seats, phrase) ask the journal through their
-    login. Judged since `c379d6d`; the whole boot since `525b0d8`.
+    boot is read from its disk after the power-off: the boot up to the journal's stop. What
+    the kernel says after that is not judged by a walk (an installed system's console takes
+    errors only); `tests/way-tools/image-shutdown.py` is the one check of an installed
+    image's whole shutdown. Walks that stop the machine from outside (seats, phrase) ask
+    the journal through their login. Judged since `c379d6d`.
   - boots that are not judged for splats: the base disk's preparation (`prepare.sh`, markers
     and a panic only) and boots the firmware refuses, where no kernel starts.
   What root in a guest can still do against it is in `tests/way-tools/README.md`.

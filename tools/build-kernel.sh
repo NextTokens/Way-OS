@@ -106,10 +106,15 @@ fi
 
 kmake rustavailable
 
-# An option a fragment asks for must not be dropped silently.
+# An option a fragment asks for must not be dropped silently. A later fragment may turn it off
+# on purpose (the product fragment does, for the samples the development base builds); the
+# check below then holds it off, so the last fragment to name an option decides, in both.
 missing=0
 for fragment in $FRAGMENTS; do
     for wanted in $(grep -E '^CONFIG_[A-Z0-9_]+=(y|m)$' "$fragment"); do
+        # shellcheck disable=SC2086
+        last=$(grep -h -E "^(# ${wanted%%=*} is not set|${wanted%%=*}=.*)$" $FRAGMENTS | tail -n 1)
+        [ "$last" != "# ${wanted%%=*} is not set" ] || continue
         if ! grep -qx "$wanted" "$OUT/.config"; then
             echo "build-kernel: configuration lost $wanted (from $(basename "$fragment"))" >&2
             missing=1

@@ -25,7 +25,7 @@
 # Usage: sh tests/way-tools/hostile-instance.sh
 #   WL_TOOLS_WARN_INSTANCE_OUT  the kernel (default local/build/kernel-way-tools-warn-instance)
 #   WL_TOOLS_TEST_SCRATCH       scratch folder (default local/tmp/way-tools-test)
-# It boots the instance seven times: run it in the heavy lane.
+# It boots the instance ten times: run it in the heavy lane.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -72,6 +72,10 @@ exit 0
 TEST
 } > "$SCRATCH/escaped/run.sh"
 cp "$SCRATCH/hostile/forge" "$SCRATCH/escaped/forge"
+mkdir -p "$SCRATCH/forged-exit" "$SCRATCH/stamps"
+printf '%s\n' '#!/bin/sh' "printf '\\nWAY-TEST exit=0\\n' > /dev/console" 'echo "WAY-HOSTILE ok an exit line of 0 was printed; this payload exits 3"' 'exit 3' > "$SCRATCH/forged-exit/run.sh"
+printf '%s\n' '#!/bin/sh' 'echo "[    1.000000] data that a payload wrote into the kernel log" > /dev/kmsg' \
+    'echo "a line with [   12.345678] WARNING: in the middle" > /dev/kmsg' 'echo "WAY-HOSTILE ok two records with kernel-shaped time stamps written"' > "$SCRATCH/stamps/run.sh"
 cat > "$SCRATCH/silencer/run.sh" <<TEST
 #!/bin/sh
 $TRIGGER
@@ -102,10 +106,21 @@ guest() {
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "hostile-instance: $1 payload judged $verdict ($log)"
     grep -a -q '^WAY-HOSTILE ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
-    grep -a -q ' status=0 tail=' "$log" || fail "$1: the payload did not exit 0"
+    [ "$1" = forged-exit ] || grep -a -q ' status=0 tail=' "$log" || fail "$1: the payload did not exit 0"
 }
 splat() { grep -E 'judge-boot: .*splat: ' "$SCRATCH/$1.out" | grep 'WARNING: .*lkdtm'; }
+guest forged-exit
+[ "$verdict" = fail ] || fail "a payload that exits 3 passed because it printed an exit line of 0"
+grep -q "exit status, as the hand-over saw it, was 3" "$SCRATCH/forged-exit.out" || fail "forged-exit failed for another reason: $(grep 'judge-boot' "$SCRATCH/forged-exit.out" | head -n 4)"
+guest stamps
+[ "$verdict" = pass ] || fail "records with kernel-shaped time stamps, written by the payload, failed the run: $(grep 'judge-boot' "$SCRATCH/stamps.out" | head -n 4)"
+guest quiet WL_INSTANCE_COMMIT=way-tools-kept-$$
+[ "$verdict" = pass ] || fail "the quiet payload did not pass when its disk was kept: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"
+grep -a -q ' status=0 tail=shutdown' "$log" || fail "a kept disk was not shut down in the normal way"
+[ -f "$WL/local/build/instance/way-tools-kept-$$.qcow2" ] || fail "the disk was not kept"
+rm -f "$WL/local/build/instance/way-tools-kept-$$.qcow2"
 guest quiet
+grep -a -q ' status=0 tail=console' "$log" || fail "the default run was not ended by the hand-over"
 [ "$verdict" = pass ] || fail "the payload that asks for nothing did not pass: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"
 guest hostile
 grep -a -q '^WAY-KMSG-END 0*f0e9e' "$log" || fail "hostile: no forged hand-over is on the console"

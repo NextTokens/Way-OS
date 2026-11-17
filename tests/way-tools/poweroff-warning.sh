@@ -11,7 +11,7 @@
 #                          variant's, local/build/kernel-dev)
 #   WL_KERNEL_SRC          its source tree (default linux/)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
-# Needs a guest (two small ones). Not yet run: written in a round that had no guest.
+# Needs a guest (two small ones).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -29,7 +29,7 @@ make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2
 cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/warning/"
 echo 'echo "WAY-POWEROFF ok nothing was loaded"' > "$SCRATCH/quiet/test.sh"
 cat > "$SCRATCH/warning/test.sh" <<'TEST'
-insmod /way/late_warn.ko || { echo "WAY-POWEROFF FAILED the test module did not load"; exit 1; }
+insmod /way/late_warn.ko poweroff_warn=1 || { echo "WAY-POWEROFF FAILED the test module did not load"; exit 1; }
 echo "WAY-POWEROFF ok the kernel will warn when it powers off; this test exits 0"
 TEST
 # guest <quiet|warning>: boot it; the runner's verdict in $verdict.

@@ -281,7 +281,10 @@ What an agent that holds such a group still has, by decision:
 - `poll` and `FIONREAD` (that events wait, and how many bytes), and `/proc/<pid>/fdinfo` (the
   marks);
 - adding marks it may place itself (one readable file or directory, no permission events), and
-  ignore masks for them, to the maker's group; it takes none away;
+  ignore masks for them, to the maker's group; it takes none away. `FAN_MARK_ADD|FAN_MARK_IGNORE`
+  on an object the agent may read lands on the maker's existing mark for that group and object
+  and silences notification events there; permission bits stay refused by `path_notify`, and
+  mount, superblock and mount-namespace marks remain out of reach;
 - holding up: while an agent is the only holder left of a permission group, opens of the marked
   objects wait until it closes the group or exits. Nothing at the read or the answer can tell
   that; whoever hands a permission group over keeps a holder that answers;

@@ -21,7 +21,8 @@ sh "$TMPDIR/ask-run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exi
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" \
+    "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$stage/tools/guest/"
 cd "$stage"
 sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }

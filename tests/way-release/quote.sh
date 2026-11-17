@@ -36,7 +36,7 @@ python3 "$tools_root/usr/lib/systemd/ukify" build \
     --stub="$tools_root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
     --initrd="$WL/local/build/initramfs-way-releasekeys-quote.cpio.gz" \
-    --cmdline='console=ttyS0,115200 panic=-1 way.dmesg' \
+    --cmdline='console=ttyS0,115200 panic=-1' \
     --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-release-test' \
     --output="$TMPDIR/quote.unsigned.efi"

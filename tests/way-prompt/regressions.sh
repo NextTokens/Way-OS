@@ -12,7 +12,8 @@ export WL_KERNEL_OUT
 stage=$TMPDIR/regressions-$$
 mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
-cp "$WL/tools/run-vm.sh" "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
+cp "$WL/tools/run-vm.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" \
+    "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
 cp "$WL/tools/guest/init" "$stage/tools/guest/"
 cd "$stage"
 for pair in 'way-lsm normal' 'way-audit notpm' 'way-consent normal'; do

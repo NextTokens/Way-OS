@@ -1,20 +1,25 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# What a guest's log must not contain: the one place both runners take it from.
+# What a guest's logs must not contain: the one place every judge takes it from.
 #
-# tools/run-vm.sh and tools/instance/run-instance.sh pass a run only when this
-# script finds nothing in the run's logs. It looks for two things:
-#   - a failure marker of a suite, at the start of a line;
-#   - a kernel splat: a report the kernel prints about itself (BUG, Oops, a
+# Two lists, for two kinds of text that must not be confused:
+#   - failure markers of a suite, looked for at the start of a line of what the
+#     guest's programs printed (a console);
+#   - kernel splats: reports the kernel prints about itself (BUG, Oops, a
 #     warning with its call trace, a sanitizer or lock-proof report, a stall, a
-#     lockup, a hung task).
+#     lockup, a hung task), looked for only in records that are known to be the
+#     kernel's own. A program may print "BUG: " as ordinary data, and a console
+#     that programs write to cannot say who wrote a line; so the caller
+#     (tools/judge-boot.sh) hands over kernel records it has taken from a source
+#     that says so: the kernel log's own record form, where the kernel's
+#     records carry facility 0, or a journal asked for by that field.
 # It prints each such line once, the first ten of each kind, and says how many
 # there were.
 #
-# Usage: sh tools/judge-log.sh [--journal <file>]... <log>...
-#   <log>             a serial console log or the output of dmesg
-#   --journal <file>  the output of journalctl: only its kernel lines are read
-#                     (what user programs say there is not the kernel's word)
+# Usage: sh tools/judge-log.sh [--console <file>]... [--kernel <file>]...
+#   --console <file>  what programs printed: judged for failure markers
+#   --kernel <file>   kernel records, one message a line, with or without the
+#                     kernel's time stamp in front: judged for splats
 # Exit status: 0 when there is nothing, 1 when there is a marker or a splat,
 # 2 when it was called wrongly or a file cannot be read.
 set -eu
@@ -33,48 +38,47 @@ MARKER='^WAY-[A-Z0-9]+ FAILED|^WAY-[A-Z0-9]+-FAILED([^[:alnum:]_]|$)|^WAY-TEST e
 # Trace:" are not matched, because every kind prints them and so does an
 # out-of-memory kill, which a suite may provoke on purpose.
 #
-# Wording that only the kernel uses is matched wherever it stands in a line: a
-# console line can begin with something else (the instance's start-up messages
-# share the console) and a test can quote the kernel log.
-SPLAT='Kernel panic'
+# Each stands at the start of a kernel message (S: after the time stamp, when
+# there is one), most of them after the name of the part of the kernel that
+# speaks (P: "watchdog: ", "rcu: "). The text further on in a message can be a
+# program's (a task's name, a file's): it is not looked at.
+S='^(\[ *[0-9]+\.[0-9]{6}\] )?'
+P='([A-Za-z][A-Za-z0-9_ /#-]*: )?'
+SPLAT="${S}Kernel panic"
 # BUG: NULL dereference and bad page fault, KASAN, KFENCE, KCSAN and KMSAN
 # reports, "sleeping function called from invalid context", "scheduling while
 # atomic", bad page state, soft lockup, workqueue lockup, lockdep's own limits.
-SPLAT="$SPLAT|(^|[^[:alnum:]_])BUG: "
+SPLAT="$SPLAT|$S${P}BUG: "
 # BUG_ON(): "kernel BUG at file:line!"
-SPLAT="$SPLAT|kernel BUG at "
+SPLAT="$SPLAT|${S}kernel BUG at "
 # Any fatal exception: "Oops: 0002 [#1] SMP", "Oops: general protection fault".
-SPLAT="$SPLAT|(^|[^[:alnum:]_])Oops(: |#)"
+SPLAT="$SPLAT|${S}Oops(: |#)"
 # The same by its counter, should the word be missing: "invalid opcode: 0000 [#1]".
-SPLAT="$SPLAT|: [0-9a-f]{4} \\[#[0-9]+\\]"
+SPLAT="$SPLAT|${S}[A-Za-z][A-Za-z ]*: [0-9a-f]{4} \\[#[0-9]+\\]"
 # Sanitizers that do not say BUG.
-SPLAT="$SPLAT|UBSAN: |KASAN: |KFENCE: |KCSAN: |KMSAN: "
-SPLAT="$SPLAT|kmemleak: [0-9]+ new suspected memory leaks"
-# The two debug checks by their own words, whatever introduces them.
-SPLAT="$SPLAT|sleeping function called from invalid context|scheduling while atomic"
+SPLAT="$SPLAT|$S${P}(UBSAN|KASAN|KFENCE|KCSAN|KMSAN): "
+SPLAT="$SPLAT|${S}kmemleak: [0-9]+ new suspected memory leaks"
 # RCU stalls: "rcu: INFO: rcu_preempt self-detected stall on CPU", "... detected
 # stalls on CPUs/tasks", "... detected expedited stalls".
-SPLAT="$SPLAT|INFO: rcu[a-z_]* (self-)?detected( expedited)? stall"
+SPLAT="$SPLAT|$S${P}INFO: rcu[a-z_]* (self-)?detected( expedited)? stall"
 # Lockups: soft ("BUG: soft lockup", above), hard, and the hung task detector.
-SPLAT="$SPLAT|hard LOCKUP|soft lockup"
-SPLAT="$SPLAT|INFO: task .* blocked.* for more than [0-9]+ seconds"
+SPLAT="$SPLAT|$S${P}Watchdog detected hard LOCKUP"
+SPLAT="$SPLAT|${S}INFO: task .* blocked.* for more than [0-9]+ seconds"
 # Lockdep's report that does not say WARNING or BUG.
-SPLAT="$SPLAT|INFO: trying to register non-static key"
+SPLAT="$SPLAT|${S}INFO: trying to register non-static key"
 # An interrupt nobody handles: "irq 11: nobody cared".
-SPLAT="$SPLAT|irq [0-9]+: nobody cared"
-# WARNING is a word user programs print too, so it counts only as the first
-# word of a kernel message: after the kernel's time stamp on a console or in
-# dmesg, after "kernel: " in a journal. That is WARN() and WARN_ON() ("WARNING:
+SPLAT="$SPLAT|${S}irq [0-9]+: nobody cared"
+# WARNING as the first word of a message: WARN() and WARN_ON() ("WARNING:
 # file:line at function, CPU#n: task/pid", or the older "WARNING: CPU: n PID:
 # n at ...") and every lockdep report ("WARNING: possible circular locking
 # dependency detected", "WARNING: suspicious RCU usage", and so on). A
 # message that only mentions the word further on ("Spectre V2 : WARNING: ...")
 # is a notice without a trace, not a splat.
-SPLAT="$SPLAT|(\\[ *[0-9]+\\.[0-9]{6}\\] |kernel: )WARNING: "
+SPLAT="$SPLAT|${S}WARNING: "
 
 # --- the allow-list ---------------------------------------------------------
-# Lines the expressions above match that are known and harmless. Keep it
-# short; every entry says why. A line here is not a failure and is not
+# Kernel records the expressions above match that are known and harmless. Keep
+# it short; every entry says why. A line here is not a failure and is not
 # printed.
 #
 # The list is empty. Its one entry was UBSAN's alignment report outside the
@@ -87,22 +91,19 @@ HARMLESS=''
 OWN='/(security|drivers)/way/'
 
 fail() { echo "judge-log: $*" >&2; exit 2; }
-[ $# -ge 1 ] || fail "usage: judge-log.sh [--journal <file>]... <log>..."
+[ $# -ge 2 ] || fail "usage: judge-log.sh [--console <file>]... [--kernel <file>]..."
 work=$(mktemp -d "${TMPDIR:-/tmp}/judge-log.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-: > "$work/lines"
+: > "$work/console"
+: > "$work/kernel"
 while [ $# -gt 0 ]; do
     case "$1" in
-    --journal)
-        [ $# -ge 2 ] || fail "--journal needs a file"
+    --console|--kernel)
+        [ $# -ge 2 ] || fail "$1 needs a file"
         [ -r "$2" ] || fail "cannot read $2"
-        # journalctl's short form: "Nov 17 08:53:57 host kernel: message".
-        tr -d '\r' < "$2" | { grep -a -E '^[^:]*:[0-9]{2}:[0-9]{2}[^ ]* [^ ]+ kernel: ' || true; } >> "$work/lines"
+        tr -d '\r' < "$2" >> "$work/${1#--}"
         shift 2 ;;
-    *)
-        [ -r "$1" ] || fail "cannot read $1"
-        tr -d '\r' < "$1" >> "$work/lines"
-        shift ;;
+    *) fail "usage: judge-log.sh [--console <file>]... [--kernel <file>]..." ;;
     esac
 done
 
@@ -115,8 +116,8 @@ report() {
     echo "judge-log: $count $1 lines ($(wc -l < "$work/once") different)"
 }
 
-{ grep -a -E "$MARKER" "$work/lines" || true; } > "$work/markers"
-{ grep -a -E "$SPLAT" "$work/lines" || true; } > "$work/hits"
+{ grep -a -E "$MARKER" "$work/console" || true; } > "$work/markers"
+{ grep -a -E "$SPLAT" "$work/kernel" || true; } > "$work/hits"
 if [ -z "$HARMLESS" ]; then
     cp "$work/hits" "$work/splats"
 else

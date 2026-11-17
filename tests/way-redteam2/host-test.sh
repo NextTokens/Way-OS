@@ -169,19 +169,23 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 : > "$RT2_HOST_SCRATCH/started"
 groups=$(cat "$RT2_HOST_SCRATCH/payload/rt2-groups")
 [ -z "${RT2_HOST_RAN:-}" ] || groups=$RT2_HOST_RAN
+# With what the guest's init (tools/guest/init) prints around a test and run-vm.sh requires:
+# its commitment first, its hand-over of the kernel log, the power-off.
+secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 {
     echo "[    0.000000] Linux version 7.3.4"
+    echo "WAY-INIT commit=$(printf %s "$secret" | sha256sum | cut -c1-64)"
     echo "WAY-BOOT kernel=7.3.4"
     status=0
     # shellcheck disable=SC2086
     "$RT2_HOST_SCRATCH/rt2-stub" $groups || status=$?
     echo "WAY-TEST exit=$status"
-    # The kernel log the init prints at the end for run-vm.sh, which requires it and that
-    # it begins with a line the console had shown.
-    echo "WAY-DMESG-BEGIN"
-    echo "[    0.000000] Linux version 7.3.4"
-    echo "WAY-DMESG-END"
+    echo "WAY-KMSG-BEGIN"
+    echo "5,0,0,-;Linux version 7.3.4"
+    echo "13,1,9000000,-;WAY-KMSG-LAST $secret"
+    echo "WAY-KMSG-END $secret"
     echo "WAY-DONE"
+    echo "[    9.000000] reboot: Power down"
 } | sed 's/$/\r/'
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"

@@ -524,12 +524,18 @@ class Boot:
 
     def kernel_log(self):
         """Fetch this boot's kernel log through the serial login and have
-        tools/judge-boot.sh judge it, with the console, for kernel splats. The
-        console of an installed system takes errors only, so a warning shows
-        nowhere else. Every boot of a walk ends through here: poweroff() and
-        desktop_poweroff() call it, and a walk that ends a boot another way
-        calls it itself. A log that cannot be fetched fails the walk."""
-        data = self.command('journalctl -k -b --no-pager', timeout=120)
+        tools/judge-boot.sh judge it for kernel splats. The console of an
+        installed system takes errors only, so a warning shows nowhere else.
+        The journal is asked for the kernel's own records by transport and
+        facility, and for how often it missed kernel messages; the end line
+        proves the answer was not cut short. Every boot of a walk ends through
+        here: poweroff() and desktop_poweroff() call it, and a walk that ends
+        a boot another way calls it itself. A log that cannot be fetched fails
+        the walk."""
+        data = self.command(
+            'journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0; '
+            'echo "WAY-JOURNAL-END status=$? missed=$(journalctl -b --no-pager -o cat '
+            '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"', timeout=120)
         path = self.run / 'kernel.log'
         path.write_text(data)
         judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name,

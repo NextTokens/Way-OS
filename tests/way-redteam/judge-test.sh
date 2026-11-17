@@ -33,16 +33,23 @@ trap cleanup EXIT
 
 cases=0
 # judge <pass|fail> <name>: the serial log is read from standard input, one line per line; the
-# carriage returns of a real serial console are added here, and with them the kernel's first
-# line at the top and, before WAY-DONE, the kernel log that the guest's init prints at the end
-# for run-vm.sh (way.dmesg), which the runner requires: tests/way-tools/run.sh has the cases
-# about that print and about kernel splats.
+# carriage returns of a real serial console are added here, and with them what the guest's
+# init (tools/guest/init) prints around a test and the runner requires: its commitment at the
+# top and, around WAY-DONE, its hand-over of the kernel log and the power-off.
+# tests/way-tools/run.sh has the cases about that hand-over and about kernel splats.
+SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
+COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
 judge() {
     want=$1 name=$2
     serial=$SCRATCH/$name.serial
-    awk 'NR == 1 { print "[    0.000000] Linux version 7.3.4" }
-         $0 == "WAY-DONE" { print "WAY-DMESG-BEGIN"; print "[    0.000000] Linux version 7.3.4"; print "WAY-DMESG-END" }
-         { print }' | sed 's/$/\r/' > "$serial"
+    awk -v secret="$SECRET" -v commit="$COMMIT" '
+        NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
+        $0 == "WAY-DONE" {
+            print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
+            print "13,1,9000000,-;WAY-KMSG-LAST " secret; print "WAY-KMSG-END " secret
+            print; print "[    9.000000] reboot: Power down"; next
+        }
+        { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out
     got=pass
     PATH=$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \
@@ -108,10 +115,10 @@ WAY-BOOT kernel=7.3.4
 WAY-RT ok [lsm] started
 LOG
 
+# A guest that panicked never reaches the init's hand-over of the kernel log.
 judge fail kernel-panic <<'LOG'
 WAY-BOOT kernel=7.3.4
 [    3.141593] Kernel panic - not syncing: Attempted to kill init!
-WAY-DONE
 LOG
 
 # The marker alone on its line, as a suite that says nothing more prints it.

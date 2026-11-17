@@ -93,7 +93,7 @@ def run():
         assert 'VERIFIED' in text and 'UNANCHORED' not in text
         assert 'SecureBoot=1 lockdown=none [integrity] confidentiality' in text
         results['measurements'] = replay(text)
-        # The guest's init printed its kernel log at the end (way.dmesg): no splat in it.
+        # The guest's init hands its kernel log over at the end: whole, and no splat in it.
         subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', 'secureboot-probes',
                         '--console', str(boot.log), '--printed'], check=True)
         results['probes'] = 'PASS'

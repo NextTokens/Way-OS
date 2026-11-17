@@ -4,18 +4,34 @@
 #
 # It prints one line per fact with a WAY- prefix, so the outside can judge the
 # boot from the serial log. Kernel messages are kept off the console while it
-# runs, so they cannot cut a line in two; a panic still gets through. With
-# way.dmesg on the kernel command line the whole kernel log is printed at the
-# end, between WAY-DMESG-BEGIN and WAY-DMESG-END: tools/run-vm.sh always asks
-# for it, and so does every other boot of this initramfs that is judged,
-# because the judge (tools/judge-boot.sh) fails a boot whose kernel log it has
-# not seen. way.shell gives a shell before power off.
+# runs, so they cannot cut a line in two; a panic still gets through. Add
+# way.shell to the kernel command line for a shell before power off.
+#
+# The kernel log is part of the verdict (tools/judge-boot.sh), so this script
+# hands it over in a way a test cannot forge or cut short:
+#   - before anything else runs it draws a secret and prints only its SHA-256
+#     ("WAY-INIT commit=");
+#   - when the test has returned it kills every other process, writes one last
+#     record that names the secret into the kernel log, and prints the log
+#     record by record as /dev/kmsg gives it (priority, sequence number, time;
+#     text) between WAY-KMSG-BEGIN and "WAY-KMSG-END <secret>".
+# Only this process ever knew the secret, so only it can have printed that
+# end line; the sequence numbers show that nothing is missing from the first
+# record of the boot to the last one; the priority tells the kernel's own
+# records from what a program wrote into /dev/kmsg. Then WAY-DONE and power
+# off, whose kernel line ("reboot: Power down") ends a complete console.
+# What root in the guest could still do: read this process's memory for the
+# secret, or change the kernel (a module, /dev/mem). An agent can do neither.
 
 /bin/busybox mkdir -p /proc /sys /dev /tmp /run
 /bin/busybox mount -t proc proc /proc
 /bin/busybox dmesg -n 1
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
+# Not exported, and not an argument of any command while another process
+# lives: nothing else sees it.
+way_secret=$(/bin/busybox head -c 32 /dev/urandom | /bin/busybox sha256sum | /bin/busybox cut -c1-64)
+echo "WAY-INIT commit=$(printf %s "$way_secret" | /bin/busybox sha256sum | /bin/busybox cut -c1-64)"
 /bin/busybox mount -t tmpfs tmpfs /tmp
 /bin/busybox mount -t securityfs securityfs /sys/kernel/security 2>/dev/null
 /bin/busybox mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
@@ -39,7 +55,8 @@ done
 # skipped, and the run still pass, because an executable bit was lost in a
 # checkout.
 if [ -f /way/test.sh ]; then
-    sh /way/test.sh
+    # By its path, so that it is a new program and not a copy of this shell.
+    /bin/busybox sh /way/test.sh
     echo "WAY-TEST exit=$?"
 elif [ -n "$(ls -A /way 2>/dev/null)" ]; then
     echo "WAY-TEST exit=127"
@@ -47,14 +64,28 @@ fi
 
 if grep -q 'way\.shell' /proc/cmdline; then
     echo "WAY-SHELL (exit to power off)"
-    sh
+    /bin/busybox sh
 fi
 
-if grep -q 'way\.dmesg' /proc/cmdline; then
-    echo "WAY-DMESG-BEGIN"
-    dmesg
-    echo "WAY-DMESG-END"
-fi
+# Nothing but this script runs from here on: whatever the test left behind is
+# killed, and the wait ends when no process with a program of its own is left
+# (kernel threads have none).
+kill -9 -1
+way_left=1
+for way_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+    way_left=0
+    for way_proc in /proc/[0-9]*; do
+        [ "$way_proc" = /proc/1 ] || ! readlink "$way_proc/exe" > /dev/null 2>&1 || way_left=1
+    done
+    [ "$way_left" = 1 ] || break
+    usleep 200000
+done
+[ "$way_left" = 0 ] || echo "WAY-INIT FAILED processes outlived the test and the kill"
+
+echo "WAY-KMSG-LAST $way_secret" > /dev/kmsg
+echo "WAY-KMSG-BEGIN"
+awk -v last="WAY-KMSG-LAST $way_secret" '{ print } index($0, last) { exit }' /dev/kmsg
+echo "WAY-KMSG-END $way_secret"
 
 echo "WAY-DONE"
 sync

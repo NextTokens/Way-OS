@@ -14,8 +14,10 @@
 #                   CPU busy can reach the default, and the host then pauses
 #                   it for milliseconds at a time; a timing test asks for
 #                   headroom so that it does not measure those pauses.
-# Exit status: 0 when the guest printed WAY-DONE, no failure marker, and its
-# whole kernel log without a splat (tools/judge-log.sh says what those are).
+# Exit status: 0 when QEMU ended with status 0 after the guest powered itself
+# off, the console holds no failure marker, and the guest's init handed over
+# its whole kernel log without a splat (tools/judge-boot.sh says how that is
+# proven, tools/judge-log.sh what markers and splats are).
 set -eu
 
 WL=$(cd "$(dirname "$0")/.." && pwd)
@@ -39,7 +41,7 @@ mkdir -p "$RUN"
 set -- qemu-system-x86_64 -name "waylinux-$NAME" -machine q35,accel=kvm -cpu host \
     -smp "$CPUS" -m "${MEMORY}M" -nodefaults -no-reboot \
     -kernel "$KERNEL" -initrd "$INITRD" \
-    -append "console=ttyS0 panic=-1 way.dmesg ${WL_VM_APPEND:-}" \
+    -append "console=ttyS0 panic=-1 log_buf_len=16M ${WL_VM_APPEND:-}" \
     -display none -monitor none -serial stdio \
     -device virtio-rng-pci
 
@@ -61,19 +63,26 @@ else
     set -- timeout --kill-after=10s "${SECONDS_LIMIT}s" "$@"
 fi
 
-status=0
-"$@" < /dev/null 2>&1 | tee "$LOG" || status=$?
+# QEMU's own exit status, not that of the tee that shows and keeps its output.
+{ status=0; "$@" < /dev/null 2>&1 || status=$?; echo "$status" > "$RUN/qemu.status"; } | tee "$LOG"
+status=255
+read -r status < "$RUN/qemu.status" || true
+rm -f "$RUN/qemu.status"
 [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null || true
 
 # The verdict. The guest's init keeps kernel messages off the console while a
-# test runs (tools/guest/init), so a warning the test provoked is not among the
-# lines above it: way.dmesg on the command line makes the init print the whole
-# kernel log at the end, between WAY-DMESG-BEGIN and WAY-DMESG-END. A run
-# passes only when the guest finished and tools/judge-boot.sh finds that print
-# there, joined to the console, and no failure marker or kernel splat in the
-# log (tools/judge-log.sh names those).
+# test runs, so a warning the test provoked is not among the lines the test
+# printed, and what a test prints proves nothing about the kernel. The init
+# hands the kernel log over itself, at the end, in a form a test can neither
+# forge nor cut short (tools/guest/init), and the ring is made large enough
+# (log_buf_len above) that no test fills it by accident; one that does fails,
+# because the log then no longer begins at the boot. A run passes only when
+# QEMU ended with status 0 (a time limit or a QEMU failure is not a pass,
+# whatever was printed before) and tools/judge-boot.sh finds: no failure
+# marker; the init's kernel log whole, ended and without a splat; WAY-DONE and
+# the kernel's power-off line after it.
 faults=0
-grep -q "^WAY-DONE" "$LOG" || { echo "run-vm: the guest did not print WAY-DONE" >&2; faults=1; }
+[ "$status" -eq 0 ] || { echo "run-vm: QEMU ended with status $status" >&2; faults=1; }
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" --console "$LOG" --printed > /dev/null || faults=1
 if [ "$faults" -eq 0 ]; then
     echo "run-vm: PASS ($LOG)"

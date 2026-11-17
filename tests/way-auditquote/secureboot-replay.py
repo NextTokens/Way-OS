@@ -44,7 +44,7 @@ command('sbsign', '--key', SCRATCH / 'keys/project.key', '--cert', SCRATCH / 'ke
         '--output', signed_shim, shim)
 disks = {'source': source_disk, 'middle': middle_disk, 'return': source_disk}
 for mode, disk in [('source', source_disk), ('middle', middle_disk)]:
-    cmdline = 'console=ttyS0,115200 panic=-1 way.dmesg way.audit-replay=' + mode
+    cmdline = 'console=ttyS0,115200 panic=-1 way.audit-replay=' + mode
     if mode == 'middle':
         cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
     unsigned = run / (mode + '.unsigned.efi')
@@ -109,7 +109,7 @@ try:
                 if result.returncode or 'WAY-TEST exit=0' not in text or expected not in text or \
                         'WAY-AUDITQUOTE FAILED' in text:
                     raise RuntimeError('Secure Boot ' + mode + ' failed; see ' + str(serial))
-                # The guest's init printed its kernel log at the end (way.dmesg): no splat in it.
+                # The guest's init hands its kernel log over at the end: whole, and no splat in it.
                 command('sh', ROOT / 'tools/judge-boot.sh', '--name', 'auditquote-replay-' + mode,
                         '--console', serial, '--printed')
                 print(f'way-auditquote Secure Boot {mode}: PASS ({serial})', flush=True)

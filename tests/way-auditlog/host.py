@@ -28,7 +28,7 @@ class Log:
         f[480:] = self.tip
         self.frames.append(f)
 
-    def record(self, kind, payload, actor=None, actor_subject=0):
+    def record(self, kind, payload, actor=None, actor_subject=0, subject=None):
         r = bytearray(352)
         self.seq += 1
         struct.pack_into('<HHIQ', r, 0, 1, 320, kind, self.seq)
@@ -36,6 +36,8 @@ class Log:
         if actor is not None:
             struct.pack_into('<QII', r, 40, actor_subject, 1000, 0)
             struct.pack_into('<IIII', r, 56, actor, actor, 1000, 1000)
+        if subject is not None:
+            r[40:56] = subject
         struct.pack_into('<H', r, 78, len(payload))
         r[80:80+len(payload)] = payload
         self.head = hashlib.sha256(self.head + r[:320]).digest()
@@ -239,6 +241,12 @@ for i in range(2):
     boots = [line for line in result.stdout.splitlines() if line.startswith('boot=')]
     assert len(boots) == 2 and 'anchored=quoted' in boots[i] and \
         'anchored=recorded-unquoted' in boots[1-i], result.stdout
+check('rotated-key-pins', q.raw(), 0, 'anchored=quoted',
+      '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(),
+      '--ak-sha256', hashlib.sha256(publics[1]).hexdigest(), '--require-quoted')
+check('rotated-key-unknown-pin', q.raw(), 1, 'required quoted coverage is missing',
+      '--ak-sha256', hashlib.sha256(publics[0]).hexdigest(),
+      '--ak-sha256', '0' * 64, '--require-quoted')
 q = Log()
 q.add_boot(b'F'*16, first_user=b'WALINK01' + bytes([7])*120, helper=True)
 signed_quote(q, keys[0], publics[0])
@@ -292,6 +300,16 @@ q.frame(2, struct.pack('<Q', 2) + status)
 q.frame(1, visible)
 q.frame(3, status + bytes(32) + struct.pack('<iI', -19, 1))
 check('link-swallowed-by-gap', q.raw(), 2, 'link=unknown')
+q = Log()
+q.add_boot(b'G'*16)
+pool = struct.pack('<QII', 0, 1000, 1)
+agent = struct.pack('<QII', 42, 1000, 1)
+for subject, count in ((pool, 7), (agent, 3)):
+    q.record(4, struct.pack('<QQQII', count, 0, 0, 0, 0), subject=subject)
+check('pool-drop-total', q.raw(), 2, 'drop_subject id=0 uid=1000 flags=1 dropped=7')
+check('agent-drop-total', q.raw(), 2, 'drop_subject id=42 uid=1000 flags=1 dropped=3')
+check('pool-drop-mark', q.raw(), 2, 'dropped=7 pool=true')
+check('agent-drop-mark', q.raw(), 2, 'dropped=3 pool=false')
 for successor in ('checkpoint', 'new-boot'):
     q = Log()
     q.add_boot(b'P'*16)

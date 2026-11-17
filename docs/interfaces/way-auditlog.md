@@ -245,12 +245,14 @@ moving live head can produce an explicit stale/busy result. Do not launch a fres
 rights-dropping wrapper after stopping collection: that DROP itself adds a record.
 The instance test controller already holds AUDIT_READ and reads without dropping.
 
-Live verification reloads the journal and samples STATUS/PCR/STATUS. It allows
+Live verification reads the journal once, then reads only appended frames on
+each retry while sampling STATUS/PCR/STATUS. Before returning, it scans the
+same prefix once more to catch edits to already read frames. It allows
 five seconds without journal progress, extending that window when the collector's
 exclusive lock shows it is running and the journal boot, sequence, or anchored
 count advances. A 60-second hard cap bounds steady catch-up. It also retries a
-moving sample or an in-flight anchor with a differing PCR. Each retry reloads the
-whole journal, so the cap is 60 seconds plus the time of one load.
+moving sample or an in-flight anchor with a differing PCR. The cap is 60 seconds
+plus the time of the initial and final full scans.
 
 While the collector runs, a kernel head still ahead when the wait expires is
 collector lag. The journal is then a prefix of the kernel's history, so its head
@@ -317,9 +319,9 @@ changes. Candidates with different unit identities remain ambiguous and report
 `link=unknown`. If DROP evidence is missing, a matching link remains accepted by
 its bytes, while a mismatched link is unknown. It resolves old
 anchor targets by seeking into the log, even after they have left the kernel ring.
-It streams records and retains one small summary per boot, not the full history
-in memory. Startup/verification scan the full journal; no index or rotation is
-implemented yet.
+It streams records and retains boot summaries and one total per distinct GAP
+subject, not the full history in memory. Startup and offline verification scan
+the full journal; no index or rotation is implemented yet.
 
 Each boot reports `intact=yes|partial`, `link=ok|mismatch|unknown`,
 `anchored=quoted|live|live-partial|recorded-unquoted|none`,
@@ -330,6 +332,12 @@ presence. A collector gap, a kernel drop or a recorded failed anchor extension
 break) cannot produce a clean verdict.
 Incomplete verdicts print their named reasons for offline, live, and strict
 `--require-quoted` checks.
+Each visible kernel GAP also contributes to a `drop_subject` total printed under
+its boot. The line names the subject's id, uid and flags and marks `pool=true`
+for `{id 0, uid, AGENT}`. To total one user's agent drops, add its agents'
+lines and its pool line. A collector gap can hide kernel GAP records, so these
+per-subject totals cover only the records retained in the journal; the boot's
+cumulative dropped count remains the broader count.
 
 The collector validates each frame before writing it. This table covers every
 verifier refusal class and its relationship to records the Way kernel can emit:
@@ -390,9 +398,11 @@ lose `anchored=quoted` even if their audit-only quotes otherwise verify. PCR 13
 remains the audit register.
 
 `--live` checks that the current boot's journal key is the current TPM's endorsement primary key. Earlier boots receive `anchored=quoted` only if their key matches that live key or an external pin. Offline
-verification can authenticate it against an independently retained SHA-256 public-modulus pin
-with `--ak-sha256 HEX`. The pin is evaluated per boot: a boot using another key
-gets a weak verdict while other boots remain readable and can remain quoted.
+verification can authenticate it against independently retained SHA-256 public-modulus pins
+with repeated `--ak-sha256 HEX` options (up to 64 distinct pins). Pins are evaluated per
+boot: a boot using a key absent from the set gets a weak verdict while other boots
+remain readable and can remain quoted. A supplied pin set also constrains live
+verification; an unknown key cannot be accepted through the live TPM alone.
 The per-boot `boot_key_sha256` field shows which key each boot needs enrolled after a
 TPM clear or replacement. Without either check the signature is still verified, but no boot is
 called `anchored=quoted`: a replaced journal and replaced key otherwise authenticate each

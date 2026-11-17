@@ -105,9 +105,9 @@ fn main() {
         Some("collect") if args.len() == 3 => collect::run(&args[2]).map(|_| 0),
         Some("link") if args.len() == 3 => collect::link(&args[2]).map(|_| 0),
         Some("enrol-boot") if args.len() == 3 => verify::enrol_boot(&args[2]).map(|_| 0),
-        Some("verify") if args.len() >= 3 && args.len() <= 10 => {
+        Some("verify") if args.len() >= 3 => {
             let mut live = false;
-            let mut pin = None;
+            let mut pins = Vec::new();
             let mut boot_enrolment = None;
             let mut require_quoted = false;
             let mut require_enrolled = false;
@@ -117,27 +117,27 @@ fn main() {
                     "--live" if !live => live = true,
                     "--require-quoted" if !require_quoted => require_quoted = true,
                     "--require-enrolled" if !require_enrolled => require_enrolled = true,
-                    "--ak-sha256" if pin.is_none() && i + 1 < args.len() => {
+                    "--ak-sha256" if pins.len() < 64 && i + 1 < args.len() => {
                         i += 1;
                         match parse_digest(&args[i]) {
-                            Ok(v) => pin = Some(v),
-                            Err(_) => { pin = None; break; }
+                            Ok(v) if !pins.contains(&v) => pins.push(v),
+                            _ => break,
                         }
                     }
                     "--boot-enrolment" if boot_enrolment.is_none() && i + 1 < args.len() => {
                         i += 1;
                         boot_enrolment = Some(args[i].clone());
                     }
-                    _ => { pin = None; break; }
+                    _ => break,
                 }
                 i += 1;
             }
             if i == args.len() && require_enrolled && boot_enrolment.is_none() {
                 usage("--require-enrolled needs --boot-enrolment FILE")
-            } else if i == args.len() { verify::run(&args[2], live, pin, boot_enrolment.as_deref(), require_quoted, require_enrolled) }
+            } else if i == args.len() { verify::run(&args[2], live, (!pins.is_empty()).then_some(pins.as_slice()), boot_enrolment.as_deref(), require_quoted, require_enrolled) }
             else { usage("invalid verify option (SHA-256 pins require 64 lowercase hex digits)") }
         }
-        _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
+        _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX ...] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
     };
     match rc {
         Ok(code) => std::process::exit(code),

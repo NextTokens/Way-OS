@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{journal::*, *};
-use std::{ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, thread::sleep, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::BTreeMap, ffi::CString, fs::{self, OpenOptions}, io::{Read, Write}, os::{fd::{AsRawFd, FromRawFd}, unix::fs::{MetadataExt, OpenOptionsExt}}, path::Path, thread::sleep, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 pub const LINK: &[u8; 8] = b"WALINK01";
 fn open_nofollow(path: &str, writable: bool) -> Result<File> {
     let name = CString::new(path)?;
@@ -148,6 +148,7 @@ pub struct Boot {
     pub breaks: u32,
     pub missing: u64,
     pub dropped: u64,
+    pub drop_subjects: BTreeMap<[u8; 16], u64>,
     pub unstated: u64,
     pub kernel_dropped: u64,
     pub checkpoints: u64,
@@ -190,6 +191,7 @@ impl Boot {
             breaks: 0,
             missing: 0,
             dropped: 0,
+            drop_subjects: BTreeMap::new(),
             unstated: 0,
             kernel_dropped: 0,
             checkpoints: 0,
@@ -382,10 +384,14 @@ impl History {
                         if p.len() != 32 {
                             return Err("bad kernel GAP".into());
                         }
+                        let count = u64at(p, 0);
                         b.dropped = b
                             .dropped
-                            .checked_add(u64at(p, 0))
+                            .checked_add(count)
                             .ok_or("gap count overflow")?;
+                        let subject: [u8; 16] = d[40..56].try_into().unwrap();
+                        let total = b.drop_subjects.entry(subject).or_default();
+                        *total = total.checked_add(count).ok_or("subject gap count overflow")?;
                     }
                     256 => {
                         if !b.first_user {
@@ -771,7 +777,7 @@ impl LiveSource for KernelLive {
     fn ak_public(&self, out: &mut [u8; 256]) -> i32 { unsafe { al_ak_public(out.as_mut_ptr()) } }
     fn secure_boot(&self) -> Result<bool> { Ok(check(unsafe { al_secure_boot() })? == 1) }
 }
-pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
+pub fn run(path: &str, live: bool, pins: Option<&[[u8; 32]]>,
            enrolment_path: Option<&str>, require_quoted: bool, require_enrolled: bool) -> Result<i32> {
     let enrolment = enrolment_path.map(read_boot_enrolment).transpose()?;
     match std::fs::symlink_metadata(format!("{path}.repair")) {
@@ -781,20 +787,25 @@ pub fn run(path: &str, live: bool, pin: Option<[u8; 32]>,
     }
     let file = File::open(path)?;
     let source = if live { Some(KernelLive(File::open("/dev/way")?)) } else { None };
-    run_with(&file, source.as_ref().map(|s| s as &dyn LiveSource), pin, enrolment.as_ref(),
+    run_with(&file, source.as_ref().map(|s| s as &dyn LiveSource), pins, enrolment.as_ref(),
              require_quoted, require_enrolled)
 }
 /// Exit statuses: 0 verified, 2 incomplete or unattested, LIVE_LAG_EXIT when collector lag is
 /// the only reason the live check did not verify; an error (exit 1) for every refusal.
-pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option<[u8; 32]>,
+pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Option<&[[u8; 32]]>,
                        enrolment: Option<&Vec<[u8; 32]>>, require_quoted: bool,
                        require_enrolled: bool) -> Result<i32> {
     let live = source.is_some();
     let mut wait = LiveWait::new(source.map_or_else(Instant::now, |s| s.now()));
     let mut backoff = Duration::from_millis(20);
     let mut mismatch_samples = 0;
+    let (mut h, mut frames, mut tip, _) = load(file, false)?;
+    let mut first_sample = true;
     let (h, sample) = loop {
-        let (h, _, _, _) = load(file, false)?;
+        if !first_sample {
+            (frames, tip) = walk_since(file, frames, tip, |r| h.accept(file, r))?;
+        }
+        first_sample = false;
         let last = h.last().ok_or("empty log")?;
         let Some(dev) = source else { break (h, None); };
         let before = dev.status()?;
@@ -827,6 +838,14 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
         dev.sleep(backoff.min(wait.remaining(dev.now())));
         backoff = (backoff * 2).min(Duration::from_millis(500));
     };
+    // A writer with disk access might have changed an already read prefix
+    // during the wait. Recheck that exact prefix once; a concurrent append
+    // cannot turn a settled verdict into a torn-frame refusal.
+    if live {
+        let mut checked = History::default();
+        let checked_tip = walk_prefix(file, frames, |r| checked.accept(file, r))?;
+        if checked_tip != tip { return Err("journal changed during live verification".into()); }
+    }
     let last = h.last().ok_or("empty log")?;
     let mut live_ok = false;
     let mut live_matches = false;
@@ -894,7 +913,9 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
     let mut enrolled_required_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
-        let key_trusted = b.ak.is_some_and(|key| live_key == Some(key) || pin == Some(hash(&key, &[])));
+        let pinned = b.ak.is_some_and(|key| pins.is_some_and(|set| set.contains(&hash(&key, &[]))));
+        let key_trusted = b.ak.is_some_and(|key| (live_key == Some(key) || pinned) &&
+            (pins.is_none() || pinned));
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
@@ -908,7 +929,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
                 note_reason(&mut degraded_reasons, "quoted boot has no boot PCR digest");
             }
         }
-        if pin.is_some() && b.ak.is_some() && !key_trusted {
+        if pins.is_some() && b.ak.is_some() && !pinned {
             degraded = true;
             note_reason(&mut degraded_reasons, "attestation key does not match supplied pin");
         }
@@ -945,6 +966,13 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pin: Option
             b.ak.map_or_else(|| "none".to_string(), |key| hex(&hash(&key, &[]))),
             b.boot_pcr_digest.map_or_else(|| "none".to_string(), |v| hex(&v)),
             b.closed, link);
+        for (subject, count) in &b.drop_subjects {
+            let id = u64at(subject, 0);
+            let uid = u32at(subject, 8);
+            let flags = u32at(subject, 12);
+            println!("drop_subject id={id} uid={uid} flags={flags} dropped={count} pool={}",
+                id == 0 && flags & 1 != 0);
+        }
         if !live && !fully_quoted {
             degraded = true;
             note_reason(&mut degraded_reasons, "trusted quoted coverage is missing");
@@ -1341,6 +1369,19 @@ mod live_tests {
         let mut live = FakeLive::new(kernel(1, &expected), [7; 32]);
         live.settle_after = Some((40, expected));
         assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), LIVE_LAG_EXIT);
+        cleanup(base);
+    }
+
+    #[test]
+    fn live_retries_do_not_rescan_the_unchanged_journal() {
+        let (base, file, expected) = journal("suffix-only", true, false);
+        let live = FakeLive::new(kernel(1, &expected), expected);
+        crate::journal::FRAME_READS.with(|reads| reads.set(0));
+        assert_eq!(run_with(&file, Some(&live), None, None, false, false).unwrap(), LIVE_LAG_EXIT);
+        let reads = crate::journal::FRAME_READS.with(std::cell::Cell::get);
+        let frames = file.metadata().unwrap().len() / SIZE as u64;
+        assert!(live.reads.get() > 4, "fixture did not retry");
+        assert!(reads <= 4 * frames, "{reads} frame reads across live retries");
         cleanup(base);
     }
 

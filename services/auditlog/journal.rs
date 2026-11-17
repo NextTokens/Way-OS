@@ -48,9 +48,15 @@ fn encode(kind: u32, index: u64, prev: &[u8; 32], data: &[u8]) -> Result<[u8; SI
     Ok(b)
 }
 fn read_at(f: &File, offset: u64) -> Result<[u8; SIZE]> {
+    #[cfg(test)]
+    FRAME_READS.with(|reads| reads.set(reads.get() + 1));
     let mut b = [0; SIZE];
     f.read_exact_at(&mut b, offset)?;
     Ok(b)
+}
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FRAME_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 fn decode(b: &[u8; SIZE], index: u64, prev: &[u8; 32]) -> Result<Frame> {
     let len = u32at(b, 12) as usize;
@@ -178,6 +184,55 @@ pub fn walk(
         return Err("incomplete final journal frame".into());
     }
     Ok((full, prev, tail))
+}
+// A live retry already verified the prefix through `start`. Decode only frames
+// appended since then; the caller rechecks that prefix once at exit.
+pub fn walk_since(f: &File, start: u64, mut prev: [u8; 32],
+                  mut visit: impl FnMut(Frame) -> Result<()>) -> Result<(u64, [u8; 32])> {
+    let len = f.metadata()?.len();
+    if len < start.checked_mul(SIZE as u64).ok_or("journal offset overflow")? {
+        return Err("journal shortened during live verification".into());
+    }
+    if len % SIZE as u64 != 0 { return Err("incomplete final journal frame".into()); }
+    let full = len / SIZE as u64;
+    walk_frames(f, start, &mut prev, full, &mut visit)
+}
+pub fn walk_prefix(f: &File, end: u64,
+                   mut visit: impl FnMut(Frame) -> Result<()>) -> Result<[u8; 32]> {
+    if f.metadata()?.len() < end.checked_mul(SIZE as u64).ok_or("journal offset overflow")? {
+        return Err("journal shortened during live verification".into());
+    }
+    let mut prev = [0; 32];
+    walk_frames(f, 0, &mut prev, end, &mut visit).map(|(_, tip)| tip)
+}
+fn walk_frames(f: &File, start: u64, prev: &mut [u8; 32], full: u64,
+               visit: &mut impl FnMut(Frame) -> Result<()>) -> Result<(u64, [u8; 32])> {
+    let mut i = start;
+    while i < full {
+        let raw = read_at(f, i * SIZE as u64)?;
+        let decoded = decode(&raw, i, prev);
+        let next_prev = decoded.as_ref().map_or(&*prev, |r| &r.tip);
+        let next_bad = i + 1 < full &&
+            decode(&read_at(f, (i + 1) * SIZE as u64)?, i + 1, next_prev).is_err();
+        let recovery = if decoded.is_err() || next_bad {
+            recovery_at(f, i, full, prev)?
+        } else { None };
+        let frame = if let Some((r, end)) = recovery {
+            i = end;
+            r
+        } else if let Ok(r) = decoded {
+            if r.kind == RECOVERY && !is_zero_recovery(&r) {
+                return Err("recovery without a torn slot".into());
+            }
+            r
+        } else {
+            return Err(format!("journal frame {i}: header/hash/sequence break").into());
+        };
+        *prev = frame.tip;
+        visit(frame)?;
+        i += 1;
+    }
+    Ok((i, *prev))
 }
 impl Journal {
     fn repair_intent(&self) -> Result<Option<[u8; 116]>> {
@@ -435,6 +490,33 @@ pub fn prior_hash(file: &File, frame: u64, boot: &[u8; 16], seq: u64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_retry_reads_appended_frames_and_final_scan_catches_prefix_edits() {
+        let base = std::env::temp_dir().join(format!("audit-live-suffix-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join("journal.wal");
+        let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        let first = encode(RECORD, 0, &[0; 32], &[1]).unwrap();
+        file.write_all(&first).unwrap();
+        let tip: [u8; 32] = first[480..].try_into().unwrap();
+        let second = encode(RECORD, 1, &tip, &[2]).unwrap();
+        file.write_all(&second).unwrap();
+        let mut seen = Vec::new();
+        let (end, suffix_tip) = walk_since(&file, 1, tip, |frame| {
+            seen.push(frame.data);
+            Ok(())
+        }).unwrap();
+        assert_eq!((end, suffix_tip), (2, second[480..].try_into().unwrap()));
+        assert_eq!(seen, vec![vec![2]]);
+        file.write_all(&[7]).unwrap(); // a writer started the next frame
+        assert_eq!(walk_prefix(&file, 2, |_| Ok(())).unwrap(), suffix_tip);
+        file.write_all_at(&[9], 56).unwrap();
+        assert!(walk_prefix(&file, 2, |_| Ok(())).is_err());
+        drop(file);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(base).unwrap();
+    }
     use crate::verify;
     use std::os::unix::fs::PermissionsExt;
 

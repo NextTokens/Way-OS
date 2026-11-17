@@ -18,7 +18,7 @@ TOOLS = Path(os.environ['WL_AUDITQUOTE_UKIFY_TOOLS'])
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
-from measured import GUEST_LINE, refusal, unmeasured  # noqa: E402
+from measured import GUEST_LINE, STUB_WARNING, refusal, unmeasured  # noqa: E402
 
 # Negative control (secureboot-unmeasured.sh): only a source boot, with its TPM stopped
 # while the firmware runs. It must be refused as not measured, and nothing pinned.
@@ -94,14 +94,46 @@ def stop_tpm(tpm):
         tpm.wait(timeout=10)
 
 
-def stall_tpm(tpm, serial, done):
-    """Keep the firmware from its TPM, as host load did on 2026-11-17 (about 135 s)."""
+def timed_tpm_log(tpm_log, serial, origin, done):
+    """A copy of the TPM's log saying when each part arrived: swtpm prints no times.
+
+    Seconds since the TPM was started, read every 20 ms; a line marks QEMU's start. It only
+    reads the log, so it cannot hold the TPM up.
+    """
+    with tpm_log.open('rb') as source, \
+            (tpm_log.parent / (tpm_log.stem + '-timed.log')).open('w') as copy:
+        pending, qemu = b'', False
+        while True:
+            ended = done.wait(0.02)
+            stamp = f'{time.monotonic() - origin:9.3f} '
+            if not qemu and serial.exists():
+                qemu = True
+                copy.write(stamp + '== QEMU started (its console log appeared)\n')
+            lines = (pending + source.read()).split(b'\n')
+            pending = lines.pop()
+            for line in lines:
+                copy.write(stamp + line.decode(errors='replace') + '\n')
+            copy.flush()
+            if ended:
+                break
+        if pending:
+            copy.write(stamp + pending.decode(errors='replace') + '\n')
+
+
+def stall_tpm(tpm, serial, origin, done):
+    """Keep the firmware from its TPM until it gives up, as host load did on 2026-11-17.
+
+    The firmware is single-threaded and prints nothing while it waits for the TPM's answer
+    (it waited 100 s for one without giving up when that was tried). So the TPM is continued
+    as soon as the console grows, which is the firmware moving on without the answer: the
+    kernel then finds a working TPM, as it did that day. WAY_AUDITQUOTE_STALL_SECONDS is the
+    longest stop.
+    """
     after = float(os.environ.get('WAY_AUDITQUOTE_STALL_AFTER', '1'))
-    seconds = float(os.environ.get('WAY_AUDITQUOTE_STALL_SECONDS', '100'))
-    started = time.monotonic()
+    seconds = float(os.environ.get('WAY_AUDITQUOTE_STALL_SECONDS', '300'))
 
     def note(what):
-        line = f'{time.monotonic() - started:7.2f} s {what}'
+        line = f'{time.monotonic() - origin:9.3f} {what}'
         with (run / 'source-stall.log').open('a') as notes:
             notes.write(line + '\n')
         print('way-auditquote unmeasured-boot control:', line, flush=True)
@@ -112,10 +144,19 @@ def stall_tpm(tpm, serial, done):
     if done.wait(after):
         return
     tpm.send_signal(signal.SIGSTOP)
-    note('software TPM stopped')
-    ended = done.wait(seconds)
+    silent = serial.stat().st_size
+    note(f'software TPM stopped; the console holds {silent} bytes')
+    deadline = time.monotonic() + seconds
+    reason = f'after the longest stop of {seconds:g} s: the firmware never moved on'
+    while time.monotonic() < deadline:
+        if done.wait(0.05):
+            reason = 'the boot had already ended'
+            break
+        if serial.stat().st_size > silent:
+            reason = 'the console grew: the firmware moved on without the answer'
+            break
     tpm.send_signal(signal.SIGCONT)
-    note('software TPM continued' + (' (the boot had already ended)' if ended else ''))
+    note('software TPM continued, ' + reason)
 
 
 def boot(mode, stall=False):
@@ -133,8 +174,11 @@ def boot(mode, stall=False):
                                 '--seccomp', 'action=none',
                                 '--log', 'level=' + level + ',file=' + str(tpm_log)],
                                stdout=tpm_output, stderr=subprocess.STDOUT)
-        done = threading.Event()
+        origin = time.monotonic()
+        done, logged = threading.Event(), threading.Event()
         staller = None
+        logger = threading.Thread(target=timed_tpm_log, args=(tpm_log, serial, origin, logged))
+        logger.start()
         try:
             for _ in range(100):
                 if socket.exists():
@@ -145,7 +189,7 @@ def boot(mode, stall=False):
             else:
                 raise RuntimeError('swtpm socket timeout')
             if stall:
-                staller = threading.Thread(target=stall_tpm, args=(tpm, serial, done))
+                staller = threading.Thread(target=stall_tpm, args=(tpm, serial, origin, done))
                 staller.start()
             with (run / (mode + '-boot.log')).open('wb') as boot_output:
                 result = subprocess.run([
@@ -159,7 +203,7 @@ def boot(mode, stall=False):
                     '-device', 'tpm-tis,tpmdev=waytpm',
                     '-drive', 'file=' + str(state) + ',if=virtio,format=raw,cache=writeback'],
                     env={**os.environ, 'WL_INSTANCE_DISK_BOOT': '1',
-                         'WL_VM_SECONDS': '420' if stall else '240'},
+                         'WL_VM_SECONDS': '600' if stall else '240'},
                     stdout=boot_output, stderr=subprocess.STDOUT)
             text = serial.read_text(errors='replace') if serial.exists() else ''
             return result.returncode, text, serial
@@ -168,6 +212,8 @@ def boot(mode, stall=False):
             if staller is not None:
                 staller.join()
             stop_tpm(tpm)
+            logged.set()
+            logger.join()
             if socket.exists():
                 socket.unlink()
 
@@ -181,6 +227,10 @@ def control():
         problems.append('the firmware measured the boot although its TPM was stopped: the stall '
                         'came too late or was too short (WAY_AUDITQUOTE_STALL_AFTER, '
                         'WAY_AUDITQUOTE_STALL_SECONDS)')
+    # The mechanism of 2026-11-17: the firmware offers its measurement service and refuses
+    # the kernel stub's two measurements. Without the warning another failure was produced.
+    if not any(line.startswith(STUB_WARNING) for line in shown):
+        problems.append("the console lacks the kernel stub's warning (" + STUB_WARNING + ')')
     if not any(line.startswith(GUEST_LINE) for line in shown):
         problems.append('the guest did not print ' + GUEST_LINE)
     if product_refused not in text:
@@ -189,7 +239,7 @@ def control():
         problems.append('the boot was pinned')
     if code or 'WAY-TEST exit=0' not in text or control_ok not in text:
         problems.append('the guest did not end with the refusal as its passing outcome')
-    evidence = f'{serial}, {run}/source-tpm.log, {run}/source-stall.log'
+    evidence = f'{serial}, {run}/source-tpm-timed.log, {run}/source-stall.log'
     if problems:
         raise SystemExit('way-auditquote unmeasured-boot control: FAIL (' + '; '.join(problems) +
                          '); see ' + evidence)

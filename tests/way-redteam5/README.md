@@ -34,10 +34,11 @@ it in a second flock. No product files or earlier tests are changed.
   unchanged two-user walk with new hooks. A tries B's live phrase socket; a
   background process started in B's actual login tries its own password in
   an interactive PTY, the system service and A's session controls, an agentic
-  action, and repeated forged answers. Its timestamps must overlap A's
+  user event, and repeated forged answers. Its timestamps must overlap A's
   measured QMP click-to-desktop interval or the race is `NOTRUN`. A's own
-  graphical child runs a benign agent book before the card and records its
-  freeze/thaw. Real QMP approval must be a new approved ID claimed once
+  graphical child sends a benign event before the card and records its
+  freeze/thaw; production-launcher agents for A and B probe the live UI
+  socket. Real QMP approval must be a new approved ID claimed once
   without ending the session. A then logs out from its graphical terminal;
   its seat session and nomination must end. The
   inherited walk checks the complete kernel log through its fetch boundary before QMP

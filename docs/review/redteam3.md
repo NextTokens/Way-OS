@@ -259,3 +259,35 @@ All paths are relative to the repository root. The detached sequential job and i
 | `WL_SEATS_SCRATCH=<unique> flock <lane> sh tests/way-seats/run.sh` | PASS, two-user hand-back and outside judge; `local/tmp/way-redteam3/leg4/seats-rerun.log` | `local/tmp/way-redteam3/leg4/runs/seats.<id>/walk-<id>/users/serial.log` |
 
 The last lag run's `results/lagged.log` under the cited instance directory says `journal_seq=37109 kernel_head=38140`, `gaps=0 dropped=0`, `checkpoints=12 quotes=12`, then `INCONCLUSIVE` with the collector-lag reason. The first three attempts were safe refusals or a catch-up, so they were not counted as a lag-cap pass. The first image walk stopped at a filesystem socket-name limit, not at a guest governance boundary; the shorter scratch kept a distinct per-run folder and let the returning and disabled boots finish.
+
+#### Complete signed-image release audit
+
+| Command | Result and job log | Guest serial logs |
+|---|---|---|
+| `WL_SECUREBOOT_SCRATCH=local/tmp/way-releasekeys/way-redteam3-leg4.<id> WL_SECUREBOOT_OUT=local/build/way-redteam3-release-leg4-<id> WL_KERNEL_OUT=local/build/kernel-way-redteam3-release flock local/locks/lane-heavy.lock sh tests/way-release/all.sh` | **FAIL fixture** after a clean signed-image audit: its reproducible-build self-test nested an AF_UNIX socket under a scratch path too long for the socket limit; `local/tmp/way-redteam3/leg4/release-rerun.log` | Builder: `local/tmp/way-instance/run-<id>/serial.log`; the self-test launched no guest |
+| Same command with short scratch `local/tmp/way-redteam3/r.<id>` | **FAIL preflight**, no guest: release keys must be strictly under `local/tmp/way-releasekeys`; `local/tmp/way-redteam3/leg4/release-rerun2.log` | None |
+| Same command with unique short scratch `local/tmp/way-releasekeys/r.<id>`, private output `local/build/way-redteam3-release-leg4-rerun3` and the same private kernel output | **PASS** all gate, audit, host, path, quote, authenticated boot and revocation checks; `local/tmp/way-redteam3/leg4/release-rerun3.log` | Builder: `local/tmp/way-instance/run-<id>/serial.log`; remaining serials below |
+
+The final release log records **11 gate checks** and **10 audit fixture checks** passed; the complete signed image audit read **three partitions and three initrds**, found **17 gate-signed modules and four gate-signed PE objects**, and reported a clean disk with five staging certificates absent. The reproducible-build scan passed for two kernel images, sixteen modules, 71 staged ELF objects and 6,920 expanded objects. The host audit's planted refusals passed. The following final guest serials and `verdict.json` remain under the short private scratch:
+
+| Guest step | Serial or verdict |
+|---|---|
+| Real quoted boot and offline enrolment | `local/tmp/way-releasekeys/r.<id>/quote-run-<id>/serial.log` |
+| Permissive replay source | `local/tmp/way-releasekeys/r.<id>/permissive-run-<id>/source-serial.log` |
+| Permissive replay middle | `local/tmp/way-releasekeys/r.<id>/permissive-run-<id>/middle-serial.log` |
+| Authenticated original kernel subkey | `local/tmp/way-releasekeys/r.<id>/fw-<id>/first/serial.log` |
+| Revoked old kernel subkey | `local/tmp/way-releasekeys/r.<id>/fw-<id>/revoked-old/serial.log` (explicit firmware refusal, no kernel boot) |
+| New kernel subkey | `local/tmp/way-releasekeys/r.<id>/fw-<id>/rotated/serial.log` |
+| Outside release judge | `local/tmp/way-releasekeys/r.<id>/release-run-<id>/verdict.json` |
+
+The final hardened kernel-log scan is `local/tmp/way-redteam3/leg4/kernel-scan.log`: **39 kernel-bearing final logs** and **11 instance journals** were read, with **zero WARN/BUG/Oops/sanitizer/trace splat markers**. The runners independently required complete logs and passed. RT3-3 records the warning-priority messages that a splat-marker search alone does not forbid. The authenticated first and rotated release boots repeat the regulatory database and deprecated-workqueue notices at `local/tmp/way-releasekeys/r.<id>/fw-<id>/first/kernel.log` lines **519–520, 535** and `.../rotated/kernel.log` lines **520–521, 536**. A `dracut-pre-pivot` user-space warning in those serials is not a kernel warning. The expected old-key refusal has no kernel log because the firmware never booted that kernel.
+
+### Final verification, limits and cleanup
+
+`local/tmp/way-redteam3/leg4/final-static.log` records `sh -n` passing for all 20 changed shell probes, Python AST parsing for both changed Python probes, the strict decision judge passing its real guest log, and three altered-copy judges failing as intended (missing recovery, seven rather than eight global BUSY answers, and missing host-reference verdict). `git diff --check -- docs/review/redteam3.md tests/way-redteam3/` passed. The C probes built in their guest runners with `-Wall -Wextra -Werror`; the independent decision suite passed 17 cases. No product file, shared runner, or ext4 fix-unit test file was edited by this unit.
+
+The aggregate `heavy-reruns-job.log` exited **1** because its first lag, image and release fixture attempts failed. The separately retained lag fourth attempt, image second attempt and release third attempt each exited **0** and are the final verdicts in the tables above. The rejected release preflight was another separately logged exit **1** with no guest.
+
+The third-leg **Still untested** list above remains the scope limit after these reruns: it includes model replacement during running calls, full-ticket displacement, an adversarial installed-image card hand-back, borrowed-credential actor correlation, cross-user automation, missing plain-root controls, ordinary-user overlay control, a longer audit-rate proof, shared-account debt, non-root and thread-handle peer queries, a root-made fanotify transfer control, and hostile attention-key/card actions. This leg reran positive image and seat walks and the complete release audit with hardened logs; their finite timing and input coverage do not close those adversarial cases.
+
+`local/tmp/way-redteam3/leg4/cleanup.log` names every literal path deleted. They were the three private kernel output directories, two private service build directories, both private release output directories, the abandoned long release scratch and rejected short scratch, the retained quote-rotation virtual disk, the private release module image, three finished image-walk virtual disks, and fifteen private initramfs archives. The release script retired its test private keys; `local/tmp/way-releasekeys/r.<id>/` retains the cited serial/verdict evidence, public certificates and signed test artifacts. Per-run folders, logs, kernel logs, screenshots and instance results were retained. The drive that holds the repository was **19%** used after cleanup, below the 85% stop point.

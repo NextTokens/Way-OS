@@ -7,10 +7,11 @@ as it is, keeps the command channel for itself, and withholds one answer. To the
 firmware that is a TPM whose command takes too long while the emulator is alive: a cancel
 sent on the control channel is answered, the command's answer does not come.
 
-That is the fault of 2026-11-17 as far as the firmware can tell. Stopping the whole emulator
-(SIGSTOP) is not: QEMU then waits for the answer to its cancel, the guest stands still with
-it, and once the emulator continues the late answer is accepted and the boot is measured
-(two runs on 2026-11-17, stopped for 100 s and for 300 s).
+With an extension withheld the boot shows the observable signature of the unmeasured boot of
+2026-11-17 (what the firmware waited for that day is not known: no TPM log was kept).
+Stopping the whole emulator (SIGSTOP) does not: QEMU then waits for the answer to its
+cancel, the guest stands still with it, and once the emulator continues the late answer is
+accepted and the boot is measured (two runs on 2026-11-17, stopped for 100 s and for 300 s).
 """
 import array
 import selectors
@@ -26,9 +27,10 @@ class Withhold(threading.Thread):
     """Relay QEMU (connecting to `listen`) to swtpm's control socket `emulator`.
 
     The answer to the first TPM command with TPM2 command code `code` that QEMU sends
-    `after` seconds or more after it connected is withheld until `release()` returns true
-    (asked 20 times a second once the command is out) or for `longest` seconds.
-    `note(text)` is called for each thing seen.
+    `after` seconds or more after it connected here is withheld until `release()` returns
+    true (asked 20 times a second once the command is out) or for `longest` seconds.
+    `note(text)` is called for each thing seen. Commands are told apart by the length in
+    their TPM header, however the stream is cut into reads.
     """
 
     def __init__(self, listen, emulator, code, after, longest, release, note):
@@ -57,15 +59,22 @@ class Withhold(threading.Thread):
             except socket.timeout:
                 continue
         self.server.close()
+        connected = time.monotonic()  # QEMU's connect: the times in the notes count from here
         swtpm = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        swtpm.connect(self.emulator)
-        connected = time.monotonic()
+        try:
+            swtpm.connect(self.emulator)
+        except OSError:
+            # QEMU must not be left holding a channel nobody serves.
+            qemu.close()
+            swtpm.close()
+            raise
         channels = selectors.DefaultSelector()
         channels.register(qemu, selectors.EVENT_READ, 'qemu control')
         channels.register(swtpm, selectors.EVENT_READ, 'swtpm control')
         qemu_data = swtpm_data = None
         sent = None
         commands = 0
+        command = bytearray()  # what has come of the command QEMU is sending
         try:
             while not self.done.is_set():
                 for key, _ in channels.select(0.05):
@@ -101,9 +110,17 @@ class Withhold(threading.Thread):
                         data = qemu_data.recv(8192)
                         if not data:
                             return
-                        if len(data) >= 10 and data[0] == 0x80:
+                        # A TPM command: tag (2 bytes), its whole length (4), its code (4).
+                        # Each goes on whole and in one piece, as QEMU writes it: the emulator
+                        # takes what one read gives it for one command.
+                        command += data
+                        while len(command) >= 10:
+                            size, code = struct.unpack('>II', command[2:10])
+                            if not 10 <= size <= 8192:
+                                size = len(command)  # no TPM command: pass it on as it came
+                            if len(command) < size:
+                                break
                             commands += 1
-                            code = struct.unpack('>I', data[6:10])[0]
                             if self.withheld is None and code == self.code and \
                                     time.monotonic() - connected >= self.after:
                                 self.withheld = bytearray()
@@ -112,7 +129,8 @@ class Withhold(threading.Thread):
                                           f'0x{code:x}, sent '
                                           f'{sent - connected:.2f} s after QEMU connected: '
                                           f'its answer is withheld')
-                        swtpm_data.sendall(data)
+                            swtpm_data.sendall(bytes(command[:size]))
+                            del command[:size]
                     else:
                         data = swtpm_data.recv(8192)
                         if not data:

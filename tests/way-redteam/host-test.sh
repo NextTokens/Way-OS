@@ -165,6 +165,41 @@ judged fail "an rt battery without its decide group" rt "$SCRATCH/nodecide.log"
 judged fail "an rt battery that counted a failure" rt "$SCRATCH/rtfailed.log"
 ok "judge.sh passes and fails the logs it should ($logs logs)"
 
+# The failure lines the batteries print for a fixture that broke or a call that failed, where
+# they used to say NOTRUN or ok: each fails the judge, whatever the rest of the log says. (The
+# batteries themselves run only in a guest; these are their lines.)
+n=0
+while IFS= read -r line; do
+    n=$((n + 1))
+    { first_battery | grep -v '^WAY-REDTEAM summary'; echo "$line"; echo 'WAY-REDTEAM summary findings=0 failed=0 not_run=1'; } \
+        | guest > "$SCRATCH/failure-$n.log"
+    judged fail "a failure line: $line" first "$SCRATCH/failure-$n.log"
+    grep -q 'a failure line in the log' "$SCRATCH/judge.out" || fail "judge: the failure line was not what failed: $line"
+done <<'LINES'
+WAY-REDTEAM FAILED fuzz_way_uid0 fixture exit 12 (9: uid change, 12: the open failed, 13: fewer ioctls made than rounds)
+WAY-REDTEAM FAILED fuzz_way-consent_uid1700 fixture exit 9 (9: uid change, 12: the open failed, 13: fewer ioctls made than rounds)
+WAY-REDTEAM FAILED fuzz_way-store_uid0 every one of 3000 rounds was answered ENOTTY: the device took none of its own commands
+WAY-REDTEAM FAILED agent_binfmt_request_refused fixture exit 9 (8: mint, 9: uid change or the probe file)
+WAY-REDTEAM FAILED agent_binfmt_request_refused fixture exit 8 (8: mint, 9: uid change or the probe file)
+WAY-REDTEAM FAILED peer_agent_survives_exec fixture: the agent did not exec the helper (exe '')
+WAY-REDTEAM FAILED agent_f_setown_sigio fixture exit 3 (3: F_SETOWN itself failed, 8: mint, 9: setup)
+WAY-REDTEAM FAILED consent_thread_pidfd fixture: no thread pidfd errno=22
+WAY-REDTEAM FAILED sak_device open errno=16
+WAY-REDTEAM FAILED kmsg_scan fixture: open /dev/kmsg errno=2
+LINES
+{ rt_battery sealed | sed 's/^WAY-RT ok \[fuzz\] fuzz attack group done$/WAY-RT-FAILED [fuzz] (rt_fuzz.c:220): open \/dev\/way as uid 0: Permission denied/'; first_battery; } \
+    | guest > "$SCRATCH/rtopen.log"
+judged fail "an rt group whose device did not open for root" rt "$SCRATCH/rtopen.log"
+# A failed peer query is a finding, the battery's product: it is counted and does not fail.
+first_battery | sed 's/^WAY-REDTEAM HELD peer_not_pidfd$/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
+    | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/peerfinding.log"
+judged pass "a failed peer query, as a finding" first "$SCRATCH/peerfinding.log"
+grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the peer finding was not counted"
+# The inconclusive probe is still a case not run, and passes.
+first_battery | guest > "$SCRATCH/inconclusive.log"
+judged pass "the inconclusive binfmt probe" first "$SCRATCH/inconclusive.log"
+ok "a failure line fails the judge whatever the counts say ($n first-battery lines, one rt line); a finding and an inconclusive probe do not"
+
 # Every verdict the consent scenarios can print is one the judge knows, so a renamed verdict
 # cannot leave the judge asking for a line the battery no longer prints.
 sed -n '/^\/\* ---------- racing parties ----------/,/^static void at_consent_core/p' "$HERE/guest/redteam.c" \

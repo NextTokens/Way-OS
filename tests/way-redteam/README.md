@@ -84,22 +84,26 @@ raw loads the six hostile groups print `WAY-RT-NOTRUN`, each by name.
   `FINDING`) of every consent scenario of the first battery, the completion line of every
   group of the rt battery, and in engine mode the sweep and the interrupted run.
 
-## Cases of the rt battery that do not run on the current variants
+## Cases that do not run, by mode
 
 After the second review every `ok` line was read against the question "can this print if the
-operation never happened?". Where the answer was yes the line is now `WAY-RT-FAILED` (a
-fixture that broke), a judged condition, or `WAY-RT-NOTRUN`. These cases say `NOTRUN` on
-every run of the redteam and engine variants as they are built today; they are listed by
-`judge.sh` and are work still to do, not coverage:
+operation never happened?". Where the answer was yes the line is now a failure (a fixture
+that broke, a call that failed), a judged condition, or `NOTRUN`. `NOTRUN` is kept for a
+result the battery observed: a kernel built without the thing, an inconclusive probe, calls
+that did not overlap. `judge.sh` lists them at the end of a run. With the variants as they
+are built today they are work still to do, not coverage:
 
-* `lsm/agent-alg`: AF_ALG is not built, so there is no module request to see refused;
-* `lsm/agent-userns`: user namespaces are not built;
-* `lsm/pid-reuse`: the victim's pid is never recycled (its zombie holds the number), so what
-  a pidfd of a recycled pid answers is not seen;
-* `decide/queue` and the extreme-state part of `decide/hostile`: nothing binds a model, so
-  no call enters the queue or reaches a scorer;
-* `consent/table`: one user is stopped by its own waiting limit before the table of eight
-  fills.
+| Case | `run.sh normal` | `run-rt.sh normal` | `run-rt.sh engine` |
+|---|---|---|---|
+| first battery `agent_binfmt_request_refused` (the agent's exec of an unknown format fails with another errno than `EPERM`) | not run | not run | not run |
+| `lsm/agent-alg` (AF_ALG is not built) | - | not run | not run |
+| `lsm/agent-userns` (user namespaces are not built) | - | not run | not run |
+| `lsm/pid-reuse` (the victim's pid is not recycled in 20000 forks) | - | not run | not run |
+| `consent/table` (one user's waiting limit stops the push before the table of eight fills) | - | not run | not run |
+| `decide/queue`, the extreme-state calls of `decide/hostile` (nothing binds a model) | - | not run | not run |
+| `engine/hostile-files`, `run-edges`, `churn`, `interrupt`, `dropped-use`, `nobody` (the store kernel seals raw loads) | - | not run | run |
+| `lsm/capped-agent-routes`: `kexec_file_load` and the fanotify routes (not built in the engine variant) | - | run | not run |
+| first battery `sak_device` (not built in the engine variant) | run | run | not run |
 
 Cases that used to be skipped or could not fail, and now run or are judged: the store's two
 unsigned-file checks (they opened `/etc/passwd`, which the guest does not have), the engine
@@ -141,8 +145,8 @@ knows every verdict the scenarios can print.
 
 Ten runs of `run.sh normal` in a row pass, each with every consent verdict and an
 `ANSWER`/`REDEEM` overlap measured; `run-rt.sh normal` and `engine`, `engine-fail.sh` and
-`tests/way-consent/run.sh normal` pass. Every run has the same one finding and the cases
-listed above as not run:
+`tests/way-consent/run.sh normal` pass. Every run of the first battery, in each of the three
+modes, has the same one finding; what did not run differs by mode and is in the table above:
 
 * `FINDING S2:consent_pidfd_games`, mask 8: a `PIDFD_THREAD` descriptor of a thread that is
   not the group leader is answered `ESRCH` by `REDEEM`, where `way-consent.md` says
@@ -150,8 +154,6 @@ listed above as not run:
   kernel's `pidfd_get_task` finds no thread-group task for such a descriptor before
   `way_consent_peer` looks at the flag. Nothing is granted and the approval is not spent;
   the documented errno and the kernel disagree. The expectation is left as documented.
-* `NOTRUN agent_binfmt_request_refused`: the agent's exec of an unknown binary format
-  fails with another errno than `EPERM`, so no module request is seen refused.
 
 The battery's own fuzz used random command numbers, which no device has (a number carries
 its direction and argument size): every round was `ENOTTY`. Every second round is now one of

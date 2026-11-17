@@ -170,7 +170,7 @@ static int hostile_files(void *arg)
 				    EINVAL, EBADMSG, E2BIG);
 			free(zeros);
 		} else {
-			rt_notrun("no memory for the 16 MiB empty claim");
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: no memory for the 16 MiB empty claim");
 		}
 	}
 	RT_ERRNO_IN(load_bytes(buf, 16 * 1024 * 1024 + 1), E2BIG, EINVAL);
@@ -310,8 +310,11 @@ static int concurrent_churn(void *arg)
 		       "churn: %d unexpected answers (%d loads, %d unloads, %d runs, %d runs without a model)",
 		       s->errors, s->loads, s->unloads, s->runs, s->runs_nomodel);
 	else if (!s->loads || !s->unloads || !s->runs)
-		rt_notrun("no churn: %d loads, %d unloads, %d runs answered, %d runs without a model",
-			  s->loads, s->unloads, s->runs, s->runs_nomodel);
+		/* Eight threads for two seconds and no error: they did
+		 * nothing, which is the fixture's fault. */
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "no churn: %d loads, %d unloads, %d runs answered, %d runs without a model",
+		       s->loads, s->unloads, s->runs, s->runs_nomodel);
 	else
 		rt_ok("2s of churn: %d unloads and %d loads under %d answered runs, %d runs met no model",
 		      s->unloads, s->loads, s->runs, s->runs_nomodel);
@@ -580,8 +583,13 @@ void rt_run_engine(void)
 
 	rt_test = "engine";
 	ed = rt_open_dev(RT_ENGINE_DEV);
-	if (ed < 0) {
+	if (ed < 0 && errno == ENOENT) {
+		/* The variant does not build or load the engine. */
 		rt_notrun("no %s: the engine attack group did not run", RT_ENGINE_DEV);
+		return;
+	}
+	if (ed < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s", RT_ENGINE_DEV, strerror(errno));
 		return;
 	}
 	sealed = raw_load_sealed();

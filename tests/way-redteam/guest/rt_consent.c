@@ -342,8 +342,9 @@ static int presenter_fd_shapes(void *arg)
 	(void)arg;
 	if (tfd < 0 || tfd_thread < 0) {
 		/* -1 would read as "the caller presents" and be accepted. */
-		rt_notrun("no pidfd of this process or thread (%s): the descriptor shapes were not tried",
-			  strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "fixture: no pidfd of this process or thread (%s): the descriptor shapes were not tried",
+		       strerror(errno));
 		return rt_failed;
 	}
 	if (c_show(*ticket) < 0) {

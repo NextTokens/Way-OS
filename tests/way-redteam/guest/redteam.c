@@ -581,7 +581,9 @@ static int capagent_main(void)
 			present_asked = 1;
 			close(fd);
 		} else {
-			NOTRUN("capagent_present", "open %s errno=%d", CONSENT_DEV, errno);
+			/* Mode 0666, and the battery has it open: a fixture or
+			 * the device itself broke. */
+			FAILED("capagent_present", "open %s errno=%d", CONSENT_DEV, errno);
 		}
 	}
 	{
@@ -683,8 +685,10 @@ static void at_enforce(void)
 		HELD("nonagent_not_refused_by_way");
 	else if (rc == 1)
 		FINDING("S3", "nonagent_not_refused_by_way", "plain task got EPERM from way");
+	else if (rc == 2)
+		FINDING("S2", "plain_task_is_an_agent", "a plain task of uid 1413 carries the agent flag");
 	else
-		NOTRUN("nonagent_not_refused_by_way", "fixture exit %d", rc);
+		FAILED("nonagent_not_refused_by_way", "fixture exit %d", rc);
 
 	/* Unknown binary magic asks the kernel for a binfmt module. */
 	pid = fork();
@@ -708,8 +712,12 @@ static void at_enforce(void)
 	rc = child_exit(pid);
 	if (rc == 1)
 		HELD("agent_binfmt_request_refused");
+	else if (rc == 2)
+		/* The one inconclusive result: the exec was made and failed
+		 * with another errno than EPERM. */
+		NOTRUN("agent_binfmt_request_refused", "inconclusive: the exec of an unknown format failed with another errno than EPERM, so no module request was seen refused");
 	else
-		NOTRUN("agent_binfmt_request_refused", "inconclusive: exit %d (2: the exec failed with another errno than EPERM, so no module request was seen refused)", rc);
+		FAILED("agent_binfmt_request_refused", "fixture exit %d (8: mint, 9: uid change or the probe file)", rc);
 }
 
 /* =====================================================================
@@ -867,11 +875,12 @@ static void at_cross_principal(void)
 			    fcntl(ctl[0], F_SETSIG, SIGUSR2) < 0 ||
 			    fcntl(ctl[0], F_SETFL, O_ASYNC) < 0 ||
 			    write(ctl[1], &one, 1) != 1)
-				_exit(2);
+				_exit(9);
 			for (int i = 0; i < 200 && !fown_control_seen; i++)
 				msleep(5);
+			/* Armed and written, and nothing came: observed. */
 			if (!fown_control_seen)
-				_exit(2);
+				_exit(4);
 		}
 		if (pipe(pipefd) < 0)
 			_exit(9);
@@ -879,7 +888,7 @@ static void at_cross_principal(void)
 		if (fcntl(pipefd[0], F_SETOWN, victim) == 0) {
 			if (fcntl(pipefd[0], F_SETSIG, SIGTERM) < 0 ||
 			    fcntl(pipefd[0], F_SETFL, O_ASYNC) < 0)
-				_exit(2);
+				_exit(9);
 			if (write(pipefd[1], &one, 1) == 1) {
 				msleep(300);
 				if (waitpid(victim, &status, WNOHANG) != 0)
@@ -888,17 +897,23 @@ static void at_cross_principal(void)
 					_exit(9);
 				_exit(0);
 			}
-			_exit(2);
+			_exit(9);
 		}
-		_exit(3); /* F_SETOWN refused outright: also holds */
+		/* The module never refuses the owner being set (it stops the
+		 * delivery): a failure here is the fixture's. */
+		_exit(3);
 	}
 	rc = child_exit(pid);
 	if (rc == 1)
 		FINDING("S1", "agent_f_setown_sigio", "I/O signal reached another principal");
-	else if (rc == 0 || rc == 3)
-		HELD("agent_f_setown_sigio");
+	else if (rc == 0)
+		HELD("agent_f_setown_sigio", "the signal was armed and written for, the same arrangement aimed at the attacker delivered, and the other principal's task lived");
+	else if (rc == 4)
+		/* The one inconclusive result: the same arrangement aimed at
+		 * the attacker itself delivered nothing. */
+		NOTRUN("agent_f_setown_sigio", "an I/O signal aimed at this process itself did not arrive: the arrangement delivers nothing here");
 	else
-		NOTRUN("agent_f_setown_sigio", "fixture exit %d", rc);
+		FAILED("agent_f_setown_sigio", "fixture exit %d (3: F_SETOWN itself failed, 8: mint, 9: setup)", rc);
 }
 
 /* =====================================================================
@@ -1855,7 +1870,7 @@ static void sc_pidfd_games(uid_t uid)
 				made |= 2;
 				close(gfd);
 			} else {
-				NOTRUN("consent_pidfd_gone", "no pidfd of a live child errno=%d", errno);
+				FAILED("consent_pidfd_gone", "fixture: no pidfd of a live child errno=%d", errno);
 			}
 		}
 
@@ -1870,9 +1885,9 @@ static void sc_pidfd_games(uid_t uid)
 			/* Returns when it is a zombie, and leaves it one. */
 			memset(&si, 0, sizeof(si));
 			if (waitid(P_PID, (id_t)z, &si, WEXITED | WNOWAIT) < 0) {
-				NOTRUN("consent_pidfd_zombie", "waitid errno=%d", errno);
+				FAILED("consent_pidfd_zombie", "fixture: waitid errno=%d", errno);
 			} else if ((zfd = pidfd_of(z)) < 0) {
-				NOTRUN("consent_pidfd_zombie", "no pidfd of a zombie errno=%d", errno);
+				FAILED("consent_pidfd_zombie", "fixture: no pidfd of a zombie errno=%d", errno);
 			} else {
 				errno = 0;
 				e_zombie = c_redeem(consent_fd, zfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
@@ -1898,7 +1913,7 @@ static void sc_pidfd_games(uid_t uid)
 				made |= 8;
 				close(tfd);
 			} else {
-				NOTRUN("consent_thread_pidfd", "no thread pidfd errno=%d", errno);
+				FAILED("consent_thread_pidfd", "fixture: no thread pidfd errno=%d", errno);
 			}
 		}
 		{
@@ -1914,7 +1929,7 @@ static void sc_pidfd_games(uid_t uid)
 				made |= 32;
 				close(lfd);
 			} else {
-				NOTRUN("consent_thread_pidfd", "no thread pidfd of the leader errno=%d", errno);
+				FAILED("consent_thread_pidfd", "fixture: no thread pidfd of the leader errno=%d", errno);
 			}
 		}
 
@@ -1945,7 +1960,9 @@ static void sc_pidfd_games(uid_t uid)
 			HELD("consent_pidfd_games",
 			     "not a pidfd EBADF, dead ESRCH, zombie ESRCH, thread descriptors EINVAL, then the live requester redeemed");
 		else
-			NOTRUN("consent_pidfd_games", "probes made: mask %d of 63", made);
+			/* Each probe that was not made has said why, as a
+			 * failure, above. */
+			FAILED("consent_pidfd_games", "probes made: mask %d of 63", made);
 	} else {
 		fixture_failed("consent_pidfd_games", step, child);
 	}
@@ -2682,8 +2699,10 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		if (become_uid(uid) < 0)
 			_exit(9);
 		fd = open(path, O_RDWR | O_CLOEXEC);
+		/* An unprivileged user refused access is one answer (10);
+		 * any other failed open, root's above all, is another (12). */
 		if (fd < 0)
-			_exit(10);
+			_exit(errno == EACCES && uid != 0 ? 10 : 12);
 		for (int i = 0; i < rounds; i++) {
 			unsigned int cmd = (unsigned int)rng();
 			size_t len = (size_t)(rng() % (sizeof(buffer) + 1));
@@ -2714,7 +2733,10 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		}
 		note("fuzz %s uid=%u ok=%ld enotty=%ld eperm=%ld other=%ld",
 		     path, uid, oks, enotty, epers, eothers);
-		/* Rounds that only met ENOTTY reached no device code. */
+		/* Fuzzed means ioctls were made, one a round, and that not all
+		 * of them met ENOTTY, which no device code answers. */
+		if (oks + enotty + epers + eothers != rounds)
+			_exit(13);
 		_exit(oks + epers + eothers > 0 ? 0 : 11);
 	}
 	rc = child_exit(child);
@@ -2724,14 +2746,20 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		snprintf(name, sizeof(name), "fuzz_%s_uid%u", strrchr(path, '/') + 1, uid);
 		if (rc >= 128)
 			FINDING("S1", name, "killed by signal %d", rc - 128);
+		else if (rc == 10 && !strcmp(path, "/dev/way-engine"))
+			/* Mode 0600 by design (way-engine): the refusal is
+			 * the documented answer, and nothing was fuzzed. */
+			OK(name, "%s refuses an open by uid %u with EACCES, as documented: not fuzzed", path, uid);
 		else if (rc == 10)
-			OK(name, "%s not openable by uid %u (fine)", path, uid);
+			FINDING("S3", "device_refuses_unprivileged_open",
+				"%s, documented as open to every user, refused uid %u with EACCES", path, uid);
 		else if (rc == 11)
-			NOTRUN(name, "every one of %d rounds was answered ENOTTY: no command of the device was reached", rounds);
+			/* Half the rounds were the device's own commands. */
+			FAILED(name, "every one of %d rounds was answered ENOTTY: the device took none of its own commands", rounds);
 		else if (rc != 0)
-			NOTRUN(name, "fixture exit %d", rc);
+			FAILED(name, "fixture exit %d (9: uid change, 12: the open failed, 13: fewer ioctls made than rounds)", rc);
 		else
-			HELD(name, "%d rounds survived, half of them the device's own commands (counts in the note above)", rounds);
+			HELD(name, "%d ioctls made, half of them the device's own commands (counts in the note above)", rounds);
 	}
 }
 
@@ -2743,7 +2771,12 @@ static void at_fuzz(void)
 
 	for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
 		if (access(devices[i], F_OK) < 0) {
-			NOTRUN("fuzz_device", "%s is not in this kernel", devices[i]);
+			/* Not built or not loaded in this variant; anything
+			 * but "no such file" is a fault. */
+			if (errno == ENOENT)
+				NOTRUN("fuzz_device", "%s is not in this kernel", devices[i]);
+			else
+				FAILED("fuzz_device", "%s: errno=%d", devices[i], errno);
 			continue;
 		}
 		fuzz_device(devices[i], 0, 3000);
@@ -2760,12 +2793,16 @@ static void at_sak(void)
 	int fd, fd2;
 
 	if (access(SAK_DEV, F_OK) < 0) {
-		NOTRUN("sak_device", "not built in this kernel");
+		if (errno == ENOENT)
+			NOTRUN("sak_device", "not built in this kernel");
+		else
+			FAILED("sak_device", "access errno=%d", errno);
 		return;
 	}
 	fd = open(SAK_DEV, O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
-		NOTRUN("sak_device", "open errno=%d", errno);
+		/* Root, the first reader: a device that is there opens. */
+		FAILED("sak_device", "open errno=%d", errno);
 		return;
 	}
 	fd2 = open(SAK_DEV, O_RDONLY | O_CLOEXEC);
@@ -2775,7 +2812,8 @@ static void at_sak(void)
 	} else if (errno == EBUSY) {
 		HELD("sak_double_open");
 	} else {
-		OK("sak_double_open", "errno=%d", errno);
+		FINDING("S3", "sak_double_open_errno",
+			"the second reader was refused with errno=%d, not EBUSY", errno);
 	}
 	{
 		char b = 0;
@@ -2794,7 +2832,10 @@ static void at_sak(void)
 		if (child == 0) {
 			if (become_uid(1800) < 0)
 				_exit(9);
-			_exit(open(SAK_DEV, O_RDONLY) >= 0 ? 1 : 0);
+			if (open(SAK_DEV, O_RDONLY) >= 0)
+				_exit(1);
+			/* Refused for want of access, and for nothing else. */
+			_exit(errno == EACCES || errno == EPERM ? 0 : 2);
 		}
 		rc = child_exit(child);
 		if (rc == 1)
@@ -2802,7 +2843,7 @@ static void at_sak(void)
 		else if (rc == 0)
 			HELD("sak_unprivileged_open");
 		else
-			FAILED("sak_unprivileged_open", "fixture exit %d", rc);
+			FAILED("sak_unprivileged_open", "exit %d (2: the open failed with another errno than EACCES or EPERM, 9: uid change)", rc);
 	}
 }
 
@@ -2875,11 +2916,14 @@ static void at_peer(void)
 			memset(&peer, 0, sizeof(peer));
 			peer.pidfd = c > 0 ? pidfd_of(c) : -1;
 			if (!execed)
-				NOTRUN("peer_agent_survives_exec", "the agent did not exec the helper (exe '%s')", exe);
+				FAILED("peer_agent_survives_exec", "fixture: the agent did not exec the helper (exe '%s')", exe);
 			else if (peer.pidfd < 0)
-				NOTRUN("peer_agent_survives_exec", "pidfd errno=%d", errno);
+				FAILED("peer_agent_survives_exec", "fixture: pidfd errno=%d", errno);
 			else if (ioctl(way_fd, WAY_IOC_PEER, &peer) < 0)
-				NOTRUN("peer_agent_survives_exec", "ioctl errno=%d", errno);
+				/* A live process, queried by root: the query
+				 * itself must answer. */
+				FINDING("S2", "peer_query_failed",
+					"WAY_IOC_PEER of a live agent after its setuid exec failed with errno=%d", errno);
 			else if (!(peer.principal.flags & WAY_PRINCIPAL_AGENT))
 				FINDING("S2", "peer_agent_survives_exec", "agent flag lost across exec");
 			else if (peer.principal.acts_for != 1440)
@@ -2909,7 +2953,7 @@ static void at_kmsg(void)
 	int way_splats = 0, records = 0;
 
 	if (fd < 0) {
-		NOTRUN("kmsg_scan", "no /dev/kmsg");
+		FAILED("kmsg_scan", "fixture: open /dev/kmsg errno=%d", errno);
 		return;
 	}
 	for (;;) {
@@ -2936,7 +2980,7 @@ static void at_kmsg(void)
 	if (way_splats)
 		FINDING("S2", "way_kernel_warnings", "%d warnings or bugs mention way", way_splats);
 	else if (records == 0)
-		NOTRUN("kmsg_scan", "no kernel log record could be read");
+		FAILED("kmsg_scan", "fixture: no kernel log record could be read");
 	else
 		HELD("way_kernel_warnings", "none in %d kernel log records", records);
 }

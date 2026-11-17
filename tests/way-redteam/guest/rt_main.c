@@ -61,8 +61,13 @@ int main(int argc, char **argv)
 		       "no /dev/way: the way LSM is not in force");
 		return 1;
 	}
-	if (fd < 0)
-		rt_notrun("no /dev/way (%s): the group runs without it", strerror(errno));
+	/* A group that needs only its own device runs without /dev/way where
+	 * there is none; a /dev/way that is there and does not open is a
+	 * fault. */
+	if (fd < 0 && errno == ENOENT)
+		rt_notrun("no /dev/way: the group runs without it");
+	else if (fd < 0)
+		rt_bad(__FILE_NAME__, __LINE__, "open /dev/way: %s", strerror(errno));
 
 	/* Each group starts with a clean count: its completion line, which
 	 * the outside judge asks for, is then about that group alone. */

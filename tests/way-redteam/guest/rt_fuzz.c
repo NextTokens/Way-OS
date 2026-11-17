@@ -211,11 +211,16 @@ static int fuzz_one(const struct fuzz_target *t, int threads)
 	if (fd < 0) {
 		/* Not fuzzed, and said so: the engine is 0600 by design, so
 		 * for an unprivileged user that refusal is the answer. */
-		if (errno == EACCES && getuid() != 0)
+		if (errno == EACCES && getuid() != 0 && !strcmp(t->path, RT_ENGINE_DEV))
 			rt_ok("%s is not openable by uid %u (EACCES): nothing to fuzz",
 			      t->path, (unsigned)getuid());
+		else if (errno == ENOENT)
+			/* Not built or not loaded in this variant. */
+			rt_notrun("%s is not in this guest: not fuzzed", t->path);
 		else
-			rt_notrun("%s: %s: not fuzzed", t->path, strerror(errno));
+			/* Root's open, or a refusal no device documents. */
+			rt_bad(__FILE_NAME__, __LINE__, "open %s as uid %u: %s",
+			       t->path, (unsigned)getuid(), strerror(errno));
 		return 0;
 	}
 	if (threads > 4)

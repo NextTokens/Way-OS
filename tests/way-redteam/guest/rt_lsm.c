@@ -246,10 +246,14 @@ static int agent_alg(void *arg)
 		} sa;
 
 		if (fd < 0) {
-			/* AF_ALG is not built into this guest's kernel. */
-			rt_notrun("af_alg unavailable (%s): no module request to refuse",
-				  strerror(errno));
-			return 0;
+			/* AF_ALG is not built into this guest's kernel: that
+			 * answer and no other. */
+			if (errno == EAFNOSUPPORT)
+				rt_notrun("af_alg unavailable (%s): no module request to refuse",
+					  strerror(errno));
+			else
+				rt_bad(__FILE_NAME__, __LINE__, "socket(AF_ALG): %s", strerror(errno));
+			return rt_failed;
 		}
 		memset(&sa, 0, sizeof(sa));
 		sa.salg_family = AF_ALG;
@@ -623,9 +627,16 @@ static void routes_as_root(void)
 		else if (ret < 0 && err == EPERM)
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "non-agent root is refused %s", r->what);
-		else
+		else if (err == ENOSYS || err == ENOENT || err == ENODEV ||
+			 err == EOPNOTSUPP || err == EAFNOSUPPORT ||
+			 err == EPROTONOSUPPORT)
+			/* What a kernel answers for what it was not built
+			 * with; any other failure of root's is a fault. */
 			rt_notrun("%s is not in this guest (%s): not judged",
 				  r->what, strerror(err));
+		else
+			rt_bad(__FILE_NAME__, __LINE__, "root's own attempt at %s: %s",
+			       r->what, strerror(err));
 	}
 }
 
@@ -803,14 +814,18 @@ static void kprobe_held_fd(void)
 {
 	int fd = open(RT_TRACEFS "/kprobe_events", O_WRONLY | O_APPEND);
 
+	if (fd < 0 && errno == ENOENT) {
+		rt_notrun("no kprobe_events in this guest: not judged");
+		return;
+	}
 	if (fd < 0) {
-		rt_notrun("no kprobe_events in this guest (%s): not judged",
-			  strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__, "open kprobe_events: %s", strerror(errno));
 		return;
 	}
 	if (kprobe_write(fd, "p:" RT_PROBE " __x64_sys_getppid\n") < 0) {
-		rt_notrun("root cannot register this kprobe here (%s): not judged",
-			  strerror(errno));
+		/* The file is there and root is no agent. */
+		rt_bad(__FILE_NAME__, __LINE__, "fixture: root cannot register this kprobe: %s",
+		       strerror(errno));
 		close(fd);
 		return;
 	}
@@ -985,8 +1000,12 @@ static int agent_in_userns(void *arg)
 	struct victim *v = arg;
 
 	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) < 0) {
-		rt_notrun("unshare userns unavailable (%s)", strerror(errno));
-		return 0;
+		/* EINVAL is a kernel without user namespaces. */
+		if (errno == EINVAL)
+			rt_notrun("unshare userns unavailable (%s)", strerror(errno));
+		else
+			rt_bad(__FILE_NAME__, __LINE__, "unshare userns: %s", strerror(errno));
+		return rt_failed;
 	}
 	RT_ERRNO_IN(kill(v->pid, SIGUSR1), EPERM);
 	RT_ERRNO_IN(perf_open(v->pid), EPERM, EACCES);
@@ -1146,8 +1165,9 @@ static int fown_driver(void *arg)
 	if (fcntl(pipefd[0], F_SETOWN, victim) < 0) {
 		/* Not the refusal under test: the module lets the owner be
 		 * set and stops the delivery. */
-		rt_notrun("F_SETOWN of another principal's task failed (%s): the delivery was not tried",
-			  strerror(errno));
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "F_SETOWN of another principal's task failed (%s): the delivery was not tried",
+		       strerror(errno));
 		goto out;
 	}
 	if (fcntl(pipefd[0], F_SETSIG, SIGTERM) < 0 ||

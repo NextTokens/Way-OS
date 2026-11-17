@@ -19,7 +19,9 @@
 #   - in engine mode, the hostile-model sweep on an unsealed engine, a run that was really
 #     interrupted, and no engine case left unrun.
 # Cases that did not run (WAY-RT-NOTRUN, WAY-REDTEAM NOTRUN) are counted and listed. They do
-# not fail a run, except the engine's in engine mode.
+# not fail a run, except the engine's in engine mode: a battery says NOTRUN only for a result
+# it observed (a kernel built without the thing, an inconclusive probe, calls that did not
+# overlap); a fixture that broke or a call that failed is a failure line, which fails here.
 set -eu
 MODE=${1:?usage: judge.sh <first|rt|engine> <log>}
 LOG=${2:?usage: judge.sh <first|rt|engine> <log>}
@@ -32,6 +34,12 @@ tr -d '\r' < "$LOG" > "$lines"
 faults=0
 fault() { echo "judge: FAIL $*" >&2; faults=$((faults + 1)); }
 need() { grep -q -E "$1" "$lines" || fault "$2"; }
+
+# A failure line of either battery, whatever its exit status and counts say.
+if grep -q -E '^WAY-REDTEAM FAILED|^WAY-RT FAILED|^WAY-RT-FAILED([^[:alnum:]_]|$)' "$lines"; then
+    grep -E '^WAY-REDTEAM FAILED|^WAY-RT FAILED|^WAY-RT-FAILED([^[:alnum:]_]|$)' "$lines" | head -5 | sed 's/^/judge:   /' >&2
+    fault "a failure line in the log"
+fi
 
 # The first battery: its last line, and every consent scenario with a verdict of its own.
 need '^WAY-REDTEAM summary findings=[0-9]+ failed=0 not_run=[0-9]+$' \

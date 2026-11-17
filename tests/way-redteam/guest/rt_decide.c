@@ -408,8 +408,13 @@ void rt_run_decide(void)
 
 	rt_test = "decide";
 	dd = rt_open_dev(RT_DECIDE_DEV);
-	if (dd < 0) {
+	if (dd < 0 && errno == ENOENT) {
+		/* The variant does not build or load the decide module. */
 		rt_notrun("no %s: the decide attack group did not run", RT_DECIDE_DEV);
+		return;
+	}
+	if (dd < 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "open %s: %s", RT_DECIDE_DEV, strerror(errno));
 		return;
 	}
 	rt_test = "decide/hostile";

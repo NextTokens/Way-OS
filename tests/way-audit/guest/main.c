@@ -51,6 +51,7 @@ static const struct {
 	TEST(t_without_a_tpm_the_chain_says_unanchored, 1 << MODE_NOTPM),
 	TEST(t_flood_is_bounded_and_counted, ALL),
 	TEST(t_a_writer_over_its_limit_is_told, ALL),
+	TEST(t_one_users_agents_leave_other_users_alone, ALL),
 	TEST(t_any_changed_byte_is_found, 1 << MODE_TAMPER),
 	TEST(t_a_consistent_rewrite_is_caught_by_the_register, 1 << MODE_TAMPER),
 	TEST(t_old_records_leave_the_ring_and_the_chain_goes_on, ALL),

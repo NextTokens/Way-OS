@@ -91,7 +91,7 @@ static void rate(int way) {
   if(inside)window++;
  }
  CHECK(user==total.admitted && mints>0 && dropped==(uint64_t)total.refused+4000-mints);
- CHECK(window==user_window+own_window+shared+pool+named+own_gap && shared>0);
+ CHECK(window==user_window+own_window+shared+pool+named+own_gap);
  printf("WAY-RT4-DATA rate accepted_emits=%u refused_emits=%u mint_attempts=4000 recorded_refusals=%u gap_events=%"PRIu64"\n",total.admitted,total.refused,mints,dropped);
  printf("WAY-RT4-DATA rate-window seconds=10 records=%u user=%u own=%u named_gap=%u pool_gap=%u own_gap=%u anonymous_gap=%u ceiling=430\n",window,user_window,own_window,named,pool,own_gap,shared);
  verdict("audit-shared-rate",window<=430,"S3 isolated one-uid ten-second post-burst window including anonymous shared GAPs; ceiling is 43/s, no added allowance");
@@ -136,7 +136,11 @@ int main(void) {
   exact=exact && users==c.admitted && gaps==c.refused;
   printf("WAY-RT4-DATA debt round=%u accepted=%u refused=%u user_records=%u gap_events=%"PRIu64" shared_records=%u\n",round,c.admitted,c.refused,users,gaps,shared);
  }
- if(!shared_count)puts("WAY-RT4-NOTRUN audit-shared-debt observed zero shared GAPs after four 320-agent debt rounds");
+ /* One uid's agents hold one account of the table, their pool, however many
+  * are refused: no shared debt, every refusal stated in that uid's name. */
+ if(!shared_count)verdict("audit-shared-debt",exact,exact?
+  "one ordinary uid with 320 agents caused no anonymous shared debt in four rounds; every refusal stated in its own name":
+  "S2 no shared debt, but the uid's GAPs did not add up to its refusals; see measurements");
  else verdict("audit-shared-debt",false,exact && spacing && anonymous?
   "S3 one ordinary uid with 320 agents caused anonymous shared debt with exact accounting; interface understates who can fill the table":
   "S2 shared debt also violated accounting, spacing or anonymous-subject assertions; see measurements");

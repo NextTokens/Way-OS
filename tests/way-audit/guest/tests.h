@@ -29,6 +29,7 @@ void t_a_foreign_extension_is_noticed(void);
 /* t_flood.c */
 void t_flood_is_bounded_and_counted(void);
 void t_a_writer_over_its_limit_is_told(void);
+void t_one_users_agents_leave_other_users_alone(void);
 
 /* t_tamper.c */
 void t_the_normal_image_has_no_way_to_tamper(void);

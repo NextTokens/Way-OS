@@ -210,7 +210,11 @@ def desktop():
     # Hold the nominated presenter so a real ISSUED ticket waits while the
     # desktop still has focus. The ticket is completed after the attention tests.
     before = prop('way-w1-harmless', 'InvocationID')
-    presenter_pid = int(prop('way-prompt', 'MainPID'))
+    presenter_log = Path('/run/way-prompt/presenter.log').read_text()
+    presenter_pids = re.findall(r'prompt_pid=(\d+)', presenter_log)
+    assert presenter_pids, presenter_log
+    presenter_pid = int(presenter_pids[-1])
+    os.kill(presenter_pid, 0)
     os.kill(presenter_pid, signal.SIGSTOP)
     pending_out = (RESULTS / 'deny-request.log').open('w')
     pending_request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000',

@@ -29,6 +29,11 @@ release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
 tool="python3 tools/release/release.py"
 [ -f "$release/module.crt" ] || { echo 'release build-kernel: no release module certificate' >&2; exit 1; }
+# Checked before Kbuild reads it, not only after: the file it is given holds a certificate alone.
+if [ -L "$release/module.crt" ] || grep -q 'PRIVATE KEY' "$release/module.crt"; then
+    echo 'way-release: module.crt is a link or holds a private key; the kernel build is given a certificate only' >&2
+    exit 1
+fi
 mkdir -p "$WL_KERNEL_OUT" "$gate"
 # The file is replaced only when it differs, so an unchanged certificate does not
 # relink the kernel.

@@ -99,7 +99,7 @@ def replace_kernel(partition, guest, signed, epoch):
     """Swap in the release-signed kernel; keep nothing of the old file or of this build.
 
     The new inode takes the owner, mode and times of the one it replaces, which
-    the image builder set from the source date, and the freed blocks are cleared
+    must be root's and dated from the source date, and the freed blocks are cleared
     first so that the staging signature does not stay behind in free space.
     """
     old = inode_facts(partition, guest)
@@ -116,9 +116,12 @@ def replace_kernel(partition, guest, signed, epoch):
     fields = [f'mode 0{0o100000 | old["mode"]:o}', f'uid {old["uid"]}', f'gid {old["gid"]}']
     for name in TIMES:
         fields += [f'{name} @{old[name][0]}', f'{name}_extra {old[name][1]}']
+    # The filesystem's own write time comes from the source date too, whatever the caller's
+    # environment says: two swaps of one partition give the same bytes.
+    dated = {**os.environ, 'SOURCE_DATE_EPOCH': str(epoch)}
     for request in (f'rm {guest}', f'write {signed} {guest}',
                     *(f'set_inode_field {guest} {field}' for field in fields)):
-        command('debugfs', '-w', '-R', request, partition, stderr=subprocess.DEVNULL)
+        command('debugfs', '-w', '-R', request, partition, stderr=subprocess.DEVNULL, env=dated)
     new = inode_facts(partition, guest)
     if (any(new[name] != old[name] for name in ('mode', 'uid', 'gid', *TIMES)) or
             new['size'] != signed.stat().st_size):

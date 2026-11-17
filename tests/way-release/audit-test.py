@@ -25,6 +25,7 @@ import signal
 import struct
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 os.chdir(ROOT)
@@ -198,7 +199,7 @@ def image(name, planted):
             'opt/hidden/driver.bin': made['staged-module'],
             'var/tmp/cache.dat': zstd.compress(made['outside-module']),
             'opt/drivers/z.ko': made['foreign-module'],
-            'home/user/tool.efi': sbsign((keys / 'kernel.key', keys / 'kernel.crt'),
+            'srv/tools/tool.efi': sbsign((keys / 'kernel.key', keys / 'kernel.crt'),
                                          fixtures.pe_image({'.text': b'signed beside the gate'})),
             'srv/unknown.efi': sbsign(made['foreign'], made['plain-pe']),
             'opt/hidden/staged.efi': sbsign(made['staging'], made['plain-pe'])})
@@ -288,7 +289,7 @@ def planted():
         '/opt/hidden/driver.bin': 'staging signature ships',
         '/var/tmp/cache.dat': 'module signature was not made by the manifest gate',
         '/opt/drivers/z.ko': 'signature by an unknown signer',
-        '/home/user/tool.efi': 'kernel signature was not made by the manifest gate',
+        '/srv/tools/tool.efi': 'kernel signature was not made by the manifest gate',
         '/srv/unknown.efi': 'signature by an unknown signer',
         '/opt/hidden/staged.efi': 'staging signature ships',
         f'/initrd.img-{RELEASE} : usr/lib/modules/other-1.0/x.ko': 'unsigned module',
@@ -404,30 +405,42 @@ def reader():
 
 def swapped_kernel():
     """The kernel resign-image.py swaps in is root's and carries the source date and nothing else."""
-    resign, facts = made['resign'], None
-    results = []
-    for attempt in range(2):
-        source = fixtures.tree(work / 'swap', {'vmlinuz-x': made['staged-kernel'], 'other': b'kept\n'}, EPOCH)
-        partition = fixtures.ext4_image(work / f'swap-{attempt}.ext4', source, 16 * fixtures.MIB, EPOCH)
-        shutil.rmtree(source)
-        fixtures.set_root_owned(partition, '/vmlinuz-x', EPOCH)
-        (work / 'signed-kernel.efi').write_bytes(made['kernel'])
-        try:
-            resign.replace_kernel(partition, '/vmlinuz-x', work / 'signed-kernel.efi', EPOCH + 5)
-        except ValueError as error:
-            assert 'not root-owned at the source date' in str(error)
-        else:
-            raise AssertionError('a staging kernel dated otherwise was replaced')
-        quietly(resign.replace_kernel, partition, '/vmlinuz-x', work / 'signed-kernel.efi', EPOCH)
-        facts = resign.inode_facts(partition, '/vmlinuz-x')
-        assert facts['uid'] == 0 and facts['gid'] == 0 and facts['mode'] == 0o644, facts
-        assert all(facts[name] == (EPOCH, 0) for name in resign.TIMES), facts
-        assert facts['size'] == len(made['kernel'])
-        data = partition.read_bytes()
-        # No byte of the staging kernel's signature stays in the blocks it had.
-        assert fixtures.der(made['staging'][1]) not in data, 'the staging certificate is still in the partition'
-        results.append(data)
-        partition.unlink()
+    resign = made['resign']
+    source = fixtures.tree(work / 'swap', {'vmlinuz-x': made['staged-kernel'], 'other': b'kept\n'}, EPOCH)
+    partition = fixtures.ext4_image(work / 'swap.ext4', source, 16 * fixtures.MIB, EPOCH)
+    shutil.rmtree(source)
+    fixtures.set_root_owned(partition, '/vmlinuz-x', EPOCH)
+    (work / 'signed-kernel.efi').write_bytes(made['kernel'])
+    try:
+        resign.replace_kernel(partition, '/vmlinuz-x', work / 'signed-kernel.efi', EPOCH + 5)
+    except ValueError as error:
+        assert 'not root-owned at the source date' in str(error)
+    else:
+        raise AssertionError('a staging kernel dated otherwise was replaced')
+    # Twice, at different seconds and with no source date in the environment: the same bytes.
+    saved = os.environ.pop('SOURCE_DATE_EPOCH', None)
+    try:
+        swapped = []
+        for attempt in range(2):
+            copy = work / 'swap-copy.ext4'
+            shutil.copyfile(partition, copy)
+            quietly(resign.replace_kernel, copy, '/vmlinuz-x', work / 'signed-kernel.efi', EPOCH)
+            facts = resign.inode_facts(copy, '/vmlinuz-x')
+            swapped.append(copy.read_bytes())
+            copy.unlink()
+            time.sleep(1.1 * (1 - attempt))
+    finally:
+        if saved is not None:
+            os.environ['SOURCE_DATE_EPOCH'] = saved
+    partition.unlink()
+    assert facts['uid'] == 0 and facts['gid'] == 0 and facts['mode'] == 0o644, facts
+    assert all(facts[name] == (EPOCH, 0) for name in resign.TIMES), facts
+    assert facts['size'] == len(made['kernel'])
+    # No byte of the staging kernel's signature stays in the blocks it had.
+    assert fixtures.der(made['staging'][1]) not in swapped[0], 'the staging certificate is still in the partition'
+    differing = [offset for offset in range(0, len(swapped[0]), 4096)
+                 if swapped[0][offset:offset + 4096] != swapped[1][offset:offset + 4096]]
+    assert not differing, f'two swaps of one partition differ in the blocks at {differing[:8]}'
     judged = audit.Audit(None, work)
     assert judged.inode('kernel', facts, EPOCH) == 'deterministic', judged.refusals
 
@@ -449,7 +462,8 @@ def main():
         material()
         cases.run('the ext4 reader gives every regular file as it was written, or an error', reader)
         cases.run('initrd: modules by name, by content, and through hard-link sets', initrds)
-        cases.run('the swapped-in kernel is root-owned and dated from SOURCE_DATE_EPOCH', swapped_kernel)
+        cases.run('the swapped-in kernel is root-owned, dated from the source date, and the same bytes '
+                  'whenever the swap is made', swapped_kernel)
         made['clean'], made['planted'] = image('clean', False), image('planted', True)
         cases.run('an image a release may ship passes, each file for its reason', shipped)
         cases.run('modules and PE files anywhere in the root, hidden initrd modules, modules of a '

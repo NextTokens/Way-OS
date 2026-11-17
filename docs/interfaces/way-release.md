@@ -6,11 +6,19 @@ firmware variable, MOK entry or TPM belonging to the host is read or changed. Th
 copies of OVMF code and variables under `local/`. `tools/release/release.py` creates the
 keys and performs the artifact operations; `tools/release/build-test-image.sh` and
 `tests/way-release/run.sh` exercise a signed image and a `dbx` revocation;
-`tools/release/audit.py` judges every signature the image ships.
+`tools/release/audit.py` judges the signatures the image ships (its reach and its
+limits are in "The signature audit" below).
+
+What the tools do and what they only describe are kept apart in this document. The
+tools do what the "Use" column of the table below and the sections after it say, with
+test keys that are files on the build machine. The "Custody" and "Rotation and
+revocation" columns, and every sentence about production, state what a real release
+has to arrange; no script here does it. "What a real release still needs", at the
+end, lists those things in one place.
 
 ## Trust domains and key custody
 
-| Key | Custody | Use | Rotation and revocation |
+| Key | Custody (not done by the tools) | Use (done by the tools, with test keys) | Rotation and revocation (not done by the tools, except where a command is named) |
 |---|---|---|---|
 | Offline release root | Kept offline, with separately held recovery material | Certifies the five release subkeys; does not sign artifacts or manifests | Replace through an explicit trust-store transition and recovery image. Compromise requires replacing every descendant and re-establishing the trust root. |
 | Manifest approval signer | Separate offline release authority | Signs a reviewed manifest of artifact names and SHA-256 hashes | Issue a new approval certificate under the release root and replace the one each verifier holds. A verifier trusts exactly one approval certificate, so manifests signed by the replaced one stop verifying. No list of retired approval certificates exists. |
@@ -60,10 +68,12 @@ with the approval subkey. Each signing command requires `--manifest`, verifies t
 approval signature and the exact input hash, then signs a private snapshot of those
 bytes. Changed inputs are refused. The artifact list is parsed from the same bytes
 whose signature was verified. `manifest-check` does the verification alone and needs
-no private key. In production, the build publishes this manifest to the separate
-offline approval authority for review and signature; the test fixture combines those
-steps with disposable keys. Generated manifest signatures and all private keys stay
-under unit scratch.
+no private key. `manifest-create` both writes the manifest and signs it with the
+approval key: in the fixture nobody reviews a manifest and the approval key lies
+beside the others, so the gate shows that a signature follows an approved hash, not
+that a second party approved it. In production, the build publishes this manifest to
+the separate offline approval authority for review and signature. Generated manifest
+signatures and all private keys stay under unit scratch.
 
 A role is bound to its certificate by the subject the release root signed
 (`CN=Way test release <role>`, or `<role>-<suffix>` for a successor). The approval
@@ -79,7 +89,14 @@ exactly one signature made by its own certificate, and appends a line to
 `<manifest>.signed`: the artifact, the signer, and the hashes of the approved input
 and of the signed output. That record is what later lets the audit tell a signature
 the gate made from any other use of a release key. `module-unsign` removes the
-signatures a reused kernel build folder still carries. `sign-model` signs the exact
+signatures a reused kernel build folder still carries. `embed-kernel` (the
+release-signed kernel put into the unsigned UKI) and `sbat-set` edit an unsigned
+image and leave its PE checksum field zero, not the sum of the bytes before the
+edit. The field is harmless either way for booting: the firmware and shim do not
+read it and the Authenticode digest leaves it out. It matters to the audit only:
+`sbsign` writes the right sum into the signed file, and `sbattach --remove`, with
+which the audit recovers the approved bytes, leaves zero, so an approved input that
+stated another value would not be found again and its file would be refused. `sign-model` signs the exact
 fs-verity formatted digest and verifies the PKCS#7 envelope. All private material
 stays in a caller-supplied directory under `local/tmp/way-releasekeys/` in the test.
 Production hardware-token paths and credentials are deliberately outside this fixture.
@@ -125,44 +142,95 @@ measurement, not release approval.
 ## The signature audit
 
 `tools/release/audit.py IMAGE --keys ... --gate ... --staging ... --vendor ...` reads a
-qcow2 image without mounting it (through the bounded readers of
-`tests/way-reprobuild/check.py`) and needs no private key. It judges:
+qcow2 image without mounting it and needs no private key. The EFI partition is read
+through the bounded readers of `tests/way-reprobuild/check.py`; every ext4 filesystem
+is walked whole by `tools/release/ext4.py`, which parses the on-disk structures of a
+private copy of the partition (no name from the image becomes a host path; a feature
+it does not read is an error, never a file left out). It judges:
 
 - every PE file on the EFI partition, and the kernel inside each UKI;
-- every `vmlinuz-*` in `/boot`;
-- every kernel module under `/usr/lib/modules`, and every module inside each
-  `initrd.img-*` and inside each UKI's initrd.
+- every `vmlinuz` and `vmlinuz-*` in `/boot`;
+- every kernel module named as one (`*.ko`, also compressed) in a module tree
+  (`/usr/lib/modules`, `/lib/modules`);
+- every other regular file of every ext4 filesystem that is a PE image or a kernel
+  module **by its content**, whatever its name and wherever it lies. A PE image is a
+  file that starts as one. A module is a relocatable ELF object with the
+  `.gnu.linkonce.this_module` section, as it is or under one layer of zstd, gzip or xz;
+- every module inside each `initrd.img-*` of `/boot` and inside the initrd of each UKI
+  (a UKI found anywhere, its kernel included): a member named as a module, a member
+  that is a module by its content, and the data of a hard-link set (members of one
+  archive with the same device and inode number that state two or more links) under
+  each module name of the set, as the kernel gives every name of a set the data that
+  came with any of them. Such a member is reported as `name (data under other)`.
 
-Each must be **gated-release** (exactly one signature, by a release subkey of the right
-role; the signed bytes are ones the gate recorded; the bytes without the signature are
-the entry of an approved manifest) or **vendor-only** (every signature verifies under a
-vendor anchor). Refused, with the file and the reason named: an unsigned file, a
-staging signature, a release signature made outside the gate, a release subkey used
-for the wrong kind of file, an unlisted certificate under the release root, an unknown
-signer, an extra signature beside a release one, and a signature that does not cover
-the file. One case is accepted and counted apart as **vendor-unsigned**: a module
-with no signature at all in the module tree of a kernel that is not a release kernel,
-which is how the distribution ships its staging drivers; in a release kernel's tree an
-unsigned module is refused. A release kernel must have the release module certificate
-built in and no staging certificate. The re-signed `/boot/vmlinuz-<release>` inode must be owned by
-root, not writable by others, and carry no time later than the source date. Finally
-every sector of the disk is searched for the staging certificates, so a staging
-signature left in free space by an overwritten file is found too.
+A signature makes its file **gated-release** (exactly one signature, by a release subkey
+of the right role; the signed bytes are ones the gate recorded; the bytes without the
+signature are the entry of an approved manifest) or **vendor-only** (every signature
+verifies under a pinned vendor anchor). Any other signature is refused, with the file
+and the reason named: a staging signature, a release signature made outside the gate,
+a release subkey used for the wrong kind of file, an unlisted certificate under the
+release root, an unknown signer, an extra signature beside a release one, and a
+signature that does not cover the file.
 
-Vendor anchors: for PE files, the certificate embedded in the shim that the gate
-signed (its unsigned bytes are an approved manifest entry), and the certificates
-given with `--vendor`, which the test takes from a private copy of the
-distribution's OVMF variable template carrying Microsoft's certificates
-(`tools/release/vendor-db.py`); a real release pins them. For modules, the
-certificates built into each vendor-only kernel of the same image.
+A file with no signature is refused where a signature is required: a PE file on the
+EFI partition, a kernel in `/boot`, a module in the tree of a release kernel or in a
+module tree with no kernel's name, and a module in the initrd of a release kernel.
+Elsewhere it is accepted and counted apart: **vendor-unsigned** for a module in the
+tree or the initrd of a vendor kernel, which is how the distribution ships its staging
+drivers, and **unsigned** for a PE file or a module anywhere else (the distribution's
+unsigned boot loader images under `/usr/lib` and `/boot/grub`, an object someone
+built). Nothing that checks signatures runs such a file; a wrong signature on it is
+refused like any other.
 
-Limits of the audit. Modules outside `/usr/lib/modules` and PE files elsewhere in
-the root filesystem are not looked at. A vendor kernel's built-in certificates are
-taken whole, its revocation list included, and the shim's own revocation list is not
-applied: the audit shows that nothing of ours and nothing unknown signed a vendor
-file, not that the vendor would still accept it. GRUB's configuration on the EFI
-partition is unsigned, as in the distribution. Validity dates are not judged, as
-the firmware does not judge them.
+Whose a module is follows from the kernels: a release kernel is one the gate signed
+(`/boot/vmlinuz-<release>`, or the kernel of a release-signed UKI, whose release is its
+`.uname`); a vendor kernel is one judged vendor-only. A module in a tree is held to the
+kernel that tree names. A module in an initrd is held to the kernel the initrd belongs
+to (the UKI it is in, or the `<release>` of `initrd.img-<release>`), not to the tree its
+own path names: in the initrd of a release kernel every module must be signed, and only
+the initrd of a kernel judged the vendor's may carry the vendor's unsigned modules.
+
+A release kernel must have the release module certificate built in and no staging
+certificate. The re-signed `/boot/vmlinuz-<release>` inode must be owned by root, not
+writable by others, and carry no time later than the source date. A partition that is
+neither FAT32 nor ext4 is refused, except the BIOS boot partition, which holds GRUB's
+core image for BIOS boots: no Secure Boot covers it and it is reported as not judged.
+Finally every sector of the disk is searched for the staging certificates, so a
+staging signature left in free space by an overwritten file is found too (a PE
+signature carries its certificate; a module signature does not, which is why modules
+are found by the walk above).
+
+Vendor anchors are pinned. `tools/release/vendor-anchors.sha256` lists the SHA-256 of
+each vendor certificate the audit accepts: the four Microsoft certificates of the
+distribution's OVMF template and the Canonical certificate the distribution's shim
+embeds. For PE files the anchors are the certificate embedded in the shim that the
+gate signed (its unsigned bytes are an approved manifest entry) and the certificates
+given with `--vendor`, which the test takes from a private copy of the distribution's
+OVMF variable template (`tools/release/vendor-db.py`). Either counts only when its
+fingerprint is pinned: an unpinned `--vendor` certificate stops the audit with an
+error, an unpinned certificate in the release-signed shim refuses the shim, and the
+files that chain to it are then refused as signed by an unknown signer. For modules
+the anchors are the certificates built into each vendor-only kernel of the same
+image, a kernel that itself chains to a pinned anchor. The pin file was filled from
+the files of one build machine and one image; nobody compared the fingerprints with
+the vendors' own publications, which a real release must do.
+
+Limits of the audit. A file is recognised by the forms named above: a module or PE
+file kept in another encoding (an archive, two layers of compression, a file inside a
+disk image or a package) is not seen, and an initrd is looked for only under its name
+in `/boot` and inside a UKI. The audit therefore shows that no file of those forms
+carries a wrong signature; that no wrongly signed module can be assembled at run time
+is the kernel's job (it accepts only the built-in release module certificate). A
+regular file larger than 256 MiB that looks like something the audit judges stops it
+with an error. A vendor kernel's built-in certificates are taken whole, its revocation
+list included, and the shim's own revocation list is not applied: the audit shows
+that nothing of ours and nothing unknown signed a vendor file, not that the vendor
+would still accept it. GRUB's configuration on the EFI partition is unsigned, as in
+the distribution. Validity dates are not judged, as the firmware does not judge them
+(two of the pinned Microsoft certificates are past theirs). Filesystems other than
+FAT32 and ext4, and ext4 features the reader does not know (inline data in an
+attribute, encrypted or case-folded directories, a journal that needs recovery), stop
+the audit with an error.
 
 ## Test recipe and limits
 
@@ -173,7 +241,11 @@ private test keys however it ends:
 WL_SECUREBOOT_SCRATCH=$PWD/local/tmp/way-releasekeys/<fresh name> sh tests/way-release/all.sh
 ```
 
-Its steps can be run one at a time: `WL_RELEASE_KEEP_TEST_KEYS=1 sh
+It starts with the two tests that need no built image, no kernel build and no guest
+(they also run alone, in seconds, with throwaway keys of their own that they remove
+however they end): `python3 tests/way-release/gate-test.py` and `python3
+tests/way-release/audit-test.py`, described below. The other steps can be run one at a
+time: `WL_RELEASE_KEEP_TEST_KEYS=1 sh
 tools/release/build-test-image.sh`, `python3 tests/way-release/host.py`, `sh
 tests/way-release/paths.sh`, `WL_RELEASE_KEEP_TEST_KEYS=1 sh
 tests/way-release/quote.sh`, `sh tests/way-release/run.sh`, with the same
@@ -215,9 +287,12 @@ and succeeds only when a complete scan finds no private key anywhere in the scra
 unpacked tools; paths are passed NUL-separated, so spaces in them are no obstacle,
 and a part of the scratch the scan cannot read counts as a key left). Retirement
 never goes through a link: a `release` or `keys` entry that is a symbolic link
-fails the scan and is named, and a key is removed only if it is a regular file, not
-a link, strictly inside the resolved scratch with no link on the way; anything else
-is refused, so another scratch's keys or a folder outside are never touched. Otherwise it fails with
+fails the scan and is named, a symbolic link named `*.key` or `*.pem` at any depth of
+the scratch is named and fails the retirement without being followed or removed, a
+folder link at any depth is not entered, and a key is removed only if it is a regular
+file, not a link, strictly inside the resolved scratch with no link on the way;
+anything else is refused, so another scratch's keys or a folder outside are never
+touched. Otherwise it fails with
 `private test keys NOT retired`, `retire-pending` stays, and the next release step
 to start retires the keys before anything else and refuses to start until it can;
 a step also refuses while `retire-pending` is there. A step that refuses for
@@ -231,12 +306,43 @@ this project's own files only: shim, the UKI, the kernel inside the UKI and
 `/boot/vmlinuz-<release>`, the release being read from the UKI's `.uname`
 section. The distribution's kernel, GRUB, MokManager and second shim copy keep
 their vendor signatures. The re-signed kernel inode keeps the owner, mode and
-times of the inode it replaces; the blocks of the replaced kernel and the free
+times of the inode it replaces, which must be root's and dated from
+`SOURCE_DATE_EPOCH` or the swap is refused; the boot filesystem's own write time is
+taken from the source date as well, so two swaps of one partition give the same
+bytes whenever they are made. The blocks of the replaced kernel and the free
 clusters of the EFI partition are cleared, and the EFI timestamps are set from
 the source date again. The build then runs the audit above (`sh
 tools/release/audit.sh` repeats it on the built image) and replaces the
 staging image and its metadata in the output folder with a manifest, a hash and
 certificate fingerprints of the release image.
+
+`gate-test.py` and `audit-test.py` use stand-in files made by
+`tests/way-release/fixtures.py`: PE images, a UKI, a kernel image with built-in
+certificates, module objects, initrd archives and small GPT disks with an EFI, a boot
+and a root filesystem, signed with a throwaway hierarchy and a stand-in for the
+kernel's `sign-file`. Nothing in them runs, so they show what the tools read and
+decide, not that a signed file boots. `gate-test.py`: the root issues leaf subkeys;
+only the certificate the root issued for approval approves a manifest; blank SBAT
+rows, a doubled `way` row and a lower generation; a kernel embedded in a UKI whose
+section grows by file blocks and then by pages; one signature per file; the PE
+checksum after an edit and after signing; `revoke` raising the generation (the
+firmware tool replaced by a stand-in); the audit's verdict on one PE file and one
+module at a time; module signing through the gate, a signer using another key
+included; the certificates a release kernel must and must not carry. `audit-test.py`:
+the ext4 reader against the files a filesystem was made from (3000 entries in one
+folder, a 9 MiB file, a sparse file, hard links) and its refusal of what it does not
+read; the initrd walk by name, by content and through hard-link sets; the kernel swap
+of `resign-image.py` (root-owned, dated from the source date, the same bytes at two
+different seconds); a disk a release may ship, which must pass with each file accepted
+for its stated reason; the same disk with one file planted for each thing the audit
+must find (a staging-signed module under a name that says nothing, a compressed module
+signed with the release key outside the gate, a foreign-signed module outside the
+module trees, PE files signed outside the gate, by a foreign key and by the staging
+key in the root, an unsigned module under another kernel's tree in the initrd of a
+release kernel and in that of a release UKI, a staging-signed module behind a
+hard-link set, an unsigned module under a program's name, a partition of an unknown
+kind), where exactly those must be refused; and the pins (an unpinned anchor on the
+command line, an unpinned certificate in the release-signed shim).
 
 `host.py` makes its own throwaway hierarchy and makes each refusal of the gate and
 of the audit happen on purpose, one file at a time; it then runs the same audit
@@ -247,8 +353,12 @@ user-owned kernel inode were planted, expecting each to be named. The build and 
 host check therefore share one audit implementation; they are not independent
 implementations. `paths.sh` runs the build-machine path scan of
 `tests/way-reprobuild` on the release image. `sh tests/way-release/retire-test.sh`
-(host only, no kernel build, no guest) shows that the keys are gone after a step
-that fails or receives TERM, INT or HUP even when it was asked to keep them, after
+(host only, no kernel build, no guest) starts itself again with default signal
+dispositions, because a shell cannot trap a signal it was started ignoring and a
+detached runner often ignores INT and HUP; it shows that the keys are gone after a step
+that fails or receives TERM, INT or HUP even when it was asked to keep them (and that
+under a caller ignoring INT and HUP a step is not ended by them and ends as it would
+have, while TERM still retires), after
 a build that fails once its keys exist, and after an interrupted `host.py`; and,
 with a stand-in user holding the keys as `quote.sh` and `run.sh` do, that
 retirement waits for it or fails without removing a key, and that the next step
@@ -268,7 +378,11 @@ concurrent creators, both past a barrier that lets each find the scratch
 incomplete first, make one hierarchy, once; and that a build whose `release` links
 to another scratch's keys or to a folder outside `local/` fails its own retirement
 loudly with `retire-pending` kept and nothing at the link's target removed, as a
-key file that is itself a link is not removed either.
+key file that is itself a link is not removed either; and, several folders down in
+the scratch, that a folder link is not entered and a key-named link fails the
+retirement, is named and stays, with its target, while the scratch's own key at the
+same depth goes; a scratch whose path goes through a link several folders down is
+refused like one directly below a link.
 
 The judge (`run.sh`) boots the image under Secure Boot, checks that the two modules
 the image loads at boot are loaded (the kernel enforces module signatures and was
@@ -286,6 +400,44 @@ verification rejects it. Every walk copies OVMF firmware into its run directory.
 
 The VM owner can replace virtual firmware, TPM state and disk, so the test is
 evidence of the protocol, not physical anti-rollback. The root filesystem and
-user-space verifier are not authenticated by this Secure Boot chain. A release
-needs an update/recovery system, distribution branding removal, a real provider,
-hardware key ceremonies, and a policy that closes the vendor-trust boot path.
+user-space verifier are not authenticated by this Secure Boot chain.
+
+## What a real release still needs
+
+The tools sign and audit one test image on one machine with keys they make
+themselves. None of the following is done by any script here:
+
+- **Key custody.** Every key, the root included, is an unprotected file in one folder
+  of the build machine, made minutes before use and deleted after. Offline custody of
+  the root, separate holders for the subkeys, hardware tokens and a key ceremony are
+  described in the table above and nowhere performed. The test certificates are valid
+  for seven days.
+- **Independent approval.** `manifest-create` writes and signs a manifest in one step
+  with a key beside the signing keys. A release needs the manifest reviewed and signed
+  by an authority that the build cannot reach.
+- **Retiring a certificate.** A verifier trusts the certificates in its `--keys`
+  folder; there is no revocation list for the approval certificate or the subkeys, and
+  no tool distributes a replaced certificate to verifiers. `revoke` prepares a `dbx`
+  entry and the next SBAT generation as files.
+- **Authenticated firmware updates.** The test writes `db` and `dbx` straight into a
+  copy of an OVMF variable store. On hardware these are KEK-authorised updates, and
+  PK and KEK are platform keys this project does not hold. No SBAT revocation is
+  published or exercised, and MOK is not touched.
+- **Closing the vendor-trust boot path.** The image boots through the distribution's
+  shim, re-signed, and that shim still accepts the vendor's signed GRUB and kernel,
+  which the image also ships. A release that must boot only the governed kernel needs
+  its own shim or loader accepted by a third party, or its own platform keys.
+- **An authenticated root.** Secure Boot covers shim, the UKI, the kernel and the
+  modules. The root filesystem, the user-space verifier in it and
+  `/etc/way/boot.enrolment` are ordinary files: no dm-verity or equivalent protects
+  them, and the enrolment file is delivered by writing it into the image.
+- **Vendor anchors checked at the source.** The pins were filled from one build
+  machine's OVMF template and one image's shim. A release compares them with the
+  vendors' publications and reviews every change to the pin file.
+- **Module trust over time.** Old signed modules stay valid for an old kernel, the
+  sealed model-store ring cannot take a replacement certificate, and nothing here
+  rebuilds or revokes on a schedule.
+- **Everything around the image**: an update and recovery system, removal of the
+  distribution's branding, a real model provider, and tests on hardware (the walks run
+  in QEMU with a software TPM, where the owner of the VM can replace firmware, TPM state
+  and disk).

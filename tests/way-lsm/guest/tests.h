@@ -29,6 +29,12 @@ void t_agent_cannot_join_the_process_connector(void);
 void t_agent_cannot_unload_a_kexec_image(void);
 void t_agent_fanotify_group_names_nobody(void);
 
+/* t_handed.c: a fanotify group another task made, in an agent's hands */
+void t_agent_reads_a_handed_fanotify_group_as_its_own(void);
+void t_agent_decides_nothing_through_a_handed_permission_group(void);
+void t_event_read_before_minting_is_not_answered_after(void);
+void t_agent_gains_nothing_through_a_ring_personality(void);
+
 /* t_peer.c */
 void t_peer_query_returns_the_peers_principal(void);
 void t_peer_query_works_for_a_socket_peer(void);

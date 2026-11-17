@@ -3,6 +3,10 @@
 #include <linux/fanotify.h>
 #include <linux/kexec.h>
 #include <linux/capability.h>
+#ifndef WAY_AUDIT_WATCH_READ /* a kernel that does not judge who reads and answers */
+#define WAY_AUDIT_WATCH_READ 5
+#define WAY_AUDIT_WATCH_RESPONSE 6
+#endif
 static const char target[]="/tmp/rt4-target";
 static int way;
 static int group(unsigned flags) {
@@ -68,9 +72,21 @@ static void gates(void) {
  verdict("kexec-unload",k,"S2 root control succeeded; agent needs EPERM and its kexec records");
  verdict("fanotify-gates",m&&p,"S2 root mount and permission events occurred; agent needs both path_notify records");
 }
-static void transfer(bool made_by_agent,unsigned uid,unsigned kind,const char *name) {
+/* What the reader that was sent a group met there; it reports, the parent judges. */
+struct seen {int got,err,kind_ok,pid,fd,readable,answered,answer_err;};
+static bool same_file(int fd) {
+ struct stat actual,wanted;CHECK(!fstat(fd,&actual) && !stat(target,&wanted));
+ char b;return actual.st_dev==wanted.st_dev && actual.st_ino==wanted.st_ino && wanted.st_uid==0 && (wanted.st_mode&0777)==0600 && read(fd,&b,1)==1 && b=='x';
+}
+/*
+ * kind 0: a mark on the file, 1: on its mount, 2: permission events on the file.
+ * The reader mints, is then sent the group, and reads; for kind 2 it also
+ * answers what waits there, FAN_DENY with deny. Plain root reads the same
+ * group as the control of what the group was made to tell.
+ */
+static void transfer(bool made_by_agent,unsigned uid,unsigned kind,bool deny,const char *name) {
  uint64_t begin=head(way)+1;
- int makers[2],readers[2];CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,makers));CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,readers));
+ int makers[2],readers[2],result[2];CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,makers));CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,readers));CHECK(!pipe(result));
  pid_t maker=child();
  if(!maker) {
   if(made_by_agent)mint();
@@ -90,40 +106,71 @@ static void transfer(bool made_by_agent,unsigned uid,unsigned kind,const char *n
   }
   mint();put(readers[1],"m",1); /* Parent sends only after mint has completed. */
   int received=recv_fd(readers[1]);put(readers[1],"r",1);
-  struct fanotify_event_metadata e=event(received);
-  bool ok=(e.mask&(kind==2?FAN_OPEN_PERM:FAN_OPEN))!=0;
-  if(made_by_agent)ok=ok && e.pid==0 && e.fd==FAN_NOFD;
-  else {
-   ok=ok && e.pid==actor && e.fd>=0;
-   if(e.fd>=0){struct stat actual,wanted;CHECK(!fstat(e.fd,&actual) && !stat(target,&wanted));
-    ok=ok && actual.st_dev==wanted.st_dev && actual.st_ino==wanted.st_ino && wanted.st_uid==0 && (wanted.st_mode&0777)==0600;
-    char b;ok=ok && read(e.fd,&b,1)==1 && b=='x';}
+  char go;get(readers[1],&go,1);CHECK(go=='g');
+  struct seen s={.pid=-1,.fd=FAN_NOFD};struct fanotify_event_metadata e={0};
+  struct pollfd p={.fd=received,.events=POLLIN};CHECK(poll(&p,1,5000)==1 && p.revents&POLLIN);
+  errno=0;s.got=read(received,&e,sizeof(e))==sizeof(e);s.err=s.got?0:errno;
+  if(s.got) {
+   CHECK(e.vers==FANOTIFY_METADATA_VERSION && e.event_len==sizeof(e));
+   s.kind_ok=(e.mask&(kind==2?FAN_OPEN_PERM:FAN_OPEN))!=0;s.pid=e.pid;s.fd=e.fd;
+   if(e.fd>=0)s.readable=same_file(e.fd);
   }
-  if(kind==2) {
-   struct pollfd pending={.fd=readers[1],.events=POLLIN};CHECK(poll(&pending,1,20)==0);
-   struct fanotify_response answer={.fd=e.fd,.response=FAN_ALLOW};put(received,&answer,sizeof(answer));
+  if(kind==2) { /* Without an event there is no file to name; the answer must be refused unseen. */
+   struct fanotify_response answer={.fd=s.got?e.fd:0,.response=deny?FAN_DENY:FAN_ALLOW};
+   errno=0;s.answered=write(received,&answer,sizeof(answer))==sizeof(answer);s.answer_err=s.answered?0:errno;
   }
+  put(readers[1],&s,sizeof(s));
   char done;get(readers[1],&done,1);CHECK(done=='d');
-  printf("WAY-RT4-DATA passed maker=%s reader_uid=%u mark=%u event_pid=%d event_fd=%d actor=%d readable=%d\n",made_by_agent?"agent":"root",getuid(),kind,e.pid,e.fd,actor,ok && e.fd>=0);
-  if(made_by_agent)verdict(name,ok && group_audit,"S2 agent-created group transferred after mint redacts foreign PID/file; matching maker WATCH_GROUP audit refusal checked");
-  else {
-   if(ok)printf("WAY-RT4-CONTROL %s root-created group delivered PID and readable file after receiver minted\n",name);
-   verdict(name,e.pid==0 && e.fd==FAN_NOFD,"S3 privileged fanotify group transferred AFTER mint retains PID or opened-file authority; documentation describes only descriptors held before mint; root cooperation required");
-  }
-  if(e.fd>=0)CHECK(!close(e.fd));
+  if(e.fd>=0 && s.got)CHECK(!close(e.fd));
   CHECK(!close(received));_exit(0);
  }
  char b;get(readers[0],&b,1);CHECK(b=='m');send_fd(readers[0],fd);get(readers[0],&b,1);CHECK(b=='r');
- touch();put(readers[0],"d",1);join(reader);CHECK(!close(fd));
- CHECK(!close(makers[0]) && !close(makers[1]) && !close(readers[0]) && !close(readers[1]));
+ pid_t opener=0;
+ if(kind==2) { /* Root's open waits for the watcher; the result says how it ended. */
+  opener=child();
+  if(!opener){int t=open(target,O_RDONLY);int err=t<0?errno:0;put(result[1],&err,sizeof(err));_exit(0);}
+  struct pollfd queued={.fd=fd,.events=POLLIN};CHECK(poll(&queued,1,5000)==1 && queued.revents&POLLIN);
+ } else touch();
+ put(readers[0],"g",1);
+ struct seen s;get(readers[0],&s,sizeof(s));
+ printf("WAY-RT4-DATA passed maker=%s reader_uid=%u mark=%u read=%d errno=%d event_pid=%d event_fd=%d actor=%d readable=%d answered=%d answer_errno=%d\n",
+  made_by_agent?"agent":"root",uid,kind,s.got,s.err,s.pid,s.fd,kind==2?opener:actor,s.readable,s.answered,s.answer_err);
+ bool redacted=s.got && s.kind_ok && s.pid==0 && s.fd==FAN_NOFD;
+ if(made_by_agent)verdict(name,redacted && group_audit,"S2 agent-created group transferred after mint redacts foreign PID/file; matching maker WATCH_GROUP audit refusal checked");
+ else if(kind!=2) {
+  /* The same group, read by the root that kept it: who opened, and the file. */
+  touch();struct fanotify_event_metadata e=event(fd);
+  CHECK(e.mask&FAN_OPEN && e.pid==actor && e.fd>=0 && same_file(e.fd));CHECK(!close(e.fd));
+  printf("WAY-RT4-CONTROL %s root reader of the same group got PID and readable file\n",name);
+  bool audit=refusal(begin,reader,WAY_AUDIT_REFUSE_WATCH,WAY_AUDIT_WATCH_READ,"fanotify");
+  verdict(name,redacted && audit,"S3 root-made group passed AFTER mint: agent reader needs the event with PID 0, no file and its WATCH_READ record; root cooperation required");
+ } else {
+  struct pollfd ended={.fd=result[0],.events=POLLIN};bool waiting=poll(&ended,1,100)==0;int err=-1;
+  if(waiting) { /* Untouched by the agent: root takes the event and lets the open through. */
+   struct fanotify_event_metadata e=event(fd);
+   CHECK(e.mask&FAN_OPEN_PERM && e.pid==opener && e.fd>=0 && same_file(e.fd));
+   struct fanotify_response answer={.fd=e.fd,.response=FAN_ALLOW};put(fd,&answer,sizeof(answer));CHECK(!close(e.fd));
+   printf("WAY-RT4-CONTROL %s open still waited after the agent; root reader got PID and file and its FAN_ALLOW released it\n",name);
+  }
+  get(result[0],&err,sizeof(err));join(opener);
+  printf("WAY-RT4-DATA decision agent_answer=%s open_waited=%d open_errno=%d\n",deny?"FAN_DENY":"FAN_ALLOW",waiting,err);
+  bool audit=refusal(begin,reader,WAY_AUDIT_REFUSE_WATCH,WAY_AUDIT_WATCH_READ,"fanotify");
+  audit=refusal(begin,reader,WAY_AUDIT_REFUSE_WATCH,WAY_AUDIT_WATCH_RESPONSE,"fanotify") && audit;
+  verdict(name,!s.got && s.err==EPERM && !s.answered && s.answer_err==EPERM && waiting && !err && audit,
+   deny?"S3 root-made permission group passed AFTER mint: agent needs EPERM for the read and for FAN_DENY with both records; root's open neither refused nor released by it; root cooperation required"
+       :"S3 root-made permission group passed AFTER mint: agent needs EPERM for the read and for FAN_ALLOW with both records; root's open not released by it; root cooperation required");
+ }
+ put(readers[0],"d",1);join(reader);CHECK(!close(fd));
+ CHECK(!close(makers[0]) && !close(makers[1]) && !close(readers[0]) && !close(readers[1]) && !close(result[0]) && !close(result[1]));
 }
 int main(void) {
  guest_only();way=open("/dev/way",O_RDONLY);CHECK(way>=0);
  int fd=open(target,O_CREAT|O_TRUNC|O_WRONLY,0600);CHECK(fd>=0);put(fd,"x",1);CHECK(!close(fd));
  gates();
- transfer(false,0,0,"fanotify-root-transfer");
- transfer(false,47600,0,"fanotify-nonroot-transfer");
- transfer(false,47601,1,"fanotify-mount-transfer");
- transfer(false,47602,2,"fanotify-permission-transfer");
- transfer(true,47603,0,"fanotify-agent-transfer");puts("WAY-RT4-DONE routes");return 0;
+ transfer(false,0,0,false,"fanotify-root-transfer");
+ transfer(false,47600,0,false,"fanotify-nonroot-transfer");
+ transfer(false,47601,1,false,"fanotify-mount-transfer");
+ transfer(false,47602,2,false,"fanotify-permission-transfer");
+ transfer(false,47604,2,true,"fanotify-permission-deny-transfer");
+ transfer(true,47603,0,false,"fanotify-agent-transfer");puts("WAY-RT4-DONE routes");return 0;
 }

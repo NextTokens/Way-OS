@@ -7,8 +7,8 @@
  * Prints one "WAY-LSMTEST ok <test>" or "WAY-LSMTEST FAILED <test> ..." line
  * per test and exits non-zero if any failed. With --show it only writes its
  * own principal to standard output, for the checks that cross an exec. With
- * --routes it runs only the tests of t_routes.c, each of which then needs
- * its route built (the red-team kernel has them all).
+ * --routes it runs only the tests of t_routes.c and t_handed.c, each of
+ * which then needs its route built (the red-team kernel has them all).
  */
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +41,10 @@ static const struct {
 	TEST(t_agent_cannot_join_the_process_connector),
 	TEST(t_agent_cannot_unload_a_kexec_image),
 	TEST(t_agent_fanotify_group_names_nobody),
+	TEST(t_agent_reads_a_handed_fanotify_group_as_its_own),
+	TEST(t_agent_decides_nothing_through_a_handed_permission_group),
+	TEST(t_event_read_before_minting_is_not_answered_after),
+	TEST(t_agent_gains_nothing_through_a_ring_personality),
 	TEST(t_peer_query_returns_the_peers_principal),
 	TEST(t_peer_query_works_for_a_socket_peer),
 	TEST(t_peer_query_fails_cleanly),
@@ -50,7 +54,11 @@ static int is_route_test(void (*fn)(void))
 {
 	return fn == t_agent_cannot_join_the_process_connector ||
 	       fn == t_agent_cannot_unload_a_kexec_image ||
-	       fn == t_agent_fanotify_group_names_nobody;
+	       fn == t_agent_fanotify_group_names_nobody ||
+	       fn == t_agent_reads_a_handed_fanotify_group_as_its_own ||
+	       fn == t_agent_decides_nothing_through_a_handed_permission_group ||
+	       fn == t_event_read_before_minting_is_not_answered_after ||
+	       fn == t_agent_gains_nothing_through_a_ring_personality;
 }
 
 int main(int argc, char **argv)

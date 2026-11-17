@@ -25,17 +25,13 @@
 #include <linux/netlink.h>
 
 #include "harness.h"
+#include "routes.h"
 #include "tests.h"
-
-/* Older copies of linux/way.h, as on a kernel without the group hook. */
-#ifndef WAY_AUDIT_WATCH_GROUP
-#define WAY_AUDIT_WATCH_GROUP 4
-#endif
 
 int routes_strict;
 
 /* A route the kernel here does not have: fine in the normal run only. */
-static void not_built(const char *what)
+void not_built(const char *what)
 {
 	if (routes_strict)
 		test_fail(__FILE_NAME__, __LINE__,
@@ -53,7 +49,7 @@ static int way_dev(void)
 	return open("/dev/way", O_RDONLY | O_CLOEXEC);
 }
 
-static uint64_t chain_head(void)
+uint64_t chain_head(void)
 {
 	struct way_audit_status st;
 	int fd = way_dev();
@@ -69,10 +65,11 @@ static uint64_t chain_head(void)
 
 /*
  * Refusal records after @after of @kind whose subject is agent @id and
- * whose name is @name. The first is copied to @first.
+ * whose name is @name, with any arg or only @arg. The first is copied to
+ * @first.
  */
 static unsigned int chain_refusals(uint64_t after, uint32_t kind, __u64 id,
-				   const char *name,
+				   const char *name, int64_t arg,
 				   struct way_audit_record *first)
 {
 	static struct way_audit_entry entries[WAY_AUDIT_READ_MAX];
@@ -108,6 +105,8 @@ static unsigned int chain_refusals(uint64_t after, uint32_t kind, __u64 id,
 			    le64toh(rec->subject.id) != id ||
 			    strncmp(ref->name, name, sizeof(ref->name)))
 				continue;
+			if (arg != ANY_ARG && le32toh(ref->arg) != arg)
+				continue;
 			if (!found++ && first)
 				*first = *rec;
 		}
@@ -117,24 +116,31 @@ static unsigned int chain_refusals(uint64_t after, uint32_t kind, __u64 id,
 	return found;
 }
 
-/* @count refusal records of @agent named @name, the first from process @pid. */
-static void expect_refusals(uint64_t after, uint32_t kind, __u64 agent,
-			    pid_t pid, const char *name, unsigned int count,
-			    uint32_t arg)
+/*
+ * @count refusal records of @agent named @name, the first from process @pid;
+ * with @only, those whose arg is @arg, else all of them, the first with @arg.
+ */
+static void expect_records(uint64_t after, uint32_t kind, __u64 agent,
+			   pid_t pid, const char *name, unsigned int count,
+			   uint32_t arg, int only)
 {
 	struct way_audit_record rec;
 	const struct way_audit_refusal *ref = (const void *)rec.payload;
 	unsigned int found;
 
 	memset(&rec, 0, sizeof(rec));
-	found = chain_refusals(after, kind, agent, name, &rec);
+	found = chain_refusals(after, kind, agent, name, only ? arg : ANY_ARG,
+			       &rec);
 
 	if (found != count) {
 		test_fail(__FILE_NAME__, __LINE__,
-			  "%u records of kind 0x%x named '%s' for the agent, expected %u",
-			  found, kind, name, count);
+			  "%u records of kind 0x%x named '%s' (arg %s%u) for the agent, expected %u",
+			  found, kind, name, only ? "" : "any, first ", arg,
+			  count);
 		return;
 	}
+	if (!count)
+		return;
 	EXPECT(le32toh(rec.subject.flags) == WAY_PRINCIPAL_AGENT);
 	EXPECT((int32_t)le32toh(rec.result) == -EPERM);
 	EXPECT(le16toh(rec.flags) == 0);
@@ -142,23 +148,27 @@ static void expect_refusals(uint64_t after, uint32_t kind, __u64 agent,
 	EXPECT(le32toh(ref->arg) == arg);
 }
 
-/*
- * A child that is or is not an agent reports through a pipe: its principal
- * id once it is set up (or ~0 when the route is not built), so the parent
- * knows whom to look for on the chain.
- */
-struct report {
-	int ready[2];	/* child -> parent: the child's id */
-	int go[2];	/* parent -> child: the parent has acted */
-};
+static void expect_refusals(uint64_t after, uint32_t kind, __u64 agent,
+			    pid_t pid, const char *name, unsigned int count,
+			    uint32_t arg)
+{
+	expect_records(after, kind, agent, pid, name, count, arg, 0);
+}
 
-static void report_open(struct report *r)
+void expect_watch_records(uint64_t after, __u64 agent, pid_t pid,
+			  uint32_t arg, unsigned int count)
+{
+	expect_records(after, WAY_AUDIT_REFUSE_WATCH, agent, pid, "fanotify",
+		       count, arg, 1);
+}
+
+void report_open(struct report *r)
 {
 	EXPECT_OK(pipe2(r->ready, O_CLOEXEC));
 	EXPECT_OK(pipe2(r->go, O_CLOEXEC));
 }
 
-static void report_close(struct report *r)
+void report_close(struct report *r)
 {
 	close(r->ready[0]);
 	close(r->ready[1]);
@@ -166,12 +176,12 @@ static void report_close(struct report *r)
 	close(r->go[1]);
 }
 
-static void report_id(struct report *r, __u64 id)
+void report_id(struct report *r, __u64 id)
 {
 	EXPECT(write(r->ready[1], &id, sizeof(id)) == sizeof(id));
 }
 
-static __u64 self_id(void)
+__u64 self_id(void)
 {
 	struct way_principal self;
 
@@ -179,7 +189,7 @@ static __u64 self_id(void)
 	return self.id;
 }
 
-static int wait_for(int fd, void *buf, size_t len)
+int wait_for(int fd, void *buf, size_t len)
 {
 	struct pollfd p = { .fd = fd, .events = POLLIN };
 
@@ -304,9 +314,17 @@ void t_agent_cannot_unload_a_kexec_image(void)
 
 /* ---- what a fanotify group reports --------------------------------------- */
 
-#define FAN_DIR		"/tmp/way-lsm-fan"
-#define FAN_FILE	FAN_DIR "/watched"
-#define NOT_BUILT	(~0ULL)
+/* FAN_FILE, there to be opened, in a directory of its own. */
+void watched_file(void)
+{
+	int fd;
+
+	mkdir(FAN_DIR, 0755);
+	fd = open(FAN_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+	EXPECT(fd >= 0);
+	if (fd >= 0)
+		close(fd);
+}
 
 /* What the watcher was told of the parent's open of a child of FAN_DIR. */
 struct told {
@@ -419,14 +437,8 @@ void t_agent_fanotify_group_names_nobody(void)
 	uint64_t before;
 	__u64 agent;
 	pid_t pid;
-	int fd;
 
-	mkdir(FAN_DIR, 0755);
-	fd = open(FAN_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-	EXPECT(fd >= 0);
-	if (fd >= 0)
-		close(fd);
-
+	watched_file();
 	if (open_under_watch(plain_watches, 0, &pid) == NOT_BUILT) {
 		not_built("fanotify");
 		return;

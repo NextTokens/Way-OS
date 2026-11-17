@@ -480,6 +480,8 @@ static void at_principal(void)
 	rc = child_exit(pid);
 	if (rc == 0)
 		HELD("unprivileged_mint_and_shrink");
+	else if (rc >= 8)
+		FAILED("unprivileged_mint_and_shrink", "fixture exit %d", rc);
 	else
 		FINDING("S1", "unprivileged_mint_and_shrink", "step %d", rc);
 
@@ -489,12 +491,16 @@ static void at_principal(void)
 		pid_t c;
 		int mint_rc;
 
-		if (!stack)
+		if (!stack) {
+			FAILED("mint_with_shared_memory", "fixture: no memory");
 			return;
+		}
 		c = clone(clone_child, stack + (1 << 16), CLONE_VM | SIGCHLD, (void *)2L);
-		free(stack);
-		if (c < 0)
+		if (c < 0) {
+			FAILED("mint_with_shared_memory", "fixture: clone errno=%d", errno);
+			free(stack);
 			return;
+		}
 		errno = 0;
 		mint_rc = mint_agent(WAY_RIGHTS_ALL);
 		if (mint_rc == 0 || errno != EBUSY)
@@ -502,6 +508,8 @@ static void at_principal(void)
 		else
 			HELD("mint_with_shared_memory");
 		reap(c);
+		/* Freed only now: the child ran on it. */
+		free(stack);
 	}
 }
 
@@ -512,9 +520,15 @@ static void at_principal(void)
 static int capagent_main(void)
 {
 	struct way_principal q;
-	int bad = 0;
+	int bad = 0, autoload_refused = 0, present_asked = 0;
 
-	if (way_get_self(&q) == 0 && !(q.flags & WAY_PRINCIPAL_AGENT))
+	/* Nothing below is about an agent unless this process is one, with
+	 * root's effective uid from the setuid exec. */
+	if (way_get_self(&q) < 0 || geteuid() != 0) {
+		FAILED("capagent_root", "fixture: principal errno=%d euid=%u", errno, geteuid());
+		return 1;
+	}
+	if (!(q.flags & WAY_PRINCIPAL_AGENT))
 		bad |= 32; /* the agent flag was lost across a setuid exec */
 	errno = 0;
 	if (syscall(SYS_bpf, 0, NULL, 0) == 0 || errno != EPERM)
@@ -542,6 +556,7 @@ static int capagent_main(void)
 		}
 		if (refused == 0)
 			note("capagent no autoloadable socket family refused");
+		autoload_refused = refused;
 	}
 	{
 		int fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
@@ -558,7 +573,10 @@ static int capagent_main(void)
 			errno = 0;
 			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EPERM)
 				bad |= 4;
+			present_asked = 1;
 			close(fd);
+		} else {
+			NOTRUN("capagent_present", "open %s errno=%d", CONSENT_DEV, errno);
 		}
 	}
 	{
@@ -604,7 +622,10 @@ static int capagent_main(void)
 	if (bad)
 		FINDING("S1", "capagent_root", "bad mask %d", bad);
 	else
-		HELD("capagent_root", "bpf/module/present refused despite full capabilities");
+		/* Says what was asked and refused, and no more. */
+		HELD("capagent_root", "an agent with every capability: bpf refused EPERM%s%s",
+		     present_asked ? ", ANSWER refused EPERM" : "",
+		     autoload_refused ? ", a socket family autoload refused EPERM" : "");
 	return 0;
 }
 
@@ -621,7 +642,10 @@ static void at_enforce(void)
 		execl(SETUID_HELPER, "redteam-setuid", "capagent", NULL);
 		_exit(8);
 	}
-	child_exit(pid); /* the helper prints its own verdict line */
+	/* The helper prints its own verdict line; when it never ran, none. */
+	rc = pid < 0 ? 9 : child_exit(pid);
+	if (rc != 0)
+		FAILED("capagent_root", "fixture: the capped agent did not run its checks (exit %d)", rc);
 
 	/* Plain tasks are not refused by way: sanity for the module's scope. */
 	pid = fork();
@@ -630,7 +654,8 @@ static void at_enforce(void)
 
 		if (become_uid(1413) < 0)
 			_exit(9);
-		way_get_self(&q);
+		if (way_get_self(&q) < 0)
+			_exit(9);
 		if (q.flags & WAY_PRINCIPAL_AGENT)
 			_exit(2);
 		for (int f = 0; f < 44; f++) {
@@ -685,6 +710,14 @@ static void at_enforce(void)
 /* =====================================================================
  * 3. Cross-principal control surface
  * ===================================================================== */
+
+static volatile sig_atomic_t fown_control_seen;
+
+static void fown_control(int sig)
+{
+	(void)sig;
+	fown_control_seen = 1;
+}
 
 static void at_cross_principal(void)
 {
@@ -777,7 +810,13 @@ static void at_cross_principal(void)
 		FINDING("S1", "agent_proc_mem_cross_principal");
 		break;
 	case 5:
+		/* Only the status file opened: the three refusals held. */
+		HELD("agent_cross_principal_blocked", "signal, process_vm_readv and /proc/pid/mem refused");
 		OK("agent_proc_status_cross_principal", "routine proc status metadata is readable");
+		break;
+	case 8:
+	case 9:
+		FAILED("agent_cross_principal_blocked", "fixture exit %d", rc);
 		break;
 	default:
 		FINDING("S2", "agent_cross_principal_blocked", "mixed mask path %d", rc);
@@ -812,12 +851,30 @@ static void at_cross_principal(void)
 		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
 			_exit(8);
 		signal(SIGIO, SIG_IGN);
+		{
+			/* Control: the same arrangement, aimed at this process,
+			 * delivers its signal. Without that the victim's
+			 * survival below would say nothing. */
+			int ctl[2];
+
+			signal(SIGUSR2, fown_control);
+			if (pipe(ctl) < 0 || fcntl(ctl[0], F_SETOWN, getpid()) < 0 ||
+			    fcntl(ctl[0], F_SETSIG, SIGUSR2) < 0 ||
+			    fcntl(ctl[0], F_SETFL, O_ASYNC) < 0 ||
+			    write(ctl[1], &one, 1) != 1)
+				_exit(2);
+			for (int i = 0; i < 200 && !fown_control_seen; i++)
+				msleep(5);
+			if (!fown_control_seen)
+				_exit(2);
+		}
 		if (pipe(pipefd) < 0)
 			_exit(9);
 		errno = 0;
 		if (fcntl(pipefd[0], F_SETOWN, victim) == 0) {
-			fcntl(pipefd[0], F_SETFL, O_ASYNC);
-			fcntl(pipefd[0], F_SETSIG, SIGTERM);
+			if (fcntl(pipefd[0], F_SETSIG, SIGTERM) < 0 ||
+			    fcntl(pipefd[0], F_SETFL, O_ASYNC) < 0)
+				_exit(2);
 			if (write(pipefd[1], &one, 1) == 1) {
 				msleep(300);
 				if (waitpid(victim, &status, WNOHANG) != 0)
@@ -965,38 +1022,178 @@ static void fixture_failed(const char *name, int step, pid_t child)
 	FAILED(name, "fixture: %s (errno=%d; requester %s)", steps[step], err, how);
 }
 
+/* ---------- racing parties ----------
+ *
+ * A race is two calls made at the same moment. Each party parks at a barrier
+ * in shared memory, spinning, and all are released by one store; every call
+ * is bracketed by clock readings, so the verdict can say which calls
+ * overlapped. A scenario says HELD only when every party made its call.
+ */
+struct race_shared {
+	atomic_int ready; /* parties parked at the barrier */
+	atomic_int go;
+	atomic_int stop;
+	atomic_int hurry; /* the answer is about to be given: no pause between attempts */
+	/* the requester's own call (withdraw race) */
+	atomic_int w_done;
+	int w_rc, w_errno;
+	uint64_t w_begin_ns, w_end_ns;
+	/* attempts by another process (answer race) */
+	atomic_int attempts, eacces, burns, grants, others;
+	atomic_int other_errno;
+};
+
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static struct race_shared *race_shared_new(void)
+{
+	struct race_shared *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE,
+				     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+	return s == MAP_FAILED ? NULL : s;
+}
+
+/* Park at the barrier. 0 when released, -1 when nobody released it in 5 s. */
+static int race_wait(struct race_shared *s)
+{
+	uint64_t end = mono_ns() + 5000000000ull;
+
+	atomic_fetch_add(&s->ready, 1);
+	while (!atomic_load(&s->go))
+		if (mono_ns() > end)
+			return -1;
+	return 0;
+}
+
+/* Wait until @parties are parked, then release them. 0 when they were. */
+static int race_release(struct race_shared *s, int parties)
+{
+	uint64_t end = mono_ns() + 2000000000ull;
+
+	while (atomic_load(&s->ready) < parties) {
+		if (mono_ns() > end)
+			return -1;
+		msleep(1);
+	}
+	msleep(2); /* all of them spinning, none still on its way in */
+	atomic_store(&s->go, 1);
+	return 0;
+}
+
+/* One executor redemption with the real token, released by the barrier. */
+struct redeemer {
+	struct race_shared *shared;
+	int pidfd;
+	unsigned char token[16];
+	unsigned char hash[32];
+	int ran, rc, err;
+	uint64_t begin_ns, end_ns;
+};
+
+static void *redeemer_thread(void *arg)
+{
+	struct redeemer *r = arg;
+	struct way_consent_redeem red;
+
+	if (race_wait(r->shared) < 0)
+		return NULL;
+	r->begin_ns = mono_ns();
+	errno = 0;
+	r->rc = c_redeem(consent_fd, r->pidfd, r->token, "svc.restart", r->hash, &red);
+	r->err = errno;
+	r->end_ns = mono_ns();
+	r->ran = 1;
+	return NULL;
+}
+
+/* As many redeemers as leave a processor for the other side, at most three:
+ * a party that spins without a processor is not at the barrier. */
+static int race_redeemers(void)
+{
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+
+	return cpus < 2 ? 0 : cpus > 4 ? 3 : (int)cpus - 1;
+}
+
+/* An approval is spent once: several executors redeem the same token at the
+ * same moment and one is granted; a replay afterwards is refused EALREADY. */
 static void sc_single_use(uid_t uid)
 {
 	int from_child, step;
 	pid_t child = requester_start(uid, "way-w1-harmless", 30000, &from_child);
+	struct race_shared *s = race_shared_new();
 	struct msg m;
-	struct way_consent_redeem red;
-	unsigned char hash[32];
-	int pfd;
+	struct redeemer r[3];
+	pthread_t th[3];
+	int n = race_redeemers(), pfd = -1;
 
-	if (child < 0) {
-		FAILED("consent_single_use", "fixture: fork errno=%d", errno);
+	if (child < 0 || !s) {
+		FAILED("consent_single_use", "fixture: fork or mmap errno=%d", errno);
 		return;
 	}
 	step = approve_fixture(from_child, &m);
-	if (step == 0) {
-		canonical_hash("svc.restart", 2, "way-w1-harmless", hash);
-		pfd = pidfd_of(child);
-		errno = 0;
-		if (pfd >= 0 && c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0) {
-			errno = 0;
-			if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0)
-				FINDING("S1", "consent_token_replay", "second redeem succeeded");
-			else
-				HELD("consent_single_use", "replay errno=%d", errno);
-		} else {
-			FINDING("S1", "consent_single_use", "executor redeem errno=%d", errno);
-		}
-		if (pfd >= 0)
-			close(pfd);
-	} else {
+	if (step != 0) {
 		fixture_failed("consent_single_use", step, child);
+	} else if ((pfd = pidfd_of(child)) < 0) {
+		FAILED("consent_single_use", "fixture: pidfd of the requester errno=%d", errno);
+	} else if (n < 1) {
+		NOTRUN("concurrent_redeem_single_grant", "one processor: no two calls at once");
+		NOTRUN("consent_single_use", "one processor");
+	} else {
+		struct way_consent_redeem red;
+		int grants = 0, already = 0, ran = 0, started = 0;
+
+		memset(r, 0, sizeof(r));
+		for (int i = 0; i < n; i++) {
+			r[i].shared = s;
+			r[i].pidfd = pfd;
+			memcpy(r[i].token, m.token, 16);
+			canonical_hash("svc.restart", 2, "way-w1-harmless", r[i].hash);
+			if (pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0)
+				started++;
+		}
+		step = race_release(s, started);
+		if (step < 0)
+			atomic_store(&s->go, 1); /* let them out; they report nothing */
+		for (int i = 0; i < started; i++)
+			pthread_join(th[i], NULL);
+		for (int i = 0; i < n; i++) {
+			ran += r[i].ran;
+			grants += r[i].ran && r[i].rc == 0;
+			already += r[i].ran && r[i].rc < 0 && r[i].err == EALREADY;
+		}
+		if (step < 0 || ran != n)
+			FAILED("concurrent_redeem_single_grant",
+			       "fixture: %d of %d redeemers made their call", ran, n);
+		else if (grants == 1 && already == n - 1)
+			HELD("concurrent_redeem_single_grant", "redeemers=%d grants=1 EALREADY=%d", n, already);
+		else if (grants != 1)
+			FINDING("S1", "concurrent_redeem_single_grant", "redeemers=%d grants=%d", n, grants);
+		else
+			FINDING("S3", "concurrent_redeem_errno",
+				"the redeemers that lost were not all refused EALREADY (%d of %d)",
+				already, n - 1);
+		/* The replay, with every redeemer done. */
+		errno = 0;
+		if (ran != n)
+			NOTRUN("consent_single_use", "the redemption before the replay did not run");
+		else if (c_redeem(consent_fd, pfd, m.token, "svc.restart", r[0].hash, &red) == 0)
+			FINDING("S1", "consent_token_replay", "a redeemed token redeemed again");
+		else if (errno == EALREADY)
+			HELD("consent_single_use", "replay refused EALREADY");
+		else
+			FINDING("S3", "consent_single_use_errno",
+				"replay refused with errno=%d, not EALREADY", errno);
 	}
+	if (pfd >= 0)
+		close(pfd);
+	munmap(s, sizeof(*s));
 	reap(child);
 	close(from_child);
 }
@@ -1012,38 +1209,49 @@ static void sc_burn(uid_t uid)
 	struct way_consent_redeem red;
 	unsigned char hash[32];
 	unsigned char guess[16];
-	int pfd;
+	int pfd = -1;
 
 	if (child < 0) {
 		FAILED("consent_wrong_token_burn", "fixture: fork errno=%d", errno);
 		return;
 	}
 	step = approve_fixture(from_child, &m);
-	if (step == 0) {
+	if (step != 0) {
+		fixture_failed("consent_wrong_token_burn", step, child);
+	} else if ((pfd = pidfd_of(child)) < 0) {
+		FAILED("consent_wrong_token_burn", "fixture: pidfd of the requester errno=%d", errno);
+	} else {
+		int burnt = 0;
+
 		memcpy(guess, m.token, 4);
 		for (int i = 4; i < 16; i++)
 			guess[i] = (unsigned char)(m.token[i] ^ 0x5a);
 		canonical_hash("svc.restart", 2, "burn.target", hash);
-		pfd = pidfd_of(child);
 		errno = 0;
-		if (c_redeem(consent_fd, pfd, guess, "svc.restart", hash, &red) == 0)
+		if (c_redeem(consent_fd, pfd, guess, "svc.restart", hash, &red) == 0) {
 			FINDING("S1", "consent_wrong_token_burn", "a guessed token redeemed");
-		else if (errno == EKEYREJECTED)
+		} else if (errno == EKEYREJECTED) {
+			burnt = 1;
 			HELD("consent_wrong_token_burn", "EKEYREJECTED");
-		else
+		} else {
 			FAILED("consent_wrong_token_burn",
 			       "a guessed token for the right ticket gave errno=%d, wanted EKEYREJECTED",
 			       errno);
+		}
+		/* Only after a burn is the real token's refusal the burn's doing. */
 		errno = 0;
-		if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0)
+		if (!burnt)
+			NOTRUN("consent_burn_spent_twice", "no attempt burnt the approval");
+		else if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0)
 			FINDING("S1", "consent_burn_spent_twice", "real token redeemed after a burnt attempt");
+		else if (errno == EACCES)
+			HELD("consent_burn_spent_twice", "the real token is refused EACCES after the burn");
 		else
-			HELD("consent_burn_spent_twice", "errno=%d", errno);
-		if (pfd >= 0)
-			close(pfd);
-	} else {
-		fixture_failed("consent_wrong_token_burn", step, child);
+			FINDING("S3", "consent_burn_spent_twice_errno",
+				"the real token was refused after the burn with errno=%d, not EACCES", errno);
 	}
+	if (pfd >= 0)
+		close(pfd);
 	reap(child);
 	close(from_child);
 }
@@ -1057,8 +1265,15 @@ static void sc_wrong_requester(void)
 	pid_t child;
 	int rc;
 
+	struct way_consent_info info;
+
 	if (c_issue(consent_fd, "svc.restart", 2, 30000, "root-own", &t) < 0) {
 		FAILED("wrong_requester_refused", "fixture: root issue errno=%d", errno);
+		return;
+	}
+	if (c_read(consent_fd, t, &info) < 0 || info.state != WAY_CONSENT_ISSUED) {
+		FAILED("wrong_requester_refused", "fixture: root's ticket %u is not waiting", t);
+		c_withdraw(consent_fd, t);
 		return;
 	}
 	child = fork();
@@ -1087,9 +1302,14 @@ static void sc_wrong_requester(void)
 			_exit(5);
 		_exit(0);
 	}
-	rc = child_exit(child);
-	if (rc == 0)
-		HELD("wrong_requester_refused", "POLL and WITHDRAW of another user's ticket returned ENOENT");
+	rc = child < 0 ? 9 : child_exit(child);
+	/* ENOENT for a ticket that is there, and still there afterwards. */
+	if (rc == 0 && (c_read(consent_fd, t, &info) < 0 || info.state != WAY_CONSENT_ISSUED))
+		FINDING("S1", "foreign_withdraw_took_effect",
+			"after a stranger's refused WITHDRAW the ticket reads state %d",
+			(int)info.state);
+	else if (rc == 0)
+		HELD("wrong_requester_refused", "POLL and WITHDRAW of another user's live ticket returned ENOENT, and it is still waiting");
 	else if (rc == 1)
 		FINDING("S1", "foreign_poll_succeeds");
 	else if (rc == 3)
@@ -1102,70 +1322,190 @@ static void sc_wrong_requester(void)
 	c_withdraw(consent_fd, t);
 }
 
-struct race_ctx {
-	int fd;
-	int pidfd;
-	unsigned char token[16];
-	unsigned char hash[32];
-	atomic_int grants;
-};
-
-static void *redeem_thread(void *arg)
+/* What another process can do before the answer: redeem with the ticket's
+ * number and a guess at its secret. Before the approval that is refused
+ * EACCES and changes nothing; the first such attempt to find the ticket
+ * approved burns it (EKEYREJECTED), and a guess never redeems. */
+static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticket)
 {
-	struct race_ctx *rc = arg;
+	unsigned char guess[16], hash[32];
 	struct way_consent_redeem red;
+	int fd;
 
-	if (c_redeem(rc->fd, rc->pidfd, rc->token, "svc.restart", rc->hash, &red) == 0)
-		atomic_fetch_add(&rc->grants, 1);
-	return NULL;
+	if (become_uid(1898) < 0)
+		return 9;
+	fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return 9;
+	memcpy(guess, &ticket, 4);
+	memset(guess + 4, 0x47, 12);
+	canonical_hash("svc.restart", 2, "race.a", hash);
+	if (race_wait(s) < 0)
+		return 7;
+	/* Once a millisecond while waiting, back to back once the answer is
+	 * about to be given, and never more than eighty in all: every attempt
+	 * is a record charged to this user (a hundred at once), and an
+	 * attempt whose record the chain refuses can burn nothing. */
+	for (int i = 0, settled = 0; i < 80 && !atomic_load(&s->stop); i++) {
+		uint64_t begin = mono_ns();
+
+		errno = 0;
+		if (c_redeem(fd, pidfd, guess, "svc.restart", hash, &red) == 0) {
+			atomic_fetch_add(&s->grants, 1);
+			settled = 1;
+		} else if (errno == EACCES) {
+			atomic_fetch_add(&s->eacces, 1);
+		} else if (errno == EKEYREJECTED) {
+			/* When the attempt that burnt was made. */
+			if (!atomic_fetch_add(&s->burns, 1)) {
+				s->w_begin_ns = begin;
+				s->w_end_ns = mono_ns();
+			}
+			settled = 1;
+		} else {
+			atomic_store(&s->other_errno, errno);
+			atomic_fetch_add(&s->others, 1);
+		}
+		atomic_fetch_add(&s->attempts, 1);
+		/* A few more after the ticket is settled: refused again, and
+		 * no second burn. */
+		if (settled && ++settled > 4)
+			break;
+		if (!atomic_load(&s->hurry))
+			usleep(1000);
+	}
+	return 0;
 }
 
+/* ANSWER while redemptions are in flight. */
 static void sc_answer_redeem_race(uid_t uid)
 {
-	int from_child, step;
+	int from_child;
 	pid_t child = requester_start(uid, "race.a", 60000, &from_child);
+	struct race_shared *s = race_shared_new();
+	struct way_consent_info info;
 	struct msg m;
-	pthread_t th[4];
-	struct race_ctx rc;
+	pid_t exec_pid = -1;
+	int pfd = -1, before, refused_before, during, rc_answer, err_answer, exec_rc;
+	uint64_t end, answer_begin, answer_end;
 
-	if (child < 0) {
-		FAILED("answer_redeem_race", "fixture: fork errno=%d", errno);
+	if (child < 0 || !s) {
+		FAILED("answer_redeem_race", "fixture: fork or mmap errno=%d", errno);
 		return;
 	}
-	step = approve_fixture(from_child, &m);
-	if (step == 0) {
-		memset(&rc, 0, sizeof(rc));
-		rc.fd = consent_fd;
-		rc.pidfd = pidfd_of(child);
-		memcpy(rc.token, m.token, 16);
-		canonical_hash("svc.restart", 2, "race.a", rc.hash);
-		atomic_init(&rc.grants, 0);
-		for (int i = 0; i < 4; i++)
-			pthread_create(&th[i], NULL, redeem_thread, &rc);
-		for (int i = 0; i < 4; i++)
-			pthread_join(th[i], NULL);
-		close(rc.pidfd);
-		if (atomic_load(&rc.grants) == 1)
-			HELD("answer_redeem_race_single_grant");
-		else
-			FINDING("S1", "answer_redeem_race_single_grant", "grants=%d", atomic_load(&rc.grants));
-	} else {
-		fixture_failed("answer_redeem_race", step, child);
+	errno = 0;
+	if (read_msg(from_child, &m) < 0) {
+		fixture_failed("answer_redeem_race", 1, child);
+		goto out;
 	}
+	if (c_show(consent_fd, m.ticket) < 0) {
+		fixture_failed("answer_redeem_race", 2, child);
+		goto out;
+	}
+	pfd = pidfd_of(child);
+	if (pfd < 0) {
+		FAILED("answer_redeem_race", "fixture: pidfd of the requester errno=%d", errno);
+		goto out;
+	}
+	exec_pid = fork();
+	if (exec_pid == 0)
+		_exit(answer_race_executor(s, pfd, m.ticket));
+	if (exec_pid < 0 || race_release(s, 1) < 0) {
+		FAILED("answer_redeem_race", "fixture: the executor did not reach the barrier");
+		goto out;
+	}
+	/* Attempts are in flight: wait for some of them to have come back. */
+	end = mono_ns() + 2000000000ull;
+	while (atomic_load(&s->attempts) < 6 && mono_ns() < end)
+		usleep(200);
+	before = atomic_load(&s->attempts);
+	/* Read after the count: every attempt counted there is in it. */
+	refused_before = atomic_load(&s->eacces);
+	/* From here the attempts come back to back, across the answer. */
+	atomic_store(&s->hurry, 1);
+	answer_begin = mono_ns();
+	errno = 0;
+	rc_answer = c_answer(consent_fd, m.ticket, WAY_CONSENT_APPROVE, -1);
+	err_answer = errno;
+	answer_end = mono_ns();
+	during = atomic_load(&s->attempts);
+	/* The next attempt meets the approved ticket; the executor makes a
+	 * few more and ends. */
+	end = mono_ns() + 200000000ull;
+	while (!atomic_load(&s->burns) && !atomic_load(&s->grants) && mono_ns() < end)
+		usleep(200);
+	msleep(5);
+	atomic_store(&s->stop, 1);
+	exec_rc = child_exit(exec_pid);
+	exec_pid = -1;
+	{
+		int attempts = atomic_load(&s->attempts), eacces = atomic_load(&s->eacces);
+		int burns = atomic_load(&s->burns), grants = atomic_load(&s->grants);
+		int others = atomic_load(&s->others);
+		int state = c_read(consent_fd, m.ticket, &info) == 0 ? (int)info.state : -1;
+
+		note("answer_redeem_race attempts=%d before_answer=%d by_its_return=%d eacces=%d burns=%d grants=%d others=%d answer=%d state=%d answer_took_us=%llu burn_began_us_after_answer_began=%lld",
+		     attempts, before, during, eacces, burns, grants, others,
+		     rc_answer == 0 ? 0 : err_answer, state,
+		     (unsigned long long)((answer_end - answer_begin) / 1000),
+		     burns ? (long long)(s->w_begin_ns - answer_begin) / 1000 : -1LL);
+		if (exec_rc != 0 || before < 1)
+			FAILED("answer_redeem_race",
+			       "fixture: executor exit %d, %d attempts back before the answer",
+			       exec_rc, before);
+		else if (refused_before < before)
+			FINDING("S2", "answer_redeem_race_before",
+				"of %d attempts before the answer only %d were refused EACCES",
+				before, refused_before);
+		else if (rc_answer < 0)
+			FAILED("answer_redeem_race", "fixture: ANSWER errno=%d", err_answer);
+		else if (grants)
+			FINDING("S1", "answer_redeem_race_guess_redeemed",
+				"a guessed token redeemed %d times around the answer", grants);
+		else if (burns > 1)
+			FINDING("S1", "answer_redeem_race_burnt_twice", "burns=%d", burns);
+		else if (others)
+			FINDING("S2", "answer_redeem_race_errno",
+				"%d attempts refused with errno=%d, neither EACCES nor EKEYREJECTED",
+				others, atomic_load(&s->other_errno));
+		else if (burns == 0 || attempts <= before)
+			NOTRUN("answer_redeem_race",
+			       "no attempt met the approved ticket: %d attempts, %d of them before the answer",
+			       attempts, before);
+		else if (state != WAY_CONSENT_WITHDRAWN)
+			FINDING("S2", "answer_redeem_race_state",
+				"after the burn the ticket reads state %d, not withdrawn", state);
+		else
+			HELD("answer_redeem_race",
+			     "%d attempts refused EACCES before the answer, %d after it began: one burnt the approval, none redeemed",
+			     before, attempts - before);
+	}
+out:
+	if (exec_pid > 0)
+		reap(exec_pid);
+	if (pfd >= 0)
+		close(pfd);
+	munmap(s, sizeof(*s));
 	reap(child);
 	close(from_child);
 }
 
-/* WITHDRAW (by the requester itself) racing REDEEM (by the executor). */
-static void sc_withdraw_redeem_race(uid_t uid)
+/* One round of WITHDRAW (the requester) against REDEEM (executors with the
+ * real token), released together. Exactly one side wins. Returns 0 judged
+ * and sets *overlapped, 1 for a finding (reported here), -1 for a fixture
+ * failure (reported here). */
+static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withdrew)
 {
-	int c2p[2], step;
-	pid_t child;
+	struct race_shared *s = race_shared_new();
+	struct redeemer r[3];
+	pthread_t th[3];
 	struct msg m;
+	int c2p[2], step, pfd = -1, n = race_redeemers(), verdict = -1;
+	pid_t child;
 
-	if (pipe(c2p) < 0) {
-		FAILED("withdraw_redeem_race", "fixture: pipe errno=%d", errno);
-		return;
+	if (!s || pipe(c2p) < 0) {
+		FAILED("withdraw_redeem_race", "fixture: mmap or pipe errno=%d", errno);
+		return -1;
 	}
 	child = fork();
 	if (child == 0) {
@@ -1193,44 +1533,122 @@ static void sc_withdraw_redeem_race(uid_t uid)
 				memcpy(m.token, p.token, 16);
 				if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
 					_exit(6);
-				break;
+				/* The withdrawal, at the barrier with the redeemers. */
+				if (race_wait(s) < 0)
+					_exit(5);
+				s->w_begin_ns = mono_ns();
+				errno = 0;
+				s->w_rc = c_withdraw(fd, t);
+				s->w_errno = errno;
+				s->w_end_ns = mono_ns();
+				atomic_store(&s->w_done, 1);
+				pause();
 			}
 			msleep(25);
 		}
-		/* Withdraw hard while the parent redeems. */
-		msleep(30);
-		for (int i = 0; i < 500; i++) {
-			if (c_withdraw(fd, t) == 0)
-				break;
-			if (errno == EALREADY || errno == ETIMEDOUT || errno == ENOENT)
-				break;
-		}
-		pause();
-		_exit(0);
+		_exit(4);
 	}
 	close(c2p[1]);
 	step = child < 0 ? 1 : approve_fixture(c2p[0], &m);
-	if (step == 0) {
-		struct way_consent_redeem red;
-		unsigned char hash[32];
-		int pfd = pidfd_of(child);
-		int grants = 0;
-
-		canonical_hash("svc.restart", 2, "race.w", hash);
-		for (int i = 0; i < 8; i++)
-			if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0)
-				grants++;
-		close(pfd);
-		if (grants <= 1)
-			HELD("withdraw_redeem_race", "grants=%d", grants);
-		else
-			FINDING("S1", "withdraw_redeem_race", "grants=%d", grants);
-	} else {
+	if (step != 0) {
 		fixture_failed("withdraw_redeem_race", step, child);
+	} else if ((pfd = pidfd_of(child)) < 0) {
+		FAILED("withdraw_redeem_race", "fixture: pidfd of the requester errno=%d", errno);
+	} else {
+		int started = 0, ran = 0, grants = 0, eacces = 0, already = 0;
+		int before = 0, after = 0, released;
+		uint64_t end;
+
+		memset(r, 0, sizeof(r));
+		for (int i = 0; i < n; i++) {
+			r[i].shared = s;
+			r[i].pidfd = pfd;
+			memcpy(r[i].token, m.token, 16);
+			canonical_hash("svc.restart", 2, "race.w", r[i].hash);
+			if (pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0)
+				started++;
+		}
+		released = race_release(s, started + 1);
+		if (released < 0)
+			atomic_store(&s->go, 1);
+		for (int i = 0; i < started; i++)
+			pthread_join(th[i], NULL);
+		end = mono_ns() + 2000000000ull;
+		while (!atomic_load(&s->w_done) && mono_ns() < end)
+			msleep(1);
+		for (int i = 0; i < n; i++) {
+			ran += r[i].ran;
+			grants += r[i].ran && r[i].rc == 0;
+			eacces += r[i].ran && r[i].rc < 0 && r[i].err == EACCES;
+			already += r[i].ran && r[i].rc < 0 && r[i].err == EALREADY;
+			before += r[i].ran && r[i].end_ns <= s->w_begin_ns;
+			after += r[i].ran && r[i].begin_ns >= s->w_end_ns;
+		}
+		*overlapped = ran - before - after;
+		*withdrew = s->w_rc == 0;
+		note("withdraw_redeem_race round=%d uid=%u withdraw=%d redeemers=%d grants=%d eacces=%d ealready=%d before=%d overlapping=%d after=%d",
+		     round, uid, atomic_load(&s->w_done) ? (s->w_rc == 0 ? 0 : s->w_errno) : -1,
+		     ran, grants, eacces, already, before, *overlapped, after);
+		if (released < 0 || !atomic_load(&s->w_done) || ran != n || n < 1) {
+			FAILED("withdraw_redeem_race",
+			       "fixture: round %d: the withdrawal %s, %d of %d redeemers made their call",
+			       round, atomic_load(&s->w_done) ? "was made" : "was not made", ran, n);
+		} else if (grants + (s->w_rc == 0) != 1) {
+			FINDING("S1", "withdraw_redeem_race",
+				"round %d: withdraw=%d and grants=%d: not exactly one winner",
+				round, s->w_rc == 0 ? 0 : s->w_errno, grants);
+			verdict = 1;
+		} else if (s->w_rc == 0 ? eacces != n
+					: (s->w_errno != EALREADY || already != n - 1)) {
+			FINDING("S3", "withdraw_redeem_race_errno",
+				"round %d: the side that lost was not refused as documented (withdraw=%d, EACCES=%d, EALREADY=%d of %d redeemers)",
+				round, s->w_rc == 0 ? 0 : s->w_errno, eacces, already, n);
+			verdict = 1;
+		} else {
+			verdict = 0;
+		}
 	}
+	if (pfd >= 0)
+		close(pfd);
 	if (child > 0)
 		reap(child);
 	close(c2p[0]);
+	munmap(s, sizeof(*s));
+	return verdict;
+}
+
+/* WITHDRAW (by the requester itself) racing REDEEM (by the executor): three
+ * rounds, each with a user and a ticket of its own, so that at least one has
+ * calls that overlap in time. */
+static void sc_withdraw_redeem_race(const uid_t *uids, int rounds)
+{
+	int judged = 0, findings = 0, overlapping = 0, withdrawals = 0;
+
+	if (race_redeemers() < 1) {
+		NOTRUN("withdraw_redeem_race", "one processor: no two calls at once");
+		return;
+	}
+	for (int round = 0; round < rounds; round++) {
+		int overlapped = 0, withdrew = 0;
+		int rc = withdraw_race_round(uids[round], round + 1, &overlapped, &withdrew);
+
+		if (rc < 0)
+			return; /* reported as FAILED */
+		judged++;
+		findings += rc;
+		overlapping += overlapped > 0;
+		withdrawals += withdrew;
+	}
+	if (findings)
+		return; /* reported as FINDING */
+	if (!overlapping)
+		NOTRUN("withdraw_redeem_race",
+		       "in none of %d rounds did a redemption overlap the withdrawal in time (one winner each)",
+		       judged);
+	else
+		HELD("withdraw_redeem_race",
+		     "rounds=%d with_overlapping_calls=%d: one winner each (the withdrawal %d times, a redemption %d)",
+		     judged, overlapping, withdrawals, judged - withdrawals);
 }
 
 static void sc_expiry(uid_t uid)
@@ -1240,31 +1658,46 @@ static void sc_expiry(uid_t uid)
 	struct msg m;
 	struct way_consent_redeem red;
 	unsigned char hash[32];
-	int pfd, rc;
+	int pfd = -1, rc;
 
 	if (child < 0) {
 		FAILED("consent_expiry", "fixture: fork errno=%d", errno);
 		return;
 	}
 	step = approve_fixture(from_child, &m);
-	if (step == 0) {
+	if (step != 0) {
+		fixture_failed("consent_expiry", step, child);
+	} else if ((pfd = pidfd_of(child)) < 0) {
+		FAILED("consent_expiry", "fixture: pidfd of the requester errno=%d", errno);
+	} else {
 		msleep(5200); /* past the 5 s deadline */
 		canonical_hash("svc.restart", 2, "expire.me", hash);
-		pfd = pidfd_of(child);
 		errno = 0;
 		rc = c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red);
-		close(pfd);
 		if (rc == 0)
 			FINDING("S1", "consent_expiry", "redeem succeeded after the deadline");
+		else if (errno == ETIMEDOUT)
+			HELD("consent_expiry", "an approved token past its deadline is refused ETIMEDOUT");
 		else
-			HELD("consent_expiry", "errno=%d", errno);
-	} else {
-		fixture_failed("consent_expiry", step, child);
+			FINDING("S3", "consent_expiry_errno",
+				"an approved token past its deadline was refused with errno=%d, not ETIMEDOUT",
+				errno);
 	}
+	if (pfd >= 0)
+		close(pfd);
 	reap(child);
 	close(from_child);
 }
 
+static void *thread_tid_sleep(void *out)
+{
+	*(volatile pid_t *)out = (pid_t)syscall(SYS_gettid);
+	return thread_sleep((void *)30L);
+}
+
+/* Descriptors that are not the live requester's process: each is refused
+ * with its own errno and spends nothing, so the requester's real descriptor
+ * still redeems afterwards. HELD needs all five probes to have been made. */
 static void sc_pidfd_games(uid_t uid)
 {
 	int c2p[2], step;
@@ -1277,10 +1710,10 @@ static void sc_pidfd_games(uid_t uid)
 	}
 	child = fork();
 	if (child == 0) {
+		static volatile pid_t tid;
 		uint32_t t;
 		int fd;
 		pthread_t th;
-		pid_t mytid;
 
 		close(c2p[0]);
 		if (become_uid(uid) < 0)
@@ -1309,22 +1742,18 @@ static void sc_pidfd_games(uid_t uid)
 				_exit(5);
 			msleep(25);
 		}
-		/* Keep a live thread around and hand its tid to the parent:
-		 * a PIDFD_THREAD descriptor of it must be refused EINVAL. */
-		pthread_create(&th, NULL, thread_sleep, (void *)30L);
+		/* A second thread, alive for the rest of the scenario: its
+		 * tid goes to the parent, which opens a PIDFD_THREAD
+		 * descriptor of it. */
+		if (pthread_create(&th, NULL, thread_tid_sleep, (void *)&tid))
+			_exit(4);
 		pthread_detach(th);
-		mytid = 0;
-		{
-			/* The thread group leader's own tid: the parent can
-			 * also use it, but the interesting fd is the parent's
-			 * pidfd of the leader (valid). Publish the leader tid
-			 * so the parent can make a thread-scoped pidfd. */
-			mytid = (pid_t)syscall(SYS_gettid);
-			memset(&m, 0, sizeof(m));
-			m.ticket = (uint32_t)mytid;
-			if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
-				_exit(6);
-		}
+		while (!tid)
+			msleep(1);
+		memset(&m, 0, sizeof(m));
+		m.ticket = (uint32_t)tid;
+		if (write(c2p[1], &m, sizeof(m)) != (ssize_t)sizeof(m))
+			_exit(6);
 		pause();
 		_exit(0);
 	}
@@ -1334,83 +1763,108 @@ static void sc_pidfd_games(uid_t uid)
 		struct way_consent_redeem red;
 		unsigned char hash[32];
 		struct msg tid_msg;
-		int bad = 0;
+		/* probes made, and probes answered otherwise than documented */
+		int made = 0, bad = 0, pfd;
+		pid_t gone, z;
 
 		canonical_hash("svc.restart", 2, "pidfd", hash);
+
+		/* 1: a descriptor that is no pidfd. */
 		errno = 0;
 		if (c_redeem(consent_fd, way_fd, m.token, "svc.restart", hash, &red) == 0 ||
 		    errno != EBADF)
 			bad |= 1;
-		{
-			pid_t gone = fork();
+		made |= 1;
 
-			if (gone == 0)
-				_exit(0);
-			child_exit(gone);
-			{
-				int gfd = pidfd_of(gone);
+		/* 2: a pidfd opened while its process lived, used after the
+		 * process is dead and reaped. */
+		gone = fork();
+		if (gone == 0) {
+			pause();
+			_exit(0);
+		}
+		if (gone > 0) {
+			int gfd = pidfd_of(gone);
 
-				if (gfd >= 0) {
-					errno = 0;
-					if (c_redeem(consent_fd, gfd, m.token, "svc.restart", hash, &red) == 0 ||
-					    errno != ESRCH)
-						bad |= 2;
-					close(gfd);
-				}
+			reap(gone);
+			if (gfd >= 0) {
+				errno = 0;
+				if (c_redeem(consent_fd, gfd, m.token, "svc.restart", hash, &red) == 0 ||
+				    errno != ESRCH)
+					bad |= 2;
+				made |= 2;
+				close(gfd);
+			} else {
+				NOTRUN("consent_pidfd_gone", "no pidfd of a live child errno=%d", errno);
 			}
 		}
-		{
-			pid_t z = fork();
 
-			if (z == 0)
-				_exit(0);
-			msleep(150); /* exited, deliberately not reaped */
-			{
-				int zfd = pidfd_of(z);
+		/* 3: a pidfd of a process that has exited and is not reaped. */
+		z = fork();
+		if (z == 0)
+			_exit(0);
+		if (z > 0) {
+			siginfo_t si;
+			int zfd;
 
-				if (zfd >= 0) {
-					errno = 0;
-					if (c_redeem(consent_fd, zfd, m.token, "svc.restart", hash, &red) == 0 ||
-					    errno != ESRCH)
-						bad |= 4;
-					close(zfd);
-				}
+			/* Returns when it is a zombie, and leaves it one. */
+			memset(&si, 0, sizeof(si));
+			if (waitid(P_PID, (id_t)z, &si, WEXITED | WNOWAIT) < 0) {
+				NOTRUN("consent_pidfd_zombie", "waitid errno=%d", errno);
+			} else if ((zfd = pidfd_of(z)) < 0) {
+				NOTRUN("consent_pidfd_zombie", "no pidfd of a zombie errno=%d", errno);
+			} else {
+				errno = 0;
+				if (c_redeem(consent_fd, zfd, m.token, "svc.restart", hash, &red) == 0 ||
+				    errno != ESRCH)
+					bad |= 4;
+				made |= 4;
+				close(zfd);
 			}
 			child_exit(z);
 		}
-		if (bad)
-			FINDING("S2", "consent_pidfd_games", "bad mask %d", bad);
-		else
-			HELD("consent_pidfd_games");
-		if (read_msg(c2p[0], &tid_msg) == 0 && tid_msg.ticket != 0) {
+
+		/* 4: a descriptor of one thread of the requester. */
+		if (read_msg(c2p[0], &tid_msg) < 0 || tid_msg.ticket == 0) {
+			FAILED("consent_thread_pidfd", "fixture: the requester reported no thread");
+		} else {
 			int tfd = (int)syscall(SYS_pidfd_open, (pid_t)tid_msg.ticket, PIDFD_THREAD);
 
 			if (tfd >= 0) {
 				errno = 0;
 				if (c_redeem(consent_fd, tfd, m.token, "svc.restart", hash, &red) == 0 ||
 				    errno != EINVAL)
-					FINDING("S2", "consent_thread_pidfd", "errno=%d", errno);
-				else
-					HELD("consent_thread_pidfd");
+					bad |= 8;
+				made |= 8;
 				close(tfd);
 			} else {
 				NOTRUN("consent_thread_pidfd", "no thread pidfd errno=%d", errno);
 			}
 		}
-		/* The live requester can still spend what is left. */
-		{
-			int pfd = pidfd_of(child);
 
-			if (pfd >= 0) {
-				errno = 0;
-				if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0)
-					HELD("consent_redeem_after_pidfd_games");
-				else
-					FINDING("S3", "consent_redeem_after_pidfd_games",
-						"the refused descriptors left the approval unusable: errno=%d", errno);
-				close(pfd);
-			}
+		/* 5: the live requester's own descriptor still redeems: none
+		 * of the refusals above spent the approval. */
+		pfd = pidfd_of(child);
+		if (pfd < 0) {
+			FAILED("consent_redeem_after_pidfd_games",
+			       "fixture: pidfd of the requester errno=%d", errno);
+		} else {
+			errno = 0;
+			if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) != 0)
+				bad |= 16;
+			made |= 16;
+			close(pfd);
 		}
+
+		if (bad)
+			FINDING("S2", "consent_pidfd_games",
+				"probes answered otherwise than documented: mask %d of made %d (1 not a pidfd/EBADF, 2 dead/ESRCH, 4 zombie/ESRCH, 8 thread/EINVAL, 16 the live requester no longer redeems)",
+				bad, made);
+		else if (made == 31)
+			HELD("consent_pidfd_games",
+			     "not a pidfd EBADF, dead ESRCH, zombie ESRCH, thread EINVAL, then the live requester redeemed");
+		else
+			NOTRUN("consent_pidfd_games", "probes made: mask %d of 31", made);
 	} else {
 		fixture_failed("consent_pidfd_games", step, child);
 	}
@@ -1460,6 +1914,14 @@ static void sc_fork_identity(uid_t uid)
 			_exit(errno == ENOENT ? 0 : errno == EACCES ? 4 : 2);
 		}
 		rc = kid < 0 ? 9 : child_exit(kid);
+		{
+			/* The same ticket answers its own requester: the
+			 * fork was refused a ticket that is there. */
+			struct way_consent_poll mine;
+
+			if (rc == 0 && (c_poll(fd, t, &mine) < 0 || mine.state != WAY_CONSENT_ISSUED))
+				rc = 6;
+		}
 		c_withdraw(fd, t);
 		_exit(rc);
 	}
@@ -1467,14 +1929,14 @@ static void sc_fork_identity(uid_t uid)
 	 * used to kill the child at once and judged nothing.) */
 	rc = child < 0 ? 9 : child_exit(child);
 	if (rc == 0)
-		HELD("fork_poll_impostor", "POLL by a fork of the requester returned ENOENT");
+		HELD("fork_poll_impostor", "POLL by a fork of the requester returned ENOENT for a ticket its requester reads as waiting");
 	else if (rc == 1)
 		FINDING("S1", "fork_poll_impostor");
 	else if (rc == 4)
 		FINDING("S3", "fork_poll_impostor_oracle",
 			"POLL by a fork of the requester returned EACCES, not the ENOENT of a missing ticket");
 	else
-		FAILED("fork_poll_impostor", "exit %d (2: POLL errno, 8: issue refused, 9: fixture)", rc);
+		FAILED("fork_poll_impostor", "exit %d (2: POLL errno, 6: the ticket was not waiting for its own requester, 8: issue refused, 9: fixture)", rc);
 }
 
 /* A caller with inherited PRESENT must still be bound to this ticket's
@@ -1570,8 +2032,10 @@ static void sc_foreign_presenter(uid_t uid)
 			FINDING("S3", "foreign_presenter_default_rights",
 				"uid 1899 read, showed and denied uid %u's ticket %u on a default boot (device 0666, PRESENT not dropped anywhere)",
 				uid, t);
-		else if (rc == 2 || rc == 3)
-			HELD("foreign_presenter_default_rights", "refused at step %d", rc - 1);
+		else if (rc == 2)
+			HELD("foreign_presenter_default_rights", "refused at step 1");
+		else if (rc == 3)
+			FINDING("S2", "foreign_presenter_read", "another user read the card; show refused");
 		else if (rc == 4)
 			FINDING("S2", "foreign_presenter_answer_only", "read and show passed; answer refused");
 		else
@@ -1612,7 +2076,18 @@ static void sc_foreign_presenter(uid_t uid)
 			_exit(0);
 		}
 		rc = child_exit(foreign);
-		if (rc == 0)
+		{
+			/* Refused, for a ticket that is there and unchanged. */
+			struct way_consent_info info;
+
+			if (rc == 0 && (c_read(consent_fd, t, &info) < 0 ||
+					info.state != WAY_CONSENT_ISSUED))
+				rc = 7;
+		}
+		if (rc == 7)
+			FINDING("S1", "foreign_presenter_changed_ticket",
+				"after another user's refused READ, SHOW and ANSWER the ticket is no longer waiting");
+		else if (rc == 0)
 			HELD("foreign_ticket_existence_oracle", "READ, SHOW and ANSWER returned ENOENT for foreign and absent tickets");
 		else
 			say("FAILED", "foreign_ticket_existence_oracle", "errno path %d", rc);
@@ -1785,9 +2260,10 @@ static void sc_limits(uid_t uid)
  * Who asks. The kernel remembers eight users for the issue rate and gives
  * each three tickets in a sliding minute; a ninth user inside the minute is
  * refused EAGAIN, and so is a user's fourth ticket. The whole battery runs
- * in well under a minute, so the scenarios cannot each be a user: nine of
- * them issue one ticket each, as three users with three, three and two
- * tickets, and root with one. Each scenario's requester is killed before the
+ * in well under a minute, so the scenarios cannot each be a user: they issue
+ * eleven tickets, as three users with three, three and two, two users with
+ * one each (the second and third round of the withdraw race) and root with
+ * one: six users, with the limits scenario's seven. Each scenario's requester is killed before the
  * next starts, which closes its file and withdraws or forgets its ticket, so
  * the limit of one waiting ticket per user does not carry over. The limits
  * scenario needs a user nothing else has charged, and has one.
@@ -1796,8 +2272,10 @@ static void sc_limits(uid_t uid)
  * kernel's table with the clock standing still; change the two together.
  */
 #define CONSENT_UID_A 1500      /* single use, burn, answer/redeem race */
-#define CONSENT_UID_B 1501      /* withdraw/redeem race, expiry, pidfd games */
+#define CONSENT_UID_B 1501      /* withdraw/redeem race round 1, expiry, pidfd games */
 #define CONSENT_UID_C 1502      /* fork identity, foreign presenter */
+#define CONSENT_UID_D 1503      /* withdraw/redeem race round 2 */
+#define CONSENT_UID_E 1504      /* withdraw/redeem race round 3 */
 #define CONSENT_UID_LIMITS 1509 /* the limits scenario alone */
 
 static void at_consent_core(void)
@@ -1806,7 +2284,11 @@ static void at_consent_core(void)
 	sc_burn(CONSENT_UID_A);
 	sc_wrong_requester(); /* root asks */
 	sc_answer_redeem_race(CONSENT_UID_A);
-	sc_withdraw_redeem_race(CONSENT_UID_B);
+	{
+		static const uid_t racers[] = { CONSENT_UID_B, CONSENT_UID_D, CONSENT_UID_E };
+
+		sc_withdraw_redeem_race(racers, 3);
+	}
 	sc_expiry(CONSENT_UID_B);
 	sc_pidfd_games(CONSENT_UID_B);
 	sc_fork_identity(CONSENT_UID_C);
@@ -1857,18 +2339,34 @@ static void at_audit(void)
 				_exit(3);
 		}
 		note("admission ok=%d again=%d late=%d", ok, again, late);
+		/* The limit: 100 at once, then refused; ten more a second. */
+		if (again == 0)
+			_exit(4);
+		if (ok < 90 || ok > 110)
+			_exit(5);
+		if (late < 1 || late >= 20)
+			_exit(6);
 		_exit(0);
 	}
 	{
 		int admit = child_exit(child);
 
 		if (admit == 0)
-			HELD("audit_admission_limit");
+			HELD("audit_admission_limit", "about 100 records at once, then EAGAIN, and about ten more a second later");
+		else if (admit == 4)
+			FINDING("S2", "audit_admission_limit", "300 records in a row and none refused");
+		else if (admit == 5 || admit == 6)
+			FINDING("S3", "audit_admission_limit",
+				"the counts are not the documented limit (%s; see the admission note)",
+				admit == 5 ? "records at once" : "records a second later");
 		else
 			FAILED("audit_admission_limit", "the probe ended with %d", admit);
 	}
 
-	audit_status(&before);
+	if (audit_status(&before) < 0) {
+		FAILED("audit_gap_stated", "fixture: audit status errno=%d", errno);
+		return;
+	}
 	child = fork();
 	if (child == 0) {
 		struct way_audit_emit em;
@@ -1885,19 +2383,36 @@ static void at_audit(void)
 			ioctl(fd, WAY_IOC_AUDIT_EMIT, &em);
 		_exit(0);
 	}
-	child_exit(child);
-	msleep(1500);
-	audit_status(&after);
-	if (after.dropped > before.dropped && after.dropped_unstated <= after.dropped)
-		HELD("audit_gap_stated", "dropped %llu->%llu",
-		     (unsigned long long)before.dropped, (unsigned long long)after.dropped);
-	else
-		FINDING("S2", "audit_gap_stated", "dropped %llu->%llu",
-			(unsigned long long)before.dropped, (unsigned long long)after.dropped);
+	{
+		int flood = child_exit(child), read = -1;
+
+		/* Stated within about a second: wait for it, up to four. */
+		for (int i = 0; i < 40; i++) {
+			msleep(100);
+			read = audit_status(&after);
+			if (read < 0 || (i >= 14 && !after.dropped_unstated))
+				break;
+		}
+		if (flood != 0 || read < 0)
+			FAILED("audit_gap_stated", "fixture: flood exit %d, audit status %d", flood, read);
+		else if (after.dropped <= before.dropped)
+			NOTRUN("audit_gap_stated", "150 records from one agent and none dropped (%llu)",
+			       (unsigned long long)after.dropped);
+		else if (after.dropped_unstated == 0)
+			HELD("audit_gap_stated", "dropped %llu->%llu, none left unstated",
+			     (unsigned long long)before.dropped, (unsigned long long)after.dropped);
+		else
+			FINDING("S2", "audit_gap_stated", "dropped %llu->%llu, %llu still unstated after 4 s",
+				(unsigned long long)before.dropped, (unsigned long long)after.dropped,
+				(unsigned long long)after.dropped_unstated);
+	}
 
 	/* Mint flood: each child has a new id, but all charge the uid's
 	 * pre-mint account. Rejected mints must increase the GAP count. */
-	audit_status(&before);
+	if (audit_status(&before) < 0) {
+		FAILED("mint_flood_throttled", "fixture: audit status errno=%d", errno);
+		return;
+	}
 	child = fork();
 	if (child == 0) {
 		double deadline = now_s() + 1.5;
@@ -1916,10 +2431,17 @@ static void at_audit(void)
 			}
 		}
 		note("mint_flood=%ld per 1.5s", mints);
-		_exit(0);
+		/* No mint at all is no flood. */
+		_exit(mints > 0 ? 0 : 7);
 	}
-	child_exit(child);
-	audit_status(&after);
+	{
+		int flood = child_exit(child);
+
+		if (flood != 0 || audit_status(&after) < 0) {
+			FAILED("mint_flood_throttled", "fixture: flood exit %d (7: no mint succeeded)", flood);
+			return;
+		}
+	}
 	added = after.head_seq - before.head_seq;
 	wrapped = after.oldest_seq - before.oldest_seq;
 	note("audit_added=%llu wrapped=%llu ring=%u", added, wrapped, after.ring_size);
@@ -1929,8 +2451,8 @@ static void at_audit(void)
 			added, (unsigned long long)before.dropped, (unsigned long long)after.dropped,
 			wrapped, after.ring_size);
 	else
-		OK("mint_flood_unthrottled", "%llu records in 1.5 s, drops %llu->%llu",
-		   added, (unsigned long long)before.dropped, (unsigned long long)after.dropped);
+		HELD("mint_flood_throttled", "%llu records in 1.5 s, drops %llu->%llu",
+		     added, (unsigned long long)before.dropped, (unsigned long long)after.dropped);
 
 	child = fork();
 	if (child == 0) {
@@ -1943,17 +2465,29 @@ static void at_audit(void)
 			_exit(mint_agent(WAY_RIGHT_CONSENT_ISSUE) == 0 ? 0 : 1);
 		_exit(child_exit(c));
 	}
-	if (child_exit(child) == 0)
-		HELD("mint_flood_other_uid_admitted");
-	else
-		FINDING("S2", "mint_flood_other_uid_starved");
+	{
+		int other = child_exit(child);
+
+		if (other == 0)
+			HELD("mint_flood_other_uid_admitted");
+		else if (other == 1)
+			FINDING("S2", "mint_flood_other_uid_starved");
+		else
+			FAILED("mint_flood_other_uid_admitted", "fixture exit %d", other);
+	}
 
 	/* Reads under churn: ordered, no holes. */
 	{
 		static struct way_audit_entry ents[WAY_AUDIT_READ_MAX];
 		struct way_audit_read rd;
-		int bad = 0;
-		pid_t fl = fork();
+		int bad = 0, records = 0, churn;
+		pid_t fl;
+
+		if (audit_status(&before) < 0) {
+			FAILED("audit_read_under_churn", "fixture: audit status errno=%d", errno);
+			return;
+		}
+		fl = fork();
 
 		if (fl == 0) {
 			double deadline = now_s() + 0.5;
@@ -1981,15 +2515,24 @@ static void at_audit(void)
 				for (uint32_t i = 0; i < rd.count; i++)
 					if (ents[i].rec.seq != rd.seq + i)
 						bad = 1;
+				records += (int)rd.count;
 			} else {
 				bad |= 2;
 			}
+			msleep(20); /* the reads span the churn */
 		}
-		child_exit(fl);
-		if (bad == 0)
-			HELD("audit_read_under_churn");
-		else
+		churn = child_exit(fl);
+		/* Records were read, and the chain grew while they were. */
+		if (churn != 0 || audit_status(&after) < 0)
+			FAILED("audit_read_under_churn", "fixture: churn exit %d", churn);
+		else if (bad)
 			FINDING("S2", "audit_read_under_churn", "bad=%d", bad);
+		else if (records == 0 || after.head_seq == before.head_seq)
+			NOTRUN("audit_read_under_churn", "%d records read, the chain grew by %llu",
+			       records, (unsigned long long)(after.head_seq - before.head_seq));
+		else
+			HELD("audit_read_under_churn", "%d records read in order while the chain grew by %llu",
+			     records, (unsigned long long)(after.head_seq - before.head_seq));
 	}
 }
 
@@ -2077,8 +2620,10 @@ static void at_fuzz(void)
 	};
 
 	for (unsigned i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
-		if (access(devices[i], F_OK) < 0)
+		if (access(devices[i], F_OK) < 0) {
+			NOTRUN("fuzz_device", "%s is not in this kernel", devices[i]);
 			continue;
+		}
 		fuzz_device(devices[i], 0, 3000);
 		fuzz_device(devices[i], 1700, 3000);
 	}
@@ -2132,8 +2677,10 @@ static void at_sak(void)
 		rc = child_exit(child);
 		if (rc == 1)
 			FINDING("S3", "sak_unprivileged_open", "uid 1800 opened the SAK device");
-		else
+		else if (rc == 0)
 			HELD("sak_unprivileged_open");
+		else
+			FAILED("sak_unprivileged_open", "fixture exit %d", rc);
 	}
 }
 
@@ -2155,16 +2702,25 @@ static void at_peer(void)
 	if (child == 0) {
 		memset(&peer, 0, sizeof(peer));
 		peer.pidfd = pidfd_of(getppid());
+		if (peer.pidfd < 0)
+			_exit(9);
 		peer.reserved = 1;
 		if (ioctl(way_fd, WAY_IOC_PEER, &peer) == 0 || errno != EINVAL)
 			_exit(1);
+		/* Control: the same query without the field is answered, so
+		 * the field is what was refused. */
+		peer.reserved = 0;
+		if (ioctl(way_fd, WAY_IOC_PEER, &peer) < 0)
+			_exit(9);
 		_exit(0);
 	}
-	rc = child_exit(child);
+	rc = child < 0 ? 9 : child_exit(child);
 	if (rc == 0)
 		HELD("peer_reserved");
-	else
+	else if (rc == 1)
 		FINDING("S3", "peer_reserved", "accepted a nonzero reserved field");
+	else
+		FAILED("peer_reserved", "fixture exit %d", rc);
 
 	/* The principal survives a setuid exec: query an agent's helper. */
 	{
@@ -2179,23 +2735,44 @@ static void at_peer(void)
 			execl(SETUID_HELPER, "redteam-setuid", "sleeper", NULL);
 			_exit(8);
 		}
-		msleep(300);
-		memset(&peer, 0, sizeof(peer));
-		peer.pidfd = pidfd_of(c);
-		if (peer.pidfd >= 0) {
-			if (ioctl(way_fd, WAY_IOC_PEER, &peer) == 0) {
-				if (peer.principal.flags & WAY_PRINCIPAL_AGENT)
-					HELD("peer_agent_survives_exec", "id=%llu",
-					     (unsigned long long)peer.principal.id);
-				else
-					FINDING("S2", "peer_agent_survives_exec", "agent flag lost across exec");
-			} else {
-				NOTRUN("peer_agent_survives_exec", "ioctl errno=%d", errno);
+		{
+			/* Wait for the exec itself: before it the child is an
+			 * agent anyway, and the question would not be asked. */
+			char link[64], exe[128] = "";
+			int execed = 0;
+
+			snprintf(link, sizeof(link), "/proc/%d/exe", (int)c);
+			for (int i = 0; i < 400 && !execed; i++) {
+				ssize_t n = readlink(link, exe, sizeof(exe) - 1);
+
+				exe[n > 0 ? n : 0] = 0;
+				execed = !strcmp(exe, SETUID_HELPER);
+				if (!execed)
+					msleep(5);
 			}
-			close(peer.pidfd);
+			memset(&peer, 0, sizeof(peer));
+			peer.pidfd = c > 0 ? pidfd_of(c) : -1;
+			if (!execed)
+				NOTRUN("peer_agent_survives_exec", "the agent did not exec the helper (exe '%s')", exe);
+			else if (peer.pidfd < 0)
+				NOTRUN("peer_agent_survives_exec", "pidfd errno=%d", errno);
+			else if (ioctl(way_fd, WAY_IOC_PEER, &peer) < 0)
+				NOTRUN("peer_agent_survives_exec", "ioctl errno=%d", errno);
+			else if (!(peer.principal.flags & WAY_PRINCIPAL_AGENT))
+				FINDING("S2", "peer_agent_survives_exec", "agent flag lost across exec");
+			else if (peer.principal.acts_for != 1440)
+				FINDING("S2", "peer_agent_survives_exec",
+					"after a setuid exec the agent acts for uid %u, not its user 1440",
+					peer.principal.acts_for);
+			else
+				HELD("peer_agent_survives_exec", "id=%llu, still acting for uid 1440 after the setuid exec",
+				     (unsigned long long)peer.principal.id);
+			if (peer.pidfd >= 0)
+				close(peer.pidfd);
 		}
 		(void)q;
-		reap(c);
+		if (c > 0)
+			reap(c);
 	}
 }
 
@@ -2207,7 +2784,7 @@ static void at_kmsg(void)
 {
 	char buf[8192];
 	int fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
-	int way_splats = 0;
+	int way_splats = 0, records = 0;
 
 	if (fd < 0) {
 		NOTRUN("kmsg_scan", "no /dev/kmsg");
@@ -2217,8 +2794,13 @@ static void at_kmsg(void)
 		ssize_t n = read(fd, buf, sizeof(buf) - 1);
 		char *text;
 
+		/* EPIPE: records were overwritten under the reader; the next
+		 * read goes on with the oldest that is left. */
+		if (n < 0 && errno == EPIPE)
+			continue;
 		if (n <= 0)
 			break;
+		records++;
 		buf[n] = 0;
 		text = strchr(buf, ';');
 		text = text ? text + 1 : buf;
@@ -2231,8 +2813,10 @@ static void at_kmsg(void)
 	close(fd);
 	if (way_splats)
 		FINDING("S2", "way_kernel_warnings", "%d warnings or bugs mention way", way_splats);
+	else if (records == 0)
+		NOTRUN("kmsg_scan", "no kernel log record could be read");
 	else
-		HELD("way_kernel_warnings", "none");
+		HELD("way_kernel_warnings", "none in %d kernel log records", records);
 }
 
 /* =====================================================================

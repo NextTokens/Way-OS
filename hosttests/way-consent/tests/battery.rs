@@ -3,9 +3,10 @@
 //! The ticket schedule of the first red-team battery fits the limits at any
 //! timing.
 //!
-//! `tests/way-redteam/guest/redteam.c` (`at_consent_core`) runs ten consent
+//! `tests/way-redteam/guest/redteam.c` (`at_consent_core`) runs its consent
 //! scenarios in a guest, one after the other, each asking as a user of its
-//! own choosing. The table remembers eight users for a minute and gives each
+//! own choosing: eleven tickets before the limits scenario, which issues
+//! three more. The table remembers eight users for a minute and gives each
 //! three tickets in it, so which users ask, and how often, decides whether
 //! the battery's own fixtures are refused. This file replays that schedule
 //! against the kernel's table with the clock standing still, which is the
@@ -27,6 +28,8 @@ const TTL: u64 = 30 * SECOND;
 const UID_A: u32 = 1500;
 const UID_B: u32 = 1501;
 const UID_C: u32 = 1502;
+const UID_D: u32 = 1503;
+const UID_E: u32 = 1504;
 const UID_LIMITS: u32 = 1509;
 const ROOT: u32 = 0;
 
@@ -51,12 +54,14 @@ struct Scenario {
     closes: bool,
 }
 
-const SCHEDULE: [Scenario; 9] = [
+const SCHEDULE: [Scenario; 11] = [
     Scenario { name: "sc_single_use", uid: UID_A, end: End::Answered, closes: true },
     Scenario { name: "sc_burn", uid: UID_A, end: End::Answered, closes: true },
     Scenario { name: "sc_wrong_requester", uid: ROOT, end: End::Withdrawn, closes: false },
     Scenario { name: "sc_answer_redeem_race", uid: UID_A, end: End::Answered, closes: true },
-    Scenario { name: "sc_withdraw_redeem_race", uid: UID_B, end: End::Answered, closes: true },
+    Scenario { name: "sc_withdraw_redeem_race round 1", uid: UID_B, end: End::Answered, closes: true },
+    Scenario { name: "sc_withdraw_redeem_race round 2", uid: UID_D, end: End::Answered, closes: true },
+    Scenario { name: "sc_withdraw_redeem_race round 3", uid: UID_E, end: End::Answered, closes: true },
     Scenario { name: "sc_expiry", uid: UID_B, end: End::Answered, closes: true },
     Scenario { name: "sc_pidfd_games", uid: UID_B, end: End::Answered, closes: true },
     Scenario { name: "sc_fork_identity", uid: UID_C, end: End::Withdrawn, closes: true },
@@ -133,7 +138,7 @@ fn the_battery_fits_a_minute_after_another_battery_filled_every_account() {
     let mut h = Harness::new();
     for uid in 0..RATE_USERS as u32 {
         // The battery's own users among them, with their three tickets.
-        let uid = [UID_A, UID_B, UID_C, UID_LIMITS, ROOT].get(uid as usize).copied().unwrap_or(3000 + uid);
+        let uid = [UID_A, UID_B, UID_C, UID_D, UID_E, UID_LIMITS, ROOT].get(uid as usize).copied().unwrap_or(3000 + uid);
         for n in 0..RATE_ISSUES as u64 {
             let (asker, owner) = process(uid, 500 + u64::from(uid) * 8 + n);
             let id = h.issue_through(asker, owner, RESTART, SYSTEM, &[b"unit"], 0, TTL, secret(7)).unwrap();
@@ -164,17 +169,26 @@ fn the_schedule_uses_each_users_whole_rate_and_no_more() {
     assert!(SCHEDULE.iter().filter(|scenario| !scenario.closes).count() + RATE_ISSUES < MAX_TICKETS);
 }
 
-/// What the battery did before: every scenario a user of its own. The ninth
-/// user to ask inside a minute finds no account and is refused, which is
-/// what the limits scenario met as `EAGAIN` whenever enough of the earlier
-/// requesters had got as far as asking.
+/// What the battery did before: nine scenarios, each a user of its own, then
+/// the limits scenario. The ninth user to ask inside a minute finds no account
+/// and is refused, which is what the limits scenario met as `EAGAIN` whenever
+/// enough of the earlier requesters had got as far as asking.
 #[test]
 fn a_user_for_every_scenario_does_not_fit() {
-    let old: Vec<Scenario> = SCHEDULE
-        .iter()
-        .enumerate()
-        .map(|(n, s)| Scenario { name: s.name, uid: if s.uid == ROOT { ROOT } else { 1500 + n as u32 }, end: s.end, closes: s.closes })
-        .collect();
+    let old: Vec<Scenario> = [
+        ("sc_single_use", 1500),
+        ("sc_burn", 1501),
+        ("sc_wrong_requester", ROOT),
+        ("sc_answer_redeem_race", 1503),
+        ("sc_withdraw_redeem_race", 1504),
+        ("sc_expiry", 1505),
+        ("sc_pidfd_games", 1506),
+        ("sc_fork_identity", 1507),
+        ("sc_foreign_presenter", 1508),
+    ]
+    .into_iter()
+    .map(|(name, uid)| Scenario { name, uid, end: End::Withdrawn, closes: uid != ROOT })
+    .collect();
     let mut h = Harness::new();
     // Nine scenarios, nine users, eight accounts.
     assert_eq!(run(&mut h, &old, 0), Err(("sc_foreign_presenter", Refusal::RateLimit)));

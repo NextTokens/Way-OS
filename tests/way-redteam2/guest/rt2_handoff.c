@@ -456,6 +456,7 @@ struct handoff_watch {
 	int two_up;    /* samples with more than one card shown */
 	int free_all;  /* samples after the clearing with no card up and all three waiting */
 	int up_early;  /* samples in that time with a card up */
+	int overfull;  /* samples whose count was beyond the table */
 };
 
 /* One sample of root's LIST. */
@@ -469,7 +470,13 @@ static void handoff_sample(struct handoff_watch *w, struct handoff_shared *s)
 	memset(&list, 0, sizeof(list));
 	if (w->fd < 0 || ioctl(w->fd, WAY_CONSENT_IOC_LIST, &list) < 0)
 		return;
-	for (uint32_t i = 0; i < list.count && i < 8; i++) {
+	/* The list holds the whole table, WAY_CONSENT_TICKETS_MAX entries; a
+	 * count beyond that is no answer this sample can read. */
+	if (list.count > WAY_CONSENT_TICKETS_MAX) {
+		w->overfull++;
+		return;
+	}
+	for (uint32_t i = 0; i < list.count; i++) {
 		uint32_t t = list.entries[i].ticket;
 
 		if (list.entries[i].state == WAY_CONSENT_SHOWN)
@@ -690,6 +697,7 @@ int rt2_handoff_group(void)
 		/* C's card only after B's was answered. */
 		RT2(s->c_shown_ms && s->b_answer_ms && s->c_shown_ms >= s->b_answer_ms);
 		RT2(w.two_up == 0);
+		RT2(w.overfull == 0);
 		handoff_check_chain(wayfd, before.head_seq, s);
 	}
 

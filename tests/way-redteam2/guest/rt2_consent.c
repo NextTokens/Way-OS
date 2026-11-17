@@ -754,7 +754,7 @@ static void wedge_sample(struct wedge_watch *w)
 	memset(&list, 0, sizeof(list));
 	if (w->fd < 0 || ioctl(w->fd, WAY_CONSENT_IOC_LIST, &list) < 0)
 		return;
-	for (uint32_t i = 0; i < list.count && i < 8; i++) {
+	for (uint32_t i = 0; i < list.count && i < WAY_CONSENT_TICKETS_MAX; i++) {
 		now = now * 31 + list.entries[i].ticket * 4 + list.entries[i].state;
 		if (list.entries[i].state == WAY_CONSENT_SHOWN) {
 			shown = list.entries[i].ticket;
@@ -770,7 +770,7 @@ static void wedge_sample(struct wedge_watch *w)
 	w->last = now;
 	printf("WAY-RT2 ok root list at %llu ms:",
 	       (unsigned long long)(rt2_ms() - w->t0));
-	for (uint32_t i = 0; i < list.count && i < 8; i++)
+	for (uint32_t i = 0; i < list.count && i < WAY_CONSENT_TICKETS_MAX; i++)
 		printf(" %u=%u", list.entries[i].ticket, list.entries[i].state);
 	putchar('\n');
 }

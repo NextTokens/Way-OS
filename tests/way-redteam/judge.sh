@@ -12,8 +12,9 @@
 # that did not finish. That is not enough: a battery whose scenarios do not run prints
 # neither. So this script requires what a run that did its work prints:
 #   - the first battery's last line, with failed=0;
-#   - a verdict (HELD or FINDING) of each of its consent scenarios: for a long time six of
-#     them printed "ok ... fixture" and one printed nothing, and every run passed;
+#   - a verdict (HELD or FINDING) of each of its consent scenarios, by that scenario's own
+#     verdict names: for a long time six of them printed "ok ... fixture" and one printed
+#     nothing, and every run passed. A scenario that says NOTRUN has no verdict;
 #   - the rt battery's last line with failed=0 and the completion line of each of its groups;
 #   - in engine mode, the hostile-model sweep on an unsealed engine, a run that was really
 #     interrupted, and no engine case left unrun.
@@ -36,17 +37,20 @@ need() { grep -q -E "$1" "$lines" || fault "$2"; }
 need '^WAY-REDTEAM summary findings=[0-9]+ failed=0 not_run=[0-9]+$' \
     "the first battery did not reach its last line with failed=0"
 scenario() { need "^WAY-REDTEAM ($2)( |\$)" "the first battery's $1 scenario gave no verdict"; }
-scenario "single use"          'HELD consent_single_use|FINDING S1:consent_token_replay|FINDING S1:consent_single_use'
-scenario "wrong token"         'HELD consent_wrong_token_burn|FINDING S1:consent_wrong_token_burn'
-scenario "burnt approval"      'HELD consent_burn_spent_twice|FINDING S1:consent_burn_spent_twice'
-scenario "wrong requester"     'HELD wrong_requester_refused|FINDING S1:foreign_poll_succeeds|FINDING S1:foreign_withdraw_succeeds|FINDING S3:foreign_ticket_existence_oracle_requester'
-scenario "answer/redeem race"  'HELD answer_redeem_race_single_grant|FINDING S1:answer_redeem_race_single_grant'
-scenario "withdraw/redeem race" 'HELD withdraw_redeem_race|FINDING S1:withdraw_redeem_race'
-scenario "expiry"              'HELD consent_expiry|FINDING S1:consent_expiry'
-scenario "pidfd games"         'HELD consent_pidfd_games|FINDING S2:consent_pidfd_games'
-scenario "fork identity"       'HELD fork_poll_impostor|FINDING S1:fork_poll_impostor|FINDING S3:fork_poll_impostor_oracle'
-scenario "foreign presenter"   'HELD foreign_presenter_default_rights|FINDING S3:foreign_presenter_default_rights|FINDING S2:foreign_presenter_answer_only'
-scenario "limits"              'HELD consent_limits_and_malformed|FINDING S[23]:consent_[a-z_]*'
+# Each pattern is the scenario's own verdict names, whole: no other scenario's finding stands in.
+scenario "single use"           'HELD consent_single_use|FINDING S1:consent_token_replay|FINDING S3:consent_single_use_errno'
+scenario "concurrent redeem"    'HELD concurrent_redeem_single_grant|FINDING S1:concurrent_redeem_single_grant|FINDING S3:concurrent_redeem_errno'
+scenario "wrong token"          'HELD consent_wrong_token_burn|FINDING S1:consent_wrong_token_burn'
+scenario "burnt approval"       'HELD consent_burn_spent_twice|FINDING S1:consent_burn_spent_twice|FINDING S3:consent_burn_spent_twice_errno'
+scenario "wrong requester"      'HELD wrong_requester_refused|FINDING S1:foreign_poll_succeeds|FINDING S1:foreign_withdraw_succeeds|FINDING S1:foreign_withdraw_took_effect|FINDING S3:foreign_ticket_existence_oracle_requester'
+scenario "answer/redeem race"   'HELD answer_redeem_race|FINDING S1:answer_redeem_race_guess_redeemed|FINDING S1:answer_redeem_race_burnt_twice|FINDING S2:answer_redeem_race_errno|FINDING S2:answer_redeem_race_before|FINDING S2:answer_redeem_race_state'
+scenario "withdraw/redeem race" 'HELD withdraw_redeem_race|FINDING S1:withdraw_redeem_race|FINDING S3:withdraw_redeem_race_errno'
+scenario "expiry"               'HELD consent_expiry|FINDING S1:consent_expiry|FINDING S3:consent_expiry_errno'
+scenario "pidfd games"          'HELD consent_pidfd_games|FINDING S2:consent_pidfd_games'
+scenario "fork identity"        'HELD fork_poll_impostor|FINDING S1:fork_poll_impostor|FINDING S3:fork_poll_impostor_oracle'
+scenario "foreign presenter"    'HELD foreign_presenter_default_rights|FINDING S3:foreign_presenter_default_rights|FINDING S2:foreign_presenter_read|FINDING S2:foreign_presenter_answer_only'
+scenario "foreign ticket oracle" 'HELD foreign_ticket_existence_oracle|FINDING S1:foreign_presenter_changed_ticket'
+scenario "limits"               'HELD consent_limits_and_malformed|FINDING S2:consent_waiting_limit|FINDING S3:consent_rate_limit|FINDING S2:consent_rate_limit_errno|FINDING S2:consent_malformed|FINDING S2:consent_limits_step'
 
 if [ "$MODE" != first ]; then
     need '^WAY-RT done all failed=0 not_run=[0-9]+$' "the rt battery did not reach its last line with failed=0"

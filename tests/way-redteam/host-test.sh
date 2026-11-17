@@ -63,19 +63,21 @@ first_battery() {
     cat <<'LOG'
 WAY-REDTEAM HELD peer_not_pidfd
 WAY-REDTEAM NOTRUN agent_binfmt_request_refused inconclusive: exit 2
-WAY-REDTEAM HELD consent_single_use replay errno=114
+WAY-REDTEAM HELD concurrent_redeem_single_grant redeemers=3 grants=1 EALREADY=2
+WAY-REDTEAM HELD consent_single_use replay refused EALREADY
 WAY-REDTEAM HELD consent_wrong_token_burn EKEYREJECTED
-WAY-REDTEAM HELD consent_burn_spent_twice errno=13
-WAY-REDTEAM HELD wrong_requester_refused POLL and WITHDRAW of another user's ticket returned ENOENT
-WAY-REDTEAM HELD answer_redeem_race_single_grant
-WAY-REDTEAM HELD withdraw_redeem_race grants=1
-WAY-REDTEAM HELD consent_expiry errno=62
-WAY-REDTEAM HELD consent_pidfd_games
-WAY-REDTEAM HELD consent_thread_pidfd
-WAY-REDTEAM HELD consent_redeem_after_pidfd_games
-WAY-REDTEAM HELD fork_poll_impostor POLL by a fork of the requester returned ENOENT
-WAY-REDTEAM note foreign_presenter_ticket=9
+WAY-REDTEAM HELD consent_burn_spent_twice the real token is refused EACCES after the burn
+WAY-REDTEAM HELD wrong_requester_refused POLL and WITHDRAW of another user's live ticket returned ENOENT, and it is still waiting
+WAY-REDTEAM note answer_redeem_race attempts=11 before_answer=6 by_its_return=7 eacces=10 burns=1 grants=0 others=0 answer=0 state=6 answer_took_us=14 burn_began_us_after_answer_began=9
+WAY-REDTEAM HELD answer_redeem_race 6 attempts refused EACCES before the answer, 5 after it began: one burnt the approval, none redeemed
+WAY-REDTEAM note withdraw_redeem_race round=1 uid=1501 withdraw=0 redeemers=3 grants=0 eacces=3 ealready=0 before=0 overlapping=2 after=1
+WAY-REDTEAM HELD withdraw_redeem_race rounds=3 with_overlapping_calls=3: one winner each (the withdrawal 2 times, a redemption 1)
+WAY-REDTEAM HELD consent_expiry an approved token past its deadline is refused ETIMEDOUT
+WAY-REDTEAM HELD consent_pidfd_games not a pidfd EBADF, dead ESRCH, zombie ESRCH, thread EINVAL, then the live requester redeemed
+WAY-REDTEAM HELD fork_poll_impostor POLL by a fork of the requester returned ENOENT for a ticket its requester reads as waiting
+WAY-REDTEAM note foreign_presenter_ticket=11
 WAY-REDTEAM HELD foreign_presenter_default_rights refused at step 1
+WAY-REDTEAM HELD foreign_ticket_existence_oracle READ, SHOW and ANSWER returned ENOENT for foreign and absent tickets
 WAY-REDTEAM HELD consent_limits_and_malformed
 WAY-REDTEAM HELD audit_admission_limit
 WAY-REDTEAM summary findings=0 failed=0 not_run=1
@@ -120,7 +122,7 @@ judged pass "the engine sweep" engine "$SCRATCH/engine.log"
 judged pass "the engine sweep, judged as a normal run" rt "$SCRATCH/engine.log"
 judged fail "only the first battery in a combined run" rt "$SCRATCH/first.log"
 # What every run printed before: six scenarios "ok ... fixture", one silent, and a pass.
-first_battery | sed -e 's/^WAY-REDTEAM HELD consent_single_use .*/WAY-REDTEAM ok consent_single_use fixture/' \
+first_battery | sed -e 's/^WAY-REDTEAM HELD consent_expiry .*/WAY-REDTEAM ok consent_expiry fixture/' \
     | guest > "$SCRATCH/fixture.log"
 judged fail "a scenario that printed ok fixture" first "$SCRATCH/fixture.log"
 first_battery | grep -v 'fork_poll_impostor' | guest > "$SCRATCH/silent.log"
@@ -133,6 +135,25 @@ first_battery | sed 's/^WAY-REDTEAM HELD consent_expiry .*/WAY-REDTEAM FINDING S
     | guest > "$SCRATCH/finding.log"
 judged pass "a finding is a verdict" first "$SCRATCH/finding.log"
 grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the finding was not counted"
+# Another scenario's finding does not stand in for a verdict that is missing: here the limits
+# scenario printed nothing and the pidfd games printed a finding named consent_*.
+first_battery | grep -v 'consent_limits_and_malformed' \
+    | sed 's/^WAY-REDTEAM HELD consent_pidfd_games .*/WAY-REDTEAM FINDING S2:consent_pidfd_games probes answered otherwise than documented: mask 2 of made 31/' \
+    | guest > "$SCRATCH/nolimits.log"
+judged fail "a consent finding in place of the limits verdict" first "$SCRATCH/nolimits.log"
+grep -q "limits scenario gave no verdict" "$SCRATCH/judge.out" || fail "judge: the missing limits verdict was not named"
+[ "$(grep -c 'gave no verdict' "$SCRATCH/judge.out")" = 1 ] || fail "judge: more than the limits verdict was reported missing"
+first_battery | sed 's/^WAY-REDTEAM HELD consent_limits_and_malformed$/WAY-REDTEAM FINDING S3:consent_rate_limit no EAGAIN inside the minute/' \
+    | guest > "$SCRATCH/limitsfinding.log"
+judged pass "the limits scenario's own finding" first "$SCRATCH/limitsfinding.log"
+# A scenario that says it did not run has no verdict; a verdict name that only begins like
+# one of a scenario's is not that scenario's.
+first_battery | sed 's/^WAY-REDTEAM HELD withdraw_redeem_race .*/WAY-REDTEAM NOTRUN withdraw_redeem_race in none of 3 rounds did a redemption overlap the withdrawal in time/' \
+    | guest > "$SCRATCH/racenotrun.log"
+judged fail "a race that did not overlap" first "$SCRATCH/racenotrun.log"
+first_battery | sed 's/^WAY-REDTEAM HELD consent_expiry .*/WAY-REDTEAM HELD consent_expiry_checked later/' \
+    | guest > "$SCRATCH/prefix.log"
+judged fail "a verdict name that only begins like the scenario's" first "$SCRATCH/prefix.log"
 { rt_battery unsealed | grep -v 'engine/interrupt'; first_battery; } | guest > "$SCRATCH/nointerrupt.log"
 judged fail "an engine sweep without an interrupted run" engine "$SCRATCH/nointerrupt.log"
 { rt_battery unsealed | sed 's/^WAY-RT ok \[engine\/interrupt\] .*/WAY-RT-NOTRUN [engine\/interrupt] the engine was loaded without reschedule points/'; first_battery; } \
@@ -143,6 +164,17 @@ judged fail "an rt battery without its decide group" rt "$SCRATCH/nodecide.log"
 { rt_battery sealed | sed 's/^WAY-RT done all failed=0/WAY-RT done all failed=1/'; first_battery; } | guest > "$SCRATCH/rtfailed.log"
 judged fail "an rt battery that counted a failure" rt "$SCRATCH/rtfailed.log"
 ok "judge.sh passes and fails the logs it should ($logs logs)"
+
+# Every verdict the consent scenarios can print is one the judge knows, so a renamed verdict
+# cannot leave the judge asking for a line the battery no longer prints.
+sed -n '/^\/\* ---------- racing parties ----------/,/^static void at_consent_core/p' "$HERE/guest/redteam.c" \
+    | grep -o -E '(HELD\("[a-z_]+"|FINDING\("S[0-9]", "[a-z_]+")' \
+    | sed -E 's/HELD\("([a-z_]+)"/HELD \1/; s/FINDING\("(S[0-9])", "([a-z_]+)"/FINDING \1:\2/' | sort -u > "$SCRATCH/verdicts"
+[ "$(wc -l < "$SCRATCH/verdicts")" -ge 30 ] || fail "judge: only $(wc -l < "$SCRATCH/verdicts") consent verdicts found in redteam.c"
+while read -r verdict; do
+    grep -q -F -e "$verdict|" -e "$verdict'" "$HERE/judge.sh" || fail "judge.sh does not know the verdict '$verdict' of redteam.c"
+done < "$SCRATCH/verdicts"
+ok "judge.sh knows every verdict of the consent scenarios ($(wc -l < "$SCRATCH/verdicts"))"
 
 # 5. The runners end to end, with a stand-in for qemu that prints a prepared log.
 [ -w /dev/kvm ] || fail "run-vm.sh refuses to start without /dev/kvm, also for a stand-in"

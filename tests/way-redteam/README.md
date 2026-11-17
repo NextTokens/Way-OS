@@ -67,6 +67,10 @@ raw loads the six hostile groups print `WAY-RT-NOTRUN`, each by name.
   line, and the helpers of `guest/rt_common.h` turn any child status but a clean exit into
   a failure of the group (they used to drop it, and a child that returned early without a
   line was a group that "finished").
+  Where a fixture mints an agent it waits up to 20 s for the minter's audit account
+  (`rt_mint_wait`): that is fixture recovery after the groups that emptied the account, so
+  that the case behind the mint runs. It measures nothing about throttling and is no
+  statement that a mint is admitted within 20 s; the audit groups judge the limit itself.
 * `WAY-RT-NOTRUN` / `WAY-REDTEAM NOTRUN` - the case did not get as far as its question
   (a device this kernel does not build, a mode that seals what the case attacks, an
   inconclusive probe). Not a verdict and not `ok`: counted on each battery's last line and

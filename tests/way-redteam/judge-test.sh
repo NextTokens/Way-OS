@@ -109,6 +109,30 @@ WAY-BOOT kernel=7.3.4
 WAY-DONE
 LOG
 
+# The marker alone on its line, as a suite that says nothing more prints it.
+judge fail failed-alone-on-its-line <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-CONSENT FAILED
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail rt-failed-alone-on-its-line <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT2-FAILED
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+# FAILED is a whole word: a longer word that begins with it is not the marker.
+judge pass a-longer-word <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT-FAILEDNESS is not a verdict
+WAY-RT FAILEDOVER to the second path
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
 # Findings and words inside messages are not failure markers: a confirmed weakness is the
 # product of a red-team run, and only a line that starts with the marker counts.
 judge pass findings-and-words <<'LOG'

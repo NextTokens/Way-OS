@@ -69,9 +69,13 @@ status=0
 # test runs (tools/guest/init), so a warning the test provoked is not among the
 # lines above it: way.dmesg on the command line makes the init print the whole
 # kernel log at the end, between WAY-DMESG-BEGIN and WAY-DMESG-END, and a run
-# passes only when that print is there, begins with the boot's first record
-# (otherwise the log's ring was overwritten and part of it was never seen) and
-# shows no splat. Markers and splats are tools/judge-log.sh's to name.
+# passes only when that print is there, joins the console and shows no splat.
+# It joins the console when its first record is also among the lines above it:
+# the console shows the kernel log from the boot's first record until the init
+# takes over, so the two together are the whole log. A print that begins later
+# than the console ended (the log's ring was overwritten: the debug variant
+# fills it at boot) leaves records nobody saw. Markers and splats are
+# tools/judge-log.sh's to name.
 faults=0
 fault() { echo "run-vm: $*" >&2; faults=$((faults + 1)); }
 grep -q "^WAY-DONE" "$LOG" || fault "the guest did not print WAY-DONE"
@@ -86,8 +90,8 @@ fi
 first=$(tr -d '\r' < "$LOG" | sed -n '/^WAY-DMESG-BEGIN$/{n;p;q;}')
 if ! grep -q "^WAY-DMESG-END" "$LOG"; then
     fault "the guest did not print its kernel log (no WAY-DMESG-END)"
-elif ! printf '%s\n' "$first" | grep -q -E '^\[ *0\.000000\] Linux version '; then
-    fault "the printed kernel log does not begin with the boot's first record: part of it was overwritten"
+elif [ -z "$first" ] || ! tr -d '\r' < "$LOG" | sed '/^WAY-DMESG-BEGIN$/,$d' | grep -q -a -F -x -e "$first"; then
+    fault "the printed kernel log begins after the console's last kernel line: records between them were overwritten unseen"
 fi
 if [ "$faults" -eq 0 ]; then
     echo "run-vm: PASS ($LOG)"

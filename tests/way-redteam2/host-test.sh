@@ -170,12 +170,14 @@ cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 groups=$(cat "$RT2_HOST_SCRATCH/payload/rt2-groups")
 [ -z "${RT2_HOST_RAN:-}" ] || groups=$RT2_HOST_RAN
 {
+    echo "[    0.000000] Linux version 7.3.4"
     echo "WAY-BOOT kernel=7.3.4"
     status=0
     # shellcheck disable=SC2086
     "$RT2_HOST_SCRATCH/rt2-stub" $groups || status=$?
     echo "WAY-TEST exit=$status"
-    # The kernel log the init prints at the end for run-vm.sh, which requires it.
+    # The kernel log the init prints at the end for run-vm.sh, which requires it and that
+    # it begins with a line the console had shown.
     echo "WAY-DMESG-BEGIN"
     echo "[    0.000000] Linux version 7.3.4"
     echo "WAY-DMESG-END"

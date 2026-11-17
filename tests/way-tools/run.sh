@@ -12,9 +12,11 @@
 #     is found, and the lines a healthy boot prints are not.
 #  2. tools/run-vm.sh: each marker form and each splat kind fails a run that is otherwise a
 #     pass; a splat counts where a test provokes it (in the kernel log printed at the end) and
-#     at boot; a run without that print, or with one whose beginning was overwritten, fails.
+#     at boot; a run without that print, or with one that begins later than the console
+#     ended, fails.
 #  3. tools/instance/run-instance.sh: the same, with the splat in the saved kernel log, in the
-#     saved journal or on the console; a run whose kernel log did not come back fails.
+#     saved journal or on the console; a run whose kernel log did not come back, or came back
+#     with records lost that neither the console nor the journal holds, fails.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -338,12 +340,25 @@ vm_serial "$SCRATCH/none" "$SCRATCH/none"
 sed '/^WAY-DMESG-BEGIN/,/^WAY-DMESG-END/d' "$SCRATCH/case/serial" > "$SCRATCH/lines"
 cp "$SCRATCH/lines" "$SCRATCH/case/serial"
 vm fail "no kernel log at all"
-# The ring was overwritten: the print begins later than the boot's first record.
+# The ring was overwritten (the debug variant fills it at boot). When the print begins with a
+# record the console had shown, nothing is lost: the console holds what the ring dropped.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 awk '/^WAY-DMESG-BEGIN/ { print; skip = 2; next } skip > 0 { skip--; next } { print }' \
     "$SCRATCH/case/serial" > "$SCRATCH/lines"
 cp "$SCRATCH/lines" "$SCRATCH/case/serial"
-vm fail "a kernel log whose beginning was overwritten"
+vm pass "a kernel log overwritten at its beginning, which the console had shown"
+# When it begins later than the console ended, the records between were never seen.
+awk '/^WAY-DMESG-BEGIN/ { print; skip = 1; next } skip > 0 { skip--; next } { print }' \
+    "$SCRATCH/case/serial" > "$SCRATCH/lines"
+printf '%s\n' "[   30.123456] rt (407) used greatest stack depth: 10680 bytes left" > "$SCRATCH/later"
+awk -v later="$SCRATCH/later" '{ print } /^WAY-DMESG-BEGIN/ { while ((getline line < later) > 0) print line "\r" }' \
+    "$SCRATCH/lines" > "$SCRATCH/case/serial"
+vm fail "a kernel log overwritten past what the console had shown"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+awk '/^WAY-DMESG-BEGIN/ { print; skip = 3; next } skip > 0 { skip--; next } { print }' \
+    "$SCRATCH/case/serial" > "$SCRATCH/lines"
+cp "$SCRATCH/lines" "$SCRATCH/case/serial"
+vm fail "an empty kernel log"
 # What failed a run before still does.
 printf 'WAY-BOOT kernel=7.3.4\r\nWAY-RT ok [lsm] started\r\n' > "$SCRATCH/case/serial"
 vm fail "a guest that did not finish"
@@ -375,7 +390,7 @@ instance_case() {
         echo "[    2.071628] EXT4-fs (vda1): re-mounted r/w."
     } > "$SCRATCH/case/dmesg.log"
     {
-        echo "Nov 17 08:53:51 way-instance kernel: ${FIRST#* ] }"
+        echo "Nov 17 08:53:51 way-instance kernel: ${FIRST#*] }"
         echo "Nov 17 08:53:52 way-instance systemd[1]: Reached target multi-user.target - Multi-User System."
         cat "$3"
     } > "$SCRATCH/case/journal.log"
@@ -439,10 +454,23 @@ instance pass "a program's lines in the journal"
 instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 rm -f "$SCRATCH/case/dmesg.log"
 instance fail "a kernel log that did not come back"
+# The ring was overwritten. Nothing is lost when the saved log begins with a record the
+# console had shown, or when the journal holds the kernel's lines from the boot's first.
 instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 sed 1d "$SCRATCH/case/dmesg.log" > "$SCRATCH/lines"
 cp "$SCRATCH/lines" "$SCRATCH/case/dmesg.log"
-instance fail "a kernel log whose beginning was overwritten"
+grep -v ' kernel: Linux version ' "$SCRATCH/case/journal.log" > "$SCRATCH/lines"
+cp "$SCRATCH/lines" "$SCRATCH/case/journal.log"
+instance pass "a kernel log overwritten at its beginning, which the console had shown"
+instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
+sed 1,2d "$SCRATCH/case/dmesg.log" > "$SCRATCH/lines"
+cp "$SCRATCH/lines" "$SCRATCH/case/dmesg.log"
+instance pass "a kernel log overwritten past the console, with a journal from the boot's first line"
+grep -v ' kernel: Linux version ' "$SCRATCH/case/journal.log" > "$SCRATCH/lines"
+cp "$SCRATCH/lines" "$SCRATCH/case/journal.log"
+instance fail "a kernel log overwritten past the console, and a journal that begins later"
+rm -f "$SCRATCH/case/journal.log"
+instance fail "a kernel log overwritten past the console, and no journal"
 # What failed a run before still does.
 instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 sed 's/^WAY-TEST exit=0/WAY-TEST exit=3/' "$SCRATCH/case/serial" > "$SCRATCH/lines"

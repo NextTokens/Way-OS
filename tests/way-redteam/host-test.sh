@@ -103,8 +103,10 @@ rt_battery() { # <sealed|unsealed>
 }
 guest() { # the lines of the guest's init around a test: reads the test's lines
     {
+        echo "[    0.000000] Linux version 7.3.4"
         echo "WAY-BOOT kernel=7.3.4"; cat; echo "WAY-TEST exit=0"
-        # The kernel log the init prints at the end for run-vm.sh, which requires it.
+        # The kernel log the init prints at the end for run-vm.sh, which requires it and
+        # that it begins with a line the console had shown.
         echo "WAY-DMESG-BEGIN"; echo "[    0.000000] Linux version 7.3.4"; echo "WAY-DMESG-END"
         echo "WAY-DONE"
     } | sed 's/$/\r/'

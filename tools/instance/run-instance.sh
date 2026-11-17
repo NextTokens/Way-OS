@@ -114,8 +114,10 @@ rmdir "$RUN/results/lost+found" 2>/dev/null || true
 # on the results disk is judged with it, and so are the kernel's lines in the
 # saved journal, which holds them from the first even when the kernel's own
 # ring was overwritten. A run passes only when the saved kernel log came back
-# and begins with the boot's first record. Markers and splats are
-# tools/judge-log.sh's to name.
+# and nothing of the log went unseen: its first record is also on the console
+# (which shows the log from the boot's first record until that service takes
+# over), or the journal holds the kernel's lines from the boot's first.
+# Markers and splats are tools/judge-log.sh's to name.
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
@@ -127,8 +129,10 @@ if [ ! -s "$RUN/results/dmesg.log" ]; then
     fault "the kernel log did not come back (no results/dmesg.log)"
 else
     set -- "$@" "$RUN/results/dmesg.log"
-    head -n 1 "$RUN/results/dmesg.log" | grep -q -E '^\[ *0\.000000\] Linux version ' ||
-        fault "the saved kernel log does not begin with the boot's first record: part of it was overwritten"
+    first=$(head -n 1 "$RUN/results/dmesg.log")
+    grep -q -a -F -e "$first" "$RUN/serial.txt" ||
+        grep -q -a -E '^[^:]*:[0-9]{2}:[0-9]{2}[^ ]* [^ ]+ kernel: Linux version ' "$RUN/results/journal.log" 2>/dev/null ||
+        fault "the saved kernel log begins after the console's last kernel line and the journal does not begin at the boot: records were overwritten unseen"
 fi
 [ ! -s "$RUN/results/journal.log" ] || set -- --journal "$RUN/results/journal.log" "$@"
 judged=0

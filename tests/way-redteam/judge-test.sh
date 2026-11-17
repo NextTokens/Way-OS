@@ -33,14 +33,16 @@ trap cleanup EXIT
 
 cases=0
 # judge <pass|fail> <name>: the serial log is read from standard input, one line per line; the
-# carriage returns of a real serial console are added here, and before WAY-DONE the kernel log
-# that the guest's init prints at the end for run-vm.sh (way.dmesg), which the runner requires:
-# tests/way-tools/run.sh has the cases about that print and about kernel splats.
+# carriage returns of a real serial console are added here, and with them the kernel's first
+# line at the top and, before WAY-DONE, the kernel log that the guest's init prints at the end
+# for run-vm.sh (way.dmesg), which the runner requires: tests/way-tools/run.sh has the cases
+# about that print and about kernel splats.
 judge() {
     want=$1 name=$2
     serial=$SCRATCH/$name.serial
-    awk '$0 == "WAY-DONE" { print "WAY-DMESG-BEGIN"; print "[    0.000000] Linux version 7.3.4"; print "WAY-DMESG-END" } { print }' |
-        sed 's/$/\r/' > "$serial"
+    awk 'NR == 1 { print "[    0.000000] Linux version 7.3.4" }
+         $0 == "WAY-DONE" { print "WAY-DMESG-BEGIN"; print "[    0.000000] Linux version 7.3.4"; print "WAY-DMESG-END" }
+         { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out
     got=pass
     PATH=$SCRATCH/bin:$PATH WL_RT_JUDGE_SERIAL=$serial WL_KERNEL_OUT=$SCRATCH/kernel \

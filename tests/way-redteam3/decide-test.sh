@@ -6,5 +6,3 @@ insmod ./way_engine.ko allow_unverified=1
 insmod ./way_decide.ko
 ./bind_decide
 ./strict_decide
-sleep 2
-./rt decide

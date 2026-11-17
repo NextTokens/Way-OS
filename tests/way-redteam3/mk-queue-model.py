@@ -5,7 +5,8 @@ import struct
 import sys
 import zlib
 
-width = 300
+width = int(sys.argv[2]) if len(sys.argv) > 2 else 2000
+assert 1 <= width <= 2000
 layers = [(4, width), (width, width), (width, 1)]
 offset = 32 + 32 * len(layers)
 table = bytearray()

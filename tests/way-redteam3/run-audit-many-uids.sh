@@ -3,7 +3,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" audit-many-uids)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/include/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out redteam
@@ -24,7 +25,13 @@ for agents in 1 16; do
 			cat "$log"; exit 1;
 		}
 	grep "^WAY-RT3-MEASURE B1 agents=$agents window=" "$log"
-	grep -E '^WAY-RT3-(OPEN RT3-2|HELD audit all)' "$log"
+	grep -q "^WAY-RT3-HELD audit all 3 measured windows <=43/s under 248 other active uids with $agents agents" "$log" || {
+		cat "$log"; exit 1;
+	}
+	if grep -q '^WAY-RT3-OPEN RT3-2 audit' "$log"; then
+		cat "$log"; exit 1
+	fi
+	grep '^WAY-RT3-HELD audit all' "$log"
 done
 totals() {
 	awk '/^WAY-RT3-MEASURE B1 / {

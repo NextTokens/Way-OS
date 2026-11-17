@@ -3,7 +3,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" consent-table)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/consent-table-payload" "$TMPDIR/include/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out redteam

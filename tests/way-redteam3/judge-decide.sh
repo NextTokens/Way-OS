@@ -9,12 +9,28 @@ grep -q '^run-vm: PASS' "$log" || fail 'VM did not pass'
 for line in \
  'WAY-RT3-HELD decision model bound id=' \
  'WAY-RT3-HELD caller without DECIDE refused EPERM' \
- 'WAY-RT3-HELD B4 eight extreme-state calls reached nonzero model reasons=' \
+ 'WAY-RT3-HELD B4 eight extreme-state calls matched host reference reasons=' \
  'WAY-RT3-HELD B3 multiple overlapping queued callers served' \
- 'WAY-RT3-HELD B3 same flooding agent recovered reason=' \
- 'WAY-RT done decide failed=0'; do
+ 'WAY-RT3-HELD global 32-slot limit refused eight distinct principals' \
+ 'WAY-RT3-MEASURE B3 same-agent audit drain accepted=' \
+ 'WAY-RT3-HELD B3 same agent recovered after EAGAIN reason=0 id='; do
 	grep -q "^$line" "$log" || fail "missing $line"
 done
+[ "$(grep -c '^WAY-RT3-MEASURE B4 pass=' "$log")" -eq 8 ] \
+	|| fail 'not all host-reference calls accounted for'
+[ "$(grep -c '^WAY-RT3-MEASURE queue-global caller=' "$log")" -eq 40 ] \
+	|| fail 'not all global callers accounted for'
+global=$(grep '^WAY-RT3-MEASURE queue-global model=' "$log" | tail -1 | tr -d '\r')
+[ -n "$global" ] || fail 'global queue summary missing'
+printf '%s\n' "$global" | awk '{
+	for (i=1; i<=NF; i++) { split($i, kv, "="); v[kv[1]]=kv[2] }
+	if (v["model"] < 3 || v["busy"] != 8 ||
+	    v["other"] != 0 || v["principals"] != 40 ||
+	    v["baseline_ms"] < 1 ||
+	    2*v["min_completion_gap_ms"] < v["baseline_ms"] ||
+	    2*v["spread_ms"] < v["baseline_ms"]*(v["model"]-1))
+		exit 1
+}' || fail 'global queue result did not meet bounds'
 [ "$(grep -c '^WAY-RT3-MEASURE B3 caller=' "$log")" -eq 9 ] \
 	|| fail 'not all nine callers accounted for'
 summary=$(grep '^WAY-RT3-MEASURE B3 model=' "$log" | tail -1 | tr -d '\r')
@@ -42,5 +58,4 @@ set -- $(printf '%s\n' "$summary" | awk '{
 	[ "$6" -eq 0 ] && [ "$7" -eq 0 ] || fail 'non-answer result in flood'
 ! grep -q -E '^WAY-RT3-FAILED|^WAY-RT-FAILED|^WAY-RT-OPEN' "$log" \
 	|| fail 'guest failure or open finding'
-legacy_notrun=$(grep -c '^WAY-RT-NOTRUN' "$log" || true)
-echo "WAY-RT3-JUDGE decide PASS model=$1 busy=$2 timeout=$3 failed=$4 interrupted=$5 eagain=$6 other=$7 overlap=$8 legacy_notrun=$legacy_notrun"
+echo "WAY-RT3-JUDGE decide PASS model=$1 busy=$2 timeout=$3 failed=$4 interrupted=$5 eagain=$6 other=$7 overlap=$8"

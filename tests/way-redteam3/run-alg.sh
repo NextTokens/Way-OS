@@ -4,14 +4,18 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" alg)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/alg-payload" "$TMPDIR/include/linux"
 cp "$WL/linux/include/uapi/linux/way.h" "$TMPDIR/include/linux/way.h"
 cp "$WL/linux/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/lsm.h"
 gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \
 	-o "$TMPDIR/alg-payload/afalg" "$WL/tests/way-redteam3/afalg.c"
 cp "$WL/tests/way-redteam3/alg-test.sh" "$TMPDIR/alg-payload/test.sh"
-export WL_KERNEL_OUT="$WL/local/build/kernel-way-redteam3"
+export WL_KERNEL_SRC="$WL/linux" WL_KERNEL_OUT="$WL/local/build/kernel-way-redteam3"
+export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/way-lsm.config $WL/kernel/configs/way-consent.config $WL/kernel/configs/way-store.config $WL/kernel/configs/way-sak.config $WL/tests/way-redteam/kernel.config $WL/tests/way-redteam3/kernel.config"
+export WL_JOBS=8
+sh "$WL/tools/build-kernel.sh" dev
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/alg-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-alg
 WL_VM_SECONDS=90 sh "$WL/tools/run-vm.sh" way-redteam3-alg \

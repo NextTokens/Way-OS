@@ -5,7 +5,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2/live-race"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" audit-live-race)
+echo "way-redteam3 run dir: $TMPDIR"
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-redteam3-auditquote"
 mkdir -p "$TMPDIR"
 . "$WL/tools/kernel-out.sh"

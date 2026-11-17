@@ -3,7 +3,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" binfmt)
+echo "way-redteam3 run dir: $TMPDIR"
 export WL_KERNEL_SRC="$WL/linux" WL_KERNEL_OUT="$WL/local/build/kernel-way-redteam3-binfmt"
 export WL_KERNEL_FRAGMENTS="$WL/kernel/configs/way-lsm.config $WL/kernel/configs/way-consent.config $WL/kernel/configs/way-store.config $WL/kernel/configs/way-sak.config $WL/tests/way-redteam/kernel.config $WL/tests/way-redteam3/binfmt.config"
 export WL_JOBS=8

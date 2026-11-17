@@ -4,7 +4,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" connector)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/payload" "$TMPDIR/include/linux"
 cp "$WL/linux/include/uapi/linux/way.h" "$TMPDIR/include/linux/way.h"
 cp "$WL/linux/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/lsm.h"

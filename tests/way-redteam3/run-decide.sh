@@ -3,9 +3,10 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" decide)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/decide-payload" "$TMPDIR/include/linux"
-export WL_KERNEL_SRC="$WL/linux" WL_RT_RT_SCRATCH="$TMPDIR/rt"
+export WL_KERNEL_SRC="$WL/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out engine
 export WL_KERNEL_OUT
@@ -16,11 +17,11 @@ gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \
 	-o "$TMPDIR/decide-payload/bind_decide" "$WL/tests/way-redteam3/bind_decide.c"
 gcc -static -O2 -Wall -Wextra -Werror -pthread -I "$TMPDIR/include" \
 	-o "$TMPDIR/decide-payload/strict_decide" "$WL/tests/way-redteam3/strict_decide.c"
-RT_PAYLOAD=$(sh "$WL/tests/way-redteam/build-rt.sh")
-cp "$RT_PAYLOAD/rt" "$TMPDIR/decide-payload/"
 cp "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" \
 	"$WL_KERNEL_OUT/drivers/way/decide/way_decide.ko" "$TMPDIR/decide-payload/"
 python3 "$WL/tests/way-redteam3/mk-queue-model.py" "$TMPDIR/decide-payload/stress.waym"
+python3 "$WL/tests/way-redteam3/reference-decide.py" \
+  "$TMPDIR/decide-payload/stress.waym" "$TMPDIR/decide-payload/reference.txt"
 cp "$WL/tests/way-redteam3/decide-test.sh" "$TMPDIR/decide-payload/test.sh"
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/decide-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-decide

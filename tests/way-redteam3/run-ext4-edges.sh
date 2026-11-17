@@ -5,7 +5,8 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2/ext4-edges"
+export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" ext4-edges)
+echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/payload"
 cp "$WL/tools/release/ext4.py" "$TMPDIR/payload/"
 cp "$WL/tests/way-redteam3/ext4_edges.py" "$TMPDIR/payload/"

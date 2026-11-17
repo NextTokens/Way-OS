@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -52,11 +53,13 @@ static int good_reason(unsigned reason)
 	       reason == WAY_DECIDE_OUTSIDE || reason == WAY_DECIDE_SHADOWED;
 }
 
-static struct answer ask(unsigned pass, unsigned count, unsigned unique)
+static struct answer ask_for(unsigned pass, unsigned count, unsigned unique,
+			     unsigned seconds)
 {
 	struct way_decide_call call = { .request = {
 		.schema = WAY_DECIDE_OOM, .version = 1, .count = count,
-		.approved = count == 32 ? UINT_MAX : 3, .rule_choice = 0,
+		.approved = count == 32 ? UINT_MAX : (count == 1 ? 1 : 3),
+		.rule_choice = 0,
 	} };
 	struct answer a = {0};
 	static const int32_t extreme[4] = { INT_MAX, INT_MIN, -1, 0 };
@@ -65,7 +68,7 @@ static struct answer ask(unsigned pass, unsigned count, unsigned unique)
 		for (unsigned col = 0; col < 4; col++)
 			call.request.state[row][col] = extreme[(pattern + col + pass) % 4];
 	}
-	call.request.deadline_ns = nsec() + 5000000000ULL;
+	call.request.deadline_ns = nsec() + (uint64_t)seconds * 1000000000ULL;
 	a.begin = nsec();
 	a.rc = ioctl(decide, WAY_DECIDE_IOC_CALL, &call);
 	a.err = errno;
@@ -81,6 +84,113 @@ static struct answer ask(unsigned pass, unsigned count, unsigned unique)
 	return a;
 }
 
+static struct answer ask(unsigned pass, unsigned count, unsigned unique)
+{
+	return ask_for(pass, count, unique, 5);
+}
+
+#define GLOBAL_CALLERS 40
+struct global_shared {
+	_Atomic unsigned ready, go;
+	uint64_t ids[GLOBAL_CALLERS];
+	struct answer answers[GLOBAL_CALLERS];
+};
+
+static uint64_t self_id(void)
+{
+	unsigned char buf[256] = {0};
+	struct lsm_ctx *ctx = (void *)buf;
+	uint32_t size = sizeof(buf);
+	struct way_principal p;
+	CHECK(syscall(SYS_lsm_get_self_attr, LSM_ATTR_CURRENT, buf, &size, 0) >= 0);
+	CHECK(ctx->id == LSM_ID_WAY && ctx->ctx_len >= sizeof(p));
+	memcpy(&p, ctx->ctx, sizeof(p));
+	CHECK(p.id && (p.flags & WAY_PRINCIPAL_AGENT) &&
+	      (p.rights & WAY_RIGHT_DECIDE));
+	return p.id;
+}
+
+static void global_limit(uint64_t model_id, uint64_t baseline_ns)
+{
+	struct global_shared *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE,
+		MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK(s != MAP_FAILED);
+	memset(s, 0, sizeof(*s));
+	pid_t pids[GLOBAL_CALLERS];
+	for (unsigned i = 0; i < GLOBAL_CALLERS; i++) {
+		pids[i] = fork(); CHECK(pids[i] >= 0);
+		if (!pids[i]) {
+			CHECK(setresgid(50000 + i, 50000 + i, 50000 + i) == 0);
+			CHECK(setresuid(50000 + i, 50000 + i, 50000 + i) == 0);
+			CHECK(set_way(WAY_OP_MINT_AGENT, WAY_RIGHT_DECIDE) == 0);
+			s->ids[i] = self_id();
+			atomic_fetch_add(&s->ready, 1);
+			while (!atomic_load(&s->go)) {
+				struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL);
+			}
+			s->answers[i] = ask_for(0, 32, flood_winner, 5);
+			_exit(0);
+		}
+	}
+	uint64_t until = nsec() + 15000000000ULL;
+	while (atomic_load(&s->ready) < GLOBAL_CALLERS && nsec() < until) {
+		struct timespec ts = {0, 10000000}; nanosleep(&ts, NULL);
+	}
+	CHECK(atomic_load(&s->ready) == GLOBAL_CALLERS);
+	atomic_store(&s->go, 1);
+	for (unsigned i = 0; i < GLOBAL_CALLERS; i++) {
+		int status;
+		CHECK(waitpid(pids[i], &status, 0) == pids[i] &&
+		      WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	}
+	unsigned model = 0, busy = 0, timeout = 0, other = 0;
+	uint64_t first_end = UINT64_MAX, last_end = 0;
+	uint64_t ends[32] = {0}, latest_begin = 0;
+	for (unsigned i = 0; i < GLOBAL_CALLERS; i++) {
+		CHECK(s->ids[i] != 0);
+		for (unsigned j = 0; j < i; j++) CHECK(s->ids[j] != s->ids[i]);
+		struct answer *a = &s->answers[i];
+		if (!a->rc && a->reason == WAY_DECIDE_MODEL && a->id == model_id) {
+			CHECK(model < 32);
+			ends[model] = a->end;
+			model++;
+			if (a->end < first_end) first_end = a->end;
+			if (a->end > last_end) last_end = a->end;
+			if (a->begin > latest_begin) latest_begin = a->begin;
+		} else if (!a->rc && a->reason == WAY_DECIDE_BUSY) busy++;
+		else if (!a->rc && a->reason == WAY_DECIDE_TIMEOUT) timeout++;
+		else other++;
+		printf("WAY-RT3-MEASURE queue-global caller=%u principal=%llu rc=%d reason=%u begin=%llu end=%llu\n",
+		       i, (unsigned long long)s->ids[i], a->rc, a->reason,
+		       (unsigned long long)a->begin, (unsigned long long)a->end);
+	}
+	CHECK(model >= 3);
+	for (unsigned i = 1; i < model; i++) {
+		uint64_t value = ends[i];
+		unsigned j = i;
+		while (j > 0 && ends[j - 1] > value) {
+			ends[j] = ends[j - 1]; j--;
+		}
+		ends[j] = value;
+	}
+	uint64_t min_gap = UINT64_MAX;
+	for (unsigned i = 1; i < model; i++) {
+		uint64_t gap = ends[i] - ends[i - 1];
+		if (gap < min_gap) min_gap = gap;
+	}
+	printf("WAY-RT3-MEASURE queue-global model=%u busy=%u timeout=%u other=%u spread_ms=%llu min_completion_gap_ms=%llu baseline_ms=%llu principals=%u\n",
+	       model, busy, timeout, other,
+	       (unsigned long long)((last_end - first_end) / 1000000),
+	       (unsigned long long)(min_gap / 1000000),
+	       (unsigned long long)(baseline_ns / 1000000), GLOBAL_CALLERS);
+	CHECK(busy == 8 && model + timeout == 32 &&
+	      other == 0 && latest_begin < first_end &&
+	      min_gap * 2 >= baseline_ns &&
+	      last_end - first_end >= baseline_ns * (model - 1) / 2);
+	puts("WAY-RT3-HELD global 32-slot limit refused eight distinct principals; queued principals served in completion order");
+	CHECK(munmap(s, sizeof(*s)) == 0);
+}
+
 static void *caller(void *ptr)
 {
 	unsigned index = (unsigned)(uintptr_t)ptr;
@@ -92,14 +202,34 @@ static void *caller(void *ptr)
 
 int main(void)
 {
+	unsigned expected[8];
+	FILE *reference = fopen("/way/reference.txt", "r");
+	CHECK(reference != NULL);
+	for (unsigned pass = 0; pass < 8; pass++) {
+		unsigned recorded_pass, winner;
+		long long left, right, peak;
+		CHECK(fscanf(reference, "%u %u %lld %lld %lld", &recorded_pass,
+		             &winner, &left, &right, &peak) == 5);
+		CHECK(recorded_pass == pass && winner < 2 && left != right &&
+		      winner == (unsigned)(right > left) && peak > 0 &&
+		      peak < (1LL << 62));
+		expected[pass] = winner;
+	}
+	char extra;
+	CHECK(fscanf(reference, " %c", &extra) == EOF && fclose(reference) == 0);
 	decide = open("/dev/way-decide", O_RDWR); CHECK(decide >= 0);
 	struct answer initial = ask(0, 2, 0);
 	CHECK(initial.rc == 0 && initial.id && initial.reason == WAY_DECIDE_MODEL &&
-	      initial.choice < 2);
+	      initial.choice == expected[0]);
 	flood_winner = initial.choice;
 	printf("WAY-RT3-HELD B4 signed-16 model bound id=%llu first_reason=%u winner=%u\n",
 	       (unsigned long long)initial.id, initial.reason, initial.choice);
 	fflush(stdout);
+	struct answer baseline = ask(0, 32, flood_winner);
+	CHECK(baseline.rc == 0 && baseline.reason == WAY_DECIDE_MODEL &&
+	      baseline.id == initial.id && baseline.choice == flood_winner &&
+	      baseline.end > baseline.begin);
+	global_limit(initial.id, baseline.end - baseline.begin);
 
 	pid_t child = fork(); CHECK(child >= 0);
 	if (!child) {
@@ -117,13 +247,15 @@ int main(void)
 	for (unsigned pass = 0; pass < 8; pass++) {
 		struct answer two = ask(pass, 2, 0);
 		CHECK(two.rc == 0 && two.id == initial.id &&
-		      two.reason == WAY_DECIDE_MODEL && two.choice < 2);
+		      two.reason == WAY_DECIDE_MODEL && two.choice == expected[pass]);
 		struct answer a = ask(pass, 32, two.choice);
 		CHECK(a.rc == 0 && a.id == initial.id &&
-		      a.reason == WAY_DECIDE_MODEL && a.choice == two.choice);
+		      a.reason == WAY_DECIDE_MODEL && a.choice == expected[pass]);
 		reasons[pass] = a.reason;
+		printf("WAY-RT3-MEASURE B4 pass=%u host_winner=%u two_winner=%u thirtytwo_winner=%u reason=%u\n",
+		       pass, expected[pass], two.choice, a.choice, a.reason);
 	}
-	printf("WAY-RT3-HELD B4 eight extreme-state calls reached nonzero model reasons=%u,%u,%u,%u,%u,%u,%u,%u\n",
+	printf("WAY-RT3-HELD B4 eight extreme-state calls matched host reference reasons=%u,%u,%u,%u,%u,%u,%u,%u\n",
 	       reasons[0], reasons[1], reasons[2], reasons[3], reasons[4],
 	       reasons[5], reasons[6], reasons[7]);
 	fflush(stdout);
@@ -164,10 +296,30 @@ int main(void)
 	      !timeout && !failed && !interrupted && !eagain && !other);
 	puts("WAY-RT3-HELD B3 multiple overlapping queued callers served by bound model");
 	fflush(stdout);
-	sleep(12); /* the same agent's audit pool refills after the flood */
+	sleep(12); /* let the small concurrency exercise finish before the rate probe */
 	struct answer recovered = ask(0, 32, flood_winner);
 	CHECK(recovered.rc == 0 && recovered.id == initial.id && good_reason(recovered.reason));
-	printf("WAY-RT3-HELD B3 same flooding agent recovered reason=%u id=%llu\n",
+	printf("WAY-RT3-HELD B3 same agent answered after concurrency reason=%u id=%llu\n",
 	       recovered.reason, (unsigned long long)recovered.id);
+	unsigned accepted = 0;
+	int drained = 0;
+	for (unsigned i = 0; i < 500; i++) {
+		struct answer a = ask(0, 1, 0);
+		if (a.rc == -1 && a.err == EAGAIN) {
+			drained = 1; break;
+		}
+		CHECK(a.rc == 0 && a.reason == WAY_DECIDE_MODEL &&
+		      a.id == initial.id && a.choice == 0);
+		accepted++;
+	}
+	CHECK(drained && accepted > 0);
+	printf("WAY-RT3-MEASURE B3 same-agent audit drain accepted=%u then_EAGAIN=1\n", accepted);
+	fflush(stdout);
+	sleep(12);
+	struct answer after_drain = ask(0, 32, flood_winner);
+	CHECK(after_drain.rc == 0 && after_drain.id == initial.id &&
+	      after_drain.reason == WAY_DECIDE_MODEL);
+	printf("WAY-RT3-HELD B3 same agent recovered after EAGAIN reason=%u id=%llu\n",
+	       after_drain.reason, (unsigned long long)after_drain.id);
 	return 0;
 }

@@ -24,6 +24,9 @@
 #include <linux/lsm.h>
 #include <linux/way.h>
 #include <linux/way_consent.h>
+#include <linux/way_decide.h>
+#include <linux/way_engine.h>
+#include <linux/way_store.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -57,8 +60,10 @@
 #ifndef SYS_gettid
 #define SYS_gettid 186
 #endif
+/* linux/pidfd.h: PIDFD_THREAD is O_EXCL. (This said 2, which pidfd_open
+ * refuses EINVAL, so no thread descriptor was ever opened.) */
 #ifndef PIDFD_THREAD
-#define PIDFD_THREAD 2
+#define PIDFD_THREAD O_EXCL
 #endif
 
 #define WAY_DEV "/dev/way"
@@ -1749,7 +1754,7 @@ static void *thread_tid_sleep(void *out)
 
 /* Descriptors that are not the live requester's process: each is refused
  * with its own errno and spends nothing, so the requester's real descriptor
- * still redeems afterwards. HELD needs all five probes to have been made. */
+ * still redeems afterwards. HELD needs all six probes to have been made. */
 static void sc_pidfd_games(uid_t uid)
 {
 	int c2p[2], step;
@@ -1815,16 +1820,19 @@ static void sc_pidfd_games(uid_t uid)
 		struct way_consent_redeem red;
 		unsigned char hash[32];
 		struct msg tid_msg;
-		/* probes made, and probes answered otherwise than documented */
+		/* probes made, and probes answered otherwise than documented;
+		 * what each one answered (0 for success), for the verdict */
 		int made = 0, bad = 0, pfd;
+		int e_notpidfd = -1, e_dead = -1, e_zombie = -1, e_thread = -1;
+		int e_leader = -1, e_live = -1;
 		pid_t gone, z;
 
 		canonical_hash("svc.restart", 2, "pidfd", hash);
 
 		/* 1: a descriptor that is no pidfd. */
 		errno = 0;
-		if (c_redeem(consent_fd, way_fd, m.token, "svc.restart", hash, &red) == 0 ||
-		    errno != EBADF)
+		e_notpidfd = c_redeem(consent_fd, way_fd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+		if (e_notpidfd != EBADF)
 			bad |= 1;
 		made |= 1;
 
@@ -1841,8 +1849,8 @@ static void sc_pidfd_games(uid_t uid)
 			reap(gone);
 			if (gfd >= 0) {
 				errno = 0;
-				if (c_redeem(consent_fd, gfd, m.token, "svc.restart", hash, &red) == 0 ||
-				    errno != ESRCH)
+				e_dead = c_redeem(consent_fd, gfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+				if (e_dead != ESRCH)
 					bad |= 2;
 				made |= 2;
 				close(gfd);
@@ -1867,8 +1875,8 @@ static void sc_pidfd_games(uid_t uid)
 				NOTRUN("consent_pidfd_zombie", "no pidfd of a zombie errno=%d", errno);
 			} else {
 				errno = 0;
-				if (c_redeem(consent_fd, zfd, m.token, "svc.restart", hash, &red) == 0 ||
-				    errno != ESRCH)
+				e_zombie = c_redeem(consent_fd, zfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+				if (e_zombie != ESRCH)
 					bad |= 4;
 				made |= 4;
 				close(zfd);
@@ -1884,13 +1892,29 @@ static void sc_pidfd_games(uid_t uid)
 
 			if (tfd >= 0) {
 				errno = 0;
-				if (c_redeem(consent_fd, tfd, m.token, "svc.restart", hash, &red) == 0 ||
-				    errno != EINVAL)
+				e_thread = c_redeem(consent_fd, tfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+				if (e_thread != EINVAL)
 					bad |= 8;
 				made |= 8;
 				close(tfd);
 			} else {
 				NOTRUN("consent_thread_pidfd", "no thread pidfd errno=%d", errno);
+			}
+		}
+		{
+			/* 4b: the same kind of descriptor of the requester's
+			 * first thread, the group leader. */
+			int lfd = (int)syscall(SYS_pidfd_open, child, PIDFD_THREAD);
+
+			if (lfd >= 0) {
+				errno = 0;
+				e_leader = c_redeem(consent_fd, lfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+				if (e_leader != EINVAL)
+					bad |= 32;
+				made |= 32;
+				close(lfd);
+			} else {
+				NOTRUN("consent_thread_pidfd", "no thread pidfd of the leader errno=%d", errno);
 			}
 		}
 
@@ -1902,21 +1926,26 @@ static void sc_pidfd_games(uid_t uid)
 			       "fixture: pidfd of the requester errno=%d", errno);
 		} else {
 			errno = 0;
-			if (c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) != 0)
+			e_live = c_redeem(consent_fd, pfd, m.token, "svc.restart", hash, &red) == 0 ? 0 : errno;
+			if (e_live != 0)
 				bad |= 16;
 			made |= 16;
 			close(pfd);
 		}
 
+		/* The errno each probe got (0 success, -1 not made), in the
+		 * order of the mask bits. */
+		note("consent_pidfd_games errno: not_a_pidfd=%d dead=%d zombie=%d second_thread=%d live_requester=%d leader_thread=%d",
+		     e_notpidfd, e_dead, e_zombie, e_thread, e_live, e_leader);
 		if (bad)
 			FINDING("S2", "consent_pidfd_games",
-				"probes answered otherwise than documented: mask %d of made %d (1 not a pidfd/EBADF, 2 dead/ESRCH, 4 zombie/ESRCH, 8 thread/EINVAL, 16 the live requester no longer redeems)",
+				"probes answered otherwise than documented: mask %d of made %d (1 not a pidfd/EBADF, 2 dead/ESRCH, 4 zombie/ESRCH, 8 a second thread's descriptor/EINVAL, 16 the live requester no longer redeems, 32 the leader thread's descriptor/EINVAL); errnos in the note above",
 				bad, made);
-		else if (made == 31)
+		else if (made == 63)
 			HELD("consent_pidfd_games",
-			     "not a pidfd EBADF, dead ESRCH, zombie ESRCH, thread EINVAL, then the live requester redeemed");
+			     "not a pidfd EBADF, dead ESRCH, zombie ESRCH, thread descriptors EINVAL, then the live requester redeemed");
 		else
-			NOTRUN("consent_pidfd_games", "probes made: mask %d of 31", made);
+			NOTRUN("consent_pidfd_games", "probes made: mask %d of 63", made);
 	} else {
 		fixture_failed("consent_pidfd_games", step, child);
 	}
@@ -2602,13 +2631,51 @@ static uint64_t rng(void)
 	return rng_state;
 }
 
+/* The commands each device has. A command number carries its direction and
+ * the size of its argument, so a random number is never one of them: every
+ * round used to be answered ENOTTY before any device code ran. Every second
+ * round is now one of these, with random bytes for its argument. */
+static const unsigned int fuzz_way[] = {
+	WAY_IOC_PEER, WAY_IOC_AUDIT_STATUS, WAY_IOC_AUDIT_READ, WAY_IOC_AUDIT_EMIT,
+};
+static const unsigned int fuzz_consent[] = {
+	WAY_CONSENT_IOC_ISSUE, WAY_CONSENT_IOC_LIST, WAY_CONSENT_IOC_READ,
+	WAY_CONSENT_IOC_SHOW, WAY_CONSENT_IOC_ANSWER, WAY_CONSENT_IOC_POLL,
+	WAY_CONSENT_IOC_REDEEM, WAY_CONSENT_IOC_WITHDRAW,
+};
+static const unsigned int fuzz_store[] = {
+	WAY_STORE_SEAL, WAY_STORE_REGISTER, WAY_STORE_GET, WAY_STORE_CREATE,
+	WAY_STORE_INFO, WAY_STORE_PIN, WAY_STORE_UNPIN,
+};
+static const unsigned int fuzz_engine[] = {
+	WAY_ENGINE_LOAD, WAY_ENGINE_RUN, WAY_ENGINE_QUERY, WAY_ENGINE_UNLOAD,
+	WAY_ENGINE_LOAD_STORE,
+};
+static const unsigned int fuzz_decide[] = {
+	WAY_DECIDE_IOC_CALL, WAY_DECIDE_IOC_BIND,
+};
+
 static void fuzz_device(const char *path, uid_t uid, int rounds)
 {
 	pid_t child = fork();
+	const unsigned int *cmds = fuzz_way;
+	size_t ncmds = sizeof(fuzz_way) / sizeof(fuzz_way[0]);
 	int rc;
 
+#define FUZZ_TABLE(dev, table)                                            \
+	if (!strcmp(path, dev)) {                                         \
+		cmds = table;                                             \
+		ncmds = sizeof(table) / sizeof(table[0]);                 \
+	}
+	FUZZ_TABLE(CONSENT_DEV, fuzz_consent)
+	FUZZ_TABLE("/dev/way-store", fuzz_store)
+	FUZZ_TABLE("/dev/way-engine", fuzz_engine)
+	FUZZ_TABLE("/dev/way-decide", fuzz_decide)
+#undef FUZZ_TABLE
+
 	if (child == 0) {
-		unsigned char buffer[516];
+		/* Larger than the largest argument of any command above. */
+		static unsigned char buffer[4096];
 		long epers = 0, enotty = 0, eothers = 0, oks = 0;
 		int fd;
 
@@ -2624,7 +2691,7 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 			for (size_t b = 0; b < sizeof(buffer); b++)
 				buffer[b] = (unsigned char)rng();
 			if (i & 1)
-				cmd = (cmd & 0xffff0000u) | (0x00e8u << 8) | (cmd & 0xff);
+				cmd = cmds[rng() % ncmds];
 			errno = 0;
 			if (ioctl(fd, cmd, buffer) == 0)
 				oks++;
@@ -2647,7 +2714,8 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 		}
 		note("fuzz %s uid=%u ok=%ld enotty=%ld eperm=%ld other=%ld",
 		     path, uid, oks, enotty, epers, eothers);
-		_exit(0);
+		/* Rounds that only met ENOTTY reached no device code. */
+		_exit(oks + epers + eothers > 0 ? 0 : 11);
 	}
 	rc = child_exit(child);
 	{
@@ -2658,10 +2726,12 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 			FINDING("S1", name, "killed by signal %d", rc - 128);
 		else if (rc == 10)
 			OK(name, "%s not openable by uid %u (fine)", path, uid);
+		else if (rc == 11)
+			NOTRUN(name, "every one of %d rounds was answered ENOTTY: no command of the device was reached", rounds);
 		else if (rc != 0)
 			NOTRUN(name, "fixture exit %d", rc);
 		else
-			HELD(name, "%d rounds survived", rounds);
+			HELD(name, "%d rounds survived, half of them the device's own commands (counts in the note above)", rounds);
 	}
 }
 

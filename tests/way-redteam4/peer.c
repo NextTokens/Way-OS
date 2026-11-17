@@ -38,19 +38,29 @@ int main(void) {
   put(hold[1],"x",1);join(sibling);CHECK(!close(ownfd));_exit(0);
  }
  join(caller);
+ int plain_release[2];CHECK(!pipe(plain_release));pid_t plain=child();
+ if(!plain){become_user(47001);struct way_principal p=principal();put(channel[1],&p,sizeof(p));char b;get(plain_release[0],&b,1);_exit(0);}
+ struct way_principal plain_principal;get(channel[0],&plain_principal,sizeof(plain_principal));
+ CHECK(!plain_principal.id && !plain_principal.flags && plain_principal.acts_for==47001);
+ int plainfd=syscall(SYS_pidfd_open,plain,0);CHECK(plainfd>=0 && query(plainfd,&plain_principal,0));
  for(unsigned different=0;different<2;different++) {
   caller=child();if(!caller) {
-   become_user(different?47002:47001);if(different)mint();
+   become_user(different?47002:47001);
+   /* Both peers have id zero here: this isolates acts_for, rather than
+    * accidentally testing only distinct minted IDs again. */
+   bool uid_boundary=query(plainfd,different?NULL:&plain_principal,different?EACCES:0);
+   if(different)mint();
    struct way_principal own=principal();CHECK(own.acts_for==(different?47002U:47001U));
    CHECK(different?own.id!=0:(!own.id && !own.flags));
    int self=syscall(SYS_pidfd_open,getpid(),0);CHECK(self>=0);
    bool allowed=query(self,&own,0),refused=query(ffd,NULL,EACCES);
-   verdict(different?"peer-different-uid":"peer-unminted",allowed && refused,
-    "S2 non-root self principal accepted; foreign agent EACCES with unchanged output; root queried same target successfully");
+   verdict(different?"peer-different-uid":"peer-unminted",allowed && refused && uid_boundary,
+    "S2 non-root self principal accepted; foreign agent EACCES; id-zero peers isolate UID match/mismatch; unchanged error output and root control");
    CHECK(!close(self));_exit(0);
   }
   join(caller);
  }
+ put(plain_release[1],"x",1);join(plain);CHECK(!close(plainfd));
  put(foreign_release[1],"x",1);join(foreign);CHECK(!close(ffd));
  CHECK(!pipe(ready) && !pipe(release_thread));pthread_t t;
  CHECK(!pthread_create(&t,NULL,worker,NULL));pid_t tid;get(ready[0],&tid,sizeof(tid));

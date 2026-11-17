@@ -21,7 +21,6 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 | `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; SCM_RIGHTS transfer after mint; root-made file/mount/permission groups to non-root agents denied direct file access, plus matching WATCH_GROUP record for agent-made group |
 | `actor` | Non-root non-agent reads a root-mounted tracefs overlay, then its agent is refused; record correlates principal, PID/TID, real uid/euid against that agent and the different mounter uid |
 | `audit` | One ordinary uid mints 320 agents before measurement; one-agent named-loss control; four many-agent rounds reconcile successful EMIT and refused EAGAIN with USER/GAP records; a sustained ten-second post-burst window includes anonymous debt and the same uid's checked mint refusals |
-
 | `audit-cross` | Identical work by four other UIDs before/after 320-agent pressure; eight principals each below its own burst; correlate own records, counts, consent ISSUE and decide CALL, report per-UID latency and anonymous loss |
 
 `HELD` needs all the stated controls and assertions. `OPEN` is a reproduced

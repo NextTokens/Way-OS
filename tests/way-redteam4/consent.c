@@ -78,22 +78,22 @@ static void full(void) {
  for(unsigned i=1;i<4;i++)CHECK(ask(&presenters[i],'s',requesters[i].live).error==EBUSY);
  bool order=true,late=true,immutable=true,timing=true;unsigned current=0;uint64_t previous=start;
  for(unsigned next=1;next<4;next++) {
-  uint64_t limit=ns()+18000000000ULL;bool moved=false;struct reply won={0};
+  uint64_t limit=ns()+18000000000ULL;bool moved=false;struct reply won={0};int winner=-1;
   while(ns()<limit && !moved) {
    /* Ask the last queued presenter FIRST: an absent line would hand it the slot. */
    for(int i=3;i>=(int)next;i--) {
     struct reply r=ask(&presenters[i],'s',requesters[i].live);
-    if(!r.error) {order=order && i==(int)next;moved=true;won=r;break;}
+    if(!r.error) {order=order && i==(int)next;moved=true;won=r;winner=i;break;}
     CHECK(r.error==EBUSY);
    }
    if(!moved)delay_ms(100);
   }
   CHECK(moved);uint64_t at=ns();
   timing=timing && won.end-turn.begin>=15000000000ULL && won.begin-turn.end<=18000000000ULL;turn=won;
-  printf("WAY-RT4-DATA full-turn from=%u to=%u elapsed_ms=%"PRIu64" turn_ms=%"PRIu64" reverse_poll=1\n",current,next,(at-start)/1000000,(at-previous)/1000000);previous=at;
+  printf("WAY-RT4-DATA full-turn from=%u expected=%u actual=%d elapsed_ms=%"PRIu64" turn_ms=%"PRIu64" reverse_poll=1\n",current,next,winner,(at-start)/1000000,(at-previous)/1000000);previous=at;
   struct reply answer=ask(&presenters[current],'a',requesters[current].live);
   struct reply polled=ask(&requesters[current],'p',requesters[current].live);
-  late=late && answer.error==ESTALE && polled.state==WAY_CONSENT_ISSUED && zero_token(polled);
+  late=late && order && answer.error==ESTALE && polled.state==WAY_CONSENT_ISSUED && zero_token(polled);
   uint64_t read_start=ns();struct way_consent_info after=info(requesters[current].live);uint64_t read_end=ns();
   uint64_t after_lo=read_start+((uint64_t)after.remaining_ms-1)*1000000,after_hi=read_end+(uint64_t)after.remaining_ms*1000000;
   immutable=immutable && after_lo<=hi[current] && lo[current]<=after_hi;

@@ -59,3 +59,25 @@ kernel UAPI, guest launcher/init/judges, kernel image/configuration and payload,
 plus outer and kernel commits. The runner accepts OPEN as a completed measurement;
 it does not convert it to a safety pass. Exact second-round serial logs and results
 are recorded in the local report after guest verification.
+
+Verified second-round run on kernel `a28e212b8`: 27 verdict lines, **21 HELD,
+6 OPEN**, no FAILED/NOTRUN; LSM normal, audit notpm and consent normal passed.
+The 15-second turns measured 15085/15045/15036 ms. The deadline races produced
+three Withdrawn and two Expired outcomes. Concurrent contention produced 12 BUSY
+quota replies, 12 successful retries and 96 MODEL replies; light-call maximum was
+456 ms. UNLOAD alone served the next call with the old bound model.
+
+OPEN `audit-shared-debt` (S3): four anonymous GAPs counted 2304 events from one
+ordinary UID. The separate rate window held at 420 records in ten seconds.
+OPEN `audit-cross-user` (suggested S2): with 319 producers spanning the victim
+interval, four other UIDs lost attribution for 209 events; calls returned EAGAIN
+for 101 emits, three consent ISSUEs and five decisions. Their baseline had no
+loss or EAGAIN, and each principal stayed below its own 100-event burst. All loss
+counts reconcile. This demonstrated denial and blurred accounting, not increased
+latency (victim batches remained below one millisecond).
+OPEN `fanotify-root-transfer`, `fanotify-nonroot-transfer`,
+`fanotify-mount-transfer`, `fanotify-permission-transfer` (S3): post-mint receivers
+obtained the opener PID and readable root-only file; the permission recipient
+also released a blocked open. Root cooperation is required in all four cases.
+Reproduce with `run.sh audit`, `run.sh audit-cross`, or `run.sh routes` in this
+folder, following the build/job instructions above. No product code was changed.

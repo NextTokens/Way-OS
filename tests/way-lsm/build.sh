@@ -2,10 +2,10 @@
 # Build the guest payload for the Way security module tests: the static test
 # program, the scripts it needs, and one module to try loading.
 #
-# Usage: sh tests/way-lsm/build.sh [normal|kunit|off]
+# Usage: sh tests/way-lsm/build.sh [normal|kunit|off|routes]
 #   WL_KERNEL_SRC   kernel tree that has the module (default linux/)
-#   WL_KERNEL_OUT   its build directory (default: the dev variant, or lsm-test
-#                   for kunit, from tools/kernel-variant.sh)
+#   WL_KERNEL_OUT   its build directory (default: the dev variant, lsm-test
+#                   for kunit or redteam for routes, from tools/kernel-variant.sh)
 #   WL_TEST_OUT     where to put the payload
 #                   (default local/tmp/way-lsm/payload-<mode>)
 # Prints the payload directory. tests/way-lsm/run.sh does the rest.
@@ -17,7 +17,8 @@ MODE="${1:-normal}"
 case "$MODE" in
 normal|off) VARIANT=dev ;;
 kunit)      VARIANT=lsm-test ;;
-*) echo "build: mode must be normal, kunit or off" >&2; exit 2 ;;
+routes)     VARIANT=redteam ;;
+*) echo "build: mode must be normal, kunit, off or routes" >&2; exit 2 ;;
 esac
 SRC="${WL_KERNEL_SRC:-$WL/linux}"
 . "$WL/tools/kernel-out.sh"

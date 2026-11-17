@@ -6,7 +6,9 @@
  *
  * Prints one "WAY-LSMTEST ok <test>" or "WAY-LSMTEST FAILED <test> ..." line
  * per test and exits non-zero if any failed. With --show it only writes its
- * own principal to standard output, for the checks that cross an exec.
+ * own principal to standard output, for the checks that cross an exec. With
+ * --routes it runs only the tests of t_routes.c, each of which then needs
+ * its route built (the red-team kernel has them all).
  */
 #include <stdio.h>
 #include <string.h>
@@ -36,28 +38,42 @@ static const struct {
 	TEST(t_agent_cannot_trace_other_principals),
 	TEST(t_agent_cannot_signal_other_principals),
 	TEST(t_agent_cannot_signal_through_a_file),
+	TEST(t_agent_cannot_join_the_process_connector),
+	TEST(t_agent_cannot_unload_a_kexec_image),
+	TEST(t_agent_fanotify_group_names_nobody),
 	TEST(t_peer_query_returns_the_peers_principal),
 	TEST(t_peer_query_works_for_a_socket_peer),
 	TEST(t_peer_query_fails_cleanly),
 };
 
+static int is_route_test(void (*fn)(void))
+{
+	return fn == t_agent_cannot_join_the_process_connector ||
+	       fn == t_agent_cannot_unload_a_kexec_image ||
+	       fn == t_agent_fanotify_group_names_nobody;
+}
+
 int main(int argc, char **argv)
 {
-	unsigned int i, failed = 0;
+	unsigned int i, ran = 0, failed = 0;
 	const unsigned int count = sizeof(tests) / sizeof(tests[0]);
 
 	if (argc > 1 && !strcmp(argv[1], "--show"))
 		return show_principal();
+	routes_strict = argc > 1 && !strcmp(argv[1], "--routes");
 
 	for (i = 0; i < count; i++) {
+		if (routes_strict && !is_route_test(tests[i].fn))
+			continue;
 		test_name = tests[i].name + 2;
 		test_failed = 0;
 		tests[i].fn();
+		ran++;
 		if (test_failed)
 			failed++;
 		else
 			dprintf(1, "WAY-LSMTEST ok %s\n", test_name);
 	}
-	dprintf(1, "WAY-LSMTEST %u tests, %u failed\n", count, failed);
+	dprintf(1, "WAY-LSMTEST %u tests, %u failed\n", ran, failed);
 	return failed ? 1 : 0;
 }

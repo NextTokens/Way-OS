@@ -1,12 +1,15 @@
 #!/bin/sh
 # Build the payload, pack it into an initramfs of its own and boot the guest.
 #
-# Usage: sh tests/way-lsm/run.sh [normal|kunit|off]
+# Usage: sh tests/way-lsm/run.sh [normal|kunit|off|routes]
 #   normal  the guest tests on the normal image
-#   kunit   the KUnit suite and the guest tests on the test build
+#   kunit   the KUnit suites and the guest tests on the test build
 #   off     the normal image booted without "way" in its LSM list
+#   routes  the route tests alone on the red-team kernel, which builds
+#           kexec_file_load and fanotify (the normal image has neither)
 # Takes the variables of build.sh; without WL_KERNEL_OUT it boots the dev variant
-# (lsm-test for kunit) of kernel/variants.conf, built by tools/kernel-variant.sh. Passes when tools/run-vm.sh prints PASS.
+# (lsm-test for kunit, redteam for routes) of kernel/variants.conf, built by
+# tools/kernel-variant.sh. Passes when tools/run-vm.sh prints PASS.
 # The initramfs has a name of its own, so the development guest's stays.
 set -eu
 
@@ -18,7 +21,8 @@ kunit)  NAME=way-lsm-test; VARIANT=lsm-test ;;
 off)    NAME=way-lsm-off;  VARIANT=dev
         WL_VM_APPEND="lsm=landlock,yama,ipe,bpf ${WL_VM_APPEND:-}"
         export WL_VM_APPEND ;;
-*) echo "run: mode must be normal, kunit or off" >&2; exit 2 ;;
+routes) NAME=way-lsm-routes; VARIANT=redteam ;;
+*) echo "run: mode must be normal, kunit, off or routes" >&2; exit 2 ;;
 esac
 . "$WL/tools/kernel-out.sh"
 kernel_out "$VARIANT"

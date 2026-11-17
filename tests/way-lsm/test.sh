@@ -4,14 +4,16 @@
 #
 # /way/mode names the image under test:
 #   normal  the image that ships: it must carry no KUnit suite
-#   kunit   the test build: its KUnit suite must have passed at boot
+#   kunit   the test build: its KUnit suites must have passed at boot
 # Both then run the guest program, which judges the module from outside.
 #   off     the normal image booted with an lsm= list that leaves "way" out:
 #           the module must be absent, not half there
+#   routes  the red-team kernel, which builds kexec_file_load and fanotify:
+#           only the program's route tests, each of which needs its route
 
 cd /way || exit 1
 mode=$(cat mode 2>/dev/null)
-suite=/sys/kernel/debug/kunit/way
+kunit=/sys/kernel/debug/kunit
 status=0
 
 failed() {
@@ -21,29 +23,37 @@ failed() {
 
 case "$mode" in
 normal)
-	if [ ! -d /sys/kernel/debug/kunit ]; then
+	if [ ! -d "$kunit" ]; then
 		failed "image: cannot see which KUnit suites the image has"
-	elif [ -e "$suite" ]; then
-		failed "image: the KUnit suite is built into the normal image"
+	elif [ -e "$kunit/way" ] || [ -e "$kunit/way_audit_limit" ]; then
+		failed "image: a KUnit suite is built into the normal image"
 	else
 		echo "WAY-LSMTEST ok no_test_code_in_image"
 	fi
 	;;
 kunit)
-	if [ ! -r "$suite/results" ]; then
-		failed "kunit: no results at $suite/results"
-	else
-		sed 's/^/WAY-KUNIT /' "$suite/results"
-		if grep -q 'not ok' "$suite/results"; then
-			failed "kunit: a case failed"
-		elif ! grep -q '^# way: pass:[1-9][0-9]* fail:0 skip:0 total:' "$suite/results"; then
-			failed "kunit: no summary with every case passed and none skipped"
-		elif ! grep -q '^ok [0-9]* way$' "$suite/results"; then
-			failed "kunit: the suite did not report ok"
-		else
-			echo "WAY-LSMTEST ok kunit_suite"
+	# The rules of a principal, and the accounts of the audit limit.
+	for name in way way_audit_limit; do
+		results=$kunit/$name/results
+		if [ ! -r "$results" ]; then
+			failed "kunit: no results at $results"
+			continue
 		fi
-	fi
+		sed "s/^/WAY-KUNIT $name: /" "$results"
+		if grep -q 'not ok' "$results"; then
+			failed "kunit: a case of $name failed"
+		elif ! grep -q "^# $name: pass:[1-9][0-9]* fail:0 skip:0 total:" "$results"; then
+			failed "kunit: no summary of $name with every case passed and none skipped"
+		elif ! grep -q "^ok [0-9]* $name\$" "$results"; then
+			failed "kunit: the suite $name did not report ok"
+		else
+			echo "WAY-LSMTEST ok kunit_suite_$name"
+		fi
+	done
+	;;
+routes)
+	./way_guest --routes || status=1
+	exit $status
 	;;
 off)
 	if grep -q -E '(^|,)way(,|$)' /sys/kernel/security/lsm; then

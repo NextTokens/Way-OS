@@ -9,6 +9,7 @@ void t_mint_is_recorded(void);
 void t_refused_mint_is_recorded(void);
 void t_drop_is_recorded(void);
 void t_each_refusal_is_recorded(void);
+void t_delegated_refusal_names_the_agent(void);
 
 /* t_user.c */
 void t_user_record_carries_the_kernels_view_of_its_writer(void);

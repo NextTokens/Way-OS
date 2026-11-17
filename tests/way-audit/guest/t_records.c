@@ -6,8 +6,10 @@
  */
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/mount.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -334,4 +336,77 @@ void t_each_refusal_is_recorded(void)
 
 	wa_free(&view);
 	idler_stop(other);
+}
+
+/* ---- a refusal made while the agent acts under other credentials ------- */
+
+#define OVL		"/tmp/way-audit-ovl"
+#define OVL_FILE	OVL "/merged/README"
+
+/*
+ * An overlay with tracefs as its lower layer, mounted by this process, which
+ * is not an agent: the overlay opens the real file under the mounter's
+ * credentials, so an agent's open of it is refused while the agent runs
+ * under root's credentials and not its own.
+ */
+static int mount_trace_overlay(void)
+{
+	mkdir(OVL, 0755);
+	if (mount("tmpfs", OVL, "tmpfs", 0, "mode=0755"))
+		return -1;
+	mkdir(OVL "/trace", 0755);
+	mkdir(OVL "/upper", 0755);
+	mkdir(OVL "/work", 0755);
+	mkdir(OVL "/merged", 0755);
+	if (mount("tracefs", OVL "/trace", "tracefs", 0, NULL))
+		return -1;
+	return mount("overlay", OVL "/merged", "overlay", 0,
+		     "lowerdir=" OVL "/trace,upperdir=" OVL "/upper,workdir=" OVL "/work");
+}
+
+static void unmount_trace_overlay(void)
+{
+	umount2(OVL "/merged", MNT_DETACH);
+	umount2(OVL "/trace", MNT_DETACH);
+	umount2(OVL, MNT_DETACH);
+}
+
+static void agent_opens_through_the_overlay(void *arg)
+{
+	EXPECT_OK(setresuid(AGENT_USER, 0, 0));
+	EXPECT_OK(way_mint_agent(~0ULL));
+	EXPECT_ERRNO(open(OVL_FILE, O_RDONLY | O_CLOEXEC), EPERM);
+	tell_who();
+}
+
+void t_delegated_refusal_names_the_agent(void)
+{
+	const struct way_audit_refusal *r;
+	struct wa_view view;
+	struct who agent;
+	uint64_t before;
+	int fd;
+
+	if (mount_trace_overlay()) {
+		test_fail(__FILE_NAME__, __LINE__, "overlay over tracefs: %s",
+			  strerror(errno));
+		unmount_trace_overlay();
+		return;
+	}
+	/* Who is not an agent reads the file through it. */
+	fd = open(OVL_FILE, O_RDONLY | O_CLOEXEC);
+	EXPECT(fd >= 0);
+	if (fd >= 0)
+		close(fd);
+
+	before = au_head();
+	ask_child(agent_opens_through_the_overlay, NULL, &agent, sizeof(agent));
+	au_load(&view);
+	/* The actor is the agent's process with its own uids (real 1234,
+	 * effective 0), not the mounter's under which the file was opened. */
+	r = refusal(&view, before, WAY_AUDIT_REFUSE_KERNEL, &agent, 1, 1);
+	if (r)
+		EXPECT(!strcmp(r->name, "tracefs"));
+	wa_free(&view);
+	unmount_trace_overlay();
 }

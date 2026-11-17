@@ -19,7 +19,8 @@ sh tests/way-lsm/run.sh normal
 It passes when the last line is `run-vm: PASS`. Each test prints `WAY-LSMTEST ok <name>` or
 `WAY-LSMTEST FAILED <name> (file:line): <what>`.
 
-The KUnit suite needs its own build with the test fragment, the lsm-test variant
+The KUnit suites (`way`, the rules of a principal, and `way_audit_limit`, the accounts of the
+audit chain's limit) need their own build with the test fragment, the lsm-test variant
 (`local/build/kernel-lsm-test`), built the same way:
 
 ```sh
@@ -33,8 +34,17 @@ the module is then absent (not listed, no `/dev/way`, no principal to read):
 WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh off
 ```
 
-`run.sh` packs an initramfs named after the mode (`way-lsm`, `way-lsm-test`, `way-lsm-off`),
-so it does not replace the development guest's `initramfs-dev`.
+A fourth mode runs the route tests of `guest/t_routes.c` alone on the red-team kernel (the
+`redteam` variant), which builds `kexec_file_load` and fanotify; the normal image has neither, so
+there those two tests only say that they were not judged. In this mode a route that is missing
+fails the run:
+
+```sh
+sh tests/way-lsm/run.sh routes
+```
+
+`run.sh` packs an initramfs named after the mode (`way-lsm`, `way-lsm-test`, `way-lsm-off`,
+`way-lsm-routes`), so it does not replace the development guest's `initramfs-dev`.
 
 ## What is here
 
@@ -42,12 +52,13 @@ so it does not replace the development guest's `initramfs-dev`.
 |---|---|
 | `build.sh` | Host: compiles the program against this fork's `linux/way.h` and `linux/lsm.h`, and gathers the payload |
 | `run.sh` | Host: payload, initramfs, guest |
-| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit suite. `kunit`: the suite `way` must have passed at boot. Both then run the program. `off`: the module must be absent |
+| `test.sh` | Guest entry (`/way/test.sh`). `normal`: the image must carry no KUnit suite. `kunit`: the suites `way` and `way_audit_limit` must have passed at boot. Both then run the program. `off`: the module must be absent. `routes`: the program's route tests alone |
 | `modprobe-log.sh` | Guest: stands in for the module loader during one test and records what the kernel asked for |
 | `guest/way_sys.h` | The interface as a program uses it |
 | `guest/harness.[ch]` | Expectations, children that are or are not agents |
 | `guest/t_attr.c` | The module is listed; the first process holds every right; get and set follow the LSM calls; DROP cannot be undone, also after fork and exec; MINT_AGENT needs the right and a single thread, gives distinct ids, and its result cannot mint; a set-uid program keeps the principal |
 | `guest/t_enforce.c` | An agent cannot load a module, make the kernel request one, use `bpf`, trace or signal another principal (also through a file's I/O signal owner); a real attempt is written to the kernel log and a routine look at `/proc` is not |
+| `guest/t_routes.c` | An agent that kept every capability cannot join the process events connector, take a loaded kexec image away (`kexec_file_load` with `KEXEC_FILE_UNLOAD`), or be told by a fanotify group who opened a file or be handed the file; each refusal is on the audit chain, and plain root gets through each |
 | `guest/t_peer.c` | `/dev/way` returns a peer's principal, also for a socket peer that lies about itself, and fails cleanly on a bad descriptor |
 
 ## How the tests are judged

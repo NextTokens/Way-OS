@@ -23,6 +23,12 @@ void t_agent_cannot_trace_other_principals(void);
 void t_agent_cannot_signal_other_principals(void);
 void t_agent_cannot_signal_through_a_file(void);
 
+/* t_routes.c: set for `run.sh routes`, where every route must be built */
+extern int routes_strict;
+void t_agent_cannot_join_the_process_connector(void);
+void t_agent_cannot_unload_a_kexec_image(void);
+void t_agent_fanotify_group_names_nobody(void);
+
 /* t_peer.c */
 void t_peer_query_returns_the_peers_principal(void);
 void t_peer_query_works_for_a_socket_peer(void);

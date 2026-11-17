@@ -21,14 +21,15 @@ WL_KERNEL_OUT=$(sh tools/kernel-variant.sh audit) sh tests/way-lsm/run.sh normal
 sh tests/way-audit/run.sh tamper
 ```
 
-`normal` runs 17 cases, `notpm` 16, and `tamper` 18. Each must end with zero failed tests,
+`normal` runs 19 cases, `notpm` 18, and `tamper` 20. Each must end with zero failed tests,
 `WAY-TEST exit=0`, and `run-vm: PASS`. The TPM modes deliberately extend the guest's PCR 13
 with a foreign hash in the last case. The final verifier therefore prints `FAILED`; that
 expected verdict demonstrates detection and is checked by the test. The no-TPM mode prints
 `UNANCHORED` and verifies its exit status of 2.
 
 The cases cover minting, dropping rights, all six refusal kinds, the subject and kernel-stamped
-actor, rights checked after descriptors are inherited, user records, malformed requests,
+actor (also for a refusal made while the agent runs under an overlay mounter's credentials: the
+actor's uids are the agent's own), rights checked after descriptors are inherited, user records, malformed requests,
 hashes, PCR recomputation from zero, bounded floods with exact gap counts, and ring wrap.
 The tamper image additionally flips every byte of a stored entry and replaces a record while
 recomputing the entire later chain: the first attack fails the hash check, the second fails

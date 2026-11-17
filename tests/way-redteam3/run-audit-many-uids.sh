@@ -16,4 +16,4 @@ WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/audit-many-uids-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-audit-many-uids
 WL_VM_SECONDS=120 WL_GUEST_MODULES=none \
 	sh "$WL/tools/run-vm.sh" way-redteam3-audit-many-uids > "$TMPDIR/audit-many-uids.log" 2>&1
-grep '^WAY-RT3-HELD audit 248 other uids' "$TMPDIR/audit-many-uids.log"
+grep '^WAY-RT3-HELD audit 230 other uids' "$TMPDIR/audit-many-uids.log"

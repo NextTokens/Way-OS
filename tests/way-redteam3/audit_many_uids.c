@@ -18,7 +18,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define USERS 248
+#define USERS 230
+#define AGENTS 16
 #define WINDOW_S 8
 
 struct shared {
@@ -121,7 +122,7 @@ int main(void)
 {
 	struct way_audit_status mid, after;
 	struct shared *s;
-	pid_t pids[USERS + 2];
+	pid_t pids[USERS + AGENTS + 1];
 	unsigned mine = 0, pool_gaps = 0;
 	uint64_t start, elapsed;
 	int fd;
@@ -132,10 +133,10 @@ int main(void)
 		 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (s == MAP_FAILED) return 4;
 	memset(s, 0, sizeof(*s));
-	for (unsigned i = 0; i < 2; i++) {
+	for (unsigned i = 0; i < AGENTS + 1; i++) {
 		pids[USERS + i] = fork();
 		if (pids[USERS + i] < 0) return 6;
-		if (!pids[USERS + i]) attacker(s, i == 1);
+		if (!pids[USERS + i]) attacker(s, i != 0);
 	}
 	for (unsigned i = 0; i < USERS; i++) {
 		pids[i] = fork();
@@ -160,7 +161,7 @@ int main(void)
 	elapsed = now_ms() - start;
 	if (ioctl(fd, WAY_IOC_AUDIT_STATUS, &after)) return 9;
 	atomic_store(&s->stop, 1);
-	for (unsigned i = 0; i < USERS + 2; i++) {
+	for (unsigned i = 0; i < USERS + AGENTS + 1; i++) {
 		int status;
 		if (waitpid(pids[i], &status, 0) != pids[i] ||
 		    !WIFEXITED(status) || WEXITSTATUS(status)) return 10;

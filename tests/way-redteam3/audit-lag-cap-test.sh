@@ -1,0 +1,82 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Keep a real TPM-quoted collector moving but behind the kernel for one minute.
+set -eu
+fail() { echo "WAY-RT3-FAILED live lag cap: $*"; exit 1; }
+finish() {
+	rc=$?
+	trap - EXIT
+	[ -z "${collector_pid:-}" ] || kill -CONT "$collector_pid" 2>/dev/null || :
+	systemctl stop way-auditlog >/dev/null 2>&1 || :
+	journalctl -b -u way-auditlog --no-pager > "$WAY_RESULTS/collector.log"
+	[ -z "${tpm_pid:-}" ] || kill "$tpm_pid" 2>/dev/null || :
+	exit "$rc"
+}
+trap finish EXIT
+mkdir -p /usr/lib/way-auditlog /var/lib/way-auditquote/tpm
+cp /way/payload/bin/* /usr/lib/way-auditlog/
+chmod 755 /usr/lib/way-auditlog/*
+systemd-sysusers /way/payload/systemd/way-auditlog.sysusers
+cp /way/payload/systemd/way-auditlog.service /run/systemd/system/
+/way/payload/swtpm/lib/ld-linux-x86-64.so.2 --library-path /way/payload/swtpm/lib \
+	/way/payload/swtpm/swtpm chardev --vtpm-proxy --tpm2 \
+	--tpmstate dir=/var/lib/way-auditquote/tpm --seccomp action=none \
+	> "$WAY_RESULTS/swtpm.log" 2>&1 &
+tpm_pid=$!
+n=0
+while [ ! -c /dev/tpmrm0 ]; do
+	n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'
+	sleep .1
+done
+chgrp way-auditlog /dev/tpmrm0
+chmod 660 /dev/tpmrm0
+systemctl daemon-reload
+systemctl start way-auditlog
+log=/var/lib/way-auditlog/audit.wal
+verify=/usr/lib/way-auditlog/way-auditlog
+probe=/usr/lib/way-auditlog/probe
+"$probe" emit baseline
+sleep 3
+"$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/baseline.log" \
+	|| fail 'baseline real quote'
+collector_pid=$(systemctl show way-auditlog -p MainPID --value)
+[ "$collector_pid" -gt 1 ] || fail 'collector pid'
+kill -STOP "$collector_pid"
+"$probe" many 3000 0 > "$WAY_RESULTS/producer.log" || fail 'initial backlog'
+"$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/lagged.log" 2>&1 &
+verify_pid=$!
+start=$(date +%s)
+last_growth=$start
+last_size=$(stat -c %s "$log")
+batch=43
+n=0
+while kill -0 "$verify_pid" 2>/dev/null; do
+	n=$((n+1)); [ "$n" -lt 400 ] || fail 'verifier exceeded 100 s'
+	current=$(date +%s)
+	[ "$((current - start))" -le 70 ] || fail 'verifier exceeded 70 s cap'
+	# A short run advances the WAL; keeping the service active makes its lock
+	# visible to the verifier while the queued kernel records remain ahead.
+	kill -CONT "$collector_pid"
+	sleep .03
+	kill -STOP "$collector_pid"
+	size=$(stat -c %s "$log")
+	if [ "$size" -gt "$last_size" ]; then last_growth=$current; last_size=$size; fi
+	[ "$((current - last_growth))" -lt 4 ] || fail 'collector made no WAL progress'
+	kernel_head=$("$probe" status | sed -n 's/.*head=\([0-9]*\).*/\1/p')
+	journal_frames=$((size / 512))
+	backlog=$((kernel_head - journal_frames))
+	if [ "$backlog" -lt 700 ]; then
+		"$probe" many 700 "$batch" >> "$WAY_RESULTS/producer.log" || fail 'backlog replenishment'
+		batch=$((batch + 10))
+	fi
+	sleep .2
+done
+rc=0
+wait "$verify_pid" || rc=$?
+elapsed=$(($(date +%s) - start))
+[ "$rc" -eq 3 ] || fail "verifier exited $rc after ${elapsed}s"
+[ "$elapsed" -ge 58 ] && [ "$elapsed" -le 70 ] || fail "cap was ${elapsed}s"
+grep -q 'way-auditlog: INCONCLUSIVE' "$WAY_RESULTS/lagged.log" || fail 'not inconclusive'
+grep -q 'inconclusive: collector lag' "$WAY_RESULTS/lagged.log" || fail 'lag reason absent'
+grep -q 'live check retrying' "$WAY_RESULTS/lagged.log" || fail 'never retried'
+echo "WAY-RT3-HELD live quoted lag capped at ${elapsed}s with exit 3"

@@ -64,10 +64,11 @@ status=0
 "$@" < /dev/null 2>&1 | tee "$LOG" || status=$?
 [ -z "$TPM_PID" ] || kill "$TPM_PID" 2>/dev/null || true
 
-# A failure marker is a line that starts WAY-<SUITE> FAILED or WAY-<SUITE>-FAILED (the red-team
-# batteries print the second form, also from child processes whose exit status nobody collects),
-# with FAILED as a whole word: the end of the line or white space follows it.
-if grep -q "^WAY-DONE" "$LOG" && ! grep -q -E "^WAY-[A-Z0-9]+[ -]FAILED([[:space:]]|$)|Kernel panic|^WAY-TEST exit=[1-9]" "$LOG"; then
+# A failure marker is a line that starts WAY-<SUITE> FAILED, whatever follows (a colon, a quote,
+# more text: every form the suites print, as this judge has always taken it), or
+# WAY-<SUITE>-FAILED as a whole word (the red-team batteries' form, printed also by child
+# processes whose exit status nobody collects).
+if grep -q "^WAY-DONE" "$LOG" && ! grep -q -E "^WAY-[A-Z0-9]+ FAILED|^WAY-[A-Z0-9]+-FAILED([^[:alnum:]_]|$)|Kernel panic|^WAY-TEST exit=[1-9]" "$LOG"; then
     echo "run-vm: PASS ($LOG)"
     exit 0
 fi

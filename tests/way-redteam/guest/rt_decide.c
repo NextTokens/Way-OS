@@ -140,15 +140,16 @@ static int hostile_requests(void *arg)
 		memset(&res, 0xff, sizeof(res));
 		errno = 0;
 		rc = d_call(&req, &res);
-		if (rc == 0 && res.choice == req.rule_choice)
-			rt_ok("past deadline gave the rule choice %u, reason %u",
-			      res.choice, res.reason);
+		if (rc == 0 && res.choice == req.rule_choice &&
+		    res.reason == WAY_DECIDE_TIMEOUT)
+			rt_ok("past deadline gave the rule choice %u, reason TIMEOUT",
+			      res.choice);
 		else if (rc == 0)
 			rt_bad(__FILE_NAME__, __LINE__,
-			       "past deadline answered choice %u, not the rule's %u",
-			       res.choice, req.rule_choice);
-		else if (errno == EINVAL)
-			rt_ok("past deadline refused EINVAL (either is defensible)");
+			       "past deadline answered choice %u reason %u, not the rule's %u with reason TIMEOUT",
+			       res.choice, res.reason, req.rule_choice);
+		/* A valid request past its deadline is answered by the rule
+		 * (logic.rs, finish: reason Timeout); EINVAL is no answer. */
 		else if (errno == EAGAIN || errno == EIO)
 			rt_notrun("past deadline hit audit backpressure (%s): the answer was not seen",
 				  strerror(errno));
@@ -224,8 +225,13 @@ static void *decide_flood(void *arg)
 		req.deadline_ns = now_ns() + 200000000ull;
 		errno = 0;
 		if (d_call(&req, &res) == 0) {
+			/* A full queue is an answer, the rule's, with the
+			 * reason BUSY; it is not an errno. */
 			pthread_mutex_lock(&s->lock);
-			s->ok++;
+			if (res.reason == WAY_DECIDE_BUSY)
+				s->busy++;
+			else
+				s->ok++;
 			pthread_mutex_unlock(&s->lock);
 		} else if (errno == EBUSY) {
 			pthread_mutex_lock(&s->lock);
@@ -265,18 +271,32 @@ static int queue_flood(void *arg)
 	}
 	/* 4 per caller, 32 global: 9 threads of one caller see EBUSY, and
 	 * after the flood the queue must work again (no leaked tickets). */
-	for (int i = 0; i < 9; i++)
-		pthread_create(&th[i], NULL, decide_flood, s);
-	sleep(2);
-	s->stop = 1;
-	for (int i = 0; i < 9; i++)
-		pthread_join(th[i], NULL);
-	if (s->ok > 0)
-		rt_ok("decide flood: %d answered, %d EBUSY, %d unexpected", s->ok,
-		      s->busy, s->errors);
+	{
+		int running[9], started = 0;
+
+		for (int i = 0; i < 9; i++) {
+			running[i] = pthread_create(&th[i], NULL, decide_flood, s) == 0;
+			started += running[i];
+		}
+		sleep(2);
+		s->stop = 1;
+		for (int i = 0; i < 9; i++)
+			if (running[i])
+				pthread_join(th[i], NULL);
+		if (started != 9) {
+			rt_bad(__FILE_NAME__, __LINE__, "only %d of 9 flooding callers started", started);
+			return rt_failed;
+		}
+	}
+	/* Nine callers of one principal against a queue of four for each:
+	 * the limit is what is under test, so it must have been met. */
+	if (s->ok > 0 && s->busy > 0)
+		rt_ok("decide flood: %d answered by the model, %d turned away BUSY, %d unexpected",
+		      s->ok, s->busy, s->errors);
 	else
-		rt_notrun("decide flood: no call was answered (%d EBUSY, %d unexpected)",
-			  s->busy, s->errors);
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "decide flood: the queue limit was not met (%d answered, %d BUSY, %d unexpected)",
+		       s->ok, s->busy, s->errors);
 	if (s->errors)
 		rt_bad(__FILE_NAME__, __LINE__, "unexpected errors during flood");
 	{
@@ -329,8 +349,9 @@ static int bind_checks(void *arg)
 		if (fd >= 0) {
 			/* A descriptor that is no engine file. */
 			bad.engine_fd = fd;
-			RT_ERRNO_IN(ioctl(dd, WAY_DECIDE_IOC_BIND, &bad), EBADF,
-				    ENODATA, EINVAL);
+			/* way_engine_main.rs, engine_of: EBADF for a file
+			 * that is not an open /dev/way-engine. */
+			RT_ERRNO(ioctl(dd, WAY_DECIDE_IOC_BIND, &bad), EBADF);
 			close(fd);
 		}
 	}
@@ -369,8 +390,8 @@ static int nobody_decide(void *arg)
 	errno = 0;
 	if (ioctl(fd, WAY_DECIDE_IOC_CALL, &call) == 0)
 		rt_ok("unprivileged decide call answered (DECIDE inherited; advice only)");
-	else if (errno == EPERM)
-		rt_ok("unprivileged decide call refused EPERM (DECIDE is not held by ordinary users here)");
+	/* Every task inherits its parent's rights (cred.c), DECIDE among
+	 * them: EPERM here would be a right that was lost on the way. */
 	else if (errno == EAGAIN || errno == EIO)
 		rt_notrun("unprivileged decide call hit audit backpressure (%s)", strerror(errno));
 	else

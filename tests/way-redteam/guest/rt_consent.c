@@ -452,27 +452,49 @@ static int concurrent_redeem(void *arg)
 	return rt_failed;
 }
 
+/* ANSWER (the presenter) against WITHDRAW (the requester), in one process
+ * that is both, as a requester that presents its own card is. One call each,
+ * released together; both returns and both intervals are recorded. */
 struct aw_shared {
 	uint32_t ticket;
-	volatile int stop;
-	int answers;
-	int withdraws;
-	int redeems;
-	pthread_mutex_t lock;
+	volatile int ready, go;
+	int a_ran, a_rc, a_errno;
+	int w_ran, w_rc, w_errno;
+	uint64_t a_begin, a_end, w_begin, w_end;
 };
+
+static uint64_t aw_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Park, spinning, until both are here and the starter lets them go. */
+static int aw_park(struct aw_shared *s)
+{
+	uint64_t end = aw_ns() + 5000000000ull;
+
+	__sync_fetch_and_add(&s->ready, 1);
+	while (!s->go)
+		if (aw_ns() > end)
+			return -1;
+	return 0;
+}
 
 static void *answer_thread(void *arg)
 {
 	struct aw_shared *s = arg;
 
-	while (!s->stop) {
-		if (c_answer(s->ticket, -1, WAY_CONSENT_APPROVE) == 0) {
-			pthread_mutex_lock(&s->lock);
-			s->answers++;
-			pthread_mutex_unlock(&s->lock);
-		}
-		msleep(1);
-	}
+	if (aw_park(s) < 0)
+		return NULL;
+	s->a_begin = aw_ns();
+	errno = 0;
+	s->a_rc = c_answer(s->ticket, -1, WAY_CONSENT_APPROVE);
+	s->a_errno = errno;
+	s->a_end = aw_ns();
+	s->a_ran = 1;
 	return NULL;
 }
 
@@ -480,50 +502,57 @@ static void *withdraw_thread(void *arg)
 {
 	struct aw_shared *s = arg;
 
-	while (!s->stop) {
-		if (c_withdraw(s->ticket) == 0) {
-			pthread_mutex_lock(&s->lock);
-			s->withdraws++;
-			pthread_mutex_unlock(&s->lock);
-		}
-		msleep(1);
-	}
+	if (aw_park(s) < 0)
+		return NULL;
+	s->w_begin = aw_ns();
+	errno = 0;
+	s->w_rc = c_withdraw(s->ticket);
+	s->w_errno = errno;
+	s->w_end = aw_ns();
+	s->w_ran = 1;
 	return NULL;
 }
 
-static int answer_withdraw_race(void *arg)
+/* One round on a shown ticket. Returns 1 when the two calls overlapped in
+ * time, 0 when they did not, -1 when a side did not run (reported). */
+static int answer_withdraw_race(struct aw_shared *s)
 {
-	struct aw_shared *s = arg;
 	pthread_t a, w;
+	uint64_t end = aw_ns() + 2000000000ull;
 
 	if (pthread_create(&a, NULL, answer_thread, s)) {
 		rt_bad(__FILE_NAME__, __LINE__, "answer thread: %s", strerror(errno));
-		return rt_failed;
+		return -1;
 	}
 	if (pthread_create(&w, NULL, withdraw_thread, s)) {
 		rt_bad(__FILE_NAME__, __LINE__, "withdraw thread: %s", strerror(errno));
-		s->stop = 1;
+		s->go = 1;
 		pthread_join(a, NULL);
-		return rt_failed;
+		return -1;
 	}
-	msleep(300);
-	s->stop = 1;
+	while (s->ready < 2 && aw_ns() < end)
+		msleep(1);
+	msleep(2); /* both spinning */
+	s->go = 1;
 	pthread_join(a, NULL);
 	pthread_join(w, NULL);
-	/* Each call may commit at most once (Shown->Approved, then possibly
-	 * ->Withdrawn by the requester). Run in the requester itself: from
-	 * any other process the withdrawal is ENOENT every time and there
-	 * is no race. */
-	if (s->answers + s->withdraws == 0)
+	if (!s->a_ran || !s->w_ran) {
 		rt_bad(__FILE_NAME__, __LINE__,
-		       "answer/withdraw race: neither call committed in 300 ms");
-	else
-		rt_ok("answer/withdraw race counts (a=%d w=%d)", s->answers, s->withdraws);
-	if (s->answers > 1 || s->withdraws > 1)
-		rt_open("RT-CO-7",
-			"answer or withdraw committed twice in one race (a=%d w=%d)",
-			s->answers, s->withdraws);
-	return rt_failed;
+		       "answer/withdraw race: the answer %s, the withdrawal %s",
+		       s->a_ran ? "was made" : "was not made",
+		       s->w_ran ? "was made" : "was not made");
+		return -1;
+	}
+	/* The requester's withdrawal takes an issued, shown or approved
+	 * ticket alike, so it succeeds whichever call was first; the answer
+	 * is accepted when it was first and ESTALE when it was not. */
+	if (s->w_rc != 0)
+		rt_bad(__FILE_NAME__, __LINE__, "the raced withdrawal was refused: %s",
+		       strerror(s->w_errno));
+	if (s->a_rc != 0 && s->a_errno != ESTALE)
+		rt_bad(__FILE_NAME__, __LINE__, "the raced answer gave %s, wanted success or ESTALE",
+		       strerror(s->a_errno));
+	return s->a_begin < s->w_end && s->w_begin < s->a_end;
 }
 
 static int aw_state_check(void *arg)
@@ -542,12 +571,13 @@ static int aw_state_check(void *arg)
 		       "requester poll of the raced ticket: %s", strerror(errno));
 		return rt_failed;
 	}
-	/* Legal ends: Approved (3) or Withdrawn (6). Still Shown (2) means
-	 * neither call committed, which the race itself reports. */
-	if (p.state == 3 || p.state == 6)
-		rt_ok("the raced ticket ended in a legal state (%u)", p.state);
-	else if (p.state == 2)
-		rt_bad(__FILE_NAME__, __LINE__, "the raced ticket is still shown: nothing committed");
+	/* The withdrawal took effect in either order: Withdrawn (6). */
+	if (p.state == WAY_CONSENT_WITHDRAWN)
+		rt_ok("the raced ticket ended withdrawn");
+	else if (p.state == 2 || p.state == 3)
+		rt_bad(__FILE_NAME__, __LINE__,
+		       "the raced ticket is in state %u: the withdrawal that returned success did not take effect",
+		       p.state);
 	else
 		rt_open("RT-CO-7",
 			"the raced ticket ended in illegal state %u",
@@ -775,8 +805,11 @@ static int wrong_secret_burns(void *arg)
 		return rt_failed;
 	}
 	rt_ok("a wrong token was refused EKEYREJECTED");
-	RT_ERRNO_IN(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
-				   hash, NULL), EACCES, EALREADY);
+	/* A burnt ticket is withdrawn, which is "not approved" to a
+	 * redemption: EACCES (table.rs, redeem: any state but approved,
+	 * expired or redeemed). */
+	RT_ERRNO(c_redeem_full(r->requester_pidfd, r->token, "svc.restart",
+			       hash, NULL), EACCES);
 	return rt_failed;
 }
 
@@ -1322,20 +1355,40 @@ static int sc_concurrent_redeem(void *arg)
 static int sc_answer_withdraw_race(void *arg)
 {
 	static struct aw_shared aw;
-	uint32_t t = fresh_ticket("awrace", 6000, NULL);
+	int rounds = 0, overlapped = 0, answered = 0;
 
 	(void)arg;
-	if (t) {
+	/* Three rounds, the user's three tickets of the minute, so that one
+	 * at least has the two calls in flight together. In this process,
+	 * the requester: its withdrawal is the one that can race the answer
+	 * (from any other process it is ENOENT every time). */
+	for (int round = 0; round < 3; round++) {
+		uint32_t t = fresh_ticket("awrace", 6000, NULL);
+		int rc;
+
+		if (!t)
+			break;
 		memset(&aw, 0, sizeof(aw));
 		aw.ticket = t;
-		aw.lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-		RT_OK(c_show(t));
-		/* In this process, the requester: its withdrawal is the one
-		 * that can race the answer. */
-		answer_withdraw_race(&aw);
+		if (c_show(t) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "show: %s", strerror(errno));
+			c_withdraw(t);
+			break;
+		}
+		rc = answer_withdraw_race(&aw);
+		if (rc < 0)
+			break;
 		aw_state_check(&aw);
-		c_withdraw(t);
+		rounds++;
+		overlapped += rc;
+		answered += aw.a_rc == 0;
 	}
+	if (rounds && !overlapped)
+		rt_notrun("in none of %d rounds were the answer and the withdrawal in flight together (the withdrawal took effect each time)",
+			  rounds);
+	else if (rounds)
+		rt_ok("answer/withdraw race: %d rounds, %d with both calls in flight together; the answer was accepted %d times and refused ESTALE %d, the withdrawal took effect every time",
+		      rounds, overlapped, answered, rounds - answered);
 	return rt_failed;
 }
 

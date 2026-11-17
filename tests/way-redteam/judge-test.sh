@@ -124,11 +124,48 @@ WAY-TEST exit=0
 WAY-DONE
 LOG
 
-# FAILED is a whole word: a longer word that begins with it is not the marker.
+# Every form the suites print after the space form, as the judge took them before the hyphen
+# form was added: a colon (tests/way-hook/test.sh), a quote, text run on.
+judge fail failed-with-a-colon <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-HOOK FAILED: no oom kill was scored
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail failed-with-a-quote <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-AUDITQUOTE FAILED'
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail failed-with-text-run-on <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT FAILEDOVER to the second path
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail rt-failed-with-a-colon <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT-FAILED: a child
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+judge fail rt2-failed-with-a-comma <<'LOG'
+WAY-BOOT kernel=7.3.4
+WAY-RT2-FAILED, said the group
+WAY-TEST exit=0
+WAY-DONE
+LOG
+
+# The hyphen form is a whole word: a longer word that begins with it is not the marker.
 judge pass a-longer-word <<'LOG'
 WAY-BOOT kernel=7.3.4
 WAY-RT-FAILEDNESS is not a verdict
-WAY-RT FAILEDOVER to the second path
+WAY-RT2-FAILED_COUNT 0
 WAY-TEST exit=0
 WAY-DONE
 LOG

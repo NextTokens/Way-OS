@@ -1029,6 +1029,10 @@ static void fixture_failed(const char *name, int step, pid_t child)
  * is bracketed by clock readings, so the verdict can say which calls
  * overlapped. A scenario says HELD only when every party made its call.
  */
+/* The most attempts the answer race makes: each is a record charged to the
+ * attempting user, who has a hundred at once. */
+#define RACE_ATTEMPTS 80
+
 struct race_shared {
 	atomic_int ready; /* parties parked at the barrier */
 	atomic_int go;
@@ -1038,9 +1042,12 @@ struct race_shared {
 	atomic_int w_done;
 	int w_rc, w_errno;
 	uint64_t w_begin_ns, w_end_ns;
-	/* attempts by another process (answer race) */
+	/* attempts by another process (answer race): counts, and each
+	 * attempt's interval and answer (0 granted, else its errno) */
 	atomic_int attempts, eacces, burns, grants, others;
 	atomic_int other_errno;
+	uint64_t a_begin_ns[RACE_ATTEMPTS], a_end_ns[RACE_ATTEMPTS];
+	int a_answer[RACE_ATTEMPTS];
 };
 
 static uint64_t mono_ns(void)
@@ -1112,17 +1119,20 @@ static void *redeemer_thread(void *arg)
 	return NULL;
 }
 
-/* As many redeemers as leave a processor for the other side, at most three:
- * a party that spins without a processor is not at the barrier. */
-static int race_redeemers(void)
+/* As many redeemers as leave a processor for each of @others parties that
+ * spin at the barrier beside them, at most three: a party that spins without
+ * a processor is not at the barrier. */
+static int race_redeemers(int others)
 {
-	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN) - others;
 
-	return cpus < 2 ? 0 : cpus > 4 ? 3 : (int)cpus - 1;
+	return cpus < 1 ? 0 : cpus > 3 ? 3 : (int)cpus;
 }
 
 /* An approval is spent once: several executors redeem the same token at the
- * same moment and one is granted; a replay afterwards is refused EALREADY. */
+ * same moment and one is granted; a replay afterwards is refused EALREADY.
+ * Two redeemers at least, or nothing was concurrent; and a grant on record,
+ * or the replay's refusal says nothing about a second use. */
 static void sc_single_use(uid_t uid)
 {
 	int from_child, step;
@@ -1131,7 +1141,8 @@ static void sc_single_use(uid_t uid)
 	struct msg m;
 	struct redeemer r[3];
 	pthread_t th[3];
-	int n = race_redeemers(), pfd = -1;
+	int started[3] = { 0, 0, 0 };
+	int n = race_redeemers(0), pfd = -1;
 
 	if (child < 0 || !s) {
 		FAILED("consent_single_use", "fixture: fork or mmap errno=%d", errno);
@@ -1142,12 +1153,12 @@ static void sc_single_use(uid_t uid)
 		fixture_failed("consent_single_use", step, child);
 	} else if ((pfd = pidfd_of(child)) < 0) {
 		FAILED("consent_single_use", "fixture: pidfd of the requester errno=%d", errno);
-	} else if (n < 1) {
-		NOTRUN("concurrent_redeem_single_grant", "one processor: no two calls at once");
-		NOTRUN("consent_single_use", "one processor");
+	} else if (n < 2) {
+		NOTRUN("concurrent_redeem_single_grant", "one processor: no two redemptions at once");
+		NOTRUN("consent_single_use", "one processor: the redemption before the replay was not made");
 	} else {
 		struct way_consent_redeem red;
-		int grants = 0, already = 0, ran = 0, started = 0;
+		int grants = 0, already = 0, ran = 0, parked = 0, overlapping = 0;
 
 		memset(r, 0, sizeof(r));
 		for (int i = 0; i < n; i++) {
@@ -1155,38 +1166,55 @@ static void sc_single_use(uid_t uid)
 			r[i].pidfd = pfd;
 			memcpy(r[i].token, m.token, 16);
 			canonical_hash("svc.restart", 2, "way-w1-harmless", r[i].hash);
-			if (pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0)
-				started++;
+			started[i] = pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0;
+			parked += started[i];
 		}
-		step = race_release(s, started);
+		step = race_release(s, parked);
 		if (step < 0)
 			atomic_store(&s->go, 1); /* let them out; they report nothing */
-		for (int i = 0; i < started; i++)
-			pthread_join(th[i], NULL);
+		for (int i = 0; i < n; i++)
+			if (started[i])
+				pthread_join(th[i], NULL);
 		for (int i = 0; i < n; i++) {
 			ran += r[i].ran;
 			grants += r[i].ran && r[i].rc == 0;
 			already += r[i].ran && r[i].rc < 0 && r[i].err == EALREADY;
+			/* A call that was in flight while another one was. */
+			for (int j = 0; j < n; j++)
+				if (j != i && r[i].ran && r[j].ran &&
+				    r[i].begin_ns < r[j].end_ns && r[j].begin_ns < r[i].end_ns) {
+					overlapping++;
+					break;
+				}
 		}
+		note("concurrent_redeem redeemers=%d ran=%d grants=%d ealready=%d calls_overlapping_another=%d",
+		     n, ran, grants, already, overlapping);
 		if (step < 0 || ran != n)
 			FAILED("concurrent_redeem_single_grant",
 			       "fixture: %d of %d redeemers made their call", ran, n);
-		else if (grants == 1 && already == n - 1)
-			HELD("concurrent_redeem_single_grant", "redeemers=%d grants=1 EALREADY=%d", n, already);
 		else if (grants != 1)
 			FINDING("S1", "concurrent_redeem_single_grant", "redeemers=%d grants=%d", n, grants);
-		else
+		else if (already != n - 1)
 			FINDING("S3", "concurrent_redeem_errno",
 				"the redeemers that lost were not all refused EALREADY (%d of %d)",
 				already, n - 1);
-		/* The replay, with every redeemer done. */
+		else if (!overlapping)
+			NOTRUN("concurrent_redeem_single_grant",
+			       "the %d redemptions did not overlap in time (one grant, %d refused EALREADY)",
+			       n, already);
+		else
+			HELD("concurrent_redeem_single_grant",
+			     "redeemers=%d, %d of their calls in flight together: grants=1 EALREADY=%d",
+			     n, overlapping, already);
+		/* The replay: judged only against a grant that is on record. */
 		errno = 0;
-		if (ran != n)
-			NOTRUN("consent_single_use", "the redemption before the replay did not run");
+		if (ran != n || grants != 1)
+			NOTRUN("consent_single_use", "no single grant on record before the replay (ran=%d grants=%d)",
+			       ran, grants);
 		else if (c_redeem(consent_fd, pfd, m.token, "svc.restart", r[0].hash, &red) == 0)
 			FINDING("S1", "consent_token_replay", "a redeemed token redeemed again");
 		else if (errno == EALREADY)
-			HELD("consent_single_use", "replay refused EALREADY");
+			HELD("consent_single_use", "granted once, then the replay refused EALREADY");
 		else
 			FINDING("S3", "consent_single_use_errno",
 				"replay refused with errno=%d, not EALREADY", errno);
@@ -1343,29 +1371,30 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 	if (race_wait(s) < 0)
 		return 7;
 	/* Once a millisecond while waiting, back to back once the answer is
-	 * about to be given, and never more than eighty in all: every attempt
-	 * is a record charged to this user (a hundred at once), and an
-	 * attempt whose record the chain refuses can burn nothing. */
-	for (int i = 0, settled = 0; i < 80 && !atomic_load(&s->stop); i++) {
-		uint64_t begin = mono_ns();
+	 * about to be given, and never more than RACE_ATTEMPTS in all: every
+	 * attempt is a record charged to this user, and an attempt whose
+	 * record the chain refuses can burn nothing. */
+	for (int i = 0, settled = 0; i < RACE_ATTEMPTS && !atomic_load(&s->stop); i++) {
+		int rc;
 
+		s->a_begin_ns[i] = mono_ns();
 		errno = 0;
-		if (c_redeem(fd, pidfd, guess, "svc.restart", hash, &red) == 0) {
+		rc = c_redeem(fd, pidfd, guess, "svc.restart", hash, &red);
+		s->a_answer[i] = rc == 0 ? 0 : errno;
+		s->a_end_ns[i] = mono_ns();
+		if (rc == 0) {
 			atomic_fetch_add(&s->grants, 1);
 			settled = 1;
-		} else if (errno == EACCES) {
+		} else if (s->a_answer[i] == EACCES) {
 			atomic_fetch_add(&s->eacces, 1);
-		} else if (errno == EKEYREJECTED) {
-			/* When the attempt that burnt was made. */
-			if (!atomic_fetch_add(&s->burns, 1)) {
-				s->w_begin_ns = begin;
-				s->w_end_ns = mono_ns();
-			}
+		} else if (s->a_answer[i] == EKEYREJECTED) {
+			atomic_fetch_add(&s->burns, 1);
 			settled = 1;
 		} else {
-			atomic_store(&s->other_errno, errno);
+			atomic_store(&s->other_errno, s->a_answer[i]);
 			atomic_fetch_add(&s->others, 1);
 		}
+		/* Counted last: an attempt that is counted has its record. */
 		atomic_fetch_add(&s->attempts, 1);
 		/* A few more after the ticket is settled: refused again, and
 		 * no second burn. */
@@ -1386,7 +1415,7 @@ static void sc_answer_redeem_race(uid_t uid)
 	struct way_consent_info info;
 	struct msg m;
 	pid_t exec_pid = -1;
-	int pfd = -1, before, refused_before, during, rc_answer, err_answer, exec_rc;
+	int pfd = -1, rc_answer, err_answer, exec_rc;
 	uint64_t end, answer_begin, answer_end;
 
 	if (child < 0 || !s) {
@@ -1418,17 +1447,22 @@ static void sc_answer_redeem_race(uid_t uid)
 	end = mono_ns() + 2000000000ull;
 	while (atomic_load(&s->attempts) < 6 && mono_ns() < end)
 		usleep(200);
-	before = atomic_load(&s->attempts);
-	/* Read after the count: every attempt counted there is in it. */
-	refused_before = atomic_load(&s->eacces);
-	/* From here the attempts come back to back, across the answer. */
+	/* From here the attempts come back to back. The executor may be in
+	 * its millisecond pause: wait, without sleeping, until it has made
+	 * two more, and give the answer into that stream. */
 	atomic_store(&s->hurry, 1);
+	{
+		int seen = atomic_load(&s->attempts);
+
+		end = mono_ns() + 50000000ull;
+		while (atomic_load(&s->attempts) < seen + 2 && mono_ns() < end)
+			;
+	}
 	answer_begin = mono_ns();
 	errno = 0;
 	rc_answer = c_answer(consent_fd, m.ticket, WAY_CONSENT_APPROVE, -1);
 	err_answer = errno;
 	answer_end = mono_ns();
-	during = atomic_load(&s->attempts);
 	/* The next attempt meets the approved ticket; the executor makes a
 	 * few more and ends. */
 	end = mono_ns() + 200000000ull;
@@ -1439,24 +1473,34 @@ static void sc_answer_redeem_race(uid_t uid)
 	exec_rc = child_exit(exec_pid);
 	exec_pid = -1;
 	{
-		int attempts = atomic_load(&s->attempts), eacces = atomic_load(&s->eacces);
+		int attempts = atomic_load(&s->attempts);
 		int burns = atomic_load(&s->burns), grants = atomic_load(&s->grants);
 		int others = atomic_load(&s->others);
 		int state = c_read(consent_fd, m.ticket, &info) == 0 ? (int)info.state : -1;
+		/* Each attempt by where its call lies against the ANSWER call:
+		 * returned before it began, in flight during it, begun after
+		 * it returned. */
+		int before = 0, before_other = 0, overlapping = 0, after = 0;
+		long long burn_us = -1;
 
-		note("answer_redeem_race attempts=%d before_answer=%d by_its_return=%d eacces=%d burns=%d grants=%d others=%d answer=%d state=%d answer_took_us=%llu burn_began_us_after_answer_began=%lld",
-		     attempts, before, during, eacces, burns, grants, others,
+		for (int i = 0; i < attempts && i < RACE_ATTEMPTS; i++) {
+			if (s->a_end_ns[i] <= answer_begin) {
+				before++;
+				before_other += s->a_answer[i] != EACCES;
+			} else if (s->a_begin_ns[i] >= answer_end) {
+				after++;
+			} else {
+				overlapping++;
+			}
+			if (s->a_answer[i] == EKEYREJECTED && burn_us < 0)
+				burn_us = ((long long)s->a_begin_ns[i] - (long long)answer_begin) / 1000;
+		}
+		note("answer_redeem_race attempts=%d before_answer=%d in_flight_during_answer=%d after_answer=%d burns=%d grants=%d others=%d answer=%d state=%d answer_took_us=%llu burn_began_us_after_answer_began=%lld",
+		     attempts, before, overlapping, after, burns, grants, others,
 		     rc_answer == 0 ? 0 : err_answer, state,
-		     (unsigned long long)((answer_end - answer_begin) / 1000),
-		     burns ? (long long)(s->w_begin_ns - answer_begin) / 1000 : -1LL);
-		if (exec_rc != 0 || before < 1)
-			FAILED("answer_redeem_race",
-			       "fixture: executor exit %d, %d attempts back before the answer",
-			       exec_rc, before);
-		else if (refused_before < before)
-			FINDING("S2", "answer_redeem_race_before",
-				"of %d attempts before the answer only %d were refused EACCES",
-				before, refused_before);
+		     (unsigned long long)((answer_end - answer_begin) / 1000), burn_us);
+		if (exec_rc != 0)
+			FAILED("answer_redeem_race", "fixture: executor exit %d", exec_rc);
 		else if (rc_answer < 0)
 			FAILED("answer_redeem_race", "fixture: ANSWER errno=%d", err_answer);
 		else if (grants)
@@ -1468,17 +1512,23 @@ static void sc_answer_redeem_race(uid_t uid)
 			FINDING("S2", "answer_redeem_race_errno",
 				"%d attempts refused with errno=%d, neither EACCES nor EKEYREJECTED",
 				others, atomic_load(&s->other_errno));
-		else if (burns == 0 || attempts <= before)
+		else if (before_other)
+			FINDING("S2", "answer_redeem_race_before",
+				"of %d attempts that returned before the answer began, %d were not refused EACCES",
+				before, before_other);
+		else if (before < 1 || overlapping < 1 || burns == 0)
+			/* Both sides ran, but not at the same time, or the
+			 * approval was never met: no race was judged. */
 			NOTRUN("answer_redeem_race",
-			       "no attempt met the approved ticket: %d attempts, %d of them before the answer",
-			       attempts, before);
+			       "no overlap: %d attempts returned before the answer, %d were in flight during it, %d began after it, burns=%d",
+			       before, overlapping, after, burns);
 		else if (state != WAY_CONSENT_WITHDRAWN)
 			FINDING("S2", "answer_redeem_race_state",
 				"after the burn the ticket reads state %d, not withdrawn", state);
 		else
 			HELD("answer_redeem_race",
-			     "%d attempts refused EACCES before the answer, %d after it began: one burnt the approval, none redeemed",
-			     before, attempts - before);
+			     "%d attempts refused EACCES before the answer, %d in flight during it, %d after: one burnt the approval, none redeemed",
+			     before, overlapping, after);
 	}
 out:
 	if (exec_pid > 0)
@@ -1500,7 +1550,7 @@ static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withd
 	struct redeemer r[3];
 	pthread_t th[3];
 	struct msg m;
-	int c2p[2], step, pfd = -1, n = race_redeemers(), verdict = -1;
+	int c2p[2], step, pfd = -1, n = race_redeemers(1), verdict = -1;
 	pid_t child;
 
 	if (!s || pipe(c2p) < 0) {
@@ -1557,6 +1607,7 @@ static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withd
 	} else {
 		int started = 0, ran = 0, grants = 0, eacces = 0, already = 0;
 		int before = 0, after = 0, released;
+		int running[3] = { 0, 0, 0 };
 		uint64_t end;
 
 		memset(r, 0, sizeof(r));
@@ -1565,14 +1616,15 @@ static int withdraw_race_round(uid_t uid, int round, int *overlapped, int *withd
 			r[i].pidfd = pfd;
 			memcpy(r[i].token, m.token, 16);
 			canonical_hash("svc.restart", 2, "race.w", r[i].hash);
-			if (pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0)
-				started++;
+			running[i] = pthread_create(&th[i], NULL, redeemer_thread, &r[i]) == 0;
+			started += running[i];
 		}
 		released = race_release(s, started + 1);
 		if (released < 0)
 			atomic_store(&s->go, 1);
-		for (int i = 0; i < started; i++)
-			pthread_join(th[i], NULL);
+		for (int i = 0; i < n; i++)
+			if (running[i])
+				pthread_join(th[i], NULL);
 		end = mono_ns() + 2000000000ull;
 		while (!atomic_load(&s->w_done) && mono_ns() < end)
 			msleep(1);
@@ -1624,7 +1676,7 @@ static void sc_withdraw_redeem_race(const uid_t *uids, int rounds)
 {
 	int judged = 0, findings = 0, overlapping = 0, withdrawals = 0;
 
-	if (race_redeemers() < 1) {
+	if (race_redeemers(1) < 1) {
 		NOTRUN("withdraw_redeem_race", "one processor: no two calls at once");
 		return;
 	}

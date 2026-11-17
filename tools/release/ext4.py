@@ -8,6 +8,13 @@ is right for a few thousand files and too slow for a whole root; this reader par
 the on-disk structures itself. Like them it never mounts anything and no name from
 the image becomes a host path. Anything it does not understand is an error, never a
 file silently left out.
+
+Everything it reads is the image's word, so no size, count or pointer of the image
+decides how long it works. A walk is bounded before it starts by what the file's size
+can need: a block map is followed only as far as the bytes asked for, a block that
+appears twice in one file's map is an error, and an extent tree must be in the order of
+a search tree with every node one level below its parent. Every read of the partition
+tests the deadline first and is counted against what the filesystem can hold.
 """
 import stat
 import struct
@@ -32,6 +39,15 @@ DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR, 4: stat.S_IFB
                 5: stat.S_IFIFO, 6: stat.S_IFSOCK, 7: stat.S_IFLNK}
 MAX_DIRECTORY = 64 * 1024 ** 2
 MAX_FILES = 4_000_000
+# The largest file handed out, and the most the group descriptors may take.
+MAX_FILE = 256 * 1024 ** 2
+MAX_DESCRIPTORS = 16 * 1024 ** 2
+# No block belongs to two files (shared blocks are refused above), so files that are
+# each read a few times (the audit opens one at most three times) cannot ask for more
+# than this many times the filesystem's size.
+PASSES = 4
+# A file block number has 32 bits.
+FILE_BLOCKS = 1 << 32
 
 
 class Unsupported(RuntimeError):
@@ -55,6 +71,15 @@ class Ext4:
         self.stream = open(partition, 'rb')
         self.offset = offset
         self.deadline = time.monotonic() + seconds
+        self.fetched, self.allowed = 0, float('inf')
+        try:
+            self.geometry(self.stream.seek(0, 2) - offset)
+        except BaseException:
+            self.stream.close()
+            raise
+
+    def geometry(self, available):
+        """The superblock and the group descriptors, held to the partition they lie in."""
         block = self.at(1024, 1024)
         if struct.unpack_from('<H', block, 0x38)[0] != 0xef53:
             raise Unsupported('not an ext4 filesystem')
@@ -73,34 +98,57 @@ class Ext4:
         read_only, = struct.unpack_from('<I', block, 0x64)
         if read_only & ~RO_SUPPORTED:
             raise Unsupported(f'unsupported ext4 read-only features {read_only & ~RO_SUPPORTED:#x}')
-        if shift > 6 or not self.per_group or not self.blocks_per_group or \
-                self.inode_size < 128 or self.inode_size & (self.inode_size - 1):
+        if shift > 6:
             raise Unsupported('invalid ext4 superblock')
         if shift == 6:
             # A directory entry's length is stored in another form there (the kernel's
             # ext4_rec_len_from_disk); it is refused rather than decoded untested.
             raise Unsupported('ext4 block size of 64 KiB is not read')
         self.block_size = 1024 << shift
+        # The kernel's own limits: a group's bitmaps fit one block each, an inode one block.
+        if not 0 < self.per_group <= 8 * self.block_size or \
+                not 0 < self.blocks_per_group <= 8 * self.block_size or \
+                not 128 <= self.inode_size <= self.block_size or \
+                self.inode_size & (self.inode_size - 1):
+            raise Unsupported('invalid ext4 superblock')
         wide = incompatible & BITS64
         size = struct.unpack_from('<H', block, 0xfe)[0] if wide else 32
-        if size < 32 or size > 1024 or (wide and size < 64):
+        if size & (size - 1) or not (64 if wide else 32) <= size <= 1024:
             raise Unsupported('invalid ext4 group descriptor size')
-        blocks = blocks_low | (struct.unpack_from('<I', block, 0x150)[0] << 32 if wide else 0)
-        self.blocks = blocks
-        groups = -(-(blocks - first_data) // self.blocks_per_group)
-        if not 1 <= groups <= 1 << 20:
+        self.blocks = blocks_low | (struct.unpack_from('<I', block, 0x150)[0] << 32 if wide else 0)
+        # What the superblock claims is held to the bytes that are there before anything
+        # is sized by it.
+        if self.blocks * self.block_size > available:
+            raise Unsupported('ext4 filesystem is larger than its partition')
+        self.allowed = PASSES * self.blocks * self.block_size
+        groups = -(-(self.blocks - first_data) // self.blocks_per_group)
+        if groups < 1 or groups * size > MAX_DESCRIPTORS:
             raise Unsupported('invalid ext4 group count')
+        if groups * self.per_group != self.inodes:
+            raise Unsupported('ext4 inode count does not match its groups')
         table = self.at((first_data + 1) * self.block_size, groups * size)
+        span = -(-self.per_group * self.inode_size // self.block_size)
         self.tables = []
         for group in range(groups):
             low, = struct.unpack_from('<I', table, group * size + 8)
             high = struct.unpack_from('<I', table, group * size + 0x28)[0] if wide else 0
+            if not 0 < (low | high << 32) <= self.blocks - span:
+                raise Unsupported('ext4 inode table outside the filesystem')
             self.tables.append(low | high << 32)
 
     def close(self):
         self.stream.close()
 
+    def check(self):
+        if time.monotonic() > self.deadline:
+            raise Unsupported('ext4 read deadline exceeded')
+
     def at(self, offset, size):
+        """Bytes of the partition: the one place that reads it, so the one that is bounded."""
+        self.check()
+        self.fetched += size
+        if self.fetched > self.allowed:
+            raise Unsupported('ext4 files claim more than the filesystem can hold')
         self.stream.seek(self.offset + offset)
         data = self.stream.read(size)
         if len(data) != size:
@@ -119,44 +167,94 @@ class Ext4:
         return Inode(number, self.at(self.tables[group] * self.block_size + index * self.inode_size,
                                      self.inode_size))
 
-    def extents(self, node, depth=0):
-        """(first file block, block count, first disk block or None when unwritten)."""
-        magic, count, _, level = struct.unpack_from('<HHHH', node, 0)
-        if magic != 0xf30a or 12 + 12 * count > len(node) or level > 5 or depth > 5:
+    def extents(self, root, needed):
+        """(first file block, block count, first disk block or None when unwritten) for
+        each extent that begins before file block `needed`, in file order.
+
+        The tree is held to the kernel's checks (__ext4_ext_check: each node one level
+        below its parent, no empty index, entries in rising order, a node's first entry
+        where its parent says) and to the order of a search tree: what lies under one
+        index entry ends before the next entry begins. Nodes of one level then begin at
+        different file blocks, and none that begins at or after `needed` is opened: the
+        walk reads at most `needed` nodes for each of at most five levels.
+        """
+        seen = set()
+
+        def walk(node, level, lower, upper, top):
+            magic, count, most, depth = struct.unpack_from('<HHHH', node, 0)
+            if magic != 0xf30a or depth != level or not most or 12 + 12 * most > len(node) or \
+                    count > most or (level and not count):
+                raise Unsupported('invalid ext4 extent tree')
+            position = lower
+            for index in range(count):
+                place = 12 + 12 * index
+                first, = struct.unpack_from('<I', node, place)
+                if first < position or first >= upper or (not index and not top and first != lower):
+                    raise Unsupported('ext4 extent tree is out of order')
+                if first >= needed:
+                    return
+                if level:
+                    low, high = struct.unpack_from('<IH', node, place + 4)
+                    child = low | high << 32
+                    if child in seen:
+                        raise Unsupported('ext4 extent tree repeats a block')
+                    seen.add(child)
+                    following = struct.unpack_from('<I', node, place + 12)[0] if index + 1 < count else upper
+                    yield from walk(self.block_at(child), level - 1, first, min(following, upper), False)
+                    position = first + 1
+                else:
+                    length, high, low = struct.unpack_from('<HHI', node, place + 4)
+                    written = length <= 32768
+                    length -= 0 if written else 32768
+                    if not length or first + length > upper:
+                        raise Unsupported('ext4 extent tree is out of order')
+                    yield first, length, (low | high << 32) if written else None
+                    position = first + length
+
+        level, = struct.unpack_from('<H', root, 6)
+        if level > 5:
             raise Unsupported('invalid ext4 extent tree')
-        for index in range(count):
-            entry = node[12 + 12 * index:24 + 12 * index]
-            if level:
-                _, low, high = struct.unpack_from('<IIH', entry, 0)
-                yield from self.extents(self.block_at(low | high << 32), depth + 1)
-            else:
-                first, length, high, low = struct.unpack_from('<IHHI', entry, 0)
-                written = length <= 32768
-                yield first, length if written else length - 32768, (low | high << 32) if written else None
+        yield from walk(root, level, 0, FILE_BLOCKS, True)
 
-    def mapped(self, inode):
-        """The same triples for a file mapped by the older block pointers."""
+    def mapped(self, pointers, needed):
+        """The same triples for a file mapped by the older block pointers.
+
+        Only what the first `needed` file blocks use is followed: a pointer that lies
+        past them is not opened, whatever it says. No block may appear twice in one
+        file's map, as data or as a block of pointers, so no map leads back into itself.
+        """
         per = self.block_size // 4
+        seen = set()
 
-        def pointers(number, level):
+        def under(number, level, position):
             if not number:
-                yield from ((None, per ** level),)
-            elif not level:
-                yield number, 1
-            else:
-                for (entry,) in struct.iter_unpack('<I', self.block_at(number)):
-                    yield from pointers(entry, level - 1)
+                return
+            if number in seen:
+                raise Unsupported('ext4 block map repeats a block')
+            seen.add(number)
+            if not level:
+                yield position, 1, number
+                return
+            span = per ** (level - 1)
+            for index, (entry,) in enumerate(struct.iter_unpack('<I', self.block_at(number))):
+                if position + index * span >= needed:
+                    return
+                yield from under(entry, level - 1, position + index * span)
 
         position = 0
-        for index, (number,) in enumerate(struct.iter_unpack('<I', inode.block)):
-            for where, count in pointers(number, max(0, index - 11)):
-                if where is not None:
-                    yield position, 1, where
-                position += count
+        for index, (number,) in enumerate(struct.iter_unpack('<I', pointers)):
+            if position >= needed:
+                return
+            level = max(0, index - 11)
+            yield from under(number, level, position)
+            position += per ** level
 
     def read(self, inode, limit=None):
         """The contents of a regular file or directory, or their first `limit` bytes."""
+        self.check()
         size = inode.size if limit is None else min(inode.size, limit)
+        if size > MAX_FILE:
+            raise Unsupported(f'ext4 inode {inode.number} is larger than this reader hands out')
         if inode.flags & ENCRYPT_FL:
             raise Unsupported(f'ext4 inode {inode.number} is encrypted')
         if inode.flags & INLINE_FL:
@@ -164,18 +262,15 @@ class Ext4:
             if inode.size > 60:
                 raise Unsupported(f'ext4 inode {inode.number} keeps inline data in an attribute')
             return inode.block[:size]
-        runs = self.extents(inode.block) if inode.flags & EXTENTS_FL else self.mapped(inode)
+        needed = -(-size // self.block_size)
+        runs = (self.extents if inode.flags & EXTENTS_FL else self.mapped)(inode.block, needed)
         data = bytearray(size)
         for first, count, where in runs:
-            start = first * self.block_size
-            if start >= size:
-                continue
-            if time.monotonic() > self.deadline:
-                raise Unsupported('ext4 read deadline exceeded')
             if where is None:
                 continue
-            if where + count > self.blocks:
+            if not 0 < where <= self.blocks - count:
                 raise Unsupported('ext4 extent outside the filesystem')
+            start = first * self.block_size
             length = min(count * self.block_size, size - start)
             data[start:start + length] = self.at(where * self.block_size, length)
         return bytes(data)
@@ -191,9 +286,15 @@ class Ext4:
         seen = set()
         offset = 0
         while offset < len(data):
+            if not offset % self.block_size:
+                self.check()
             number, length, name_size, kind = struct.unpack_from('<IHBB', data, offset)
-            if (length < 8 or length % 4 or name_size > length - 8 or
-                    offset % self.block_size + length > self.block_size):
+            # The kernel's rules (__ext4_check_dir_entry): room for a name of one byte at
+            # least and for this name, inside the block, and not so near its end that no
+            # entry fits behind. They also keep the next entry's head inside the block.
+            left = self.block_size - offset % self.block_size - length
+            if length < 12 or length % 4 or length < (name_size + 11 & ~3) or left < 0 or \
+                    0 < left < 12 or number > self.inodes:
                 raise Unsupported(f'malformed ext4 directory entry in inode {inode.number}')
             name = data[offset + 8:offset + 8 + name_size]
             offset += length
@@ -216,8 +317,6 @@ class Ext4:
         found = {}
         while stack:
             number, names = stack.pop()
-            if time.monotonic() > self.deadline:
-                raise Unsupported('ext4 walk deadline exceeded')
             for child, kind, name in self.entries(self.inode(number)):
                 count += 1
                 if count > MAX_FILES:

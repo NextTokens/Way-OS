@@ -205,11 +205,12 @@ def tree(folder, files, epoch):
     return folder
 
 
-def ext4_image(path, source, size, epoch):
+def ext4_image(path, source, size, epoch, features=()):
     """An ext4 filesystem holding a folder's files, owned by root and dated `epoch`."""
     with open(path, 'wb') as target:
         target.truncate(size)
-    run('mke2fs', '-q', '-F', '-t', 'ext4', '-E', 'root_owner=0:0', '-d', source, path,
+    run('mke2fs', '-q', '-F', '-t', 'ext4', *(('-O', ','.join(features)) if features else ()),
+        '-E', 'root_owner=0:0', '-d', source, path,
         env={**os.environ, 'SOURCE_DATE_EPOCH': str(epoch)})
     return Path(path)
 
@@ -264,6 +265,90 @@ def disk(target, partitions):
     run('qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2', raw, target)
     raw.unlink()
     return Path(target)
+
+
+class Crafted:
+    """A hand-made ext4 filesystem of one group, for what no tool would write.
+
+    A file is given as the sixty bytes of its inode that map it (block pointers or
+    the root of an extent tree); `block` hands out the blocks behind them in order.
+    """
+
+    def __init__(self, block=4096, blocks=256, inodes=32):
+        self.size, self.blocks = block, blocks
+        self.image = bytearray(block * blocks)
+        first = 1 if block == 1024 else 0
+        self.table = first + 2
+        self.free = self.table + -(-inodes * 128 // block)
+        self.names, self.number = [], 10
+        for offset, layout, value in (
+                (0, 'I', inodes), (4, 'I', blocks), (0x14, 'I', first),
+                (0x18, 'I', (block // 1024).bit_length() - 1), (0x20, 'I', 8 * block),
+                (0x28, 'I', inodes), (0x38, 'H', 0xef53), (0x4c, 'I', 1), (0x58, 'H', 128),
+                (0x60, 'I', 0x2 | 0x40)):
+            self.put(1024 + offset, layout, value)
+        self.put((first + 1) * block + 8, 'I', self.table)
+
+    def put(self, offset, layout, *values):
+        struct.pack_into('<' + layout, self.image, offset, *values)
+
+    def block(self, data=b''):
+        """The number of a new block holding `data`."""
+        number, self.free = self.free, self.free + 1
+        assert self.free <= self.blocks and len(data) <= self.size
+        self.image[number * self.size:number * self.size + len(data)] = data
+        return number
+
+    def inode(self, number, mode, size, mapping, flags=0):
+        place = self.table * self.size + (number - 1) * 128
+        self.put(place, 'HHI', mode, 0, size & 0xffffffff)
+        self.put(place + 26, 'H', 1)
+        self.put(place + 32, 'I', flags)
+        self.image[place + 40:place + 100] = mapping.ljust(60, b'\0')
+        self.put(place + 108, 'I', size >> 32)
+
+    def file(self, name, size, mapping, extents=False):
+        """A regular file in the root directory; its inode."""
+        self.number += 1
+        self.inode(self.number, 0o100644, size, mapping, 0x80000 if extents else 0)
+        self.names.append((self.number, name.encode(), 1))
+        return self.number
+
+    def pointers(self, *numbers):
+        """A block map: twelve blocks, then one, two and three levels of pointer blocks."""
+        return struct.pack(f'<{len(numbers)}I', *numbers)
+
+    def node(self, depth, entries, most=None):
+        """An extent node; the root in an inode holds four entries, a block what fits."""
+        return struct.pack('<HHHHI', 0xf30a, len(entries), most or (self.size - 12) // 12, depth, 0) + \
+            b''.join(entries)
+
+    @staticmethod
+    def index(first, child):
+        return struct.pack('<IIHH', first, child & 0xffffffff, child >> 32, 0)
+
+    @staticmethod
+    def extent(first, count, where, written=True):
+        return struct.pack('<IHHI', first, count if written else count + 32768, where >> 32,
+                           where & 0xffffffff)
+
+    def write(self, path, slack=0, superblock=()):
+        """Write the partition; `slack` bytes are left behind the last directory entry
+        and `superblock` is (offset, layout, value) fields to set after all else."""
+        entries = [(2, b'.', 2), (2, b'..', 2), *self.names]
+        data, offset = bytearray(self.size), 0
+        for position, (number, name, kind) in enumerate(entries):
+            length = len(name) + 11 & ~3
+            if position == len(entries) - 1:
+                length = self.size - offset - slack
+            struct.pack_into('<IHBB', data, offset, number, length, len(name), kind)
+            data[offset + 8:offset + 8 + len(name)] = name
+            offset += length
+        self.inode(2, 0o40755, self.size, self.pointers(self.block(bytes(data))))
+        for offset, layout, value in superblock:
+            self.put(1024 + offset, layout, value)
+        Path(path).write_bytes(self.image)
+        return Path(path)
 
 
 class Cases:

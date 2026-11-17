@@ -22,6 +22,9 @@ certificate may remain anywhere on the disk, free space included.
 
 The image is read through the bounded readers of tests/way-reprobuild/check.py
 and tools/release/ext4.py: no guest name becomes a host path and nothing is mounted.
+The image's word bounds no work: one deadline covers the whole audit and every loop
+over what the image holds asks it, each filesystem has a shorter one of its own, and
+what is expanded or kept in memory has a limit that the image does not set.
 """
 import argparse
 import hashlib
@@ -46,11 +49,18 @@ import signatures  # noqa: E402
 MAX_MODULE = 256 * 1024 ** 2
 # Reading several thousand modules takes about a minute alone, more beside other guests.
 READ_SECONDS = 900
+# The whole audit: a real image takes a few minutes beside other guests.
+AUDIT_SECONDS = 3600
+# The files of the ext4 filesystems that are read whole are kept until they are judged.
+MAX_JUDGED = 4 * 1024 ** 3
 MODULE_NAME = re.compile(r'\.ko(\.(zst|xz|gz|lz4))?$')
 PE_ROLE = re.compile(r'(kernel|boot)(-[a-z0-9]+)?')
 MODULE_ROLE = re.compile(r'module(-[a-z0-9]+)?')
 MODULE_TREE = re.compile(r'(?:^|/)lib/modules/([^/]+)/')
 CPIO = (b'070701', b'070702')
+# The kernel reads the thirteen fields of a member's header as hexadecimal digits and
+# nothing else (parse_header in init/initramfs.c); so does the audit.
+CPIO_FIELDS = re.compile(rb'[0-9A-Fa-f]{104}')
 NONZERO = re.compile(rb'[^\0]')
 # GRUB's core image for BIOS boots: no Secure Boot covers it, and it is no filesystem.
 BIOS_BOOT = uuid.UUID('21686148-6449-6e6f-744e-656564454649').bytes_le
@@ -154,10 +164,38 @@ class Policy:
         return 'unknown', subject(certificate)
 
 
+class Late(RuntimeError):
+    """The audit ran out of time: an error of the whole audit, never one file's verdict."""
+
+
+class Clock:
+    """The time one audit may take; every loop over what the image holds asks it."""
+
+    def __init__(self, seconds=AUDIT_SECONDS):
+        self.deadline = time.monotonic() + seconds
+
+    def left(self):
+        return self.deadline - time.monotonic()
+
+    def check(self):
+        if time.monotonic() > self.deadline:
+            raise Late('the audit exceeded its deadline')
+
+    def through(self, items):
+        """The same items, for as long as there is time."""
+        try:
+            for item in items:
+                self.check()
+                yield item
+        finally:
+            items.close()
+
+
 class Audit:
-    def __init__(self, policy, scratch):
+    def __init__(self, policy, scratch, clock=None):
         self.policy = policy
         self.scratch = Path(scratch)
+        self.clock = clock or Clock()
         self.rows = []
         self.refusals = []
 
@@ -183,7 +221,7 @@ class Audit:
         with tempfile.TemporaryDirectory(dir=self.scratch) as folder:
             copy = Path(folder) / 'image.efi'
             copy.write_bytes(data)
-            subprocess.run(['sbattach', '--remove', str(copy)], check=True,
+            subprocess.run(['sbattach', '--remove', str(copy)], check=True, timeout=120,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             result = copy.read_bytes()
         if signatures.Layout(result).table_size:
@@ -202,6 +240,7 @@ class Audit:
 
     def pe(self, label, data, required=True):
         """Judge a PE file; `required` says whether it must carry a signature where it lies."""
+        self.clock.check()
         try:
             signers = signatures.pe_signers(data)
         except (ValueError, LookupError) as error:
@@ -231,6 +270,7 @@ class Audit:
     def module(self, label, data, tree='release'):
         """Judge a module by whose it is: `release` (the tree or initrd of a release
         kernel), `vendor` (those of another kernel) or `none` (anywhere else)."""
+        self.clock.check()
         try:
             data = signatures.expand(data, MAX_MODULE)
             body, blocks = signatures.module_parts(data)
@@ -298,25 +338,29 @@ class Audit:
                            f"0:0 mode {facts['mode']:o} mtime {facts['mtime'][0]}")
 
 
-def cpio_members(data, depth=0):
+def cpio_members(data, check=None, room=None, depth=0):
     """Yield the members of an initrd: cpio archives, compressed or not, one after another.
 
     (name, mode, links, identity, bytes) for each member, and None where an archive
-    ends: the kernel forgets its hard-link sets there.
+    ends: the kernel forgets its hard-link sets there. `check` raises when time is up;
+    `room` is what the compressed archives of this initrd may still expand to, all of
+    them together.
     """
+    room = [signatures.MAX_EXPANDED] if room is None else room
     offset = 0
     while offset < len(data):
+        if check is not None:
+            check()
         if data[offset:offset + 6] in CPIO:
             header = data[offset:offset + 110]
-            try:
-                fields = [int(header[6 + 8 * index:14 + 8 * index], 16) for index in range(13)]
-            except ValueError as error:
-                raise ValueError('invalid initrd member') from error
+            if len(header) != 110 or not CPIO_FIELDS.fullmatch(header, 6):
+                raise ValueError('invalid initrd member')
+            fields = [int(header[6 + 8 * index:14 + 8 * index], 16) for index in range(13)]
             inode, mode, links, size, name_size = (fields[0], fields[1], fields[4], fields[6],
                                                    fields[11])
             # Members are padded to four bytes from the start of their archive.
             start = (offset + 110 + name_size + 3) & ~3
-            if len(header) != 110 or not 1 <= name_size <= 4096 or start + size > len(data):
+            if not 1 <= name_size <= 4096 or start + size > len(data):
                 raise ValueError('truncated initrd member')
             name = data[offset + 110:offset + 110 + name_size].rstrip(b'\0').decode('utf-8', 'replace')
             member = data[start:start + size]
@@ -332,8 +376,10 @@ def cpio_members(data, depth=0):
             # The kernel unpacks whatever follows a compressed archive too.
             if depth:
                 raise ValueError('unknown data in initrd')
-            expanded, used = signatures.expand_stream(data[offset:])
-            yield from cpio_members(expanded, 1)
+            # What follows is looked at in place: not copied once for each archive.
+            expanded, used = signatures.expand_stream(memoryview(data)[offset:], room[0], check)
+            room[0] -= len(expanded)
+            yield from cpio_members(expanded, check, room, 1)
             yield None
             offset += used
 
@@ -348,7 +394,7 @@ def module_content(data):
         return False
 
 
-def cpio_modules(data):
+def cpio_modules(data, check=None):
     """Yield (label, bytes) for the kernel modules in an initrd.
 
     A module is a member named as one, or one whose content is a module whatever it
@@ -370,7 +416,7 @@ def cpio_modules(data):
                     yield (name if name == holder else f'{name} (data under {holder})'), body
         sets.clear()
 
-    for member in cpio_members(data):
+    for member in cpio_members(data, check):
         if member is None:
             yield from judged()
             continue
@@ -398,15 +444,16 @@ def inode_facts(check, source, inode):
     return {'uid': int(owner[1]), 'gid': int(owner[2]), 'mode': int(mode[1], 8), **times}
 
 
-def ext4_files(check, partition, budget, prefix, found):
+def ext4_files(check, partition, budget, prefix, found, clock, held):
     """Sort every regular file of an ext4 filesystem into what the audit judges.
 
     Kernels and initrds are known by their names in /boot, modules by their names in
     a module tree; every other file is what its content says: a PE image, a kernel
     module (also under one layer of compression), or nothing the audit judges.
+    `held` counts the bytes of the files read whole, over every filesystem.
     """
-    started = time.monotonic()
-    system = ext4.Ext4(partition, READ_SECONDS)
+    started, before = time.monotonic(), held[0]
+    system = ext4.Ext4(partition, min(READ_SECONDS, clock.left()))
     facts_reader = check.Ext4Reader(partition, budget)
     facts_reader.deadline = system.deadline
     try:
@@ -442,6 +489,12 @@ def ext4_files(check, partition, budget, prefix, found):
             if inode.size > check.MAX_ARTIFACT_FILE:
                 # Nothing the audit judges is this large; it does not pass unjudged.
                 raise RuntimeError(f"{prefix}/{'/'.join(first)} exceeds the size the audit reads")
+            # A size is the image's word (a file of holes costs it nothing): what is
+            # kept in memory to be judged has a limit of its own.
+            held[0] += inode.size
+            if held[0] > MAX_JUDGED:
+                raise RuntimeError(f"{prefix}/{'/'.join(first)}: the files to judge are together "
+                                   'larger than the audit keeps')
             data = system.read(inode)
             for kind, names in named:
                 label = prefix + '/' + '/'.join(names)
@@ -451,7 +504,8 @@ def ext4_files(check, partition, budget, prefix, found):
                         (kind != 'elsewhere-module' or module_content(data)):
                     found[kind].append((label, data))
         # The walk and every read of this filesystem, against the reader's deadline.
-        found['read'].append((prefix.rstrip(':'), f'{count} regular files, read in '
+        found['read'].append((prefix.rstrip(':'), f'{count} regular files, '
+                              f'{held[0] - before >> 20} MiB of them to judge, read in '
                               f'{time.monotonic() - started:.1f} s of {READ_SECONDS} allowed'))
     except ext4.Unsupported as error:
         raise RuntimeError(f'{prefix} {error}') from error
@@ -459,7 +513,7 @@ def ext4_files(check, partition, budget, prefix, found):
         system.close()
 
 
-def collect(check, image, scratch):
+def collect(check, image, scratch, clock):
     """Read every audited file out of the image: PE files, kernels, initrds and modules."""
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
@@ -467,16 +521,18 @@ def collect(check, image, scratch):
     found = {'pe': [], 'kernel': [], 'initrd': [], 'module': [], 'elsewhere-pe': [],
              'elsewhere-module': [], 'broken': [], 'read': [], 'unread': []}
     budget = check.ExpansionBudget(scratch)
-    written = [0]
+    written, held = [0], [0]
     with tempfile.TemporaryDirectory(prefix='audit-', dir=scratch) as temporary:
         work = Path(temporary)
         for index, start, size, kind in check.gpt_partitions(image, scratch, info['virtual-size']):
+            clock.check()
             sector = check.nbd_bytes(image, scratch, start, 512)
             prefix = f'p{index + 1}:'
             partition = work / 'partition'
             if sector[82:90] == b'FAT32   ':
                 check.ext4_partition(image, scratch, start, size, partition, written)
                 source = check.VfatReader(partition, budget)
+                source.deadline = min(source.deadline, clock.deadline)
                 for first, length, names in source.files():
                     target = work / 'member'
                     source.copy_file(first, length, target)
@@ -491,7 +547,7 @@ def collect(check, image, scratch):
                 raise RuntimeError('EFI partition is not FAT32')
             elif check.nbd_bytes(image, scratch, start + 1080, 2) == b'\x53\xef':
                 check.ext4_partition(image, scratch, start, size, partition, written)
-                ext4_files(check, partition, budget, prefix, found)
+                ext4_files(check, partition, budget, prefix, found, clock, held)
             elif kind == BIOS_BOOT:
                 found['read'].append((prefix.rstrip(':'), 'BIOS boot code, which no Secure Boot covers: not judged'))
             else:
@@ -500,11 +556,12 @@ def collect(check, image, scratch):
     return found
 
 
-def audit_image(image, policy, scratch, epoch=None):
+def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS):
     check = reader()
     scratch = Path(scratch)
-    audit = Audit(policy, scratch)
-    found = collect(check, image, scratch)
+    clock = Clock(seconds)
+    audit = Audit(policy, scratch, clock)
+    found = collect(check, image, scratch, clock)
     for label, reason in found['broken']:
         audit.refuse('pe', label, reason)
     for label, reason in found['unread']:
@@ -519,6 +576,7 @@ def audit_image(image, policy, scratch, epoch=None):
     initrds = [(label, data, label.rsplit('/initrd.img-', 1)[1]) for label, data in found['initrd']]
     # A UKI carries a kernel and an initrd of its own, wherever the UKI lies.
     for label, data, _, required in list(programs):
+        clock.check()
         try:
             parts = signatures.pe_sections(data)
         except ValueError as error:
@@ -550,6 +608,7 @@ def audit_image(image, policy, scratch, epoch=None):
     # and the kernels that are the vendor's.
     releases, vendors = set(), set()
     for label, data, facts, _ in programs:
+        clock.check()
         if verdicts[label] not in ('REFUSED', 'unsigned') and data[0x202:0x206] == b'HdrS':
             verdicts[label] = audit.kernel_trust(label, data, verdicts[label])
         # A kernel names a release by what follows `vmlinuz-`; a bare `vmlinuz` names none.
@@ -594,7 +653,7 @@ def audit_image(image, policy, scratch, epoch=None):
         audit.module(label, data, 'none')
     for label, data, owner in initrds:
         try:
-            members = list(cpio_modules(data))
+            members = list(cpio_modules(data, clock.check))
         except ValueError as error:
             audit.refuse('initrd', label, f'cannot read initrd: {error}')
             continue
@@ -604,7 +663,7 @@ def audit_image(image, policy, scratch, epoch=None):
     # Overwritten files leave their old bytes in free space unless it is cleaned.
     patterns = [(f'{index}: {subject(certificate)}', signatures.der(certificate), 'utf-8')
                 for index, certificate in enumerate(policy.staging)]
-    remains = check.hits(check.nbd_chunks(image, scratch), patterns)
+    remains = check.hits(clock.through(check.nbd_chunks(image, scratch)), patterns)
     for who, offset in sorted(remains.items()):
         audit.refuse('disk', f'disk byte {offset}',
                      f'staging certificate remains on the disk ({who.split(": ", 1)[1]})')
@@ -630,6 +689,8 @@ def main():
     parser.add_argument('--vendor-pins', default=str(PINS),
                         help='the fingerprints a vendor anchor must be among')
     parser.add_argument('--source-date-epoch', type=int)
+    parser.add_argument('--seconds', type=int, default=AUDIT_SECONDS,
+                        help='the time the whole audit may take')
     parser.add_argument('--report')
     args = parser.parse_args()
     check = reader()
@@ -640,7 +701,7 @@ def main():
         scratch = check.scratch_dir()
         check.check_disk_space(scratch)
         policy = Policy(args.keys, args.gate, args.staging, args.vendor, load_pins(args.vendor_pins))
-        audit = audit_image(image, policy, scratch, args.source_date_epoch)
+        audit = audit_image(image, policy, scratch, args.source_date_epoch, args.seconds)
     except (OSError, ValueError, LookupError, RuntimeError, subprocess.CalledProcessError,
             subprocess.TimeoutExpired) as error:
         print(f'way-release audit: ERROR {error}', file=sys.stderr)

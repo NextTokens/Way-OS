@@ -28,6 +28,11 @@ DIGESTS = {bytes.fromhex('608648016503040201'): hashes.SHA256(),
            bytes.fromhex('608648016503040202'): hashes.SHA384(),
            bytes.fromhex('608648016503040203'): hashes.SHA512()}
 MAX_EXPANDED = 1024 ** 3
+# What one file may carry. The files of an image hold one signature, two when two
+# vendors signed, and a handful of certificates beside each; a file's size allows
+# hundreds of thousands, each of them a digest over the whole file or a chain to try.
+MAX_SIGNATURES = 16
+MAX_EMBEDDED = 64
 
 
 def element(data, offset, end=None):
@@ -136,6 +141,8 @@ class SignedData:
             if tag == 0xa0:
                 for item in elements(blob, value, stop):
                     expect(item[0] == 0x30, 'malformed embedded certificate')
+                    expect(len(self.certificates) < MAX_EMBEDDED,
+                           'signature carries too many certificates')
                     self.certificates.append(
                         x509.load_der_x509_certificate(blob[item[1]:item[3]]))
             else:
@@ -276,6 +283,7 @@ class Layout:
         expect(table + 40 * count <= self.headers <= len(data), 'invalid PE header size')
         self.sections = {}
         self.spans = []
+        named = []
         strings = None
         symbols, symbol_count = struct.unpack_from('<II', data, pe + 12)
         if symbols:
@@ -293,13 +301,16 @@ class Layout:
                 name = data[place:stop]
             if size:
                 self.spans.append((start, size))
-            expect(name not in self.sections, 'repeated PE section name')
-            self.sections[name] = data[start:start + min(virtual, size)]
+            named.append((name, start, min(virtual, size)))
         self.spans.sort()
         expect(all(left[0] + left[1] <= right[0]
                    for left, right in zip(self.spans, self.spans[1:])) and
                (not self.spans or self.spans[0][0] >= self.headers),
                'overlapping PE sections')
+        # Copied only now: sections that do not overlap are together no larger than the file.
+        for name, start, size in named:
+            expect(name not in self.sections, 'repeated PE section name')
+            self.sections[name] = data[start:start + size]
         if self.table_size:
             # Bytes after the table would be signed by nobody.
             expect(self.table_offset >= self.headers and not self.table_offset % 8 and
@@ -326,7 +337,10 @@ class Layout:
 
     def blobs(self, data):
         offset, end = self.table_offset, self.table_offset + self.table_size
+        count = 0
         while offset < end:
+            count += 1
+            expect(count <= MAX_SIGNATURES, 'PE file carries too many signatures')
             expect(offset + 8 <= end, 'truncated PE certificate table')
             length, revision, kind = struct.unpack_from('<IHH', data, offset)
             expect(8 < length <= end - offset, 'invalid PE certificate entry')
@@ -347,6 +361,7 @@ def pe_signers(data):
     """
     layout = Layout(data)
     result = []
+    digests = {}
     for blob in layout.blobs(data):
         signed = SignedData(blob)
         expect(signed.content_type == OID_SPC_INDIRECT_DATA and signed.content is not None,
@@ -360,7 +375,10 @@ def pe_signers(data):
         oid = elements(signed.content, stated[0][2], stated[0][3])[0]
         algorithm = DIGESTS.get(signed.content[oid[2]:oid[3]])
         expect(algorithm is not None, 'unsupported Authenticode digest')
-        expect(signed.content[stated[1][2]:stated[1][3]] == layout.digest(data, algorithm.name),
+        # One pass over the file for each digest in use, however many signatures use it.
+        if algorithm.name not in digests:
+            digests[algorithm.name] = layout.digest(data, algorithm.name)
+        expect(signed.content[stated[1][2]:stated[1][3]] == digests[algorithm.name],
                'signature is for different image bytes')
         certificate = signing_certificate(signed.signers[0], signed.certificates)
         check_signature(signed, signed.signers[0], certificate, signed.content)
@@ -371,15 +389,18 @@ def pe_signers(data):
 def module_parts(data):
     """Split a module into its body and its appended signature blocks, innermost first."""
     blocks = []
-    while data.endswith(MODULE_MARKER):
-        end = len(data) - len(MODULE_MARKER) - 12
+    # The end moves; the module is not copied once for each block it claims to carry.
+    stop = len(data)
+    while data.endswith(MODULE_MARKER, 0, stop):
+        expect(len(blocks) < MAX_SIGNATURES, 'module carries too many signatures')
+        end = stop - len(MODULE_MARKER) - 12
         expect(end > 0, 'truncated module signature')
         algo, digest, kind, signer, key, length = struct.unpack_from('>BBBBB3xI', data, end)
         expect(kind == 2 and not (algo or digest or signer or key) and 0 < length <= end,
                'unsupported module signature')
         blocks.append(data[end - length:end])
-        data = data[:end - length]
-    return data, blocks[::-1]
+        stop = end - length
+    return data[:stop], blocks[::-1]
 
 
 def relocatable(head):
@@ -470,19 +491,37 @@ def opening(data, size=64):
         return b''
 
 
-def expand_stream(data, limit=MAX_EXPANDED):
-    """Undo one zstd, gzip or xz stream: (its contents, the compressed bytes it took)."""
-    engine = decompressor(data)
+def expand_stream(data, limit=MAX_EXPANDED, check=None):
+    """Undo one zstd, gzip or xz stream: (its contents, the compressed bytes it took).
+
+    The stream is fed in pieces that start small, so that what follows a stream is not
+    copied once for each stream before it, and `check` (which raises when time is up)
+    is called between pieces.
+    """
+    view = memoryview(data)
+    engine = decompressor(bytes(view[:6]))
+    parts, total, fed, piece = [], 0, 0, 4096
     try:
-        result = engine.decompress(data, limit + 1)
-    except (zlib.error, lzma.LZMAError, ValueError) as error:
+        while not engine.eof:
+            if check is not None:
+                check()
+            # zlib hands back the input it has not used; the others keep it.
+            given = getattr(engine, 'unconsumed_tail', b'')
+            if not given and getattr(engine, 'needs_input', True):
+                given = view[fed:fed + piece]
+                expect(len(given), 'compressed data is truncated or too large')
+                fed += len(given)
+                piece = min(2 * piece, 1024 ** 2)
+            parts.append(engine.decompress(given, min(limit + 1 - total, 64 * 1024 ** 2)))
+            total += len(parts[-1])
+            expect(total <= limit, 'compressed data is truncated or too large')
+    except (zlib.error, lzma.LZMAError, EOFError) as error:
         raise ValueError('damaged compressed data') from error
     except Exception as error:  # compression.zstd raises its own ZstdError
         if type(error).__name__ != 'ZstdError':
             raise
         raise ValueError('damaged compressed data') from error
-    expect(len(result) <= limit and engine.eof, 'compressed data is truncated or too large')
-    return result, len(data) - len(engine.unused_data)
+    return b''.join(parts), fed - len(engine.unused_data)
 
 
 def expand(data, limit=MAX_EXPANDED):
@@ -500,7 +539,7 @@ def kernel_payload(data):
     length, = struct.unpack_from('<I', data, 0x24c)
     expect(length and offset + length <= len(data), 'invalid bzImage payload')
     expect(packed(data[offset:offset + length]), 'unsupported kernel compression')
-    return expand_stream(data[offset:offset + length])[0]
+    return expand_stream(memoryview(data)[offset:offset + length])[0]
 
 
 def kernel_certificates(data):

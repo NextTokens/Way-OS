@@ -12,6 +12,12 @@ in a tree of a filesystem that is no root, a partition it cannot read. The vendo
 to pins. The ext4 reader is compared with the files it was given, and the kernel that
 resign-image.py swaps in is checked for the owner and times of the source date.
 
+Hand-made filesystems, initrds and signed files that no tool would write show that no
+size, count or pointer of an image bounds the work (red-team finding RT3-1 and its
+kind): every such part runs under an alarm, so a walk that goes on fails the test
+instead of holding it, and the audit command is run on two disks with a hostile
+filesystem and must answer in time.
+
 `--keep` leaves the two images and the public material (no private key) in the work
 folder, for running another version of the audit on them.
 """
@@ -240,7 +246,7 @@ def image(name, planted):
     return result
 
 
-def run_audit(medium, *more, vendor=(), pins=None, status=0):
+def run_audit(medium, *more, vendor=(), pins=None, status=0, timeout=None):
     report = work / (medium.stem + '.tsv')
     report.unlink(missing_ok=True)
     result = subprocess.run(
@@ -248,7 +254,7 @@ def run_audit(medium, *more, vendor=(), pins=None, status=0):
          '--gate', str(gate), '--staging', str(made['staging'][1]), '--source-date-epoch', str(EPOCH),
          '--vendor', *map(str, vendor), '--vendor-pins', str(pins or work / 'pins'),
          '--report', str(report), *more],
-        capture_output=True, text=True, env={**os.environ, 'TMPDIR': str(work)})
+        capture_output=True, text=True, env={**os.environ, 'TMPDIR': str(work)}, timeout=timeout)
     assert result.returncode == status, f'audit exited {result.returncode}: {result.stderr[-1500:]}'
     rows = [line.split('\t') for line in report.read_text().splitlines()] if report.is_file() else []
     return result, rows
@@ -416,13 +422,34 @@ def reader():
         sparse.seek(3 * fixtures.MIB)
         sparse.write(b'after a hole')
         sparse.truncate(5 * fixtures.MIB)
+    # Forty pieces with holes between: more extents than an inode holds, so a tree.
+    with (source / 'islands').open('wb') as islands:
+        for index in range(40):
+            islands.seek(index * 32768)
+            islands.write(hashlib.sha256(b'island %d' % index).digest() * 128)
     files['sparse'] = (source / 'sparse').read_bytes()
+    files['islands'] = (source / 'islands').read_bytes()
     os.link(source / 'odd', source / 'second-name')
     os.symlink('odd', source / 'a-link')
+    # The same files mapped by block pointers, as a filesystem without extents has them.
+    older = fixtures.ext4_image(work / 'reader-older.ext4', source, 64 * fixtures.MIB, EPOCH,
+                                ('^extent', '^64bit'))
+    system = ext4.Ext4(older)
+    try:
+        read = {'/'.join(names): (inode, system.read(inode)) for inode, names in system.files()}
+        assert not any(inode.flags & ext4.EXTENTS_FL for inode, _ in read.values())
+        assert {name: data for name, (_, data) in read.items() if name in files} == \
+            {name: data for name, data in files.items() if name in read}, 'contents differ (block map)'
+        assert set(files) - set(read) <= {'odd'}, sorted(set(files) - set(read))
+        assert system.read(read['large'][0], 5000) == files['large'][:5000]
+    finally:
+        system.close()
+    older.unlink()
     partition = fixtures.ext4_image(work / 'reader.ext4', source, 64 * fixtures.MIB, EPOCH)
     system = ext4.Ext4(partition)
     try:
         read = {'/'.join(names): (inode, system.read(inode)) for inode, names in system.files()}
+        assert struct.unpack_from('<H', read['islands'][0].block, 6)[0] >= 1, 'islands made no extent tree'
         assert system.names_of[read['odd' if 'odd' in read else 'second-name'][0].number] and \
             sorted('/'.join(names) for names in
                    system.names_of[read['odd' if 'odd' in read else 'second-name'][0].number]) == ['odd', 'second-name']
@@ -462,6 +489,343 @@ def reader():
     for name in ('reader.ext4', 'recover.ext4', 'meta.ext4', 'bigalloc.ext4', 'unknown.ext4', 'blocks.ext4'):
         (work / name).unlink()
     shutil.rmtree(source)
+
+
+def within(seconds, call, *args):
+    """The result of a call that must end by itself well inside `seconds`."""
+    def late(*_):
+        raise AssertionError(f'still at work after {seconds} s')
+    previous = signal.signal(signal.SIGALRM, late)
+    signal.alarm(seconds)
+    try:
+        return call(*args)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def refused(kind, reason, call, *args):
+    """A call must end in time with an error of this kind that says `reason`."""
+    try:
+        within(20, call, *args)
+    except kind as error:
+        assert reason in str(error), f'{type(error).__name__}: {error}'
+    else:
+        raise AssertionError(f'no error; expected: {reason}')
+
+
+def gives(expected, call, *args):
+    """A call must end in time with this result."""
+    result = within(20, call, *args)
+    assert result == expected, f'{str(result)[:80]} instead of {str(expected)[:80]}'
+
+
+class Parts:
+    """The parts of one check, each run to its end; the check fails with all that failed."""
+
+    def __init__(self):
+        self.failed = []
+
+    def run(self, name, check, *args):
+        try:
+            check(*args)
+        except Exception as error:  # every part is tried, so each says what it found
+            self.failed.append(name)
+            print(f"way-release audit-test:      part failed: {name}: {type(error).__name__}: "
+                  f"{' '.join(str(error).split())[:300]}", flush=True)
+
+    def finish(self):
+        assert not self.failed, f'{len(self.failed)} parts failed: ' + '; '.join(self.failed)
+
+
+def looping(crafted):
+    """A block of pointers that all lead back to itself."""
+    number = crafted.block()
+    crafted.image[number * crafted.size:(number + 1) * crafted.size] = \
+        struct.pack('<I', number) * (crafted.size // 4)
+    return number
+
+
+def hostile_reader():
+    """What the image says bounds no walk of the ext4 reader (red-team finding RT3-1)."""
+    import ext4
+    folder = work / 'hostile'
+    folder.mkdir()
+    block = 4096
+    parts = Parts()
+
+    def opened(crafted):
+        system = ext4.Ext4(crafted.write(folder / 'crafted.ext4'))
+        return system, {names[-1]: inode for inode, names in system.files()}
+
+    # Block maps. RT3-1: a file of one byte whose third-level pointer, far past its
+    # end, leads into a block of pointers to itself: a walk of 1024^3 pointers.
+    crafted = fixtures.Crafted()
+    loop = looping(crafted)
+    first, second, third = (crafted.block(bytes([value]) * block) for value in (1, 2, 3))
+    leaf = crafted.block(crafted.pointers(third))
+    twice = crafted.block(crafted.pointers(leaf, leaf))
+    crafted.file('past-end', 1, crafted.pointers(*[0] * 14, loop))
+    crafted.file('kept', block + 5, crafted.pointers(first, second, *[0] * 10, loop, loop, loop))
+    crafted.file('cycle', 8 * fixtures.MIB, crafted.pointers(*[0] * 13, loop))
+    crafted.file('same-tree', 16 * fixtures.MIB, crafted.pointers(*[0] * 13, twice))
+    crafted.file('same-block', 2 * block, crafted.pointers(first, first))
+    system, files = opened(crafted)
+    parts.run('RT3-1: the first bytes of a one-byte file with a pointer tree past its end',
+              gives, b'\0', system.read, files['past-end'], 4096)
+    parts.run('RT3-1: the whole of that file', gives, b'\0', system.read, files['past-end'])
+    # What lies inside the file is read as before, whatever lies past it.
+    parts.run('a file with pointer trees past its end keeps its bytes',
+              gives, bytes([1]) * block + bytes([2]) * 5, system.read, files['kept'])
+    # Inside the file's size, a map that leads back into itself or twice into one tree,
+    # and a block that is two blocks of the file, are errors.
+    for name, title in (('cycle', 'a block map that leads back into itself'),
+                        ('same-tree', 'a block map that leads twice into one tree'),
+                        ('same-block', 'one block as two blocks of a file')):
+        parts.run(title, refused, ext4.Unsupported, 'ext4 block map repeats a block', system.read, files[name])
+    # Time: an expired deadline stops the next read of the partition, whatever it is for.
+    system.deadline = time.monotonic() - 1
+    parts.run('an expired deadline stops the read of an inode',
+              refused, ext4.Unsupported, 'deadline exceeded', system.inode, 2)
+    parts.run('an expired deadline stops the read of a file of holes',
+              refused, ext4.Unsupported, 'deadline exceeded', system.read, files['past-end'])
+    system.close()
+
+    # Extent trees. One the kernel would read, three levels deep, with an unwritten
+    # extent and one past the file's end.
+    crafted = fixtures.Crafted()
+    data = [crafted.block(bytes([value]) * block) for value in (11, 12, 13, 14, 15, 16)]
+    low = crafted.block(crafted.node(0, [crafted.extent(0, 2, data[0]),
+                                         crafted.extent(2, 1, data[2], written=False)]))
+    high = crafted.block(crafted.node(0, [crafted.extent(3, 2, data[3]), crafted.extent(100, 1, data[5])]))
+    middle = crafted.block(crafted.node(1, [crafted.index(0, low), crafted.index(3, high)]))
+    crafted.file('deep', 5 * block - 7, crafted.node(2, [crafted.index(0, middle)], 4), extents=True)
+    # A tree whose nodes are each entered from every entry above: 4 * 340^3 leaves.
+    wide = crafted.block(crafted.node(0, []))
+    for depth in (1, 2, 3):
+        wide = crafted.block(crafted.node(depth, [crafted.index(0, wide)] * 340))
+    crafted.file('wide', 8 * fixtures.MIB,
+                 crafted.node(4, [crafted.index(key, wide) for key in range(4)], 4), extents=True)
+    shared = crafted.block(crafted.node(0, [crafted.extent(0, 1, data[0])]))
+    crafted.file('same-node', 8 * fixtures.MIB,
+                 crafted.node(1, [crafted.index(0, shared), crafted.index(8, shared)], 4), extents=True)
+    crafted.file('unordered', 5 * block,
+                 crafted.node(0, [crafted.extent(4, 1, data[0]), crafted.extent(0, 1, data[1])], 4), extents=True)
+    crafted.file('overlapping', 5 * block,
+                 crafted.node(0, [crafted.extent(0, 2, data[0]), crafted.extent(1, 1, data[3])], 4), extents=True)
+    crafted.file('level', 5 * block, crafted.node(1, [crafted.index(0, low), crafted.index(3, middle)], 4),
+                 extents=True)
+    system, files = opened(crafted)
+    parts.run('an extent tree of three levels, with an unwritten extent and one past the end',
+              gives, bytes([11]) * block + bytes([12]) * block + bytes(block) + bytes([14]) * block +
+              bytes([15]) * (block - 7), system.read, files['deep'])
+    parts.run('the first bytes through that tree', gives, bytes([11]) * 100, system.read, files['deep'], 100)
+    for name, title in (('wide', 'an extent tree entered again from every entry above (4 * 340^3 leaves)'),
+                        ('same-node', 'an extent tree that leads twice into one node'),
+                        ('unordered', 'extents out of file order'),
+                        ('overlapping', 'extents that overlap'),
+                        ('level', 'an extent node on the wrong level')):
+        parts.run(title, refused, ext4.Unsupported, 'ext4 extent tree', system.read, files[name])
+    system.close()
+
+    # Files that share their blocks claim more than the filesystem holds.
+    crafted = fixtures.Crafted()
+    run = [crafted.block(b'shared') for _ in range(128)][0]
+    for index in range(12):
+        crafted.file(f'share-{index}', 128 * block, crafted.node(0, [crafted.extent(0, 128, run)], 4),
+                     extents=True)
+    system, files = opened(crafted)
+    parts.run('twelve files of the same blocks, 6 MiB out of a filesystem of 1 MiB',
+              refused, ext4.Unsupported, 'claim more than the filesystem can hold',
+              lambda: [system.read(inode) for inode in files.values()])
+    system.close()
+
+    # A directory entry that ends where no entry fits behind it is an error of the
+    # filesystem, as it is to the kernel, not a fault of the reader.
+    crafted = fixtures.Crafted()
+    crafted.file('entry', 0, b'')
+    system = ext4.Ext4(crafted.write(folder / 'crafted.ext4', slack=4))
+    parts.run('a directory entry that ends four bytes before its block does',
+              refused, ext4.Unsupported, 'malformed ext4 directory entry', lambda: list(system.files()))
+    system.close()
+
+    # The superblock is held to its partition before anything is sized by it.
+    for title, field, reason in (
+            ('a superblock that claims more blocks than its partition has', (4, 'I', 100000),
+             'larger than its partition'),
+            ('a superblock with more inodes than its groups hold', (0, 'I', 64),
+             'inode count does not match its groups'),
+            ('a group larger than its bitmap block describes', (0x20, 'I', 8 * block + 8),
+             'invalid ext4 superblock'),
+            ('an inode larger than a block', (0x58, 'H', 2 * block), 'invalid ext4 superblock')):
+        parts.run(title, refused, ext4.Unsupported, reason, ext4.Ext4,
+                  fixtures.Crafted().write(folder / 'crafted.ext4', superblock=[field]))
+    shutil.rmtree(folder)
+    parts.finish()
+
+
+class Counted(bytes):
+    """Bytes that count what is copied out of them."""
+    copied = 0
+
+    def __getitem__(self, key):
+        result = bytes.__getitem__(self, key)
+        if isinstance(key, slice):
+            self.copied += len(result)
+        return result
+
+
+def bystander(index):
+    """A certificate of nobody's, in PEM: one more to carry beside a signature."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    import datetime
+    key = made.setdefault('bystander-key', ec.generate_private_key(ec.SECP256R1()))
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, f'Way host bystander {index}')])
+    start = datetime.datetime.fromtimestamp(EPOCH, datetime.timezone.utc)
+    certificate = x509.CertificateBuilder(name, name, key.public_key(), index + 1, start,
+                                          start + datetime.timedelta(days=1)).sign(key, hashes.SHA256())
+    return certificate.public_bytes(serialization.Encoding.PEM)
+
+
+def bounded_judging():
+    """Counts and sizes that a file states bound no work of the audit's own parsers."""
+    module = fixtures.module()
+    tree = 'usr/lib/modules/r/'
+    parts = Parts()
+    # An initrd member's header is hexadecimal digits and nothing else, as to the kernel.
+    archive = fixtures.cpio([(tree + 'a.ko', module, REG)])
+    parts.run('an initrd member is found', gives, [(tree + 'a.ko', module)],
+              lambda: list(audit.cpio_modules(archive)))
+    for size in (b'+%07X' % len(module), b'0x%06X' % len(module), b'%7X ' % len(module)):
+        parts.run(f'an initrd member whose size is written {size.decode()!r}',
+                  refused, ValueError, 'invalid initrd member',
+                  lambda: list(audit.cpio_modules(archive[:54] + size + archive[62:])))
+
+    # The compressed archives of one initrd expand to a limit together, not each.
+    def together():
+        saved, signatures.MAX_EXPANDED = signatures.MAX_EXPANDED, fixtures.MIB
+        try:
+            packed = zstd.compress(fixtures.cpio([('blob', bytes(600 * 1024), REG)]))
+            assert len(list(audit.cpio_members(packed))) == 3
+            refused(ValueError, 'too large', lambda: list(audit.cpio_members(packed + packed)))
+        finally:
+            signatures.MAX_EXPANDED = saved
+    parts.run('two archives of 600 KiB each against a limit of 1 MiB for the initrd', together)
+    # Thousands of small archives before a long tail: the tail is not copied for each.
+    small = gzip.compress(fixtures.cpio([]), mtime=0)
+    parts.run('6000 small archives before 48 MiB of padding', gives, 12000,
+              lambda: sum(1 for _ in audit.cpio_members(small * 6000 + bytes(48 * fixtures.MIB))))
+    # Time is asked for at every member.
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) > 5:
+            raise audit.Late('time is up')
+    parts.run('time is asked for at every member of an initrd',
+              lambda: refused(audit.Late, 'time is up', lambda: list(audit.cpio_modules(archive * 20, check))))
+
+    # PE sections that all claim the same bytes are refused before any is copied.
+    def sections():
+        content = {'.big': os.urandom(4 * fixtures.MIB), **{f'.s{index}': b'x' for index in range(95)}}
+        image = bytearray(fixtures.pe_image(content, headers=8192))
+        table = 0x40 + 24 + 240
+        for index in range(1, 96):
+            image[table + 40 * index + 8:table + 40 * index + 24] = image[table + 8:table + 24]
+        counted = Counted(image)
+        refused(ValueError, 'overlapping PE sections', signatures.Layout, counted)
+        assert counted.copied < len(image), f'{counted.copied} bytes copied out of a file of {len(image)}'
+    parts.run('96 PE sections that each claim the same 4 MiB', sections)
+
+    # A file carries a handful of signatures; each more is a digest and a chain to try.
+    def signed_often():
+        signed = made['plain-pe']
+        for _ in range(16):
+            signed = sbsign(made['foreign'], signed)
+        assert len(signatures.pe_signers(signed)) == 16
+        refused(ValueError, 'too many signatures', signatures.pe_signers, sbsign(made['foreign'], signed))
+    parts.run('a PE file with 17 signatures', signed_often)
+    block = b'x' + struct.pack('>BBBBB3xI', 0, 0, 2, 0, 0, 1) + signatures.MODULE_MARKER
+    parts.run('a module with 16 signature blocks is taken apart', gives, (module, [b'x'] * 16),
+              signatures.module_parts, module + block * 16)
+    parts.run('a module with 20000 signature blocks',
+              refused, ValueError, 'too many signatures', signatures.module_parts, module + block * 20000)
+
+    # And a handful of certificates beside each signature.
+    def crowded(count):
+        many = work / 'many.pem'
+        many.write_bytes(b''.join(bystander(index) for index in range(count)))
+        signature = subprocess.check_output(
+            ['openssl', 'cms', '-sign', '-binary', '-noattr', '-nosmimecap', '-outform', 'DER', '-md', 'sha256',
+             '-signer', str(made['foreign'][1]), '-inkey', str(made['foreign'][0]), '-certfile', str(many)],
+            input=module, stderr=subprocess.DEVNULL)
+        many.unlink()
+        certificate, = signatures.load_certificates(made['foreign'][1])
+        if count < 64:
+            assert len(signatures.SignedData(signature).certificates) == count + 1
+            assert signatures.module_signer(module, signature, [certificate]) == certificate
+        else:
+            refused(ValueError, 'too many certificates', signatures.module_signer, module, signature, [certificate])
+    parts.run('a signature that carries 64 certificates is read', crowded, 63)
+    parts.run('a signature that carries 65 certificates', crowded, 64)
+
+    # What is kept to be judged has a limit that no size in the image moves: three
+    # files of holes, each of 4 MiB by its inode and of no block.
+    def kept():
+        crafted = fixtures.Crafted()
+        for name in 'abc':
+            crafted.file(f'initrd.img-{name}', 4 * fixtures.MIB, crafted.node(0, [], 4), extents=True)
+        partition = crafted.write(work / 'holes.ext4')
+        check = audit.reader()
+
+        def sorted_out():
+            found = {kind: [] for kind in ('kernel', 'initrd', 'module', 'elsewhere-pe', 'elsewhere-module', 'read')}
+            audit.ext4_files(check, partition, check.ExpansionBudget(work), 'p1:', found, audit.Clock(), [0])
+            return found
+        try:
+            found = sorted_out()
+            assert [len(data) for _, data in found['initrd']] == [4 * fixtures.MIB] * 3 and \
+                '12 MiB of them to judge' in found['read'][0][1], found['read']
+            saved, audit.MAX_JUDGED = audit.MAX_JUDGED, 8 * fixtures.MIB
+            try:
+                refused(RuntimeError, 'together larger than the audit keeps', sorted_out)
+            finally:
+                audit.MAX_JUDGED = saved
+        finally:
+            partition.unlink()
+    parts.run('three files of holes, 12 MiB by their inodes, against a limit of 8 MiB kept', kept)
+    parts.run('the limits are the ones the parts above use', gives, (16, 64),
+              lambda: (signatures.MAX_SIGNATURES, signatures.MAX_EMBEDDED))
+    parts.finish()
+
+
+def hostile_images():
+    """The audit command on a disk with a hostile filesystem: an answer in time."""
+    def medium(name, crafted):
+        partition = crafted.write(work / f'{name}.part')
+        result = fixtures.disk(work / f'{name}.qcow2', [('boot', partition)])
+        partition.unlink()
+        return result
+
+    # RT3-1 itself: the pointer past the end of a one-byte file costs nothing, and the
+    # audit goes on to say what the disk lacks.
+    crafted = fixtures.Crafted()
+    crafted.file('past-end', 1, crafted.pointers(*[0] * 14, looping(crafted)))
+    started = time.monotonic()
+    result, rows = run_audit(medium('past-end', crafted), status=1, timeout=120)
+    assert 'no release-signed kernel in the image' in result.stderr, result.stderr
+    assert any(kind == 'partition' and '1 regular files' in detail for _, kind, _, detail in rows), rows
+    # A kernel whose map leads back into itself inside its size stops the audit with an error.
+    crafted = fixtures.Crafted()
+    crafted.file('vmlinuz-loop', 8 * fixtures.MIB, crafted.pointers(*[0] * 13, looping(crafted)))
+    result, _ = run_audit(medium('loop', crafted), status=2, timeout=120)
+    assert 'ERROR p1: ext4 block map repeats a block' in result.stderr, result.stderr
+    assert time.monotonic() - started < 120
+    # The whole audit has a deadline, and reading the disk asks it.
+    result, _ = run_audit(made['clean'], '--seconds', '0', status=2, timeout=120)
+    assert 'ERROR the audit exceeded its deadline' in result.stderr, result.stderr
 
 
 def swapped_kernel():
@@ -522,7 +886,11 @@ def main():
     try:
         material()
         cases.run('the ext4 reader gives every regular file as it was written, or an error', reader)
+        cases.run('the ext4 reader on hostile maps, trees, directories and superblocks: an answer in '
+                  'time, bounded by what a file can need (RT3-1)', hostile_reader)
         cases.run('initrd: modules by name, by content, and through hard-link sets', initrds)
+        cases.run('initrd archives, PE sections, signatures and kept files: no count or size of the '
+                  'image bounds the work', bounded_judging)
         cases.run('the swapped-in kernel is root-owned, dated from the source date, and the same bytes '
                   'whenever the swap is made', swapped_kernel)
         made['clean'], made['planted'] = image('clean', False), image('planted', True)
@@ -532,6 +900,8 @@ def main():
         cases.run('vendor anchors are pinned: on the command line and in the shim', pins)
         cases.run('a release UKI without a kernel release name is refused and counts as no release kernel',
                   nameless)
+        cases.run('the audit command on hostile filesystems ends in time; the whole audit has a deadline',
+                  hostile_images)
     finally:
         host.retire(work)
         left = [str(path) for path in work.rglob('*') if path.is_file() and

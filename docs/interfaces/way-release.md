@@ -251,6 +251,48 @@ blocks, and read-only-compatible features that change what is read or that it do
 not know: bigalloc, snapshots, replicas, shared blocks, a pending orphan file), stop
 the audit with an error.
 
+Bounds of the audit. Everything the audit reads is the image's word, so no size, count
+or pointer of the image decides how long it works or how much it keeps. The red team's
+finding RT3-1 (`docs/review/redteam3.md`) was such a case: a file of one byte with a
+tree of block pointers past its end kept the ext4 reader walking long after its
+deadline. What holds now:
+
+- Time. The whole audit has one deadline (an hour; `--seconds` sets another), asked
+  for at every partition, every file judged, every member of an initrd, every piece of
+  an initrd's compressed archives and every piece of the disk in the last scan. Each ext4
+  filesystem has a shorter one (fifteen minutes), tested before every read of the
+  partition. Passing either stops the audit with an error; it is never a verdict.
+- A file's map. The reader follows block pointers and extent trees only as far as the
+  bytes asked for can need: a pointer past them is not opened, whatever it says. Inside
+  them, a block that appears twice in one file's block map (a tree entered twice, a
+  map that leads back into itself) is an error, and an extent tree must be what the
+  kernel accepts and a search tree besides: each node one level below its parent, no
+  empty index, entries in rising order, a node's first entry where its parent says,
+  everything under one entry before the next, no node under two entries. A file of `n`
+  blocks then costs at most `n` nodes on each of at most five levels.
+- A filesystem. The superblock is held to the size of its partition and to the
+  kernel's limits before anything is sized by it; a directory entry must pass the
+  kernel's checks; and all that is read of one filesystem may be four times its size
+  (the audit opens a file at most three times; files that share blocks claim more).
+- Memory. A file is read whole only to be judged, up to 256 MiB, and the files of the
+  ext4 filesystems kept to be judged may be 4 GiB together, holes counted (the report
+  says how much each filesystem had). The compressed archives of one initrd expand to
+  1 GiB together.
+- Signatures. A file may carry 16 signatures and a signature 64 certificates; a file
+  with more is refused. The digest of a PE file is computed once for each algorithm,
+  not once for each signature; a module's signature blocks, the sections of a PE file
+  and what follows a compressed archive are not copied once for each block, section or
+  archive.
+- An initrd member's header must be hexadecimal digits and nothing else, as the kernel
+  requires: a header the kernel would stop at is not read on in another way.
+
+What one step may still cost, because the deadline is asked between steps and not
+inside them: one file of up to 256 MiB read, expanded or hashed; the copy of one
+partition of up to 16 GiB and the scan of one piece of the disk by the shared readers
+of `tests/way-reprobuild/check.py`; one run of `sbattach` (stopped after two
+minutes). Not bounded by the audit: the size of the disk itself, which the last scan
+reads whole until the deadline stops it.
+
 ## Test recipe and limits
 
 From the repository root, one command runs the whole sequence and retires the
@@ -352,8 +394,21 @@ included; the certificates a release kernel must and must not carry. `audit-test
 the ext4 reader against the files a filesystem was made from (3000 entries in one
 folder, a 9 MiB file, a sparse file, hard links) and its refusal of what it does not
 read (a journal to recover, an unknown incompatible feature, bigalloc, an unknown
-read-only feature, 64 KiB blocks); the initrd walk by name, by content and through hard-link sets, a set with two
-module names included; the kernel swap
+read-only feature, 64 KiB blocks), the same files under the older block map, and a
+file of forty pieces behind an extent tree; the reader on hand-made filesystems that no
+tool would write, each part under an alarm of twenty seconds (RT3-1's one-byte file
+with a pointer tree past its end, block maps that lead back into themselves or twice
+into one tree, an extent tree entered again from every entry above, extents out of
+order or overlapping, a node on the wrong level, twelve files of the same blocks, a
+directory entry that ends four bytes before its block, four superblocks that claim
+more than their partition or the kernel's limits allow, an expired deadline, and a
+valid tree of three levels that must still be read); the initrd walk by name, by
+content and through hard-link sets, a set with two module names included; the
+audit's own parsers against counts and sizes a file states (member sizes written
+with a sign, a prefix or blanks, two archives against one limit, 6000 small archives
+before a long tail, 96 PE sections that claim the same bytes, 17 signatures on a PE
+file, 20000 signature blocks on a module, 65 certificates in a signature, files of
+holes against the limit of what is kept); the kernel swap
 of `resign-image.py` (root-owned, dated from the source date, the same bytes at two
 different seconds); a disk a release may ship, which must pass with each file accepted
 for its stated reason; the same disk with one file planted for each thing the audit
@@ -366,8 +421,12 @@ hard-link set, an unsigned module under a program's name, an unsigned module of 
 release kernel's tree that has a second name elsewhere, an unsigned module in a tree
 named after no kernel of the image, one in the module tree of a filesystem that is no
 root, a partition of an unknown kind), where exactly those must be refused; a disk
-whose only release-signed kernel is a UKI that names no release, refused twice over; and the pins (an unpinned anchor on the
-command line, an unpinned certificate in the release-signed shim).
+whose only release-signed kernel is a UKI that names no release, refused twice over; the pins (an unpinned anchor on the
+command line, an unpinned certificate in the release-signed shim); and the audit
+command itself on two disks with a hostile filesystem (RT3-1's file, which it must
+pass over and go on to say that the disk has no release kernel, and a kernel whose
+block map leads back into itself, which must stop it with an error), each within two
+minutes, and on the good disk with no time allowed.
 
 `host.py` makes its own throwaway hierarchy and makes each refusal of the gate and
 of the audit happen on purpose, one file at a time; it then runs the same audit

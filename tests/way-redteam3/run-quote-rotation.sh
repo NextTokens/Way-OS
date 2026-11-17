@@ -5,7 +5,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2/quote"
+export TMPDIR="$WL/local/tmp/way-redteam3/leg3/quote"
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-redteam3-auditquote"
 mkdir -p "$TMPDIR"
 . "$WL/tools/kernel-out.sh"
@@ -14,7 +14,15 @@ export WL_KERNEL_OUT
 payload=$(sh "$WL/tests/way-auditquote/build.sh")
 cp "$WL/tests/way-redteam3/quote-rotation-test.sh" "$payload/test.sh"
 WL_INSTANCE_COMMIT=way-redteam3-quote-rotation \
-	flock "$WL/local/locks/lane-heavy.lock" sh "$WL/tools/instance/run-instance.sh" "$payload"
+	flock "$WL/local/locks/lane-heavy.lock" sh "$WL/tools/instance/run-instance.sh" "$payload" \
+	> "$TMPDIR/first.log" 2>&1 || { cat "$TMPDIR/first.log"; exit 1; }
+cat "$TMPDIR/first.log"
+grep -q '^WAY-RT3-HELD first real TPM quote pinned$' "$TMPDIR/first.log"
+grep -q '^run-instance: kept the disk as ' "$TMPDIR/first.log"
 WL_INSTANCE_BASE=way-redteam3-quote-rotation \
-	flock "$WL/local/locks/lane-heavy.lock" sh "$WL/tools/instance/run-instance.sh" "$payload"
+	flock "$WL/local/locks/lane-heavy.lock" sh "$WL/tools/instance/run-instance.sh" "$payload" \
+	> "$TMPDIR/second.log" 2>&1 || { cat "$TMPDIR/second.log"; exit 1; }
+cat "$TMPDIR/second.log"
+grep -q '^WAY-RT3-HELD two real TPM quotes require both independent pins$' "$TMPDIR/second.log"
+grep -q '^run-instance: PASS' "$TMPDIR/second.log"
 echo 'WAY-RT3-HELD quote rotation two-boot guest complete'

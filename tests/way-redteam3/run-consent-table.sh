@@ -3,7 +3,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2"
+export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
 mkdir -p "$TMPDIR/consent-table-payload" "$TMPDIR/include/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out redteam
@@ -16,7 +16,12 @@ cp "$WL/tests/way-redteam3/consent-table-test.sh" "$TMPDIR/consent-table-payload
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/consent-table-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-consent-table
 WL_VM_SECONDS=90 WL_GUEST_MODULES=none \
-	sh "$WL/tools/run-vm.sh" way-redteam3-consent-table > "$TMPDIR/consent-table.log" 2>&1
+	sh "$WL/tools/run-vm.sh" way-redteam3-consent-table > "$TMPDIR/consent-table.log" 2>&1 || {
+		cat "$TMPDIR/consent-table.log"; exit 1;
+	}
 grep -E '^WAY-RT3-(HELD|FAILED)' "$TMPDIR/consent-table.log"
 ! grep -q '^WAY-RT3-FAILED' "$TMPDIR/consent-table.log"
 grep -q '^WAY-RT3-HELD consent expiry released waiting place' "$TMPDIR/consent-table.log"
+grep -q '^WAY-RT3-HELD root control issued and withdrew' "$TMPDIR/consent-table.log"
+grep -q '^WAY-RT3-HELD closing eight requester descriptors freed' "$TMPDIR/consent-table.log"
+grep -q '^WAY-RT3-HELD uid 62014 refused ENOSPC before' "$TMPDIR/consent-table.log"

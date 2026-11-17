@@ -3,17 +3,45 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2"
-mkdir -p "$TMPDIR/audit-many-uids-payload" "$TMPDIR/include/linux"
+export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
+mkdir -p "$TMPDIR/include/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out redteam
 export WL_KERNEL_OUT
 cp "$WL/linux/include/uapi/linux/way.h" "$WL/linux/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/"
-gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \
-	-o "$TMPDIR/audit-many-uids-payload/audit_many_uids" "$WL/tests/way-redteam3/audit_many_uids.c"
-cp "$WL/tests/way-redteam3/audit-many-uids-test.sh" "$TMPDIR/audit-many-uids-payload/test.sh"
-WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/audit-many-uids-payload" \
-	sh "$WL/tools/mk-initramfs.sh" way-redteam3-audit-many-uids
-WL_VM_SECONDS=120 WL_GUEST_MODULES=none \
-	sh "$WL/tools/run-vm.sh" way-redteam3-audit-many-uids > "$TMPDIR/audit-many-uids.log" 2>&1
-grep '^WAY-RT3-HELD audit 230 other uids' "$TMPDIR/audit-many-uids.log"
+for agents in 1 16; do
+	payload="$TMPDIR/audit-many-uids-$agents-payload"
+	name="way-redteam3-audit-many-uids-$agents"
+	log="$TMPDIR/audit-many-uids-$agents.log"
+	mkdir -p "$payload"
+	gcc -static -O2 -Wall -Wextra -Werror -DAGENTS="$agents" -I "$TMPDIR/include" \
+		-o "$payload/audit_many_uids" "$WL/tests/way-redteam3/audit_many_uids.c"
+	cp "$WL/tests/way-redteam3/audit-many-uids-test.sh" "$payload/test.sh"
+	WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$payload" \
+		sh "$WL/tools/mk-initramfs.sh" "$name"
+	WL_VM_SECONDS=120 WL_GUEST_MODULES=none \
+		sh "$WL/tools/run-vm.sh" "$name" > "$log" 2>&1 || {
+			cat "$log"; exit 1;
+		}
+	grep "^WAY-RT3-MEASURE B1 agents=$agents window=" "$log"
+	grep -E '^WAY-RT3-(OPEN RT3-2|HELD audit all)' "$log"
+done
+totals() {
+	awk '/^WAY-RT3-MEASURE B1 / {
+		for (i = 1; i <= NF; i++) {
+			split($i, item, "=");
+			if (item[1] == "target_total") total += item[2];
+			if (item[1] == "pool_gap") pool += item[2];
+		}
+		windows++;
+	} END { if (windows != 3) exit 1; print total, pool; }' "$1"
+}
+set -- $(totals "$TMPDIR/audit-many-uids-1.log")
+one_total=$1 one_pool=$2
+set -- $(totals "$TMPDIR/audit-many-uids-16.log")
+many_total=$1 many_pool=$2
+if [ "$many_total" -gt "$one_total" ] && [ "$many_pool" -gt "$one_pool" ]; then
+	echo "WAY-RT3-OPEN RT3-2 more agents added $((many_total-one_total)) target records across 24s, including $((many_pool-one_pool)) pool GAPs; 43/s bound held"
+else
+	echo "WAY-RT3-HELD B1 no measured gain from more agents: one=$one_total sixteen=$many_total pool=$one_pool/$many_pool"
+fi

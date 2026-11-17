@@ -15,6 +15,6 @@ export WL_KERNEL_OUT="$WL/local/build/kernel-way-redteam3"
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/alg-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-alg
 WL_VM_SECONDS=90 sh "$WL/tools/run-vm.sh" way-redteam3-alg \
-	> "$TMPDIR/alg.log" 2>&1
+	> "$TMPDIR/alg.log" 2>&1 || { cat "$TMPDIR/alg.log"; exit 1; }
 cat "$TMPDIR/alg.log"
 grep -q '^WAY-RT3-HELD AF_ALG module request refused' "$TMPDIR/alg.log"

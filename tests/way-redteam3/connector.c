@@ -59,8 +59,12 @@ static int subscribe(void)
 		   sizeof(kernel)) != sizeof(msg))
 		return -1;
 	pollfd = (struct pollfd){ .fd = fd, .events = POLLIN };
-	if (poll(&pollfd, 1, 3000) != 1 || recv(fd, reply, sizeof(reply), 0) < 0)
+	int polled = poll(&pollfd, 1, 3000);
+	if (polled != 1) {
+		if (polled == 0) errno = ETIMEDOUT;
 		return -1;
+	}
+	if (recv(fd, reply, sizeof(reply), 0) < 0) return -1;
 	return fd;
 }
 

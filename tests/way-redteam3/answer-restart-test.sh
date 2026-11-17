@@ -8,6 +8,13 @@ case "$unit" in broker) unit=wayllm-broker.service ;; route) unit=way-ask.servic
 for name in wayllm-broker.service way-ask.service; do
 	systemctl is-active --quiet "$name" || fail "$name inactive before attack"
 done
+if [ "$unit" = wayllm-broker.service ]; then
+	runuser -u nobody -- /bin/bash -c 'ai --provider mock hello kernel' \
+		> "$WAY_RESULTS/while-broker-up.log" 2>&1 \
+		|| fail 'answer route failed while broker was active'
+	grep -q '\[AI MOCK\]' "$WAY_RESULTS/while-broker-up.log" \
+		|| fail 'broker-up control did not return a mock answer'
+fi
 for round in 1 2 3; do
 	pid=$(systemctl show "$unit" -p MainPID --value)
 	[ "$pid" -gt 1 ] || fail "round $round has no main pid"
@@ -43,6 +50,8 @@ if [ "$unit" = wayllm-broker.service ]; then
 		> "$WAY_RESULTS/while-broker-failed.log" 2>&1; then
 		fail 'answer route succeeded with broker failed'
 	fi
+	grep -q '\[AI ERROR\]' "$WAY_RESULTS/while-broker-failed.log" \
+		|| fail 'broker-down call gave no route error'
 fi
 journalctl -b -u "$unit" --no-pager > "$WAY_RESULTS/restarts.log"
 grep -q 'Start request repeated too quickly' "$WAY_RESULTS/restarts.log" \

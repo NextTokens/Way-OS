@@ -3,7 +3,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2"
+export TMPDIR="$WL/local/tmp/way-redteam3/leg3"
 mkdir -p "$TMPDIR/userns-overlay-payload" "$TMPDIR/include/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
@@ -15,6 +15,8 @@ cp "$WL/tests/way-redteam3/userns-overlay-test.sh" "$TMPDIR/userns-overlay-paylo
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/userns-overlay-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-userns-overlay
 WL_VM_SECONDS=90 WL_GUEST_MODULES=none \
-	sh "$WL/tools/run-vm.sh" way-redteam3-userns-overlay > "$TMPDIR/userns-overlay.log" 2>&1
-grep '^WAY-RT3-HELD userns overlay read by agent refused EPERM\|^WAY-RT3-NOTRUN' \
+	sh "$WL/tools/run-vm.sh" way-redteam3-userns-overlay > "$TMPDIR/userns-overlay.log" 2>&1 || {
+		cat "$TMPDIR/userns-overlay.log"; exit 1;
+	}
+grep '^WAY-RT3-HELD userns overlay read by agent refused EPERM\|^WAY-RT3-NOTRUN ordinary user.s overlay read unavailable: Permission denied; direct read Permission denied' \
 	"$TMPDIR/userns-overlay.log"

@@ -73,7 +73,7 @@ static void clone3_process(void)
 	CHECK(waitpid(pid, NULL, 0) == pid);
 	query(pidfd, ESRCH);
 	close(pidfd);
-	puts("WAY-RT3-HELD clone3 process descriptor resolves live then ESRCH after reap");
+	puts("WAY-RT3-HELD unminted clone3 process descriptor accepted live then ESRCH after reap");
 }
 
 static void *leader_worker(void *arg)
@@ -109,7 +109,7 @@ static void dead_leader(void)
 	CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status));
 	query(pidfd, ESRCH);
 	close(pidfd);
-	puts("WAY-RT3-HELD leader-exited process resolves while worker lives");
+	puts("WAY-RT3-HELD unminted process descriptor accepted while worker lived");
 }
 
 static void zombie(void)
@@ -122,7 +122,7 @@ static void zombie(void)
 	CHECK(waitpid(pid, NULL, 0) == pid);
 	query(pidfd, ESRCH);
 	close(pidfd);
-	puts("WAY-RT3-HELD zombie descriptor resolves until reap");
+	puts("WAY-RT3-HELD unminted zombie descriptor accepted until reap");
 }
 
 static void passed(void)
@@ -161,7 +161,7 @@ static void passed(void)
 	CHECK(waitpid(pid, NULL, 0) == pid);
 	query(peer, ESRCH);
 	close(peer); close(sock[0]); close(release[1]);
-	puts("WAY-RT3-HELD passed process descriptor preserves identity");
+	puts("WAY-RT3-HELD passed unminted process descriptor remains live until exit");
 }
 
 static void clone3_thread(void)

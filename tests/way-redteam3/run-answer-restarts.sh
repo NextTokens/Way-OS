@@ -5,7 +5,7 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-export TMPDIR="$WL/local/tmp/way-redteam3/leg2/answer-restarts"
+export TMPDIR="$WL/local/tmp/way-redteam3/leg3/answer-restarts"
 mkdir -p "$TMPDIR/payload/bin" "$TMPDIR/payload/lib"
 make -C "$WL/services" -f broker/Makefile way-ask \
 	OUT_ROOT="$WL/local/build/way-redteam3-ask" EXTRA_CFLAGS=-Werror

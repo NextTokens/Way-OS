@@ -15,5 +15,7 @@ cp "$WL/tests/way-redteam3/fanotify-passed-test.sh" "$TMPDIR/fanotify-payload/te
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/fanotify-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-fanotify-passed
 WL_VM_SECONDS=90 WL_GUEST_MODULES=none \
-	sh "$WL/tools/run-vm.sh" way-redteam3-fanotify-passed > "$TMPDIR/fanotify-passed.log" 2>&1
+	sh "$WL/tools/run-vm.sh" way-redteam3-fanotify-passed > "$TMPDIR/fanotify-passed.log" 2>&1 || {
+		cat "$TMPDIR/fanotify-passed.log"; exit 1;
+	}
 grep '^WAY-RT3-HELD passed agent fanotify group' "$TMPDIR/fanotify-passed.log"

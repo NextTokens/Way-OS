@@ -18,5 +18,7 @@ cp "$WL/tests/way-redteam3/binfmt-test.sh" "$TMPDIR/binfmt-payload/test.sh"
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/binfmt-payload" \
 	sh "$WL/tools/mk-initramfs.sh" way-redteam3-binfmt
 WL_VM_SECONDS=90 WL_GUEST_MODULES=none \
-	sh "$WL/tools/run-vm.sh" way-redteam3-binfmt > "$TMPDIR/binfmt.log" 2>&1
+	sh "$WL/tools/run-vm.sh" way-redteam3-binfmt > "$TMPDIR/binfmt.log" 2>&1 || {
+		cat "$TMPDIR/binfmt.log"; exit 1;
+	}
 grep '^WAY-RT3-HELD fs-binfmt_misc module request' "$TMPDIR/binfmt.log"

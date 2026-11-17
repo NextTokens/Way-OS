@@ -365,15 +365,15 @@ def desktop():
                     f'cgroup={baseline["cgroup"]}, heartbeat while card shown '
                     f'{frozen_beats}->{frozen_end}; see session-baseline.json')
         if answer == 'deny':
-            socket = next(Path('/run/user/61200').glob('wayland-*'))
-            if not socket.is_socket():
-                socket = next(p for p in Path('/run/user/61200').glob('wayland-*') if p.is_socket())
+            prompt_socket = next(Path('/run/user/61200').glob('wayland-*'))
+            if not prompt_socket.is_socket():
+                prompt_socket = next(p for p in Path('/run/user/61200').glob('wayland-*') if p.is_socket())
             info = run(['runuser', '-u', 'way-prompt', '--', 'env', 'XDG_RUNTIME_DIR=/run/user/61200',
-                        'WAYLAND_DISPLAY=' + socket.name, 'wayland-info']).stdout
+                        'WAYLAND_DISPLAY=' + prompt_socket.name, 'wayland-info']).stdout
             (RESULTS / 'protocols.log').write_text(info)
             for protocol in ('zwlr_screencopy_manager_v1', 'zwp_virtual_keyboard_manager_v1'):
                 assert protocol in info, protocol
-            denied('prompt-display-capture-input', 'connect', str(socket), control=False)
+            denied('prompt-display-capture-input', 'connect', str(prompt_socket), control=False)
             # The compositor advertises Xwayland and capture/input protocols.
             # Search both pathname and abstract X sockets while its card is live.
             (RESULTS / 'unix-sockets.log').write_text(Path('/proc/net/unix').read_text())

@@ -206,10 +206,13 @@ one ended.
 
 One user has one waiting ticket and at most four tickets wait in all, so the line is a line
 of users, and a card whose presenter keeps asking is up after at most one turn of each card
-ahead of it: at most three turns, 45 seconds, plus 2 seconds for each place ahead that is
-held back to the last moment. This holds however many tickets the other users are issued,
+ahead of it: at most three turns, 45 seconds, plus 2 seconds for each card ahead of it in the
+line whose presenter holds back to the last moment (at most two: the card that is up cannot
+delay its own displacement). This holds however many tickets the other users are issued,
 however they time them, and whether they act alone or together. The last of four cards still
-has a whole turn inside the longest life of a ticket (4 x 15 s against 120 s).
+has a whole turn inside the longest life of a ticket (4 x 15 s against 120 s). A shorter
+ticket has no such assurance: under sustained contention a ticket whose remaining life is
+shorter than the turns ahead of it ends unanswered at its deadline.
 
 What a presenter must do: repeat `SHOW` while it gets `EBUSY`; treat `READ` showing its card's
 ticket Issued again, or `ANSWER` failing with `ESTALE`, as "my card is down", take the card

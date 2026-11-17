@@ -250,8 +250,10 @@ too, as its credentials are the mounter's. What stays outside: a non-agent proce
 the file and hands the agent the descriptor, or serves it (a ring with `IORING_SETUP_SQPOLL`
 whose submission thread belongs to a non-agent, an NFS server exporting debugfs), acts with
 its own credentials; that is the same as any other non-agent doing it for the agent. And an
-overlay directory a non-agent is reading at the same moment shares its cached merged listing,
-which a concurrent `getdents` of the agent's may be served from without a new open.
+overlay keeps the merged listing of a directory cached on the overlay inode once it has been
+read, until the directory changes or the inode is evicted: after a non-agent has listed such a
+directory, also once it has closed it, a `getdents` of the agent's may be served from that
+cache without a new open. What the agent learns that way are names the non-agent listed.
 
 Two things follow from answering "locked down" for one task and not for the system. A tracefs
 file or directory is only created when the kernel is not locked down, so an agent that makes

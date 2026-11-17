@@ -174,7 +174,12 @@ global shown-card slot forever, denying every other user a card
   keeps asking is up after at most one turn of each card ahead of it
   (three at the most). `docs/interfaces/way-consent.md`, "One card, shared
   by turns", has the rule, what a presenter must now do, and what it does
-  not give (an uninterrupted card under contention). The `wedge` group is
+  not give (an uninterrupted card under contention). The fix is for the
+  shown slot only: four users with one waiting ticket each still fill the
+  waiting places, and three users at their full issue rate can still fill
+  the table of eight, so users acting together can still keep another user
+  from being issued a ticket; that older limit is stated in the same
+  section. The `wedge` group is
   now the regression test: on the fixed kernel the victim's card went up
   6012 ms after the hog's when the hog's 6 s ticket ended (the hog's next
   card, asking every millisecond, stayed behind it), a 120 s card was taken

@@ -65,9 +65,12 @@ while kill -0 "$verify_pid" 2>/dev/null; do
 	kernel_head=$("$probe" status | sed -n 's/.*head=\([0-9]*\).*/\1/p')
 	journal_frames=$((size / 512))
 	backlog=$((kernel_head - journal_frames))
-	if [ "$backlog" -lt 700 ]; then
-		"$probe" many 700 "$batch" >> "$WAY_RESULTS/producer.log" || fail 'backlog replenishment'
-		batch=$((batch + 10))
+	# Keep more than one collector pulse queued, within the kernel's audit
+	# buffer. The 700-record floor let the verifier catch up; a 3000-record
+	# replenishment made the buffer report GAPs. Both fail this fixture.
+	if [ "$backlog" -lt 1500 ]; then
+		"$probe" many 1000 "$batch" >> "$WAY_RESULTS/producer.log" || fail 'backlog replenishment'
+		batch=$((batch + 1000))
 	fi
 	sleep .2
 done

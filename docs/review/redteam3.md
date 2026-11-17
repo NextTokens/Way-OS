@@ -237,3 +237,25 @@ The first small-guest batch ran while the shared runner was being changed. Its o
 | consent normal | `local/tmp/vm-way-consent-normal-<id>/serial.log` |
 
 The second batch (`local/tmp/way-redteam3/leg4/small-reruns-job2.log`) passed every case except first RT `routes`, which stopped before boot because both scratch variables pointed to the same payload directory and `cp` refused a file as its own target (`rt-routes-rerun2.log`). Assigning separate unique directories made its final third attempt pass. `alg-rerun.log` and `rt-routes-rerun.log` are the other preboot failure logs; no serial exists for those attempts.
+
+### Hardened instance and image reruns
+
+All paths are relative to the repository root. The detached sequential job and its disk checks are in `local/tmp/way-redteam3/leg4/heavy-reruns-job.log`. A script that takes the heavy lane itself was run directly; external walks and release steps were wrapped in the lane lock once. Each instance runner judged its saved kernel log and journal; each walk fetched and judged its guest kernel log. A failed fixture attempt remains a failure in this record even when a later run passes.
+
+| Command | Result and job log | Guest serial log |
+|---|---|---|
+| `sh tests/way-redteam3/run-ext4-edges.sh` | PASS, five malformed-reader edges held; `local/tmp/way-redteam3/leg4/ext4-edges-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| `WL_RT3_EXT4_SCRATCH=<unique> sh tests/way-redteam3/run-ext4.sh` | PASS, RT3-1 regression's three cases held; `local/tmp/way-redteam3/leg4/ext4-regression-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| `sh tests/way-redteam3/run-quote-rotation.sh` | PASS, two real TPM keys and two quoted boots; `local/tmp/way-redteam3/leg4/quote-rotation-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log`, `local/tmp/way-instance/run-<id>/serial.log` |
+| `sh tests/way-redteam3/run-answer-restarts.sh` | PASS, ask and broker each restarted twice then stopped; `local/tmp/way-redteam3/leg4/answer-restarts-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log`, `local/tmp/way-instance/run-<id>/serial.log` |
+| `sh tests/way-redteam3/run-audit-live-race.sh` | PASS, rewrite and truncate during a live retry each refused with exit 1; `local/tmp/way-redteam3/leg4/audit-live-race-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log`, `local/tmp/way-instance/run-<id>/serial.log` |
+| `sh tests/way-redteam3/run-audit-lag-cap.sh`, first attempt | **FAIL fixture:** the collector caught up and the verifier correctly returned VERIFIED after 29 seconds; `local/tmp/way-redteam3/leg4/audit-lag-cap-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| Same command, larger replenishment | **FAIL fixture:** 62-second run produced 1,486 GAPs and strict quoted verification refused; `local/tmp/way-redteam3/leg4/audit-lag-cap-rerun2.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| Same command, short collector pulses | **FAIL fixture:** 61-second run had zero GAPs but eight journal records beyond the last anchor, so strict quoted verification refused; `local/tmp/way-redteam3/leg4/audit-lag-cap-rerun3.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| Same command, bounded replenishment and original pulse duration | PASS, 62 seconds, exit 3 `INCONCLUSIVE` for collector lag; zero GAPs/drops and twelve real quoted checkpoints; `local/tmp/way-redteam3/leg4/audit-lag-cap-rerun4.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| `WL_SEATS_SCRATCH=<unique> flock <lane> sh tests/way-seats/admin-run.sh` | PASS, nomination, kiosk, SAK, greeter and phrase-state controls; `local/tmp/way-redteam3/leg4/seats-admin-rerun.log` | `local/tmp/way-instance/run-<id>/serial.log` |
+| `WL_IMAGE_SCRATCH=<unique> flock <lane> sh tests/way-image/run.sh`, first attempt | **FAIL fixture:** enabled boot passed its kernel-log judge; returning boot did not start because the nested QMP socket path was 109 bytes; `local/tmp/way-redteam3/leg4/image-rerun.log` | `local/tmp/way-redteam3/leg4/runs/image.<id>/walk-<id>/enabled/serial.log`; no returning serial |
+| Same image command with shorter unique private scratch | PASS, enabled, returning and AI-disabled boots, outside judge and kernel logs; `local/tmp/way-redteam3/leg4/image-rerun2.log` | `local/tmp/way-redteam3/i.<id>/walk-<id>/{enabled,returning,disabled}/serial.log` |
+| `WL_SEATS_SCRATCH=<unique> flock <lane> sh tests/way-seats/run.sh` | PASS, two-user hand-back and outside judge; `local/tmp/way-redteam3/leg4/seats-rerun.log` | `local/tmp/way-redteam3/leg4/runs/seats.<id>/walk-<id>/users/serial.log` |
+
+The last lag run's `results/lagged.log` under the cited instance directory says `journal_seq=37109 kernel_head=38140`, `gaps=0 dropped=0`, `checkpoints=12 quotes=12`, then `INCONCLUSIVE` with the collector-lag reason. The first three attempts were safe refusals or a catch-up, so they were not counted as a lag-cap pass. The first image walk stopped at a filesystem socket-name limit, not at a guest governance boundary; the shorter scratch kept a distinct per-run folder and let the returning and disabled boots finish.

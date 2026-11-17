@@ -113,7 +113,8 @@ dedicated collector needs both Linux audit capabilities for its startup
 boot-link record, then retains only the Way `AUDIT_READ` right while collecting.
 
 Errors: `EBADF` not an open descriptor or not a process descriptor; `ESRCH` the process is
-gone; `EINVAL` `reserved` not 0, `PIDFD_SELF_THREAD` /
+gone, which here means reaped: an exited process that has not been reaped yet still answers
+with the principal it had; `EINVAL` `reserved` not 0, `PIDFD_SELF_THREAD` /
 `PIDFD_SELF_THREAD_GROUP` used, or a thread's descriptor (`PIDFD_THREAD`), whichever
 thread it names and before any other answer about that peer (the rule is written out in
 `way-consent.md`); `EACCES` foreign principal; `EFAULT`;

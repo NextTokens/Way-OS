@@ -93,6 +93,12 @@ descriptor is: `EINVAL` for a self-constant, `EBADF` for what is not a process d
 the peer. The flag cannot be taken off a descriptor; name the process with a descriptor
 opened without it, which `SO_PEERPIDFD` always gives.
 
+"Gone" differs in two corners, both as they were before this rule. The consent calls look at
+the group leader: a process whose leader has exited is `ESRCH` as a consent peer, also while
+its other threads still run, and an exited process not yet reaped is `ESRCH` too.
+`WAY_IOC_PEER` has no such check: until the process is reaped it still answers with the
+principal it had, and is `ESRCH` only after.
+
 Until this was made so, the kernel looked a descriptor up as a thread group before it looked
 at the flag. Only the leader thread's descriptor was `EINVAL` on REDEEM and ANSWER; that of
 any other thread was `ESRCH`, a live thread reported as a dead peer (the finding

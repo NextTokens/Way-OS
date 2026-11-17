@@ -24,7 +24,9 @@ fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
 [ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT"
 mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
 cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
-make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
+# (pahole, which the module's type information needs, is in the project's tool root.)
+PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
     fail "the test module did not build: $(tail -n 3 "$SCRATCH/module.log")"
 cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/warning/"
 echo 'echo "WAY-POWEROFF ok nothing was loaded"' > "$SCRATCH/quiet/test.sh"

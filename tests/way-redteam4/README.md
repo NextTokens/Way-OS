@@ -12,19 +12,22 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 
 | Case | Evidence required |
 |---|---|
-| `decide-replace`, `decide-unload` | Real model control, traced engine entry, two observed kernel waiters, mutation strictly inside all three calls, old binding and answer retained, subsequent admissions and recovery |
-| `decide-fifo` | 32 consecutive rounds with four heavy threads sharing one principal and three light principals; queue waits establish admission order, function tracing checks actual inference entry order; only MODEL replies count as served |
-| `consent-full` | Four withdrawn retained and four waiting tickets remain readable through three presenter turns; immutable requests, late ANSWER ESTALE/no token; table ENOSPC even after one waiting ticket withdrawn; close recovery |
+| `decide-replace`, `decide-unload`, `decide-unload-bound` | Real model control, traced engine entry, two observed kernel waiters, mutation strictly inside all three calls, old binding and answer retained, subsequent admissions and recovery; UNLOAD alone keeps the binding and new admissions on the old model |
+| `decide-fifo` | 32 consecutive rounds with four heavy threads sharing one principal and three light principals; queue waits establish admission order, function tracing checks actual inference entry order; only MODEL replies count as served; 12 additional rounds concurrently release heavy/light callers, overflow the four-call quota, and retry behind observed light waiters |
+| `consent-full` | Four withdrawn retained and four waiting tickets remain readable through three reverse-polled presenter turns, each asserted as 15..18 seconds using ioctl time bounds; immutable requests, late ANSWER ESTALE/no token; table ENOSPC even after one waiting ticket withdrawn; close recovery |
 | `consent-edges` | Queue place expires while another presenter maintains its place, withdrawal frees the shown slot, short queued ticket is live before and expired after its deadline |
-| `peer` | Non-root same-principal child succeeds, distinct same-uid principal EACCES with unchanged output; decoded pidfs process control succeeds, decoded nonleader thread fails EINVAL alive and exited |
-| `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; actual SCM_RIGHTS transfer of both root-made and agent-made groups |
+| `consent-deadlines` | Successful ANSWER with nonzero token; Shown deadline with two refreshed waiters; five concurrent withdrawal/expiry races at fixed -2/0/+2/-1/+1 ms offsets, both final outcomes required |
+| `peer` | Non-root same-principal child succeeds, distinct same-uid principal EACCES with unchanged output; unminted same-uid and minted different-uid callers also query self and reject the foreign agent; decoded pidfs process control succeeds, decoded nonleader thread fails EINVAL alive and exited |
+| `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; SCM_RIGHTS transfer after mint; root-made file/mount/permission groups to non-root agents denied direct file access, plus matching WATCH_GROUP record for agent-made group |
 | `actor` | Non-root non-agent reads a root-mounted tracefs overlay, then its agent is refused; record correlates principal, PID/TID, real uid/euid against that agent and the different mounter uid |
 | `audit` | One ordinary uid mints 320 agents before measurement; one-agent named-loss control; four many-agent rounds reconcile successful EMIT and refused EAGAIN with USER/GAP records; a sustained ten-second post-burst window includes anonymous debt and the same uid's checked mint refusals |
+
+| `audit-cross` | Identical work by four other UIDs before/after 320-agent pressure; eight principals each below its own burst; correlate own records, counts, consent ISSUE and decide CALL, report per-UID latency and anonymous loss |
 
 `HELD` needs all the stated controls and assertions. `OPEN` is a reproduced
 contract discrepancy with severity, not a security pass. `FAILED` means a fixture
 broke. `NOTRUN` is limited to observed failure to overlap/sample queue waits or
-failure to produce shared debt. The outside judge requires each guest verdict
+failure to produce shared debt, or scheduling outside the stated withdrawal-race window. The outside judge requires each guest verdict
 exactly once and the shared runner's complete kernel-log verdict. No earlier
 battery or product source is modified.
 
@@ -33,18 +36,27 @@ real-time response, universal fairness, or every rolling audit-rate window. The
 shared-debt case attributes its interval by excluding other writers and reconciling
 its own calls, never by assigning an anonymous GAP to a named agent. It checks
 observed shared-GAP spacing, not an unexposed worker round number. The audit run is
-unanchored (no TPM). The root fanotify transfer is the documented descriptor
-boundary, not a bypass finding. All models are synthetic copies of input[0], so
+unanchored (no TPM). Root cooperation is required for the fanotify transfer. Receipt **after** mint
+is an OPEN documentation finding: the interface only describes descriptors held
+before mint. Non-root recipients have no effective capabilities and cannot open
+the watched root-only file directly. All models are synthetic copies of input[0], so
 answers are independent of large-magnitude arithmetic. Function tracing observes the engine's C `mutex_trylock` call from Rust
 `run_loaded`, and `schedule_timeout` from the decision queue: Rust entries
 themselves are not traceable on this build. No test code is added to the kernel
 image. `PYTHONDONTWRITEBYTECODE=1 python3 tests/way-redteam4/judge-test.py` checks
 the outside judge against missing, duplicated, failed and OPEN verdicts.
 
-Verified on kernel `a28e212b8`: all 16 verdicts HELD, no OPEN or final NOTRUN;
-224 mixed-load decisions served in FIFO order over 14.1 seconds. One uid caused
-four anonymous GAPs counting 2,416 lost events in the discrete rounds; the
-sustained window contained 411 records (including ten anonymous GAPs) in ten
-seconds, below 430. The existing LSM normal, audit notpm and consent normal
-suites also passed. Earlier setup failures and unsampled overlaps remain in
-the run logs; they are not counted as coverage.
+Second-round review supersedes the earlier “16 HELD, no OPEN” statement. The
+original `consent-full-turns` did not test queue enforcement or turn duration;
+`audit-shared-debt` understated a single ordinary UID's reach; and
+`fanotify-root-transfer` mislabeled post-mint authority transfer. The latter two
+are OPEN findings (suggested S3) when reproduced. `audit-cross-user` suggests S2
+if another UID's records become anonymous or its audited work gets EAGAIN despite
+remaining below its own burst. Counts are reconciled across the whole isolated
+interval; the test does not pretend an anonymous record identifies its source.
+
+Every new run folder preserves SHA-256 manifests of all unit sources, selected
+kernel UAPI, guest launcher/init/judges, kernel image/configuration and payload,
+plus outer and kernel commits. The runner accepts OPEN as a completed measurement;
+it does not convert it to a safety pass. Exact second-round serial logs and results
+are recorded in the local report after guest verification.

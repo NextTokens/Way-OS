@@ -137,7 +137,7 @@ int main(void) {
   printf("WAY-RT4-DATA debt round=%u accepted=%u refused=%u user_records=%u gap_events=%"PRIu64" shared_records=%u\n",round,c.admitted,c.refused,users,gaps,shared);
  }
  if(!shared_count)puts("WAY-RT4-NOTRUN audit-shared-debt observed zero shared GAPs after four 320-agent debt rounds");
- else verdict("audit-shared-debt",exact && spacing && anonymous,"S3 one uid caused anonymous shared debt; exact call/GAP accounting and >=1s shared spacing held (finite rounds, not universal 43/s proof)");
+ else {CHECK(exact && spacing && anonymous);puts("WAY-RT4-OPEN audit-shared-debt S3 one ordinary uid with 320 agents caused anonymous shared debt with exact accounting; interface understates who can fill the table");}
  printf("WAY-RT4-DATA shared-total records=%u drops=%"PRIu64"\n",shared_count,shared_drops);
  rate(way);
  for(unsigned i=0;i<AGENTS;i++){unsigned stop=0;put(agents[i].sock,&stop,sizeof(stop));join(agents[i].pid);CHECK(!close(agents[i].sock));}

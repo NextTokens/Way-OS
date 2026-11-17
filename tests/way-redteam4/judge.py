@@ -6,16 +6,21 @@ import re
 import sys
 
 CASES = {
-    'peer': ['peer-nonroot', 'peer-thread-handle'],
+    'peer': ['peer-nonroot', 'peer-unminted', 'peer-different-uid', 'peer-thread-handle'],
     'routes': ['kexec-unload', 'fanotify-gates', 'fanotify-root-transfer',
-               'fanotify-agent-transfer'],
+               'fanotify-agent-transfer', 'fanotify-nonroot-transfer',
+               'fanotify-mount-transfer', 'fanotify-permission-transfer'],
     'actor': ['audit-borrowed-actor'],
     'consent-full': ['consent-full-turns', 'consent-displaced-answer'],
     'consent-edges': ['consent-line-withdraw', 'consent-expiry-edge'],
+    'consent-deadlines': ['consent-shown-deadline', 'consent-positive-answer',
+                          'consent-withdraw-expiry-race'],
+    'audit-cross': ['audit-cross-user'],
     'audit': ['audit-shared-debt', 'audit-shared-rate'],
     'decide-replace': ['decide-replace'],
     'decide-unload': ['decide-unload'],
-    'decide-fifo': ['decide-fifo'],
+    'decide-unload-bound': ['decide-unload-bound'],
+    'decide-fifo': ['decide-fifo', 'decide-quota-contention'],
 }
 
 
@@ -36,7 +41,9 @@ def judge(case, data):
         raise ValueError('missing, repeated or unexpected case verdict')
     for name, result, evidence in actual:
         if result == 'NOTRUN' and name not in ('audit-shared-debt', 'decide-replace',
-                                             'decide-unload', 'decide-fifo'):
+                                             'decide-unload', 'decide-unload-bound',
+                                             'decide-fifo', 'decide-quota-contention',
+                                             'consent-withdraw-expiry-race'):
             raise ValueError('unexpected unavailable case')
         print(f'judge: {result} {name}: {evidence}')
     return actual

@@ -5,10 +5,10 @@ set -eu
 cd /way
 case=$(cat case)
 case "$case" in
-decide-*)
+decide-*|audit-cross)
     insmod ./way_engine.ko allow_unverified=1
     insmod ./way_decide.ko
-    ./decide "${case#decide-}"
+    if [ "$case" = audit-cross ]; then ./cross; else ./decide "${case#decide-}"; fi
     ;;
 consent-*) ./consent "${case#consent-}" ;;
 peer|routes|actor|audit) "./$case" ;;

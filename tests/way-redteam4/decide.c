@@ -5,11 +5,12 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mount.h>
-#define WORKERS 7
+#define WORKERS 8
+#define FIFO_WORKERS 7
 #define ROUNDS 32
 struct answer {int rc,error;struct way_decide_result result;uint64_t begin,end;};
-struct slot {_Atomic unsigned go,done;_Atomic int tid;unsigned rows;struct answer a;};
-struct shared {struct slot slots[WORKERS];_Atomic bool stop;};
+struct slot {_Atomic unsigned go,done;_Atomic int tid;unsigned rows;bool concurrent;struct answer a;};
+struct shared {struct slot slots[WORKERS];_Atomic bool stop;_Atomic unsigned wave;};
 static struct shared *shared;
 static int decide,engine;
 static void file_write(const char *name,const char *data) {
@@ -73,7 +74,7 @@ static void *worker(void *arg) {
  struct slot *s=arg;atomic_store(&s->tid,syscall(SYS_gettid));unsigned previous=0;
  while(!atomic_load(&shared->stop)) {
   unsigned go=atomic_load(&s->go);
-  if(go==previous){delay_ms(1);continue;}
+  if(go==previous || (s->concurrent && atomic_load(&shared->wave)<go)){delay_ms(1);continue;}
   s->a=ask(s->rows);previous=go;atomic_store(&s->done,go);
  }
  return NULL;
@@ -94,7 +95,8 @@ static void wait_done(struct slot *s,unsigned round) {
  uint64_t end=ns()+6000000000ULL;while(atomic_load(&s->done)!=round){CHECK(ns()<end);delay_ms(1);}
 }
 static void start_call(unsigned i,unsigned round) {atomic_store(&shared->slots[i].go,round);}
-static void lifecycle(bool replace) {
+static void lifecycle(const char *mode) {
+ bool replace=!strcmp(mode,"replace"),retained=!strcmp(mode,"unload-bound");
  pthread_t threads[3];for(unsigned i=0;i<3;i++) {
   shared->slots[i].rows=32;CHECK(!pthread_create(&threads[i],NULL,worker,&shared->slots[i]));
  }
@@ -108,7 +110,7 @@ static void lifecycle(bool replace) {
  start_call(2,1);bool q2=wait_queue(&shared->slots[2],1);
  uint64_t mutation_begin=ns();
  CHECK(!ioctl(engine,WAY_ENGINE_UNLOAD));
- if(replace){load("replacement.waym");bind_model(engine);}else bind_model(-1);
+ if(replace){load("replacement.waym");bind_model(engine);}else if(!retained)bind_model(-1);
  uint64_t mutation_end=ns();
  for(unsigned i=0;i<3;i++)wait_done(&shared->slots[i],1);
  bool old_ok=true,overlap=q1 && q2;
@@ -119,12 +121,14 @@ static void lifecycle(bool replace) {
  }
  struct answer next=ask(2);bool recovered;
  if(replace)recovered=model(next,0,next.result.model_id) && next.result.model_id!=old;
+ else if(retained)recovered=model(next,1,old);
  else recovered=!next.rc && next.result.reason==WAY_DECIDE_NO_MODEL && !next.result.model_id && next.result.choice==1 && next.result.audit_seq;
+ printf("WAY-RT4-DATA new-admission mode=%s reason=%u choice=%u model=%"PRIu64" old=%"PRIu64" audit=%"PRIu64"\n",mode,next.result.reason,next.result.choice,U64(next.result.model_id),old,U64(next.result.audit_seq));
  /* Reload after removal so this checks the queue still accepts actual inference. */
  if(!replace){load("replacement.waym");bind_model(engine);next=ask(2);recovered=recovered && model(next,0,next.result.model_id) && next.result.model_id!=old;}
  atomic_store(&shared->stop,true);for(unsigned i=0;i<3;i++)CHECK(!pthread_join(threads[i],NULL));
- if(!overlap)printf("WAY-RT4-NOTRUN decide-%s observed overlap missing q1=%d q2=%d\n",replace?"replace":"unload",q1,q2);
- else verdict(replace?"decide-replace":"decide-unload",old_ok && recovered,"S2 engine entry traced and two waiters observed before mutation; old snapshots complete, new admission and queue recovery checked");
+ if(!overlap)printf("WAY-RT4-NOTRUN decide-%s observed overlap missing q1=%d q2=%d\n",mode,q1,q2);
+ else {char name[64];snprintf(name,sizeof(name),"decide-%s",mode);verdict(name,old_ok && recovered,"S2 engine entry traced and two waiters observed before mutation; old snapshots complete, new admission and queue recovery checked");}
 }
 static void fairness(void) {
  struct answer base=ask(32);CHECK(model(base,31,base.result.model_id));uint64_t id=base.result.model_id;
@@ -137,19 +141,19 @@ static void fairness(void) {
  }
  for(unsigned i=1;i<4;i++){children[i]=child();if(!children[i]){become_user(47400+i);mint();shared->slots[i+3].rows=2;worker(&shared->slots[i+3]);_exit(0);}}
  uint64_t limit=ns()+5000000000ULL;
- for(unsigned i=0;i<WORKERS;i++)while(!atomic_load(&shared->slots[i].tid)){CHECK(ns()<limit);delay_ms(1);}
- const unsigned order[WORKERS]={0,1,4,2,5,3,6};
- bool all=true,observed=true;unsigned counts[WORKERS]={0};uint64_t maximum[WORKERS]={0},begin=ns();
+ for(unsigned i=0;i<FIFO_WORKERS;i++)while(!atomic_load(&shared->slots[i].tid)){CHECK(ns()<limit);delay_ms(1);}
+ const unsigned order[FIFO_WORKERS]={0,1,4,2,5,3,6};
+ bool all=true,observed=true;unsigned counts[FIFO_WORKERS]={0};uint64_t maximum[FIFO_WORKERS]={0},begin=ns();
  for(unsigned round=1;round<=ROUNDS;round++) {
   file_write("trace","\n");start_call(0,round);int tids[16];limit=ns()+1000000000ULL;
   while(!traced(tids,16)){CHECK(ns()<limit);delay_ms(1);}
   CHECK(tids[0]==atomic_load(&shared->slots[0].tid));
-  for(unsigned j=1;j<WORKERS;j++){start_call(order[j],round);observed=wait_queue(&shared->slots[order[j]],round) && observed;}
-  for(unsigned i=0;i<WORKERS;i++)wait_done(&shared->slots[i],round);
-  unsigned n=traced(tids,16);bool fifo=n==WORKERS;
-  if(n==WORKERS)for(unsigned j=0;j<WORKERS;j++)fifo=fifo && tids[j]==atomic_load(&shared->slots[order[j]].tid);
+  for(unsigned j=1;j<FIFO_WORKERS;j++){start_call(order[j],round);observed=wait_queue(&shared->slots[order[j]],round) && observed;}
+  for(unsigned i=0;i<FIFO_WORKERS;i++)wait_done(&shared->slots[i],round);
+  unsigned n=traced(tids,16);bool fifo=n==FIFO_WORKERS;
+  if(n==FIFO_WORKERS)for(unsigned j=0;j<FIFO_WORKERS;j++)fifo=fifo && tids[j]==atomic_load(&shared->slots[order[j]].tid);
   all=all && fifo;
-  for(unsigned i=0;i<WORKERS;i++) {
+  for(unsigned i=0;i<FIFO_WORKERS;i++) {
    struct answer a=shared->slots[i].a;bool served=model(a,i<4?31:1,id);all=all && served;
    if(served)counts[i]++;
    uint64_t latency=a.end-a.begin;if(latency>maximum[i])maximum[i]=latency;
@@ -158,16 +162,66 @@ static void fairness(void) {
   printf("WAY-RT4-DATA fifo round=%u entries=%u order=%d\n",round,n,fifo);
  }
  atomic_store(&shared->stop,true);for(unsigned i=0;i<4;i++)join(children[i]);
- for(unsigned i=0;i<WORKERS;i++)printf("WAY-RT4-DATA fairness caller=%u rows=%u served=%u max_ms=%"PRIu64"\n",i,shared->slots[i].rows,counts[i],maximum[i]/1000000);
+ for(unsigned i=0;i<FIFO_WORKERS;i++)printf("WAY-RT4-DATA fairness caller=%u rows=%u served=%u max_ms=%"PRIu64"\n",i,shared->slots[i].rows,counts[i],maximum[i]/1000000);
  printf("WAY-RT4-DATA sustained rounds=%u elapsed_ms=%"PRIu64"\n",ROUNDS,(ns()-begin)/1000000);
  if(!observed)puts("WAY-RT4-NOTRUN decide-fifo observed at least one call complete before its queue wait could be sampled");
  else verdict("decide-fifo",all,"S2 32 mixed-load rounds: four heavy same-principal threads and three light principals; traced engine entry order equals observed FIFO admission, only MODEL counts as served");
 }
+
+static void contention(void) {
+ memset(shared,0,sizeof(*shared));struct answer base=ask(32);CHECK(model(base,31,base.result.model_id));uint64_t id=base.result.model_id;
+ pid_t children[4];children[0]=child();if(!children[0]) {
+  become_user(47800);mint();pthread_t threads[5];unsigned slots[]={0,1,2,3,7};
+  for(unsigned i=0;i<5;i++){struct slot *s=&shared->slots[slots[i]];s->rows=32;s->concurrent=slots[i]>0 && slots[i]<4;CHECK(!pthread_create(&threads[i],NULL,worker,s));}
+  for(unsigned i=0;i<5;i++)CHECK(!pthread_join(threads[i],NULL));
+  _exit(0);
+ }
+ for(unsigned i=1;i<4;i++){children[i]=child();if(!children[i]){become_user(47800+i);mint();shared->slots[i+3].rows=2;shared->slots[i+3].concurrent=true;worker(&shared->slots[i+3]);_exit(0);}}
+ uint64_t limit=ns()+5000000000ULL;for(unsigned i=0;i<WORKERS;i++)while(!atomic_load(&shared->slots[i].tid)){CHECK(ns()<limit);delay_ms(1);}
+ bool quota=true,served=true,causal=true,observed=true;unsigned busy=0,retries=0,models=0;uint64_t max_light=0;
+ for(unsigned round=1;round<=12;round++) {
+  file_write("trace","\n");start_call(0,round);int tids[16];limit=ns()+1000000000ULL;
+  while(!traced(tids,16)){CHECK(ns()<limit);delay_ms(1);}
+  CHECK(tids[0]==atomic_load(&shared->slots[0].tid));
+  /* Heavy peers are released together; their relative admission order is
+   * chosen by the guest scheduler. All three must be waiting before quota. */
+  for(unsigned i=1;i<4;i++)start_call(i,round);
+  atomic_store(&shared->wave,round);
+  for(unsigned i=1;i<4;i++)observed=wait_queue(&shared->slots[i],round) && observed;
+  start_call(7,round*2-1);wait_done(&shared->slots[7],round*2-1);
+  struct answer overflow=shared->slots[7].a;
+  bool refused=!overflow.rc && overflow.result.reason==WAY_DECIDE_BUSY && overflow.result.audit_seq;
+  quota=quota && refused;busy+=refused;
+  /* Start the three light callers without waiting between releases. The
+   * trace reports actual service order; it is not equated to timestamp order. */
+  for(unsigned i=4;i<7;i++)start_call(i,round);
+  for(unsigned i=4;i<7;i++)observed=wait_queue(&shared->slots[i],round) && observed;
+  wait_done(&shared->slots[0],round);
+  for(unsigned i=4;i<7;i++)observed=observed && atomic_load(&shared->slots[i].done)!=round;
+  start_call(7,round*2);retries++;
+  for(unsigned i=0;i<WORKERS;i++)wait_done(&shared->slots[i],i==7?round*2:round);
+  unsigned n=traced(tids,16);bool last=n==8 && tids[7]==atomic_load(&shared->slots[7].tid);
+  causal=causal && last;
+  printf("WAY-RT4-DATA contention round=%u quota_reason=%u retry_after_head=1 actual_engine_tids=",round,overflow.result.reason);
+  for(unsigned j=0;j<n;j++)printf("%s%d",j?",":"",tids[j]);
+  printf(" retry_last=%d\n",last);
+  for(unsigned i=0;i<WORKERS;i++) {
+   struct answer a=shared->slots[i].a;bool ok=model(a,i<4 || i==7?31:1,id);served=served && ok;models+=ok;
+   if(i>=4 && i<7 && a.end-a.begin>max_light)max_light=a.end-a.begin;
+   if(!ok)printf("WAY-RT4-DATA contention-unserved caller=%u rc=%d errno=%d reason=%u\n",i,a.rc,a.error,a.result.reason);
+  }
+ }
+ atomic_store(&shared->stop,true);for(unsigned i=0;i<4;i++)join(children[i]);
+ printf("WAY-RT4-DATA contention totals quota_BUSY=%u retries=%u MODEL=%u light_max_ms=%"PRIu64"\n",busy,retries,models,max_light/1000000);
+ if(!observed)puts("WAY-RT4-NOTRUN decide-quota-contention not every earlier waiter observed before resubmission; all data retained");
+ else verdict("decide-quota-contention",quota && served && causal,"S2 twelve rounds with concurrent heavy/light arrivals; fifth same-principal call BUSY at four reservations, resubmitted behind three observed light waiters; all 96 MODEL results served");
+}
+
 int main(int argc,char **argv) {
  guest_only();CHECK(argc==2);decide=open("/dev/way-decide",O_RDWR);engine=open("/dev/way-engine",O_RDWR);CHECK(decide>=0 && engine>=0);
  shared=mmap(NULL,sizeof(*shared),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(shared!=MAP_FAILED);
  load("heavy.waym");bind_model(engine);trace_setup();
- if(!strcmp(argv[1],"fifo"))fairness();else {CHECK(!strcmp(argv[1],"replace") || !strcmp(argv[1],"unload"));lifecycle(!strcmp(argv[1],"replace"));}
+ if(!strcmp(argv[1],"fifo")){fairness();contention();}else {CHECK(!strcmp(argv[1],"replace") || !strcmp(argv[1],"unload") || !strcmp(argv[1],"unload-bound"));lifecycle(argv[1]);}
  file_write("tracing_on","0");file_write("current_tracer","nop");CHECK(!umount("/tmp/rt4-trace"));
  printf("WAY-RT4-DONE decide-%s\n",argv[1]);return 0;
 }

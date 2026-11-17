@@ -11,7 +11,7 @@ export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-coverage}
 . "$WL/tools/kernel-out.sh"
 kernel_out dev
 if [ "${1:-all}" = all ]; then
-    for case in peer routes actor consent-full consent-edges audit decide-replace decide-unload decide-fifo; do
+    for case in peer routes actor consent-full consent-edges consent-deadlines audit audit-cross decide-replace decide-unload decide-unload-bound decide-fifo; do
         sh "$0" "$case"
     done
     exit
@@ -19,8 +19,9 @@ fi
 case=$1
 case "$case" in
 peer|routes|actor|audit) source=$case ;;
-consent-full|consent-edges) source=consent ;;
-decide-replace|decide-unload|decide-fifo) source=decide ;;
+audit-cross) source=cross ;;
+consent-full|consent-edges|consent-deadlines) source=consent ;;
+decide-replace|decide-unload|decide-unload-bound|decide-fifo) source=decide ;;
 *) echo 'unknown case' >&2; exit 2 ;;
 esac
 used=$(df -P . | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
@@ -33,13 +34,23 @@ mkdir "$TMPDIR/include" "$TMPDIR/include/linux" "$TMPDIR/payload"
 for header in way.h lsm.h way_consent.h way_engine.h way_decide.h; do
     cp "$WL_KERNEL_SRC/include/uapi/linux/$header" "$TMPDIR/include/linux/"
 done
+# Hash all unit sources, selected UAPI and the project runner inputs before
+# compilation. Preserve this manifest beside run.log even after payload cleanup.
+sha256sum tests/way-redteam4/* "$TMPDIR"/include/linux/* \
+    tools/run-vm.sh tools/mk-initramfs.sh tools/kernel-out.sh tools/guest/init tools/guest/handover.c \
+    tools/judge-boot.sh tools/judge-log.sh > "$TMPDIR/sources.sha256"
+git rev-parse HEAD > "$TMPDIR/outer-commit"
+git -C "$WL_KERNEL_SRC" rev-parse HEAD > "$TMPDIR/kernel-commit"
+sha256sum "$WL_KERNEL_OUT/.config" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
+    > "$TMPDIR/kernel.sha256"
 gcc -static -O2 -Wall -Wextra -Werror -pthread -I "$TMPDIR/include" \
     -o "$TMPDIR/payload/$source" "$WL/tests/way-redteam4/$source.c"
-if [ "$source" = decide ]; then
+if [ "$source" = decide ] || [ "$source" = cross ]; then
     python3 "$WL/tests/way-redteam4/models.py" "$TMPDIR/payload"
     cp "$WL_KERNEL_OUT/drivers/way/engine/way_engine.ko" \
        "$WL_KERNEL_OUT/drivers/way/decide/way_decide.ko" "$TMPDIR/payload/"
 fi
+sha256sum "$TMPDIR"/payload/* > "$TMPDIR/payload.sha256"
 cp "$WL/tests/way-redteam4/test.sh" "$TMPDIR/payload/test.sh"
 printf '%s\n' "$case" > "$TMPDIR/payload/case"
 name=way-redteam4-$case-$(date +%Y%m%d-%H%M%S)-$$

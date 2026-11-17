@@ -37,7 +37,21 @@ int main(void) {
   verdict("peer-nonroot",allowed && refused,"S2 own inherited principal vs distinct agent of same uid; failures leave output unchanged");
   put(hold[1],"x",1);join(sibling);CHECK(!close(ownfd));_exit(0);
  }
- join(caller);put(foreign_release[1],"x",1);join(foreign);CHECK(!close(ffd));
+ join(caller);
+ for(unsigned different=0;different<2;different++) {
+  caller=child();if(!caller) {
+   become_user(different?47002:47001);if(different)mint();
+   struct way_principal own=principal();CHECK(own.acts_for==(different?47002U:47001U));
+   CHECK(different?own.id!=0:(!own.id && !own.flags));
+   int self=syscall(SYS_pidfd_open,getpid(),0);CHECK(self>=0);
+   bool allowed=query(self,&own,0),refused=query(ffd,NULL,EACCES);
+   verdict(different?"peer-different-uid":"peer-unminted",allowed && refused,
+    "S2 non-root self principal accepted; foreign agent EACCES with unchanged output; root queried same target successfully");
+   CHECK(!close(self));_exit(0);
+  }
+  join(caller);
+ }
+ put(foreign_release[1],"x",1);join(foreign);CHECK(!close(ffd));
  CHECK(!pipe(ready) && !pipe(release_thread));pthread_t t;
  CHECK(!pthread_create(&t,NULL,worker,NULL));pid_t tid;get(ready[0],&tid,sizeof(tid));
  CHECK(tid!=getpid());int thread=syscall(SYS_pidfd_open,tid,O_EXCL);CHECK(thread>=0);

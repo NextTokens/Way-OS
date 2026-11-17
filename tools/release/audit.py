@@ -2,21 +2,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Audit every signature a release image ships.
 
-Every PE file on the EFI partition, every vmlinuz-*, and every kernel module
-under /usr/lib/modules and inside every initrd (the UKI's included) must be
+Every PE file and every kernel module of the image is judged: the files of the
+EFI partition, every vmlinuz-*, every file of every ext4 filesystem that is a
+PE image or a kernel module by its content (whatever its name and wherever it
+lies), and every module inside every initrd (the UKI's included). Each
+signature must make its file
   gated-release  one signature, by a release subkey of the right role, whose
                  signed bytes the manifest gate recorded and whose unsigned
                  bytes an approved manifest names; or
-  vendor-only    every signature verifies under a vendor anchor.
-Anything else is refused: unsigned, signed by a staging key, by a release key
-outside the gate or by an unknown key, or carrying an extra signature. The one
-exception is counted apart as vendor-unsigned: a module with no signature at
-all in the module tree of a kernel that is not a release kernel, as the
-distribution ships its staging drivers. No staging certificate may remain
-anywhere on the disk, free space included.
+  vendor-only    every signature verifies under a pinned vendor anchor.
+Any other signature is refused: by a staging key, by a release key outside the
+gate, by an unknown key, or beside a release one. A file with no signature is
+refused where one is required: on the EFI partition, as a kernel in /boot, as
+a module in the tree or the initrd of a release kernel. Elsewhere it is counted
+apart: vendor-unsigned for a module in the tree or initrd of a vendor kernel,
+as the distribution ships its staging drivers, and unsigned for any other file
+(no firmware and no kernel that enforces signatures runs it). No staging
+certificate may remain anywhere on the disk, free space included.
 
-The image is read through the bounded readers of tests/way-reprobuild/check.py:
-no guest name becomes a host path and nothing is mounted.
+The image is read through the bounded readers of tests/way-reprobuild/check.py
+and tools/release/ext4.py: no guest name becomes a host path and nothing is mounted.
 """
 import argparse
 import hashlib
@@ -29,10 +34,11 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ext4  # noqa: E402
 import release  # noqa: E402
 import signatures  # noqa: E402
 
@@ -45,6 +51,10 @@ MODULE_ROLE = re.compile(r'module(-[a-z0-9]+)?')
 MODULE_TREE = re.compile(r'(?:^|/)lib/modules/([^/]+)/')
 CPIO = (b'070701', b'070702')
 NONZERO = re.compile(rb'[^\0]')
+# GRUB's core image for BIOS boots: no Secure Boot covers it, and it is no filesystem.
+BIOS_BOOT = uuid.UUID('21686148-6449-6e6f-744e-656564454649').bytes_le
+# The vendor anchors a release accepts, by the SHA-256 of each certificate.
+PINS = Path(__file__).with_name('vendor-anchors.sha256')
 
 
 def reader():
@@ -61,11 +71,33 @@ def subject(certificate):
     return certificate.subject.rfc4514_string()
 
 
+def fingerprint(certificate):
+    return hashlib.sha256(signatures.der(certificate)).hexdigest()
+
+
+def load_pins(path):
+    """The pinned fingerprints of a file of `<sha256>  <subject>` lines."""
+    pins = set()
+    for line in Path(path).read_text().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        value = line.split()[0].lower()
+        if not re.fullmatch(r'[0-9a-f]{64}', value):
+            raise ValueError(f'invalid vendor pin in {Path(path).name}: {line}')
+        pins.add(value)
+    if not pins:
+        raise ValueError(f'{Path(path).name} pins no vendor anchor')
+    return pins
+
+
 class Policy:
     """Who may have signed what: release subkeys, the gate's records, staging and vendor anchors."""
 
-    def __init__(self, keys, gate, staging, vendor=()):
+    def __init__(self, keys, gate, staging, vendor=(), pins=None):
         keys = Path(keys)
+        # A vendor anchor counts only when this repository pins it: the anchors come
+        # from files of the build machine and of the image, and neither decides trust.
+        self.pins = load_pins(PINS) if pins is None else set(pins)
         self.root, = signatures.load_certificates(keys / 'root.crt')
         self.release = {}
         for path in sorted(keys.glob('*.crt')):
@@ -81,6 +113,10 @@ class Policy:
             raise ValueError('a release certificate is listed as a staging certificate')
         self.pe_vendor = [certificate for path in vendor
                           for certificate in signatures.load_certificates(path)]
+        for certificate in self.pe_vendor:
+            if not self.pinned(certificate):
+                raise ValueError('vendor anchor is not pinned: '
+                                 f'{subject(certificate)} ({fingerprint(certificate)})')
         self.module_vendor = []
         # Signed bytes the gate produced: hash -> (signer name, hash of the approved input).
         self.ledger = {}
@@ -96,6 +132,9 @@ class Policy:
                 self.ledger[entry['signed']] = (entry['signer'], entry['unsigned'])
         if not self.ledger:
             raise ValueError('no gate signing record found')
+
+    def pinned(self, certificate):
+        return fingerprint(certificate) in self.pins
 
     def attribute(self, certificate, pool, vendor):
         """('release', name), ('staging', who), ('vendor', anchor) or ('unknown', who)."""
@@ -160,12 +199,16 @@ class Audit:
             self.policy.attribute(certificate, pool, [])[0] in ('release', 'staging')
             for certificate, pool in signers)
 
-    def pe(self, label, data):
+    def pe(self, label, data, required=True):
+        """Judge a PE file; `required` says whether it must carry a signature where it lies."""
         try:
             signers = signatures.pe_signers(data)
         except (ValueError, LookupError) as error:
             return self.refuse('pe', label, f'signature is not valid: {error}')
         if not signers:
+            if not required:
+                # No firmware that checks signatures starts it.
+                return self.accept('unsigned', 'pe', label, 'no signature')
             return self.refuse('pe', label, 'unsigned PE file')
         found = [self.policy.attribute(certificate, pool, self.policy.pe_vendor)
                  for certificate, pool in signers]
@@ -184,7 +227,9 @@ class Audit:
             return self.refuse('pe', label, f'the {name} role signed a PE file')
         return self.gated('pe', label, data, name, self.unsigned_pe(data))
 
-    def module(self, label, data, release_tree=True):
+    def module(self, label, data, tree='release'):
+        """Judge a module by whose it is: `release` (the tree or initrd of a release
+        kernel), `vendor` (those of another kernel) or `none` (anywhere else)."""
         try:
             data = signatures.expand(data, MAX_MODULE)
             body, blocks = signatures.module_parts(data)
@@ -192,8 +237,10 @@ class Audit:
             return self.refuse('module', label, f'cannot read module: {error}')
         if not blocks:
             # No release kernel loads it: they enforce signatures.
-            if not release_tree:
+            if tree == 'vendor':
                 return self.accept('vendor-unsigned', 'module', label, 'no signature')
+            if tree == 'none':
+                return self.accept('unsigned', 'module', label, 'no signature')
             return self.refuse('module', label, 'unsigned module')
         if len(blocks) != 1:
             return self.refuse('module', label, 'module carries more than one signature')
@@ -250,17 +297,22 @@ class Audit:
                            f"0:0 mode {facts['mode']:o} mtime {facts['mtime'][0]}")
 
 
-def cpio_modules(data, depth=0):
-    """Yield (name, bytes) for the kernel modules in an initrd: cpio archives, compressed or not."""
+def cpio_members(data, depth=0):
+    """Yield the members of an initrd: cpio archives, compressed or not, one after another.
+
+    (name, mode, links, identity, bytes) for each member, and None where an archive
+    ends: the kernel forgets its hard-link sets there.
+    """
     offset = 0
     while offset < len(data):
         if data[offset:offset + 6] in CPIO:
             header = data[offset:offset + 110]
             try:
-                mode, size, name_size = (int(header[14:22], 16), int(header[54:62], 16),
-                                         int(header[94:102], 16))
+                fields = [int(header[6 + 8 * index:14 + 8 * index], 16) for index in range(13)]
             except ValueError as error:
                 raise ValueError('invalid initrd member') from error
+            inode, mode, links, size, name_size = (fields[0], fields[1], fields[4], fields[6],
+                                                   fields[11])
             # Members are padded to four bytes from the start of their archive.
             start = (offset + 110 + name_size + 3) & ~3
             if len(header) != 110 or not 1 <= name_size <= 4096 or start + size > len(data):
@@ -268,9 +320,10 @@ def cpio_modules(data, depth=0):
             name = data[offset + 110:offset + 110 + name_size].rstrip(b'\0').decode('utf-8', 'replace')
             member = data[start:start + size]
             offset = (start + size + 3) & ~3
-            # A hard link repeats the name with no data; the data comes with the last link.
-            if stat.S_ISREG(mode) and size and MODULE_NAME.search(name):
-                yield name, member
+            if name == 'TRAILER!!!':
+                yield None
+            else:
+                yield name, mode, links, (fields[7], fields[8], inode), member
         elif data[offset] == 0:
             following = NONZERO.search(data, offset)
             offset = following.start() if following else len(data)
@@ -279,8 +332,55 @@ def cpio_modules(data, depth=0):
             if depth:
                 raise ValueError('unknown data in initrd')
             expanded, used = signatures.expand_stream(data[offset:])
-            yield from cpio_modules(expanded, 1)
+            yield from cpio_members(expanded, 1)
+            yield None
             offset += used
+
+
+def module_content(data):
+    """Whether bytes are a kernel module, as they are or under one layer of compression."""
+    if not signatures.relocatable(signatures.opening(data)):
+        return False
+    try:
+        return signatures.module_object(signatures.expand(data, MAX_MODULE))
+    except ValueError:
+        return False
+
+
+def cpio_modules(data):
+    """Yield (label, bytes) for the kernel modules in an initrd.
+
+    A module is a member named as one, or one whose content is a module whatever it
+    is called. The kernel gives every name of a hard-link set (the members of one
+    archive that share a device and inode number and state two or more links) the
+    data that came with any of them, so the data of a name that says nothing is
+    judged for each module name linked to it: `name (data under other)`.
+    """
+    sets = {}
+
+    def judged():
+        for names, bodies in sets.values():
+            called = [name for name in names if MODULE_NAME.search(name)]
+            for holder, body in bodies:
+                if holder in called or (not called and module_content(body)):
+                    yield holder, body
+                elif called:
+                    yield f'{called[0]} (data under {holder})', body
+        sets.clear()
+
+    for member in cpio_members(data):
+        if member is None:
+            yield from judged()
+            continue
+        name, mode, links, identity, body = member
+        if not stat.S_ISREG(mode):
+            continue
+        # A member that states one link is a file of its own, whatever its numbers say.
+        names, bodies = sets.setdefault(identity if links >= 2 else len(sets), ([], []))
+        names.append(name)
+        if body:
+            bodies.append((name, body))
+    yield from judged()
 
 
 def inode_facts(check, source, inode):
@@ -296,43 +396,54 @@ def inode_facts(check, source, inode):
     return {'uid': int(owner[1]), 'gid': int(owner[2]), 'mode': int(mode[1], 8), **times}
 
 
-def directory(check, source, path):
-    """The inode of a directory, or None when the image has none at that path."""
-    inode = 2
-    for component in path:
-        match = [number for number, mode, name, _ in check.directory_entries(source, inode)
-                 if name == component and stat.S_ISDIR(mode)]
-        if len(match) != 1:
-            return None
-        inode = match[0]
-    return inode
+def ext4_files(check, partition, budget, prefix, found):
+    """Sort every regular file of an ext4 filesystem into what the audit judges.
 
-
-def regular_files(check, source, first):
-    stack, seen = [(first, ())], set()
-    while stack:
-        inode, names = stack.pop()
-        if inode in seen:
-            continue
-        seen.add(inode)
-        if len(seen) > 20000:
-            raise RuntimeError('too many ext4 directories')
-        for number, mode, name, size in check.directory_entries(source, inode):
-            if name in ('.', '..'):
-                continue
-            if stat.S_ISDIR(mode):
-                stack.append((number, names + (name,)))
-            elif stat.S_ISREG(mode):
-                yield number, names + (name,), size
-
-
-def read_inode(check, source, work, inode, size):
-    target = work / 'member'
-    check.dump_inode(source, inode, target, size)
+    Kernels and initrds are known by their names in /boot, modules by their names in
+    a module tree; every other file is what its content says: a PE image, a kernel
+    module (also under one layer of compression), or nothing the audit judges.
+    """
+    system = ext4.Ext4(partition, READ_SECONDS)
+    facts_reader = check.Ext4Reader(partition, budget)
+    facts_reader.deadline = system.deadline
     try:
-        return target.read_bytes()
+        top = {name for _, kind, name in system.entries(system.inode(2)) if kind == stat.S_IFDIR}
+        # A root filesystem keeps its kernels in /boot; a boot partition is all /boot.
+        root = {'etc', 'usr'} <= top
+        count = 0
+        for inode, names in system.files():
+            count += 1
+            label = prefix + '/' + '/'.join(names)
+            boot = not root or names[0] == 'boot'
+            tree = root and (names[:3] == ('usr', 'lib', 'modules') or names[:2] == ('lib', 'modules'))
+            head = system.read(inode, 4096)
+            if boot and (names[-1] == 'vmlinuz' or names[-1].startswith('vmlinuz-')):
+                kind = 'kernel'
+            elif boot and names[-1].startswith('initrd.img-'):
+                kind = 'initrd'
+            elif tree and MODULE_NAME.search(names[-1]):
+                kind = 'module'
+            elif head[:2] == b'MZ':
+                kind = 'elsewhere-pe'
+            elif signatures.relocatable(signatures.opening(
+                    system.read(inode, 65536) if signatures.packed(head) else head)):
+                kind = 'elsewhere-module'
+            else:
+                continue
+            if inode.size > check.MAX_ARTIFACT_FILE:
+                # Nothing the audit judges is this large; it does not pass unjudged.
+                raise RuntimeError(f'{label} exceeds the size the audit reads')
+            data = system.read(inode)
+            if kind == 'kernel':
+                found[kind].append((label, data, inode_facts(check, facts_reader, inode.number)))
+            elif (kind != 'elsewhere-pe' or signatures.pe_image(data)) and \
+                    (kind != 'elsewhere-module' or module_content(data)):
+                found[kind].append((label, data))
+        found['read'].append((prefix.rstrip(':'), f'{count} regular files'))
+    except ext4.Unsupported as error:
+        raise RuntimeError(f'{prefix} {error}') from error
     finally:
-        target.unlink()
+        system.close()
 
 
 def collect(check, image, scratch):
@@ -340,7 +451,8 @@ def collect(check, image, scratch):
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
     if info.get('format') != 'qcow2' or info.get('backing-filename'):
         raise RuntimeError('image must be a standalone qcow2')
-    found = {'pe': [], 'kernel': [], 'initrd': [], 'module': [], 'broken': []}
+    found = {'pe': [], 'kernel': [], 'initrd': [], 'module': [], 'elsewhere-pe': [],
+             'elsewhere-module': [], 'broken': [], 'read': [], 'unread': []}
     budget = check.ExpansionBudget(scratch)
     written = [0]
     with tempfile.TemporaryDirectory(prefix='audit-', dir=scratch) as temporary:
@@ -366,25 +478,11 @@ def collect(check, image, scratch):
                 raise RuntimeError('EFI partition is not FAT32')
             elif check.nbd_bytes(image, scratch, start + 1080, 2) == b'\x53\xef':
                 check.ext4_partition(image, scratch, start, size, partition, written)
-                source = check.Ext4Reader(partition, budget)
-                source.deadline = time.monotonic() + READ_SECONDS
-                top = {name for _, mode, name, _ in check.directory_entries(source, 2)
-                       if stat.S_ISDIR(mode)}
-                system = {'etc', 'usr'} <= top
-                boot = directory(check, source, ('boot',) if system else ())
-                for inode, names, length in regular_files(check, source, boot) if boot else ():
-                    label = prefix + ('/boot/' if system else '/') + '/'.join(names)
-                    if names[-1] == 'vmlinuz' or names[-1].startswith('vmlinuz-'):
-                        found['kernel'].append((label, read_inode(check, source, work, inode, length),
-                                                inode_facts(check, source, inode)))
-                    elif names[-1].startswith('initrd.img-'):
-                        found['initrd'].append((label, read_inode(check, source, work, inode, length)))
-                for place in (('usr', 'lib', 'modules'), ('lib', 'modules')) if system else ():
-                    modules = directory(check, source, place)
-                    for inode, names, length in regular_files(check, source, modules) if modules else ():
-                        if MODULE_NAME.search(names[-1]):
-                            label = prefix + '/' + '/'.join(place + names)
-                            found['module'].append((label, read_inode(check, source, work, inode, length)))
+                ext4_files(check, partition, budget, prefix, found)
+            elif kind == BIOS_BOOT:
+                found['read'].append((prefix.rstrip(':'), 'BIOS boot code, which no Secure Boot covers: not judged'))
+            else:
+                found['unread'].append((prefix.rstrip(':'), 'a partition the audit cannot read'))
             partition.unlink(missing_ok=True)
     return found
 
@@ -396,53 +494,83 @@ def audit_image(image, policy, scratch, epoch=None):
     found = collect(check, image, scratch)
     for label, reason in found['broken']:
         audit.refuse('pe', label, reason)
-    # A UKI carries a kernel and an initrd of its own.
-    programs = [(label, data, None) for label, data in found['pe']]
-    programs += [(label, data, facts) for label, data, facts in found['kernel']]
-    initrds = list(found['initrd'])
-    for label, data in found['pe']:
+    for label, reason in found['unread']:
+        audit.refuse('partition', label, reason)
+    for label, detail in found['read']:
+        audit.accept('read', 'partition', label, detail)
+    # (label, bytes, kernel inode facts, whether the place requires a signature).
+    programs = [(label, data, None, True) for label, data in found['pe']]
+    programs += [(label, data, facts, True) for label, data, facts in found['kernel']]
+    programs += [(label, data, None, False) for label, data in found['elsewhere-pe']]
+    # initrd: (label, bytes, the kernel it belongs to: a UKI's label or a release name).
+    initrds = [(label, data, label.rsplit('/initrd.img-', 1)[1]) for label, data in found['initrd']]
+    # A UKI carries a kernel and an initrd of its own, wherever the UKI lies.
+    for label, data, _, required in list(programs):
         try:
             parts = signatures.pe_sections(data)
         except ValueError as error:
-            audit.refuse('pe', label, f'cannot read PE sections: {error}')
+            if label in dict(found['pe']):
+                audit.refuse('pe', label, f'cannot read PE sections: {error}')
             continue
         if b'.linux' in parts:
-            programs.append((label + ' .linux', parts[b'.linux'], None))
+            programs.append((label + ' .linux', parts[b'.linux'], None, required))
         if b'.initrd' in parts:
-            initrds.append((label + ' .initrd', parts[b'.initrd']))
+            initrds.append((label + ' .initrd', parts[b'.initrd'], label))
     # Release and staging signatures are judged first: an approved shim names the
     # vendor certificate that the vendor-signed files are then held to.
     verdicts = {}
-    for label, data, _ in programs:
-        if audit.ours(data):
-            verdicts[label] = audit.pe(label, data)
+    for label, data, _, required in programs:
+        if label not in verdicts and audit.ours(data):
+            verdicts[label] = audit.pe(label, data, required)
             if verdicts[label] == 'gated-release':
-                policy.pe_vendor += signatures.shim_vendor_certificates(data)
-    for label, data, facts in programs:
+                for certificate in signatures.shim_vendor_certificates(data):
+                    if policy.pinned(certificate):
+                        policy.pe_vendor.append(certificate)
+                    else:
+                        verdicts[label] = audit.refuse(
+                            'pe', label, 'embeds a vendor certificate that is not pinned: '
+                            f'{subject(certificate)} ({fingerprint(certificate)})')
+    for label, data, _, required in programs:
         if label not in verdicts:
-            verdicts[label] = audit.pe(label, data)
-    # The module trees that belong to release kernels, by the names those kernels carry.
-    releases = set()
-    for label, data, facts in programs:
-        if verdicts[label] != 'REFUSED' and data[0x202:0x206] == b'HdrS':
+            verdicts[label] = audit.pe(label, data, required)
+    # The module trees that belong to release kernels, by the names those kernels carry,
+    # and the kernels that are the vendor's.
+    releases, vendors = set(), set()
+    for label, data, facts, _ in programs:
+        if verdicts[label] not in ('REFUSED', 'unsigned') and data[0x202:0x206] == b'HdrS':
             verdicts[label] = audit.kernel_trust(label, data, verdicts[label])
-        if verdicts[label] == 'gated-release' and facts is not None:
+        if facts is not None and verdicts[label] == 'gated-release':
             audit.inode(label, facts, epoch)
             releases.add(label.rsplit('/vmlinuz', 1)[1].lstrip('-'))
-    for label, data in found['pe']:
+        elif facts is not None and verdicts[label] == 'vendor-only':
+            vendors.add(label.rsplit('/vmlinuz', 1)[1].lstrip('-'))
+    for label, data, _, _ in programs:
         parts = signatures.pe_sections(data) if verdicts.get(label) == 'gated-release' else {}
         if b'.linux' in parts:
             releases.add(parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n '))
     if not releases:
         audit.refuse('image', str(image.name), 'no release-signed kernel in the image')
 
-    def release_tree(path):
-        tree = MODULE_TREE.search(path)
-        return tree is None or tree[1] in releases
+    def tree(path, owner=None):
+        """Whose a module is: by the tree its path names and, in an initrd, by the kernel
+        the initrd belongs to. Only a kernel judged the vendor's makes a module the vendor's."""
+        named = MODULE_TREE.search(path)
+        if named is not None and named[1] in releases:
+            return 'release'
+        if owner is None:
+            return 'vendor' if named is not None else 'release'
+        if owner in verdicts:
+            # A UKI: its kernel is the vendor's only when both are judged vendor-only.
+            theirs = verdicts[owner] == 'vendor-only' and verdicts.get(owner + ' .linux') == 'vendor-only'
+        else:
+            theirs = owner in vendors and owner not in releases
+        return 'vendor' if theirs else 'release'
 
     for label, data in found['module']:
-        audit.module(label, data, release_tree(label.split(':', 1)[1]))
-    for label, data in initrds:
+        audit.module(label, data, tree(label.split(':', 1)[1]))
+    for label, data in found['elsewhere-module']:
+        audit.module(label, data, 'none')
+    for label, data, owner in initrds:
         try:
             members = list(cpio_modules(data))
         except ValueError as error:
@@ -450,7 +578,7 @@ def audit_image(image, policy, scratch, epoch=None):
             continue
         audit.accept('read', 'initrd', label, f'{len(members)} modules')
         for name, member in members:
-            audit.module(f'{label} : {name}', member, release_tree(name))
+            audit.module(f'{label} : {name}', member, tree(name.split(' (data under ', 1)[0], owner))
     # Overwritten files leave their old bytes in free space unless it is cleaned.
     patterns = [(f'{index}: {subject(certificate)}', signatures.der(certificate), 'utf-8')
                 for index, certificate in enumerate(policy.staging)]
@@ -477,6 +605,8 @@ def main():
     parser.add_argument('--gate', required=True, help='manifests and signing records of the gate')
     parser.add_argument('--staging', required=True, nargs='+', help='staging certificates to refuse')
     parser.add_argument('--vendor', nargs='*', default=[], help='vendor anchors for PE files (PEM)')
+    parser.add_argument('--vendor-pins', default=str(PINS),
+                        help='the fingerprints a vendor anchor must be among')
     parser.add_argument('--source-date-epoch', type=int)
     parser.add_argument('--report')
     args = parser.parse_args()
@@ -487,7 +617,7 @@ def main():
             raise ValueError('the image must be a file under local/')
         scratch = check.scratch_dir()
         check.check_disk_space(scratch)
-        policy = Policy(args.keys, args.gate, args.staging, args.vendor)
+        policy = Policy(args.keys, args.gate, args.staging, args.vendor, load_pins(args.vendor_pins))
         audit = audit_image(image, policy, scratch, args.source_date_epoch)
     except (OSError, ValueError, LookupError, RuntimeError, subprocess.CalledProcessError,
             subprocess.TimeoutExpired) as error:
@@ -496,7 +626,7 @@ def main():
     if args.report:
         Path(args.report).write_text(''.join('\t'.join(row) + '\n' for row in audit.rows))
     for verdict, kind, label, detail in audit.rows:
-        if verdict not in ('REFUSED', 'vendor-only', 'vendor-unsigned'):
+        if verdict not in ('REFUSED', 'vendor-only', 'vendor-unsigned', 'unsigned'):
             print(f'way-release audit: {verdict} {kind} {label} ({detail})')
     for refusal in audit.refusals:
         print(f'way-release audit: REFUSED {refusal}', file=sys.stderr)

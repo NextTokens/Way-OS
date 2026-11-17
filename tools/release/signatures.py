@@ -382,6 +382,53 @@ def module_parts(data):
     return data, blocks[::-1]
 
 
+def relocatable(head):
+    """Whether these first bytes open a relocatable ELF object, which is what a module is."""
+    return (len(head) >= 18 and head[:4] == b'\x7fELF' and head[4] in (1, 2) and head[5] == 1 and
+            head[16:18] == b'\x01\x00')
+
+
+def module_object(data):
+    """Whether a file is a kernel module by its content, whatever it is called.
+
+    A relocatable ELF object with the `.gnu.linkonce.this_module` section: the loader
+    refuses an object without it, and the objects of a compiler or of GRUB have none.
+    An appended signature does not matter here.
+    """
+    if not relocatable(data):
+        return False
+    wide = data[4] == 2
+    try:
+        if wide:
+            table, = struct.unpack_from('<Q', data, 0x28)
+            size, count, names = struct.unpack_from('<HHH', data, 0x3a)
+        else:
+            table, = struct.unpack_from('<I', data, 0x20)
+            size, count, names = struct.unpack_from('<HHH', data, 0x2e)
+        if size != (64 if wide else 40) or not count or names >= count or \
+                table + size * count > len(data):
+            return False
+        place = table + size * names
+        start, length = (struct.unpack_from('<QQ', data, place + 0x18) if wide else
+                         struct.unpack_from('<II', data, place + 0x10))
+        strings = data[start:start + length]
+        for index in range(count):
+            offset, = struct.unpack_from('<I', data, table + size * index)
+            if strings[offset:offset + 26] == b'.gnu.linkonce.this_module\0':
+                return True
+    except struct.error:
+        return False
+    return False
+
+
+def pe_image(data):
+    """Whether a file is a PE image by its content: the DOS stub leads to a PE header."""
+    if len(data) < 0x40 or data[:2] != b'MZ':
+        return False
+    offset, = struct.unpack_from('<I', data, 0x3c)
+    return data[offset:offset + 4] == b'PE\0\0'
+
+
 def module_signer(body, block, candidates):
     """The candidate certificate whose key signed this module body."""
     signed = SignedData(block)
@@ -398,18 +445,34 @@ def packed(data):
             data[:6] == b'\xfd7zXZ\x00')
 
 
-def expand_stream(data, limit=MAX_EXPANDED):
-    """Undo one zstd, gzip or xz stream: (its contents, the compressed bytes it took)."""
+def decompressor(data):
     if data[:4] == b'\x28\xb5\x2f\xfd':
         # Python 3.14 and later.
         from compression import zstd
-        engine = zstd.ZstdDecompressor()
-    elif data[:2] == b'\x1f\x8b':
-        engine = zlib.decompressobj(31)
-    elif data[:6] == b'\xfd7zXZ\x00':
-        engine = lzma.LZMADecompressor()
-    else:
-        raise ValueError('unknown or unsupported compression')
+        return zstd.ZstdDecompressor()
+    if data[:2] == b'\x1f\x8b':
+        return zlib.decompressobj(31)
+    if data[:6] == b'\xfd7zXZ\x00':
+        return lzma.LZMADecompressor()
+    raise ValueError('unknown or unsupported compression')
+
+
+def opening(data, size=64):
+    """The first bytes of data, read through one layer of zstd, gzip or xz when it has one.
+
+    Enough to tell what a file is without expanding it; damaged data opens as nothing.
+    """
+    if not packed(data):
+        return data[:size]
+    try:
+        return decompressor(data).decompress(data, size)[:size]
+    except Exception:  # each library raises its own error for damaged data
+        return b''
+
+
+def expand_stream(data, limit=MAX_EXPANDED):
+    """Undo one zstd, gzip or xz stream: (its contents, the compressed bytes it took)."""
+    engine = decompressor(data)
     try:
         result = engine.decompress(data, limit + 1)
     except (zlib.error, lzma.LZMAError, ValueError) as error:

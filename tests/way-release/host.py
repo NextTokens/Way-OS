@@ -399,9 +399,8 @@ def classification(gate, unsigned, signed, rotated):
     judge('module', body[:64] + bytes([body[64] ^ 1]) + gated[65:], 'signature is not valid')
     judge('module', body, 'unsigned module')
     judged = audit.Audit(audit.Policy(keys, gate, [staging[1]]), work)
-    assert judged.module('file', body, release_tree=False) == 'vendor-unsigned'
-    assert judged.module('file', signed_module(staging, body, 'staged-vendor.ko'),
-                         release_tree=False) == 'REFUSED'
+    assert judged.module('file', body, 'vendor') == 'vendor-unsigned'
+    assert judged.module('file', signed_module(staging, body, 'staged-vendor.ko'), 'vendor') == 'REFUSED'
     tool('module-unsign', module)
     assert module.read_bytes() == body
 

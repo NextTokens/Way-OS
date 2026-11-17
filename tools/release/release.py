@@ -362,6 +362,18 @@ def sections(path):
     return result
 
 
+def clear_checksum(data, pe):
+    """State no PE checksum (zero) in an unsigned image that was just edited.
+
+    The field would otherwise keep the sum of the bytes before the edit. Nothing in
+    the boot path reads it and the Authenticode digest leaves it out; sbsign writes
+    the right sum into the signed file, and sbattach --remove, which the audit uses
+    to get back the approved bytes, leaves zero. An edited input therefore has to
+    carry zero for the audit to find it again.
+    """
+    struct.pack_into('<I', data, pe + 24 + 64, 0)
+
+
 def embed_kernel(args):
     """Put a signed kernel in an unsigned UKI's .linux section.
 
@@ -410,6 +422,7 @@ def embed_kernel(args):
     data[start:start+capacity] = kernel.ljust(capacity + grow, b'\0')
     struct.pack_into('<I', data, found[0] + 8, len(kernel))
     struct.pack_into('<I', data, found[0] + 16, capacity + grow)
+    clear_checksum(data, pe)
     uki.write_bytes(data)
     after = sections(uki)
     if after.pop('.linux') != kernel or any(after[name] != before[name] for name in after) or \
@@ -469,6 +482,7 @@ def set_sbat(args):
             raise ValueError('SBAT section has no room for release component')
         data[start:start+capacity] = new.ljust(capacity, b'\0')
         struct.pack_into('<I', data, header+8, len(new))
+        clear_checksum(data, pe)
         Path(args.output).write_bytes(data)
         if sbat_rows(sections(args.output)['.sbat']) != rows:
             raise ValueError('SBAT component verification failed')

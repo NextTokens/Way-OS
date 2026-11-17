@@ -1,0 +1,14 @@
+# The vendor certificates the signature audit accepts as anchors, by the SHA-256 of
+# each certificate (DER). tools/release/audit.py refuses any other anchor it is given
+# with --vendor, and any other certificate a release-signed shim embeds: where an
+# anchor was read from (the firmware template of the build machine, the shim of the
+# image) does not decide whether it is trusted. Change this file only after checking
+# the new fingerprint against the vendor's own publication.
+#
+# Microsoft, as the distribution's OVMF template enrols them in db.
+48e99b991f57fc52f76149599bff0a58c47154229b9f8d603ac40d3500248507  CN=Microsoft Corporation UEFI CA 2011,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US
+e8e95f0733a55e8bad7be0a1413ee23c51fcea64b3c8fa6a786935fddcc71961  CN=Microsoft Windows Production PCA 2011,O=Microsoft Corporation,L=Redmond,ST=Washington,C=US
+f6124e34125bee3fe6d79a574eaa7b91c0e7bd9d929c1a321178efd611dad901  CN=Microsoft UEFI CA 2023,O=Microsoft Corporation,C=US
+076f1fea90ac29155ebf77c17682f75f1fdd1be196da302dc8461e350a9ae330  CN=Windows UEFI CA 2023,O=Microsoft Corporation,C=US
+# Canonical, as the distribution's shim embeds it for its second stages and kernels.
+ed1fe72cb9ca31c9af5b757afcd733323d675825032e6ced7fe1ae9eb767998c  CN=Canonical Ltd. Master Certificate Authority,O=Canonical Ltd.,L=Douglas,ST=Isle of Man,C=GB

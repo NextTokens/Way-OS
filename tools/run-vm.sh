@@ -79,8 +79,10 @@ rm -f "$RUN/qemu.status"
 # because the log then no longer begins at the boot. A run passes only when
 # QEMU ended with status 0 (a time limit or a QEMU failure is not a pass,
 # whatever was printed before) and tools/judge-boot.sh finds: no failure
-# marker; the init's kernel log whole, ended and without a splat; WAY-DONE and
-# the kernel's power-off line after it.
+# marker; the test's exit status 0 in the hand-over's end line (not in what
+# the test printed: a test that kills the script around it never completed);
+# the kernel log whole and without a splat, the console's tail up to the
+# kernel's power-off line included.
 faults=0
 [ "$status" -eq 0 ] || { echo "run-vm: QEMU ended with status $status" >&2; faults=1; }
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" --console "$LOG" --printed > /dev/null || faults=1

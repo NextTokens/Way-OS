@@ -21,11 +21,20 @@
 #                         itself is stopped 60 seconds earlier, so that a
 #                         payload that hangs still reports and powers off
 #   WL_INSTANCE_VERBOSE=1 show the whole serial console, not only WAY- lines
+#   WL_INSTANCE_SHUTDOWN=judged  let the instance shut down in the normal way
+#                         after the payload and judge the kernel's messages
+#                         of that shutdown too. Not for a payload that may be
+#                         hostile: by default the instance is powered off the
+#                         moment its kernel log has been handed over, so that
+#                         nothing a payload left running has an interval to
+#                         act in. A disk that is kept (WL_INSTANCE_COMMIT) is
+#                         always shut down in the normal way.
 #   and what tools/instance/boot.sh reads
-# Exit status: 0 only when run.sh ran and exited 0, the instance printed
-# WAY-DONE and no failure marker, its kernel log came back whole, ended and
-# without a splat (tools/judge-boot.sh says how that is proven,
-# tools/judge-log.sh what markers and splats are), and it powered itself off.
+# Exit status: 0 only when run.sh ran and exited 0 (as the hand-over of the
+# kernel log reports it), the console holds no failure marker, the kernel log
+# came back whole, ended and without a splat (tools/judge-boot.sh says how
+# that is proven, tools/judge-log.sh what markers and splats are), and the
+# instance was powered off.
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -71,12 +80,27 @@ cp -R "$PAYLOAD" "$DISKS/payload"
 # read-only, has a run.sh of this script's: the static program
 # tools/guest/handover.c. It commits to a secret on the console, runs the
 # payload's own run.sh (as .way-run.sh) in a control group of its own, kills
-# that group when the payload has returned, and prints the kernel log on the
-# console up to an end line that opens the commitment. The judge then has
-# sequence numbers (nothing missing from the boot's first record on), an end
-# only that process can have printed, each record's facility (the kernel's own
-# records, not what a program wrote into /dev/kmsg), and from the end line on
-# the kernel's messages on the console up to the power-off.
+# that group when the payload has returned, prints the kernel log on the
+# console up to an end line that opens the commitment and carries the
+# payload's exit status, and powers the instance off itself, at once: a
+# process the payload left outside its group gets no interval after the last
+# read of the kernel log in which to make the kernel say something unseen, or
+# to silence the console. The judge then has sequence numbers (nothing missing
+# from the boot's first record on), an end and a status only that process can
+# have printed, and each record's facility (the kernel's own records, not what
+# a program wrote into /dev/kmsg).
+#
+# The other way to end, for payloads that are not hostile: the hand-over opens
+# the console for kernel messages and returns, the instance shuts down as it
+# always did, and the kernel's messages of that shutdown are judged on the
+# console. A disk that is to be kept needs it (its file systems are unmounted).
+SHUTDOWN=${WL_INSTANCE_SHUTDOWN:-}
+[ -z "${WL_INSTANCE_COMMIT:-}" ] || SHUTDOWN=judged
+case "$SHUTDOWN" in
+"") HANDOVER=none; ENDS="" ;;
+judged) HANDOVER=console; ENDS=" way.shutdown=judged" ;;
+*) fail "WL_INSTANCE_SHUTDOWN is judged or not set" ;;
+esac
 [ ! -e "$DISKS/payload/.way-run.sh" ] || fail "$PAYLOAD has a file named .way-run.sh"
 mv "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 cc -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
@@ -109,7 +133,7 @@ show() {
 started=$(date +%s)
 {
     status=0
-    WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M ${WL_VM_APPEND:-}" \
+    WL_VM_SECONDS="$SECONDS_LIMIT" WL_VM_APPEND="way.payload$inner log_buf_len=16M$ENDS ${WL_VM_APPEND:-}" \
         sh "$HERE/boot.sh" "$ID" "$DISKS/disk.qcow2" "$LOG" \
         -drive "file=$DISKS/payload.img,if=virtio,format=raw,readonly=on" \
         -drive "file=$DISKS/results.img,if=virtio,format=raw" 2>&1 || status=$?
@@ -126,18 +150,17 @@ rmdir "$RUN/results/lost+found" 2>/dev/null || true
 
 # The verdict. The instance keeps kernel messages off the console once the
 # payload service runs, so a warning the payload provoked is not among the
-# lines it printed, and what programs print proves nothing about the kernel. A
-# run passes only when tools/judge-boot.sh finds no failure marker on the
-# console and the kernel log handed over there (above) whole, ended by the
-# hand-over's own process and without a splat, the console's tail up to the
-# power-off included.
+# lines it printed, and what programs print proves nothing about the kernel:
+# not the payload's status either. A run passes only when QEMU ended with
+# status 0 and tools/judge-boot.sh finds no failure marker on the console and
+# the hand-over there (above) in order: the payload's exit status 0 in its end
+# line, the kernel log whole and without a splat, and the end the run was
+# started for (powered off by the hand-over, or the judged shutdown).
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
-# (A kernel line can follow on the same line: the kernel writes to the console in its own time.)
-grep -q -E '^WAY-TEST exit=0($|\[ *[0-9]+\.[0-9]{6}\] )' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
-TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" --printed > /dev/null ||
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" --handover "$HANDOVER" > /dev/null ||
     fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS

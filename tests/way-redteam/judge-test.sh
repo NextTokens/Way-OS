@@ -36,18 +36,19 @@ cases=0
 # carriage returns of a real serial console are added here, and with them what the guest's
 # first process (tools/guest/handover.c) prints around a test and the runner requires: its
 # commitment at the top and, around WAY-DONE, its hand-over of the kernel log, whose end line
-# comes through the kernel's console, and the power-off.
+# carries the test's exit status, and the power-off.
 # tests/way-tools/run.sh has the cases about that hand-over and about kernel splats.
 SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
 judge() {
     want=$1 name=$2
     serial=$SCRATCH/$name.serial
-    awk -v secret="$SECRET" -v commit="$COMMIT" '
+    awk -v secret="$SECRET" -v commit="$COMMIT" -v status=0 '
         NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
+        /^WAY-TEST exit=/ { status = substr($0, 15) }
         $0 == "WAY-DONE" {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
-            print; print "[    9.000000] WAY-KMSG-END " secret " last=0"
+            print; print "WAY-KMSG-END " secret " last=0 status=" status " tail=console"
             print "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
             print "[    9.000002] reboot: Power down"; next
         }

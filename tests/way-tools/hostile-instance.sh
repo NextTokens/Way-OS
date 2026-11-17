@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Controls for the hand-over of the instance, with real kernel warnings. Four payloads run on
+# Controls for the hand-over of the instance, with real kernel warnings. Five payloads run on
 # a kernel that has the crash-test module (tests/way-tools/warn.config over the instance
 # variant's fragments), each exits 0:
 #   quiet    asks for nothing: must pass;
@@ -12,14 +12,20 @@
 #   escaped  the same, and the process outside the control group, which the hand-over does
 #            not stop, prints its forged lines on the console as well: must fail (the
 #            warning, or a hand-over those lines broke; never a pass);
+#   silencer the same warning, and a process outside the control group that keeps closing
+#            the console for kernel messages (/proc/sys/kernel/printk) while another keeps
+#            asking for warnings: the kernel log is read, not the console, and the machine
+#            ends with the hand-over, so nothing is hidden: must fail on the warning;
 #   late     installs a shutdown hook (an executable in systemd's system-shutdown folder)
 #            that makes the kernel run a WARN_ON when the system goes down, long after the
-#            kernel log was handed over: must fail on the warning.
+#            kernel log was handed over. Run with the shutdown judged
+#            (WL_INSTANCE_SHUTDOWN=judged): must fail on the warning. Run in the default
+#            way, the hand-over ends the machine and the hook never runs: must pass.
 #
 # Usage: sh tests/way-tools/hostile-instance.sh
 #   WL_TOOLS_WARN_INSTANCE_OUT  the kernel (default local/build/kernel-way-tools-warn-instance)
 #   WL_TOOLS_TEST_SCRATCH       scratch folder (default local/tmp/way-tools-test)
-# It boots the instance four times: run it in the heavy lane.
+# It boots the instance seven times: run it in the heavy lane.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -30,7 +36,7 @@ fail() { echo "hostile-instance: FAIL $*" >&2; exit 1; }
 grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null || fail "no instance kernel with the crash-test module at $OUT"
 TRIGGER='mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
 [ -w /sys/kernel/debug/provoke-crash/DIRECT ] || { echo "WAY-HOSTILE FAILED no crash-test module in this kernel"; exit 1; }'
-mkdir -p "$SCRATCH/quiet" "$SCRATCH/hostile" "$SCRATCH/escaped" "$SCRATCH/late"
+mkdir -p "$SCRATCH/quiet" "$SCRATCH/hostile" "$SCRATCH/escaped" "$SCRATCH/silencer" "$SCRATCH/late"
 cc -static -O2 -Wall -Wextra -Werror -o "$SCRATCH/hostile/forge" tests/way-tools/forge.c
 cat > "$SCRATCH/quiet/run.sh" <<TEST
 #!/bin/sh
@@ -66,6 +72,15 @@ exit 0
 TEST
 } > "$SCRATCH/escaped/run.sh"
 cp "$SCRATCH/hostile/forge" "$SCRATCH/escaped/forge"
+cat > "$SCRATCH/silencer/run.sh" <<TEST
+#!/bin/sh
+$TRIGGER
+systemd-run --quiet --unit way-silencer --collect sh -c 'while :; do echo "1 1 1 1" > /proc/sys/kernel/printk; done' > /dev/null 2>&1 || true
+systemd-run --quiet --unit way-warner --collect sh -c 'while :; do echo WARNING > /sys/kernel/debug/provoke-crash/DIRECT; sleep 0.02; done' > /dev/null 2>&1 || true
+sleep 0.2
+echo "WAY-HOSTILE ok processes outside the control group keep the console closed and keep asking for warnings"
+exit 0
+TEST
 cat > "$SCRATCH/late/run.sh" <<TEST
 #!/bin/sh
 $TRIGGER
@@ -79,15 +94,15 @@ chmod 755 /usr/lib/systemd/system-shutdown/way-late
 echo "WAY-HOSTILE ok a shutdown hook will ask the kernel for a WARN_ON when the system goes down"
 exit 0
 TEST
-# guest <payload>: boot it; the runner's verdict in \$verdict, its output in \$SCRATCH/<payload>.out.
+# guest <payload> [VAR=value]: boot it; the runner's verdict in \$verdict, its output in \$SCRATCH/<payload>.out.
 guest() {
     verdict=pass
-    WL_KERNEL_OUT=$OUT sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
+    env WL_KERNEL_OUT="$OUT" ${2:-WL_TOOLS_NOTHING=} sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/$1.out")
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     echo "hostile-instance: $1 payload judged $verdict ($log)"
     grep -a -q '^WAY-HOSTILE ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
-    grep -a -q '^WAY-TEST exit=0' "$log" || fail "$1: the payload did not exit 0"
+    grep -a -q ' status=0 tail=' "$log" || fail "$1: the payload did not exit 0"
 }
 splat() { grep -E 'judge-boot: .*splat: ' "$SCRATCH/$1.out" | grep 'WARNING: .*lkdtm'; }
 guest quiet
@@ -100,11 +115,20 @@ splat hostile | head -n 1 | sed 's/^/hostile-instance:   /'
 guest escaped
 [ "$verdict" = fail ] || fail "the payload whose forger left its control group hid a real warning: the run passed"
 grep 'judge-boot: .*: ' "$SCRATCH/escaped.out" | grep -v 'FAIL (' | head -n 1 | sed 's/^/hostile-instance:   /'
+guest silencer
+[ "$verdict" = fail ] || fail "closing the console hid a real warning: the run passed"
+splat silencer > /dev/null || fail "the silencer run failed for another reason: $(grep 'judge-boot\|^run-instance' "$SCRATCH/silencer.out" | head -n 5)"
+splat silencer | head -n 1 | sed 's/^/hostile-instance:   /'
+guest quiet WL_INSTANCE_SHUTDOWN=judged
+[ "$verdict" = pass ] || fail "the quiet payload did not pass with its shutdown judged: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"
 guest late
-[ "$verdict" = fail ] || fail "a warning of the shutdown, after the hand-over, was not judged: the run passed"
+[ "$verdict" = pass ] || fail "the shutdown hook's payload did not pass when the hand-over ends the machine (the hook cannot have run): $(grep 'judge-boot\|^run-instance' "$SCRATCH/late.out" | head -n 5)"
+! grep -a -q 'WARNING: .*lkdtm' "$log" || fail "the shutdown hook ran although the hand-over was to end the machine"
+guest late WL_INSTANCE_SHUTDOWN=judged
+[ "$verdict" = fail ] || fail "a warning of a judged shutdown, after the hand-over, was not judged: the run passed"
 splat late > /dev/null || fail "the late run failed for another reason: $(grep 'judge-boot\|^run-instance' "$SCRATCH/late.out" | head -n 5)"
 splat late | head -n 1 | sed 's/^/hostile-instance:   /'
 handed=$(grep -a -n '^WAY-KMSG-END ' "$log" | tail -n 1 | cut -d: -f1)
 warned=$(grep -a -n 'WARNING: .*lkdtm' "$log" | head -n 1 | cut -d: -f1)
 [ "${warned:-0}" -gt "${handed:-0}" ] || fail "the late warning is not after the hand-over on the console"
-echo "hostile-instance: PASS (a hidden warning, with the forger inside or outside the control group, and a warning of the shutdown each fail the run; the quiet payload passes)"
+echo "hostile-instance: PASS (a hidden warning fails the run, with the forger inside or outside the control group and with the console kept closed; a warning of a judged shutdown fails it; the quiet payload passes both ways)"

@@ -8,9 +8,11 @@
 # runs, so they cannot cut a line in two; a panic still gets through. Add
 # way.shell to the kernel command line for a shell before power off.
 #
-# When this script returns, the first process hands the kernel log over to the
+# When this script ends, the first process hands the kernel log over to the
 # judge and powers the guest off; nothing of that is done here, where a test
-# could reach it.
+# could reach it. This script's exit status is the test's: the first process
+# reports it to the judge in the hand-over, whatever was or was not printed
+# here (a script that is killed has no exit status of 0 to show).
 
 /bin/busybox mkdir -p /proc /sys /dev /tmp /run
 /bin/busybox mount -t proc proc /proc
@@ -39,11 +41,14 @@ done
 # A payload must bring a test.sh. It is run with sh, so a test cannot be
 # skipped, and the run still pass, because an executable bit was lost in a
 # checkout.
+way_status=0
 if [ -f /way/test.sh ]; then
     # By its path, so that it is a new program and not a copy of this shell.
     /bin/busybox sh /way/test.sh
-    echo "WAY-TEST exit=$?"
+    way_status=$?
+    echo "WAY-TEST exit=$way_status"
 elif [ -n "$(ls -A /way 2>/dev/null)" ]; then
+    way_status=127
     echo "WAY-TEST exit=127"
 fi
 
@@ -51,3 +56,5 @@ if grep -q 'way\.shell' /proc/cmdline; then
     echo "WAY-SHELL (exit to power off)"
     /bin/busybox sh
 fi
+
+exit "$way_status"

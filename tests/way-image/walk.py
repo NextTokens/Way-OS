@@ -637,8 +637,12 @@ class Boot:
         have tools/judge-boot.sh judge them, with the console from byte `start`
         on, where the power-off was asked for. The journal holds the boot from
         its first record until the journal stopped in the shutdown, and it is
-        read from outside, so nothing in the guest has a say in it; what the
-        kernel said after that is on the console. poweroff() and
+        read from outside, so nothing in the guest has a say in it. What the
+        kernel said after the journal stopped is NOT judged by a walk: an
+        installed system's console takes errors only, and the walk's user
+        cannot change that (tests/way-tools/image-shutdown.sh is the one check
+        of an installed image's whole shutdown). The console from the power-off
+        request on is kept with the run for reading. poweroff() and
         desktop_poweroff() end every boot of a walk through here."""
         journal = self.run / 'kernel.log'
         tail = self.run / 'power-off.log'
@@ -659,9 +663,9 @@ class Boot:
                 print(f'kernel priority 0-4 {self.run.name}: {line}', flush=True)
             if not lines:
                 print(f'kernel priority 0-4 {self.run.name}: none', flush=True)
-        self.judge_boot('--journal', str(journal), '--tail', str(tail))
-        print(f'{self.run.name}: kernel log of the whole boot read from its disk and judged, '
-              'no splat: PASS', flush=True)
+        self.judge_boot('--journal', str(journal), '--powered-off')
+        print(f'{self.run.name}: kernel log of the boot read from its disk and judged, up to the '
+              'journal\'s stop, no splat: PASS', flush=True)
 
     def kernel_log(self):
         """For a walk that ends a boot without powering it off (it stops the

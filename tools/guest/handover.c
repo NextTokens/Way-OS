@@ -6,33 +6,48 @@
  * must not be able to forge it, cut it short or hide a record of it. So the
  * hand-over is done by one process whose image is fixed before the test starts
  * and which runs no other program afterwards, opens no file by name that the
- * test could have changed, and writes to the console the host records:
+ * test could have changed, writes nothing into the kernel log, and prints on
+ * the console the host records:
  *
  *   before the test   it opens the kernel log and the console, draws a secret
  *                     and prints only its SHA-256 ("WAY-INIT commit=");
- *   after the test    it stops what the test started, prints the kernel log
+ *   after the test    it stops what the test started and prints the kernel log
  *                     record by record as /dev/kmsg gives it (priority,
- *                     sequence number, time; text) after WAY-KMSG-BEGIN, opens
- *                     the console for kernel messages of every level, and ends
- *                     with "WAY-KMSG-END <secret>".
+ *                     sequence number, time; text) after WAY-KMSG-BEGIN, until
+ *                     no record is left, and ends with
+ *                       WAY-KMSG-END <secret> last=<n> status=<s> tail=<t>
+ *                     n being the sequence number of the last record it
+ *                     printed, s the exit status of the test as this process
+ *                     saw it, t what follows (below).
  *
- * Only this process knew the secret, so only it can have printed the end line.
- * The sequence numbers show that no record is missing from the boot's first
- * on. The priority tells the kernel's own records from what a program wrote
- * into /dev/kmsg. From the end line on the kernel's messages appear on the
- * console as they are made, up to the power-off, and are judged there.
+ * Only this process knew the secret, so only it can have printed the end line,
+ * and with it the test's status and the count of records. The sequence numbers
+ * show that no record is missing from the boot's first on. The priority tells
+ * the kernel's own records from what a program wrote into /dev/kmsg.
  *
  * It runs in two places:
  *   - as the first process of the small guest (and of every signed image made
  *     of its initramfs): it runs tools/guest/init, the script, as its child,
- *     and after it kills every other process, so nothing but itself and the
- *     kernel writes from the end line on; then WAY-DONE and power off;
+ *     and after it kills every other process. Then nothing but itself and the
+ *     kernel writes, so before the end line it opens the console for kernel
+ *     messages of every level ("tail=console"): what the kernel says from then
+ *     to the power-off is on the console and is judged there;
  *   - in the instance, as the run.sh of the payload disk, which the host
  *     attaches read-only: it runs the payload's own run.sh (.way-run.sh) in a
- *     control group of its own, kills that group when the payload has
- *     returned, hands over, and returns the payload's status.
+ *     control group of its own and kills that group when the payload has
+ *     returned. Other processes of the instance may live on, and one that the
+ *     payload left outside its group could silence the console afterwards. So
+ *     there is no afterwards: with its last read of the kernel log done and
+ *     the end line out ("tail=none"), this process powers the machine off
+ *     itself, at once. Only when the instance was started to have its normal
+ *     shutdown judged (way.shutdown=judged on the command line: the runner's
+ *     choice for payloads that are not hostile, and for disks that are kept)
+ *     does it open the console, say "tail=console" and return to the service
+ *     that started it, which shuts the instance down.
  *
  * What root in the guest can still do against it is in tests/way-tools/README.md.
+ * Built with -DWAY_HANDOVER_SELFTEST it is a host-side test of its own printing
+ * (tests/way-tools/handover-test.sh).
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -155,85 +170,92 @@ static void commit(const char *before)
 	say(line);
 }
 
-/*
- * The hand-over itself.
- *
- * The log is printed while the console is still closed to kernel messages, so
- * that none of them cuts a printed record in two. Then the console is opened
- * for every level, and from there on this process writes nothing to the
- * console itself: what it still has to say goes through the kernel log, which
- * puts whole lines on the console in order. That is the records made between
- * the end of the print and the opening of the console (hardly ever one; each
- * is written again as "way-init: late <record>"), and the end line with the
- * secret and the sequence number of the last record handed over, written with
- * the lowest priority: that it shows on the console at all proves the console
- * open for every level, and the number lets the judge count the records,
- * wherever other lines fall among them on a console that programs share. So
- * every record is in the print, or among the late ones, or on the console
- * after the opening.
- */
-static void hand_over(const char *before, const char *after_print)
+#ifdef WAY_HANDOVER_SELFTEST
+/* On the host there is no console to drain or to open: a short wait stands in for the drain. */
+static void drain(void) { pause_ms(1); }
+static int open_console(void) { return 0; }
+#else
+static void drain(void) { tcdrain(console); }
+static int open_console(void)
 {
-	static char record[8192], late[16][1024];
-	char line[1200];
-	int count = 0, lost = 0;
-	long long sequence, last = -1;	/* the last record handed over, by its sequence number */
+	klogctl(7, NULL, 0);	/* SYSLOG_ACTION_CONSOLE_ON */
+	return klogctl(8, NULL, 8);	/* SYSLOG_ACTION_CONSOLE_LEVEL */
+}
+#endif
 
-	snprintf(line, sizeof(line), "%sWAY-KMSG-BEGIN\n", before);
-	say(line);
+static long long last = -1;	/* the last record printed, by its sequence number */
+
+/* Print the records the kernel log holds now; how many there were. */
+static int print_records(void)
+{
+	static char record[8192];
+	long long sequence;
+	int count = 0;
+
 	for (;;) {
 		ssize_t n = read(kmsg, record, sizeof(record) - 1);
 
 		if (n < 0 && (errno == EPIPE || errno == EINTR))	/* EPIPE: records were overwritten; the gap shows */
 			continue;
-		if (n <= 0)	/* EAGAIN: the end of the log */
+		if (n <= 0)	/* EAGAIN: no record is left */
 			break;
 		record[n] = 0;
 		if (sscanf(record, "%*u,%lld,", &sequence) == 1)
 			last = sequence;
 		say(record);
+		count++;
 	}
-	say(after_print);
-	tcdrain(console);
+	return count;
+}
 
-	klogctl(7, NULL, 0);	/* SYSLOG_ACTION_CONSOLE_ON */
-	if (klogctl(8, NULL, 8) < 0)	/* SYSLOG_ACTION_CONSOLE_LEVEL */
-		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
-	for (;;) {
-		ssize_t n = read(kmsg, record, sizeof(record) - 1);
-		char *end;
+/*
+ * The hand-over itself.
+ *
+ * The log is printed while the console is closed to kernel messages, so that
+ * none of them cuts a printed record in two, and it is read again after every
+ * drain of the console until a read finds nothing new: a record that arrives
+ * while the log is being printed is printed with it, however many arrive.
+ *
+ * tail_console: the console is then opened for every level, the log is read
+ * once more (a record made between the last read and the opening would
+ * otherwise be in neither place), and the end line follows. From the opening
+ * on a kernel message is on the console as it is made; one may cut a line
+ * this process prints then, and the judge puts such a line together again.
+ * Otherwise the end line follows the last read at once, and the caller ends
+ * the machine.
+ */
+static void hand_over(const char *before, int status, int tail_console)
+{
+	char line[256];
 
-		if (n < 0 && (errno == EPIPE || errno == EINTR))
-			continue;
-		if (n <= 0)
+	snprintf(line, sizeof(line), "%sWAY-KMSG-BEGIN\n", before);
+	say(line);
+	for (int rounds = 0; rounds < 100000; rounds++) {
+		int printed = print_records();
+
+		drain();
+		if (!printed)
 			break;
-		record[n] = 0;
-		end = strchr(record, '\n');	/* the record's first line: priority, sequence, time; text */
-		if (end)
-			*end = 0;
-		if (count < 16 && strlen(record) < sizeof(late[0]) - 32) {
-			snprintf(late[count++], sizeof(late[0]), "<7>way-init: late %s\n", record);
-			if (sscanf(record, "%*u,%lld,", &sequence) == 1)
-				last = sequence;
-		} else {
-			lost = 1;
-		}
 	}
-	for (int i = 0; i < count; i++)
-		if (write(kmsg, late[i], strlen(late[i])) < 0)
-			lost = 1;
-	if (lost)	/* the numbers will show a gap: say why */
-		snprintf(line, sizeof(line), "<7>WAY-INIT FAILED records made while the console was opened could not be handed over\n");
-	else
-		snprintf(line, sizeof(line), "<7>WAY-KMSG-END %s last=%lld\n", secret, last);
-	if (write(kmsg, line, strlen(line)) < 0)
-		say("\nWAY-INIT FAILED the kernel log could not be written\n");
-	/*
-	 * The kernel puts that line on the console in its own time. Whoever
-	 * writes to the console next (in the instance, the payload service)
-	 * should find it there already and not have its own line cut by it.
-	 */
-	pause_ms(200);
+	say("WAY-DONE\n");
+	drain();
+	if (tail_console) {
+		if (open_console() < 0)
+			say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
+		print_records();
+	}
+	snprintf(line, sizeof(line), "WAY-KMSG-END %s last=%lld status=%d tail=%s\n", secret, last, status,
+		 tail_console ? "console" : "none");
+	say(line);
+	drain();
+}
+
+/* The exit status of a child as a shell would give it. */
+static int exit_status(int status)
+{
+	if (WIFEXITED(status))
+		return WEXITSTATUS(status);
+	return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
 /* Is a process with a program of its own left, besides this one? Kernel threads have none. */
@@ -263,7 +285,7 @@ static int others_alive(const char *proc)
 static int first_process(void)
 {
 	pid_t script, done;
-	int alive = 1;
+	int alive = 1, status = 0, script_status = 255 << 8;
 
 	/* The kernel log by a device node of this process's own making, gone before anything else runs. */
 	mknod("/.way-kmsg", S_IFCHR | 0600, makedev(1, 11));
@@ -293,9 +315,12 @@ static int first_process(void)
 		execl("/bin/busybox", "sh", "/way-init.sh", (char *)NULL);
 		_exit(127);
 	}
-	do
-		done = wait(NULL);
-	while (done != script && !(done < 0 && errno == ECHILD));
+	/* The script's own end is the test's verdict: its exit status, or the signal that ended it. */
+	do {
+		done = wait(&status);
+		if (done == script)
+			script_status = status;
+	} while (done != script && !(done < 0 && errno == ECHILD));
 
 	/* Nothing but this process runs from here on. */
 	mkdir("/.way-proc", 0700);
@@ -311,8 +336,8 @@ static int first_process(void)
 	if (alive)
 		say("WAY-INIT FAILED processes outlived the test and the kill\n");
 
-	hand_over("", "WAY-DONE\n");
 	sync();
+	hand_over("\n", script < 0 ? 127 : exit_status(script_status), 1);
 	reboot(RB_POWER_OFF);
 	for (;;)
 		pause();
@@ -324,7 +349,7 @@ static int payload_wrapper(void)
 	char group[1024] = "", path[1100], line[512];
 	FILE *file;
 	pid_t payload;
-	int status = 0, grouped = 0;
+	int status = 255 << 8, grouped = 0, judged_shutdown = 0;
 
 	console = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
 	kmsg = open("/dev/kmsg", O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -333,6 +358,12 @@ static int payload_wrapper(void)
 	commit("\n");
 	if (kmsg < 0)
 		say("\nWAY-INIT FAILED the kernel log could not be opened\n");
+	/* How this boot ends was decided outside, before the payload ran. */
+	file = fopen("/proc/cmdline", "r");
+	if (file && fgets(line, sizeof(line), file) && strstr(line, "way.shutdown=judged"))
+		judged_shutdown = 1;
+	if (file)
+		fclose(file);
 
 	/* A control group for the payload and all it starts, under this process's own. */
 	file = fopen("/proc/self/cgroup", "r");
@@ -386,14 +417,63 @@ static int payload_wrapper(void)
 		rmdir(group);
 	}
 
-	hand_over("\n", "");
-	if (WIFEXITED(status))
-		return WEXITSTATUS(status);
-	return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+	snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
+	say(line);
+	sync();
+	hand_over("\n", exit_status(status), judged_shutdown);
+	if (judged_shutdown)
+		return exit_status(status);
+	/* No program gets a moment after the last read of the kernel log: the machine ends here. */
+	reboot(RB_POWER_OFF);
+	say("\nWAY-INIT FAILED the machine could not be powered off\n");
+	return 125;
 }
 
+#ifdef WAY_HANDOVER_SELFTEST
+/*
+ * Host-side test of the printing: the kernel log is a pipe in packet mode (one record a
+ * read, as /dev/kmsg gives them), the console is standard output.
+ * Usage: handover-selftest <records> <late> <status> <none|console>
+ *   records  how many records the log holds when the hand-over begins
+ *   late     how many more arrive, one every 200 microseconds, while it prints
+ */
+int main(int argc, char **argv)
+{
+	int pipes[2], records, late;
+	char record[256];
+
+	(void)first_process;
+	(void)payload_wrapper;
+	if (argc != 5 || pipe2(pipes, O_DIRECT | O_NONBLOCK) < 0)
+		return 2;
+	fcntl(pipes[1], F_SETPIPE_SZ, 1 << 20);
+	records = atoi(argv[1]);
+	late = atoi(argv[2]);
+	console = 1;
+	kmsg = pipes[0];
+	commit("");
+	for (int i = 0; i < records; i++) {
+		snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 4, i, i * 1000, i);
+		if (write(pipes[1], record, strlen(record)) < 0)
+			return 2;
+	}
+	if (fork() == 0) {
+		for (int i = records; i < records + late; i++) {
+			usleep(200);
+			snprintf(record, sizeof(record), "6,%d,%d,-;clocksource: Watchdog remote CPU 1 read timed out\n", i, i * 1000);
+			if (write(pipes[1], record, strlen(record)) < 0)
+				_exit(2);
+		}
+		_exit(0);
+	}
+	hand_over("\n", atoi(argv[3]), !strcmp(argv[4], "console"));
+	wait(NULL);
+	return 0;
+}
+#else
 int main(void)
 {
 	signal(SIGPIPE, SIG_IGN);
 	return getpid() == 1 ? first_process() : payload_wrapper();
 }
+#endif

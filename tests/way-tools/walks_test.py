@@ -11,9 +11,10 @@ kernel log of every boot and hand it to tools/judge-boot.sh.
    never started:
    - shutdown_log(), for a boot that powered itself off: the journal is read from the
      boot's disk afterwards (tools/boot-journal.sh, replaced here by a stand-in that
-     gives a prepared journal) and judged with the console of the power-off. A clean
-     boot passes; a splat in the journal fails, so does one on the console of the
-     power-off, a journal that cannot be read, one without its own stop;
+     gives a prepared journal) and judged. A clean boot passes; a splat in the journal
+     fails, so does a journal that cannot be read, or one without its own stop. What
+     the kernel said after the journal stopped is not judged by a walk and not claimed:
+     the walk does not offer the console of its power-off as evidence;
    - kernel_log(), for a boot the walk stops from outside: the journal is fetched
      through the login (the serial command is replaced by a prepared answer).
    poweroff() must judge after the guest has gone, with the console from the moment the
@@ -155,17 +156,16 @@ def boot_class_cases(label, cls, module):
         got, detail = powered_off(cls, module, 'off-splat', [message])
         expect(f'{label}: {name} in the journal of the boot fails the walk',
                got == 'fail' and message in detail, f'{got}: {detail[:200]}')
-        got, detail = powered_off(cls, module, 'off-late', late=message)
-        expect(f'{label}: {name} on the console of the power-off fails the walk',
-               got == 'fail' and message in detail, f'{got}: {detail[:200]}')
     got, detail = powered_off(cls, module, 'off-unread', readable=False)
     expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
     got, detail = powered_off(cls, module, 'off-no-stop', end=END + ' stopped=0')
     expect(f'{label}: a journal without its own stop fails', got == 'fail', got)
     got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-END status=0 missed=1 stopped=1')
     expect(f'{label}: a journal that missed kernel messages fails', got == 'fail', got)
-    got, detail = powered_off(cls, module, 'off-no-power', power_off=False)
-    expect(f'{label}: a console without the power-off line fails', got == 'fail', got)
+    # An installed system's console takes errors only, so a walk cannot see a warning of the
+    # shutdown after the journal stopped, and does not pretend to: the console is not judged.
+    got, detail = powered_off(cls, module, 'off-late', late='WARNING: possible circular locking dependency detected')
+    expect(f'{label}: the console of the power-off is not offered as judged', got == 'pass', f'{got}: {detail[:200]}')
 
     # A boot the walk stops from outside: the journal through the login.
     boot = boot_of(cls, 'clean', journal('EXT4-fs (vda1): re-mounted r/w.'))
@@ -239,6 +239,9 @@ def main():
 
     # 2. Every boot a walk logs in to ends through the judge.
     source = text('tests/way-image/walk.py')
+    body = re.search(r'\n    def shutdown_log\(self, start\):.*?(?=\n    def )', source, re.S)
+    expect('image walk: the journal from the disk is judged as that of a powered-off boot, without a console tail',
+           bool(body) and "'--powered-off'" in body[0] and "'--tail'" not in body[0])
     for ending in ('poweroff', 'desktop_poweroff'):
         body = re.search(rf'\n    def {ending}\(self\):.*?(?=\n    def )', source, re.S)
         expect(f'image walk: {ending}() reads the kernel log from the disk once the guest has gone',
@@ -285,7 +288,7 @@ def main():
                bool(call) and len(positions) == judges and ordered)
         expect(f'{walk}: its initramfs is the small guest\'s, whose init hands the kernel log over',
                'tools/mk-initramfs.sh' in text(built)
-               and 'WAY-KMSG-END %s' in text('tools/guest/handover.c'))
+               and 'WAY-KMSG-END %s last=' in text('tools/guest/handover.c'))
     # The boots these walks start and do not judge are the ones the firmware refuses:
     # no kernel runs, and the walks assert that themselves.
     expect('Secure Boot refusals: a refused boot is asserted to have started no kernel',

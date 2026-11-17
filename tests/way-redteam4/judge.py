@@ -12,7 +12,7 @@ CASES = {
     'actor': ['audit-borrowed-actor'],
     'consent-full': ['consent-full-turns', 'consent-displaced-answer'],
     'consent-edges': ['consent-line-withdraw', 'consent-expiry-edge'],
-    'audit': ['audit-shared-debt'],
+    'audit': ['audit-shared-debt', 'audit-shared-rate'],
     'decide-replace': ['decide-replace'],
     'decide-unload': ['decide-unload'],
     'decide-fifo': ['decide-fifo'],

@@ -2,7 +2,8 @@
 
 Tests only; run inside the project's small QEMU guests. Use the read-only kernel
 source in `WL_KERNEL_SRC` and a private output in `WL_KERNEL_OUT`. Build the dev
-base plus `tests/way-redteam4/kernel.config`, with `WL_JOBS=4` under `nice -n 10`,
+base plus `tests/way-redteam4/kernel.config` with `sh tests/way-redteam4/build.sh`
+(four jobs under `nice -n 10`),
 then run `sh tests/way-redteam4/run.sh all` (or one case below). Follow the project
 rules for runtime exports, detached jobs, disk checks, and serial guest execution.
 The runner exports the runtime variables and checks disk space before each boot.
@@ -18,7 +19,7 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 | `peer` | Non-root same-principal child succeeds, distinct same-uid principal EACCES with unchanged output; decoded pidfs process control succeeds, decoded nonleader thread fails EINVAL alive and exited |
 | `routes` | Root kexec unload succeeds; root fanotify mount event and blocked/allowed permission event; agent EPERM correlated to its own gate records; actual SCM_RIGHTS transfer of both root-made and agent-made groups |
 | `actor` | Non-root non-agent reads a root-mounted tracefs overlay, then its agent is refused; record correlates principal, PID/TID, real uid/euid against that agent and the different mounter uid |
-| `audit` | One ordinary uid mints 320 agents before measurement; one-agent named-loss control; four many-agent rounds match successful EMIT and refused EAGAIN counts exactly to USER/GAP records, including anonymous shared debt |
+| `audit` | One ordinary uid mints 320 agents before measurement; one-agent named-loss control; four many-agent rounds reconcile successful EMIT and refused EAGAIN with USER/GAP records; a sustained ten-second post-burst window includes anonymous debt and the same uid's checked mint refusals |
 
 `HELD` needs all the stated controls and assertions. `OPEN` is a reproduced
 contract discrepancy with severity, not a security pass. `FAILED` means a fixture
@@ -34,5 +35,16 @@ its own calls, never by assigning an anonymous GAP to a named agent. It checks
 observed shared-GAP spacing, not an unexposed worker round number. The audit run is
 unanchored (no TPM). The root fanotify transfer is the documented descriptor
 boundary, not a bypass finding. All models are synthetic copies of input[0], so
-answers are independent of large-magnitude arithmetic. Function tracing is a
-standard guest observer; no test code is added to the kernel image.
+answers are independent of large-magnitude arithmetic. Function tracing observes the engine's C `mutex_trylock` call from Rust
+`run_loaded`, and `schedule_timeout` from the decision queue: Rust entries
+themselves are not traceable on this build. No test code is added to the kernel
+image. `PYTHONDONTWRITEBYTECODE=1 python3 tests/way-redteam4/judge-test.py` checks
+the outside judge against missing, duplicated, failed and OPEN verdicts.
+
+Verified on kernel `a28e212b8`: all 16 verdicts HELD, no OPEN or final NOTRUN;
+224 mixed-load decisions served in FIFO order over 14.1 seconds. One uid caused
+four anonymous GAPs counting 2,416 lost events in the discrete rounds; the
+sustained window contained 411 records (including ten anonymous GAPs) in ten
+seconds, below 430. The existing LSM normal, audit notpm and consent normal
+suites also passed. Earlier setup failures and unsampled overlaps remain in
+the run logs; they are not counted as coverage.

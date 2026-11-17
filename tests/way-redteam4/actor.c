@@ -9,15 +9,16 @@ int main(void) {
  CHECK(!mkdir("/tmp/rt4-trace",0755));CHECK(!mkdir("/tmp/rt4-overlay",0755));
  CHECK(!mount("tracefs","/tmp/rt4-trace","tracefs",0,""));
  /* Make the exact lower file reachable by uid 47002 as a non-agent too. */
- CHECK(!chmod("/tmp/rt4-trace",0755));CHECK(!chmod("/tmp/rt4-trace/README",0444));
- CHECK(!mount("overlay","/tmp/rt4-overlay","overlay",MS_RDONLY,"lowerdir=/tmp/rt4-trace"));
- readable("/tmp/rt4-overlay/README");
+ CHECK(!chmod("/tmp/rt4-trace",0755));CHECK(!chmod("/tmp/rt4-trace/trace",0444));
+ CHECK(!mkdir("/tmp/rt4-upper",0755) && !mkdir("/tmp/rt4-work",0755));
+ CHECK(!mount("overlay","/tmp/rt4-overlay","overlay",0,"lowerdir=/tmp/rt4-trace,upperdir=/tmp/rt4-upper,workdir=/tmp/rt4-work"));
+ readable("/tmp/rt4-overlay/trace");
  int c[2];CHECK(!pipe(c));uint64_t start=head(way)+1;pid_t agent=child();
  if(!agent) {
-  become_user(47002);readable("/tmp/rt4-overlay/README");
+  become_user(47002);readable("/tmp/rt4-overlay/trace");
   puts("WAY-RT4-CONTROL actor same non-root caller read root-mounted overlay before mint");
   mint();struct way_principal p=principal();put(c[1],&p,sizeof(p));
-  errno=0;int fd=open("/tmp/rt4-overlay/README",O_RDONLY);int e=fd<0?errno:0;
+  errno=0;int fd=open("/tmp/rt4-overlay/trace",O_RDONLY);int e=fd<0?errno:0;
   put(c[1],&e,sizeof(e));if(fd>=0)CHECK(!close(fd));_exit(0);
  }
  struct way_principal p;int error;get(c[0],&p,sizeof(p));get(c[0],&error,sizeof(error));join(agent);

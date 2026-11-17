@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <grp.h>
 #include <linux/lsm.h>
 #include <linux/way.h>
 #include <poll.h>
@@ -55,6 +56,7 @@ static inline struct way_principal principal(void) {
  CHECK(false); return (struct way_principal){0};
 }
 static inline void become_user(unsigned uid) {
+ CHECK(!setgroups(0,NULL));
  CHECK(!setresgid(uid,uid,uid)); CHECK(!setresuid(uid,uid,uid));
  CHECK(getuid()==uid && geteuid()==uid);
 }

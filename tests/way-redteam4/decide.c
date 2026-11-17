@@ -14,22 +14,35 @@ static struct shared *shared;
 static int decide,engine;
 static void file_write(const char *name,const char *data) {
  char path[256];CHECK(snprintf(path,sizeof(path),"/tmp/rt4-trace/%s",name)>0);
- int fd=open(path,O_WRONLY);CHECK(fd>=0);put(fd,data,strlen(data));CHECK(!close(fd));
+ int fd=open(path,O_WRONLY|O_TRUNC);CHECK(fd>=0);
+ size_t done=0,len=strlen(data);
+ while(done<len) {
+  ssize_t n=write(fd,data+done,len-done);
+  if(n<=0)fprintf(stderr,"WAY-RT4-DATA write %s rc=%zd errno=%d\n",name,n,errno);
+  CHECK(n>0 && (size_t)n<=len-done);done+=n;
+ }
+ CHECK(!close(fd));
 }
 static char *file_read(const char *path) {
  int fd=open(path,O_RDONLY);CHECK(fd>=0);size_t used=0,cap=1<<20;char *b=malloc(cap);CHECK(b);
- for(;;){ssize_t n=read(fd,b+used,cap-used-1);CHECK(n>=0);if(!n)break;used+=n;CHECK(used+1<cap);}
+ for(;;){ssize_t n=read(fd,b+used,cap-used-1);CHECK(n>=0);if(!n)break;used+=n;if(used+1>=cap){fprintf(stderr,"WAY-RT4-DATA oversized read %s prefix=%.300s\n",path,b);CHECK(false);}}
  b[used]=0;CHECK(!close(fd));return b;
 }
 static void trace_setup(void) {
  CHECK(!mkdir("/tmp/rt4-trace",0755));CHECK(!mount("tracefs","/tmp/rt4-trace","tracefs",0,""));
- file_write("tracing_on","0");file_write("set_ftrace_filter","way_engine_model_run_until");
- file_write("current_tracer","function");file_write("trace","\n");file_write("tracing_on","1");
+ file_write("tracing_on","0");
+ /* The engine's Rust entry is notrace. Its one C scratch-lock attempt per
+  * decision is traceable; the parent symbol identifies run_loaded exactly. */
+ file_write("set_ftrace_filter","mutex_trylock\nschedule_timeout\n");
+ char *filter=file_read("/tmp/rt4-trace/set_ftrace_filter");
+ CHECK(strstr(filter,"mutex_trylock") && strstr(filter,"schedule_timeout") && !strstr(filter,"all functions"));free(filter);
+ file_write("current_tracer","function");
+ file_write("trace","\n");file_write("tracing_on","1");
 }
 static unsigned traced(int *tids,unsigned cap) {
  char *trace=file_read("/tmp/rt4-trace/trace"),*save=NULL;unsigned n=0;
  for(char *line=strtok_r(trace,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
-  if(!strstr(line,"way_engine_model_run_until <-"))continue;
+  if(!strstr(line,"mutex_trylock <-") || !strstr(line,"run_loaded") || !strstr(line,"way_engine"))continue;
   char *cpu=strchr(line,'[');CHECK(cpu);char *dash=cpu;
   while(dash>line && *dash!='-')dash--;
   int tid;CHECK(*dash=='-' && sscanf(dash+1,"%d",&tid)==1);CHECK(n<cap);tids[n++]=tid;
@@ -66,8 +79,11 @@ static void *worker(void *arg) {
  return NULL;
 }
 static bool queued(struct slot *s) {
- char path[128];snprintf(path,sizeof(path),"/proc/%d/stack",atomic_load(&s->tid));
- char *b=file_read(path);bool result=strstr(b,"way_decide") && strstr(b,"schedule_timeout");free(b);return result;
+ char marker[40];snprintf(marker,sizeof(marker),"-%d ",atomic_load(&s->tid));
+ char *trace=file_read("/tmp/rt4-trace/trace"),*save=NULL;bool found=false;
+ for(char *line=strtok_r(trace,"\n",&save);line;line=strtok_r(NULL,"\n",&save))
+  if(strstr(line,marker) && strstr(line,"schedule_timeout <-") && strstr(line,"way_decide_main6decide"))found=true;
+ free(trace);return found;
 }
 static bool wait_queue(struct slot *s,unsigned round) {
  uint64_t end=ns()+1000000000ULL;
@@ -86,7 +102,7 @@ static void lifecycle(bool replace) {
  printf("WAY-RT4-CONTROL decide old_model=%"PRIu64" baseline_ms=%"PRIu64" winner=31\n",old,(base.end-base.begin)/1000000);
  file_write("trace","\n");start_call(0,1);
  int trace[16];uint64_t limit=ns()+1000000000ULL;
- while(!traced(trace,16)){CHECK(ns()<limit);delay_ms(1);}
+ while(!traced(trace,16)){if(ns()>=limit){char *b=file_read("/tmp/rt4-trace/trace");printf("WAY-RT4-DATA trace-prefix %.1500s\n",b);free(b);CHECK(false);}delay_ms(1);}
  CHECK(trace[0]==atomic_load(&shared->slots[0].tid));
  start_call(1,1);bool q1=wait_queue(&shared->slots[1],1);
  start_call(2,1);bool q2=wait_queue(&shared->slots[2],1);

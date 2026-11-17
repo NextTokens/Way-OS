@@ -58,10 +58,12 @@ static void full(void) {
  struct reply control=call(rootfd,(struct command){'i',0,120000});CHECK(!control.error && control.ticket);
  CHECK(!call(rootfd,(struct command){'w',control.ticket,0}).error);CHECK(!close(rootfd));
  rootfd=open("/dev/way-consent",O_RDWR);CHECK(rootfd>=0);
- struct party requesters[4],presenters[4];struct way_consent_info before[4];
+ struct party requesters[4],presenters[4];struct way_consent_info before[4];uint64_t lo[4],hi[4];
  for(unsigned i=0;i<4;i++) {
   requesters[i]=start(47100+i,true,120000);presenters[i]=start(47100+i,false,0);
-  before[i]=info(requesters[i].live);CHECK(before[i].state==WAY_CONSENT_ISSUED);
+  lo[i]=ns();before[i]=info(requesters[i].live);hi[i]=ns();
+  lo[i]+=((uint64_t)before[i].remaining_ms-1)*1000000;hi[i]+=(uint64_t)before[i].remaining_ms*1000000;
+  CHECK(before[i].state==WAY_CONSENT_ISSUED);
   CHECK(info(requesters[i].retained).state==WAY_CONSENT_WITHDRAWN);
  }
  struct way_consent_list list;CHECK(!ioctl(rootfd,WAY_CONSENT_IOC_LIST,&list) && list.count==4);
@@ -85,7 +87,9 @@ static void full(void) {
   struct reply answer=ask(&presenters[current],'a',requesters[current].live);
   struct reply polled=ask(&requesters[current],'p',requesters[current].live);
   late=late && answer.error==ESTALE && polled.state==WAY_CONSENT_ISSUED && zero_token(polled);
-  struct way_consent_info after=info(requesters[current].live);
+  uint64_t read_start=ns();struct way_consent_info after=info(requesters[current].live);uint64_t read_end=ns();
+  uint64_t after_lo=read_start+((uint64_t)after.remaining_ms-1)*1000000,after_hi=read_end+(uint64_t)after.remaining_ms*1000000;
+  immutable=immutable && after_lo<=hi[current] && lo[current]<=after_hi;
   immutable=immutable && !memcmp(&after.request,&before[current].request,sizeof(after.request)) && !memcmp(after.hash,before[current].hash,sizeof(after.hash)) && !memcmp(&after.requester,&before[current].requester,sizeof(after.requester)) && after.remaining_ms<before[current].remaining_ms;
   /* All eight tickets must still exist at each handoff. */
   for(unsigned i=0;i<4;i++){(void)info(requesters[i].retained);(void)info(requesters[i].live);}
@@ -113,6 +117,18 @@ static void edges(void) {
  struct reply rb=ask(&pb,'s',b.live),rc=ask(&pc,'s',c.live);
  verdict("consent-line-withdraw",rb.error==EBUSY && !rc.error && ask(&pa,'a',a.live).error==ESTALE,"S2 expired queue place rejoins behind live waiter; withdrawing Shown frees slot and rejects late answer");
  finish(&pa);finish(&a);
+ /* Withdraw another queued ticket close to, but strictly before, its deadline. */
+ struct party d=start(47203,true,5000),pd=start(47203,false,0);
+ CHECK(ask(&pd,'s',d.live).error==EBUSY);
+ struct way_consent_info edge=info(d.live);CHECK(edge.remaining_ms>150);
+ delay_ms(edge.remaining_ms-100);edge=info(d.live);
+ CHECK(edge.state==WAY_CONSENT_ISSUED && edge.remaining_ms>0 && edge.remaining_ms<=150);
+ CHECK(!ask(&d,'w',d.live).error);
+ struct reply dw=ask(&d,'p',d.live);
+ CHECK(dw.state==WAY_CONSENT_WITHDRAWN && zero_token(dw));
+ CHECK(ask(&pd,'a',d.live).error==ESTALE);
+ printf("WAY-RT4-CONTROL withdrawal remaining_ms=%u state=Withdrawn late_answer=ESTALE\n",edge.remaining_ms);
+ finish(&pd);finish(&d);
  /* B's third issuance is short lived and deliberately left queued at expiry. */
  CHECK(!ask(&b,'w',b.live).error);
  struct command cmd={'i',0,5000};put(b.sock,&cmd,sizeof(cmd));struct reply shortlife;get(b.sock,&shortlife,sizeof(shortlife));CHECK(!shortlife.error && shortlife.ticket);

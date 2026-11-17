@@ -44,6 +44,7 @@ CFLAGS="-static -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter"
 # shellcheck disable=SC2086
 gcc $CFLAGS -I "$HEADERS" -o "$PAYLOAD/rt2" "$HERE"/guest/rt2_main.c \
 	"$HERE"/guest/rt2_pool.c "$HERE"/guest/rt2_consent.c \
+	"$HERE"/guest/rt2_handoff.c \
 	"$HERE"/guest/rt2_routes.c "$HERE"/guest/rt2_regress.c
 chmod 755 "$PAYLOAD/rt2"
 echo "$PAYLOAD"

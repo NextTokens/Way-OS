@@ -477,12 +477,18 @@ int rt2_pool_group(void)
 	 * the agents are gone (the worker's rounds are about a second). */
 	{
 		struct way_audit_status quiet;
-		int tries = 0;
+		int tries = 0, read;
 
-		while (!rt2_audit_status(wayfd, &quiet) &&
+		/* A status that cannot be read says nothing: rt2_audit_status
+		 * leaves zeros behind, which would read as "all stated". */
+		while (!(read = rt2_audit_status(wayfd, &quiet)) &&
 		       quiet.dropped_unstated && tries++ < 50)
 			rt2_sleep_ms(100);
-		if (quiet.dropped_unstated)
+		if (read)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"audit status after the flood: %s; whether every dropped event was stated is not known",
+				strerror(errno));
+		else if (quiet.dropped_unstated)
 			rt2_bad(__FILE_NAME__, __LINE__,
 				"%llu dropped events never stated after the flood",
 				(unsigned long long)quiet.dropped_unstated);

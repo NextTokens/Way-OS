@@ -245,6 +245,33 @@ static int probe_at = 0;
 	fflush(stdout); \
 } while (0)
 
+/* What getdents64 writes for each entry. */
+struct rt2_dirent {
+	uint64_t d_ino;
+	int64_t d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+};
+
+/* The names in @got bytes of a directory listing, not counting "." and "..":
+ * an empty directory lists as 48 bytes with no name of the tree in them. */
+static int listed_names(const char *buf, long got)
+{
+	int names = 0;
+
+	for (long at = 0; at + (long)sizeof(struct rt2_dirent) <= got;) {
+		const struct rt2_dirent *d = (const void *)(buf + at);
+
+		if (!d->d_reclen)
+			break;
+		if (strcmp(d->d_name, ".") && strcmp(d->d_name, ".."))
+			names++;
+		at += d->d_reclen;
+	}
+	return names;
+}
+
 /* An agent lists an overlay whose lower layer is @what: nothing may come
  * through, whether the open or the read of the directory is refused. */
 static void overlay_listing_refused(const char *dir, const char *what)
@@ -273,8 +300,8 @@ static void overlay_listing_refused(const char *dir, const char *what)
 			strerror(errno));
 	else
 		rt2_bad(__FILE_NAME__, __LINE__,
-			"RT2-LS-11: agent enumerated %ld bytes of the %s tree through an overlay mount",
-			got, what);
+			"RT2-LS-11: the agent's listing of the %s tree through an overlay mount was not refused: %d names besides . and .. (%ld bytes)",
+			what, listed_names(names, got), got);
 }
 
 /* A non-agent lists the same overlay: it gets the names. */
@@ -288,8 +315,13 @@ static void overlay_listing_allowed(const char *dir, const char *what)
 		got = syscall(__NR_getdents64, dfd, names, sizeof(names));
 		close(dfd);
 	}
-	if (got > 0)
-		rt2_ok("plain root lists the %s overlay (%ld bytes)", what, got);
+	if (got > 0 && listed_names(names, got) > 0)
+		rt2_ok("plain root lists the %s overlay (%d names besides . and .., %ld bytes)",
+		       what, listed_names(names, got), got);
+	else if (got > 0)
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"the %s overlay lists no name besides . and ..: the agent's refusal would have nothing to keep back",
+			what);
 	else
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"plain root cannot list the %s overlay: %ld (%s)", what,
@@ -903,6 +935,11 @@ int rt2_routes_group(void)
 			 "lowerdir=/tmp/rt2-bpffs,upperdir=/tmp/rt2-ovl-bpf-upper,workdir=/tmp/rt2-ovl-bpf-work");
 		if (mount("bpf", "/tmp/rt2-bpffs", "bpf", 0, "") < 0)
 			rt2_ok("bpffs not mounted: %s (tolerated)", strerror(errno));
+		/* A name of its own in the tree, so that a listing that gets
+		 * through has something of the tree in it. */
+		else if (mkdir("/tmp/rt2-bpffs/rt2-pins", 0755) < 0)
+			rt2_bad(__FILE_NAME__, __LINE__,
+				"mkdir in root's own bpffs: %s", strerror(errno));
 		else if (mount("overlay", "/tmp/rt2-ovl-bpf", "overlay", 0, opt) < 0)
 			rt2_ok("bpffs overlay mount not made: %s (tolerated)",
 			       strerror(errno));

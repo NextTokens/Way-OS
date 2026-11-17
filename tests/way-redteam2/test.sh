@@ -21,10 +21,12 @@ done
 sync
 
 status=0
-GROUPS=all
-[ -s ./rt2-groups ] && GROUPS=$(cat ./rt2-groups)
+# The groups run.sh was asked for, on one line; rt2 checks every name before it runs any.
+RT2_GROUPS=all
+[ -s ./rt2-groups ] && RT2_GROUPS=$(cat ./rt2-groups)
 if [ -x ./rt2 ]; then
-	./rt2 $GROUPS
+	# shellcheck disable=SC2086
+	./rt2 $RT2_GROUPS
 	[ $? = 0 ] || status=1
 else
 	echo "WAY-RT2-FAILED no rt2 binary in the payload"

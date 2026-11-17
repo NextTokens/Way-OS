@@ -77,17 +77,32 @@ done
 rc=0
 wait "$verify_pid" || rc=$?
 elapsed=$(($(date +%s) - start))
-[ "$rc" -eq 1 ] || fail "verifier exited $rc after ${elapsed}s"
 [ "$elapsed" -ge 58 ] && [ "$elapsed" -le 70 ] || fail "cap was ${elapsed}s"
 grep -q 'way-auditlog: INCONCLUSIVE' "$WAY_RESULTS/lagged.log" || fail 'not inconclusive'
 grep -q 'inconclusive: collector lag' "$WAY_RESULTS/lagged.log" || fail 'lag reason absent'
 grep -q 'live check retrying' "$WAY_RESULTS/lagged.log" || fail 'never retried'
-grep -q 'way-auditlog: FAILED: required quoted coverage is missing' "$WAY_RESULTS/lagged.log" || fail 'strict failure absent'
 summary=$(grep '^boot=' "$WAY_RESULTS/lagged.log" | tail -1)
 printf '%s\n' "$summary" | grep -q 'intact=yes .*gaps=0 dropped=0 unstated=0 breaks=0 anchor_failures=0' || fail 'chain not intact'
 printf '%s\n' "$summary" | grep -q 'pcr_mismatch=false boot_pcr_moved=false' || fail 'PCR mismatch'
-last=$(grep 'live check retrying;' "$WAY_RESULTS/lagged.log" | tail -1)
+last=$(grep '^way-auditlog: \(inconclusive: collector lag\|FAILED:\).*pending=' "$WAY_RESULTS/lagged.log" | tail -1)
+[ -n "$last" ] || fail 'no final cap sample'
 pending=$(printf '%s\n' "$last" | sed -n 's/.*pending=\([0-9]*\).*/\1/p')
 anchored=$(printf '%s\n' "$last" | sed -n 's/.*anchored=\([0-9]*\).*/\1/p')
-[ -n "$pending" ] && [ -n "$anchored" ] && [ "$pending" -gt "$anchored" ] || fail 'no in-flight anchor at cap'
-echo "WAY-RT3-OPEN RT3-4 clean collector lag with in-flight anchor ended FAILED exit 1 after ${elapsed}s pending=$pending anchored=$anchored"
+[ -n "$pending" ] && [ -n "$anchored" ] || fail 'cap sample lacks anchor counts'
+if [ "$pending" -le "$anchored" ]; then
+	echo "WAY-RT3-NOTRUN RT3-4 no in-flight anchor at cap after ${elapsed}s pending=$pending anchored=$anchored exit=$rc"
+elif [ "$rc" -eq 3 ]; then
+	case $last in
+	*'inconclusive: collector lag'*)
+		echo "WAY-RT3-HELD RT3-4 clean collector lag with in-flight anchor ended INCONCLUSIVE exit 3 after ${elapsed}s pending=$pending anchored=$anchored" ;;
+	*) fail 'exit 3 without collector-lag verdict' ;;
+	esac
+elif [ "$rc" -eq 1 ]; then
+	case $last in
+	*'FAILED: required quoted coverage is missing'*)
+		echo "WAY-RT3-OPEN RT3-4 clean collector lag with in-flight anchor ended FAILED exit 1 after ${elapsed}s pending=$pending anchored=$anchored" ;;
+	*) fail 'exit 1 for another reason' ;;
+	esac
+else
+	fail "verifier exited $rc with an in-flight anchor after ${elapsed}s"
+fi

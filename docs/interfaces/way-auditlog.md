@@ -278,13 +278,20 @@ did not verify does it end `INCONCLUSIVE` with `inconclusive: collector lag` on
 stdout and exit status 3: never a pass and never a TPM mismatch.
 If the active journal ends with an anchor still in flight at the retry cap,
 an otherwise trusted, fully quoted prefix remains eligible for this lag-only
-exit, including with `--require-quoted` and a supplied key pin. The pending
-suffix is not called quoted and cannot produce exit 0. A caught-up journal with
+exit, including with `--require-quoted` and a supplied key pin. With
+`--require-enrolled`, it remains exit 3 only when the quoted boot-chain digest
+is in the supplied enrolment; an audit-only quote lacks that digest and is
+refused with exit 1. The pending suffix is not called quoted and cannot produce
+exit 0. A caught-up journal with
 pending coverage remains incomplete (exit 2, or exit 1 with `--require-quoted`).
 A recorded checkpoint without its verified quote, a key outside the supplied
 pin set, or any other weak or refused evidence keeps its usual exit even while
 the collector lags. The five-second idle limit and 60-second hard cap also
 bound an anchor that never finishes.
+An in-flight anchor and an anchor worker that has stopped making progress can
+look the same to this check. Callers that retry exit 3 must bound their own
+number of attempts or total elapsed time; each attempt can consume the full
+60-second cap.
 
 Anyone whose actions add records to the chain (an emit, or any governed
 operation the module records, such as a refusal) can keep the chain moving or

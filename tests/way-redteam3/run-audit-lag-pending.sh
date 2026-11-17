@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build then take the lane lock for the single instance guest.
+# Build then take the lane lock for the single instance guest. The guest judges
+# its final cap sample as HELD, OPEN or NOTRUN.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)

@@ -1373,6 +1373,11 @@ mod live_tests {
     // completed. Only the live source is simulated; the WAL and quote use the normal parser.
     fn quoted_pending(name: &str, bad_signature: bool, extra_checkpoint: bool)
         -> (std::path::PathBuf, File, Status, [u8; 32], [u8; 256], [u8; 32]) {
+        quoted_pending_with_pcrs(name, bad_signature, extra_checkpoint, None)
+    }
+    fn quoted_pending_with_pcrs(name: &str, bad_signature: bool, extra_checkpoint: bool,
+                                boot_pcrs: Option<[u8; 256]>)
+        -> (std::path::PathBuf, File, Status, [u8; 32], [u8; 256], [u8; 32]) {
         use std::process::Command;
         let (base, file, expected) = journal(name, true, false);
         let (history, frames, tip, _) = load(&file, false).unwrap();
@@ -1403,9 +1408,12 @@ mod live_tests {
             *byte = u8::from_str_radix(&hex_modulus[i * 2..i * 2 + 2], 16).unwrap();
         }
         writer.append(KEY, &public).unwrap();
-        let mask = 1u32 << 13;
+        let mask = (1u32 << 13) | if boot_pcrs.is_some() { BOOT_PCR_MASK } else { 0 };
+        let mut values = Vec::new();
+        if let Some(pcrs) = boot_pcrs { values.extend_from_slice(&pcrs); }
+        values.extend_from_slice(&expected);
         let mut pcrs = mask.to_le_bytes().to_vec();
-        pcrs.extend_from_slice(&expected);
+        pcrs.extend_from_slice(&values);
         writer.append(PCRS, &pcrs).unwrap();
         let nonce = hash(b"WAYQUOTE01", &writer.tip);
         let mut attest = vec![0xff, 0x54, 0x43, 0x47, 0x80, 0x18, 0, 0];
@@ -1420,7 +1428,7 @@ mod live_tests {
         attest.push(3);
         attest.extend_from_slice(&mask.to_le_bytes()[..3]);
         attest.extend_from_slice(&32u16.to_be_bytes());
-        attest.extend_from_slice(&hash(&expected, &[]));
+        attest.extend_from_slice(&hash(&values, &[]));
         let attest_path = base.join("attest.bin");
         fs::write(&attest_path, &attest).unwrap();
         let signature = Command::new("openssl").args(["dgst", "-sha256", "-sign"])
@@ -1501,6 +1509,35 @@ mod live_tests {
     }
 
     #[test]
+    fn audit_only_quote_cannot_use_lag_to_satisfy_required_enrolment() {
+        let (base, file, status, expected, key, pin) =
+            quoted_pending("audit-only-enrolment", false, false);
+        let enrolment = vec![hash(&[7; 256], &[])];
+        let mut live = FakeLive::new(status, expected);
+        live.ak = Some(key);
+        live.expire_on_sleep = true;
+        let error = run_with(&file, Some(&live), Some(&[pin]), Some(&enrolment), false, true)
+            .unwrap_err();
+        assert!(error.to_string().contains("required enrolled quoted coverage is missing"),
+            "{error}");
+        cleanup(base);
+    }
+
+    #[test]
+    fn enrolled_quote_with_pending_anchor_returns_lag_at_cap() {
+        let boot_pcrs = [7; 256];
+        let (base, file, status, expected, key, pin) =
+            quoted_pending_with_pcrs("enrolled-pending", false, false, Some(boot_pcrs));
+        let enrolment = vec![hash(&boot_pcrs, &[])];
+        let mut live = FakeLive::new(status, expected);
+        live.ak = Some(key);
+        live.expire_on_sleep = true;
+        assert_eq!(run_with(&file, Some(&live), Some(&[pin]), Some(&enrolment), false, true).unwrap(),
+            LIVE_LAG_EXIT);
+        cleanup(base);
+    }
+
+    #[test]
     fn in_flight_lag_does_not_excuse_bad_quote_unpinned_key_or_stable_missing_quote() {
         let (base, file, status, expected, key, pin) = quoted_pending("bad-quote", true, false);
         let mut live = FakeLive::new(status, expected);
@@ -1537,10 +1574,23 @@ mod live_tests {
         let (base, file, mut status, expected, key, pin) =
             quoted_pending("kernel-break", false, false);
         status.0[72..80].copy_from_slice(&1u64.to_le_bytes());
-        let mut live = FakeLive::new(status, expected);
+        let mut live = FakeLive::new(status.clone(), expected);
         live.ak = Some(key);
         live.expire_on_sleep = true;
         assert_eq!(run_with(&file, Some(&live), Some(&[pin]), None, false, false).unwrap(), 2);
+        let mut live = FakeLive::new(status, expected);
+        live.ak = Some(key);
+        live.expire_on_sleep = true;
+        assert_eq!(run_with(&file, Some(&live), Some(&[pin]), None, true, false).unwrap(), 2);
+        cleanup(base);
+
+        let (base, file, mut status, expected, key, pin) =
+            quoted_pending("kernel-drop", false, false);
+        status.0[80..88].copy_from_slice(&1u64.to_le_bytes());
+        let mut live = FakeLive::new(status, expected);
+        live.ak = Some(key);
+        live.expire_on_sleep = true;
+        assert_eq!(run_with(&file, Some(&live), Some(&[pin]), None, true, false).unwrap(), 2);
         cleanup(base);
 
         let (base, file, mut status, expected, key, pin) = quoted_pending("gap", false, false);

@@ -73,6 +73,9 @@ struct Run {
     /// Tickets that were in the table once and are not any more.
     gone: Vec<u32>,
     refused: BTreeMap<String, u64>,
+    /// SHOW calls that expired the card that was up and were refused all the
+    /// same, because another card was ahead in the line.
+    cleared_for_another: u64,
 }
 
 impl Run {
@@ -166,13 +169,30 @@ impl Run {
         }
         self.h.line_up(id, self.now);
         self.model.line_up(id.0, self.now);
+        let records = self.h.log.len();
         let real = self.h.displace(id, self.now);
         assert_eq!(real, self.model.displace(id.0, self.now));
         self.note(&real);
         if real.is_ok() {
+            // The slot is free now, and it belongs to the first in line.
+            // That is this card when it took a card down after its turn
+            // (nobody was ahead, or the card would not have come down). A
+            // card that was up past its deadline leaves whoever asks, so the
+            // caller may have cleared the slot for a card ahead of it: the
+            // device then answers EBUSY, with the expiry as its one record.
+            let first = self.model.line(self.now).first().copied();
+            let cleared = self.h.log.get(records).map(|record| record.event);
             let real = self.h.show(id, self.now);
             assert_eq!(real, self.model.show(id.0, self.now));
-            assert_eq!(real, Ok(()), "the slot was cleared for this card");
+            if first == Some(id.0) {
+                assert_eq!(real, Ok(()), "the slot was cleared for this card, the first in line");
+            } else {
+                assert_eq!(real, Err(Refusal::Busy), "card {first:?} is first in line, not {}", id.0);
+                assert_eq!(cleared, Some(Event::Expired), "only an expired card comes down for a card behind another");
+                assert_eq!(self.h.log.len(), records + 1, "a refused SHOW after the expiry writes nothing");
+                self.cleared_for_another += 1;
+            }
+            self.note(&real);
         }
     }
 
@@ -191,6 +211,22 @@ impl Run {
                 // card that waits or one picked at random.
                 let waiting: Vec<u32> =
                     self.model.tickets.iter().filter(|(_, t)| t.state == State::Issued).map(|(&id, _)| id).collect();
+                if waiting.len() > 1 && self.rng.chance(40) {
+                    // Presenters that keep their places: for a few seconds
+                    // every one whose card waits asks about once a second,
+                    // in an order of the moment. Cards come up, have their
+                    // turns and pass their deadlines while the others wait.
+                    for _ in 0..2 + self.rng.below(8) {
+                        self.now += SECOND / 4 + self.rng.below(SECOND);
+                        let mut order: Vec<u32> =
+                            self.model.tickets.iter().filter(|(_, t)| t.state == State::Issued).map(|(&id, _)| id).collect();
+                        while !order.is_empty() {
+                            let at = self.rng.below(order.len() as u64) as usize;
+                            self.present(TicketId(order.swap_remove(at)));
+                        }
+                    }
+                    return;
+                }
                 let id = if !waiting.is_empty() && self.rng.chance(85) { TicketId(*self.rng.pick(&waiting)) } else { self.id() };
                 self.present(id);
             }
@@ -321,6 +357,7 @@ impl Run {
 fn random_sequences_agree_with_the_model() {
     let mut totals: BTreeMap<String, u64> = BTreeMap::new();
     let mut refused: BTreeMap<String, u64> = BTreeMap::new();
+    let mut cleared_for_another = 0;
     for seed in 0..SEQUENCES {
         let mut run = Run {
             h: Harness::new(),
@@ -332,6 +369,7 @@ fn random_sequences_agree_with_the_model() {
             finals: BTreeMap::new(),
             gone: Vec::new(),
             refused: BTreeMap::new(),
+            cleared_for_another: 0,
         };
         for _ in 0..CALLS {
             run.call();
@@ -348,7 +386,12 @@ fn random_sequences_agree_with_the_model() {
         for (why, count) in run.refused {
             *refused.entry(why).or_default() += count;
         }
+        cleared_for_another += run.cleared_for_another;
     }
+    // The corner `turns.rs` pins by hand
+    // (`clearing_an_expired_card_from_behind_does_not_jump_the_line`) is
+    // reached by these sequences too, so `present` was judged there.
+    assert!(cleared_for_another > 0, "no SHOW cleared an expired card for a card ahead of it");
     // The runs reached every record a sequence can produce, the grants and
     // every redeem refusal among them, so the properties above were tested
     // where it matters.

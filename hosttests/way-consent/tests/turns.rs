@@ -104,6 +104,45 @@ fn a_card_past_its_deadline_leaves_by_expiring() {
     assert_eq!(h.state(c), Some(State::Expired));
 }
 
+/// Clearing the slot is not being given it. The card that is up passes its
+/// deadline while two cards wait; the presenter of the second asks first.
+/// Its call expires the card that was up (`displace` is `Ok`: the slot is
+/// free) and is still refused, because the first in line comes before it.
+/// The device answers that call `EBUSY` with one record, the expiry.
+#[test]
+fn clearing_an_expired_card_from_behind_does_not_jump_the_line() {
+    let mut h = Harness::new();
+    let a = ticket(&mut h, 1, 0, MIN_TTL_NS).unwrap();
+    let b = ticket(&mut h, 2, 0, TTL).unwrap();
+    let c = ticket(&mut h, 3, 0, TTL).unwrap();
+    h.present(a, 0).unwrap();
+    // Both wait, the second user's card first, and keep their places.
+    for now in (1..5).map(|n| n * SECOND) {
+        assert_eq!(h.present(b, now), Err(Refusal::Busy));
+        assert_eq!(h.present(c, now), Err(Refusal::Busy));
+    }
+    let (now, records) = (MIN_TTL_NS, h.log.len());
+    assert_eq!((h.state(a), h.tickets.shown()), (Some(State::Shown), Some(a)));
+    // The parts of the third user's SHOW, one by one.
+    assert_eq!(h.show(c, now), Err(Refusal::Busy));
+    h.line_up(c, now);
+    assert_eq!(h.displace(c, now), Ok(()));
+    assert_eq!(h.show(c, now), Err(Refusal::Busy));
+    assert_eq!((h.state(a), h.state(b), h.state(c)), (Some(State::Expired), Some(State::Issued), Some(State::Issued)));
+    assert_eq!(h.tickets.shown(), None);
+    let new: Vec<_> = h.log[records..].iter().map(|r| (r.event, r.ticket)).collect();
+    assert_eq!(new, [(Event::Expired, a)]);
+    // The same call as the device serves it, a moment later: refused, with
+    // no further record. The free slot is the second user's.
+    assert_eq!(h.present(c, now + 1), Err(Refusal::Busy));
+    assert_eq!(h.log.len(), records + 1);
+    h.present(b, now + 2).unwrap();
+    assert_eq!((h.state(b), h.state(c), h.tickets.shown()), (Some(State::Shown), Some(State::Issued), Some(b)));
+    // And the third user's card is next, after that card's turn.
+    assert_eq!(h.present(c, now + 3), Err(Refusal::Busy));
+    h.present(c, now + 2 + TURN).unwrap();
+}
+
 /// Every presenter in `order` whose card waits asks once. Returns the card
 /// that went up, if one did.
 fn round(h: &mut Harness, order: &[TicketId], now: u64) -> Option<TicketId> {

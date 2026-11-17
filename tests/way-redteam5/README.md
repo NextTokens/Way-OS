@@ -20,7 +20,8 @@ it in a second flock. No product files or earlier tests are changed.
   DAC mode for the direct ANSWER probe, then restores it; the verdict names
   the ioctl stage. GUI attacks that need live delivery stay `NOTRUN` until it
   is observed.
-* `automation`: real kernel/plane/gate and two private user loops. Own-event
+* `automation`: real kernel/plane/gate, two rate-test accounts and a fresh
+  third user loop for the valid SYSTEM-book attempt. Own-event
   controls, cross-user sockets (DAC and receiver authentication separately),
   files/buses/rates, own state reinitialization, restart, rename and removal
   plus re-addition, within-budget hostile runbooks, system-event authentication

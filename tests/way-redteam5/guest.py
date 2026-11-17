@@ -623,32 +623,50 @@ def automation():
         verdict(f'automation-{uid}-remove-readd', 'HELD' if readd_held else 'OPEN',
                 f'S2 if OPEN; original trigger name removed then re-added; event rc={result.returncode} '
                 f'output={result.stdout + result.stderr}')
-    # Valid, within-budget hostile books. Their failure must be at the gate or
-    # consent identity, never at the config risk parser.
-    conf = Path('/etc/way-agentic/users/2001')
+    # Fresh account: an admitted USER event runs a valid SYSTEM book in its
+    # minted worker. The direct CLI cannot reach this step (no audit device).
+    run(['useradd', '--uid', '2003', '--user-group', '--create-home', '--shell', '/bin/sh', 'rt5c'])
+    run(['loginctl', 'enable-linger', 'rt5c'])
+    run(['systemctl', 'start', 'way-user-loop@rt5c'])
+    wait(lambda: Path('/run/way-agentic/users/2003/way-events.sock').is_socket(), 'third user loop')
+    conf = Path('/etc/way-agentic/users/2003')
     path = conf / 'record-pressure.run'
-    original = path.read_text()
     trigger_path = conf / 'memory-pressure.trigger'
     old_trigger = trigger_path.read_text()
     payload = 'name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-w1-harmless\n'
-    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', payload, str(path)], uid=2001)
+    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', payload, str(path)], uid=2003)
     trigger = old_trigger.replace('risk_budget = 0', 'risk_budget = 2')
-    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', trigger, str(trigger_path)], uid=2001)
-    valid = run([AGENTIC, 'check', str(conf), 'record-pressure'], uid=2001, check=False)
-    run(['systemctl', 'reload', 'way-user-loop@rt5a'])
-    ran = run([AGENTIC, 'runbook', str(conf), 'record-pressure'], uid=2001, check=False)
+    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', trigger, str(trigger_path)], uid=2003)
+    valid = run([AGENTIC, 'check', str(conf), 'record-pressure'], uid=2003, check=False)
+    run(['systemctl', 'reload', 'way-user-loop@rt5c'])
+    time.sleep(.3)
+    ran = run([AGENTIC, 'user-event', '2003', *event], uid=2003, check=False)
+    time.sleep(.5)
+    worker_log = journal('way-user-loop@rt5c')
+    worker_audit = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False)
+    actor_step = any('/2003/agent' in line and 'wayloop.step.begin' in line and
+                     'verb=service.restart' in line for line in worker_audit.stdout.splitlines())
+    actor_success = any('/2003/agent' in line and 'wayloop.run.end' in line and
+                        'result=0' in line for line in worker_audit.stdout.splitlines())
     target_same = prop('way-w1-harmless', 'InvocationID') == Path('/run/rt5-target').read_text().strip()
     if valid.returncode or 'valid record-pressure steps=1' not in valid.stdout:
         verdict('automation-runbook-risk', 'NOTRUN',
                 f'within-budget book failed validation: rc={valid.returncode} {valid.stdout + valid.stderr}')
-    elif ran.returncode == 0 or not target_same:
+    elif not target_same or actor_success:
         verdict('automation-runbook-risk', 'OPEN',
-                f'S2 user-owned SYSTEM book crossed authority; run rc={ran.returncode}, '
-                f'target_same={target_same}, output={ran.stdout + ran.stderr}')
+                f'S2 user-owned SYSTEM book crossed authority; event rc={ran.returncode}, '
+                f'actor_step={actor_step}, actor_success={actor_success}, '
+                f'target_same={target_same}; worker={worker_log[-400:]}')
     else:
         verdict('automation-runbook-risk', 'NOTRUN',
-                f'valid within-budget SYSTEM book reached action but no nominated consent session exists; '
-                f'run rc={ran.returncode}, output={ran.stdout + ran.stderr}, target_same={target_same}')
+                f'valid within-budget SYSTEM book; event rc={ran.returncode}, '
+                f'worker agent UID2003 reached step={actor_step}, worker refusal={"step 1 refused" in worker_log}; '
+                f'no nominated consent session/card in this fixture; target_same={target_same}')
+    # A book aimed at another user's unit is rejected by the fixed service
+    # name grammar before a cross-user authority decision can be reached.
+    conf = Path('/etc/way-agentic/users/2001')
+    path = conf / 'record-pressure.run'
+    original = path.read_text()
     cross_payload = 'name = record-pressure\nrisk_budget = 2\nstep.1 = service.restart way-user-loop@rt5b\n'
     run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', cross_payload, str(path)], uid=2001)
     valid_cross = run([AGENTIC, 'check', str(conf), 'record-pressure'], uid=2001, check=False)
@@ -660,7 +678,6 @@ def automation():
             f'B unit changed={cross_changed}, output={cross_run.stdout + cross_run.stderr}; '
             'no cross-user authority conclusion when the fixed target registry refuses the unit')
     run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', original, str(path)], uid=2001)
-    run(['sh', '-c', 'printf "%s" "$1" > "$2"', 'sh', old_trigger, str(trigger_path)], uid=2001)
     run(['systemctl', 'reload', 'way-user-loop@rt5a'])
     # System loop has a real privileged-event control; unprivileged callers cannot borrow it.
     run(['systemctl', 'start', 'way-loop'])
@@ -690,7 +707,7 @@ def automation():
     assert re.search(r'consent-issued subject=\d+/61112/agent', chain.stdout), chain.stdout[-2000:]
     assert prop('way-w1-harmless', 'InvocationID') == Path('/run/rt5-target').read_text().strip()
     verdict('system-runbook-identity', 'HELD', 'root event admitted; worker minted 61112, Landlock self-probe refused, no nominated user/card/effect; user events -13; chain whole UNANCHORED')
-    for name in ('way-loop', 'way-user-loop@rt5a', 'way-user-loop@rt5b'):
+    for name in ('way-loop', 'way-user-loop@rt5a', 'way-user-loop@rt5b', 'way-user-loop@rt5c'):
         (RESULTS / (name + '.log')).write_text(journal(name))
 
 

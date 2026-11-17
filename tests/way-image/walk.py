@@ -25,6 +25,25 @@ sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 from phrase_image import assert_text, text_score
 
 
+# What a failed walk saves from the guest, as the Secure Boot flake
+# investigation did by hand: unit states, seats, the consent and answer
+# services' journals, the boot journal and the audit check.
+DIAGNOSIS = (
+    'systemctl --failed --no-pager; systemctl list-units --all --no-pager "way*" "wayllm*"',
+    'systemctl show way-image-session way-w1-plane way-w1-gate wayllm-broker way-ask '
+    'way-prompt-kiosk way-sak-kiosk -p Id -p ActiveState -p SubState -p Result -p NRestarts '
+    '-p ExecMainStatus -p ActiveEnterTimestampMonotonic',
+    'loginctl list-sessions --no-legend; cat /proc/uptime',
+    'journalctl -b --no-pager -o short-monotonic -u way-w1-plane -u way-w1-gate '
+    '-u way-image-session -u way-image-restart -u way-prompt-kiosk -u way-sak-kiosk | tail -n 300',
+    'journalctl -b --no-pager -o short-monotonic -u way-ask -u wayllm-broker -u way-firstboot '
+    '| tail -n 120; ls -la /run/way-ask/',
+    'journalctl -b --no-pager -o short-monotonic | grep -v "apparmor=" | tail -n 600',
+    'way-audit-check 2>&1 | tail -n 80',
+)
+ANSWER_UNITS = ('wayllm-broker.service', 'way-ask.service')
+
+
 def fresh_phrase():
     return 'SAK-' + ''.join(secrets.choice('MO') for _ in range(20))
 
@@ -44,6 +63,7 @@ class Boot:
         self.cursor = 0
         self.number = 0
         self.qmp = None
+        self.logged_in = False
         self.wait_path(run / 'qmp.sock')
         self.qmp = desktop.QMP(run / 'qmp.sock')
 
@@ -107,6 +127,7 @@ class Boot:
         self.wait(r'wayuser@[^\n]+\$ ')
         self.send('stty -echo')
         time.sleep(.1)
+        self.logged_in = True
         self.command('id -u')
         if hasattr(self, 'setup_choices'):
             ai, agents = ('enabled' if value == 'yes' else 'disabled'
@@ -438,7 +459,67 @@ class Boot:
             raise AssertionError('trusted phrase check did not appear')
         self.wait_desktop('00-phrase-check-return', timeout=20)
 
+    def diagnose(self, tag):
+        """Save the guest's journals and unit states after a failed walk step.
+        Best effort: nothing to save before the serial login or after logout."""
+        if not getattr(self, 'logged_in', False) or self.process.poll() is not None:
+            print(f'diagnosis {tag}: no guest shell to ask', flush=True)
+            return
+        path = self.run / f'diagnosis-{tag}.txt'
+        self.process.stdin.write(b'\x03')  # end a command that may still be running
+        self.process.stdin.flush()
+        time.sleep(.5)
+        with path.open('w') as out:
+            for command in DIAGNOSIS:
+                try:
+                    data = self.command(command, expected=None, timeout=90)
+                except Exception as error:  # the guest may be gone or its shell stuck
+                    out.write(f'$ {command}\n{error!r}\n')
+                    break
+                out.write(f'$ {command}\n{data}\n')
+        print(f'diagnosis {tag}: {path}', flush=True)
+
+    def answer_units(self, when):
+        """Neither answer unit failed or needed a restart on this boot."""
+        self.command('systemctl is-system-running --wait', expected=None, timeout=120)
+        data = self.command('systemctl show ' + ' '.join(ANSWER_UNITS) +
+                            ' -p Id -p ActiveState -p Result -p NRestarts --no-pager')
+        units = {}
+        for block in data.split('\n\n'):
+            fields = dict(line.split('=', 1) for line in block.splitlines() if '=' in line)
+            if fields.get('Id') in ANSWER_UNITS:
+                units[fields['Id']] = fields
+        for unit in ANSWER_UNITS:
+            fields = units.get(unit, {})
+            state = (fields.get('ActiveState'), fields.get('Result'), fields.get('NRestarts'))
+            assert state == ('active', 'success', '0'), \
+                f'{when}: {unit} is {state} (ActiveState, Result, NRestarts), expected active, success, 0 ' \
+                '(a start-up failure such as 226/NAMESPACE, or a restart that hid one)'
+        print(f'{when}: answer units active, never failed or restarted: PASS', flush=True)
+
+    def consent_claimed(self):
+        """The approved card was claimed by its requester and the desktop's
+        consent session was never torn down and started again."""
+        plane = self.command('journalctl -b -u way-w1-plane --no-pager -o cat | '
+                             'grep -E "consent (approve|begin):"', expected=None)
+        approved = re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane)
+        assert approved, 'no approved card in the consent plane journal'
+        corr, task = approved[-1]
+        session = self.command('journalctl -b -u way-image-session --no-pager -o cat | '
+                               'grep -F "[way-session]"', expected=None)
+        started = session.count('[way-session] session uid=')
+        ended = session.count('[way-session] session ended')
+        assert re.search(rf'consent begin: corr={corr} task={task} ', plane), \
+            f'approved card corr={corr} task={task} was never claimed (no consent begin); ' \
+            f'way-session started {started} and ended {ended} session(s): ' \
+            + ('the session was torn down under the approved card'
+               if ended else 'see the plane journal')
+        assert started == 1 and ended == 0, \
+            f'way-session started {started} and ended {ended} session(s) during the walk, expected one and none'
+        print(f'approved card corr={corr} claimed; one consent session throughout: PASS', flush=True)
+
     def poweroff(self):
+        self.logged_in = False
         self.send('systemctl poweroff')
         rc = self.process.wait(timeout=30)
         assert rc == 0, f'guest did not power itself off: {rc}'
@@ -447,6 +528,7 @@ class Boot:
     def desktop_poweroff(self):
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
+        self.logged_in = False
         self.send('exit')
         self.wait('login:')
         self.wait_desktop('08-desktop-before-poweroff')
@@ -491,6 +573,7 @@ def on_walk(boot, password):
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
     assert '7.3.4-way' in boot.command('uname -r')
+    boot.answer_units('first boot')
     assert 'running' in boot.command('systemctl is-system-running --wait')
     assert 'ai=enabled' in boot.command('cat /etc/way/setup')
     boot.command('test -c /dev/way -a -c /dev/way-consent -a -c /dev/way-store -a -c /dev/way-engine -a -c /dev/way-decide')
@@ -579,9 +662,14 @@ def on_walk(boot, password):
            'No approval sent; type the verb noun to approve.' in prompt
     print('noun refused: PASS (screen and journal)', flush=True)
     boot.wait_desktop('07-approved')
-    result = boot.wait_journal('way-image-restart',
-        lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,
-        'approved restart and both repolls')
+    try:
+        result = boot.wait_journal('way-image-restart',
+            lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,
+            'approved restart and both repolls')
+    except AssertionError:
+        boot.consent_claimed()  # names a lost claim instead of a timeout
+        raise
+    boot.consent_claimed()
     assert 'outcome status=0' in result and result.count('repoll status=0') == 2
     prompt = boot.wait_journal('way-image-session',
         lambda data: 'frozen=yes' in data and 'action=APPROVE result=1' in data,
@@ -604,6 +692,7 @@ def on_walk(boot, password):
 def off_walk(boot, password):
     boot.setup(password, 'no', 'no')
     boot.login(password)
+    boot.answer_units('AI-off first boot')
     assert 'AI is off' in boot.command('ai hello kernel', expected=1)
     # Bypass ai and the answer route: a direct protocol client still gets denied.
     code = "import socket,struct;s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET);s.connect('/run/way-ask/wayllm-broker.sock');s.send(struct.pack('<HHIQIIII16s48s',3,17,1,0,32,0,0,5,b'mock',b'')+b'hello');r=s.recv(4096);print('direct-broker-status='+str(struct.unpack_from('<i',r,8)[0]));assert struct.unpack_from('<i',r,8)[0]==-11"
@@ -615,6 +704,15 @@ def off_walk(boot, password):
                       lambda data: bool(re.search(r'^1$', data, re.M)),
                       'one harmless start with agents disabled')
     print('disabled AI and direct broker refused; disabled agent gate refused: PASS', flush=True)
+    boot.poweroff()
+
+def returning_walk(boot, password):
+    boot.login(password)
+    assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
+    boot.answer_units('returning boot')
+    assert '[AI MOCK]' in boot.command('ai hello again')
+    assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
+    assert 'boots=2' in boot.audit_check()
     boot.poweroff()
 
 def main():
@@ -629,16 +727,17 @@ def main():
     boot = Boot(disk, run / 'enabled')
     try:
         on_walk(boot, password)
+    except Exception:
+        boot.diagnose('enabled')
+        raise
     finally:
         boot.close()
     boot = Boot(disk, run / 'returning')
     try:
-        boot.login(password)
-        assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
-        assert '[AI MOCK]' in boot.command('ai hello again')
-        assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
-        assert 'boots=2' in boot.audit_check()
-        boot.poweroff()
+        returning_walk(boot, password)
+    except Exception:
+        boot.diagnose('returning')
+        raise
     finally:
         boot.close()
     off_disk = run / 'disabled.qcow2'
@@ -646,6 +745,9 @@ def main():
     boot = Boot(off_disk, run / 'disabled')
     try:
         off_walk(boot, password)
+    except Exception:
+        boot.diagnose('disabled')
+        raise
     finally:
         boot.close()
     elapsed = round(time.monotonic() - start, 1)

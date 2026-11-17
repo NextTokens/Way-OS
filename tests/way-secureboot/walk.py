@@ -127,16 +127,17 @@ def main():
     boot = Boot(disk, run / 'on')
     try:
         walk.on_walk(boot, password)
+    except Exception:
+        boot.diagnose('on')
+        raise
     finally:
         boot.close()
     boot = Boot(disk, run / 'again')
     try:
-        boot.login(password)
-        assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
-        assert '[AI MOCK]' in boot.command('ai hello again')
-        assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
-        assert 'boots=2' in boot.audit_check()
-        boot.poweroff()
+        walk.returning_walk(boot, password)
+    except Exception:
+        boot.diagnose('again')
+        raise
     finally:
         boot.close()
     off = run / 'disabled.qcow2'
@@ -144,6 +145,9 @@ def main():
     boot = Boot(off, run / 'off')
     try:
         walk.off_walk(boot, password)
+    except Exception:
+        boot.diagnose('off')
+        raise
     finally:
         boot.close()
     result = {'verdict': 'PASS', 'mode': os.environ.get('WAY_SECUREBOOT_MODE', 'secure'),

@@ -34,6 +34,7 @@ if [ -L "$release/module.crt" ] || grep -q 'PRIVATE KEY' "$release/module.crt"; 
     echo 'way-release: module.crt is a link or holds a private key; the kernel build is given a certificate only' >&2
     exit 1
 fi
+echo 'way-release: before the kernel build: module.crt is a regular file holding no private key'
 mkdir -p "$WL_KERNEL_OUT" "$gate"
 # The file is replaced only when it differs, so an unchanged certificate does not
 # relink the kernel.

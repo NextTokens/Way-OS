@@ -34,6 +34,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -404,6 +405,7 @@ def ext4_files(check, partition, budget, prefix, found):
     a module tree; every other file is what its content says: a PE image, a kernel
     module (also under one layer of compression), or nothing the audit judges.
     """
+    started = time.monotonic()
     system = ext4.Ext4(partition, READ_SECONDS)
     facts_reader = check.Ext4Reader(partition, budget)
     facts_reader.deadline = system.deadline
@@ -448,7 +450,9 @@ def ext4_files(check, partition, budget, prefix, found):
                 elif (kind != 'elsewhere-pe' or signatures.pe_image(data)) and \
                         (kind != 'elsewhere-module' or module_content(data)):
                     found[kind].append((label, data))
-        found['read'].append((prefix.rstrip(':'), f'{count} regular files'))
+        # The walk and every read of this filesystem, against the reader's deadline.
+        found['read'].append((prefix.rstrip(':'), f'{count} regular files, read in '
+                              f'{time.monotonic() - started:.1f} s of {READ_SECONDS} allowed'))
     except ext4.Unsupported as error:
         raise RuntimeError(f'{prefix} {error}') from error
     finally:

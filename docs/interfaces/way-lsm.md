@@ -221,8 +221,8 @@ kinds. The payload is `struct way_audit_refusal`.
 | Connector group | `bind` with groups on a `NETLINK_CONNECTOR` socket; `setsockopt(NETLINK_ADD_MEMBERSHIP)` on one | `REFUSE_KERNEL` | `connector` | 0 |
 | Mark | `fanotify_mark` | `REFUSE_WATCH` 0x0029 | the type of the filesystem watched | `WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace |
 | A privileged fanotify group | none: `fanotify_init` succeeds with an unprivileged group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_GROUP` 4 |
-| Events of a group another task made | `read` of the group: none when it returns events (they come as an unprivileged group's); `EPERM` when a permission event is first in the queue. One record for a `read` that met such an event, none for one that found the queue empty | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_READ` 5 |
-| An answer to a permission event | `write` to the group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_RESPONSE` 6 |
+| Events of a privileged group, or a permission event of any group | `read` of the group: none when it returns ordinary events (they come as an unprivileged group's); `EPERM` when a permission event is first in the queue. One record for a `read` that met such an event, none for one that found the queue empty or ordinary events of the agent's own unprivileged group | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_READ` 5 |
+| An answer to a permission event, whatever group the agent writes to | `write` to the group, including its own unprivileged group (which upstream would answer `ENOENT` if no permission event was read) | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_RESPONSE` 6 |
 | Marks of a group made privileged, one or all | `fanotify_mark` with `FAN_MARK_REMOVE` or `FAN_MARK_FLUSH` (this record, and not the one of the Mark row, also when the mark removed is a permission or mount mark) | `REFUSE_WATCH` | `fanotify` | `WAY_AUDIT_WATCH_UNMARK` 7 |
 
 A capability-free agent mostly meets the kernel's own check first (`EPERM` or `EACCES` with no
@@ -269,8 +269,8 @@ stays for a holder of the group that is no agent, whose `read` gets the process 
 file and whose answer counts; if there is none, the task waits, killable, until the last
 descriptor of the group is closed, which lets it through, as upstream does for any watcher
 that stops answering. Tasks that are not agents read and answer as before, also a group an
-agent made. An agent's own group reads as before and asks no hook for plain events, so its
-reads leave no record.
+agent made. Reads of ordinary events from an agent's own group ask no hook and leave no
+record; any response write and any permission event are judged whatever the group.
 
 What an agent that holds such a group still has, by decision:
 

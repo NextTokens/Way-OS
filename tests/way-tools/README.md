@@ -45,6 +45,11 @@ The print is made while the console is still closed to kernel messages, so that 
 cuts a record in two; then the console is opened for every level, and the end line, with the
 secret, goes through the kernel log itself (as does any record made in between), so that the
 console shows it as a line of the kernel's: that it shows at all proves the console open.
+The end line also names the sequence number of the last record handed over, and the judge
+counts the records up to it; so on a console that programs share (the instance's) another
+line may fall among the records without harm, and a record that is missing, displaced or
+added fails the run. The judge begins a line of its own at every kernel time stamp, because
+the kernel writes in its own time and its line can land on one a program was printing.
 
 The hand-over program is one process whose image is fixed before the test starts (a running
 program's file cannot be written, and the instance gets the payload disk read-only). After the

@@ -496,10 +496,13 @@ most 64 distinct lowercase SHA-256 digests.
 ### A boot that was not measured
 
 A digest of the eight registers binds a boot only as far as the firmware and the
-kernel's EFI stub extended them. On 2026-11-17 the firmware of a guest stalled for
-135 s under host load and stopped measuring: the stub printed `EFI stub: WARNING:
-Failed to measure data for event 1` and `event 0`, the kernel was handed no event
-log, and the registers stayed short. A digest enrolled in such a boot does not bind
+kernel's EFI stub extended them. On 2026-11-17 the firmware of a guest waited 135 s
+for an answer of its TPM, gave up on it and stopped measuring: the stub printed
+`EFI stub: WARNING: Failed to measure data for event 1` and `event 0`, the kernel
+was handed no event log, and the registers stayed short. (`way-auditquote.md`
+describes the mechanism as its negative control reproduces it: one extension left
+unanswered for the firmware's whole wait turns the firmware's measurement service
+off for the rest of the boot.) A digest enrolled in such a boot does not bind
 what loads after the point of failure: a later boot with the same failure and another
 signed image has the same digest, and in such a boot root can extend the missing
 events by hand and reach the digest of a good boot.

@@ -501,7 +501,7 @@ class Boot:
         """The approved card was claimed by its requester and the desktop's
         consent session was never torn down and started again."""
         plane = self.command('journalctl -b -u way-w1-plane --no-pager -o cat | '
-                             'grep -E "consent (approve|begin):"', expected=None)
+                             'grep -E "consent (approve|begin):|DENY CONSENT_NEXT"', expected=None)
         approved = re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane)
         assert approved, 'no approved card in the consent plane journal'
         corr, task = approved[-1]
@@ -516,6 +516,10 @@ class Boot:
                if ended else 'see the plane journal')
         assert started == 1 and ended == 0, \
             f'way-session started {started} and ended {ended} session(s) during the walk, expected one and none'
+        # way-session starts its prompt only once nominated: no early poll is refused.
+        early = plane.count('DENY CONSENT_NEXT')
+        assert early == 0, \
+            f'the plane refused {early} CONSENT_NEXT poll(s) from a prompt that was not yet nominated'
         print(f'approved card corr={corr} claimed; one consent session throughout: PASS', flush=True)
 
     def poweroff(self):

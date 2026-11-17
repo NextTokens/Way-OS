@@ -6,8 +6,9 @@
 
 The guest outputs below are the journal lines of real Secure Boot walks on the
 unfixed image (local/tmp/explore-sbflake, wave 12): run22 lost an approved card
-when the session loop tore its session down; run21 passed; run20 booted with
-way-ask.service failed at 226/NAMESPACE. Each case feeds them to the walk's
+when the session loop tore its session down; run21 passed, but its prompt was
+refused one poll made before its nomination; run20 booted with way-ask.service
+failed at 226/NAMESPACE. Each case feeds them to the walk's
 checks through a stand-in guest shell. No guest is started.
 """
 import importlib.util
@@ -27,6 +28,9 @@ RUN22_SESSION = ('[way-session] session uid=1000 serial=19339 prompt_pid=2257\n'
 RUN21_PLANE = ('[agentd] consent approve: corr=39 task=1 actor_pid=2292 result=0\n'
                '[agentd] consent begin: corr=39 task=1 raiser_pid=991 asker_pid=4272\n')
 RUN21_SESSION = '[way-session] session uid=1000 serial=19171 prompt_pid=2292\n'
+# run21 as recorded: its prompt polled before way-session had nominated it.
+RUN21_EARLY = ('[agentd] DENY CONSENT_NEXT target=0 sender_pid=2292: not the card\'s raiser '
+               'or the nominated consent prompt\n')
 
 
 def units(broker=('active', 'success', '0'), ask=('active', 'success', '0')):
@@ -73,6 +77,9 @@ def main():
                    'corr=39', 'never claimed', 'torn down')
     run21 = Shell({'way-w1-plane': RUN21_PLANE, 'way-image-session': RUN21_SESSION})
     expect_pass('run21 claimed, one session', run21.consent_claimed)
+    early = Shell({'way-w1-plane': RUN21_EARLY + RUN21_PLANE, 'way-image-session': RUN21_SESSION})
+    expect_failure('run21 as recorded: the prompt polled before its nomination',
+                   early.consent_claimed, 'refused 1 CONSENT_NEXT')
     restarted = Shell({'way-w1-plane': RUN21_PLANE, 'way-image-session': RUN22_SESSION})
     expect_failure('claimed but the session was restarted', restarted.consent_claimed,
                    'started 2 and ended 1')

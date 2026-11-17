@@ -213,7 +213,8 @@ off; an outer timeout, QEMU failure or assertion prevents PASS.
 After the approval, the walk requires the plane's `consent begin` for the
 approved card. It also requires exactly one `[way-session] session` line and no
 `session ended` in the supervisor's journal, so a claim lost to a torn-down
-session is named as such, not as a restart timeout. After the first, the
+session is named as such, not as a restart timeout, and no `DENY CONSENT_NEXT`
+in the plane's journal (a prompt that polled before its nomination). After the first, the
 returning and the AI-off boot, it requires `wayllm-broker` and `way-ask` to be
 active with `Result=success` and `NRestarts=0` (see [way-ask.md](way-ask.md)).
 When a boot's steps fail, the walk saves unit states, seats, the consent and

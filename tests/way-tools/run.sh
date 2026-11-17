@@ -3,23 +3,24 @@
 # Host-side test of how a boot is judged: which runs pass and which fail.
 #
 # No guest and no kernel. A stand-in named qemu-system-x86_64, first on PATH for this script
-# only, plays a prepared run: for tools/run-vm.sh it prints a serial console; for
-# tools/instance/run-instance.sh it writes the console where QEMU would and saves the kernel
-# log on the results disk as the payload disk's run.sh does, with the token it finds there.
-# The runners then judge that run exactly as they judge a guest's.
+# only, plays a prepared run: it gives the runner a serial console (for tools/run-vm.sh on its
+# output, for tools/instance/run-instance.sh in the file QEMU would write). The runners then
+# judge that run exactly as they judge a guest's.
 #
 #  1. tools/judge-log.sh by itself: every failure-marker form is found on a console and every
 #     kind of kernel splat in kernel records; the lines a healthy boot prints are not, and
 #     neither is alarming text that a program printed or that stands further on in a message.
 #  2. tools/run-vm.sh: each marker form and each splat kind fails a run that is otherwise a
-#     pass; so does a kernel log the init did not hand over, a forged hand-over, a log that
-#     does not begin at the boot (a ring that wrapped), one with a gap, one cut short, a QEMU
-#     that failed after WAY-DONE and a guest that did not power off. A program's text passes.
-#  3. tools/instance/run-instance.sh: the same with the kernel log the payload disk's run.sh
-#     saves: missing, truncated, not from the boot's first record, or holding a splat.
-#  4. tools/judge-boot.sh by itself for the third way a kernel log reaches it, a journal
-#     fetched by a walk, and for being called wrongly.
-#  5. The walks' own judges (walks_test.py): each walk fetches the kernel log of every boot
+#     pass; so does a kernel log that was not handed over, a forged hand-over, a log that
+#     does not begin at the boot (a ring that wrapped), one with a gap, a splat after the
+#     hand-over (in the console's tail, up to the power-off), a tail the console was not open
+#     for, a QEMU that failed after WAY-DONE and a guest that did not power off. A program's
+#     text passes.
+#  3. tools/instance/run-instance.sh: the same on the instance's console.
+#  4. tools/judge-boot.sh by itself for the other way a kernel log reaches it, a journal read
+#     by a walk (from the disk after the power-off, or through a login), and for being called
+#     wrongly.
+#  5. The walks' own judges (walks_test.py): each walk judges the kernel log of every boot
 #     and fails on a splat in it.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
@@ -53,8 +54,9 @@ mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
 export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance"
+mkdir -p "$WL/tools/guest"
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-out.sh instance/run-instance.sh instance/boot.sh \
-    instance/image.env instance/screenshot.sh; do
+    instance/image.env instance/screenshot.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 : > "$KERNEL/arch/x86/boot/bzImage"
@@ -84,14 +86,8 @@ if [ -z "$log" ]; then
     cat "$WL_TOOLS_CASE/serial"
     exit "$status"
 fi
-# tools/instance/boot.sh: QEMU writes the console to a file. The payload disk's run.sh saves
-# the kernel log on the results disk, ending with the record that names the run's token.
+# tools/instance/boot.sh: QEMU writes the console to a file.
 cat "$WL_TOOLS_CASE/serial" > "$log"
-token=$(debugfs -R "cat /run.sh" "$payload" 2>/dev/null | sed -n 's/^echo "WAY-KMSG-LAST \([0-9a-f]*\)".*/\1/p')
-if [ -f "$WL_TOOLS_CASE/kmsg" ]; then
-    sed "s/@TOKEN@/$token/" "$WL_TOOLS_CASE/kmsg" > "$WL_TOOLS_CASE/kmsg.log"
-    debugfs -w -R "write $WL_TOOLS_CASE/kmsg.log kmsg.log" "$results" > /dev/null 2>&1
-fi
 exit "$status"
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
@@ -160,6 +156,15 @@ lockdep-bad-unlock WARNING: bad unlock balance detected!
 lockdep-held-to-user-space WARNING: lock held when returning to user space!
 lockdep-rcu WARNING: suspicious RCU usage
 lockdep-unregistered-key INFO: trying to register non-static key.
+lockdep-bracketed-head [ BUG: Invalid wait context ]
+lockdep-bracketed-head-older [ INFO: possible circular locking dependency detected ]
+lockdep-own-assertion DEBUG_LOCKS_WARN_ON(lock->magic != lock)
+allocator-check BUG kmalloc-64 (Not tainted): Object already free
+list-corruption list_add corruption. next->prev should be prev (ffff888004a1b000), but was 0000000000000000. (next=ffff888004a1b040).
+list-corruption-del list_del corruption, ffff888004a1b000->next is LIST_POISON1 (dead000000000100)
+plist-corruption plist corruption
+reference-count refcount_t: underflow; use-after-free.
+debug-objects ODEBUG: free active (active state 0) (object: ffff888004a1b000) object type: timer_list hint: way_tick+0x0/0x40
 lockdep-limit BUG: MAX_LOCKDEP_CHAINS too low!
 sleep-in-atomic BUG: sleeping function called from invalid context at kernel/locking/mutex.c:580
 scheduling-while-atomic BUG: scheduling while atomic: rt/312/0x00000002
@@ -236,12 +241,12 @@ expect() {
 : > "$SCRATCH/none"
 # texts <table>: the lines of a table without their names.
 texts() { cut -d' ' -f2- "$1"; }
-# kmsg <first sequence number> <file of kernel messages> <last record's text>: the kernel log
-# as /dev/kmsg gives it: the boot's first records, each message as a record of the kernel's
-# (priority 4: facility 0), then the last record, which a program wrote (priority 13:
-# facility 1). A message "@<priority> <text>" is a record of that priority.
+# kmsg <first sequence number> <file of kernel messages>: the kernel log as /dev/kmsg gives
+# it: the boot's first records, then each message as a record of the kernel's (priority 4:
+# facility 0). A message "@<priority> <text>" is a record of that priority (13 is a
+# program's: facility 1).
 kmsg() {
-    awk -v seq="$1" -v first="$FIRST" -v last="$3" '
+    awk -v seq="$1" -v first="$FIRST" '
         BEGIN {
             printf "5,%d,0,-;%s\n", seq++, first
             printf "6,%d,0,-;Command line: console=ttyS0 panic=-1 log_buf_len=16M\n", seq++
@@ -255,7 +260,6 @@ kmsg() {
             }
             printf "%d,%d,%d,-;%s\n SUBSYSTEM=test\n", priority, seq++, 12345678 + NR, $0
         }
-        END { if (last != "") printf "13,%d,13000000,-;%s\n", seq, last }
     ' "$2"
 }
 
@@ -303,22 +307,27 @@ expect error "$(found --console "$SCRATCH/no-such-file")" "judge-log a file that
 expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 
 # --- 2. tools/run-vm.sh ---------------------------------------------------------------------
-# vm_serial <file of test lines> <file of kernel messages> [first sequence number]: the
-# console of a run that is a pass but for those lines. The kernel messages come where a test
-# provokes them: not on the console while the test runs, and in the kernel log the guest's
-# init hands over at the end.
+# vm_serial <file of test lines> <file of kernel messages> [first sequence number] [file of
+# late kernel messages]: the console of a run that is a pass but for those lines. The kernel
+# messages come where a test provokes them: not on the console while the test runs, and in
+# the kernel log the guest's first process hands over at the end. The late ones come after
+# the hand-over, when the console shows the kernel's messages as they are made.
 vm_serial() {
     {
         echo "[    0.000000] $FIRST"
         echo "[    0.906827] Run /init as init process"
+        echo
         echo "WAY-INIT commit=$COMMIT"
         echo "WAY-BOOT kernel=7.3.4-way+"
         cat "$1"
         echo "WAY-TEST exit=0"
         echo "WAY-KMSG-BEGIN"
-        kmsg "${3:-0}" "$2" "WAY-KMSG-LAST $SECRET"
+        kmsg "${3:-0}" "$2"
         echo "WAY-KMSG-END $SECRET"
         echo "WAY-DONE"
+        echo "[   13.600000] way-init: the console shows every level"
+        [ -z "${4:-}" ] || awk '{ printf "[   13.61%04d] %s\n", NR, $0 }' "$4"
+        echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[   13.651785] reboot: Power down"
     } | sed 's/$/\r/' > "$SCRATCH/case/serial"
     rm -f "$SCRATCH/case/status"
@@ -344,6 +353,18 @@ vm() {
     fi
     expect "$1" "$got" "run-vm $2"
 }
+SPLAT_TEXT="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
+FORGED=00000000000000000000000000000000000000000000000000000000000f0e9e
+printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
+# What a test prints to pass for the hand-over: a clean kernel log, an end line, the tail.
+{
+    echo "WAY-KMSG-BEGIN"
+    kmsg 0 "$SCRATCH/none"
+    echo "WAY-KMSG-END $FORGED"
+    echo "WAY-DONE"
+    echo "[   13.600000] way-init: the console shows every level"
+    echo "[   13.651785] reboot: Power down"
+} > "$SCRATCH/forged"
 
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 vm pass "a clean run"
@@ -363,10 +384,13 @@ while read -r name line; do
     printf '%s\n' "$line" > "$SCRATCH/lines"
     vm_serial "$SCRATCH/none" "$SCRATCH/lines"
     vm fail "splat during the test: $name"
+    # The same after the hand-over, on the way to the power-off.
+    vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
+    vm fail "splat after the hand-over: $name"
 done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
-vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-vm pass "what the kernel prints in a healthy run"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
+vm pass "what the kernel prints in a healthy run, during the test and after the hand-over"
 
 # A program's words are not the kernel's: on the console, and written into the kernel log.
 texts "$SCRATCH/program" > "$SCRATCH/lines"
@@ -375,40 +399,31 @@ vm pass "alarming text that a test printed"
 texts "$SCRATCH/splats" | sed 's/^/@13 /' > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
 vm pass "splat words that a program wrote into the kernel log"
+# When the console is opened the kernel shows its last pending record again: a program's
+# record of the print, seen once more without its priority, is still the program's.
+printf '%s\n' "@13 $SPLAT_TEXT" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+change sed "s|^\[   13.600000\] way-init.*|&\n[   12.345679] $SPLAT_TEXT|"
+vm pass "a program's record of the kernel log shown again after the hand-over"
 
-# The kernel log must be the init's own hand-over. A test that prints a clean one of its own,
-# delimiters and all, does not replace the real one, which holds the warning.
-SPLAT_TEXT="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
-FORGED=00000000000000000000000000000000000000000000000000000000000f0e9e
-{
-    echo "WAY-KMSG-BEGIN"
-    kmsg 0 "$SCRATCH/none" "WAY-KMSG-LAST $FORGED"
-    echo "WAY-KMSG-END $FORGED"
-    echo "WAY-DONE"
-    echo "[   13.651785] reboot: Power down"
-} > "$SCRATCH/forged"
-printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
+# The kernel log must be the hand-over's own. A test that prints a clean one of its own,
+# end line and tail and all, does not replace the real one, which holds the warning.
 vm_serial "$SCRATCH/forged" "$SCRATCH/warned"
 vm fail "a forged kernel log before the real one, which holds a warning"
-# The same test powers the guest off itself, so that the init never prints: no end line
-# opens the init's commitment.
+# The same test powers the guest off itself, so that the real hand-over never comes: no end
+# line opens the commitment.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed '/^WAY-TEST exit=0/,$d'
 sed 's/$/\r/' "$SCRATCH/forged" >> "$SCRATCH/case/serial"
-vm fail "a forged kernel log and a guest powered off before the init's"
+vm fail "a forged kernel log and a guest powered off before the real hand-over"
 # It also prints a commitment of its own, to which its end line fits: the first one counts.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed '/^WAY-TEST exit=0/,$d'
 { printf 'WAY-INIT commit=%s\r\n' "$(printf %s "$FORGED" | sha256sum | cut -c1-64)"; sed 's/$/\r/' "$SCRATCH/forged"; } >> "$SCRATCH/case/serial"
-vm fail "a forged commitment after the init's, and a forged kernel log that fits it"
-# A commitment that is not the console's first WAY- line was not printed before every test.
-vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change awk '/^WAY-INIT commit=/ { held = $0; next } { print } /^WAY-BOOT/ { print held }'
-vm fail "a commitment that comes after another WAY- line"
+vm fail "a forged commitment after the real one, and a forged kernel log that fits it"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change grep -v '^WAY-INIT commit='
 vm fail "no commitment"
-# The end line must name the secret.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s/^WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/"
 vm fail "an end line that does not open the commitment"
@@ -427,13 +442,13 @@ texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
 change awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
 vm fail "a kernel log with a record missing in the middle"
-# Ended: the record the init writes last must be in the print.
-vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change grep -v ';WAY-KMSG-LAST '
-vm fail "a kernel log cut short before its last record"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^6,1,0,-;Command line.*/not a record/'
 vm fail "a kernel log with a damaged record"
+# The tail: the console must have been open for the kernel's messages after the hand-over.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change grep -v 'way-init: the console shows every level'
+vm fail "a console that was not open for kernel messages after the hand-over"
 # QEMU's own verdict and the power-off: nothing printed earlier makes up for them.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
@@ -455,10 +470,11 @@ change sed 's/^WAY-TEST exit=0/WAY-TEST exit=3/'
 vm fail "a test script that exits 3"
 
 # --- 3. tools/instance/run-instance.sh ------------------------------------------------------
-# instance_case <file of console lines> <file of kernel messages> [first sequence number]: a
-# run that is a pass but for those lines. The payload service prints each of its lines after
-# an empty one; the kernel log is what the payload disk's run.sh saves on the results disk,
-# ending with the record that names the run's token (the stand-in puts the token in).
+# instance_case <file of console lines> <file of kernel messages> [first sequence number]
+# [file of late kernel messages]: a run that is a pass but for those lines. The payload
+# service prints each of its lines after an empty one; the payload disk's run.sh commits
+# before the payload and hands the kernel log over after it; then the instance shuts down,
+# its start-up messages and the kernel's sharing the console.
 instance_case() {
     {
         echo "[    0.000000] $FIRST"
@@ -466,12 +482,21 @@ instance_case() {
         echo "[  OK  ] Reached target multi-user.target - Multi-User System."
         printf '\nWAY-BOOT kernel=7.3.4-way+ state=running uptime=4.21\n'
         printf '\nWAY-UNITS failed=0\n\nWAY-PAYLOAD start\n'
+        printf '\nWAY-INIT commit=%s\n' "$COMMIT"
         cat "$1"
-        echo "WAY-KMSG saved status=0"
-        printf '\nWAY-TEST exit=0\n\nWAY-DONE\n'
-        echo "[    6.994905] reboot: Power down"
+        printf '\nWAY-KMSG-BEGIN\n'
+        kmsg "${3:-0}" "$2"
+        echo "WAY-KMSG-END $SECRET"
+        echo "[    4.277063] way-init: the console shows every level"
+        printf '\nWAY-TEST exit=0\n'
+        echo "[    4.687485] EXT4-fs (vdc): unmounting filesystem 483f5ba7-d186-4ff3-9dc9-8fefdf810207."
+        printf '\nWAY-DONE\n'
+        echo "[  OK  ] Stopped way-payload.service - run the payload, report on the serial console, power off."
+        # A kernel line can begin in the middle of one of the shutdown's own.
+        [ -z "${4:-}" ] || awk '{ printf "         Stopping sys-kernel-debug.moun[    5.61%04d] %s\n", NR, $0 }' "$4"
+        echo "[    5.782269] ACPI: PM: Preparing to enter system sleep state S5"
+        echo "[    5.789888] reboot: Power down"
     } | sed 's/$/\r/' > "$SCRATCH/case/serial"
-    kmsg "${3:-0}" "$2" "WAY-KMSG-LAST @TOKEN@" > "$SCRATCH/case/kmsg"
     rm -f "$SCRATCH/case/status"
 }
 # instance <pass|fail> <name>: run tools/instance/run-instance.sh on the prepared run.
@@ -486,7 +511,7 @@ instance() {
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         run=$(dirname "$log")
-        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/results/kmsg.log"
+        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status"
         rmdir "$run/results" "$run" 2>/dev/null || got="$got, and files left in the run folder"
     fi
     expect "$1" "$got" "run-instance $2"
@@ -509,11 +534,13 @@ instance pass "lines that are not markers"
 while read -r name line; do
     printf '%s\n' "$line" > "$SCRATCH/lines"
     instance_case "$SCRATCH/none" "$SCRATCH/lines"
-    instance fail "splat during the payload, in the saved kernel log: $name"
+    instance fail "splat during the payload: $name"
+    instance_case "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
+    instance fail "splat during the shutdown, after the hand-over: $name"
 done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
-instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance pass "what the kernel prints in a healthy run"
+instance_case "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
+instance pass "what the kernel prints in a healthy run, during the payload and the shutdown"
 texts "$SCRATCH/program" > "$SCRATCH/lines"
 instance_case "$SCRATCH/lines" "$SCRATCH/none"
 instance pass "alarming text that a payload printed"
@@ -521,28 +548,32 @@ texts "$SCRATCH/splats" | sed 's/^/@13 /' > "$SCRATCH/lines"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
 instance pass "splat words that a program wrote into the kernel log"
 
-# The saved kernel log must be there, whole and ended.
+# The hand-over must be the payload disk's own program's.
+instance_case "$SCRATCH/forged" "$SCRATCH/warned"
+instance fail "a forged kernel log printed by the payload, before the real one, which holds a warning"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-rm -f "$SCRATCH/case/kmsg"
-instance fail "a kernel log that did not come back"
-# A results disk that filled up leaves the beginning of the log: the boot's first record is
-# there and a later warning is not. The last record, which names the token, is missing.
-printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
-instance_case "$SCRATCH/none" "$SCRATCH/warned"
-head -n 3 "$SCRATCH/case/kmsg" > "$SCRATCH/lines"
-cp "$SCRATCH/lines" "$SCRATCH/case/kmsg"
-instance fail "a saved kernel log cut short before a warning"
+sed "s/^WAY-KMSG-END $SECRET/WAY-KMSG-END $FORGED/" "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "an end line that does not open the commitment"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-sed 's/@TOKEN@/00000000000000000000000000000000/' "$SCRATCH/case/kmsg" > "$SCRATCH/lines"
-cp "$SCRATCH/lines" "$SCRATCH/case/kmsg"
-instance fail "a saved kernel log that ends with another run's token"
-instance_case "$SCRATCH/none" "$SCRATCH/none" 5000
-instance fail "a saved kernel log that begins after the boot's first record"
+sed '/^WAY-KMSG-BEGIN/,/^WAY-KMSG-END/d' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "a kernel log that was not handed over"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+grep -v '^WAY-INIT commit=' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "no commitment before the payload"
+instance_case "$SCRATCH/none" "$SCRATCH/warned" 5000
+instance fail "a kernel log that begins after the boot's first record"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }' "$SCRATCH/case/kmsg" > "$SCRATCH/lines"
-cp "$SCRATCH/lines" "$SCRATCH/case/kmsg"
-instance fail "a saved kernel log with a record missing in the middle"
+awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "a kernel log with a record missing in the middle"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+grep -v 'way-init: the console shows every level' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "a console that was not open for kernel messages after the hand-over"
 # What failed a run before still does.
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 sed 's/^WAY-TEST exit=0/WAY-TEST exit=3/' "$SCRATCH/case/serial" > "$SCRATCH/changed"
@@ -552,6 +583,10 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 grep -v '^WAY-DONE' "$SCRATCH/case/serial" > "$SCRATCH/changed"
 cp "$SCRATCH/changed" "$SCRATCH/case/serial"
 instance fail "an instance that did not finish"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+grep -v 'reboot: Power down' "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+instance fail "an instance that did not power off"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
 instance fail "a time limit that ended QEMU after WAY-DONE"
@@ -568,7 +603,7 @@ boot() {
 }
 B=$SCRATCH/boot
 mkdir -p "$B"
-# journal <file of kernel messages> <end line>: what a walk fetches from an installed system:
+# journal <file of kernel messages> <end line>: what a walk reads from an installed system:
 # the journal's kernel records of the boot, then the end line.
 journal() {
     {
@@ -576,45 +611,77 @@ journal() {
         echo "[    0.926226] way-instance kernel: Run /sbin/init as init process"
         awk '{ printf "[   12.%06d] way-instance kernel: %s\n", NR, $0 }' "$1"
         [ -z "$2" ] || echo "$2"
-        printf '\nWAY-CMD-7:0\n'
     } > "$B/journal"
 }
-END_LINE="WAY-JOURNAL-END status=0 missed=0"
+# power_off <file of late kernel messages>: the console from the moment a walk asked for the
+# power-off: the shutdown's own lines, the kernel's among them, and the power-off line.
+power_off() {
+    {
+        echo "[  OK  ] Stopped target graphical.target - Graphical Interface."
+        awk '{ printf "         Unmounting boot.mou[   21.61%04d] %s\n", NR, $0 }' "$1"
+        echo "[   21.789888] reboot: Power down"
+    } | sed 's/$/\r/' > "$B/tail"
+}
+LIVE_END="WAY-JOURNAL-END status=0 missed=0"
+DISK_END="WAY-JOURNAL-END status=0 missed=0 stopped=1"
 printf '[    0.000000] %s\r\nway-instance login: wayuser\r\nPassword:\r\nwayuser@way-instance:~$ \r\n' "$FIRST" > "$B/console"
-journal "$SCRATCH/none" "$END_LINE"
-boot pass "a fetched journal" --console "$B/console" --journal "$B/journal"
+# Read from the disk after the power-off: the whole boot, and the console of the power-off.
+journal "$SCRATCH/none" "$DISK_END"
+power_off "$SCRATCH/none"
+boot pass "a journal read from the disk after the power-off" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
 while read -r name line; do
     printf '%s\n' "$line" > "$SCRATCH/lines"
-    journal "$SCRATCH/lines" "$END_LINE"
-    boot fail "a splat in a fetched journal: $name" --console "$B/console" --journal "$B/journal"
+    journal "$SCRATCH/lines" "$DISK_END"
+    power_off "$SCRATCH/none"
+    boot fail "a splat in the journal of a boot: $name" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
+    journal "$SCRATCH/none" "$DISK_END"
+    power_off "$SCRATCH/lines"
+    boot fail "a splat on the console of the power-off: $name" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
 done < "$SCRATCH/splats"
-grep -q -F "splat: [   12.000001] irq 11: nobody cared" "$SCRATCH/judge.out" || expect named "not named" "judge-boot names the splat it found"
+grep -q -F "splat: [   21.610001] irq 11: nobody cared" "$SCRATCH/judge.out" || expect named "not named" "judge-boot names the splat it found"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
-journal "$SCRATCH/lines" "$END_LINE"
-boot pass "what the kernel prints in a healthy run, in a fetched journal" --console "$B/console" --journal "$B/journal"
+journal "$SCRATCH/lines" "$DISK_END"
+power_off "$SCRATCH/lines"
+boot pass "what the kernel prints in a healthy boot and power-off" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
+power_off "$SCRATCH/none"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 stopped=0"
+boot fail "a journal that does not hold its own stop" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
+journal "$SCRATCH/none" "$LIVE_END"
+boot fail "a journal of a powered-off boot without a word on its stop" --console "$B/console" --journal "$B/journal" --tail "$B/tail"
+journal "$SCRATCH/none" "$DISK_END"
+grep -v 'reboot: Power down' "$B/tail" > "$B/tail-up"
+boot fail "a console without the power-off line" --console "$B/console" --journal "$B/journal" --tail "$B/tail-up"
+boot fail "a console of the power-off that is not there" --console "$B/console" --journal "$B/journal" --tail "$B/no-such-file"
+# Fetched through a login, from a boot the walk stops from outside: no shutdown to judge.
+journal "$SCRATCH/none" "$LIVE_END"
+boot pass "a journal fetched through a login" --console "$B/console" --journal "$B/journal"
+printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/lines"
+journal "$SCRATCH/lines" "$LIVE_END"
+boot fail "a splat in a journal fetched through a login" --console "$B/console" --journal "$B/journal"
+# Either way: whole, ended, the kernel's.
 journal "$SCRATCH/none" ""
-boot fail "a fetched journal cut short (no end line)" --console "$B/console" --journal "$B/journal"
+boot fail "a journal cut short (no end line)" --console "$B/console" --journal "$B/journal"
 journal "$SCRATCH/none" "WAY-JOURNAL-END status=1 missed=0"
 boot fail "a journal whose reader failed" --console "$B/console" --journal "$B/journal"
 journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=2"
 boot fail "a journal that missed kernel messages" --console "$B/console" --journal "$B/journal"
-journal "$SCRATCH/none" "$END_LINE"
+journal "$SCRATCH/none" "$LIVE_END"
 grep -v ' kernel: Linux version ' "$B/journal" > "$B/late"
-boot fail "a fetched journal that does not begin at the boot" --console "$B/console" --journal "$B/late"
-printf '%s\n' "$END_LINE" > "$B/no-records"
-boot fail "a fetched journal without a kernel record" --console "$B/console" --journal "$B/no-records"
+boot fail "a journal that does not begin at the boot" --console "$B/console" --journal "$B/late"
+printf '%s\n' "$LIVE_END" > "$B/no-records"
+boot fail "a journal without a kernel record" --console "$B/console" --journal "$B/no-records"
 : > "$B/empty"
-boot fail "a fetched journal that is empty" --console "$B/console" --journal "$B/empty"
-boot fail "a fetched journal that is not there" --console "$B/console" --journal "$B/no-such-file"
+boot fail "a journal that is empty" --console "$B/console" --journal "$B/empty"
+boot fail "a journal that is not there" --console "$B/console" --journal "$B/no-such-file"
 { cat "$B/console"; printf 'WAY-RT3-FAILED a child\r\n'; } > "$B/console-marker"
 boot fail "a failure marker on the console" --console "$B/console-marker" --journal "$B/journal"
 { cat "$B/console"; printf '%s\r\n' "[    3.512345] BUG: a line a program printed on the console"; } > "$B/console-program"
-boot pass "alarming text on the console, with a clean kernel log" --console "$B/console-program" --journal "$B/journal"
+boot pass "alarming text on the console of a walk, with a clean kernel log" --console "$B/console-program" --journal "$B/journal"
 boot fail "a console that is not there" --console "$B/no-such-file" --journal "$B/journal"
 # A boot cannot be judged without its kernel log, nor without its console.
 boot usage "no kernel log named" --console "$B/console"
 boot usage "two kernel logs named" --console "$B/console" --printed --journal "$B/journal"
-boot usage "a saved kernel log without its token" --console "$B/console" --kmsg "$B/journal"
+boot usage "a power-off console with a printed kernel log" --console "$B/console" --printed --tail "$B/tail"
 boot usage "no console named" --journal "$B/journal"
 
 # --- 5. the walks ---------------------------------------------------------------------------

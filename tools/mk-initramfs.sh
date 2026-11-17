@@ -1,6 +1,7 @@
 #!/bin/sh
-# Pack the development guest's initramfs: a static BusyBox, tools/guest/init,
-# the modules to load, and an optional test payload.
+# Pack the development guest's initramfs: the first process (tools/guest/handover.c,
+# built here as a static program), a static BusyBox, the script that process runs
+# (tools/guest/init), the modules to load, and an optional test payload.
 #
 # Usage: sh tools/mk-initramfs.sh [name]
 #   WL_GUEST_MODULES   module paths or globs relative to the kernel build
@@ -22,8 +23,10 @@ file -L "$BUSYBOX" | grep -q "statically linked" || fail "$BUSYBOX is not a stat
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/lib/modules" "$STAGE/way" "$STAGE/etc"
 cp "$BUSYBOX" "$STAGE/bin/busybox"
-cp "$WL/tools/guest/init" "$STAGE/init"
-chmod 755 "$STAGE/init" "$STAGE/bin/busybox"
+cc -static -O2 -Wall -Wextra -Werror -o "$STAGE/init" "$WL/tools/guest/handover.c" ||
+    fail "tools/guest/handover.c did not build as a static program"
+cp "$WL/tools/guest/init" "$STAGE/way-init.sh"
+chmod 755 "$STAGE/init" "$STAGE/way-init.sh" "$STAGE/bin/busybox"
 
 for pattern in ${WL_GUEST_MODULES:-samples/rust/*.ko}; do
     for module in "$OUT"/$pattern; do

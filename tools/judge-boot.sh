@@ -17,24 +17,24 @@
 #   --console <log>   the boot's serial console; judged for failure markers
 # and one kernel log:
 #   --printed
-#       The guest's init printed it on that console (tools/guest/init: the
-#       small guest and every signed image made of its initramfs). The init
-#       prints the SHA-256 of a secret before any test runs, and after the
-#       test, with every other process killed, the log as /dev/kmsg gives it
-#       between WAY-KMSG-BEGIN and "WAY-KMSG-END <secret>", then WAY-DONE, and
-#       powers off. Whole: the sequence numbers run from 0 without a gap.
-#       Ended: the record "WAY-KMSG-LAST <secret>", written last, is in the
-#       print, and the end line's secret fits the first line's hash, which
-#       nothing but the init could have printed; WAY-DONE and the kernel's
-#       "reboot: Power down" follow. Kernel's: records of facility 0.
-#   --kmsg <file> --end <token>
-#       The guest saved the output of /dev/kmsg to a file after writing the
-#       record "WAY-KMSG-LAST <token>" (the instance: tools/instance/
-#       run-instance.sh has the payload disk do it). Whole and kernel's as
-#       above; ended: that record is in the file.
-#   --journal <file>
-#       A walk fetched it through a login of the guest (an installed image has
-#       no test code in it, and its user cannot read /dev/kmsg): the output of
+#       The guest handed it over on that console (tools/guest/handover.c: the
+#       first process of the small guest and of every signed image made of its
+#       initramfs, and the payload disk's run.sh in the instance). A process
+#       whose image is fixed before the test prints the SHA-256 of a secret
+#       before the test runs; after it, with what the test started killed, it
+#       opens the console for kernel messages of every level and prints the
+#       log as /dev/kmsg gives it between WAY-KMSG-BEGIN and "WAY-KMSG-END
+#       <secret>". Whole: the sequence numbers run from 0 without a gap.
+#       Ended: the end line's secret fits the first commitment on the console,
+#       which nothing but that process could have printed, so the print was
+#       read to the log's end by it. Kernel's: records of facility 0.
+#       The tail: from the end line to the power-off the kernel's messages
+#       are on the console as they are made (a record of the lowest level,
+#       written after the end line, must be there to show it) and are judged;
+#       WAY-DONE and the kernel's "reboot: Power down" must follow.
+#   --journal <file> [--tail <file>]
+#       A walk of an installed image fetched it (an installed image has no
+#       test code in it, and its user cannot read /dev/kmsg): the output of
 #         journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0
 #       and then a line "WAY-JOURNAL-END status=<journalctl's> missed=<n>",
 #       n being how often the journal of that boot says it missed kernel
@@ -42,6 +42,13 @@
 #       version") and missed=0. Ended: the end line, with status=0. Kernel's:
 #       the journal was asked for the kernel's transport and facility, not for
 #       a name a program can give itself.
+#       With --tail the boot was powered off and the journal read from its disk
+#       afterwards (tools/boot-journal.sh), so it holds the shutdown as far as
+#       the journal ran: the end line must also say "stopped=<at least 1>" (the
+#       journal's own record of its stop). <file> is the console from the
+#       moment the power-off was asked for: the kernel's messages there, which
+#       the journal no longer took, are judged, and "reboot: Power down" must
+#       be among them.
 #   --name <boot>     a word for the messages
 #
 # Exit status: 0 when the boot is clean, 1 when it is not (the reasons and the
@@ -50,24 +57,23 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() { echo "judge-boot: $*" >&2; exit 2; }
-name=boot console="" printed=0 kmsg="" token="" journal=""
+name=boot console="" printed=0 journal="" tail=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --name) [ $# -ge 2 ] || usage "--name needs a word"; name=$2; shift 2 ;;
     --console) [ $# -ge 2 ] || usage "--console needs a file"; console=$2; shift 2 ;;
-    --kmsg) [ $# -ge 2 ] || usage "--kmsg needs a file"; kmsg=$2; shift 2 ;;
-    --end) [ $# -ge 2 ] || usage "--end needs a token"; token=$2; shift 2 ;;
     --journal) [ $# -ge 2 ] || usage "--journal needs a file"; journal=$2; shift 2 ;;
+    --tail) [ $# -ge 2 ] || usage "--tail needs a file"; tail=$2; shift 2 ;;
     --printed) printed=1; shift ;;
     *) usage "unknown argument $1" ;;
     esac
 done
-[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] --console <log> (--printed | --kmsg <file> --end <token> | --journal <file>)"
-sources=$printed
-[ -z "$kmsg" ] || sources=$((sources + 1))
-[ -z "$journal" ] || sources=$((sources + 1))
-[ "$sources" -eq 1 ] || usage "name one kernel log: --printed, --kmsg <file> --end <token> or --journal <file>"
-[ -z "$kmsg" ] || [ -n "$token" ] || usage "--kmsg needs --end <token>"
+[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] --console <log> (--printed | --journal <file> [--tail <file>])"
+if [ "$printed" = 1 ]; then
+    [ -z "$journal" ] && [ -z "$tail" ] || usage "name one kernel log: --printed or --journal <file>"
+else
+    [ -n "$journal" ] || usage "name the kernel log: --printed or --journal <file> [--tail <file>]"
+fi
 
 faults=0
 fault() { echo "judge-boot: $name: $*" >&2; faults=$((faults + 1)); }
@@ -89,13 +95,31 @@ if [ ! -s "$console" ]; then
 fi
 tr -d '\r' < "$console" > "$work/console"
 
-# records <file> <last record's text>: read /dev/kmsg records ("priority,
-# sequence,microseconds,flags;text", lines that begin with a space belong to
-# the record before), write the kernel's own to $work/kernel as "[time] text",
-# and fault what makes the log not whole or not ended.
+# stamped <file>: the kernel's console lines in it, from their time stamp on
+# (on a console that programs share, a kernel line can begin in the middle of
+# one), appended to $work/kernel.
+# A message that is also in the hand-over's print is left out: when the console
+# is opened for every level the kernel shows its last pending records again,
+# and there, without a priority, a program's record would pass for the kernel's.
+stamped() {
+    awk '{ gsub(/\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] /, "\n&"); print }' "$1" |
+        { grep -a -E '^\[ *[0-9]+\.[0-9]{6}\] ' || true; } > "$work/stamped"
+    if [ -s "$work/all" ]; then
+        { grep -a -v -x -F -f "$work/all" "$work/stamped" || true; } >> "$work/kernel"
+    else
+        cat "$work/stamped" >> "$work/kernel"
+    fi
+}
+
+# records <file>: read /dev/kmsg records ("priority,sequence,microseconds,
+# flags;text"; lines that begin with a space belong to the record before),
+# write the kernel's own to $work/kernel as "[time] text", and fault what makes
+# the log not whole. A line with the kernel's time stamp in front is a message
+# the console showed while the log was printed: it is kept as a kernel record.
 records() {
-    facts=$(awk -v last="$2" -v kernel="$work/kernel" '
-        /^ / { next }
+    facts=$(awk -v kernel="$work/kernel" -v all="$work/all" '
+        /^ / || /^$/ { next }
+        /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] / { print > kernel; next }
         {
             at = index($0, ";")
             fields = at ? split(substr($0, 1, at - 1), field, ",") : 0
@@ -111,13 +135,12 @@ records() {
             }
             previous = field[2] + 0
             count++
-            text = substr($0, at + 1)
-            if (text == last)
-                found = 1
+            line = sprintf("[%5d.%06d] %s", int(field[3] / 1000000), field[3] % 1000000, substr($0, at + 1))
+            print line > all
             if (int(field[1] / 8) == 0)
-                printf "[%5d.%06d] %s\n", int(field[3] / 1000000), field[3] % 1000000, text > kernel
+                print line > kernel
         }
-        END { printf "%d %s %d %s %d\n", count, (count ? first : "-"), damaged, (gap == "" ? "-" : gap), found }
+        END { printf "%d %s %d %s\n", count, (count ? first : "-"), damaged, (gap == "" ? "-" : gap) }
     ' "$1")
     set -- $facts
     if [ "$3" != 0 ]; then
@@ -127,45 +150,41 @@ records() {
     else
         [ "$2" = 0 ] || fault "the kernel log begins at record $2, not at the boot's first: $2 records were overwritten unseen"
         [ "$4" = - ] || fault "the kernel log has a gap after record $4"
-        [ "$5" = 1 ] || fault "the kernel log does not reach its end: the last record written before the capture is not in it"
     fi
 }
 
 if [ "$printed" = 1 ]; then
     commit=$(sed -n 's/^WAY-INIT commit=\([0-9a-f]\{64\}\)$/\1/p' "$work/console" | head -n 1)
-    before=$(grep -n -a -m 1 '^WAY-' "$work/console" | cut -d: -f2-)
     end_at=$(grep -n -a '^WAY-KMSG-END ' "$work/console" | tail -n 1 | cut -d: -f1)
     if [ -z "$commit" ]; then
-        fault "the init printed no commitment (WAY-INIT commit=)"
-    elif [ "$before" != "WAY-INIT commit=$commit" ]; then
-        fault "the commitment is not the first WAY- line of the console"
+        fault "no commitment on the console (WAY-INIT commit=): the hand-over did not start before the test"
     elif [ -z "$end_at" ]; then
-        fault "the guest did not print its kernel log (no WAY-KMSG-END)"
+        fault "the guest did not hand over its kernel log (no WAY-KMSG-END)"
     else
         secret=$(sed -n "${end_at}s/^WAY-KMSG-END \\([0-9a-f]\\{64\\}\\)\$/\\1/p" "$work/console")
         if [ -z "$secret" ] || [ "$(printf %s "$secret" | sha256sum | cut -c1-64)" != "$commit" ]; then
-            fault "the last WAY-KMSG-END does not open the init's commitment: the init did not print it"
+            fault "the last WAY-KMSG-END does not open the first commitment: the hand-over's own process did not print it"
         else
             begin_at=$(head -n "$end_at" "$work/console" | grep -n -a '^WAY-KMSG-BEGIN$' | tail -n 1 | cut -d: -f1)
             if [ -z "$begin_at" ]; then
-                fault "no WAY-KMSG-BEGIN before the init's WAY-KMSG-END"
+                fault "no WAY-KMSG-BEGIN before the hand-over's WAY-KMSG-END"
             else
                 sed -n "$((begin_at + 1)),$((end_at - 1))p" "$work/console" > "$work/print"
-                records "$work/print" "WAY-KMSG-LAST $secret"
+                records "$work/print"
             fi
-            # After its end line the init alone writes: WAY-DONE, then the power-off.
-            [ "$(sed -n "$((end_at + 1))p" "$work/console")" = WAY-DONE ] ||
+            # The tail: after the end line the kernel's messages are on the console.
+            sed -n "$((end_at + 1)),\$p" "$work/console" > "$work/tail"
+            stamped "$work/tail"
+            grep -q -a 'way-init: the console shows every level$' "$work/tail" ||
+                fault "the console was not open for kernel messages after the hand-over (its proof record is not there)"
+            done_at=$(grep -n -a '^WAY-DONE$' "$work/tail" | head -n 1 | cut -d: -f1)
+            if [ -z "$done_at" ]; then
                 fault "WAY-DONE does not follow the kernel log"
-            sed -n "$((end_at + 2)),\$p" "$work/console" | grep -q -a 'reboot: Power down' ||
-                fault "the guest did not power itself off after WAY-DONE (no \"reboot: Power down\")"
+            else
+                sed -n "$done_at,\$p" "$work/tail" | grep -q -a 'reboot: Power down' ||
+                    fault "the guest did not power itself off after WAY-DONE (no \"reboot: Power down\")"
+            fi
         fi
-    fi
-elif [ -n "$kmsg" ]; then
-    if [ ! -s "$kmsg" ]; then
-        fault "the kernel log did not come back ($kmsg)"
-    else
-        tr -d '\r' < "$kmsg" > "$work/print"
-        records "$work/print" "WAY-KMSG-LAST $token"
     fi
 else
     if [ ! -s "$journal" ]; then
@@ -174,7 +193,9 @@ else
         tr -d '\r' < "$journal" > "$work/journal"
         end=$(grep -a '^WAY-JOURNAL-END ' "$work/journal" | tail -n 1)
         case "$end" in
-        "WAY-JOURNAL-END status=0 missed=0") ;;
+        "WAY-JOURNAL-END status=0 missed=0") [ -z "$tail" ] || fault "the journal of a boot that was powered off does not say that it stopped" ;;
+        "WAY-JOURNAL-END status=0 missed=0 stopped=0") fault "the journal does not hold its own stop: it does not reach the shutdown" ;;
+        "WAY-JOURNAL-END status=0 missed=0 stopped="[1-9]*) ;;
         "") fault "the journal does not reach its end (no WAY-JOURNAL-END): it was cut short" ;;
         *) fault "the journal is not whole or was not read to its end: $end" ;;
         esac
@@ -185,6 +206,16 @@ else
         else
             head -n 1 "$work/kernel" | grep -q -a -E '^\[ *[0-9]+\.[0-9]{6}\] Linux version ' ||
                 fault "the journal does not begin with the boot's first kernel record"
+        fi
+    fi
+    if [ -n "$tail" ]; then
+        if [ ! -s "$tail" ]; then
+            fault "no console of the power-off ($tail)"
+        else
+            tr -d '\r' < "$tail" > "$work/tail"
+            stamped "$work/tail"
+            grep -q -a 'reboot: Power down' "$work/tail" ||
+                fault "the guest did not power itself off (no \"reboot: Power down\" on the console)"
         fi
     fi
 fi

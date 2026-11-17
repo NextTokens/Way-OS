@@ -23,7 +23,7 @@ mkdir -p "$stage/tests" "$stage/tools/guest" "$stage/local/build"
 cp -R "$WL/tests/way-lsm" "$WL/tests/way-audit" "$WL/tests/way-consent" "$stage/tests/"
 cp "$WL/tools/run-vm.sh" "$WL/tools/judge-boot.sh" "$WL/tools/judge-log.sh" \
     "$WL/tools/mk-initramfs.sh" "$WL/tools/kernel-out.sh" "$stage/tools/"
-cp "$WL/tools/guest/init" "$stage/tools/guest/"
+cp "$WL/tools/guest/init" "$WL/tools/guest/handover.c" "$stage/tools/guest/"
 cd "$stage"
 sh tests/way-lsm/run.sh normal > "$stage/lsm.log" 2>&1 || { cat "$stage/lsm.log"; exit 1; }
 sh tests/way-audit/run.sh notpm > "$stage/audit.log" 2>&1 || { cat "$stage/audit.log"; exit 1; }

@@ -64,8 +64,20 @@ SPLAT="$SPLAT|$S${P}INFO: rcu[a-z_]* (self-)?detected( expedited)? stall"
 # Lockups: soft ("BUG: soft lockup", above), hard, and the hung task detector.
 SPLAT="$SPLAT|$S${P}Watchdog detected hard LOCKUP"
 SPLAT="$SPLAT|${S}INFO: task .* blocked.* for more than [0-9]+ seconds"
-# Lockdep's report that does not say WARNING or BUG.
+# Lockdep's reports that do not begin with WARNING or BUG: the unregistered
+# key, and the bracketed head ("[ BUG: Invalid wait context ]" is the one this
+# kernel has; older ones print "[ INFO: possible ... ]" the same way).
 SPLAT="$SPLAT|${S}INFO: trying to register non-static key"
+SPLAT="$SPLAT|${S}\\[ (BUG|INFO|WARNING): [^]]*\\]"
+# The allocator's own check: "BUG kmalloc-64 (Not tainted): Object already free".
+SPLAT="$SPLAT|${S}BUG [^ :]+ \\([^)]*\\): "
+# The message lines of the debug checks that a warning's head follows, by their
+# own words, should the head be lost: list and plist corruption, a reference
+# count gone wrong, lockdep's and the debug objects' own assertions.
+SPLAT="$SPLAT|${S}(list_add|list_del|plist) corruption"
+SPLAT="$SPLAT|${S}refcount_t: "
+SPLAT="$SPLAT|${S}DEBUG_LOCKS_WARN_ON\\("
+SPLAT="$SPLAT|${S}ODEBUG: "
 # An interrupt nobody handles: "irq 11: nobody cared".
 SPLAT="$SPLAT|${S}irq [0-9]+: nobody cared"
 # WARNING as the first word of a message: WARN() and WARN_ON() ("WARNING:

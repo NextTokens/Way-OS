@@ -7,15 +7,21 @@ image/secureboot/boot.sh and judge them with code of their own. Each must fetch 
 kernel log of every boot and hand it to tools/judge-boot.sh.
 
 1. The login walks share one boot class (tests/way-image/walk.py, and its subclass in
-   tests/way-secureboot/walk.py). Its kernel_log() is run here on a boot object that
-   was never started, with the serial command replaced by a prepared answer: a clean
-   log passes, a log with a splat fails, so does a log that does not begin at the
-   boot, one cut short, one from a journal that missed kernel messages, and a log
-   that cannot be fetched; and both ways a boot powers off go through it first.
-2. Each walk reaches that judge for every boot it logs in to: the calls are looked for
-   in the walks' sources, before the line that prints their verdict.
+   tests/way-secureboot/walk.py). Its two judges are run here on a boot object that was
+   never started:
+   - shutdown_log(), for a boot that powered itself off: the journal is read from the
+     boot's disk afterwards (tools/boot-journal.sh, replaced here by a stand-in that
+     gives a prepared journal) and judged with the console of the power-off. A clean
+     boot passes; a splat in the journal fails, so does one on the console of the
+     power-off, a journal that cannot be read, one without its own stop;
+   - kernel_log(), for a boot the walk stops from outside: the journal is fetched
+     through the login (the serial command is replaced by a prepared answer).
+   poweroff() must judge after the guest has gone, with the console from the moment the
+   power-off was asked for.
+2. Each walk reaches a judge for every boot it logs in to: the calls are looked for in
+   the walks' sources, before the line that prints their verdict.
 3. The signed test-image boots (a kernel and the small guest's initramfs in one signed
-   file, whose init hands its kernel log over as in the small guest) call
+   file, whose first process hands the kernel log over as in the small guest) call
    tools/judge-boot.sh --printed on each boot's console before they print PASS.
    tools/judge-boot.sh itself is exercised on prepared logs of that shape by run.sh.
 
@@ -31,6 +37,7 @@ import sys
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'walks'
+FAKE = SCRATCH / 'root'
 FIRST = 'Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP PREEMPT_DYNAMIC'
 STAMP = '[   {}.000000] way-instance kernel: '
 END = 'WAY-JOURNAL-END status=0 missed=0'
@@ -84,6 +91,7 @@ def boot_of(cls, name, answer, serial=None):
     run.mkdir(parents=True)
     boot = cls.__new__(cls)
     boot.run = run
+    boot.disk = run / 'installed.qcow2'
     boot.log = run / 'serial.log'
     boot.log.write_text(console() if serial is None else serial)
     boot.asked = []
@@ -100,10 +108,10 @@ def boot_of(cls, name, answer, serial=None):
     return boot
 
 
-def judged(boot):
+def judged(call):
     """'pass', 'fail' (the judge refused the log) or the error that stopped it."""
     try:
-        boot.kernel_log()
+        call()
     except AssertionError as error:
         return 'fail', str(error)
     except Exception as error:  # the fetch itself
@@ -111,54 +119,96 @@ def judged(boot):
     return 'pass', ''
 
 
-def boot_class_cases(label, cls):
-    if not hasattr(cls, 'kernel_log'):
-        expect(f'{label}: the boot class fetches and judges the kernel log', False, 'no kernel_log()')
+POWER_OFF = '         Unmounting boot.mou[   21.610001] {}\r\n[   21.789888] reboot: Power down\r\n'
+
+
+def powered_off(cls, module, name, messages=(), end=END + ' stopped=1', late='EXT4-fs (vda1): unmounting filesystem.',
+                power_off=True, readable=True):
+    """shutdown_log() of a boot whose disk holds the given journal and whose console ended
+    with the given power-off."""
+    boot = boot_of(cls, name, None)
+    start = boot.log.stat().st_size
+    with boot.log.open('a') as file:
+        file.write(POWER_OFF.format(late) if power_off else 'Stopped target graphical.target\r\n')
+    (FAKE / 'journal').write_text(journal(*messages, end=end).replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'readable').write_text('yes' if readable else 'no')
+    real, module.ROOT = module.ROOT, FAKE
+    try:
+        return judged(lambda: boot.shutdown_log(start))
+    finally:
+        module.ROOT = real
+
+
+def boot_class_cases(label, cls, module):
+    if not hasattr(cls, 'shutdown_log') or not hasattr(cls, 'kernel_log'):
+        expect(f'{label}: the boot class judges the kernel log of a boot', False, 'no shutdown_log() or kernel_log()')
         return
-    boot = boot_of(cls, 'clean', journal('EXT4-fs (vda1): re-mounted r/w.'))
-    got, detail = judged(boot)
-    expect(f'{label}: a clean kernel log passes', got == 'pass', detail)
-    expect(f'{label}: the journal is asked for the kernel\'s records by transport and facility, and for its end',
-           boot.asked == [FETCH], repr(boot.asked))
-    expect(f'{label}: the fetched log is kept with the run', (boot.run / 'kernel.log').is_file())
+    # A boot that powered itself off: the journal from its disk, and the console of the power-off.
+    got, detail = powered_off(cls, module, 'off-clean', ['EXT4-fs (vda1): re-mounted r/w.'])
+    expect(f'{label}: a clean boot and power-off pass', got == 'pass', detail)
     for name, message in [
             ('a warning with its call trace', 'WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312'),
-            ('a lockdep report', 'WARNING: possible circular locking dependency detected'),
+            ('a lockdep report', '[ BUG: Invalid wait context ]'),
             ('a BUG', 'BUG: sleeping function called from invalid context at kernel/locking/mutex.c:580'),
             ('a sanitizer report', 'UBSAN: array-index-out-of-bounds in drivers/way/engine/run.c:88:17'),
             ('an RCU stall', 'rcu: INFO: rcu_preempt self-detected stall on CPU')]:
-        got, detail = judged(boot_of(cls, 'splat', journal(message)))
-        expect(f'{label}: {name} in the kernel log fails the walk',
+        got, detail = powered_off(cls, module, 'off-splat', [message])
+        expect(f'{label}: {name} in the journal of the boot fails the walk',
                got == 'fail' and message in detail, f'{got}: {detail[:200]}')
-    got, detail = judged(boot_of(cls, 'late', journal('EXT4-fs (vda1): re-mounted r/w.', first=False)))
-    expect(f'{label}: a kernel log that does not begin at the boot fails', got == 'fail', got)
-    got, detail = judged(boot_of(cls, 'empty', '\nWAY-CMD-7:0\n'))
-    expect(f'{label}: an empty answer fails', got == 'fail', got)
-    got, detail = judged(boot_of(cls, 'cut', journal('EXT4-fs (vda1): re-mounted r/w.', end='')))
-    expect(f'{label}: a kernel log cut short (no end line) fails', got == 'fail', got)
-    got, detail = judged(boot_of(cls, 'missed', journal(end='WAY-JOURNAL-END status=0 missed=1')))
+        got, detail = powered_off(cls, module, 'off-late', late=message)
+        expect(f'{label}: {name} on the console of the power-off fails the walk',
+               got == 'fail' and message in detail, f'{got}: {detail[:200]}')
+    got, detail = powered_off(cls, module, 'off-unread', readable=False)
+    expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
+    got, detail = powered_off(cls, module, 'off-no-stop', end=END + ' stopped=0')
+    expect(f'{label}: a journal without its own stop fails', got == 'fail', got)
+    got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-END status=0 missed=1 stopped=1')
     expect(f'{label}: a journal that missed kernel messages fails', got == 'fail', got)
-    got, detail = judged(boot_of(cls, 'program', journal(),
-                                 console('[    3.512345] BUG: a line a program printed on the console')))
-    expect(f'{label}: alarming text on the console is not the kernel\'s word', got == 'pass', got)
-    got, detail = judged(boot_of(cls, 'unfetched', AssertionError("command 'journalctl ...' exited 1, expected 0")))
-    expect(f'{label}: a kernel log that cannot be fetched fails', got == 'fail', got)
-    # Both ways a boot ends go through the judge before anything is sent to the guest.
-    for ending in ('poweroff', 'desktop_poweroff'):
-        boot = boot_of(cls, ending, journal())
+    got, detail = powered_off(cls, module, 'off-no-power', power_off=False)
+    expect(f'{label}: a console without the power-off line fails', got == 'fail', got)
 
-        def stop():
-            raise Stopped()
-        boot.kernel_log = stop
-        try:
-            getattr(boot, ending)()
-            reached = 'ended without the judge'
-        except Stopped:
-            reached = 'judge first' if not boot.sent else 'sent to the guest before the judge'
-        except Exception as error:
-            reached = f'{type(error).__name__} before the judge'
-        expect(f'{label}: {ending}() judges the kernel log before the boot ends',
-               reached == 'judge first', reached)
+    # A boot the walk stops from outside: the journal through the login.
+    boot = boot_of(cls, 'clean', journal('EXT4-fs (vda1): re-mounted r/w.'))
+    got, detail = judged(boot.kernel_log)
+    expect(f'{label}: a clean journal fetched through the login passes', got == 'pass', detail)
+    expect(f'{label}: the journal is asked for the kernel\'s records by transport and facility, and for its end',
+           boot.asked == [FETCH], repr(boot.asked))
+    got, detail = judged(boot_of(cls, 'splat', journal('WARNING: possible circular locking dependency detected')).kernel_log)
+    expect(f'{label}: a splat in a journal fetched through the login fails', got == 'fail', got)
+    got, detail = judged(boot_of(cls, 'late', journal('EXT4-fs (vda1): re-mounted r/w.', first=False)).kernel_log)
+    expect(f'{label}: a journal that does not begin at the boot fails', got == 'fail', got)
+    got, detail = judged(boot_of(cls, 'cut', journal('EXT4-fs (vda1): re-mounted r/w.', end='')).kernel_log)
+    expect(f'{label}: a journal cut short (no end line) fails', got == 'fail', got)
+    got, detail = judged(boot_of(cls, 'program', journal(),
+                                 console('[    3.512345] BUG: a line a program printed on the console')).kernel_log)
+    expect(f'{label}: alarming text on the console is not the kernel\'s word', got == 'pass', got)
+    got, detail = judged(boot_of(cls, 'unfetched', AssertionError("command 'journalctl ...' exited 1, expected 0")).kernel_log)
+    expect(f'{label}: a journal that cannot be fetched fails', got == 'fail', got)
+
+    # poweroff(): the judge runs when the guest has gone, on the console from the power-off on.
+    boot = boot_of(cls, 'poweroff', None)
+    events = []
+
+    class Process:
+        def wait(self, timeout=None):
+            events.append('gone')
+            return 0
+    boot.process = Process()
+    boot.send = lambda line: events.append('sent ' + line)
+    boot.shutdown_log = lambda start: events.append(f'judged from {start}')
+    boot.poweroff()
+    expect(f'{label}: poweroff() judges after the guest has gone, from where the power-off was asked for',
+           events == ['sent systemctl poweroff', 'gone', f'judged from {boot.log.stat().st_size}'], repr(events))
+
+    def refuse(start):
+        raise Stopped()
+    boot.shutdown_log = refuse
+    try:
+        boot.poweroff()
+        reached = 'no failure'
+    except Stopped:
+        reached = 'failed'
+    expect(f'{label}: a kernel log that does not pass fails poweroff()', reached == 'failed', reached)
 
 
 def before(source, call, verdict):
@@ -168,19 +218,33 @@ def before(source, call, verdict):
 
 
 def main():
+    # A root for the walks' code in which tools/boot-journal.sh is a stand-in: it gives the
+    # prepared journal, or fails as it does when a disk holds none. The judges are the real ones.
+    (FAKE / 'tools').mkdir(parents=True, exist_ok=True)
+    for name in ('judge-boot.sh', 'judge-log.sh'):
+        shutil.copyfile(ROOT / 'tools' / name, FAKE / 'tools' / name)
+    (FAKE / 'tools/boot-journal.sh').write_text(
+        '#!/bin/sh\nhere=$(dirname "$0")/..\n[ "$(cat "$here/readable")" = yes ] || '
+        '{ echo "boot-journal: no journal on $1" >&2; exit 1; }\ncp "$here/journal" "$2"\n')
     image = load('image_walk_test', ROOT / 'tests/way-image/walk.py')
-    boot_class_cases('image walk', image.Boot)
+    boot_class_cases('image walk', image.Boot, image)
     secure = load('secure_walk_test', ROOT / 'tests/way-secureboot/walk.py')
-    boot_class_cases('Secure Boot walk', secure.Boot)
+    boot_class_cases('Secure Boot walk', secure.Boot, secure.walk)
     expect('Secure Boot walk: its boot class is the image walk\'s',
            issubclass(secure.Boot, secure.walk.Boot) and secure.Boot.poweroff is secure.walk.Boot.poweroff
-           and getattr(secure.Boot, 'kernel_log', 1) is getattr(secure.walk.Boot, 'kernel_log', 2))
+           and getattr(secure.Boot, 'shutdown_log', 1) is getattr(secure.walk.Boot, 'shutdown_log', 2))
 
     def text(path):
         return (ROOT / path).read_text()
 
     # 2. Every boot a walk logs in to ends through the judge.
     source = text('tests/way-image/walk.py')
+    for ending in ('poweroff', 'desktop_poweroff'):
+        body = re.search(rf'\n    def {ending}\(self\):.*?(?=\n    def )', source, re.S)
+        expect(f'image walk: {ending}() reads the kernel log from the disk once the guest has gone',
+               bool(body) and 0 <= body[0].find('self.process.wait(') < body[0].find('self.shutdown_log(start)'))
+    for walk in ('tests/way-image/walk.py', 'tests/way-secureboot/walk.py'):
+        expect(f'{walk}: a boot knows its disk', 'self.disk = disk' in text(walk))
     for flow, ending in [('on_walk', 'boot.desktop_poweroff()'), ('off_walk', 'boot.poweroff()'),
                          ('returning_walk', 'boot.poweroff()')]:
         body = re.search(rf'\ndef {flow}\(.*?(?=\ndef )', source, re.S)
@@ -217,7 +281,7 @@ def main():
                and before(source, 'tools/judge-boot.sh', verdict))
         expect(f'{walk}: its initramfs is the small guest\'s, whose init hands the kernel log over',
                'tools/mk-initramfs.sh' in text(built)
-               and 'WAY-KMSG-END $way_secret' in text('tools/guest/init'))
+               and 'WAY-KMSG-END %s' in text('tools/guest/handover.c'))
     # The boots these walks start and do not judge are the ones the firmware refuses:
     # no kernel runs, and the walks assert that themselves.
     expect('Secure Boot refusals: a refused boot is asserted to have started no kernel',

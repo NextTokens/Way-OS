@@ -50,6 +50,7 @@ def fresh_phrase():
 class Boot:
     def __init__(self, disk, run):
         self.run = run
+        self.disk = disk
         run.mkdir()
         if len(os.fsencode(run / 'qmp.sock')) >= 108:
             raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')
@@ -522,40 +523,60 @@ class Boot:
             f'the plane refused {early} CONSENT_NEXT poll(s) from a prompt that was not yet nominated'
         print(f'approved card corr={corr} claimed; one consent session throughout: PASS', flush=True)
 
+    def judge_boot(self, *kernel_log):
+        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name,
+                                 '--console', str(self.log), *kernel_log], capture_output=True, text=True)
+        if judged.returncode:
+            raise AssertionError(f'kernel log of boot {self.run.name!r} did not pass; see {self.run}:\n'
+                                 + judged.stderr)
+
+    def shutdown_log(self, start):
+        """After the guest has powered itself off: read the kernel's records of
+        this boot out of the journal on its disk (tools/boot-journal.sh) and
+        have tools/judge-boot.sh judge them, with the console from byte `start`
+        on, where the power-off was asked for. The journal holds the boot from
+        its first record until the journal stopped in the shutdown, and it is
+        read from outside, so nothing in the guest has a say in it; what the
+        kernel said after that is on the console. poweroff() and
+        desktop_poweroff() end every boot of a walk through here."""
+        journal = self.run / 'kernel.log'
+        tail = self.run / 'power-off.log'
+        tail.write_bytes(self.log.read_bytes()[start:])
+        read = subprocess.run(['sh', str(ROOT / 'tools/boot-journal.sh'), str(self.disk), str(journal)],
+                              capture_output=True, text=True)
+        if read.returncode:
+            raise AssertionError(f'kernel log of boot {self.run.name!r} could not be read from its disk:\n'
+                                 + read.stderr)
+        self.judge_boot('--journal', str(journal), '--tail', str(tail))
+        print(f'{self.run.name}: kernel log of the whole boot read from its disk and judged, '
+              'no splat: PASS', flush=True)
+
     def kernel_log(self):
-        """Fetch this boot's kernel log through the serial login and have
-        tools/judge-boot.sh judge it for kernel splats. The console of an
-        installed system takes errors only, so a warning shows nowhere else.
-        The journal is asked for the kernel's own records by transport and
-        facility, and for how often it missed kernel messages; the end line
-        proves the answer was not cut short. Every boot of a walk ends through
-        here: poweroff() and desktop_poweroff() call it, and a walk that ends
-        a boot another way calls it itself. A log that cannot be fetched fails
-        the walk."""
+        """For a walk that ends a boot without powering it off (it stops the
+        machine from outside): fetch the kernel log through the serial login
+        and have tools/judge-boot.sh judge it. The journal is asked for the
+        kernel's own records by transport and facility, and for how often it
+        missed kernel messages; the end line proves the answer was not cut
+        short. There is no shutdown to judge in such a boot."""
         data = self.command(
             'journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0; '
             'echo "WAY-JOURNAL-END status=$? missed=$(journalctl -b --no-pager -o cat '
             '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"', timeout=120)
         path = self.run / 'kernel.log'
         path.write_text(data)
-        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name,
-                                 '--console', str(self.log), '--journal', str(path)],
-                                capture_output=True, text=True)
-        if judged.returncode:
-            raise AssertionError(f'kernel log of boot {self.run.name!r} did not pass; see {path}:\n'
-                                 + judged.stderr)
+        self.judge_boot('--journal', str(path))
         print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
 
     def poweroff(self):
-        self.kernel_log()
         self.logged_in = False
+        start = self.log.stat().st_size
         self.send('systemctl poweroff')
         rc = self.process.wait(timeout=30)
         assert rc == 0, f'guest did not power itself off: {rc}'
+        self.shutdown_log(start)
         print('guest powered itself off: PASS', flush=True)
 
     def desktop_poweroff(self):
-        self.kernel_log()
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
         self.logged_in = False
@@ -570,6 +591,7 @@ class Boot:
                    min(im.getpixel((830, 485))) > 220
         im = self.wait_screen('08-power-dialog', power_dialog)
         bottom = max(y for y in range(300, 650) if min(im.getpixel((640, y))) > 220)
+        start = self.log.stat().st_size
         self.qmp.click(730, bottom - 44)
         try:
             rc = self.process.wait(timeout=15)
@@ -577,6 +599,7 @@ class Boot:
             self.shot('09-power-pending')
             raise AssertionError('desktop power-off confirmation did not end the guest')
         assert rc == 0, f'power-off returned {rc}'
+        self.shutdown_log(start)
         print('desktop power-off confirmation ended the guest: PASS', flush=True)
 
     def close(self):

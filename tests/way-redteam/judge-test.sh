@@ -34,8 +34,9 @@ trap cleanup EXIT
 cases=0
 # judge <pass|fail> <name>: the serial log is read from standard input, one line per line; the
 # carriage returns of a real serial console are added here, and with them what the guest's
-# init (tools/guest/init) prints around a test and the runner requires: its commitment at the
-# top and, around WAY-DONE, its hand-over of the kernel log and the power-off.
+# first process (tools/guest/handover.c) prints around a test and the runner requires: its
+# commitment at the top and, around WAY-DONE, its hand-over of the kernel log, the proof that
+# the console then shows the kernel's messages, and the power-off.
 # tests/way-tools/run.sh has the cases about that hand-over and about kernel splats.
 SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
@@ -46,8 +47,9 @@ judge() {
         NR == 1 { print "[    0.000000] Linux version 7.3.4"; print "WAY-INIT commit=" commit }
         $0 == "WAY-DONE" {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
-            print "13,1,9000000,-;WAY-KMSG-LAST " secret; print "WAY-KMSG-END " secret
-            print; print "[    9.000000] reboot: Power down"; next
+            print "WAY-KMSG-END " secret
+            print; print "[    9.000000] way-init: the console shows every level"
+            print "[    9.000001] reboot: Power down"; next
         }
         { print }' | sed 's/$/\r/' > "$serial"
     out=$SCRATCH/$name.out

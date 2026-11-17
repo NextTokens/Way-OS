@@ -23,6 +23,7 @@ class Boot(walk.Boot):
         # Same serial/display transport as tests/way-image/walk.py; only the
         # project boot wrapper and private evidence directory differ.
         self.run = run
+        self.disk = disk
         run.mkdir()
         if len(os.fsencode(run / 'qmp.sock')) >= 108:
             raise ValueError(f'QMP socket path exceeds UNIX limit: {run}')

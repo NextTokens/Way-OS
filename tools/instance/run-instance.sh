@@ -66,41 +66,21 @@ trap 'rm -rf "$DISKS"; if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then rm -f "$WL_
 # from a copy in which run.sh is executable: a checkout that does not keep
 # file modes must not turn a test into one that silently does not run.
 cp -R "$PAYLOAD" "$DISKS/payload"
-# The kernel log is part of the verdict, and the instance's own service saves
-# it without checking that it is whole. So the payload disk gets a run.sh of
-# this script's around the payload's (which runs as .way-run.sh): when the
-# payload has returned, it writes one last record that names this run's token
-# into the kernel log and saves the log, record by record as /dev/kmsg gives
-# it, to the results disk. The judge then has sequence numbers (nothing
-# missing from the boot's first record on), that last record (the capture was
-# not cut short, by a full disk or anything else), and each record's facility
-# (the kernel's own records, not what a program wrote into /dev/kmsg).
+# The kernel log is part of the verdict, and nothing the payload can change may
+# take part in handing it over. So the payload disk, which the instance gets
+# read-only, has a run.sh of this script's: the static program
+# tools/guest/handover.c. It commits to a secret on the console, runs the
+# payload's own run.sh (as .way-run.sh) in a control group of its own, kills
+# that group when the payload has returned, and prints the kernel log on the
+# console up to an end line that opens the commitment. The judge then has
+# sequence numbers (nothing missing from the boot's first record on), an end
+# only that process can have printed, each record's facility (the kernel's own
+# records, not what a program wrote into /dev/kmsg), and from the end line on
+# the kernel's messages on the console up to the power-off.
 [ ! -e "$DISKS/payload/.way-run.sh" ] || fail "$PAYLOAD has a file named .way-run.sh"
-TOKEN=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 mv "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
-cat > "$DISKS/payload/run.sh" <<WRAPPER
-#!/bin/sh
-# Written by tools/instance/run-instance.sh around the payload's run.sh.
-status=0
-./.way-run.sh || status=\$?
-echo "WAY-KMSG-LAST $TOKEN" > /dev/kmsg
-python3 -c '
-import os, sys
-log = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
-with open(sys.argv[1], "wb") as out:
-    while True:
-        try:
-            out.write(os.read(log, 65536))
-        except BlockingIOError:  # the end of the log
-            break
-        except BrokenPipeError:  # records were overwritten under the reader; the gap will show
-            continue
-    out.flush()
-    os.fsync(out.fileno())
-' "\$WAY_RESULTS/kmsg.log"
-echo "WAY-KMSG saved status=\$?"
-exit \$status
-WRAPPER
+cc -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
+    fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
@@ -145,18 +125,19 @@ debugfs -R "rdump / $RUN/results" "$DISKS/results.img" >/dev/null 2>&1 || true
 rmdir "$RUN/results/lost+found" 2>/dev/null || true
 
 # The verdict. The instance keeps kernel messages off the console once the
-# payload service runs, so a warning the payload provoked is not in the serial
-# log, and what programs print there proves nothing about the kernel. A run
-# passes only when tools/judge-boot.sh finds no failure marker on the console
-# and the kernel log this run saved (above) whole, ended and without a splat.
+# payload service runs, so a warning the payload provoked is not among the
+# lines it printed, and what programs print proves nothing about the kernel. A
+# run passes only when tools/judge-boot.sh finds no failure marker on the
+# console and the kernel log handed over there (above) whole, ended by the
+# hand-over's own process and without a splat, the console's tail up to the
+# power-off included.
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
 grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
-grep -q '^WAY-DONE' "$RUN/serial.txt" || fault "the instance did not print WAY-DONE"
-TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" \
-    --kmsg "$RUN/results/kmsg.log" --end "$TOKEN" > /dev/null || fault "the logs did not pass tools/judge-boot.sh"
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" --printed > /dev/null ||
+    fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS
 

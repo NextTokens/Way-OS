@@ -374,6 +374,7 @@ echo probe-complete
         assert re.search(rf'(?m)^{uid_b}$', denied) and f'user-{uid_b}.slice' in denied, denied
         assert 'card-active' in denied and 'PermissionError: [Errno 13]' in denied \
             and 'probe-complete' in denied, denied
+        boot.kernel_log()
         print('way-seats outside judge: PASS', flush=True)
         (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'two_users': True,
             'greeter_switch': True, 'cross_user_refused': True, 'per_user_attention': True,

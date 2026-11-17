@@ -132,6 +132,7 @@ def main():
         assert tasks < 16 and memory < 16 * 1024 * 1024, (tasks, memory)
         print(f'way-phrase installed SAK peak during phrase entry: '
               f'tasks={tasks} memory_bytes={memory}', flush=True)
+        boot.kernel_log()
         print('way-phrase outside judge: PASS', flush=True)
     finally:
         boot.close()

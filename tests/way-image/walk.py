@@ -522,7 +522,26 @@ class Boot:
             f'the plane refused {early} CONSENT_NEXT poll(s) from a prompt that was not yet nominated'
         print(f'approved card corr={corr} claimed; one consent session throughout: PASS', flush=True)
 
+    def kernel_log(self):
+        """Fetch this boot's kernel log through the serial login and have
+        tools/judge-boot.sh judge it, with the console, for kernel splats. The
+        console of an installed system takes errors only, so a warning shows
+        nowhere else. Every boot of a walk ends through here: poweroff() and
+        desktop_poweroff() call it, and a walk that ends a boot another way
+        calls it itself. A log that cannot be fetched fails the walk."""
+        data = self.command('journalctl -k -b --no-pager', timeout=120)
+        path = self.run / 'kernel.log'
+        path.write_text(data)
+        judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name,
+                                 '--console', str(self.log), '--journal', str(path)],
+                                capture_output=True, text=True)
+        if judged.returncode:
+            raise AssertionError(f'kernel log of boot {self.run.name!r} did not pass; see {path}:\n'
+                                 + judged.stderr)
+        print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
+
     def poweroff(self):
+        self.kernel_log()
         self.logged_in = False
         self.send('systemctl poweroff')
         rc = self.process.wait(timeout=30)
@@ -530,6 +549,7 @@ class Boot:
         print('guest powered itself off: PASS', flush=True)
 
     def desktop_poweroff(self):
+        self.kernel_log()
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
         self.logged_in = False

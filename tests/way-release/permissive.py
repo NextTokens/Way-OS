@@ -54,7 +54,7 @@ def main():
         unsigned = run / (mode + '.unsigned.efi')
         signed = run / (mode + '.signed.efi')
         manifest = run / (mode + '.manifest')
-        cmdline = 'console=ttyS0,115200 panic=-1 way.release-permissive=' + mode
+        cmdline = 'console=ttyS0,115200 panic=-1 way.dmesg way.release-permissive=' + mode
         if mode == 'middle':
             cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
         command('python3', ROOT / 'local/toolroot/usr/lib/systemd/ukify', 'build',
@@ -135,6 +135,9 @@ def main():
                                 else 'WAY-RELEASE PASS release enrolment keeps permissive replay weak')
                     if 'WAY-TEST exit=0' not in text or expected not in text:
                         raise RuntimeError(mode + ' verdict failed: ' + str(serial))
+                    # The guest's init printed its kernel log at the end (way.dmesg): no splat in it.
+                    command('sh', ROOT / 'tools/judge-boot.sh', '--name', 'release-permissive-' + mode,
+                            '--console', serial, '--printed')
                     print('way-release permissive', mode, 'PASS', serial, flush=True)
                 finally:
                     if boot is not None and boot.poll() is None:

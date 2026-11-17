@@ -84,6 +84,9 @@ def main():
         text = serial.read_text(errors='replace').replace('\r', '')
         if 'WAY-TEST exit=0' not in text or 'WAY-RELEASE PASS clean boot enrolled-quoted' not in text:
             raise RuntimeError('enrolled quote failed; see ' + str(serial))
+        # The guest's init printed its kernel log at the end (way.dmesg): no splat in it.
+        subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', 'release-quote',
+                        '--console', str(serial), '--printed'], check=True)
         subprocess.run(['python3', str(ROOT / 'tools/release/ship-enrolment.py'),
                         str(medium), str(enrol), str(shipped), str(run)], check=True)
         print('way-release quote: PASS (event-log replay, offline enrolment, enrolled-quoted guest)', run)

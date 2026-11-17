@@ -41,8 +41,11 @@ sh "$HERE/boot.sh" prepare "$BASE.new" "$LOG" \
 
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 grep '^WAY-' "$RUN/serial.txt" || true
+# The console is all this boot leaves (the first boot of the distribution's own
+# image saves nothing outside its disk): failure markers and whatever the
+# kernel put on the console are judged by the shared list, tools/judge-log.sh.
 if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
-    ! grep -q -E '^WAY-[A-Z]+ FAILED|Kernel panic' "$RUN/serial.txt"; then
+    TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" "$RUN/serial.txt" >&2; then
     mv "$BASE.new" "$BASE"
     # A disk made on top of the previous base does not fit the new one.
     for layer in "$OUT"/*.qcow2; do

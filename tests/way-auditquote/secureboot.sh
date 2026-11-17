@@ -51,7 +51,7 @@ python3 "$TOOLS/usr/lib/systemd/ukify" build \
     --stub="$TOOLS/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \
     --linux="$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
     --initrd="$WL/local/build/initramfs-$name.cpio.gz" \
-    --cmdline='console=ttyS0,115200 panic=-1' \
+    --cmdline='console=ttyS0,115200 panic=-1 way.dmesg' \
     --uname="$(cat "$WL_KERNEL_OUT/include/config/kernel.release")" \
     --os-release='ID=way-auditquote-test' \
     --output="$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"

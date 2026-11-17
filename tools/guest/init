@@ -4,9 +4,12 @@
 #
 # It prints one line per fact with a WAY- prefix, so the outside can judge the
 # boot from the serial log. Kernel messages are kept off the console while it
-# runs, so they cannot cut a line in two; a panic still gets through. Add
-# way.dmesg to the kernel command line to have the whole kernel log printed at
-# the end, and way.shell for a shell before power off.
+# runs, so they cannot cut a line in two; a panic still gets through. With
+# way.dmesg on the kernel command line the whole kernel log is printed at the
+# end, between WAY-DMESG-BEGIN and WAY-DMESG-END: tools/run-vm.sh always asks
+# for it, and so does every other boot of this initramfs that is judged,
+# because the judge (tools/judge-boot.sh) fails a boot whose kernel log it has
+# not seen. way.shell gives a shell before power off.
 
 /bin/busybox mkdir -p /proc /sys /dev /tmp /run
 /bin/busybox mount -t proc proc /proc

@@ -77,15 +77,13 @@ SPLAT="$SPLAT|(\\[ *[0-9]+\\.[0-9]{6}\\] |kernel: )WARNING: "
 # short; every entry says why. A line here is not a failure and is not
 # printed.
 #
-# 1. UBSAN's alignment check in code that is not this project's. The debug
-#    variant (kernel/configs/way-debug.config) sets CONFIG_UBSAN_ALIGNMENT, and
-#    x86 reads and writes unaligned words by design: lib/Kconfig.ubsan says the
-#    option "may produce a lot of false positives" on such an architecture, and
-#    every boot of that variant prints over a hundred of them from the ACPI
-#    interpreter, the allocator, the BPF JIT and the like, before any test
-#    runs. In the project's own directories (OWN) the same report stays a
-#    failure: there the variant is meant to look.
-HARMLESS='UBSAN: misaligned-access in '
+# The list is empty. Its one entry was UBSAN's alignment report outside the
+# project's own code, which the debug variant printed over a hundred times a
+# boot; that variant no longer sets CONFIG_UBSAN_ALIGNMENT (the reason is in
+# kernel/configs/way-debug.config), so the report cannot be healthy any more
+# and fails like any other. HARMLESS is an expression for such lines and OWN
+# one for the lines among them that stay failures (the project's own code).
+HARMLESS=''
 OWN='/(security|drivers)/way/'
 
 fail() { echo "judge-log: $*" >&2; exit 2; }
@@ -119,10 +117,14 @@ report() {
 
 { grep -a -E "$MARKER" "$work/lines" || true; } > "$work/markers"
 { grep -a -E "$SPLAT" "$work/lines" || true; } > "$work/hits"
-{
-    grep -a -v -E "$HARMLESS" "$work/hits" || true
-    grep -a -E "$HARMLESS" "$work/hits" | grep -a -E "$OWN" || true
-} > "$work/splats"
+if [ -z "$HARMLESS" ]; then
+    cp "$work/hits" "$work/splats"
+else
+    {
+        grep -a -v -E "$HARMLESS" "$work/hits" || true
+        grep -a -E "$HARMLESS" "$work/hits" | grep -a -E "$OWN" || true
+    } > "$work/splats"
+fi
 report marker "$work/markers"
 report splat "$work/splats"
 [ -s "$work/markers" ] || [ -s "$work/splats" ] || exit 0

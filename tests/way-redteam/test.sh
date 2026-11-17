@@ -95,14 +95,13 @@ if [ -x ./redteam ]; then
     fi
 fi
 
+# The kernel log as the batteries left it. It is judged outside, by the list
+# every guest is judged by (tools/judge-log.sh, through tools/run-vm.sh, which
+# reads these lines and the print the init makes at the end): a list of its own
+# here failed every run of the debug variant on "Call Trace:" alone, and would
+# drift from the shared one.
 echo "WAY-RT-KERNEL-BEGIN"
-dmesg > /tmp/dmesg.out
-cat /tmp/dmesg.out
+dmesg
 echo "WAY-RT-KERNEL-END"
-if grep -qE 'BUG:|Oops:|WARNING:|general protection fault|Call Trace:|RIP:|Kernel panic' /tmp/dmesg.out; then
-	echo "WAY-RT FAILED kernel log is not clean"
-	grep -nE 'BUG:|Oops:|WARNING:|general protection fault|Call Trace:|RIP:|Kernel panic' /tmp/dmesg.out
-	status=1
-fi
 
 exit $status

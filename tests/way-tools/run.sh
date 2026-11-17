@@ -17,6 +17,12 @@
 #  3. tools/instance/run-instance.sh: the same, with the splat in the saved kernel log, in the
 #     saved journal or on the console; a run whose kernel log did not come back, or came back
 #     with records lost that neither the console nor the journal holds, fails.
+#  4. tools/judge-boot.sh by itself, the one judge of a boot that both runners and every walk
+#     call: the three ways a kernel log reaches it (printed on the console, saved by the
+#     guest, fetched as a journal), each failing on a splat, on a log that is not there and
+#     on a log with a gap.
+#  5. The walks' own judges (walks_test.py): each walk fetches the kernel log of every boot
+#     and fails on a splat in it.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -49,7 +55,7 @@ mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
 export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance"
-for file in run-vm.sh judge-log.sh kernel-out.sh instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh judge-log.sh judge-boot.sh kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/screenshot.sh; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
@@ -143,6 +149,7 @@ kmemleak kmemleak: 3 new suspected memory leaks (see /sys/kernel/debug/kmemleak)
 ubsan-bounds UBSAN: array-index-out-of-bounds in drivers/way/engine/run.c:88:17
 ubsan-shift UBSAN: shift-out-of-bounds in kernel/sched/core.c:1234:21
 ubsan-alignment-in-own-code UBSAN: misaligned-access in /build/linux/security/way/audit.c:77:9
+ubsan-alignment-elsewhere UBSAN: misaligned-access in /build/linux/drivers/acpi/acpica/rsutils.c:112:3
 lockdep-circular WARNING: possible circular locking dependency detected
 lockdep-recursive WARNING: possible recursive locking detected
 lockdep-inconsistent WARNING: inconsistent lock state
@@ -167,8 +174,8 @@ LINES
 # What healthy runs print, taken from the archived logs of passing runs and from the kernel
 # logs of the suites' own guests: none is a splat. The last entries are an out-of-memory kill
 # (the hook suite provokes them, and it prints a call trace), a user program's own crash, and
-# the alignment report of the debug variant in code that is not this project's, which is on
-# the allow-list.
+# the lines that stand around any report (they are not what is matched: the report's head
+# line is).
 cat > "$SCRATCH/healthy" <<'LINES'
 pci-report-a-bug [    0.412345] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
 lapic-nmi [    0.012345] ACPI: LAPIC_NMI (acpi_id[0xff] dfl dfl lint[0x1])
@@ -192,9 +199,8 @@ oom-kill [   20.123456] rt invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order
 oom-kill-trace [   20.123460] Call Trace:
 oom-kill-victim [   20.123999] Out of memory: Killed process 412 (rt) total-vm:1048576kB, anon-rss:917504kB
 user-crash [   10.123456] traps: rt[412] trap divide error ip:401bcd sp:7ffd0a1c2c40 error:0 in rt[1bcd,401000+b6000]
-ubsan-alignment-cut [    0.004000] ------------[ cut here ]------------
-ubsan-alignment [    0.004001] UBSAN: misaligned-access in /build/linux/drivers/acpi/acpica/rsutils.c:112:3
-ubsan-alignment-end [    0.004050] ---[ end trace ]---
+report-cut [    0.004000] ------------[ cut here ]------------
+report-end [    0.004050] ---[ end trace ]---
 LINES
 
 STAMP='[   12.345678] '
@@ -480,6 +486,74 @@ instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
 grep -v '^WAY-DONE' "$SCRATCH/case/serial" > "$SCRATCH/lines"
 cp "$SCRATCH/lines" "$SCRATCH/case/serial"
 instance fail "an instance that did not finish"
+
+# --- 4. tools/judge-boot.sh -----------------------------------------------------------------
+# boot <pass|fail|usage> <name> <arguments...>: what the judge of one boot says.
+boot() {
+    want=$1 what=$2
+    shift 2
+    status=0
+    sh "$WL/tools/judge-boot.sh" --name case "$@" > "$SCRATCH/judge.out" 2>&1 || status=$?
+    case "$status" in 0) got=pass ;; 1) got=fail ;; 2) got=usage ;; *) got="status $status" ;; esac
+    expect "$want" "$got" "judge-boot $what"
+}
+if [ -f "$WL/tools/judge-boot.sh" ]; then
+    B=$SCRATCH/boot
+    mkdir -p "$B"
+    SPLAT_LINE="${STAMP}WARNING: possible circular locking dependency detected"
+    # The kernel log printed on the console (the small guest and the signed test images).
+    vm_serial "$SCRATCH/none" "$SCRATCH/none"
+    cp "$SCRATCH/case/serial" "$B/printed"
+    boot pass "a printed kernel log" --console "$B/printed" --printed
+    printf '%s\n' "$SPLAT_LINE" > "$SCRATCH/lines"
+    vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+    boot fail "a splat in a printed kernel log" --console "$SCRATCH/case/serial" --printed
+    grep -q -F "splat: $SPLAT_LINE" "$SCRATCH/judge.out" || expect named "not named" "judge-boot names the splat it found"
+    grep -v '^WAY-DMESG-END' "$B/printed" > "$B/unfinished"
+    boot fail "a printed kernel log that does not end" --console "$B/unfinished" --printed
+    sed '/^WAY-DMESG-BEGIN/,/^WAY-DMESG-END/d' "$B/printed" > "$B/unprinted"
+    boot fail "a console without the print it was told of" --console "$B/unprinted" --printed
+    # The kernel log saved by the guest (the instance), with and without its journal.
+    instance_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
+    cp "$SCRATCH/case/serial" "$B/console"
+    cp "$SCRATCH/case/dmesg.log" "$B/dmesg"
+    cp "$SCRATCH/case/journal.log" "$B/journal"
+    boot pass "a saved kernel log" --console "$B/console" --dmesg "$B/dmesg"
+    boot pass "a saved kernel log and a journal" --console "$B/console" --dmesg "$B/dmesg" --journal "$B/journal"
+    { cat "$B/dmesg"; echo "$SPLAT_LINE"; } > "$B/dmesg-splat"
+    boot fail "a splat in a saved kernel log" --console "$B/console" --dmesg "$B/dmesg-splat"
+    boot fail "a saved kernel log that is not there" --console "$B/console" --dmesg "$B/no-such-file" --journal "$B/journal"
+    : > "$B/empty"
+    boot fail "a saved kernel log that is empty" --console "$B/console" --dmesg "$B/empty"
+    sed 1,2d "$B/dmesg" > "$B/dmesg-late"
+    boot fail "a saved kernel log that begins after the console ended" --console "$B/console" --dmesg "$B/dmesg-late"
+    boot pass "the same with a journal from the boot's first line" --console "$B/console" --dmesg "$B/dmesg-late" --journal "$B/journal"
+    # The kernel log fetched as a journal (the walks of installed images).
+    boot pass "a fetched journal" --console "$B/console" --journal "$B/journal"
+    { cat "$B/journal"; echo "Nov 17 08:54:03 way-instance kernel: WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"; } > "$B/journal-splat"
+    boot fail "a splat in a fetched journal" --console "$B/console" --journal "$B/journal-splat"
+    { cat "$B/journal"; echo "Nov 17 08:54:03 way-instance gnome-shell[1800]: BUG: a program's word"; } > "$B/journal-program"
+    boot pass "a program's line in a fetched journal" --console "$B/console" --journal "$B/journal-program"
+    grep -v ' kernel: Linux version ' "$B/journal" > "$B/journal-late"
+    boot fail "a fetched journal that does not begin at the boot" --console "$B/console" --journal "$B/journal-late"
+    boot fail "a fetched journal that is empty" --console "$B/console" --journal "$B/empty"
+    boot fail "a fetched journal that is not there" --console "$B/console" --journal "$B/no-such-file"
+    { cat "$B/console"; printf '%s\r\n' "[    3.512345] BUG: kernel NULL pointer dereference, address: 0000000000000010"; } > "$B/console-splat"
+    boot fail "a splat on the console alone" --console "$B/console-splat" --journal "$B/journal"
+    { cat "$B/console"; printf 'WAY-RT3-FAILED a child\r\n'; } > "$B/console-marker"
+    boot fail "a failure marker on the console" --console "$B/console-marker" --journal "$B/journal"
+    boot fail "a console that is not there" --console "$B/no-such-file" --journal "$B/journal"
+    # A boot cannot be judged without its kernel log, nor without its console.
+    boot usage "no kernel log named" --console "$B/console"
+    boot usage "no console named" --journal "$B/journal"
+else
+    expect present absent "tools/judge-boot.sh"
+fi
+
+# --- 5. the walks ---------------------------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-tools/walks_test.py" || status=$?
+expect 0 "$status" "the walks' kernel-log judges (walks_test.py, exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

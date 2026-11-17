@@ -113,36 +113,18 @@ rmdir "$RUN/results/lost+found" 2>/dev/null || true
 # payload provoked is not in the serial log: the kernel log that service saves
 # on the results disk is judged with it, and so are the kernel's lines in the
 # saved journal, which holds them from the first even when the kernel's own
-# ring was overwritten. A run passes only when the saved kernel log came back
-# and nothing of the log went unseen: its first record is also on the console
-# (which shows the log from the boot's first record until that service takes
-# over), or the journal holds the kernel's lines from the boot's first.
-# Markers and splats are tools/judge-log.sh's to name.
+# ring was overwritten. A run passes only when tools/judge-boot.sh finds the
+# saved kernel log there, nothing of it unseen, and no failure marker or kernel
+# splat in any of the three (tools/judge-log.sh names those).
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
 grep -q '^WAY-TEST exit=0$' "$RUN/serial.txt" || fault "the payload did not report exit status 0"
 grep -q '^WAY-DONE' "$RUN/serial.txt" || fault "the instance did not print WAY-DONE"
-set -- "$RUN/serial.txt"
-if [ ! -s "$RUN/results/dmesg.log" ]; then
-    fault "the kernel log did not come back (no results/dmesg.log)"
-else
-    set -- "$@" "$RUN/results/dmesg.log"
-    first=$(head -n 1 "$RUN/results/dmesg.log")
-    grep -q -a -F -e "$first" "$RUN/serial.txt" ||
-        grep -q -a -E '^[^:]*:[0-9]{2}:[0-9]{2}[^ ]* [^ ]+ kernel: Linux version ' "$RUN/results/journal.log" 2>/dev/null ||
-        fault "the saved kernel log begins after the console's last kernel line and the journal does not begin at the boot: records were overwritten unseen"
-fi
-[ ! -s "$RUN/results/journal.log" ] || set -- --journal "$RUN/results/journal.log" "$@"
-judged=0
-found=$(TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" "$@") || judged=$?
-if [ "$judged" -eq 1 ]; then
-    printf '%s\n' "$found" | sed 's/^/run-instance:   /' >&2
-    fault "a failure marker or a kernel splat in the logs"
-elif [ "$judged" -ne 0 ]; then
-    fault "tools/judge-log.sh could not judge the logs (status $judged)"
-fi
+set -- --name "$ID" --console "$RUN/serial.txt" --dmesg "$RUN/results/dmesg.log"
+[ ! -s "$RUN/results/journal.log" ] || set -- "$@" --journal "$RUN/results/journal.log"
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" "$@" > /dev/null || fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS
 

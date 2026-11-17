@@ -68,31 +68,13 @@ status=0
 # The verdict. The guest's init keeps kernel messages off the console while a
 # test runs (tools/guest/init), so a warning the test provoked is not among the
 # lines above it: way.dmesg on the command line makes the init print the whole
-# kernel log at the end, between WAY-DMESG-BEGIN and WAY-DMESG-END, and a run
-# passes only when that print is there, joins the console and shows no splat.
-# It joins the console when its first record is also among the lines above it:
-# the console shows the kernel log from the boot's first record until the init
-# takes over, so the two together are the whole log. A print that begins later
-# than the console ended (the log's ring was overwritten: the debug variant
-# fills it at boot) leaves records nobody saw. Markers and splats are
-# tools/judge-log.sh's to name.
+# kernel log at the end, between WAY-DMESG-BEGIN and WAY-DMESG-END. A run
+# passes only when the guest finished and tools/judge-boot.sh finds that print
+# there, joined to the console, and no failure marker or kernel splat in the
+# log (tools/judge-log.sh names those).
 faults=0
-fault() { echo "run-vm: $*" >&2; faults=$((faults + 1)); }
-grep -q "^WAY-DONE" "$LOG" || fault "the guest did not print WAY-DONE"
-judged=0
-found=$(TMPDIR="$RUN" sh "$WL/tools/judge-log.sh" "$LOG") || judged=$?
-if [ "$judged" -eq 1 ]; then
-    printf '%s\n' "$found" | sed 's/^/run-vm:   /' >&2
-    fault "a failure marker or a kernel splat in the log"
-elif [ "$judged" -ne 0 ]; then
-    fault "tools/judge-log.sh could not judge the log (status $judged)"
-fi
-first=$(tr -d '\r' < "$LOG" | sed -n '/^WAY-DMESG-BEGIN$/{n;p;q;}')
-if ! grep -q "^WAY-DMESG-END" "$LOG"; then
-    fault "the guest did not print its kernel log (no WAY-DMESG-END)"
-elif [ -z "$first" ] || ! tr -d '\r' < "$LOG" | sed '/^WAY-DMESG-BEGIN$/,$d' | grep -q -a -F -x -e "$first"; then
-    fault "the printed kernel log begins after the console's last kernel line: records between them were overwritten unseen"
-fi
+grep -q "^WAY-DONE" "$LOG" || { echo "run-vm: the guest did not print WAY-DONE" >&2; faults=1; }
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" --console "$LOG" --printed > /dev/null || faults=1
 if [ "$faults" -eq 0 ]; then
     echo "run-vm: PASS ($LOG)"
     exit 0

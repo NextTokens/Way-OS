@@ -18,7 +18,10 @@ logout, and retains it while the dedicated VT 8 card kiosk owns the seat. The
 plane already matches the requester's kernel-authenticated uid to the active
 session uid, and its `NEXT` and answer paths require the nominated prompt's
 pidfd. An inactive account's request receives a bounded refusal; a session
-switch withdraws its waiting ticket. The root helper freezes the requester's
+switch withdraws its waiting ticket. A switch is taken from a fresh reading of
+the seat, made after both kiosks are seen stopped; a reading taken while a
+kiosk still held the seat never ends a session (see
+[way-image.md](way-image.md)). The root helper freezes the requester's
 slice before its final seat recheck and kiosk activation, and checks that the
 frozen desktop still matches the requester before paint or answer. A switch
 already queued in logind that completes before the final check is refused.

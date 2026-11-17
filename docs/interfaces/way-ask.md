@@ -44,33 +44,65 @@ may allow other users to ask questions; neither configuration nor credentials be
 that directory. The instance payload creates a dedicated service user and permits ordinary
 users to connect while keeping endpoint replacement restricted to that service user.
 
-The cause of the reported second-account `status=-2` is **unconfirmed**. The saved
-failure has a screenshot but no answer-service journals or transport errno. Both
-services start at boot, are shared by the accounts, and have no automatic restart;
-the second account asked minutes after boot. The old `status=-2: answer service
-unavailable` covered any non-timeout transport error at either hop, so it cannot
-establish that a socket was late. A delayed listener is one reproducible failure
-mode, and the retry is a defensive bound for it, not proof that it caused the
-historical failure.
+### Start-up ordering
 
-The follow-up source check found no seat-switch command that stops either answer
-unit: the seat supervisor changes only the consent presenter. The broker and
-route units have no `Restart=` policy. Their servers can exit on a signal or
-receive-loop error; their systemd memory limits can also stop them. The mock
-provider does not emit `-2` or use HTTP, and a full worker table has its own
-`-16` response. The observed label therefore points to a transport failure at
-one of the two service calls, without identifying its errno or exact hop.
-These checks narrow the possibilities but cannot identify what happened in the
-saved failure without its service state, journals and transport errno.
+`wayllm-broker.service` owns `RuntimeDirectory=way-ask`. `way-ask.service` is
+ordered after it and names `/run/way-ask` in `ReadWritePaths=`, so systemd must
+find that directory when it sets up the route's mount namespace. The broker was
+`Type=simple`, which systemd counts as started as soon as it has forked, before
+the forked child has made the runtime directory. The route could then start
+first and fail with `226/NAMESPACE` (`Failed to set up mount namespacing:
+/run/way-ask: No such file or directory`). With no `Restart=` policy, the route
+stayed dead for the whole boot. Every `ai` then reported `answer route
+unavailable after startup wait (errno=2)`, and the boot was `degraded`. The
+wave-12 Secure Boot walk investigation saw this in 3 of 21 boots with two guest
+CPUs and in none of 17 with four.
+
+The broker is now `Type=exec`: systemd counts it as started only once its
+binary has been executed, which comes after the runtime directory exists. The
+route is `Type=exec` too. Both units have `Restart=on-failure` and
+`RestartSec=1`, limited to three starts in 30 seconds. This is a second line of
+defence only. A unit that fails three times in 30 seconds stays failed, and a
+restart cannot repair a fault that repeats at every start, such as a bad
+provider table. Within that limit it also brings back a server that exits on a
+signal, a receive-loop error or its memory limit; a call in flight is not
+replayed. The image and Secure Boot walks require both units to be active with
+`Result=success` and `NRestarts=0` after the first, the returning and the
+AI-off boot, so a restart that hid a start-up failure still fails a walk.
+`sh tests/way-ask/units-test.sh` checks the ordering statically for every unit
+in the image and instance payloads: each `/run` path in a unit's sandbox must be
+the unit's own runtime directory, made by tmpfiles, or made by a unit it is
+ordered after whose type makes systemd wait past the directory's creation.
+
+### The earlier second-account failure
+
+What is now known: the start-up race above is a confirmed and reproduced cause
+of an answer route that is dead from boot. Its client error is exactly the
+`errno=2` route failure, and no other route to ENOENT on the route socket was
+found. The follow-up source check also stands: no seat-switch command stops
+either answer unit, because the seat supervisor changes only the consent
+presenter. The mock provider does not emit `-2` or use HTTP, and a full worker
+table has its own `-16` response.
+
+Still not known: whether the race caused the reported second-account
+`status=-2`. It fits: a route that failed at boot answers no account for the
+rest of that boot, and the old `status=-2: answer service unavailable` label
+covered ENOENT among other transport errors. The second account asked minutes
+after boot; if any `ai` had answered earlier on that boot, the race would be
+excluded for it, and the saved failure does not say. That boot's service state,
+journals and errno were not saved, so the hop and the failure mode cannot be
+established, and other transport failures at either hop are not excluded. The
+image and Secure Boot walks now save both answer units' journals and states
+when a step fails (`diagnosis-<boot>.txt`, see [way-image.md](way-image.md)),
+and `ai` prints the errno and the hop. A recurrence will therefore identify
+itself.
 
 If a route or broker socket is absent or unlistened, the answer transport retries
 for at most 1.5 seconds and never beyond the original request deadline. Only this
 pre-admission condition is retried; an accepted call that closes is not replayed.
 An unset or relative `WAY_RUNTIME_DIR` instead fails immediately as a configuration
 error. Transport errors include their numeric errno in the labelled `ai` error;
-the route or broker is named for startup and connection failures. A future second-user
-failure needs that error text, both services' boot journals and their service
-state to establish which hop and failure mode occurred.
+the route or broker is named for startup and connection failures.
 
 Identity comes from `SO_PEERCRED` and `SO_PEERPIDFD`/pidfs through the shim. Requests
 contain no user or process identity fields. The answer route attaches the original

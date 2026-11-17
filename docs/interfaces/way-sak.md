@@ -70,8 +70,11 @@ Both kiosks have an independent root `ExecStopPost` restore helper outside
 the listener and presenter's task-limited cgroups. The 180-second card kiosk
 runtime limit stops a stranded kiosk after the maximum
 120-second ticket lifetime. A worst-case `leave` can reach its kiosk stop at
-about 120 + 45 seconds waiting for a lock + 15 seconds in logind, roughly 180
-seconds. Runtime expiry can overlap `leave`: `switch.lock` serializes them,
+about 120 + 45 seconds waiting for a lock + 15 seconds in logind + 3 seconds
+waiting for the desktop to report active, roughly 183 seconds; the runtime
+limit can then stop the kiosk first, which the stop hook makes harmless.
+The attention screen's return also waits up to three seconds for the returning
+session to report active before it stops the SAK kiosk. Runtime expiry can overlap `leave`: `switch.lock` serializes them,
 the stop hook checks its invocation ID, and thaw and activation are idempotent.
 The SAK kiosk has a 60-second limit: its slow path can spend up to 15 seconds
 on each logind activation, five seconds displaying the phrase, and time polling the

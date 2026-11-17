@@ -119,7 +119,10 @@ a disconnect fails closed. Root-owned installed UI code is the only normal clien
    approval. Enter, keypad Enter and Escape deny; Tab cannot focus APPROVE. Wrong noun,
    early clicks, wrong task/correlation and malformed or oversized frames cannot approve.
 6. After an answer, expiry or failure, the helper thaws the original user's slice,
-   activates the original session and stops Cage. `ExecStopPost` also restores the
+   activates the original session, waits up to three seconds for logind to
+   report it active (activation is a VT switch and can complete after the call
+   returns), and stops Cage. The image's session supervisor takes a stopped
+   kiosk as the end of the hand-back. `ExecStopPost` also restores the
    desktop if the nominee dies. The card kiosk now has a 180-second runtime limit;
    the longest ticket is 120 seconds. A delayed `leave` can overlap expiry,
    and the invocation-scoped stop hook makes the overlap harmless.

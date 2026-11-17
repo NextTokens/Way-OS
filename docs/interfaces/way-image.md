@@ -124,6 +124,23 @@ input, then restores the desktop. Logout revokes the nomination; the next login
 gets a fresh binding. No Shell presenter fallback is started. The Ask Bar still
 runs in GNOME and uses the ordinary answer-only CLI.
 
+Each 0.5-second pass of the supervisor (`image/guest/session`) reads the active
+seat0 session. A reading that is not the bound user ends the consent session only
+when neither kiosk is active **and** a second reading, taken after the kiosk
+check, still differs. Without the second reading, a prompt's `leave` that handed
+the seat back and stopped its kiosk between the pass's two reads ended the
+session under an approved card. The plane then withdrew the card before its
+requester claimed it, and the requester was told "approval withdrawn" (wave-12
+Secure Boot walk, 1 in 21 walks with two guest CPUs). `session-control` stops a
+kiosk only after logind reports the returning session active, bounded at three
+seconds, so a stopped kiosk means that the hand-back has finished. The second
+reading cannot keep a session for a user who has left: once the kiosks are
+stopped it shows the greeter or the other user, and the session ends in the
+same pass. A card still cannot count as approved without an approval; the race
+only lost real approvals. `way-session` starts the presenter only after the
+plane has accepted the session and the nomination, so a session start no longer
+writes an `agentd.consent.deny.unauthorized` record.
+
 `way-audit-check` re-walks the kernel chain, compares PCR 13 in the guest TPM,
 then verifies the persistent journal against the live chain. Its output, verdict
 and reasons, is readable at `/run/way-image/audit.txt`, and it exits with the
@@ -192,6 +209,24 @@ answer again and verify two linked audit boots. A separately installed disk
 answers `no` to both questions and must refuse `ai`, a direct broker request,
 and a gate action without restarting the target. Every guest powers itself
 off; an outer timeout, QEMU failure or assertion prevents PASS.
+
+After the approval, the walk requires the plane's `consent begin` for the
+approved card. It also requires exactly one `[way-session] session` line and no
+`session ended` in the supervisor's journal, so a claim lost to a torn-down
+session is named as such, not as a restart timeout. After the first, the
+returning and the AI-off boot, it requires `wayllm-broker` and `way-ask` to be
+active with `Result=success` and `NRestarts=0` (see [way-ask.md](way-ask.md)).
+When a boot's steps fail, the walk saves unit states, seats, the consent and
+answer journals, the boot journal and `way-audit-check` from the guest's serial
+shell to `diagnosis-<boot>.txt` in that boot's evidence folder. The Secure Boot
+walk reuses all of this.
+
+Host-side tests, no guest: `sh tests/way-image/session-loop.sh` runs the
+supervisor loop against stand-in `loginctl`, `systemctl`, `getent`, `id`,
+`sleep` and `way-launch`, with the seat changing between the loop's two reads
+(hand-back races, greeter and two-user switches, the attention screen).
+`python3 tests/way-image/walk_checks_test.py` runs the walk's new checks on the
+journal lines of real failed and passing walks.
 
 The older project's `docs/beta.md:48–66` at `a581659e` is restated for this
 Linux/Ubuntu **test** system below. These rows do not claim the old release

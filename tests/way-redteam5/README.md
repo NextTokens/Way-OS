@@ -41,9 +41,11 @@ exact instance path in `instance-path`. Image commands and screenshots are in
 its `walk-*/users` folder. No private signing key is generated.
 
 Limits are explicit in verdicts: unavailable desktop API controls, the phrase
-verifier absent from the standalone fixture, nested compositors and concurrent
-seats. TIOCSTI/keymap controls may be unavailable on this kernel. Delivered
-software events prove only the tested uinput/evdev paths. Finite hand-back
+verifier absent from the standalone fixture and concurrent seats. The nested
+compositor test covers the tested Cage virtual-keyboard protocol and cannot
+stand for every compositor. TIOCSTI/keymap controls may be unavailable on this
+kernel. Delivered software events prove only the tested uinput/evdev paths.
+Finite hand-back
 timings are not exhaustive. The imitation is reported OPEN S3 when ordinary
 desktop code captures the approval word in a fullscreen card-shaped window.
 The real consent plane mints no approval in that case. The private phrase is

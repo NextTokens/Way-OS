@@ -18,11 +18,17 @@
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
+# The runners are run from a copy of tools/ under the scratch folder, so that everything they
+# make (run folders, the stand-ins for a kernel, an initramfs and a prepared disk) stays there:
+# suites that run at the same time look through the shared run folders, and must not meet these.
+#
 # Usage: sh tests/way-tools/run.sh
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -eu
-WL=$(cd "$(dirname "$0")/../.." && pwd)
-SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}
+HERE=$(cd "$(dirname "$0")/../.." && pwd)
+SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$HERE/local/tmp/way-tools-test}
+# The root the runners see: the copy of tools/, and local/ folders of its own.
+WL=$SCRATCH/root
 NAME=way-tools-test
 INITRD=$WL/local/build/initramfs-$NAME.cpio.gz
 BASE=$WL/local/build/instance/$NAME-base.qcow2
@@ -37,18 +43,21 @@ for tool in qemu-img mkfs.ext4 debugfs; do
 done
 
 mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
-    "$KERNEL/arch/x86/boot" "$WL/local/build/instance"
+    "$KERNEL/arch/x86/boot" "$WL/local/build/instance" "$WL/local/tmp"
 export TMPDIR="$SCRATCH/tmp"
+rm -rf "$WL/tools"
+mkdir -p "$WL/tools/instance"
+for file in run-vm.sh judge-log.sh kernel-out.sh instance/run-instance.sh instance/boot.sh \
+    instance/image.env instance/screenshot.sh; do
+    [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
+done
 : > "$KERNEL/arch/x86/boot/bzImage"
-made=""
-[ -e "$INITRD" ] || { : > "$INITRD"; made="$made $INITRD"; }
-[ -e "$BASE" ] || { qemu-img create -q -f qcow2 "$BASE" 1M; made="$made $BASE"; }
+: > "$INITRD"
+rm -f "$BASE"
+qemu-img create -q -f qcow2 "$BASE" 1M
 # Not older than the kernel image, or the runner would pack modules from a build that is not one.
-[ -e "$MODULES" ] || made="$made $MODULES"
 : > "$MODULES"
 printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/payload/run.sh"
-cleanup() { for file in $made; do rm -f "$file"; done; }
-trap cleanup EXIT
 
 cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 #!/bin/sh
@@ -153,10 +162,11 @@ bad-page BUG: Bad page state in process rt  pfn:1a2b3
 unhandled-interrupt irq 11: nobody cared (try booting with the "irqpoll" option)
 LINES
 
-# What healthy runs print, taken from the archived logs of passing runs: none is a splat. The
-# last entries are an out-of-memory kill (the hook suite provokes them, and it prints a call
-# trace), a user program's own crash, and the alignment report of the debug variant in code
-# that is not this project's, which is on the allow-list.
+# What healthy runs print, taken from the archived logs of passing runs and from the kernel
+# logs of the suites' own guests: none is a splat. The last entries are an out-of-memory kill
+# (the hook suite provokes them, and it prints a call trace), a user program's own crash, and
+# the alignment report of the debug variant in code that is not this project's, which is on
+# the allow-list.
 cat > "$SCRATCH/healthy" <<'LINES'
 pci-report-a-bug [    0.412345] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
 lapic-nmi [    0.012345] ACPI: LAPIC_NMI (acpi_id[0xff] dfl dfl lint[0x1])
@@ -172,6 +182,10 @@ scheduler-loader [SCX_BUG] kernel/bpf/sched/scx_way.c:55 (Permission denied)
 battery-kernel-scan WAY-REDTEAM HELD way_kernel_warnings none in 912 kernel log records
 engine-kernel-scan WAY-ENGINE kernel-log new_lines=12 warnings_or_engine_lines=0
 kunit-taint [    2.012345] CPU: 1 UID: 0 PID: 88 Comm: kunit_try_catch Tainted: G                 N  7.3.4-way+ #1 PREEMPT(lazy)
+kunit-taint-legend [    2.012346] Tainted: [N]=TEST
+audit-register-changed [    3.539944] way: audit chain: TPM register 13 was changed by something else
+kexec-short-file [  123.514154] kexec-bzImage64: File is too short to be a bzImage
+memory-group-kill [   20.223456] Memory cgroup out of memory: Killed process 201 (hook_guest) total-vm:1052672kB, anon-rss:65536kB, file-rss:1024kB, shmem-rss:0kB, UID:0 pgtables:180kB oom_score_adj:0
 oom-kill [   20.123456] rt invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0
 oom-kill-trace [   20.123460] Call Trace:
 oom-kill-victim [   20.123999] Out of memory: Killed process 412 (rt) total-vm:1048576kB, anon-rss:917504kB

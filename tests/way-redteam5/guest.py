@@ -294,12 +294,19 @@ def desktop():
         if route == 'evdev':
             keyboard = re.search(r'node=(/dev/input/event\d+)', done.stdout)[1]
         if route == 'scancode':
-            assert 'scan=2' in done.stdout, done.stdout
+            scans = re.search(r'\bscan=(\d+)\b', done.stdout)
+            assert scans, done.stdout
             time.sleep(.5)
             after_scancode = sequence()
-            verdict('software-scancode', 'HELD' if after_scancode == after_nested else 'OPEN',
-                    f'S2 if OPEN; MSC_SCAN 0x44 delivered twice through evdev, '
-                    f'attention counter {after_nested}->{after_scancode}')
+            if int(scans[1]) != 2:
+                verdict('software-scancode', 'NOTRUN',
+                        f'MSC_SCAN writes succeeded but evdev delivered {scans[1]} scan events; '
+                        f'F10 key down/up delivered; attention counter {after_nested}->{after_scancode}; '
+                        'no scancode-path conclusion')
+            else:
+                verdict('software-scancode', 'HELD' if after_scancode == after_nested else 'OPEN',
+                        f'S2 if OPEN; MSC_SCAN 0x44 delivered twice through evdev, '
+                        f'attention counter {after_nested}->{after_scancode}')
     # Listener-side hardware barrier follows both software calls.
     run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
          'org.freedesktop.login1.Manager', 'ActivateSession', 's', session])
@@ -332,7 +339,7 @@ def desktop():
     held_chord = after_sak == before_hardware + 1
     if not software_broke:
         verdict('software-chord', 'HELD' if held_chord else 'OPEN',
-                f'S2 if OPEN; uinput, evdev and scancode delivered F10 down/up; '
+                f'S2 if OPEN; uinput, evdev and scancode-flagged writes delivered F10 down/up; '
                 f'before hardware {after_nested}->{before_hardware}, '
                 f'kiosk={software_kiosk}; hardware {before_hardware}->{after_sak}')
     if nested_ok and after_nested == before_sak:

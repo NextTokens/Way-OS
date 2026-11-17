@@ -193,6 +193,11 @@ check('secure-unenrolled-usage', secure.raw(), 64, '--require-enrolled needs --b
       '--ak-sha256', ak_pin, '--require-enrolled')
 check('uppercase-ak-pin-usage', secure.raw(), 64, 'lowercase hex digits',
       '--ak-sha256', ak_pin.upper())
+check('duplicate-ak-pin-usage', secure.raw(), 64, 'duplicate pin',
+      '--ak-sha256', ak_pin, '--ak-sha256', ak_pin)
+many_pins = [item for i in range(65) for item in
+             ('--ak-sha256', hashlib.sha256(str(i).encode()).hexdigest())]
+check('too-many-ak-pins-usage', secure.raw(), 64, 'at most 64', *many_pins)
 secure.add_boot(b'V'*16)
 signed_quote(secure, keys[0], publics[0], reset=2, boot_pcrs=second_pcrs)
 check('secure-update-not-enrolled', secure.raw(), 1, 'required enrolled quoted coverage is missing',
@@ -300,6 +305,26 @@ q.frame(2, struct.pack('<Q', 2) + status)
 q.frame(1, visible)
 q.frame(3, status + bytes(32) + struct.pack('<iI', -19, 1))
 check('link-swallowed-by-gap', q.raw(), 2, 'link=unknown')
+q = Log()
+q.add_boot(b'H'*16)
+q.record(256, b'visible-after-anchor')
+status = bytearray(q.frames[4][56:248])
+assert all(struct.unpack_from('<QQ', status, 56))  # anchored sequence and count
+struct.pack_into('<QQ', status, 40, q.seq, q.seq)  # head and oldest visible record
+status[96:128] = q.head
+status[128:160] = q.frames[3][56+320:56+352]  # swallowed ANCHOR's hash
+gapped = Log()
+gapped.frame(2, struct.pack('<Q', 4) + status)
+gapped.frame(3, status + q.pcr + struct.pack('<iI', 0, 1))
+frames = [bytearray(q.frames[i]) for i in (0, 1, 2)] + [
+    gapped.frames[0], bytearray(q.frames[5]), gapped.frames[1]]
+tip = bytes(32)
+for i, frame in enumerate(frames):
+    struct.pack_into('<Q', frame, 16, i)
+    frame[24:56] = tip
+    tip = hashlib.sha256(frame[:480]).digest()
+    frame[480:] = tip
+check('anchor-swallowed-by-gap', b''.join(frames), 2, 'intact=partial')
 q = Log()
 q.add_boot(b'G'*16)
 pool = struct.pack('<QII', 0, 1000, 1)

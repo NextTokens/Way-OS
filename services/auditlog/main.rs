@@ -111,31 +111,47 @@ fn main() {
             let mut boot_enrolment = None;
             let mut require_quoted = false;
             let mut require_enrolled = false;
+            let mut option_error = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
                     "--live" if !live => live = true,
                     "--require-quoted" if !require_quoted => require_quoted = true,
                     "--require-enrolled" if !require_enrolled => require_enrolled = true,
-                    "--ak-sha256" if pins.len() < 64 && i + 1 < args.len() => {
+                    "--ak-sha256" => {
+                        if i + 1 == args.len() {
+                            option_error = Some("SHA-256 pins require 64 lowercase hex digits");
+                            break;
+                        }
                         i += 1;
                         match parse_digest(&args[i]) {
-                            Ok(v) if !pins.contains(&v) => pins.push(v),
-                            _ => break,
+                            Ok(v) if pins.contains(&v) => {
+                                option_error = Some("duplicate pin");
+                                break;
+                            }
+                            Ok(_) if pins.len() == 64 => {
+                                option_error = Some("at most 64 attestation key pins are allowed");
+                                break;
+                            }
+                            Ok(v) => pins.push(v),
+                            Err(_) => {
+                                option_error = Some("SHA-256 pins require 64 lowercase hex digits");
+                                break;
+                            }
                         }
                     }
                     "--boot-enrolment" if boot_enrolment.is_none() && i + 1 < args.len() => {
                         i += 1;
                         boot_enrolment = Some(args[i].clone());
                     }
-                    _ => break,
+                    _ => { option_error = Some("invalid verify option"); break; }
                 }
                 i += 1;
             }
-            if i == args.len() && require_enrolled && boot_enrolment.is_none() {
+            if let Some(reason) = option_error { usage(reason) }
+            else if require_enrolled && boot_enrolment.is_none() {
                 usage("--require-enrolled needs --boot-enrolment FILE")
-            } else if i == args.len() { verify::run(&args[2], live, (!pins.is_empty()).then_some(pins.as_slice()), boot_enrolment.as_deref(), require_quoted, require_enrolled) }
-            else { usage("invalid verify option (SHA-256 pins require 64 lowercase hex digits)") }
+            } else { verify::run(&args[2], live, (!pins.is_empty()).then_some(pins.as_slice()), boot_enrolment.as_deref(), require_quoted, require_enrolled) }
         }
         _ => usage("way-auditlog collect|link LOG; way-auditlog enrol-boot FILE; way-auditlog verify LOG [--live] [--ak-sha256 HEX ...] [--boot-enrolment FILE] [--require-quoted] [--require-enrolled]"),
     };

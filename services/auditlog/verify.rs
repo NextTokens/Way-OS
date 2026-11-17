@@ -756,6 +756,13 @@ fn verdict_error(reason: &str, live_sample: Option<&(Status, i32, [u8; 32], Live
 fn note_reason(reasons: &mut Vec<&'static str>, reason: &'static str) {
     if !reasons.contains(&reason) { reasons.push(reason); }
 }
+fn key_trust(key: Option<[u8; 256]>, live_key: Option<[u8; 256]>,
+             pins: Option<&[[u8; 32]]>) -> (bool, Option<&'static str>) {
+    let pinned = key.is_some_and(|value| pins.is_some_and(|set| set.contains(&hash(&value, &[]))));
+    let mismatch = pins.is_some() && key.is_some() && !pinned;
+    let trusted = key.is_some_and(|value| (live_key == Some(value) || pinned) && !mismatch);
+    (trusted, mismatch.then_some("attestation key does not match supplied pin"))
+}
 /// What a live check reads from the running system. Tests supply their own.
 pub(crate) trait LiveSource {
     fn status(&self) -> Result<Status>;
@@ -913,9 +920,7 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
     let mut enrolled_required_missing = false;
     for (i, b) in h.boots.iter().enumerate() {
         let active = live && i + 1 == h.boots.len();
-        let pinned = b.ak.is_some_and(|key| pins.is_some_and(|set| set.contains(&hash(&key, &[]))));
-        let key_trusted = b.ak.is_some_and(|key| (live_key == Some(key) || pinned) &&
-            (pins.is_none() || pinned));
+        let (key_trusted, pin_reason) = key_trust(b.ak, live_key, pins);
         let boot_pcr_trusted = if secure_boot || b.boot_pcr_digest.is_some() || enrolment.is_some() {
             b.boot_pcr_digest.is_some_and(|digest| enrolment.as_ref().is_some_and(|set| set.contains(&digest)))
         } else { true };
@@ -929,9 +934,9 @@ pub(crate) fn run_with(file: &File, source: Option<&dyn LiveSource>, pins: Optio
                 note_reason(&mut degraded_reasons, "quoted boot has no boot PCR digest");
             }
         }
-        if pins.is_some() && b.ak.is_some() && !pinned {
+        if let Some(reason) = pin_reason {
             degraded = true;
-            note_reason(&mut degraded_reasons, "attestation key does not match supplied pin");
+            note_reason(&mut degraded_reasons, reason);
         }
         let fully_quoted = key_trusted && boot_pcr_trusted && b.complete() && b.quoted > 0 &&
             b.quoted == b.checkpoints && b.breaks == 0 && b.failures == 0 &&
@@ -1222,6 +1227,7 @@ mod live_tests {
     struct FakeLive {
         status: std::cell::RefCell<Status>,
         value: std::cell::Cell<[u8; 32]>,
+        ak: Option<[u8; 256]>,
         clock: std::cell::Cell<Instant>,
         // After this many status reads the register is set to `value_later`.
         settle_after: Option<(u32, [u8; 32])>,
@@ -1229,7 +1235,7 @@ mod live_tests {
     }
     impl FakeLive {
         fn new(status: Status, value: [u8; 32]) -> Self {
-            Self { status: std::cell::RefCell::new(status), value: std::cell::Cell::new(value),
+            Self { status: std::cell::RefCell::new(status), value: std::cell::Cell::new(value), ak: None,
                    clock: std::cell::Cell::new(Instant::now()), settle_after: None,
                    reads: std::cell::Cell::new(0) }
         }
@@ -1244,7 +1250,9 @@ mod live_tests {
         }
         fn pcr(&self, _index: u32) -> (i32, [u8; 32]) { (0, self.value.get()) }
         fn collector_running(&self, _journal: &File) -> i32 { 1 }
-        fn ak_public(&self, _out: &mut [u8; 256]) -> i32 { -2 }
+        fn ak_public(&self, out: &mut [u8; 256]) -> i32 {
+            if let Some(key) = self.ak { *out = key; 0 } else { -2 }
+        }
         fn secure_boot(&self) -> Result<bool> { Ok(false) }
         fn now(&self) -> Instant { self.clock.get() }
         fn sleep(&self, d: Duration) { self.clock.set(self.clock.get() + d) }
@@ -1373,6 +1381,33 @@ mod live_tests {
     }
 
     #[test]
+    fn live_key_does_not_override_a_supplied_pin_set() {
+        let (base, file, expected) = journal("live-pins", true, false);
+        let key = [7; 256];
+        let (_, frames, tip, _) = load(&file, false).unwrap();
+        let mut journal = Journal::open(base.join("journal.wal").to_str().unwrap()).unwrap();
+        journal.frames = frames;
+        journal.tip = tip;
+        journal.append(KEY, &key).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let (history, _, _, _) = load(&file, false).unwrap();
+        let boot = history.last().unwrap();
+        let mut live = FakeLive::new(caught_up(kernel(1, &expected), boot.seq, &boot.head), expected);
+        live.ak = Some(key);
+
+        let wrong = [hash(&[8; 256], &[])];
+        assert_eq!(key_trust(Some(key), Some(key), Some(&wrong)),
+            (false, Some("attestation key does not match supplied pin")));
+        assert_eq!(run_with(&file, Some(&live), Some(&wrong), None, false, false).unwrap(), 2);
+
+        let allowed = [hash(&key, &[])];
+        assert_eq!(key_trust(Some(key), Some(key), Some(&allowed)), (true, None));
+        assert_eq!(run_with(&file, Some(&live), Some(&allowed), None, false, false).unwrap(), 0);
+        cleanup(base);
+    }
+
+    #[test]
     fn live_retries_do_not_rescan_the_unchanged_journal() {
         let (base, file, expected) = journal("suffix-only", true, false);
         let live = FakeLive::new(kernel(1, &expected), expected);
@@ -1381,6 +1416,8 @@ mod live_tests {
         let reads = crate::journal::FRAME_READS.with(std::cell::Cell::get);
         let frames = file.metadata().unwrap().len() / SIZE as u64;
         assert!(live.reads.get() > 4, "fixture did not retry");
+        // Two scans each read the next frame as lookahead: 4 * frames is tight
+        // here, while another full scan on every retry exceeds it.
         assert!(reads <= 4 * frames, "{reads} frame reads across live retries");
         cleanup(base);
     }

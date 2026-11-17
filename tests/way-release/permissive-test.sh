@@ -5,7 +5,13 @@ set -eu
 cd /way
 mkdir -p /way/payload
 ln -s ../test.sh /way/payload/test.sh
-fail() { echo "WAY-RELEASE FAILED permissive: $*"; exit 1; }
+. ./measured.sh
+# A failure prints what the verifier and the collector said: /tmp is gone afterwards.
+fail() {
+    echo "WAY-RELEASE FAILED permissive: $*"
+    way_show_logs /tmp/source-verify.log /tmp/source-collector.log /tmp/middle-*.log
+    exit 1
+}
 [ -d /sys/firmware/efi ] || fail 'UEFI missing'
 mkdir -p /sys/firmware/efi/efivars
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
@@ -13,6 +19,11 @@ secure=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0
 [ "$secure" = 1 ] || fail 'Secure Boot disabled'
 mode=$(sed -n 's/.*way.release-permissive=\([^ ]*\).*/\1/p' /proc/cmdline)
 [ "$mode" = source ] || [ "$mode" = middle ] || fail 'mode'
+n=0
+while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+# Both boots print their registers; one the firmware did not measure is refused here, in a
+# line of its own, before it is enrolled or compared with an enrolment.
+way_boot_measured "release-$mode" || fail 'this boot was not measured by the firmware; nothing was enrolled'
 [ -b /dev/vdb ] || fail 'state disk'
 mkdir -p /tmp/release-state
 mount -t ext4 /dev/vdb /tmp/release-state || fail 'state mount'

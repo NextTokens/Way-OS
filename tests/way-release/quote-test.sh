@@ -6,7 +6,9 @@ cd /way
 if grep -q 'way.release-permissive=' /proc/cmdline; then
     exec sh ./permissive-test.sh
 fi
-fail() { echo "WAY-RELEASE FAILED $*"; exit 1; }
+. ./measured.sh
+# A failure prints what the verifier and the collector said: /tmp is gone afterwards.
+fail() { echo "WAY-RELEASE FAILED $*"; way_show_logs /tmp/verify.log /tmp/collector.log; exit 1; }
 [ -d /sys/firmware/efi ] || fail 'UEFI missing'
 mkdir -p /sys/firmware/efi/efivars
 mount -t efivarfs efivarfs /sys/firmware/efi/efivars
@@ -14,6 +16,9 @@ state=$(od -An -tu1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d
 [ "$state" = 1 ] || fail 'Secure Boot disabled'
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+# A boot the firmware did not measure is refused here, in a line of its own, before its
+# registers are offered for enrolment.
+way_boot_measured release-quote || fail 'this boot was not measured by the firmware; nothing was enrolled'
 ./tpm-fault dump-boot-pcr > /tmp/boot-pcrs
 printf 'WAY-RELEASE-PCRS '
 od -An -tx1 -v /tmp/boot-pcrs | tr -d ' \n'

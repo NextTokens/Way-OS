@@ -15,6 +15,13 @@ echo "WAY-SECUREBOOT SecureBoot=$state lockdown=$(cat /sys/kernel/security/lockd
 sh ./store-test.sh
 ./probe
 ./way-audit-verify --dump --wait 5000
+# A firmware that stopped measuring hands the kernel no event log (securityfs reports no
+# size: count what can be read). Say so in a line of its own; the judge names it.
+eventlog=/sys/kernel/security/tpm0/binary_bios_measurements
+if [ ! -r "$eventlog" ] || [ "$(wc -c < "$eventlog")" -eq 0 ]; then
+    echo 'WAY-BOOT-UNMEASURED secureboot-probes: the kernel was handed no firmware event log'
+    exit 1
+fi
 echo WAY-EVENTLOG-BEGIN
 base64 /sys/kernel/security/tpm0/binary_bios_measurements
 echo WAY-EVENTLOG-END

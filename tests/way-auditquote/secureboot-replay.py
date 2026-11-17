@@ -17,7 +17,6 @@ SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 TOOLS = Path(os.environ['WL_AUDITQUOTE_UKIFY_TOOLS'])
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
-sys.path.insert(0, str(ROOT / 'tests/way-auditquote'))
 from disk import copy_in, copy_out  # noqa: E402
 from measured import GUEST_LINE, refusal, unmeasured  # noqa: E402
 
@@ -52,7 +51,7 @@ command('sbsign', '--key', SCRATCH / 'keys/project.key', '--cert', SCRATCH / 'ke
         '--output', signed_shim, shim)
 disks = {'source': source_disk, 'middle': middle_disk, 'return': source_disk}
 for mode, disk in [('source', source_disk)] + ([] if CONTROL else [('middle', middle_disk)]):
-    cmdline = 'console=ttyS0,115200 panic=-1 way.audit-replay=' + mode
+    cmdline = 'console=ttyS0,115200 panic=-1 way.audit-replay=' + ('control' if CONTROL else mode)
     if mode == 'middle':
         cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
     unsigned = run / (mode + '.unsigned.efi')
@@ -78,6 +77,8 @@ source_ok = 'WAY-AUDITQUOTE PASS Secure Boot source quoted and boot PCRs pinned'
 middle_ok = 'WAY-AUDITQUOTE PASS pinned Secure Boot measurements caught permissive replay'
 return_ok = 'WAY-AUDITQUOTE PASS returning Way boot kept forged predecessor weak'
 product_refused = 'WAY-AUDITQUOTE PASS enrol-boot refused the unmeasured boot without files'
+control_ok = 'WAY-AUDITQUOTE PASS unmeasured boot refused before anything was pinned'
+control_measured = 'WAY-AUDITQUOTE FAILED the control boot was measured'
 tpm_state = run / 'tpm-state'
 tpm_state.mkdir()
 
@@ -173,17 +174,21 @@ def boot(mode, stall=False):
 
 def control():
     """The stalled source boot must say it was not measured; the product must refuse it."""
-    _, text, serial = boot('source', stall=True)
+    code, text, serial = boot('source', stall=True)
     shown = unmeasured(text)
     problems = []
+    if control_measured in text:
+        problems.append('the firmware measured the boot although its TPM was stopped: the stall '
+                        'came too late or was too short (WAY_AUDITQUOTE_STALL_AFTER, '
+                        'WAY_AUDITQUOTE_STALL_SECONDS)')
     if not any(line.startswith(GUEST_LINE) for line in shown):
         problems.append('the guest did not print ' + GUEST_LINE)
     if product_refused not in text:
         problems.append('enrol-boot did not refuse the boot')
     if source_ok in text:
         problems.append('the boot was pinned')
-    if 'WAY-TEST exit=0' in text:
-        problems.append('the guest test passed')
+    if code or 'WAY-TEST exit=0' not in text or control_ok not in text:
+        problems.append('the guest did not end with the refusal as its passing outcome')
     evidence = f'{serial}, {run}/source-tpm.log, {run}/source-stall.log'
     if problems:
         raise SystemExit('way-auditquote unmeasured-boot control: FAIL (' + '; '.join(problems) +

@@ -87,6 +87,22 @@ remains weak. This tests the measurement pin's mitigation for a changed signed
 UKI; it does not establish coverage for unmeasured rootfs changes. The test
 uses the existing Secure Boot kernel and image as read-only inputs and leaves
 the normal image untouched.
+Every boot of `secureboot.sh` prints its eight boot-chain registers (`WAY-BOOT-PCR n
+<value>`) and is checked before anything is pinned or enrolled (`measured.sh`): the kernel
+must expose a firmware event log holding the kernel stub's two PCR 9 measurements, and none
+of PCRs 0, 2, 4, 7 and 9 may be at its reset value. A boot that fails this prints
+`WAY-BOOT-UNMEASURED <boot>: <reason>`, lets `enrol-boot` refuse it as well, and pins
+nothing. The outside judges report it as a boot the firmware did not measure, also from the
+stub's own console warning `EFI stub: WARNING: Failed to measure` (`measured.py`): an
+environment failure to re-run once, never a verdict about the quote. On 2026-11-17 such a
+boot was pinned and the suite failed one boot later with `returning Way boot was not
+quoted`. Each software TPM keeps a log of its commands beside the console log
+(`<boot>-tpm.log`, `tpm.log`), and a failing guest script prints the verifier's, the
+collector's and `enrol-boot`'s output between `WAY-LOG-BEGIN` and `WAY-LOG-END`.
+`tests/way-auditquote/secureboot-unmeasured.sh` is the negative control: it stops the
+software TPM about one second after QEMU starts, for 100 s, during a first boot (both
+times can be set, see the script), and requires the line above, the product's refusal
+without files, and no pin. It is not part of `secureboot.sh`.
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.
@@ -112,6 +128,7 @@ From the repository root, after exporting `TMPDIR`, `XDG_RUNTIME_DIR` and
 ```sh
 sh tests/way-auditquote/run.sh
 sh tests/way-auditquote/secureboot.sh
+sh tests/way-auditquote/secureboot-unmeasured.sh
 sh tests/way-auditquote/race.sh
 sh tests/way-auditquote/replay.sh
 ```

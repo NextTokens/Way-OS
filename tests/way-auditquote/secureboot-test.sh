@@ -26,8 +26,10 @@ if [ "$state" != 1 ]; then
 fi
 n=0
 while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'TPM startup'; sleep .1; done
+# "control" is the negative control's boot (secureboot-unmeasured.sh): its software TPM is
+# stopped while the firmware runs, and being refused here is its passing outcome.
 boot=single
-for mode in source middle return; do
+for mode in source middle return control; do
     if grep -q "way.audit-replay=$mode" /proc/cmdline; then boot=$mode; fi
 done
 # Every boot prints its boot-chain registers. One the firmware did not measure is refused
@@ -36,14 +38,15 @@ if ! way_boot_measured "$boot"; then
     # The product has to refuse this boot too, and write nothing.
     rc=0
     ./way-auditlog enrol-boot /tmp/unmeasured.enrolment > /tmp/unmeasured-enrol.log 2>&1 || rc=$?
-    if [ "$rc" -eq 1 ] && grep -q 'boot enrolment requires a measured boot' /tmp/unmeasured-enrol.log &&
-        [ ! -e /tmp/unmeasured.enrolment ] && [ ! -e /tmp/unmeasured.enrolment.lock ]; then
-        echo "WAY-AUDITQUOTE PASS enrol-boot refused the unmeasured boot without files: $(cat /tmp/unmeasured-enrol.log)"
-    else
-        echo "WAY-AUDITQUOTE FAILED enrol-boot did not refuse the unmeasured boot (exit $rc)"
-    fi
-    fail 'this boot was not measured by the firmware; nothing was pinned'
+    [ "$rc" -eq 1 ] && grep -q 'boot enrolment requires a measured boot' /tmp/unmeasured-enrol.log &&
+        [ ! -e /tmp/unmeasured.enrolment ] && [ ! -e /tmp/unmeasured.enrolment.lock ] ||
+        fail "enrol-boot did not refuse the unmeasured boot (exit $rc)"
+    echo "WAY-AUDITQUOTE PASS enrol-boot refused the unmeasured boot without files: $(cat /tmp/unmeasured-enrol.log)"
+    [ "$boot" = control ] || fail 'this boot was not measured by the firmware; nothing was pinned'
+    echo 'WAY-AUDITQUOTE PASS unmeasured boot refused before anything was pinned'
+    exit 0
 fi
+[ "$boot" != control ] || fail 'the control boot was measured: stopping the software TPM did not reach the firmware'
 [ "$boot" = single ] || exec sh ./secureboot-replay-test.sh "$boot"
 mkdir -m 700 /tmp/auditquote
 log=/tmp/auditquote/audit.wal

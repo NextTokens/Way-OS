@@ -16,7 +16,9 @@ import time
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
+sys.path.append(str(ROOT / 'tests/way-auditquote'))  # measured.py: appended, shadows nothing
 from disk import copy_in, copy_out
+from measured import refusal
 from walk import Boot
 
 
@@ -57,8 +59,13 @@ def replay(text):
     for pcr in (0, 2, 4, 7, 8, 9, 11, 12):
         assert pcrs[pcr] == actual[pcr], f'event log does not reproduce PCR {pcr}'
         verified.append(pcr)
-    for pcr in (0, 4, 7, 11, 13):
+    # The firmware puts at least a separator in 0 to 7; the kernel's stub measures into 9.
+    for pcr in (0, 2, 4, 7, 9, 11, 13):
         assert actual[pcr] != bytes(32), f'PCR {pcr} was not measured/anchored'
+    # GRUB measures into PCR 9 too: the stub's own two events (EV_EVENT_TAG) must be there.
+    for name in ('LOADED_IMAGE::LoadOptions', 'Linux initrd'):
+        assert any(e['pcr'] == 9 and e['type'] == '0x6' and name in e['description'] for e in events), \
+            f"event log lacks the kernel stub's {name} measurement"
     assert not any(e['pcr'] == 13 and e['type'] != '0x3' for e in events), 'boot chain conflicts with audit PCR'
     return {'replayed_pcrs': verified, 'pcrs': {str(k): v.hex() for k, v in actual.items()}, 'events': events}
 
@@ -86,6 +93,10 @@ def run():
     boot = Boot(disk, run / 'probe')
     try:
         boot.wait(r'WAY-DONE', timeout=180)
+        # Not a verdict on the product: a boot the firmware did not measure is named as such.
+        message = refusal('way-secureboot refusals', 'signed probe', boot.text(), str(boot.log))
+        if message:
+            raise SystemExit(message)
         assert boot.process.wait(timeout=30) == 0
         text = boot.text()
         assert 'WAY-TEST exit=0' in text and 'FAILED' not in text

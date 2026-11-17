@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 sys.path.insert(0, str(ROOT / 'tools/release'))
+sys.path.append(str(ROOT / 'tests/way-auditquote'))  # measured.py: appended, shadows nothing
 from eventlog import replay  # noqa: E402
 from disk import copy_in  # noqa: E402
+from measured import refusal  # noqa: E402
 
 
 def main():
@@ -32,8 +34,9 @@ def main():
     raw.unlink()
     serial = run / 'serial.log'
     output = (run / 'boot.log').open('wb')
+    # The software TPM logs its commands (tpm.log): evidence when a boot was not measured.
     env = dict(os.environ, WL_INSTANCE_DISK_BOOT='1', WL_INSTANCE_CONSOLE='1',
-               WL_VM_SECONDS='420')
+               WL_VM_SECONDS='420', WL_SECUREBOOT_TPM_LOG_LEVEL='20')
     process = subprocess.Popen(['sh', str(ROOT / 'image/secureboot/boot.sh'),
                                 'way-release-quote', str(disk), str(serial)],
                                stdin=subprocess.PIPE, stdout=output,
@@ -44,6 +47,10 @@ def main():
             text = serial.read_text(errors='replace').replace('\r', '') if serial.exists() else ''
             if 'WAY-RELEASE-EVENTLOG-END' in text and re.search(r'WAY-RELEASE-PCRS [0-9a-f]{512}', text):
                 break
+            # Not a verdict on the release: a boot the firmware did not measure is named.
+            message = refusal('way-release quote', 'enrolling', text, f'{serial}, {run}/tpm.log')
+            if message:
+                raise RuntimeError(message)
             if process.poll() is not None:
                 raise RuntimeError('guest exited before measurement; see ' + str(serial))
             time.sleep(.1)

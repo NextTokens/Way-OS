@@ -10,7 +10,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
-sys.path.insert(0, str(ROOT / 'tests/way-auditquote'))
 from disk import copy_in, copy_out  # noqa: E402
 from measured import refusal  # noqa: E402
 

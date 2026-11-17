@@ -17,20 +17,33 @@ SCRATCH = Path(os.environ['WL_SECUREBOOT_SCRATCH'])
 OUT = Path(os.environ['WL_SECUREBOOT_OUT'])
 KERNEL = Path(os.environ['WL_KERNEL_OUT'])
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
+sys.path.append(str(ROOT / 'tests/way-auditquote'))  # measured.py: appended, shadows nothing
 from disk import copy_in  # noqa: E402
+from measured import refusal  # noqa: E402
 
 
 def command(*args, **kwargs):
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
 
 
-def measured_log(serial):
+def unmeasured(mode, serial, text):
+    """Not a verdict on the release: a boot the firmware did not measure is named as such."""
+    message = refusal('way-release permissive', mode, text,
+                      f'{serial}, {serial.parent}/{mode}-tpm.log')
+    if message:
+        raise RuntimeError(message)
+
+
+def measured_log(serial, boot):
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
         text = serial.read_text(errors='replace').replace('\r', '') if serial.exists() else ''
         if ('WAY-RELEASE-EVENTLOG-END' in text and
                 re.search(r'WAY-RELEASE-PCRS [0-9a-f]{512}', text)):
             return text
+        unmeasured('source', serial, text)
+        if boot.poll() is not None:
+            raise RuntimeError('source guest exited before measurement: ' + str(serial))
         time.sleep(.1)
     raise RuntimeError('timed out waiting for source boot measurements: ' + str(serial))
 
@@ -79,12 +92,15 @@ def main():
     try:
         for mode in disks:
             socket = run / 'tpm.sock'
-            with (run / (mode + '-tpm.log')).open('wb') as tpm_output:
+            # The software TPM logs its commands: evidence when a boot was not measured.
+            tpm_log = run / (mode + '-tpm.log')
+            with tpm_log.open('ab') as tpm_output:
                 tpm = subprocess.Popen([str(SCRATCH / 'tools/swtpm'), 'socket', '--tpm2',
                                         '--tpmstate', 'dir=' + str(tpm_state), '--ctrl',
                                         'type=unixio,path=' + str(socket), '--flags', 'not-need-init',
-                                        '--seccomp', 'action=none'], stdout=tpm_output,
-                                       stderr=subprocess.STDOUT)
+                                        '--seccomp', 'action=none',
+                                        '--log', 'level=20,file=' + str(tpm_log)],
+                                       stdout=tpm_output, stderr=subprocess.STDOUT)
                 boot = None
                 try:
                     for _ in range(100):
@@ -111,7 +127,7 @@ def main():
                                                 stdout=boot_output, stderr=subprocess.STDOUT,
                                                 env={**env, 'WL_INSTANCE_CONSOLE': '1'})
                         if mode == 'source':
-                            text = measured_log(serial)
+                            text = measured_log(serial, boot)
                             if boot.poll() is not None:
                                 raise RuntimeError('source guest exited before offline enrolment')
                             match = re.search(r'WAY-RELEASE-PCRS ([0-9a-f]{512})', text)
@@ -131,6 +147,7 @@ def main():
                         if boot.wait(timeout=450):
                             raise RuntimeError(mode + ' QEMU boot failed: ' + str(serial))
                     text = serial.read_text(errors='replace')
+                    unmeasured(mode, serial, text)
                     expected = ('WAY-RELEASE PASS release enrolment quotes clean source' if mode == 'source'
                                 else 'WAY-RELEASE PASS release enrolment keeps permissive replay weak')
                     if 'WAY-TEST exit=0' not in text or expected not in text:

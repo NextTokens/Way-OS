@@ -122,7 +122,12 @@ against the signed section contents. The signed UKI alone does not determine
 PCRs 4, 7, 8, 9 or 12; complete release inputs and their load events do. PCRs
 0 and 2 depend on platform firmware. PCR 11 can gain later phase measurements,
 so the initial `systemd-measure` prediction is reported, while the complete
-event-log replay is compared to the live PCR read. The operator still checks
+event-log replay is compared to the live PCR read. A boot that was not measured
+is refused in words of its own (`boot was not measured: ...`): no event log from
+the guest, PCR 0, 2, 4, 7, 9 or 11 empty, or a log without the kernel stub's two
+PCR 9 measurements (command line and initrd; GRUB's own PCR 9 events do not stand
+in for them). `docs/interfaces/way-auditlog.md` gives the reasons under "A boot
+that was not measured". The operator still checks
 firmware policy, the complete loader path, and the provenance of the PCR read
 and event log. The explicit `--test-only-unverified` switch accepts synthetic
 PCRs solely for the host fixture.

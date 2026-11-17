@@ -22,7 +22,7 @@ test_payload=$TMPDIR/quote-payload
 mkdir -p "$test_payload"
 cp "$payload/bin/way-auditlog" "$payload/bin/probe" "$payload/bin/tpm-fault" "$test_payload/"
 cp tests/way-release/quote-test.sh "$test_payload/test.sh"
-cp tests/way-release/permissive-test.sh "$test_payload/"
+cp tests/way-release/permissive-test.sh tests/way-auditquote/measured.sh "$test_payload/"
 cc -static -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     -I "$WL/tests/way-audit/verify" -I "$WL/local/toolroot/usr/include" \
     -I "$WL/local/toolroot/usr/include/x86_64-linux-gnu" \

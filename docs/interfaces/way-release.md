@@ -342,7 +342,13 @@ interrupted creation: the next build removes its hierarchy and makes a new one,
 under the same exclusive lock (so it never removes a hierarchy another build is
 making), after checking again once it holds the lock (so a hierarchy another
 build has just completed is used as it is); a step refuses such a scratch, so none
-enters a hierarchy still being made or left half made. `WL_SECUREBOOT_SCRATCH`
+enters a hierarchy still being made or left half made. The guest steps make UNIX
+sockets under the scratch (the software TPM's, QEMU's for the walk), and a socket address
+holds 107 bytes: `all.sh`, `quote.sh` and `run.sh` first check that the longest of them,
+`<scratch>/permissive-run-<8 hex>/tpm.sock`, fits (`release_socket_room` in
+`tools/release/common.sh`) and are otherwise refused in a sentence that names the path, its
+length and the excess, so the scratch path may be at most 74 bytes. The audit and the path
+scan have no such limit (`way-reprobuild.md`). `WL_SECUREBOOT_SCRATCH`
 must be an absolute path strictly under `local/tmp/way-releasekeys` with no `.`,
 `..` or empty component and no symbolic link below that folder, also once
 resolved (`release_contained`); any other value is refused before anything is

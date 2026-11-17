@@ -1003,6 +1003,33 @@ for fragment do cat "$fragment" >> "$out/.config"; done
     print('way-reprobuild: non-Git timestamp and fragment-set self-test PASS')
 
 
+def socket_path_test(check, work):
+    """The disk reader's socket must not depend on how long the scratch path is."""
+    raw = work / 'socket-path.raw'
+    raw.write_bytes(bytes(range(256)) * 256)
+    image = work / 'socket-path.qcow2'
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
+    # Named through the scratch, this socket would be far beyond what an address holds.
+    deep = work / ('d' * 60) / ('e' * 60)
+    deep.mkdir(parents=True)
+    named = len(os.fsencode(deep / 'nbd-00000000/disk.sock'))
+    assert named > check.UNIX_SOCKET_PATH + 100
+    assert check.nbd_bytes(image, deep, 512, 1024) == raw.read_bytes()[512:1536]
+    # A reader that stops early still ends its server and removes its directory.
+    reader = check.nbd_chunks(image, deep)
+    next(reader)
+    reader.close()
+    assert not list(deep.iterdir()), 'a disk reader left its directory or socket in the scratch'
+    try:
+        check.socket_name(0, 'n' * check.UNIX_SOCKET_PATH)
+    except RuntimeError as error:
+        assert 'UNIX socket address' in str(error)
+    else:
+        raise AssertionError('a socket name beyond the limit was accepted')
+    print(f'way-reprobuild: disk reader socket self-test PASS (scratch path of {named} bytes '
+          f'with the socket; an address holds {check.UNIX_SOCKET_PATH})')
+
+
 def main():
     if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
         raise RuntimeError('TMPDIR must stay under local/tmp')
@@ -1028,6 +1055,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         check = scanner_test(work)
+        socket_path_test(check, work)
         compressed_test(check, work)
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')

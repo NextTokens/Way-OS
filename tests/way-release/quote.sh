@@ -11,6 +11,7 @@ cd "$WL"
 export WL_AUDITQUOTE_OUT="$WL/local/build/way-releasekeys-audit"
 release_key_lifetime
 release_space
+release_socket_room
 release_need_keys
 # The release kernel the build made, held while its UKIs are made and booted; then the keys,
 # held shared until this step ends so retirement cannot remove them under it.

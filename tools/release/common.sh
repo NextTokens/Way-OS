@@ -47,6 +47,26 @@ release_space() {
     }
 }
 
+# The UNIX sockets the guest steps make under the scratch: the software TPM's, and QEMU's for the
+# walk. A socket address holds 107 bytes, and a tool that is given a longer path says only
+# "AF_UNIX path too long", in the middle of a run. A step that boots a guest calls this first
+# and is refused in a sentence instead. (The audit and the path scan read disks through a
+# socket too, but name it through its open directory: tests/way-reprobuild/check.py.)
+release_socket_room() {
+    release_longest=
+    for release_socket in \
+        "$WL_SECUREBOOT_SCRATCH/quote-run-00000000/tpm.sock" \
+        "$WL_SECUREBOOT_SCRATCH/permissive-run-00000000/tpm.sock" \
+        "$WL_SECUREBOOT_SCRATCH/fw-000000/revoked-old/qmp.sock"; do
+        [ "$(printf '%s' "$release_socket" | wc -c)" -le "$(printf '%s' "$release_longest" | wc -c)" ] ||
+            release_longest=$release_socket
+    done
+    release_bytes=$(printf '%s' "$release_longest" | wc -c)
+    [ "$release_bytes" -le 107 ] && return 0
+    echo "way-release: the scratch path is too long for the sockets of the guest steps: $release_longest would be $release_bytes bytes and a UNIX socket address holds 107; use a WL_SECUREBOOT_SCRATCH with a shorter name, or a checkout at a shorter path ($((release_bytes - 107)) bytes too many)" >&2
+    return 1
+}
+
 # Every user of the private keys holds the scratch's keys.lock (image/secureboot/keys.sh) shared
 # for as long as it uses them: build-test-image.sh through secureboot_keys, the later steps
 # through release_hold_keys. A child inherits that hold with the descriptor and keeps it until it

@@ -9,6 +9,8 @@ cd "$WL"
 . tools/release/common.sh
 WL_RELEASE_KEEP_TEST_KEYS=0
 release_key_lifetime
+# Before anything is built: the guest steps at the end need room for their sockets.
+release_socket_room
 # First what needs no image: the gate and the audit on stand-in files, with keys of their own.
 python3 tests/way-release/gate-test.py
 python3 tests/way-release/audit-test.py

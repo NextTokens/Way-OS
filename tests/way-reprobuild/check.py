@@ -128,14 +128,43 @@ def receive(sock, size):
     return bytes(data)
 
 
+UNIX_SOCKET_PATH = 107  # bytes a UNIX socket address holds, without its closing NUL
+
+
+def socket_name(directory, name):
+    """A path for the socket `name` in the open directory `directory`, whatever its own path.
+
+    A UNIX socket address holds 107 bytes. The scratch of a deep checkout, with the two
+    temporary directories below it, is longer: on 2026-11-17 the release audit and this scan
+    ended in a worktree with "AF_UNIX path too long". /proc/self/fd/<n> is the directory
+    itself to the kernel, in this process and in a child that inherits the descriptor under
+    the same number, so the socket is still made in that private directory and nowhere else.
+    """
+    path = f'/proc/self/fd/{directory}/{name}'
+    if len(os.fsencode(path)) > UNIX_SOCKET_PATH:
+        raise RuntimeError(f'the socket path {path} is longer than the {UNIX_SOCKET_PATH} bytes '
+                           'a UNIX socket address holds: use a shorter socket name')
+    return path
+
+
+@contextmanager
+def open_directory(path):
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield directory
+    finally:
+        os.close(directory)
+
+
 def nbd_chunks(image, scratch, start=0, stop=None):
     """Read a qcow2 disk via an ordinary user process and private UNIX socket."""
-    with tempfile.TemporaryDirectory(prefix='nbd-', dir=scratch) as temporary:
-        endpoint = str(Path(temporary) / 'disk.sock')
+    with tempfile.TemporaryDirectory(prefix='nbd-', dir=scratch) as temporary, \
+            open_directory(temporary) as directory:
+        endpoint = socket_name(directory, 'disk.sock')
         with (Path(temporary) / 'server.log').open('wb') as log:
             server = subprocess.Popen(
                 ['qemu-nbd', '-f', 'qcow2', '-r', '-k', endpoint, str(image)],
-                stdout=log, stderr=subprocess.STDOUT)
+                stdout=log, stderr=subprocess.STDOUT, pass_fds=(directory,))
             try:
                 with socket.socket(socket.AF_UNIX) as client:
                     for _ in range(100):

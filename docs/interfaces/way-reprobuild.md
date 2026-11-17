@@ -73,7 +73,12 @@ clean up after failure.
 The checker requires `bzImage`, its uncompressed `vmlinux`, every module listed in `modules.order`,
 the staged manifest and service ELF files, and a standalone qcow2. It reads the
 whole virtual disk through a read-only QEMU NBD export on a private UNIX socket
-under unit scratch. It scans all partitions and free sectors as well as the
+under unit scratch. The socket lies in a private temporary directory under the scratch and is named
+through that directory's open descriptor (`/proc/self/fd/<n>/disk.sock`, the descriptor
+inherited by the NBD process), so the scan and the release audit, which reads disks the
+same way, do not depend on how long the scratch path is: a UNIX socket address holds 107
+bytes, and under a deep checkout the path itself was longer (`AF_UNIX path too long`).
+The self-test reads a disk through a scratch path of more than 200 bytes. It scans all partitions and free sectors as well as the
 filesystem, so deleted build data cannot evade the check. It searches for the
 repository's resolved and unresolved absolute paths, the kernel worktree path,
 the current user's home, user name and host name

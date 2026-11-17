@@ -434,9 +434,21 @@ change sed '/^WAY-KMSG-BEGIN/,/WAY-KMSG-END /d'
 vm fail "no kernel log at all"
 # A record made while the console was opened comes through the kernel log, as the next in
 # the sequence: it is judged like the rest, and it must not leave a gap.
+# (A run of the red team's decide probe once failed on exactly this: "clocksource: Watchdog
+# remote CPU 1 read timed out", logged around the end of the hand-over of a clean test.)
+LATE="clocksource: Watchdog remote CPU 1 read timed out"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;random: crng init done\n&|"
-vm pass "a record made while the console was opened"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;$LATE\n&|"
+vm pass "a healthy record made between the last printed record and the end line"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] $LATE\n&|"
+vm pass "a healthy record the console showed between its opening and the end line"
+printf '%s\n' "$LATE" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
+vm pass "a healthy record that arrived while the log was printed, and one after the end line"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 6,3,13580000,-;$LATE\n[   13.580000] $LATE\n&|"
+vm pass "a healthy record handed over late and shown by the console as well"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\[   13.600000\] WAY-KMSG-END.*|[   13.590000] way-init: late 4,3,13580000,-;$SPLAT_TEXT\n&|"
 vm fail "a splat made while the console was opened"

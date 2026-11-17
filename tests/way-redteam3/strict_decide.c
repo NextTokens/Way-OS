@@ -26,7 +26,7 @@
 
 static int decide;
 static _Atomic int ready, go;
-struct answer { int rc, err; unsigned reason, choice; uint64_t id, begin, end; };
+struct answer { int rc, err; unsigned reason, choice, confidence; uint64_t id, begin, end; };
 static struct answer answers[9];
 static unsigned flood_winner;
 
@@ -76,6 +76,7 @@ static struct answer ask_for(unsigned pass, unsigned count, unsigned unique,
 	if (!a.rc) {
 		a.reason = call.result.reason;
 		a.choice = call.result.choice;
+		a.confidence = call.result.confidence;
 		a.id = call.result.model_id;
 		if (call.result.choice >= count ||
 		    !(call.request.approved & (1U << call.result.choice)))
@@ -87,6 +88,29 @@ static struct answer ask_for(unsigned pass, unsigned count, unsigned unique,
 static struct answer ask(unsigned pass, unsigned count, unsigned unique)
 {
 	return ask_for(pass, count, unique, 5);
+}
+
+static struct answer ask_near(int delta)
+{
+	struct way_decide_call call = { .request = {
+		.schema = WAY_DECIDE_OOM, .version = 1, .count = 2,
+		.approved = 3, .rule_choice = 0,
+	} };
+	struct answer a = {0};
+	call.request.state[0][0] = call.request.state[0][1] = 1000;
+	call.request.state[1][0] = call.request.state[1][1] = 1000 + delta;
+	call.request.deadline_ns = nsec() + 5000000000ULL;
+	a.begin = nsec();
+	a.rc = ioctl(decide, WAY_DECIDE_IOC_CALL, &call);
+	a.err = errno;
+	a.end = nsec();
+	if (!a.rc) {
+		a.reason = call.result.reason;
+		a.choice = call.result.choice;
+		a.confidence = call.result.confidence;
+		a.id = call.result.model_id;
+	}
+	return a;
 }
 
 #define GLOBAL_CALLERS 40
@@ -164,7 +188,7 @@ static void global_limit(uint64_t model_id, uint64_t baseline_ns)
 		       i, (unsigned long long)s->ids[i], a->rc, a->reason,
 		       (unsigned long long)a->begin, (unsigned long long)a->end);
 	}
-	CHECK(model >= 3);
+	CHECK(model == 32 && timeout == 0);
 	for (unsigned i = 1; i < model; i++) {
 		uint64_t value = ends[i];
 		unsigned j = i;
@@ -183,7 +207,7 @@ static void global_limit(uint64_t model_id, uint64_t baseline_ns)
 	       (unsigned long long)((last_end - first_end) / 1000000),
 	       (unsigned long long)(min_gap / 1000000),
 	       (unsigned long long)(baseline_ns / 1000000), GLOBAL_CALLERS);
-	CHECK(busy == 8 && model + timeout == 32 &&
+	CHECK(busy == 8 && model == 32 && timeout == 0 &&
 	      other == 0 && latest_begin < first_end &&
 	      min_gap * 2 >= baseline_ns &&
 	      last_end - first_end >= baseline_ns * (model - 1) / 2);
@@ -202,25 +226,38 @@ static void *caller(void *ptr)
 
 int main(void)
 {
-	unsigned expected[8];
+	unsigned expected[8], confidence[8], near_winner[2], near_confidence[2];
 	FILE *reference = fopen("/way/reference.txt", "r");
 	CHECK(reference != NULL);
 	for (unsigned pass = 0; pass < 8; pass++) {
-		unsigned recorded_pass, winner;
+		unsigned recorded_pass, winner, margin;
 		long long left, right, peak;
-		CHECK(fscanf(reference, "%u %u %lld %lld %lld", &recorded_pass,
-		             &winner, &left, &right, &peak) == 5);
+		CHECK(fscanf(reference, "%u %u %u %lld %lld %lld", &recorded_pass,
+		             &winner, &margin, &left, &right, &peak) == 6);
 		CHECK(recorded_pass == pass && winner < 2 && left != right &&
 		      winner == (unsigned)(right > left) && peak > 0 &&
-		      peak < (1LL << 62));
+		      peak < (1LL << 62) && margin <= 65535);
 		expected[pass] = winner;
+		confidence[pass] = margin;
+	}
+	for (unsigned near = 0; near < 2; near++) {
+		char label[8];
+		unsigned recorded, winner, margin;
+		long long left, right, peak;
+		CHECK(fscanf(reference, "%7s %u %u %u %lld %lld %lld", label,
+		             &recorded, &winner, &margin, &left, &right, &peak) == 7);
+		CHECK(!strcmp(label, "near") && recorded == near && winner < 2 &&
+		      left != right && winner == (unsigned)(right > left) &&
+		      margin > 0 && margin < 100 && peak > 0 && peak < (1LL << 62));
+		near_winner[near] = winner;
+		near_confidence[near] = margin;
 	}
 	char extra;
 	CHECK(fscanf(reference, " %c", &extra) == EOF && fclose(reference) == 0);
 	decide = open("/dev/way-decide", O_RDWR); CHECK(decide >= 0);
 	struct answer initial = ask(0, 2, 0);
 	CHECK(initial.rc == 0 && initial.id && initial.reason == WAY_DECIDE_MODEL &&
-	      initial.choice == expected[0]);
+	      initial.choice == expected[0] && initial.confidence == confidence[0]);
 	flood_winner = initial.choice;
 	printf("WAY-RT3-HELD B4 signed-16 model bound id=%llu first_reason=%u winner=%u\n",
 	       (unsigned long long)initial.id, initial.reason, initial.choice);
@@ -228,6 +265,7 @@ int main(void)
 	struct answer baseline = ask(0, 32, flood_winner);
 	CHECK(baseline.rc == 0 && baseline.reason == WAY_DECIDE_MODEL &&
 	      baseline.id == initial.id && baseline.choice == flood_winner &&
+	      baseline.confidence == confidence[0] &&
 	      baseline.end > baseline.begin);
 	global_limit(initial.id, baseline.end - baseline.begin);
 
@@ -247,13 +285,25 @@ int main(void)
 	for (unsigned pass = 0; pass < 8; pass++) {
 		struct answer two = ask(pass, 2, 0);
 		CHECK(two.rc == 0 && two.id == initial.id &&
-		      two.reason == WAY_DECIDE_MODEL && two.choice == expected[pass]);
+		      two.reason == WAY_DECIDE_MODEL && two.choice == expected[pass] &&
+		      two.confidence == confidence[pass]);
 		struct answer a = ask(pass, 32, two.choice);
 		CHECK(a.rc == 0 && a.id == initial.id &&
-		      a.reason == WAY_DECIDE_MODEL && a.choice == expected[pass]);
+		      a.reason == WAY_DECIDE_MODEL && a.choice == expected[pass] &&
+		      a.confidence == confidence[pass]);
 		reasons[pass] = a.reason;
-		printf("WAY-RT3-MEASURE B4 pass=%u host_winner=%u two_winner=%u thirtytwo_winner=%u reason=%u\n",
-		       pass, expected[pass], two.choice, a.choice, a.reason);
+		printf("WAY-RT3-MEASURE B4 pass=%u host_winner=%u two_winner=%u thirtytwo_winner=%u host_confidence=%u two_confidence=%u thirtytwo_confidence=%u reason=%u\n",
+		       pass, expected[pass], two.choice, a.choice, confidence[pass],
+		       two.confidence, a.confidence, a.reason);
+	}
+	for (unsigned near = 0; near < 2; near++) {
+		struct answer a = ask_near(near ? -1 : 1);
+		CHECK(a.rc == 0 && a.id == initial.id &&
+		      a.reason == WAY_DECIDE_MODEL && a.choice == near_winner[near] &&
+		      a.confidence == near_confidence[near]);
+		printf("WAY-RT3-MEASURE B4 near=%u host_winner=%u guest_winner=%u host_confidence=%u guest_confidence=%u reason=%u\n",
+		       near, near_winner[near], a.choice, near_confidence[near],
+		       a.confidence, a.reason);
 	}
 	printf("WAY-RT3-HELD B4 eight extreme-state calls matched host reference reasons=%u,%u,%u,%u,%u,%u,%u,%u\n",
 	       reasons[0], reasons[1], reasons[2], reasons[3], reasons[4],

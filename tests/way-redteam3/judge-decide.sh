@@ -18,13 +18,35 @@ for line in \
 done
 [ "$(grep -c '^WAY-RT3-MEASURE B4 pass=' "$log")" -eq 8 ] \
 	|| fail 'not all host-reference calls accounted for'
+[ "$(grep -c '^WAY-RT3-MEASURE B4 near=' "$log")" -eq 2 ] \
+	|| fail 'near-tie host-reference calls missing'
+tr -d '\r' < "$log" | awk '
+    /^WAY-RT3-MEASURE B4 (pass|near)=/ {
+        delete v
+        for (i=3; i<=NF; i++) { split($i, kv, "="); v[kv[1]]=kv[2] }
+        if (!("host_winner" in v) || !("host_confidence" in v) ||
+            !("reason" in v) || v["reason"] != 0 ||
+            v["host_winner"] !~ /^[01]$/ || v["host_confidence"] !~ /^[0-9]+$/)
+            bad=1
+        if ("pass" in v && (v["host_winner"] != v["two_winner"] ||
+            v["host_winner"] != v["thirtytwo_winner"] ||
+            v["host_confidence"] != v["two_confidence"] ||
+            v["host_confidence"] != v["thirtytwo_confidence"]))
+            bad=1
+        if ("near" in v && (v["host_winner"] != v["guest_winner"] ||
+            v["host_confidence"] != v["guest_confidence"] ||
+            v["host_confidence"] <= 0 || v["host_confidence"] >= 100))
+            bad=1
+    }
+    END { exit bad }
+' || fail 'winner or confidence differs from host reference'
 [ "$(grep -c '^WAY-RT3-MEASURE queue-global caller=' "$log")" -eq 40 ] \
 	|| fail 'not all global callers accounted for'
 global=$(grep '^WAY-RT3-MEASURE queue-global model=' "$log" | tail -1 | tr -d '\r')
 [ -n "$global" ] || fail 'global queue summary missing'
 printf '%s\n' "$global" | awk '{
 	for (i=1; i<=NF; i++) { split($i, kv, "="); v[kv[1]]=kv[2] }
-	if (v["model"] < 3 || v["busy"] != 8 ||
+	if (v["model"] != 32 || v["busy"] != 8 || v["timeout"] != 0 ||
 	    v["other"] != 0 || v["principals"] != 40 ||
 	    v["baseline_ms"] < 1 ||
 	    2*v["min_completion_gap_ms"] < v["baseline_ms"] ||

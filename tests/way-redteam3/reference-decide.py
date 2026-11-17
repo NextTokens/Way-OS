@@ -45,6 +45,14 @@ def score(row):
     return values[0], peak
 
 
+def confidence(left, right):
+    assert left != right
+    denominator = max(abs(left) + abs(right), 1)
+    gap = abs(left - right)
+    shift = max(denominator.bit_length() - 48, 0)
+    return min(((gap >> shift) * 65535) // (denominator >> shift), 65535)
+
+
 with open(sys.argv[2], 'w', encoding='ascii') as stream:
     for pass_no in range(8):
         results = [score([EXTREME[(pattern + col + pass_no) % 4]
@@ -52,5 +60,11 @@ with open(sys.argv[2], 'w', encoding='ascii') as stream:
         (left, peak_left), (right, peak_right) = results
         assert left != right, 'reference tie would abstain'
         assert max(peak_left, peak_right) < 2**62
-        print(pass_no, int(right > left), left, right,
+        print(pass_no, int(right > left), confidence(left, right), left, right,
               max(peak_left, peak_right), file=stream)
+    for near, delta in enumerate((1, -1)):
+        (left, peak_left) = score([1000, 1000, 0, 0])
+        (right, peak_right) = score([1000 + delta, 1000 + delta, 0, 0])
+        assert left != right and 0 < confidence(left, right) < 100
+        print('near', near, int(right > left), confidence(left, right),
+              left, right, max(peak_left, peak_right), file=stream)

@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Guest-only, live checks for the two privileged display units."""
 import os
+import contextlib
+import io
 from pathlib import Path
 import re
 import socket
 import stat
 import subprocess
 import sys
+import time
+import traceback
 
 
 def property_of(unit, name):
@@ -186,6 +190,39 @@ def check(unit, runtime_name):
           'private abstract controls isolated in both directions', flush=True)
 
 
+def watch_installed_image():
+    """Root-only test fixture in the walk's private installed disk copy."""
+    output = Path('/run/way-kiosk-probe')
+    output.mkdir(mode=0o755, exist_ok=True)
+    output.chmod(0o755)
+    for label, unit, runtime in (
+        ('attention', 'way-sak-kiosk', 'way-prompt-attention'),
+        ('card', 'way-prompt-kiosk', 'way-prompt-card'),
+    ):
+        deadline = time.monotonic() + 280
+        while time.monotonic() < deadline:
+            if (property_of(unit, 'ActiveState') == 'active' and
+                any(path.is_socket() for path in (Path('/run') / runtime).glob('wayland-*'))):
+                break
+            time.sleep(.05)
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            if time.monotonic() >= deadline:
+                print(f'WAY-KIOSK FAIL {unit}: live Wayland listener did not appear')
+            else:
+                try:
+                    check(unit, runtime)
+                except Exception:
+                    traceback.print_exc(file=log)
+                    print(f'WAY-KIOSK FAIL {unit}: live check raised')
+        result = output / (label + '.log')
+        result.write_text(log.getvalue())
+        result.chmod(0o644)
+
+
 if __name__ == '__main__':
     assert (Path('/way/payload').is_dir() or Path('/etc/way/image-version').is_file()) and os.geteuid() == 0
-    check(sys.argv[1], sys.argv[2])
+    if sys.argv[1:] == ['--watch']:
+        watch_installed_image()
+    else:
+        check(sys.argv[1], sys.argv[2])

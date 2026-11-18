@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test fixture, added only to the private installed disk used by the image walk.
+[Unit]
+Description=Way image walk live kiosk isolation probe
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/way-prompt/kiosk-isolation-test.py --watch
+
+[Install]
+WantedBy=multi-user.target

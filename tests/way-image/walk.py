@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Judge an installed system using its serial login and virtual display only.
-No payload disk, guest test unit, direct-kernel boot or product testing API.
+"""Judge an installed system using its serial login and virtual display.
+
+The private installed disk gets one test-only root probe unit for live kiosk
+introspection; the product medium and its kiosk units remain unchanged.
 """
 import importlib.util
-import base64
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,9 @@ spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/wa
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
+sys.path.insert(0, str(ROOT / 'image'))
 from phrase_image import assert_text, assert_text_in_band, text_score
+from reproducible import partitions
 
 
 def trusted_notice(image):
@@ -52,16 +55,51 @@ def trusted_advice(image, phrase_set, card=False):
                             795 if card else 720, 18)
 
 
-def install_kiosk_probe(boot):
-    # Transfer only a test script through the existing serial shell. The
-    # installed disk remains free of test payloads and extra packages.
-    source = (ROOT / 'tests/way-prompt/kiosk_isolation.py').read_bytes()
-    encoded = base64.b64encode(source).decode('ascii')
-    boot.command(': > /run/way-kiosk-isolation.b64')
-    for offset in range(0, len(encoded), 512):
-        boot.command('printf %s ' + shlex.quote(encoded[offset:offset + 512]) +
-                     ' >> /run/way-kiosk-isolation.b64')
-    boot.command('base64 -d /run/way-kiosk-isolation.b64 > /run/way-kiosk-isolation.py')
+def install_kiosk_probe(disk, run):
+    # Add only a test probe to this private installed copy. The normal login
+    # has no root rights, so it reads the probe's root-owned run logs instead.
+    raw = run / 'kiosk-probe.raw'
+    staged = run / 'kiosk-probe.qcow2'
+    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    try:
+        subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
+        root_offset, _ = partitions(raw)['root']
+        volume = f'{raw}?offset={root_offset}'
+        for source, target in (
+            (ROOT / 'tests/way-prompt/kiosk_isolation.py',
+             '/usr/lib/way-prompt/kiosk-isolation-test.py'),
+            (ROOT / 'tests/way-image/kiosk-probe.service',
+             '/etc/systemd/system/way-kiosk-probe.service'),
+        ):
+            result = subprocess.run([str(debugfs), '-w', '-R', f'write {source} {target}', volume],
+                                    capture_output=True, text=True, check=True)
+            assert 'Allocated inode:' in result.stdout, result
+        link = '/etc/systemd/system/multi-user.target.wants/way-kiosk-probe.service'
+        subprocess.run([str(debugfs), '-w', '-R',
+                        f'symlink {link} /etc/systemd/system/way-kiosk-probe.service', volume],
+                       check=True, capture_output=True)
+        for path in ('/usr/lib/way-prompt/kiosk-isolation-test.py',
+                     '/etc/systemd/system/way-kiosk-probe.service', link):
+            result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume],
+                                    capture_output=True, text=True, check=True)
+            assert 'Inode:' in result.stdout, (path, result)
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k',
+                        str(raw), str(staged)], check=True)
+        subprocess.run(['qemu-img', 'check', str(staged)], check=True)
+        os.replace(staged, disk)
+        print('way-image private disk: root kiosk test probe installed', flush=True)
+    finally:
+        raw.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
+
+
+def kiosk_probe_result(boot, label, unit):
+    path = f'/run/way-kiosk-probe/{label}.log'
+    result = boot.wait_command(f'cat {path} 2>/dev/null',
+                               lambda data: 'WAY-KIOSK PASS' in data or 'WAY-KIOSK FAIL' in data,
+                               f'{unit} live isolation result', timeout=15)
+    assert f'WAY-KIOSK PASS {unit}:' in result and 'WAY-KIOSK FAIL' not in result, result
+    print(result, flush=True)
 
 
 # What a failed walk saves from the guest, as the Secure Boot flake
@@ -667,7 +705,6 @@ def install(medium, target):
 def on_walk(boot, password):
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
-    install_kiosk_probe(boot)
     assert '7.3.4-way' in boot.command('uname -r')
     boot.answer_units('first boot')
     assert 'running' in boot.command('systemctl is-system-running --wait')
@@ -689,8 +726,7 @@ def on_walk(boot, password):
         time.sleep(.1)
     else:
         raise AssertionError('secure attention did not appear over the greeter')
-    print(boot.command('python3 /run/way-kiosk-isolation.py way-sak-kiosk way-prompt-attention',
-                       timeout=15), flush=True)
+    kiosk_probe_result(boot, 'attention', 'way-sak-kiosk')
     boot.wait_screen('00-greeter-notice', trusted_notice, timeout=8)
     deadline = time.monotonic() + 7
     while time.monotonic() < deadline:
@@ -747,8 +783,7 @@ def on_walk(boot, password):
         time.sleep(.25)
     else:
         raise AssertionError('consent card did not appear after VT switch')
-    print(boot.command('python3 /run/way-kiosk-isolation.py way-prompt-kiosk way-prompt-card',
-                       timeout=15), flush=True)
+    kiosk_probe_result(boot, 'card', 'way-prompt-kiosk')
     # A short noun must be refused without consuming the card. This also
     # proves the success path waits for the last key to reach the kiosk.
     boot.type('restar')
@@ -831,6 +866,7 @@ def main():
     password = 'walk' + secrets.token_hex(8)  # generated per test; never printed or tracked
     disk = run / 'installed.qcow2'
     install(medium, disk)
+    install_kiosk_probe(disk, run)
     boot = Boot(disk, run / 'enabled')
     try:
         on_walk(boot, password)

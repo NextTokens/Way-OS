@@ -10,10 +10,15 @@ target kernelrelease) into a scratch output; `--config FILE` gives resolved conf
 instead (each must be a product one). For each it checks that the real configuration passes,
 and that a kernel is refused when its configuration lacks one hardening option, lacks one of
 the fragment's named dependants, has a wrong number (mmap_min_addr), turns a product option
-back on, or carries no embedded configuration. Nothing runs in a guest; no kernel is built.
+back on, or carries no embedded configuration; when its only passing block lies in the raw
+file outside the bzImage payload; when it holds two blocks; when its configuration declares an
+option twice, or both sets it and says it is not set; when its payload is cut short, does not
+end, or has a compression the reader does not read; and when it is a PE image that is not a
+bzImage, or no kernel container at all. Nothing runs in a guest; no kernel is built.
 
 Usage: python3 tests/way-image/product_kernel_test.py [--config FILE]...
 """
+import bz2
 import gzip
 import os
 import shutil
@@ -41,6 +46,27 @@ def bzimage(vmlinux, compress='gzip'):
     head[0x202:0x206] = b'HdrS'
     struct.pack_into('<II', head, 0x248, 0, len(packed))
     return bytes(head) + packed
+
+
+def with_payload(packed):
+    """A bzImage around an already compressed payload."""
+    setup = 4
+    head = bytearray((setup + 1) * 512)
+    head[0x1f1] = setup
+    head[0x1fe:0x200] = b'\x55\xaa'
+    head[0x202:0x206] = b'HdrS'
+    struct.pack_into('<II', head, 0x248, 0, len(packed))
+    return bytes(head) + packed
+
+
+def truncated_stream(image):
+    """A bzImage whose header is right but whose gzip payload stops short of its end."""
+    return with_payload(gzip.compress(image, mtime=0)[:-64])
+
+
+def bzip2_bzimage(image):
+    """A bzImage with a bzip2 payload, a compression the check refuses rather than reads."""
+    return with_payload(bz2.compress(image))
 
 
 def vmlinux(config):
@@ -136,8 +162,34 @@ def main(argv):
                  bzimage(vmlinux(edit(config, 'CONFIG_SAMPLES', 'y'))), 1,
                  ('refused: CONFIG_SAMPLES: wanted not set, found y',)),
                 ('no embedded configuration', bzimage(b'\x7fELF a kernel without IKCONFIG' * 512), 1,
-                 ('refused: carries no embedded configuration',)),
-                ('not a kernel at all', b'not a kernel\n' * 100, 1, ('refused:',)),
+                 ('refused: its decompressed bzImage payload carries no embedded configuration',)),
+                ('a passing block only in the raw file, outside the payload',
+                 bzimage(b'\x7fELF a kernel without IKCONFIG' * 512) + vmlinux(config), 1,
+                 ('refused: its decompressed bzImage payload carries no embedded configuration',)),
+                ('two configuration blocks', bzimage(vmlinux(config) + vmlinux(config)), 1,
+                 ('refused: its decompressed bzImage payload holds 2 configuration start and 2 end '
+                  'markers; exactly one configuration block is required',)),
+                ('two configuration blocks in an ELF image', vmlinux(config) + vmlinux(config), 1,
+                 ('refused: its ELF image holds 2 configuration start and 2 end markers',)),
+                ('an option declared twice',
+                 bzimage(vmlinux(config + 'CONFIG_HARDENED_USERCOPY=y\n')), 1,
+                 ('refused: its embedded configuration declares CONFIG_HARDENED_USERCOPY twice',)),
+                ('an option both set and not set',
+                 bzimage(vmlinux(config + '# CONFIG_HARDENED_USERCOPY is not set\n')), 1,
+                 ('refused: its embedded configuration both sets CONFIG_HARDENED_USERCOPY and says '
+                  'it is not set',)),
+                ('a truncated payload', bzimage(vmlinux(config))[:-4096], 1,
+                 ('refused: its bzImage header points outside the file',)),
+                ('a payload whose stream does not end', truncated_stream(vmlinux(config)), 1,
+                 ('refused: its bzImage payload is truncated',)),
+                ('a payload compression it does not read', bzip2_bzimage(vmlinux(config)), 1,
+                 ('refused: its bzImage payload has a compression this check does not read',)),
+                ('a PE image that is not a bzImage (a UKI)', b'MZ' + bytes(1022) + vmlinux(config), 1,
+                 ('refused: a PE image that is not an x86 bzImage',)),
+                ('an unknown container', b'\x89PNG\r\n\x1a\n' + vmlinux(config), 1,
+                 ('refused: not a kernel this check reads',)),
+                ('not a kernel at all', b'not a kernel\n' * 100, 1,
+                 ('refused: not a kernel this check reads',)),
             ]
             for name, data, status, words in cases:
                 kernel = scratch / 'kernel'

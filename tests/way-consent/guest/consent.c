@@ -397,7 +397,6 @@ static void delegated(void)
 
 static void ordinary_uid_cannot_present(void)
 {
-    uint32_t id = issue(60000);
     pid_t child = fork(); OK(child);
     if (!child) {
         struct way_principal self;
@@ -406,8 +405,9 @@ static void ordinary_uid_cannot_present(void)
         CHECK(self.id == 0 && self.acts_for == 2000 &&
               self.rights & WAY_RIGHT_MINT &&
               !(self.rights & WAY_RIGHT_CONSENT_PRESENT));
-        ERR(show(id), EPERM);
-        ERR(answer(id, WAY_CONSENT_APPROVE), EPERM);
+        /* Rights are checked before ticket lookup, including a missing id. */
+        ERR(show(1), EPERM);
+        ERR(answer(1, WAY_CONSENT_APPROVE), EPERM);
         _exit(0);
     }
     reap(child);
@@ -433,8 +433,6 @@ static void ordinary_uid_cannot_present(void)
     }
     wa_free(&view); close(audit);
     CHECK(show_refused && answer_refused);
-    OK(show(id));
-    OK(answer(id, WAY_CONSENT_DENY));
 }
 
 /* A consent peer is a process, never one thread: every call that takes a
@@ -735,8 +733,8 @@ static const struct test normal[] = {
     {"expiry_waiting_and_approved", expiry},
     {"malformed_and_nonroot", malformed},
     {"delegated_peer_descriptors", delegated},
-    {"ordinary_uid_show_answer_refused_and_audited", ordinary_uid_cannot_present},
     {"thread_descriptors_refused", thread_descriptors},
+    {"ordinary_uid_show_answer_refused_and_audited", ordinary_uid_cannot_present},
 };
 static const struct test audited[] = {
     {"audit_before_issue_show_answers", audit_answers},

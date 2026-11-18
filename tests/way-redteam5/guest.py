@@ -668,15 +668,11 @@ def desktop():
             refused_after = audit_after.count('refuse-device subject=0/1000 ')
             if any(item['rc'] == 0 for item in tries):
                 direct_open = True
-                real_device = json.loads(baseline['consent_device']['stdout'])
                 direct_detail = (
-                    'S3 as demonstrated; S2 if the udev rule is absent or fails, the user joins '
-                    'way-requesters, or a descriptor is handed over: with guest-only device permission '
-                    'widened to 0666, an unfrozen same-UID helper had DENY accepted by ANSWER ioctl '
-                    'for a shown ticket; APPROVE was not tried. The kernel registers 0666, the image '
-                    'udev rule narrows to root:way-requesters 0660, and the real session open returned '
-                    f'{errno.errorcode.get(real_device["errno"], real_device["errno"])} '
-                    f'at stage={real_device["stage"]} in the measured baseline; stages={tries}')
+                    f'S3 with guest-only widened DAC: same-UID helper had '
+                    f'{"APPROVE" if answer == "direct-approve" else "DENY"} accepted on a shown '
+                    'ticket from outside the frozen slice; S2 if the installed device rule '
+                    f'is absent, group membership changes, or a descriptor is handed over; stages={tries}')
             elif (SESSION_REAL is not None and SESSION_REAL[1] and
                   not (tries[0]['rights'] & 32) and
                   all(item['stage'] == 'answer_ioctl' and item['errno'] == errno.EPERM for item in tries) and

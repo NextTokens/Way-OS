@@ -286,21 +286,23 @@ static void become_agent(void *arg)
 	EXPECT_OK(way_get(&q));
 	EXPECT(same_principal(&p, &q));
 
-	/* Who it acts for was fixed at minting; changing uid changes nothing. */
+	/* The agent identity remains, but a non-root euid loses root rights. */
 	EXPECT_OK(setresuid(1002, 1002, 1002));
 	EXPECT_OK(way_get(&q));
-	EXPECT(same_principal(&p, &q));
+	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
+	EXPECT(q.rights == 0);
 
-	/* The whole principal crosses fork and exec. */
+	/* Exec cannot restore the rights removed at the uid transition. */
 	EXPECT_OK(exec_principal(&q));
-	EXPECT(same_principal(&p, &q));
+	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
+	EXPECT(q.rights == 0);
 
 	/* An agent may drop like anyone, and stays the same agent. */
 	EXPECT_OK(way_drop(WAY_RIGHT_MODEL_USE));
 	EXPECT_OK(way_drop(~0ULL));
 	EXPECT_OK(exec_principal(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
-	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
+	EXPECT(q.rights == 0);
 
 	EXPECT(write(*id_fd, &p.id, sizeof(p.id)) == sizeof(p.id));
 }
@@ -339,11 +341,25 @@ static void agent_runs_setuid_program(void *arg)
 	EXPECT_OK(exec_show(arg, &shown));
 	/* The program did gain root ... */
 	EXPECT(shown.euid == 0);
-	/* ... and is the same agent with the same rights. */
+	/* ... but cannot recover the rights already removed at non-root uid. */
 	EXPECT(same_principal(&shown.principal, &before));
 	EXPECT(shown.principal.flags == WAY_PRINCIPAL_AGENT);
-	EXPECT(shown.principal.rights == WAY_RIGHT_MODEL_USE);
+	EXPECT(shown.principal.rights == 0);
 	EXPECT(shown.principal.acts_for == 1000);
+}
+
+static void root_runs_setuid_nonroot_program(void *arg)
+{
+	struct shown shown;
+	struct way_principal before;
+
+	EXPECT_OK(way_get(&before));
+	EXPECT(before.rights == WAY_RIGHTS_ALL);
+	EXPECT_OK(exec_show(arg, &shown));
+	EXPECT(shown.euid == 60100);
+	EXPECT(shown.principal.id == 0 && shown.principal.flags == 0);
+	EXPECT(shown.principal.rights == (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
+					WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE));
 }
 
 void t_setuid_program_keeps_the_principal(void)
@@ -364,5 +380,11 @@ void t_setuid_program_keeps_the_principal(void)
 	close(out);
 
 	run(agent_runs_setuid_program, path);
+	out = open(path, O_WRONLY);
+	EXPECT(out >= 0);
+	EXPECT_OK(fchown(out, 60100, 60100));
+	EXPECT_OK(fchmod(out, 04755));
+	close(out);
+	run(root_runs_setuid_nonroot_program, path);
 	unlink(path);
 }

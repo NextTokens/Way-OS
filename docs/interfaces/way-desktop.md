@@ -188,8 +188,11 @@ so it cannot use `PrivateDevices`. Kernel tunable, module and control-group
 protection and an empty capability set reduce other reachable interfaces.
 The guest checks the live Cage process: `CapBnd=0`, `NoNewPrivs=1`, seccomp
 filter mode, separate net/IPC/mount namespace inodes, and its mount table's
-read-only system, hidden homes, private `/tmp`, read-only kernel tunables and
-control-group paths. The exact allowed address families and individual seccomp
+read-only system, hidden homes, `/tmp` mount, read-only kernel tunables and
+control-group paths. The `/tmp` check confirms a mount and a different
+mount-namespace inode; it does not compare file contents across the kiosk
+and ordinary `/tmp`. That boundary also rests on `PrivateTmp=yes` in the unit.
+The exact allowed address families and individual seccomp
 rules still rest on the unit configuration: `/proc/<pid>/status` exposes filter
 mode but does not expose the installed filter's rule list. The module guard's
 individual operations have the same limit in this check.

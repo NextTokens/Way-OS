@@ -46,7 +46,7 @@ StandardError=append:/run/way-prompt/presenter.log
 NoNewPrivileges=yes
 MemoryMax=64M
 TasksMax=32
-TimeoutStopSec=5
+TimeoutStopSec=10
 UNIT
 cat > /run/systemd/system/way-prompt-failure.service <<'UNIT'
 [Service]

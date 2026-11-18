@@ -15,14 +15,20 @@ The notice is advice while the trusted kiosk owns the display; it cannot
 prevent a desktop imitation or a person entering a password and new phrase
 there. That phrase-harvest limit remains OPEN.
 
+In the standalone fixture, `way-prompt.service` gives its `ExecStopPost`
+`session-control leave` hook a 10-second `TimeoutStopSec` budget. This is
+the service's outer bound on the 1.5-second notice, switch-lock wait,
+logind activation retries and active-seat polling.
+
 Both fixed kiosk units use the installed Python `ctypes` loader as a start
 gate for `no-xwayland.so`: the library must load and export
 `wlr_xwayland_create` before Cage can start. Both installers set mode 0644.
 The effective runtime directories are `/run/way-prompt-card` and
 `/run/way-prompt-attention`, each mode 0700. Neither contains a kiosk session
-bus or accessibility bus socket. The installed-image walk transfers the
-test-only isolation probe into `/run` over its serial guest channel and runs
-it against both live kiosks; no probe is shipped in the product image.
+bus or accessibility bus socket. The installed-image walk installs a
+test-only isolation probe into its private disk copy, then reads its
+results from `/run` over the serial guest channel for both live kiosks;
+no probe is shipped in the product image.
 
 The secure-attention gesture and private phrase added after this original
 acceptance run are specified in [way-sak.md](way-sak.md). The historical
@@ -33,7 +39,8 @@ Its short-lived `/run/way-prompt/phrase.sock` accepts only the dedicated prompt
 uid while the physical attention screen is active; the user's session and
 agents cannot traverse the directory. A separate root `way-phrase.service`
 checks the account password through PAM and atomically replaces that uid's
-root:`way-prompt` 0640 phrase file. It removes the old runtime copy. No phrase
+root:`way-prompt` 0640 phrase file. It rejects an all-spaces phrase while
+allowing internal spaces. It removes the old runtime copy. No phrase
 backup is created. An unset phrase prevents a consent card from starting and
 is announced plainly on the attention screen: without a holder-chosen phrase,
 the card has no private indicator for the holder to compare against a look-alike.

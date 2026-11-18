@@ -42,7 +42,8 @@ receive-path implementation for that driver before this claim applies there.
 
 The installed image starts with no phrase. After login, the holder presses
 Ctrl+Alt+F10 and sets 8–40 printable ASCII characters on the trusted no-card
-screen. The screen requires the current login password both for the first set
+screen. At least one character must be non-space; internal spaces are valid.
+The screen requires the current login password both for the first set
 and for every change; the root verifier uses PAM in its own bounded service.
 An added account must first change its expired initial password in GDM. Set a
 first phrase only on a trusted screen that you opened yourself with Ctrl+Alt+F10;

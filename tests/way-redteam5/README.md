@@ -15,7 +15,8 @@ it in a second flock. No product files or earlier tests are changed.
   Separate no-card and phrase-editor imitations exercise the visual check and
   capture test credentials. The case then exercises session APIs, a held
   Mutter owner connection, nested Cage protocols, uinput, evdev, MSC_SCAN,
-  actual X socket discovery, direct consent ioctls, device routes and the
+  kiosk-owned pathname and abstract X socket discovery, direct consent ioctls,
+  device routes and the
   normal deny/approve hand-back. Root widens only the guest consent device's
   DAC mode for the direct ANSWER probe, then restores it; the verdict names
   the ioctl stage. GUI attacks that need live delivery stay `NOTRUN` until it
@@ -38,7 +39,9 @@ it in a second flock. No product files or earlier tests are changed.
   user event, and repeated forged answers. On an image with the agentic
   package, B's event runs a valid SYSTEM book at risk budget 2 while A's card
   is shown; the worker's actor, refusal, A's displayed phrase and the target
-  invocation are checked. Its timestamps must overlap A's
+  invocation are checked. B's graphical process launches an agent against the
+  live prompt UI socket; A's graphical agent starts before the card and B
+  measures its heartbeat while A is frozen. B's timestamps must overlap A's
   measured QMP click-to-desktop interval or the race is `NOTRUN`. A's own
   graphical child sends a benign event before the card and records its
   freeze/thaw; production-launcher agents for A and B probe the live UI
@@ -61,7 +64,9 @@ pass the shared complete-boot kernel-log judge. Per-case results are in
 exact instance path in `instance-path`. Image commands and screenshots are in
 its `walk-*/users` folder. No private signing key is generated.
 
-Limits are explicit in verdicts: an API call is not treated as input or frame
+Limits are explicit in verdicts: the direct ANSWER probe widens device DAC
+only inside the guest and names that condition when reporting an accepted
+ioctl. An API call is not treated as input or frame
 delivery; a pre-created Mutter session without delivery is `NOTRUN`. Xwayland
 advertisement without an active listener is also `NOTRUN`. The nested test
 covers Cage's tested virtual-keyboard protocol. Finite hand-back timings are

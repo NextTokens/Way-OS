@@ -54,7 +54,9 @@ outer_commit=$(git rev-parse HEAD)
 kernel_commit=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD)
 python3 image/reproducible.py identities "$outer_commit" "$kernel_commit" > "$PAYLOAD/kernel/repro-ids"
 packed_config=$TMPDIR/packed-kernel.config
-if ! "$WL_KERNEL_SRC/scripts/extract-ikconfig" "$PAYLOAD/kernel/bzImage" > "$packed_config"; then
+# The one configuration block in the decompressed kernel, verified (tools/product-kernel.py; the
+# kernel tree's extract-ikconfig would write temporary files into the host's /tmp).
+if ! python3 tools/product-kernel.py --extract "$PAYLOAD/kernel/bzImage" 'packed kernel' > "$packed_config"; then
     echo 'way-image: cannot read packed kernel configuration' >&2; exit 1
 fi
 if ! grep -qx 'CONFIG_WAY_SAK=y' "$packed_config"; then

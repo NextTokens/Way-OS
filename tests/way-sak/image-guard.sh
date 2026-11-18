@@ -21,10 +21,10 @@ kernel_out sak
 uinput=$WL_KERNEL_OUT
 WL_KERNEL_OUT=$good
 export WL_KERNEL_OUT
-extract=${WL_KERNEL_SRC:-$WL/linux}/scripts/extract-ikconfig
 scratch=$TMPDIR/image-guard-r3
 mkdir -p "$scratch"
-"$extract" "$good/arch/x86/boot/bzImage" > "$scratch/good.config"
+# The packed configuration as image/build.sh reads it (no temporary files in the host's /tmp).
+python3 tools/product-kernel.py --extract "$good/arch/x86/boot/bzImage" 'image kernel' > "$scratch/good.config"
 cmp "$good/.config" "$scratch/good.config"
 grep -qx 'CONFIG_WAY_SAK=y' "$scratch/good.config"
 if grep -Eq '^CONFIG_INPUT_UINPUT=[ym]$' "$scratch/good.config"; then

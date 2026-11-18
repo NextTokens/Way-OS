@@ -195,6 +195,24 @@ def main(argv):
                 kernel = scratch / 'kernel'
                 kernel.write_bytes(data)
                 expect(f'{tag}: {name}', kernel, status, *words)
+            # The extraction mode image/build.sh and tests/way-sak/image-guard.sh use: the one
+            # verified block, byte for byte, on standard output; nothing there when refused.
+            for name, data, good in (('gzip bzImage', bzimage(vmlinux(config)), True),
+                                     ('zstd bzImage', bzimage(vmlinux(config), 'zstd'), True),
+                                     ('two blocks', bzimage(vmlinux(config) + vmlinux(config)), False),
+                                     ('block outside the payload',
+                                      bzimage(b'\x7fELF no IKCONFIG' * 512) + vmlinux(config), False)):
+                kernel = scratch / 'kernel'
+                kernel.write_bytes(data)
+                result = subprocess.run([sys.executable, str(TOOL), '--extract', str(kernel)],
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if good:
+                    ok = result.returncode == 0 and result.stdout == config.encode()
+                else:
+                    ok = result.returncode == 1 and not result.stdout and b'refused:' in result.stderr
+                print(f"product-kernel test: {'ok' if ok else 'FAIL'} {tag}: --extract, {name} "
+                      f"(exit {result.returncode}, {len(result.stdout)} bytes out)")
+                failures += not ok
     finally:
         shutil.rmtree(scratch)
     print('product-kernel test: ' + ('PASS' if not failures else f'FAIL ({failures})'))

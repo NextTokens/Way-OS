@@ -25,11 +25,17 @@ be a configuration Kconfig wrote, and one that declares an option twice, or both
 says it is not set, is refused naming the option.
 
 Usage: python3 tools/product-kernel.py <kernel> [<label>]
-  kernel  the kernel file
-  label   names the kernel in the messages (default: the path)
-Exit status 0 when the kernel passes, 1 when it is refused (one line per missing or wrong
-option, or a sentence on why its configuration cannot be read), 2 on a usage error. Nothing is
-written to disk.
+       python3 tools/product-kernel.py --extract <kernel> [<label>]
+  kernel     the kernel file
+  label      names the kernel in the messages (default: the path)
+  --extract  print the kernel's one embedded configuration, read and verified as above, to
+             standard output, byte for byte as Kconfig wrote it, without checking the fragments'
+             options; a kernel whose configuration cannot be read that way is refused on
+             standard error and nothing is printed. It replaces the kernel tree's
+             scripts/extract-ikconfig, which writes temporary files into the host's /tmp.
+Exit status 0 when the kernel passes (or its configuration was printed), 1 when it is refused
+(one line per missing or wrong option, or a sentence on why its configuration cannot be read),
+2 on a usage error. Nothing is written to disk.
 """
 import lzma
 import re
@@ -199,8 +205,22 @@ def check(path, label):
     return 0
 
 
+def extract(path, label):
+    try:
+        config = embedded(path)
+    except Exception as error:  # nothing is printed unless the whole block was verified
+        reason = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
+        print(f'product-kernel: {label}: refused: {reason}', file=sys.stderr)
+        return 1
+    sys.stdout.buffer.write(config)
+    sys.stdout.buffer.flush()
+    return 0
+
+
 def main(argv):
-    if len(argv) not in (2, 3):
+    if len(argv) in (3, 4) and argv[1] == '--extract':
+        return extract(Path(argv[2]), argv[3] if len(argv) == 4 else argv[2])
+    if len(argv) not in (2, 3) or argv[1].startswith('-'):
         print(__doc__.split('\n\n')[3], file=sys.stderr)
         return 2
     path = Path(argv[1])

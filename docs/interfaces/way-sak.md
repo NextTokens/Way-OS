@@ -167,7 +167,7 @@ The image build includes `kernel/configs/way-sak.config` and refuses a reused
 kernel without built-in SAK or one with test-only uinput. It extracts the
 embedded configuration from the **copied** `builder/kernel/bzImage` and
 compares it with the staged `kernel/config`; `CONFIG_IKCONFIG=y` is required
-so `scripts/extract-ikconfig` can read that packed configuration. A missing
+so `tools/product-kernel.py --extract` can read that packed configuration. A missing
 embedded configuration fails closed. `tests/way-sak/regressions.sh` runs
 `image-guard.sh` using a valid image kernel, a real no-SAK bzImage and a real
 uinput-enabled bzImage; set `WL_IMAGE_KERNEL_OUT`, `WL_NO_SAK_KERNEL_OUT` and

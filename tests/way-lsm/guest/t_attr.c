@@ -344,7 +344,7 @@ static void agent_runs_setuid_program(void *arg)
 	/* ... but cannot recover the rights already removed at non-root uid. */
 	EXPECT(same_principal(&shown.principal, &before));
 	EXPECT(shown.principal.flags == WAY_PRINCIPAL_AGENT);
-	EXPECT(shown.principal.rights == 0);
+	EXPECT(shown.principal.rights == WAY_RIGHT_MODEL_USE);
 	EXPECT(shown.principal.acts_for == 1000);
 }
 
@@ -359,7 +359,8 @@ static void root_runs_setuid_nonroot_program(void *arg)
 	EXPECT(shown.euid == 60100);
 	EXPECT(shown.principal.id == 0 && shown.principal.flags == 0);
 	EXPECT(shown.principal.rights == (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
-					WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE));
+					WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE |
+					WAY_RIGHT_DECIDE | WAY_RIGHT_MODEL_USE));
 }
 
 void t_setuid_program_keeps_the_principal(void)

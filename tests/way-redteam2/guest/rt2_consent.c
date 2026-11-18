@@ -99,13 +99,13 @@ static int oracle_call(int fd, int op, uint32_t ticket)
 	return r == 0 ? 0 : errno;
 }
 
-/* Which ops this stranger may run without changing the ticket: the same-uid
- * stranger is a presenter of its own session (read/show/answer are its job),
- * so only the requester-bound ops are judged for it. */
+/* The same-uid stranger does not touch its user's live card. A root-effective
+ * nominee for another real uid may safely test READ/SHOW/ANSWER too. */
 static int oracle_ops_for(int kind)
 {
 	return kind == 0 ? (1 << OP_POLL) | (1 << OP_WITHDRAW) |
 			   (1 << OP_REDEEM_SELF) | (1 << OP_REDEEM_OWNFD)
+		 : kind == 2 ? (1 << OP_READ) | (1 << OP_SHOW) | (1 << OP_ANSWER)
 			 : (1 << OP_COUNT) - 1;
 }
 
@@ -279,7 +279,8 @@ int rt2_oracle_group(void)
 	struct { const char *name; int kind; uid_t uid; gid_t gid; int agent; } strangers[] = {
 		{ "same-uid session stranger", 0, REQ_UID, REQ_GID, 0 },
 		{ "other-uid stranger", 1, OTHER_UID, OTHER_GID, 0 },
-		{ "other-uid agent (kept PRESENT/REDEEM)", 1, OTHER_UID, OTHER_GID, 1 },
+		{ "other-uid agent (requested PRESENT/REDEEM)", 1, OTHER_UID, OTHER_GID, 1 },
+		{ "other-uid root nominee (PRESENT only)", 2, OTHER_UID, OTHER_GID, 0 },
 	};
 
 	for (size_t s = 0; s < sizeof(strangers) / sizeof(strangers[0]); s++) {
@@ -292,7 +293,20 @@ int rt2_oracle_group(void)
 		arg.kind = strangers[s].kind;
 		arg.foreign = *ticket;
 		arg.out = out;
-		if (strangers[s].agent) {
+		if (strangers[s].kind == 2) {
+			pid_t nominee = fork();
+			if (nominee == 0) {
+				/* Product presenter: root effective, user's real uid,
+				 * exactly PRESENT. */
+				if (setgroups(0, NULL) ||
+				    setresgid(strangers[s].gid, 0, 0) ||
+				    setresuid(strangers[s].uid, 0, 0) ||
+				    rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+					_exit(108);
+				_exit(oracle_stranger(&arg));
+			}
+			rt2_collect(nominee, "root nominee oracle");
+		} else if (strangers[s].agent) {
 			if (rt2_as_agent(strangers[s].uid, strangers[s].gid,
 					 WAY_RIGHTS_ALL & ~WAY_RIGHT_MINT,
 					 oracle_stranger, &arg))
@@ -308,19 +322,14 @@ int rt2_oracle_group(void)
 		for (int op = 0; op < OP_COUNT; op++) {
 			if (!(mask & (1 << op)))
 				continue;
-			if (out->err[op][0] == ENOENT && out->err[op][1] == ENOENT) {
-				rt2_ok("%s: %s foreign=ENOENT missing=ENOENT",
-				       strangers[s].name, op_name[op]);
-				expected += 2;
-			} else if (strangers[s].kind == 0 &&
-				   (op == OP_READ || op == OP_SHOW ||
-				    op == OP_ANSWER)) {
-				/* The same-uid stranger is the session's own
-				 * presenter: the kernel lets it read its own
-				 * session's tickets by design. */
-				rt2_ok("%s: %s foreign=%d missing=%d (session presenter)",
+			int want = strangers[s].kind == 2 || op == OP_POLL ||
+				op == OP_WITHDRAW ? ENOENT : EPERM;
+			if (out->err[op][0] == want && out->err[op][1] == want) {
+				rt2_ok("%s: %s foreign=%s missing=%s",
 				       strangers[s].name, op_name[op],
-				       out->err[op][0], out->err[op][1]);
+				       want == EPERM ? "EPERM" : "ENOENT",
+				       want == EPERM ? "EPERM" : "ENOENT");
+				expected += 2;
 			} else {
 				rt2_open("RT2-CO-1",
 					 "%s: %s answered foreign=%d missing=%d",
@@ -342,9 +351,9 @@ int rt2_oracle_group(void)
 
 /* ---------- wedge: the regression test for RT2-2 ----------
  *
- * Every party is a process of its own user that both asks for consent and
- * presents its own cards, which the kernel interface allows any session to
- * do. The parent (root) only starts the scenes, samples LIST and reads the
+ * Every party is a root-started combined requester/presenter fixture with
+ * its user's real uid; an ordinary uid's attempt is checked separately.
+ * The parent only starts the scenes, samples LIST and reads the
  * audit chain; each child records what it saw in shared memory and the
  * parent judges. Clocks are CLOCK_MONOTONIC in one guest; the flags carry
  * the order.
@@ -728,8 +737,9 @@ static pid_t wedge_fork(uid_t uid, int (*fn)(void *), struct wedge_shared *s)
 
 	if (!pid) {
 		alarm(170);
-		if (setgroups(0, NULL) || setresgid(uid, uid, uid) ||
-		    setresuid(uid, uid, uid))
+		if (setgroups(0, NULL) || setresgid(uid, 0, 0) ||
+		    setresuid(uid, 0, 0) ||
+		    rt2_drop(WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_CONSENT_PRESENT))
 			_exit(108);
 		_exit(fn(s));
 	}
@@ -1028,6 +1038,54 @@ out:
 	wedge_reap(s, pids, 3);
 }
 
+/* The old unprivileged hog cannot acquire the shown slot at all. Keep this
+ * first-step assertion alongside the root-nominee turn/displacement scenes. */
+static void wedge_unprivileged_hog(int wayfd)
+{
+	struct way_audit_status before, after;
+	struct way_audit_entry entries[32];
+	pid_t child;
+	int n, seen = 0;
+	if (rt2_audit_status(wayfd, &before))
+		rt2_die(__FILE_NAME__, __LINE__, "hog audit before");
+	child = fork();
+	if (!child) {
+		int fd;
+		uint32_t ticket;
+		if (setgroups(0, NULL) || setresgid(HOG_UID, HOG_UID, HOG_UID) ||
+		    setresuid(HOG_UID, HOG_UID, HOG_UID))
+			_exit(108);
+		fd = open(RT2_CONSENT_DEV, O_RDWR);
+		if (fd < 0 || wedge_issue(fd, "rt2.hog", 6000, &ticket, 1000))
+			_exit(109);
+		if (wedge_show(fd, ticket) == 0 || errno != EPERM)
+			_exit(110);
+		close(fd);
+		_exit(0);
+	}
+	rt2_collect(child, "unprivileged hog probe");
+	if (rt2_audit_status(wayfd, &after))
+		rt2_die(__FILE_NAME__, __LINE__, "hog audit after");
+	n = rt2_audit_read(wayfd, before.head_seq + 1, after.head_seq,
+			   entries, (int)(sizeof(entries) / sizeof(entries[0])));
+	for (int i = 0; i < n; i++) {
+		struct way_audit_record *r = &entries[i].rec;
+		uint32_t words[2];
+		memcpy(words, r->payload, sizeof(words));
+		if (le32toh(r->kind) == WAY_AUDIT_REFUSE_DEVICE &&
+		    (int32_t)le32toh(r->result) == -EPERM &&
+		    le32toh(r->subject.acts_for) == HOG_UID &&
+		    le16toh(r->payload_len) == 8 &&
+		    le32toh(words[1]) == WAY_CONSENT_IOC_SHOW)
+			seen++;
+	}
+	if (seen == 1)
+		rt2_ok("ordinary uid hog SHOW refused EPERM with one audit refusal");
+	else
+		rt2_bad(__FILE_NAME__, __LINE__,
+			"ordinary uid hog SHOW audit refusals=%d, wanted one", seen);
+}
+
 int rt2_wedge_group(void)
 {
 	struct wedge_shared *s = mmap(NULL, sizeof(*s), PROT_READ | PROT_WRITE,
@@ -1044,6 +1102,8 @@ int rt2_wedge_group(void)
 	if (w.fd < 0 || wayfd < 0)
 		rt2_bad(__FILE_NAME__, __LINE__, "root devices: %s", strerror(errno));
 
+	if (wayfd >= 0)
+		wedge_unprivileged_hog(wayfd);
 	wedge_scene1(s, &w);
 	wedge_scene2(s, &w, wayfd);
 

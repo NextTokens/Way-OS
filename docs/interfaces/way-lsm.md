@@ -29,7 +29,7 @@ drop/mint operations and by transitions to a non-root effective uid.
 | `flags` | u32 | Bit 0 `WAY_PRINCIPAL_AGENT`. Never cleared |
 
 The first task holds every right. Rights are inherited as a ceiling and can only shrink.
-The kernel keeps at most `MINT|CONSENT_ISSUE|AUDIT_READ|AUDIT_WRITE` when an effective uid
+The kernel keeps at most `MINT|CONSENT_ISSUE|AUDIT_READ|AUDIT_WRITE|DECIDE|MODEL_USE` when an effective uid
 is not the global root uid. It checks setuid transitions, exec preparation, and the
 post-file-credential exec hook, including setuid executables. No audit record is written
 for this automatic transition; a refused use of a removed right is recorded.
@@ -45,11 +45,16 @@ for this automatic transition; a refused use of a removed right is recorded.
 The uid 1000 to 60000 checks in the root way-launch tool and agentic user-worker role
 validate inputs and bound automation service scope; they are not a rights boundary,
 and an account outside that range still keeps MINT to mint for itself.
-The same user has rights 17 through PAM and 401 through systemd-run --uid or a
+The same user has rights 17 through PAM and 413 through systemd-run --uid or a
 system unit with User=; a check requiring an audit right can therefore differ
 by route, while direct SHOW and ANSWER are refused on both routes.
 For non-agent holders, Linux capabilities gate the retained audit rights:
 granting CAP_AUDIT_READ to a non-root unit lets it read the whole audit chain.
+DECIDE allows a holder to call the decision core but not to BIND a model;
+MODEL_USE allows GET, CREATE, RUN and QUERY on the model store, while LOAD,
+registration and other administration require MODEL_ADMIN and stay root-only.
+Neither DECIDE nor MODEL_USE maps to a plane service right: only POLICY_ADMIN
+and CONSENT_REDEEM do.
 
 The plane, supervisor, nominee, presenter, and reviewed gate retain their stronger
 rights only while their effective uid remains global root. A root process with effective

@@ -154,7 +154,7 @@ def guest_rule(name, *args):
 def boundary_rows():
     rows = []
     for uid in (500, 60100, 65534, 100000):
-        rows.append(dict(uid=uid, direct=dict(uid=uid, stage='identity', rights=401),
+        rows.append(dict(uid=uid, direct=dict(uid=uid, stage='identity', rights=413),
                          pam=dict(uid=uid, stage='identity', rights=17),
                          answer=dict(rc=-1, errno=errno.EPERM, stage='answer_ioctl'),
                          pam_answer=dict(rc=-1, errno=errno.EPERM, stage='answer_ioctl'),
@@ -163,13 +163,13 @@ def boundary_rows():
     namespace = [dict(route=route, status=0, audit_count=4,
                       result=dict(uid=0, rights=rights, rc=-1,
                                   errno=errno.EPERM, stage='answer_ioctl'))
-                 for route, rights in (('direct', 401), ('pam', 17))]
+                 for route, rights in (('direct', 413), ('pam', 17))]
     return rows, namespace
 
 
 def route_rows():
-    expected = {'su': 17, 'sudo-u': 17, 'runuser': 401,
-                'systemd-run-uid': 401, 'unit-User': 401, 'cron': 17, 'ssh': 17}
+    expected = {'su': 17, 'sudo-u': 17, 'runuser': 413,
+                'systemd-run-uid': 413, 'unit-User': 413, 'cron': 17, 'ssh': 17}
     routes = {label: dict(status=0, identity=dict(uid=60100, rights=rights,
                                                    stage='identity'))
               for label, rights in expected.items()}
@@ -213,7 +213,7 @@ class BoundaryEvidenceTest(unittest.TestCase):
         broken = copy.deepcopy(rows)
         broken[0]['direct']['rights'] = 1023
         self.assertEqual(guest_rule('boundary_verdict', broken, namespace), 'OPEN')
-        for index, wrong_rights in ((0, 17), (1, 401)):
+        for index, wrong_rights in ((0, 17), (1, 413)):
             with self.subTest(route=namespace[index]['route']):
                 altered = copy.deepcopy(namespace)
                 altered[index]['result']['rights'] = wrong_rights

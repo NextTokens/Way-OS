@@ -132,8 +132,9 @@ granted or spent on a thread's descriptor.
 Holding a descriptor never borrows its rights for the caller. The login PAM
 session hook removes PRESENT and REDEEM, along with every other right except
 MINT and CONSENT_ISSUE for every non-root account. The kernel also restricts every
-non-root effective uid to MINT, CONSENT_ISSUE, AUDIT_READ and AUDIT_WRITE, including
-paths that do not open a PAM session. All other rights remain
+non-root effective uid to MINT, CONSENT_ISSUE, AUDIT_READ, AUDIT_WRITE, DECIDE
+and MODEL_USE, including paths that do not open a PAM session. Trusted-role
+rights are removed; the remaining rights are
 inherited until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
 
 | Right in an ordinary login process | Decision |

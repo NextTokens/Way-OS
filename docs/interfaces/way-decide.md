@@ -33,6 +33,9 @@ until they have evidence to change it.
 credential, including on inherited/transferred descriptors and after rights
 have been dropped. With the Way LSM disabled, loading the module fails with
 ENODEV and no device is registered.
+DECIDE may survive a root-started transition to a non-root effective uid,
+unless the launcher drops it. The PAM login hook drops it from ordinary login
+sessions. CALL requires DECIDE; BIND requires MODEL_ADMIN and remains a root role.
 
 Magic `0xBF`; native-endian fixed layouts with aligned u64 fields, no embedded
 pointers. There is no 32-bit compat ioctl adapter in this first implementation.

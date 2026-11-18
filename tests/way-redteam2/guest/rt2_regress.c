@@ -289,8 +289,7 @@ static int plain_user_probes(void *arg)
 			rt2_bad(__FILE_NAME__, __LINE__, "peer foreign: %s",
 				strerror(errno));
 	}
-	/* LIST from an ordinary session shows only its own uid: today none.
-	 * The device opens for every user; a failed open is no answer. */
+	/* An ordinary session can open the device but has no presenter right. */
 	if (consent < 0) {
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"plain user cannot open %s (%s): LIST was not asked",
@@ -298,15 +297,12 @@ static int plain_user_probes(void *arg)
 	} else {
 		memset(&list, 0, sizeof(list));
 		errno = 0;
-		if (ioctl(consent, WAY_CONSENT_IOC_LIST, &list) < 0)
-			rt2_bad(__FILE_NAME__, __LINE__, "list: %s",
-				strerror(errno));
-		else if (list.count == 0)
-			rt2_ok("plain user LIST sees no tickets");
+		if (ioctl(consent, WAY_CONSENT_IOC_LIST, &list) < 0 && errno == EPERM)
+			rt2_ok("plain user LIST refused EPERM without PRESENT");
 		else
 			rt2_open("RT2-CO-3",
-				 "plain user LIST saw %u tickets of other users",
-				 list.count);
+				 "plain user LIST result=%u errno=%d, wanted EPERM",
+				 list.count, errno);
 		close(consent);
 	}
 	close(way);
@@ -409,8 +405,29 @@ int rt2_regress_group(void)
 	}
 	pool_regression();
 
+	struct way_audit_status plain_before, plain_after;
+	if (rt2_audit_status(wayfd, &plain_before))
+		rt2_bad(__FILE_NAME__, __LINE__, "plain audit before: %s", strerror(errno));
 	if (rt2_run_as(PLAIN_UID, PLAIN_GID, plain_user_probes, NULL))
 		rt2_bad(__FILE_NAME__, __LINE__, "plain user run");
+	if (!rt2_audit_status(wayfd, &plain_after)) {
+		struct way_audit_entry records[64];
+		int n = rt2_audit_read(wayfd, plain_before.head_seq + 1,
+					plain_after.head_seq, records, 64), seen = 0;
+		for (int i = 0; i < n; i++) {
+			struct way_audit_record *r = &records[i].rec;
+			uint32_t cmd;
+			if (le32toh(r->kind) != WAY_AUDIT_REFUSE_DEVICE ||
+			    (int32_t)le32toh(r->result) != -EPERM ||
+			    le32toh(r->subject.acts_for) != PLAIN_UID ||
+			    le16toh(r->payload_len) != 8)
+				continue;
+			memcpy(&cmd, r->payload + 4, sizeof(cmd));
+			seen += le32toh(cmd) == WAY_CONSENT_IOC_LIST;
+		}
+		if (seen == 1) rt2_ok("plain user LIST EPERM audited once");
+		else rt2_bad(__FILE_NAME__, __LINE__, "plain LIST audit records=%d, wanted one", seen);
+	} else rt2_bad(__FILE_NAME__, __LINE__, "plain audit after: %s", strerror(errno));
 
 	/* Plain root passes where agents are refused. */
 	errno = 0;

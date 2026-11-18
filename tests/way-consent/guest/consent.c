@@ -406,7 +406,8 @@ static void nonroot_uids_cannot_present(void)
             OK(way_get(&self));
             CHECK(self.id == 0 && self.acts_for == uids[i] &&
                   self.rights == (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
-                                  WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE));
+                                  WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE |
+                                  WAY_RIGHT_DECIDE | WAY_RIGHT_MODEL_USE));
             /* The root-opened descriptor is intentionally handed across uid change. */
             ERR(show(1), EPERM);
             ERR(answer(1, WAY_CONSENT_APPROVE), EPERM);

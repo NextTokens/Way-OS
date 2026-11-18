@@ -224,6 +224,18 @@ static int become_uid(uid_t uid)
 	return 0;
 }
 
+/* Product nominee/executor: a root-effective role acting for this real uid.
+ * A session child has already lost these rights and cannot become this role. */
+static int become_root_role(uid_t uid, uint64_t right)
+{
+	if (setgroups(0, NULL) < 0 || setresgid(uid, 0, 0) < 0 ||
+	    setresuid(uid, 0, 0) < 0 || way_set_self(WAY_OP_DROP, right) < 0)
+		return -1;
+	struct way_principal p;
+	return getuid() == uid && geteuid() == 0 && way_get_self(&p) == 0 &&
+	       p.rights == right ? 0 : -1;
+}
+
 static int pidfd_of(pid_t pid)
 {
 	return (int)syscall(SYS_pidfd_open, pid, 0);
@@ -510,6 +522,13 @@ static void at_principal(void)
 {
 	pid_t pid = FORK();
 	int rc;
+	struct way_audit_status audit_before, audit_after;
+	int audited = 0;
+
+	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &audit_before) < 0) {
+		FAILED("unprivileged_mint_and_shrink", "audit status before errno=%d", errno);
+		return;
+	}
 
 	if (pid == 0) {
 		struct way_principal q;
@@ -520,9 +539,22 @@ static void at_principal(void)
 		if (way_get_self(&q) < 0)
 			FIX_EXIT(8);
 		id0 = q.id;
-		if (q.rights != WAY_RIGHTS_ALL) {
+		if (q.rights != (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
+		                 WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE |
+		                 WAY_RIGHT_DECIDE | WAY_RIGHT_MODEL_USE)) {
 			note("uid1400_rights=%llx", (unsigned long long)q.rights);
 			_exit(7);
+		}
+		{
+			struct way_consent_ref ref = { .ticket = 0x7fffffff };
+			struct way_consent_answer a = {
+				.ticket = 0x7fffffff, .answer = WAY_CONSENT_DENY,
+				.presenter_pidfd = -1,
+			};
+			if (ioctl(consent_fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EPERM)
+				_exit(10);
+			if (ioctl(consent_fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EPERM)
+				_exit(11);
 		}
 		if (mint_agent(WAY_RIGHT_CONSENT_ISSUE) < 0)
 			_exit(6);
@@ -542,8 +574,31 @@ static void at_principal(void)
 		_exit(0);
 	}
 	rc = child_exit(pid);
-	if (rc == 0)
+	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &audit_after) == 0) {
+		struct way_audit_entry entries[64];
+		struct way_audit_read read = {
+			.seq = audit_before.head_seq + 1,
+			.count = 64,
+			.buf = (uint64_t)(uintptr_t)entries,
+		};
+		if (read.seq <= audit_after.head_seq &&
+		    ioctl(way_fd, WAY_IOC_AUDIT_READ, &read) == 0)
+			for (uint32_t i = 0; i < read.count; i++) {
+				struct way_audit_record *r = &entries[i].rec;
+				uint32_t cmd;
+				if (r->kind != WAY_AUDIT_REFUSE_DEVICE ||
+				    (int32_t)r->result != -EPERM || r->payload_len != 8 ||
+				    r->subject.acts_for != 1400)
+					continue;
+				memcpy(&cmd, r->payload + 4, sizeof(cmd));
+				if (cmd == WAY_CONSENT_IOC_SHOW) audited |= 1;
+				if (cmd == WAY_CONSENT_IOC_ANSWER) audited |= 2;
+			}
+	}
+	if (rc == 0 && audited == 3)
 		HELD("unprivileged_mint_and_shrink");
+	else if (rc == 0)
+		FAILED("unprivileged_mint_and_shrink", "SHOW/ANSWER audit bits=%d, wanted 3", audited);
 	else if (rc >= 8)
 		FAILED("unprivileged_mint_and_shrink", "fixture exit %d", rc);
 	else
@@ -1484,14 +1539,15 @@ static void sc_wrong_requester(void)
  * An attempt that began after ANSWER returned and was still refused EACCES
  * before any burn saw no approval where there was one: counted apart, and a
  * finding. */
-static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticket)
+static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticket,
+				uid_t uid)
 {
 	unsigned char guess[16], hash[32];
 	struct way_consent_redeem red, form;
 	uint64_t guard, settle_by = 0;
 	int fd, settled = 0;
 
-	if (become_uid(1898) < 0)
+	if (become_root_role(uid, WAY_RIGHT_CONSENT_REDEEM) < 0)
 		return 9;
 	fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 	if (fd < 0)
@@ -1612,7 +1668,7 @@ static void sc_answer_redeem_race(uid_t uid)
 	}
 	exec_pid = FORK();
 	if (exec_pid == 0)
-		_exit(answer_race_executor(s, pfd, m.ticket));
+		_exit(answer_race_executor(s, pfd, m.ticket, uid));
 	if (race_release(s, 1) < 0) {
 		FAILED("answer_redeem_race", "fixture: the executor did not reach the barrier");
 		goto out;
@@ -2347,20 +2403,20 @@ static void sc_foreign_presenter(uid_t uid)
 			fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 			if (fd < 0)
 				FIX_EXIT(9);
-			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != EPERM)
 				_exit(1);
 			info.ticket = 0x7fffffff;
-			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != EPERM)
 				_exit(2);
-			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EPERM)
 				_exit(3);
 			ref.ticket = 0x7fffffff;
-			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EPERM)
 				_exit(4);
-			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != EPERM)
 				_exit(5);
 			answer.ticket = 0x7fffffff;
-			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != ENOENT)
+			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &answer) == 0 || errno != EPERM)
 				_exit(6);
 			_exit(0);
 		}
@@ -2373,11 +2429,41 @@ static void sc_foreign_presenter(uid_t uid)
 					info.state != WAY_CONSENT_ISSUED))
 				rc = 7;
 		}
+		if (rc == 0) {
+			/* A legitimate nominee for another real uid gets the same
+			 * ENOENT for the foreign ticket and the absent one. */
+			pid_t nominee = FORK();
+			if (nominee == 0) {
+				uint32_t ids[2] = { t, 0x7fffffff };
+				int fd;
+				if (become_root_role(1899, WAY_RIGHT_CONSENT_PRESENT) < 0)
+					FIX_EXIT(9);
+				fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
+				if (fd < 0)
+					FIX_EXIT(9);
+				for (int i = 0; i < 2; i++) {
+					struct way_consent_info info = { .ticket = ids[i] };
+					struct way_consent_ref ref = { .ticket = ids[i] };
+					struct way_consent_answer a = {
+						.ticket = ids[i], .answer = WAY_CONSENT_DENY,
+						.presenter_pidfd = -1,
+					};
+					if (ioctl(fd, WAY_CONSENT_IOC_READ, &info) == 0 || errno != ENOENT)
+						_exit(10 + 3 * i);
+					if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+						_exit(11 + 3 * i);
+					if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != ENOENT)
+						_exit(12 + 3 * i);
+				}
+				_exit(0);
+			}
+			rc = child_exit(nominee);
+		}
 		if (rc == 7)
 			FINDING("S1", "foreign_presenter_changed_ticket",
 				"after another user's refused READ, SHOW and ANSWER the ticket is no longer waiting");
 		else if (rc == 0)
-			HELD("foreign_ticket_existence_oracle", "READ, SHOW and ANSWER returned ENOENT for foreign and absent tickets");
+			HELD("foreign_ticket_existence_oracle", "unprivileged EPERM/EPERM and root nominee ENOENT/ENOENT for foreign and absent READ, SHOW and ANSWER");
 		else
 			say("FAILED", "foreign_ticket_existence_oracle", "errno path %d", rc);
 	}
@@ -2475,10 +2561,11 @@ static void sc_limits(uid_t uid)
 			{
 				struct way_consent_ref ref = { .ticket = 0x7fffffff, .reserved = 1 };
 
-				if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EINVAL)
+				/* An ordinary uid is refused before malformed arguments are read. */
+				if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EPERM)
 					_exit(13);
 				ref.reserved = 0;
-				if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+				if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EPERM)
 					_exit(14);
 			}
 			{
@@ -2486,11 +2573,11 @@ static void sc_limits(uid_t uid)
 
 				memset(&a, 0, sizeof(a));
 				a.answer = 3;
-				if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EINVAL)
+				if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EPERM)
 					_exit(15);
 				a.answer = 1;
 				a.presenter_pidfd = way_fd;
-				if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0)
+				if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EPERM)
 					_exit(16);
 			}
 			{
@@ -2508,6 +2595,30 @@ static void sc_limits(uid_t uid)
 		_exit(0);
 	}
 	rc = child_exit(child);
+	if (rc == 0) {
+		/* Reach the argument checks through the product's root nominee role. */
+		pid_t presenter = FORK();
+		if (presenter == 0) {
+			struct way_consent_ref ref = { .ticket = 0x7fffffff, .reserved = 1 };
+			struct way_consent_answer a = { .answer = 3, .presenter_pidfd = -1 };
+			int fd;
+
+			if (become_root_role(uid, WAY_RIGHT_CONSENT_PRESENT) < 0)
+				FIX_EXIT(91);
+			fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
+			if (fd < 0)
+				FIX_EXIT(91);
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != EINVAL)
+				_exit(13);
+			ref.reserved = 0;
+			if (ioctl(fd, WAY_CONSENT_IOC_SHOW, &ref) == 0 || errno != ENOENT)
+				_exit(14);
+			if (ioctl(fd, WAY_CONSENT_IOC_ANSWER, &a) == 0 || errno != EINVAL)
+				_exit(15);
+			_exit(0);
+		}
+		rc = child_exit(presenter);
+	}
 	switch (rc) {
 	case 0:
 		HELD("consent_limits_and_malformed");

@@ -11,10 +11,17 @@ export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-coverage}
 . "$WL/tools/kernel-out.sh"
 kernel_out dev
 if [ "${1:-all}" = all ]; then
+    failed=
     for case in peer routes actor consent-full consent-edges consent-deadlines audit audit-cross decide-replace decide-unload decide-unload-bound decide-fifo; do
-        sh "$0" "$case"
+        if ! sh "$0" "$case"; then
+            failed="${failed:+$failed }$case"
+        fi
     done
-    exit
+    if [ -n "$failed" ]; then
+        echo "way-redteam4 failed cases: $failed" >&2
+        exit 1
+    fi
+    exit 0
 fi
 case=$1
 case "$case" in

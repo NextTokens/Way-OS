@@ -434,8 +434,11 @@ static pid_t handoff_fork(uid_t uid, int audit_write, int (*fn)(void *),
 	alarm(300);
 	if (audit_write && prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0))
 		_exit(107);
-	if (setgroups(0, NULL) || setresgid(uid, uid, uid) ||
-	    setresuid(uid, uid, uid))
+	/* The fixture issues its own ticket, then acts as that user's nominee. */
+	if (setgroups(0, NULL) || setresgid(uid, 0, 0) ||
+	    setresuid(uid, 0, 0) ||
+	    rt2_drop(WAY_RIGHT_CONSENT_ISSUE | WAY_RIGHT_CONSENT_PRESENT |
+		     (audit_write ? WAY_RIGHT_AUDIT_WRITE : 0)))
 		_exit(108);
 	if (audit_write) {
 		struct __user_cap_header_struct hdr = {

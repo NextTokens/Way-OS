@@ -42,6 +42,11 @@ Threat boundary:
   needs a trusted boot chain and restrictions on those capabilities. Agents'
   module/BPF restrictions alone do not restrict ordinary root that way.
 
+MODEL_USE may survive a root-started transition to a non-root effective uid
+unless the launcher drops it. The PAM login hook drops it from ordinary login
+sessions. GET, CREATE, RUN and QUERY need MODEL_USE; registration, LOAD and
+other administrative requests need MODEL_ADMIN, which stays with root roles.
+
 ## Descriptors and sharing
 
 `/dev/way-store` has mode 0666. All control and object ioctls check the calling

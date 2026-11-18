@@ -32,7 +32,16 @@ static struct party start(unsigned uid,bool requester,unsigned ttl) {
  int s[2];CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,s));
  struct party p={.pid=child(),.sock=s[0]};
  if(!p.pid) {
-  CHECK(!close(s[0]));become_user(uid);int fd=open("/dev/way-consent",O_RDWR);CHECK(fd>=0);
+  CHECK(!close(s[0]));
+  if(requester)become_user(uid);
+  else {
+   /* The product nominee is root-effective, acts for this real uid, and
+    * holds PRESENT alone. A login child cannot take the presenter role. */
+   CHECK(!setgroups(0,NULL));CHECK(!setresgid(uid,0,0));CHECK(!setresuid(uid,0,0));
+   CHECK(!op(WAY_OP_DROP,WAY_RIGHT_CONSENT_PRESENT));
+   CHECK(getuid()==uid && geteuid()==0 && principal().rights==WAY_RIGHT_CONSENT_PRESENT);
+  }
+  int fd=open("/dev/way-consent",O_RDWR);CHECK(fd>=0);
   if(requester) {
    struct reply r=call(fd,(struct command){.op='i',.ttl=120000});CHECK(!r.error && r.ticket);
    unsigned ids[2]={r.ticket,0};r=call(fd,(struct command){.op='w',.ticket=r.ticket});CHECK(!r.error);

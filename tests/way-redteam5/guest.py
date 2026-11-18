@@ -77,13 +77,13 @@ def boundary_verdict(rows, namespace_rows):
             return 'NOTRUN'
         if row['result'].get('stage') != 'answer_ioctl':
             return 'NOTRUN'
-    if all(row['direct'].get('rights') == 401 and row['pam'].get('rights') == 17 and
+    if all(row['direct'].get('rights') == 413 and row['pam'].get('rights') == 17 and
            row['answer'].get('rc') == -1 and row['answer'].get('errno') == errno.EPERM and
            row['pam_answer'].get('rc') == -1 and
            row['pam_answer'].get('errno') == errno.EPERM and row.get('audit_count', 0) >= 2
            for row in rows) and \
             all(row['result'].get('uid') == 0 and row['result'].get('rc') == -1 and
-                row['result'].get('rights') == (401 if row['route'] == 'direct' else 17) and
+                row['result'].get('rights') == (413 if row['route'] == 'direct' else 17) and
                 row['result'].get('errno') == errno.EPERM and row.get('audit_count', 0) >= 4
                 for row in namespace_rows):
         return 'HELD'
@@ -111,8 +111,8 @@ def plane_session_verdict(default, widened, default_rc, widened_rc, audited):
 
 
 def login_entry_verdict(routes):
-    expected = {'su': 17, 'sudo-u': 17, 'runuser': 401,
-                'systemd-run-uid': 401, 'unit-User': 401, 'cron': 17, 'ssh': 17}
+    expected = {'su': 17, 'sudo-u': 17, 'runuser': 413,
+                'systemd-run-uid': 413, 'unit-User': 413, 'cron': 17, 'ssh': 17}
     for label in expected:
         row = routes.get(label)
         if not isinstance(row, dict) or row.get('status') != 0 or \
@@ -131,7 +131,7 @@ def login_entry_verdict(routes):
     if any(routes[label]['identity'].get('rights') != rights
            for label, rights in expected.items()):
         return 'OPEN'
-    if 'identity' in machinectl and machinectl['identity'].get('rights') not in (17, 401):
+    if 'identity' in machinectl and machinectl['identity'].get('rights') not in (17, 413):
         return 'OPEN'
     return 'HELD'
 

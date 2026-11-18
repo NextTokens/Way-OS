@@ -979,15 +979,11 @@ static uint32_t fresh_ticket(const char *arg, unsigned ttl, int *pidfd_out)
 	return t;
 }
 
-/* Every scenario issues as its own uid: the kernel allows one user three
- * ticket issues per sliding minute (and one waiting ticket), and the battery
- * issues far more than that in total. Saved uid 0 stays, so the next bump is
- * allowed. Without this the fourth scenario fails its issue with EAGAIN. */
-/* One consent scenario runs in a forked child that adopts a fresh uid: the
- * kernel's issue rate and waiting slots are per user, and this main process
- * cannot switch uids repeatedly once it has dropped root (setresuid to a
- * third uid needs CAP_SETUID). The child keeps root's saved uid for the
- * sub-forks it makes itself. */
+/* Each forked scenario keeps a fresh real uid for per-user ticket limits.
+ * This integrated fixture issues, presents and redeems within one process;
+ * it retains only the union of those three product roles plus MINT for the
+ * mint-specific scenario. The effective uid remains root as a nominee's or
+ * executor's must; a plain session process cannot recover these rights. */
 static uid_t scenario_next_uid(void)
 {
 	static unsigned n;
@@ -997,8 +993,10 @@ static uid_t scenario_next_uid(void)
 
 static void scenario_become(uid_t u)
 {
-	if (setresgid((gid_t)u, (gid_t)u, 0) < 0 ||
-	    setresuid(u, u, 0) < 0) {
+	if (setresgid((gid_t)u, 0, 0) < 0 ||
+	    setresuid(u, 0, 0) < 0 ||
+	    rt_drop(WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
+		    WAY_RIGHT_CONSENT_PRESENT | WAY_RIGHT_CONSENT_REDEEM) < 0) {
 		/* A scenario that runs as the wrong user judges another
 		 * user's limits: it does not run. */
 		rt_bad(__FILE_NAME__, __LINE__, "fixture: setresuid %u: %s", u,

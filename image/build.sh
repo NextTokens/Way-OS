@@ -69,6 +69,11 @@ fi
 if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$packed_config"; then
     echo 'way-image: refusing a packed kernel with sample or KUnit code' >&2; exit 1
 fi
+# The check on the artifact (kernel/README.md): every option way-hardening.config and
+# way-product.config name, with its value, in the configuration embedded in the kernel packed.
+if ! python3 tools/product-kernel.py "$PAYLOAD/kernel/bzImage" 'packed kernel' >&2; then
+    echo 'way-image: refusing a packed kernel without the product hardening' >&2; exit 1
+fi
 if ! cmp -s "$PAYLOAD/kernel/config" "$packed_config"; then
     echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1
 fi

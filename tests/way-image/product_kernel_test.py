@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host test of tools/product-kernel.py, the check on the artifact every product build makes.
+
+Small fixture kernels are made here, in memory and in a private folder: an x86 bzImage header
+around a gzip or zstd payload that holds an IKCFG_ST...IKCFG_ED block, as a real kernel built
+with CONFIG_IKCONFIG does. Their configuration is a real product configuration: by default
+the image variant's, resolved by tools/build-kernel.sh (the configuration step only, with the
+target kernelrelease) into a scratch output; `--config FILE` gives resolved configurations
+instead (each must be a product one). For each it checks that the real configuration passes,
+and that a kernel is refused when its configuration lacks one hardening option, lacks one of
+the fragment's named dependants, has a wrong number (mmap_min_addr), turns a product option
+back on, or carries no embedded configuration. Nothing runs in a guest; no kernel is built.
+
+Usage: python3 tests/way-image/product_kernel_test.py [--config FILE]...
+"""
+import gzip
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL = ROOT / 'tools/product-kernel.py'
+
+
+def bzimage(vmlinux, compress='gzip'):
+    """A minimal bzImage: boot sector, setup header, and the compressed kernel after setup."""
+    if compress == 'gzip':
+        packed = gzip.compress(vmlinux, mtime=0)
+    else:
+        from compression import zstd
+        packed = zstd.compress(vmlinux)
+    setup = 4
+    head = bytearray((setup + 1) * 512)
+    head[0x1f1] = setup
+    head[0x1fe:0x200] = b'\x55\xaa'
+    head[0x202:0x206] = b'HdrS'
+    struct.pack_into('<II', head, 0x248, 0, len(packed))
+    return bytes(head) + packed
+
+
+def vmlinux(config):
+    """Kernel bytes with the embedded configuration block where CONFIG_IKCONFIG puts it."""
+    return (b'\x7fELF fixture kernel text ' * 64 + b'IKCFG_ST' + gzip.compress(config.encode(), mtime=0)
+            + b'IKCFG_ED' + b' more kernel data ' * 64)
+
+
+def edit(config, option, value):
+    """The configuration with option set to value (None: not set)."""
+    out, seen = [], False
+    for line in config.splitlines():
+        if line.startswith(option + '=') or line == f'# {option} is not set':
+            seen = True
+            line = f'# {option} is not set' if value is None else f'{option}={value}'
+        out.append(line)
+    if not seen:
+        out.append(f'# {option} is not set' if value is None else f'{option}={value}')
+    return '\n'.join(out) + '\n'
+
+
+def run(kernel, label):
+    result = subprocess.run([sys.executable, str(TOOL), str(kernel), label],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return result.returncode, result.stdout
+
+
+def resolve_image(scratch):
+    """The image variant's configuration, resolved by the real build script (no compile)."""
+    out = scratch / 'kernel-image-config'
+    fragments = subprocess.run(['sh', str(ROOT / 'tools/kernel-variant.sh'), '--fragments', 'image'],
+                               check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+    env = dict(os.environ, WL_KERNEL_OUT=str(out), WL_KERNEL_FRAGMENTS=' '.join(fragments),
+               WL_JOBS=os.environ.get('WL_JOBS', '6'))
+    log = scratch / 'resolve-image.log'
+    with log.open('w') as stream:
+        status = subprocess.run(['sh', str(ROOT / 'tools/build-kernel.sh'), 'dev', 'kernelrelease'],
+                                env=env, stdout=stream, stderr=subprocess.STDOUT).returncode
+    if status:
+        sys.stderr.write(log.read_text())
+        raise SystemExit('product-kernel test: the image configuration could not be resolved')
+    return out / '.config'
+
+
+def main(argv):
+    configs = []
+    args = argv[1:]
+    while args:
+        if args[0] == '--config' and len(args) > 1:
+            configs.append(Path(args[1]))
+            args = args[2:]
+        else:
+            print(__doc__.split('\n\n')[-1], file=sys.stderr)
+            return 2
+    base = Path(os.environ.get('TMPDIR') or ROOT / 'local/tmp')
+    if not str(base.resolve()).startswith(str((ROOT / 'local').resolve()) + os.sep):
+        base = ROOT / 'local/tmp'
+    base.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix='product-kernel-', dir=base))
+    failures = 0
+
+    def expect(name, kernel, status, *words):
+        nonlocal failures
+        code, out = run(kernel, name)
+        good = code == status and all(word in out for word in words)
+        print(f"product-kernel test: {'ok' if good else 'FAIL'} {name} (exit {code})")
+        for line in out.splitlines():
+            print('    ' + line)
+        failures += not good
+
+    try:
+        if not configs:
+            configs = [resolve_image(scratch)]
+        for path in configs:
+            config = path.read_text()
+            tag = path.parent.name if path.name == '.config' else path.stem
+            cases = [
+                ('real product configuration, gzip bzImage', bzimage(vmlinux(config)), 0,
+                 ('passes: its embedded configuration holds all',)),
+                ('real product configuration, zstd bzImage', bzimage(vmlinux(config), 'zstd'), 0,
+                 ('passes',)),
+                ('real product configuration, uncompressed image', vmlinux(config), 0, ('passes',)),
+                ('lacks a hardening option (HARDENED_USERCOPY)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_HARDENED_USERCOPY', None))), 1,
+                 ('refused: CONFIG_HARDENED_USERCOPY: wanted y, found not set',)),
+                ('lacks a named dependant (HARDENED_USERCOPY_DEFAULT_ON)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_HARDENED_USERCOPY_DEFAULT_ON', None))), 1,
+                 ('refused: CONFIG_HARDENED_USERCOPY_DEFAULT_ON: wanted y, found not set',)),
+                ('wrong number (DEFAULT_MMAP_MIN_ADDR 4096)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_DEFAULT_MMAP_MIN_ADDR', '4096'))), 1,
+                 ('refused: CONFIG_DEFAULT_MMAP_MIN_ADDR: wanted 65536, found 4096',)),
+                ('a product option back on (SAMPLES)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_SAMPLES', 'y'))), 1,
+                 ('refused: CONFIG_SAMPLES: wanted not set, found y',)),
+                ('no embedded configuration', bzimage(b'\x7fELF a kernel without IKCONFIG' * 512), 1,
+                 ('refused: carries no embedded configuration',)),
+                ('not a kernel at all', b'not a kernel\n' * 100, 1, ('refused:',)),
+            ]
+            for name, data, status, words in cases:
+                kernel = scratch / 'kernel'
+                kernel.write_bytes(data)
+                expect(f'{tag}: {name}', kernel, status, *words)
+    finally:
+        shutil.rmtree(scratch)
+    print('product-kernel test: ' + ('PASS' if not failures else f'FAIL ({failures})'))
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

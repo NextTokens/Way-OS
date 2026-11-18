@@ -40,7 +40,10 @@ store, engine, decision core, LSM and consent. The `image` variant
 stays, because it has no prompt without CONFIG_EXPERT, which would change other defaults,
 and it only checks memory initialisation once at boot) and `image/kernel.config`, which adds
 only the virtual TPM proxy. No Way test switch is accepted, no sample module is
-built, and no `sched_ext` scheduler or scorer is started.
+built, and no `sched_ext` scheduler or scorer is started. The build refuses a kernel
+whose embedded configuration lacks any option `way-hardening.config` or
+`way-product.config` names, with its value (`tools/product-kernel.py`, run on the
+packed kernel; see `kernel/README.md`).
 
 **This is the unsigned development image.** Its kernel has no module signing and no
 lockdown; [way-secureboot.md](way-secureboot.md) and the release image are the

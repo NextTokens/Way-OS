@@ -30,6 +30,8 @@ export SOURCE_DATE_EPOCH=$(cat "$payload/kernel/source-date-epoch")
 sh image/secureboot/sign.sh --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
     --output "$payload/kernel/signed" "$payload/kernel/bzImage"
 mv "$payload/kernel/signed" "$payload/kernel/bzImage"
+python3 tools/product-kernel.py "$payload/kernel/bzImage" 'signed Secure Boot kernel' >&2 ||
+    { echo 'way-secureboot: refusing a signed kernel without the product hardening' >&2; exit 1; }
 mv "$payload/test.sh" "$payload/base-builder.sh"
 cp image/secureboot/builder.sh "$payload/secureboot-builder.sh"
 grep -qx 'bash ./archive.sh' "$payload/base-builder.sh" || {

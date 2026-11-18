@@ -48,6 +48,16 @@
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.
+  The check on the artifact: `tools/product-kernel.py` reads the configuration embedded in a
+  kernel file (`CONFIG_IKCONFIG`; a bzImage, signed or not, is decompressed in memory) and
+  refuses the kernel unless that configuration holds every option `way-hardening.config` (its
+  dependants included) and `way-product.config` name, each with its value, read from the two
+  fragments when it runs; it names the option, the value wanted and the value found. A kernel
+  with no embedded configuration it can read is refused. It runs wherever a kernel enters a
+  product: in `image/build.sh` on the kernel it packs (the standard, agentic, Secure Boot and
+  release images all go through it), in `image/secureboot/build.sh` on the signed kernel that
+  replaces the packed one, and in `tools/release/resign-image.py` on the kernel it takes from
+  the image it is given and re-signs. Host test: `python3 tests/way-image/product_kernel_test.py`.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

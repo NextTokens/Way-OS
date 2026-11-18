@@ -183,6 +183,9 @@ def sign_image(source, keys, target):
         command('debugfs', '-R', f'dump {guest} {staged}', partition, stderr=subprocess.DEVNULL)
         if not staged.is_file() or staged.stat().st_size < 1024:
             raise ValueError('standalone kernel missing from boot partition')
+        # The check on the artifact (kernel/README.md): this kernel, from an image given by
+        # its path, is the one the release signs, installs and embeds in the UKI.
+        command('python3', ROOT / 'tools/product-kernel.py', staged, 'release kernel ' + guest)
         signed = gate_sign('vmlinuz', 'kernel', keys)
         replace_kernel(partition, guest, signed, epoch)
         transfer_boot(raw, partition, into_image=True)

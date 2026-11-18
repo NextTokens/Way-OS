@@ -1,0 +1,578 @@
+From efd4f212bb3e6f27c965450a9c16c831d94112fb Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:22:14 +0000
+Subject: [PATCH 40/47] way: keep agents' audit counts in their pool, not in
+ accounts of their own
+
+The audit admission table has 256 accounts, each looked for in 8 places
+from where its name hashes to. Each agent refused by its spent pool had
+its count kept in an account of its own until a gap stated it, so one
+ordinary user with ~300 live agents refused together took the table in
+every worker round: other users' accounts were handed to the agents'
+counts, those users were charged to the shared account, their dropped
+events were stated anonymously and their audited calls (emits, consent
+issues, decisions) failed with EAGAIN for as long as the flood lasted
+(red-team probe audit-cross on a28e212b8: 107 victim events nameless,
+107 EAGAIN). Refused events cost the flooder nothing, so its allowance
+did not bound the harm.
+
+Now a pool's account keeps the counts of up to four of its agents under
+their names; while those places are taken, a refused event of another
+agent goes to the pool's own count, which the worker already states in
+the pool's name. One user therefore holds at most two accounts, its own
+and its pool's, whatever it does, and cannot fill any principal's eight
+places: other users' work under such a flood goes as without it.
+
+Kept: the pool pays for every named gap beyond one free naming a round,
+the free naming is the pool's and a pool that had it keeps its account
+for the round, and the shared account names no agent free (it now keeps
+no agent's count at all). The worker handles a pool's agents' counts and
+then its own count under one hold of the lock, so the pool's gap comes in
+the same round and the worker no longer requeues itself. The stated
+bounds (22 records a second for one user's agents, 43 for one user) are
+unchanged: at most one gap before each admitted record, and per round one
+named free, further names paid by the pool, and one for the pool.
+
+The KUnit cases that named the agent count accounts move to the new
+shape: a pool keeps four agents' counts and its own, and the shared
+account keeps none.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c      | 230 ++++++++++++++++++++------------
+ security/way/audit_limit_test.c | 112 ++++++++++++----
+ 2 files changed, 235 insertions(+), 107 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index c6e0458f9..cecee63ff 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -13,10 +13,13 @@
+  * a fresh agent about ten times a second. An account per agent would let one
+  * user turn each mint into a fresh burst. So the agents acting for one user
+  * are charged to one account, the pool of that user. A refused event is
+- * still counted under the agent's own name, in an account made for the
+- * count, so the gap names the agent; once stated it is free again. However
+- * many agents a user makes, it holds two accounts, and one more for each
+- * agent only while that agent's count waits to be stated.
++ * still counted under the agent's own name, so the gap names the agent, but
++ * the count is kept in the pool's account, which has room for a few: a count
++ * of its own in the table would let one user's agents, refused together,
++ * take every account where other users' are looked for and push those users
++ * onto the shared account. When that room is taken, the event is added to
++ * the pool's own count. However many agents a user makes, it holds two
++ * accounts: its own and its pool's.
+  *
+  * The worker states those counts, and a user with hundreds of live agents
+  * would get as many gap records each second. So there the pool pays for the
+@@ -53,6 +56,22 @@ static_assert(sizeof(struct way_principal_name) % sizeof(u32) == 0);
+ #define WAY_AUDIT_PROBE		8
+ /* How long a count may wait for the principal's next record. */
+ #define WAY_AUDIT_GAP_DELAY	HZ
++/* Agents of one pool whose counts it keeps under their own names at once. */
++#define WAY_AUDIT_POOL_NAMES	4
++
++/**
++ * struct way_audit_owed - an agent's count, kept in its pool's account
++ * @who: the agent; meaningless while @dropped is 0
++ * @dropped: its events that were not recorded and not yet stated
++ * @first_ns: when the first of them happened
++ * @last_ns: when the last of them happened
++ */
++struct way_audit_owed {
++	struct way_principal_name who;
++	u64 dropped;
++	u64 first_ns;
++	u64 last_ns;
++};
+ 
+ /**
+  * struct way_audit_account - what one principal may still put on the chain
+@@ -65,6 +84,8 @@ static_assert(sizeof(struct way_principal_name) % sizeof(u32) == 0);
+  * @last_ns: when the last of them happened
+  * @named: for a pool, the worker's round in which it last named an agent free;
+  *         0 for never
++ * @agents: for a pool, counts of its agents' refused events; never used by
++ *          the shared account
+  */
+ struct way_audit_account {
+ 	struct way_principal_name who;
+@@ -75,6 +96,7 @@ struct way_audit_account {
+ 	u64 first_ns;
+ 	u64 last_ns;
+ 	u64 named;
++	struct way_audit_owed agents[WAY_AUDIT_POOL_NAMES];
+ };
+ 
+ /* Under the chain's lock. The last one is the shared account. */
+@@ -96,6 +118,19 @@ static bool way_audit_named_now(const struct way_audit_account *a)
+ 	return a->named && a->named == way_audit_rounds;
+ }
+ 
++/* Whether the account, or an agent's count it keeps, is still to be stated. */
++static bool way_audit_owes(const struct way_audit_account *a)
++{
++	int i;
++
++	if (a->dropped)
++		return true;
++	for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++)
++		if (a->agents[i].dropped)
++			return true;
++	return false;
++}
++
+ static void way_audit_top_up(struct way_audit_account *a, u64 now)
+ {
+ 	u64 earned = div_u64(now - a->stamp, WAY_AUDIT_REFILL_NS);
+@@ -109,14 +144,9 @@ static void way_audit_top_up(struct way_audit_account *a, u64 now)
+ 	}
+ }
+ 
+-/*
+- * The account of @who. Without @make, NULL when it has none. @keep is an
+- * account the caller already holds for this event: it is not handed to
+- * another principal, even when it is full.
+- */
++/* The account of @who. Without @make, NULL when it has none. */
+ static struct way_audit_account *
+-way_audit_account_of(const struct way_principal_name *who, u64 now,
+-		     const struct way_audit_account *keep, bool make)
++way_audit_account_of(const struct way_principal_name *who, u64 now, bool make)
+ {
+ 	/*
+ 	 * All of the name: a multiplicative hash of the uid in the high word
+@@ -138,8 +168,8 @@ way_audit_account_of(const struct way_principal_name *who, u64 now,
+ 		way_audit_top_up(a, now);
+ 		if (!memcmp(&a->who, who, sizeof(*who)))
+ 			return a;
+-		if (!spare && a != keep && a->tokens == WAY_AUDIT_BURST &&
+-		    !a->dropped && !way_audit_named_now(a))
++		if (!spare && a->tokens == WAY_AUDIT_BURST &&
++		    !way_audit_owes(a) && !way_audit_named_now(a))
+ 			spare = a;
+ 	}
+ 	if (!make)
+@@ -157,20 +187,33 @@ way_audit_account_of(const struct way_principal_name *who, u64 now,
+ 	return spare;
+ }
+ 
+-/* Put the count an account owes on the chain. */
+-static void way_audit_state_gap(struct way_audit_account *a, u64 now)
++/* Put a count on the chain, as a gap with @who as subject, and clear it. */
++static void way_audit_gap(const struct way_principal_name *who, u64 *dropped,
++			  u64 first_ns, u64 last_ns, bool shared, u64 now)
+ {
+ 	struct way_audit_gap gap = {
+-		.dropped = cpu_to_le64(a->dropped),
+-		.first_ns = cpu_to_le64(a->first_ns),
+-		.last_ns = cpu_to_le64(a->last_ns),
+-		.shared = cpu_to_le32(a == way_audit_shared),
++		.dropped = cpu_to_le64(*dropped),
++		.first_ns = cpu_to_le64(first_ns),
++		.last_ns = cpu_to_le64(last_ns),
++		.shared = cpu_to_le32(shared),
+ 	};
+ 
+-	way_audit_append_locked(WAY_AUDIT_GAP, &a->who, 0, &gap, sizeof(gap),
++	way_audit_append_locked(WAY_AUDIT_GAP, who, 0, &gap, sizeof(gap),
+ 				WAY_AUDIT_HOW_NO_ACTOR, now);
+-	way_audit.dropped_unstated -= a->dropped;
+-	a->dropped = 0;
++	way_audit.dropped_unstated -= *dropped;
++	*dropped = 0;
++}
++
++/* Put the count an account owes on the chain. */
++static void way_audit_state_gap(struct way_audit_account *a, u64 now)
++{
++	way_audit_gap(&a->who, &a->dropped, a->first_ns, a->last_ns,
++		      a == way_audit_shared, now);
++}
++
++static void way_audit_state_owed(struct way_audit_owed *o, u64 now)
++{
++	way_audit_gap(&o->who, &o->dropped, o->first_ns, o->last_ns, false, now);
+ }
+ 
+ /*
+@@ -185,13 +228,34 @@ way_audit_pool_of(const struct way_principal_name *who, u64 now)
+ 		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
+ 	};
+ 
+-	return way_audit_account_of(&pool, now, NULL, true);
++	return way_audit_account_of(&pool, now, true);
+ }
+ 
+-/* An agent's own account, as opposed to a pool or a task without one. */
+-static bool way_audit_of_agent(const struct way_audit_account *a)
++/*
++ * The count @pool keeps for agent @who. Without @make, NULL when it keeps
++ * none; with it, a free place is taken, and NULL means none is free. The
++ * shared account keeps no agent's count: it stands in for many users.
++ */
++static struct way_audit_owed *
++way_audit_owed_of(struct way_audit_account *pool,
++		  const struct way_principal_name *who, bool make)
+ {
+-	return a->who.id && (le32_to_cpu(a->who.flags) & WAY_PRINCIPAL_AGENT);
++	struct way_audit_owed *spare = NULL;
++	int i;
++
++	if (pool == way_audit_shared)
++		return NULL;
++	for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++) {
++		struct way_audit_owed *o = &pool->agents[i];
++
++		if (!o->dropped)
++			spare = spare ?: o;
++		else if (!memcmp(&o->who, who, sizeof(*who)))
++			return o;
++	}
++	if (make && spare)
++		spare->who = *who;
++	return make ? spare : NULL;
+ }
+ 
+ /*
+@@ -199,37 +263,37 @@ static bool way_audit_of_agent(const struct way_audit_account *a)
+  * a round for each pool and otherwise for a record of the pool's, or the
+  * count added to the pool's own. True when a gap was made.
+  */
+-static bool way_audit_settle(struct way_audit_account *a,
+-			     struct way_audit_account *pool, u64 now)
++static bool way_audit_settle(struct way_audit_account *pool,
++			     struct way_audit_owed *o, u64 now)
+ {
+-	if (pool != way_audit_shared && !way_audit_named_now(pool)) {
++	if (!way_audit_named_now(pool)) {
+ 		pool->named = way_audit_rounds;
+ 	} else if (pool->tokens) {
+ 		pool->tokens--;
+ 	} else {
+ 		if (!pool->dropped) {
+-			pool->first_ns = a->first_ns;
+-			pool->last_ns = a->last_ns;
++			pool->first_ns = o->first_ns;
++			pool->last_ns = o->last_ns;
+ 		} else {
+-			pool->first_ns = min(pool->first_ns, a->first_ns);
+-			pool->last_ns = max(pool->last_ns, a->last_ns);
++			pool->first_ns = min(pool->first_ns, o->first_ns);
++			pool->last_ns = max(pool->last_ns, o->last_ns);
+ 		}
+-		pool->dropped += a->dropped;
+-		a->dropped = 0;
++		pool->dropped += o->dropped;
++		o->dropped = 0;
+ 		return false;
+ 	}
+-	way_audit_state_gap(a, now);
++	way_audit_state_owed(o, now);
+ 	return true;
+ }
+ 
+ /* Count an event that is not recorded. */
+-static void way_audit_count(struct way_audit_account *a, u64 now,
+-			    bool *first_drop)
++static void way_audit_count(u64 *dropped, u64 *first_ns, u64 *last_ns,
++			    u64 now, bool *first_drop)
+ {
+-	*first_drop = !a->dropped;
+-	if (!a->dropped++)
+-		a->first_ns = now;
+-	a->last_ns = now;
++	*first_drop = !*dropped;
++	if (!(*dropped)++)
++		*first_ns = now;
++	*last_ns = now;
+ 	way_audit.dropped++;
+ 	way_audit.dropped_unstated++;
+ }
+@@ -243,82 +307,82 @@ static void way_audit_count(struct way_audit_account *a, u64 now,
+  * Called with the chain's lock held. A count the principal owes is stated
+  * first, so the gap is on the chain before the record that follows it. An
+  * agent is charged to the pool of the user it acts for, and its count is
+- * kept under its own name.
++ * kept there under its own name while the pool has room for it, otherwise
++ * in the pool's own count.
+  *
+  * Return: 0, or -EAGAIN after adding the event to the principal's count.
+  */
+ int way_audit_admit(const struct way_principal_name *who, u64 now,
+ 		    bool *first_drop)
+ {
+-	struct way_audit_account *a, *pool;
++	bool agent = le32_to_cpu(who->flags) & WAY_PRINCIPAL_AGENT;
++	struct way_audit_account *a;
++	struct way_audit_owed *o = NULL;
+ 
+ 	lockdep_assert_held(&way_audit.lock);
+ 
+-	if (!(le32_to_cpu(who->flags) & WAY_PRINCIPAL_AGENT)) {
+-		a = way_audit_account_of(who, now, NULL, true);
+-		pool = a;
++	if (agent) {
++		a = way_audit_pool_of(who, now);
++		o = way_audit_owed_of(a, who, !a->tokens);
+ 	} else {
+-		pool = way_audit_pool_of(who, now);
+-		a = way_audit_account_of(who, now, pool, false);
++		a = way_audit_account_of(who, now, true);
+ 	}
+ 
+-	if (!pool->tokens) {
+-		way_audit_count(a ?: way_audit_account_of(who, now, pool, true),
+-				now, first_drop);
++	if (!a->tokens) {
++		if (o)
++			way_audit_count(&o->dropped, &o->first_ns, &o->last_ns,
++					now, first_drop);
++		else
++			way_audit_count(&a->dropped, &a->first_ns, &a->last_ns,
++					now, first_drop);
+ 		return -EAGAIN;
+ 	}
+-	if (a && a->dropped)
++	/* A pool's own count names no agent; the worker states it. */
++	if (o)
++		way_audit_state_owed(o, now);
++	else if (!agent && a->dropped)
+ 		way_audit_state_gap(a, now);
+-	pool->tokens--;
++	a->tokens--;
+ 	return 0;
+ }
+ 
+ /*
+  * A principal that went quiet, or is gone, never makes that next record.
+- * Agents' counts go first, so what a pool takes in from them is stated in
+- * the same round; one that arrives after its pool was passed waits for the
+- * next round.
++ * A pool's agents' counts go before its own, under one hold of the lock,
++ * so what the pool takes in from them is stated in the same round. A count
++ * that arrives after its account was passed has kicked the worker again.
+  */
+ static void way_audit_gap_fn(struct work_struct *work)
+ {
+-	struct way_audit_account *a, *pool;
++	struct way_audit_account *a;
+ 	unsigned long irqflags;
+-	bool stated = false, owed = false;
+-	int agents;
++	bool stated = false;
+ 	u64 now;
++	int i;
+ 
+ 	spin_lock_irqsave(&way_audit.lock, irqflags);
+ 	way_audit_rounds++;
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
+ 
+-	for (agents = 1; agents >= 0; agents--) {
+-		for (a = way_audit_accounts; a <= way_audit_shared; a++) {
+-			if (!data_race(a->dropped) ||
+-			    (agents && !data_race(way_audit_of_agent(a))))
+-				continue;
+-			spin_lock_irqsave(&way_audit.lock, irqflags);
+-			now = ktime_get_boottime_ns();
+-			if (!a->dropped) {
+-				/* Stated by its next record meanwhile. */
+-			} else if (way_audit_of_agent(a)) {
+-				pool = way_audit_pool_of(&a->who, now);
+-				if (way_audit_settle(a, pool, now))
+-					stated = true;
+-				else
+-					owed |= !agents;
+-			} else {
+-				way_audit_state_gap(a, now);
++	for (a = way_audit_accounts; a <= way_audit_shared; a++) {
++		if (!data_race(way_audit_owes(a)))
++			continue;
++		spin_lock_irqsave(&way_audit.lock, irqflags);
++		now = ktime_get_boottime_ns();
++		/* Either may have been stated by a next record meanwhile. */
++		for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++)
++			if (a->agents[i].dropped &&
++			    way_audit_settle(a, &a->agents[i], now))
+ 				stated = true;
+-			}
+-			spin_unlock_irqrestore(&way_audit.lock, irqflags);
+-			cond_resched();
++		if (a->dropped) {
++			way_audit_state_gap(a, now);
++			stated = true;
+ 		}
++		spin_unlock_irqrestore(&way_audit.lock, irqflags);
++		cond_resched();
+ 	}
+ 	if (stated)
+ 		way_audit_kick(WAY_AUDIT_KICK_ANCHOR);
+-	/* Work may be queued from here. */
+-	if (owed)
+-		way_audit_gap_queue();
+ }
+ 
+ static DECLARE_DELAYED_WORK(way_audit_gap_work, way_audit_gap_fn);
+diff --git a/security/way/audit_limit_test.c b/security/way/audit_limit_test.c
+index 4f6341256..efc122cb6 100644
+--- a/security/way/audit_limit_test.c
++++ b/security/way/audit_limit_test.c
+@@ -82,7 +82,7 @@ static void way_audit_limit_crowd(struct way_audit_limit_saved *saved,
+ 	spin_lock_irqsave(&way_audit.lock, irqflags);
+ 	way_audit_limit_take(saved);
+ 	way_audit_rounds = 7;
+-	pool = way_audit_account_of(&way_audit_limit_pool, now, NULL, true);
++	pool = way_audit_account_of(&way_audit_limit_pool, now, true);
+ 	pool->named = named;
+ 	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++) {
+ 		if (&way_audit_accounts[i] == pool)
+@@ -94,8 +94,8 @@ static void way_audit_limit_crowd(struct way_audit_limit_saved *saved,
+ 			.stamp = now,
+ 		};
+ 	}
+-	*taken = way_audit_account_of(other, now, NULL, true) == pool;
+-	again = way_audit_account_of(&way_audit_limit_pool, now, NULL, false);
++	*taken = way_audit_account_of(other, now, true) == pool;
++	again = way_audit_account_of(&way_audit_limit_pool, now, false);
+ 	*kept = again == pool && again->named == named;
+ 	way_audit_limit_give_back(saved);
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
+@@ -123,42 +123,105 @@ static void a_pool_named_free_keeps_its_account_for_the_round(struct kunit *test
+ 	KUNIT_EXPECT_TRUE(test, kept);
+ }
+ 
+-static void the_shared_account_names_no_agent_free(struct kunit *test)
++/*
++ * Many users' pools are the shared account under table pressure, so it
++ * keeps no agent's count and names no agent free: an agent refused there
++ * is added to its own count, and the gap that states it names nobody.
++ */
++static void the_shared_account_keeps_no_agents_count(struct kunit *test)
+ {
+-	struct way_audit_account agent = {
+-		.who = { .id = cpu_to_le64(99), .acts_for = cpu_to_le32(4242),
+-			 .flags = cpu_to_le32(WAY_PRINCIPAL_AGENT) },
+-		.used = true,
+-		.tokens = WAY_AUDIT_BURST,
+-		.dropped = 1,
++	const struct way_principal_name agent = {
++		.id = cpu_to_le64(99), .acts_for = cpu_to_le32(4242),
++		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
+ 	};
+ 	struct way_audit_limit_saved *saved;
+ 	unsigned long irqflags;
+-	u64 moved, left;
+-	bool stated;
++	u64 now = ktime_get_boottime_ns(), moved, kept = 0;
++	bool first = false, found;
++	int i, rc;
+ 
+-	/* A kernel with the fault would put a gap on the chain here. */
+-	if (!way_audit.ring)
+-		kunit_skip(test, "the audit chain is not in force");
+ 	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
+ 	KUNIT_ASSERT_NOT_NULL(test, saved);
+ 
+ 	spin_lock_irqsave(&way_audit.lock, irqflags);
+ 	way_audit_limit_take(saved);
+ 	way_audit_rounds = 7;
+-	agent.first_ns = agent.last_ns = ktime_get_boottime_ns();
+-	way_audit.dropped_unstated = 1;
+-	/* Many users' pools are this one under table pressure; it has no
+-	 * record left, so the count must go to its own. */
+-	stated = way_audit_settle(&agent, way_audit_shared, agent.last_ns);
++	/* No account can be had, and the shared one has no record left. */
++	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++)
++		way_audit_accounts[i] = (struct way_audit_account){
++			.who = { .id = cpu_to_le64(1000000 + i),
++				 .acts_for = cpu_to_le32(7) },
++			.used = true,
++			.stamp = now,
++		};
++	way_audit_shared->stamp = now;
++	rc = way_audit_admit(&agent, now, &first);
++	found = way_audit_account_of(&way_audit_limit_pool, now, false);
+ 	moved = way_audit_shared->dropped;
+-	left = agent.dropped;
++	for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++)
++		kept += way_audit_shared->agents[i].dropped;
+ 	way_audit_limit_give_back(saved);
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
+ 
+-	KUNIT_EXPECT_FALSE(test, stated);
++	KUNIT_EXPECT_FALSE(test, found);
++	KUNIT_EXPECT_EQ(test, rc, -EAGAIN);
++	KUNIT_EXPECT_TRUE(test, first);
+ 	KUNIT_EXPECT_EQ(test, moved, 1);
+-	KUNIT_EXPECT_EQ(test, left, 0);
++	KUNIT_EXPECT_EQ(test, kept, 0);
++}
++
++/*
++ * A spent pool keeps the counts of a few of its agents under their names,
++ * each in one place however often it is refused, and adds the rest to its
++ * own count; nothing takes another account.
++ */
++static void a_pool_keeps_a_few_agents_counts_and_its_own(struct kunit *test)
++{
++	struct way_principal_name agent = {
++		.acts_for = cpu_to_le32(4242),
++		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
++	};
++	struct way_audit_limit_saved *saved;
++	struct way_audit_account *pool;
++	unsigned long irqflags;
++	u64 now = ktime_get_boottime_ns(), named[WAY_AUDIT_POOL_NAMES];
++	u64 ids[WAY_AUDIT_POOL_NAMES], own;
++	unsigned int used = 0;
++	bool first = false;
++	int i, rc;
++
++	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, saved);
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_limit_take(saved);
++	pool = way_audit_pool_of(&agent, now);
++	pool->tokens = 0;
++	/* Agents 1 to 6 refused, then agent 1 again. */
++	for (i = 1; i <= WAY_AUDIT_POOL_NAMES + 2; i++) {
++		agent.id = cpu_to_le64(i);
++		way_audit_admit(&agent, now, &first);
++	}
++	agent.id = cpu_to_le64(1);
++	rc = way_audit_admit(&agent, now, &first);
++	for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++) {
++		named[i] = pool->agents[i].dropped;
++		ids[i] = le64_to_cpu(pool->agents[i].who.id);
++	}
++	own = pool->dropped;
++	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++)
++		used += way_audit_accounts[i].used;
++	way_audit_limit_give_back(saved);
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++
++	KUNIT_EXPECT_EQ(test, rc, -EAGAIN);
++	KUNIT_EXPECT_FALSE(test, first);
++	for (i = 0; i < WAY_AUDIT_POOL_NAMES; i++) {
++		KUNIT_EXPECT_EQ(test, ids[i], i + 1);
++		KUNIT_EXPECT_EQ(test, named[i], i ? 1 : 2);
++	}
++	KUNIT_EXPECT_EQ(test, own, 2);
++	KUNIT_EXPECT_EQ(test, used, 1U);
+ }
+ 
+ /* The used account of @who in the table, the shared one aside; NULL for none. */
+@@ -340,7 +403,8 @@ static void agents_aimed_at_a_window_do_not_take_it(struct kunit *test)
+ 
+ static struct kunit_case way_audit_limit_cases[] = {
+ 	KUNIT_CASE(a_pool_named_free_keeps_its_account_for_the_round),
+-	KUNIT_CASE(the_shared_account_names_no_agent_free),
++	KUNIT_CASE(the_shared_account_keeps_no_agents_count),
++	KUNIT_CASE(a_pool_keeps_a_few_agents_counts_and_its_own),
+ 	KUNIT_CASE(one_users_agents_leave_other_users_their_accounts),
+ 	KUNIT_CASE(agents_aimed_at_a_window_do_not_take_it),
+ 	{}
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From bf2794c84c364ff223f247d1775d1d62abb999d8 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 11:16:26 +0000
-Subject: [PATCH 30/37] way: share the shown-card slot between users by turns
+Subject: [PATCH 30/47] way: share the shown-card slot between users by turns
 
 The consent table shows one card at a time, and nothing bounded how long
 one user's cards could keep that slot: SHOW never gave way, a ticket

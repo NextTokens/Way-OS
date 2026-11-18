@@ -1,7 +1,7 @@
 From c6f0fb8f1cf626dfb878434144ea9f9412bcbc70 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 00:26:24 +0000
-Subject: [PATCH 23/37] Share one audit pool among a user's agents; hide
+Subject: [PATCH 23/47] Share one audit pool among a user's agents; hide
  foreign tickets on poll, withdraw and redeem
 
 Each successful mint opened a fresh admission account, so one user holding

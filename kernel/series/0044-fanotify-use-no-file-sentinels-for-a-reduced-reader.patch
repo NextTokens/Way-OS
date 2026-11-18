@@ -1,0 +1,39 @@
+From 0b7d9bc7e85aa02731fcc8b7805df42ab4ad6e76 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 00:15:18 +0000
+Subject: [PATCH 44/47] fanotify: use no-file sentinels for a reduced reader
+
+When a reduced reader skips file and pidfd creation, report FAN_NOFD and FAN_NOPIDFD even for FAN_REPORT_FD_ERROR groups. The new handed-group guest case failed on the old tip and routes passed after this change.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ fs/notify/fanotify/fanotify_user.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/fs/notify/fanotify/fanotify_user.c b/fs/notify/fanotify/fanotify_user.c
+index c4c69a18d..e4e47dea8 100644
+--- a/fs/notify/fanotify/fanotify_user.c
++++ b/fs/notify/fanotify/fanotify_user.c
+@@ -924,7 +924,8 @@ static ssize_t copy_event_to_user(struct fsnotify_group *group,
+ 			}
+ 		}
+ 	}
+-	if (FAN_GROUP_FLAG(group, FAN_REPORT_FD_ERROR))
++	/* A reduced reader has no attempted open whose error could be reported. */
++	if (!unpriv && FAN_GROUP_FLAG(group, FAN_REPORT_FD_ERROR))
+ 		metadata.fd = fd;
+ 	else
+ 		metadata.fd = fd >= 0 ? fd : FAN_NOFD;
+@@ -938,7 +939,8 @@ static ssize_t copy_event_to_user(struct fsnotify_group *group,
+ 		if (metadata.pid)
+ 			pidfd = pidfd_prepare(event->pid, pidfd_flags, &pidfd_file);
+ 
+-		if (!FAN_GROUP_FLAG(group, FAN_REPORT_FD_ERROR) && pidfd < 0)
++		if ((unpriv || !FAN_GROUP_FLAG(group, FAN_REPORT_FD_ERROR)) &&
++		    pidfd < 0)
+ 			pidfd = pidfd == -ESRCH ? FAN_NOPIDFD : FAN_EPIDFD;
+ 	}
+ 
+-- 
+2.53.0
+

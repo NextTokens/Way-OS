@@ -1,0 +1,137 @@
+From 481991417bfab347c8beef5006b6d1e201de41b6 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 01:37:07 +0000
+Subject: [PATCH 46/47] way: require all retained rings released before mint
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ include/linux/io_uring.h |  9 ++-------
+ io_uring/io_uring.c      | 20 +++++---------------
+ security/way/attr.c      | 15 +++++++--------
+ 3 files changed, 14 insertions(+), 30 deletions(-)
+
+diff --git a/include/linux/io_uring.h b/include/linux/io_uring.h
+index 14874faa0..bd39866a9 100644
+--- a/include/linux/io_uring.h
++++ b/include/linux/io_uring.h
+@@ -12,8 +12,7 @@ void __io_uring_free(struct task_struct *tsk);
+ void io_uring_unreg_ringfd(void);
+ const char *io_uring_get_opcode(u8 opcode);
+ bool io_is_uring_fops(struct file *file);
+-bool io_uring_file_sqpoll(struct file *file);
+-bool io_uring_task_has_sqpoll(void);
++bool io_uring_task_has_ring(void);
+ int __io_uring_fork(struct task_struct *tsk);
+ 
+ static inline void io_uring_files_cancel(void)
+@@ -56,11 +55,7 @@ static inline bool io_is_uring_fops(struct file *file)
+ {
+ 	return false;
+ }
+-static inline bool io_uring_file_sqpoll(struct file *file)
+-{
+-	return false;
+-}
+-static inline bool io_uring_task_has_sqpoll(void)
++static inline bool io_uring_task_has_ring(void)
+ {
+ 	return false;
+ }
+diff --git a/io_uring/io_uring.c b/io_uring/io_uring.c
+index 44be9f99d..188237829 100644
+--- a/io_uring/io_uring.c
++++ b/io_uring/io_uring.c
+@@ -2843,18 +2843,8 @@ bool io_is_uring_fops(struct file *file)
+ 	return file->f_op == &io_uring_fops;
+ }
+ 
+-/* A minting security module must also find a ring kept only by a task/VMA. */
+-bool io_uring_file_sqpoll(struct file *file)
+-{
+-	struct io_ring_ctx *ctx;
+-
+-	if (!io_is_uring_fops(file))
+-		return false;
+-	ctx = file->private_data;
+-	return ctx->flags & IORING_SETUP_SQPOLL;
+-}
+-
+-bool io_uring_task_has_sqpoll(void)
++/* A ring can remain in this task's context after its last fd is closed. */
++bool io_uring_task_has_ring(void)
+ {
+ 	struct io_uring_task *tctx = current->io_uring;
+ 	struct io_tctx_node *node;
+@@ -2863,12 +2853,12 @@ bool io_uring_task_has_sqpoll(void)
+ 
+ 	if (!tctx)
+ 		return false;
++	/* Only the owning task adds or removes these nodes and registered files. */
+ 	xa_for_each(&tctx->xa, index, node)
+-		if (node->ctx->flags & IORING_SETUP_SQPOLL)
++		if (node)
+ 			return true;
+ 	for (i = 0; i < IO_RINGFD_REG_MAX; i++)
+-		if (tctx->registered_rings[i] &&
+-		    io_uring_file_sqpoll(tctx->registered_rings[i]))
++		if (tctx->registered_rings[i])
+ 			return true;
+ 	return false;
+ }
+diff --git a/security/way/attr.c b/security/way/attr.c
+index 6a6400f06..d61806219 100644
+--- a/security/way/attr.c
++++ b/security/way/attr.c
+@@ -83,17 +83,17 @@ static int way_mint_refused(u64 keep)
+ #ifdef CONFIG_IO_URING
+ static int way_ring_fd(const void *unused, struct file *file, unsigned int fd)
+ {
+-	return io_uring_file_sqpoll(file);
++	return io_is_uring_fops(file);
+ }
+ 
+-/* SQPOLL can submit from a mapping without another syscall or ring fd. */
+-static bool way_has_sqpoll_across_mint(void)
++/* A ring can outlive its fd in the task context or a mapping. */
++static bool way_has_ring_across_mint(void)
+ {
+ 	struct vm_area_struct *vma;
+ 	struct mm_struct *mm = current->mm;
+ 	bool found = false;
+ 
+-	if (io_uring_task_has_sqpoll())
++	if (io_uring_task_has_ring())
+ 		return true;
+ 	/* A forked task inherits the fd or VMA, but not the creator's tctx. */
+ 	if (iterate_fd(current->files, 0, way_ring_fd, NULL))
+@@ -106,8 +106,7 @@ static bool way_has_sqpoll_across_mint(void)
+ 		VMA_ITERATOR(vmi, mm, 0);
+ 
+ 		for_each_vma(vmi, vma) {
+-			if (vma->vm_file &&
+-			    io_uring_file_sqpoll(vma->vm_file)) {
++			if (vma->vm_file && io_is_uring_fops(vma->vm_file)) {
+ 				found = true;
+ 				break;
+ 			}
+@@ -117,7 +116,7 @@ static bool way_has_sqpoll_across_mint(void)
+ 	return found;
+ }
+ #else
+-static bool way_has_sqpoll_across_mint(void)
++static bool way_has_ring_across_mint(void)
+ {
+ 	return false;
+ }
+@@ -138,7 +137,7 @@ static int way_mint_agent(u64 keep)
+ 	 */
+ 	if (!current_is_single_threaded())
+ 		return -EBUSY;
+-	if (way_has_sqpoll_across_mint())
++	if (way_has_ring_across_mint())
+ 		return -EBUSY;
+ 
+ 	new = prepare_creds();
+-- 
+2.53.0
+

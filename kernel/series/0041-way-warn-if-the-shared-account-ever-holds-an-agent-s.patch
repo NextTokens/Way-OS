@@ -1,0 +1,51 @@
+From 016fa3191f2a3453bd579bb20cd9c92a598460ac Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 00:16:16 +0000
+Subject: [PATCH 41/47] way: warn if the shared account ever holds an agent's
+ audit count
+
+The shared account stands in for many users' pools, so it must keep no
+agent's count and name no agent free. That rests on way_audit_owed_of()
+giving it no place; way_audit_settle() now says so with WARN_ON_ONCE and,
+should it ever happen, adds the count to the shared account's own count
+(stated anonymously in the same round) instead of naming the agent.
+(Review r1 point 3.)
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/security/way/audit_limit.c b/security/way/audit_limit.c
+index cecee63ff..b99858d6f 100644
+--- a/security/way/audit_limit.c
++++ b/security/way/audit_limit.c
+@@ -35,6 +35,7 @@
+  * no account can be had, the principal is charged to one that is shared.
+  */
+ 
++#include <linux/bug.h>
+ #include <linux/jhash.h>
+ #include <linux/math64.h>
+ #include <linux/minmax.h>
+@@ -266,9 +267,15 @@ way_audit_owed_of(struct way_audit_account *pool,
+ static bool way_audit_settle(struct way_audit_account *pool,
+ 			     struct way_audit_owed *o, u64 now)
+ {
+-	if (!way_audit_named_now(pool)) {
++	/*
++	 * Cannot happen: way_audit_owed_of() gives the shared account no place.
++	 * Were it to, the count joins the shared one, never named free.
++	 */
++	bool shared = WARN_ON_ONCE(pool == way_audit_shared);
++
++	if (!shared && !way_audit_named_now(pool)) {
+ 		pool->named = way_audit_rounds;
+-	} else if (pool->tokens) {
++	} else if (!shared && pool->tokens) {
+ 		pool->tokens--;
+ 	} else {
+ 		if (!pool->dropped) {
+-- 
+2.53.0
+

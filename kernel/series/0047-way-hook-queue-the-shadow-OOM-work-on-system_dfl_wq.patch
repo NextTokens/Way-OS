@@ -1,0 +1,58 @@
+From c168136b73f9d198056b5d00aa345e42f4f6302d Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 03:21:06 +0000
+Subject: [PATCH 47/47] way: hook: queue the shadow OOM work on system_dfl_wq
+
+way_hook_oom_finish() queued its work item on system_unbound_wq. This
+kernel marks that queue deprecated (__WQ_DEPRECATED in workqueue_init_early())
+and __queue_work() warns once a boot about the first work item put on
+such a queue:
+
+  workqueue: work func way_hook_oom_work [way_hook_oom] enqueued on
+  deprecated workqueue. Use system_{percpu|dfl}_wq instead.
+
+Until the kernels were built without KUnit an upstream Rust KUnit test
+used that one warning up at boot, so ours was never printed.
+
+Two queues are deprecated here: system_wq, replaced by system_percpu_wq,
+and system_unbound_wq, replaced by system_dfl_wq. system_dfl_wq is the
+one that keeps what the work needs: it is allocated with the same name,
+flags and limit as the old queue ("events_unbound", WQ_UNBOUND,
+WQ_MAX_ACTIVE), so the work still runs in process context on a worker
+bound to no CPU, may sleep for the decision, and is not concurrency
+managed. system_percpu_wq would tie the worker to the CPU the OOM ran on.
+The symbol is exported GPL-only, as the old one was, and the module is
+GPL. Unloading is unchanged: flush_work() finds a work item's queue from
+the item itself, so the drain in way_hook_exit() pairs with any queue.
+
+No other code the fork adds queues on a deprecated queue: the consent
+sweep already uses system_dfl_wq and the audit work system_freezable_wq.
+
+Run, in the development guest on the hook configuration (no KUnit) built
+from this tree: tests/way-hook/run.sh of the outer repository. It passes
+with eight shadow calls traced from the worker and no deprecated-workqueue
+line in the kernel log; on the tree before this change the same boot
+prints the line above. No built object refers to system_wq or
+system_unbound_wq any more.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ drivers/way/hook/way_hook_oom.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/way/hook/way_hook_oom.c b/drivers/way/hook/way_hook_oom.c
+index f61a0f99b..70f60595f 100644
+--- a/drivers/way/hook/way_hook_oom.c
++++ b/drivers/way/hook/way_hook_oom.c
+@@ -143,7 +143,7 @@ static void way_hook_oom_finish(bool selected)
+ 	}
+ 	slot->request.approved = slot->request.count == 32 ? U32_MAX :
+ 		BIT(slot->request.count) - 1;
+-	if (!queue_work(system_unbound_wq, &slot->work)) {
++	if (!queue_work(system_dfl_wq, &slot->work)) {
+ 		atomic_set_release(&slot->busy, 0);
+ 		return;
+ 	}
+-- 
+2.53.0
+

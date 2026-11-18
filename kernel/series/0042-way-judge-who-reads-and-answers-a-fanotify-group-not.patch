@@ -1,0 +1,381 @@
+From ed2faae12818f4f3fa74e526af1cee504b61bb1e Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:18:53 +0000
+Subject: [PATCH 42/47] way: judge who reads and answers a fanotify group, not
+ only who made it
+
+The module decided about fanotify twice: when a group is made (an agent's
+group is made unprivileged) and when a mark is placed (mount, filesystem
+and permission marks are refused to agents). A group is a file. Plain root
+could make and mark one and pass it to an agent over a socket after the
+agent was minted, and the agent then read events that carry another
+process's id and an open file of the object, opened without a permission
+check, saw every task's actions on a marked mount, and answered permission
+events: its FAN_ALLOW released another process's blocked open while the
+maker still held the group. Found by tests/way-redteam4 routes, the four
+transfer cases, on a28e212b8.
+
+A new hook, fanotify_group_use(use), asked of the task that uses a group,
+when it does:
+
+- FANOTIFY_USE_READ, in get_one_event(), at most once for a read(2) and
+  only when the first event tells more than an unprivileged group's does:
+  any event of a group made privileged, a permission event of any group.
+  A non-zero answer makes this read report events as an unprivileged group
+  does (pid 0 unless the reader caused the event, FAN_NOFD, FAN_NOPIDFD),
+  whoever made the group. Such a reader is not handed a permission event:
+  the read stops there with EPERM (or with the events before it) and the
+  event stays first in the queue. Taking it off the queue would decide the
+  access, since fanotify_read() refuses an event it could not open a file
+  for, and letting it through would be the finding again.
+- FANOTIFY_USE_RESPOND, in fanotify_write(), before the answer is looked
+  at. A refused answer changes no event.
+- FANOTIFY_USE_FLUSH, for FAN_MARK_FLUSH on a group made privileged.
+  Removing one mark asks path_notify, which refuses an agent a permission
+  or mount mark; removing all of them asked nothing, so an agent handed a
+  group could take a watcher's permission marks away.
+
+The Way module answers EPERM for an agent, judged by the subjective and
+the real credentials of the running task (an io_uring personality changes
+only the subjective ones), with a REFUSE_WATCH record, name "fanotify",
+arg WAY_AUDIT_WATCH_READ (5), _RESPONSE (6) or _FLUSH (7), all new. The
+task that waits for an answer is neither let through nor refused by an
+agent's read, answer or flush: it is answered by a holder that is no
+agent, or let through when the group is released, as before. Tasks that
+are not agents are not affected, and an agent's own group (unprivileged
+since 7f108a041) reads as before without the hook being asked.
+
+Existing kernel files changed: fs/notify/fanotify/fanotify_user.c (the
+three calls; who reads is passed to copy_event_to_user() in place of the
+group flag), include/linux/lsm_hook_defs.h, include/linux/security.h and
+security/security.c (the hook), include/uapi/linux/way.h (the arg values).
+
+Not built or run at this commit; the tests are in the outer repository
+(tests/way-redteam4 routes, tests/way-lsm routes).
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ fs/notify/fanotify/fanotify_user.c | 65 +++++++++++++++++++++++++-----
+ include/linux/lsm_hook_defs.h      |  1 +
+ include/linux/security.h           | 17 ++++++++
+ include/uapi/linux/way.h           |  4 ++
+ security/security.c                | 24 +++++++++++
+ security/way/enforce.c             | 44 ++++++++++++++++++++
+ 6 files changed, 146 insertions(+), 9 deletions(-)
+
+diff --git a/fs/notify/fanotify/fanotify_user.c b/fs/notify/fanotify/fanotify_user.c
+index 0b0a120a8..6a6e8e616 100644
+--- a/fs/notify/fanotify/fanotify_user.c
++++ b/fs/notify/fanotify/fanotify_user.c
+@@ -315,23 +315,49 @@ static void fanotify_unhash_event(struct fsnotify_group *group,
+  * enough to fit in "count". Return an error pointer if the count
+  * is not large enough. When permission event is dequeued, its state is
+  * updated accordingly.
++ *
++ * Who made the group says what it may report; who reads it is judged here,
++ * as a group can be handed to another task. *@limited is negative until
++ * security_fanotify_group_use() has been asked, at most once for a read(2)
++ * and only when there is an event that tells more than an unprivileged
++ * group's does (any event of a group made privileged, a permission event of
++ * any group). It then says that this reader gets events as an unprivileged
++ * group reports them. Such a reader is not handed a permission event either:
++ * it could not answer, and taking the event off the queue would decide the
++ * access, as an event read without a file is refused. The event stays first
++ * in the queue for a reader that may answer it.
+  */
+ static struct fanotify_event *get_one_event(struct fsnotify_group *group,
+-					    size_t count)
++					    size_t count, int *limited)
+ {
+ 	size_t event_size;
+-	struct fanotify_event *event = NULL;
++	struct fanotify_event *event;
+ 	struct fsnotify_event *fsn_event;
+ 	unsigned int info_mode = FAN_GROUP_FLAG(group, FANOTIFY_INFO_MODES);
++	bool perm;
+ 
+ 	pr_debug("%s: group=%p count=%zd\n", __func__, group, count);
+ 
++again:
++	event = NULL;
+ 	spin_lock(&group->notification_lock);
+ 	fsn_event = fsnotify_peek_first_event(group);
+ 	if (!fsn_event)
+ 		goto out;
+ 
+ 	event = FANOTIFY_E(fsn_event);
++	perm = fanotify_is_perm_event(event->mask);
++	if (*limited < 0 &&
++	    (perm || !FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV))) {
++		/* The hook is asked without the lock; the queue may move. */
++		spin_unlock(&group->notification_lock);
++		*limited = !!security_fanotify_group_use(FANOTIFY_USE_READ);
++		goto again;
++	}
++	if (perm && *limited > 0) {
++		event = ERR_PTR(-EPERM);
++		goto out;
++	}
+ 	event_size = fanotify_event_len(info_mode, event);
+ 
+ 	if (event_size > count) {
+@@ -835,7 +861,7 @@ static int copy_info_records_to_user(struct fanotify_event *event,
+ 
+ static ssize_t copy_event_to_user(struct fsnotify_group *group,
+ 				  struct fanotify_event *event,
+-				  char __user *buf, size_t count)
++				  char __user *buf, size_t count, bool unpriv)
+ {
+ 	struct fanotify_event_metadata metadata;
+ 	const struct path *path = fanotify_event_path(event);
+@@ -858,8 +884,7 @@ static ssize_t copy_event_to_user(struct fsnotify_group *group,
+ 	 * events generated by the listener process itself, without disclosing
+ 	 * the pids of other processes.
+ 	 */
+-	if (FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV) &&
+-	    task_tgid(current) != event->pid)
++	if (unpriv && task_tgid(current) != event->pid)
+ 		metadata.pid = 0;
+ 
+ 	/*
+@@ -868,8 +893,7 @@ static ssize_t copy_event_to_user(struct fsnotify_group *group,
+ 	 * for safety in case fid mode requirement is relaxed in the future
+ 	 * to allow unprivileged listener to get events with no fd and no fid.
+ 	 */
+-	if (!FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV) &&
+-	    path && path->mnt && path->dentry) {
++	if (!unpriv && path && path->mnt && path->dentry) {
+ 		fd = create_fd(group, path, &f);
+ 		/*
+ 		 * Opening an fd from dentry can fail for several reasons.
+@@ -984,6 +1008,7 @@ static ssize_t fanotify_read(struct file *file, char __user *buf,
+ 	struct fanotify_event *event;
+ 	char __user *start;
+ 	int ret;
++	int limited = -1;	/* not asked yet: see get_one_event() */
+ 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+ 
+ 	start = buf;
+@@ -998,7 +1023,7 @@ static ssize_t fanotify_read(struct file *file, char __user *buf,
+ 		 * in case there are lots of available events.
+ 		 */
+ 		cond_resched();
+-		event = get_one_event(group, count);
++		event = get_one_event(group, count, &limited);
+ 		if (IS_ERR(event)) {
+ 			ret = PTR_ERR(event);
+ 			break;
+@@ -1020,7 +1045,9 @@ static ssize_t fanotify_read(struct file *file, char __user *buf,
+ 			continue;
+ 		}
+ 
+-		ret = copy_event_to_user(group, event, buf, count);
++		ret = copy_event_to_user(group, event, buf, count,
++					 limited > 0 ||
++					 FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV));
+ 
+ 		/*
+ 		 * Permission events get queued to wait for response.  Other
+@@ -1069,6 +1096,16 @@ static ssize_t fanotify_write(struct file *file, const char __user *buf, size_t
+ 
+ 	pr_debug("%s: group=%p count=%zu\n", __func__, group, count);
+ 
++	/*
++	 * Who answers is judged now, as who reads is, and before the answer is
++	 * looked at. A refused answer changes no event: the task that waits is
++	 * answered by a holder of the group that may, or let through when the
++	 * group is released.
++	 */
++	ret = security_fanotify_group_use(FANOTIFY_USE_RESPOND);
++	if (ret)
++		return ret;
++
+ 	if (count < sizeof(response))
+ 		return -EINVAL;
+ 
+@@ -2018,6 +2055,16 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
+ 		return -EINVAL;
+ 
+ 	if (mark_cmd == FAN_MARK_FLUSH) {
++		/*
++		 * Removing a mark asks security_path_notify() below; removing
++		 * them all asked nothing, also of a task that was handed a
++		 * group whose marks it could not have placed.
++		 */
++		if (!FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV)) {
++			ret = security_fanotify_group_use(FANOTIFY_USE_FLUSH);
++			if (ret)
++				return ret;
++		}
+ 		fsnotify_clear_marks_by_group(group, obj_type);
+ 		return 0;
+ 	}
+diff --git a/include/linux/lsm_hook_defs.h b/include/linux/lsm_hook_defs.h
+index 68cd597dc..b6eb3c439 100644
+--- a/include/linux/lsm_hook_defs.h
++++ b/include/linux/lsm_hook_defs.h
+@@ -113,6 +113,7 @@ LSM_HOOK(int, 0, path_chroot, const struct path *path)
+ LSM_HOOK(int, 0, path_notify, const struct path *path, u64 mask,
+ 	 unsigned int obj_type)
+ LSM_HOOK(int, 0, fanotify_group_privileged, void)
++LSM_HOOK(int, 0, fanotify_group_use, enum fanotify_group_use use)
+ LSM_HOOK(int, 0, inode_alloc_security, struct inode *inode)
+ LSM_HOOK(void, LSM_RET_VOID, inode_free_security, struct inode *inode)
+ LSM_HOOK(void, LSM_RET_VOID, inode_free_security_rcu, void *inode_security)
+diff --git a/include/linux/security.h b/include/linux/security.h
+index b41ddd4df..e74c0df6b 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -100,6 +100,17 @@ enum lsm_integrity_type {
+ 	LSM_INT_FSVERITY_BUILTINSIG_VALID,
+ };
+ 
++/*
++ * What a task does with a fanotify group it holds, and need not have made:
++ * the question of security_fanotify_group_use().
++ */
++enum fanotify_group_use {
++	FANOTIFY_USE_READ,	/* read an event that tells more than an
++				 * unprivileged group's, or a permission event */
++	FANOTIFY_USE_RESPOND,	/* answer a permission event */
++	FANOTIFY_USE_FLUSH,	/* remove all marks of a group made privileged */
++};
++
+ /*
+  * These are reasons that can be passed to the security_locked_down()
+  * LSM hook. Lockdown reasons that protect kernel integrity (ie, the
+@@ -397,6 +408,7 @@ int security_dentry_create_files_as(struct dentry *dentry, int mode,
+ int security_path_notify(const struct path *path, u64 mask,
+ 					unsigned int obj_type);
+ int security_fanotify_group_privileged(void);
++int security_fanotify_group_use(enum fanotify_group_use use);
+ int security_inode_alloc(struct inode *inode, gfp_t gfp);
+ void security_inode_free(struct inode *inode);
+ int security_inode_init_security(struct inode *inode, struct inode *dir,
+@@ -868,6 +880,11 @@ static inline int security_fanotify_group_privileged(void)
+ 	return 0;
+ }
+ 
++static inline int security_fanotify_group_use(enum fanotify_group_use use)
++{
++	return 0;
++}
++
+ static inline int security_inode_alloc(struct inode *inode, gfp_t gfp)
+ {
+ 	return 0;
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index b4fa0acba..d469052ba 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -380,6 +380,10 @@ struct way_audit_refusal {
+ #define WAY_AUDIT_WATCH_FILESYSTEM	2
+ #define WAY_AUDIT_WATCH_MOUNT_NS	3
+ #define WAY_AUDIT_WATCH_GROUP		4 /* what a fanotify group reports; the call goes on */
++/* A fanotify group another task made, used by an agent that holds it: */
++#define WAY_AUDIT_WATCH_READ		5 /* its events read; the call goes on, or fails at a permission event */
++#define WAY_AUDIT_WATCH_RESPONSE	6 /* an answer to a permission event */
++#define WAY_AUDIT_WATCH_FLUSH		7 /* all its marks removed */
+ 
+ /* way_audit_status.anchor */
+ #define WAY_AUDIT_UNANCHORED_NO_TPM	0 /* no TPM, or none found yet */
+diff --git a/security/security.c b/security/security.c
+index 8c7fe4049..750631e65 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -1215,6 +1215,30 @@ int security_fanotify_group_privileged(void)
+ 	return call_int_hook(fanotify_group_privileged);
+ }
+ 
++/**
++ * security_fanotify_group_use() - May the caller use a fanotify group in full
++ * @use: what it is doing with the group
++ *
++ * A fanotify group is a file and can be handed to a task that could not have
++ * made it or placed its marks, so the task that uses it is asked about here,
++ * when it does. FANOTIFY_USE_READ is asked once for a read(2), when there is
++ * an event to read that tells more than an unprivileged group's does (any
++ * event of a group made privileged, a permission event of any group);
++ * FANOTIFY_USE_RESPOND for every answer to a permission event, before it is
++ * looked at; FANOTIFY_USE_FLUSH for FAN_MARK_FLUSH on a group made privileged,
++ * the one way to remove marks that security_path_notify() is not asked about.
++ *
++ * Return: Returns 0 to let the caller go on. Otherwise a reader gets events
++ * as an unprivileged group reports them, without the process id of whoever
++ * caused them and without an open file, and no permission event, which stays
++ * queued (the read fails with -EPERM when one is first); an answer and a
++ * flush fail with the value returned.
++ */
++int security_fanotify_group_use(enum fanotify_group_use use)
++{
++	return call_int_hook(fanotify_group_use, use);
++}
++
+ /**
+  * security_inode_alloc() - Allocate an inode LSM blob
+  * @inode: the inode
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index a0ea4e033..0763f137f 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -290,6 +290,49 @@ static int way_fanotify_group_privileged(void)
+ 				"fanotify");
+ }
+ 
++/*
++ * The two hooks above judge the task that makes a group or places a mark. A
++ * group is a file, though: a task that is no agent can make it with every
++ * power, mark a mount or ask for permission events, and hand it to an agent
++ * over a socket after the agent was minted. So the task that uses a group is
++ * judged when it does, whoever made the group. An agent that reads gets
++ * events as its own group would report them, with no other process's id and
++ * no open file, and is never handed a permission event: read without a file
++ * it would be refused, so the read itself would decide another task's
++ * access. An agent's answer to a permission event is refused before it is
++ * looked at, and so is its removing all marks of a group made privileged,
++ * which would take away a watcher's say over an access (path_notify is
++ * asked about one mark, not about all). The task that waits for an answer
++ * is neither let through nor refused by any of this: it gets the answer of
++ * a holder that is no agent, or is let through when the group is released,
++ * as it would have been had the agent not held the group.
++ *
++ * Both sets of credentials are judged, as way_file_open() does: a ring's
++ * registered personality changes only the subjective ones of the task that
++ * submits, and a ring's worker runs with the submitter's as subjective ones.
++ */
++static int way_fanotify_group_use(enum fanotify_group_use use)
++{
++	const struct cred *cred = current_cred();
++	u32 what;
++
++	switch (use) {
++	case FANOTIFY_USE_READ:
++		what = WAY_AUDIT_WATCH_READ;
++		break;
++	case FANOTIFY_USE_RESPOND:
++		what = WAY_AUDIT_WATCH_RESPONSE;
++		break;
++	default:
++		what = WAY_AUDIT_WATCH_FLUSH;
++		break;
++	}
++	if (!way_is_agent(way_cred(cred)))
++		cred = current_real_cred();
++	return way_refuse_agent_cred(cred, WAY_AUDIT_REFUSE_WATCH, what,
++				     "fanotify");
++}
++
+ /*
+  * The kernel log names tasks of every principal: fault addresses, and audit
+  * lines when no audit daemon runs. Where it is restricted CAP_SYSLOG is all
+@@ -496,6 +539,7 @@ static struct security_hook_list way_enforce_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(file_open, way_file_open),
+ 	LSM_HOOK_INIT(path_notify, way_path_notify),
+ 	LSM_HOOK_INIT(fanotify_group_privileged, way_fanotify_group_privileged),
++	LSM_HOOK_INIT(fanotify_group_use, way_fanotify_group_use),
+ 	LSM_HOOK_INIT(syslog, way_syslog),
+ #ifdef CONFIG_SECURITY_NETWORK
+ #ifdef CONFIG_AUDIT
+-- 
+2.53.0
+

@@ -1,0 +1,216 @@
+From a21594c14a42b1561704f51d4df8b46363f89882 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:10:19 +0000
+Subject: [PATCH 38/47] way: KUnit cases for the audit table under one user's
+ agents
+
+Two cases on a table of their own: one user's 400 agents all refused at
+once while their pool is spent, and sixteen of its agents whose names land
+first where another user's account is looked for. Three other principals
+(an account full again from before, a new one, a new agent's pool) must
+each be charged to an account of their own, nothing may reach the shared
+account, the flooder may hold at most its own account and its pool's, and
+every refusal is counted. Neither case writes to the chain.
+
+They fail on the kernel as it stands (agents' counts take accounts of the
+table); the fix follows.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit_test.c | 177 ++++++++++++++++++++++++++++++++
+ 1 file changed, 177 insertions(+)
+
+diff --git a/security/way/audit_limit_test.c b/security/way/audit_limit_test.c
+index 81e4f8078..89dc41a8e 100644
+--- a/security/way/audit_limit_test.c
++++ b/security/way/audit_limit_test.c
+@@ -161,9 +161,186 @@ static void the_shared_account_names_no_agent_free(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, left, 0);
+ }
+ 
++/* The used account of @who in the table, the shared one aside; NULL for none. */
++static struct way_audit_account *
++way_audit_limit_find(const struct way_principal_name *who)
++{
++	int i;
++
++	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++)
++		if (way_audit_accounts[i].used &&
++		    !memcmp(&way_audit_accounts[i].who, who, sizeof(*who)))
++			return &way_audit_accounts[i];
++	return NULL;
++}
++
++/* Accounts of the table, the shared one aside, named for user @uid. */
++static unsigned int way_audit_limit_held_by(u32 uid)
++{
++	unsigned int i, n = 0;
++
++	for (i = 0; i < WAY_AUDIT_ACCOUNTS; i++)
++		n += way_audit_accounts[i].used &&
++		     le32_to_cpu(way_audit_accounts[i].who.acts_for) == uid;
++	return n;
++}
++
++#define WAY_AUDIT_LIMIT_FLOODER	4343
++
++static struct way_principal_name way_audit_limit_agent(u64 id)
++{
++	return (struct way_principal_name){
++		.id = cpu_to_le64(id),
++		.acts_for = cpu_to_le32(WAY_AUDIT_LIMIT_FLOODER),
++		.flags = cpu_to_le32(WAY_PRINCIPAL_AGENT),
++	};
++}
++
++/* What other users found while one user's agents were being refused. */
++struct way_audit_limit_victims {
++	int rc[3];
++	bool own[3];
++	u32 shared_tokens;
++	u64 shared_dropped;
++	unsigned int flooder_accounts;
++	u64 counted;
++};
++
++static const struct way_principal_name way_audit_limit_victim[3] = {
++	/* acted before the flood; its account is full again by then */
++	{ .acts_for = cpu_to_le32(4344) },
++	/* first acts during the flood */
++	{ .acts_for = cpu_to_le32(4345) },
++	/* an agent of a third user, first acting during the flood */
++	{ .id = cpu_to_le64(5), .acts_for = cpu_to_le32(4346),
++	  .flags = cpu_to_le32(WAY_PRINCIPAL_AGENT) },
++};
++
++/*
++ * Under the chain's lock, on an empty table: the victims' first principal
++ * acts at @start; at @start + 20 s, when its account is full again, the
++ * pool of the flooder is spent by its first agent and each of @herd agents
++ * of @ids is then refused once, all of their counts waiting at the same
++ * time; then every victim makes one record. Nothing here writes to the
++ * chain: an admitted event without a count owed writes nothing, and a
++ * refused one is only counted.
++ */
++static void way_audit_limit_flood(struct way_audit_limit_saved *saved,
++				  const u64 *ids, unsigned int herd,
++				  struct way_audit_limit_victims *out)
++{
++	struct way_principal_name agent = way_audit_limit_agent(1);
++	struct way_audit_account *a;
++	unsigned long irqflags;
++	u64 start = ktime_get_boottime_ns(), now = start + 20 * NSEC_PER_SEC;
++	bool first = false;
++	unsigned int i;
++
++	spin_lock_irqsave(&way_audit.lock, irqflags);
++	way_audit_limit_take(saved);
++	way_audit_rounds = 7;
++	way_audit_admit(&way_audit_limit_victim[0], start, &first);
++	for (i = 0; i < WAY_AUDIT_BURST; i++)
++		way_audit_admit(&agent, now, &first);
++	out->counted = way_audit.dropped_unstated;
++	for (i = 0; i < herd; i++) {
++		agent = way_audit_limit_agent(ids[i]);
++		way_audit_admit(&agent, now, &first);
++	}
++	out->counted = way_audit.dropped_unstated - out->counted;
++	for (i = 0; i < ARRAY_SIZE(way_audit_limit_victim); i++) {
++		struct way_principal_name charged = way_audit_limit_victim[i];
++
++		if (charged.id)
++			charged = (struct way_principal_name){
++				.acts_for = charged.acts_for,
++				.flags = charged.flags,
++			};
++		out->rc[i] = way_audit_admit(&way_audit_limit_victim[i], now,
++					     &first);
++		a = way_audit_limit_find(&charged);
++		out->own[i] = a && a->tokens == WAY_AUDIT_BURST - 1;
++	}
++	way_audit_top_up(way_audit_shared, now);
++	out->shared_tokens = way_audit_shared->tokens;
++	out->shared_dropped = way_audit_shared->dropped;
++	out->flooder_accounts = way_audit_limit_held_by(WAY_AUDIT_LIMIT_FLOODER);
++	way_audit_limit_give_back(saved);
++	spin_unlock_irqrestore(&way_audit.lock, irqflags);
++}
++
++static void way_audit_limit_expect_untouched(struct kunit *test,
++					     const struct way_audit_limit_victims *v,
++					     unsigned int herd)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(way_audit_limit_victim); i++) {
++		KUNIT_EXPECT_EQ_MSG(test, v->rc[i], 0, "victim %u", i);
++		KUNIT_EXPECT_TRUE_MSG(test, v->own[i],
++				      "victim %u not charged to its own account", i);
++	}
++	/* Nobody's record, and none of the flood's counts, went there. */
++	KUNIT_EXPECT_EQ(test, v->shared_tokens, WAY_AUDIT_BURST);
++	KUNIT_EXPECT_EQ(test, v->shared_dropped, 0);
++	/* One user holds its own account and its pool's, however many agents. */
++	KUNIT_EXPECT_LE(test, v->flooder_accounts, 2U);
++	/* And every refusal is counted. */
++	KUNIT_EXPECT_EQ(test, v->counted, herd);
++}
++
++#define WAY_AUDIT_LIMIT_HERD	400
++
++static void one_users_agents_leave_other_users_their_accounts(struct kunit *test)
++{
++	struct way_audit_limit_saved *saved;
++	struct way_audit_limit_victims v;
++	u64 *ids;
++	unsigned int i;
++
++	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
++	ids = kunit_kcalloc(test, WAY_AUDIT_LIMIT_HERD, sizeof(*ids), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, saved);
++	KUNIT_ASSERT_NOT_NULL(test, ids);
++	for (i = 0; i < WAY_AUDIT_LIMIT_HERD; i++)
++		ids[i] = 2 + i;
++
++	way_audit_limit_flood(saved, ids, WAY_AUDIT_LIMIT_HERD, &v);
++	way_audit_limit_expect_untouched(test, &v, WAY_AUDIT_LIMIT_HERD);
++}
++
++/*
++ * Agents' ids are not chosen by their user, but a user can mint until it
++ * holds agents whose names land where another user's account is looked
++ * for first. Sixteen of them, refused together, are twice that window.
++ */
++static void agents_aimed_at_a_window_do_not_take_it(struct kunit *test)
++{
++	struct way_audit_limit_saved *saved;
++	struct way_audit_limit_victims v;
++	struct way_principal_name agent;
++	u32 target = way_audit_limit_home(&way_audit_limit_victim[1]);
++	u64 ids[16], id;
++	unsigned int n = 0;
++
++	saved = kunit_kzalloc(test, sizeof(*saved), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, saved);
++	for (id = 2; id < (1 << 22) && n < ARRAY_SIZE(ids); id++) {
++		agent = way_audit_limit_agent(id);
++		if (way_audit_limit_home(&agent) == target)
++			ids[n++] = id;
++	}
++	KUNIT_ASSERT_EQ(test, n, ARRAY_SIZE(ids));
++
++	way_audit_limit_flood(saved, ids, n, &v);
++	way_audit_limit_expect_untouched(test, &v, n);
++}
++
+ static struct kunit_case way_audit_limit_cases[] = {
+ 	KUNIT_CASE(a_pool_named_free_keeps_its_account_for_the_round),
+ 	KUNIT_CASE(the_shared_account_names_no_agent_free),
++	KUNIT_CASE(one_users_agents_leave_other_users_their_accounts),
++	KUNIT_CASE(agents_aimed_at_a_window_do_not_take_it),
+ 	{}
+ };
+ 
+-- 
+2.53.0
+

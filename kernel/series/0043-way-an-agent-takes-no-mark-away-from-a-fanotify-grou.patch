@@ -1,0 +1,160 @@
+From 3c5e89711e73d08c442b7bbc2df3c58eade5018a Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:33:50 +0000
+Subject: [PATCH 43/47] way: an agent takes no mark away from a fanotify group
+ made privileged
+
+dfae45da7 asked the new hook for FAN_MARK_FLUSH only, leaving
+FAN_MARK_REMOVE to path_notify. That hook is asked what is watched, not
+whose watch it is: it refuses an agent the removal of a permission mark
+(the mask has a permission event), but not FAN_MARK_REMOVE with
+FAN_EVENT_ON_CHILD or FAN_ONDIR alone, which takes the children or the
+directories out of a watcher's permission mark on a directory and leaves
+the mark in place. On a28e212b8 an agent handed a permission group was
+answered 0 for it (tests/way-lsm routes, outer repository).
+
+So the hook is asked for FAN_MARK_REMOVE as for FAN_MARK_FLUSH, on a
+group made privileged, before the object is looked up; the use is renamed
+FANOTIFY_USE_UNMARK and the record's arg WAY_AUDIT_WATCH_UNMARK (7; the
+name it had in dfae45da7 was never on main). An agent still adds the
+marks it may place to such a group, and removes marks of its own group as
+before.
+
+Existing kernel file changed: fs/notify/fanotify/fanotify_user.c (the
+call moved in front of the flush and widened to removal).
+
+The first commit was built (red-team variant) and passed tests/way-lsm
+routes and tests/way-redteam4 routes; this one is not built yet.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ fs/notify/fanotify/fanotify_user.c | 24 ++++++++++++++----------
+ include/linux/security.h           |  3 ++-
+ include/uapi/linux/way.h           |  2 +-
+ security/security.c                |  9 +++++----
+ security/way/enforce.c             | 15 ++++++++-------
+ 5 files changed, 30 insertions(+), 23 deletions(-)
+
+diff --git a/fs/notify/fanotify/fanotify_user.c b/fs/notify/fanotify/fanotify_user.c
+index 6a6e8e616..c4c69a18d 100644
+--- a/fs/notify/fanotify/fanotify_user.c
++++ b/fs/notify/fanotify/fanotify_user.c
+@@ -2054,17 +2054,21 @@ static int do_fanotify_mark(int fanotify_fd, unsigned int flags, __u64 mask,
+ 	if (mask & FANOTIFY_PRE_CONTENT_EVENTS && mask & FAN_ONDIR)
+ 		return -EINVAL;
+ 
++	/*
++	 * Taking marks away from a group made privileged, which the caller may
++	 * have been handed. security_path_notify() below is asked what is
++	 * watched, not whose watch it is: it lets FAN_EVENT_ON_CHILD be taken
++	 * off a directory's permission mark, and for FAN_MARK_FLUSH it is not
++	 * asked at all.
++	 */
++	if (mark_cmd != FAN_MARK_ADD &&
++	    !FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV)) {
++		ret = security_fanotify_group_use(FANOTIFY_USE_UNMARK);
++		if (ret)
++			return ret;
++	}
++
+ 	if (mark_cmd == FAN_MARK_FLUSH) {
+-		/*
+-		 * Removing a mark asks security_path_notify() below; removing
+-		 * them all asked nothing, also of a task that was handed a
+-		 * group whose marks it could not have placed.
+-		 */
+-		if (!FAN_GROUP_FLAG(group, FANOTIFY_UNPRIV)) {
+-			ret = security_fanotify_group_use(FANOTIFY_USE_FLUSH);
+-			if (ret)
+-				return ret;
+-		}
+ 		fsnotify_clear_marks_by_group(group, obj_type);
+ 		return 0;
+ 	}
+diff --git a/include/linux/security.h b/include/linux/security.h
+index e74c0df6b..7e98a190b 100644
+--- a/include/linux/security.h
++++ b/include/linux/security.h
+@@ -108,7 +108,8 @@ enum fanotify_group_use {
+ 	FANOTIFY_USE_READ,	/* read an event that tells more than an
+ 				 * unprivileged group's, or a permission event */
+ 	FANOTIFY_USE_RESPOND,	/* answer a permission event */
+-	FANOTIFY_USE_FLUSH,	/* remove all marks of a group made privileged */
++	FANOTIFY_USE_UNMARK,	/* take marks, one or all, away from a group
++				 * made privileged */
+ };
+ 
+ /*
+diff --git a/include/uapi/linux/way.h b/include/uapi/linux/way.h
+index d469052ba..38594713f 100644
+--- a/include/uapi/linux/way.h
++++ b/include/uapi/linux/way.h
+@@ -383,7 +383,7 @@ struct way_audit_refusal {
+ /* A fanotify group another task made, used by an agent that holds it: */
+ #define WAY_AUDIT_WATCH_READ		5 /* its events read; the call goes on, or fails at a permission event */
+ #define WAY_AUDIT_WATCH_RESPONSE	6 /* an answer to a permission event */
+-#define WAY_AUDIT_WATCH_FLUSH		7 /* all its marks removed */
++#define WAY_AUDIT_WATCH_UNMARK		7 /* marks of one made privileged removed, one or all */
+ 
+ /* way_audit_status.anchor */
+ #define WAY_AUDIT_UNANCHORED_NO_TPM	0 /* no TPM, or none found yet */
+diff --git a/security/security.c b/security/security.c
+index 750631e65..24f53c09d 100644
+--- a/security/security.c
++++ b/security/security.c
+@@ -1225,14 +1225,15 @@ int security_fanotify_group_privileged(void)
+  * an event to read that tells more than an unprivileged group's does (any
+  * event of a group made privileged, a permission event of any group);
+  * FANOTIFY_USE_RESPOND for every answer to a permission event, before it is
+- * looked at; FANOTIFY_USE_FLUSH for FAN_MARK_FLUSH on a group made privileged,
+- * the one way to remove marks that security_path_notify() is not asked about.
++ * looked at; FANOTIFY_USE_UNMARK for FAN_MARK_REMOVE and FAN_MARK_FLUSH on a
++ * group made privileged, before the object is looked up: security_path_notify()
++ * is asked what is watched, not whose watch it is, and not at all for a flush.
+  *
+  * Return: Returns 0 to let the caller go on. Otherwise a reader gets events
+  * as an unprivileged group reports them, without the process id of whoever
+  * caused them and without an open file, and no permission event, which stays
+- * queued (the read fails with -EPERM when one is first); an answer and a
+- * flush fail with the value returned.
++ * queued (the read fails with -EPERM when one is first); an answer and the
++ * removal of marks fail with the value returned.
+  */
+ int security_fanotify_group_use(enum fanotify_group_use use)
+ {
+diff --git a/security/way/enforce.c b/security/way/enforce.c
+index 0763f137f..48959fedc 100644
+--- a/security/way/enforce.c
++++ b/security/way/enforce.c
+@@ -300,12 +300,13 @@ static int way_fanotify_group_privileged(void)
+  * no open file, and is never handed a permission event: read without a file
+  * it would be refused, so the read itself would decide another task's
+  * access. An agent's answer to a permission event is refused before it is
+- * looked at, and so is its removing all marks of a group made privileged,
+- * which would take away a watcher's say over an access (path_notify is
+- * asked about one mark, not about all). The task that waits for an answer
+- * is neither let through nor refused by any of this: it gets the answer of
+- * a holder that is no agent, or is let through when the group is released,
+- * as it would have been had the agent not held the group.
++ * looked at, and so is its taking marks away from a group made privileged,
++ * one or all, which would take away a watcher's say over an access
++ * (path_notify refuses it a permission mark, but not taking the children
++ * out of a directory's, and is not asked about a flush). The task that
++ * waits for an answer is neither let through nor refused by any of this: it
++ * gets the answer of a holder that is no agent, or is let through when the
++ * group is released, as it would have been had the agent not held the group.
+  *
+  * Both sets of credentials are judged, as way_file_open() does: a ring's
+  * registered personality changes only the subjective ones of the task that
+@@ -324,7 +325,7 @@ static int way_fanotify_group_use(enum fanotify_group_use use)
+ 		what = WAY_AUDIT_WATCH_RESPONSE;
+ 		break;
+ 	default:
+-		what = WAY_AUDIT_WATCH_FLUSH;
++		what = WAY_AUDIT_WATCH_UNMARK;
+ 		break;
+ 	}
+ 	if (!way_is_agent(way_cred(cred)))
+-- 
+2.53.0
+

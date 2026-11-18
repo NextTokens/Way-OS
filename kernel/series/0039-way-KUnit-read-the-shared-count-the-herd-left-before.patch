@@ -1,0 +1,56 @@
+From 217297b106ea54abf3075587b11a8fbed236240d Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:22:02 +0000
+Subject: [PATCH 39/47] way: KUnit: read the shared count the herd left before
+ the victims act
+
+On the kernel with the fault a victim charged to the shared account
+states that account's count before its record, so reading it afterwards
+saw 0. Run on the tests-only commit before this one (lsm-test variant,
+tests/way-lsm/run.sh kunit): both new cases failed there on the victims'
+accounts, the shared account's tokens and the flooder's 254 and 9
+accounts.
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/audit_limit_test.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/security/way/audit_limit_test.c b/security/way/audit_limit_test.c
+index 89dc41a8e..4f6341256 100644
+--- a/security/way/audit_limit_test.c
++++ b/security/way/audit_limit_test.c
+@@ -221,9 +221,11 @@ static const struct way_principal_name way_audit_limit_victim[3] = {
+  * acts at @start; at @start + 20 s, when its account is full again, the
+  * pool of the flooder is spent by its first agent and each of @herd agents
+  * of @ids is then refused once, all of their counts waiting at the same
+- * time; then every victim makes one record. Nothing here writes to the
+- * chain: an admitted event without a count owed writes nothing, and a
+- * refused one is only counted.
++ * time; then every victim makes one record. On a kernel without the
++ * fault nothing here writes to the chain: an admitted event without a count
++ * owed writes nothing, and a refused one is only counted. With the fault, a
++ * victim charged to the shared account first states the count the herd left
++ * there, so that count is read before the victims act.
+  */
+ static void way_audit_limit_flood(struct way_audit_limit_saved *saved,
+ 				  const u64 *ids, unsigned int herd,
+@@ -248,6 +250,7 @@ static void way_audit_limit_flood(struct way_audit_limit_saved *saved,
+ 		way_audit_admit(&agent, now, &first);
+ 	}
+ 	out->counted = way_audit.dropped_unstated - out->counted;
++	out->shared_dropped = way_audit_shared->dropped;
+ 	for (i = 0; i < ARRAY_SIZE(way_audit_limit_victim); i++) {
+ 		struct way_principal_name charged = way_audit_limit_victim[i];
+ 
+@@ -263,7 +266,6 @@ static void way_audit_limit_flood(struct way_audit_limit_saved *saved,
+ 	}
+ 	way_audit_top_up(way_audit_shared, now);
+ 	out->shared_tokens = way_audit_shared->tokens;
+-	out->shared_dropped = way_audit_shared->dropped;
+ 	out->flooder_accounts = way_audit_limit_held_by(WAY_AUDIT_LIMIT_FLOODER);
+ 	way_audit_limit_give_back(saved);
+ 	spin_unlock_irqrestore(&way_audit.lock, irqflags);
+-- 
+2.53.0
+

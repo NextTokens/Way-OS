@@ -12,8 +12,8 @@
 #          audit start record opens at 0.3 s with the default burst; a burst allowance on the
 #          command line (sysctl.kernel.printk_ratelimit_burst) is not taken until that window
 #          ends, so it cannot make room for it (round 9: the instance is stopped, see the
-#          unit's report). The image's boot burst comes after that window (installed images
-#          carry the allowance, image/builder.sh).
+#          unit's report). With sysctl.kernel.printk_ratelimit=1 added (WL_VM_APPEND) the
+#          ordinary boots keep every record, and the flood still fails the run.
 #   flood  after the boot has settled the payload loads 600 trivial AppArmor profiles at once
 #          (one audit record each, more than any allowance in one window), waits for the next
 #          window and loads one more: the kernel says how many copies it dropped

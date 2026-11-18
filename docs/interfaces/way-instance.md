@@ -219,8 +219,8 @@ that comes after the window, which fails the run under the warning rule (no allo
 excuses it). A run whose payload makes no audit record later never shows the notice, and its
 log holds serials 1 to 10 only.
 
-A burst allowance on the command line (`sysctl.kernel.printk_ratelimit_burst=400`, which the
-installed images carry, docs/interfaces/way-image.md) does NOT help here: the kernel takes a
+A burst allowance on the command line (`sysctl.kernel.printk_ratelimit_burst=400`) does NOT
+help here (nor in the installed image, docs/interfaces/way-image.md): the kernel takes a
 new burst only when the limiter's window turns over (lib/ratelimit.c), the first window opens
 with the audit start record at 0.3 s with the default burst, and the instance's boot burst
 comes at 3 s, inside it. The instance's command line is therefore unchanged (wave 13, round

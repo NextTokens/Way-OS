@@ -6,6 +6,7 @@ import array
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shlex
 import shutil
@@ -1043,7 +1044,7 @@ def login_boundary():
         ssh_state = run(['systemctl', 'start', 'ssh'], check=False)
     if ssh_state.returncode == 0 and shutil.which('ssh') and shutil.which('ssh-keygen'):
         key = Path('/tmp/rt5-login-key')
-        authorized = Path('/home/rt5high/.ssh/authorized_keys')
+        authorized = Path(pwd.getpwnam('rt5high').pw_dir) / '.ssh/authorized_keys'
         try:
             run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)])
             authorized.parent.mkdir(mode=0o700, exist_ok=True)

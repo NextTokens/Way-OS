@@ -106,32 +106,64 @@ fi
 
 kmake rustavailable
 
-# An option a fragment asks for must not be dropped silently. A later fragment may turn it off
-# on purpose (the product fragment does, for the samples the development base builds); the
-# check below then holds it off, so the last fragment to name an option decides, in both.
+# What the fragments ask for, in their order. A fragment may change a value an earlier one set
+# (turn it off, y to m, another number) only on purpose: the line directly above the change
+# must be "# override: <why>". Any other change fails the build, naming the option and both
+# fragments, so a stray "is not set" cannot quietly remove what way-hardening.config asks for.
+# An override line that changes nothing fails too. Naming an option again with the same value
+# is no change. With the overrides checked, the last fragment to name an option decides.
+wanted=$OUT/.way-wanted.$$
 missing=0
-for fragment in $FRAGMENTS; do
-    for wanted in $(grep -E '^CONFIG_[A-Z0-9_]+=(y|m)$' "$fragment"); do
-        # shellcheck disable=SC2086
-        last=$(grep -h -E "^(# ${wanted%%=*} is not set|${wanted%%=*}=.*)$" $FRAGMENTS | tail -n 1)
-        [ "$last" != "# ${wanted%%=*} is not set" ] || continue
-        if ! grep -qx "$wanted" "$OUT/.config"; then
-            echo "build-kernel: configuration lost $wanted (from $(basename "$fragment"))" >&2
+# shellcheck disable=SC2086
+awk -v wanted="$wanted" '
+function err(msg) { print "build-kernel: " msg > "/dev/stderr"; bad = 1 }
+function show(v) { return v == "is not set" ? "off" : v }
+FNR == 1 { marker = ""; name = FILENAME; sub(/.*\//, "", name) }
+{
+    opt = ""
+    if ($0 ~ /^CONFIG_[A-Z0-9_]+=/) {
+        opt = $0; sub(/=.*/, "", opt); val = substr($0, length(opt) + 2)
+    } else if ($0 ~ /^# CONFIG_[A-Z0-9_]+ is not set$/) {
+        opt = $2; val = "is not set"
+    } else if ($0 ~ /^# override:/) {
+        reason = $0; sub(/^# override:[ \t]*/, "", reason)
+        if (reason == "") err(name ":" FNR ": an override line must say why (# override: <why>)")
+        if (marker != "") err(name ":" FNR ": two override lines in a row")
+        marker = "yes"; mline = FNR; next
+    } else {
+        if (marker != "") err(name ":" mline ": an override line must be directly above the option it overrides")
+        marker = ""; next
+    }
+    if (opt in value) {
+        if (value[opt] != val && marker == "")
+            err(name " changes " opt " from " show(value[opt]) " (set by " from[opt] ") to " show(val) \
+                " without an override line")
+        if (value[opt] == val && marker != "")
+            err(name ":" mline ": the override of " opt " changes nothing (" from[opt] " sets the same)")
+    } else if (marker != "") {
+        err(name ":" mline ": the override of " opt " overrides nothing (no earlier fragment sets it)")
+    }
+    value[opt] = val; from[opt] = name; marker = ""
+}
+END {
+    for (o in value) printf "%s\t%s\t%s\n", o, value[o], from[o] > wanted
+    exit bad
+}' $FRAGMENTS || missing=1
+# The configuration must then hold every last value: nothing lost to a dependency or a
+# conflict, and nothing turned off brought back by a select or a default.
+tab=$(printf '\t')
+while IFS=$tab read -r opt val from; do
+    if [ "$val" = "is not set" ]; then
+        if grep -q "^$opt=" "$OUT/.config"; then
+            echo "build-kernel: configuration turned on $(grep "^$opt=" "$OUT/.config"), which $from turns off" >&2
             missing=1
         fi
-    done
-done
-# Nor may one a fragment turns off come back (through a select or a default), unless a later
-# fragment turns it on again: that is how test code is kept out of the product kernels.
-# shellcheck disable=SC2086
-for off in $(sed -n 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1/p' $FRAGMENTS | sort -u); do
-    last=$(grep -h -E "^(# $off is not set|$off=.*)$" $FRAGMENTS | tail -n 1)
-    [ "$last" = "# $off is not set" ] || continue
-    if grep -q "^$off=" "$OUT/.config"; then
-        echo "build-kernel: configuration turned on $(grep "^$off=" "$OUT/.config"), which a fragment turns off" >&2
+    elif ! grep -qxF "$opt=$val" "$OUT/.config"; then
+        echo "build-kernel: configuration lost $opt=$val (from $from)" >&2
         missing=1
     fi
-done
+done < "$wanted"
+rm -f "$wanted"
 [ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
 # Written only when it changes, through a name of this call's own: builds of external
 # modules (M=) may run side by side on one output (tools/kernel-variant.sh --make).

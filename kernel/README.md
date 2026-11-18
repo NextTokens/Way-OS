@@ -5,9 +5,12 @@
   `tools/build-kernel.sh <name>`. `dev` is the small configuration for the development guest.
   Every variant also merges `way-hardening.config` (the kernel self-protection a stock
   distribution kernel has); the product variants and those that boot their user space merge
-  `way-product.config` too (no samples, test menu, `/proc/config.gz` or defconfig debug options).
-  A later fragment may turn off what an earlier one sets; the build refuses an option that is
-  lost without a fragment turning it off, or that comes back after the last fragment did.
+  `way-product.config` too (no samples, test menu or `/proc/config.gz`, and the defconfig debug
+  options it lists; DEBUG_MEMORY_INIT stays, as that file says).
+  A fragment may change a value an earlier fragment set only with `# override: <why>` on the
+  line directly above; any other change fails the build, naming the option and both fragments.
+  The last fragment to name an option then decides, and the build refuses an option whose last
+  value the configuration does not hold (lost to a dependency, or brought back by a select).
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

@@ -90,6 +90,8 @@ static const struct made made[] = {
 	  FAN_MARK_MOUNT, FAN_OPEN, FAN_DIR },
 	{ "a group that reports pidfds", FAN_CLASS_NOTIF | FAN_REPORT_PIDFD,
 	  0, FAN_OPEN | FAN_EVENT_ON_CHILD, FAN_DIR },
+	{ "a group that reports fd errors", FAN_CLASS_NOTIF | FAN_REPORT_PIDFD |
+	  FAN_REPORT_FD_ERROR, 0, FAN_OPEN | FAN_EVENT_ON_CHILD, FAN_DIR },
 	{ "a group that reports names", FAN_CLASS_NOTIF | FAN_REPORT_DFID_NAME,
 	  0, FAN_OPEN | FAN_EVENT_ON_CHILD, FAN_DIR },
 };
@@ -116,6 +118,9 @@ struct told {
 	unsigned int with_opener;	/* named the opener */
 	unsigned int with_other;	/* named another process, not the reader */
 	unsigned int with_pidfd;	/* carried a pidfd */
+	unsigned int no_file_sentinel; /* used FAN_NOFD, even with FD_ERROR */
+	unsigned int no_pidfd_sentinel; /* used FAN_NOPIDFD, even with FD_ERROR */
+	unsigned int pidfd_records;
 	unsigned int with_name;		/* carried a directory handle and a name */
 };
 
@@ -135,6 +140,8 @@ static void count_events(const char *buf, ssize_t len, pid_t opener,
 			told->with_file++;
 			close(m->fd);
 		}
+		if (m->fd == FAN_NOFD)
+			told->no_file_sentinel++;
 		if (m->pid == opener)
 			told->with_opener++;
 		else if (m->pid && m->pid != getpid())
@@ -146,10 +153,14 @@ static void count_events(const char *buf, ssize_t len, pid_t opener,
 			const struct fanotify_event_info_pidfd *p =
 				(const void *)h;
 
-			if (h->info_type == FAN_EVENT_INFO_TYPE_PIDFD &&
-			    p->pidfd >= 0) {
-				told->with_pidfd++;
-				close(p->pidfd);
+			if (h->info_type == FAN_EVENT_INFO_TYPE_PIDFD) {
+				told->pidfd_records++;
+				if (p->pidfd == FAN_NOPIDFD)
+					told->no_pidfd_sentinel++;
+				if (p->pidfd >= 0) {
+					told->with_pidfd++;
+					close(p->pidfd);
+				}
 			}
 			if (h->info_type == FAN_EVENT_INFO_TYPE_DFID_NAME)
 				told->with_name++;
@@ -204,6 +215,11 @@ static void reads_the_group(void *arg)
 		EXPECT(told.with_opener == 0);
 		EXPECT(told.with_other == 0);
 		EXPECT(told.with_pidfd == 0);
+		EXPECT(told.no_file_sentinel == told.events);
+		if (m->init & FAN_REPORT_PIDFD) {
+			EXPECT(told.pidfd_records == told.events);
+			EXPECT(told.no_pidfd_sentinel == told.events);
+		}
 	} else {
 		/* Who is no agent gets what the group was made to report. */
 		EXPECT(told.with_opener == told.events);

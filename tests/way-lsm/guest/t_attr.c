@@ -286,23 +286,23 @@ static void become_agent(void *arg)
 	EXPECT_OK(way_get(&q));
 	EXPECT(same_principal(&p, &q));
 
-	/* The agent identity remains, but a non-root euid loses root rights. */
+	/* The agent identity remains; non-root keeps MODEL_USE, but loses REDEEM. */
 	EXPECT_OK(setresuid(1002, 1002, 1002));
 	EXPECT_OK(way_get(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
-	EXPECT(q.rights == 0);
+	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
 
 	/* Exec cannot restore the rights removed at the uid transition. */
 	EXPECT_OK(exec_principal(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
-	EXPECT(q.rights == 0);
+	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
 
 	/* An agent may drop like anyone, and stays the same agent. */
 	EXPECT_OK(way_drop(WAY_RIGHT_MODEL_USE));
 	EXPECT_OK(way_drop(~0ULL));
 	EXPECT_OK(exec_principal(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
-	EXPECT(q.rights == 0);
+	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
 
 	EXPECT(write(*id_fd, &p.id, sizeof(p.id)) == sizeof(p.id));
 }

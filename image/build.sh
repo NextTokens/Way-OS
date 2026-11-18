@@ -83,7 +83,8 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
 mkdir -p "$OUT/prompt" "$PAYLOAD/prompt"
 cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags \
     -I "$WL/local/toolroot/usr/include" -I "$OUT/w1/include" \
-    desktop/prompt/pam_way_rights.c -o "$PAYLOAD/prompt/pam_way_rights.so"
+    desktop/prompt/pam_way_rights.c -o "$PAYLOAD/prompt/pam_way_rights.so" \
+    -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -Wl,-z,defs -lpam
 objects=''
 for src in desktop/prompt/adapter.c services/consent/prompt_rules.c services/compat/way_ipc.c services/compat/way_proc.c services/compat/way_rights_kernel.c; do
     obj=$OUT/prompt/$(basename "$src" .c).o

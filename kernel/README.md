@@ -51,12 +51,22 @@
   The scope of that guard: it exists to catch mistakes, such as a fragment that weakens an
   earlier one, a caller that passes a target or a variable that changes the configuration, or a
   kernel rebase that adds a dependant. It is not claimed against someone who sets out to defeat
-  the build script, who can edit the script. What must hold whatever happened during the build
-  is checked on the artifact, the kernel that is actually packed, signed or shipped:
+  the build script, who can edit the script.
+  A second check runs on the artifact, the kernel that is actually packed, signed or shipped.
+  What it is for: a kernel that the kernel's own build produced without the options (a wrong
+  variant, a stale output, a build that went around the guard) is refused before it is packed.
+  It is not claimed against a kernel file crafted to deceive it (a decoy payload and a
+  redirected setup header, say): whoever can craft the kernel file inside the build can as
+  easily change the check, the fragments it reads, or the image after it. What stops a foreign
+  kernel from booting on a product is its signature, not this check.
   `tools/product-kernel.py` reads the configuration embedded in the
   kernel file (`CONFIG_IKCONFIG`). Of an x86 bzImage, signed or not, it reads only the payload
-  the setup header locates, decompressed in memory to its end (gzip, zstd, xz or lzma); of an
-  ELF image, the whole file; any other file, a UKI included, is refused. What it reads must hold
+  the setup header locates: the header's payload fields only when its boot protocol version has
+  them (2.08 or later), and the payload only inside the protected-mode image the header
+  declares. It decompresses that payload in memory (gzip, zstd, xz or lzma); the stream must
+  end and use the payload to its end, followed at most by the four-byte size the kernel's build
+  appends to every compression but gzip. Of an ELF image it reads the whole file; any other
+  file, a UKI included, is refused. What it reads must hold
   exactly one configuration block, whose gzip stream ends where the block does, written by
   Kconfig and declaring each option once; anything else is refused with a sentence. It then
   refuses the kernel unless that configuration holds every option `way-hardening.config` (its

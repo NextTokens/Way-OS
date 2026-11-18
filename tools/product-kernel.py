@@ -2,21 +2,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The check on the artifact: a kernel enters a product only with the product's hardening.
 
-The build guard of tools/build-kernel.sh catches mistakes during a build. This check does not
-depend on how a kernel was built: it reads the configuration embedded in the kernel file that is
-about to be packed, signed or shipped (CONFIG_IKCONFIG) and refuses it unless that configuration
+The build guard of tools/build-kernel.sh catches mistakes during a build. This check reads the
+configuration embedded in the kernel file that is about to be packed, signed or shipped
+(CONFIG_IKCONFIG) and refuses it unless that configuration
 holds every option kernel/configs/way-hardening.config (its dependants included) and
 kernel/configs/way-product.config name, each with its value. The list is read from those two
 fragments when the check runs; when both name an option, the later one (way-product.config)
 gives the value, as in the variants' merge order. Values are compared as text, as the build
 guard compares them.
 
+What it is for: a kernel that the kernel's own build produced without those options (a wrong
+variant, a stale output, a build that went around the guard) is refused before it is packed.
+It is not claimed against a kernel file crafted to deceive it (a decoy payload and a redirected
+setup header, say): whoever can craft the kernel file inside the build can as easily change
+this check, the fragments it reads, or the image after it. What stops a foreign kernel from
+booting on a product is its signature, not this check (kernel/README.md).
+
 What it reads, by container (anything else is refused, not guessed):
 - An x86 bzImage (boot sector signature and "HdrS" setup header), signed for UEFI or not: only
   its compressed payload, as the setup header locates it, decompressed in memory (gzip, zstd,
-  xz or lzma; bzip2, lzo and lz4 are refused). The payload must decompress to its end. Nothing
-  outside the decompressed payload is looked at: a PE signature, padding or an overlay carry
-  no configuration for this check.
+  xz or lzma; bzip2, lzo and lz4 are refused). The header's payload fields are read only when
+  its boot protocol version has them (2.08 or later), and the payload must lie inside the
+  protected-mode image the header declares. The compressed stream must end, and use the
+  payload to its end: after it may follow only the four-byte decompressed size the kernel's
+  build appends to every compression but gzip. Nothing outside the decompressed payload is
+  looked at: a PE signature, padding or an overlay carry no configuration for this check.
 - An ELF image (an uncompressed vmlinux): the whole file.
 - A PE image that is not a bzImage (a UKI, another EFI program) and any other file: refused.
 In what it reads there must be exactly one configuration block (IKCFG_ST, a gzip stream that
@@ -78,36 +88,57 @@ def wanted():
     return want
 
 
-def bounded(stream, data, what):
-    """All of data through a decompressor object, refused past MAX_IMAGE or short of its end."""
+def bounded(stream, data, what, sized):
+    """All of data through a decompressor object, refused past MAX_IMAGE, short of its end, or
+    with compressed input left after its end. The kernel's build appends the decompressed size,
+    four bytes, to every compression but gzip (sized); those four bytes, and nothing else, may
+    follow such a stream."""
     out = stream.decompress(data, MAX_IMAGE + 1)
     if len(out) > MAX_IMAGE:
         raise Refused(f'{what} decompresses past the size limit of a kernel')
     if not stream.eof:
         raise Refused(f'{what} is truncated: its compressed stream does not end')
+    rest = stream.unused_data
+    if sized and rest == struct.pack('<I', len(out) & 0xffffffff):
+        rest = b''
+    if rest:
+        raise Refused(f'{what} leaves {len(rest)} bytes of compressed input unused after its stream')
     return out
 
 
 def payload(data):
-    """The decompressed kernel of an x86 bzImage, or None when data is not a bzImage."""
+    """The decompressed kernel of an x86 bzImage, or None when data is not a bzImage.
+
+    It trusts the setup header to locate the payload; the boot decompressor uses the offsets
+    compiled into it instead. A file crafted to show this check one payload and boot another is
+    outside what the check is for (kernel/README.md): the two checks below catch damaged or odd
+    files, not a forger."""
     if len(data) < 0x250 or data[0x1fe:0x200] != b'\x55\xaa' or data[0x202:0x206] != b'HdrS':
         return None
+    version = struct.unpack_from('<H', data, 0x206)[0]
+    if version < 0x0208:
+        raise Refused(f'its boot protocol version {version >> 8}.{version & 0xff:02d} predates the '
+                      'payload fields of the setup header (2.08)')
     setup = data[0x1f1] or 4
+    image_start = (setup + 1) * 512
+    image_size = struct.unpack_from('<I', data, 0x1f4)[0] * 16
+    if image_start + image_size > len(data):
+        raise Refused('the protected-mode image its setup header declares runs past the end of the file')
     offset, length = struct.unpack_from('<II', data, 0x248)
-    start = (setup + 1) * 512 + offset
-    if not length or start + length > len(data):
-        raise Refused('its bzImage header points outside the file')
-    packed = data[start:start + length]
+    if not length or offset + length > image_size:
+        raise Refused('its bzImage payload does not lie inside the protected-mode image its setup '
+                      'header declares')
+    packed = data[image_start + offset:image_start + offset + length]
     what = 'its bzImage payload'
     if packed[:3] == b'\x1f\x8b\x08':
-        return bounded(zlib.decompressobj(wbits=31), packed, what)
+        return bounded(zlib.decompressobj(wbits=31), packed, what, sized=False)
     if packed[:4] == b'\x28\xb5\x2f\xfd':
         from compression import zstd
-        return bounded(zstd.ZstdDecompressor(), packed, what)
+        return bounded(zstd.ZstdDecompressor(), packed, what, sized=True)
     if packed[:6] == b'\xfd7zXZ\x00':
-        return bounded(lzma.LZMADecompressor(lzma.FORMAT_XZ), packed, what)
+        return bounded(lzma.LZMADecompressor(lzma.FORMAT_XZ), packed, what, sized=True)
     if packed[:3] == b'\x5d\x00\x00':
-        return bounded(lzma.LZMADecompressor(lzma.FORMAT_ALONE), packed, what)
+        return bounded(lzma.LZMADecompressor(lzma.FORMAT_ALONE), packed, what, sized=True)
     raise Refused('its bzImage payload has a compression this check does not read '
                   '(it reads gzip, zstd, xz and lzma)')
 
@@ -221,7 +252,7 @@ def main(argv):
     if len(argv) in (3, 4) and argv[1] == '--extract':
         return extract(Path(argv[2]), argv[3] if len(argv) == 4 else argv[2])
     if len(argv) not in (2, 3) or argv[1].startswith('-'):
-        print(__doc__.split('\n\n')[3], file=sys.stderr)
+        print(next(part for part in __doc__.split('\n\n') if part.startswith('Usage:')), file=sys.stderr)
         return 2
     path = Path(argv[1])
     label = argv[2] if len(argv) == 3 else argv[1]

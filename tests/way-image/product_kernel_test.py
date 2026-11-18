@@ -33,30 +33,33 @@ TOOL = ROOT / 'tools/product-kernel.py'
 
 
 def bzimage(vmlinux, compress='gzip'):
-    """A minimal bzImage: boot sector, setup header, and the compressed kernel after setup."""
+    """A minimal bzImage: boot sector, setup header, and the compressed kernel after setup. As
+    the kernel's build does, a zstd payload carries the decompressed size after its stream."""
     if compress == 'gzip':
-        packed = gzip.compress(vmlinux, mtime=0)
-    else:
-        from compression import zstd
-        packed = zstd.compress(vmlinux)
+        return with_payload(gzip.compress(vmlinux, mtime=0))
+    return with_payload(zstd_stream(vmlinux) + struct.pack('<I', len(vmlinux)))
+
+
+def zstd_stream(data):
+    from compression import zstd
+    return zstd.compress(data)
+
+
+def with_payload(packed, version=0x020f, image_extra=0, length=None):
+    """A bzImage around an already compressed payload: boot protocol version, the protected-mode
+    image's size (syssize, in 16-byte units, covering the payload and image_extra more bytes) and
+    the payload's place in it, as a real setup header gives them."""
     setup = 4
     head = bytearray((setup + 1) * 512)
     head[0x1f1] = setup
     head[0x1fe:0x200] = b'\x55\xaa'
     head[0x202:0x206] = b'HdrS'
-    struct.pack_into('<II', head, 0x248, 0, len(packed))
-    return bytes(head) + packed
-
-
-def with_payload(packed):
-    """A bzImage around an already compressed payload."""
-    setup = 4
-    head = bytearray((setup + 1) * 512)
-    head[0x1f1] = setup
-    head[0x1fe:0x200] = b'\x55\xaa'
-    head[0x202:0x206] = b'HdrS'
-    struct.pack_into('<II', head, 0x248, 0, len(packed))
-    return bytes(head) + packed
+    struct.pack_into('<H', head, 0x206, version)
+    image = packed + bytes(image_extra)
+    image += bytes(-len(image) % 16)
+    struct.pack_into('<I', head, 0x1f4, len(image) // 16)
+    struct.pack_into('<II', head, 0x248, 0, len(packed) if length is None else length)
+    return bytes(head) + image
 
 
 def truncated_stream(image):
@@ -178,8 +181,26 @@ def main(argv):
                  bzimage(vmlinux(config + '# CONFIG_HARDENED_USERCOPY is not set\n')), 1,
                  ('refused: its embedded configuration both sets CONFIG_HARDENED_USERCOPY and says '
                   'it is not set',)),
-                ('a truncated payload', bzimage(vmlinux(config))[:-4096], 1,
-                 ('refused: its bzImage header points outside the file',)),
+                ('a truncated file', bzimage(vmlinux(config))[:-4096], 1,
+                 ('refused: the protected-mode image its setup header declares runs past the end '
+                  'of the file',)),
+                ('a boot protocol older than the payload fields (2.07)',
+                 with_payload(gzip.compress(vmlinux(config), mtime=0), version=0x0207), 1,
+                 ('refused: its boot protocol version 2.07 predates the payload fields of the setup '
+                  'header (2.08)',)),
+                ('a payload reaching past the protected-mode image',
+                 with_payload(gzip.compress(vmlinux(config), mtime=0),
+                              length=len(gzip.compress(vmlinux(config), mtime=0)) + 4096), 1,
+                 ('refused: its bzImage payload does not lie inside the protected-mode image its '
+                  'setup header declares',)),
+                ('unused compressed input after the stream',
+                 with_payload(gzip.compress(vmlinux(config), mtime=0) + b'padding after the stream'), 1,
+                 ('refused: its bzImage payload leaves 24 bytes of compressed input unused after its '
+                  'stream',)),
+                ('a zstd payload with a wrong size after its stream',
+                 with_payload(zstd_stream(vmlinux(config)) + struct.pack('<I', 7)), 1,
+                 ('refused: its bzImage payload leaves 4 bytes of compressed input unused after its '
+                  'stream',)),
                 ('a payload whose stream does not end', truncated_stream(vmlinux(config)), 1,
                  ('refused: its bzImage payload is truncated',)),
                 ('a payload compression it does not read', bzip2_bzimage(vmlinux(config)), 1,

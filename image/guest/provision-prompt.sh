@@ -12,6 +12,10 @@ cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-sessio
 cp bin/no-xwayland.so /usr/lib/way-prompt/
 chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
+install -m 755 prompt/pam_way_rights.so /usr/lib/x86_64-linux-gnu/security/pam_way_rights.so
+for stack in common-session common-session-noninteractive; do
+    printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"
+done
 cp prompt/way-prompt-kiosk.service /etc/systemd/system/
 cp prompt/way-sak-kiosk.service prompt/way-sak.service prompt/way-phrase.service /etc/systemd/system/
 mkdir -p /etc/systemd/system/way-prompt-kiosk.service.d

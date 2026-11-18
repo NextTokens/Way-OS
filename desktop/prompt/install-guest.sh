@@ -22,6 +22,12 @@ cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /way/payload/
 cp /way/payload/bin/no-xwayland.so /usr/lib/way-prompt/
 chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
+install -m 755 /way/payload/prompt/pam_way_rights.so /usr/lib/x86_64-linux-gnu/security/pam_way_rights.so
+for stack in common-session common-session-noninteractive; do
+    if ! grep -qx 'session required pam_way_rights.so' "/etc/pam.d/$stack"; then
+        printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"
+    fi
+done
 printf 'test-%s\n' "$(od -An -tx8 -N8 /dev/urandom | tr -d ' ')" > /etc/way-prompt/indicator
 chown root:way-prompt /etc/way-prompt/indicator
 chmod 640 /etc/way-prompt/indicator
@@ -54,9 +60,8 @@ Type=oneshot
 ExecStart=/usr/lib/way-w1/way-launch monitor /usr/lib/way-prompt/way-prompt-failure
 NoNewPrivileges=yes
 UNIT
-# Distribution processes inherit Way rights until explicitly dropped. DAC closes
-# both devices to desktop users, including unconfined processes and old FDs must
-# be excluded by provisioning before login in production.
+# Provision before the tested login so the PAM drop and device DAC both apply
+# to a fresh session; changing DAC cannot revoke a descriptor already open.
 cat > /etc/udev/rules.d/99-way-prompt.rules <<'RULE'
 KERNEL=="way", OWNER="root", GROUP="way-requesters", MODE="0660"
 KERNEL=="way-consent", OWNER="root", GROUP="way-requesters", MODE="0660"

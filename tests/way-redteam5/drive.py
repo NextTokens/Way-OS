@@ -147,10 +147,10 @@ def main():
                                 time.sleep(.05)
                     elif step in ('attention-x', 'x-prompt-user', 'x-attention-user'):
                         time.sleep(.2); qmp.shot(run, step)
-                    elif step in ('deny', 'direct', 'approve'):
+                    elif step in ('deny', 'direct', 'direct-approve', 'approve', 'pending-control'):
                         time.sleep(.8)
                         qmp.shot(run, step)
-                        if step in ('deny', 'direct'):
+                        if step in ('deny', 'direct', 'direct-approve'):
                             qmp.keys('ret')
                         else:
                             qmp.text('restart')
@@ -161,7 +161,8 @@ def main():
         assert rc == 0 and completed and run is not None, (rc, completed, run)
         rows = json.loads((run / 'results/verdicts.json').read_text())
         expected = {'desktop': {'session-baseline', 'imitation', 'hardware', 'trusted', 'deny',
-                                'no-card-imitation', 'phrase-imitation', 'approve', 'attention-x'},
+                                'no-card-imitation', 'phrase-imitation', 'approve',
+                                'attention-x', 'direct-approve'},
                     'automation': set()}[mode]
         assert expected <= set(steps), (steps, expected)
         judge(mode, rows)

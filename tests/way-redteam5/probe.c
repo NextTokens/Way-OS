@@ -47,8 +47,13 @@ int main(int argc, char **argv)
 {
     struct way_principal p;
     int minted = argc > 1 && !strcmp(argv[1], "--mint");
+    int session = argc > 1 && !strcmp(argv[1], "--session");
     if (minted) {
         if (way_kernel_set(WAY_OP_MINT_AGENT, WAY_RIGHT_CONSENT_ISSUE)) return 2;
+        --argc; ++argv;
+    }
+    if (session) {
+        if (way_kernel_set(WAY_OP_DROP, WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE)) return 2;
         --argc; ++argv;
     }
     if (argc != 3 || way_kernel_self(&p)) return 2;
@@ -87,7 +92,7 @@ int main(int argc, char **argv)
         long pid = strtol(argv[2], &end, 10);
         if (*end || pid <= 1) return 2;
         rc = kill((pid_t)pid, SIGTERM);
-    } else if (!strcmp(argv[1], "shown") || !strcmp(argv[1], "issued") ||
+    } else if (!strcmp(argv[1], "shown") || !strcmp(argv[1], "issued") || !strcmp(argv[1], "show") ||
                !strcmp(argv[1], "answer") || !strcmp(argv[1], "deny")) {
         fd = open("/dev/way-consent", O_RDWR | O_CLOEXEC);
         if (fd >= 0 && (!strcmp(argv[1], "shown") || !strcmp(argv[1], "issued"))) {
@@ -107,6 +112,12 @@ int main(int argc, char **argv)
             char *end;
             unsigned long ticket = strtoul(argv[2], &end, 10);
             if (*end || !ticket || ticket > 0xffffffffUL) return 2;
+            if (!strcmp(argv[1], "show")) {
+                struct way_consent_ref show = { .ticket = ticket };
+                stage = "show_ioctl";
+                rc = ioctl(fd, WAY_CONSENT_IOC_SHOW, &show);
+                goto complete;
+            }
             struct way_consent_answer answer = {
                 .ticket = ticket,
                 .answer = !strcmp(argv[1], "deny") ? 2 : 1,
@@ -144,6 +155,7 @@ int main(int argc, char **argv)
         stage = "open";
         rc = fd < 0 ? -1 : 0;
     } else return 2;
+complete:
     int error = rc < 0 ? errno : 0;
     printf("{\"operation\":\"%s\",\"rc\":%d,\"errno\":%d,\"uid\":%u,"
            "\"principal\":%llu,\"acts_for\":%u,\"flags\":%u,\"rights\":%llu,\"reply\":%d,"

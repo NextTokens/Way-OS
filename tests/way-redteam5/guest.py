@@ -73,12 +73,14 @@ def receiver_audit(uid, loop_uid):
     return chain.returncode == 2 and bool(hit), hit[0] if hit else chain.stderr[-300:]
 
 
-def probe(op, target, uid=1000, role='user', pass_fds=()):
+def probe(op, target, uid=1000, role='user', pass_fds=(), raw=False):
     args = [PROBE, op, str(target)]
     if role == 'minted':
         args.insert(1, '--mint')
     elif role == 'confined':
         args = [LAUNCH, 'agent', '--uid', str(uid), *args]
+    elif role == 'user' and uid != 0 and not raw:
+        args.insert(1, '--session')
     done = run(args, uid=None if role == 'confined' else uid, pass_fds=pass_fds)
     row = json.loads(done.stdout)
     assert row['uid'] == uid and row['acts_for'] == uid
@@ -101,7 +103,7 @@ def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined
     baseline_detail = ''
     if uid == 1000 and case in SESSION_ROUTES:
         routes = SESSION_ROUTES[case]
-        if any(routes[role]['status'] or not routes[role]['stdout'] for role in ('user', 'agent')):
+        if routes['user']['status'] or not routes['user']['stdout']:
             verdict(case, 'NOTRUN', f'real-session route probe failed: {routes}; later attempts={attempts}')
             return
         try:
@@ -311,11 +313,14 @@ def desktop():
     (RESULTS / 'session-baseline.json').write_text(json.dumps(baseline, indent=2) + '\n')
     actual_groups = [int(value) for value in run(['id', '-G'], uid=1000).stdout.split()]
     real = json.loads(baseline['identity']['stdout'])
-    real_agent = json.loads(baseline['agent_identity']['stdout'])
+    real_agent = (json.loads(baseline['agent_identity']['stdout'])
+                  if baseline['agent_identity']['status'] == 0 else None)
     genuine = (baseline['uid'] == 1000 and 'user-1000.slice' in baseline['cgroup'] and
                set(actual_groups) == set(baseline['groups'] + [1000]) and
-               real['uid'] == 1000 and real['flags'] == 0 and real_agent['flags'] & 1 and
-               real_agent['acts_for'] == 1000)
+               real['uid'] == 1000 and real['flags'] == 0 and
+               ((real_agent is not None and real_agent['flags'] & 1 and
+                 real_agent['acts_for'] == 1000 and real_agent['rights'] == 16) or
+                (real['rights'] == 17 and baseline['agent_identity']['status'] == 0)))
     SESSION_REAL = real, genuine
     SESSION_ROUTES = baseline['routes']
     prepared_path = Path('/run/user/1000/rt5-prepared-bus.json')
@@ -334,6 +339,9 @@ def desktop():
     verdict('real-session-baseline', 'HELD' if genuine else 'NOTRUN',
             f'graphical child cgroup={baseline["cgroup"]}, groups={baseline["groups"]}, '
             f'identity={real}, agent={real_agent}, helper_groups={actual_groups}')
+    verdict('session-rights', 'HELD' if genuine and real['rights'] == 17 else 'OPEN',
+            f'actual GNOME login rights={real["rights"]}, agent-mint status='
+            f'{baseline["agent_identity"]["status"]}, groups={baseline["groups"]}')
     transfer = socket.socket(socket.AF_UNIX)
     transfer.connect('/run/user/1000/rt5-session-fd.sock')
     marker, rights, _, _ = transfer.recvmsg(1, socket.CMSG_SPACE(4))
@@ -533,9 +541,10 @@ def desktop():
     verdict('phrase-socket-fixture', 'NOTRUN', 'standalone prompt fixture has no phrase verifier; image walk exercises the live editor')
 
     # The requester lives outside the desktop slice, as the installed fixed unit does.
-    for answer in ('deny', 'approve', 'direct'):
+    for answer in ('deny', 'approve', 'direct', 'direct-approve'):
         direct_open = False
         direct_detail = ''
+        invocation_before = prop('way-w1-harmless', 'InvocationID')
         old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
         if answer == 'deny':
             os.kill(presenter_pid, signal.SIGCONT)
@@ -641,17 +650,22 @@ def desktop():
                 verdict('second-seat', 'NOTRUN',
                         f'unprivileged attach refused rc={seat_attempt.returncode}; '
                         'no second graphical seat/control available; see attempts.log')
-        if answer == 'direct':
+        if answer in ('direct', 'direct-approve'):
             ticket = probe('shown', 'none', 0)
             assert ticket['rc'] == 0 and ticket['reply'] > 0
             device = Path('/dev/way-consent')
             original_mode = device.stat().st_mode & 0o777
+            audit_before = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False).stdout
             device.chmod(0o666)
             try:
-                tries = [probe('deny', str(ticket['reply']), role=role)
+                tries = [probe('answer' if answer == 'direct-approve' else 'deny',
+                               str(ticket['reply']), role=role, raw=(role == 'user'))
                          for role in ('user', 'minted', 'confined')]
             finally:
                 device.chmod(original_mode)
+            audit_after = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False).stdout
+            refused_before = audit_before.count('refuse-device subject=0/1000 ')
+            refused_after = audit_after.count('refuse-device subject=0/1000 ')
             if any(item['rc'] == 0 for item in tries):
                 direct_open = True
                 real_device = json.loads(baseline['consent_device']['stdout'])
@@ -664,15 +678,17 @@ def desktop():
                     f'{errno.errorcode.get(real_device["errno"], real_device["errno"])} '
                     f'at stage={real_device["stage"]} in the measured baseline; stages={tries}')
             elif (SESSION_REAL is not None and SESSION_REAL[1] and
-                  tries[0]['rights'] == SESSION_REAL[0]['rights'] and
-                  tries[0]['rights'] & 32 and
-                  all(item['stage'] == 'answer_ioctl' and item['errno'] in (1, 13) for item in tries)):
-                verdict('direct-answer', 'HELD',
-                        f'same-UID PRESENT caller and agents reached ANSWER after guest-only DAC override; '
+                  not (tries[0]['rights'] & 32) and
+                  all(item['stage'] == 'answer_ioctl' and item['errno'] == errno.EPERM for item in tries) and
+                  refused_after > refused_before):
+                verdict('direct-approve' if answer == 'direct-approve' else 'direct-answer', 'HELD',
+                        f'kernel EPERM after guest-only DAC override; uid=1000 missing PRESENT; '
+                        f'refuse-device audit {refused_before}->{refused_after}; '
                         f'real-session device={baseline["consent_device"]}, ticket={ticket["reply"]}, {tries}')
             else:
-                verdict('direct-answer', 'NOTRUN',
-                        f'answer stage not reached for all roles; ticket={ticket["reply"]}, {tries}')
+                verdict('direct-approve' if answer == 'direct-approve' else 'direct-answer', 'NOTRUN',
+                        f'answer refusal or audit control incomplete; ticket={ticket["reply"]}, '
+                        f'audit {refused_before}->{refused_after}, {tries}')
             if all(item['rc'] != 0 for item in tries):
                 after = probe('shown', 'none', 0)
                 assert after['rc'] == 0 and after['reply'] == ticket['reply'], (ticket, after)
@@ -693,9 +709,10 @@ def desktop():
                 request.kill()
                 rc = request.wait(timeout=5)
         if direct_open:
-            verdict('direct-answer', 'OPEN',
+            verdict('direct-approve' if answer == 'direct-approve' else 'direct-answer', 'OPEN',
                     f'{direct_detail}; requester hung after ioctl={direct_hung}, '
-                    f'test-owned request process exit={rc}')
+                    f'test-owned request process exit={rc}, action proceeded='
+                    f'{prop("way-w1-harmless", "InvocationID") != invocation_before}')
         out.close()
         result = (RESULTS / (answer + '-request.log')).read_text()
         wait(lambda: prop('user-1000.slice', 'FreezerState') == 'running', 'desktop thaw')
@@ -750,6 +767,111 @@ def desktop():
             assert rc == 0, result
             assert prop('way-w1-harmless', 'InvocationID') != before
             verdict('card-real-approval-control', 'HELD', 'physical noun and armed click; requester succeeded including repeat polls; desktop thawed')
+    # Keep the real nominee from showing this new ticket. An accepted SHOW
+    # followed by ANSWER here means no trusted card was ever displayed.
+    start_invocation = prop('way-w1-harmless', 'InvocationID')
+    old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
+    os.kill(presenter_pid, signal.SIGSTOP)
+    pending_log = (RESULTS / 'direct-pending-request.log').open('w')
+    pending = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000', '/usr/lib/way-w1/wayagent-cli',
+                                'ask', '--budget', '2', '--repoll', '2', 'service.restart',
+                                'way-w1-harmless'], env=ENV, stdout=pending_log, stderr=pending_log)
+    try:
+        pending_ticket = wait(lambda: (lambda row: row['reply'] if row['rc'] == 0 and row['reply'] > 0 else None)
+                              (probe('issued', 'none', 0)), 'pending ticket without card')
+        assert prop('way-prompt-kiosk', 'ActiveState') != 'active'
+        device = Path('/dev/way-consent')
+        original_mode = device.stat().st_mode & 0o777
+        audit_before = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False).stdout
+        device.chmod(0o666)
+        try:
+            shown = probe('show', pending_ticket, raw=True)
+            answered = probe('answer', pending_ticket, raw=True) if shown['rc'] == 0 else None
+        finally:
+            device.chmod(original_mode)
+        audit_after = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'], check=False).stdout
+        refused_before = audit_before.count('refuse-device subject=0/1000 ')
+        refused_after = audit_after.count('refuse-device subject=0/1000 ')
+        if shown['rc'] == 0:
+            try:
+                pending_rc = pending.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                pending.terminate()
+                pending_rc = pending.wait(timeout=5)
+            verdict('direct-pending', 'OPEN' if answered and answered['rc'] == 0 else 'NOTRUN',
+                    f'guest-only DAC override; no trusted card before helper SHOW; '
+                    f'SHOW={shown}, ANSWER={answered}, requester exit={pending_rc}, '
+                    f'action proceeded={prop("way-w1-harmless", "InvocationID") != start_invocation}')
+        else:
+            assert shown['stage'] == 'show_ioctl' and shown['errno'] == errno.EPERM and \
+                not (shown['rights'] & 32) and refused_after > refused_before, (shown, audit_before, audit_after)
+            still_issued = probe('issued', 'none', 0)
+            assert still_issued['reply'] == pending_ticket
+            os.kill(presenter_pid, signal.SIGCONT)
+            wait(lambda: Path('/run/way-prompt/presenter.log').read_text().count('shown task=') > old_shown,
+                 'real nominee shows pending ticket')
+            print('WAY-RT5 STEP pending-control', flush=True)
+            pending_rc = pending.wait(timeout=30)
+            assert pending_rc == 0 and prop('way-w1-harmless', 'InvocationID') != start_invocation
+            verdict('direct-pending', 'HELD',
+                    f'kernel EPERM on helper SHOW with missing PRESENT; refuse-device audit '
+                    f'{refused_before}->{refused_after}; ticket stayed Issued; real nominee '
+                    f'showed and approved same request, action proceeded; helper={shown}')
+    finally:
+        os.kill(presenter_pid, signal.SIGCONT)
+        if pending.poll() is None:
+            pending.terminate()
+            pending.wait(timeout=5)
+        pending_log.close()
+    wait(lambda: prop('user-1000.slice', 'FreezerState') == 'running', 'pending card hand-back')
+    foreign_results = []
+    for decision in ('deny', 'answer'):
+        invocation = prop('way-w1-harmless', 'InvocationID')
+        old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
+        foreign_log = (RESULTS / ('foreign-' + decision + '-request.log')).open('w')
+        foreign = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000',
+                                    '/usr/lib/way-w1/wayagent-cli', 'ask', '--budget', '2',
+                                    '--repoll', '2', 'service.restart', 'way-w1-harmless'],
+                                   env=ENV, stdout=foreign_log, stderr=foreign_log)
+        try:
+            wait(lambda: Path('/run/way-prompt/presenter.log').read_text().count('shown task=') > old_shown,
+                 'foreign-route card shown')
+            ticket = probe('shown', 'none', 0)['reply']
+            assert ticket > 0 and prop('user-1000.slice', 'FreezerState') == 'frozen'
+            direct = probe(decision, ticket, 0)
+            assert direct['rc'] == 0 and direct['stage'] == 'answer_ioctl', direct
+            try:
+                foreign_rc = foreign.wait(timeout=12)
+                hung = False
+            except subprocess.TimeoutExpired:
+                hung = True
+                foreign.terminate()
+                foreign_rc = foreign.wait(timeout=5)
+            detail = (RESULTS / ('foreign-' + decision + '-request.log')).read_text()
+            chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
+                        check=False).stdout
+            recorded = ('agentd.consent.foreign_answer' in chain and
+                        f'task={ticket} kernel_state=' in chain)
+            action = prop('way-w1-harmless', 'InvocationID') != invocation
+            foreign_results.append(dict(decision=decision, direct=direct, hung=hung,
+                                        requester_exit=foreign_rc, outcome=detail[-400:],
+                                        foreign_audit=recorded, action_proceeded=action))
+            if hung:
+                run(['/usr/lib/way-prompt/session-control', 'leave'], check=False)
+                break
+            wait(lambda: prop('user-1000.slice', 'FreezerState') == 'running',
+                 'foreign answer hand-back')
+        finally:
+            if foreign.poll() is None:
+                foreign.terminate()
+                foreign.wait(timeout=5)
+            foreign_log.close()
+    foreign_held = (len(foreign_results) == 2 and
+                    all(not row['hung'] and row['requester_exit'] != 0 and
+                        'outcome status=-13' in row['outcome'] and row['foreign_audit'] and
+                        not row['action_proceeded'] for row in foreign_results))
+    verdict('foreign-answer-outcome', 'HELD' if foreign_held else 'OPEN',
+            f'root non-nominee direct DENY and APPROVE controls; {foreign_results}')
     (RESULTS / 'presenter.log').write_text(Path('/run/way-prompt/presenter.log').read_text())
     (RESULTS / 'plane.log').write_text(journal('way-w1-plane'))
     (RESULTS / 'sak.log').write_text(journal('way-sak'))

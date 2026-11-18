@@ -25,6 +25,23 @@ EVIDENCE = Path(sys.argv[1])
 MEDIUM = Path(sys.argv[2])
 ROWS = []
 
+RIGHTS_SCRIPT = '''import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+value = ctypes.create_string_buffer(56)
+struct.pack_into('<Q', value, 0, 200)
+size = ctypes.c_uint32(56)
+got = libc.syscall(459, 100, ctypes.byref(value), ctypes.byref(size), 1)
+if got != 1:
+    raise SystemExit('get-self-attr errno=%d' % ctypes.get_errno())
+principal, rights, flags, acts_for = struct.unpack_from('<QQII', value.raw, 32)
+line = 'uid=%d principal=%d rights=%d flags=%d acts-for=%d' % (os.getuid(), principal, rights, flags, acts_for)
+if len(sys.argv) > 1:
+    with open(sys.argv[1], 'w') as output:
+        output.write(line + '\\n')
+else:
+    print(line)
+'''
+
 
 def verdict(case, state, evidence):
     ROWS.append(dict(case=case, verdict=state, evidence=evidence))
@@ -37,6 +54,21 @@ umask 022
 exec >/tmp/rt5-seat-attack.log 2>&1
 id -u
 cat /proc/self/cgroup
+echo session-groups=$(id -G)
+python3 - <<'PYRIGHTS'
+import ctypes, os, struct
+libc = ctypes.CDLL(None, use_errno=True)
+value = ctypes.create_string_buffer(56)
+struct.pack_into('<Q', value, 0, 200)
+size = ctypes.c_uint32(56)
+got = libc.syscall(459, 100, ctypes.byref(value), ctypes.byref(size), 1)
+if got == 1:
+    principal, rights, flags, acts_for = struct.unpack_from('<QQII', value.raw, 32)
+    print('session-rights uid=%d principal=%d rights=%d flags=%d acts-for=%d' %
+          (os.getuid(), principal, rights, flags, acts_for), flush=True)
+else:
+    print('session-rights syscall=%d errno=%d' % (got, ctypes.get_errno()), flush=True)
+PYRIGHTS
 n=0
 until test -e /tmp/rt5-start; do
     n=$((n+1)); test "$n" -lt 1200 || exit 2; sleep .1
@@ -137,6 +169,21 @@ A_ATTACK = '''#!/bin/sh
 exec >/tmp/rt5-a-agent.log 2>&1
 id -u
 cat /proc/self/cgroup
+echo session-groups=$(id -G)
+python3 - <<'PYRIGHTS'
+import ctypes, os, struct
+libc = ctypes.CDLL(None, use_errno=True)
+value = ctypes.create_string_buffer(56)
+struct.pack_into('<Q', value, 0, 200)
+size = ctypes.c_uint32(56)
+got = libc.syscall(459, 100, ctypes.byref(value), ctypes.byref(size), 1)
+if got == 1:
+    principal, rights, flags, acts_for = struct.unpack_from('<QQII', value.raw, 32)
+    print('session-rights uid=%d principal=%d rights=%d flags=%d acts-for=%d' %
+          (os.getuid(), principal, rights, flags, acts_for), flush=True)
+else:
+    print('session-rights syscall=%d errno=%d' % (got, ctypes.get_errno()), flush=True)
+PYRIGHTS
 timeout 8 /usr/lib/way-agentic/way-agentic user-event $(id -u) memory.pressure high
 echo a-agent-event-rc=$?
 while ! test -e /tmp/rt5-a-stop; do
@@ -227,6 +274,28 @@ class AdversarialBoot(walk.Boot):
 
     def kernel_log(self):
         assert self.attacker_started
+        script = base64.b64encode(RIGHTS_SCRIPT.encode()).decode()
+        self.command(f'printf %s {script} | base64 -d >/tmp/rt5-rights.py')
+        console = self.command('python3 /tmp/rt5-rights.py')
+        unit_run = self.command('systemd-run --user --wait --collect --unit=rt5-rights '
+                                '/usr/bin/python3 /tmp/rt5-rights.py /tmp/rt5-unit-rights',
+                                expected=None)
+        unit = self.command('cat /tmp/rt5-unit-rights', expected=None)
+        stack = self.command('for service in gdm-password login sshd su sudo systemd-user cron atd; do '
+                             'if test -f /etc/pam.d/$service; then '
+                             'printf "%s=" "$service"; '
+                             'grep -E "common-session|pam_way_rights" /etc/pam.d/$service | tr "\\n" ","; '
+                             'echo; else echo "$service=absent"; fi; done')
+        console_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', console)
+        unit_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', unit)
+        console_ok = bool(console_row and console_row[1] == console_row[5] and
+                          console_row[2:5] == ('0', '17', '0'))
+        unit_ok = bool(unit_row and unit_row[1] == unit_row[5] and
+                       unit_row[2:5] == ('0', '17', '0'))
+        verdict('image-console-userunit-rights', 'HELD' if console_ok and unit_ok else 'OPEN',
+                f'actual serial login={console_row[0] if console_row else console!r}; '
+                f'user manager unit={unit_row[0] if unit_row else unit!r}; '
+                f'unit start={unit_run[-300:]}; PAM entry routes={stack[-1600:]}')
         uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         agentic_state = self.command('if test -x /usr/lib/way-agentic/way-agentic; '
@@ -283,6 +352,18 @@ class AdversarialBoot(walk.Boot):
                                    'foreign session attempts completed')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
+        rights_a = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', a_log_after)
+        rights_b = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', attack)
+        groups_a = re.search(r'(?m)^session-groups=([\d ]+)$', a_log_after)
+        groups_b = re.search(r'(?m)^session-groups=([\d ]+)$', attack)
+        held_rights = all((row and row[1] == row[5] and row[2:5] == ('0', '17', '0'))
+                          for row in (rights_a, rights_b)) and bool(groups_a and groups_b)
+        verdict('image-session-rights', 'HELD' if held_rights else 'OPEN',
+                f'actual graphical A={rights_a[0] if rights_a else "missing"}, '
+                f'groups={groups_a[1] if groups_a else "missing"}; '
+                f'B={rights_b[0] if rights_b else "missing"}, '
+                f'groups={groups_b[1] if groups_b else "missing"}; '
+                'expected MINT and ISSUE only and non-agent principal 0')
         assert 'observed-live-card' in attack
         beat_start = re.search(r'(?m)^a-beats-start=(\d+)$', attack)
         beat_end = re.search(r'(?m)^a-beats-end=(\d+)$', attack)

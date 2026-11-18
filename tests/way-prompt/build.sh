@@ -11,6 +11,9 @@ sh "$WL/desktop/prompt/build.sh" >&2
 make -C "$WL/services" BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$SRC" >&2
 cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
 cp "$OUT/bin/"* "$WL/services/tools/way-agent-run" "$PAYLOAD/bin/"
+cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror \
+    -I "$WL/local/toolroot/usr/include" -I "$OUT/w1/include" \
+    "$WL/desktop/prompt/pam_way_rights.c" -o "$PAYLOAD/prompt/pam_way_rights.so"
 cp "$WL/desktop/prompt/"*.js "$WL/desktop/prompt/"*.sh "$WL/desktop/prompt/session-control" \
     "$WL/desktop/prompt/restore-session" "$WL/desktop/prompt/"*.service "$PAYLOAD/prompt/"
 cp "$WL/services/systemd/way-w1-plane.service" "$WL/services/systemd/way-w1-gate.service" "$PAYLOAD/systemd/"

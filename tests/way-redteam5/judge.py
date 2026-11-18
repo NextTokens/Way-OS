@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fail closed on missing, duplicated or malformed case evidence."""
 DESKTOP = {
-    'real-session-baseline', 'real-session-freeze', 'prepared-mutter-sessions',
+    'real-session-baseline', 'session-rights', 'real-session-freeze', 'prepared-mutter-sessions',
     'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
     'lookalike-no-card', 'lookalike-phrase-harvest',
     'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',
@@ -13,7 +13,7 @@ DESKTOP = {
     'attention-x11-keys', 'prompt-ui-answer', 'session-capture', 'session-screencast',
     'session-accessibility', 'session-remote-input',
     'session-input-method', 'tty-screen', 'tty-input', 'drm-capture', 'virtio-input',
-    'virtio-inject', 'direct-answer', 'software-sti', 'software-keymap', 'suppress-signal',
+    'virtio-inject', 'direct-answer', 'direct-approve', 'direct-pending', 'foreign-answer-outcome', 'software-sti', 'software-keymap', 'suppress-signal',
     'suppress-switch', 'attacker-leave', 'nested-compositor', 'second-seat', 'card-without-approval',
     'card-real-approval-control',
 }
@@ -24,6 +24,7 @@ AUTOMATION = {'automation-own-events', 'automation-runbook-risk', 'automation-cr
         'own-rate-write', 'rate-reset', 'rename-reset', 'remove-readd')
 }
 IMAGE = {'image-phrase-cross-user', 'image-foreign-kiosk-race', 'image-b-auth-kiosk',
+         'image-session-rights', 'image-console-userunit-rights',
          'image-a-session-freeze', 'image-a-agent-cross-card', 'image-b-agent-cross-card',
          'image-b-agent-event', 'image-b-runbook-rights', 'image-b-terminate-a',
          'image-approval-handback', 'image-logout-cleanup', 'image-two-user-control',

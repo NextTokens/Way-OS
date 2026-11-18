@@ -395,6 +395,48 @@ static void delegated(void)
     close(dead); close(self);
 }
 
+static void ordinary_uid_cannot_present(void)
+{
+    uint32_t id = issue(60000);
+    pid_t child = fork(); OK(child);
+    if (!child) {
+        struct way_principal self;
+        OK(setresuid(2000, 2000, 2000));
+        OK(way_get(&self));
+        CHECK(self.id == 0 && self.acts_for == 2000 &&
+              self.rights & WAY_RIGHT_MINT &&
+              !(self.rights & WAY_RIGHT_CONSENT_PRESENT));
+        ERR(show(id), EPERM);
+        ERR(answer(id, WAY_CONSENT_APPROVE), EPERM);
+        _exit(0);
+    }
+    reap(child);
+    int audit = wa_open(); OK(audit);
+    struct wa_view view;
+    struct wa_report report;
+    OK(wa_load(audit, &view));
+    wa_check(&view, &report);
+    CHECK(report.chain_ok && report.anchor_ok);
+    unsigned show_refused = 0, answer_refused = 0;
+    for (size_t n = 0; n < view.count; ++n) {
+        const struct way_audit_record *r = &view.entries[n].rec;
+        if (le32toh(r->kind) != WAY_AUDIT_REFUSE_DEVICE ||
+            (int32_t)le32toh(r->result) != -EPERM ||
+            le32toh(r->subject.acts_for) != 2000 ||
+            le16toh(r->payload_len) != 8)
+            continue;
+        uint32_t words[2];
+        memcpy(words, r->payload, sizeof(words));
+        if (le32toh(words[0]) != 2) continue;
+        if (le32toh(words[1]) == WAY_CONSENT_IOC_SHOW) show_refused++;
+        if (le32toh(words[1]) == WAY_CONSENT_IOC_ANSWER) answer_refused++;
+    }
+    wa_free(&view); close(audit);
+    CHECK(show_refused && answer_refused);
+    OK(show(id));
+    OK(answer(id, WAY_CONSENT_DENY));
+}
+
 /* A consent peer is a process, never one thread: every call that takes a
  * process descriptor refuses a thread's (PIDFD_THREAD) with EINVAL, whichever
  * thread it names and before anything else is said about that peer.
@@ -693,6 +735,7 @@ static const struct test normal[] = {
     {"expiry_waiting_and_approved", expiry},
     {"malformed_and_nonroot", malformed},
     {"delegated_peer_descriptors", delegated},
+    {"ordinary_uid_show_answer_refused_and_audited", ordinary_uid_cannot_present},
     {"thread_descriptors_refused", thread_descriptors},
 };
 static const struct test audited[] = {

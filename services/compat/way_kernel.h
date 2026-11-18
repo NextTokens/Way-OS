@@ -19,6 +19,7 @@ int way_kernel_validate(uint32_t ticket, const way_peer_t *asker,
                         const struct way_consent_request *req);
 int way_kernel_show(uint32_t ticket);
 int way_kernel_answer(uint32_t ticket, int presenter, unsigned answer);
+int way_kernel_state(uint32_t ticket);
 int way_kernel_approved(uint32_t ticket);
 int way_kernel_redeem(int requester, const uint8_t token[16],
                       const struct way_consent_request *req, uint32_t ticket);

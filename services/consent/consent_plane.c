@@ -927,6 +927,26 @@ int32_t consent_poll(const way_peer_t *sender, uint32_t task_id,
         agentd_deny_consent("CONSENT_POLL", task_id, sender);
         return -13;
     }
+#ifdef WAY_KERNEL
+    if (e->state == CS_WAITING) {
+        int state = way_kernel_state(task_id);
+        if (state == WAY_CONSENT_APPROVED || state == WAY_CONSENT_DENIED) {
+            char value[128];
+            snprintf(value, sizeof value,
+                     "corr=%u task=%u kernel_state=%d effect=none",
+                     e->corr, e->task_id, state);
+            /* The plane did not accept an answer from its nominee. A direct
+             * kernel answer must end the request, never authorize a handler.
+             * Record that discrepancy before returning a terminal state. */
+            if (ad_audit(CA_INTENT, WAUD_WARN,
+                         "agentd.consent.foreign_answer", value, 0) == CA_WRITTEN) {
+                e->state = CS_WITHDRAWN;
+                e->decided_ms = way_clock_ms();
+                way_log("WARN consent foreign answer: %s", value);
+            }
+        }
+    }
+#endif
     out->state = e->state;
     out->remaining_ms = consent_remaining(e, way_clock_ms());
     out->corr = e->corr;

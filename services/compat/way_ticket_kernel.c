@@ -103,6 +103,12 @@ int way_kernel_answer(uint32_t id, int presenter, unsigned answer)
                                     .presenter_pidfd = presenter };
     return call(WAY_CONSENT_IOC_ANSWER, &r);
 }
+int way_kernel_state(uint32_t id)
+{
+    struct way_consent_info i = { .ticket = id };
+    int rc = call(WAY_CONSENT_IOC_READ, &i);
+    return rc ? rc : (int)i.state;
+}
 int way_kernel_approved(uint32_t id)
 {
     struct way_consent_info i = { .ticket = id };

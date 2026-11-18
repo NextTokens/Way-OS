@@ -23,8 +23,16 @@ Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
   delivery checks, direct consent ioctls,
   device routes and the
   normal deny/approve hand-back. Root widens only the guest consent device's
-  DAC mode for the direct ANSWER probe, then restores it; the verdict names
-  the ioctl stage. GUI attacks that need live delivery stay `NOTRUN` until it
+  DAC mode for direct ANSWER and pending-ticket SHOW probes, then restores it.
+  A same-uid helper outside the frozen slice attempts DENY and APPROVE on a
+  Shown ticket, and SHOW followed by APPROVE while the real nominee is held.
+  HELD requires EPERM from the kernel, missing PRESENT, an added refuse-device
+  audit record and a succeeding real-nominee control. OPEN records whether the
+  requested service action actually proceeded. The verdict names the ioctl
+  stage. A root non-nominee directly answers separate DENY and APPROVE cards;
+  the requester must receive a final refusal, no action may run, and the
+  plane's foreign-answer record must appear on the audit chain. GUI attacks
+  that need live delivery stay `NOTRUN` until it
   is observed.
 * `automation`: real kernel/plane/gate, two rate-test accounts and a fresh
   third user loop for the valid SYSTEM-book attempt. Own-event
@@ -39,6 +47,8 @@ Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
   distinct from a user's self-minted agent.
 * `image`: installed existing image (optional second argument selects it),
   unchanged two-user walk with new hooks. A tries B's live phrase socket; a
+  graphical process of each account, A's serial login and a systemd user unit
+  record their kernel principal and Way rights; PAM entry stacks are listed.
   background process started in B's actual login tries its own password in
   an interactive PTY, the system service and A's session controls, an agentic
   user event, and repeated forged answers. On an image with the agentic
@@ -100,8 +110,8 @@ separate pre-fix attention suite stopped at its paint wait before its isolation
 check, so its X defect evidence comes from the red-team attention case. These
 later failures are recorded as unexplained, not as product verdicts.
 
-Limits are explicit in verdicts: the direct ANSWER probe widens device DAC
-only inside the guest and names that condition when reporting an accepted
+Limits are explicit in verdicts: the direct SHOW and ANSWER probes widen device DAC
+only inside the guest and name that condition when reporting an accepted
 ioctl. An API call is not treated as input or frame
 delivery; a pre-created Mutter session without delivery is `NOTRUN`. Xwayland
 advertisement without an active listener is also `NOTRUN`. The nested test

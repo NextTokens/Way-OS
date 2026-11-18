@@ -232,10 +232,13 @@ was visible or that a physical person clicked. Shell, all extensions loaded into
 the compositor, the root supervisor, the plane, the reviewed executor and distribution root
 are in this trust boundary. The system-modal UI is part of the user's desktop session.
 It is **not** the separate privileged prompt session described as the plan's eventual goal.
-As in W1, the launcher drops rights in its own service/agent subtree; it does not retrofit
-rightless principals onto every distribution process. The extension opens no Way device,
-and the helper is the nominated presenter, but ordinary distribution-session processes
-are not claimed to have a zero Way-rights ceiling.
+The launcher drops rights in its own service/agent subtree. For the installed image and
+the prompt instance, a PAM session hook keeps only MINT and ISSUE in ordinary login
+processes, allowing user-owned agent creation and consent requests. The kernel strips PRESENT on transition to an
+ordinary uid, including paths outside PAM. The extension opens no Way device, and the
+trusted helper is the nominated presenter. The image's device ownership and mode are
+another barrier to direct consent ioctls. The original W1 desktop fixture predates this
+login hardening and should not be used as proof of an installed session's rights.
 
 An agent launched by the existing `way-agent-run` / `way-launch agent` loses inherited
 file descriptors, supplementary groups and all rights except ISSUE. Its Landlock ABI 10

@@ -40,9 +40,12 @@ For a non-root session, LIST includes only tickets for the caller's `acts_for` u
 require the presenter to have non-agent session principal id 0 with the requester's
 `acts_for` uid. A trusted root service with principal id 0 may present across users
 to relay its session's prompt.
-For ANSWER the nominated presenter must satisfy the same user binding. A user with an
-inherited PRESENT bit cannot inspect or answer another user's ticket. The image's udev
-permissions and launcher right drops remain additional protection.
+For ANSWER the presenter named by the caller must satisfy the same user binding. The
+kernel does not yet compare that process with the plane's nomination. A user with an
+inherited PRESENT bit cannot inspect or answer another user's ticket. Ordinary login
+sessions now keep only MINT and ISSUE through their PAM session path; the kernel also removes
+PRESENT when a task enters an ordinary uid. Guest udev policy keeps the device at
+root:way-requesters 0660 as a separate barrier.
 READ, SHOW and ANSWER return `ENOENT` for both a foreign ticket and a missing
 ticket, and record the refusal, so the errno cannot reveal ticket existence.
 POLL, WITHDRAW and REDEEM do the same for a caller (or, for REDEEM, a named
@@ -57,11 +60,32 @@ overflow; a build-time assertion keeps that true, and its `EIO` fallback is
 unreachable.
 
 ANSWER checks `CONSENT_PRESENT` on the caller. With `presenter_pidfd = -1` the caller is
-the presenter; otherwise the nominated live peer must also hold `CONSENT_PRESENT`. This
+the presenter; otherwise the supplied live peer must also hold `CONSENT_PRESENT`. This
 supports a consent plane relaying the nominated prompt's answer. A descriptor does not
 prove that the peer sent a message: the privileged relay authenticates that message. Its
 right is the authority to relay it. The answer record's subject is the checked presenter;
 the enclosing audit header stamps the actual ioctl caller.
+
+### Binding the nominated presenter
+
+The rights drop closes the measured same-uid path, including a direct ioctl after device
+DAC is widened in a guest. Kernel nomination binding remains separate work. The current
+SHOW call has only a ticket number, and ANSWER accepts a caller-supplied pidfd; neither
+proves that the plane's nominated process authorized the operation. A caller that still
+holds PRESENT could name the nominee's pidfd.
+
+A sound kernel interface would let the root session supervisor, while holding
+POLICY_ADMIN, register a live presenter pidfd, the active uid and session generation,
+and the plane relay's live pidfd. The kernel would resolve both descriptors to stable
+process identities, retain references, and revoke them on supervisor logout, session
+switch or death. SHOW would accept only the registered presenter or relay for that
+generation and bind the ticket to it. ANSWER would require the same live generation,
+presenter identity and authorized caller, then clear the binding when the ticket is
+final. A relay must still authenticate its own IPC peer; the kernel cannot infer a
+message's sender from a pidfd supplied in an ioctl. Restart, expiry, displacement,
+logout and two-user seat changes need explicit generation and reference lifetimes.
+That changes the UAPI, per-session and per-ticket state, audit records and the plane's
+turn protocol; it is left for a dedicated review rather than a small kernel patch.
 
 Peer descriptors are snapshots of liveness and credentials during the call, as with
 `WAY_IOC_PEER`. Non-pidfds return `EBADF`, dead peers `ESRCH`, and thread-specific pidfds
@@ -105,9 +129,27 @@ any other thread was `ESRCH`, a live thread reported as a dead peer (the finding
 `consent_pidfd_games` of the first red-team battery), and `WAY_IOC_PEER` had no check at all:
 it answered the leader thread's descriptor with the process's principal. Nothing was ever
 granted or spent on a thread's descriptor.
-Holding a descriptor never borrows its rights for the caller. The session
-supervisor must remove PRESENT and REDEEM from untrusted programs; all rights are inherited
-until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
+Holding a descriptor never borrows its rights for the caller. The login PAM
+session hook removes PRESENT and REDEEM, along with every other right except
+MINT and CONSENT_ISSUE. The kernel also removes PRESENT on a transition to an ordinary effective
+uid, including a path that does not open a PAM session. All other rights remain
+inherited until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
+
+| Right in an ordinary login process | Decision |
+|---|---|
+| MINT | Kept so the user can create a confined agent acting for that uid. |
+| MODEL_ADMIN, MODEL_USE, DECIDE | Dropped; the user's desktop and shell do not administer models or call the kernel decision engine. |
+| CONSENT_ISSUE | Kept so the user can request consent and mint an ISSUE-only agent. A ticket grants no action until the separate approval and redemption checks succeed. |
+| CONSENT_PRESENT | Dropped; only the root plane relay and root nominee present. |
+| CONSENT_REDEEM | Dropped; only the reviewed executor redeems tokens. |
+| AUDIT_READ, AUDIT_WRITE | Dropped; the collector and fixed audit services have their own roles. |
+| POLICY_ADMIN | Dropped; the root session supervisor owns nomination. |
+
+If a ticket is answered directly on the device while the plane still thinks it
+is waiting, the plane reads the kernel's final state on the requester's next
+poll. It records `agentd.consent.foreign_answer` before returning a terminal
+withdrawn outcome. The gate does not run the action for such an answer. The
+kernel's own ANSWER record retains the actual ioctl caller's identity.
 
 ## Structures and ioctls
 

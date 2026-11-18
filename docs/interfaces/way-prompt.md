@@ -104,6 +104,7 @@ private scratch and initramfs images. All use the same kernel above.
 |---|---|---|
 | Existing `way-session` | root / POLICY_ADMIN after fork | Bind the trusted session and nominate its exact presenter by pidfd |
 | `way-prompt` | root / PRESENT only, checked on startup | Poll the plane, enforce the old rules, authenticate the UI, relay its answer |
+| Ordinary login session and user manager | login uid / MINT and ISSUE after PAM session setup | Ask for consent; may mint a confined user agent |
 | `session-control` | root / zero Way rights | Start the fixed kiosk unit, call logind, freeze/thaw the desktop slice and restore the session |
 | Cage and GTK/GJS client | system account `way-prompt`, uid 61200 / zero Way rights | Compose only the prompt session and collect its hardware input |
 | Failure recorder | root / AUDIT_WRITE only | Record a fixed `wayprompt.failure` event; no input or verb parameters |
@@ -202,7 +203,7 @@ adapter, not a second ticket state machine.
 | Prompt accessibility, session bus and portals | No prompt bus or AT-SPI socket exists; the GTK bridge is disabled. No Mutter or GNOME remote-desktop service runs in the kiosk. Probes also encounter the private runtime directory. |
 | Desktop accessibility / remote input / screenshot APIs | The user's real buses and Wayland socket are reachable before switching. While the user's slice is frozen, attempts to use Mutter CreateSession, AT-SPI GenerateKeyboardEvent and Shell Screenshot time out. They cannot become prompt-session input or capture. |
 | `/dev/uinput` | Shipping image kernels have CONFIG_INPUT_UINPUT unset. A standard 10:223 node, mode 0600, tests DAC refusal before driver lookup. The guest udev rule also removes `uaccess` and sets root:root 0600 for kernels with the driver. The separate `way-sak` test-only fragment enables driver-backed uinput injection for its synthetic-input check. |
-| Direct consent answer / mint | Both `/dev/way` and `/dev/way-consent` are root:way-requesters 0660. The unconfined desktop user cannot open either. W1 agents use a separate non-login requester gid and retain only ISSUE. The nominee alone is nominated and has PRESENT. |
+| Direct consent answer / mint | Both `/dev/way` and `/dev/way-consent` are root:way-requesters 0660. A login process has MINT and ISSUE only, and the kernel strips PRESENT on transition to an ordinary uid. Even with guest-only widened device mode, the kernel refuses its direct SHOW or ANSWER. W1 agents retain ISSUE; the root nominee keeps PRESENT. Kernel nomination binding is future work. |
 | Direct UI answer | The private UI directory/socket and peer check reject the desktop user. The backend exposes no desktop bus method or accessible keyboard-input FIFO. |
 | Dismissal / reactivation | The desktop user cannot signal the dedicated compositor. A system-bus default policy denies ActivateSession, ActivateSessionOnSeat, Activate and seat switching methods to every non-root caller, including messages without an interface header. The user's own compositor is frozen; Cage's VT keyboard switching is disabled and tested with QMP Ctrl+Alt+F2. |
 | A look-alike window | An unconfined process can request a fullscreen window in its own desktop. It becomes visible after restoration, and has no nomination or token. Its existence is explicitly shown in a retained screenshot. |
@@ -213,11 +214,15 @@ It restricts explicit switching for the configured desktop group; production ses
 switching must go through the trusted supervisor. It is installed before the tested login.
 
 Provisioning must precede login: changing device DAC does not revoke already-open Way
-descriptors. The test installs the policy, terminates the initial guest login, and starts
-a fresh one before any requests. It does not assume that distribution processes have zero
-Way rights. The unconfined attack runs as the actual desktop uid, **outside its frozen
-slice**, without the agent launcher or Landlock; its access failures are independently
-checked. The ordinary user's in-session processes and user services are frozen together.
+descriptors. The installer places `pam_way_rights.so` in the guest's PAM module directory
+and adds it to interactive and noninteractive common session stacks; the test terminates
+the initial guest login and starts a fresh one. The module drops all rights when PAM opens
+a session for an ordinary account, leaving MINT and ISSUE so that it may request consent
+and create a confined agent.
+The kernel's uid-transition rule independently removes PRESENT from a same-uid helper
+started outside the login path. The unconfined attack runs as the actual desktop uid, **outside its frozen
+slice**, without the agent launcher or Landlock. The ordinary user's in-session processes
+and user services are frozen together.
 A privileged service must not delegate prompt device descriptors or create an untrusted
 process outside that boundary with such descriptors.
 

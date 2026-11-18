@@ -176,6 +176,33 @@ guest, via `/dev/vtpmx`, with fresh state each boot. It is useful test evidence,
 not a physical trust anchor against guest root. Archived journal checkpoints
 are recorded PCR observations, not signed TPM quotes.
 
+## Kernel files, what can boot them, what checks them
+
+Each product image holds more than one kernel file. The distribution's own kernel stays
+installed beside the Way kernel on purpose: `image/builder.sh` fails if it is lost. It is not
+this project's kernel: it carries neither the Way module nor this project's hardening, and the
+artifact check (`tools/product-kernel.py`, `kernel/README.md`) does not cover it. Whether it stays
+in a product image is the owner's decision; nothing here changes what is installed. Drawn from
+`image/builder.sh`, `image/secureboot/builder.sh`, the GRUB configuration and `/boot` archive of an
+image builder run, and earlier scans of a Secure Boot and a release image (the release audit,
+`tools/release/audit.py`, lists the same three kernels in the release image). GRUB has no
+password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`).
+
+| Image | Kernel file | What can start it | Artifact check |
+|---|---|---|---|
+| standard, agentic (BIOS) | `/boot/vmlinuz-7.3.4-way+`, the Way kernel | GRUB's default entry (`Ubuntu`, menu for 1 s) and `Advanced options` → `with Linux 7.3.4-way+` | yes: the packed kernel in `image/build.sh`, the file the builder installs |
+| standard, agentic (BIOS) | `/boot/vmlinuz-7.0.0-38-generic`, the distribution's (`/boot/vmlinuz` and `vmlinuz.old` link to it) | `Advanced options` → `with Linux 7.0.0-38-generic`; GRUB's menu editor and command line can start any kernel file on the disk; BIOS checks no signature | no |
+| Secure Boot (UEFI) | `/EFI/Linux/way.efi`, the project-signed UKI; its `.linux` is the project-signed Way kernel | firmware (project certificate in `db`) → `BOOTX64.EFI`, the distribution shim with a project signature → the distribution's GRUB → its only UEFI entry, `Way signed system`, chainloading the UKI | yes: `--uki` in `image/secureboot/sign-disk.py`, `.linux` byte for byte the signed kernel `image/secureboot/build.sh` checked |
+| Secure Boot (UEFI) | `/boot/vmlinuz-7.3.4-way+`, project-signed | no UEFI menu entry; GRUB's command line under shim (the project key is in `db`); booted by BIOS, the standard menu (`way-bios.cfg`) | yes: the signed kernel in `image/secureboot/build.sh` |
+| Secure Boot (UEFI) | `/boot/vmlinuz-7.0.0-38-generic`, signed by the distribution | no UEFI menu entry; GRUB's command line under shim (shim's vendor trust, [way-secureboot.md](way-secureboot.md)); booted by BIOS, `Advanced options` | no |
+| release (UEFI) | `/EFI/Linux/way.efi`, the release-signed UKI | as for Secure Boot, with the release signers | yes: `--uki` in `tools/release/resign-image.py` (and `embed-kernel` requires `.linux` to be the kernel it inserts) |
+| release (UEFI) | `/boot/vmlinuz-7.3.4-way+`, release-signed | as for Secure Boot | yes: `tools/release/resign-image.py`, before signing and, signed, through `--uki` |
+| release (UEFI) | `/boot/vmlinuz-7.0.0-38-generic`, vendor signature only | as for Secure Boot; the release audit accepts it as a vendor kernel | no |
+
+GRUB's own EFI images under `/boot/grub/x86_64-efi` (`core.efi`, `grub.efi`) and the shim, GRUB
+and MOK manager copies under `/EFI/ubuntu` are loaders, not kernels; the firmware's removable-media
+path starts `/EFI/BOOT/BOOTX64.EFI`.
+
 ## First boot
 
 The serial-console wizard asks for a password for the local account `wayuser`,

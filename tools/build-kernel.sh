@@ -118,7 +118,10 @@ missing=0
 awk -v wanted="$wanted" '
 function err(msg) { print "build-kernel: " msg > "/dev/stderr"; bad = 1 }
 function show(v) { return v == "is not set" ? "off" : v }
-FNR == 1 { marker = ""; name = FILENAME; sub(/.*\//, "", name) }
+function dangling() {
+    if (marker != "") err(name ":" mline ": an override line must be directly above the option it overrides")
+}
+FNR == 1 { dangling(); marker = ""; name = FILENAME; sub(/.*\//, "", name) }
 {
     opt = ""
     if ($0 ~ /^CONFIG_[A-Z0-9_]+=/) {
@@ -131,8 +134,7 @@ FNR == 1 { marker = ""; name = FILENAME; sub(/.*\//, "", name) }
         if (marker != "") err(name ":" FNR ": two override lines in a row")
         marker = "yes"; mline = FNR; next
     } else {
-        if (marker != "") err(name ":" mline ": an override line must be directly above the option it overrides")
-        marker = ""; next
+        dangling(); marker = ""; next
     }
     if (opt in value) {
         if (value[opt] != val && marker == "")
@@ -146,6 +148,7 @@ FNR == 1 { marker = ""; name = FILENAME; sub(/.*\//, "", name) }
     value[opt] = val; from[opt] = name; marker = ""
 }
 END {
+    dangling()
     for (o in value) printf "%s\t%s\t%s\n", o, value[o], from[o] > wanted
     exit bad
 }' $FRAGMENTS || missing=1

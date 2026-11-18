@@ -421,6 +421,23 @@ sed 's/Killed process 77/Killed process 78/' "$SCRATCH/keyed" > "$SCRATCH/other"
 expect found "$(found --kernel "$SCRATCH/other" --allow "$A")" "judge-log allow-list: a report whose kill names another task than its head"
 { sed -n '1,2p' "$SCRATCH/keyed"; echo "<4>[    1.000002] CPU: 3 UID: 0 PID: 91 Comm: probe Not tainted"; sed -n '3,$p' "$SCRATCH/keyed"; } > "$SCRATCH/other"
 expect found "$(found --kernel "$SCRATCH/other" --allow "$A")" "judge-log allow-list: a second task's line of a report's form within the report"
+grep -v 'CPU: 1 UID: 0 PID: 77' "$SCRATCH/keyed" > "$SCRATCH/other"
+expect found "$(found --kernel "$SCRATCH/other" --allow "$A")" "judge-log allow-list: a report without the line of one of its key forms"
+grep -q 'lacks a line of its key form' "$SCRATCH/judge.out" || expect said "not said" "judge-log says which key form a report lacked"
+# A pattern entry bound to a report entry (after) and to a number of records (most).
+report_entry 'within: CPU: [0-9]+ UID: 0 PID: [0-9]+ Comm: probe Not tainted'
+{
+    cat "$A"
+    printf '%s\n' "" "entry: lone" "scope: all" "priority: 3" 'pattern: Memory cgroup out of memory: Killed process [0-9]+ \(probe\) .*' \
+        "after: kill 2" "most: 1" "$SAID"
+} > "$SCRATCH/bound.allow"
+LONE='<3>[    3.000000] Memory cgroup out of memory: Killed process 90 (probe) total-vm:1kB'
+{ cat "$SCRATCH/keyed"; echo "$LONE"; } > "$SCRATCH/lone"
+expect found "$(found --kernel "$SCRATCH/lone" --allow "$SCRATCH/bound.allow")" "judge-log allow-list: an entry with after, before its report entry excused that many reports"
+{ cat "$SCRATCH/keyed" "$SCRATCH/keyed"; echo "$LONE"; } > "$SCRATCH/lone"
+expect clean "$(found --kernel "$SCRATCH/lone" --allow "$SCRATCH/bound.allow")" "judge-log allow-list: an entry with after, once its report entry excused that many reports"
+{ cat "$SCRATCH/keyed" "$SCRATCH/keyed"; echo "$LONE"; echo "$LONE"; } > "$SCRATCH/lone"
+expect found "$(found --kernel "$SCRATCH/lone" --allow "$SCRATCH/bound.allow")" "judge-log allow-list: an entry with most, past its number of records"
 report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
 { cat "$SCRATCH/report"; echo "<4>[    2.000000]  dump_stack_lvl+0x5d/0x80"; } > "$SCRATCH/after"
 expect found "$(found --kernel "$SCRATCH/after" --allow "$A")" "judge-log allow-list: a line of a report's form after the report has ended"

@@ -173,17 +173,23 @@ awk '
         if (ending != "" && ending != "at-other-line") bad("entry " id ": end is at-other-line or nothing")
         if (pattern == "" && lines !~ /^[1-9][0-9]*$/) bad("entry " id ": a report needs lines, the most it may span")
         if (pattern != "" && (lines != "" || keys > 0)) bad("entry " id ": lines and key belong to a report")
+        if (pattern == "" && (count != "" || after != "")) bad("entry " id ": most and after belong to a pattern")
+        if (count != "" && count !~ /^[1-9][0-9]*$/) bad("entry " id ": most is a number of records")
+        if (after != "" && after !~ /^[a-z0-9-]+ [1-9][0-9]*$/) bad("entry " id ": after is an entry and a number of its reports")
         gsub(/^ +| +$/, "", reason)
         if (reason == "") bad("entry " id " has no reason: refused")
         else if (length(reason) < 30 || reason !~ / / || reason !~ /\.$/) bad("entry " id ": its reason is no sentence: refused")
-        if (pattern != "") printf "one\t%s\t%s\t%s\t%s\n", id, scope, priority, pattern
+        if (pattern != "") {
+            printf "one\t%s\t%s\t%s\t%s\n", id, scope, priority, pattern
+            if (count != "" || after != "") printf "limit\t%s\t%s\t-\t%s\n", id, (count == "" ? "-" : count), (after == "" ? "-" : after)
+        }
         else {
             printf "from\t%s\t%s\t%s\t%s\n", id, scope, priority, from
             printf "to\t%s\t%s\t%s\t%s\n", id, (ending == "" ? "-" : "open"), lines, (to == "" ? "-" : to)
             for (i = 1; i <= withins; i++) printf "within\t%s\t-\t-\t%s\n", id, within[i]
             for (i = 1; i <= keys; i++) printf "key\t%s\t-\t-\t%s\n", id, key[i]
         }
-        id = scope = priority = pattern = from = to = reason = lines = ending = ""; withins = keys = 0; reasoning = 0
+        id = scope = priority = pattern = from = to = reason = lines = ending = count = after = ""; withins = keys = 0; reasoning = 0
     }
     function value(   text) { text = $0; sub(/^[a-z]+: /, "", text); return text }
     function expression(   text) {
@@ -206,6 +212,8 @@ awk '
     /^key: / { key[++keys] = expression(); reasoning = 0; next }
     /^lines: / { lines = value(); reasoning = 0; next }
     /^end: / { ending = value(); reasoning = 0; next }
+    /^most: / { count = value(); reasoning = 0; next }
+    /^after: / { after = value(); reasoning = 0; next }
     /^reason: / { reason = value(); reasoning = 1; next }
     /^  / && reasoning { reason = reason " " $0; gsub(/  +/, " ", reason); next }
     { bad("line " NR " is not understood: " $0) }
@@ -262,6 +270,14 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
         for (k = 1; k <= held; k++) print kept[k] "    (a report by entry " current " " why ")"
         current = ""; held = 0
     }
+    # The open report ends well: every key form it declares stood in it at least once (a
+    # report without its keyed line ties nothing, and is not excused).
+    function ended(   k) {
+        for (k = 1; k <= keys[current]; k++)
+            if (!keyhit[k]) { broken("lacks a line of its key form " keyed[current, k]); return 0 }
+        met[current] += held; reports[current]++; held = 0; current = ""
+        return 1
+    }
     BEGIN {
         while ((getline row < entries) > 0) {
             split(row, f, "\t")
@@ -272,8 +288,11 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
                 ends[id] = "^(" f[5] ")$"; most[id] = f[4] + 0; open_end[id] = (f[3] == "open")
             } else if (f[1] == "within") {
                 within[id, ++withins[id]] = "^(" f[5] ")$"
-            } else {
+            } else if (f[1] == "key") {
                 keyed[id, ++keys[id]] = f[5]
+            } else {
+                if (f[3] != "-") cap[id] = f[3] + 0
+                if (f[5] != "-") { split(f[5], a, " "); after_of[id] = a[1]; after_n[id] = a[2] + 0 }
             }
         }
         FS = "\n"; current = ""
@@ -291,6 +310,7 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
             # A key form: the first number in what it fits must be the report'"'"'s.
             for (k = 1; k <= keys[id] && current != ""; k++) {
                 if (!match(text, keyed[id, k])) continue
+                keyhit[k] = 1
                 part = substr(text, RSTART, RLENGTH)
                 if (!match(part, /[0-9]+/)) continue
                 number = substr(part, RSTART, RLENGTH)
@@ -300,7 +320,8 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
         }
         if (current != "") {
             if (!open_end[id] && text ~ ends[id]) {
-                met[id] += held + low; held = 0; current = ""
+                if (low) kept[++held] = "<" p "> " line
+                ended()
                 next
             }
             form = 0
@@ -312,7 +333,7 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
             if (open_end[id]) {
                 # A report that ends at its first line of no form of its own: this line
                 # ends it, and is judged by itself.
-                met[id] += held; held = 0; current = ""
+                ended()
             } else {
                 if (!low) next
                 broken("was broken by a line of no form of its own")
@@ -323,17 +344,23 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
             id = order[i]
             if (inscope[id] && kind[id] == "from" && (p == "w" || p == priority[id]) && text ~ fits[id]) {
                 current = id; span = 1; tied = ""; held = 1; kept[1] = "<" p "> " line
+                split("", keyhit)
                 next
             }
         }
         for (i = 1; i <= n; i++) {
             id = order[i]
-            if (inscope[id] && kind[id] == "one" && (p == "w" || p == priority[id]) && text ~ fits[id]) { met[id]++; next }
+            if (!inscope[id] || kind[id] != "one" || !(p == "w" || p == priority[id]) || text !~ fits[id]) continue
+            # An entry with "after" applies only once that entry has excused so many whole
+            # reports in this boot; one with "most" excuses no more records than that.
+            if (id in after_of && reports[after_of[id]] < after_n[id]) continue
+            if (id in cap && met[id] >= cap[id]) continue
+            met[id]++; next
         }
         print "<" p "> " line
     }
     END {
-        if (current != "" && open_end[current]) met[current] += held
+        if (current != "" && open_end[current]) ended()
         else if (current != "") broken("that never ended")
         for (i = 1; i <= n; i++) {
             id = order[i]

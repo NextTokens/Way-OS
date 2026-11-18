@@ -192,6 +192,9 @@ What root in a guest can still do, exactly:
   it). A record the journal takes after that query read its end is not in the export.
   journald says when it missed kernel
   messages and that is checked; a record it dropped without saying so cannot be seen. The
+  export's count is computed from the records the exporter received, so it detects an export
+  that was cut short, a missing first record and a miss the journal reported, but it cannot
+  prove that the journal never lost a record in the middle without saying so. The
   journal stops before the kernel does, and an installed system's console takes errors
   only: what the kernel says in the last part of a walk's shutdown is **not judged**.
   `image-shutdown.py` is the one check where an installed image's shutdown is.
@@ -211,7 +214,10 @@ have, the most lines it may span, and key forms whose number must be the same on
 of the report (the reporting task's pid, the killed task's). A report holds together or
 excuses nothing: a line of priority 0 to 4 of no form of its own between its first line and
 its last (another source's record cut into it), a key form naming another task, or a report
-longer than its bound breaks it, and every line of it is judged by itself. The judge refuses the whole list when an entry has no reason, names with every
+longer than its bound breaks it, and every line of it is judged by itself; so does a report
+in which one of its declared key forms never stands. A pattern entry can be bound to a report
+entry (`after: <entry> <n>`: only once that entry has excused n whole reports in the boot) and
+to a number of records (`most: <n>`). The judge refuses the whole list when an entry has no reason, names with every
 verdict the entries that passed records, and names the entries for that boot that no record
 met, so that a stale one is seen.
 

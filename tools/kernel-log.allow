@@ -24,6 +24,10 @@
 #   pattern:  an extended regular expression that must fit the whole message, from its first
 #             character to its last, without the time stamp. Write what varies as what it
 #             is ([0-9]+, [0-9a-f]+), not as ".*". No braces.
+#   most:     (a pattern entry, optional) the most records it excuses in one boot; the
+#             ones after that are judged as if it were not there
+#   after:    (a pattern entry, optional) <entry> <n>: it applies only once that report
+#             entry has excused n whole reports in this boot
 #   reason:   a sentence or more; further lines begin with two spaces. An entry without one
 #             is refused, and the whole list with it.
 # For a report of many lines (a kill by the out-of-memory killer with its stack), instead of
@@ -38,7 +42,9 @@
 #             line to its last (required)
 #   key:      a form whose first number must be one and the same on every line of the
 #             report it fits (the reporting task's pid on its "CPU: ... PID: n Comm: ..."
-#             line, the killed task's pid); as many as needed, or none
+#             line, the killed task's pid); as many as needed, or none. Each declared form
+#             must stand in the report at least once: a report without its keyed line is
+#             not excused
 # A report holds together: a line of priority 0 to 4 between its first and its last that
 # has none of its forms, a key form naming another number, or a report longer than its
 # lines, breaks it, and so does a report that never reaches its last line. A broken
@@ -92,11 +98,16 @@ entry: hook-oom-kill-unreported
 scope: vm:way-hook*
 priority: 3
 pattern: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
+after: hook-oom-kill 10
+most: 6
 reason: The same kills as hook-oom-kill, past the first ten: the kernel prints the report
   that leads a kill (who asked, the stack, the registers) at most ten times in five seconds
-  (mm/oom_kill.c:1051-1069, oom_rs), and the kill line itself always (mm/oom_kill.c:984).
-  The hook suite provokes thirteen kills of hook_guest in about a second, so the last three
-  stand alone. Only kills of hook_guest by uid 0, only in the hook suite.
+  (mm/oom_kill.c:1051-1069, oom_rs, the default burst of ten), and the kill line itself always
+  (mm/oom_kill.c:984). The hook suite provokes 13 or 14 kills of hook_guest in about a second
+  (two runs on kernel 544c73e84), so the last three or four stand alone. Bound so: only once
+  hook-oom-kill has excused the kernel's ten whole reports in this boot (a lone kill line
+  before that is no ratelimited report), and at most six (the four seen and a margin of two).
+  Only kills of hook_guest by uid 0, only in the hook suite.
 
 entry: hook-needs-decide
 scope: vm:way-hook*

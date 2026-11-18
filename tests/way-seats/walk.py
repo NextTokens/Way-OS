@@ -46,6 +46,9 @@ def wait_greeter_users(boot, name):
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
+        if image.width <= 600 or image.height <= 500:
+            time.sleep(.2)
+            continue
         background = image.getpixel((300, 500))
         if max(background) - min(background) < 5 and 20 <= background[0] <= 45 and \
                 image.getpixel((600, 300))[0] > 40 and image.getpixel((600, 395))[0] > 40:

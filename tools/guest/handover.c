@@ -277,6 +277,16 @@ static int console_proof(void)
 #endif
 
 /*
+ * A read of /dev/kmsg returns one record, formatted as "priority,sequence,time,flags;text"
+ * with its dictionary lines, and fails with EINVAL, the kernel having stepped past that
+ * record, when the buffer is shorter than it (kernel/printk/printk.c, devkmsg_read). The
+ * kernel formats a record into PRINTK_MESSAGE_MAX bytes (2048, kernel/printk/internal.h), so
+ * a buffer of 8192 holds any record; a longer one is passed over and said, never taken for
+ * the end of the log.
+ */
+#define KMSG_RECORD_MAX 8192
+
+/*
  * Every judged ending flushes printk's rate limiter before the last read of the kernel log.
  * The guests run no audit daemon, so the kernel copies each Linux-audit record to its log
  * under that limiter (kernel/audit.c, kauditd_printk_skb), and the kernel says how many it
@@ -311,7 +321,8 @@ static void flush_limiter(const char *proc) { (void)proc; }
 #else
 static void flush_limiter(const char *proc)
 {
-	char path[128], text[32], marker[64], record[1024];
+	static char record[KMSG_RECORD_MAX];
+	char path[128], text[32], marker[64];
 	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK };
 	struct { struct nlmsghdr head; char data[96]; } message;
 	struct { struct nlmsghdr head; struct nlmsgerr error; char rest[64]; } answer;
@@ -380,6 +391,9 @@ copied:
 		if (n > 0) {
 			record[n] = 0;
 			seen = strstr(record, marker) != NULL;
+		} else if (n < 0 && errno == EINVAL) {
+			/* A record longer than the buffer: the kernel has stepped past it; go on. */
+			say("\nWAY-HANDOVER a kernel record longer than the hand-over's buffer was passed over in the search for the flush record\n");
 		} else if (n < 0 && errno == EAGAIN) {
 			pause_ms(20);
 			tries++;
@@ -399,7 +413,7 @@ static long long last = -1;	/* the last record printed, by its sequence number *
 /* Print the records the kernel log holds now; how many there were. */
 static int print_records(void)
 {
-	static char record[8192], printed[4 * 8192];
+	static char record[KMSG_RECORD_MAX], printed[4 * KMSG_RECORD_MAX];
 	long long sequence;
 	int count = 0;
 
@@ -408,6 +422,10 @@ static int print_records(void)
 
 		if (n < 0 && (errno == EPIPE || errno == EINTR))	/* EPIPE: records were overwritten; the gap shows */
 			continue;
+		if (n < 0 && errno == EINVAL) {	/* longer than the buffer: the kernel stepped past it */
+			say("WAY-INIT FAILED a kernel record longer than the hand-over's buffer could not be printed\n");
+			continue;
+		}
 		if (n <= 0)	/* EAGAIN: no record is left */
 			break;
 		size_t o = 0;

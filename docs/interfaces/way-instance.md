@@ -229,21 +229,37 @@ lines a second into the kernel log instead of two; journald's own default limit 
 service is of the same order (10000 messages in 30 seconds). More than 400 in a window are still
 dropped. What the judged runs guarantee (wave 13, round 11): the kernel says how many copies it
 dropped only when the limiter is called again after its window has turned over
-(lib/ratelimit.c), so every judged ending flushes it: the hand-over, before its last read of
-the kernel log (the instance's own power-off ending, a judged normal shutdown, and the small
-guests' ending), and a walk, before it exports a boot's journal (through the login, or before
-it powers the guest off), wait out the guest's own window (`kernel.printk_ratelimit`, read
-there) and make one Linux-audit record of their own. A suppression anywhere in a judged run
-before that record is thus said in the judged log, and fails the run. The flush is the last thing
-asked of the guest before the end, after every test action; what can still follow it, not
-covered by it, is exactly: at the hand-over's own power-off ending, the kernel's power-off work
-after the last read (its console lines of priority 0 to 4 are judged, a suppression there is
-not said); at a judged normal shutdown, that shutdown after the last read; in a walk that powers
-the guest off, the power-off request (`systemctl poweroff` through the login, or in the desktop
-the power-off dialog that the flush's own typed line opens, and the click that confirms it) and
-the shutdown it starts, up to the journal's stop; in a walk that ends a boot from outside
-(`kernel_log`), nothing: the export follows the flush, and the machine is then stopped from
-outside unjudged. The first window: the command-line setting takes effect before
+(lib/ratelimit.c), so every judged ending flushes it: trusted code waits out the guest's own
+window (`kernel.printk_ratelimit`, read there) and makes one Linux-audit record of its own, after
+the last test action of the boot. A suppression anywhere in a judged run before that record is
+thus said in the judged log, and fails the run. Per ending, the flush and what still follows it,
+not covered by it:
+- the hand-over's own power-off ending (instances, small guests): the hand-over, before its last
+  read of the kernel log; after it, the kernel's power-off work (its console lines of priority 0
+  to 4 are judged, a suppression there is not said);
+- a judged normal shutdown of an instance: the hand-over, before its last read; after it, that
+  shutdown;
+- a walk that ends a boot from outside (`kernel_log`: the seats and phrase walks, the red-team
+  image mode): through the login, right before the export; after it, nothing judged (the machine
+  is stopped from outside);
+- a walk's power-off through the login (`poweroff`: the image and Secure Boot walks' second and
+  third boots, the agentic and release walks): through the login, the last command before
+  `systemctl poweroff`; after it, the power-off request and the shutdown it starts, up to the
+  journal's stop (the walk's own shutdown unit flushes once more within it);
+- the desktop power-off (`desktop_poweroff`: the image and Secure Boot walks' first boots), whose
+  last interaction is the click that confirms it: a test-only unit of the walk's private disk
+  flushes as the guest goes down, after every ordinary service, every session and the display
+  manager have stopped (it is ordered before basic.target, the user slice and the display
+  manager); after it, the stop of the early-boot units it is ordered after (journald, the local
+  file systems, /tmp, securityfs and the rest of sysinit.target) up to the journal's stop.
+The walk's flush records carry a token: through the login a fresh one for each ending (`who` is
+asked to read /tmp/way-flush-<token>, which its AppArmor profile denies), at shutdown one fresh
+for each installed disk (AppArmor refuses to remove the profile way-walk-flush-<token>, which
+only a process with CAP_MAC_ADMIN can ask); each boot's export is its own, so no earlier boot's
+record can satisfy another ending. The walk does not hold against a hostile program of the
+image's user: the login's script and token live in /tmp as that user, and such a program could
+read the token, make the matching denial early or replace the script (the walks run no such
+program; the hand-over's flush, bound to its secret, is the one for hostile payloads). The first window: the command-line setting takes effect before
 user space, but the audit start record has already opened a window with the default burst of
 ten; the one-second interval lets it run out before the profile loads on every boot measured,
 which is timing, not a guarantee: a boot fast enough to lose copies in that window is

@@ -35,12 +35,13 @@ source changes. The normal development and instance configurations include the
 store, engine, decision core, LSM and consent. The `image` variant
 (`kernel/variants.conf`) adds the kernel self-protection every variant carries
 (`kernel/configs/way-hardening.config`), the product fragment
-(`kernel/configs/way-product.config`: no sample or test modules, no
-`/proc/config.gz`, and the defconfig debug options it lists removed; DEBUG_MEMORY_INIT
-stays, because it has no prompt without CONFIG_EXPERT, which would change other defaults,
-and it only checks memory initialisation once at boot) and `image/kernel.config`, which adds
-only the virtual TPM proxy. No Way test switch is accepted, no sample module is
-built, and no `sched_ext` scheduler or scorer is started. The build refuses a kernel
+(`kernel/configs/way-product.config`: no sample or test modules, and the defconfig debug
+options it lists removed;
+DEBUG_MEMORY_INIT stays, because it has no prompt without CONFIG_EXPERT, which would
+change other defaults, and it only checks memory initialisation once at boot;
+`/proc/config.gz` stays, so a running kernel shows the configuration it was built with)
+and `image/kernel.config`, which adds only the virtual TPM proxy. No Way test switch is
+accepted, no sample module is built, and no `sched_ext` scheduler or scorer is started. The build refuses a kernel
 whose embedded configuration lacks any option `way-hardening.config` or
 `way-product.config` names, with its value (`tools/product-kernel.py`, run on the
 packed kernel; see `kernel/README.md`).

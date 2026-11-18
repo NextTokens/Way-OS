@@ -124,8 +124,24 @@ static void limits(void)
     CHECK(cpu > 0.01 && cpu < elapsed * 0.6);
     printf("WAY-W1 PASS CPU quota: %.3f CPU seconds in %.3f wall seconds\n", cpu, elapsed);
 }
+/* The known-good module, named here and in build.sh: the probe loads and removes it. */
+#define PROBE_MODULE "xt_mark"
+static int module_loaded(const char *name)
+{
+    char line[256]; size_t n = strlen(name); int found = 0;
+    FILE *f = fopen("/proc/modules", "r"); CHECK(f);
+    while (fgets(line, sizeof line, f)) found |= !strncmp(line, name, n) && line[n] == ' ';
+    fclose(f);
+    return found;
+}
 static void enforcement(const char *module)
 {
+    /* A load proves nothing about this probe if something else loaded the module first. */
+    if (module_loaded(PROBE_MODULE)) {
+        printf("WAY-W1 FAILED %s was already loaded before the probe: something in the guest "
+               "loaded it, so its load and removal here would prove nothing\n", PROBE_MODULE);
+        exit(1);
+    }
     /* Both processes keep uid 0/capabilities; only the Way agent flag differs. */
     pid_t target = fork(); CHECK(target >= 0);
     if (!target) for (;;) pause();
@@ -144,7 +160,9 @@ static void enforcement(const char *module)
     child_ok(agent);
     int fd = open(module, O_RDONLY); CHECK(fd >= 0);
     CHECK(!syscall(SYS_finit_module, fd, "", 0)); close(fd);
-    CHECK(!syscall(SYS_delete_module, "xt_mark", O_NONBLOCK));
+    CHECK(module_loaded(PROBE_MODULE));
+    CHECK(!syscall(SYS_delete_module, PROBE_MODULE, O_NONBLOCK));
+    CHECK(!module_loaded(PROBE_MODULE));
     fd = make_map(); CHECK(fd >= 0); close(fd);
     CHECK(!kill(target, 0));
     CHECK(!ptrace(PTRACE_ATTACH, target, 0, 0));

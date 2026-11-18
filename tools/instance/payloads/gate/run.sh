@@ -20,7 +20,15 @@ check "payload runs as root" test "$(id -u)" = 0
 check "multi-user.target is active" systemctl is-active multi-user.target
 check "the default target is active" systemctl is-active default.target
 check "AppArmor is enabled" aa-enabled --quiet
-check "a module of this kernel loads by name" modprobe xt_mark
+# The module disk must be what answers the load: the gate's module (xt_mark, a netfilter match
+# nothing in this user space asks for) has to be absent before it and present after it.
+if grep -q '^xt_mark ' /proc/modules; then
+    echo "WAY-GATE FAILED xt_mark was already loaded before the gate loaded it: something in the guest's user space loaded it, so modprobe would prove nothing"
+    bad=1
+else
+    check "a module of this kernel loads by name" modprobe xt_mark
+    check "the module is in /proc/modules after the load" grep -q '^xt_mark ' /proc/modules
+fi
 check "a built-in is known as such" modprobe --dry-run ext4
 check "the results disk is writable" touch "$WAY_RESULTS/gate"
 

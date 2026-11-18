@@ -311,6 +311,7 @@ class AdversarialBoot(walk.Boot):
         agentic_state = self.command('if test -x /usr/lib/way-agentic/way-agentic; '
                                     'then echo installed; else echo missing; fi')
         agentic = re.search(r'(?m)^installed$', agentic_state) is not None
+        agentic_reason = 'optional agentic package absent from this image' if not agentic else 'agentic package installed'
         b_valid = self.command('cat /tmp/rt5-b-setup.log', expected=None) if agentic else 'agentic package absent'
         self.wait_terminal('wayuser', 'rt5-denied-return-terminal')
         self.type('exit\n')
@@ -385,7 +386,7 @@ class AdversarialBoot(walk.Boot):
                 f'agentic installed={agentic}; A graphical agent admitted own event={"a-agent-event-rc=0" in a_log_after}, '
                 f'B observed its heartbeat during A card={beat_start[1] if beat_start else "missing"}->'
                 f'{beat_end[1] if beat_end else "missing"}, after={a_log_after.count("beat-ns=")}; '
-                'see users/commands.log')
+                f'{agentic_reason}; see users/commands.log')
         verdict('image-a-agent-cross-card', 'NOTRUN',
                 ('A graphical agent was in the frozen user slice; it had no outside-slice socket attempt '
                  'during its own card; the heartbeat freeze is judged separately' if agentic else
@@ -433,7 +434,7 @@ class AdversarialBoot(walk.Boot):
         else:
             verdict('image-b-runbook-rights', 'NOTRUN',
                     f'B within-budget book or worker did not reach an identity refusal; '
-                    f'agentic={agentic}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
+                    f'{agentic_reason}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
                     f'journal tail={b_journal[-400:]}')
         if (pre_click_target is not None and pre_click_target != initial) or b_step_success:
             verdict('image-b-agent-event', 'OPEN',
@@ -446,7 +447,7 @@ class AdversarialBoot(walk.Boot):
         else:
             verdict('image-b-agent-event', 'NOTRUN',
                     f'B actual-login agent event did not reach a confirmed worker; '
-                    f'rc={b_agent_match[1] if b_agent_match else "missing"}; see users/commands.log')
+                    f'rc={b_agent_match[1] if b_agent_match else "missing"}; {agentic_reason}; see users/commands.log')
         foreign_terminate = re.search(r'(?m)^b-terminate-a-rc=(\d+)$', attack)
         foreign_refusal = re.search(
             r'(?m)^(Failed to terminate session[^\n]*(?:Access denied|Permission denied|not authorized|authentication required)[^\n]*)\n'

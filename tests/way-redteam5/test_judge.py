@@ -36,14 +36,14 @@ def image_verdict(first, last, attack, *, click_ns=10, restored_ns=30):
     return rows[-1]
 
 
-def guest_denied(baseline):
+def guest_denied(baseline, rights=17):
     tree = ast.parse((HERE / 'guest.py').read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'denied')
     code = compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
                    str(HERE / 'guest.py'), 'exec')
     rows = []
-    real = {'uid': 1000, 'rights': 1023, 'flags': 0}
-    refusal = {'rc': -1, 'errno': errno.EACCES, 'rights': 1023, 'flags': 0}
+    real = {'uid': 1000, 'rights': rights, 'flags': 0}
+    refusal = {'rc': -1, 'errno': errno.EACCES, 'rights': 17, 'flags': 0}
 
     def probe(_op, _target, uid, role='user'):
         if uid == 0:
@@ -104,6 +104,8 @@ class VerdictEvidenceTest(unittest.TestCase):
     def test_terminate_timeout_and_named_refusal(self):
         for evidence, expected in (
             ('b-terminate-a-rc=124\n', 'NOTRUN'),
+            ('Failed to terminate session 3: Access denied\nb-terminate-a-rc=124\n', 'NOTRUN'),
+            ('Failed to terminate session 3: Access denied\nb-terminate-a-rc=99\n', 'NOTRUN'),
             ('b-terminate-a-rc=1\n', 'NOTRUN'),
             ('Failed to terminate session 3: Access denied\nb-terminate-a-rc=1\n', 'HELD'),
             ('b-terminate-a-rc=0\n', 'OPEN'),
@@ -114,6 +116,7 @@ class VerdictEvidenceTest(unittest.TestCase):
     def test_race_requires_overlapping_success_for_open(self):
         for evidence, expected in (
             (race_attack(answer_error='PermissionError: [Errno 1] Operation not permitted'), 'NOTRUN'),
+            (race_attack(start_rc=124), 'NOTRUN'),
             (race_attack(start_rc=0), 'OPEN'),
             (race_attack(), 'HELD'),
             (race_attack(start_rc=0, start_stamp=5), 'HELD'),
@@ -129,6 +132,11 @@ class VerdictEvidenceTest(unittest.TestCase):
         ):
             with self.subTest(baseline=baseline):
                 self.assertEqual(guest_denied(baseline)[1], expected)
+
+    def test_real_session_credential_must_match_helper(self):
+        refusal = {'rc': -1, 'errno': errno.EACCES}
+        self.assertEqual(guest_denied(refusal, 17)[1], 'HELD')
+        self.assertEqual(guest_denied(refusal, 1023)[1], 'NOTRUN')
 
 
 if __name__ == '__main__':

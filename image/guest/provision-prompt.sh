@@ -15,7 +15,9 @@ chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-sessio
 mkdir -p /usr/lib/security
 install -m 755 prompt/pam_way_rights.so /usr/lib/security/pam_way_rights.so
 for stack in common-session common-session-noninteractive; do
-    printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"
+    if ! grep -qx 'session required pam_way_rights.so' "/etc/pam.d/$stack"; then
+        printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"
+    fi
 done
 cp prompt/way-prompt-kiosk.service /etc/systemd/system/
 cp prompt/way-sak-kiosk.service prompt/way-sak.service prompt/way-phrase.service /etc/systemd/system/

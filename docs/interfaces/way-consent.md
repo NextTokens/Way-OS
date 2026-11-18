@@ -44,7 +44,7 @@ For ANSWER the presenter named by the caller must satisfy the same user binding.
 kernel does not yet compare that process with the plane's nomination. A user with an
 inherited PRESENT bit cannot inspect or answer another user's ticket. Ordinary login
 sessions now keep only MINT and ISSUE through their PAM session path; the kernel also removes
-PRESENT when a task enters an ordinary uid. Guest udev policy keeps the device at
+PRESENT, REDEEM and POLICY_ADMIN when a task has a non-root effective uid. Guest udev policy keeps the device at
 root:way-requesters 0660 as a separate barrier.
 READ, SHOW and ANSWER return `ENOENT` for both a foreign ticket and a missing
 ticket, and record the refusal, so the errno cannot reveal ticket existence.
@@ -131,8 +131,9 @@ it answered the leader thread's descriptor with the process's principal. Nothing
 granted or spent on a thread's descriptor.
 Holding a descriptor never borrows its rights for the caller. The login PAM
 session hook removes PRESENT and REDEEM, along with every other right except
-MINT and CONSENT_ISSUE. The kernel also removes PRESENT on a transition to an ordinary effective
-uid, including a path that does not open a PAM session. All other rights remain
+MINT and CONSENT_ISSUE for every non-root account. The kernel also restricts every
+non-root effective uid to MINT, CONSENT_ISSUE, AUDIT_READ and AUDIT_WRITE, including
+paths that do not open a PAM session. All other rights remain
 inherited until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
 
 | Right in an ordinary login process | Decision |
@@ -145,11 +146,19 @@ inherited until explicitly dropped, as described in [way-lsm.md](way-lsm.md).
 | AUDIT_READ, AUDIT_WRITE | Dropped; the collector and fixed audit services have their own roles. |
 | POLICY_ADMIN | Dropped; the root session supervisor owns nomination. |
 
+The kernel does not audit the automatic credential reduction at setuid or exec:
+each service start would otherwise emit a record. A refused use of a removed
+right is recorded. A process with effective uid 0 and a user's real uid can
+retain root rights, but only a root-triggered credential transition creates it.
+
 If a ticket is answered directly on the device while the plane still thinks it
 is waiting, the plane reads the kernel's final state on the requester's next
 poll. It records `agentd.consent.foreign_answer` before returning a terminal
 withdrawn outcome. The gate does not run the action for such an answer. The
 kernel's own ANSWER record retains the actual ioctl caller's identity.
+If the kernel expires the answered ticket before the requester's next poll,
+the plane currently reports ordinary expiry; it cannot recover the earlier
+foreign answer from the final kernel state. That timing remains open.
 
 ## Structures and ioctls
 

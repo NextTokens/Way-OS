@@ -18,8 +18,8 @@ anyway.
 
 ## Principal
 
-Every credential carries one. It is copied on fork, kept across exec (set-id programs
-included), and changes only through the two operations below.
+Every credential carries one. It is copied on fork and reduced by explicit
+drop/mint operations and by transitions to a non-root effective uid.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -28,10 +28,25 @@ included), and changes only through the two operations below.
 | `rights` | u64 | Bit mask, below. Bits are only ever cleared |
 | `flags` | u32 | Bit 0 `WAY_PRINCIPAL_AGENT`. Never cleared |
 
-The first task holds every right, so **every task holds every right until an ancestor drops
-it**. A right is a ceiling that is inherited, not a grant: a unit that needs "only the consent
-prompt holds `CONSENT_ISSUE`" depends on whoever starts the session dropping it everywhere
-else. Nothing does that yet.
+The first task holds every right. Rights are inherited as a ceiling and can only shrink.
+The kernel keeps at most `MINT|CONSENT_ISSUE|AUDIT_READ|AUDIT_WRITE` when an effective uid
+is not the global root uid. It checks setuid transitions, exec preparation, and the
+post-file-credential exec hook, including setuid executables. No audit record is written
+for this automatic transition; a refused use of a removed right is recorded.
+
+| Non-root product process | Rights needed after uid transition |
+|---|---|
+| Login shell, desktop, user manager, and their children | `MINT|CONSENT_ISSUE` after the PAM session hook; they may mint a confined user agent or request consent. |
+| `way-launch agent` child | `MINT` until it mints; its agent then keeps `CONSENT_ISSUE`. |
+| Agentic user worker | `MINT` until minting; its agent keeps `CONSENT_ISSUE|AUDIT_WRITE` for requests and fixed audit events. |
+| `way-auditlog` link helper and collector | `AUDIT_READ|AUDIT_WRITE` for the link, then `AUDIT_READ` for collection. |
+| Prompt kiosks and way-ask service accounts | No Way right required for their assigned functions. |
+
+The plane, supervisor, nominee, presenter, and reviewed gate retain their stronger
+rights only while their effective uid remains global root. A root process with effective
+uid 0 and a user's real uid can still keep those rights; creating that shape requires
+a root-triggered credential transition. The kernel does not yet bind SHOW and ANSWER
+to the supervisor's nomination.
 
 ## Rights
 

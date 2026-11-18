@@ -296,12 +296,18 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   - `survivor-instance.sh` (heavy lane): a writer that leaves the payload's group and prints
     a last line after the payload ended: the console and `results/output.log` hold the same
     payload lines; a writer that still holds the pipe after the stop fails the run.
-  - `audit-flood-instance.sh` (heavy lane): ordinary instance boots, each ending with one
-    audit record after the boot's window, must keep every Linux-audit record of the boot
-    (`audit-serials.py`: every serial, no suppression notice); a later flood of 600
+  - `audit-flood-instance.sh` (heavy lane): ordinary instance boots must keep every
+    Linux-audit record of the boot (`audit-serials.py`: every serial, no suppression notice)
+    and end with the hand-over's own flush record of printk's rate limiter; a flood of 600
     AppArmor profile loads must raise "kauditd_printk_skb: N callbacks suppressed" and fail
-    the run (the instance's command line gives the limiter a one-second window with room for
-    400, docs/interfaces/way-instance.md). `WL_TOOLS_QUIET_BOOTS=0` runs the flood alone.
+    the run, in the middle of a run, as the payload's last act (before round 11 that passed,
+    its copies lost unsaid), and as the last act before a judged shutdown.
+    `WL_TOOLS_QUIET_BOOTS=0` skips the ordinary boots.
+  - `image-flush.py` (heavy lane): one boot of the installed image whose last guest act, as
+    the image's user, is a burst of about 600 audit records (`who` denials); the walk's
+    ending flushes the limiter and must fail on the notice. `--old <commit>` shows that
+    commit's walk passing the same burst. The judges' host cases (`run.sh`, `walks_test.py`)
+    require the flush record at every ending.
 
 Where a control shows less than it might seem to:
 

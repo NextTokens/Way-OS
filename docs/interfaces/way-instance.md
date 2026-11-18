@@ -226,8 +226,24 @@ the audit start record, a fraction of a second into the boot, with the default b
 the five-second window the boot's profile loads (3 to 4.4 s in) fell inside it whatever the
 burst. What it costs: a local program that provokes Linux-audit records can now put up to 400
 lines a second into the kernel log instead of two; journald's own default limit for one
-service is of the same order (10000 messages in 30 seconds). More than 400 in a second are
-still dropped and said, and fail a test run (`tests/way-tools/audit-flood-instance.sh`). An
+service is of the same order (10000 messages in 30 seconds). More than 400 in a window are still
+dropped. What the judged runs guarantee (wave 13, round 11): the kernel says how many copies it
+dropped only when the limiter is called again after its window has turned over
+(lib/ratelimit.c), so every judged ending flushes it: the hand-over, before its last read of
+the kernel log (the instance's own power-off ending, a judged normal shutdown, and the small
+guests' ending), and a walk, before it exports a boot's journal (through the login, or before
+it powers the guest off), wait out the guest's own window (`kernel.printk_ratelimit`, read
+there) and make one Linux-audit record of their own. A suppression anywhere in a judged run
+before that record is thus said in the judged log, and fails the run. Not covered: what the
+kernel logs after the flush (a judged shutdown after the hand-over's last read, a walk's
+shutdown after its flush). The first window: the command-line setting takes effect before
+user space, but the audit start record has already opened a window with the default burst of
+ten; the one-second interval lets it run out before the profile loads on every boot measured,
+which is timing, not a guarantee: a boot fast enough to lose copies in that window is
+reported by the ending's flush and fails, it is not impossible. The limiter is global: every
+kernel caller of `printk_ratelimit()` (memory, scheduler and fault paths among them) shares
+the loosened limit, and across a window's turn up to twice 400 lines can pass in less than a
+second; that is part of the cost. An
 audit daemon (or journald's audit transport) remains the fuller answer: every record kept,
 the kernel log and its limiter out of the path (the owner's follow-up).
 The installed images carry the same pair (docs/interfaces/way-image.md).

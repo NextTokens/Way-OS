@@ -168,7 +168,11 @@ The VT 8 consent card runs in its own Cage compositor as uid 61200. Packaged
 Cage 0.2.1 creates Xwayland without a disable switch, so the fixed service
 loads `no-xwayland.so` before Cage. That interposes Cage's
 `wlr_xwayland_create` call with a null result, which Cage treats as X support
-unavailable. The unit requires the library before starting. There is no X
+unavailable. Both installers fix the library mode at 0644. Before either unit
+starts Cage, Python's installed `ctypes` loader requires the exported
+`wlr_xwayland_create` symbol; a readable, loadable library without it is
+refused. The preload also enters the GJS screen process but has no call there.
+There is no X
 server or X socket for this card.
 
 The unit gives Cage `/run/way-prompt-card` as `XDG_RUNTIME_DIR`, created
@@ -185,6 +189,13 @@ protection and an empty capability set reduce other reachable interfaces.
 The card's `/run/way-prompt/ui.sock` remains behind its root:way-prompt 0710
 parent and retains its peer check; the kiosk namespace does not change its
 pathname reachability.
+
+| Live socket | Guest observation and reachability |
+|---|---|
+| `/run/way-prompt-card/wayland-0` (attention: `/run/way-prompt-attention/wayland-0`) | Cage's Wayland listener in a uid 61200, mode 0700 runtime. The unit's effective `XDG_RUNTIME_DIR` is this path; an ordinary uid cannot traverse it. Neither runtime contains a session bus or AT-SPI bus socket. |
+| `@<hex>/bus/cage/system` | Cage's libsystemd sd-bus connection binds this abstract local client end for its system bus use. The guest found type `0001`, state `03`, flags `00000000`, owned by Cage with libsystemd and libseat mapped. There is no listen flag. Before isolation it was named in the shared abstract namespace. The pre-fix guest table shows the same non-listening state; from that and a current in-namespace `ECONNREFUSED` connection probe, we infer an outsider could not connect to it or issue bus calls through it. The new private network namespace also hides its name from ordinary sessions. |
+| `/run/way-prompt/ui.sock` | Mode 0666 within root:way-prompt mode 0710 parent; the existing nominee peer check still decides who can answer. Kiosk namespace changes do not alter its pathname reachability. |
+| Pre-fix `@/tmp/.X11-unix/X2` | Xwayland listener accepted an ordinary socket connection but rejected X authentication. The interposer removes it entirely. |
 
 Cage 0.2.1 advertises Xwayland shell, screen copy, dmabuf export, virtual
 input, output management and gamma-control Wayland globals unconditionally.

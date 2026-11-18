@@ -15,6 +15,15 @@ The notice is advice while the trusted kiosk owns the display; it cannot
 prevent a desktop imitation or a person entering a password and new phrase
 there. That phrase-harvest limit remains OPEN.
 
+Both fixed kiosk units use the installed Python `ctypes` loader as a start
+gate for `no-xwayland.so`: the library must load and export
+`wlr_xwayland_create` before Cage can start. Both installers set mode 0644.
+The effective runtime directories are `/run/way-prompt-card` and
+`/run/way-prompt-attention`, each mode 0700. Neither contains a kiosk session
+bus or accessibility bus socket. The installed-image walk transfers the
+test-only isolation probe into `/run` over its serial guest channel and runs
+it against both live kiosks; no probe is shipped in the product image.
+
 The secure-attention gesture and private phrase added after this original
 acceptance run are specified in [way-sak.md](way-sak.md). The historical
 limitations and measurements below describe the earlier prompt build.

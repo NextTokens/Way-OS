@@ -766,3 +766,71 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 	expect_refusal_records(before, WAY_AUDIT_REFUSE_KERNEL, agent, pid,
 			       "io_uring credentials", 0, 3);
 }
+
+/* The kernel-log route first found by the guest-only ring probe. */
+static int ring_open_path(struct ring *ring, const char *path)
+{
+	struct io_uring_sqe sqe = {
+		.opcode = IORING_OP_OPENAT,
+		.fd = AT_FDCWD,
+		.addr = (unsigned long)path,
+		.open_flags = O_RDONLY | O_NONBLOCK,
+	};
+
+	return ring_do(ring, &sqe);
+}
+
+static void tries_old_personality_on_kernel_log(void *arg)
+{
+	struct report *r = arg;
+	struct ring old, own;
+	char buf[256];
+	int fd, res;
+
+	res = ring_make(&old);
+	EXPECT(res == 0);
+	if (res)
+		return;
+	/* Plain root can use this ring, so a later refusal is the principal. */
+	fd = ring_open_path(&old, "/dev/kmsg");
+	EXPECT(fd >= 0);
+	if (fd >= 0) {
+		EXPECT(read(fd, buf, sizeof(buf)) > 0);
+		close(fd);
+	}
+	EXPECT_OK(way_mint_agent(~0ULL));
+	report_id(r, self_id());
+	EXPECT_ERRNO(open("/dev/kmsg", O_RDONLY | O_NONBLOCK), EPERM);
+	EXPECT_ERRNO(open("/proc/kmsg", O_RDONLY | O_NONBLOCK), EPERM);
+	EXPECT(ring_open_path(&old, "/dev/kmsg") == -EPERM);
+	EXPECT(ring_open_path(&old, "/proc/kmsg") == -EPERM);
+	close(old.fd);
+
+	/* An agent's new personality has its principal and remains usable. */
+	res = ring_make(&own);
+	EXPECT(res == 0);
+	if (!res) {
+		fd = ring_open_path(&own, "/dev/null");
+		EXPECT(fd >= 0);
+		if (fd >= 0)
+			close(fd);
+		close(own.fd);
+	}
+}
+
+void t_agent_cannot_reuse_a_pre_mint_ring_personality(void)
+{
+	struct report r;
+	uint64_t before = chain_head();
+	__u64 agent = 0;
+	pid_t pid;
+
+	report_open(&r);
+	pid = spawn(tries_old_personality_on_kernel_log, &r);
+	EXPECT(wait_for(r.ready[0], &agent, sizeof(agent)) == 0);
+	reap(pid);
+	report_close(&r);
+	if (agent)
+		expect_refusal_records(before, WAY_AUDIT_REFUSE_KERNEL, agent,
+				       pid, "io_uring credentials", 0, 2);
+}

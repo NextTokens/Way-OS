@@ -34,6 +34,7 @@ void t_agent_reads_a_handed_fanotify_group_as_its_own(void);
 void t_agent_decides_nothing_through_a_handed_permission_group(void);
 void t_event_read_before_minting_is_not_answered_after(void);
 void t_agent_gains_nothing_through_a_ring_personality(void);
+void t_agent_cannot_reuse_a_pre_mint_ring_personality(void);
 
 /* t_credentials.c */
 void t_mint_refuses_an_inherited_sqpoll_ring(void);

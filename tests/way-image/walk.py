@@ -783,7 +783,6 @@ def on_walk(boot, password):
         time.sleep(.25)
     else:
         raise AssertionError('consent card did not appear after VT switch')
-    kiosk_probe_result(boot, 'card', 'way-prompt-kiosk')
     # A short noun must be refused without consuming the card. This also
     # proves the success path waits for the last key to reach the kiosk.
     boot.type('restar')
@@ -804,6 +803,9 @@ def on_walk(boot, password):
            'No approval sent; type the verb noun to approve.' in prompt
     print('noun refused: PASS (screen and journal)', flush=True)
     boot.wait_desktop('07-approved')
+    # The root probe ran during the card; this serial user's slice was frozen
+    # then, so read its result only after the ordinary session is restored.
+    kiosk_probe_result(boot, 'card', 'way-prompt-kiosk')
     try:
         result = boot.wait_journal('way-image-restart',
             lambda data: 'outcome status=0' in data and data.count('repoll status=0') == 2,

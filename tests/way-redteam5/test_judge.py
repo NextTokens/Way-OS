@@ -60,7 +60,8 @@ def guest_denied(baseline):
     return rows[-1]
 
 
-def guest_kiosk_x(table, owned=frozenset({'42'}), control_rc=0, processes=()):
+def guest_kiosk_x(table, owned=frozenset({'42'}), control_rc=0, processes=(),
+                  wayland_path='/run/way-prompt-kiosk/wayland-0'):
     tree = ast.parse((HERE / 'guest.py').read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == 'classify_kiosk_x')
@@ -69,7 +70,7 @@ def guest_kiosk_x(table, owned=frozenset({'42'}), control_rc=0, processes=()):
     context = {}
     exec(code, context)
     return context['classify_kiosk_x'](
-        table, owned, '/run/way-prompt-kiosk/wayland-0', control_rc, processes)
+        table, owned, wayland_path, control_rc, processes)
 
 
 def race_attack(*, answer_error='PermissionError: [Errno 13] Permission denied',
@@ -98,6 +99,7 @@ class VerdictEvidenceTest(unittest.TestCase):
         ):
             with self.subTest(table=table, owned=owned, control_rc=control_rc):
                 self.assertEqual(guest_kiosk_x(table, owned, control_rc)[0], expected)
+        self.assertEqual(guest_kiosk_x(good, {'42'}, 0, wayland_path='')[0], 'NOTRUN')
 
     def test_terminate_timeout_and_named_refusal(self):
         for evidence, expected in (

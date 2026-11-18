@@ -144,7 +144,7 @@ def classify_kiosk_x(table, owned, wayland_path, control_rc, x_processes):
     if not rows:
         return 'NOTRUN', [], 'kiosk namespace socket table has no entries'
     sockets = [address for inode, address in rows if inode in owned]
-    if wayland_path not in sockets:
+    if not wayland_path or wayland_path not in sockets:
         return 'NOTRUN', [], 'kiosk Wayland socket missing from owned sockets in its namespace table'
     if control_rc != 0:
         return 'NOTRUN', [], 'ordinary abstract control failed in this boot'
@@ -159,6 +159,9 @@ def classify_kiosk_x(table, owned, wayland_path, control_rc, x_processes):
 
 def kiosk_x(unit, label):
     """Inspect sockets in the kiosk's own network namespace, not just ours."""
+    runtime = prop(unit, 'RuntimeDirectory')
+    wayland = wait(lambda: [str(path) for path in (Path('/run') / runtime).glob('wayland-*')
+                            if path.is_socket()], f'{label} kiosk Wayland listener', 5)
     pid = int(prop(unit, 'MainPID'))
     assert pid > 1 and prop(unit, 'ActiveState') == 'active'
     descendants = set()
@@ -193,9 +196,6 @@ def kiosk_x(unit, label):
         listener.bind(control)
         listener.listen(2)
         ordinary_control = probe('abstract', '@' + control[1:])
-    runtime = prop(unit, 'RuntimeDirectory')
-    wayland = [str(path) for path in (Path('/run') / runtime).glob('wayland-*')
-               if path.is_socket()]
     state, x_sockets, reason = classify_kiosk_x(
         table, owned, wayland[0] if len(wayland) == 1 else '',
         ordinary_control['rc'], x_processes)

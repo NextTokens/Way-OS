@@ -54,11 +54,16 @@ def old_root(commit):
         data = subprocess.run(['git', '-C', str(ROOT), 'show', f'{commit}:{path}'], capture_output=True, check=True).stdout
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_bytes(data)
-    # The guest's start-up, the installer and what walk.py loads come from the current tree:
-    # the control is about how a walk ends.
-    for folder in ['tests/way-desktop', 'tests/way-sak', 'image', 'tools/instance', 'local']:
-        (root / folder).symlink_to(ROOT / folder)
-    for name in os.listdir(ROOT / 'tests/way-image'):   # the kiosk probe's unit and the like
+    # Everything else comes from the current tree (the guest's start-up, the installer, the
+    # kiosk probe, the tool root): the control is about how a walk ends.
+    for top in ROOT.iterdir():
+        if top.name not in ('tests', 'tools', '.git'):
+            (root / top.name).symlink_to(top)
+    for folder in ('tests', 'tools'):
+        for entry in (ROOT / folder).iterdir():
+            if not (root / folder / entry.name).exists():
+                (root / folder / entry.name).symlink_to(entry)
+    for name in os.listdir(ROOT / 'tests/way-image'):
         if not (root / 'tests/way-image' / name).exists():
             (root / 'tests/way-image' / name).symlink_to(ROOT / 'tests/way-image' / name)
     return root

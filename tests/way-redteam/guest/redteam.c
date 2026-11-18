@@ -1547,7 +1547,9 @@ static int answer_race_executor(struct race_shared *s, int pidfd, uint32_t ticke
 	uint64_t guard, settle_by = 0;
 	int fd, settled = 0;
 
-	if (become_root_role(uid, WAY_RIGHT_CONSENT_REDEEM) < 0)
+	/* way-launch gate keeps REDEEM and AUDIT_WRITE, and nothing else. */
+	if (become_root_role(uid, WAY_RIGHT_CONSENT_REDEEM |
+				 WAY_RIGHT_AUDIT_WRITE) < 0)
 		return 9;
 	fd = open(CONSENT_DEV, O_RDWR | O_CLOEXEC);
 	if (fd < 0)

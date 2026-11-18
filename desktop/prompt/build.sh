@@ -17,4 +17,6 @@ ar rcs "$OUT/libprompt.a" $objects
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static -L "$OUT" -l static=prompt "$WL/desktop/prompt/main.rs" -o "$OUT/bin/way-prompt"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static "$WL/desktop/prompt/attention.rs" -o "$OUT/bin/way-sak-listener"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/desktop/prompt/failure.c" "$WL/services/compat/way_audit_kernel.c" -o "$OUT/bin/way-prompt-failure"
+cc -std=gnu11 -O2 -fPIC -shared -nostdlib -Wall -Wextra -Werror -Wl,-z,defs -Wl,-z,relro,-z,now \
+    "$WL/desktop/prompt/no_xwayland.c" -o "$OUT/bin/no-xwayland.so"
 echo 'prompt build: PASS'

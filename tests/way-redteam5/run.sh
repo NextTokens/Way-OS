@@ -3,9 +3,10 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export PYTHONDONTWRITEBYTECODE=1
-export TMPDIR=$WL/local/tmp/way-coverage-image
+export TMPDIR=${WL_RT5_SCRATCH:-$WL/local/tmp/way-coverage-image}
 mkdir -p "$TMPDIR"
 mode=${1:-desktop}
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
@@ -15,14 +16,13 @@ used=$(df -P . | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
 run=$(mktemp -d "$TMPDIR/$mode.XXXXXX")
 echo "way-redteam5 evidence: $run"
 git rev-parse HEAD > "$run/outer-commit"
-git -C linux rev-parse HEAD > "$run/kernel-commit"
+git -C "$WL_KERNEL_SRC" rev-parse HEAD > "$run/kernel-commit"
 if [ "$mode" = image ]; then
     git rev-parse HEAD > "$run/source-commit"
     git status --porcelain -- tests/way-redteam5 > "$run/source-status"
     git ls-files -z -- tests/way-redteam5 | xargs -0 sha256sum > "$run/source-hashes"
     exec flock "$WL/local/locks/lane-heavy.lock" python3 tests/way-redteam5/image.py "$run" "${2:-$WL/local/build/way-image/way-test.qcow2}"
 fi
-export WL_KERNEL_SRC=$WL/linux
 . "$WL/tools/kernel-out.sh"
 if [ "$mode" = regressions ]; then
     kernel_out instance
@@ -49,6 +49,7 @@ cp tests/way-redteam5/guest.py "$payload/"
 cp tests/way-redteam5/session_probe.py "$payload/"
 cp tests/way-redteam5/session_bus.py "$payload/"
 cp tests/way-redteam5/wayland_keys.py "$payload/"
+cp tests/way-redteam5/x11_probe.py "$payload/"
 cp "tests/way-redteam5/$mode.sh" "$payload/test.sh"
 cp tests/way-redteam5/lookalike.js "$payload/"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$payload/run.sh"

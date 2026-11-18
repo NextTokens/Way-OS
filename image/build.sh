@@ -92,6 +92,8 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
     -L "$OUT/prompt" -l static=prompt desktop/prompt/main.rs -o "$PAYLOAD/bin/way-prompt"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     desktop/prompt/failure.c services/compat/way_audit_kernel.c -o "$PAYLOAD/bin/way-prompt-failure"
+cc -std=gnu11 -O2 -fPIC -shared -nostdlib -Wall -Wextra -Werror $repro_cflags \
+    -Wl,-z,defs -Wl,-z,relro,-z,now desktop/prompt/no_xwayland.c -o "$PAYLOAD/bin/no-xwayland.so"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     desktop/prompt/attention.rs -o "$PAYLOAD/bin/way-sak-listener"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$WL/local/toolroot/usr/include" \

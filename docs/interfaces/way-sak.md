@@ -33,7 +33,8 @@ the phrase is not a secret if it is entered into a look-alike desktop window.
 The desktop and agents cannot traverse the private phrase socket directory.
 The phrase is stored per uid under `/etc/way-prompt/indicators/`, root-owned,
 group `way-prompt`, mode 0640. The root helper copies only the active uid's
-phrase into the kiosk's private runtime directory. Without a phrase, cards
+phrase to `/run/way-prompt/indicator` behind the root:way-prompt 0710
+directory. Without a phrase, cards
 are denied and the attention screen says “No phrase set. Do not approve.”
 Without a holder-chosen phrase, a card has no private indicator to compare
 against a desktop look-alike. A phrase that exists but cannot be read is shown
@@ -48,6 +49,25 @@ typing the phrase into an ordinary window, compromise of the privileged kiosk
 account, and root compromise can reveal or defeat it. The phrase does not
 authenticate a request or change either consent answer; the kernel ticket and
 single-use token still govern execution.
+
+The attention screen runs the same X-disabled Cage invocation as the card. Its
+unit has a separate uid-61200-owned 0700 runtime at
+`/run/way-prompt-attention`, a private network namespace for abstract UNIX
+sockets, private `/tmp` and IPC, and the same address-family, home, system,
+kernel and capability restrictions. The Wayland socket and Cage's
+unconditionally advertised Xwayland-shell, screen-copy, dmabuf, virtual-input,
+output-management and gamma-control globals can be reached by uid 61200 and
+root, not by an ordinary login uid. Logind still uses the pathname system
+bus, and the display still needs DRM and input devices.
+
+Before the fix, the attention kiosk was probed during its real no-card screen
+in a QEMU guest. It owned pathname and abstract X listeners on display `:2`;
+an ordinary uid connected to the abstract listener, but `XOpenDisplay` failed
+while the kiosk-uid control succeeded. This stopped ordinary-user window
+mapping, reading the phrase's pixels and X keyboard access at authentication;
+those effects were not demonstrated. The live `tests/way-sak/run.sh` regression
+now checks for no X process or listener and proves the Wayland runtime and
+abstract namespace isolation with positive controls.
 
 The listener opens `/dev/way-sak` once; the kernel permits one reader and no
 writer. The privileged helper serializes display transitions with a lock in

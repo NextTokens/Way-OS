@@ -111,6 +111,8 @@ until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; 
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop not frozen'; sleep .03
 done
 echo 'WAY-SAK STEP no-card-visible'
+sleep 1.5
+python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention || fail 'attention kiosk isolation'
 wait_close
 cgroup=/sys/fs/cgroup/system.slice/way-sak.service
 [ -r "$cgroup/pids.peak" ] && [ -r "$cgroup/memory.peak" ] || fail 'SAK cgroup peak counters missing'

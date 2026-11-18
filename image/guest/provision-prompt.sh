@@ -9,6 +9,7 @@ groupadd --system way-prompt-desktop
 mkdir -p /etc/way-prompt/indicators /usr/lib/way-prompt /etc/dbus-1/system.d
 chmod 0700 /etc/way-prompt/indicators
 cp prompt/card.js prompt/no-card.js prompt/session-control prompt/restore-session bin/way-prompt bin/way-prompt-failure bin/way-sak-listener bin/way-phrase /usr/lib/way-prompt/
+cp bin/no-xwayland.so /usr/lib/way-prompt/
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
 cp prompt/way-prompt-kiosk.service /etc/systemd/system/
 cp prompt/way-sak-kiosk.service prompt/way-sak.service prompt/way-phrase.service /etc/systemd/system/

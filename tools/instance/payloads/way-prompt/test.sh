@@ -101,11 +101,12 @@ loginctl show-session "$session" > "$WAY_RESULTS/desktop-session.txt"
 systemctl show user-1000.slice -p FreezerState > "$WAY_RESULTS/freeze.txt"
 [ "$(loginctl show-session "$prompt_session" -p VTNr --value)" = 8 ] || fail 'prompt VT'
 [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'desktop active'
+python3 /way/payload/kiosk_isolation.py way-prompt-kiosk way-prompt-card || fail 'card kiosk isolation'
 probe=/usr/lib/way-w1/prompt-probe
 # A live prompt Wayland socket is required before negative attempts.
-wayland=$(find /run/user/61200 -maxdepth 1 -type s -name 'wayland-*' | head -1)
+wayland=$(find /run/way-prompt-card -maxdepth 1 -type s -name 'wayland-*' | head -1)
 [ -S "$wayland" ] || fail 'live prompt socket'
-runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/user/61200 WAYLAND_DISPLAY=$(basename "$wayland") wayland-info > "$WAY_RESULTS/protocols.txt"
+runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/way-prompt-card WAYLAND_DISPLAY=$(basename "$wayland") wayland-info > "$WAY_RESULTS/protocols.txt"
 as_user "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/user/61200/bus /run/user/61200/at-spi/bus > "$WAY_RESULTS/unconfined-sockets.log"
 # The user's real session/accessibility buses are reachable before the switch;
 # their event loops cannot serve injection or screen capture while frozen.

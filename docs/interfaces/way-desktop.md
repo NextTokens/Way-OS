@@ -150,6 +150,48 @@ the saved result without another restart.
 
 ## Trust boundary and input injection
 
+### Privileged card compositor
+
+The VT 8 consent card runs in its own Cage compositor as uid 61200. Packaged
+Cage 0.2.1 creates Xwayland without a disable switch, so the fixed service
+loads `no-xwayland.so` before Cage. That interposes Cage's
+`wlr_xwayland_create` call with a null result, which Cage treats as X support
+unavailable. The unit requires the library before starting. There is no X
+server or X socket for this card.
+
+The unit gives Cage `/run/way-prompt-card` as `XDG_RUNTIME_DIR`, created
+0700 for uid 61200. Its Wayland pathname socket is usable by the card client
+and other code already running as uid 61200, plus root; an ordinary login uid
+cannot traverse the directory. `PrivateNetwork` gives the unit a separate
+abstract UNIX socket namespace; `PrivateTmp` gives it a separate `/tmp`;
+`PrivateIPC` separates SysV IPC. `RestrictAddressFamilies` permits only UNIX
+and netlink sockets used by the compositor and logind. `ProtectHome` and
+`ProtectSystem=strict` prevent access to user homes and writes to the image;
+the unit still needs DRM, input devices, the system bus and its runtime paths,
+so it cannot use `PrivateDevices`. Kernel tunable, module and control-group
+protection and an empty capability set reduce other reachable interfaces.
+The card's `/run/way-prompt/ui.sock` remains behind its root:way-prompt 0710
+parent and retains its peer check; the kiosk namespace does not change its
+pathname reachability.
+
+Cage 0.2.1 advertises Xwayland shell, screen copy, dmabuf export, virtual
+input, output management and gamma-control Wayland globals unconditionally.
+It has no per-global disable option. They remain reachable only by clients with uid
+61200 or root through the 0700 runtime. This boundary assumes those trusted
+processes stay trusted.
+
+The pre-fix QEMU probe found `/tmp/.X11-unix/X2` and abstract
+`@/tmp/.X11-unix/X2` owned by the card. An ordinary uid 1000 connected to
+the abstract listener but failed `XOpenDisplay(:2)` while a kiosk-uid control
+authenticated. Mapping, pixel capture and key interception or injection
+were therefore stopped at X access control; none was demonstrated on the
+card. The post-fix guest tests require no X listener, a successful ordinary
+abstract-socket control outside the kiosk, and failure to reach a listener
+inside its network namespace. `tests/way-prompt/run.sh` checks the live
+card; `tests/way-redteam5/run.sh desktop` checks both X access steps.
+
+### Modal shell boundary
+
 **The helper trusts Shell for complete, unobscured presentation, the truth of SHOWN, the
 actual human origin of input, typed text, and the keyboard/focus rules.** It verifies the
 peer process and independently enforces the consent rules, but it cannot prove that a pixel

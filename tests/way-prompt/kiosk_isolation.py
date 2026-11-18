@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Guest-only, live checks for the two privileged display units."""
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import subprocess
+import sys
+
+
+def property_of(unit, name):
+    return subprocess.check_output(
+        ['systemctl', 'show', unit, '-p', name, '--value'], text=True).strip()
+
+
+def descendants(pid):
+    found = set()
+    pending = [pid]
+    while pending:
+        child = pending.pop()
+        if child in found:
+            continue
+        found.add(child)
+        try:
+            pending.extend(int(item) for item in
+                           Path(f'/proc/{child}/task/{child}/children').read_text().split())
+        except OSError:
+            pass
+    return found
+
+
+def owned_sockets(pids, table):
+    inodes = set()
+    for pid in pids:
+        try:
+            for fd in Path(f'/proc/{pid}/fd').iterdir():
+                match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd))
+                if match:
+                    inodes.add(match[1])
+        except OSError:
+            pass
+    return [fields[7] for line in table.splitlines()[1:]
+            if len(fields := line.split(maxsplit=7)) == 8 and fields[6] in inodes]
+
+
+def connect_as(uid, address):
+    code = ('import socket,sys; s=socket.socket(socket.AF_UNIX); '
+            'a=sys.argv[1]; s.connect("\\0"+a[1:] if a.startswith("@") else a); s.close()')
+    command = ['python3', '-c', code, address]
+    if uid != 0:
+        command = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--init-groups', *command]
+    return subprocess.run(command, capture_output=True, text=True, timeout=4)
+
+
+def check(unit, runtime_name):
+    pid = int(property_of(unit, 'MainPID'))
+    assert pid > 1 and property_of(unit, 'ActiveState') == 'active', unit
+    pids = descendants(pid)
+    unix_table = Path(f'/proc/{pid}/net/unix').read_text()
+    sockets = owned_sockets(pids, unix_table)
+    x_sockets = [name for name in sockets if 'X11-unix' in name or 'Xwayland' in name]
+    x_processes = [str(Path(f'/proc/{child}/exe').resolve()) for child in pids
+                   if Path(f'/proc/{child}/exe').exists() and
+                   Path(f'/proc/{child}/exe').resolve().name == 'Xwayland']
+    print(f'WAY-KIOSK {unit} pids={sorted(pids)} sockets={sockets} X={x_sockets} '
+          f'X-processes={x_processes}', flush=True)
+    assert not x_sockets and not x_processes, 'kiosk exposed an X server'
+
+    expected = Path('/run') / runtime_name
+    assert property_of(unit, 'RuntimeDirectory') == runtime_name
+    assert property_of(unit, 'RuntimeDirectoryMode') == '0700'
+    assert property_of(unit, 'PrivateNetwork') == 'yes'
+    assert property_of(unit, 'PrivateTmp') == 'yes'
+    assert property_of(unit, 'PrivateIPC') == 'yes'
+    assert os.stat(f'/proc/{pid}/ns/net').st_ino != os.stat('/proc/self/ns/net').st_ino
+    assert os.stat(f'/proc/{pid}/ns/mnt').st_ino != os.stat('/proc/self/ns/mnt').st_ino
+    directory = expected.stat()
+    assert stat.S_IMODE(directory.st_mode) == 0o700 and directory.st_uid == 61200
+    wayland = [path for path in expected.glob('wayland-*') if path.is_socket()]
+    assert len(wayland) == 1, wayland
+    assert str(wayland[0]) in sockets, sockets
+    for child in pids:
+        if Path(f'/proc/{child}/exe').exists() and Path(f'/proc/{child}/exe').resolve().name == 'cage':
+            environment = Path(f'/proc/{child}/environ').read_bytes().split(b'\0')
+            assert f'XDG_RUNTIME_DIR={expected}'.encode() in environment
+            assert '/usr/lib/way-prompt/no-xwayland.so' in Path(f'/proc/{child}/maps').read_text()
+            break
+    else:
+        raise AssertionError('live Cage process missing')
+
+    owner = connect_as(61200, str(wayland[0]))
+    outsider = connect_as(1000, str(wayland[0]))
+    assert owner.returncode == 0, owner.stderr
+    assert outsider.returncode != 0 and 'Permission denied' in outsider.stderr, outsider
+    control_name = f'@way-kiosk-control-{pid}'
+    with socket.socket(socket.AF_UNIX) as control:
+        control.bind('\0' + control_name[1:])
+        control.listen(2)
+        good = connect_as(1000, control_name)
+        assert good.returncode == 0, good.stderr
+    # A listener created in the kiosk's namespace is visible to a control
+    # client in that namespace, while the ordinary account stays outside it.
+    private_name = f'@way-kiosk-private-{pid}'
+    server_code = ('import socket,sys,time; s=socket.socket(socket.AF_UNIX); '
+                   's.bind("\\0"+sys.argv[1][1:]); s.listen(2); '
+                   'print("ready",flush=True); time.sleep(5)')
+    server = subprocess.Popen(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
+                               server_code, private_name], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+    try:
+        assert server.stdout.readline().strip() == 'ready', server.stderr.read()
+        outside = connect_as(1000, private_name)
+        assert outside.returncode != 0 and 'Connection refused' in outside.stderr, outside
+        inside = subprocess.run(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
+                                 'import socket,sys; s=socket.socket(socket.AF_UNIX); '
+                                 's.connect("\\0"+sys.argv[1][1:])', private_name],
+                                capture_output=True, text=True, timeout=4)
+        assert inside.returncode == 0, inside.stderr
+    finally:
+        server.terminate()
+        server.wait(timeout=3)
+    print(f'WAY-KIOSK PASS {unit}: no X server; private network, tmp and 0700 '
+          'Wayland runtime; ordinary-user abstract control connected; '
+          'private abstract control isolated', flush=True)
+
+
+if __name__ == '__main__':
+    assert Path('/way/payload').is_dir() and os.geteuid() == 0
+    check(sys.argv[1], sys.argv[2])

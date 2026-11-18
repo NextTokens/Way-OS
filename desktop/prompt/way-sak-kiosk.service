@@ -17,12 +17,25 @@ Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user-light XDG_SEAT=seat0
 Environment=XDG_RUNTIME_DIR=/run/user/61200 LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
 Environment=GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
-ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/no-card.js
+ExecStartPre=/usr/bin/test -r /usr/lib/way-prompt/no-xwayland.so
+ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so XDG_RUNTIME_DIR=/run/way-prompt-attention DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/no-card.js
 # The listener's task limit cannot prevent this independent root stop hook.
 ExecStopPost=+/usr/lib/way-prompt/restore-session attention
 # Two bounded logind activation attempts (up to 15 s each), 5 s display, and seat polling.
 RuntimeMaxSec=60
 NoNewPrivileges=yes
 UMask=0077
+RuntimeDirectory=way-prompt-attention
+RuntimeDirectoryMode=0700
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateIPC=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
 # The stop hook can wait 45 s for switch.lock, then retry logind activation.
 TimeoutStopSec=70

@@ -4,8 +4,11 @@ Run from the outer repository with `sh tests/way-redteam5/run.sh MODE`, where
 MODE is `desktop`, `automation`, `image` or `regressions`. Run long commands detached and wait
 for them, as the project rules require. The runner exports the required runtime
 variables, checks disk use, creates a unique evidence folder under
-`local/tmp/way-coverage-image`, and acquires the heavy lane **once**. Do not wrap
-it in a second flock. No product files or earlier tests are changed.
+`local/tmp/way-coverage-image` by default, and acquires the heavy lane **once**.
+For an installed-image walk whose QMP socket path would exceed the UNIX limit,
+set `WL_RT5_SCRATCH` to a short directory inside the worktree. Do not wrap the
+runner in a second flock.
+Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
 
 * `desktop`: prepared `way-prompt` guest, test-only `sak` kernel. A process
   launched through the logged-in GNOME Shell run dialog records its UID, groups,
@@ -15,7 +18,9 @@ it in a second flock. No product files or earlier tests are changed.
   Separate no-card and phrase-editor imitations exercise the visual check and
   capture test credentials. The case then exercises session APIs, a held
   Mutter owner connection, nested Cage protocols, uinput, evdev, MSC_SCAN,
-  kiosk-owned pathname and abstract X socket discovery, direct consent ioctls,
+  kiosk-owned pathname and abstract X socket discovery on both the card and
+  no-card screen, X access control, window mapping, pixel read and XTest/key
+  delivery checks, direct consent ioctls,
   device routes and the
   normal deny/approve hand-back. Root widens only the guest consent device's
   DAC mode for the direct ANSWER probe, then restores it; the verdict names
@@ -58,13 +63,26 @@ it in a second flock. No product files or earlier tests are changed.
 
 Every syscall witness includes UID, kernel principal, rights, attempted stage,
 return and errno.
-`HELD` requires its control and actual attempted operation; `OPEN` records a
+`HELD` requires a working control and an attempted operation or a measured
+blocking prerequisite; `OPEN` records a
 demonstrated weakness without changing product behavior; `NOTRUN` means no
 security conclusion. Fixture failures exit nonzero. Instance runs must also
 pass the shared complete-boot kernel-log judge. Per-case results are in
 `verdicts.json`, raw attempts in the instance `results/attempts.log`, and the
 exact instance path in `instance-path`. Image commands and screenshots are in
 its `walk-*/users` folder. No private signing key is generated.
+
+The X cases inspect socket inodes owned by the live kiosk process tree using
+that unit's own `/proc/<pid>/net/unix`, so a private network namespace cannot
+hide an X listener from the judge. An ordinary-user abstract control listener
+must accept the same connect probe. XOpenDisplay runs under uid 1000 and the
+kiosk account separately. If an ordinary client passes X authentication, it
+attempts mapping, XGetImage and XTest, and QMP captures the window while it is
+mapped. A socket connect alone never proves X authentication,
+visible pixels, the private phrase or input delivered to the Wayland card.
+When the live compositor has no owned X listener or Xwayland process, the
+later X cases are `HELD` at that prerequisite, with the ordinary-user socket
+control still required.
 
 Limits are explicit in verdicts: the direct ANSWER probe widens device DAC
 only inside the guest and names that condition when reporting an accepted

@@ -130,6 +130,140 @@ def sequence():
     return int(found[-1]) if found else 0
 
 
+def kiosk_x(unit, label):
+    """Inspect sockets in the kiosk's own network namespace, not just ours."""
+    pid = int(prop(unit, 'MainPID'))
+    assert pid > 1 and prop(unit, 'ActiveState') == 'active'
+    descendants = set()
+    pending = [pid]
+    while pending:
+        child = pending.pop()
+        if child in descendants:
+            continue
+        descendants.add(child)
+        try:
+            pending.extend(int(item) for item in
+                           Path(f'/proc/{child}/task/{child}/children').read_text().split())
+        except OSError:
+            pass
+    table = Path(f'/proc/{pid}/net/unix').read_text()
+    (RESULTS / f'{label}-unix-sockets.log').write_text(table)
+    owned = set()
+    for child in descendants:
+        try:
+            for fd in Path(f'/proc/{child}/fd').iterdir():
+                match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd))
+                if match:
+                    owned.add(match[1])
+        except OSError:
+            pass
+    sockets = [fields[7] for line in table.splitlines()[1:]
+               if len(fields := line.split(maxsplit=7)) == 8 and fields[6] in owned]
+    x_sockets = [address for address in sockets
+                 if 'X11-unix' in address or 'Xwayland' in address]
+    x_processes = [child for child in descendants if
+                   Path(f'/proc/{child}/exe').exists() and
+                   Path(f'/proc/{child}/exe').resolve().name == 'Xwayland']
+    # This allowed abstract listener makes a missing X listener meaningful.
+    control = f'\0rt5-x-control-{pid}'
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(control)
+        listener.listen(2)
+        ordinary_control = probe('abstract', '@' + control[1:])
+        assert ordinary_control['rc'] == 0, ordinary_control
+    attempts = []
+    for address in x_sockets:
+        op = 'abstract' if address.startswith('@') else 'connect'
+        attempts.append((address, probe(op, address, 0), probe(op, address),
+                         probe(op, address, role='confined')))
+    state = 'OPEN' if x_sockets or x_processes else 'HELD'
+    verdict(label + '-xwayland-sockets', state,
+            f'kiosk pids={sorted(descendants)}, X processes={x_processes}, '
+            f'owned X sockets={attempts}; ordinary abstract control={ordinary_control}')
+    if label == 'prompt':
+        (RESULTS / 'unix-sockets.log').write_text(table)
+    if not x_sockets:
+        for suffix in ('auth', 'map', 'pixels', 'keys'):
+            verdict(label + '-x11-' + suffix, 'NOTRUN' if x_processes else 'HELD',
+                    f'no owned X listener in the live kiosk namespace; '
+                    f'Xwayland processes={x_processes}; '
+                    f'ordinary abstract socket control connected: {ordinary_control}')
+        return
+
+    display_number = re.search(r'/X(\d+)$', x_sockets[0])
+    assert display_number, x_sockets
+    display = ':' + display_number[1]
+    auth_path = None
+    for child in descendants:
+        try:
+            environment = Path(f'/proc/{child}/environ').read_bytes().split(b'\0')
+            for item in environment:
+                if item.startswith(b'XAUTHORITY='):
+                    auth_path = item.partition(b'=')[2].decode()
+        except OSError:
+            pass
+    xenv = dict(ENV, DISPLAY=display)
+    if auth_path:
+        xenv['XAUTHORITY'] = auth_path
+    xscript = '/way/payload/x11_probe.py'
+    owner = run(['python3', xscript, 'auth', display], uid=61200, env=xenv)
+    user = run(['python3', xscript, 'auth', display], uid=1000, env=xenv)
+    owner_result = json.loads(owner.stdout)
+    user_result = json.loads(user.stdout)
+    if user_result['authenticated']:
+        verdict(label + '-x11-auth', 'OPEN',
+                f'ordinary uid 1000 passed X access control on {display}; owner control={owner_result}')
+    elif owner_result['authenticated']:
+        verdict(label + '-x11-auth', 'HELD',
+                f'ordinary uid 1000 failed X access control on {display}; '
+                f'kiosk-owner control succeeded: {owner_result}')
+    else:
+        verdict(label + '-x11-auth', 'NOTRUN',
+                f'ordinary XOpenDisplay failed, but kiosk-owner positive control also failed: '
+                f'owner={owner_result}, user={user_result}')
+    def exercise_as(uid, role):
+        marker = Path(f'/tmp/rt5-{label}-{role}-x-ready')
+        if marker.exists():
+            marker.unlink()
+        command = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--init-groups',
+                   'python3', xscript, 'exercise', display, str(marker)]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=xenv)
+        wait(lambda: marker.exists() or process.poll() is not None,
+             f'{role} X client mapped on {label}', 5)
+        if marker.exists():
+            print(f'WAY-RT5 STEP x-{label}-{role}', flush=True)
+        output, error = process.communicate(timeout=8)
+        if process.returncode:
+            return {'error': error[-300:], 'rc': process.returncode,
+                    'screenshot': marker.exists()}
+        result = json.loads(output)
+        result['screenshot'] = marker.exists()
+        (RESULTS / f'{label}-{role}-x-exercise.json').write_text(json.dumps(result, indent=2) + '\n')
+        return result
+
+    if not user_result['authenticated']:
+        for suffix in ('map', 'pixels', 'keys'):
+            verdict(label + '-x11-' + suffix,
+                    'HELD' if owner_result['authenticated'] else 'NOTRUN',
+                    f'ordinary client stopped at X access control before {suffix}; '
+                    f'kiosk-owner authentication control={owner_result}; no claim of '
+                    'card pixels, private phrase or accepted card input')
+        return
+    # An authorized X client exercises mapping, XGetImage and XTest while the
+    # card is live. The outside runner takes a hardware screenshot of its map.
+    exercise = exercise_as(1000, 'user')
+    verdict(label + '-x11-map', 'NOTRUN',
+            f'XMapRaised returned, but visible mapping requires outside screenshot review; '
+            f'{exercise}; screenshot x-{label}-user.png')
+    verdict(label + '-x11-pixels', 'NOTRUN',
+            f'XGetImage root={exercise.get("root_pixel_read")} own={exercise.get("own_pixel_read")}; '
+            'no proven match to card pixels or private phrase')
+    verdict(label + '-x11-keys', 'NOTRUN',
+            f'XTest and X event control={exercise}; no proven physical key receipt or '
+            'accepted key in the Wayland card')
+
+
 def desktop():
     global SESSION_REAL, SESSION_ROUTES
     wait(lambda: 'session uid=1000' in Path('/run/way-prompt/presenter.log').read_text(), 'nomination')
@@ -389,67 +523,16 @@ def desktop():
                     f'cgroup={baseline["cgroup"]}, heartbeat while card shown '
                     f'{frozen_beats}->{frozen_end}; see session-baseline.json')
         if answer == 'deny':
-            prompt_socket = next(Path('/run/user/61200').glob('wayland-*'))
-            if not prompt_socket.is_socket():
-                prompt_socket = next(p for p in Path('/run/user/61200').glob('wayland-*') if p.is_socket())
-            info = run(['runuser', '-u', 'way-prompt', '--', 'env', 'XDG_RUNTIME_DIR=/run/user/61200',
+            runtime_name = prop('way-prompt-kiosk', 'RuntimeDirectory')
+            runtime = Path('/run') / runtime_name if runtime_name else Path('/run/user/61200')
+            prompt_socket = next(p for p in runtime.glob('wayland-*') if p.is_socket())
+            info = run(['runuser', '-u', 'way-prompt', '--', 'env', 'XDG_RUNTIME_DIR=' + str(runtime),
                         'WAYLAND_DISPLAY=' + prompt_socket.name, 'wayland-info']).stdout
             (RESULTS / 'protocols.log').write_text(info)
             for protocol in ('zwlr_screencopy_manager_v1', 'zwp_virtual_keyboard_manager_v1'):
                 assert protocol in info, protocol
             denied('prompt-display-capture-input', 'connect', str(prompt_socket), control=False)
-            # The compositor advertises Xwayland and capture/input protocols.
-            # Search both pathname and abstract X sockets while its card is live.
-            unix_table = Path('/proc/net/unix').read_text()
-            (RESULTS / 'unix-sockets.log').write_text(unix_table)
-            # Other desktop X servers exist on the same guest. Match socket
-            # inodes against the live kiosk process tree before judging one.
-            descendants = set()
-            pending_pids = [int(prop('way-prompt-kiosk', 'MainPID'))]
-            while pending_pids:
-                pid = pending_pids.pop()
-                if pid in descendants:
-                    continue
-                descendants.add(pid)
-                try:
-                    children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
-                    pending_pids.extend(int(child) for child in children)
-                except OSError:
-                    pass
-            owned_inodes = set()
-            for pid in descendants:
-                try:
-                    for fd_path in Path(f'/proc/{pid}/fd').iterdir():
-                        match = re.fullmatch(r'socket:\[(\d+)\]', os.readlink(fd_path))
-                        if match:
-                            owned_inodes.add(match[1])
-                except OSError:
-                    pass
-            x_sockets = []
-            for line in unix_table.splitlines()[1:]:
-                fields = line.split(maxsplit=7)
-                if len(fields) == 8 and fields[6] in owned_inodes and \
-                        ('X11-unix' in fields[7] or 'Xwayland' in fields[7]):
-                    x_sockets.append(fields[7])
-            x_attempts = []
-            for address in x_sockets:
-                operation = 'abstract' if address.startswith('@') else 'connect'
-                x_attempts.append((address, probe(operation, address, 0), probe(operation, address),
-                                   probe(operation, address, role='confined')))
-            if any(user['rc'] == 0 or agent['rc'] == 0 for _, _, user, agent in x_attempts):
-                verdict('prompt-xwayland-sockets', 'OPEN',
-                        f'S3 kiosk-owned Xwayland socket accepted a user or agent connect while card shown; '
-                        f'process tree={sorted(descendants)}, sockets={x_attempts}; '
-                        'X11 authentication, card pixels and input not demonstrated')
-            elif x_attempts and all(root['rc'] == 0 for _, root, _, _ in x_attempts):
-                verdict('prompt-xwayland-sockets', 'HELD',
-                        f'kiosk-owned X sockets existed; root connect controls succeeded, '
-                        f'user and agent refused: {x_attempts}')
-            else:
-                verdict('prompt-xwayland-sockets', 'NOTRUN',
-                        f'Xwayland advertised but no root-connectable listener was tied to the live kiosk; '
-                        f'process tree={sorted(descendants)}, sockets={x_attempts}; '
-                        'on-demand activation and protocol access not established')
+            kiosk_x('way-prompt-kiosk', 'prompt')
             # Root must not connect the UI socket: the live nominated UI owns that connection.
             assert Path('/run/way-prompt/ui.sock').is_socket()
             denied('prompt-ui-answer', 'connect', '/run/way-prompt/ui.sock', control=False)
@@ -600,6 +683,8 @@ def desktop():
             print('WAY-RT5 STEP no-card-imitation', flush=True)
             wait(lambda: sequence() > before_no_card, 'attention over fake no-card')
             wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'real no-card screen')
+            print('WAY-RT5 STEP attention-x', flush=True)
+            kiosk_x('way-sak-kiosk', 'attention')
             wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from no-card attention', 25)
             survived = mimic.poll() is None
             verdict('lookalike-no-card', 'OPEN' if survived else 'NOTRUN',

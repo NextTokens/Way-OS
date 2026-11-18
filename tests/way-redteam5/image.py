@@ -271,11 +271,14 @@ class AdversarialBoot(walk.Boot):
         self.wait_desktop('rt5-restored')
         restored_ns = time.time_ns()
         self.command('touch /tmp/rt5-stop')
-        a_log_after = self.wait_command('cat /tmp/rt5-a-agent.log',
-                                        lambda data: data.count('beat-ns=') > beats_before,
-                                        'A session agent resumed after card')
-        self.command('touch /tmp/rt5-a-stop')
-        a_journal = self.command('journalctl -b -u way-user-loop@wayuser -o cat --no-pager', expected=None)
+        a_log_after = ''
+        a_journal = ''
+        if agentic:
+            a_log_after = self.wait_command('cat /tmp/rt5-a-agent.log',
+                                            lambda data: data.count('beat-ns=') > beats_before,
+                                            'A session agent resumed after card')
+            self.command('touch /tmp/rt5-a-stop')
+            a_journal = self.command('journalctl -b -u way-user-loop@wayuser -o cat --no-pager', expected=None)
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
@@ -283,17 +286,18 @@ class AdversarialBoot(walk.Boot):
         assert 'observed-live-card' in attack
         beat_start = re.search(r'(?m)^a-beats-start=(\d+)$', attack)
         beat_end = re.search(r'(?m)^a-beats-end=(\d+)$', attack)
-        a_agent_ok = ('a-agent-event-rc=0' in a_log_after and
+        a_agent_ok = (agentic and 'a-agent-event-rc=0' in a_log_after and
                       'user worker Landlock refused' in a_journal and beat_start and beat_end and
                       beat_start[1] == beat_end[1] and a_log_after.count('beat-ns=') > int(beat_end[1]))
         verdict('image-a-session-freeze', 'HELD' if a_agent_ok else 'NOTRUN',
-                f'A graphical agent admitted own event={"a-agent-event-rc=0" in a_log_after}, '
+                f'agentic installed={agentic}; A graphical agent admitted own event={"a-agent-event-rc=0" in a_log_after}, '
                 f'B observed its heartbeat during A card={beat_start[1] if beat_start else "missing"}->'
                 f'{beat_end[1] if beat_end else "missing"}, after={a_log_after.count("beat-ns=")}; '
                 'see users/commands.log')
         verdict('image-a-agent-cross-card', 'NOTRUN',
-                'A graphical agent was in the frozen user slice; it had no outside-slice socket attempt '
-                'during its own card; the heartbeat freeze is judged separately')
+                ('A graphical agent was in the frozen user slice; it had no outside-slice socket attempt '
+                 'during its own card; the heartbeat freeze is judged separately' if agentic else
+                 'the image has no agentic package, so no A graphical agent was launched'))
         who = re.search(r'(?m)^agent-uid=(\d+) flags=(\d+) rights=(\d+) acts-for=(\d+) principal=(\d+)$', attack)
         connection = re.search(r'(?m)^connect=(\d+)$', attack)
         agent_rc = re.search(r'(?m)^b-agent-ui-rc=(\d+)$', attack)

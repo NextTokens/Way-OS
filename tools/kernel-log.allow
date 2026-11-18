@@ -238,3 +238,16 @@ reason: The same test scheduler, loaded with "stall", loses every task it is giv
   watchdog work, recorded at priority 4. Only way_broken, only this exit kind, only the
   backtrace lines that follow without a gap.
 
+
+entry: desktop-layer-sysctl-restart
+scope: payload:desktop
+priority: 4
+pattern: coredump: [0-9]+\(systemd-sysctl\): Unsafe core_pattern used with fs\.suid_dumpable=2: pipe handler or fully qualified core dump path required\. Set kernel\.core_pattern before fs\.suid_dumpable\.
+reason: Only the run that makes the desktop layer (tools/instance/payloads/desktop). In an ordinary
+  boot systemd-sysctl applies systemd's /usr/lib/sysctl.d/10-coredump-debian.conf
+  (kernel.core_pattern=core) while fs.suid_dumpable is still 0, and apport.service (apport
+  --start) then sets the pipe |/usr/share/apport/apport and fs.suid_dumpable=2, a pair the kernel
+  accepts; no line. While the layer's packages install, dpkg's procps trigger restarts
+  systemd-sysctl, which writes core_pattern=core under apport's suid_dumpable=2, and the kernel
+  says so (wave 13, round 10 diagnostic: the change at 61.2 s, then this line). The pair stays
+  unsafe in that guest until it powers off; the layer's next boot applies the safe order again.

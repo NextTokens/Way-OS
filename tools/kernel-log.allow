@@ -29,11 +29,22 @@
 # For a report of many lines (a kill by the out-of-memory killer with its stack), instead of
 # pattern:
 #   from:     the report's first line (of the entry's priority)
-#   to:       its last line
-#   within:   a form a line between the two may have; as many as needed. A line between
-#             them that has none of these forms is judged by itself.
-# A report that never reaches its last line excuses nothing. A splat (tools/judge-log.sh
-# lists them) fails a run whatever stands here.
+#   to:       its last line; or instead
+#   end:      at-other-line   the report ends at its first line, of any priority, that has
+#             none of its forms (that line is judged by itself), or at the end of the log:
+#             for a backtrace without a last line of its own. Its lines are contiguous then.
+#   within:   a form a line between the two may have; as many as needed
+#   lines:    the most kernel lines, of any priority, the report may span from its first
+#             line to its last (required)
+#   key:      a form whose first number must be one and the same on every line of the
+#             report it fits (the reporting task's pid on its "CPU: ... PID: n Comm: ..."
+#             line, the killed task's pid); as many as needed, or none
+# A report holds together: a line of priority 0 to 4 between its first and its last that
+# has none of its forms, a key form naming another number, or a report longer than its
+# lines, breaks it, and so does a report that never reaches its last line. A broken
+# report excuses nothing: each of its lines is judged by itself. Lines of priority 5 to 7
+# between (the memory statistics of a kill) need no form. A splat (tools/judge-log.sh lists
+# them) fails a run whatever stands here.
 #
 # Entries for this boot that no record met are named with every verdict, so that one that
 # has gone stale is seen.
@@ -68,10 +79,14 @@ within: Code: [0-9a-f <>]+
 within: RSP: 002b:[0-9a-f]+ EFLAGS: [0-9a-f]+
 within: R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+
 within: Memory cgroup min protection [0-9]+kB -- low protection [0-9]+kB
+lines: 160
+key: PID: [0-9]+ Comm: hook_guest 
 reason: The hook suite fills a memory control group on purpose, to see the shadow hook of the
   out-of-memory killer at work (tests/way-hook/guest/hook.c), and the kernel reports the kill
   it was asked for: who asked, that task's stack and registers, the group's protection, the
-  kill. A kill of any other task, or a line of another form among these, is not excused.
+  kill (another hook_guest of the same group may be the one killed). A kill of any other
+  task, a second reporting task, a line of another form among these, or a report of more
+  than 160 lines is not excused.
 
 entry: hook-needs-decide
 scope: vm:way-hook*
@@ -146,3 +161,58 @@ reason: The probe mounts an overlay as a mapped ordinary user inside a user name
   own, on a tmpfs made there (tests/way-redteam3/userns_overlay.c:47-60); without the rights
   for trusted extended attributes overlayfs says it cannot set them on the upper layer and
   falls back. Mounting it so, then having the user's agent read it, is the test.
+
+entry: w1-quota-kill
+scope: suite:way-w1
+priority: 4
+from: w1-probe invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=0
+to: Memory cgroup out of memory: Killed process [0-9]+ \(w1-probe\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:[0-9]+ pgtables:[0-9]+kB oom_score_adj:0
+within: CPU: [0-9]+ UID: [0-9]+ PID: [0-9]+ Comm: w1-probe Not tainted [0-9A-Za-z.+-]+ #[0-9]+ PREEMPT\([a-z]+\) 
+within: Hardware name: QEMU Standard PC \(Q35 \+ ICH9, 2009\), BIOS [0-9A-Za-z.+-]+ [0-9/]+
+within: Call Trace:
+within:  </?TASK>
+within:  (\? )?[A-Za-z0-9_.]+\+0x[0-9a-f]+/0x[0-9a-f]+
+within: RIP: 0033:0x[0-9a-f]+
+within: Code: [0-9a-f <>]+
+within: RSP: 002b:[0-9a-f]+ EFLAGS: [0-9a-f]+
+within: R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+
+within: Memory cgroup min protection [0-9]+kB -- low protection [0-9]+kB
+lines: 160
+key: PID: [0-9]+ Comm: w1-probe 
+key: Killed process [0-9]+ \(w1-probe\)
+reason: The W1 payload runs its quota probe as a Way agent under way-agent-run, whose unit has
+  MemoryMax=48M, MemorySwapMax=0 and OOMPolicy=continue (services/tools/way-agent-run:10,
+  tools/instance/payloads/way-w1/test.sh:85); the probe's child touches 160 MiB and the probe
+  requires that the child is killed by SIGKILL while it survives (tests/way-w1/probe.c:102-112).
+  The kernel reports that kill: the child invoked the killer and is the one killed, the same
+  pid on both lines. A kill of any other task is not excused.
+
+entry: sched-broken-error
+scope: vm:way-sched-test
+priority: 3
+from: sched_ext: BPF scheduler "way_broken" disabled \(runtime error\)
+end: at-other-line
+within: sched_ext: way_broken: non-existent DSQ 0xbad
+within:    (\? )?[A-Za-z0-9_.]+\+0x[0-9a-f]+/0x[0-9a-f]+
+lines: 24
+reason: The sched suite's test mode loads its broken test scheduler way_broken (test-only,
+  tests/way-sched/scx_broken.bpf.c) with "error" and requires the kernel to eject it
+  (tests/way-sched/test.sh, the loop over error and stall): two seconds in, its enqueue puts
+  a task on the non-existent queue 0xbad, and sched_ext reports the runtime error and the
+  scheduler's exit backtrace, which carries no level of its own and is recorded at priority 4.
+  Only that scheduler, only this exit kind, only the backtrace lines that follow its head
+  without a gap: an ejection of the product scheduler way is never excused.
+
+entry: sched-broken-stall
+scope: vm:way-sched-test
+priority: 3
+from: sched_ext: BPF scheduler "way_broken" disabled \(runnable task stall\)
+end: at-other-line
+within: sched_ext: way_broken: [^ ]+\[[0-9]+\] failed to run for [0-9]+\.[0-9]+s
+within:    (\? )?[A-Za-z0-9_.]+\+0x[0-9a-f]+/0x[0-9a-f]+
+lines: 24
+reason: The same test scheduler, loaded with "stall", loses every task it is given after two
+  seconds (scx_broken.bpf.c), and the suite requires the watchdog to eject it (test.sh);
+  sched_ext reports the stall, the task that failed to run, and the exit backtrace from its
+  watchdog work, recorded at priority 4. Only way_broken, only this exit kind, only the
+  backtrace lines that follow without a gap.

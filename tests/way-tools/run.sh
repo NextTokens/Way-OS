@@ -389,15 +389,38 @@ grep -q -x "judge-log: allow-list entries for this boot that no record met: othe
     echo "<3>[    1.000006] Memory cgroup out of memory: Killed process 77 (probe) total-vm:1kB"
 } > "$SCRATCH/report"
 report_entry() {
+    lines_of_report=${LINES_OF_REPORT-lines: 20}
     allow "entry: kill" "scope: all" "priority: 4" 'from: probe invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=0' \
-        'to: Memory cgroup out of memory: Killed process [0-9]+ \(probe\) .*' "within: Call Trace:" "within:  </?TASK>" "$@" "$SAID"
+        'to: Memory cgroup out of memory: Killed process [0-9]+ \(probe\) .*' "within: Call Trace:" "within:  </?TASK>" \
+        ${lines_of_report:+"$lines_of_report"} "$@" "$SAID"
 }
 report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
 expect clean "$(found --kernel "$SCRATCH/report" --allow "$A")" "judge-log allow-list: a report an entry describes"
 report_entry
 got=$(found --kernel "$SCRATCH/report" --allow "$A")
-[ "$got" != found ] || [ "$(grep -c '^warning: ' "$SCRATCH/judge.out")" = 1 ] || got="found, but not the one line"
-expect found "$got" "judge-log allow-list: a line within a report that the entry does not list"
+[ "$got" != found ] || [ "$(grep -c '^warning: ' "$SCRATCH/judge.out")" = 6 ] || got="found, but not the whole report"
+expect found "$got" "judge-log allow-list: a line within a report that the entry does not list breaks the report: none of it is excused"
+LINES_OF_REPORT='lines: 6' report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
+expect found "$(found --kernel "$SCRATCH/report" --allow "$A")" "judge-log allow-list: a report longer than its entry's lines"
+LINES_OF_REPORT='lines: 7' report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
+expect clean "$(found --kernel "$SCRATCH/report" --allow "$A")" "judge-log allow-list: a report of just its entry's lines"
+LINES_OF_REPORT='' report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
+expect error "$(found --kernel "$SCRATCH/report" --allow "$A")" "judge-log allow-list: a report entry without its lines"
+# Key forms: the reporting task's pid and the killed task's are one.
+{
+    echo "<4>[    1.000000] probe invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0"
+    echo "<4>[    1.000001] CPU: 1 UID: 0 PID: 77 Comm: probe Not tainted"
+    echo "<4>[    1.000002] Call Trace:"
+    echo "<4>[    1.000003]  <TASK>"
+    echo "<4>[    1.000004]  </TASK>"
+    echo "<3>[    1.000005] Memory cgroup out of memory: Killed process 77 (probe) total-vm:1kB"
+} > "$SCRATCH/keyed"
+report_entry 'within: CPU: [0-9]+ UID: 0 PID: [0-9]+ Comm: probe Not tainted' 'key: PID: [0-9]+ Comm: probe ' 'key: Killed process [0-9]+ \(probe\)'
+expect clean "$(found --kernel "$SCRATCH/keyed" --allow "$A")" "judge-log allow-list: a report whose key forms name one task"
+sed 's/Killed process 77/Killed process 78/' "$SCRATCH/keyed" > "$SCRATCH/other"
+expect found "$(found --kernel "$SCRATCH/other" --allow "$A")" "judge-log allow-list: a report whose kill names another task than its head"
+{ sed -n '1,2p' "$SCRATCH/keyed"; echo "<4>[    1.000002] CPU: 3 UID: 0 PID: 91 Comm: probe Not tainted"; sed -n '3,$p' "$SCRATCH/keyed"; } > "$SCRATCH/other"
+expect found "$(found --kernel "$SCRATCH/other" --allow "$A")" "judge-log allow-list: a second task's line of a report's form within the report"
 report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
 { cat "$SCRATCH/report"; echo "<4>[    2.000000]  dump_stack_lvl+0x5d/0x80"; } > "$SCRATCH/after"
 expect found "$(found --kernel "$SCRATCH/after" --allow "$A")" "judge-log allow-list: a line of a report's form after the report has ended"
@@ -407,6 +430,40 @@ got=$(found --kernel "$SCRATCH/unended" --allow "$A")
 expect found "$got" "judge-log allow-list: a report that never reaches its last line excuses nothing"
 { sed -n '1,3p' "$SCRATCH/report"; echo "<4>[    1.000002] $SPLAT_LINE"; sed -n '4,$p' "$SCRATCH/report"; } > "$SCRATCH/within"
 expect found "$(found --kernel "$SCRATCH/within" --allow "$A")" "judge-log allow-list: a splat within a report an entry describes"
+# The sched suite's two deliberate ejections of its test scheduler way_broken, as the
+# kernel recorded them (tools/kernel-log.allow, sched-broken-error and sched-broken-stall).
+{
+    echo '<6>[   20.089774] sched_ext: BPF scheduler "way_broken" enabled'
+    echo '<3>[   22.106282] sched_ext: BPF scheduler "way_broken" disabled (runtime error)'
+    echo '<3>[   22.106289] sched_ext: way_broken: non-existent DSQ 0xbad'
+    for frame in scx_vexit+0x6e/0xa0 __scx_exit+0x4f/0x70 find_dsq_for_dispatch+0x141/0x1d0 schedule+0x28/0xa0; do
+        echo "<4>[   22.106290]    $frame"
+    done
+    echo '<6>[   28.470925] sched_ext: BPF scheduler "way_broken" enabled'
+    echo '<3>[   31.513594] sched_ext: BPF scheduler "way_broken" disabled (runnable task stall)'
+    echo '<3>[   31.513602] sched_ext: way_broken: ws-ai[287] failed to run for 1.012s'
+    for frame in scx_vexit+0x6e/0xa0 scx_watchdog_workfn+0x17a/0x210 kthread+0xe4/0x110 ret_from_fork_asm+0x1a/0x30; do
+        echo "<4>[   31.513603]    $frame"
+    done
+} > "$SCRATCH/sched"
+SCHED="--allow $HERE/tools/kernel-log.allow --scope guest:small --scope vm:way-sched-test"
+# shellcheck disable=SC2086  # the words of SCHED are single words
+expect clean "$(found --kernel "$SCRATCH/sched" $SCHED)" "judge-log allow-list: the sched suite's ejections of its test scheduler"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/sched" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope vm:way-lsm)" "judge-log allow-list: the same ejections in another suite"
+sed 's/"way_broken"/"way"/; s/way_broken: /way: /' "$SCRATCH/sched" > "$SCRATCH/sched-way"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/sched-way" $SCHED)" "judge-log allow-list: an ejection of the product scheduler way is never excused"
+sed 's/(runtime error)/(unregistered from the kernel)/' "$SCRATCH/sched" > "$SCRATCH/sched-kind"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/sched-kind" $SCHED)" "judge-log allow-list: an ejection of the test scheduler of another kind"
+awk 'NR == 5 { print "<6>[   22.106291] something else the kernel said" } { print }' "$SCRATCH/sched" > "$SCRATCH/sched-gap"
+got=$(found --kernel "$SCRATCH/sched-gap" $SCHED)
+[ "$got" != found ] || [ "$(grep -c '^warning: ' "$SCRATCH/judge.out")" = 3 ] || got="found, but not the three frames after the gap"
+expect found "$got" "judge-log allow-list: backtrace lines after a gap in an ejection's report are not its"
+{ cat "$SCRATCH/sched"; echo '<4>[   33.000000] sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms'; } > "$SCRATCH/sched-other"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/sched-other" $SCHED)" "judge-log allow-list: another sched_ext record of priority 4 in the sched suite"
 expect error "$(found --console "$SCRATCH/no-such-file")" "judge-log a file that is not there"
 expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 

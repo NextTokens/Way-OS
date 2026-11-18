@@ -199,8 +199,12 @@ Its head says how an entry is written: a name, a scope (every boot, or words of 
 is: the kind of guest, a small guest's name, an instance's payload and suite, a walk's boot, a
 configuration fragment of the kernel, a probe), the record's priority, a pattern that must fit
 the whole message, and a reason. A report of many lines (a kill by the out-of-memory killer
-with its stack) is described by its first line, its last, and the forms a line between them
-may have. The judge refuses the whole list when an entry has no reason, names with every
+with its stack) is described by its first line, its last, the forms a line between them may
+have, the most lines it may span, and key forms whose number must be the same on every line
+of the report (the reporting task's pid, the killed task's). A report holds together or
+excuses nothing: a line of priority 0 to 4 of no form of its own between its first line and
+its last (another source's record cut into it), a key form naming another task, or a report
+longer than its bound breaks it, and every line of it is judged by itself. The judge refuses the whole list when an entry has no reason, names with every
 verdict the entries that passed records, and names the entries for that boot that no record
 met, so that a stale one is seen.
 

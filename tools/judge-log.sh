@@ -167,19 +167,23 @@ awk '
         if (seen[id]++) bad("entry " id " is there twice")
         if (scope == "") bad("entry " id " has no scope")
         if (priority !~ /^[0-4]$/) bad("entry " id " has no priority from 0 to 4")
-        forms = (pattern != "") + (from != "" || to != "" || withins > 0)
+        forms = (pattern != "") + (from != "" || to != "" || ending != "" || withins > 0)
         if (forms != 1) bad("entry " id " needs either a pattern or a report (from, to and what stands within)")
-        if (pattern == "" && (from == "" || to == "")) bad("entry " id ": a report needs both from and to")
+        if (pattern == "" && (from == "" || (to == "") == (ending == ""))) bad("entry " id ": a report needs from, and either to or end")
+        if (ending != "" && ending != "at-other-line") bad("entry " id ": end is at-other-line or nothing")
+        if (pattern == "" && lines !~ /^[1-9][0-9]*$/) bad("entry " id ": a report needs lines, the most it may span")
+        if (pattern != "" && (lines != "" || keys > 0)) bad("entry " id ": lines and key belong to a report")
         gsub(/^ +| +$/, "", reason)
         if (reason == "") bad("entry " id " has no reason: refused")
         else if (length(reason) < 30 || reason !~ / / || reason !~ /\.$/) bad("entry " id ": its reason is no sentence: refused")
         if (pattern != "") printf "one\t%s\t%s\t%s\t%s\n", id, scope, priority, pattern
         else {
             printf "from\t%s\t%s\t%s\t%s\n", id, scope, priority, from
-            printf "to\t%s\t-\t-\t%s\n", id, to
+            printf "to\t%s\t%s\t%s\t%s\n", id, (ending == "" ? "-" : "open"), lines, (to == "" ? "-" : to)
             for (i = 1; i <= withins; i++) printf "within\t%s\t-\t-\t%s\n", id, within[i]
+            for (i = 1; i <= keys; i++) printf "key\t%s\t-\t-\t%s\n", id, key[i]
         }
-        id = scope = priority = pattern = from = to = reason = ""; withins = 0; reasoning = 0
+        id = scope = priority = pattern = from = to = reason = lines = ending = ""; withins = keys = 0; reasoning = 0
     }
     function value(   text) { text = $0; sub(/^[a-z]+: /, "", text); return text }
     function expression(   text) {
@@ -199,6 +203,9 @@ awk '
     /^from: / { from = expression(); reasoning = 0; next }
     /^to: / { to = expression(); reasoning = 0; next }
     /^within: / { within[++withins] = expression(); reasoning = 0; next }
+    /^key: / { key[++keys] = expression(); reasoning = 0; next }
+    /^lines: / { lines = value(); reasoning = 0; next }
+    /^end: / { ending = value(); reasoning = 0; next }
     /^reason: / { reason = value(); reasoning = 1; next }
     /^  / && reasoning { reason = reason " " $0; gsub(/  +/, " ", reason); next }
     { bad("line " NR " is not understood: " $0) }
@@ -228,10 +235,18 @@ fi
 
 # The warnings. A record of priority 0 to 4 passes only by an entry that
 # applies to this boot: by its own pattern, or as a line of a report an entry
-# describes (from its first line to its last, each line between being one of
-# the forms the entry lists; a report that never reaches its last line excuses
-# nothing). A pattern must fit the whole message, and the priority must be the
-# entry's own, unless the record's is known only as "0 to 4".
+# describes. A report runs from a line of its "from" form (of the entry's
+# priority) to the first of its "to" form (or, for an entry with "end:
+# at-other-line", up to the first line of any priority that has none of its
+# forms, or the end of the log), at most "lines" kernel lines of any priority,
+# and holds together: every line of priority 0 to 4 between is one of
+# its "within" forms, and every line that fits one of its "key" forms names the
+# same number (the reporting task's pid, the killed task's pid). A report that
+# is broken (a line of priority 0 to 4 of no form of its own, another number, too
+# long) or that never reaches its last line excuses nothing: its lines are
+# judged as they are. One report is open at a time. A pattern must fit the
+# whole message, and the priority must be the entry's own, unless the record's
+# is known only as "0 to 4".
 awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/account" '
     function applies(list,   i, k, word) {
         k = split(list, word, " ")
@@ -242,6 +257,11 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
         }
         return 0
     }
+    # The open report is broken: every line it held is judged as it is.
+    function broken(why,   k) {
+        for (k = 1; k <= held; k++) print kept[k] "    (a report by entry " current " " why ")"
+        current = ""; held = 0
+    }
     BEGIN {
         while ((getline row < entries) > 0) {
             split(row, f, "\t")
@@ -249,49 +269,75 @@ awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/acc
             if (f[1] == "one" || f[1] == "from") {
                 order[++n] = id; kind[id] = f[1]; inscope[id] = applies(f[3]); priority[id] = f[4]; fits[id] = "^(" f[5] ")$"
             } else if (f[1] == "to") {
-                ends[id] = "^(" f[5] ")$"
-            } else {
+                ends[id] = "^(" f[5] ")$"; most[id] = f[4] + 0; open_end[id] = (f[3] == "open")
+            } else if (f[1] == "within") {
                 within[id, ++withins[id]] = "^(" f[5] ")$"
+            } else {
+                keyed[id, ++keys[id]] = f[5]
             }
         }
-        FS = "\n"
+        FS = "\n"; current = ""
     }
     {
         if ($0 !~ /^<[0-7w]>/) { unknown++; next }
         p = substr($0, 2, 1); line = substr($0, 4); text = line
         sub(/^\[ *[0-9]+\.[0-9]+\] /, "", text)
         low = (p == "w" || p + 0 <= 4)
-        by = ""
-        for (i = 1; i <= n && by == ""; i++) {
-            id = order[i]
-            if (inscope[id] && kind[id] == "from" && (p == "w" || p == priority[id]) && text ~ fits[id]) { open[id]++; by = id }
+        if (current != "") {
+            id = current
+            if (++span > most[id]) broken("ran over its " most[id] " lines")
         }
-        for (i = 1; i <= n && by == ""; i++) {
-            id = order[i]
-            if (!inscope[id] || kind[id] != "from" || open[id] < 1) continue
-            if (text ~ ends[id]) {
-                by = id
-                if (--open[id] == 0) { met[id] += held[id] + low; held[id] = 0; low = 0 }
-            } else {
-                for (w = 1; w <= withins[id] && by == ""; w++) if (text ~ within[id, w]) by = id
+        if (current != "") {
+            # A key form: the first number in what it fits must be the report'"'"'s.
+            for (k = 1; k <= keys[id] && current != ""; k++) {
+                if (!match(text, keyed[id, k])) continue
+                part = substr(text, RSTART, RLENGTH)
+                if (!match(part, /[0-9]+/)) continue
+                number = substr(part, RSTART, RLENGTH)
+                if (tied == "") tied = number
+                else if (number != tied) broken("names " number " where it named " tied)
             }
         }
-        if (by != "") {
-            if (low) { held[by]++; kept[by, held[by]] = "<" p "> " line }
-            next
+        if (current != "") {
+            if (!open_end[id] && text ~ ends[id]) {
+                met[id] += held + low; held = 0; current = ""
+                next
+            }
+            form = 0
+            for (w = 1; w <= withins[id] && !form; w++) if (text ~ within[id, w]) form = 1
+            if (form) {
+                if (low) kept[++held] = "<" p "> " line
+                next
+            }
+            if (open_end[id]) {
+                # A report that ends at its first line of no form of its own: this line
+                # ends it, and is judged by itself.
+                met[id] += held; held = 0; current = ""
+            } else {
+                if (!low) next
+                broken("was broken by a line of no form of its own")
+            }
         }
         if (!low) next
-        for (i = 1; i <= n && by == ""; i++) {
+        for (i = 1; i <= n; i++) {
             id = order[i]
-            if (inscope[id] && kind[id] == "one" && (p == "w" || p == priority[id]) && text ~ fits[id]) { met[id]++; by = id }
+            if (inscope[id] && kind[id] == "from" && (p == "w" || p == priority[id]) && text ~ fits[id]) {
+                current = id; span = 1; tied = ""; held = 1; kept[1] = "<" p "> " line
+                next
+            }
         }
-        if (by == "") print "<" p "> " line
+        for (i = 1; i <= n; i++) {
+            id = order[i]
+            if (inscope[id] && kind[id] == "one" && (p == "w" || p == priority[id]) && text ~ fits[id]) { met[id]++; next }
+        }
+        print "<" p "> " line
     }
     END {
+        if (current != "" && open_end[current]) met[current] += held
+        else if (current != "") broken("that never ended")
         for (i = 1; i <= n; i++) {
             id = order[i]
             if (!inscope[id]) continue
-            if (open[id] > 0) for (k = 1; k <= held[id]; k++) print kept[id, k] "    (a report by entry " id " that never ended)"
             if (met[id] > 0) allowed = allowed (allowed == "" ? "" : ", ") id " (" met[id] ")"
             else unmet = unmet (unmet == "" ? "" : ", ") id
         }

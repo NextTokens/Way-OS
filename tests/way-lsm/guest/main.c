@@ -84,9 +84,16 @@ int main(int argc, char **argv)
 	if (argc > 2 && !strcmp(argv[1], "--ring-exec"))
 		return ring_exec_holder(atoi(argv[2]));
 	if (argc > 1 && !strcmp(argv[1], "--taskctx")) {
+		int sqpoll_failed;
+
+		/* Baseline identity: SQPOLL is refused while the plain ring leaks. */
+		test_name = "mint_refuses_an_inherited_sqpoll_ring";
+		t_mint_refuses_an_inherited_sqpoll_ring();
+		sqpoll_failed = test_failed;
+		test_failed = 0;
 		test_name = "mint_refuses_a_task_context_only_ring";
 		t_mint_refuses_a_task_context_only_ring();
-		return test_failed ? 1 : 0;
+		return sqpoll_failed || test_failed ? 1 : 0;
 	}
 	routes_strict = argc > 1 && !strcmp(argv[1], "--routes");
 

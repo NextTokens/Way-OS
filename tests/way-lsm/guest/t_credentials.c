@@ -299,6 +299,7 @@ static void task_context_only_before_mint(void *unused)
 	dprintf(1, "WAY-TCTX only-node mint=%d errno=%d\n", mint,
 		mint < 0 ? mint_error : 0);
 	if (!mint) {
+		EXPECT(mint == -1); /* Missing context check fails even if leak is slow. */
 		EXPECT_ERRNO(open(path, O_RDONLY | O_NONBLOCK), EPERM);
 		context_holder_command(command[1], answer[0], 'F');
 		fd = wait_for_kernel_log_fd();
@@ -475,11 +476,18 @@ struct sqpoll_case {
 static void sqpoll_child(void *arg)
 {
 	struct sqpoll_case *c = arg;
+	int mint, mint_error;
 
 	/* The child has one thread, unlike the ring's creator. */
 	if (c->mapped_only)
 		EXPECT_OK(close(c->fd));
-	EXPECT_ERRNO(way_mint_agent(~0ULL), EBUSY);
+	errno = 0;
+	mint = way_mint_agent(~0ULL);
+	mint_error = errno;
+	dprintf(1, "WAY-SQPOLL inherited-%s mint=%d errno=%d\n",
+		c->mapped_only ? "mapping" : "descriptor", mint,
+		mint < 0 ? mint_error : 0);
+	EXPECT(mint == -1 && mint_error == EBUSY);
 	if (c->mapped_only)
 		EXPECT_OK(munmap(c->mapping, c->mapping_len));
 	else

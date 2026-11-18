@@ -345,6 +345,7 @@ uid, and whatever the caller held before minting.
 - `security/way/way_test.c`: KUnit suite `way` for the rules, and
   `security/way/audit_limit_test.c`, suite `way_audit_limit` for the accounts of the audit
   limit (included into `audit_limit.c`), both built only by
-  `kernel/configs/way-lsm-test.config`. `sh tests/way-lsm/run.sh kunit`.
+  `kernel/configs/way-lsm-test.config`, which alone builds KUnit (`CONFIG_KUNIT`).
+  `sh tests/way-lsm/run.sh kunit`.
 - `sh tests/way-lsm/run.sh off` boots the normal image without `way` in the LSM list and
   checks that the module is then absent.

@@ -3,7 +3,7 @@
 # /way/test.sh and run as root by the guest's init; it never runs on the host.
 #
 # /way/mode names the image under test:
-#   normal  the image that ships: it must carry no KUnit suite
+#   normal  the image that ships: it must carry no KUnit at all
 #   kunit   the test build: its KUnit suites must have passed at boot
 # Both then run the guest program, which judges the module from outside.
 #   off     the normal image booted with an lsm= list that leaves "way" out:
@@ -23,9 +23,16 @@ failed() {
 
 case "$mode" in
 normal)
-	if [ ! -d "$kunit" ]; then
-		failed "image: cannot see which KUnit suites the image has"
-	elif [ -e "$kunit/way" ] || [ -e "$kunit/way_audit_limit" ]; then
+	# The kernel's own configuration says whether KUnit is built in; the
+	# debug file system, where its suites would be, must be there to look.
+	config=$(zcat /proc/config.gz 2>/dev/null)
+	if [ -z "$config" ]; then
+		failed "image: cannot read the kernel's configuration"
+	elif ! printf '%s\n' "$config" | grep -qx '# CONFIG_KUNIT is not set'; then
+		failed "image: KUnit is built into the normal image"
+	elif ! grep -q ' /sys/kernel/debug debugfs ' /proc/mounts; then
+		failed "image: cannot see the debug file system"
+	elif [ -e "$kunit" ]; then
 		failed "image: a KUnit suite is built into the normal image"
 	else
 		echo "WAY-LSMTEST ok no_test_code_in_image"

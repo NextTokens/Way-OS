@@ -30,7 +30,7 @@ fail() { echo "survivor-instance: FAIL $*" >&2; exit 1; }
 kernel_out instance
 export WL_KERNEL_OUT
 for case in done held; do
-    rm -rf "$SCRATCH/$case"
+    rm -rf "${SCRATCH:?}/${case:?}"
     mkdir -p "$SCRATCH/$case"
 done
 # The writer moves itself into the root control group, so the kill of the payload's group

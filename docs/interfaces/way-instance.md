@@ -207,6 +207,29 @@ appends it to whatever `CONFIG_LSM` names. So the fragment does not set `CONFIG_
 kernel built with another module list keeps it: with the Way module in the development
 configuration the instance runs `landlock,yama,ipe,way,bpf,apparmor`.
 
+**Linux-audit records in the kernel log, and what the instance loses of them.** No audit
+daemon runs in the instance and journald does not collect audit messages, so the kernel
+copies every Linux-audit record to its log (`kauditd_printk_skb` in kernel/audit.c), limited
+by `printk_ratelimit`: ten copies in five seconds, a limit shared with other callers. A boot
+makes about 185 records, nearly all of them AppArmor's profile loads within a second at about
+3 s (census of wave 13: 184 to 185, every serial present when the limiter was opened). With
+the default limit the instance keeps the first ten and drops the rest (174), and the kernel
+says so ("kauditd_printk_skb: 174 callbacks suppressed", priority 4) at the next audit record
+that comes after the window, which fails the run under the warning rule (no allow-list entry
+excuses it). A run whose payload makes no audit record later never shows the notice, and its
+log holds serials 1 to 10 only.
+
+A burst allowance on the command line (`sysctl.kernel.printk_ratelimit_burst=400`, which the
+installed images carry, docs/interfaces/way-image.md) does NOT help here: the kernel takes a
+new burst only when the limiter's window turns over (lib/ratelimit.c), the first window opens
+with the audit start record at 0.3 s with the default burst, and the instance's boot burst
+comes at 3 s, inside it. The instance's command line is therefore unchanged (wave 13, round
+9: stopped and reported). Measured: with the window shortened as well
+(`sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400`) five ordinary
+boots kept every record (185) and a flood of 600 records still raised the notice; whether to
+use that is the lead's decision. `tests/way-tools/audit-flood-instance.sh` is the control
+(`tests/way-tools/audit-serials.py` checks the serials of a log).
+
 To boot the instance with a unit's kernel, build it with both fragments and name its output
 directory. For new kernel work, start the temporary branch from `main` first:
 

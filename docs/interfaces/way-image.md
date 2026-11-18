@@ -378,6 +378,28 @@ in scratch. None was turned into a skipped acceptance check.
 
 ## Measurements and limits
 
+**Room in the kernel log for the boot's audit records.** The image runs no audit daemon and
+journald does not collect audit messages, so the kernel copies every Linux-audit record to its
+log (`kauditd_printk_skb`, kernel/audit.c), limited by `printk_ratelimit` (by default ten
+copies in five seconds, a limit shared with other callers). A boot of the image makes about
+185 to 198 such records (wave 13 census, every serial present when the limiter was opened):
+181 AppArmor profile loads and one replace by `apparmor_parser` within a second, the audit
+start record, and the distribution's own denials (systemd-detect-virt, fusermount3, who).
+Before wave 13 every boot dropped about 175 of them and said so. The image's kernel command
+line carries `sysctl.kernel.printk_ratelimit_burst=400` (twice the largest boot, rounded up;
+set before user space by the kernel's `sysctl.` arguments): the limiter stays on with its
+five-second window, an ordinary boot drops nothing and prints no suppression notice, and more
+than 400 records in one window still are dropped and said, which fails a test run. Where it is
+written: `GRUB_CMDLINE_LINUX` in `image/builder.sh` (the standard and agentic images, both of
+GRUB's entries) and the UKI's embedded command line in `image/secureboot/builder.sh` (the
+Secure Boot and release images). It works because the image's boot burst comes about seven
+seconds after the audit start record, after the limiter's first window (whose burst the kernel
+fixed before the setting took effect); a faster boot would need the window shortened too (see
+docs/interfaces/way-instance.md). Measured values it changes: the GRUB-booted images'
+command-line measurement (PCR 8, where GRUB measures the `linux` line) and the UKI's
+`.cmdline` section (PCR 11, measured by the stub), with the UKI's own hash (PCR 4) and the
+signed images' enrolled digests that rest on them.
+
 Measured with KVM, four guest CPUs, 3072 MiB, BIOS and a 1280×800 virtual display:
 the normal kernel build took about 324 s; bzImage is 19.3 MiB. The builder guest
 installation took 12–17 s and its complete judged run 15–22 s, excluding the

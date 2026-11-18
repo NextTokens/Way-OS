@@ -293,6 +293,16 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     power-off work, after the end line, fails the run; the same guest without it passes.
     Both build the test module of `late-warn/` against that kernel.
   - `image-shutdown.py` (heavy lane): the whole shutdown of an installed image, once.
+  - `survivor-instance.sh` (heavy lane): a writer that leaves the payload's group and prints
+    a last line after the payload ended: the console and `results/output.log` hold the same
+    payload lines; a writer that still holds the pipe after the stop fails the run.
+  - `audit-flood-instance.sh` (heavy lane): ordinary instance boots, each ending with one
+    audit record after the boot's window, must keep every Linux-audit record of the boot
+    (`audit-serials.py`: every serial, no suppression notice); a later flood of 600
+    AppArmor profile loads must raise "kauditd_printk_skb: N callbacks suppressed" and fail
+    the run. The flood half passes; the ordinary boots FAIL on today's instance (174 copies
+    of the boot dropped: docs/interfaces/way-instance.md says why the instance has no burst
+    allowance yet). `WL_TOOLS_QUIET_BOOTS=0` runs the flood alone.
 
 Where a control shows less than it might seem to:
 

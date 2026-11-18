@@ -70,9 +70,15 @@ esac
 # AppArmor labels the object but does not announce itself as a provider of
 # object contexts, so the kernel asks the first module with the hook: only
 # the order gets this one right (bpffirst only reports it).
-out=$(/way/audit_probe objpid)
-echo "WAY-LSMORDER $out"
-child=${out##* killed }
+# Switching auditing off again is a configuration change, and the kernel
+# refuses one whose record cannot carry the subject.
+if out=$(/way/audit_probe objpid); then
+	ok "audit_config_changes_are_allowed"
+else
+	bad "audit_config_changes_are_allowed"
+fi
+echo "$out" | sed 's/^/WAY-LSMORDER /'
+child=$(echo "$out" | sed -n 's/.* killed //p')
 record=
 for i in 1 2 3 4 5 6 7 8 9 10; do
 	record=$(dmesg | grep "type=1318 " | grep " opid=$child ")
@@ -92,7 +98,7 @@ if [ "$mode" = bpffirst ]; then
 		sed 's/^/WAY-LSMORDER note kernel /'
 	errors=$(dmesg | grep -E 'audit: error in audit_log_subj_ctx')
 else
-	errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx')
+	errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx|audit_panic: [0-9]+ callbacks suppressed')
 fi
 if [ -z "$errors" ]; then
 	ok "no_audit_context_errors"

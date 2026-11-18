@@ -34,6 +34,9 @@ case "$label" in
 *) bad "attr_current_is_the_profile" ;;
 esac
 
+# kauditd prints records under the kernel's shared printk rate limit; let a
+# burst from the boot pass first.
+sleep 6
 marker="way-lsmorder-instance-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
 aa-exec -p "$profile" -- /root/way-lsmorder-probe avc "$marker" || bad "user_avc_sent"
 record=
@@ -42,6 +45,10 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 	[ -n "$record" ] && break
 	sleep 1
 done
+if [ -z "$record" ]; then
+	echo "WAY-LSMORDER note no AUDIT_USER_AVC record in the kernel log; asking the journal"
+	record=$(journalctl -b _TRANSPORT=audit -o cat --grep "$marker" 2>/dev/null | head -n 1)
+fi
 echo "WAY-LSMORDER record ${record:-none}"
 case "$record" in
 *" subj=$profile"*) ok "user_avc_has_the_profile_as_subject" ;;
@@ -62,9 +69,13 @@ fi
 if pidof auditd >/dev/null 2>&1; then
 	echo "WAY-LSMORDER note auditd runs; OBJ_PID is not probed"
 else
-	out=$(aa-exec -p "$profile" -- /root/way-lsmorder-probe objpid)
-	echo "WAY-LSMORDER $out"
-	child=${out##* killed }
+	if out=$(aa-exec -p "$profile" -- /root/way-lsmorder-probe objpid); then
+		ok "audit_config_changes_are_allowed"
+	else
+		bad "audit_config_changes_are_allowed"
+	fi
+	echo "$out" | sed 's/^/WAY-LSMORDER /'
+	child=$(echo "$out" | sed -n 's/.* killed //p')
 	record=
 	for i in 1 2 3 4 5 6 7 8 9 10; do
 		record=$(dmesg | grep "type=1318 " | grep " opid=$child ")
@@ -78,7 +89,7 @@ else
 	esac
 fi
 
-errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx')
+errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx|audit_panic: [0-9]+ callbacks suppressed')
 if [ -z "$errors" ]; then
 	ok "no_audit_context_errors_in_the_boot"
 else

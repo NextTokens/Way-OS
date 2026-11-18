@@ -268,17 +268,21 @@ def main():
     # 3. The signed test-image boots: each boot's console, with the init's hand-over of the
     #    kernel log on it, is judged before the walk says PASS. Their initramfs is the small
     #    guest's, packed by tools/mk-initramfs.sh with tools/guest/init.
-    for walk, built, verdict in [
-            ('tests/way-auditquote/secureboot.py', 'tests/way-auditquote/secureboot.sh', 'guest: PASS'),
-            ('tests/way-auditquote/secureboot-replay.py', 'tests/way-auditquote/secureboot.sh', ": PASS ({serial})"),
-            ('tests/way-release/quote.py', 'tests/way-release/quote.sh', "print('way-release quote: PASS"),
-            ('tests/way-release/permissive.py', 'tests/way-release/quote.sh', "'PASS', serial"),
-            ('tests/way-secureboot/refusals.py', 'tests/way-secureboot/build-probes.sh', "results['probes'] = 'PASS'")]:
+    for walk, built, verdict, judges in [
+            ('tests/way-auditquote/secureboot.py', 'tests/way-auditquote/secureboot.sh', 'guest: PASS', 1),
+            ('tests/way-auditquote/secureboot-replay.py', 'tests/way-auditquote/secureboot.sh', ": PASS ({serial})", 2),
+            ('tests/way-release/quote.py', 'tests/way-release/quote.sh', "print('way-release quote: PASS", 1),
+            ('tests/way-release/permissive.py', 'tests/way-release/quote.sh', "'PASS', serial", 1),
+            ('tests/way-secureboot/refusals.py', 'tests/way-secureboot/build-probes.sh', "results['probes'] = 'PASS'", 1)]:
         source = text(walk)
         call = re.search(r"tools/judge-boot\.sh'.*?'--printed'", source, re.S)
+        positions = [match.start() for match in re.finditer('tools/judge-boot.sh', source)]
+        ordered = bool(positions) and positions[-1] < source.find(verdict)
+        if judges == 2:
+            control = source.find("print('way-auditquote unmeasured-boot control: PASS")
+            ordered = ordered and positions[0] < control < positions[1]
         expect(f'{walk}: judges each boot\'s console with tools/judge-boot.sh --printed before its verdict',
-               bool(call) and source.count('tools/judge-boot.sh') == 1
-               and before(source, 'tools/judge-boot.sh', verdict))
+               bool(call) and len(positions) == judges and ordered)
         expect(f'{walk}: its initramfs is the small guest\'s, whose init hands the kernel log over',
                'tools/mk-initramfs.sh' in text(built)
                and 'WAY-KMSG-END %s' in text('tools/guest/handover.c'))

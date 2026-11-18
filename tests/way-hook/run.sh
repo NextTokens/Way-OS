@@ -29,26 +29,12 @@ sh "$WL/tools/run-vm.sh" "$NAME" > "$TMPDIR/$NAME.log" 2>&1 || {
     exit 1
 }
 cat "$TMPDIR/$NAME.log"
-# Work queued on a queue this kernel calls deprecated gets a warning-level line, not a splat,
-# so the boot's verdict above does not see it. The kernel prints it once a boot, for the
-# first such work item whoever queued it: a line that names one of ours fails the run; a
-# line that names anything else means this boot cannot show ours clean, and is said.
-DEPRECATED='workqueue: work func ([^ ]+) .*enqueued on deprecated workqueue'
-deprecated=$(grep -a -o -E "$DEPRECATED" "$TMPDIR/$NAME.log" | sort -u || true)
-case "$deprecated" in
-"") ;;
-*"work func way_"*) ;;
-*) echo "way-hook: NOTE: the once-a-boot deprecated-workqueue warning went to other code;" \
-        "this boot does not show the hook's queue: $deprecated" ;;
-esac
+# Work queued on a queue this kernel calls deprecated gets a warning-level record. The
+# general rule of tools/judge-log.sh fails the boot above for it (every kernel record of
+# priority 0 to 4 that tools/kernel-log.allow does not name, whoever queued the work), read
+# from the kernel's own records rather than from the console's text.
 if [ "$MODE" = measure ] || [ "$MODE" = trace ]; then
     python3 "$WL/tests/way-hook/summarize.py" "$TMPDIR/$NAME.log"
 else
     python3 "$WL/tests/way-hook/verify.py" "$TMPDIR/$NAME.log"
 fi
-case "$deprecated" in
-*"work func way_"*)
-    echo "way-hook: FAIL: Way code queued work on a deprecated workqueue: $deprecated" >&2
-    exit 1 ;;
-"") echo "way-hook: no work item on a queue the kernel calls deprecated" ;;
-esac

@@ -65,9 +65,10 @@ the callback under `oom_lock` and drains every work item before unloading.
 The work item goes on `system_dfl_wq`, this kernel's unbound default queue
 (not bound to a CPU, may sleep). `system_unbound_wq` is the same kind of
 queue under its old name: 7.3 marks it deprecated and warns once a boot
-about the first work item queued there. Every mode of the suite's runner
-fails when that warning names a Way function, and says so when it names
-other code, because that boot then cannot show the hook's queue.
+about the first work item queued there. That warning is a kernel record of
+priority 4, so it fails every mode of the suite's runner by the general rule
+of `tools/judge-log.sh` (no entry of `tools/kernel-log.allow` names it for
+the hook suite), whichever code queued the work.
 
 ## Reproduce
 

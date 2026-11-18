@@ -183,7 +183,12 @@ What root in a guest can still do, exactly:
   kernel's own notice of the power-off is required on that console, so one that stays closed
   fails the run.
 - **A walk** has no test code in the guest and its user is not root. Its journal is the
-  system's own: the judge sees what journald recorded. journald says when it missed kernel
+  system's own: the judge sees what journald recorded, fetched by ONE query whose records
+  carry their priorities (`tools/journal-export.py` puts them in form, `journal-race.py` is
+  the control: a warning that reaches the journal while the walk fetches it is in the export
+  and fails the walk; the eight queries of one priority each after a count, before, passed
+  it). A record the journal takes after that query read its end is not in the export.
+  journald says when it missed kernel
   messages and that is checked; a record it dropped without saying so cannot be seen. The
   journal stops before the kernel does, and an installed system's console takes errors
   only: what the kernel says in the last part of a walk's shutdown is **not judged**.

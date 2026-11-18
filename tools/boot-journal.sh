@@ -13,15 +13,12 @@
 #
 # Usage: sh tools/boot-journal.sh <disk.qcow2> <output file> [priority 0..4 output]
 # Writes what tools/judge-boot.sh --journal takes: the records of the last boot
-# with the kernel's transport and facility 0, priority by priority (a line
-# "WAY-JOURNAL-PRIORITY <p>" before those of priority p, 0 to 7: the short
-# output form does not show a record's priority, so the journal is asked for
-# each), then
+# with the kernel's transport and facility 0, from ONE journal query with each
+# record's priority, put in form by tools/journal-export.py, its end line
 #   WAY-JOURNAL-END status=<s> missed=<n> total=<t> stopped=<n>
-# s being 0 when every journalctl ended with 0, missed how often the journal of
-# that boot says it missed kernel messages, total how many kernel records it
-# holds for the boot when asked without a priority, stopped how often it
-# recorded its own stop. No mount, no root: the
+# s being the query's exit status, missed how often the journal of that boot
+# says it missed kernel messages, total how many records the export holds,
+# stopped how often the journal recorded its own stop. No mount, no root: the
 # disk is copied to a raw file beside the output and read with debugfs.
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
@@ -52,18 +49,12 @@ rm -f "$work/disk.raw"
 # The journal directory is the one named after the machine.
 dir=$(dirname "$(find "$work/journal" -name '*.journal' | head -n 1)")
 status=0
-: > "$work/records"
-total=$(journalctl -D "$dir" -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 2> "$work/errors" | grep -c '^\[') || true
-for priority in 0 1 2 3 4 5 6 7; do
-    echo "WAY-JOURNAL-PRIORITY $priority" >> "$work/records"
-    journalctl -D "$dir" -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 \
-        PRIORITY=$priority >> "$work/records" 2>> "$work/errors" || status=1
-done
+echo WAY-JOURNAL-BEGIN > "$work/records"
+journalctl -D "$dir" -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP \
+    _TRANSPORT=kernel SYSLOG_FACILITY=0 >> "$work/records" 2> "$work/errors" || status=$?
 driver=$(journalctl -D "$dir" -b --no-pager -o cat _TRANSPORT=driver 2>/dev/null || true)
 missed=$(printf '%s\n' "$driver" | grep -c 'Missed [0-9]* kernel messages' || true)
 stopped=$(printf '%s\n' "$driver" | grep -c '^Journal stopped' || true)
-{
-    cat "$work/records"
-    echo "WAY-JOURNAL-END status=$status missed=$missed total=${total:-0} stopped=$stopped"
-} > "$out"
+echo "WAY-JOURNAL-TAIL status=$status missed=$missed stopped=$stopped" >> "$work/records"
+python3 -I "$(dirname "$0")/journal-export.py" < "$work/records" > "$out" || fail "the journal's export has no end"
 [ "$status" -eq 0 ] || fail "journalctl ended with status $status: $(head -n 2 "$work/errors")"

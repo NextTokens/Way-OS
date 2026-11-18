@@ -83,7 +83,10 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
     the kernel says after that is not judged by a walk (an installed system's console takes
     errors only); `tests/way-tools/image-shutdown.py` is the one check of an installed
     image's whole shutdown. Walks that stop the machine from outside (seats, phrase) ask
-    the journal through their login. Judged since `c379d6d`.
+    the journal through their login. Either way the records come from ONE journal query
+    that carries each record's priority (`tools/journal-export.py`), up to the moment that
+    query read the journal's end (wave 13, round 8; before, a count and eight queries of one
+    priority each could miss a record that came in between). Judged since `c379d6d`.
   - A boot whose firmware failed to measure it (the EFI stub says so) fails. Those words
     count only above a boundary no test can reach: the hand-over's commitment, or, for a
     walk of a quiet installed image, where the console stood at the walk's first input.

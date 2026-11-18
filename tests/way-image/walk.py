@@ -718,15 +718,21 @@ class Boot:
         kernel's own records by transport and facility, and for how often it
         missed kernel messages; the end line proves the answer was not cut
         short. There is no shutdown to judge in such a boot."""
-        # Priority by priority: the short output form does not show it (tools/judge-boot.sh).
+        # ONE query, whose records carry their priority (tools/judge-boot.sh): a count and
+        # eight queries of one priority each could miss a record that came in between. The
+        # markers are built by printf, so the login's echo of this command never holds them
+        # alone on a line; tools/journal-export.py takes what stands between them.
         data = self.command(
-            'q="journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0"; '
-            't=$($q | grep -c "^\\["); s=0; '
-            'for p in 0 1 2 3 4 5 6 7; do echo "WAY-JOURNAL-PRIORITY $p"; $q PRIORITY=$p || s=1; done; '
-            'echo "WAY-JOURNAL-END status=$s missed=$(journalctl -b --no-pager -o cat '
-            '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages") total=$t"', timeout=120)
+            "printf 'WAY-JOURNAL-%s\\n' BEGIN; "
+            'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
+            '_TRANSPORT=kernel SYSLOG_FACILITY=0; s=$?; '
+            "printf 'WAY-JOURNAL-%s status=%s missed=%s\\n' TAIL \"$s\" \"$(journalctl -b --no-pager -o cat "
+            '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"', timeout=240)
         path = self.run / 'kernel.log'
-        path.write_text(data)
+        (self.run / 'kernel.json').write_text(data)
+        export = subprocess.run([sys.executable, '-I', str(ROOT / 'tools/journal-export.py')],
+                                input=data, capture_output=True, text=True)
+        path.write_text(export.stdout)
         self.judge_boot('--journal', str(path))
         print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
 

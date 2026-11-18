@@ -59,20 +59,25 @@
 #       console, which is not judged: it fails this one.
 #   --journal <file> [--powered-off] [--tail <file>] [--before-test <bytes>]
 #       A walk of an installed image fetched it (an installed image has no
-#       test code in it, and its user cannot read /dev/kmsg): for each
-#       priority p from 0 to 7, in that order, a line "WAY-JOURNAL-PRIORITY p"
-#       and the output of
-#         journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 PRIORITY=p
-#       and then a line
+#       test code in it, and its user cannot read /dev/kmsg) from ONE query,
+#         journalctl -b -q --no-pager -o json _TRANSPORT=kernel SYSLOG_FACILITY=0
+#       (with --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP),
+#       turned by tools/journal-export.py into
+#         WAY-JOURNAL-RECORDS
+#         <P>[    T.UUUUUU] message       (each record, in the journal's order)
 #         WAY-JOURNAL-END status=<s> missed=<n> total=<t>
-#       s being 0 when every journalctl ended with 0, n how often the journal
-#       of that boot says it missed kernel messages, t how many kernel records
-#       the journal holds for the boot when asked without a priority (counted
-#       before the others were read). Whole: the boot's first record ("Linux
-#       version") is there, missed=0, and the records that came by priority
-#       are no fewer than t. Ended: the end line, with status=0. Kernel's: the
+#       s being the query's exit status, n how often the journal of that boot
+#       says it missed kernel messages, t how many records stand above the
+#       end line. Priority and text come from the same query, so no record can
+#       arrive between a count and the lists it is checked against (as it could
+#       when eight queries, one a priority, followed a count). Whole: the
+#       boot's first record ("Linux version", at time 0) is there, missed=0,
+#       and exactly t records came, each with its priority; any other line in
+#       the export fails it. Ended: the end line, with status=0. Kernel's: the
 #       journal was asked for the kernel's transport and facility, not for a
-#       name a program can give itself. Graded: the priority it was asked for.
+#       name a program can give itself. A record that the journal took after
+#       the query read its end is not in the export: the export is the boot
+#       up to that moment.
 #       --powered-off: the journal was read from the boot's disk after the
 #       power-off (tools/boot-journal.sh), so it holds the shutdown as far as
 #       the journal ran: the end line must also say "stopped=<at least 1>".
@@ -344,29 +349,30 @@ else
                 fi
             fi ;;
         esac
-        # "[    0.000000] host kernel: message" under "WAY-JOURNAL-PRIORITY 5" becomes
-        # "<5>[    0.000000] message".
+        # The export of ONE journal query (tools/journal-export.py): "WAY-JOURNAL-RECORDS",
+        # then each record as "<P>[    T.UUUUUU] message" in the journal's order, then the end
+        # line, whose total counts the records above it. Every line between must be a record:
+        # anything else (a line the export did not understand, a record without its priority)
+        # fails the export.
         facts=$(awk -v kernel="$work/kernel" '
-            /^WAY-JOURNAL-PRIORITY [0-7]$/ { if ($2 != expect + 0) wrong = 1; p = $2; expect = p + 1; next }
-            /^WAY-JOURNAL-END / { exit }
-            /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] [^ ]+ kernel: / {
-                if (p == "") { wrong = 1; next }
-                at = index($0, " kernel: ")
-                print "<" p ">" substr($0, 1, index($0, "]")) " " substr($0, at + 9) > kernel
-                count++
-            }
-            END { printf "%d %d %d\n", count, expect, wrong }
+            !begun { if ($0 == "WAY-JOURNAL-RECORDS") begun = 1; else if ($0 != "") before++; next }
+            /^WAY-JOURNAL-END / { ended = 1; exit }
+            /^<[0-7]>\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] / { print > kernel; count++; next }
+            { wrong++ }
+            END { printf "%d %d %d %d\n", count, begun, wrong, before }
         ' "$work/journal")
         set -- $facts
-        if [ "$2" != 8 ] || [ "$3" != 0 ]; then
-            fault "the journal's export does not carry the records' priorities (WAY-JOURNAL-PRIORITY 0 to 7, in that order)"
+        if [ "$2" != 1 ] || [ "$4" != 0 ]; then
+            fault "the journal's export is not one query's records with their priorities (no WAY-JOURNAL-RECORDS at its head)"
+        elif [ "$3" != 0 ]; then
+            fault "the journal's export holds $3 lines that are no record with its priority"
         elif [ "$1" = 0 ]; then
             fault "the journal holds no kernel record"
         else
             grep -q -a -E '^<[0-7]>\[ *0\.000000\] Linux version ' "$work/kernel" ||
                 fault "the journal does not hold the boot's first kernel record"
-            [ -z "$total" ] || [ "$1" -ge "$total" ] ||
-                fault "the journal holds $total kernel records for this boot and $1 came by their priority: some carry none"
+            [ -z "$total" ] || [ "$1" = "$total" ] ||
+                fault "the journal's export says it holds $total kernel records and $1 came with their priority"
         fi
     fi
     if [ -n "$tail" ]; then

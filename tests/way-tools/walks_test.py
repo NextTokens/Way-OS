@@ -29,10 +29,12 @@ kernel log of every boot and hand it to tools/judge-boot.sh.
 Usage: python3 tests/way-tools/walks_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
 """
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -41,12 +43,12 @@ SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-too
 FAKE = SCRATCH / 'root'
 FIRST = 'Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP PREEMPT_DYNAMIC'
 STAMP = '[   {}.000000] way-instance kernel: '
-END = 'WAY-JOURNAL-END status=0 missed=0 total=2'
-FETCH = ('q="journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0"; '
-         't=$($q | grep -c "^\\["); s=0; '
-         'for p in 0 1 2 3 4 5 6 7; do echo "WAY-JOURNAL-PRIORITY $p"; $q PRIORITY=$p || s=1; done; '
-         'echo "WAY-JOURNAL-END status=$s missed=$(journalctl -b --no-pager -o cat '
-         '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages") total=$t"')
+TAIL = 'WAY-JOURNAL-TAIL status=0 missed=0'
+FETCH = ("printf 'WAY-JOURNAL-%s\\n' BEGIN; "
+         'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
+         '_TRANSPORT=kernel SYSLOG_FACILITY=0; s=$?; '
+         "printf 'WAY-JOURNAL-%s status=%s missed=%s\\n' TAIL \"$s\" \"$(journalctl -b --no-pager -o cat "
+         '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"')
 
 cases = 0
 wrong = 0
@@ -69,21 +71,31 @@ def load(name, path):
     return module
 
 
-def journal(*messages, first=True, end=END):
-    """The journal's kernel records as a walk fetches them: priority by priority. A message
-    is of priority 6, or a pair (priority, text)."""
-    by = {priority: [] for priority in range(8)}
+def record(priority, seconds, text):
+    return json.dumps({'__CURSOR': 's=1', '__MONOTONIC_TIMESTAMP': str(seconds * 1000000 + 5),
+                       '_SOURCE_MONOTONIC_TIMESTAMP': str(seconds * 1000000), 'PRIORITY': str(priority),
+                       'MESSAGE': text})
+
+
+def journal(*messages, first=True, end=TAIL):
+    """What the login answers the walk's one journal query with: its begin line, the
+    kernel's records in the journal's order, each with its priority, then the tail line
+    (end). A message is of priority 6, or a pair (priority, text)."""
+    lines = ['$ ' + FETCH[:60], 'WAY-JOURNAL-BEGIN']
     if first:
-        by[5].append(STAMP.format(0) + FIRST)
-    by[6].append(STAMP.format(1) + 'Run /sbin/init as init process')
+        lines.append(record(5, 0, FIRST))
+    lines.append(record(6, 1, 'Run /sbin/init as init process'))
     for message in messages:
         priority, words = message if isinstance(message, tuple) else (6, message)
-        by[priority].append(STAMP.format(12) + words)
-    lines = []
-    for priority in range(8):
-        lines += [f'WAY-JOURNAL-PRIORITY {priority}'] + by[priority]
+        lines.append(record(priority, 12, words))
     lines += [end] if end else []
     return '\n'.join(lines) + '\n\nWAY-CMD-7:0\n'
+
+
+def exported(answer):
+    """The same records as tools/boot-journal.sh writes them for the judge."""
+    return subprocess.run([sys.executable, '-I', str(ROOT / 'tools/journal-export.py')],
+                          input=answer, capture_output=True, text=True).stdout
 
 
 def console(*kernel_lines):
@@ -135,7 +147,7 @@ def judged(call):
 POWER_OFF = '         Unmounting boot.mou[   21.610001] {}\r\n[   21.789888] reboot: Power down\r\n'
 
 
-def powered_off(cls, module, name, messages=(), end=END + ' stopped=1', late='EXT4-fs (vda1): unmounting filesystem.',
+def powered_off(cls, module, name, messages=(), end=TAIL + ' stopped=1', late='EXT4-fs (vda1): unmounting filesystem.',
                 power_off=True, readable=True):
     """shutdown_log() of a boot whose disk holds the given journal and whose console ended
     with the given power-off."""
@@ -143,7 +155,7 @@ def powered_off(cls, module, name, messages=(), end=END + ' stopped=1', late='EX
     start = boot.log.stat().st_size
     with boot.log.open('a') as file:
         file.write(POWER_OFF.format(late) if power_off else 'Stopped target graphical.target\r\n')
-    (FAKE / 'journal').write_text(journal(*messages, end=end).replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'journal').write_text(exported(journal(*messages, end=end)))
     (FAKE / 'readable').write_text('yes' if readable else 'no')
     real, module.ROOT = module.ROOT, FAKE
     try:
@@ -170,7 +182,7 @@ def boot_class_cases(label, cls, module):
                got == 'fail' and message in detail, f'{got}: {detail[:200]}')
     boot = boot_of(cls, 'unmeasured', None, 'EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007\r\n' + console())
     start = boot.log.stat().st_size
-    (FAKE / 'journal').write_text(journal(end=END + ' stopped=1').replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'journal').write_text(exported(journal(end=TAIL + ' stopped=1')))
     (FAKE / 'readable').write_text('yes')
     real, module.ROOT = module.ROOT, FAKE
     try:
@@ -190,7 +202,7 @@ def boot_class_cases(label, cls, module):
     with boot.log.open('a') as file:
         file.write('$ sh probe.sh\r\n' + words)
     start = boot.log.stat().st_size
-    (FAKE / 'journal').write_text(journal(end=END + ' stopped=1').replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'journal').write_text(exported(journal(end=TAIL + ' stopped=1')))
     (FAKE / 'readable').write_text('yes')
     real, module.ROOT = module.ROOT, FAKE
     try:
@@ -259,9 +271,9 @@ def boot_class_cases(label, cls, module):
     expect(f'{label}: a kernel record of priority 5 passes', got == 'pass', f'{got}: {detail[:200]}')
     got, detail = powered_off(cls, module, 'off-unread', readable=False)
     expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
-    got, detail = powered_off(cls, module, 'off-no-stop', end=END + ' stopped=0')
+    got, detail = powered_off(cls, module, 'off-no-stop', end=TAIL + ' stopped=0')
     expect(f'{label}: a journal without its own stop fails', got == 'fail', got)
-    got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-END status=0 missed=1 total=2 stopped=1')
+    got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-TAIL status=0 missed=1 stopped=1')
     expect(f'{label}: a journal that missed kernel messages fails', got == 'fail', got)
     # An installed system's console takes errors only, so a walk cannot see a warning of the
     # shutdown after the journal stopped, and does not pretend to: the console is not judged.

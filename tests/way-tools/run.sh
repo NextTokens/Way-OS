@@ -1018,22 +1018,22 @@ boot() {
 B=$SCRATCH/boot
 mkdir -p "$B"
 # journal <file of kernel messages> <end line>: what a walk reads from an installed system:
-# the journal's kernel records of the boot, priority by priority (a message is of priority
-# 6, or of the one "@<priority> " names), then the end line.
+# the journal's kernel records of the boot from one query, each with its priority, in the
+# journal's order (tools/journal-export.py; a message is of priority 6, or of the one
+# "@<priority> " names), then the end line ("total=N" in it: the number of those records).
 journal() {
     {
-        for priority in 0 1 2 3 4 5 6 7; do
-            echo "WAY-JOURNAL-PRIORITY $priority"
-            [ "$priority" != 5 ] || echo "[    0.000000] way-instance kernel: $FIRST"
-            [ "$priority" != 6 ] || echo "[    0.926226] way-instance kernel: Run /sbin/init as init process"
-            awk -v want="$priority" '{
-                priority = 6
-                if (match($0, /^@[0-9]+ /)) { priority = substr($0, 2, RLENGTH - 2); $0 = substr($0, RLENGTH + 1) }
-                if (priority == want) printf "[   12.%06d] way-instance kernel: %s\n", NR, $0
-            }' "$1"
-        done
-        [ -z "$2" ] || echo "$2"
+        echo "WAY-JOURNAL-RECORDS"
+        echo "<5>[    0.000000] $FIRST"
+        echo "<6>[    0.926226] Run /sbin/init as init process"
+        awk '{
+            priority = 6
+            if (match($0, /^@[0-9]+ /)) { priority = substr($0, 2, RLENGTH - 2); $0 = substr($0, RLENGTH + 1) }
+            printf "<%d>[   12.%06d] %s\n", priority, NR, $0
+        }' "$1"
     } > "$B/journal"
+    # The end line's "total=N" becomes the count of the records above it.
+    [ -z "$2" ] || echo "$2" | sed "s/total=N/total=$(grep -c '^<' "$B/journal")/" >> "$B/journal"
 }
 # power_off <file of late kernel messages> [quiet]: the console from the moment the power-off
 # was asked for. An installed system's console takes errors only ("quiet") and shows no
@@ -1056,8 +1056,8 @@ power_off() {
         fi
     } | sed 's/$/\r/' > "$B/tail"
 }
-LIVE_END="WAY-JOURNAL-END status=0 missed=0 total=2"
-DISK_END="WAY-JOURNAL-END status=0 missed=0 total=2 stopped=1"
+LIVE_END="WAY-JOURNAL-END status=0 missed=0 total=N"
+DISK_END="WAY-JOURNAL-END status=0 missed=0 total=N stopped=1"
 printf '[    0.000000] %s\r\nway-instance login: wayuser\r\nPassword:\r\nwayuser@way-instance:~$ \r\n' "$FIRST" > "$B/console"
 # A walk that powers the system off reads the journal from the disk afterwards: the boot up
 # to the journal's stop. It does not judge what the kernel said after that.
@@ -1072,7 +1072,7 @@ grep -q -F "splat: [   12.000001] irq 11: nobody cared" "$SCRATCH/judge.out" || 
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 journal "$SCRATCH/lines" "$DISK_END"
 boot pass "what the kernel prints in a healthy boot" --console "$B/console" --journal "$B/journal" --powered-off
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=2 stopped=0"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=N stopped=0"
 boot fail "a journal that does not hold its own stop" --console "$B/console" --journal "$B/journal" --powered-off
 journal "$SCRATCH/none" "$LIVE_END"
 boot fail "a journal of a powered-off boot without a word on its stop" --console "$B/console" --journal "$B/journal" --powered-off
@@ -1092,14 +1092,18 @@ journal "$SCRATCH/lines" "$DISK_END"
 boot pass "a warning in the journal that an entry names for installed images" --console "$B/console" --journal "$B/journal" --powered-off --allow "$B/allow" --scope guest:image
 boot fail "the same in another kind of guest" --console "$B/console" --journal "$B/journal" --powered-off --allow "$B/allow" --scope guest:instance
 journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=3 stopped=1"
-boot fail "a journal that holds more kernel records than came by their priority" --console "$B/console" --journal "$B/journal" --powered-off
+boot fail "a journal export that says it holds more records than it does" --console "$B/console" --journal "$B/journal" --powered-off
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=1 stopped=1"
+boot fail "a journal export that says it holds fewer records than it does" --console "$B/console" --journal "$B/journal" --powered-off
 journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 stopped=1"
 boot fail "a journal whose end line does not count the records" --console "$B/console" --journal "$B/journal" --powered-off
 journal "$SCRATCH/none" "$DISK_END"
-grep -v '^WAY-JOURNAL-PRIORITY' "$B/journal" > "$B/bare"
+sed 's/^<[0-7]>//' "$B/journal" > "$B/bare"
 boot fail "a journal exported without its records' priorities" --console "$B/console" --journal "$B/bare" --powered-off
-grep -v '^WAY-JOURNAL-PRIORITY 3$' "$B/journal" > "$B/short"
-boot fail "a journal exported without one of the priorities" --console "$B/console" --journal "$B/short" --powered-off
+grep -v '^WAY-JOURNAL-RECORDS$' "$B/journal" > "$B/short"
+boot fail "a journal export without its head line (not one query's records)" --console "$B/console" --journal "$B/short" --powered-off
+{ sed -n 1,2p "$B/journal"; echo "WAY-JOURNAL-PRIORITY 4"; sed -n '3,$p' "$B/journal"; } > "$B/sections"
+boot fail "a journal export with a line that is no record" --console "$B/console" --journal "$B/sections" --powered-off
 # The shutdown of an installed image, judged to the power-off: only on a console that was
 # open for the kernel's messages of every level. A walk's is not: a warning of the shutdown
 # after the journal stopped is not on it, and the judge refuses to call such a console judged.
@@ -1191,12 +1195,12 @@ boot usage "the walk's first input named for a boot with a hand-over" --console 
 # Either way: whole, ended, the kernel's.
 journal "$SCRATCH/none" ""
 boot fail "a journal cut short (no end line)" --console "$B/console" --journal "$B/journal"
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=1 missed=0 total=2"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=1 missed=0 total=N"
 boot fail "a journal whose reader failed" --console "$B/console" --journal "$B/journal"
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=2 total=2"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=2 total=N"
 boot fail "a journal that missed kernel messages" --console "$B/console" --journal "$B/journal"
 journal "$SCRATCH/none" "$LIVE_END"
-grep -v ' kernel: Linux version ' "$B/journal" > "$B/late"
+grep -v '\] Linux version ' "$B/journal" > "$B/late"
 boot fail "a journal that does not begin at the boot" --console "$B/console" --journal "$B/late"
 printf '%s\n' "$LIVE_END" > "$B/no-records"
 boot fail "a journal without a kernel record" --console "$B/console" --journal "$B/no-records"
@@ -1226,6 +1230,12 @@ expect 0 "$status" "the hand-over program's own printing (handover-test.sh, exit
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-tools/walks_test.py" || status=$?
 expect 0 "$status" "the walks' kernel-log judges (walks_test.py, exit status)"
+# A warning that reaches the journal while a live walk fetches it is in the export and fails
+# the walk (journal-race.py; with --old <commit> it also shows that the code of that commit
+# passed the same boot).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-tools/journal-race.py" || status=$?
+expect 0 "$status" "a warning that arrives while a live walk fetches its journal fails the walk (journal-race.py, exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

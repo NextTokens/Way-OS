@@ -16,7 +16,8 @@
 #include "routes.h"
 #include "tests.h"
 
-static void mint_after_ring_release(const char *shape);
+static int mint_after_ring_release(const char *shape);
+static int kernel_log_fd(void);
 
 /* A drained request can retain credentials even on a plain, single-thread ring. */
 static void drain_before_mint(void *unused)
@@ -27,7 +28,8 @@ static void drain_before_mint(void *unused)
 	char *sq, *cq, buf[256];
 	unsigned int *tail, *mask, *array, *cqtail, *cqmask;
 	static const char path[] = "/dev/kmsg";
-	int ring, pipefd[2], submitted, mint, mint_error, opened = -1;
+	int ring, pipefd[2] = { -1, -1 }, submitted = -1;
+	int mint = -1, mint_error = 0, opened = -1;
 	size_t sq_len, cq_len, sqes_len;
 
 	ring = syscall(__NR_io_uring_setup, 4, &p);
@@ -82,27 +84,49 @@ static void drain_before_mint(void *unused)
 		mint < 0 ? mint_error : 0, *cqtail);
 	if (!mint)
 		EXPECT_ERRNO(open(path, O_RDONLY | O_NONBLOCK), EPERM);
-	EXPECT(write(pipefd[1], "x", 1) == 1);
-	EXPECT_OK(syscall(__NR_io_uring_enter, ring, 0, 2,
-			IORING_ENTER_GETEVENTS, NULL, 0));
-	EXPECT(*cqtail == 2);
-	for (unsigned int i = 0; i < *cqtail; i++)
-		if (cqes[i & *cqmask].user_data == 2)
-			opened = cqes[i & *cqmask].res;
 	if (!mint) {
-		ssize_t n = opened >= 0 ? read(opened, buf, sizeof(buf)) : -1;
+		ssize_t n;
+
+		EXPECT(write(pipefd[1], "x", 1) == 1);
+		EXPECT_OK(syscall(__NR_io_uring_enter, ring, 0, 2,
+				IORING_ENTER_GETEVENTS, NULL, 0));
+		EXPECT(*cqtail == 2);
+		for (unsigned int i = 0; i < *cqtail; i++)
+			if (cqes[i & *cqmask].user_data == 2)
+				opened = cqes[i & *cqmask].res;
+		n = opened >= 0 ? read(opened, buf, sizeof(buf)) : -1;
 
 		dprintf(1, "WAY-DRAIN agent_open=%d agent_read=%zd visible=%d\n",
 			opened, n, n > 0);
 		EXPECT(mint == -1); /* The old kernel exposes this measured leak. */
+		EXPECT(opened < 0);
 	} else {
 		EXPECT(mint_error == EBUSY);
+		/* Destroy the only holder while the poll and drained open wait. */
+		munmap(sq, sq_len);
+		munmap(cq, cq_len);
+		munmap(sqes, sqes_len);
+		close(ring);
+		sq = cq = (void *)MAP_FAILED;
+		sqes = (void *)MAP_FAILED;
+		ring = -1;
+		mint_after_ring_release("deferred-cancel");
+		EXPECT(kernel_log_fd() == -1);
+		EXPECT(write(pipefd[1], "x", 1) == 1);
+		for (int i = 0; i < 200; i++) {
+			EXPECT(kernel_log_fd() == -1);
+			usleep(1000);
+		}
+		dprintf(1, "WAY-DRAIN cancelled after-mint-fd=%d\n",
+			kernel_log_fd());
 	}
 	if (opened >= 0)
 		close(opened);
 out_pipe:
-	close(pipefd[0]);
-	close(pipefd[1]);
+	if (pipefd[0] >= 0)
+		close(pipefd[0]);
+	if (pipefd[1] >= 0)
+		close(pipefd[1]);
 out:
 	if (sq != MAP_FAILED)
 		munmap(sq, sq_len);
@@ -110,12 +134,8 @@ out:
 		munmap(cq, cq_len);
 	if (sqes != MAP_FAILED)
 		munmap(sqes, sqes_len);
-	close(ring);
-	if (submitted == 2 && mint == -1) {
-		mint_after_ring_release("deferred");
-		EXPECT_ERRNO(syscall(__NR_io_uring_enter, ring, 0, 0, 0,
-				     NULL, 0), EBADF);
-	}
+	if (ring >= 0)
+		close(ring);
 }
 
 void t_mint_refuses_a_deferred_ring_request(void)
@@ -123,15 +143,208 @@ void t_mint_refuses_a_deferred_ring_request(void)
 	run(drain_before_mint, NULL);
 }
 
+static int kernel_log_fd(void)
+{
+	char path[64], target[256];
+	ssize_t n;
+
+	for (int fd = 0; fd < 256; fd++) {
+		snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+		n = readlink(path, target, sizeof(target) - 1);
+		if (n < 0)
+			continue;
+		target[n] = 0;
+		if (!strcmp(target, "/dev/kmsg"))
+			return fd;
+	}
+	return -1;
+}
+
+static int wait_for_kernel_log_fd(void)
+{
+	int fd;
+
+	for (int i = 0; i < 200; i++) {
+		fd = kernel_log_fd();
+		if (fd >= 0)
+			return fd;
+		usleep(1000);
+	}
+	return -1;
+}
+
+struct context_holder {
+	int ring, poll_write, command, answer;
+	void *sq, *cq, *sqes;
+	size_t sq_len, cq_len, sqes_len;
+};
+
+static void context_holder_main(struct context_holder *h)
+{
+	char command, answer;
+	int fired = 0, closed = 0;
+
+	for (int i = 0; i < 2; i++) {
+		if (read(h->command, &command, 1) != 1)
+			_exit(2);
+		if (command == 'F') {
+			if (write(h->poll_write, "x", 1) != 1)
+				_exit(3);
+			fired = 1;
+		} else if (command == 'C') {
+			munmap(h->sq, h->sq_len);
+			munmap(h->cq, h->cq_len);
+			munmap(h->sqes, h->sqes_len);
+			close(h->ring);
+			closed = 1;
+		} else {
+			_exit(4);
+		}
+		answer = command;
+		if (write(h->answer, &answer, 1) != 1)
+			_exit(5);
+	}
+	_exit(fired && closed ? 0 : 6);
+}
+
+static void context_holder_command(int to_child, int from_child, char command)
+{
+	char answer = 0;
+
+	EXPECT(write(to_child, &command, 1) == 1);
+	EXPECT(read(from_child, &answer, 1) == 1 && answer == command);
+}
+
+/* Only the creator's task-context node can see this ring at mint time. */
+static void task_context_only_before_mint(void *unused)
+{
+	struct io_uring_params p = { 0 };
+	struct io_uring_sqe *sqes;
+	struct context_holder h = { 0 };
+	unsigned int *tail, *mask, *array, *cqtail;
+	static const char path[] = "/dev/kmsg";
+	char buf[256];
+	int pollfd[2] = { -1, -1 }, command[2] = { -1, -1 };
+	int answer[2] = { -1, -1 }, fd, mint, mint_error;
+	pid_t holder;
+	ssize_t n = -1;
+
+	fd = open(path, O_RDONLY | O_NONBLOCK);
+	EXPECT(fd >= 0);
+	if (fd >= 0) {
+		EXPECT(read(fd, buf, sizeof(buf)) > 0);
+		close(fd);
+	}
+	EXPECT_OK(pipe2(pollfd, O_NONBLOCK | O_CLOEXEC));
+	EXPECT_OK(pipe2(command, O_CLOEXEC));
+	EXPECT_OK(pipe2(answer, O_CLOEXEC));
+	h.ring = syscall(__NR_io_uring_setup, 4, &p);
+	EXPECT(h.ring >= 0);
+	if (h.ring < 0)
+		return;
+	h.sq_len = p.sq_off.array + p.sq_entries * sizeof(__u32);
+	h.cq_len = p.cq_off.cqes + p.cq_entries * sizeof(struct io_uring_cqe);
+	h.sqes_len = p.sq_entries * sizeof(struct io_uring_sqe);
+	h.sq = mmap(NULL, h.sq_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    h.ring, IORING_OFF_SQ_RING);
+	h.cq = mmap(NULL, h.cq_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    h.ring, IORING_OFF_CQ_RING);
+	h.sqes = mmap(NULL, h.sqes_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+		      h.ring, IORING_OFF_SQES);
+	EXPECT(h.sq != MAP_FAILED && h.cq != MAP_FAILED && h.sqes != MAP_FAILED);
+	if (h.sq == MAP_FAILED || h.cq == MAP_FAILED || h.sqes == MAP_FAILED)
+		return;
+	sqes = h.sqes;
+	tail = (void *)((char *)h.sq + p.sq_off.tail);
+	mask = (void *)((char *)h.sq + p.sq_off.ring_mask);
+	array = (void *)((char *)h.sq + p.sq_off.array);
+	cqtail = (void *)((char *)h.cq + p.cq_off.tail);
+	memset(sqes, 0, h.sqes_len);
+	sqes[0].opcode = IORING_OP_POLL_ADD;
+	sqes[0].fd = pollfd[0];
+	sqes[0].poll_events = POLLIN;
+	sqes[0].user_data = 1;
+	sqes[1].opcode = IORING_OP_OPENAT;
+	sqes[1].fd = AT_FDCWD;
+	sqes[1].addr = (uintptr_t)path;
+	sqes[1].open_flags = O_RDONLY | O_NONBLOCK;
+	sqes[1].flags = IOSQE_IO_DRAIN;
+	sqes[1].user_data = 2;
+	array[0 & *mask] = 0;
+	array[1 & *mask] = 1;
+	__atomic_store_n(tail, 2, __ATOMIC_RELEASE);
+	EXPECT(syscall(__NR_io_uring_enter, h.ring, 2, 0, 0, NULL, 0) == 2);
+	EXPECT(*cqtail == 0);
+	holder = fork();
+	EXPECT(holder >= 0);
+	if (holder < 0)
+		return;
+	if (!holder) {
+		close(command[1]);
+		close(answer[0]);
+		h.command = command[0];
+		h.answer = answer[1];
+		h.poll_write = pollfd[1];
+		context_holder_main(&h);
+	}
+	close(command[0]);
+	close(answer[1]);
+	munmap(h.sq, h.sq_len);
+	munmap(h.cq, h.cq_len);
+	munmap(h.sqes, h.sqes_len);
+	close(h.ring);
+	errno = 0;
+	mint = way_mint_agent(~0ULL);
+	mint_error = errno;
+	dprintf(1, "WAY-TCTX only-node mint=%d errno=%d\n", mint,
+		mint < 0 ? mint_error : 0);
+	if (!mint) {
+		EXPECT_ERRNO(open(path, O_RDONLY | O_NONBLOCK), EPERM);
+		context_holder_command(command[1], answer[0], 'F');
+		fd = wait_for_kernel_log_fd();
+		if (fd >= 0)
+			n = read(fd, buf, sizeof(buf));
+		dprintf(1, "WAY-TCTX agent_fd=%d agent_read=%zd visible=%d\n",
+			fd, n, n > 0);
+		EXPECT(fd < 0); /* Baseline must fail on the actual descriptor. */
+		context_holder_command(command[1], answer[0], 'C');
+		if (fd >= 0)
+			close(fd);
+	} else {
+		EXPECT(mint_error == EBUSY);
+		context_holder_command(command[1], answer[0], 'C');
+		mint_after_ring_release("context-holder");
+		EXPECT(kernel_log_fd() == -1);
+		context_holder_command(command[1], answer[0], 'F');
+		for (int i = 0; i < 200; i++) {
+			EXPECT(kernel_log_fd() == -1);
+			usleep(1000);
+		}
+		dprintf(1, "WAY-TCTX after-mint-fd=%d\n", kernel_log_fd());
+	}
+	close(command[1]);
+	close(answer[0]);
+	close(pollfd[0]);
+	close(pollfd[1]);
+	reap(holder);
+}
+
+void t_mint_refuses_a_task_context_only_ring(void)
+{
+	run(task_context_only_before_mint, NULL);
+}
+
 enum ring_holder { RING_FD, RING_MAPPING, RING_INDEX, RING_INHERITED };
 
 struct held_ring_case {
 	enum ring_holder holder;
 	int inherited_fd;
+	void *mapping;
+	size_t mapping_len;
 };
 
 /* A just-closed ring may still have an owning-task node until task work runs. */
-static void mint_after_ring_release(const char *shape)
+static int mint_after_ring_release(const char *shape)
 {
 	int retries;
 
@@ -139,12 +352,13 @@ static void mint_after_ring_release(const char *shape)
 		if (!way_mint_agent(~0ULL)) {
 			dprintf(1, "WAY-RING-RULE %s released retries=%d\n",
 				shape, retries);
-			return;
+			return retries;
 		}
 		EXPECT(errno == EBUSY);
 		usleep(1000);
 	}
 	test_fail(__FILE_NAME__, __LINE__, "%s: ring did not release", shape);
+	return -1;
 }
 
 static void held_ring_child(void *arg)
@@ -152,7 +366,7 @@ static void held_ring_child(void *arg)
 	struct held_ring_case *c = arg;
 	struct io_uring_params p = { 0 };
 	struct io_uring_rsrc_update reg = { .offset = -1U };
-	const char *name[] = { "fd", "mapping", "index", "inherited" };
+	const char *name[] = { "fd-only", "mapping-only", "index+context", "inherited" };
 	void *mapping = MAP_FAILED;
 	size_t len = 0;
 	int fd = c->inherited_fd;
@@ -163,12 +377,8 @@ static void held_ring_child(void *arg)
 	if (fd < 0)
 		return;
 	if (c->holder == RING_MAPPING) {
-		len = p.sq_off.array + p.sq_entries * sizeof(__u32);
-		mapping = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
-				       IORING_OFF_SQ_RING);
-		EXPECT(mapping != MAP_FAILED);
-		if (mapping == MAP_FAILED)
-			goto out_fd;
+		mapping = c->mapping;
+		len = c->mapping_len;
 		close(fd);
 	} else if (c->holder == RING_INDEX) {
 		reg.data = fd;
@@ -191,7 +401,10 @@ static void held_ring_child(void *arg)
 	} else {
 		EXPECT_OK(close(fd));
 	}
-	mint_after_ring_release(name[c->holder]);
+	if (c->holder == RING_FD || c->holder == RING_MAPPING)
+		EXPECT(mint_after_ring_release(name[c->holder]) == 0);
+	else
+		mint_after_ring_release(name[c->holder]);
 	return;
 out_fd:
 	close(fd);
@@ -219,11 +432,29 @@ int ring_exec_holder(int fd)
 
 void t_mint_requires_releasing_all_ring_holders(void)
 {
-	struct held_ring_case c = { .inherited_fd = -1 };
+	struct held_ring_case c = { .inherited_fd = -1,
+		.mapping = MAP_FAILED };
 	struct io_uring_params p = { 0 };
 
-	for (c.holder = RING_FD; c.holder <= RING_INDEX; c.holder++)
+	c.inherited_fd = syscall(__NR_io_uring_setup, 4, &p);
+	EXPECT(c.inherited_fd >= 0);
+	if (c.inherited_fd < 0)
+		return;
+	c.holder = RING_FD;
+	run(held_ring_child, &c);
+	c.mapping_len = p.sq_off.array + p.sq_entries * sizeof(__u32);
+	c.mapping = mmap(NULL, c.mapping_len, PROT_READ | PROT_WRITE,
+			 MAP_SHARED, c.inherited_fd, IORING_OFF_SQ_RING);
+	EXPECT(c.mapping != MAP_FAILED);
+	if (c.mapping != MAP_FAILED) {
+		c.holder = RING_MAPPING;
 		run(held_ring_child, &c);
+		munmap(c.mapping, c.mapping_len);
+	}
+	close(c.inherited_fd);
+	c.inherited_fd = -1;
+	c.holder = RING_INDEX;
+	run(held_ring_child, &c);
 	c.inherited_fd = syscall(__NR_io_uring_setup, 4, &p);
 	EXPECT(c.inherited_fd >= 0);
 	if (c.inherited_fd < 0)
@@ -318,6 +549,8 @@ static void perf_agent_ioctls(int fd)
 		.config = PERF_COUNT_SW_CPU_CLOCK, .exclude_kernel = 1,
 	};
 	struct perf_event_query_bpf query = { 0 };
+	/* SET_BPF(-1) and SET_FILTER on software events fail for root too;
+	 * these rows prove refusal occurs before their arguments are processed. */
 	const struct {
 		unsigned long cmd, arg;
 	} calls[PERF_IOCTL_CASES] = {

@@ -48,6 +48,7 @@ static const struct {
 	TEST(t_agent_gains_nothing_through_a_ring_personality),
 	TEST(t_agent_cannot_use_foreign_ring_personality),
 	TEST(t_mint_refuses_a_deferred_ring_request),
+	TEST(t_mint_refuses_a_task_context_only_ring),
 	TEST(t_mint_requires_releasing_all_ring_holders),
 	TEST(t_mint_refuses_an_inherited_sqpoll_ring),
 	TEST(t_agent_cannot_use_a_kept_or_handed_perf_event),
@@ -67,6 +68,7 @@ static int is_route_test(void (*fn)(void))
 	       fn == t_agent_gains_nothing_through_a_ring_personality ||
 	       fn == t_agent_cannot_use_foreign_ring_personality ||
 	       fn == t_mint_refuses_a_deferred_ring_request ||
+	       fn == t_mint_refuses_a_task_context_only_ring ||
 	       fn == t_mint_requires_releasing_all_ring_holders ||
 	       fn == t_mint_refuses_an_inherited_sqpoll_ring ||
 	       fn == t_agent_cannot_use_a_kept_or_handed_perf_event;
@@ -81,6 +83,11 @@ int main(int argc, char **argv)
 		return show_principal();
 	if (argc > 2 && !strcmp(argv[1], "--ring-exec"))
 		return ring_exec_holder(atoi(argv[2]));
+	if (argc > 1 && !strcmp(argv[1], "--taskctx")) {
+		test_name = "mint_refuses_a_task_context_only_ring";
+		t_mint_refuses_a_task_context_only_ring();
+		return test_failed ? 1 : 0;
+	}
 	routes_strict = argc > 1 && !strcmp(argv[1], "--routes");
 
 	for (i = 0; i < count; i++) {

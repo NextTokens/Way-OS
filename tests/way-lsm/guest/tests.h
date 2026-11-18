@@ -38,6 +38,7 @@ void t_agent_cannot_use_foreign_ring_personality(void);
 
 /* t_credentials.c */
 void t_mint_refuses_a_deferred_ring_request(void);
+void t_mint_refuses_a_task_context_only_ring(void);
 void t_mint_requires_releasing_all_ring_holders(void);
 int ring_exec_holder(int fd);
 void t_mint_refuses_an_inherited_sqpoll_ring(void);

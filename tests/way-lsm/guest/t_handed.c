@@ -655,7 +655,7 @@ struct foreign_helper {
 
 struct foreign_reply {
 	int personality;
-	__u64 principal;
+	__u32 flags;
 };
 
 static int register_foreign(void *arg)
@@ -663,10 +663,13 @@ static int register_foreign(void *arg)
 	struct foreign_helper *h = arg;
 	int ring;
 	struct foreign_reply reply;
+	struct way_principal principal = { 0 };
 
 	if (read(h->ask[0], &ring, sizeof(ring)) != sizeof(ring))
 		return 1;
-	reply.principal = self_id();
+	if (way_get(&principal))
+		return 1;
+	reply.flags = principal.flags;
 	reply.personality = syscall(__NR_io_uring_register, ring,
 					 IORING_REGISTER_PERSONALITY, NULL, 0);
 	if (write(h->answer[1], &reply, sizeof(reply)) != sizeof(reply))
@@ -690,7 +693,7 @@ static int foreign_finish(struct foreign_helper *h, int ring)
 
 	EXPECT(write(h->ask[1], &ring, sizeof(ring)) == sizeof(ring));
 	EXPECT(read(h->answer[0], &reply, sizeof(reply)) == sizeof(reply));
-	EXPECT(reply.principal == 0);
+	EXPECT(!(reply.flags & WAY_PRINCIPAL_AGENT));
 	EXPECT(waitpid(h->pid, &status, 0) == h->pid);
 	EXPECT(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	close(h->ask[0]);
@@ -777,8 +780,20 @@ static void reads_through_foreign_personality(void *arg)
 	res = ring_do(&ring, &sqe);
 	EXPECT(res >= (int)sizeof(*md));
 	if (res >= (int)sizeof(*md)) {
-		md = (void *)events;
-		EXPECT(md->fd == FAN_NOFD && md->pid == 0);
+		size_t left = res;
+		int seen = 0;
+
+		for (md = (void *)events; left >= sizeof(*md); ) {
+			EXPECT(md->event_len >= sizeof(*md) &&
+			       md->event_len <= left);
+			if (md->event_len < sizeof(*md) || md->event_len > left)
+				break;
+			EXPECT(md->fd == FAN_NOFD && md->pid == 0);
+			left -= md->event_len;
+			md = (void *)((char *)md + md->event_len);
+			seen++;
+		}
+		EXPECT(seen > 0 && left == 0);
 	}
 	memset(&sqe, 0, sizeof(sqe));
 	sqe.opcode = IORING_OP_WRITE;

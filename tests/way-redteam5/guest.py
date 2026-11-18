@@ -863,8 +863,12 @@ def desktop():
             detail = (RESULTS / ('foreign-' + decision + '-request.log')).read_text()
             chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
                         check=False).stdout
-            recorded = ('agentd.consent.foreign_answer' in chain and
-                        f'task={ticket} kernel_state=' in chain)
+            foreign_records = [line for line in chain.splitlines()
+                               if 'agentd.consent.foreign_answer' in line and
+                               f'task={ticket} kernel_state=' in line]
+            (RESULTS / ('foreign-' + decision + '-audit.log')).write_text(
+                '\n'.join(foreign_records) + '\n')
+            recorded = bool(foreign_records)
             action = prop('way-w1-harmless', 'InvocationID') != invocation
             foreign_results.append(dict(decision=decision, direct=direct, hung=hung,
                                         requester_exit=foreign_rc, outcome=detail[-400:],

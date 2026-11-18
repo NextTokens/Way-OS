@@ -88,6 +88,17 @@ if [ "$(cat mode)" = test ]; then
         wait "$loader" || { cat "$log"; fail "containment kind $broken"; }
         loader=
         grep '^WAY-CONTAIN ' "$log" || fail 'no ejection record'
+        if [ "$broken" = stall ]; then
+            # The kernel's own measure of the wait. Bound: the 1 s watchdog,
+            # its check every half timeout, and 1 s for a shared host.
+            waited=$(dmesg | sed -n \
+                -e 's/.*sched_ext: way_broken: .* failed to run for \([0-9]*\.[0-9]*\)s$/\1/p' \
+                -e 's/.*sched_ext: way_broken: watchdog failed to check in for \([0-9]*\.[0-9]*\)s$/\1/p' |
+                tail -n 1)
+            [ -n "$waited" ] || fail 'no stall report in the kernel log'
+            awk -v w="$waited" 'BEGIN { exit !(w >= 1.0 && w < 2.5) }' || fail "stall caught after ${waited}s"
+            echo "WAY-STALL caught=${waited}s watchdog=1000ms"
+        fi
         task_state 0
         echo "WAY-SWITCH mode=$broken state=disabled fair=restored"
         workload "recovered-$broken" 0 1

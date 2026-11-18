@@ -53,12 +53,18 @@
   kernel rebase that adds a dependant. It is not claimed against someone who sets out to defeat
   the build script, who can edit the script. What must hold whatever happened during the build
   is checked on the artifact, the kernel that is actually packed, signed or shipped:
-  `tools/product-kernel.py` reads the configuration embedded in a
-  kernel file (`CONFIG_IKCONFIG`; a bzImage, signed or not, is decompressed in memory) and
+  `tools/product-kernel.py` reads the configuration embedded in the
+  kernel file (`CONFIG_IKCONFIG`). Of an x86 bzImage, signed or not, it reads only the payload
+  the setup header locates, decompressed in memory to its end (gzip, zstd, xz or lzma); of an
+  ELF image, the whole file; any other file, a UKI included, is refused. What it reads must hold
+  exactly one configuration block, whose gzip stream ends where the block does, written by
+  Kconfig and declaring each option once; anything else is refused with a sentence. It then
   refuses the kernel unless that configuration holds every option `way-hardening.config` (its
   dependants included) and `way-product.config` name, each with its value, read from the two
-  fragments when it runs; it names the option, the value wanted and the value found. A kernel
-  with no embedded configuration it can read is refused. It runs wherever a kernel enters a
+  fragments when it runs, naming the option, the value wanted and the value found. With
+  `--extract` it prints that one verified configuration instead of checking it; `image/build.sh`
+  and `tests/way-sak/image-guard.sh` read packed configurations that way (the kernel tree's
+  `extract-ikconfig` writes temporary files into the host's `/tmp`). It runs wherever a kernel enters a
   product: in `image/build.sh` on the kernel it packs (the standard, agentic, Secure Boot and
   release images all go through it), in `image/secureboot/build.sh` on the signed kernel that
   replaces the packed one, and in `tools/release/resign-image.py` on the kernel it takes from

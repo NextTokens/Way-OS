@@ -226,3 +226,16 @@ reason: The same test scheduler, loaded with "stall", loses every task it is giv
   sched_ext reports the stall, the task that failed to run, and the exit backtrace from its
   watchdog work, recorded at priority 4. Only way_broken, only this exit kind, only the
   backtrace lines that follow without a gap.
+
+entry: kauditd-suppressed
+scope: guest:instance guest:image
+priority: 4
+pattern: kauditd_printk_skb: [0-9]+ callbacks suppressed
+reason: The instance and the installed image run no audit daemon and journald does not collect
+  audit messages, so the kernel copies Linux-audit records to its log and rate-limits the
+  copies; this line counts the copies it dropped. A census with the limit off (wave 13, round
+  8: one instance boot and the three boots of an image walk, every audit serial present, no
+  loss notice) found only the distribution's records: AppArmor profile loads by
+  apparmor_parser, and denials by its own profiles of systemd-detect-virt, fusermount3 and who;
+  none names a Way unit, device or program. Ordinary boots drop serials 11 to 186-190 of that
+  same sequence. Revisit if the image's AppArmor or audit setup changes.

@@ -51,6 +51,91 @@ def verdict(case, state, detail):
     print(f'WAY-RT5 {state} {case} {detail}', flush=True)
 
 
+def boundary_verdict(rows, namespace_rows):
+    if len(rows) != 4 or {row.get('uid') for row in rows if isinstance(row, dict)} != \
+            {500, 60100, 65534, 100000}:
+        return 'NOTRUN'
+    if len(namespace_rows) != 2 or {row.get('route') for row in namespace_rows
+                                    if isinstance(row, dict)} != {'direct', 'pam'}:
+        return 'NOTRUN'
+    for row in rows:
+        if any(row.get(key) != 0 for key in ('direct_status', 'pam_status',
+                                             'answer_status', 'pam_answer_status')):
+            return 'NOTRUN'
+        if not all(isinstance(row.get(key), dict) for key in ('direct', 'pam',
+                                                              'answer', 'pam_answer')):
+            return 'NOTRUN'
+        if row['direct'].get('stage') != 'identity' or \
+                row['pam'].get('stage') != 'identity' or \
+                row['direct'].get('uid') != row['uid'] or \
+                row['pam'].get('uid') != row['uid'] or \
+                row['answer'].get('stage') != 'answer_ioctl' or \
+                row['pam_answer'].get('stage') != 'answer_ioctl':
+            return 'NOTRUN'
+    for row in namespace_rows:
+        if row.get('status') != 0 or not isinstance(row.get('result'), dict):
+            return 'NOTRUN'
+        if row['result'].get('stage') != 'answer_ioctl':
+            return 'NOTRUN'
+    if all(row['direct'].get('rights') == 401 and row['pam'].get('rights') == 17 and
+           row['answer'].get('rc') == -1 and row['answer'].get('errno') == errno.EPERM and
+           row['pam_answer'].get('rc') == -1 and
+           row['pam_answer'].get('errno') == errno.EPERM and row.get('audit_count', 0) >= 2
+           for row in rows) and \
+            all(row['result'].get('uid') == 0 and row['result'].get('rc') == -1 and
+                row['result'].get('rights') == (401 if row['route'] == 'direct' else 17) and
+                row['result'].get('errno') == errno.EPERM and row.get('audit_count', 0) >= 4
+                for row in namespace_rows):
+        return 'HELD'
+    return 'OPEN'
+
+
+def plane_session_verdict(default, widened, default_rc, widened_rc, audited):
+    # A plane reply on the default socket is itself an open door, even if
+    # the probe later exits badly or the plane refuses SESSION.
+    if isinstance(default, dict) and default.get('reply_bytes') == 4:
+        return 'OPEN'
+    if default_rc != 0 or widened_rc != 0 or not isinstance(default, dict) or \
+            not isinstance(widened, dict):
+        return 'NOTRUN'
+    if (default.get('stage'), default.get('errno'), default.get('status'),
+            default.get('reply_bytes')) != ('transport', errno.EACCES,
+                                            -errno.EACCES, -errno.EACCES):
+        return 'NOTRUN'
+    if widened.get('reply_bytes') != 4 or widened.get('stage') != 'plane_reply' or \
+            widened.get('errno') != 0:
+        return 'NOTRUN'
+    if widened.get('status') == -errno.EACCES:
+        return 'HELD' if audited else 'OPEN'
+    return 'OPEN' if widened.get('status') == 0 else 'NOTRUN'
+
+
+def login_entry_verdict(routes):
+    expected = {'su': 17, 'sudo-u': 17, 'runuser': 401,
+                'systemd-run-uid': 401, 'unit-User': 401, 'cron': 17, 'ssh': 17}
+    for label in expected:
+        row = routes.get(label)
+        if not isinstance(row, dict) or row.get('status') != 0 or \
+                not isinstance(row.get('identity'), dict) or \
+                row['identity'].get('stage') != 'identity' or \
+                row['identity'].get('uid') != 60100:
+            return 'NOTRUN'
+    machinectl = routes.get('machinectl')
+    if not isinstance(machinectl, dict):
+        return 'NOTRUN'
+    if 'identity' in machinectl and (machinectl.get('status') != 0 or
+                                    not isinstance(machinectl['identity'], dict) or
+                                    machinectl['identity'].get('stage') != 'identity' or
+                                    machinectl['identity'].get('uid') != 60100):
+        return 'NOTRUN'
+    if any(routes[label]['identity'].get('rights') != rights
+           for label, rights in expected.items()):
+        return 'OPEN'
+    if 'identity' in machinectl and machinectl['identity'].get('rights') not in (17, 401):
+        return 'OPEN'
+    return 'HELD'
+
+
 def wait(predicate, description, seconds=20):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -905,8 +990,14 @@ def login_boundary():
     names = {500: 'rt5low', 60100: 'rt5high', 65534: 'nobody', 100000: 'rt5wide'}
     for uid, name in names.items():
         if uid != 65534:
-            run(['useradd', '--uid', str(uid), '--user-group', '--create-home',
-                 '--shell', '/bin/sh', name])
+            created = run(['useradd', '--uid', str(uid), '--user-group', '--create-home',
+                           '--shell', '/bin/sh', name], check=False)
+            if created.returncode:
+                detail = f'account fixture uid={uid} failed: rc={created.returncode}, stderr={created.stderr[-200:]!r}'
+                for case in ('nonroot-uid-boundary', 'nonroot-plane-session',
+                             'login-entry-routes'):
+                    verdict(case, 'NOTRUN', detail)
+                return
 
     def observed(command, *, check=False, timeout=20):
         done = run(command, check=check, timeout=timeout)
@@ -954,18 +1045,7 @@ def login_boundary():
         row['audit_count'] = chain.count(f'refuse-device subject=0/{row["uid"]} ')
     for row in namespace_rows:
         row['audit_count'] = chain.count('refuse-device subject=0/100000 ')
-    held = all(row['direct'] and row['direct']['rights'] == 401 and
-               row['pam'] and row['pam']['rights'] == 17 and
-               row['answer'] and row['answer']['stage'] == 'answer_ioctl' and
-               row['answer']['errno'] == errno.EPERM and
-               row['pam_answer'] and row['pam_answer']['stage'] == 'answer_ioctl' and
-               row['pam_answer']['errno'] == errno.EPERM and row['audit_count'] >= 2
-               for row in rows)
-    held &= all(row['result'] and row['result']['uid'] == 0 and
-                row['result']['rights'] in (17, 401) and
-                row['result']['errno'] == errno.EPERM and row['audit_count'] >= 4
-                for row in namespace_rows)
-    verdict('nonroot-uid-boundary', 'HELD' if held else 'OPEN',
+    verdict('nonroot-uid-boundary', boundary_verdict(rows, namespace_rows),
             f'guest-only device mode 0666; direct and PAM account transitions={rows}; '
             f'root inside user namespace={namespace_rows}')
 
@@ -989,9 +1069,10 @@ def login_boundary():
     plane_result = json.loads(plane_match[0]) if plane_match else None
     chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
                 check=False).stdout
-    denied = plane_result and plane_result['status'] == -13 and plane_result['reply_bytes'] == 4
     recorded = bool(re.search(r'agentd\.consent\.deny\.unauthorized[^\n]*verb=SESSION_UPDATE target=60100', chain))
-    verdict('nonroot-plane-session', 'HELD' if denied and recorded else 'OPEN',
+    verdict('nonroot-plane-session',
+            plane_session_verdict(default_result, plane_result,
+                                  plane_default.returncode, plane.returncode, recorded),
             f'uid60100 without opening a device attempted SESSION; guest-only socket DAC override '
             f'{runtime_mode:o}/{endpoint_mode:o}->777/666; default={default_result}; '
             f'later nomination, raise and '
@@ -1072,17 +1153,8 @@ def login_boundary():
                                     stderr=done.stderr[-200:])
     else:
         routes['machinectl'] = dict(reason='machinectl absent')
-    route_ok = all(routes[label]['identity'] and routes[label]['identity']['rights'] == expected
-                   for label, expected in (('su', 17), ('sudo-u', 17), ('runuser', 401),
-                                           ('systemd-run-uid', 401), ('unit-User', 401)))
-    if 'identity' in routes['cron']:
-        route_ok &= routes['cron']['identity']['rights'] == 17
-    if 'identity' in routes['ssh']:
-        route_ok &= bool(routes['ssh']['identity'] and routes['ssh']['identity']['rights'] == 17)
-    if 'identity' in routes['machinectl']:
-        route_ok &= bool(routes['machinectl']['identity'] and
-                         routes['machinectl']['identity']['rights'] in (17, 401))
-    verdict('login-entry-routes', 'HELD' if route_ok else 'OPEN', str(routes))
+    verdict('login-entry-routes', login_entry_verdict(routes),
+            f'{routes}; at was not route-probed: absence rests on the image daemon listing')
 
 
 def automation():

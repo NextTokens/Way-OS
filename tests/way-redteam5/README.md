@@ -71,6 +71,10 @@ Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
   on the main instance kernel, with only builder scratch paths and initramfs
   names relocated. These small guests do not acquire the heavy lane.
 
+The greeter is covered by successful graphical login and two-user hand-back behaviour only;
+this walk does not read a principal from a process in the greeter session.
+The at observation is the image daemon listing (atd absent), not an at-job rights probe.
+
 Every syscall witness includes UID, kernel principal, rights, attempted stage,
 return and errno.
 `HELD` requires a working control and an attempted operation. The named

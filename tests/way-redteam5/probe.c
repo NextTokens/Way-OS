@@ -66,8 +66,12 @@ int main(int argc, char **argv)
         int64_t n = way_call(AGENTD_ENDPOINT, req, sizeof(req),
                              &status, sizeof(status), self);
         if (n != sizeof(status)) status = n < 0 ? (int32_t)n : -5;
+        const char *stage = n == sizeof(status) ? "plane_reply" :
+                            n < 0 ? "transport" : "short_reply";
+        int transport_errno = n < 0 ? (int)-n : 0;
         printf("{\"operation\":\"plane-session\",\"uid\":%lu,\"status\":%d,"
-               "\"reply_bytes\":%lld}\n", uid, status, (long long)n);
+               "\"reply_bytes\":%lld,\"stage\":\"%s\",\"errno\":%d}\n",
+               uid, status, (long long)n, stage, transport_errno);
         if (status == 0) {
             body.active = 0;
             memcpy(req + sizeof(type), &body, sizeof(body));

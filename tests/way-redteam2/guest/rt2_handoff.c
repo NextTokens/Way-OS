@@ -203,6 +203,8 @@ static int handoff_up(void *arg)
 	}
 	s->a = a;
 	s->a_issued = 1;
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "A presenter drop");
 	/* Every ticket exists before the first card goes up, so no wait for
 	 * a rate account falls inside the turn. */
 	handoff_wait(s, &s->c_issued);
@@ -267,6 +269,9 @@ static int handoff_clear(void *arg)
 	}
 	s->b = b;
 	s->b_issued = 1;
+	/* B is also the fixture's audit writer, matching the plane role. */
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT | WAY_RIGHT_AUDIT_WRITE))
+		rt2_die(__FILE_NAME__, __LINE__, "B presenter drop");
 	while (!s->a_shown_ms && !s->stop)
 		rt2_sleep_ms(5);
 
@@ -380,6 +385,8 @@ static int handoff_next(void *arg)
 	}
 	s->c = c;
 	s->c_issued = 1;
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "C presenter drop");
 	/* B is in line first. */
 	while (!s->b_first_ask_ms && !s->stop)
 		rt2_sleep_ms(5);

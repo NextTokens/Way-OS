@@ -566,6 +566,9 @@ static int wedge1_victim(void *arg)
 		return 1;
 	}
 	s->victim_ticket = ticket;
+	/* After issuing once, this actor holds only the nominee's PRESENT. */
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "victim presenter drop");
 	rt2_sleep_ms(500);
 	if (wedge_ask(s, fd, ticket, VICTIM_ASKS_MS, &s->victim_first_ask_ms,
 		      NULL, &s->victim_refused)) {
@@ -610,6 +613,8 @@ static int wedge2_hog(void *arg)
 		goto out;
 	}
 	s->x = x;
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "hog presenter drop");
 	ask = rt2_ms();
 	if (wedge_show(fd, x)) {
 		rt2_bad(__FILE_NAME__, __LINE__, "hog show: %s", strerror(errno));
@@ -671,6 +676,8 @@ static int wedge2_mate(void *arg)
 		goto out;
 	}
 	s->y = y;
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "mate presenter drop");
 	if (!wedge_ask(s, fd, y, 1, &s->y_first_ask_ms, &s->y_ask_ms, NULL))
 		goto out;
 	s->y_shown_ms = rt2_ms();
@@ -707,6 +714,8 @@ static int wedge2_victim(void *arg)
 		goto out;
 	}
 	s->v = v;
+	if (rt2_drop(WAY_RIGHT_CONSENT_PRESENT))
+		rt2_die(__FILE_NAME__, __LINE__, "victim presenter drop");
 	if (wedge_ask(s, fd, v, VICTIM_ASKS_MS, &s->v_first_ask_ms, &s->v_ask_ms,
 		      &s->v_refused)) {
 		uint64_t until = rt2_ms() + 3000;

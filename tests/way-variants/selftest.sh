@@ -418,7 +418,7 @@ out= module=
 for arg; do case "$arg" in O=*) out=${arg#O=} ;; M=*) module=${arg#M=} ;; esac; done
 for arg; do
     case "$arg" in
-    defconfig) : > "$out/.config" ;;
+    defconfig) printf '#\n# Automatically generated file; DO NOT EDIT.\n# Linux/x86 fake Kernel Configuration\n#\n' > "$out/.config" ;;
     bzImage) mkdir -p "$out/arch/x86/boot"; : > "$out/arch/x86/boot/bzImage" ;;
     esac
 done
@@ -455,6 +455,95 @@ for n in 1 2 3 4; do wait %$n || status=1; done
 [ -z "$(ls "$rout" | grep '^\.way-fragments\.new' || :)" ] || fail 'a fragment record draft was left'
 pass 'four external module builds side by side on one output; the fragment record is untouched'
 rm -rf "$T2"
+
+# The validation fails closed (review round 5): the real tools/build-kernel.sh with a fake make
+# whose scratch resolutions of the hardening dependant check go wrong in turn. Each case is a
+# fresh output, so the check runs. The control case passes; a scratch resolution that fails,
+# one that leaves nothing, one that leaves a truncated file, and a truncated resolution with the
+# fragment each fail the build. The fake make also records its environment: an inherited
+# KBUILD_EXTMOD must not reach it. The fake make reads its mode from a file, since no variable
+# of this shell reaches it.
+T3=$SCRATCH/closed
+case "$T3" in "$REPO"/local/tmp/*) ;; *) fail 'the fail-closed fixture must be under local/tmp' ;; esac
+rm -rf "$T3"
+mkdir -p "$T3/tools" "$T3/kernel/configs" "$T3/bin" "$T3/src/scripts/kconfig"
+cp "$REPO/tools/build-kernel.sh" "$T3/tools/"
+cp "$REPO/env.sh" "$T3/"
+cp "$REPO/kernel/base.env" "$T3/kernel/"
+printf 'CONFIG_LOCALVERSION="-way"\n' > "$T3/kernel/configs/way-dev.config"
+printf 'CONFIG_HARD=y\n# Dependants:\nCONFIG_HARD_DEP=y\n' > "$T3/kernel/configs/way-hardening.config"
+printf 'CONFIG_ALPHA=y\n' > "$T3/kernel/configs/alpha.config"
+{
+    printf '#!/bin/sh\n'
+    printf 'fixture=%s\n' "$T3"
+    cat <<'FAKE'
+mode=$(cat "$fixture/mode")
+env > "$fixture/make-env"
+out=
+for arg; do case "$arg" in O=*) out=${arg#O=} ;; esac; done
+side=output
+case "$out" in */.way-hardening-check.*/with) side=with ;; */.way-hardening-check.*/without) side=without ;; esac
+for arg; do
+    case "$arg" in
+    defconfig)
+        [ "$mode $side" != "fail without" ] || exit 1
+        printf '#\n# Automatically generated file; DO NOT EDIT.\n# Linux/x86 fake Kernel Configuration\n#\nCONFIG_BASE=y\nCONFIG_LATE=y\n' > "$out/.config" ;;
+    olddefconfig)
+        case "$mode $side" in
+        "empty without") : > "$out/.config" ;;
+        "truncated without"|"truncated-with with")
+            head -n 5 "$out/.config" > "$out/.config.t" && mv "$out/.config.t" "$out/.config" ;;
+        esac ;;
+    kernelrelease)
+        [ "$mode" != postmake ] || printf 'CONFIG_SYNCED=y\n' >> "$out/.config" ;;
+    esac
+done
+exit 0
+FAKE
+} > "$T3/bin/make"
+printf '#!/bin/sh\nexit 1\n' > "$T3/bin/systemd-run"
+printf '#!/bin/sh\nshift 3\nbase=$1\nshift\ncat "$@" >> "$base"\n' > "$T3/src/scripts/kconfig/merge_config.sh"
+chmod 755 "$T3/bin/make" "$T3/bin/systemd-run" "$T3/src/scripts/kconfig/merge_config.sh"
+echo 'all:' > "$T3/src/Makefile"
+closed() {
+    printf '%s\n' "$1" > "$T3/mode"
+    rm -rf "$T3/out-$1"
+    KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-$1 \
+        WL_KERNEL_FRAGMENTS="$T3/kernel/configs/way-hardening.config $T3/kernel/configs/alpha.config" \
+        sh "$T3/tools/build-kernel.sh" dev kernelrelease > "$SCRATCH/closed-$1.log" 2>&1
+}
+closed pass || { cat "$SCRATCH/closed-pass.log" >&2; fail 'the control case of the fail-closed validation'; }
+grep -q '^build-kernel: validated 4 fragment options; dependants checked (pass with=6 without=4 named=2)$' \
+    "$SCRATCH/closed-pass.log" ||
+    { cat "$SCRATCH/closed-pass.log" >&2; fail 'the control case did not run the whole dependant check'; }
+if grep -q '^KBUILD_EXTMOD=' "$T3/make-env"; then fail 'an inherited KBUILD_EXTMOD reached make'; fi
+pass 'fail-closed validation: the control case passes and its dependant check ran; KBUILD_EXTMOD does not reach make'
+for case in 'fail:resolving the configuration in .*/without: defconfig kvm_guest.config failed' \
+            'empty:the scratch resolution without way-hardening.config left no configuration' \
+            'truncated:way-hardening.config changes these symbols without naming them: ' \
+            'truncated-with:the scratch resolution with way-hardening.config lacks what the fragments ask for: ' \
+            'postmake:the configuration make left does not match its fragments'; do
+    name=${case%%:*}
+    if closed "$name"; then cat "$SCRATCH/closed-$name.log" >&2; fail "the $name scratch resolution passed"; fi
+    grep -q "^build-kernel: ${case#*:}" "$SCRATCH/closed-$name.log" ||
+        { cat "$SCRATCH/closed-$name.log" >&2; fail "the $name scratch resolution failed without saying why"; }
+    if grep -q '^build-kernel: done' "$SCRATCH/closed-$name.log"; then fail "the $name case still reached make"; fi
+    pass "fail-closed validation: a $name case fails the build, saying why"
+done
+# An output configured before the tree changed (its .config no longer what the fragments
+# resolve to, the fragments unchanged): configured afresh and validated, not refused.
+closed pass || fail 'configuring the fixture output'
+printf 'CONFIG_FROM_AN_OLDER_TREE=y\n' >> "$T3/out-pass/.config"
+printf 'pass\n' > "$T3/mode"
+KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-pass \
+    WL_KERNEL_FRAGMENTS="$T3/kernel/configs/way-hardening.config $T3/kernel/configs/alpha.config" \
+    sh "$T3/tools/build-kernel.sh" dev kernelrelease > "$SCRATCH/closed-older.log" 2>&1 ||
+    { cat "$SCRATCH/closed-older.log" >&2; fail 'an output from an older tree was not configured afresh'; }
+grep -q "^build-kernel: configuring $T3/out-pass afresh$" "$SCRATCH/closed-older.log" ||
+    { cat "$SCRATCH/closed-older.log" >&2; fail 'an output from an older tree passed without being configured afresh'; }
+if grep -q '^CONFIG_FROM_AN_OLDER_TREE=' "$T3/out-pass/.config"; then fail 'the older configuration survived'; fi
+pass 'fail-closed validation: an output whose configuration predates the tree is configured afresh, then validated'
+rm -rf "$T3"
 
 rm -rf "$T"
 echo 'way-variants selftest: PASS'

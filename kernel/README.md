@@ -16,21 +16,38 @@
   numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid
   `018` for an integer became the default; Kconfig may normalise other values, such as escapes
   in strings.) `way-hardening.config` also names its dependants (what its requests change
-  through defaults and selects); the build resolves the variant again without the fragment and
-  fails if a symbol changes that the fragment does not name. That check runs on every call
-  except an `M=` build on an output the call did not configure.
+  through defaults and selects); the build resolves the variant again in two scratch
+  directories, with and without the fragment, and fails if a symbol changes that the fragment
+  does not name. Before it compares anything it establishes that both resolutions happened:
+  every step succeeded, each left a configuration Kconfig wrote, and the one with the fragment
+  holds every value the fragments ask for and is byte for byte the output's own configuration.
+  When the output's own configuration is not (the kernel tree or the toolchain changed since it
+  was configured), the output is configured afresh and validated again. The check runs on every
+  call except an `M=` build on an output the call did not configure. No step of the validation
+  relies on the shell's exit-on-error: each is tested where it runs, each check prints a verdict
+  that is required, and a check that read nothing fails (`tests/way-variants/selftest.sh` runs a
+  failing, an empty and a truncated scratch resolution against the real script).
   Nothing after the validation may leave another configuration: make targets that configure or
   remove `.config` (`*config`, `mrproper`, `distclean`, `kselftest-merge`), make options and any
   assignment but `M=`, `V=` and `W=` are refused before anything runs, and so are `KCONFIG_*`,
   `KBUILD_DEFCONFIG`, `KBUILD_KCONFIG` and `KBUILD_OUTPUT` in the environment. If the final make
   still changes `.config` (Kbuild's syncconfig after a kernel or toolchain change), the changed
   symbols are named and the whole validation, the dependant check included, runs again on the
-  new file; the build fails unless it passes. What the dependant check does not prove: it
-  compares final configurations, so a future default of the hardening that a later fragment
-  explicitly turns off has the same final value with and without the fragment and stays unseen;
-  and an existing output keeps the values its `.config` already records, so a default that a
-  kernel rebase changes for such a symbol shows only in an output configured afresh. After a
-  rebase the first build should still be from a fresh output.
+  new file; the build fails unless it passes.
+  Every make the script runs, and `merge_config.sh`, gets an environment the script builds
+  itself (`env -i`) from this list, each name with the value it has once the script has set its
+  own; a name that is unset is left out: `PATH`, `HOME` (rustup's home), `TMPDIR`, `LANG`,
+  `LC_ALL`; the toolchain from `env.sh` and `base.env`: `LD_LIBRARY_PATH`, `C_INCLUDE_PATH`,
+  `LIBRARY_PATH`, `PKG_CONFIG_PATH`, `M4`, `BISON_PKGDATADIR`, `LIBCLANG_PATH`,
+  `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, `CARGO_HOME`; identity and reproducibility, set by the
+  script: `KBUILD_BUILD_USER`, `KBUILD_BUILD_HOST`, `KBUILD_BUILD_VERSION`,
+  `KBUILD_BUILD_TIMESTAMP`, `SOURCE_DATE_EPOCH`, `KCFLAGS`, `KCPPFLAGS`, `KRUSTFLAGS`. Nothing
+  else inherited reaches Kbuild: `KBUILD_EXTMOD`, `CONFIG_` (merge_config.sh's prefix), an outer
+  make's `MAKEFLAGS` or `MAKEFILES` and every other variable are ignored, not refused. The
+  project's own `WL_*` variables are read by the script and not passed on.
+  What the dependant check does not prove: it compares final configurations, so a future
+  default of the hardening that a later fragment explicitly turns off has the same final value
+  with and without the fragment and stays unseen.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

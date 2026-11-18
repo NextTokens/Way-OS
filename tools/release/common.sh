@@ -17,6 +17,10 @@ export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 # One output for the release variant: the Secure Boot fragments of
 # kernel/variants.conf and the release module certificate.
 export WL_KERNEL_OUT="${WL_KERNEL_OUT:-$WL/local/build/kernel-release}"
+# The one kernel that is built while the heavy lane is held (tools/kernel-variant.sh
+# refuses every other there): it embeds the module certificate that this suite's first
+# step makes, so it cannot be built before the suite begins.
+export WL_KERNEL_BUILD_IN_LANE=release
 export TMPDIR="$WL_SECUREBOOT_SCRATCH"
 export PYTHONDONTWRITEBYTECODE=1
 # The firmware and PE libraries image/secureboot/prepare.sh unpacks into the scratch.

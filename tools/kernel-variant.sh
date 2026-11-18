@@ -145,6 +145,25 @@ current() {
         [ "$(cat "$out/.way-stamp")" = "$stamp" ] && fragments_older "$out"
 }
 
+# Is this process run under the heavy lane? An ancestor is then
+# "flock <...>/lane-heavy.lock <command>", which is how the lane is taken, by a
+# caller or by the script itself (one that holds it on a descriptor of its own
+# says so with WL_HEAVY_LANE=held). The lane is for guests that need the whole
+# machine, and everybody else waits for it: a kernel build of many minutes is
+# not done there.
+under_lane() {
+    [ "${WL_HEAVY_LANE:-}" != held ] || return 0
+    pid=$$
+    while [ "${pid:-1}" -gt 1 ]; do
+        if tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null |
+            grep -q -E '^flock( -[A-Za-z]+)* [^ ]*lane-heavy\.lock '; then
+            return 0
+        fi
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    done
+    return 1
+}
+
 ensure() {
     mkdir -p "$out"
     out=$(cd "$out" && pwd)
@@ -154,6 +173,12 @@ ensure() {
         lock_output -x "$out"
         # Another caller may have built it while this one waited.
         if ! current; then
+            # A variant that cannot be built before the lane is taken says so itself
+            # (WL_KERNEL_BUILD_IN_LANE=<variant>: the release kernel, whose module
+            # certificate its suite makes first).
+            if under_lane && [ "${WL_KERNEL_BUILD_IN_LANE:-}" != "$variant" ]; then
+                fail "the $variant kernel is not built for this tree, and this is the heavy lane, where nothing is built: run first, outside the lane: sh tools/kernel-variant.sh $variant"
+            fi
             check_space
             echo "kernel-variant: building $variant from $src into $out" >&2
             rm -f "$out/.way-stamp"

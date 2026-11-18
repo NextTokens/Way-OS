@@ -35,6 +35,7 @@ printf 'CONFIG_ALPHA=y\n' > "$T/kernel/configs/alpha.config"
 cat > "$T/kernel/variants.conf" <<'EOF'
 dev
 alpha  kernel/configs/alpha.config
+lane   kernel/configs/alpha.config
 fake   @tools/fake-builder.sh kernel/configs/alpha.config
 always @tools/always-builder.sh kernel/configs/alpha.config
 keyed  @tools/keyed-builder.sh kernel/configs/alpha.config
@@ -126,6 +127,18 @@ out=$($KV alpha)
 $KV alpha > /dev/null
 [ "$(builds "$out")" = 1 ] || fail 'an unchanged request rebuilt'
 pass 'an unchanged tree and fragments reuse the output'
+# Under the heavy lane (an ancestor is "flock <...>/lane-heavy.lock <command>") an output
+# that is current is given as ever, and one that would have to be built is refused, with
+# the command to run first; a variant that says it cannot be built earlier is built.
+lane=$T/lane-heavy.lock
+[ "$(flock "$lane" $KV alpha)" = "$out" ] || fail 'a current output was not given under the lane'
+if flock "$lane" $KV lane > "$T/lane.out" 2>&1; then fail 'a kernel was built under the lane'; fi
+grep -q 'outside the lane: sh tools/kernel-variant.sh lane' "$T/lane.out" ||
+    fail "the refusal under the lane does not name the command to run first: $(cat "$T/lane.out")"
+[ ! -e "$T/local/build/kernel-lane-src/builds.log" ] || fail 'the refused build ran all the same'
+if WL_HEAVY_LANE=held $KV lane > "$T/lane.out" 2>&1; then fail 'a kernel was built by a script that says it holds the lane'; fi
+WL_KERNEL_BUILD_IN_LANE=lane flock "$lane" $KV lane > /dev/null || fail 'a variant that cannot be built earlier was refused'
+pass 'no kernel is built under the heavy lane, but the one that says it must be'
 printf 'CONFIG_ALPHA=m\n' > "$T/kernel/configs/alpha.config"
 $KV alpha > /dev/null
 [ "$(builds "$out")" = 2 ] || fail 'a fragment edited at the same path did not rebuild'

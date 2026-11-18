@@ -132,6 +132,7 @@ start)
     [ "$(loginctl show-session "$desktop" -p User --value)" = "$uid" ]
     [ "$(loginctl show-session "$desktop" -p Seat --value)" = seat0 ]
     select_indicator "$uid"
+    rm -f "$state/handback-notice"
     kiosk_job start way-prompt-kiosk.service
     kiosk_invocation way-prompt-kiosk.service
     printf '%s %s %s\n' "$desktop" "$uid" "$invocation" > "$state/return"
@@ -287,6 +288,7 @@ attention)
         chmod 640 "$state/phrase-helper-unavailable"
         if [ "$phrase_started" = 1 ]; then systemctl stop --no-block way-phrase.service || :; fi
     fi
+    rm -f "$state/handback-notice"
     kiosk_job start way-sak-kiosk.service
     kiosk_invocation way-sak-kiosk.service
     if [ -n "$return_session" ]; then

@@ -94,5 +94,11 @@ not exhaustive. Desktop credential harvest is reported above S3 only if both
 test password and phrase reach the imitation; a careful user can compare the
 real private phrase after the hardware chord. No look-alike is credited with
 minting a kernel approval.
+The typed-approval and no-card look-alike cases require the real attention
+screen, its last-frame hand-back notice, and an unchanged approval target
+before `HELD`; the outside QMP judge reads both trusted frames. The phrase
+harvest case remains `OPEN` by design: the notice and private phrase guide a
+person, but cannot prevent that person typing a password and new phrase into
+a desktop imitation.
 The task's named `docs/interfaces/way-phrase.md` does not exist; phrase rules
 come from `way-prompt.md`, `way-sak.md`, `way-seats.md` and the phrase tests.

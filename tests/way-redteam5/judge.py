@@ -41,6 +41,10 @@ def judge(mode, rows):
         assert isinstance(row['evidence'], str) and row['evidence'], row
         if mode != 'image':
             assert isinstance(row['last_attempt'], int) and row['last_attempt'] > 0, row
+    if mode == 'desktop':
+        by_name = {row['case']: row for row in rows}
+        assert by_name['lookalike-phrase-harvest']['verdict'] == 'OPEN', \
+            'the measured phrase-harvest limit must remain OPEN'
 
 
 def negative_checks(mode, rows):

@@ -70,6 +70,12 @@ if wait "$request"; then fail 'Enter approved'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/denied.log" || fail 'denial result'
 wait_for 'action=DENY result=1' /run/way-prompt/presenter.log
 wait_for 'Wait for the approval to arm' /run/way-prompt/presenter.log
+notice_start=$(date +%s)
+while [ ! -f /run/way-prompt/handback-notice ]; do
+    [ "$(date +%s)" -lt "$((notice_start + 4))" ] || fail 'card notice missing'
+    sleep .02
+done
+echo 'WAY-PROMPT STEP card-notice'
 sleep 1
 echo 'WAY-PROMPT STEP restored'
 sleep 1

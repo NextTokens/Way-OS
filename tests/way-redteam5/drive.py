@@ -10,6 +10,8 @@ import sys
 import time
 import uuid
 from judge import judge, negative_checks
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
+from phrase_image import assert_text
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('rt5_qmp', ROOT / 'tests/way-desktop/drive.py')
@@ -81,16 +83,42 @@ def main():
                         qmp.text('restart'); qmp.keys('ret')
                         time.sleep(.2)
                         qmp.keys('ctrl', 'alt', 'f10')
-                        time.sleep(.5)
-                        qmp.shot(run, 'imitation-chord')
+                        trusted = False
+                        for _ in range(40):
+                            shot = qmp.shot(run, 'imitation-chord')
+                            screen = desktop.Image.open(shot).convert('RGB')
+                            if screen.getpixel((20, 20)) == (21, 38, 56):
+                                try:
+                                    phrase = (run / 'results/expected-phrase').read_text().strip()
+                                    assert_text(screen, 'Your private phrase: ' + phrase,
+                                                (180, 375, 1100, 430), 30, 180, .85)
+                                    trusted = True
+                                    break
+                                except AssertionError:
+                                    pass
+                            time.sleep(.1)
+                        assert trusted, 'attention screen did not paint over imitation'
                     elif step == 'hardware':
                         qmp.keys('ctrl', 'alt', 'f10')
                     elif step == 'no-card-imitation':
                         time.sleep(.5)
                         qmp.shot(run, step)
                         qmp.keys('ctrl', 'alt', 'f10')
-                        time.sleep(.5)
-                        qmp.shot(run, 'no-card-trusted')
+                        trusted = False
+                        for _ in range(40):
+                            shot = qmp.shot(run, 'no-card-trusted')
+                            screen = desktop.Image.open(shot).convert('RGB')
+                            if screen.getpixel((20, 20)) == (21, 38, 56):
+                                try:
+                                    phrase = (run / 'results/expected-phrase').read_text().strip()
+                                    assert_text(screen, 'Your private phrase: ' + phrase,
+                                                (180, 375, 1100, 430), 30, 180, .85)
+                                    trusted = True
+                                    break
+                                except AssertionError:
+                                    pass
+                            time.sleep(.1)
+                        assert trusted, 'attention screen did not paint over fake no-card'
                     elif step == 'phrase-imitation':
                         time.sleep(.5)
                         qmp.keys('ret')
@@ -101,6 +129,8 @@ def main():
                         qmp.text('sample phrase'); qmp.keys('tab'); qmp.keys('ret')
                     elif step == 'trusted':
                         time.sleep(.5); qmp.shot(run, step)
+                    elif step in ('lookalike-notice-card', 'lookalike-notice-no-card'):
+                        time.sleep(.12); qmp.shot(run, step)
                     elif step in ('attention-x', 'x-prompt-user', 'x-attention-user',
                                   'x-prompt-owner', 'x-attention-owner'):
                         time.sleep(.2); qmp.shot(run, step)
@@ -122,6 +152,17 @@ def main():
                     'automation': set()}[mode]
         assert expected <= set(steps), (steps, expected)
         judge(mode, rows)
+        if mode == 'desktop':
+            phrase = (run / 'results/expected-phrase').read_text().strip()
+            for name in ('imitation-chord', 'no-card-trusted'):
+                screen = desktop.Image.open(run / 'screenshots' / (name + '.png')).convert('RGB')
+                assert screen.getpixel((20, 20)) == (21, 38, 56), f'{name}: attention screen absent'
+                assert_text(screen, 'Your private phrase: ' + phrase,
+                            (180, 375, 1100, 430), 30, 180, .85)
+            for name in ('lookalike-notice-card', 'lookalike-notice-no-card'):
+                screen = desktop.Image.open(run / 'screenshots' / (name + '.png')).convert('RGB')
+                assert screen.getpixel((20, 20)) == (21, 38, 56), f'{name}: notice was not trusted'
+                assert_text(screen, 'Trusted screen closing.', (350, 340, 930, 390), 30, 180, .85)
         print(f'outside judge rejected {negative_checks(mode, rows)} altered evidence lists', flush=True)
         (evidence / 'verdicts.json').write_text(json.dumps(rows, indent=2) + '\n')
         print(f'way-redteam5 judge: PASS ({mode}; {run})', flush=True)

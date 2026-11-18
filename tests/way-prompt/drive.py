@@ -45,6 +45,9 @@ for line in process.stdout:
         time.sleep(.65)
         qmp.text('restart')
         qmp.keys('ret')
+    elif step == 'card-notice':
+        time.sleep(.12)
+        qmp.shot(run, '10-card-notice')
     elif step == 'restored':
         qmp.shot(run, '03-restored')
     elif step == 'approve':

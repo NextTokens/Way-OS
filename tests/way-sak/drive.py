@@ -53,6 +53,9 @@ for line in process.stdout:
             if time.monotonic() >= deadline:
                 raise AssertionError('trusted no-card screen never painted')
             time.sleep(.1)
+    elif step == 'attention-notice':
+        time.sleep(.12)
+        qmp.shot(run, '11-attention-notice')
     elif step in ('restored', 'stale-restored', 'inactive-restored'):
         name = {'restored': '03-restored', 'stale-restored': '05-stale-restored',
                 'inactive-restored': '07-inactive-restored'}[step]
@@ -82,7 +85,8 @@ if subprocess.run(['sh', str(ROOT / 'tests/way-sak/units.sh'), str(run / 'result
     raise SystemExit(f'way-sak outside judge: FAIL (a unit of the base system failed, run={run})')
 images = {p.stem: Image.open(p).convert('RGB') for p in (run / 'screenshots').glob('*.png')}
 assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
-                       '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card'}
+                       '05-stale-restored', '06-inactive', '07-inactive-restored', '08-real-card',
+                       '11-attention-notice'}
 phrase = (run / 'results/expected-phrase').read_text().strip()
 assert 8 <= len(phrase) <= 40
 

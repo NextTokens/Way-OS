@@ -113,6 +113,12 @@ done
 echo 'WAY-SAK STEP no-card-visible'
 sleep 1.5
 python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention || fail 'attention kiosk isolation'
+notice_start=$(date +%s)
+while [ ! -f /run/way-prompt/handback-notice ]; do
+    [ "$(date +%s)" -lt "$((notice_start + 8))" ] || fail 'attention notice missing'
+    sleep .02
+done
+echo 'WAY-SAK STEP attention-notice'
 wait_close
 cgroup=/sys/fs/cgroup/system.slice/way-sak.service
 [ -r "$cgroup/pids.peak" ] && [ -r "$cgroup/memory.peak" ] || fail 'SAK cgroup peak counters missing'

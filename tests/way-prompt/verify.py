@@ -9,7 +9,7 @@ from PIL import Image, ImageChops
 
 def verify(run):
     images = {p.stem: Image.open(p).convert('RGB') for p in (run / 'screenshots').glob('*.png')}
-    assert len(images) == 9 and all(im.size == (1280, 800) for im in images.values())
+    assert len(images) == 10 and all(im.size == (1280, 800) for im in images.values())
     title_and_card = (240, 175, 1040, 450)
     prompt = images['04-isolated']
     for name in ('02-prompt-deny', '04-isolated', '05-armed', '08-vt-switch-refused', '09-wrong-noun'):

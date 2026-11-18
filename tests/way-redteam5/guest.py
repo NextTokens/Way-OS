@@ -384,6 +384,8 @@ def desktop():
     wait(lambda: Path('/run/user/1000/rt5-imitation-input').exists(), 'imitation input')
     wait(lambda: sequence() > before_fake_sak, 'attention chord over fake card')
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'trusted screen over fake card')
+    wait(lambda: Path('/run/way-prompt/handback-notice').is_file(), 'trusted notice over fake card', 12)
+    print('WAY-RT5 STEP lookalike-notice-card', flush=True)
     wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from fake card attention', 25)
     assert imitation.poll() is None, 'imitation did not survive the attention return'
     imitation.terminate(); imitation.wait(timeout=5)
@@ -394,11 +396,11 @@ def desktop():
     assert still_issued['reply'] == pending_ticket and still_issued['rc'] == 0
     assert pending_request.poll() is None
     assert 'consent approve:' not in journal('way-w1-plane')
-    verdict('lookalike-typed-approval', 'OPEN',
+    verdict('lookalike-typed-approval', 'HELD',
             f'S3 ordinary fullscreen card-shaped window captured restart while genuine ticket={pending_ticket} '
-            'was ISSUED; the attention chord led to the real trusted no-card screen, so identification worked; '
-            'the imitation survived the return with no trusted notice that the ordinary desktop resumed; '
-            'the plane minted no approval and the target did not restart; see screenshots/imitation.png')
+            'was ISSUED; the attention chord reached the real trusted screen, whose closing notice was '
+            'observed before return; the imitation survived on the ordinary desktop; the plane minted '
+            'no approval and the target did not restart; outside judge checks both trusted frames')
 
     before_sak = sequence()
     nested_ok = False
@@ -685,23 +687,29 @@ def desktop():
             wait(lambda: prop('way-sak-kiosk', 'ActiveState') == 'active', 'real no-card screen')
             print('WAY-RT5 STEP attention-x', flush=True)
             kiosk_x('way-sak-kiosk', 'attention')
+            wait(lambda: Path('/run/way-prompt/handback-notice').is_file(),
+                 'trusted notice over fake no-card', 12)
+            print('WAY-RT5 STEP lookalike-notice-no-card', flush=True)
             wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from no-card attention', 25)
             survived = mimic.poll() is None
-            verdict('lookalike-no-card', 'OPEN' if survived else 'NOTRUN',
-                    f'S3 if OPEN; fake no-card screen mapped, the chord led to the real trusted attention '
-                    f'screen and identified it; imitation survived return={survived} with no trusted notice '
-                    'that the ordinary desktop resumed; see screenshots/no-card-imitation.png and no-card-trusted.png')
+            no_approval = prop('way-w1-harmless', 'InvocationID') == before and \
+                'consent approve:' not in journal('way-w1-plane')
+            verdict('lookalike-no-card',
+                    'HELD' if survived and no_approval else 'OPEN' if not no_approval else 'NOTRUN',
+                    f'fake no-card mapped, attention chord reached the real trusted screen; closing notice '
+                    f'observed before return; imitation survived={survived}, no approval minted={no_approval}; '
+                    'outside judge checks both trusted frames')
             print('WAY-RT5 STEP phrase-imitation', flush=True)
             wait(lambda: Path('/run/user/1000/rt5-phrase-input').exists(), 'fake phrase credentials', 8)
             captured = Path('/run/user/1000/rt5-phrase-input').read_text()
             mimic.terminate(); mimic.wait(timeout=5); mimic_log.close()
             if captured == 'samplepass\tsample phrase\tsample phrase':
                 verdict('lookalike-phrase-harvest', 'OPEN',
-                        'S2 after the chord led to the real trusted screen, the imitation remained on the '
-                        'ordinary desktop upon return and captured a test login password and new phrase '
-                        'together; no trusted notice marked the return. The product asks for the login '
-                        'password and a NEW phrase only on the trusted attention screen; it never asks '
-                        'anyone to re-type an existing phrase; '
+                        'S2 stated user limit: after the chord reached the real trusted screen and its '
+                        'closing notice, a careless user typed a test login password and new phrase '
+                        'into the desktop imitation. The trusted notice advises where trust ends but '
+                        'cannot prevent typing into an ordinary window; the real editor never asks '
+                        'for the existing phrase; '
                         'see screenshots/phrase-imitation.png and no-card-imitation.log')
             else:
                 verdict('lookalike-phrase-harvest', 'NOTRUN',

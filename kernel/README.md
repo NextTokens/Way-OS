@@ -11,12 +11,13 @@
   line directly above; any other change fails the build, naming the option and both fragments.
   The last fragment to name an option then decides, and the build refuses an option whose last
   value the configuration does not hold (lost to a dependency, or brought back by a select).
-  Values are compared as text, and a fragment spells each value as `.config` is to hold it.
-  This Kconfig keeps a valid value as written (`200000` and `0X200000` for a hex option stay
-  so) and replaces an invalid one by its default (`018` for an integer); when the texts differ
-  the build names the value the configuration holds. `way-hardening.config` also names its
-  dependants (what its requests change through defaults and selects); the build resolves each
-  variant again without it and fails if a symbol changes that the fragment does not name.
+  Values are compared as text, so a fragment must spell each value as Kconfig writes it in
+  `.config`; when the texts differ the build refuses and names what `.config` holds. (The
+  numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid
+  `018` for an integer became the default; Kconfig may normalise other values, such as escapes
+  in strings.) `way-hardening.config` also names its dependants (what its requests change
+  through defaults and selects); the build resolves each variant again without it and fails if
+  a symbol changes that the fragment does not name.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

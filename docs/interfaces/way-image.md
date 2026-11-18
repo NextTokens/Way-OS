@@ -36,7 +36,9 @@ store, engine, decision core, LSM and consent. The `image` variant
 (`kernel/variants.conf`) adds the kernel self-protection every variant carries
 (`kernel/configs/way-hardening.config`), the product fragment
 (`kernel/configs/way-product.config`: no sample or test modules, no
-`/proc/config.gz`, no defconfig debug options) and `image/kernel.config`, which adds
+`/proc/config.gz`, and the defconfig debug options it lists removed; DEBUG_MEMORY_INIT
+stays, because it has no prompt without CONFIG_EXPERT, which would change other defaults,
+and it only checks memory initialisation once at boot) and `image/kernel.config`, which adds
 only the virtual TPM proxy. No Way test switch is accepted, no sample module is
 built, and no `sched_ext` scheduler or scorer is started.
 

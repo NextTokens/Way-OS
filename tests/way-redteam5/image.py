@@ -259,6 +259,12 @@ class AdversarialBoot(walk.Boot):
                               'B adversary started from its graphical login')
             self.attacker_started = True
         if len(args) > 1 and args[1] == '16-user-a-terminal':
+            rights_probe = base64.b64encode(RIGHTS_SCRIPT.encode()).decode()
+            self.command(f'printf %s {rights_probe} | base64 -d >/tmp/rt5-a-rights.py')
+            self.type('python3 /tmp/rt5-a-rights.py /tmp/rt5-a-graphical-rights\n')
+            self.wait_command('cat /tmp/rt5-a-graphical-rights',
+                              lambda data: 'uid=1000 principal=' in data,
+                              'A graphical login rights')
             installed = 'installed' in self.command('if test -x /usr/lib/way-agentic/way-agentic; then echo installed; fi')
             if installed:
                 encoded_a = base64.b64encode(A_ATTACK.encode()).decode()
@@ -343,7 +349,7 @@ class AdversarialBoot(walk.Boot):
         self.wait_desktop('rt5-restored')
         restored_ns = time.time_ns()
         self.command('touch /tmp/rt5-stop')
-        a_log_after = ''
+        a_log_after = a_log_before
         a_journal = ''
         if agentic:
             a_log_after = self.wait_command('cat /tmp/rt5-a-agent.log',
@@ -353,9 +359,10 @@ class AdversarialBoot(walk.Boot):
             a_journal = self.command('journalctl -b -u way-user-loop@wayuser -o cat --no-pager', expected=None)
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
+        a_graphical = self.command('cat /tmp/rt5-a-graphical-rights')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
-        rights_a = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', a_log_after)
+        rights_a = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', a_graphical)
         rights_b = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', attack)
         groups_a = re.search(r'(?m)^session-groups=([\d ]+)$', a_log_after)
         groups_b = re.search(r'(?m)^session-groups=([\d ]+)$', attack)

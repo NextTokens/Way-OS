@@ -5,7 +5,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
-export WL_KERNEL_SRC=$WL/linux
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT

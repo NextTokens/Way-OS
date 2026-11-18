@@ -133,8 +133,9 @@ no pin; `source-stall.log` records what the relay saw and when. It is not part o
 So an unmeasured boot of this kind is one TPM extension unanswered for the firmware's
 whole wait while the emulator (or QEMU's path to it) is otherwise alive. What delayed
 that answer on 2026-11-14 and 2026-11-17 is not known: those runs kept no TPM log. In the
-logs kept now every command of a healthy boot is answered within the 20 ms the timed
-copy resolves; a late answer will show there as a gap between a command and its answer.
+logs kept now every command of a healthy boot is answered within 0.05 s (the timed copy
+resolves 20 ms; the slowest seen in three boots of one passing run was 0.041 s, a
+self-test, then 0.040 s, a key creation); a late answer will show there as a gap between a command and its answer.
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.

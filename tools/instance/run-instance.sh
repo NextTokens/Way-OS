@@ -55,7 +55,7 @@ PATH="$PATH:/usr/sbin:/sbin"
 [ $# -eq 1 ] || fail "usage: run-instance.sh <payload directory>"
 PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exist"
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
-[ -f "$BASE" ] || fail "no prepared disk at $BASE (run tools/instance/prepare.sh)"
+[ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
 # Without WL_KERNEL_OUT, the instance variant of kernel/variants.conf, built when absent.
 . "$WL/tools/kernel-out.sh"

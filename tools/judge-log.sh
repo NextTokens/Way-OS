@@ -37,7 +37,9 @@
 #                     and counted, and the count is printed.
 #   --scope <word>    a word for what this boot is (guest:small, vm:way-hook,
 #                     kernel:lsm-test, ...): entries of the allow-list apply by it
-#   --allow <file>    another allow-list than tools/kernel-log.allow
+#   --allow <file>    another allow-list than tools/kernel-log.allow (WL_KERNEL_LOG_ALLOW
+#                     names one too, for the controls of tests/way-tools, which judge a
+#                     guest under lists of their own making through the runners)
 # Exit status: 0 when there is nothing, 1 when there is a marker, a splat or a
 # warning, 2 when it was called wrongly, a file cannot be read or the
 # allow-list is not well formed.
@@ -127,7 +129,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/judge-log.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 : > "$work/console"
 : > "$work/kernel"
-scopes=" " allow="$HERE/kernel-log.allow"
+scopes=" " allow=${WL_KERNEL_LOG_ALLOW:-$HERE/kernel-log.allow}
 while [ $# -gt 0 ]; do
     case "$1" in
     --console)

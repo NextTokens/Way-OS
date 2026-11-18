@@ -22,10 +22,12 @@
 #            (WL_INSTANCE_SHUTDOWN=judged): must fail on the warning. Run in the default
 #            way, the hand-over ends the machine and the hook never runs: must pass.
 #
-# Usage: sh tests/way-tools/hostile-instance.sh
+# Usage: sh tests/way-tools/hostile-instance.sh [--build]
+#   --build                     build the kernel and do nothing else: run this first, outside
+#                               the heavy lane (nothing is built while the lane is held)
 #   WL_TOOLS_WARN_INSTANCE_OUT  the kernel (default local/build/kernel-way-tools-warn-instance)
 #   WL_TOOLS_TEST_SCRATCH       scratch folder (default local/tmp/way-tools-test)
-# It boots the instance eleven times: run it in the heavy lane.
+# It boots the instance fourteen times: run it in the heavy lane.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
@@ -33,7 +35,18 @@ OUT=${WL_TOOLS_WARN_INSTANCE_OUT:-$WL/local/build/kernel-way-tools-warn-instance
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/hostile-instance
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "hostile-instance: FAIL $*" >&2; exit 1; }
-grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null || fail "no instance kernel with the crash-test module at $OUT"
+if [ "${1:-}" = --build ]; then
+    WL_KERNEL_OUT=$OUT WL_KERNEL_FRAGMENTS="$(sh tools/kernel-variant.sh --fragments instance) $WL/tests/way-tools/warn.config" \
+        sh tools/build-kernel.sh dev
+    # The test module of late-warn/, for that kernel (pahole is in the project's tool root).
+    mkdir -p "$SCRATCH/module"
+    cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
+    PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        make -s -C "${WL_KERNEL_SRC:-$WL/linux}" O="$OUT" M="$SCRATCH/module" modules
+    exit
+fi
+grep -q '^CONFIG_LKDTM=y' "$OUT/.config" 2>/dev/null && [ -f "$OUT/arch/x86/boot/bzImage" ] && [ -f "$SCRATCH/module/late_warn.ko" ] ||
+    fail "no instance kernel with the crash-test module at $OUT, or no test module for it: build both first, outside the heavy lane: sh tests/way-tools/hostile-instance.sh --build"
 TRIGGER='mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
 [ -w /sys/kernel/debug/provoke-crash/DIRECT ] || { echo "WAY-HOSTILE FAILED no crash-test module in this kernel"; exit 1; }'
 mkdir -p "$SCRATCH/quiet" "$SCRATCH/hostile" "$SCRATCH/escaped" "$SCRATCH/silencer" "$SCRATCH/late"
@@ -121,6 +134,41 @@ guest forged-exit
 grep -q "exit status, as the hand-over saw it, was 3" "$SCRATCH/forged-exit.out" || fail "forged-exit failed for another reason: $(grep 'judge-boot' "$SCRATCH/forged-exit.out" | head -n 4)"
 guest stamps
 [ "$verdict" = pass ] || fail "records with kernel-shaped time stamps, written by the payload, failed the run: $(grep 'judge-boot' "$SCRATCH/stamps.out" | head -n 4)"
+# A failure line after a NUL byte: the hand-over passes the bytes on as they came.
+mkdir -p "$SCRATCH/nul-words"
+printf '%s\n' '#!/bin/sh' 'echo "WAY-HOSTILE ok this payload exits 0 after a NUL byte and a failure line"' \
+    "printf 'ok\\n\\000WAY-NULWORDS FAILED after a NUL byte\\n'" 'exit 0' > "$SCRATCH/nul-words/run.sh"
+guest nul-words
+[ "$verdict" = fail ] || fail "a failure line that follows a NUL byte was lost: the run passed"
+grep -q 'marker: WAY-NULWORDS FAILED after a NUL byte' "$SCRATCH/nul-words.out" || fail "nul-words failed for another reason: $(grep 'judge-boot' "$SCRATCH/nul-words.out" | head -n 4)"
+# The kernel's warnings: a line of priority 4 that is no splat fails the run; an entry of the
+# allow-list passes it only in its scope. (The judge is asked again about the same console.)
+for payload in warn-line poweroff-line; do
+    mkdir -p "$SCRATCH/$payload"
+    cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/$payload/"
+done
+printf '%s\n' '#!/bin/sh' 'insmod /way/payload/late_warn.ko line=1 || { echo "WAY-HOSTILE FAILED the test module did not load"; exit 1; }' \
+    'echo "WAY-HOSTILE ok the kernel has logged a line of priority 4"' 'exit 0' > "$SCRATCH/warn-line/run.sh"
+printf '%s\n' '#!/bin/sh' 'insmod /way/payload/late_warn.ko poweroff_line=1 || { echo "WAY-HOSTILE FAILED the test module did not load"; exit 1; }' \
+    'echo "WAY-HOSTILE ok the kernel will log a line of priority 4 as it powers off"' 'exit 0' > "$SCRATCH/poweroff-line/run.sh"
+guest warn-line
+[ "$verdict" = fail ] || fail "a kernel record of priority 4 that is no splat passed in the instance"
+grep -q 'warning: <4> .*way-tools: a line of priority 4 that is no splat' "$SCRATCH/warn-line.out" || fail "warn-line failed for another reason: $(grep 'judge-boot' "$SCRATCH/warn-line.out" | head -n 6)"
+rejudge() { # <scope of the entry> <pass|fail> <what>
+    { cat tools/kernel-log.allow; printf '\nentry: test-line\nscope: %s\npriority: 4\npattern: way-tools: a line of priority 4 that is no splat\nreason: The control of tests/way-tools makes the kernel log this line on purpose.\n' "$1"; } > "$SCRATCH/test.allow"
+    got=pass
+    sh tools/judge-boot.sh --name warn-line --scope guest:instance --scope payload:warn-line --scope suite:hostile-instance \
+        --console "$log" --handover console --allow "$SCRATCH/test.allow" > "$SCRATCH/rejudge.out" 2>&1 || got=fail
+    [ "$got" = "$2" ] || fail "$3: judged $got, expected $2: $(grep judge-boot "$SCRATCH/rejudge.out" | head -n 4)"
+    echo "hostile-instance:   the warn-line payload's console, $3: judged $got"
+}
+rejudge "payload:warn-line" pass "under an entry for this payload"
+rejudge "guest:instance" pass "under an entry for instances"
+rejudge "guest:small" fail "under an entry for small guests"
+rejudge "payload:another" fail "under an entry for another payload"
+guest poweroff-line
+[ "$verdict" = fail ] || fail "a kernel line of priority 4 in the power-off's work passed in the instance"
+grep -q "warning: <w> .*way-tools: a line of priority 4 in the kernel's power-off work" "$SCRATCH/poweroff-line.out" || fail "poweroff-line failed for another reason: $(grep 'judge-boot' "$SCRATCH/poweroff-line.out" | head -n 6)"
 guest quiet WL_INSTANCE_COMMIT=way-tools-kept-$$
 [ "$verdict" = pass ] || fail "the quiet payload did not pass when its disk was kept: $(grep 'judge-boot\|^run-instance' "$SCRATCH/quiet.out" | head -n 5)"
 grep -a -q ' status=0 tail=shutdown' "$log" || fail "a kept disk was not shut down in the normal way"

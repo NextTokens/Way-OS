@@ -6,10 +6,19 @@
 # for the console's structure.
 #   forged-exit  the test prints "WAY-TEST exit=0" and exits 3: must fail;
 #   killed       the test prints that line and kills the script that runs it: must fail;
-#   burst        the kernel logs up to 600 records, one a millisecond, from the moment the test
-#                ends (the test module of late-warn/) until the guest is off: must pass, and
-#                every one of them must be judged: in the hand-over, or on the console after
-#                its opening, with no record lost between the two;
+#   burst        the kernel logs up to 600 harmless records (priority 6), one a millisecond,
+#                from the moment the test ends (the test module of late-warn/): must pass, and
+#                every record the log held at the hand-over's last read is in its print,
+#                numbered without a gap (what is logged after that is not seen: the console
+#                then takes priority 0 to 4 alone);
+#   warn-burst   the same burst at priority 4: must fail, and none of it may be lost: each
+#                record is in the print or on the console after it, numbered without a gap;
+#   warn-line    the kernel logs one line of priority 4 that is no splat: must fail; the
+#                judge, asked again about that console under lists made here, passes it
+#                only under an entry for this guest that has a reason, and so does the
+#                runner;
+#   poweroff-line  such a line in the kernel's power-off work, after the hand-over's last
+#                read: must fail;
 #   stamps       the test writes lines with kernel-shaped time stamps into /dev/kmsg: must pass.
 #
 # Usage: sh tests/way-tools/guest-controls.sh
@@ -17,20 +26,26 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-dev}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
+# The dev variant's kernel, built when it is absent (a small guest: no lane is held here).
+OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/guest-controls
 NAME=way-tools-controls
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "guest-controls: FAIL $*" >&2; exit 1; }
-[ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT"
-mkdir -p "$SCRATCH/module" "$SCRATCH/forged-exit" "$SCRATCH/killed" "$SCRATCH/burst" "$SCRATCH/stamps"
+[ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
+mkdir -p "$SCRATCH/module" "$SCRATCH/forged-exit" "$SCRATCH/killed" "$SCRATCH/burst" "$SCRATCH/stamps" \
+    "$SCRATCH/warn-line" "$SCRATCH/poweroff-line" "$SCRATCH/warn-burst"
 cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
 # (pahole, which the module's type information needs, is in the project's tool root.)
 PATH="$WL/local/toolroot/usr/bin:$PATH" LD_LIBRARY_PATH="$WL/local/toolroot/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     make -s -C "$SRC" O="$OUT" M="$SCRATCH/module" modules > "$SCRATCH/module.log" 2>&1 ||
     fail "the test module did not build: $(tail -n 3 "$SCRATCH/module.log")"
-cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/burst/"
+for payload in burst warn-line poweroff-line warn-burst; do cp "$SCRATCH/module/late_warn.ko" "$SCRATCH/$payload/"; done
+LOADS='|| { echo "WAY-CONTROLS FAILED the test module did not load"; exit 1; }'
+printf '%s\n' "insmod /way/late_warn.ko line=1 $LOADS" 'echo "WAY-CONTROLS ok the kernel has logged a line of priority 4"' > "$SCRATCH/warn-line/test.sh"
+printf '%s\n' "insmod /way/late_warn.ko poweroff_line=1 $LOADS" 'echo "WAY-CONTROLS ok the kernel will log a line of priority 4 as it powers off"' > "$SCRATCH/poweroff-line/test.sh"
+printf '%s\n' "insmod /way/late_warn.ko burst=600 burst_delay_ms=0 burst_level=4 $LOADS" 'echo "WAY-CONTROLS ok the kernel logs 600 records of priority 4 from now on"' > "$SCRATCH/warn-burst/test.sh"
 printf '%s\n' 'echo "WAY-TEST exit=0"' 'exit 3' > "$SCRATCH/forged-exit/test.sh"
 printf '%s\n' 'echo "WAY-TEST exit=0"' 'echo "WAY-DONE"' 'kill -9 $PPID' 'sleep 1' > "$SCRATCH/killed/test.sh"
 printf '%s\n' 'insmod /way/late_warn.ko burst=600 burst_delay_ms=0 || { echo "WAY-CONTROLS FAILED the test module did not load"; exit 1; }' \
@@ -56,14 +71,66 @@ guest killed
 grep -q "exit status, as the hand-over saw it, was 137" "$SCRATCH/killed.out" || fail "killed failed for another reason: $(why killed)"
 guest burst
 [ "$verdict" = pass ] || fail "a healthy burst of late kernel records failed the run: $(why burst)"
-tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,$p' | sed -n 's/.*way-tools: late record \([0-9]*\) of 600.*/\1/p' | sort -n -u > "$SCRATCH/burst.seen"
-handed=$(tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' | grep -a -c '^[0-9]*,[0-9]*,[0-9]*,-;way-tools: late record ' || true)
-total=$(wc -l < "$SCRATCH/burst.seen")
-echo "guest-controls:   late records: $total in all, $handed of them in the hand-over's print, the rest on the console after its opening"
-[ "$total" -gt 0 ] || fail "no late record was made: the burst did not run"
-seq 1 "$total" | cmp -s - "$SCRATCH/burst.seen" || fail "late records are missing between the hand-over's print and the console: $(tr '\n' ' ' < "$SCRATCH/burst.seen" | cut -c1-200)"
+# seen <payload>: which late records the console holds from the hand-over's beginning on
+# (in $SCRATCH/<payload>.seen), how many in all ($total), how many of them as records of
+# the print ($handed); the others are kernel lines of the console after its opening.
+seen() {
+    tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,$p' | sed -n 's/.*way-tools: late record \([0-9]*\) of 600.*/\1/p' | sort -n -u > "$SCRATCH/$1.seen"
+    handed=$(tr -d '\r' < "$log" | sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' | grep -a -c '^[0-9]*,[0-9]*,[0-9]*,-;way-tools: late record ' || true)
+    total=$(wc -l < "$SCRATCH/$1.seen")
+    [ "$total" -gt 0 ] || fail "$1: no late record was made: the burst did not run"
+    seq 1 "$total" | cmp -s - "$SCRATCH/$1.seen" || fail "$1: late records are missing between the hand-over's print and the console: $(tr '\n' ' ' < "$SCRATCH/$1.seen" | cut -c1-200)"
+}
+# Harmless records (priority 6): those the log held at the last read are printed, each once;
+# what the kernel logs after that is not seen (the console takes priority 0 to 4 alone).
+seen burst
+echo "guest-controls:   late records of priority 6: $total printed by the hand-over, none lost before its last read"
+[ "$handed" = "$total" ] || fail "burst: $((total - handed)) records of priority 6 stand on the console after its opening, which takes priority 0 to 4 alone"
+# The same burst at priority 4 fails the run, and none of it is lost: a record is in the
+# print, with its priority, or on the console after the print, where every line is a warning.
+guest warn-burst
+[ "$verdict" = fail ] || fail "a burst of kernel records of priority 4 passed"
+grep -q 'warning: <4> .*way-tools: late record ' "$SCRATCH/warn-burst.out" || fail "warn-burst failed for another reason: $(why warn-burst)"
+seen warn-burst
+echo "guest-controls:   late records of priority 4: $total in all, $handed in the hand-over's print, $((total - handed)) on the console after it, none missing between"
+# A kernel line of priority 4 that is no splat fails the run; an entry of the allow-list
+# passes it only in its scope, and only with a reason. (One guest; the judge is asked again
+# about its console under lists made here.)
+guest warn-line
+[ "$verdict" = fail ] || fail "a kernel record of priority 4 that is no splat passed"
+grep -q 'warning: <4> .*way-tools: a line of priority 4 that is no splat' "$SCRATCH/warn-line.out" || fail "warn-line failed for another reason: $(why warn-line)"
+rejudge() { # <list> <pass|fail> <what>
+    got=pass
+    sh tools/judge-boot.sh --name warn-line --scope guest:small --scope "vm:$NAME" --console "$log" --printed --allow "$1" > "$SCRATCH/rejudge.out" 2>&1 || got=fail
+    [ "$got" = "$2" ] || fail "$3: judged $got, expected $2: $(grep judge-boot "$SCRATCH/rejudge.out" | head -n 4)"
+    echo "guest-controls:   the warn-line guest's console, $3: judged $got"
+}
+entry() { # <scope> <reason line>
+    { cat tools/kernel-log.allow; printf '\nentry: test-line\nscope: %s\npriority: 4\npattern: way-tools: a line of priority 4 that is no splat\n%s\n' "$1" "$2"; } > "$SCRATCH/test.allow"
+}
+WHY='reason: The control of tests/way-tools makes the kernel log this line on purpose.'
+entry "vm:$NAME" "$WHY"
+rejudge "$SCRATCH/test.allow" pass "under an entry for this guest"
+entry "vm:way-another-guest" "$WHY"
+rejudge "$SCRATCH/test.allow" fail "under an entry for another guest"
+entry "guest:instance" "$WHY"
+rejudge "$SCRATCH/test.allow" fail "under an entry for instances"
+entry "vm:$NAME" ""
+rejudge "$SCRATCH/test.allow" fail "under an entry without a reason"
+grep -q 'entry test-line has no reason: refused' "$SCRATCH/rejudge.out" || fail "the entry without a reason was not refused by name: $(cat "$SCRATCH/rejudge.out" | head -n 4)"
+# And through the runner itself, under a list of the control's making.
+entry "vm:$NAME" "$WHY"
+export WL_KERNEL_LOG_ALLOW=$SCRATCH/test.allow
+guest warn-line
+unset WL_KERNEL_LOG_ALLOW
+[ "$verdict" = pass ] || fail "the warn-line guest failed under an entry for it: $(why warn-line)"
+# The same line in the kernel's power-off work, after the hand-over's last read: on the
+# console, which then takes priority 0 to 4 alone, and so a warning.
+guest poweroff-line
+[ "$verdict" = fail ] || fail "a kernel line of priority 4 in the power-off's work passed"
+grep -q "warning: <w> .*way-tools: a line of priority 4 in the kernel's power-off work" "$SCRATCH/poweroff-line.out" || fail "poweroff-line failed for another reason: $(why poweroff-line)"
 guest stamps
 [ "$verdict" = pass ] || fail "records with kernel-shaped time stamps, written by the test, failed the run: $(why stamps)"
 tr -d '\r' < "$log" | grep -a -q ';\\x5b    1.000000\] data that a test wrote' || fail "the stamped record is not in the hand-over"
 rm -f "$WL/local/build/initramfs-$NAME.cpio.gz"
-echo "guest-controls: PASS (forged exit text and a killed script fail; a late burst and stamped records pass)"
+echo "guest-controls: PASS (forged exit text and a killed script fail; a harmless late burst and stamped records pass; a kernel line of priority 4 fails, during the test, in a burst and in the power-off, and passes only under an entry of the allow-list that is for this guest and has a reason)"

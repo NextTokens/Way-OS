@@ -81,11 +81,12 @@ reason: The hook suite loads way_hook_oom.ko before the decision core on purpose
   that the load fails (tests/way-hook/test.sh); this is the module loader saying why it did.
 
 entry: tools-test-module
-scope: vm:way-tools-controls* vm:way-tools-poweroff*
+scope: vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance
 priority: 4
 pattern: late_warn: loading out-of-tree module taints kernel\.
 reason: The controls of tests/way-tools build their test module (late-warn/) outside the kernel
-  tree and load it; the kernel says once that such a module taints it.
+  tree and load it, in small guests and in the instance control; the kernel says once that
+  such a module taints it.
 
 entry: decide-test-module
 scope: vm:way-decide*
@@ -110,8 +111,9 @@ reason: A red-team probe hands the kexec loader a file that is no kernel, and th
   refuses it in these words. Allowed on the lead's word that the probe means to do so.
 
 entry: store-tampered-fixtures
-scope: vm:way-store*
+scope: vm:way-store* probe:secureboot-refusals
 priority: 3
 pattern: fs-verity \(loop[0-9]+, inode [0-9]+\): (FILE CORRUPTED! pos=[0-9]+, level=-?[0-9]+, want_hash=sha256:[0-9a-f]+, real_hash=sha256:[0-9a-f]+|Incorrect file signature)
 reason: The store suite builds model files that are corrupted or signed wrongly on purpose
   (tests/way-store/build.sh) and reads them to see them refused; fs-verity reports each one.
+  The Secure Boot refusals' signed probe runs that whole suite again (refusals.py).

@@ -354,7 +354,13 @@ measured('device-pcr-file', good_log, pathlib.Path('/dev/zero'), 1,
 log_link = work / 'event-log.link'
 log_link.unlink(missing_ok=True)
 log_link.symlink_to(work / 'measured-boot.eventlog')
-measured('symlink-event-log', log_link, good_pcrs, 1, 'FAILED')
+# A symbolic link is refused by the open (O_NOFOLLOW): the system's message, as documented.
+measured('symlink-event-log', log_link, good_pcrs, 1,
+         'FAILED: Too many levels of symbolic links')
+pcr_link = work / 'pcrs.link'
+pcr_link.unlink(missing_ok=True)
+pcr_link.symlink_to(work / 'measured-boot.pcrs')
+measured('symlink-pcr-file', good_log, pcr_link, 1, 'FAILED: Too many levels of symbolic links')
 q.add_boot(b'R'*16)
 signed_quote(q, keys[1], publics[1])
 for i in range(2):

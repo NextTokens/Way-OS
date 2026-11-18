@@ -5,6 +5,7 @@ set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] || exit 2
 umask 077
 state=/run/way-prompt
+HAND_BACK_NOTICE_SECONDS=1.5
 mkdir -p "$state"
 if [ "${1-}" = check-loop ]; then
     # way-launch has already dropped this process to zero Way rights. Each
@@ -73,6 +74,13 @@ wait_active() {
         w=$((w+1)); [ "$w" -lt 60 ] || return 1
         sleep .05
     done
+}
+show_handback_notice() {
+    printf 'closing\n' > "$state/handback-notice"
+    chown root:way-prompt "$state/handback-notice"
+    chmod 640 "$state/handback-notice"
+    sleep "$HAND_BACK_NOTICE_SECONDS"
+    rm -f "$state/handback-notice"
 }
 prompt_session() {
     # logind session ids increase; choose the newest matching kiosk session.
@@ -239,6 +247,9 @@ attention)
         chmod 640 "$state/attention-error"
     fi
     attention_cleanup() {
+        if systemctl is-active --quiet way-sak-kiosk.service; then
+            show_handback_notice
+        fi
         if [ "${phrase_started:-0}" = 1 ]; then systemctl stop way-phrase.service || :; fi
         rm -f "$state/phrase.sock" "$state/phrase-active" "$state/phrase-used"
         rm -f "$state/phrase-target"
@@ -316,6 +327,7 @@ check)
 leave)
     if [ -f "$state/return" ]; then
         read -r desktop uid invocation < "$state/return"
+        show_handback_notice
         systemctl thaw "user-$uid.slice"
         activate "$desktop"
         # Bounded: a seat that does not come back is the session loop's to end.

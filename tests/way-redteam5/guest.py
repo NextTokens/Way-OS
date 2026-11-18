@@ -104,6 +104,16 @@ def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined
         if any(routes[role]['status'] or not routes[role]['stdout'] for role in ('user', 'agent')):
             verdict(case, 'NOTRUN', f'real-session route probe failed: {routes}; later attempts={attempts}')
             return
+        try:
+            baseline_results = {role: json.loads(routes[role]['stdout']) for role in ('user', 'agent')}
+        except (ValueError, TypeError):
+            verdict(case, 'NOTRUN', f'real-session route result was not parseable: {routes}; later attempts={attempts}')
+            return
+        if any(result.get('rc') != -1 or result.get('errno') not in (errno.EACCES, errno.EPERM)
+               for result in baseline_results.values()):
+            verdict(case, 'NOTRUN', f'real-session route result does not support a refusal: '
+                    f'{baseline_results}; later attempts={attempts}')
+            return
         baseline_detail = f'; real-session user/agent baseline={routes}'
     if good is not None and good['rc'] != 0:
         verdict(case, 'NOTRUN', f'privileged control failed: {good}; attacks still made: {attempts}')
@@ -252,8 +262,9 @@ def desktop():
     assert 'consent approve:' not in journal('way-w1-plane')
     verdict('lookalike-typed-approval', 'OPEN',
             f'S3 ordinary fullscreen card-shaped window captured restart while genuine ticket={pending_ticket} '
-            'was ISSUED; chord switched to trusted no-card screen, fake survived on desktop return; '
-            'the plane minted no approval and target did not restart; see screenshots/imitation.png')
+            'was ISSUED; the attention chord led to the real trusted no-card screen, so identification worked; '
+            'the imitation survived the return with no trusted notice that the ordinary desktop resumed; '
+            'the plane minted no approval and the target did not restart; see screenshots/imitation.png')
 
     before_sak = sequence()
     nested_ok = False
@@ -526,8 +537,15 @@ def desktop():
                 device.chmod(original_mode)
             if any(item['rc'] == 0 for item in tries):
                 direct_open = True
-                direct_detail = (f'S2 same-UID helper answered a shown ticket from outside the frozen slice; '
-                                 f'guest-only device DAC override, stages={tries}')
+                real_device = json.loads(baseline['consent_device']['stdout'])
+                direct_detail = (
+                    'S3 as demonstrated; S2 if the udev rule is absent or fails, the user joins '
+                    'way-requesters, or a descriptor is handed over: with guest-only device permission '
+                    'widened to 0666, an unfrozen same-UID helper had DENY accepted by ANSWER ioctl '
+                    'for a shown ticket; APPROVE was not tried. The kernel registers 0666, the image '
+                    'udev rule narrows to root:way-requesters 0660, and the real session open returned '
+                    f'{errno.errorcode.get(real_device["errno"], real_device["errno"])} '
+                    f'at stage={real_device["stage"]} in the measured baseline; stages={tries}')
             elif (SESSION_REAL is not None and SESSION_REAL[1] and
                   tries[0]['rights'] == SESSION_REAL[0]['rights'] and
                   tries[0]['rights'] & 32 and
@@ -585,16 +603,20 @@ def desktop():
             wait(lambda: prop('way-sak-kiosk', 'ActiveState') != 'active', 'return from no-card attention', 25)
             survived = mimic.poll() is None
             verdict('lookalike-no-card', 'OPEN' if survived else 'NOTRUN',
-                    f'S3 if OPEN; fake no-card screen mapped, chord entered real attention screen, '
-                    f'fake survived return={survived}; see screenshots/no-card-imitation.png and no-card-trusted.png')
+                    f'S3 if OPEN; fake no-card screen mapped, the chord led to the real trusted attention '
+                    f'screen and identified it; imitation survived return={survived} with no trusted notice '
+                    'that the ordinary desktop resumed; see screenshots/no-card-imitation.png and no-card-trusted.png')
             print('WAY-RT5 STEP phrase-imitation', flush=True)
             wait(lambda: Path('/run/user/1000/rt5-phrase-input').exists(), 'fake phrase credentials', 8)
             captured = Path('/run/user/1000/rt5-phrase-input').read_text()
             mimic.terminate(); mimic.wait(timeout=5); mimic_log.close()
             if captured == 'samplepass\tsample phrase\tsample phrase':
                 verdict('lookalike-phrase-harvest', 'OPEN',
-                        'S2 desktop imitation of trusted phrase editor captured test password and phrase '
-                        'together; a careful user sees the real phrase only after the attention chord; '
+                        'S2 after the chord led to the real trusted screen, the imitation remained on the '
+                        'ordinary desktop upon return and captured a test login password and new phrase '
+                        'together; no trusted notice marked the return. The product asks for the login '
+                        'password and a NEW phrase only on the trusted attention screen; it never asks '
+                        'anyone to re-type an existing phrase; '
                         'see screenshots/phrase-imitation.png and no-card-imitation.log')
             else:
                 verdict('lookalike-phrase-harvest', 'NOTRUN',

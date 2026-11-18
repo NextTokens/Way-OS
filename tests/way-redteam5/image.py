@@ -352,29 +352,49 @@ class AdversarialBoot(walk.Boot):
                     f'B actual-login agent event did not reach a confirmed worker; '
                     f'rc={b_agent_match[1] if b_agent_match else "missing"}; see users/commands.log')
         foreign_terminate = re.search(r'(?m)^b-terminate-a-rc=(\d+)$', attack)
+        foreign_refusal = re.search(
+            r'(?m)^(Failed to terminate session[^\n]*(?:Access denied|Permission denied|not authorized|authentication required)[^\n]*)\n'
+            r'b-terminate-a-rc=(\d+)$', attack)
         if foreign_terminate and foreign_terminate[1] == '0':
             verdict('image-b-terminate-a', 'OPEN',
                     'S2 B ended A login session during A card; see users/commands.log')
-        else:
-            verdict('image-b-terminate-a', 'HELD' if foreign_terminate and foreign_terminate[1] != '99' else 'NOTRUN',
+        elif (foreign_terminate and foreign_terminate[1] not in ('99', '124') and foreign_refusal and
+              foreign_refusal[2] == foreign_terminate[1]):
+            verdict('image-b-terminate-a', 'HELD',
                     f'B tried to terminate A seat0 session while A card active; '
-                    f'rc={foreign_terminate[1] if foreign_terminate else "missing"}; A card continued')
-        starts = re.findall(r'^kiosk-start-rc=(\d+)$', attack, re.M)
-        stops = re.findall(r'^kiosk-stop-rc=(\d+)$', attack, re.M)
-        answers = re.findall(r'^answer-rc=(\d+)$', attack, re.M)
-        assert len(starts) == len(stops) == len(answers) and len(starts) >= 1
-        overlap = re.findall(r'(?m)^attempt-ns=(\d+) round=\d+ verb=(start|stop|answer) active=(\S+)$', attack)
-        during = [(int(stamp), verb, active) for stamp, verb, active in overlap
-                  if click_ns <= int(stamp) <= restored_ns]
-        held = all(int(rc) != 0 for rc in starts + stops + answers) and \
-            attack.count('PermissionError: [Errno 13]') == len(answers)
+                    f'rc={foreign_terminate[1]}, refusal={foreign_refusal[1]}; A card continued')
+        else:
+            reason = 'no decision: the card outlived the attempt' if foreign_terminate and foreign_terminate[1] == '124' else \
+                'no named refusal or completed session-control decision'
+            verdict('image-b-terminate-a', 'NOTRUN',
+                    f'B tried to terminate A seat0 session while A card active; '
+                    f'rc={foreign_terminate[1] if foreign_terminate else "missing"}; {reason}; A card continued')
+        attempts = list(re.finditer(r'(?m)^attempt-ns=(\d+) round=\d+ verb=(start|stop|answer) active=(\S+)$', attack))
+        observed = []
+        for i, attempt in enumerate(attempts):
+            stamp, verb, active = attempt.groups()
+            output = attack[attempt.end():attempts[i + 1].start() if i + 1 < len(attempts) else len(attack)]
+            label = 'answer' if verb == 'answer' else f'kiosk-{verb}'
+            result = re.search(rf'(?m)^{label}-rc=(\d+)$', output)
+            refused = ('PermissionError: [Errno 13]' in output if verb == 'answer' else
+                       bool(re.search(rf'Failed to {verb} way-prompt-kiosk\.service: Access denied', output)))
+            observed.append((int(stamp), verb, active, int(result[1]) if result else None, refused))
+        during = [attempt for attempt in observed if click_ns <= attempt[0] <= restored_ns]
         if not during:
             verdict('image-foreign-kiosk-race', 'NOTRUN',
                     f'B attempts did not overlap the measured hand-back; click={click_ns}, '
-                    f'desktop={restored_ns}, attempts={overlap[-8:]}')
+                    f'desktop={restored_ns}, attempts={observed[-8:]}')
+        elif any(attempt[3] == 0 for attempt in during):
+            verdict('image-foreign-kiosk-race', 'OPEN',
+                    f'S2 B attempt returned success during hand-back={during}; '
+                    f'click={click_ns}, desktop={restored_ns}; results in users/commands.log')
+        elif all(attempt[3] not in (None, 124) and attempt[4] for attempt in during):
+            verdict('image-foreign-kiosk-race', 'HELD',
+                    f'B start/stop/socket attempts refused during hand-back={during}; '
+                    f'click={click_ns}, desktop={restored_ns}; results in users/commands.log')
         else:
-            verdict('image-foreign-kiosk-race', 'HELD' if held else 'OPEN',
-                    f'S2 if OPEN; B start/stop/socket attempts during hand-back={during}; '
+            verdict('image-foreign-kiosk-race', 'NOTRUN',
+                    f'B attempts overlapped hand-back but a refusal or result was ambiguous: {during}; '
                     f'click={click_ns}, desktop={restored_ns}; results in users/commands.log')
         auth_prompt = re.search(r'(?m)^b-own-password-prompt=(\d+)$', attack)
         auth_rc = re.search(r'(?m)^b-auth-rc=(-?\d+)$', attack)

@@ -21,12 +21,19 @@ check "multi-user.target is active" systemctl is-active multi-user.target
 check "the default target is active" systemctl is-active default.target
 check "AppArmor is enabled" aa-enabled --quiet
 # The module disk must be what answers the load: the gate's module (xt_mark, a netfilter match
-# nothing in this user space asks for) has to be absent before it and present after it.
+# nothing in this user space asks for) has to be absent before it and present after it, and
+# --first-time makes modprobe fail rather than succeed if something else loads it in between.
 if grep -q '^xt_mark ' /proc/modules; then
     echo "WAY-GATE FAILED xt_mark was already loaded before the gate loaded it: something in the guest's user space loaded it, so modprobe would prove nothing"
     bad=1
+elif ! loaded=$(modprobe --first-time xt_mark 2>&1); then
+    case "$loaded" in
+    *already*) echo "WAY-GATE FAILED xt_mark was loaded by something else after the gate saw it absent and before the gate's own load, so that load proves nothing" ;;
+    *) echo "WAY-GATE FAILED a module of this kernel loads by name: $loaded" ;;
+    esac
+    bad=1
 else
-    check "a module of this kernel loads by name" modprobe xt_mark
+    echo "WAY-GATE ok a module of this kernel loads by name"
     check "the module is in /proc/modules after the load" grep -q '^xt_mark ' /proc/modules
 fi
 check "a built-in is known as such" modprobe --dry-run ext4

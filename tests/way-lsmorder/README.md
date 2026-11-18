@@ -1,0 +1,46 @@
+# tests/way-lsmorder: the LSM order and the lookups that depend on it
+
+`lsm-order` is the one place the LSM order of a kernel with AppArmor is stated:
+`capability,landlock,yama,ipe,way,apparmor,bpf,ima`. A change of order fails here.
+
+Why it matters. The BPF LSM registers every hook from boot and answers each with its default.
+Most hooks ask every module and pass a default over, but a few take the first module that
+registered the hook: `/proc/<pid>/attr/current` (and `exec`, `prev`), and the audit subject and
+object when one module provides contexts. With bpf ahead of apparmor those got BPF's
+"not supported" (docs/interfaces/way-instance.md, kernel/configs/way-dev.config).
+
+## Small guest (no lock)
+
+    sh tests/way-lsmorder/run.sh [product|default|bpffirst|all]
+
+Boots the instance kernel (the variant that builds AppArmor) in the small guest of
+tools/run-vm.sh, without policy (every task is `unconfined`):
+
+| Mode | Command line | What it shows |
+|---|---|---|
+| `product` | `security=apparmor` (instance, both images) | the order of `lsm-order` |
+| `default` | nothing | the built-in order alone gives the same, AppArmor on |
+| `bpffirst` | `lsm=` with bpf ahead of apparmor | the audit subject survives any order (kernel asks it by ID); attr/current and obj= are reported, not asserted |
+
+Each boot asserts, one `WAY-LSMORDER ok|FAILED <name>` line each: `lsm_order`;
+`attr_current_is_apparmors`, `attr_apparmor_current`; `user_avc_has_apparmor_subject` (an
+AUDIT_USER_AVC message, logged even with auditing off, carries `subj=unconfined`);
+`signal_info_has_apparmor_subject` (AUDIT_SIGNAL_INFO after a SIGUSR1 to a registered daemon
+carries the sender's context); `audit_config_changes_are_allowed` (switching auditing off again
+succeeds: the kernel refuses a change whose record cannot carry the subject);
+`obj_pid_has_apparmor_object` (an OBJ_PID record under one kill(2) rule carries
+`obj=unconfined`); `no_audit_context_errors` (no `audit: error in audit_log_subj_ctx` or
+`_obj_ctx`, no `audit_panic: N callbacks suppressed`). The guest program is
+`guest/audit_probe.c`. Passes when every boot prints `run-vm: PASS`.
+
+## Instance (heavy)
+
+    flock local/locks/lane-heavy.lock sh tests/way-lsmorder/instance.sh
+
+The same checks in the Ubuntu instance (tools/instance/run-instance.sh), under a profile of the
+distribution's policy in unconfined or complain mode (`aa-exec -p`), and the kernel log of the
+whole boot. Passes when run-instance.sh prints PASS.
+
+Measured on kernel main (bpf before apparmor): every check above fails but `attr_apparmor_current`
+and, with AppArmor off, the error check. Record: local/tmp/way-lsmorder/RESULT.md of the unit
+that wrote this suite.

@@ -173,8 +173,8 @@ static int siginfo(void)
 		goto out;
 	}
 	reply[rc] = '\0';
-	printf("audit_probe siginfo pid=%d self=%d ctx=%s\n", info->pid,
-	       getpid(), info->ctx);
+	printf("audit_probe siginfo pid=%d self=%d reply=%d ctx=%s\n",
+	       info->pid, getpid(), rc, info->ctx);
 	ret = info->pid == getpid() ? 0 : 1;
 out:
 	rc = set_daemon(fd, 0);

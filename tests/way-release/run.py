@@ -64,7 +64,16 @@ def main():
             boot.setup(password, 'yes', 'yes')
             boot.login(password)
             assert '7.3.4-way' in boot.command('uname -r')
-            assert 'SecureBoot' in boot.command('dmesg | grep -i secure | head', expected=None) or 'Secure boot enabled' in boot.text()
+            # Secure Boot as the firmware states it: the UEFI SecureBoot variable, read through
+            # efivarfs as the login user (efivarfs files are 0644 and lockdown does not restrict
+            # reading them). Its four attribute bytes are skipped; the fifth is the state, 1 when
+            # on. The kernel log is no source here: CONFIG_SECURITY_DMESG_RESTRICT refuses it to
+            # the login user. The kernel's own "Secure boot enabled" is asserted at login, from
+            # journalctl -k (tests/way-secureboot/walk.py, Boot.login).
+            state = boot.command("printf 'WAY-SECUREBOOT-VAR'; od -An -tu1 -j4 -N1 "
+                                 "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+            value = re.search(r'WAY-SECUREBOOT-VAR\s+(\d+)', state)
+            assert value and value[1] == '1', f'the firmware does not report Secure Boot on: {state}'
             release_modules(boot)
             boot.poweroff()
         finally:

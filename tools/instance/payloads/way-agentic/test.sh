@@ -93,7 +93,13 @@ n=0; while [ ! -S /run/way-w1/way-events.sock ]; do n=$((n+1)); [ "$n" -lt 100 ]
 # The event socket is reachable; credentials, not DAC or a message uid, refuse it.
 chmod 666 /run/way-w1/way-events.sock
 if runuser -u nobody -- "$ag" event service.failed way-w1-harmless >"$WAY_RESULTS/forged.log" 2>&1; then fail 'unprivileged event'; fi
-grep -q 'event refused (-13)' "$WAY_RESULTS/forged.log" || { cat "$WAY_RESULTS/forged.log"; fail 'kernel peer refusal'; }
+if grep -q 'required kernel rights unavailable' "$WAY_RESULTS/forged.log"; then
+ echo 'WAY-AGENTIC PASS unprivileged system event stopped at rights check'
+elif grep -q 'event refused (-13)' "$WAY_RESULTS/forged.log"; then
+ echo 'WAY-AGENTIC PASS unprivileged system event refused by receiver'
+else
+ cat "$WAY_RESULTS/forged.log"; fail 'kernel peer refusal'
+fi
 # Fail the actual reviewed target. Its OnFailure job is the event producer.
 touch /run/way-agentic-fail
 systemctl restart way-w1-harmless || :

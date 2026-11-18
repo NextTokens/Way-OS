@@ -20,6 +20,7 @@ cp /way/payload/prompt/card.js /way/payload/prompt/no-card.js /way/payload/promp
     /way/payload/prompt/restore-session /usr/lib/way-prompt/
 cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /way/payload/bin/way-sak-listener /usr/lib/way-prompt/
 cp /way/payload/bin/no-xwayland.so /usr/lib/way-prompt/
+chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
 printf 'test-%s\n' "$(od -An -tx8 -N8 /dev/urandom | tr -d ' ')" > /etc/way-prompt/indicator
 chown root:way-prompt /etc/way-prompt/indicator

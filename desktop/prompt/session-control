@@ -76,11 +76,12 @@ wait_active() {
     done
 }
 show_handback_notice() {
-    printf 'closing\n' > "$state/handback-notice"
-    chown root:way-prompt "$state/handback-notice"
-    chmod 640 "$state/handback-notice"
-    sleep "$HAND_BACK_NOTICE_SECONDS"
-    rm -f "$state/handback-notice"
+    if printf 'closing\n' > "$state/handback-notice" &&
+        chown root:way-prompt "$state/handback-notice" &&
+        chmod 640 "$state/handback-notice"; then
+        sleep "$HAND_BACK_NOTICE_SECONDS" || :
+    fi
+    rm -f "$state/handback-notice" || :
 }
 prompt_session() {
     # logind session ids increase; choose the newest matching kiosk session.

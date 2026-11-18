@@ -23,7 +23,7 @@ const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 30, mar
 overlay.set_child(box);
 overlay.add_overlay(new Gtk.Label({label:
     (phrase ? 'This screen shows your private phrase. A screen without it is not the system’s.\n' :
-        'Once set, this screen shows your private phrase. A screen missing it is not the system’s.\n') +
+        'Once you set a private phrase, this screen will show it. Then a screen without it is not the system’s.\n') +
     'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.\n' +
     'The system never asks for your password or phrase in a desktop window.\n' +
     'Change your phrase only here, after the attention key. Your old phrase is never requested.',
@@ -38,7 +38,7 @@ box.append(new Gtk.Label({label: failed ? 'Consent card unavailable. Do not appr
     'No consent card is pending. Your desktop will return shortly.', wrap: true}));
 if (editorUnavailable)
     overlay.add_overlay(new Gtk.Label({label: 'Phrase editor unavailable. Press Ctrl+Alt+F10 to try again.',
-        halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 80, wrap: true}));
+        halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 35, wrap: true}));
 if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock', GLib.FileTest.EXISTS)) {
     const button = new Gtk.Button({label: phrase ? 'Change private phrase' : 'Set private phrase',
         halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_bottom: 45});

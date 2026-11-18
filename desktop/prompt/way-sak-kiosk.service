@@ -14,10 +14,11 @@ TTYReset=yes
 TTYVHangup=yes
 UtmpIdentifier=tty8
 Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user-light XDG_SEAT=seat0 XDG_VTNR=8
-Environment=XDG_RUNTIME_DIR=/run/user/61200 LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
+Environment=LIBSEAT_BACKEND=logind WLR_BACKENDS=drm,libinput WLR_RENDERER=pixman
 Environment=GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus
-ExecStartPre=/usr/bin/test -r /usr/lib/way-prompt/no-xwayland.so
+# The preload also enters the attention GJS process, where it is inert.
+ExecStartPre=/usr/bin/python3 -c "import ctypes; getattr(ctypes.CDLL('/usr/lib/way-prompt/no-xwayland.so'), 'wlr_xwayland_create')"
 ExecStart=/usr/lib/way-w1/way-launch ordinary /usr/bin/env LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so XDG_RUNTIME_DIR=/run/way-prompt-attention DBUS_SESSION_BUS_ADDRESS=unix:path=/run/way-prompt/no-session-bus GTK_A11Y=none NO_AT_BRIDGE=1 /usr/bin/cage -- /usr/bin/gjs -m /usr/lib/way-prompt/no-card.js
 # The listener's task limit cannot prevent this independent root stop hook.
 ExecStopPost=+/usr/lib/way-prompt/restore-session attention

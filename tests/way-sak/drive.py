@@ -125,7 +125,7 @@ for name in ('02-no-card', '04-stale', '06-inactive'):
 for line in (
     'This screen shows your private phrase. A screen without it is not the system’s.',
     'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.',
-    'The system never asks for your password or phrase in a desktop window.',
+    'Approvals and phrase changes never ask for your password or phrase in a desktop window.',
     'Change your phrase only here, after the attention key. Your old phrase is never requested.',
 ):
     assert_text_in_band(images['02-no-card'], line, 585, 720, 18)

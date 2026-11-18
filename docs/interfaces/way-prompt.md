@@ -2,8 +2,8 @@
 
 The consent card and attention screen tell the holder that a set private
 phrase marks the real screen, Ctrl+Alt+F10 on a supported keyboard brings it
-from anywhere, and the system never asks for a password or phrase in a
-desktop window. They direct phrase changes to the trusted attention screen
+from anywhere. Approvals and phrase changes never ask for your password
+or phrase in a desktop window. They direct phrase changes to the trusted attention screen
 after that key and say the old phrase is never requested. When unset, the
 attention screen explains that the phrase will appear after it is set.
 

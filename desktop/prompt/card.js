@@ -32,7 +32,7 @@ overlay.add_overlay(new Gtk.Label({label: `Your private phrase: ${phrase}`, css_
 overlay.add_overlay(new Gtk.Label({label:
     'This screen shows your private phrase. A screen without it is not the system’s.\n' +
     'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.\n' +
-    'The system never asks for your password or phrase in a desktop window.\n' +
+    'Approvals and phrase changes never ask for your password or phrase in a desktop window.\n' +
     'Change your phrase only on the attention screen. Your old phrase is never requested.',
     wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['advice'],
     halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_start: 90, margin_end: 90, margin_bottom: 22}));

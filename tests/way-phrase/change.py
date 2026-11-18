@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
 walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walk)
-from phrase_image import assert_phrase, assert_text, text_score
+from phrase_image import assert_phrase, assert_text, assert_text_in_band, text_score
 
 
 def trusted_screen(boot, name, phrase):
@@ -46,9 +46,12 @@ def edit(boot, current, desired, password, name):
     boot.wait_screen(name + '-form', lambda im: min(im.getpixel((200, 318))) > 220)
     if not password:
         boot.qmp.click(640, 470)
-        boot.wait_screen(name + '-submitted', lambda im: text_score(
+        image = boot.wait_screen(name + '-submitted', lambda im: text_score(
             im, 'Check the password and matching 8–40 character phrase.',
             (100, 560, 1180, 620), 30, 180) > .9)
+        assert_text_in_band(image,
+                            'Approvals and phrase changes never ask for your password or phrase in a desktop window.',
+                            690, 795, 18)
         boot.qmp.click(640, 525)
         restore(boot, name + '-return')
         return

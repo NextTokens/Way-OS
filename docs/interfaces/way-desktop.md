@@ -2,8 +2,8 @@
 
 The card and attention kiosk show plain trust guidance: the real screen shows
 the holder's set private phrase; the documented attention key brings the real
-screen; password and phrase entry never belong in an ordinary desktop window;
-the old phrase is never requested to change it. Each kiosk's last frame warns
+screen. Approvals and phrase changes never ask for your password or phrase
+in a desktop window. The old phrase is never requested to change it. Each kiosk's last frame warns
 that the next screen is the ordinary desktop and cannot speak for the system.
 The frame is advice, not enforcement against windows drawn by programs in the
 user's own session. The root helper spends 1.5 seconds on it before the

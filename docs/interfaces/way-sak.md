@@ -2,9 +2,9 @@
 
 Both trusted screens say that a set private phrase appears on the system's
 screen and a screen missing it is not the system's. They explain that
-Ctrl+Alt+F10 on a supported keyboard brings the real screen from anywhere;
-the system never asks for a password or phrase in an ordinary desktop window;
-phrase changes happen only on the attention screen after that key, without
+Ctrl+Alt+F10 on a supported keyboard brings the real screen from anywhere.
+Approvals and phrase changes never ask for your password or phrase in a
+desktop window. Phrase changes happen only on the attention screen after that key, without
 asking for the old phrase. When the phrase is unset, the attention screen
 explains what will appear once it is set and cards remain unavailable.
 

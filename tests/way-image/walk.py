@@ -50,7 +50,7 @@ def trusted_advice(image, phrase_set, card=False):
               'Change your phrase only here, after the attention key. Your old phrase is never requested.')
     for line in (first,
                  'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.',
-                 'The system never asks for your password or phrase in a desktop window.', bottom):
+                 'Approvals and phrase changes never ask for your password or phrase in a desktop window.', bottom):
         assert_text_in_band(image, line, 670 if card else 585,
                             795 if card else 720, 18)
 

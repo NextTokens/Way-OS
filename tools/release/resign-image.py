@@ -194,7 +194,9 @@ def sign_image(source, keys, target):
             command('python3', tool, 'embed-kernel', unsigned, signed)
             command('python3', tool, 'sbat-set', unsigned, unsigned, '--generation', '1')
 
-        copy_in(raw, gate_sign('kernel', 'kernel', keys, prepare), '/EFI/Linux/way.efi')
+        finished = gate_sign('kernel', 'kernel', keys, prepare)
+        command('python3', ROOT / 'tools/product-kernel.py', '--uki', finished, signed, 'release UKI')
+        copy_in(raw, finished, '/EFI/Linux/way.efi')
         # Fixed timestamps again, and no trace of the replaced files in free clusters.
         command('python3', ROOT / 'image/reproducible.py', 'fat', raw, epoch, outer, kernel)
         command('qemu-img', 'convert', '-O', 'qcow2', raw, target)

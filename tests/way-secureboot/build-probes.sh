@@ -59,4 +59,6 @@ python3 "$TOOLS/usr/lib/systemd/ukify" build \
     --os-release='ID=way-probe' --output="$TMPDIR/probes/unsigned.efi"
 sbsign --key "$TMPDIR/keys/project.key" --cert "$TMPDIR/keys/project.crt" \
     --output "$TMPDIR/probes/signed.efi" "$TMPDIR/probes/unsigned.efi"
+python3 tools/product-kernel.py --uki "$TMPDIR/probes/signed.efi" "$WL_KERNEL_OUT/arch/x86/boot/bzImage" \
+    'Secure Boot probe UKI' >&2
 echo 'way-secureboot: signed test-only UKI ready'

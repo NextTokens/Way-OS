@@ -72,6 +72,26 @@ def bzip2_bzimage(image):
     return with_payload(bz2.compress(image))
 
 
+def uki_image(linux, linux_sections=1):
+    """A minimal unified kernel image: a PE file whose sections are .osrel, .cmdline and .linux,
+    each padded to the 512-byte file alignment, as ukify lays them out."""
+    sections = [('.osrel', b'ID=way-test\n'), ('.cmdline', b'console=ttyS0\n')]
+    sections += [('.linux', linux)] * linux_sections
+    coff = b'PE\0\0' + struct.pack('<HHIIIHH', 0x8664, len(sections), 0, 0, 0, 0, 0x22)
+    offset = -(-(0x40 + len(coff) + 40 * len(sections)) // 512) * 512
+    table, body = b'', b''
+    for name, data in sections:
+        raw = -(-len(data) // 512) * 512
+        table += struct.pack('<8sIIIIIIHHI', name.encode(), len(data), 0x1000 + offset, raw,
+                             offset + len(body), 0, 0, 0, 0, 0x40000040)
+        body += data.ljust(raw, b'\0')
+    head = bytearray(0x40)
+    head[0:2] = b'MZ'
+    struct.pack_into('<I', head, 0x3c, 0x40)
+    image = bytes(head) + coff + table
+    return image.ljust(offset, b'\0') + body
+
+
 def vmlinux(config):
     """Kernel bytes with the embedded configuration block where CONFIG_IKCONFIG puts it."""
     return (b'\x7fELF fixture kernel text ' * 64 + b'IKCFG_ST' + gzip.compress(config.encode(), mtime=0)
@@ -216,6 +236,33 @@ def main(argv):
                 kernel = scratch / 'kernel'
                 kernel.write_bytes(data)
                 expect(f'{tag}: {name}', kernel, status, *words)
+            # The finished-UKI mode (image/secureboot/sign-disk.py, the release and its tests):
+            # .linux must be byte for byte the checked kernel, and that kernel must pass.
+            checked = bzimage(vmlinux(config))
+            weak = bzimage(vmlinux(edit(config, 'CONFIG_HARDENED_USERCOPY', None)))
+            for name, image, kernel, status, words in (
+                    ('.linux is the checked kernel', uki_image(checked), checked, 0,
+                     ('its .linux section is byte for byte the checked kernel', 'passes')),
+                    ('.linux differs from the checked kernel', uki_image(weak), checked, 1,
+                     ('refused: its .linux section is not the checked kernel',)),
+                    ('.linux is the checked kernel, which lacks the hardening', uki_image(weak), weak, 1,
+                     ('refused: CONFIG_HARDENED_USERCOPY: wanted y, found not set',)),
+                    ('two .linux sections', uki_image(checked, 2), checked, 1,
+                     ('refused: the UKI holds 2 .linux sections; exactly one is required',)),
+                    ('no .linux section', uki_image(checked, 0), checked, 1,
+                     ('refused: the UKI holds 0 .linux sections',)),
+                    ('not a PE image', checked, checked, 1, ('refused: the UKI is not a PE image',))):
+                (scratch / 'uki.efi').write_bytes(image)
+                (scratch / 'bzImage').write_bytes(kernel)
+                result = subprocess.run([sys.executable, str(TOOL), '--uki', str(scratch / 'uki.efi'),
+                                         str(scratch / 'bzImage'), f'{tag}: UKI, {name}'],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                ok = result.returncode == status and all(word in result.stdout for word in words)
+                print(f"product-kernel test: {'ok' if ok else 'FAIL'} {tag}: UKI, {name} "
+                      f'(exit {result.returncode})')
+                for line in result.stdout.splitlines()[:3]:
+                    print('    ' + line)
+                failures += not ok
             # The extraction mode image/build.sh and tests/way-sak/image-guard.sh use: the one
             # verified block, byte for byte, on standard output; nothing there when refused.
             for name, data, good in (('gzip bzImage', bzimage(vmlinux(config)), True),

@@ -36,6 +36,7 @@ says it is not set, is refused naming the option.
 
 Usage: python3 tools/product-kernel.py <kernel> [<label>]
        python3 tools/product-kernel.py --extract <kernel> [<label>]
+       python3 tools/product-kernel.py --uki <uki> <kernel> [<label>]
   kernel     the kernel file
   label      names the kernel in the messages (default: the path)
   --extract  print the kernel's one embedded configuration, read and verified as above, to
@@ -43,6 +44,10 @@ Usage: python3 tools/product-kernel.py <kernel> [<label>]
              options; a kernel whose configuration cannot be read that way is refused on
              standard error and nothing is printed. It replaces the kernel tree's
              scripts/extract-ikconfig, which writes temporary files into the host's /tmp.
+  --uki      for a finished unified kernel image: its one .linux section must be byte for byte
+             <kernel>, the kernel already checked (and signed) for that image, and that kernel
+             must pass the check above. A UKI that is no PE image, has no .linux section or
+             more than one, or whose .linux differs from <kernel> is refused.
 Exit status 0 when the kernel passes (or its configuration was printed), 1 when it is refused
 (one line per missing or wrong option, or a sentence on why its configuration cannot be read),
 2 on a usage error. Nothing is written to disk.
@@ -213,6 +218,48 @@ def verify(config):
         raise Refused('; '.join(faults))
 
 
+def linux_section(uki):
+    """The one .linux section of a PE image (a UKI), without its alignment padding."""
+    data = uki.read_bytes()
+    if data[:2] != b'MZ' or len(data) < 0x40:
+        raise Refused('the UKI is not a PE image')
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b'PE\0\0':
+        raise Refused('the UKI is not a PE image')
+    count, optional = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
+    found = []
+    for index in range(count):
+        entry = pe + 24 + optional + 40 * index
+        if entry + 40 > len(data):
+            raise Refused('the UKI\'s section table runs past the end of the file')
+        if data[entry:entry + 8].rstrip(b'\0') != b'.linux':
+            continue
+        size, _, raw_size, start = struct.unpack_from('<IIII', data, entry + 8)
+        if size > raw_size or start + raw_size > len(data):
+            raise Refused('the UKI\'s .linux section lies outside the file')
+        found.append(data[start:start + size])
+    if len(found) != 1:
+        raise Refused(f'the UKI holds {len(found)} .linux sections; exactly one is required')
+    return found[0]
+
+
+def uki(path, kernel, label):
+    """Exit status of the --uki mode: .linux byte for byte the checked kernel, which passes."""
+    try:
+        inner = linux_section(path)
+        outer = kernel.read_bytes()
+    except Refused as error:
+        print(f'product-kernel: {label}: refused: {error}')
+        return 1
+    if inner != outer:
+        differ = next((i for i, (a, b) in enumerate(zip(inner, outer)) if a != b), min(len(inner), len(outer)))
+        print(f'product-kernel: {label}: refused: its .linux section is not the checked kernel '
+              f'{kernel.name} ({len(inner)} bytes against {len(outer)}; they differ from byte {differ})')
+        return 1
+    print(f'product-kernel: {label}: its .linux section is byte for byte the checked kernel {kernel.name}')
+    return check(kernel, label)
+
+
 def check(path, label):
     want = wanted()
     have = {}
@@ -251,6 +298,16 @@ def extract(path, label):
 def main(argv):
     if len(argv) in (3, 4) and argv[1] == '--extract':
         return extract(Path(argv[2]), argv[3] if len(argv) == 4 else argv[2])
+    if len(argv) in (4, 5) and argv[1] == '--uki':
+        label = argv[4] if len(argv) == 5 else argv[2]
+        try:
+            return uki(Path(argv[2]), Path(argv[3]), label)
+        except Refused as error:
+            print(f'product-kernel: {label}: refused: {error}')
+            return 1
+        except Exception as error:  # a gate: whatever goes wrong refuses the image
+            print(f'product-kernel: {label}: refused: {type(error).__name__}: {error}')
+            return 1
     if len(argv) not in (2, 3) or argv[1].startswith('-'):
         print(next(part for part in __doc__.split('\n\n') if part.startswith('Usage:')), file=sys.stderr)
         return 2

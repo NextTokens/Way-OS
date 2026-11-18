@@ -67,6 +67,8 @@ for mode, disk in [('source', source_disk)] + ([] if CONTROL else [('middle', mi
             '--os-release=ID=way-auditquote-test', '--output=' + str(unsigned))
     command('sbsign', '--key', SCRATCH / 'keys/project.key',
             '--cert', SCRATCH / 'keys/project.crt', '--output', signed, unsigned)
+    command(sys.executable, ROOT / 'tools/product-kernel.py', '--uki', signed,
+            KERNEL / 'arch/x86/boot/bzImage', 'Secure Boot audit replay UKI ' + mode)
     copy_in(raw, signed_shim, '/EFI/BOOT/BOOTX64.EFI')
     copy_in(raw, signed, '/EFI/Linux/way.efi')
     command('qemu-img', 'convert', '-O', 'qcow2', raw, disk)

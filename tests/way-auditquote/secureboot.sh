@@ -58,6 +58,8 @@ python3 "$TOOLS/usr/lib/systemd/ukify" build \
 sbsign --key "$WL_SECUREBOOT_SCRATCH/keys/project.key" \
     --cert "$WL_SECUREBOOT_SCRATCH/keys/project.crt" \
     --output "$WL_SECUREBOOT_SCRATCH/test.signed.efi" "$WL_SECUREBOOT_SCRATCH/test.unsigned.efi"
+python3 tools/product-kernel.py --uki "$WL_SECUREBOOT_SCRATCH/test.signed.efi" \
+    "$WL_KERNEL_OUT/arch/x86/boot/bzImage" 'Secure Boot audit test UKI' >&2
 # Every software TPM of this suite keeps a log of its commands beside the console log.
 export WL_SECUREBOOT_TPM_LOG_LEVEL=20
 if [ "${WAY_AUDITQUOTE_CONTROL:-}" = unmeasured ]; then

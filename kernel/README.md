@@ -78,7 +78,15 @@
   product: in `image/build.sh` on the kernel it packs (the standard, agentic, Secure Boot and
   release images all go through it), in `image/secureboot/build.sh` on the signed kernel that
   replaces the packed one, and in `tools/release/resign-image.py` on the kernel it takes from
-  the image it is given and re-signs. Host test: `python3 tests/way-image/product_kernel_test.py`.
+  the image it is given and re-signs. A UKI is checked once it is finished, with `--uki <uki>
+  <kernel>`: its one `.linux` section must be byte for byte the kernel already checked for that
+  image, which must pass. That runs in `image/secureboot/sign-disk.py` on the UKI the builder
+  guest assembled, as it comes off the finished image, against the signed kernel
+  `image/secureboot/build.sh` checked (the release image is built from that image); in
+  `tools/release/resign-image.py` on the release UKI around the kernel it re-signed; and on the
+  test UKIs that stand for a product one (`tests/way-release/quote.sh` and `permissive.py`,
+  `tests/way-secureboot/build-probes.sh`, `tests/way-auditquote/secureboot.sh` and
+  `secureboot-replay.py`). Host test: `python3 tests/way-image/product_kernel_test.py`.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

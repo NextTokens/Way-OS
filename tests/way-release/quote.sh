@@ -58,5 +58,7 @@ python3 tools/release/release.py manifest-create "$TMPDIR/release" \
     "$TMPDIR/quote.manifest" "$TMPDIR/quote.unsigned.efi"
 python3 tools/release/release.py sign-efi "$TMPDIR/release" kernel \
     "$TMPDIR/quote.unsigned.efi" "$TMPDIR/quote.signed.efi" --manifest "$TMPDIR/quote.manifest"
+python3 tools/product-kernel.py --uki "$TMPDIR/quote.signed.efi" "$TMPDIR/quote-kernel.signed.efi" \
+    'release test UKI' >&2
 python3 tests/way-release/quote.py
 python3 tests/way-release/permissive.py

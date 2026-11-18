@@ -16,8 +16,13 @@
   numbers tried kept their spelling, `200000` and `0X200000` for a hex option, and an invalid
   `018` for an integer became the default; Kconfig may normalise other values, such as escapes
   in strings.) `way-hardening.config` also names its dependants (what its requests change
-  through defaults and selects); the build resolves each variant again without it and fails if
-  a symbol changes that the fragment does not name.
+  through defaults and selects); whenever the build configures a variant's output, whatever the
+  make target, it resolves the variant again without the fragment and fails if a symbol
+  changes that the fragment does not name. What that check does not prove: it compares final
+  configurations, so a future default of the hardening that a later fragment explicitly turns
+  off has the same final value with and without the fragment and stays unseen; and it runs only
+  when an output is configured, so after a kernel rebase the first build must be from a fresh
+  output (an existing `.config` is not configured again).
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

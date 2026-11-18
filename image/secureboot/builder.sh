@@ -28,7 +28,7 @@ cp /usr/lib/shim/mmx64.efi /boot/efi/EFI/BOOT/mmx64.efi
 boot_path=$(grub-mkrelpath /boot/grub)
 printf 'search --no-floppy --fs-uuid --set=root %s\nset prefix=($root)%s\nconfigfile $prefix/grub.cfg\n' "$boot_uuid" "$boot_path" > /boot/efi/EFI/ubuntu/grub.cfg
 cp /boot/efi/EFI/ubuntu/grub.cfg /boot/efi/EFI/BOOT/grub.cfg
-printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 quiet\n' "$root_uuid" > /var/tmp/way-cmdline
+printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400 quiet\n' "$root_uuid" > /var/tmp/way-cmdline
 /usr/lib/systemd/ukify build --linux="/boot/vmlinuz-$release" \
     --initrd="/boot/initrd.img-$release" --cmdline=@/var/tmp/way-cmdline \
     --uname="$release" --os-release=@/etc/os-release \

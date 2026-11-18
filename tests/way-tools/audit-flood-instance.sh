@@ -3,19 +3,14 @@
 # Control of the kernel log's room for Linux-audit records in the instance (wave 13, round 9).
 #
 # The instance runs no audit daemon, so the kernel copies every Linux-audit record to its log,
-# limited by printk_ratelimit (ten in five seconds, kernel/printk/printk.c).
+# under printk_ratelimit; tools/instance/boot.sh sets it to a one-second window with room for 400
+# (sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400), the limiter on.
 #   quiet  ordinary boots (WL_TOOLS_QUIET_BOOTS of them, default 5, 0 for none), each ending
 #          with one record after the boot's window, so that a dropped copy is said: each must
 #          pass, and its kernel log must hold every audit serial of the boot and no suppression
-#          notice (tests/way-tools/audit-serials.py). On today's instance this FAILS: the boot
-#          burst (about 180 records at 3 s) falls in the limiter's first window, which the
-#          audit start record opens at 0.3 s with the default burst; a burst allowance on the
-#          command line (sysctl.kernel.printk_ratelimit_burst) is not taken until that window
-#          ends, so it cannot make room for it (round 9: the instance is stopped, see the
-#          unit's report). With sysctl.kernel.printk_ratelimit=1 added (WL_VM_APPEND) the
-#          ordinary boots keep every record, and the flood still fails the run.
+#          notice (tests/way-tools/audit-serials.py).
 #   flood  after the boot has settled the payload loads 600 trivial AppArmor profiles at once
-#          (one audit record each, more than any allowance in one window), waits for the next
+#          (one audit record each, more than the allowance in one window), waits for the next
 #          window and loads one more: the kernel says how many copies it dropped
 #          ("kauditd_printk_skb: N callbacks suppressed", priority 4), and the run must FAIL.
 #

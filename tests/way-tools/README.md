@@ -300,9 +300,8 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     audit record after the boot's window, must keep every Linux-audit record of the boot
     (`audit-serials.py`: every serial, no suppression notice); a later flood of 600
     AppArmor profile loads must raise "kauditd_printk_skb: N callbacks suppressed" and fail
-    the run. The flood half passes; the ordinary boots FAIL on today's instance (174 copies
-    of the boot dropped: docs/interfaces/way-instance.md says why a burst allowance alone
-    cannot help). `WL_TOOLS_QUIET_BOOTS=0` runs the flood alone.
+    the run (the instance's command line gives the limiter a one-second window with room for
+    400, docs/interfaces/way-instance.md). `WL_TOOLS_QUIET_BOOTS=0` runs the flood alone.
 
 Where a control shows less than it might seem to:
 

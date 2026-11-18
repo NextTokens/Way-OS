@@ -378,28 +378,37 @@ in scratch. None was turned into a skipped acceptance check.
 
 ## Measurements and limits
 
-**The boot's audit records in the kernel log (open: the lead decides).** The image runs no
-audit daemon and journald does not collect audit messages, so the kernel copies every
-Linux-audit record to its log (`kauditd_printk_skb`, kernel/audit.c), limited by
-`printk_ratelimit`: ten copies in five seconds, a limit shared with other callers. A boot of
-the image makes 192 to 199 such records (wave 13 census, every serial present when the
-limiter was opened): about 181 AppArmor profile loads and one replace by `apparmor_parser`
-within a second, the audit start record, and the distribution's own denials
-(systemd-detect-virt, fusermount3, who). With the default limit a boot keeps ten and drops
-about 176, and says so ("kauditd_printk_skb: 176 callbacks suppressed", priority 4), which
-fails a walk under the warning rule: no allow-list entry excuses it (wave 13, round 9).
+**The boot's audit records in the kernel log.** No audit daemon runs and journald does not collect audit messages, so the kernel log is the
+ONLY place Linux-audit records go: the kernel copies each one there (`kauditd_printk_skb`,
+kernel/audit.c), under printk's shared rate limiter, by default ten copies in five seconds (two
+a second). A boot makes 185 to 199 such records (wave 13 census, every serial present when the
+limiter was opened), about 181 of them AppArmor's profile loads by `apparmor_parser` within one
+second, the rest the audit start record and the distribution's own denials
+(systemd-detect-virt, fusermount3, who); with the default limit about 175 of them were dropped
+at every boot and the kernel said so ("kauditd_printk_skb: N callbacks suppressed", priority
+4), which fails a run under the warning rule (no allow-list entry excuses it).
 
-A burst allowance alone on the command line (`sysctl.kernel.printk_ratelimit_burst=400`) does
-not remove it: the kernel takes a new burst only when the limiter's window turns over
-(lib/ratelimit.c; the sysctl does not refill the current window), the first window opens with
-the audit start record at about 0.1 s with the default burst, and the profile loads come about
-4.3 s later, inside it (measured on an image built with the allowance: 176 dropped, as
-before). Measured with the window shortened as well, `sysctl.kernel.printk_ratelimit=1
-sysctl.kernel.printk_ratelimit_burst=400` (400 copies a second, the limiter on): a walk's three
-boots kept every record (192, 199, 194 serials) and passed. Whether the product's command line
-takes that (it would go in `GRUB_CMDLINE_LINUX` of `image/builder.sh` and the UKI command line
-of `image/secureboot/builder.sh`, changing GRUB's command-line measurement, PCR 8, and the UKI's
-`.cmdline` section, PCR 11), or the image ships an audit daemon, is open.
+The command line therefore carries `sysctl.kernel.printk_ratelimit=1
+sysctl.kernel.printk_ratelimit_burst=400`: the limiter stays on, with a one-second window and
+room for 400 copies in it, set by the kernel's `sysctl.` arguments before user space and kept
+for the whole run (wave 13, round 10). Both values are needed: the kernel takes a new burst
+only when the limiter's window turns over (lib/ratelimit.c), and the first window opens with
+the audit start record, a fraction of a second into the boot, with the default burst, so with
+the five-second window the boot's profile loads (3 to 4.4 s in) fell inside it whatever the
+burst. What it costs: a local program that provokes Linux-audit records can now put up to 400
+lines a second into the kernel log instead of two; journald's own default limit for one
+service is of the same order (10000 messages in 30 seconds). More than 400 in a second are
+still dropped and said, and fail a test run (`tests/way-tools/audit-flood-instance.sh`). An
+audit daemon (or journald's audit transport) remains the fuller answer: every record kept,
+the kernel log and its limiter out of the path (the owner's follow-up).
+Where it is written: `GRUB_CMDLINE_LINUX` in `image/builder.sh` (the standard and agentic
+images, both of GRUB's entries) and the UKI's embedded command line in
+`image/secureboot/builder.sh` (the Secure Boot and release images; the release path keeps the
+UKI's `.cmdline` as built). Measured values it changes: GRUB's measurement of the `linux`
+command line (PCR 8) in the GRUB-booted images; the UKI's `.cmdline` section (PCR 11, measured
+by the stub) and so the UKI's own hash as the firmware or shim measures it, in the Secure Boot
+and release images; and every enrolled digest or expected value that rests on them (those
+suites enrol per run).
 
 Measured with KVM, four guest CPUs, 3072 MiB, BIOS and a 1280×800 virtual display:
 the normal kernel build took about 324 s; bzImage is 19.3 MiB. The builder guest

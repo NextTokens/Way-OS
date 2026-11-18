@@ -56,7 +56,11 @@ fi
 MASKED="snapd.service snapd.socket snapd.seeded.service
     apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
     motd-news.timer update-notifier-download.timer fwupd-refresh.timer"
-APPEND="root=PARTUUID=$WL_INSTANCE_ROOT_PARTUUID ro console=ttyS0 panic=-1 security=apparmor"
+# No audit daemon runs in the guest, so the kernel log is the only place Linux-audit records
+# go, copied under printk's rate limiter (by default ten in five seconds). A boot makes about
+# 185 of them within a second; the limiter stays on, with room for 400 a second
+# (docs/interfaces/way-instance.md, the same as the installed images' command line).
+APPEND="root=PARTUUID=$WL_INSTANCE_ROOT_PARTUUID ro console=ttyS0 panic=-1 security=apparmor sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400"
 if [ "${WL_INSTANCE_UNMASK:-0}" != 1 ]; then
     for unit in $MASKED; do
         APPEND="$APPEND systemd.mask=$unit"

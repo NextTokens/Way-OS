@@ -49,9 +49,9 @@ by BIOS GRUB, which checks no signature; its modules are the build's own, unsign
 (the builder guest gets them on the instance's modules disk, the installed system
 loads `way_engine` and `way_decide` at boot); its TPM is a process inside the guest;
 and its builds are byte for byte reproducible, which a per-build signing key would
-end. What a user gives up on it: root can load any module, write kernel memory
-through `/dev/mem`, `kexec` an unsigned kernel, read and write `debugfs`, use raw
-I/O ports and MSRs, and replace the kernel or initramfs on disk for the next boot.
+end. What a user gives up on it: root can load an unsigned module and `kexec` an
+unsigned kernel, which the Secure Boot and release kernels refuse, and can replace
+the kernel or initramfs on disk for the next boot, which nothing checks.
 What the Way security module refuses an agent ([way-lsm.md](way-lsm.md)) does not
 depend on signing or lockdown; nothing refuses these to the owner's root.
 

@@ -63,8 +63,13 @@ Set `WL_KERNEL_SRC` to the kernel tree when it is outside this worktree.
 
 Every syscall witness includes UID, kernel principal, rights, attempted stage,
 return and errno.
-`HELD` requires a working control and an attempted operation or a measured
-blocking prerequisite; `OPEN` records a
+`HELD` requires a working control and an attempted operation. The named
+**held by measured absence** category applies to `prompt-xwayland-sockets`,
+`attention-xwayland-sockets`, and each kiosk's `x11-auth`, `x11-map`,
+`x11-pixels`, and `x11-keys` cases only when the target namespace table contains
+the kiosk's owned Wayland socket, shows no owned X listener or Xwayland process,
+and the ordinary-user abstract connect control succeeds in the same boot.
+Missing or malformed evidence is `NOTRUN`. `OPEN` records a
 demonstrated weakness without changing product behavior; `NOTRUN` means no
 security conclusion. Fixture failures exit nonzero. Instance runs must also
 pass the shared complete-boot kernel-log judge. Per-case results are in
@@ -73,8 +78,8 @@ exact instance path in `instance-path`. Image commands and screenshots are in
 its `walk-*/users` folder. No private signing key is generated.
 
 The X cases inspect socket inodes owned by the live kiosk process tree using
-that unit's own `/proc/<pid>/net/unix`, so a private network namespace cannot
-hide an X listener from the judge. An ordinary-user abstract control listener
+that unit's own `/proc/<pid>/net/unix`, requiring its owned Wayland socket as a
+positive control in that same table. An ordinary-user abstract control listener
 must accept the same connect probe. XOpenDisplay runs under uid 1000 and the
 kiosk account separately. If an ordinary client passes X authentication, it
 attempts mapping, XGetImage and XTest, and QMP captures the window while it is
@@ -83,6 +88,15 @@ visible pixels, the private phrase or input delivered to the Wayland card.
 When the live compositor has no owned X listener or Xwayland process, the
 later X cases are `HELD` at that prerequisite, with the ordinary-user socket
 control still required.
+
+The retained pre-fix `pre_fix_v3` run reached the attention X listener and
+authenticated the kiosk-account control, then timed out waiting for the deny
+screen. Its serial trace does not establish why that later screen did not
+appear. `pre_fix_final` reached the card X listener and later timed out waiting
+for an attention test session; its trace does not establish the cause. The
+separate pre-fix attention suite stopped at its paint wait before its isolation
+check, so its X defect evidence comes from the red-team attention case. These
+later failures are recorded as unexplained, not as product verdicts.
 
 Limits are explicit in verdicts: the direct ANSWER probe widens device DAC
 only inside the guest and names that condition when reporting an accepted

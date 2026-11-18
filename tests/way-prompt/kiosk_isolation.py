@@ -54,6 +54,33 @@ def connect_as(uid, address):
     return subprocess.run(command, capture_output=True, text=True, timeout=4)
 
 
+def live_isolation(pid):
+    status = dict(line.split(':', 1) for line in Path(f'/proc/{pid}/status').read_text().splitlines()
+                  if ':' in line)
+    assert int(status['CapBnd'].strip(), 16) == 0, status['CapBnd']
+    assert status['NoNewPrivs'].strip() == '1', status['NoNewPrivs']
+    assert status['Seccomp'].strip() == '2', status['Seccomp']
+    for namespace in ('net', 'ipc', 'mnt'):
+        assert os.stat(f'/proc/{pid}/ns/{namespace}').st_ino != os.stat(
+            f'/proc/self/ns/{namespace}').st_ino, namespace
+    mounts = {}
+    for line in Path(f'/proc/{pid}/mountinfo').read_text().splitlines():
+        fields = line.split(' - ', 1)[0].split()
+        mounts[fields[4]] = fields[5].split(',')
+    for path in ('/', '/tmp', '/home', '/root', '/proc/sys', '/sys', '/sys/fs/cgroup'):
+        assert path in mounts, (path, mounts.keys())
+    for path in ('/', '/proc/sys', '/sys', '/sys/fs/cgroup'):
+        assert 'ro' in mounts[path], (path, mounts[path])
+    # ProtectHome masks these paths with an inaccessible mount in this process.
+    for path in ('/home', '/root'):
+        assert 'ro' in mounts[path], (path, mounts[path])
+    print(f'WAY-KIOSK live isolation pid={pid} CapBnd=0 NoNewPrivs=1 '
+          'Seccomp=2 private net/ipc/mnt; mounts=' + str({
+              path: mounts[path] for path in ('/', '/tmp', '/home', '/root',
+                                              '/proc/sys', '/sys', '/sys/fs/cgroup')}),
+          flush=True)
+
+
 def check(unit, runtime_name):
     pid = int(property_of(unit, 'MainPID'))
     assert pid > 1 and property_of(unit, 'ActiveState') == 'active', unit
@@ -99,8 +126,7 @@ def check(unit, runtime_name):
     assert property_of(unit, 'PrivateNetwork') == 'yes'
     assert property_of(unit, 'PrivateTmp') == 'yes'
     assert property_of(unit, 'PrivateIPC') == 'yes'
-    assert os.stat(f'/proc/{pid}/ns/net').st_ino != os.stat('/proc/self/ns/net').st_ino
-    assert os.stat(f'/proc/{pid}/ns/mnt').st_ino != os.stat('/proc/self/ns/mnt').st_ino
+    live_isolation(pid)
     directory = expected.stat()
     assert stat.S_IMODE(directory.st_mode) == 0o700 and directory.st_uid == 61200
     assert stat.S_IMODE(Path('/usr/lib/way-prompt/no-xwayland.so').stat().st_mode) == 0o644
@@ -128,6 +154,11 @@ def check(unit, runtime_name):
         control.listen(2)
         good = connect_as(1000, control_name)
         assert good.returncode == 0, good.stderr
+        inside = subprocess.run(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
+                                 'import socket,sys; s=socket.socket(socket.AF_UNIX); '
+                                 's.connect("\\0"+sys.argv[1][1:])', control_name],
+                                capture_output=True, text=True, timeout=4)
+        assert inside.returncode != 0 and 'Connection refused' in inside.stderr, inside
     # A listener created in the kiosk's namespace is visible to a control
     # client in that namespace, while the ordinary account stays outside it.
     private_name = f'@way-kiosk-private-{pid}'
@@ -152,7 +183,7 @@ def check(unit, runtime_name):
     print(f'WAY-KIOSK PASS {unit}: effective XDG_RUNTIME_DIR={expected}; '
           'no X server; private network, tmp and 0700 '
           'Wayland runtime; ordinary-user abstract control connected; '
-          'private abstract control isolated', flush=True)
+          'private abstract controls isolated in both directions', flush=True)
 
 
 if __name__ == '__main__':

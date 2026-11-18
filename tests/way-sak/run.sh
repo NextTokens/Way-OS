@@ -3,12 +3,12 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${TMPDIR:-$WL/local/tmp/way-sak} PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$TMPDIR"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out sak
 export WL_KERNEL_OUT
-mkdir -p "$TMPDIR"
 payload=$(sh "$WL/tests/way-sak/build.sh")
 python3 "$WL/tests/way-sak/drive.py" "$payload"
 # Runtime expiry needs a fresh consent-plane rate window. Run its guest after

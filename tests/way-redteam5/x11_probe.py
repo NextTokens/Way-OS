@@ -44,7 +44,7 @@ def main():
     bind(x, 'XMapRaised', integer, pointer, number)(display, window)
     bind(x, 'XSetInputFocus', integer, pointer, number, integer, number)(display, window, 2, 0)
     bind(x, 'XFlush', integer, pointer)(display)
-    result['window_mapped'] = True
+    result['map_requested'] = True
     get_image = bind(x, 'XGetImage', pointer, pointer, number, integer, integer,
                      C.c_uint, C.c_uint, number, integer)
     get_pixel = bind(x, 'XGetPixel', number, pointer, integer, integer)

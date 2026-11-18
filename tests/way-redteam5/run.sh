@@ -8,6 +8,8 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 export PYTHONDONTWRITEBYTECODE=1
 export TMPDIR=${WL_RT5_SCRATCH:-$WL/local/tmp/way-coverage-image}
 mkdir -p "$TMPDIR"
+echo "WAY-RT5 SOURCE outer=$(git rev-parse HEAD) outer-status=$(if [ -z "$(git status --porcelain)" ]; then echo clean; else echo dirty; fi)"
+echo "WAY-RT5 SOURCE kernel=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD) kernel-status=$(if [ -z "$(git -C "$WL_KERNEL_SRC" status --porcelain)" ]; then echo clean; else echo dirty; fi)"
 mode=${1:-desktop}
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
 df -h .

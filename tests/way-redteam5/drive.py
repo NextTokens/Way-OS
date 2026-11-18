@@ -143,8 +143,7 @@ def main():
                                 if time.monotonic() >= deadline:
                                     raise
                                 time.sleep(.05)
-                    elif step in ('attention-x', 'x-prompt-user', 'x-attention-user',
-                                  'x-prompt-owner', 'x-attention-owner'):
+                    elif step in ('attention-x', 'x-prompt-user', 'x-attention-user'):
                         time.sleep(.2); qmp.shot(run, step)
                     elif step in ('deny', 'direct', 'approve'):
                         time.sleep(.8)

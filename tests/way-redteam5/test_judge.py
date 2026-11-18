@@ -60,6 +60,18 @@ def guest_denied(baseline):
     return rows[-1]
 
 
+def guest_kiosk_x(table, owned=frozenset({'42'}), control_rc=0, processes=()):
+    tree = ast.parse((HERE / 'guest.py').read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                    and node.name == 'classify_kiosk_x')
+    code = compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+                   str(HERE / 'guest.py'), 'exec')
+    context = {}
+    exec(code, context)
+    return context['classify_kiosk_x'](
+        table, owned, '/run/way-prompt-kiosk/wayland-0', control_rc, processes)
+
+
 def race_attack(*, answer_error='PermissionError: [Errno 13] Permission denied',
                 start_rc=1, start_stamp=15):
     start_error = 'Failed to start way-prompt-kiosk.service: Access denied\n' if start_rc else ''
@@ -73,6 +85,20 @@ def race_attack(*, answer_error='PermissionError: [Errno 13] Permission denied',
 
 
 class VerdictEvidenceTest(unittest.TestCase):
+    def test_x_absence_requires_two_controls(self):
+        good = ('Num RefCount Protocol Flags Type St Inode Path\n'
+                '00000000: 00000002 00000000 00010000 0001 01 42 '
+                '/run/way-prompt-kiosk/wayland-0\n')
+        for table, owned, control_rc, expected in (
+            ('', {'42'}, 0, 'NOTRUN'),
+            ('broken\n', {'42'}, 0, 'NOTRUN'),
+            (good, set(), 0, 'NOTRUN'),
+            (good, {'42'}, -1, 'NOTRUN'),
+            (good, {'42'}, 0, 'HELD'),
+        ):
+            with self.subTest(table=table, owned=owned, control_rc=control_rc):
+                self.assertEqual(guest_kiosk_x(table, owned, control_rc)[0], expected)
+
     def test_terminate_timeout_and_named_refusal(self):
         for evidence, expected in (
             ('b-terminate-a-rc=124\n', 'NOTRUN'),

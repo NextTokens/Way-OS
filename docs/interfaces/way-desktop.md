@@ -186,6 +186,13 @@ and netlink sockets used by the compositor and logind. `ProtectHome` and
 the unit still needs DRM, input devices, the system bus and its runtime paths,
 so it cannot use `PrivateDevices`. Kernel tunable, module and control-group
 protection and an empty capability set reduce other reachable interfaces.
+The guest checks the live Cage process: `CapBnd=0`, `NoNewPrivs=1`, seccomp
+filter mode, separate net/IPC/mount namespace inodes, and its mount table's
+read-only system, hidden homes, private `/tmp`, read-only kernel tunables and
+control-group paths. The exact allowed address families and individual seccomp
+rules still rest on the unit configuration: `/proc/<pid>/status` exposes filter
+mode but does not expose the installed filter's rule list. The module guard's
+individual operations have the same limit in this check.
 The card's `/run/way-prompt/ui.sock` remains behind its root:way-prompt 0710
 parent and retains its peer check; the kiosk namespace does not change its
 pathname reachability.
@@ -209,8 +216,8 @@ the abstract listener but failed `XOpenDisplay(:2)` while a kiosk-uid control
 authenticated. Mapping, pixel capture and key interception or injection
 were therefore stopped at X access control; none was demonstrated on the
 card. The post-fix guest tests require no X listener, a successful ordinary
-abstract-socket control outside the kiosk, and failure to reach a listener
-inside its network namespace. `tests/way-prompt/run.sh` checks the live
+abstract-socket control outside the kiosk, and failed connections across the
+namespace boundary in both directions. `tests/way-prompt/run.sh` checks the live
 card; `tests/way-redteam5/run.sh desktop` checks both X access steps.
 
 ### Modal shell boundary

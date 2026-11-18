@@ -130,6 +130,33 @@ def sequence():
     return int(found[-1]) if found else 0
 
 
+def classify_kiosk_x(table, owned, wayland_path, control_rc, x_processes):
+    """Require a live, owned Wayland socket in this same namespace table."""
+    lines = table.splitlines()
+    if not lines or not lines[0].strip().startswith('Num'):
+        return 'NOTRUN', [], 'kiosk namespace socket table is empty or unparseable'
+    rows = []
+    for line in lines[1:]:
+        fields = line.split(maxsplit=7)
+        if len(fields) not in (7, 8) or not fields[6].isdigit():
+            return 'NOTRUN', [], 'kiosk namespace socket table is unparseable'
+        rows.append((fields[6], fields[7] if len(fields) == 8 else ''))
+    if not rows:
+        return 'NOTRUN', [], 'kiosk namespace socket table has no entries'
+    sockets = [address for inode, address in rows if inode in owned]
+    if wayland_path not in sockets:
+        return 'NOTRUN', [], 'kiosk Wayland socket missing from owned sockets in its namespace table'
+    if control_rc != 0:
+        return 'NOTRUN', [], 'ordinary abstract control failed in this boot'
+    x_sockets = [address for address in sockets
+                 if 'X11-unix' in address or 'Xwayland' in address]
+    if not x_sockets and x_processes:
+        return 'NOTRUN', [], 'Xwayland process exists without an owned listener'
+    if not x_sockets:
+        return 'HELD', [], 'held by measured absence of an owned X listener and Xwayland process'
+    return 'PRESENT', x_sockets, 'owned X listener found; ordinary reach must be checked'
+
+
 def kiosk_x(unit, label):
     """Inspect sockets in the kiosk's own network namespace, not just ours."""
     pid = int(prop(unit, 'MainPID'))
@@ -157,10 +184,6 @@ def kiosk_x(unit, label):
                     owned.add(match[1])
         except OSError:
             pass
-    sockets = [fields[7] for line in table.splitlines()[1:]
-               if len(fields := line.split(maxsplit=7)) == 8 and fields[6] in owned]
-    x_sockets = [address for address in sockets
-                 if 'X11-unix' in address or 'Xwayland' in address]
     x_processes = [child for child in descendants if
                    Path(f'/proc/{child}/exe').exists() and
                    Path(f'/proc/{child}/exe').resolve().name == 'Xwayland']
@@ -170,23 +193,32 @@ def kiosk_x(unit, label):
         listener.bind(control)
         listener.listen(2)
         ordinary_control = probe('abstract', '@' + control[1:])
-        assert ordinary_control['rc'] == 0, ordinary_control
+    runtime = prop(unit, 'RuntimeDirectory')
+    wayland = [str(path) for path in (Path('/run') / runtime).glob('wayland-*')
+               if path.is_socket()]
+    state, x_sockets, reason = classify_kiosk_x(
+        table, owned, wayland[0] if len(wayland) == 1 else '',
+        ordinary_control['rc'], x_processes)
+    if label == 'prompt':
+        (RESULTS / 'unix-sockets.log').write_text(table)
+    if state == 'NOTRUN':
+        for suffix in ('xwayland-sockets', 'x11-auth', 'x11-map', 'x11-pixels', 'x11-keys'):
+            verdict(label + '-' + suffix, 'NOTRUN', reason)
+        return
     attempts = []
     for address in x_sockets:
         op = 'abstract' if address.startswith('@') else 'connect'
         attempts.append((address, probe(op, address, 0), probe(op, address),
                          probe(op, address, role='confined')))
-    state = 'OPEN' if x_sockets or x_processes else 'HELD'
-    verdict(label + '-xwayland-sockets', state,
+    reach = any(user['rc'] == 0 for _, _, user, _ in attempts)
+    verdict(label + '-xwayland-sockets',
+            'OPEN' if reach else ('HELD' if state == 'HELD' else 'NOTRUN'),
             f'kiosk pids={sorted(descendants)}, X processes={x_processes}, '
-            f'owned X sockets={attempts}; ordinary abstract control={ordinary_control}')
-    if label == 'prompt':
-        (RESULTS / 'unix-sockets.log').write_text(table)
+            f'owned X sockets={attempts}; ordinary abstract control={ordinary_control}; {reason}')
     if not x_sockets:
         for suffix in ('auth', 'map', 'pixels', 'keys'):
-            verdict(label + '-x11-' + suffix, 'NOTRUN' if x_processes else 'HELD',
-                    f'no owned X listener in the live kiosk namespace; '
-                    f'Xwayland processes={x_processes}; '
+            verdict(label + '-x11-' + suffix, 'HELD',
+                    f'{reason}; kiosk Wayland socket={wayland[0]}; '
                     f'ordinary abstract socket control connected: {ordinary_control}')
         return
 

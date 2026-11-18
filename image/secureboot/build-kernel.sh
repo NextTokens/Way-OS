@@ -38,7 +38,7 @@ export TMPDIR=$(secureboot_scratch)
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 : "${WL_KERNEL_OUT:?}"
-export WL_JOBS=8
+export WL_JOBS=${WL_JOBS:-8}
 mkdir -p "$WL_KERNEL_OUT"
 cp "$TMPDIR/keys/module.pem" "$WL_KERNEL_OUT/way-module-signing.pem"
 chmod 600 "$WL_KERNEL_OUT/way-module-signing.pem"

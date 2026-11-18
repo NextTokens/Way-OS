@@ -6,7 +6,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
 . tools/release/common.sh
 export WL_INSTANCE_RESULTS_SIZE=4096M
-export WL_JOBS=8
+export WL_JOBS=${WL_JOBS:-8}
 release=$WL_SECUREBOOT_SCRATCH/release
 gate=$WL_SECUREBOOT_SCRATCH/gate
 tool="python3 tools/release/release.py"

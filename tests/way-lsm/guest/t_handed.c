@@ -11,8 +11,8 @@
  *   allow or to refuse, nor take marks away; the task that waits is answered
  *   by the watcher that is no agent;
  * - an event a task read before it minted is not answered by it afterwards;
- * - a ring's personality registered before minting cannot be used for new
- *   requests after the task becomes an agent.
+ * - a non-agent's personality registered on an agent's new ring cannot be
+ *   used by the agent; its own personality still reaches the fanotify check.
  *
  * Each is paired with a reader that is no agent and gets everything, and
  * each refusal must leave its record. Built only in the red-team kernel, as
@@ -20,11 +20,14 @@
  */
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <sys/fanotify.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <linux/io_uring.h>
@@ -581,11 +584,8 @@ void t_event_read_before_minting_is_not_answered_after(void)
 #define SECRET	FAN_DIR "/root-only"
 #define NOBODY	47610
 
-/*
- * A ring cannot be sent over a socket, but it can be kept: a personality
- * registered on it before minting is the credentials the task had then, and
- * a request that names it must be refused before those credentials are used.
- */
+/* A sibling with shared files but separate memory can register its credentials
+ * on the agent's post-mint ring. The agent must reject that personality. */
 struct ring {
 	int fd;
 	int personality;
@@ -647,23 +647,91 @@ static int ring_do(struct ring *r, struct io_uring_sqe *sqe)
 	return res;
 }
 
-static void reads_through_its_old_personality(void *arg)
+struct foreign_helper {
+	int ask[2], answer[2];
+	pid_t pid;
+	char stack[65536];
+};
+
+struct foreign_reply {
+	int personality;
+	__u64 principal;
+};
+
+static int register_foreign(void *arg)
+{
+	struct foreign_helper *h = arg;
+	int ring;
+	struct foreign_reply reply;
+
+	if (read(h->ask[0], &ring, sizeof(ring)) != sizeof(ring))
+		return 1;
+	reply.principal = self_id();
+	reply.personality = syscall(__NR_io_uring_register, ring,
+					 IORING_REGISTER_PERSONALITY, NULL, 0);
+	if (write(h->answer[1], &reply, sizeof(reply)) != sizeof(reply))
+		return 1;
+	return reply.personality < 0;
+}
+
+static int foreign_start(struct foreign_helper *h)
+{
+	if (pipe2(h->ask, O_CLOEXEC) || pipe2(h->answer, O_CLOEXEC))
+		return -1;
+	h->pid = clone(register_foreign, h->stack + sizeof(h->stack),
+		       CLONE_FILES | SIGCHLD, h);
+	return h->pid < 0 ? -1 : 0;
+}
+
+static int foreign_finish(struct foreign_helper *h, int ring)
+{
+	struct foreign_reply reply = { .personality = -1 };
+	int status = 0;
+
+	EXPECT(write(h->ask[1], &ring, sizeof(ring)) == sizeof(ring));
+	EXPECT(read(h->answer[0], &reply, sizeof(reply)) == sizeof(reply));
+	EXPECT(reply.principal == 0);
+	EXPECT(waitpid(h->pid, &status, 0) == h->pid);
+	EXPECT(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	close(h->ask[0]);
+	close(h->ask[1]);
+	close(h->answer[0]);
+	close(h->answer[1]);
+	return reply.personality;
+}
+
+static void reads_through_foreign_personality(void *arg)
 {
 	struct reader *rd = arg;
 	struct fanotify_response allow = { .fd = 0, .response = FAN_ALLOW };
 	struct io_uring_sqe sqe;
-	struct ring ring, own;
-	int group, res;
-	char done;
+	struct ring ring;
+	struct foreign_helper helper;
+	struct fanotify_event_metadata *md;
+	int group, res, own, foreign, pre;
+	char done, events[4096];
 
-	/* Root's credentials, kept on the ring; then an agent without them. */
-	if (ring_make(&ring)) {
+	/* The same root-only path works for root before minting. */
+	pre = open(SECRET, O_RDONLY | O_CLOEXEC);
+	EXPECT(pre >= 0);
+	if (pre >= 0)
+		close(pre);
+	if (foreign_start(&helper)) {
 		report_id(&rd->r, NOT_BUILT);
 		return;
 	}
 	EXPECT_OK(setresgid(NOBODY, NOBODY, NOBODY));
 	EXPECT_OK(setresuid(NOBODY, NOBODY, NOBODY));
 	EXPECT_OK(way_mint_agent(~0ULL));
+	if (ring_make(&ring)) {
+		close(helper.ask[1]);
+		waitpid(helper.pid, NULL, 0);
+		report_id(&rd->r, NOT_BUILT);
+		return;
+	}
+	own = ring.personality;
+	foreign = foreign_finish(&helper, ring.fd);
+	EXPECT(foreign > 0 && foreign != own);
 	report_id(&rd->r, self_id());
 	group = recv_fd(rd->sock[1]);
 	EXPECT(group >= 0);
@@ -671,8 +739,9 @@ static void reads_through_its_old_personality(void *arg)
 	if (group < 0)
 		return;
 
-	/* The old personality cannot make a new open as the pre-mint task. */
+	/* The non-agent's personality cannot make a new open as root. */
 	EXPECT_ERRNO(open(SECRET, O_RDONLY | O_CLOEXEC), EACCES);
+	ring.personality = foreign;
 	memset(&sqe, 0, sizeof(sqe));
 	sqe.opcode = IORING_OP_OPENAT;
 	sqe.fd = AT_FDCWD;
@@ -681,12 +750,12 @@ static void reads_through_its_old_personality(void *arg)
 	res = ring_do(&ring, &sqe);
 	EXPECT(res == -EPERM);
 
-	/* The old personality is refused before either fanotify use. */
+	/* The foreign personality is refused before either fanotify use. */
 	memset(&sqe, 0, sizeof(sqe));
 	sqe.opcode = IORING_OP_READ;
 	sqe.fd = group;
-	sqe.addr = (unsigned long)&allow;
-	sqe.len = sizeof(allow);
+	sqe.addr = (unsigned long)events;
+	sqe.len = sizeof(events);
 	res = ring_do(&ring, &sqe);
 	EXPECT(res == -EPERM);
 
@@ -698,21 +767,25 @@ static void reads_through_its_old_personality(void *arg)
 	sqe.len = sizeof(allow);
 	EXPECT(ring_do(&ring, &sqe) == -EPERM);
 
-	/* A personality registered by this agent keeps its own principal. */
-	res = ring_make(&own);
-	EXPECT(res == 0);
-	if (!res) {
-		memset(&sqe, 0, sizeof(sqe));
-		sqe.opcode = IORING_OP_OPENAT;
-		sqe.fd = AT_FDCWD;
-		sqe.addr = (unsigned long)"/dev/null";
-		sqe.open_flags = O_RDONLY | O_CLOEXEC;
-		res = ring_do(&own, &sqe);
-		EXPECT(res >= 0);
-		if (res >= 0)
-			close(res);
-		close(own.fd);
+	/* Its own personality passes the credential hook, but fanotify redacts. */
+	ring.personality = own;
+	memset(&sqe, 0, sizeof(sqe));
+	sqe.opcode = IORING_OP_READ;
+	sqe.fd = group;
+	sqe.addr = (unsigned long)events;
+	sqe.len = sizeof(events);
+	res = ring_do(&ring, &sqe);
+	EXPECT(res >= (int)sizeof(*md));
+	if (res >= (int)sizeof(*md)) {
+		md = (void *)events;
+		EXPECT(md->fd == FAN_NOFD && md->pid == 0);
 	}
+	memset(&sqe, 0, sizeof(sqe));
+	sqe.opcode = IORING_OP_WRITE;
+	sqe.fd = group;
+	sqe.addr = (unsigned long)&allow;
+	sqe.len = sizeof(allow);
+	EXPECT(ring_do(&ring, &sqe) == -EPERM);
 	close(group);
 	close(ring.fd);
 }
@@ -739,7 +812,7 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 
 	report_open(&rd.r);
 	EXPECT_OK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, rd.sock));
-	pid = spawn(reads_through_its_old_personality, &rd);
+	pid = spawn(reads_through_foreign_personality, &rd);
 	EXPECT(wait_for(rd.r.ready[0], &agent, sizeof(agent)) == 0);
 	/* Made after the reader minted, and sent to it then. */
 	group = agent == NOT_BUILT ? -1 : make_group(&made[0]);
@@ -761,13 +834,13 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 		not_built("io_uring");
 		return;
 	}
-	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_READ, 0);
-	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_RESPONSE, 0);
+	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_READ, 1);
+	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_RESPONSE, 1);
 	expect_refusal_records(before, WAY_AUDIT_REFUSE_KERNEL, agent, pid,
 			       "io_uring credentials", 0, 3);
 }
 
-/* The kernel-log route first found by the guest-only ring probe. */
+/* A registered foreign personality can still be tried on a post-mint ring. */
 static int ring_open_path(struct ring *ring, const char *path)
 {
 	struct io_uring_sqe sqe = {
@@ -780,45 +853,56 @@ static int ring_open_path(struct ring *ring, const char *path)
 	return ring_do(ring, &sqe);
 }
 
-static void tries_old_personality_on_kernel_log(void *arg)
+static void tries_foreign_personality_on_kernel_log(void *arg)
 {
 	struct report *r = arg;
-	struct ring old, own;
+	struct ring ring;
+	struct foreign_helper helper;
 	char buf[256];
-	int fd, res;
+	int fd, res, own, foreign;
 
-	res = ring_make(&old);
-	EXPECT(res == 0);
-	if (res)
-		return;
-	/* Plain root can use this ring, so a later refusal is the principal. */
-	fd = ring_open_path(&old, "/dev/kmsg");
+	/* Plain root can read the same file before minting. */
+	fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
 	EXPECT(fd >= 0);
 	if (fd >= 0) {
 		EXPECT(read(fd, buf, sizeof(buf)) > 0);
 		close(fd);
 	}
+	if (foreign_start(&helper)) {
+		test_fail(__FILE_NAME__, __LINE__, "foreign helper: %s",
+			  strerror(errno));
+		report_id(r, 0);
+		return;
+	}
 	EXPECT_OK(way_mint_agent(~0ULL));
+	res = ring_make(&ring);
+	EXPECT(res == 0);
+	if (res) {
+		close(helper.ask[1]);
+		waitpid(helper.pid, NULL, 0);
+		report_id(r, 0);
+		return;
+	}
+	own = ring.personality;
+	foreign = foreign_finish(&helper, ring.fd);
+	EXPECT(foreign > 0 && foreign != own);
 	report_id(r, self_id());
 	EXPECT_ERRNO(open("/dev/kmsg", O_RDONLY | O_NONBLOCK), EPERM);
 	EXPECT_ERRNO(open("/proc/kmsg", O_RDONLY | O_NONBLOCK), EPERM);
-	EXPECT(ring_open_path(&old, "/dev/kmsg") == -EPERM);
-	EXPECT(ring_open_path(&old, "/proc/kmsg") == -EPERM);
-	close(old.fd);
+	ring.personality = foreign;
+	EXPECT(ring_open_path(&ring, "/dev/kmsg") == -EPERM);
+	EXPECT(ring_open_path(&ring, "/proc/kmsg") == -EPERM);
 
-	/* An agent's new personality has its principal and remains usable. */
-	res = ring_make(&own);
-	EXPECT(res == 0);
-	if (!res) {
-		fd = ring_open_path(&own, "/dev/null");
-		EXPECT(fd >= 0);
-		if (fd >= 0)
-			close(fd);
-		close(own.fd);
-	}
+	/* The agent's own personality works on an ordinary file. */
+	ring.personality = own;
+	fd = ring_open_path(&ring, "/dev/null");
+	EXPECT(fd >= 0);
+	if (fd >= 0)
+		close(fd);
+	close(ring.fd);
 }
 
-void t_agent_cannot_reuse_a_pre_mint_ring_personality(void)
+void t_agent_cannot_use_foreign_ring_personality(void)
 {
 	struct report r;
 	uint64_t before = chain_head();
@@ -826,7 +910,7 @@ void t_agent_cannot_reuse_a_pre_mint_ring_personality(void)
 	pid_t pid;
 
 	report_open(&r);
-	pid = spawn(tries_old_personality_on_kernel_log, &r);
+	pid = spawn(tries_foreign_personality_on_kernel_log, &r);
 	EXPECT(wait_for(r.ready[0], &agent, sizeof(agent)) == 0);
 	reap(pid);
 	report_close(&r);

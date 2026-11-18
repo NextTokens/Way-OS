@@ -11,6 +11,7 @@
  * which then needs its route built (the red-team kernel has them all).
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "harness.h"
@@ -45,7 +46,9 @@ static const struct {
 	TEST(t_agent_decides_nothing_through_a_handed_permission_group),
 	TEST(t_event_read_before_minting_is_not_answered_after),
 	TEST(t_agent_gains_nothing_through_a_ring_personality),
-	TEST(t_agent_cannot_reuse_a_pre_mint_ring_personality),
+	TEST(t_agent_cannot_use_foreign_ring_personality),
+	TEST(t_mint_refuses_a_deferred_ring_request),
+	TEST(t_mint_requires_releasing_all_ring_holders),
 	TEST(t_mint_refuses_an_inherited_sqpoll_ring),
 	TEST(t_agent_cannot_use_a_kept_or_handed_perf_event),
 	TEST(t_peer_query_returns_the_peers_principal),
@@ -62,7 +65,9 @@ static int is_route_test(void (*fn)(void))
 	       fn == t_agent_decides_nothing_through_a_handed_permission_group ||
 	       fn == t_event_read_before_minting_is_not_answered_after ||
 	       fn == t_agent_gains_nothing_through_a_ring_personality ||
-	       fn == t_agent_cannot_reuse_a_pre_mint_ring_personality ||
+	       fn == t_agent_cannot_use_foreign_ring_personality ||
+	       fn == t_mint_refuses_a_deferred_ring_request ||
+	       fn == t_mint_requires_releasing_all_ring_holders ||
 	       fn == t_mint_refuses_an_inherited_sqpoll_ring ||
 	       fn == t_agent_cannot_use_a_kept_or_handed_perf_event;
 }
@@ -74,6 +79,8 @@ int main(int argc, char **argv)
 
 	if (argc > 1 && !strcmp(argv[1], "--show"))
 		return show_principal();
+	if (argc > 2 && !strcmp(argv[1], "--ring-exec"))
+		return ring_exec_holder(atoi(argv[2]));
 	routes_strict = argc > 1 && !strcmp(argv[1], "--routes");
 
 	for (i = 0; i < count; i++) {

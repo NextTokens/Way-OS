@@ -966,7 +966,8 @@ set -eu
 [ "$1" = -m ] && [ "$2" = -O ]
 out=$3
 shift 4
-: > "$out/.config"
+# What Kconfig writes first; tools/build-kernel.sh refuses a configuration without it.
+printf '#\\n# Automatically generated file; DO NOT EDIT.\\n# Linux/x86 fake Kernel Configuration\\n#\\n' > "$out/.config"
 for fragment do cat "$fragment" >> "$out/.config"; done
 ''')
     merge.chmod(0o755)

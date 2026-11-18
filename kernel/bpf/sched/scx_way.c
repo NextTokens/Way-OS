@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -111,6 +112,15 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	skel = SCX_OPS_OPEN(way_ops, scx_way);
+	/* scx_way.bpf.c turns rescue off because no sub can attach. Ops that
+	 * take subs need rescue configured and a watchdog above its overload
+	 * threshold; the kernel checks the second only while rescue is on. */
+	if (skel->struct_ops.way_ops->sub_attach &&
+	    skel->struct_ops.way_ops->rescue_bandwidth_ppt == UINT32_MAX /* SCX_RESCUE_DISABLE */) {
+		fprintf(stderr, "scx_way: sub_attach needs rescue configured\n");
+		scx_way__destroy(skel);
+		return 1;
+	}
 	SCX_OPS_LOAD(skel, way_ops, scx_way, uei);
 	if (bpf_map_update_elem(bpf_map__fd(skel->maps.way_cfg), &key, &cfg, BPF_ANY) ||
 	    bpf_map_freeze(bpf_map__fd(skel->maps.way_cfg))) {

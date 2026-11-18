@@ -227,6 +227,34 @@ void BPF_STRUCT_OPS(way_exit, struct scx_exit_info *ei)
 	UEI_RECORD(uei, ei);
 }
 
+/*
+ * Stall watchdog and rescue overload threshold, kernel/sched/ext/sub.c.
+ * The watchdog ejects a scheduler once one of its runnable tasks has waited
+ * timeout_ms. Rescue runs sub-scheduler tasks that lack the caps for their
+ * CPU at a bandwidth the root sets; a waiter parked for the overload
+ * threshold, 16 funding periods (quantum / bandwidth), ejects the sub that
+ * used the most rescue time. A watchdog not longer than the threshold
+ * stall-kills a scheduler over its parked waiters first, which the kernel
+ * warns about (scx_rescue_check_timeout). As the root we set the knobs: the
+ * kernel defaults, 2% and 5 ms, a 256 ms funding period and a 4096 ms
+ * threshold. After an ejection the next sub on that CPU is judged only one
+ * threshold later, so a waiter can be parked for up to two thresholds: the
+ * watchdog stays above that with room, and below the kernel's 30 s maximum.
+ */
+#define WAY_RESCUE_BW_PPT	20
+#define WAY_RESCUE_QUANTUM_US	5000
+/* the kernel's integer arithmetic of scx_rescue_set_knobs(), in ms */
+#define WAY_RESCUE_BW_1024	(WAY_RESCUE_BW_PPT * 1024 / 1000)
+#define WAY_RESCUE_OVERLOAD_MS	\
+	(SCX_RESCUE_OVERLOAD_MULT * WAY_RESCUE_QUANTUM_US * 1024ULL / WAY_RESCUE_BW_1024 / 1000)
+#define WAY_TIMEOUT_MS		10000
+_Static_assert(WAY_RESCUE_OVERLOAD_MS >= SCX_RESCUE_MIN_OVERLOAD_MS &&
+	       WAY_RESCUE_OVERLOAD_MS <= SCX_RESCUE_MAX_OVERLOAD_MS,
+	       "the kernel would clamp the threshold computed here");
+_Static_assert(WAY_TIMEOUT_MS > 2 * WAY_RESCUE_OVERLOAD_MS,
+	       "stall watchdog must outlast two rescue overload thresholds");
+_Static_assert(WAY_TIMEOUT_MS <= 30000, "above the kernel's maximum watchdog");
+
 SCX_OPS_DEFINE(way_ops,
 	.select_cpu = (void *)way_select_cpu,
 	.enqueue = (void *)way_enqueue,
@@ -239,5 +267,7 @@ SCX_OPS_DEFINE(way_ops,
 	.init_task = (void *)way_init_task,
 	.init = (void *)way_init,
 	.exit = (void *)way_exit,
-	.timeout_ms = 1000,
+	.timeout_ms = WAY_TIMEOUT_MS,
+	.rescue_bandwidth_ppt = WAY_RESCUE_BW_PPT,
+	.rescue_quantum_us = WAY_RESCUE_QUANTUM_US,
 	.name = "way");

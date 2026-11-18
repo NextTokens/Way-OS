@@ -29,5 +29,14 @@ SCX_OPS_DEFINE(broken_ops,
 	.enqueue = (void *)broken_enqueue,
 	.init = (void *)broken_init,
 	.exit = (void *)broken_exit,
+	/*
+	 * The stall must be caught fast: a 1 s watchdog. The kernel requires a
+	 * watchdog above the rescue overload threshold (at least 1 s) only while
+	 * rescue is on; rescue serves sub-schedulers' tasks, and this root has no
+	 * sub_attach, so none can exist. With rescue off nothing is ever parked
+	 * on a rescue queue, the hazard scx_way.bpf.c describes cannot happen,
+	 * and the kernel's check stands down.
+	 */
 	.timeout_ms = 1000,
+	.rescue_bandwidth_ppt = SCX_RESCUE_DISABLE,
 	.name = "way_broken");

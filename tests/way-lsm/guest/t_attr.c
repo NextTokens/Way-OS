@@ -298,7 +298,7 @@ static void become_agent(void *arg)
 	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
 
 	/* An agent may drop like anyone, and stays the same agent. */
-	EXPECT_OK(way_drop(WAY_RIGHT_MODEL_USE));
+	EXPECT_OK(way_drop(0));
 	EXPECT_OK(way_drop(~0ULL));
 	EXPECT_OK(exec_principal(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);

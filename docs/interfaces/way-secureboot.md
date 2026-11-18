@@ -176,7 +176,9 @@ signed shim, GRUB, UKI (including kernel, initramfs and command line), signed
 modules, firmware variables and their boot measurements are unchanged by this
 test probe. The secure, UEFI and BIOS enabled walks each require live isolation
 results for both kiosks. Their returning and AI-off boots do not repeat those
-live assertions. The enrolment and quote tests still run on their own disks.
+live assertions. With `WL_KERNEL_PRIORITY_LOG=1`, each finished boot also saves
+its journal's kernel priority 0–4 records beside the serial log, and prints
+them in the outside walk log. The enrolment and quote tests still run on their own disks.
 
 It also waits briefly for the required restart/refusal journal record: completion
 of a systemd job can precede journald draining that unit's stdout.

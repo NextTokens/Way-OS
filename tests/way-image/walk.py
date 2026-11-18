@@ -643,11 +643,22 @@ class Boot:
         journal = self.run / 'kernel.log'
         tail = self.run / 'power-off.log'
         tail.write_bytes(self.log.read_bytes()[start:])
-        read = subprocess.run(['sh', str(ROOT / 'tools/boot-journal.sh'), str(self.disk), str(journal)],
+        priority = self.run / 'kernel-priority-0-4.log' if os.environ.get('WL_KERNEL_PRIORITY_LOG') == '1' else None
+        read_args = ['sh', str(ROOT / 'tools/boot-journal.sh'), str(self.disk), str(journal)]
+        if priority:
+            read_args.append(str(priority))
+        read = subprocess.run(read_args,
                               capture_output=True, text=True)
         if read.returncode:
             raise AssertionError(f'kernel log of boot {self.run.name!r} could not be read from its disk:\n'
                                  + read.stderr)
+        if priority:
+            lines = [line for line in priority.read_text().splitlines()
+                     if line.strip() and line.strip() != '-- No entries --']
+            for line in lines:
+                print(f'kernel priority 0-4 {self.run.name}: {line}', flush=True)
+            if not lines:
+                print(f'kernel priority 0-4 {self.run.name}: none', flush=True)
         self.judge_boot('--journal', str(journal), '--tail', str(tail))
         print(f'{self.run.name}: kernel log of the whole boot read from its disk and judged, '
               'no splat: PASS', flush=True)

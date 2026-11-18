@@ -11,7 +11,7 @@
 # outside, after the power-off: the whole boot, the shutdown included, and
 # nothing in the guest has a say in how it is read.
 #
-# Usage: sh tools/boot-journal.sh <disk.qcow2> <output file>
+# Usage: sh tools/boot-journal.sh <disk.qcow2> <output file> [priority 0..4 output]
 # Writes what tools/judge-boot.sh --journal takes: the records of the last boot
 # with the kernel's transport and facility 0, then
 #   WAY-JOURNAL-END status=<journalctl's> missed=<n> stopped=<n>
@@ -21,8 +21,12 @@
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
 PATH="$PATH:/usr/sbin:/sbin"
-[ $# -eq 2 ] || { echo "usage: boot-journal.sh <disk.qcow2> <output file>" >&2; exit 2; }
+[ $# -eq 2 ] || [ $# -eq 3 ] || {
+    echo "usage: boot-journal.sh <disk.qcow2> <output file> [priority output]" >&2
+    exit 2
+}
 disk=$1 out=$2
+priority=${3:-}
 work=$(mktemp -d "$(dirname "$out")/boot-journal.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() { echo "boot-journal: $*" >&2; exit 1; }
@@ -44,6 +48,11 @@ rm -f "$work/disk.raw"
 dir=$(dirname "$(find "$work/journal" -name '*.journal' | head -n 1)")
 status=0
 journalctl -D "$dir" -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 > "$work/records" 2> "$work/errors" || status=$?
+if [ -n "$priority" ]; then
+    journalctl -D "$dir" -b --no-pager -o short-monotonic -p 0..4 \
+        _TRANSPORT=kernel SYSLOG_FACILITY=0 > "${priority:?}" ||
+        fail "cannot read priority 0..4 kernel records from $disk"
+fi
 driver=$(journalctl -D "$dir" -b --no-pager -o cat _TRANSPORT=driver 2>/dev/null || true)
 missed=$(printf '%s\n' "$driver" | grep -c 'Missed [0-9]* kernel messages' || true)
 stopped=$(printf '%s\n' "$driver" | grep -c '^Journal stopped' || true)

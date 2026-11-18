@@ -65,7 +65,7 @@ guest() {
     echo "audit-flood-instance: $1 judged $verdict ($log)"
     grep -a -q '^WAY-FLOOD ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
     python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' || true
-    if grep -a -q "msg='way-handover limiter flush " "$log"; then flushed=yes; else flushed=no; fi
+    if grep -a -q "audit: type=1[14]0[07] .*way-handover-flush-" "$log"; then flushed=yes; else flushed=no; fi
     echo "audit-flood-instance:   the hand-over's flush record of the rate limiter at the end: $flushed"
 }
 n=1

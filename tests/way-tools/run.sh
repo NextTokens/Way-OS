@@ -552,13 +552,17 @@ expect asked "$got" "run-vm gives the kernel log a ring that tests do not fill (
 # The ending flushes printk's rate limiter: with Linux audit in the kernel (its start record in
 # the log), the hand-over's own audit record, bound to this end line's secret, must stand in it.
 AUDIT_START="@5 audit: type=2000 audit(1795010071.232:1): state=initialized audit_enabled=0 res=1"
-flush_record() { echo "@5 audit: type=1107 audit(1795010075.000:2): pid=1 uid=0 auid=4294967295 ses=4294967295 subj=unconfined msg='way-handover limiter flush $1'"; }
+flush_record() { echo "@5 audit: type=1107 audit(1795010075.000:2): pid=1 uid=0 auid=4294967295 ses=4294967295 msg='way-handover-flush-$1'"; }
+flush_apparmor() { echo "@5 audit: type=1400 audit(1795010075.000:2): apparmor=\"STATUS\" operation=\"profile_remove\" info=\"profile does not exist\" error=-2 profile=\"unconfined\" name=\"way-handover-flush-$1\" pid=692 comm=\"run.sh\""; }
 printf '%s\n' "$AUDIT_START" > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
 vm fail "a kernel with Linux audit whose log holds no flush of its rate limiter at the end"
 { echo "$AUDIT_START"; flush_record "$(printf %s "$SECRET" | cut -c1-16)"; } > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
 vm pass "a kernel with Linux audit whose log holds the hand-over's flush of its rate limiter"
+{ echo "$AUDIT_START"; flush_apparmor "$(printf %s "$SECRET" | cut -c1-16)"; } > "$SCRATCH/audited"
+vm_serial "$SCRATCH/none" "$SCRATCH/audited"
+vm pass "the same flush made through AppArmor's refusal to remove a profile that does not exist"
 { echo "$AUDIT_START"; flush_record 0123456789abcdef; } > "$SCRATCH/audited"
 vm_serial "$SCRATCH/none" "$SCRATCH/audited"
 vm fail "a flush record of the rate limiter that is not bound to this end line's secret (a test's own)"

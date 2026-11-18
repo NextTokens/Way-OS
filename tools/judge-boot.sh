@@ -299,7 +299,7 @@ if [ -n "$handover" ]; then
             # record, made after a window had passed and bound to this end line's secret, so
             # that a suppression at the end of the test has been said in this log.
             if grep -q -a -E '^<[0-7]>\[ *[0-9]+\.[0-9]+\] audit: type=2000 ' "$work/kernel" &&
-                ! grep -q -a -F "msg='way-handover limiter flush $(printf %s "$candidate" | cut -c1-16)'" "$work/kernel"; then
+                ! grep -q -a -E "audit: type=(1107|1400) .*way-handover-flush-$(printf %s "$candidate" | cut -c1-16)([^0-9a-f]|\$)" "$work/kernel"; then
                 fault "the kernel log holds no flush of its rate limiter at the end (the hand-over's audit record): copies dropped at the end of the test would go unsaid"
             fi
             # The tail: the kernel's lines on the console from the hand-over on. One that is

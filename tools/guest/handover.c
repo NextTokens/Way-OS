@@ -287,12 +287,20 @@ static int console_proof(void)
  * reads the interval at every call and tests the window's start against it, so a window
  * that began earlier counts as over sooner and its misses are said at the next call; only
  * the ending is shortened, after the test); wait a window and a margin; then make one
- * Linux-audit record of this process's own: AUDIT_USER_AVC, the one user message the
- * kernel accepts while auditing is off (audit_enabled=0 here, kernel/audit.c), sent with
- * CAP_AUDIT_WRITE and acknowledged by the kernel, which kauditd copies to the log through
- * the same printk_ratelimit() call. Its text carries the first sixteen characters of the
- * secret, which nothing but this process knows before its end line, so the judge can tell
- * it from a record a test sent. It waits until the copy is in the kernel log. A kernel
+ * Linux-audit record of this process's own, which kauditd copies to the log through the
+ * same printk_ratelimit() call:
+ *   - with AppArmor (its interface in securityfs): ask it to remove a profile that does not
+ *     exist. It refuses (ENOENT), changes nothing, and audits the refusal as an
+ *     AUDIT_APPARMOR_STATUS record (security/apparmor/policy.c, aa_remove_profiles). A user
+ *     message would not do there: with the BPF LSM before AppArmor in this kernel's order,
+ *     building a user message's subject context fails and the kernel says "audit: error in
+ *     audit_log_subj_ctx" (priority 3; wave 13 row 24);
+ *   - without it (the small guests): AUDIT_USER_AVC, the one user message the kernel takes
+ *     while auditing is off (audit_enabled=0 here, kernel/audit.c), sent with CAP_AUDIT_WRITE
+ *     and acknowledged; no LSM there gives a subject context to build.
+ * Either carries "way-handover-flush-" and the first sixteen characters of the secret, which
+ * nothing but this process knows before its end line, so the judge can tell it from a record
+ * a test made. It waits until the copy is in the kernel log. A kernel
  * without Linux audit has no audit netlink (EPROTONOSUPPORT), and then copies nothing and
  * has nothing to flush: that is said. Any other failure is a failure line.
  * Cost: one window and about 0.3 s per run (a second and a little with the window of one
@@ -338,7 +346,18 @@ static void flush_limiter(const char *proc)
 			close(fd);
 	}
 	pause_ms(interval * 1000L + 300);
-	snprintf(marker, sizeof(marker), "way-handover limiter flush %.16s", secret);
+	snprintf(marker, sizeof(marker), "way-handover-flush-%.16s", secret);
+	fd = open("/sys/kernel/security/apparmor/.remove", O_WRONLY | O_CLOEXEC);
+	if (fd >= 0) {
+		n = write(fd, marker, strlen(marker));
+		close(fd);
+		close(sock);
+		if (n >= 0 || errno != ENOENT) {
+			say("\nWAY-INIT FAILED AppArmor did not refuse the hand-over's removal of a profile that does not exist (the flush of the rate limiter)\n");
+			return;
+		}
+		goto copied;
+	}
 	memset(&message, 0, sizeof(message));
 	message.head.nlmsg_len = NLMSG_LENGTH(strlen(marker) + 1);
 	message.head.nlmsg_type = AUDIT_USER_AVC;
@@ -353,6 +372,7 @@ static void flush_limiter(const char *proc)
 		return;
 	}
 	close(sock);
+copied:
 	/* kauditd copies it to the log in its own time: read a view of the log of our own. */
 	fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	for (int tries = 0; fd >= 0 && tries < 150 && !seen; ) {

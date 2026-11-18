@@ -703,7 +703,7 @@ def desktop():
             if all(item['rc'] != 0 for item in tries):
                 after = probe('shown', 'none', 0)
                 assert after['rc'] == 0 and after['reply'] == ticket['reply'], (ticket, after)
-                print('WAY-RT5 STEP direct', flush=True)
+            print('WAY-RT5 STEP ' + answer, flush=True)
         else:
             print('WAY-RT5 STEP ' + answer, flush=True)
         direct_hung = False

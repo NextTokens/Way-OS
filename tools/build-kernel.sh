@@ -162,7 +162,10 @@ while IFS=$tab read -r opt val from; do
             missing=1
         fi
     elif ! grep -qxF "$opt=$val" "$OUT/.config"; then
-        echo "build-kernel: configuration lost $opt=$val (from $from)" >&2
+        # Values are compared as text (kernel/README.md): Kconfig keeps a valid value as the
+        # fragment spells it and replaces an invalid one by its default, which is named here.
+        has=$(grep "^$opt=" "$OUT/.config" || :)
+        echo "build-kernel: configuration lost $opt=$val (from $from)${has:+; the configuration has $has}" >&2
         missing=1
     fi
 done < "$wanted"

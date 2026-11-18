@@ -13,6 +13,11 @@ echo "WAY-RT5 SOURCE kernel=$(git -C "$WL_KERNEL_SRC" rev-parse HEAD) kernel-sta
 mode=${1:-desktop}
 case "$mode" in desktop|automation|image|regressions) ;; *) echo 'usage: run.sh desktop|automation|image|regressions' >&2; exit 2 ;; esac
 df -h .
+printf 'kernel_commit=%s outer_commit=%s\n' \
+    "$(git -C "${WL_KERNEL_SRC:-$WL/linux}" rev-parse HEAD)" "$(git rev-parse HEAD)"
+printf 'kernel_clean=%s outer_clean=%s\n' \
+    "$(test -z "$(git -C "${WL_KERNEL_SRC:-$WL/linux}" status --porcelain)" && echo yes || echo no)" \
+    "$(test -z "$(git status --porcelain)" && echo yes || echo no)"
 used=$(df -P . | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
 [ "$used" -le 85 ] || { echo 'disk stop: the repository's drive above 85%' >&2; exit 2; }
 run=$(mktemp -d "$TMPDIR/$mode.XXXXXX")

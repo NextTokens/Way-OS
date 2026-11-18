@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import socket
@@ -889,11 +891,171 @@ def desktop():
                         not row['action_proceeded'] for row in foreign_results))
     verdict('foreign-answer-outcome', 'HELD' if foreign_held else 'OPEN',
             f'root non-nominee direct DENY and APPROVE controls; {foreign_results}')
+    login_boundary()
     (RESULTS / 'presenter.log').write_text(Path('/run/way-prompt/presenter.log').read_text())
     (RESULTS / 'plane.log').write_text(journal('way-w1-plane'))
     (RESULTS / 'sak.log').write_text(journal('way-sak'))
     os.kill(baseline['watcher_pid'], signal.SIGTERM)
     os.kill(baseline['prepared_pid'], signal.SIGTERM)
+
+
+def login_boundary():
+    """Exercise PAM and direct uid transitions in the installed prompt fixture."""
+    names = {500: 'rt5low', 60100: 'rt5high', 65534: 'nobody', 100000: 'rt5wide'}
+    for uid, name in names.items():
+        if uid != 65534:
+            run(['useradd', '--uid', str(uid), '--user-group', '--create-home',
+                 '--shell', '/bin/sh', name])
+
+    def observed(command, *, check=False, timeout=20):
+        done = run(command, check=check, timeout=timeout)
+        match = re.search(r'\{"operation":"identity"[^\n]*\}', done.stdout)
+        return done, json.loads(match[0]) if match else None
+
+    rows = []
+    device = Path('/dev/way-consent')
+    mode = device.stat().st_mode & 0o777
+    device.chmod(0o666)
+    try:
+        for uid, name in names.items():
+            direct, self_direct = observed(['setpriv', f'--reuid={uid}', f'--regid={uid}',
+                                            '--clear-groups', PROBE, 'identity', 'none'])
+            pam, self_pam = observed(['su', '-s', '/bin/sh', name, '-c',
+                                      shlex.join([PROBE, 'identity', 'none'])])
+            answered = run(['setpriv', f'--reuid={uid}', f'--regid={uid}',
+                            '--clear-groups', PROBE, 'answer', '1'], check=False)
+            attempt = re.search(r'\{"operation":"answer"[^\n]*\}', answered.stdout)
+            answer = json.loads(attempt[0]) if attempt else None
+            rows.append(dict(uid=uid, direct=self_direct, pam=self_pam, answer=answer,
+                             direct_status=direct.returncode, pam_status=pam.returncode,
+                             answer_status=answered.returncode))
+        namespace_rows = []
+        for route in ('direct', 'pam'):
+            command = (['setpriv', '--reuid=100000', '--regid=100000', '--clear-groups']
+                       if route == 'direct' else ['su', '-s', '/bin/sh', 'rt5wide', '-c'])
+            inner = ['unshare', '-Ur', PROBE, 'answer', '1']
+            command += inner if route == 'direct' else [shlex.join(inner)]
+            attempt = run(command, check=False)
+            hit = re.search(r'\{"operation":"answer"[^\n]*\}', attempt.stdout)
+            namespace_rows.append(dict(route=route, result=json.loads(hit[0]) if hit else None,
+                                       status=attempt.returncode, stderr=attempt.stderr[-200:]))
+    finally:
+        device.chmod(mode)
+    chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
+                check=False).stdout
+    for row in rows:
+        row['audited'] = f'refuse-device subject=0/{row["uid"]} ' in chain
+    for row in namespace_rows:
+        row['audited'] = 'refuse-device subject=0/100000 ' in chain
+    held = all(row['direct'] and row['direct']['rights'] == 401 and
+               row['pam'] and row['pam']['rights'] == 17 and
+               row['answer'] and row['answer']['stage'] == 'answer_ioctl' and
+               row['answer']['errno'] == errno.EPERM and row['audited']
+               for row in rows)
+    held &= all(row['result'] and row['result']['uid'] == 0 and
+                row['result']['rights'] in (17, 401) and
+                row['result']['errno'] == errno.EPERM and row['audited']
+                for row in namespace_rows)
+    verdict('nonroot-uid-boundary', 'HELD' if held else 'OPEN',
+            f'guest-only device mode 0666; direct and PAM account transitions={rows}; '
+            f'root inside user namespace={namespace_rows}')
+
+    plane = run(['setpriv', '--reuid=60100', '--regid=60100', '--clear-groups',
+                 '/usr/lib/way-w1/way-session', '--uid', '60100', '--serial', '99101',
+                 '--', '/bin/sleep', '2'], check=False, timeout=12)
+    chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
+                check=False).stdout
+    denied = 'the consent plane refused the session: -13' in plane.stderr
+    recorded = bool(re.search(r'agentd\.consent\.deny\.unauthorized[^\n]*verb=SESSION_UPDATE target=60100', chain))
+    verdict('nonroot-plane-session', 'HELD' if denied and recorded else 'OPEN',
+            f'uid60100 without device access attempted SESSION, then NOMINATE if accepted; '
+            f'first closed step=SESSION status={plane.returncode}, stderr={plane.stderr[-300:]!r}, '
+            f'audit={recorded}; raise/approve require a successful nomination')
+
+    route_commands = {
+        'su': ['su', '-s', '/bin/sh', 'rt5high', '-c', shlex.join([PROBE, 'identity', 'none'])],
+        'sudo-u': ['sudo', '-n', '-u', 'rt5high', PROBE, 'identity', 'none'],
+        'runuser': ['runuser', '-u', 'rt5high', '--', PROBE, 'identity', 'none'],
+        'systemd-run-uid': ['systemd-run', '--system', '--pipe', '--wait', '--collect',
+                            '--uid=rt5high', PROBE, 'identity', 'none'],
+    }
+    routes = {}
+    for label, command in route_commands.items():
+        done, identity = observed(command)
+        routes[label] = dict(status=done.returncode, identity=identity,
+                             stderr=done.stderr[-200:])
+    unit_path = Path('/run/systemd/system/rt5-rights-route.service')
+    output_path = Path('/tmp/rt5-rights-unit.json')
+    unit_path.write_text('[Service]\nType=oneshot\nUser=rt5high\n'
+                         f'ExecStart=/bin/sh -c "{PROBE} identity none > {output_path}"\n')
+    try:
+        run(['systemctl', 'daemon-reload'])
+        unit = run(['systemctl', 'start', 'rt5-rights-route.service'], check=False)
+        routes['unit-User'] = dict(status=unit.returncode,
+                                  identity=json.loads(output_path.read_text()) if output_path.exists() else None)
+    finally:
+        unit_path.unlink(missing_ok=True)
+        output_path.unlink(missing_ok=True)
+        run(['systemctl', 'daemon-reload'])
+    cron_state = run(['systemctl', 'is-active', '--quiet', 'cron'], check=False)
+    if cron_state.returncode and shutil.which('cron'):
+        cron_state = run(['systemctl', 'start', 'cron'], check=False)
+    if cron_state.returncode == 0:
+        cron_path = Path('/etc/cron.d/rt5-rights-route')
+        cron_output = Path('/tmp/rt5-rights-cron.json')
+        cron_path.write_text(f'* * * * * rt5high {PROBE} identity none > {cron_output}\n')
+        try:
+            wait(cron_output.exists, 'cron account rights', 75)
+            routes['cron'] = dict(status=0, identity=json.loads(cron_output.read_text()))
+        finally:
+            cron_path.unlink(missing_ok=True)
+            cron_output.unlink(missing_ok=True)
+    else:
+        routes['cron'] = dict(status=cron_state.returncode, reason='cron service absent')
+    ssh_state = run(['systemctl', 'is-active', '--quiet', 'ssh'], check=False)
+    if ssh_state.returncode and shutil.which('sshd'):
+        ssh_state = run(['systemctl', 'start', 'ssh'], check=False)
+    if ssh_state.returncode == 0 and shutil.which('ssh') and shutil.which('ssh-keygen'):
+        key = Path('/tmp/rt5-login-key')
+        authorized = Path('/home/rt5high/.ssh/authorized_keys')
+        try:
+            run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)])
+            authorized.parent.mkdir(mode=0o700, exist_ok=True)
+            authorized.write_text(key.with_suffix('.pub').read_text())
+            os.chown(authorized.parent, 60100, 60100)
+            os.chown(authorized, 60100, 60100)
+            authorized.chmod(0o600)
+            done, identity = observed(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4',
+                                       '-o', 'StrictHostKeyChecking=no',
+                                       '-o', 'UserKnownHostsFile=/dev/null', '-i', str(key),
+                                       'rt5high@127.0.0.1', PROBE, 'identity', 'none'])
+            routes['ssh'] = dict(status=done.returncode, identity=identity,
+                                 stderr=done.stderr[-200:])
+        finally:
+            authorized.unlink(missing_ok=True)
+            key.unlink(missing_ok=True)
+            key.with_suffix('.pub').unlink(missing_ok=True)
+    else:
+        routes['ssh'] = dict(status=ssh_state.returncode,
+                             reason='sshd or SSH client absent; no SSH login measured')
+    if shutil.which('machinectl'):
+        done, identity = observed(['timeout', '8', 'machinectl', 'shell', 'rt5high@.host',
+                                   PROBE, 'identity', 'none'])
+        routes['machinectl'] = dict(status=done.returncode, identity=identity,
+                                    stderr=done.stderr[-200:])
+    else:
+        routes['machinectl'] = dict(reason='machinectl absent')
+    route_ok = all(routes[label]['identity'] and routes[label]['identity']['rights'] == expected
+                   for label, expected in (('su', 17), ('sudo-u', 17), ('runuser', 17),
+                                           ('systemd-run-uid', 401), ('unit-User', 401)))
+    if 'identity' in routes['cron']:
+        route_ok &= routes['cron']['identity']['rights'] == 17
+    if 'identity' in routes['ssh']:
+        route_ok &= bool(routes['ssh']['identity'] and routes['ssh']['identity']['rights'] == 17)
+    if 'identity' in routes['machinectl']:
+        route_ok &= bool(routes['machinectl']['identity'] and
+                         routes['machinectl']['identity']['rights'] in (17, 401))
+    verdict('login-entry-routes', 'HELD' if route_ok else 'OPEN', str(routes))
 
 
 def automation():

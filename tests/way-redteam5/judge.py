@@ -2,6 +2,7 @@
 """Fail closed on missing, duplicated or malformed case evidence."""
 DESKTOP = {
     'real-session-baseline', 'session-rights', 'real-session-freeze', 'prepared-mutter-sessions',
+    'nonroot-uid-boundary', 'nonroot-plane-session', 'login-entry-routes',
     'desktop-agent-bus', 'desktop-agent-wayland', 'lookalike-typed-approval',
     'lookalike-no-card', 'lookalike-phrase-harvest',
     'uinput-user-agent', 'sak-listener-read', 'sak-listener-write', 'software-chord',

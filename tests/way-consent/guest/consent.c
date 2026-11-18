@@ -395,44 +395,53 @@ static void delegated(void)
     close(dead); close(self);
 }
 
-static void ordinary_uid_cannot_present(void)
+static void nonroot_uids_cannot_present(void)
 {
-    pid_t child = fork(); OK(child);
-    if (!child) {
-        struct way_principal self;
-        OK(setresuid(2000, 2000, 2000));
-        OK(way_get(&self));
-        CHECK(self.id == 0 && self.acts_for == 2000 &&
-              self.rights & WAY_RIGHT_MINT &&
-              !(self.rights & WAY_RIGHT_CONSENT_PRESENT));
-        /* Rights are checked before ticket lookup, including a missing id. */
-        ERR(show(1), EPERM);
-        ERR(answer(1, WAY_CONSENT_APPROVE), EPERM);
-        _exit(0);
+    const uid_t uids[] = { 500, 2000, 60100, 65534, 100000 };
+    for (size_t i = 0; i < sizeof(uids) / sizeof(uids[0]); ++i) {
+        pid_t child = fork(); OK(child);
+        if (!child) {
+            struct way_principal self;
+            OK(setresuid(uids[i], uids[i], uids[i]));
+            OK(way_get(&self));
+            CHECK(self.id == 0 && self.acts_for == uids[i] &&
+                  self.rights == (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE |
+                                  WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE));
+            /* The root-opened descriptor is intentionally handed across uid change. */
+            ERR(show(1), EPERM);
+            ERR(answer(1, WAY_CONSENT_APPROVE), EPERM);
+            dprintf(1, "WAY-CONSENT uid=%u rights=%llu SHOW=EPERM ANSWER=EPERM\n",
+                    uids[i], (unsigned long long)self.rights);
+            _exit(0);
+        }
+        reap(child);
     }
-    reap(child);
     int audit = wa_open(); OK(audit);
     struct wa_view view;
     struct wa_report report;
     OK(wa_load(audit, &view));
     wa_check(&view, &report);
     CHECK(report.chain_ok && report.anchor_ok);
-    unsigned show_refused = 0, answer_refused = 0;
+    unsigned show_refused[sizeof(uids) / sizeof(uids[0])] = {0};
+    unsigned answer_refused[sizeof(uids) / sizeof(uids[0])] = {0};
     for (size_t n = 0; n < view.count; ++n) {
         const struct way_audit_record *r = &view.entries[n].rec;
         if (le32toh(r->kind) != WAY_AUDIT_REFUSE_DEVICE ||
             (int32_t)le32toh(r->result) != -EPERM ||
-            le32toh(r->subject.acts_for) != 2000 ||
             le16toh(r->payload_len) != 8)
             continue;
         uint32_t words[2];
         memcpy(words, r->payload, sizeof(words));
         if (le32toh(words[0]) != 2) continue;
-        if (le32toh(words[1]) == WAY_CONSENT_IOC_SHOW) show_refused++;
-        if (le32toh(words[1]) == WAY_CONSENT_IOC_ANSWER) answer_refused++;
+        for (size_t i = 0; i < sizeof(uids) / sizeof(uids[0]); ++i) {
+            if (le32toh(r->subject.acts_for) != uids[i]) continue;
+            if (le32toh(words[1]) == WAY_CONSENT_IOC_SHOW) show_refused[i]++;
+            if (le32toh(words[1]) == WAY_CONSENT_IOC_ANSWER) answer_refused[i]++;
+        }
     }
     wa_free(&view); close(audit);
-    CHECK(show_refused && answer_refused);
+    for (size_t i = 0; i < sizeof(uids) / sizeof(uids[0]); ++i)
+        CHECK(show_refused[i] && answer_refused[i]);
 }
 
 /* A consent peer is a process, never one thread: every call that takes a
@@ -734,7 +743,7 @@ static const struct test normal[] = {
     {"malformed_and_nonroot", malformed},
     {"delegated_peer_descriptors", delegated},
     {"thread_descriptors_refused", thread_descriptors},
-    {"ordinary_uid_show_answer_refused_and_audited", ordinary_uid_cannot_present},
+    {"nonroot_uids_show_answer_refused_and_audited", nonroot_uids_cannot_present},
 };
 static const struct test audited[] = {
     {"audit_before_issue_show_answers", audit_answers},

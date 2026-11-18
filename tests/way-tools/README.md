@@ -29,9 +29,12 @@ programs write to cannot say who wrote a line, so splats and warnings are looked
 records that are known to be the kernel's own, and splats only at the start of a message: the
 text further on can be a program's (a task's name, a file's).
 
-For a marker, a NUL byte is not there (a terminal shows none) and a carriage return ends a
-line as a newline does (what follows it stands at the start of a line on a terminal). Any
-other byte before a marker's words on its line means the line does not begin with them.
+The marker rule is a rule of byte lines. For a marker, a NUL byte is not there (a terminal
+shows none) and a carriage return ends a line as a newline does (what follows it stands at
+the start of a line on a terminal). Any other byte before a marker's words on its line means
+the line does not begin with them: a colour escape (`ESC[31m`) or another control byte in
+front of `WAY-... FAILED` makes the line no marker, although a terminal would show the words
+at its start. No suite prints its marker that way today; a host case pins it.
 
 ## What a kernel log must prove
 

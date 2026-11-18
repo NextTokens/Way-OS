@@ -318,6 +318,10 @@ printf 'progress 99%%\rWAY-SUITE FAILED after a carriage return\n' > "$SCRATCH/o
 expect found "$(found --console "$SCRATCH/one")" "judge-log marker after a carriage return in the middle of a line"
 printf 'ok \033[0mWAY-SUITE FAILED after other bytes on its line\n' > "$SCRATCH/one"
 expect clean "$(found --console "$SCRATCH/one")" "judge-log marker words that do not begin a line"
+# The marker rule is a rule of byte lines: a colour escape before the marker on its line is
+# bytes before it, and the line is no marker (no suite prints its marker so).
+printf '\033[31mWAY-SUITE FAILED after a colour escape\033[0m\n' > "$SCRATCH/one"
+expect clean "$(found --console "$SCRATCH/one")" "judge-log marker words after a colour escape at the start of the line are no marker"
 # The kernel's warnings: a record that says its priority, 0 to 4, fails unless an entry of
 # the allow-list names it for this boot.
 for priority in 0 1 2 3 4 w; do

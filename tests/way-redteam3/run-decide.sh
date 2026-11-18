@@ -1,18 +1,18 @@
 #!/bin/sh
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" decide)
 echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/decide-payload" "$TMPDIR/include/linux"
-export WL_KERNEL_SRC="$WL/linux"
 . "$WL/tools/kernel-out.sh"
 kernel_out engine
 export WL_KERNEL_OUT
-cp "$WL/linux/include/uapi/linux/way_decide.h" "$TMPDIR/include/linux/"
-cp "$WL/linux/include/uapi/linux/way_engine.h" "$TMPDIR/include/linux/"
-cp "$WL/linux/include/uapi/linux/way.h" "$WL/linux/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/"
+cp "$WL_KERNEL_SRC/include/uapi/linux/way_decide.h" "$TMPDIR/include/linux/"
+cp "$WL_KERNEL_SRC/include/uapi/linux/way_engine.h" "$TMPDIR/include/linux/"
+cp "$WL_KERNEL_SRC/include/uapi/linux/way.h" "$WL_KERNEL_SRC/include/uapi/linux/lsm.h" "$TMPDIR/include/linux/"
 gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \
 	-o "$TMPDIR/decide-payload/bind_decide" "$WL/tests/way-redteam3/bind_decide.c"
 gcc -static -O2 -Wall -Wextra -Werror -pthread -I "$TMPDIR/include" \

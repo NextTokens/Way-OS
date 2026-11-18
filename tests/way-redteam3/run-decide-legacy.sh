@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+export WL_KERNEL_SRC="${WL_KERNEL_SRC:-$WL/linux}"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" decide-legacy)
 echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/payload" "$TMPDIR/include/linux"
-export WL_KERNEL_SRC="$WL/linux" WL_RT_RT_SCRATCH="$TMPDIR/rt"
+export WL_RT_RT_SCRATCH="$TMPDIR/rt"
 . "$WL/tools/kernel-out.sh"
 kernel_out engine
 export WL_KERNEL_OUT
-cp "$WL/linux/include/uapi/linux/way_decide.h" "$WL/linux/include/uapi/linux/way_engine.h" "$TMPDIR/include/linux/"
+cp "$WL_KERNEL_SRC/include/uapi/linux/way_decide.h" "$WL_KERNEL_SRC/include/uapi/linux/way_engine.h" "$TMPDIR/include/linux/"
 gcc -static -O2 -Wall -Wextra -Werror -I "$TMPDIR/include" \
   -o "$TMPDIR/payload/bind_decide" "$WL/tests/way-redteam3/bind_decide.c"
 rt_payload=$(sh "$WL/tests/way-redteam/build-rt.sh")

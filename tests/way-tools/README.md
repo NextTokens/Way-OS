@@ -303,11 +303,14 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     the run, in the middle of a run, as the payload's last act (before round 11 that passed,
     its copies lost unsaid), and as the last act before a judged shutdown.
     `WL_TOOLS_QUIET_BOOTS=0` skips the ordinary boots.
-  - `image-flush.py` (heavy lane): one boot of the installed image whose last guest act, as
-    the image's user, is a burst of about 600 audit records (`who` denials); the walk's
-    ending flushes the limiter and must fail on the notice. `--old <commit>` shows that
-    commit's walk passing the same burst. The judges' host cases (`run.sh`, `walks_test.py`)
-    require the flush record at every ending.
+  - `image-flush.py` (heavy lane): the first boot of the image walk, whose final UI action, in
+    the line that asks for the power-off, is a burst of about 600 audit records (`who`
+    denials) as the image's user; the walk's flush runs after it in that line and the walk
+    must fail on the notice. `--old <commit>` shows that commit's walk passing the same burst.
+    The judges' host cases (`run.sh`, `walks_test.py`) require the flush record at every
+    ending, and `walks_test.py` checks that the desktop power-off flushes in its last line.
+  - `long-record.sh` (the dev variant's kernel): a valid kernel-log record longer than 1023
+    bytes before the ending; the hand-over reads it whole and the run passes.
 
 Where a control shows less than it might seem to:
 

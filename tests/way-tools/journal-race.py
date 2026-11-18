@@ -42,7 +42,7 @@ records() {   # priority, seconds, text; the late record once it has arrived
     printf '5\t0\t%s\n' "$FIRST"
     printf '6\t1\t%s\n' 'Run /sbin/init as init process'
     printf '6\t3\t%s\n' 'EXT4-fs (vda1): re-mounted r/w.'
-    printf '5\t5\t%s\n' 'audit: type=1400 audit(1795021850.100:200): apparmor=\"DENIED\" operation=\"open\" profile=\"who\" name=\"/etc/passwd\" pid=4242 comm=\"who\"'
+    printf '5\t5\t%s\n' 'audit: type=1400 audit(1795021850.100:200): apparmor=\"DENIED\" operation=\"open\" profile=\"who\" name=\"/tmp/way-flush-0f1e2d3c4b5a6978\" pid=4242 comm=\"who\"'
     [ ! -f "$state" ] || printf '4\t9\t%s\n' "$LATE"
 }
 case " $* " in *" _TRANSPORT=driver "*) exit 0 ;; esac
@@ -82,6 +82,7 @@ def walk_of(label, source_root):
     tools it calls), whose serial command runs in sh against the stand-in journal."""
     module = load(f'walk_{label}', source_root / 'tests/way-image/walk.py')
     module.ROOT = source_root
+    module.secrets = type('FixedToken', (), {'token_hex': staticmethod(lambda n=16: '0f1e2d3c4b5a6978')})
     run = SCRATCH / label
     shutil.rmtree(run, ignore_errors=True)
     run.mkdir(parents=True)
@@ -98,10 +99,10 @@ def walk_of(label, source_root):
 
     def command(command, expected=0, timeout=30):
         # The walk's flush of the rate limiter (tests/way-image/walk.py), answered as a guest would.
-        if command == 'cat /proc/sys/kernel/printk_ratelimit':
-            return command + '\n1\n\nWAY-CMD-1:0\n'
-        if 'WAY-FLUSH pid=$$' in command:
-            return command + '\nWAY-FLUSH pid=4242\n\nWAY-CMD-1:0\n'
+        if command.endswith('> /tmp/way-flush.sh'):
+            return command + '\n\nWAY-CMD-1:0\n'
+        if command == 'sh /tmp/way-flush.sh':
+            return command + '\nWAY-FLUSH window=1\n\nWAY-CMD-1:0\n'
         env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', JOURNAL_STATE=str(state),
                    FIRST=FIRST, LATE=LATE)
         done = subprocess.run(['sh', '-c', command], capture_output=True, text=True, env=env)

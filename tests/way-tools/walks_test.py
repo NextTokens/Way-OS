@@ -44,9 +44,9 @@ FAKE = SCRATCH / 'root'
 FIRST = 'Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP PREEMPT_DYNAMIC'
 STAMP = '[   {}.000000] way-instance kernel: '
 TAIL = 'WAY-JOURNAL-TAIL status=0 missed=0'
-FLUSH_PID = '4242'
+FLUSH_TOKEN = '0f1e2d3c4b5a6978'
 FLUSHED = ('audit: type=1400 audit(1795021850.100:200): apparmor="DENIED" operation="open" class="file" '
-           'profile="who" name="/etc/passwd" pid=' + FLUSH_PID + ' comm="who" requested_mask="r" denied_mask="r" fsuid=1000 ouid=0')
+           'profile="who" name="/tmp/way-flush-' + FLUSH_TOKEN + '" pid=4242 comm="who" requested_mask="r" denied_mask="r" fsuid=1000 ouid=1000')
 FETCH = ("printf 'WAY-JOURNAL-%s\\n' BEGIN; "
          'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
          '_TRANSPORT=kernel SYSLOG_FACILITY=0; s=$?; '
@@ -126,15 +126,15 @@ def boot_of(cls, name, answer, serial=None):
     boot.asked = []
     boot.sent = []
     boot.logged_in = True
-    boot.flush_pid = FLUSH_PID   # as flush_limiter() leaves it; shutdown_log() is called directly here
+    boot.flush_token = FLUSH_TOKEN   # as prepare_flush() leaves it; shutdown_log() is called directly here
     boot.acted = None   # as watch_input() leaves it for a walk that gave the guest no input
 
     def command(command, expected=0, timeout=30):
         boot.asked.append(command)
-        if command == 'cat /proc/sys/kernel/printk_ratelimit':
-            return command + '\n1\n\nWAY-CMD-5:0\n'
-        if 'WAY-FLUSH pid=$$' in command:
-            return command + '\nWAY-FLUSH pid=' + FLUSH_PID + '\n\nWAY-CMD-6:0\n'
+        if command.endswith('> /tmp/way-flush.sh'):
+            return command + '\n\nWAY-CMD-5:0\n'
+        if command == 'sh /tmp/way-flush.sh':
+            return command + '\nWAY-FLUSH window=1\n\nWAY-CMD-6:0\n'
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -175,6 +175,7 @@ def powered_off(cls, module, name, messages=(), end=TAIL + ' stopped=1', late='E
 
 
 def boot_class_cases(label, cls, module):
+    module.secrets = type('FixedToken', (), {'token_hex': staticmethod(lambda n=16: FLUSH_TOKEN)})
     if not hasattr(cls, 'shutdown_log') or not hasattr(cls, 'kernel_log'):
         expect(f'{label}: the boot class judges the kernel log of a boot', False, 'no shutdown_log() or kernel_log()')
         return
@@ -372,6 +373,16 @@ def main():
         body = re.search(rf'\n    def {ending}\(self\):.*?(?=\n    def )', source, re.S)
         expect(f'image walk: {ending}() reads the kernel log from the disk once the guest has gone',
                bool(body) and 0 <= body[0].find('self.process.wait(') < body[0].find('self.shutdown_log(start)'))
+    # The flush of the rate limiter is the last action before a boot goes down: in the desktop
+    # power-off it runs in the line that asks for the power-off, after the terminal is open.
+    body = re.search(r'\n    def desktop_poweroff\(self\):.*?(?=\n    def )', source, re.S)
+    typed = body[0].find("self.type(f'sh {flush}; gnome-session-quit --power-off") if body else -1
+    expect('image walk: desktop_poweroff() runs the flush in the line that asks for the power-off, after its other actions',
+           bool(body) and 'self.flush_limiter()' not in body[0] and typed > body[0].find("self.wait_terminal(")
+           and body[0].count('self.type(') == 1, typed)
+    body = re.search(r'\n    def poweroff\(self\):.*?(?=\n    def )', source, re.S)
+    expect('image walk: poweroff() flushes before it asks for the power-off',
+           bool(body) and 0 <= body[0].find('self.flush_limiter()') < body[0].find("self.send('systemctl poweroff')"))
     for walk in ('tests/way-image/walk.py', 'tests/way-secureboot/walk.py'):
         expect(f'{walk}: a boot knows its disk', 'self.disk = disk' in text(walk))
     for flow, ending in [('on_walk', 'boot.desktop_poweroff()'), ('off_walk', 'boot.poweroff()'),

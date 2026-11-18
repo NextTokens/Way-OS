@@ -5,6 +5,7 @@
 The private installed disk gets one test-only root probe unit for live kiosk
 introspection; the product medium and its kiosk units remain unchanged.
 """
+import base64
 import hashlib
 import importlib.util
 import json
@@ -705,35 +706,53 @@ class Boot:
         print(f'{self.run.name}: kernel log of the boot read from its disk and judged, up to the '
               'journal\'s stop, no splat: PASS', flush=True)
 
+    # The flush of printk's rate limiter, as a script of the image's user: wait out the guest's
+    # own window (kernel.printk_ratelimit, read there, not assumed) and a margin, then have the
+    # distribution's `who` open a file of this flush's own token, which its AppArmor profile
+    # denies (see flush_limiter).
+    FLUSH_SCRIPT = (
+        'w=$(cat /proc/sys/kernel/printk_ratelimit)\n'
+        'touch /tmp/way-flush-{token}\n'
+        'sleep "$w.3"\n'
+        'who /tmp/way-flush-{token} > /dev/null 2>&1\n'
+        'echo "WAY-FLUSH window=$w"\n')
+
+    def prepare_flush(self):
+        """Write the flush script for this boot's ending into the guest, through the serial
+        login, with a token of its own; flushed() looks for that token in the export."""
+        self.flush_token = secrets.token_hex(8)
+        script = self.FLUSH_SCRIPT.format(token=self.flush_token)
+        encoded = base64.b64encode(script.encode()).decode()
+        self.command(f'printf %s {encoded} | base64 -d > /tmp/way-flush.sh')
+        return '/tmp/way-flush.sh'
+
     def flush_limiter(self):
-        """Flush printk's rate limiter before this boot's kernel log is exported. The image runs
-        no audit daemon, so the kernel copies every Linux-audit record to its log under that
-        limiter, and says how many it dropped only when the limiter is called again after its
-        window has turned over (lib/ratelimit.c): a walk whose last act dropped copies would
-        leave that unsaid. An installed image holds no test code and the walk's user is not
-        root, so the flush is a record the user can make for certain: after waiting out the
-        guest's own window (kernel.printk_ratelimit, read here, not assumed) and a margin, it
-        runs the distribution's `who`, whose AppArmor profile denies it files it opens; each
-        denial is a Linux-audit record that kauditd copies through the same printk_ratelimit()
-        call, and file denials are not cached by AppArmor (only capability ones are,
-        security/apparmor/capability.c). The process's pid ties the records to this flush; the
-        export must hold one, or the walk fails. Cost: one window (a second on the image) and
-        the command, at every ending of every boot."""
-        data = self.command('cat /proc/sys/kernel/printk_ratelimit')
-        window = re.search(r'(?m)^(\d+)\s*$', data)
-        assert window, f'the guest\'s rate limiter window could not be read: {data!r}'
-        data = self.command(f"sleep {int(window[1])}.3; sh -c 'echo \"WAY-FLUSH pid=$$\"; exec who > /dev/null 2>&1'; true")
-        pid = re.search(r'(?m)^WAY-FLUSH pid=(\d+)\s*$', data)
-        assert pid, f'the flush of the rate limiter did not run: {data!r}'
-        self.flush_pid = pid[1]
+        """Flush printk's rate limiter, as the LAST thing the walk has the guest do before its
+        kernel log is exported or before it is told to power off. The image runs no audit
+        daemon, so the kernel copies every Linux-audit record to its log under that limiter,
+        and says how many it dropped only when the limiter is called again after its window
+        has turned over (lib/ratelimit.c): a walk whose last act dropped copies would leave that
+        unsaid. An installed image holds no test code and the walk's user is not root, so the
+        flush is a record the user can make for certain: after waiting out the window, the
+        distribution's `who` is asked to read /tmp/way-flush-<token>, a file its AppArmor profile
+        does not allow; the denial is a Linux-audit record that kauditd copies through the same
+        printk_ratelimit() call (file denials are not cached by AppArmor, only capability ones
+        are, security/apparmor/capability.c), and it names the token, which ties it to this
+        flush; the export must hold it, or the walk fails. Through the serial login here; the
+        desktop power-off runs the same script from its terminal, in the line that asks for
+        the power-off (desktop_poweroff). Cost: one window (a second on the image) and the
+        command, at every ending of every boot."""
+        path = self.prepare_flush()
+        data = self.command(f'sh {path}')
+        assert re.search(r'(?m)^WAY-FLUSH window=\d+\s*$', data), f'the flush of the rate limiter did not run: {data!r}'
 
     def flushed(self, export):
         """The flush's own audit record must stand in the export (see flush_limiter)."""
-        pid = getattr(self, 'flush_pid', None)
-        assert pid, f'boot {self.run.name!r} was not flushed before its kernel log was exported (flush_limiter)'
-        mark = re.compile(r'apparmor="DENIED" .*profile="who" .*pid=' + pid + r' comm="who"')
+        token = getattr(self, 'flush_token', None)
+        assert token, f'boot {self.run.name!r} was not flushed before its kernel log was exported (flush_limiter)'
+        mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
         assert any(mark.search(line) for line in export.splitlines()), \
-            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter (who, pid {pid}) made no audit record in it'
+            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter (who, token {token}) made no audit record in it'
 
     def kernel_log(self):
         """For a walk that ends a boot without powering it off (it stops the
@@ -775,14 +794,17 @@ class Boot:
     def desktop_poweroff(self):
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
-        self.flush_limiter()
+        # The flush of the rate limiter runs in the desktop's terminal, in the same line that
+        # asks for the power-off, after every other action of the boot: what follows it is the
+        # power-off request (the dialog and the click) and the shutdown it starts.
+        flush = self.prepare_flush()
         self.logged_in = False
         self.send('exit')
         self.wait('login:')
         self.wait_desktop('08-desktop-before-poweroff')
         self.qmp.keys('ctrl', 'alt', 't')
         self.wait_terminal(name='08-power-terminal')
-        self.type('gnome-session-quit --power-off\n')
+        self.type(f'sh {flush}; gnome-session-quit --power-off\n')
         def power_dialog(im):
             return min(im.getpixel((450, 315))) > 220 and \
                    min(im.getpixel((830, 485))) > 220

@@ -234,9 +234,16 @@ the kernel log (the instance's own power-off ending, a judged normal shutdown, a
 guests' ending), and a walk, before it exports a boot's journal (through the login, or before
 it powers the guest off), wait out the guest's own window (`kernel.printk_ratelimit`, read
 there) and make one Linux-audit record of their own. A suppression anywhere in a judged run
-before that record is thus said in the judged log, and fails the run. Not covered: what the
-kernel logs after the flush (a judged shutdown after the hand-over's last read, a walk's
-shutdown after its flush). The first window: the command-line setting takes effect before
+before that record is thus said in the judged log, and fails the run. The flush is the last thing
+asked of the guest before the end, after every test action; what can still follow it, not
+covered by it, is exactly: at the hand-over's own power-off ending, the kernel's power-off work
+after the last read (its console lines of priority 0 to 4 are judged, a suppression there is
+not said); at a judged normal shutdown, that shutdown after the last read; in a walk that powers
+the guest off, the power-off request (`systemctl poweroff` through the login, or in the desktop
+the power-off dialog that the flush's own typed line opens, and the click that confirms it) and
+the shutdown it starts, up to the journal's stop; in a walk that ends a boot from outside
+(`kernel_log`), nothing: the export follows the flush, and the machine is then stopped from
+outside unjudged. The first window: the command-line setting takes effect before
 user space, but the audit start record has already opened a window with the default burst of
 ten; the one-second interval lets it run out before the profile loads on every boot measured,
 which is timing, not a guarantee: a boot fast enough to lose copies in that window is

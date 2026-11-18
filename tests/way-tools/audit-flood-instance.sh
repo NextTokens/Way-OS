@@ -5,14 +5,19 @@
 # The instance runs no audit daemon, so the kernel copies every Linux-audit record to its log,
 # under printk_ratelimit; tools/instance/boot.sh sets it to a one-second window with room for 400
 # (sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400), the limiter on.
-#   quiet  ordinary boots (WL_TOOLS_QUIET_BOOTS of them, default 5, 0 for none), each ending
-#          with one record after the boot's window, so that a dropped copy is said: each must
-#          pass, and its kernel log must hold every audit serial of the boot and no suppression
-#          notice (tests/way-tools/audit-serials.py).
+#   quiet  ordinary boots (WL_TOOLS_QUIET_BOOTS of them, default 5, 0 for none): each must
+#          pass, its kernel log must hold every audit serial of the boot and no suppression
+#          notice (tests/way-tools/audit-serials.py), and the hand-over's own flush record
+#          of the rate limiter at its end (tools/guest/handover.c).
 #   flood  after the boot has settled the payload loads 600 trivial AppArmor profiles at once
 #          (one audit record each, more than the allowance in one window), waits for the next
 #          window and loads one more: the kernel says how many copies it dropped
 #          ("kauditd_printk_skb: N callbacks suppressed", priority 4), and the run must FAIL.
+#   last   the same 600 loads as the payload's LAST act: it exits at once, nothing of its own
+#          calls the limiter again. The hand-over's flush at the ending must bring the notice
+#          into the judged log, and the run must FAIL (before round 11 it passed, its copies
+#          lost unsaid).
+#   last-judged  the same, before a judged normal shutdown (WL_INSTANCE_SHUTDOWN=judged).
 #
 # Usage: sh tests/way-tools/audit-flood-instance.sh
 #   Boots the instance WL_TOOLS_QUIET_BOOTS + 1 times: run it in the heavy lane, after the
@@ -30,62 +35,58 @@ fail() { echo "audit-flood-instance: FAIL $*" >&2; exit 1; }
 . tools/kernel-out.sh
 kernel_out instance
 export WL_KERNEL_OUT
-for case in quiet flood; do
+for case in quiet flood last; do
     rm -rf "${SCRATCH:?}/${case:?}"
     mkdir -p "$SCRATCH/$case"
 done
-# A copy dropped in a window is said only when the next record comes after that window: the
-# ordinary payload makes one record ten seconds after the boot, so that a drop of the boot's
-# own burst cannot go unsaid.
 cat > "$SCRATCH/quiet/run.sh" <<'TEST'
 #!/bin/sh
-sleep 10
-echo "profile way-flood-flush flags=(complain) { }" > /tmp/way-flood.flush
-apparmor_parser -a /tmp/way-flood.flush || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profile"; exit 1; }
-sleep 1
-echo "WAY-FLOOD ok an ordinary payload: the boot's own audit records and one more"
+sleep 5
+echo "WAY-FLOOD ok an ordinary payload: nothing but the boot's own audit records"
 exit 0
 TEST
-cat > "$SCRATCH/flood/run.sh" <<'TEST'
-#!/bin/sh
-sleep 10
-i=0
-: > /tmp/way-flood.profiles
-while [ $i -lt 600 ]; do
-    echo "profile way-flood-$i flags=(complain) { }" >> /tmp/way-flood.profiles
-    i=$((i + 1))
-done
-apparmor_parser -a /tmp/way-flood.profiles || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profiles"; exit 1; }
-sleep 6
-echo "profile way-flood-last flags=(complain) { }" > /tmp/way-flood.last
-apparmor_parser -a /tmp/way-flood.last || { echo "WAY-FLOOD FAILED apparmor_parser could not load the last profile"; exit 1; }
-sleep 1
-echo "WAY-FLOOD ok loaded 601 profiles: 601 Linux-audit records"
-exit 0
-TEST
-# guest <case>: boot it; the verdict in $verdict, the console in $log.
+# The profiles: 600 trivial ones in one file, so that one apparmor_parser loads them at once.
+profiles='i=0; : > /tmp/way-flood.profiles; while [ $i -lt 600 ]; do echo "profile way-flood-$i flags=(complain) { }" >> /tmp/way-flood.profiles; i=$((i + 1)); done'
+printf '%s\n' '#!/bin/sh' "$profiles" 'sleep 10' \
+    'apparmor_parser -a /tmp/way-flood.profiles || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profiles"; exit 1; }' \
+    'sleep 6' 'echo "profile way-flood-last flags=(complain) { }" > /tmp/way-flood.last' \
+    'apparmor_parser -a /tmp/way-flood.last || { echo "WAY-FLOOD FAILED apparmor_parser could not load the last profile"; exit 1; }' \
+    'sleep 1' 'echo "WAY-FLOOD ok loaded 601 profiles: 601 Linux-audit records"' 'exit 0' > "$SCRATCH/flood/run.sh"
+printf '%s\n' '#!/bin/sh' "$profiles" 'sleep 10' 'echo "WAY-FLOOD ok loading 600 profiles as the last act"' \
+    'apparmor_parser -a /tmp/way-flood.profiles || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profiles"; exit 1; }' \
+    'exit 0' > "$SCRATCH/last/run.sh"
+# guest <case> [VAR=value]: boot it; the verdict in $verdict, the console in $log.
 guest() {
     verdict=pass
-    sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
+    env ${2:-WL_TOOLS_NOTHING=} sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL.*see \(.*\)$/\1/p' "$SCRATCH/$1.out" | head -n 1)
     [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
     log=$(dirname "$log")/serial.txt
     echo "audit-flood-instance: $1 judged $verdict ($log)"
     grep -a -q '^WAY-FLOOD ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
+    python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' || true
+    if grep -a -q "msg='way-handover limiter flush " "$log"; then flushed=yes; else flushed=no; fi
+    echo "audit-flood-instance:   the hand-over's flush record of the rate limiter at the end: $flushed"
 }
 n=1
 while [ "$n" -le "$QUIET" ]; do
     guest quiet
     [ "$verdict" = pass ] || fail "quiet boot $n failed: $(grep 'judge-boot' "$SCRATCH/quiet.out" | head -n 4)"
-    python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' ||
-        fail "quiet boot $n: its kernel log does not hold every audit record of the boot"
     python3 tests/way-tools/audit-serials.py "$log" > /dev/null || fail "quiet boot $n: audit records were dropped"
+    [ "$flushed" = yes ] || fail "quiet boot $n: no flush record of the rate limiter at its end"
     n=$((n + 1))
 done
+# expect_notice <case>: the run failed on the kernel's notice of dropped copies.
+expect_notice() {
+    [ "$verdict" = fail ] || fail "$1: a flood of audit records beyond the allowance passed the run"
+    grep -q 'warning: <4> .*kauditd_printk_skb: [0-9]* callbacks suppressed' "$SCRATCH/$2.out" ||
+        fail "$1 failed for another reason: $(grep 'judge-boot' "$SCRATCH/$2.out" | head -n 4)"
+    grep 'warning: <4> .*kauditd_printk_skb' "$SCRATCH/$2.out" | sed 's/^/audit-flood-instance:   /'
+}
 guest flood
-[ "$verdict" = fail ] || fail "flood: a flood of audit records beyond the allowance passed the run"
-grep -q 'warning: <4> .*kauditd_printk_skb: [0-9]* callbacks suppressed' "$SCRATCH/flood.out" ||
-    fail "flood failed for another reason: $(grep 'judge-boot' "$SCRATCH/flood.out" | head -n 4)"
-grep 'warning: <4> .*kauditd_printk_skb' "$SCRATCH/flood.out" | sed 's/^/audit-flood-instance:   /'
-python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' || true
-echo "audit-flood-instance: PASS ($QUIET ordinary boots kept every audit record; a flood beyond the allowance raised the notice and failed the run)"
+expect_notice flood flood
+guest last
+expect_notice last last
+guest last WL_INSTANCE_SHUTDOWN=judged
+expect_notice last-judged last
+echo "audit-flood-instance: PASS ($QUIET ordinary boots kept every audit record and ended with the flush; a flood beyond the allowance, also as the last act and before a judged shutdown, raised the notice and failed the run)"

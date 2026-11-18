@@ -90,6 +90,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/klog.h>
+#include <sys/socket.h>
+#include <linux/audit.h>
+#include <linux/netlink.h>
 #include <sys/mount.h>
 #include <sys/random.h>
 #include <sys/reboot.h>
@@ -273,6 +276,104 @@ static int console_proof(void)
 }
 #endif
 
+/*
+ * Every judged ending flushes printk's rate limiter before the last read of the kernel log.
+ * The guests run no audit daemon, so the kernel copies each Linux-audit record to its log
+ * under that limiter (kernel/audit.c, kauditd_printk_skb), and the kernel says how many it
+ * dropped ("kauditd_printk_skb: N callbacks suppressed") only when the limiter is called
+ * again after its window has turned over (lib/ratelimit.c). A test whose last act is a flood
+ * would otherwise leave its losses unsaid. So: read the guest's own window
+ * (kernel.printk_ratelimit); where it is longer than a second, make it a second (the limiter
+ * reads the interval at every call and tests the window's start against it, so a window
+ * that began earlier counts as over sooner and its misses are said at the next call; only
+ * the ending is shortened, after the test); wait a window and a margin; then make one
+ * Linux-audit record of this process's own: AUDIT_USER_AVC, the one user message the
+ * kernel accepts while auditing is off (audit_enabled=0 here, kernel/audit.c), sent with
+ * CAP_AUDIT_WRITE and acknowledged by the kernel, which kauditd copies to the log through
+ * the same printk_ratelimit() call. Its text carries the first sixteen characters of the
+ * secret, which nothing but this process knows before its end line, so the judge can tell
+ * it from a record a test sent. It waits until the copy is in the kernel log. A kernel
+ * without Linux audit has no audit netlink (EPROTONOSUPPORT), and then copies nothing and
+ * has nothing to flush: that is said. Any other failure is a failure line.
+ * Cost: one window and about 0.3 s per run (a second and a little with the window of one
+ * second that the instances and the images carry; the small guests' five are made one).
+ */
+#ifdef WAY_HANDOVER_SELFTEST
+static void flush_limiter(const char *proc) { (void)proc; }
+#else
+static void flush_limiter(const char *proc)
+{
+	char path[128], text[32], marker[64], record[1024];
+	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK };
+	struct { struct nlmsghdr head; char data[96]; } message;
+	struct { struct nlmsghdr head; struct nlmsgerr error; char rest[64]; } answer;
+	int fd, sock, interval = -1, seen = 0;
+	ssize_t n;
+
+	snprintf(path, sizeof(path), "%s/sys/kernel/printk_ratelimit", proc);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd >= 0 && (n = read(fd, text, sizeof(text) - 1)) > 0) {
+		text[n] = 0;
+		interval = atoi(text);
+	}
+	if (fd >= 0)
+		close(fd);
+	if (interval < 0) {
+		say("\nWAY-INIT FAILED the kernel log's rate limiter could not be read: its dropped copies cannot be flushed\n");
+		return;
+	}
+	sock = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
+	if (sock < 0) {
+		if (errno == EPROTONOSUPPORT)
+			say("\nWAY-HANDOVER no Linux audit in this kernel (no audit netlink): no copied audit record to flush\n");
+		else
+			say("\nWAY-INIT FAILED the audit netlink could not be opened to flush the kernel log's rate limiter\n");
+		return;
+	}
+	if (interval > 1) {
+		fd = open(path, O_WRONLY | O_CLOEXEC);
+		if (fd >= 0 && write(fd, "1\n", 2) == 2)
+			interval = 1;
+		if (fd >= 0)
+			close(fd);
+	}
+	pause_ms(interval * 1000L + 300);
+	snprintf(marker, sizeof(marker), "way-handover limiter flush %.16s", secret);
+	memset(&message, 0, sizeof(message));
+	message.head.nlmsg_len = NLMSG_LENGTH(strlen(marker) + 1);
+	message.head.nlmsg_type = AUDIT_USER_AVC;
+	message.head.nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
+	message.head.nlmsg_seq = 1;
+	memcpy(message.data, marker, strlen(marker) + 1);
+	if (sendto(sock, &message, message.head.nlmsg_len, 0, (struct sockaddr *)&kernel, sizeof(kernel)) < 0 ||
+	    (n = recv(sock, &answer, sizeof(answer), 0)) < (ssize_t)NLMSG_LENGTH(sizeof(struct nlmsgerr)) ||
+	    answer.head.nlmsg_type != NLMSG_ERROR || answer.error.error != 0) {
+		close(sock);
+		say("\nWAY-INIT FAILED the kernel did not take the hand-over's audit record that flushes the rate limiter\n");
+		return;
+	}
+	close(sock);
+	/* kauditd copies it to the log in its own time: read a view of the log of our own. */
+	fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	for (int tries = 0; fd >= 0 && tries < 150 && !seen; ) {
+		n = read(fd, record, sizeof(record) - 1);
+		if (n > 0) {
+			record[n] = 0;
+			seen = strstr(record, marker) != NULL;
+		} else if (n < 0 && errno == EAGAIN) {
+			pause_ms(20);
+			tries++;
+		} else if (n < 0 && errno != EPIPE) {
+			break;
+		}
+	}
+	if (fd >= 0)
+		close(fd);
+	if (!seen)
+		say("\nWAY-INIT FAILED the hand-over's audit record that flushes the rate limiter did not reach the kernel log\n");
+}
+#endif
+
 static long long last = -1;	/* the last record printed, by its sequence number */
 
 /* Print the records the kernel log holds now; how many there were. */
@@ -451,6 +552,7 @@ static int first_process(void)
 		say("WAY-INIT FAILED processes outlived the test and the kill\n");
 
 	sync();
+	flush_limiter("/.way-proc");
 	hand_over("\n", script < 0 ? 127 : exit_status(script_status), "console", NULL);
 	reboot(RB_POWER_OFF);
 	for (;;)
@@ -771,6 +873,7 @@ static int payload_wrapper(void)
 		snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
 		say(line);
 		sync();
+		flush_limiter("/proc");
 		hand_over("\n", exit_status(status), "shutdown", NULL);
 		return exit_status(status);
 	}
@@ -867,6 +970,7 @@ static int payload_wrapper(void)
 	if (copy >= 0)
 		fsync(copy);
 	sync();
+	flush_limiter("/proc");
 	hand_over("\n", ended, "console", still_alone);
 	reboot(RB_POWER_OFF);
 	say("\nWAY-INIT FAILED the machine could not be powered off\n");

@@ -700,16 +700,40 @@ class Boot:
         if read.returncode:
             raise AssertionError(f'kernel log of boot {self.run.name!r} could not be read from its disk:\n'
                                  + read.stderr)
-        if priority:
-            lines = [line for line in priority.read_text().splitlines()
-                     if line.strip() and line.strip() != '-- No entries --']
-            for line in lines:
-                print(f'kernel priority 0-4 {self.run.name}: {line}', flush=True)
-            if not lines:
-                print(f'kernel priority 0-4 {self.run.name}: none', flush=True)
+        self.flushed(journal.read_text(errors='replace'))
         self.judge_boot('--journal', str(journal), '--powered-off')
         print(f'{self.run.name}: kernel log of the boot read from its disk and judged, up to the '
               'journal\'s stop, no splat: PASS', flush=True)
+
+    def flush_limiter(self):
+        """Flush printk's rate limiter before this boot's kernel log is exported. The image runs
+        no audit daemon, so the kernel copies every Linux-audit record to its log under that
+        limiter, and says how many it dropped only when the limiter is called again after its
+        window has turned over (lib/ratelimit.c): a walk whose last act dropped copies would
+        leave that unsaid. An installed image holds no test code and the walk's user is not
+        root, so the flush is a record the user can make for certain: after waiting out the
+        guest's own window (kernel.printk_ratelimit, read here, not assumed) and a margin, it
+        runs the distribution's `who`, whose AppArmor profile denies it files it opens; each
+        denial is a Linux-audit record that kauditd copies through the same printk_ratelimit()
+        call, and file denials are not cached by AppArmor (only capability ones are,
+        security/apparmor/capability.c). The process's pid ties the records to this flush; the
+        export must hold one, or the walk fails. Cost: one window (a second on the image) and
+        the command, at every ending of every boot."""
+        data = self.command('cat /proc/sys/kernel/printk_ratelimit')
+        window = re.search(r'(?m)^(\d+)\s*$', data)
+        assert window, f'the guest\'s rate limiter window could not be read: {data!r}'
+        data = self.command(f"sleep {int(window[1])}.3; sh -c 'echo \"WAY-FLUSH pid=$$\"; exec who > /dev/null 2>&1'; true")
+        pid = re.search(r'(?m)^WAY-FLUSH pid=(\d+)\s*$', data)
+        assert pid, f'the flush of the rate limiter did not run: {data!r}'
+        self.flush_pid = pid[1]
+
+    def flushed(self, export):
+        """The flush's own audit record must stand in the export (see flush_limiter)."""
+        pid = getattr(self, 'flush_pid', None)
+        assert pid, f'boot {self.run.name!r} was not flushed before its kernel log was exported (flush_limiter)'
+        mark = re.compile(r'apparmor="DENIED" .*profile="who" .*pid=' + pid + r' comm="who"')
+        assert any(mark.search(line) for line in export.splitlines()), \
+            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter (who, pid {pid}) made no audit record in it'
 
     def kernel_log(self):
         """For a walk that ends a boot without powering it off (it stops the
@@ -722,6 +746,7 @@ class Boot:
         # eight queries of one priority each could miss a record that came in between. The
         # markers are built by printf, so the login's echo of this command never holds them
         # alone on a line; tools/journal-export.py takes what stands between them.
+        self.flush_limiter()
         data = self.command(
             "printf 'WAY-JOURNAL-%s\\n' BEGIN; "
             'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
@@ -733,10 +758,12 @@ class Boot:
         export = subprocess.run([sys.executable, '-I', str(ROOT / 'tools/journal-export.py')],
                                 input=data, capture_output=True, text=True)
         path.write_text(export.stdout)
+        self.flushed(export.stdout)
         self.judge_boot('--journal', str(path))
         print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
 
     def poweroff(self):
+        self.flush_limiter()
         self.logged_in = False
         start = self.log.stat().st_size
         self.send('systemctl poweroff')
@@ -748,6 +775,7 @@ class Boot:
     def desktop_poweroff(self):
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
+        self.flush_limiter()
         self.logged_in = False
         self.send('exit')
         self.wait('login:')

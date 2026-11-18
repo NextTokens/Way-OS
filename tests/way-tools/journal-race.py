@@ -42,6 +42,7 @@ records() {   # priority, seconds, text; the late record once it has arrived
     printf '5\t0\t%s\n' "$FIRST"
     printf '6\t1\t%s\n' 'Run /sbin/init as init process'
     printf '6\t3\t%s\n' 'EXT4-fs (vda1): re-mounted r/w.'
+    printf '5\t5\t%s\n' 'audit: type=1400 audit(1795021850.100:200): apparmor=\"DENIED\" operation=\"open\" profile=\"who\" name=\"/etc/passwd\" pid=4242 comm=\"who\"'
     [ ! -f "$state" ] || printf '4\t9\t%s\n' "$LATE"
 }
 case " $* " in *" _TRANSPORT=driver "*) exit 0 ;; esac
@@ -96,6 +97,11 @@ def walk_of(label, source_root):
     state = run / 'arrived'
 
     def command(command, expected=0, timeout=30):
+        # The walk's flush of the rate limiter (tests/way-image/walk.py), answered as a guest would.
+        if command == 'cat /proc/sys/kernel/printk_ratelimit':
+            return command + '\n1\n\nWAY-CMD-1:0\n'
+        if 'WAY-FLUSH pid=$$' in command:
+            return command + '\nWAY-FLUSH pid=4242\n\nWAY-CMD-1:0\n'
         env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', JOURNAL_STATE=str(state),
                    FIRST=FIRST, LATE=LATE)
         done = subprocess.run(['sh', '-c', command], capture_output=True, text=True, env=env)

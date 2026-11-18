@@ -44,6 +44,9 @@ FAKE = SCRATCH / 'root'
 FIRST = 'Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP PREEMPT_DYNAMIC'
 STAMP = '[   {}.000000] way-instance kernel: '
 TAIL = 'WAY-JOURNAL-TAIL status=0 missed=0'
+FLUSH_PID = '4242'
+FLUSHED = ('audit: type=1400 audit(1795021850.100:200): apparmor="DENIED" operation="open" class="file" '
+           'profile="who" name="/etc/passwd" pid=' + FLUSH_PID + ' comm="who" requested_mask="r" denied_mask="r" fsuid=1000 ouid=0')
 FETCH = ("printf 'WAY-JOURNAL-%s\\n' BEGIN; "
          'journalctl -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP '
          '_TRANSPORT=kernel SYSLOG_FACILITY=0; s=$?; '
@@ -77,7 +80,7 @@ def record(priority, seconds, text):
                        'MESSAGE': text})
 
 
-def journal(*messages, first=True, end=TAIL):
+def journal(*messages, first=True, end=TAIL, flush=True):
     """What the login answers the walk's one journal query with: its begin line, the
     kernel's records in the journal's order, each with its priority, then the tail line
     (end). A message is of priority 6, or a pair (priority, text)."""
@@ -85,6 +88,8 @@ def journal(*messages, first=True, end=TAIL):
     if first:
         lines.append(record(5, 0, FIRST))
     lines.append(record(6, 1, 'Run /sbin/init as init process'))
+    if flush:   # the walk's flush of the rate limiter: a denial of who, by the pid it said
+        lines.append(record(5, 30, FLUSHED))
     for message in messages:
         priority, words = message if isinstance(message, tuple) else (6, message)
         lines.append(record(priority, 12, words))
@@ -121,10 +126,15 @@ def boot_of(cls, name, answer, serial=None):
     boot.asked = []
     boot.sent = []
     boot.logged_in = True
+    boot.flush_pid = FLUSH_PID   # as flush_limiter() leaves it; shutdown_log() is called directly here
     boot.acted = None   # as watch_input() leaves it for a walk that gave the guest no input
 
     def command(command, expected=0, timeout=30):
         boot.asked.append(command)
+        if command == 'cat /proc/sys/kernel/printk_ratelimit':
+            return command + '\n1\n\nWAY-CMD-5:0\n'
+        if 'WAY-FLUSH pid=$$' in command:
+            return command + '\nWAY-FLUSH pid=' + FLUSH_PID + '\n\nWAY-CMD-6:0\n'
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -148,14 +158,14 @@ POWER_OFF = '         Unmounting boot.mou[   21.610001] {}\r\n[   21.789888] reb
 
 
 def powered_off(cls, module, name, messages=(), end=TAIL + ' stopped=1', late='EXT4-fs (vda1): unmounting filesystem.',
-                power_off=True, readable=True):
+                power_off=True, readable=True, flush=True):
     """shutdown_log() of a boot whose disk holds the given journal and whose console ended
     with the given power-off."""
     boot = boot_of(cls, name, None)
     start = boot.log.stat().st_size
     with boot.log.open('a') as file:
         file.write(POWER_OFF.format(late) if power_off else 'Stopped target graphical.target\r\n')
-    (FAKE / 'journal').write_text(exported(journal(*messages, end=end)))
+    (FAKE / 'journal').write_text(exported(journal(*messages, end=end, flush=flush)))
     (FAKE / 'readable').write_text('yes' if readable else 'no')
     real, module.ROOT = module.ROOT, FAKE
     try:
@@ -273,6 +283,9 @@ def boot_class_cases(label, cls, module):
     expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
     got, detail = powered_off(cls, module, 'off-no-stop', end=TAIL + ' stopped=0')
     expect(f'{label}: a journal without its own stop fails', got == 'fail', got)
+    got, detail = powered_off(cls, module, 'off-unflushed', flush=False)
+    expect(f'{label}: a journal without the flush of the rate limiter fails (copies dropped at the end would go unsaid)',
+           got == 'fail' and 'flush of the rate limiter' in detail, f'{got}: {detail[:200]}')
     got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-TAIL status=0 missed=1 stopped=1')
     expect(f'{label}: a journal that missed kernel messages fails', got == 'fail', got)
     # An installed system's console takes errors only, so a walk cannot see a warning of the
@@ -285,7 +298,7 @@ def boot_class_cases(label, cls, module):
     got, detail = judged(boot.kernel_log)
     expect(f'{label}: a clean journal fetched through the login passes', got == 'pass', detail)
     expect(f'{label}: the journal is asked for the kernel\'s records by transport and facility, and for its end',
-           boot.asked == [FETCH], repr(boot.asked))
+           boot.asked[-1] == FETCH, repr(boot.asked))
     got, detail = judged(boot_of(cls, 'splat', journal('WARNING: possible circular locking dependency detected')).kernel_log)
     expect(f'{label}: a splat in a journal fetched through the login fails', got == 'fail', got)
     got, detail = judged(boot_of(cls, 'late', journal('EXT4-fs (vda1): re-mounted r/w.', first=False)).kernel_log)

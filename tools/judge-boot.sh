@@ -294,6 +294,14 @@ if [ -n "$handover" ]; then
                     fault "the kernel log ends at record $3, and the hand-over says its last was $last: records are missing or were added"
                 fi
             fi
+            # The ending flushes printk's rate limiter (tools/guest/handover.c): a kernel with
+            # Linux audit (its start record is in the log) must hold the hand-over's own audit
+            # record, made after a window had passed and bound to this end line's secret, so
+            # that a suppression at the end of the test has been said in this log.
+            if grep -q -a -E '^<[0-7]>\[ *[0-9]+\.[0-9]+\] audit: type=2000 ' "$work/kernel" &&
+                ! grep -q -a -F "msg='way-handover limiter flush $(printf %s "$candidate" | cut -c1-16)'" "$work/kernel"; then
+                fault "the kernel log holds no flush of its rate limiter at the end (the hand-over's audit record): copies dropped at the end of the test would go unsaid"
+            fi
             # The tail: the kernel's lines on the console from the hand-over on. One that is
             # also among the records is the same message shown again, and is judged there
             # with its priority. The hand-over's own record shows the console open for

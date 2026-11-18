@@ -10,7 +10,8 @@ target kernelrelease) into a scratch output; `--config FILE` gives resolved conf
 instead (each must be a product one). For each it checks that the real configuration passes,
 and that a kernel is refused when its configuration lacks one hardening option, lacks one of
 the fragment's named dependants, has a wrong number (mmap_min_addr), turns a product option
-back on, or carries no embedded configuration; when its only passing block lies in the raw
+back on, has UBSAN in report mode or with the shift check on (product kernels trap, on the
+bounds check only), or carries no embedded configuration; when its only passing block lies in the raw
 file outside the bzImage payload; when it holds two blocks; when its configuration declares an
 option twice, or both sets it and says it is not set; when its payload is cut short, does not
 end, or has a compression the reader does not read; and when it is a PE image that is not a
@@ -184,6 +185,12 @@ def main(argv):
                 ('a product option back on (SAMPLES)',
                  bzimage(vmlinux(edit(config, 'CONFIG_SAMPLES', 'y'))), 1,
                  ('refused: CONFIG_SAMPLES: wanted not set, found y',)),
+                ('UBSAN in report mode (UBSAN_TRAP not set)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_UBSAN_TRAP', None))), 1,
+                 ('refused: CONFIG_UBSAN_TRAP: wanted y, found not set',)),
+                ('the UBSAN shift check on (UBSAN_SHIFT)',
+                 bzimage(vmlinux(edit(config, 'CONFIG_UBSAN_SHIFT', 'y'))), 1,
+                 ('refused: CONFIG_UBSAN_SHIFT: wanted not set, found y',)),
                 ('no embedded configuration', bzimage(b'\x7fELF a kernel without IKCONFIG' * 512), 1,
                  ('refused: its decompressed bzImage payload carries no embedded configuration',)),
                 ('a passing block only in the raw file, outside the payload',

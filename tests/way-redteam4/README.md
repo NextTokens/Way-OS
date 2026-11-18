@@ -100,3 +100,13 @@ the five cases are OPEN (the agent's FAN_DENY refused root's open: `open_errno=1
 on a kernel with the `fanotify_group_use` hook all eight `routes` verdicts are HELD.
 The sentence above about receipt after mint being a documentation finding describes
 `a28e212b8`.
+
+On the wave 13 kernel batch (the audit table under one user's agents, the fanotify reader
+and answer judgment with the ring and perf rules, hook work on `system_dfl_wq`; integration
+tip `544c73e84`), `sh tests/way-redteam4/run.sh all` printed **28 verdict lines, all HELD**,
+no OPEN, FAILED or NOTRUN, every guest's kernel log judged clean. `audit-shared-debt`: four
+rounds of 2,536 to 2,538 refusals each, every one stated under the uid's own names, no shared
+record. `audit-cross-user`: during the flood each of the four other uids' eight principals
+kept 50 of 50 records, with no loss, no anonymous GAP and no `EAGAIN` from emit, consent
+ISSUE or decide. The six fanotify transfer lines and `fanotify-gates` are HELD as described
+above. No case's expectation changed for the batch; `build.sh` and `run.sh` are as before.

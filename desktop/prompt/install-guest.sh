@@ -22,7 +22,8 @@ cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /way/payload/
 cp /way/payload/bin/no-xwayland.so /usr/lib/way-prompt/
 chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
-install -m 755 /way/payload/prompt/pam_way_rights.so /usr/lib/x86_64-linux-gnu/security/pam_way_rights.so
+mkdir -p /usr/lib/security
+install -m 755 /way/payload/prompt/pam_way_rights.so /usr/lib/security/pam_way_rights.so
 for stack in common-session common-session-noninteractive; do
     if ! grep -qx 'session required pam_way_rights.so' "/etc/pam.d/$stack"; then
         printf '\nsession required pam_way_rights.so\n' >> "/etc/pam.d/$stack"

@@ -703,6 +703,7 @@ class Boot:
                                  + read.stderr)
         self.flushed(journal.read_text(errors='replace'))
         self.judge_boot('--journal', str(journal), '--powered-off')
+        self.audit_count(journal)
         print(f'{self.run.name}: kernel log of the boot read from its disk and judged, up to the '
               'journal\'s stop, no splat: PASS', flush=True)
 
@@ -747,12 +748,28 @@ class Boot:
         assert re.search(r'(?m)^WAY-FLUSH window=\d+\s*$', data), f'the flush of the rate limiter did not run: {data!r}'
 
     def flushed(self, export):
-        """The flush's own audit record must stand in the export (see flush_limiter)."""
+        """The judged flush's own audit record must stand in the export: the denial of `who`
+        that names this ending's token (flush_limiter), or, for the desktop power-off, the
+        refusal the shutdown unit makes with this disk's token (install_flush_at_stop)."""
         token = getattr(self, 'flush_token', None)
         assert token, f'boot {self.run.name!r} was not flushed before its kernel log was exported (flush_limiter)'
-        mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
+        if getattr(self, 'flush_at_stop', False):
+            mark = re.compile(r'apparmor="STATUS" operation="profile_remove" .*name="way-walk-flush-' + token + '"')
+            what = f'the shutdown unit, token {token}'
+        else:
+            mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
+            what = f'who, token {token}'
         assert any(mark.search(line) for line in export.splitlines()), \
-            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter (who, token {token}) made no audit record in it'
+            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter ({what}) made no audit record in it'
+
+    def audit_count(self, export_path):
+        """Print the boot's Linux-audit records in the walk's own log: how many, and whether a
+        serial is missing (tests/way-tools/audit-serials.py; the judge has already failed a
+        boot whose log says copies were dropped)."""
+        result = subprocess.run([sys.executable, str(ROOT / 'tests/way-tools/audit-serials.py'), str(export_path)],
+                                capture_output=True, text=True)
+        line = result.stdout.strip().split(': ' + str(export_path))[0]
+        print(f'{self.run.name}: Linux-audit records of the boot: {line.removeprefix("audit-serials: ")}', flush=True)
 
     def kernel_log(self):
         """For a walk that ends a boot without powering it off (it stops the
@@ -779,6 +796,7 @@ class Boot:
         path.write_text(export.stdout)
         self.flushed(export.stdout)
         self.judge_boot('--journal', str(path))
+        self.audit_count(path)
         print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
 
     def poweroff(self):
@@ -794,17 +812,19 @@ class Boot:
     def desktop_poweroff(self):
         # End the serial login so the desktop does not need authorization to
         # terminate another session. The remaining input is virtual hardware.
-        # The flush of the rate limiter runs in the desktop's terminal, in the same line that
-        # asks for the power-off, after every other action of the boot: what follows it is the
-        # power-off request (the dialog and the click) and the shutdown it starts.
-        flush = self.prepare_flush()
+        # The judged flush of the rate limiter comes after the click that confirms the power-off,
+        # the boot's last interaction: the test-only unit of this disk makes it as the guest goes
+        # down, after every ordinary service, every session and the display manager have stopped
+        # (install_flush_at_stop); the export read from the disk must hold its record.
+        self.flush_token = flush_token_of(self.disk)
+        self.flush_at_stop = True
         self.logged_in = False
         self.send('exit')
         self.wait('login:')
         self.wait_desktop('08-desktop-before-poweroff')
         self.qmp.keys('ctrl', 'alt', 't')
         self.wait_terminal(name='08-power-terminal')
-        self.type(f'sh {flush}; gnome-session-quit --power-off\n')
+        self.type('gnome-session-quit --power-off\n')
         def power_dialog(im):
             return min(im.getpixel((450, 315))) > 220 and \
                    min(im.getpixel((830, 485))) > 220
@@ -840,6 +860,55 @@ def install(medium, target):
     # An installed disk is no longer blank; the installer must refuse it.
     refused = subprocess.run(['python3', str(ROOT / 'image/install.py'), str(medium), str(target)], capture_output=True)
     assert refused.returncode and b'target is not blank' in refused.stderr
+    install_flush_at_stop(target)
+
+
+def install_flush_at_stop(disk):
+    """Write the test-only unit tests/way-image/flush-at-stop.service, its script and a token of
+    this disk into the private installed disk (root-owned, as debugfs would otherwise give them the
+    host user's uid): as the guest goes down, after every ordinary service, every session and the
+    display manager, it waits out the kernel log's rate-limiter window and has AppArmor refuse to
+    remove the profile way-walk-flush-<token>, an audited refusal, so that copies dropped up to
+    then are said in the boot's journal. The token is kept beside the disk (flush_token_of);
+    desktop_poweroff() requires the record in the export. A fresh disk, a fresh token."""
+    token = secrets.token_hex(8)
+    work = Path(f'{disk}.flush-stage')
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    raw = work / 'disk.raw'
+    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    try:
+        (work / 'flush-token').write_text(token + '\n')
+        subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
+        root_offset, _ = partitions(raw)['root']
+        volume = f'{raw}?offset={root_offset}'
+        unit = '/etc/systemd/system/way-image-flush-at-stop.service'
+        link = '/etc/systemd/system/multi-user.target.wants/way-image-flush-at-stop.service'
+        commands = ['mkdir /usr/lib/way-image-test', 'mkdir /var/lib/way-image-test',
+                    f'write {ROOT / "tests/way-image/flush-at-stop.sh"} /usr/lib/way-image-test/flush-at-stop.sh',
+                    f'write {ROOT / "tests/way-image/flush-at-stop.service"} {unit}',
+                    f'write {work / "flush-token"} /var/lib/way-image-test/flush-token',
+                    f'symlink {link} {unit}']
+        for path, mode in (('/usr/lib/way-image-test', '040755'), ('/var/lib/way-image-test', '040700'),
+                           ('/usr/lib/way-image-test/flush-at-stop.sh', '0100755'), (unit, '0100644'),
+                           ('/var/lib/way-image-test/flush-token', '0100600')):
+            commands += [f'sif {path} uid 0', f'sif {path} gid 0', f'sif {path} mode {mode}']
+        for command in commands:
+            subprocess.run([str(debugfs), '-w', '-R', command, volume], check=True, capture_output=True)
+        for path in ('/usr/lib/way-image-test/flush-at-stop.sh', unit, link, '/var/lib/way-image-test/flush-token'):
+            result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
+            assert 'Inode:' in result.stdout and ('User:     0' in result.stdout or path == link), (path, result.stdout[:300])
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k', str(raw), str(work / 'disk.qcow2')], check=True)
+        os.replace(work / 'disk.qcow2', disk)
+        Path(f'{disk}.flush-token').write_text(token + '\n')
+        print('way-image private disk: test-only shutdown flush of the rate limiter installed', flush=True)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def flush_token_of(disk):
+    """The token install_flush_at_stop() gave this disk."""
+    return Path(f'{disk}.flush-token').read_text().strip()
 
 @dataclass(frozen=True)
 class KioskProbe:

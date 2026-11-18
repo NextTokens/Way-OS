@@ -373,13 +373,21 @@ def main():
         body = re.search(rf'\n    def {ending}\(self\):.*?(?=\n    def )', source, re.S)
         expect(f'image walk: {ending}() reads the kernel log from the disk once the guest has gone',
                bool(body) and 0 <= body[0].find('self.process.wait(') < body[0].find('self.shutdown_log(start)'))
-    # The flush of the rate limiter is the last action before a boot goes down: in the desktop
-    # power-off it runs in the line that asks for the power-off, after the terminal is open.
+    # The judged flush of the rate limiter comes after the boot's last test action. In the desktop
+    # power-off that action is the click that confirms it, so the flush is the shutdown unit's
+    # (install_flush_at_stop): desktop_poweroff() makes no flush of its own and requires that one.
     body = re.search(r'\n    def desktop_poweroff\(self\):.*?(?=\n    def )', source, re.S)
-    typed = body[0].find("self.type(f'sh {flush}; gnome-session-quit --power-off") if body else -1
-    expect('image walk: desktop_poweroff() runs the flush in the line that asks for the power-off, after its other actions',
-           bool(body) and 'self.flush_limiter()' not in body[0] and typed > body[0].find("self.wait_terminal(")
-           and body[0].count('self.type(') == 1, typed)
+    expect('image walk: desktop_poweroff() makes no flush of its own before its interactions and requires the shutdown unit\'s',
+           bool(body) and 'self.flush_limiter()' not in body[0] and 'prepare_flush' not in body[0]
+           and 'self.flush_at_stop = True' in body[0] and 'flush_token_of(self.disk)' in body[0]
+           and "self.type('gnome-session-quit --power-off\\n')" in body[0])
+    install = re.search(r'\ndef install\(medium, target\):.*?(?=\ndef )', source, re.S)
+    expect('image walk: install() puts the shutdown flush unit into every installed disk',
+           bool(install) and 'install_flush_at_stop(target)' in install[0])
+    unit = text('tests/way-image/flush-at-stop.service')
+    expect('the shutdown flush unit stops after every ordinary service, the sessions and the display manager',
+           'Before=basic.target user.slice display-manager.service shutdown.target' in unit
+           and 'DefaultDependencies=no' in unit and 'ExecStop=' in unit)
     body = re.search(r'\n    def poweroff\(self\):.*?(?=\n    def )', source, re.S)
     expect('image walk: poweroff() flushes before it asks for the power-off',
            bool(body) and 0 <= body[0].find('self.flush_limiter()') < body[0].find("self.send('systemctl poweroff')"))

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Test-only, written by the walk into its private installed disk (tests/way-image/walk.py,
+# install): the last flush of printk's rate limiter, as the guest goes down. It starts early and
+# stops late: after every unit ordered after basic.target (every ordinary service), after the
+# user slice (every session, the desktop's included) and the display manager, and before the
+# early units it is ordered after (journald, the local file systems, /tmp, securityfs).
+[Unit]
+Description=Test-only flush of the kernel log's rate limiter at shutdown
+DefaultDependencies=no
+After=systemd-journald.service local-fs.target tmp.mount sys-kernel-security.mount sysinit.target
+Before=basic.target user.slice display-manager.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/bin/sh /usr/lib/way-image-test/flush-at-stop.sh
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

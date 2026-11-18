@@ -1,29 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Control of the walk's flush of printk's rate limiter (wave 13, rounds 11 and 12), in the installed image.
+"""Control of the walk's flush of printk's rate limiter (wave 13, rounds 11 to 13), in the installed image.
 
 The first boot of the image walk (tests/way-image/walk.py, on_walk: first-boot setup, the
-graphical login, the AI, the desktop terminal, one approved restart, the audit check), whose
-FINAL UI action provokes a burst of Linux-audit records: the line the walk types into the
-desktop's terminal to ask for the power-off is preceded by a script of the image's user that
-runs the distribution's `who` 200 times, twenty at a time, each denied three files by its
-AppArmor profile, about 600 records in well under the limiter's one-second window. Then the
-power-off dialog, the click, the shutdown, and the journal read from the disk and judged.
-  current code   the walk's flush runs in the same typed line AFTER the burst, then the power-off:
-                 the kernel's notice of the dropped copies is in the journal, and the walk must
-                 FAIL on it.
-  --old <commit> that commit's walk (round 11 flushed before it opened the terminal): the burst
-                 passes, its copies lost unsaid.
-Each prints its verdict, the serial check of the boot's export (tests/way-tools/audit-serials.py),
+graphical login, the AI, the desktop terminal, one approved restart, the audit check, and the
+desktop power-off: the terminal, the power-off dialog, the click that confirms it), with a burst
+of Linux-audit records late in its ending: a script of the image's user runs the distribution's
+`who` 200 times, twenty at a time, each denied three files by its AppArmor profile, about 600
+records in well under the limiter's one-second window. Where (--mode):
+  line     in the typed line that asks for the power-off, before it (round 12);
+  dialog   while the power-off dialog is shown: started from that line, three seconds later,
+           and the walk's click waits until it has run;
+  confirm  at the confirmation: a process of the session started from that line runs the burst
+           when the logout the click starts sends it SIGTERM.
+Then the shutdown, and the journal read from the disk and judged.
+  current code   the judged flush comes after the burst (round 13: the shutdown unit of the walk's
+                 private disk, after every service, session and the display manager have stopped):
+                 the kernel's notice of the dropped copies is in the journal, and the walk must FAIL.
+  --old <commit> that commit's walk, whose flush came before the burst: the walk passes, its
+                 copies lost unsaid (the serials of the export show a trailing loss as "whole").
+Each prints its verdict and the serial check of the boot's export (tests/way-tools/audit-serials.py),
 and the run exits 0 when every verdict is the expected one.
 
-Usage: python3 tests/way-tools/image-flush.py [--old <commit>]   (heavy lane: one or two walks' boots)
-  The installed image must be built (image/build.sh); WL_TOOLS_TEST_SCRATCH names the scratch
-  (default local/tmp/way-tools-test), which must lie under this tree's local/ and be short (the
-  walk's QMP socket path).
+Usage: python3 tests/way-tools/image-flush.py [--mode line|dialog|confirm] [--old <commit>]
+  (heavy lane: one or two walks' first boots) The installed image must be built (image/build.sh);
+  WL_TOOLS_TEST_SCRATCH names the scratch (default local/tmp/way-tools-test), which must lie under
+  this tree's local/ and be short (the walk's QMP socket path).
 """
 import argparse
 import base64
+import time
 import importlib.util
 import os
 from pathlib import Path
@@ -37,6 +43,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'image-flush'
 MEDIUM = Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
 BURST = "seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1'\n"
+# The scripts the modes start from the power-off line (written through the serial login).
+STAGED = {
+    '/tmp/way-burst.sh': BURST,
+    '/tmp/way-burst-later.sh': 'sleep 3\nsh /tmp/way-burst.sh\n',
+    '/tmp/way-burst-at-exit.sh': "trap 'sh /tmp/way-burst.sh; exit 0' TERM HUP\nwhile :; do sleep 1; done\n",
+}
+PREFIX = {'line': 'sh /tmp/way-burst.sh; ', 'dialog': 'sh /tmp/way-burst-later.sh & ',
+          'confirm': 'sh /tmp/way-burst-at-exit.sh & '}
 
 
 def load(name, path):
@@ -69,7 +83,7 @@ def old_root(commit):
     return root
 
 
-def walk_once(label, source_root):
+def walk_once(label, source_root, mode):
     module = load(f'walk_{label}', source_root / 'tests/way-image/walk.py')
     module.ROOT = source_root
     run = SCRATCH / label
@@ -81,19 +95,26 @@ def walk_once(label, source_root):
         module.install_kiosk_probe(disk, run)
     password = 'walk' + secrets.token_hex(8)
     boot = module.Boot(disk, run / 'boot')
-    login, typed = boot.login, boot.type
+    login, typed, screen = boot.login, boot.type, boot.wait_screen
 
     def login_and_stage(value):
         login(value)
-        encoded = base64.b64encode(BURST.encode()).decode()
-        boot.command(f'printf %s {encoded} | base64 -d > /tmp/way-burst.sh')
+        for path, script in STAGED.items():
+            encoded = base64.b64encode(script.encode()).decode()
+            boot.command(f'printf %s {encoded} | base64 -d > {path}')
 
     def type_with_burst(value, *rest, **named):
-        # The final UI action: the burst, in the line that asks for the power-off.
+        # The burst, started from the line that asks for the power-off.
         if 'gnome-session-quit --power-off' in value:
-            value = 'sh /tmp/way-burst.sh; ' + value
+            value = PREFIX[mode] + value
         return typed(value, *rest, **named)
-    boot.login, boot.type = login_and_stage, type_with_burst
+
+    def screen_then_wait(name, *rest, **named):
+        image = screen(name, *rest, **named)
+        if mode == 'dialog' and name == '08-power-dialog':
+            time.sleep(8)   # the burst runs while the dialog is shown, before the click
+        return image
+    boot.login, boot.type, boot.wait_screen = login_and_stage, type_with_burst, screen_then_wait
     try:
         module.on_walk(boot, password)
         verdict, detail = 'PASS', ''
@@ -111,16 +132,17 @@ def walk_once(label, source_root):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--old')
+    parser.add_argument('--mode', choices=sorted(PREFIX), default='line')
     args = parser.parse_args()
     SCRATCH.mkdir(parents=True, exist_ok=True)
     good = True
     if args.old:
-        verdict, detail, serials = walk_once('old', old_root(args.old))
-        print(f'image-flush: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
+        verdict, detail, serials = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
+        print(f'image-flush: {args.mode}: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
         print(f'image-flush:   {serials}')
         good &= verdict == 'PASS'
-    verdict, detail, serials = walk_once('new', ROOT)
-    print(f'image-flush: current code: walk {verdict} (wanted FAIL on the notice of dropped copies)')
+    verdict, detail, serials = walk_once(f'new-{args.mode}', ROOT, args.mode)
+    print(f'image-flush: {args.mode}: current code: walk {verdict} (wanted FAIL on the notice of dropped copies)')
     print(f'image-flush:   {serials}')
     for line in detail.splitlines():
         if 'kauditd_printk_skb' in line or 'flush' in line:

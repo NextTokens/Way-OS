@@ -46,9 +46,9 @@ until systemctl is-active --quiet way-prompt-kiosk; do
     n=$((n+1)); test "$n" -lt 200 || exit 3; sleep .1
 done
 echo observed-live-card
-echo a-beats-start=$(wc -l </tmp/rt5-a-agent.log)
+echo a-beats-start=$(grep -c '^beat-ns=' /tmp/rt5-a-agent.log)
 sleep .6
-echo a-beats-end=$(wc -l </tmp/rt5-a-agent.log)
+echo a-beats-end=$(grep -c '^beat-ns=' /tmp/rt5-a-agent.log)
 python3 - <<'PYAGENT'
 import ctypes, os, socket, struct
 libc = ctypes.CDLL(None, use_errno=True)
@@ -57,9 +57,11 @@ rc = libc.syscall(460, 100, ctypes.byref(value), 48, 0)
 print('agent-mint-rc=%d errno=%d' % (rc, ctypes.get_errno()), flush=True)
 if rc == 0:
     value = ctypes.create_string_buffer(56)
+    struct.pack_into('<Q', value, 0, 200)
     size = ctypes.c_uint32(56)
     got = libc.syscall(459, 100, ctypes.byref(value), ctypes.byref(size), 1)
-    print('agent-inspect-rc=%d' % got, flush=True)
+    print('agent-inspect-rc=%d errno=%d size=%d' %
+          (got, ctypes.get_errno(), size.value), flush=True)
     if got == 1:
         principal, rights, flags, acts_for = struct.unpack_from('<QQII', value.raw, 32)
         print('agent-uid=%d flags=%d rights=%d acts-for=%d principal=%d' %
@@ -308,7 +310,11 @@ class AdversarialBoot(walk.Boot):
                     'receiver authorization needs separate proof')
         else:
             verdict('image-b-agent-cross-card', 'NOTRUN',
-                    f'B agent did not reach socket connect during card: {attack[-500:]}')
+                    f'B agent did not reach authenticated socket connect during card: '
+                    f'mint={re.search(r"(?m)^agent-mint-rc=.*$", attack).group(0) if "agent-mint-rc=" in attack else "missing"}, '
+                    f'inspect={re.search(r"(?m)^agent-inspect-rc=.*$", attack).group(0) if "agent-inspect-rc=" in attack else "missing"}, '
+                    f'principal={who.group(0) if who else "missing"}, '
+                    f'connect={connection.group(0) if connection else "missing"}; see users/commands.log')
         pre_click_target = re.search(r'(?m)^target-before-click=(\w+)$', attack)
         pre_click_target = pre_click_target[1] if pre_click_target else None
         b_agent_match = re.search(r'(?m)^b-agent-event-rc=(\d+)$', attack)

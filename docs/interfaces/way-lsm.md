@@ -42,6 +42,15 @@ for this automatic transition; a refused use of a removed right is recorded.
 | `way-auditlog` link helper and collector | `AUDIT_READ|AUDIT_WRITE` for the link, then `AUDIT_READ` for collection. |
 | Prompt kiosks and way-ask service accounts | No Way right required for their assigned functions. |
 
+The uid 1000 to 60000 checks in the root way-launch tool and agentic user-worker role
+validate inputs and bound automation service scope; they are not a rights boundary,
+and an account outside that range still keeps MINT to mint for itself.
+The same user has rights 17 through PAM and 401 through systemd-run --uid or a
+system unit with User=; a check requiring an audit right can therefore differ
+by route, while direct SHOW and ANSWER are refused on both routes.
+For non-agent holders, Linux capabilities gate the retained audit rights:
+granting CAP_AUDIT_READ to a non-root unit lets it read the whole audit chain.
+
 The plane, supervisor, nominee, presenter, and reviewed gate retain their stronger
 rights only while their effective uid remains global root. A root process with effective
 uid 0 and a user's real uid can still keep those rights; creating that shape requires

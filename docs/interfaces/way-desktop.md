@@ -234,9 +234,10 @@ are in this trust boundary. The system-modal UI is part of the user's desktop se
 It is **not** the separate privileged prompt session described as the plan's eventual goal.
 The launcher drops rights in its own service/agent subtree. For the installed image and
 the prompt instance, a PAM session hook keeps only MINT and ISSUE in ordinary login
-processes, allowing user-owned agent creation and consent requests. The kernel strips
-PRESENT, REDEEM and POLICY_ADMIN on transition to a non-root effective uid,
-including paths outside PAM. The extension opens no Way device, and the
+processes, allowing user-owned agent creation and consent requests. On transition
+to a non-root effective uid, including paths outside PAM, the kernel keeps at most
+MINT, CONSENT_ISSUE, AUDIT_READ and AUDIT_WRITE. This also removes MODEL_ADMIN,
+MODEL_USE, DECIDE, PRESENT, REDEEM and POLICY_ADMIN. The extension opens no Way device, and the
 trusted helper is the nominated presenter. The image's device ownership and mode are
 another barrier to direct consent ioctls. The original W1 desktop fixture predates this
 login hardening and should not be used as proof of an installed session's rights.

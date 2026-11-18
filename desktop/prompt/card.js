@@ -20,7 +20,7 @@ function send(action, extra = '') {
     if (current) output.write_all(new TextEncoder().encode(`${action} ${current[1]} ${current[2]}${extra}\n`), null);
 }
 const css = new Gtk.CssProvider();
-css.load_from_string('window { background: #152638; color: #ffffff; } .title { font-size: 30px; font-weight: bold; } .card { font-size: 23px; } .risk { color: #ffca72; font-size: 21px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; }');
+css.load_from_string('window { background: #152638; color: #ffffff; } .title { font-size: 30px; font-weight: bold; } .card { font-size: 23px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way consent — separate session', decorated: false});
 const overlay = new Gtk.Overlay();
@@ -29,6 +29,13 @@ win.set_child(overlay);
 overlay.set_child(box);
 overlay.add_overlay(new Gtk.Label({label: `Your private phrase: ${phrase}`, css_classes: ['risk'], wrap: true,
     halign: Gtk.Align.CENTER, valign: Gtk.Align.START, margin_top: 55}));
+overlay.add_overlay(new Gtk.Label({label:
+    'This screen shows your private phrase. A screen without it is not the system’s.\n' +
+    'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.\n' +
+    'The system never asks for your password or phrase in a desktop window.\n' +
+    'Change your phrase only on the attention screen. Your old phrase is never requested.',
+    wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['advice'],
+    halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_start: 90, margin_end: 90, margin_bottom: 22}));
 box.append(new Gtk.Label({label: 'WAY · PRIVILEGED CONSENT SESSION', css_classes: ['title']}));
 box.append(new Gtk.Label({label: 'Your desktop is paused while this card is open.', css_classes: ['risk']}));
 const body = new Gtk.Label({xalign: 0, wrap: true, css_classes: ['card']}); box.append(body);
@@ -39,6 +46,18 @@ const deny = new Gtk.Button({label: 'DENY'}); deny.connect('clicked', () => send
 const approve = new Gtk.Button({label: 'APPROVE · waiting', focusable: false});
 approve.connect('clicked', () => send('APPROVE', ` ${encode(entry.get_text())}`)); buttons.append(approve);
 const status = new Gtk.Label({label: 'Enter and Escape always deny.', xalign: 0}); box.append(status);
+let closing = false;
+GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+    if (!closing && GLib.file_test('/run/way-prompt/handback-notice', GLib.FileTest.EXISTS)) {
+        closing = true;
+        current = null;
+        win.set_child(new Gtk.Label({label:
+            'Trusted screen closing.\nNext is your ordinary desktop; it cannot speak for the system.',
+            wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['title'],
+            margin_start: 120, margin_end: 120}));
+    }
+    return GLib.SOURCE_CONTINUE;
+});
 const keys = new Gtk.EventControllerKey({propagation_phase: Gtk.PropagationPhase.CAPTURE});
 keys.connect('key-pressed', (_c, key) => {
     if ([Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Escape].includes(key)) { send('DENY'); return true; }
@@ -48,7 +67,7 @@ win.connect('close-request', () => { send('DENY'); return true; });
 function read() {
     input.read_line_async(GLib.PRIORITY_DEFAULT, null, (s, result) => {
         const [bytes] = s.read_line_finish(result);
-        if (!bytes) { loop.quit(); return; }
+        if (!bytes) return;
         const p = new TextDecoder().decode(bytes).split(' ');
         if (p[0] === 'CARD') {
             current = p;
@@ -63,7 +82,7 @@ function read() {
             approve.set_label('APPROVE'); approve.add_css_class('armed');
         } else if (p[0] === 'STATUS') {
             status.set_label('Not approved: wait for arming and type the exact noun.');
-        } else if (p[0] === 'CLOSED') { loop.quit(); return; }
+        } else if (p[0] === 'CLOSED') { current = null; }
         read();
     });
 }

@@ -44,9 +44,11 @@ it in a second flock. No product files or earlier tests are changed.
   measures its heartbeat while A is frozen. B's timestamps must overlap A's
   measured QMP click-to-desktop interval or the race is `NOTRUN`. A's own
   graphical child sends a benign event before the card and records its
-  freeze/thaw; production-launcher agents for A and B probe the live UI
-  socket. Real QMP approval must be a new approved ID claimed once
-  without ending the session. A then logs out from its graphical terminal;
+  freeze/thaw. B's graphical process attempts to self-mint an agent and
+  connect it to the live UI socket; the verdict states whether both steps
+  reached their targets. Real QMP approval must be a new approved ID claimed
+  once and A must be nominated after hand-back, including after a session
+  rotation. A then logs out from its graphical terminal;
   its seat session and nomination must end. The
   inherited walk checks the complete kernel log through its fetch boundary before QMP
   termination, then removes its private installed disk.

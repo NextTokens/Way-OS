@@ -43,15 +43,17 @@ cp "$FIRST_PAYLOAD/redteam" "$PAYLOAD/"
 # order: the init script loads /lib/modules/*.ko alphabetically, and
 # way_decide would come before way_engine and print a failure line the
 # outside judge counts as a failed test.
-# way_engine_test.ko exists in dev builds (CONFIG_WAY_ENGINE_TEST=m) and
-# switches the engine to accept user-buffer models: without it the store
-# refusal blocks the parser attacks, with it they run against the real
-# inference paths. It loads only in this disposable guest.
+# way_engine_test.ko is built only where CONFIG_WAY_ENGINE_TEST=m (the engine
+# and hook variants); no case of the battery opens its device. The switch that
+# opens user-buffer models to the parser attacks is way_engine.ko's own
+# allow_unverified, which the same option compiles in (test.sh). Only what the
+# booted build made is packed (pack-modules.sh): a module left in the output
+# from an earlier configuration, or in the payload from another mode, was
+# built for another kernel. They load only in this disposable guest.
 MODULES=none
-for m in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
-	 drivers/way/engine/way_engine_test.ko; do
-	[ -f "$WL_KERNEL_OUT/$m" ] && cp "$WL_KERNEL_OUT/$m" "$PAYLOAD/"
-done
+. "$WL/tests/way-redteam/pack-modules.sh"
+pack_modules "$WL_KERNEL_OUT" "$PAYLOAD" drivers/way/engine/way_engine.ko \
+	drivers/way/decide/way_decide.ko drivers/way/engine/way_engine_test.ko
 
 # Engine mode exists for the hostile-model sweep: test.sh refuses to run it
 # without the test-only switch, and judge.sh requires the battery's line for

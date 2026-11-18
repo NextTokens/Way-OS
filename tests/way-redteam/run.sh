@@ -30,10 +30,10 @@ normal|debug)
     NAME=${WL_RT_NAME:-way-redteam-$MODE}
     cp "$WL/tests/way-redteam/test.sh" "$PAYLOAD/"
     rm -f "$PAYLOAD/rt"
-    for module in drivers/way/engine/way_engine.ko drivers/way/decide/way_decide.ko \
-                  drivers/way/engine/way_engine_test.ko; do
-        [ -f "$WL_KERNEL_OUT/$module" ] && cp "$WL_KERNEL_OUT/$module" "$PAYLOAD/"
-    done
+    # Only what the booted build made (pack-modules.sh).
+    . "$WL/tests/way-redteam/pack-modules.sh"
+    pack_modules "$WL_KERNEL_OUT" "$PAYLOAD" drivers/way/engine/way_engine.ko \
+        drivers/way/decide/way_decide.ko drivers/way/engine/way_engine_test.ko
     WL_GUEST_PAYLOAD="$PAYLOAD" \
     WL_GUEST_MODULES=none \
         sh "$WL/tools/mk-initramfs.sh" "$NAME"

@@ -36,9 +36,14 @@ with the clock standing still, so no timing can make a fixture meet `EAGAIN`.
 failed only now and then was the other fault: three fixtures read from the
 wrong pipe, so six scenarios never ran, printed `ok ... fixture`, and their
 requesters were killed at varying points before or after asking.)
-`way_engine_test.ko` is packed with the modules
-when the build has it, so the engine parser attacks reach the real
-inference paths instead of the store's unsigned-model refusal.
+The runners pack `way_engine.ko`, `way_decide.ko` and `way_engine_test.ko` only when the
+booted build made them (its `modules.order` names them, `pack-modules.sh`): a `.ko` left in
+the output by an earlier configuration, or in the reused payload folder by another mode, was
+built for another kernel, and the loader's refusal of it is a warning that fails the run. A
+module not built is named in a `WAY-RT-NOTRUN loading ...` line. No case opens
+`way_engine_test`'s device; what lets the engine parser attacks reach the real inference
+paths instead of the store's unsigned-model refusal is `way_engine.ko`'s own
+`allow_unverified`, which only `CONFIG_WAY_ENGINE_TEST` compiles in (the engine variant).
 `run-rt.sh engine` exists for the hostile-model sweep, so it fails rather than
 pass without it: the guest stops when `way_engine.ko` does not take its
 test-only `allow_unverified=1`, and the outside judge requires the line

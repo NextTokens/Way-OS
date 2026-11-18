@@ -117,3 +117,32 @@ pattern: fs-verity \(loop[0-9]+, inode [0-9]+\): (FILE CORRUPTED! pos=[0-9]+, le
 reason: The store suite builds model files that are corrupted or signed wrongly on purpose
   (tests/way-store/build.sh) and reads them to see them refused; fs-verity reports each one.
   The Secure Boot refusals' signed probe runs that whole suite again (refusals.py).
+
+entry: audit-foreign-extension
+scope: vm:way-audit vm:way-audit-test suite:way-auditquote
+priority: 4
+pattern: way: audit chain: TPM register 13 was changed by something else
+reason: The audit suite's normal and tamper modes extend the chain's register from outside on
+  purpose (t_a_foreign_extension_is_noticed, tests/way-audit/guest/t_verify.c:236, run in both
+  modes that have a TPM), and the second clean boot of way-auditquote does the same
+  (tests/way-auditquote/test.sh:284, tpm-fault extend13); the audit code reports what the test
+  asked it to notice. Not for the mode without a TPM, nor any other boot.
+
+entry: auditquote-hierarchy-disabled
+scope: suite:way-auditquote
+priority: 4
+pattern: tpm tpm0: tpm2_load_context: failed with a TPM error 0x01C5
+reason: way-auditquote disables the emulated TPM's endorsement hierarchy on purpose
+  (tests/way-auditquote/test.sh:236) to see the collector's Quote refused; the kernel's
+  resource manager then cannot reload the collector's saved key context, the TPM answers
+  TPM_RC_HIERARCHY for its first parameter (0x01C5), and the collector's Quote fails with
+  EFAULT (its journal: "TPM command 0x00000158 write failed: 14"), three times a boot.
+
+entry: userns-overlay-xattr
+scope: vm:way-redteam3-userns-overlay
+priority: 4
+pattern: overlayfs: (failed to set xattr on upper|\.\.\.falling back to redirect_dir=nofollow\.|\.\.\.falling back to uuid=null\.)
+reason: The probe mounts an overlay as a mapped ordinary user inside a user namespace of its
+  own, on a tmpfs made there (tests/way-redteam3/userns_overlay.c:47-60); without the rights
+  for trusted extended attributes overlayfs says it cannot set them on the upper layer and
+  falls back. Mounting it so, then having the user's agent read it, is the test.

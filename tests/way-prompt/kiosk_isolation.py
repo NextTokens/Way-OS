@@ -3,11 +3,13 @@
 """Guest-only, live checks for the two privileged display units."""
 import os
 import contextlib
+import fcntl
 import io
 from pathlib import Path
 import re
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -85,9 +87,31 @@ def live_isolation(pid):
           flush=True)
 
 
+def kiosk_principal(pid):
+    # WAY_IOC_PEER takes a process pidfd and returns a 24-byte principal.
+    # The guest's root inspector can query the live unit's MainPID.
+    request = bytearray(32)
+    pidfd = os.pidfd_open(pid)
+    try:
+        struct.pack_into('<i', request, 0, pidfd)
+        with os.fdopen(os.open('/dev/way', os.O_RDONLY), 'rb') as device:
+            fcntl.ioctl(device.fileno(), 0xc020e801, request, True)
+    finally:
+        os.close(pidfd)
+    principal, rights, flags, acts_for = struct.unpack_from('<QQII', request, 8)
+    uid = [int(value) for value in next(line for line in
+           Path(f'/proc/{pid}/status').read_text().splitlines()
+           if line.startswith('Uid:')).split()[1:]]
+    assert uid[:2] == [61200, 61200] and (principal, rights, flags, acts_for) == \
+        (0, 0, 0, 61200), (uid, principal, rights, flags, acts_for)
+    print(f'WAY-KIOSK principal pid={pid} real/effective uid=61200 '
+          'id=0 rights=0 flags=0 acts-for=61200', flush=True)
+
+
 def check(unit, runtime_name):
     pid = int(property_of(unit, 'MainPID'))
     assert pid > 1 and property_of(unit, 'ActiveState') == 'active', unit
+    kiosk_principal(pid)
     pids = descendants(pid)
     unix_table = Path(f'/proc/{pid}/net/unix').read_text()
     sockets = owned_sockets(pids, unix_table)

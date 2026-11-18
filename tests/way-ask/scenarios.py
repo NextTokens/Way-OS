@@ -27,7 +27,10 @@ BIN, WORK = map(lambda p: Path(p).resolve(), sys.argv[1:3])
 WORK.mkdir(parents=True, exist_ok=True)
 os.chmod(WORK, 0o700)
 os.chdir(WORK)
-os.environ['WAY_RUNTIME_DIR'] = str(WORK)
+# All service children inherit WORK as cwd, so this keeps AF_UNIX names short
+# regardless of the checkout's absolute path.
+SOCKETS = Path('/proc/self/cwd')
+os.environ['WAY_RUNTIME_DIR'] = str(SOCKETS)
 os.environ['TMPDIR'] = str(WORK)
 CONFIG = WORK / 'config'
 KEYS = WORK / 'keys'
@@ -172,7 +175,7 @@ def call(provider='remote', model='good', prompt=b'why?', tokens=120, timeout=12
     begin = time.monotonic()
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
         s.settimeout(timeout/1000+2)
-        s.connect(str(WORK / (endpoint+'.sock')))
+        s.connect(str(SOCKETS / (endpoint+'.sock')))
         if attach is None:
             s.send(packet)
         else:
@@ -339,7 +342,7 @@ try:
         check(result.returncode == 1 and b'[AI ERROR] status=-1: answer runtime directory must be absolute' in result.stdout
               and elapsed < 1, 'invalid answer runtime fails before retry')
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
-        listener.bind(str(WORK/'way-ask.sock'))
+        listener.bind(str(SOCKETS/'way-ask.sock'))
         listener.listen(2)
         listener.settimeout(2)
         client = subprocess.Popen([str(BIN/'ai'), '--timeout-ms', '3000', 'closed route'],

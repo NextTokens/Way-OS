@@ -35,11 +35,11 @@ for arg in "$@"; do
 done
 [ -n "$builds" ] || builds="plain san"
 
-if [ $((${#work} + 24)) -gt 100 ]; then
-    echo "run.sh: $work is too long a path for a socket name" >&2
-    exit 2
-fi
 mkdir -p "$work"
+# Every child keeps this private directory as its cwd.  Socket names through
+# /proc/self/cwd stay short even when the checkout's absolute path is long.
+cd "$work"
+runtime_work=/proc/self/cwd
 status=0
 
 build() { # build DIR SAN LOG
@@ -92,16 +92,17 @@ for variant in $builds; do
         unit t_audit_policy
         unit t_prompt
         unit t_plane
-        unit t_ipc "WAY_RUNTIME_DIR=$work/$variant/ipc"
+        unit t_ipc "WAY_RUNTIME_DIR=$runtime_work/$variant/ipc"
         unit t_rights WAY_STUB_RIGHTS=agent,fs,bogus
     fi
 
     [ -z "$units_only" ] || continue
     echo "== $variant scenarios"
     # shellcheck disable=SC2086
-    sh "$here/scenarios.sh" "$out/bin" "$out/tests" "$work/$variant" $only || status=1
+    sh "$here/scenarios.sh" "$out/bin" "$out/tests" "$runtime_work/$variant" $only || status=1
 done
 
+cd "$root"
 if [ "$status" = 0 ]; then
     rm -rf "$work"
     echo "PASS way-services"

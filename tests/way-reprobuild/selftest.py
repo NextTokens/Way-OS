@@ -1010,10 +1010,16 @@ def socket_path_test(check, work):
     raw.write_bytes(bytes(range(256)) * 256)
     image = work / 'socket-path.qcow2'
     subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
-    # Named through the scratch, this socket would be far beyond what an address holds.
-    deep = work / ('d' * 60) / ('e' * 60)
+    # Add enough depth for the hypothetical socket name to exceed the limit by
+    # 100 bytes even when the scratch itself has a short absolute path.
+    socket_tail = Path('nbd-00000000/disk.sock')
+    padding = max(1, check.UNIX_SOCKET_PATH + 100 -
+                  len(os.fsencode(work / socket_tail)))
+    assert padding <= os.pathconf(work, 'PC_NAME_MAX')
+    deep = work / ('d' * padding)
+    named = len(os.fsencode(deep / socket_tail))
+    assert named < os.pathconf(work, 'PC_PATH_MAX')
     deep.mkdir(parents=True)
-    named = len(os.fsencode(deep / 'nbd-00000000/disk.sock'))
     assert named > check.UNIX_SOCKET_PATH + 100
     assert check.nbd_bytes(image, deep, 512, 1024) == raw.read_bytes()[512:1536]
     # A reader that stops early still ends its server and removes its directory.

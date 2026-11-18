@@ -36,6 +36,12 @@ ENODEV and no device is registered.
 DECIDE may survive a root-started transition to a non-root effective uid,
 unless the launcher drops it. The PAM login hook drops it from ordinary login
 sessions. CALL requires DECIDE; BIND requires MODEL_ADMIN and remains a root role.
+Who therefore still holds DECIDE on an installed image: every process that root starts
+at a non-root uid without a login session and without a launcher that drops it, the
+distribution's own services with `User=` among them. Before wave 13 those processes
+held every right; they now hold the two rights of use and none of the four
+trusted-role rights. What bounds them here is this device's own checks: the
+per-principal queue and quota, the fixed schemas and the audit record of every call.
 
 Magic `0xBF`; native-endian fixed layouts with aligned u64 fields, no embedded
 pointers. There is no 32-bit compat ioctl adapter in this first implementation.

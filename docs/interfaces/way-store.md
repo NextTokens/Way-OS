@@ -46,6 +46,12 @@ MODEL_USE may survive a root-started transition to a non-root effective uid
 unless the launcher drops it. The PAM login hook drops it from ordinary login
 sessions. GET, CREATE, RUN and QUERY need MODEL_USE; registration, LOAD and
 other administrative requests need MODEL_ADMIN, which stays with root roles.
+Who therefore still holds MODEL_USE on an installed image: every process that root
+starts at a non-root uid without a login session and without a launcher that drops
+it, the distribution's own services with `User=` among them. Such a process can read
+the bytes of any live model (models are signed, immutable and readable by every
+holder by design) and create buffers charged to itself; it cannot register, load or
+replace a model.
 
 ## Descriptors and sharing
 

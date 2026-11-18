@@ -9,6 +9,17 @@ new bugs live.
 
 The report is `docs/review/redteam2.md`.
 
+Since wave 13 a process that is not root cannot present, answer or redeem. Where a
+group needs a legitimate presenter it uses a root-effective process whose REAL uid is
+the user's and whose rights are exactly PRESENT: that passes the kernel's presenter
+check through its same-uid branch. The product's own nominee is root in both uids and
+passes through the cross-user branch; that branch is exercised where the real nominee
+runs, in `tests/way-redteam5` (its real-nominee controls), not here. The same holds
+for the presenters of `tests/way-redteam` and `tests/way-redteam4`. One fixture, the
+combined battery's `scenario_become` (`tests/way-redteam/guest/rt_consent.c`), holds
+the rights of three product roles in one process; no verdict depends on that, and new
+scenarios must not copy it.
+
 ## Groups (`./rt2 [all | group...]`)
 
 | Group | Attacks |

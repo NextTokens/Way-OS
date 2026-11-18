@@ -60,7 +60,9 @@ Read `docs/PLAN.md` first: what is being built, the rules, the work packages.
     up to the power-off. Judged since outer `589ed1e`; by a fixed image since `525b0d8`. Before
     `589ed1e` the console alone was read, and it never showed a warning raised during a test.
   - instance runs (`tools/instance/run-instance.sh`): the same program, as the payload
-    disk's `run.sh`: it passes the payload's output on itself, byte for byte, kills the
+    disk's `run.sh`: it passes the payload's output on itself, byte for byte, to the
+    console and to `results/output.log` until the payload's pipe ends (a writer that still
+    holds it once everything is stopped fails the run), kills the
     payload's control group, stops everything else in the instance, hands over, and powers
     the instance off itself, so nothing a payload left running can act or print; the
     console is judged to the power-off. With

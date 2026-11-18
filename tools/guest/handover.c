@@ -649,16 +649,20 @@ static int stop_everything_else(int real)
  * The payload's output is this process's to pass on: it reads the payload's pipe and
  * writes to the console (and to the results' output.log) itself, byte for byte, so that
  * a line the payload printed last is on the console before anything is stopped, whatever
- * else is slow and whatever bytes stand before it. It returns when the payload has ended and the pipe holds nothing more: at its end
- * of file, or, should a process that outlived the payload keep it open, when it is empty.
+ * else is slow and whatever bytes stand before it. It returns when the payload has ended and
+ * the pipe has reached its end of file (the payload's group is killed as soon as the payload
+ * has ended, so that is at once), or, should a process outside that group keep the pipe
+ * open, when it has stayed empty for FORWARD_QUIET polls of 100 ms after the payload ended:
+ * the wrapper then stops that process and fails the run if the pipe has still not ended.
  */
+#define FORWARD_QUIET 30
 static void forward(int from, int copy, pid_t payload, int *status, void (*ended)(void))
 {
 	static char text[65536];
 	int gone = 0, quiet = 0;
 
 	fcntl(from, F_SETFL, O_NONBLOCK);
-	while (quiet < 3) {
+	while (quiet < FORWARD_QUIET) {
 		struct pollfd wait = { .fd = from, .events = POLLIN };
 		ssize_t n;
 
@@ -718,7 +722,7 @@ static int payload_wrapper(void)
 	char line[512];
 	FILE *file;
 	pid_t payload;
-	int status = 255 << 8, judged_shutdown = 0, output[2] = { -1, -1 }, copy = -1;
+	int status = 255 << 8, ended, judged_shutdown = 0, output[2] = { -1, -1 }, copy = -1;
 	const char *results = getenv("WAY_RESULTS");
 
 	console = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
@@ -815,14 +819,41 @@ static int payload_wrapper(void)
 	/* Nothing else runs from here to the power-off, which follows the end line at once. */
 	if (groups < 0 || stop_everything_else(1) < 0)
 		say("\nWAY-INIT FAILED the other processes of the instance could not all be stopped\n");
-	/* What a process that outlived the payload still had in the pipe: it writes no more now. */
+	/*
+	 * What a process that outlived the payload still had in the pipe: it writes no more now.
+	 * It goes to the console and to output.log alike. The pipe must then reach its end: a
+	 * pipe still open has a writer that survived the stop (it left the payload's group,
+	 * which was killed), and what it would still print is on record nowhere. The payload's
+	 * exit status does not show that a descendant's output is complete: the hand-over fails.
+	 */
+	ended = exit_status(status);
 	if (output[0] >= 0) {
 		ssize_t n;
 
-		while ((n = read(output[0], text, sizeof(text))) > 0)
-			put(text, (size_t)n);
+		for (;;) {
+			n = read(output[0], text, sizeof(text));
+			if (n > 0) {
+				put(text, (size_t)n);
+				if (copy >= 0 && put_all(copy, text, (size_t)n) < 0) {
+					lost = 1;
+					copy = -1;
+				}
+			} else if (n < 0 && errno == EINTR) {
+				continue;
+			} else {
+				break;
+			}
+		}
+		if (n < 0) {
+			say("\nWAY-INIT FAILED the payload's output pipe is still held after everything else was stopped: a writer outlived the payload and its group\n");
+			if (ended == 0)
+				ended = 125;
+		}
 	}
-	hand_over("\n", exit_status(status), "console", still_alone);
+	if (copy >= 0)
+		fsync(copy);
+	sync();
+	hand_over("\n", ended, "console", still_alone);
 	reboot(RB_POWER_OFF);
 	say("\nWAY-INIT FAILED the machine could not be powered off\n");
 	return 125;

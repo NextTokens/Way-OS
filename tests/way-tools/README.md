@@ -163,7 +163,9 @@ What root in a guest can still do, exactly:
   What the instance form does claim: every kernel record from boot to the power-off is
   judged when the payload and what it started do not attack the runner; a payload's failure
   is never lost (its exit status is in the hand-over's end line, and its output is passed to
-  the console by the hand-over itself, to the last line, before anything is stopped); a
+  the console and to `results/output.log` by the hand-over itself, from the payload's pipe
+  until that pipe reaches its end: a process the payload left behind that still holds the
+  pipe once everything is stopped fails the hand-over); a
   kernel warning during an ordinary payload, its leftovers, the hand-over and the power-off
   fails the run. For that the hand-over kills the payload's control group, freezes every
   other one (the system manager's too), stops every process it can signal, checks that all

@@ -136,7 +136,7 @@ consumer. The kernel warns at every such load (`scx_rescue_check_timeout`):
 sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms
 ```
 
-Until outer `66e20bf` both `scx_way` and `scx_broken` asked for 1000 ms, so
+Until wave 13 both `scx_way` and `scx_broken` asked for 1000 ms, so
 each `run.sh test` boot printed it seven times (five `way` loads, two
 `way_broken`). Nothing relied on `scx_way` catching a stall within a second:
 no test stalls it, and the value had no recorded reason.
@@ -162,8 +162,8 @@ The expected ejection reports of `scx_broken` are of error priority and are
 not matched; the backtrace the kernel prints after each of them
 (`scx_log_sched_disable`, `stack_trace_print`) has no level of its own, so it
 is recorded at the default level, 4, but its lines do not start with
-`sched_ext:`. A judge of every warning-priority record must treat those nine
-lines after each expected ejection as part of it. The in-tree `scx_simple` keeps the 30 s default and does not warn.
+`sched_ext:`. A judge of every warning-priority record must treat that backtrace (eight
+or nine lines on this kernel) after each expected ejection as part of it. The in-tree `scx_simple` keeps the 30 s default and does not warn.
 
 ## Scorer and observations
 

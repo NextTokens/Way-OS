@@ -251,8 +251,9 @@ spent, one user can keep up at most 43 records a second whatever it does (its ow
 records and a `GAP` before each, plus one a round, 21; its agents: 10 records, a `GAP` before
 each, one named free and one for the pool each round, 22; a round starts at least a second
 after the one before, and the free naming is once a round per pool, not per account the pool
-has had), measured at ~20 a second for 248
-live agents of one uid by the red-team battery (`tests/way-redteam2`, group `pool`). Pushing
+has had), measured at 12.4 a second (99 records in an 8-second window) for 248
+live agents of one uid by the red-team battery (`tests/way-redteam2`, group `pool`, wave 13;
+about 20 a second before agents' counts moved into their pool). Pushing
 history out of the 4096-record ring therefore takes one user about a minute and a half of
 flooding after its two bursts of 100, many users less: many uids, not many mints. A collector that keeps the records (the image's) loses
 none of it either way.

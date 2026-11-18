@@ -11,8 +11,8 @@
  * presenter that cleared it is first in line. This group makes that happen
  * on the real chain and judges it from outside.
  *
- * Three users, each a process that asks for consent and presents its own
- * card, as in the wedge group:
+ * Three users, each represented by a root-effective combined requester and
+ * presenter fixture with that user's real uid, as in the wedge group:
  *
  *   A  shows its card and sits on it;
  *   B  is first in line. When A's turn is over it empties its own audit

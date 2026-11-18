@@ -3,7 +3,8 @@
  * Attacks on the consent interface after the wave-9/10 fixes.
  *
  * oracle: every ioctl that names a ticket must answer a foreign live ticket
- * and a missing one identically (RT-6), from three kinds of stranger, and
+ * and a missing one identically (RT-6), from ordinary strangers, an agent,
+ * and a root-effective nominee acting for another user's real uid; and
  * the two REFUSE_DEVICE records must be indistinguishable except for their
  * time and sequence number.
  *
@@ -11,8 +12,9 @@
  * The second red-team pass found that nothing limited how long one principal
  * could keep that single slot (RT2-2): one unprivileged user re-issuing and
  * re-showing held it for ever and every other user's card was refused EBUSY.
- * The kernel now shares the slot by turns, and this group is the regression
- * test: the same loop no longer keeps another user's card from going up, a
+ * An ordinary uid is now refused SHOW outright, with a refusal record. The
+ * kernel shares the slot by turns for trusted presenters; this regression
+ * test then runs the same loop through root-effective fixtures and checks a
  * card of a long-lived ticket is taken down after its turn, and two users
  * who pass the slot between them do not keep a third out. One card is shown
  * at any moment throughout.

@@ -21,14 +21,15 @@ const overlay = new Gtk.Overlay();
 win.set_child(overlay);
 const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 30, margin_start: 190, margin_end: 190, valign: Gtk.Align.CENTER});
 overlay.set_child(box);
-overlay.add_overlay(new Gtk.Label({label:
+const advice = new Gtk.Label({label:
     (phrase ? 'This screen shows your private phrase. A screen without it is not the system’s.\n' :
         'Once you set a private phrase, this screen will show it. Then a screen without it is not the system’s.\n') +
     'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.\n' +
     'The system never asks for your password or phrase in a desktop window.\n' +
     'Change your phrase only here, after the attention key. Your old phrase is never requested.',
     wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['advice'],
-    halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_start: 90, margin_end: 90, margin_bottom: 105}));
+    halign: Gtk.Align.CENTER, valign: Gtk.Align.END, margin_start: 90, margin_end: 90, margin_bottom: 105});
+overlay.add_overlay(advice);
 box.append(new Gtk.Label({label: 'WAY · TRUSTED ATTENTION SCREEN'}));
 const phraseLabel = new Gtk.Label({label: phrase ? `Your private phrase: ${phrase}` :
     noUser ? 'No local user is active.' :
@@ -56,6 +57,7 @@ if (!noUser && !editorUnavailable && GLib.file_test('/run/way-prompt/phrase.sock
         }
         button.set_visible(false);
         box.set_visible(false);
+        advice.set_margin_bottom(15);
         const form = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 14,
             halign: Gtk.Align.CENTER, valign: Gtk.Align.CENTER});
         overlay.add_overlay(form);

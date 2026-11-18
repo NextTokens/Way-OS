@@ -62,7 +62,7 @@ in the convention of `tools/guest/init`, one fact per line:
 
 ```
 WAY-BOOT kernel=7.3.4-way+ state=running uptime=4.14     state: running, or degraded if a unit failed
-WAY-LSM capability,landlock,yama,ipe,way,bpf,apparmor,ima
+WAY-LSM capability,landlock,yama,ipe,way,apparmor,bpf,ima  the order of tests/way-lsmorder/lsm-order
 WAY-UNIT failed <unit>                                   one line per failed unit
 WAY-UNITS failed=0
 WAY-PAYLOAD start
@@ -202,10 +202,25 @@ is there because a boot showed the need:
 | `SECURITY_APPARMOR` | The distribution confines its services with it (179 profiles load) |
 | `BLK_DEV_LOOP`, `SQUASHFS` with XZ, ZSTD, LZO, xattrs | Snap packages |
 
-AppArmor is switched on from the instance's command line with `security=apparmor`, which
-appends it to whatever `CONFIG_LSM` names. So the fragment does not set `CONFIG_LSM`, and a
-kernel built with another module list keeps it: with the Way module in the development
-configuration the instance runs `landlock,yama,ipe,way,bpf,apparmor`.
+AppArmor is named in `CONFIG_LSM` (`kernel/configs/way-dev.config`), before bpf:
+`landlock,yama,ipe,way,apparmor,bpf`. A kernel that builds AppArmor (this fragment) runs it
+with or without a parameter, and the instance and both images still pass `security=apparmor`,
+which then changes nothing. The kernel reports `capability,landlock,yama,ipe,way,apparmor,bpf,ima`
+(capability is always first and ima always last); `tests/way-lsmorder/lsm-order` holds that
+line and `sh tests/way-lsmorder/run.sh` fails when a boot reports another.
+
+Why bpf is last. The BPF LSM registers every hook from boot and answers each with its default
+until a BPF program is attached (this project attaches none). Most hooks ask every module and
+pass over a default answer, so there the order of apparmor and bpf changes nothing. A few ask
+only the first module that registered the hook: `/proc/<pid>/attr/current` (and `exec`,
+`prev`), and the audit subject when one module provides contexts. Before, `CONFIG_LSM` ended
+in bpf and `security=apparmor` appended AppArmor after it; those lookups got BPF's "not
+supported": every user-space audit message lost its `subj=` with `audit: error in
+audit_log_subj_ctx` at error priority, `AUDIT_SIGNAL_INFO` failed, and the attribute file
+read `EINVAL`. The kernel's audit code now also asks the module that provides subject
+contexts by its ID (kernel commit "audit: ask the subject-context LSM by its ID"), so an
+`lsm=` list with bpf ahead of apparmor keeps the audit subject; the attribute file still
+needs the order. Upstream's own default lists put bpf last too.
 
 **Linux-audit records in the kernel log.** No audit daemon runs and journald does not collect audit messages, so the kernel log is the
 ONLY place Linux-audit records go: the kernel copies each one there (`kauditd_printk_skb`,

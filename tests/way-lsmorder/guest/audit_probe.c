@@ -9,6 +9,10 @@
  *   audit_probe siginfo      registers itself as the audit daemon, signals
  *                            itself with SIGUSR1, asks for AUDIT_SIGNAL_INFO,
  *                            prints the sender's context, and unregisters
+ *   audit_probe objpid       switches auditing on with one rule (kill(2) on
+ *                            exit), kills a child, removes the rule and
+ *                            switches auditing off again: the kernel logs an
+ *                            OBJ_PID record with the child's object context
  *
  * Prints one "audit_probe ..." line; exits 0 when the kernel accepted every
  * request, 1 otherwise. What the kernel logged is judged by test.sh.
@@ -21,6 +25,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define BUF 8192
@@ -179,6 +185,91 @@ out:
 	return ret;
 }
 
+static int set_enabled(int fd, int on)
+{
+	struct audit_status s;
+
+	memset(&s, 0, sizeof(s));
+	s.mask = AUDIT_STATUS_ENABLED;
+	s.enabled = on;
+	nl_send(fd, AUDIT_SET, &s, sizeof(s));
+	return nl_wait(fd, seq, 0, NULL, 0);
+}
+
+static int kill_rule(int fd, int type)
+{
+	struct audit_rule_data r;
+
+	memset(&r, 0, sizeof(r));
+	r.flags = AUDIT_FILTER_EXIT;
+	r.action = AUDIT_ALWAYS;
+	r.field_count = 1;
+	r.fields[0] = AUDIT_ARCH;
+	r.values[0] = AUDIT_ARCH_X86_64;
+	r.fieldflags[0] = AUDIT_EQUAL;
+	r.mask[__NR_kill / 32] |= 1U << (__NR_kill % 32);
+	nl_send(fd, type, &r, sizeof(r));
+	return nl_wait(fd, seq, 0, NULL, 0);
+}
+
+static int objpid(void)
+{
+	int fd = nl_open(), rc, ret = 1;
+	pid_t child;
+
+	rc = set_enabled(fd, 1);
+	if (rc) {
+		printf("audit_probe objpid enable: %s\n", strerror(-rc));
+		return 1;
+	}
+	rc = kill_rule(fd, AUDIT_ADD_RULE);
+	if (rc) {
+		printf("audit_probe objpid rule: %s\n", strerror(-rc));
+		goto off;
+	}
+	/*
+	 * A task gets its audit context at fork, and only once auditing has
+	 * been on: this process has none, so a child forked now does the kill.
+	 */
+	child = fork();
+	if (child == 0) {
+		pid_t victim = fork();
+		int st;
+
+		if (victim == 0) {
+			pause();
+			_exit(0);
+		}
+		if (victim < 0 || kill(victim, SIGTERM)) {
+			printf("audit_probe objpid kill: %s\n", strerror(errno));
+			_exit(1);
+		}
+		waitpid(victim, &st, 0);
+		printf("audit_probe objpid killed %d\n", victim);
+		_exit(0);
+	}
+	if (child > 0) {
+		int st;
+
+		waitpid(child, &st, 0);
+		ret = WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : 1;
+	} else {
+		printf("audit_probe objpid fork: %s\n", strerror(errno));
+	}
+	rc = kill_rule(fd, AUDIT_DEL_RULE);
+	if (rc) {
+		printf("audit_probe objpid rule removal: %s\n", strerror(-rc));
+		ret = 1;
+	}
+off:
+	rc = set_enabled(fd, 0);
+	if (rc) {
+		printf("audit_probe objpid disable: %s\n", strerror(-rc));
+		ret = 1;
+	}
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -186,6 +277,8 @@ int main(int argc, char **argv)
 		return avc(argv[2]);
 	if (argc == 2 && !strcmp(argv[1], "siginfo"))
 		return siginfo();
-	fprintf(stderr, "usage: audit_probe avc <text> | siginfo\n");
+	if (argc == 2 && !strcmp(argv[1], "objpid"))
+		return objpid();
+	fprintf(stderr, "usage: audit_probe avc <text> | siginfo | objpid\n");
 	return 2;
 }

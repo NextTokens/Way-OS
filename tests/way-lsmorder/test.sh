@@ -3,8 +3,11 @@
 # Runs inside the guest as root (tools/guest/init). Judges, from outside the
 # kernel, the lookups that take their answer from the first module in the LSM
 # order: the order itself, /proc/self/attr/current, the subject of a
-# user-space audit message and of AUDIT_SIGNAL_INFO, and the kernel log's
-# "error in audit_log_*" lines. One "WAY-LSMORDER ok|FAILED|note" line each.
+# user-space audit message and of AUDIT_SIGNAL_INFO, the object of an OBJ_PID
+# record, and the kernel log's "error in audit_log_*" lines. One
+# "WAY-LSMORDER ok|FAILED|note" line each. The order is the fix for all of
+# them; the kernel's audit code also asks the subject's module by its ID,
+# which mode bpffirst checks on its own.
 set -u
 mode=$(cat /way/mode)
 expected=$(cat /way/expected-order)
@@ -63,8 +66,34 @@ case "$out" in
 *) bad "signal_info_has_apparmor_subject" ;;
 esac
 
+# An object context: the OBJ_PID record of a child killed under one rule.
+# AppArmor labels the object but does not announce itself as a provider of
+# object contexts, so the kernel asks the first module with the hook: only
+# the order gets this one right (bpffirst only reports it).
+out=$(/way/audit_probe objpid)
+echo "WAY-LSMORDER $out"
+child=${out##* killed }
+record=
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	record=$(dmesg | grep "type=1318 " | grep " opid=$child ")
+	[ -n "$record" ] && break
+	sleep 1
+done
+echo "WAY-LSMORDER record ${record:-none}"
+case "$mode $record" in
+bpffirst*) note "obj_pid with bpf ahead of apparmor: ${record:-none}" ;;
+*" obj=unconfined "*) ok "obj_pid_has_apparmor_object" ;;
+*) bad "obj_pid_has_apparmor_object" ;;
+esac
+
 # The kernel's own complaint, at error priority, for any of the above.
-errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx')
+if [ "$mode" = bpffirst ]; then
+	dmesg | grep 'audit: error in audit_log_obj_ctx' | head -3 |
+		sed 's/^/WAY-LSMORDER note kernel /'
+	errors=$(dmesg | grep -E 'audit: error in audit_log_subj_ctx')
+else
+	errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx')
+fi
 if [ -z "$errors" ]; then
 	ok "no_audit_context_errors"
 else

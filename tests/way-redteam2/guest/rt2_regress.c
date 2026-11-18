@@ -406,11 +406,12 @@ int rt2_regress_group(void)
 	pool_regression();
 
 	struct way_audit_status plain_before, plain_after;
-	if (rt2_audit_status(wayfd, &plain_before))
+	int plain_audit_ready = !rt2_audit_status(wayfd, &plain_before);
+	if (!plain_audit_ready)
 		rt2_bad(__FILE_NAME__, __LINE__, "plain audit before: %s", strerror(errno));
 	if (rt2_run_as(PLAIN_UID, PLAIN_GID, plain_user_probes, NULL))
 		rt2_bad(__FILE_NAME__, __LINE__, "plain user run");
-	if (!rt2_audit_status(wayfd, &plain_after)) {
+	if (plain_audit_ready && !rt2_audit_status(wayfd, &plain_after)) {
 		struct way_audit_entry records[64];
 		int n = rt2_audit_read(wayfd, plain_before.head_seq + 1,
 					plain_after.head_seq, records, 64), seen = 0;
@@ -427,7 +428,8 @@ int rt2_regress_group(void)
 		}
 		if (seen == 1) rt2_ok("plain user LIST EPERM audited once");
 		else rt2_bad(__FILE_NAME__, __LINE__, "plain LIST audit records=%d, wanted one", seen);
-	} else rt2_bad(__FILE_NAME__, __LINE__, "plain audit after: %s", strerror(errno));
+	} else if (plain_audit_ready)
+		rt2_bad(__FILE_NAME__, __LINE__, "plain audit after: %s", strerror(errno));
 
 	/* Plain root passes where agents are refused. */
 	errno = 0;

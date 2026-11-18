@@ -88,6 +88,16 @@ reason: The hook suite fills a memory control group on purpose, to see the shado
   task, a second reporting task, a line of another form among these, or a report of more
   than 160 lines is not excused.
 
+entry: hook-oom-kill-unreported
+scope: vm:way-hook*
+priority: 3
+pattern: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
+reason: The same kills as hook-oom-kill, past the first ten: the kernel prints the report
+  that leads a kill (who asked, the stack, the registers) at most ten times in five seconds
+  (mm/oom_kill.c:1051-1069, oom_rs), and the kill line itself always (mm/oom_kill.c:984).
+  The hook suite provokes thirteen kills of hook_guest in about a second, so the last three
+  stand alone. Only kills of hook_guest by uid 0, only in the hook suite.
+
 entry: hook-needs-decide
 scope: vm:way-hook*
 priority: 4

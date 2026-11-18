@@ -1,5 +1,17 @@
 # Way Desktop: Ask Bar and graphical consent on GNOME 50
 
+The card and attention kiosk show plain trust guidance: the real screen shows
+the holder's set private phrase; the documented attention key brings the real
+screen; password and phrase entry never belong in an ordinary desktop window;
+the old phrase is never requested to change it. Each kiosk's last frame warns
+that the next screen is the ordinary desktop and cannot speak for the system.
+The frame is advice, not enforcement against windows drawn by programs in the
+user's own session. The root helper spends 1.5 seconds on it before the
+existing thaw, activate, wait-active, stop order. The final card answer
+precedes the notice; a crash during it cannot change the answer. Desktop
+imitation can still collect credentials from a careless user after hand-back,
+so phrase harvest remains an OPEN limit.
+
 `desktop/` provides the extension and presenter helper. `tests/way-desktop/` drives the
 Ubuntu desktop instance through QMP. No kernel or existing service source was changed.
 The first passing acceptance run uses GNOME Shell 50.1, the prepared `desktop.qcow2`, and

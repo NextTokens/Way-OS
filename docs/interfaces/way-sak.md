@@ -1,5 +1,22 @@
 # Way secure attention and private phrase
 
+Both trusted screens say that a set private phrase appears on the system's
+screen and a screen missing it is not the system's. They explain that
+Ctrl+Alt+F10 on a supported keyboard brings the real screen from anywhere;
+the system never asks for a password or phrase in an ordinary desktop window;
+phrase changes happen only on the attention screen after that key, without
+asking for the old phrase. When the phrase is unset, the attention screen
+explains what will appear once it is set and cards remain unavailable.
+
+Before either kiosk returns to the desktop, its last frame says, “Trusted
+screen closing. Next is your ordinary desktop; it cannot speak for the system.”
+The root helper holds this frame for 1.5 seconds before thawing and activating
+the desktop, waiting for it to report active, then stopping the kiosk. The
+notice is advice on the trusted screen, not a way to stop a desktop program
+from drawing an imitation. A careless holder can still give a password and
+new phrase to an imitation after return; `lookalike-phrase-harvest` stays OPEN
+for that user-dependent limit.
+
 `way-sak` reserves **Ctrl+Alt+F10** on the QEMU virtio keyboard. Its receive
 callback recognizes the chord before forwarding key events to the input core.
 It consumes F10 while the chord is held and increments a read-only event on

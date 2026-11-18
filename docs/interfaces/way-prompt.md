@@ -1,5 +1,20 @@
 # Way prompt: consent on a separate session and terminal
 
+The consent card and attention screen tell the holder that a set private
+phrase marks the real screen, Ctrl+Alt+F10 on a supported keyboard brings it
+from anywhere, and the system never asks for a password or phrase in a
+desktop window. They direct phrase changes to the trusted attention screen
+after that key and say the old phrase is never requested. When unset, the
+attention screen explains that the phrase will appear after it is set.
+
+After a card answer is final, or when the attention screen is closing, the
+last kiosk frame says, “Trusted screen closing. Next is your ordinary desktop;
+it cannot speak for the system.” The root helper shows it for 1.5 seconds,
+then preserves the established thaw, activate, wait-active, stop order.
+The notice is advice while the trusted kiosk owns the display; it cannot
+prevent a desktop imitation or a person entering a password and new phrase
+there. That phrase-harvest limit remains OPEN.
+
 The secure-attention gesture and private phrase added after this original
 acceptance run are specified in [way-sak.md](way-sak.md). The historical
 limitations and measurements below describe the earlier prompt build.

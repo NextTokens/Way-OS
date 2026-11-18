@@ -115,10 +115,18 @@ executable whatever `chmod` or `git update-index --chmod=+x` said.
   kernel log of the boot (a warning with its call trace, BUG, Oops, a lockdep or sanitizer
   report, a stall or lockup: `tools/judge-log.sh` has both lists). What a payload prints is
   never taken for the kernel's word, and neither is what it writes into `/dev/kmsg`.
+- A kernel record of priority 0 to 4 (emergency to warning) fails the run as well, splat or
+  not, unless `tools/kernel-log.allow` names it for this run. The run's scope words there
+  are `guest:instance`, `payload:<the payload folder's name>`, `suite:<the name of the
+  folder it lies in>` (the suites build their payloads in a scratch folder of their own
+  name), `config:<fragment>` for each configuration fragment of the kernel, and what
+  `WL_INSTANCE_SCOPE` adds. A payload that makes the kernel warn on purpose needs an entry
+  with a reason, scoped to itself.
 - The judge runs `run.sh` through a `run.sh` of its own on the payload disk, the static
   program `tools/guest/handover.c`: the payload's is there as `.way-run.sh` (its `$0`),
   started from the same directory, in a control group of its own, its output read by that
-  program and passed to the serial console and to `results/output.log`. When it has
+  program and passed to the serial console and to `results/output.log` byte for byte (a
+  NUL byte too; output that cannot be written fails the run). When it has
   returned, that group is killed, every other process of the instance is stopped (frozen,
   the system manager too), the payload's exit status and the kernel log are printed on the
   serial console, from where the judge takes them, and the instance is powered off at once.

@@ -2,11 +2,12 @@
 
 Every suite boots a guest and asks whether it passed. What that question lets through, every
 suite lets through, so it is answered in one place: `tools/judge-boot.sh` judges one boot, and
-`tools/judge-log.sh` holds the two lists it looks for. `tools/run-vm.sh` (the small guest),
+`tools/judge-log.sh` holds what it looks for (two lists, and the rule for the kernel's
+warnings with its allow-list, `tools/kernel-log.allow`). `tools/run-vm.sh` (the small guest),
 `tools/instance/run-instance.sh` (the instance) and every walk that boots an image call it
 once per boot. `sh tests/way-tools/run.sh` checks all of it on the host, without a guest.
 
-## The two lists
+## The two lists and the warning rule
 
 - **Failure markers**, at the start of a line of what programs printed: `WAY-<SUITE> FAILED`
   with anything after it, `WAY-<SUITE>-FAILED` as a whole word, and `WAY-TEST exit=<not 0>`.
@@ -18,10 +19,19 @@ once per boot. `sh tests/way-tools/run.sh` checks all of it on the host, without
   `DEBUG_LOCKS_WARN_ON`, `ODEBUG:`, RCU stalls, soft and hard lockups, hung tasks, an
   interrupt nobody handles, a panic.
 
-The two are never mixed. A program may print `BUG: ` as data, and a console that programs
-write to cannot say who wrote a line, so splats are looked for only in records that are known
-to be the kernel's own, and only at the start of a message: the text further on can be a
-program's (a task's name, a file's).
+- **The kernel's warnings**: every record of the kernel's own of priority 0 to 4 (emergency
+  to warning) fails the boot, splat or not, unless an entry of `tools/kernel-log.allow` names
+  it for that boot (see "The allow-list"). A splat fails at every priority, whatever the
+  allow-list says.
+
+The two lists are never mixed. A program may print `BUG: ` as data, and a console that
+programs write to cannot say who wrote a line, so splats and warnings are looked for only in
+records that are known to be the kernel's own, and splats only at the start of a message: the
+text further on can be a program's (a task's name, a file's).
+
+For a marker, a NUL byte is not there (a terminal shows none) and a carriage return ends a
+line as a newline does (what follows it stands at the start of a line on a terminal). Any
+other byte before a marker's words on its line means the line does not begin with them.
 
 ## What a kernel log must prove
 
@@ -32,7 +42,27 @@ the log is
 - **whole**: nothing is missing from the boot's first record on;
 - **ended**: the capture reached the log's end, and what the kernel said after it, up to the
   power-off, was judged too;
-- **the kernel's**: the records judged are the kernel's own, not what a program wrote.
+- **the kernel's**: the records judged are the kernel's own, not what a program wrote;
+- **graded**: each record comes with its priority. In the hand-over's print it is the
+  record's first field; a journal is asked for each priority in turn (its short output form
+  shows none), with a count to show that no record was left out.
+
+Which part of a boot is judged with priorities:
+
+- from the boot's first record to the hand-over's last read (small guest, signed test
+  images, instance): every record, with its own priority;
+- from that last read to the power-off: the hand-over opens the console for priority 0 to 4
+  alone, and writes one record of priority 4 into the kernel log to show that such a record
+  does reach the console (`WAY-HANDOVER console open` and the first 16 digits of the
+  commitment; the judge requires it among the console's kernel lines from the hand-over's
+  beginning on). Every kernel line of the console from then on is therefore a warning or
+  worse and fails the boot unless the allow-list names it; its exact priority is not known,
+  so an entry of any priority fits it. A record of priority 5 to 7 made in that interval is
+  not seen at all: of the splats, only kmemleak's summary line has such a priority;
+- a walk: every record of the journal with its priority, up to the journal's stop in the
+  shutdown; nothing after that. `image-shutdown.py` is the one check beyond it: its copy of
+  the image boots with `ignore_loglevel console_msg_format=syslog`, so each kernel line of
+  the shutdown's console says its priority and whose it is.
 
 | Boot | How the log reaches the judge | Whole | Ended | The kernel's |
 |---|---|---|---|---|
@@ -41,7 +71,7 @@ the log is
 | Instance, shutdown judged (`WL_INSTANCE_SHUTDOWN=judged`, and every kept disk) | The same program kills and stops nothing, prints the log and returns; the instance shuts down as usual | The same | The same; the tail is the instance's own shutdown | Facility 0 in the print; in the tail, lines with the kernel's time stamp (this mode trusts the programs of the shutdown) |
 | Walk of an installed image that powers off | The walk reads the journal from the boot's disk after the power-off (`tools/boot-journal.sh`) | The first record is the boot's first, and the journal of that boot never says it missed kernel messages | The journal holds its own stop. What the kernel says after that is not judged by a walk | The journal's transport and facility fields, not a name a program can give itself |
 | Walk that stops the machine from outside (seats, phrase) | The walk asks the journal through its serial login just before | The same | The end line printed after the journal; there is no shutdown | The same |
-| `image-shutdown.py`, once | As a walk, on a copy of the standard image whose boot loader configuration got `ignore_loglevel` | The same | The journal to its stop, then the console from the power-off request to `reboot: Power down` | The journal's fields; on the console, lines with the kernel's time stamp |
+| `image-shutdown.py`, once | As a walk, on a copy of the standard image whose boot loader configuration got `ignore_loglevel console_msg_format=syslog` | The same | The journal to its stop, then the console from the power-off request to `reboot: Power down` | The journal's fields; on the console, lines with the kernel's time stamp |
 
 The end line is `WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|shutdown>`. It
 carries the test's exit status as the hand-over's process saw it (the script's or the payload's
@@ -52,11 +82,20 @@ passed. It names the last record printed, and the judge counts the records up to
 The log is printed while the console is closed to kernel messages, and read again after every
 drain of the console until nothing new is left: however many records arrive while it is
 printed, they are printed with it (a log that never stops growing is a failure, and the
-hand-over says so). The hand-over writes nothing into the kernel log (the kernel rate-limits
-such writes and drops them silently). Before its end line it opens the console for the
-kernel's messages of every level and reads once more: every record is in the print or on the
-console after the opening, and the console is judged from there to the power-off, the
-kernel's own work of powering off included.
+hand-over says so). The hand-over writes one record into the kernel log, the proof above, and
+no more (the kernel rate-limits such writes, ten in five seconds a descriptor, and drops the
+rest silently). Before its end line it opens the console for the kernel's messages of
+priority 0 to 4 and reads once more: every such record is in the print or on the console
+after the opening, and the console is judged from there to the power-off, the kernel's own
+work of powering off included.
+
+In the instance the hand-over passes the payload's output on itself, byte for byte: exactly
+the bytes it read from the payload's pipe, each write continued until all of it is written
+(a short write, an interrupted one, a console that would block), to the console and to
+`results/output.log`. A NUL or any other control byte goes through as it came; the judge,
+not the hand-over, decides what a line is. Output that could not be written is not silent:
+the hand-over says so in a failure line and makes the status in its end line 125 where it
+was 0.
 
 A record is printed with each `[` of it written as `\x5b`. So a printed record never holds
 what a console line of the kernel begins with, a time stamp in brackets, whatever a program
@@ -64,9 +103,31 @@ wrote into the kernel log; and when a kernel line cuts a line of the hand-over i
 judge can put them apart again without mistaking a record's text for one.
 
 A boot whose firmware failed to measure it (the EFI stub says so on the console) fails,
-whatever passed in it: what a test pins from such a boot is short. A caller that knows its
-boot has a TPM and is meant to be measured says `--measured`, and the kernel's `efi:` record
-must then name the TPM event log.
+whatever passed in it: what a test pins from such a boot is short. The stub's words are
+looked for only above a boundary that no test can reach, since a test may print them too:
+
+- with a hand-over (small guest, signed test images, instance): the line of the commitment,
+  the one the end line opens. The hand-over prints it before it starts the test: as the
+  first process of the small guest, and before the payload in the instance, whose own user
+  space ran before but no test. All of the console above it is read, so a machine that was
+  reset before its first process and started again is read through both starts;
+- for a walk of an installed image, which boots quietly and prints no such line: the length
+  of the console when the walk gave the guest its first input (a line on the serial port, a
+  key, the pointer), which the walks' boot class notes itself (`watch_input()`,
+  `--before-test`). An installed image holds no test code, so test text reaches its console
+  only through what the walk does. Without that number the judge does not look for the
+  stub's words, and refuses `--measured`.
+
+A caller that knows its boot has a TPM and is meant to be measured says `--measured`: the
+kernel's `efi:` record must then name the TPM event log, and with a hand-over a kernel line
+of time 0.000000 must stand above the commitment (a console that begins in the middle of
+the boot does not show the firmware's part, and such a boot is not shown measured). The one
+control whose boot is unmeasured on purpose says `--unmeasured`.
+
+A console holds one boot: both boot scripts start QEMU with `-no-reboot`, so a guest that
+resets ends the run. A second hand-over after the judged one fails the boot. What the judge
+cannot see is a second start of a quiet image below the walk's first input: it relies on
+`-no-reboot` there.
 
 The hand-over program is one process whose image is fixed before the test starts (a running
 program's file cannot be written, and the instance gets the payload disk read-only). After the
@@ -130,16 +191,32 @@ What root in a guest can still do, exactly:
 
 ## The allow-list
 
-`tools/judge-log.sh` can hold lines its expressions match that are known and harmless, each
-with its reason. It is empty. Its one entry was UBSAN's alignment report, which the debug
-variant printed over a hundred times a boot on x86; `kernel/configs/way-debug.config` no
-longer sets `CONFIG_UBSAN_ALIGNMENT` (the reason is there). A line is added only when it is
-understood. A warning in a suite that passed before is a finding to report, not a line to add.
+`tools/kernel-log.allow` names the kernel records of priority 0 to 4 that do not fail a boot.
+Its head says how an entry is written: a name, a scope (every boot, or words of what the boot
+is: the kind of guest, a small guest's name, an instance's payload and suite, a walk's boot, a
+configuration fragment of the kernel, a probe), the record's priority, a pattern that must fit
+the whole message, and a reason. A report of many lines (a kill by the out-of-memory killer
+with its stack) is described by its first line, its last, and the forms a line between them
+may have. The judge refuses the whole list when an entry has no reason, names with every
+verdict the entries that passed records, and names the entries for that boot that no record
+met, so that a stale one is seen.
+
+An entry is written when somebody has looked into the message: a test provokes it on purpose,
+or it is not the project's to fix and does no harm. What is not plain is the lead's decision.
+A message nobody has looked into gets no entry and fails its runs until somebody has. The
+table of what the saved logs held when the rule began, with a proposal for each message, was
+made before the first entry (wave 13, round 7); the rows without an entry are open findings.
+
+The splats have a list of exceptions of their own in `tools/judge-log.sh`. It is empty and is
+meant to stay so (its one entry was UBSAN's alignment report, which the debug variant printed
+over a hundred times a boot on x86; `kernel/configs/way-debug.config` no longer sets
+`CONFIG_UBSAN_ALIGNMENT`). A splat in a suite that passed before is a finding to report.
 
 Not splats, by decision, although they look alarming: an out-of-memory kill with its call
-trace (the hook suite provokes them), a program's crash line (`traps: ...`), "used greatest
-stack depth", the clock source watchdog's "read timed out", and a kernel notice that has
-`WARNING:` further on in its message. `run.sh` holds one case for each.
+trace, a program's crash line (`traps: ...`), "used greatest stack depth", the clock source
+watchdog's "read timed out", and a kernel notice that has `WARNING:` further on in its
+message. That does not make them pass: the lines of an out-of-memory kill are of priority 3
+and 4 and fail a boot unless an entry describes the report (the hook suite has one).
 
 ## The tests
 
@@ -150,13 +227,20 @@ stack depth", the clock source watchdog's "read timed out", and a kernel notice 
   killed before its exit line, a forged hand-over (before the real one, with the guest
   powered off early, with a forged commitment, printed again once the secret is out), a ring
   that wrapped, a gap, a record too few or too many, a kernel line that cut the end line in
-  two, a burst of late records, a console that was closed before the power-off, lines a
-  surviving process printed after the instance's end line, a QEMU that failed or ran into
-  its time limit, a journal without its stop, a quiet image's shutdown offered as judged.
+  two, a burst of late records, a console that did not show the hand-over's own record,
+  lines a surviving process printed after the instance's end line, a QEMU that failed or
+  ran into its time limit, a journal without its stop, a quiet image's shutdown offered as
+  judged; a kernel record of each priority from 0 to 7, an entry of the allow-list in and
+  out of its scope, without a reason, for another priority, a report an entry describes and
+  one that never ends; a journal exported without priorities or with a record too few; the
+  stub's words above and below each boundary, a machine that started twice, a console that
+  begins in the middle of the boot, a second hand-over after the judged one.
   Every case runs; the last line says how many gave another verdict than expected.
 - `handover-test.sh` (run by `run.sh`) builds the hand-over program for the host and feeds it
   a kernel log that grows while it prints: every record once and in order, whatever the
-  burst, and the end line's fields.
+  burst, and the end line's fields. A payload's output is passed on byte for byte: a failure
+  line after a NUL byte, one in the middle of a megabyte on a console that would block, one
+  written in two writes; a console or a copy that cannot be written makes the status 125.
 - `walks_test.py` (run by `run.sh`) runs the walks' own judges on a boot object that was
   never started, and checks that every walk reaches one for every boot.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
@@ -172,15 +256,43 @@ stack depth", the clock source watchdog's "read timed out", and a kernel notice 
     control group, and with a process that keeps the console closed: each fails the run. A
     warning raised by a shutdown hook fails a run whose shutdown is judged, and cannot
     happen in a run the hand-over ends. A quiet payload passes both ways. A payload that
-    exits 0 and whose last line is a failure marker fails the run on that line.
-  - `guest-controls.sh` (needs a built kernel, `WL_KERNEL_OUT`): a script that forges the
-    exit text and is killed, or exits 1, fails; a burst of kernel records that runs from
-    the test's end to the power-off passes, and every record of it is found, in the
-    hand-over's print or on the console after its opening, numbered without a gap;
-    records whose text looks like the kernel's time stamps pass.
+    exits 0 and whose last line is a failure marker fails the run on that line, also when
+    a NUL byte stands before it. A kernel line of priority 4 that is no splat fails the
+    run, during the payload and in the kernel's power-off work; asked again about the same
+    console, the judge passes it only under an entry for this payload or for instances.
+    `--build` builds its kernel and test module first, outside the lane.
+  - `guest-controls.sh` (the dev variant's kernel, or `WL_KERNEL_OUT`): a script that forges
+    the exit text and is killed, or exits 1, fails; a burst of harmless kernel records from
+    the test's end on passes, with every record the log held at the last read printed once
+    (what is logged after it at priority 6 is not seen); the same burst at priority 4
+    fails, and each record of it is in the print or on the console after it, numbered
+    without a gap; one kernel line of priority 4 that is no splat fails, and passes only
+    under an entry for this guest that has a reason; the same line in the kernel's
+    power-off work fails; records whose text looks like the kernel's time stamps pass.
   - `poweroff-warning.sh` (the same kernel): a warning raised in the kernel's own
     power-off work, after the end line, fails the run; the same guest without it passes.
     Both build the test module of `late-warn/` against that kernel.
   - `image-shutdown.py` (heavy lane): the whole shutdown of an installed image, once.
+
+Where a control shows less than it might seem to:
+
+- **The payload's last line** (round 6): no control is red on the old tools for the race
+  itself. The old instance wrapper froze a separate forwarder that could still hold the
+  payload's last line; whether it did was a matter of timing, and a guest run of the old
+  wrapper mostly kept the line. What the tests show is the new structure (the hand-over
+  reads the payload's pipe itself, to its end, before it stops anything), not a failure of
+  the old one.
+- **The stop check** (round 6): `handover-test.sh` exits 2 on the tools before round 6 only
+  because its self-test modes did not exist there. That does not show how the old check
+  behaved. The new check's cases (a group that is not frozen, a state that cannot be read,
+  a running process in the root group) are tests of the new code alone.
+- **A NUL byte before a failure line** (round 7) is red on the old tools: the old hand-over
+  passed 3 bytes of 35 on in `handover-test.sh`'s case.
+- **The stub's words in a quiet image** (round 7) are red on the old judge in the walk form
+  (it read the whole console when no kernel line and no `WAY-` line bounded it); with a
+  hand-over the old judge already stopped at the first `WAY-` line, so that case was green
+  before and after. The machine that started twice is red on the old judge.
+- **The priority rule** (round 7) is red on the old tools in every form: they never looked
+  at a record's priority.
 
 `tests/way-redteam/judge-test.sh` keeps its cases about the marker forms on `run-vm.sh`.

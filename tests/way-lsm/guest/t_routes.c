@@ -162,6 +162,13 @@ void expect_watch_records(uint64_t after, __u64 agent, pid_t pid,
 		       count, arg, 1);
 }
 
+void expect_refusal_records(uint64_t after, uint32_t kind, __u64 agent,
+			    pid_t pid, const char *name, uint32_t arg,
+			    unsigned int count)
+{
+	expect_records(after, kind, agent, pid, name, count, arg, 1);
+}
+
 void report_open(struct report *r)
 {
 	EXPECT_OK(pipe2(r->ready, O_CLOEXEC));

@@ -35,6 +35,10 @@ void t_agent_decides_nothing_through_a_handed_permission_group(void);
 void t_event_read_before_minting_is_not_answered_after(void);
 void t_agent_gains_nothing_through_a_ring_personality(void);
 
+/* t_credentials.c */
+void t_mint_refuses_an_inherited_sqpoll_ring(void);
+void t_agent_cannot_use_a_kept_or_handed_perf_event(void);
+
 /* t_peer.c */
 void t_peer_query_returns_the_peers_principal(void);
 void t_peer_query_works_for_a_socket_peer(void);

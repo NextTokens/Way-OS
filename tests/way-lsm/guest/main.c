@@ -45,6 +45,8 @@ static const struct {
 	TEST(t_agent_decides_nothing_through_a_handed_permission_group),
 	TEST(t_event_read_before_minting_is_not_answered_after),
 	TEST(t_agent_gains_nothing_through_a_ring_personality),
+	TEST(t_mint_refuses_an_inherited_sqpoll_ring),
+	TEST(t_agent_cannot_use_a_kept_or_handed_perf_event),
 	TEST(t_peer_query_returns_the_peers_principal),
 	TEST(t_peer_query_works_for_a_socket_peer),
 	TEST(t_peer_query_fails_cleanly),
@@ -58,7 +60,9 @@ static int is_route_test(void (*fn)(void))
 	       fn == t_agent_reads_a_handed_fanotify_group_as_its_own ||
 	       fn == t_agent_decides_nothing_through_a_handed_permission_group ||
 	       fn == t_event_read_before_minting_is_not_answered_after ||
-	       fn == t_agent_gains_nothing_through_a_ring_personality;
+	       fn == t_agent_gains_nothing_through_a_ring_personality ||
+	       fn == t_mint_refuses_an_inherited_sqpoll_ring ||
+	       fn == t_agent_cannot_use_a_kept_or_handed_perf_event;
 }
 
 int main(int argc, char **argv)

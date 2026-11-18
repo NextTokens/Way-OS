@@ -33,6 +33,9 @@ uint64_t chain_head(void);
  */
 void expect_watch_records(uint64_t after, __u64 agent, pid_t pid,
 			  uint32_t arg, unsigned int count);
+void expect_refusal_records(uint64_t after, uint32_t kind, __u64 agent,
+			    pid_t pid, const char *name, uint32_t arg,
+			    unsigned int count);
 
 /*
  * A child that is or is not an agent reports through a pipe: its principal

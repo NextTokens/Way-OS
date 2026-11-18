@@ -11,8 +11,8 @@
  *   allow or to refuse, nor take marks away; the task that waits is answered
  *   by the watcher that is no agent;
  * - an event a task read before it minted is not answered by it afterwards;
- * - a ring's personality registered before minting, which lends the agent's
- *   request the credentials the task had then, lends it none of this.
+ * - a ring's personality registered before minting cannot be used for new
+ *   requests after the task becomes an agent.
  *
  * Each is paired with a reader that is no agent and gets everything, and
  * each refusal must leave its record. Built only in the red-team kernel, as
@@ -584,7 +584,7 @@ void t_event_read_before_minting_is_not_answered_after(void)
 /*
  * A ring cannot be sent over a socket, but it can be kept: a personality
  * registered on it before minting is the credentials the task had then, and
- * a request that names it runs with those as its subjective credentials.
+ * a request that names it must be refused before those credentials are used.
  */
 struct ring {
 	int fd;
@@ -650,11 +650,9 @@ static int ring_do(struct ring *r, struct io_uring_sqe *sqe)
 static void reads_through_its_old_personality(void *arg)
 {
 	struct reader *rd = arg;
-	char buf[8192] __attribute__((aligned(8)));
 	struct fanotify_response allow = { .fd = 0, .response = FAN_ALLOW };
 	struct io_uring_sqe sqe;
-	struct told told;
-	struct ring ring;
+	struct ring ring, own;
 	int group, res;
 	char done;
 
@@ -673,7 +671,7 @@ static void reads_through_its_old_personality(void *arg)
 	if (group < 0)
 		return;
 
-	/* The personality is in force: it opens what the agent itself may not. */
+	/* The old personality cannot make a new open as the pre-mint task. */
 	EXPECT_ERRNO(open(SECRET, O_RDONLY | O_CLOEXEC), EACCES);
 	memset(&sqe, 0, sizeof(sqe));
 	sqe.opcode = IORING_OP_OPENAT;
@@ -681,23 +679,16 @@ static void reads_through_its_old_personality(void *arg)
 	sqe.addr = (unsigned long)SECRET;
 	sqe.open_flags = O_RDONLY | O_CLOEXEC;
 	res = ring_do(&ring, &sqe);
-	EXPECT(res >= 0);
-	if (res >= 0)
-		close(res);
+	EXPECT(res == -EPERM);
 
-	/* It does not make the agent a reader that is told who and handed files. */
+	/* The old personality is refused before either fanotify use. */
 	memset(&sqe, 0, sizeof(sqe));
 	sqe.opcode = IORING_OP_READ;
 	sqe.fd = group;
-	sqe.addr = (unsigned long)buf;
-	sqe.len = sizeof(buf);
+	sqe.addr = (unsigned long)&allow;
+	sqe.len = sizeof(allow);
 	res = ring_do(&ring, &sqe);
-	EXPECT(res > 0);
-	count_events(buf, res, getppid(), &told);
-	EXPECT(told.events >= 1);
-	EXPECT(told.with_file == 0);
-	EXPECT(told.with_opener == 0);
-	EXPECT(told.with_other == 0);
+	EXPECT(res == -EPERM);
 
 	/* Nor one that answers. */
 	memset(&sqe, 0, sizeof(sqe));
@@ -706,6 +697,22 @@ static void reads_through_its_old_personality(void *arg)
 	sqe.addr = (unsigned long)&allow;
 	sqe.len = sizeof(allow);
 	EXPECT(ring_do(&ring, &sqe) == -EPERM);
+
+	/* A personality registered by this agent keeps its own principal. */
+	res = ring_make(&own);
+	EXPECT(res == 0);
+	if (!res) {
+		memset(&sqe, 0, sizeof(sqe));
+		sqe.opcode = IORING_OP_OPENAT;
+		sqe.fd = AT_FDCWD;
+		sqe.addr = (unsigned long)"/dev/null";
+		sqe.open_flags = O_RDONLY | O_CLOEXEC;
+		res = ring_do(&own, &sqe);
+		EXPECT(res >= 0);
+		if (res >= 0)
+			close(res);
+		close(own.fd);
+	}
 	close(group);
 	close(ring.fd);
 }
@@ -754,6 +761,8 @@ void t_agent_gains_nothing_through_a_ring_personality(void)
 		not_built("io_uring");
 		return;
 	}
-	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_READ, 1);
-	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_RESPONSE, 1);
+	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_READ, 0);
+	expect_watch_records(before, agent, pid, WAY_AUDIT_WATCH_RESPONSE, 0);
+	expect_refusal_records(before, WAY_AUDIT_REFUSE_KERNEL, agent, pid,
+			       "io_uring credentials", 0, 3);
 }

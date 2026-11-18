@@ -30,6 +30,28 @@ KBUILD_BUILD_HOST="waylinux"
 export KBUILD_BUILD_USER KBUILD_BUILD_HOST
 
 fail() { echo "build-kernel: $*" >&2; exit 1; }
+
+# Only the fragments change the configuration: everything after the validation below must leave
+# .config as it was validated. So the make arguments a caller may add are targets that do not
+# configure, and M=, V= and W=; anything that configures, cleans the configuration away, or
+# points make at another output, file or configuration is refused here, before anything runs.
+for arg in "$@"; do
+    case "$arg" in
+    M=?*|V=*|W=*) ;;
+    *=*) fail "make argument $arg: only M=, V= and W= are passed on; the output, the configuration and the toolchain are this script's" ;;
+    -*) fail "make option $arg: this script sets make's options itself" ;;
+    '') fail "an empty make argument" ;;
+    *config|mrproper|distclean|kselftest-merge)
+        fail "make target $arg would change or remove the configuration; the fragments (kernel/configs, WL_KERNEL_FRAGMENTS) are the only way to change it" ;;
+    esac
+done
+for var in $(env | sed -n 's/^\(KCONFIG_[A-Z0-9_]*\)=.*/\1/p') KBUILD_DEFCONFIG KBUILD_KCONFIG KBUILD_OUTPUT; do
+    if [ -n "$(printenv "$var" 2>/dev/null || :)" ]; then
+        fail "$var is set in the environment: it would make Kbuild read or write another configuration than the one validated here"
+    fi
+done
+# An outer make's flags, variables and extra makefiles reach make through these; none applies.
+unset MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEFILES MAKEOVERRIDES MAKELEVEL
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
 SRC=$(cd "$SRC" && pwd)
 mkdir -p "$OUT"
@@ -106,6 +128,8 @@ fi
 
 kmake rustavailable
 
+# The configuration is validated before the final make and, if make changed it, again after it.
+validate() {
 # What the fragments ask for, in their order. A fragment may change a value an earlier one set
 # (turn it off, y to m, another number) only on purpose: the line directly above the change
 # must be "# override: <why>". Any other change fails the build, naming the option and both
@@ -176,9 +200,9 @@ rm -f "$wanted"
 # later fragment changes one only with an override line. This keeps that list whole: the
 # variant is resolved again, with and without the fragment, and a symbol whose value differs
 # but that the fragment does not name fails the build (a rebase that adds a dependant, say).
-# It runs whenever this call configured the output (stale above), whatever the make target. A
-# build of external modules (M=) on an output this call left as it was skips it: nothing it
-# checks has changed, and such builds run often and side by side.
+# It runs on every call but one: a build of external modules (M=) on an output this call did
+# not configure skips it, since nothing it checks has changed and such builds run often and
+# side by side. It runs again, with the rest of the validation, if the final make changed .config.
 hardening_check() {
     hard=
     rest=
@@ -216,7 +240,9 @@ hardening_check() {
     return 1
 }
 hardening_check "$@" || missing=1
-[ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
+[ "$missing" -eq 0 ]
+}
+validate "$@" || fail "the final configuration does not match its fragments"
 # Written only when it changes, through a name of this call's own: builds of external
 # modules (M=) may run side by side on one output (tools/kernel-variant.sh --make).
 if [ ! -f "$OUT/.way-fragments" ] || [ "$(cat "$OUT/.way-fragments")" != "$fragment_set" ]; then
@@ -227,5 +253,25 @@ fi
 if [ $# -eq 0 ]; then
     set -- bzImage modules
 fi
+# A successful exit means the output holds the validated configuration. If the final make
+# changed .config (Kbuild's own syncconfig after a kernel or toolchain change, or anything not
+# foreseen above), the symbols that changed are named and the whole validation runs again on
+# the new file, the hardening dependant check included; the build fails unless it passes.
+validated=$OUT/.way-validated.$$
+trap 'rm -f "$validated"' EXIT
+config_list() {
+    sed -n -e 's/^\(CONFIG_[A-Z0-9_]*\)=\(.*\)$/\1 \2/p' \
+        -e 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1 n/p' "$1" | LC_ALL=C sort
+}
+config_list "$OUT/.config" > "$validated"
+sum=$(sha256sum < "$OUT/.config")
 kmake -j"$JOBS" "$@"
+[ -f "$OUT/.config" ] || fail "make removed the validated configuration"
+if [ "$(sha256sum < "$OUT/.config")" != "$sum" ]; then
+    changed=$(config_list "$OUT/.config" | LC_ALL=C comm -3 "$validated" - | sed 's/^\t//; s/ .*//' |
+        LC_ALL=C sort -u | tr '\n' ' ')
+    echo "build-kernel: make changed the validated configuration (${changed:-no symbol, only its text}); validating it again" >&2
+    stale=1
+    validate "$@" || fail "the configuration make left does not match its fragments"
+fi
 echo "build-kernel: done: $OUT"

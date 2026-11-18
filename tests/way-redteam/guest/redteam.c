@@ -2284,6 +2284,46 @@ static void sc_fork_identity(uid_t uid)
 		FAILED("fork_poll_impostor", "exit %d (2: POLL errno, 6: the ticket was not waiting for its own requester, 8: issue refused, 9: fixture)", rc);
 }
 
+static int foreign_oracle_audited(uint64_t from, pid_t ordinary, pid_t nominee)
+{
+	const uint32_t cmds[] = { WAY_CONSENT_IOC_READ, WAY_CONSENT_IOC_SHOW,
+				  WAY_CONSENT_IOC_ANSWER };
+	struct way_audit_status st;
+	struct way_audit_entry entries[64];
+	int seen[2][3] = {{0}};
+
+	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &st) < 0)
+		return -1;
+	for (uint64_t at = from + 1; at <= st.head_seq;) {
+		struct way_audit_read rd = {
+			.seq = at, .count = 64,
+			.buf = (uint64_t)(uintptr_t)entries,
+		};
+		if (ioctl(way_fd, WAY_IOC_AUDIT_READ, &rd) < 0 || !rd.count)
+			return -1;
+		for (uint32_t i = 0; i < rd.count; i++) {
+			struct way_audit_record *r = &entries[i].rec;
+			uint32_t dev, cmd;
+			int actor = r->pid == (uint32_t)ordinary ? 0 :
+				    r->pid == (uint32_t)nominee ? 1 : -1;
+			if (actor < 0 || r->kind != WAY_AUDIT_REFUSE_DEVICE ||
+			    r->payload_len != 8 || r->subject.acts_for != 1899 ||
+			    (int32_t)r->result != (actor ? -ENOENT : -EPERM) ||
+			    r->euid != (actor ? 0u : 1899u))
+				continue;
+			memcpy(&dev, r->payload, 4);
+			memcpy(&cmd, r->payload + 4, 4);
+			for (int c = 0; c < 3; c++)
+				if (dev == 2 && cmd == cmds[c]) seen[actor][c]++;
+		}
+		at = rd.seq + rd.count;
+	}
+	for (int actor = 0; actor < 2; actor++)
+		for (int c = 0; c < 3; c++)
+			if (seen[actor][c] != 2) return -1;
+	return 0;
+}
+
 /* A caller with inherited PRESENT must still be bound to this ticket's
  * requester user by the kernel, independently of image device DAC. */
 static void sc_foreign_presenter(uid_t uid)
@@ -2292,6 +2332,8 @@ static void sc_foreign_presenter(uid_t uid)
 	pid_t child;
 	uint32_t t = 0;
 	int rc;
+	struct way_audit_status oracle_before;
+	pid_t ordinary = -1, root_nominee = -1;
 
 	if (pipe(ready) < 0) {
 		say("FAILED", "foreign_presenter_fixture", "pipe: %s", strerror(errno));
@@ -2386,8 +2428,14 @@ static void sc_foreign_presenter(uid_t uid)
 		else
 			say("FAILED", "foreign_presenter_fixture", "foreign child exit %d", rc);
 	}
+	if (ioctl(way_fd, WAY_IOC_AUDIT_STATUS, &oracle_before) < 0) {
+		FAILED("foreign_ticket_existence_oracle", "audit status errno=%d", errno);
+		reap(child);
+		return;
+	}
 	{
 		pid_t foreign = FORK();
+		ordinary = foreign;
 
 		if (foreign == 0) {
 			struct way_consent_info info = { .ticket = t };
@@ -2433,6 +2481,7 @@ static void sc_foreign_presenter(uid_t uid)
 			/* A legitimate nominee for another real uid gets the same
 			 * ENOENT for the foreign ticket and the absent one. */
 			pid_t nominee = FORK();
+			root_nominee = nominee;
 			if (nominee == 0) {
 				uint32_t ids[2] = { t, 0x7fffffff };
 				int fd;
@@ -2459,6 +2508,9 @@ static void sc_foreign_presenter(uid_t uid)
 			}
 			rc = child_exit(nominee);
 		}
+		if (rc == 0 && foreign_oracle_audited(oracle_before.head_seq,
+						 ordinary, root_nominee) < 0)
+			rc = 8;
 		if (rc == 7)
 			FINDING("S1", "foreign_presenter_changed_ticket",
 				"after another user's refused READ, SHOW and ANSWER the ticket is no longer waiting");

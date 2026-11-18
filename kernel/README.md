@@ -57,8 +57,10 @@
   variant, a stale output, a build that went around the guard) is refused before it is packed.
   It is not claimed against a kernel file crafted to deceive it (a decoy payload and a
   redirected setup header, say): whoever can craft the kernel file inside the build can as
-  easily change the check, the fragments it reads, or the image after it. What stops a foreign
-  kernel from booting on a product is its signature, not this check.
+  easily change the check, the fragments it reads, or the image after it. On the Secure Boot and
+  release images, what stops a foreign kernel from booting is its signature, not this check; the
+  standard image is a development image whose BIOS boot chain checks nothing, so there nothing
+  stops one.
   `tools/product-kernel.py` reads the configuration embedded in the
   kernel file (`CONFIG_IKCONFIG`). Of an x86 bzImage, signed or not, it reads only the payload
   the setup header locates: the header's payload fields only when its boot protocol version has

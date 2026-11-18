@@ -15,8 +15,9 @@ What it is for: a kernel that the kernel's own build produced without those opti
 variant, a stale output, a build that went around the guard) is refused before it is packed.
 It is not claimed against a kernel file crafted to deceive it (a decoy payload and a redirected
 setup header, say): whoever can craft the kernel file inside the build can as easily change
-this check, the fragments it reads, or the image after it. What stops a foreign kernel from
-booting on a product is its signature, not this check (kernel/README.md).
+this check, the fragments it reads, or the image after it. On the Secure Boot and release
+images, what stops a foreign kernel from booting is its signature, not this check; the standard
+image is a development image whose BIOS boot chain checks nothing (kernel/README.md).
 
 What it reads, by container (anything else is refused, not guessed):
 - An x86 bzImage (boot sector signature and "HdrS" setup header), signed for UEFI or not: only

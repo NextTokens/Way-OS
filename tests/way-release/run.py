@@ -74,6 +74,9 @@ def main():
         command('python3', ROOT / 'image/reproducible.py', 'convert-raw', installed, raw)
         old_uki = run / 'old.efi'
         copy_out(raw, '/EFI/Linux/way.efi', old_uki)
+        # The kernel the checked release UKI carries: the rotated UKI must carry it too.
+        old_kernel = run / 'old-linux.efi'
+        old_kernel.write_bytes(sections(old_uki)['.linux'])
         command('qemu-img', 'convert', '-O', 'qcow2', raw, old_disk)
         next_unsigned = run / 'next.unsigned.efi'
         next_signed = run / 'next.signed.efi'
@@ -89,6 +92,8 @@ def main():
         command('python3', ROOT / 'tools/release/release.py', 'sign-efi', KEYS,
                 'kernel', next_unsigned, next_signed, '--name', 'kernel-next',
                 '--manifest', next_manifest)
+        command('python3', ROOT / 'tools/product-kernel.py', '--uki', next_signed, old_kernel,
+                'rotated release UKI')
         copy_in(raw, next_signed, '/EFI/Linux/way.efi')
         command('qemu-img', 'convert', '-O', 'qcow2', raw, next_disk)
         revoked = run / 'revoked.fd'

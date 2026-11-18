@@ -110,60 +110,73 @@ priority adjustment, not a hard latency or bandwidth guarantee. RT/deadline
 classes retain their kernel semantics. Full sched_ext switching is used for the
 normal, batch, idle, and ext policies.
 
-## Stall watchdog and rescue knobs
+## Stall watchdog and rescue
 
-Two kernel limits, both in `kernel/sched/ext/` of the tested kernel, decide
-how long a task may wait under this scheduler:
+Two kernel mechanisms, both in `kernel/sched/ext/` of the tested kernel,
+bear on how long a task may wait under this scheduler:
 
 - The **stall watchdog** (`timeout_ms`, `check_rq_for_timeouts` in `ext.c`):
-  once any runnable task has waited longer than the timeout, the kernel ejects
-  the scheduler (exit kind 1026) and the fair class takes over. It checks every
-  half timeout, and the tick catches a watchdog that fails to check in. The
-  kernel default and maximum is 30 s.
-- The **rescue overload threshold** (`sub.c`): rescue runs sub-scheduler tasks
-  that lack the caps for their CPU, at a bandwidth only the root scheduler sets
-  (`rescue_bandwidth_ppt`, `rescue_quantum_us`). Its threshold is 16 funding
-  periods, a period being the quantum divided by the bandwidth, clamped to
-  1 to 15 s. With the defaults, 2% and 5 ms: a 256 ms period and **4096 ms**.
-  A waiter parked that long ejects the sub that used the most rescue time;
-  after an ejection, the next sub on that CPU is judged one threshold later.
+  once a runnable task has waited longer than the timeout, the kernel ejects
+  the scheduler (exit kind 1026) and the fair class takes over. The check runs
+  as delayed work every half timeout, and the tick catches a watchdog work
+  that fails to check in. Every time quoted for it is nominal: delayed work has
+  no wall-time deadline, and a paused guest reports longer waits. The kernel
+  default and maximum timeout is 30 s.
+- **Rescue** (`sub.c`) runs sub-scheduler tasks that lack the caps for their
+  CPU, at a bandwidth only the root scheduler sets (`rescue_bandwidth_ppt`,
+  `rescue_quantum_us`). A waiter parked on a CPU's rescue queue past the
+  overload threshold, 16 funding periods (quantum divided by bandwidth,
+  clamped to 1 to 15 s; 4096 ms with the defaults, 2% and 5 ms), makes the
+  rescue timer look for the sub that used the most rescue time and eject it.
+  That ejection is conditional: the timer runs as paced work without a hard
+  deadline, no sub is judged within one threshold of the last ejection on that
+  CPU, and the search can find no eligible victim at all.
 
-A scheduler whose watchdog is not longer than the threshold is stall-killed
-over its parked waiters before the overload check can eject the real top
-consumer. The kernel warns at every such load (`scx_rescue_check_timeout`):
+While rescue is on, the kernel warns at every load of a scheduler whose
+watchdog is not longer than the threshold (`scx_rescue_check_timeout`), since
+such a scheduler can be stall-killed over its parked waiters first:
 
 ```text
 sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms
 ```
 
-Until wave 13 both `scx_way` and `scx_broken` asked for 1000 ms, so
-each `run.sh test` boot printed it seven times (five `way` loads, two
-`way_broken`). Nothing relied on `scx_way` catching a stall within a second:
-no test stalls it, and the value had no recorded reason.
+Until wave 13 both `scx_way` and `scx_broken` asked for 1000 ms with rescue at
+its defaults, so each `run.sh test` boot printed it seven times (five `way`
+loads, two `way_broken`).
 
-| Scheduler | `timeout_ms` | Rescue | Threshold | Why |
-|---|---:|---|---:|---|
-| `scx_way` | 10,000 | on, 20 ppt, 5,000 us (set explicitly) | 4,096 ms | Above two thresholds (8,192 ms, a waiter's worst wait across one ejection's grace period) with room, below the 30 s maximum |
-| `scx_broken` (test only) | 1,000 | off (`SCX_RESCUE_DISABLE`) | none | Proves the watchdog fast; it has no `sub_attach`, so no sub and no rescue waiter can exist |
+Neither scheduler can use rescue. Their ops have no `sub_attach`, so the
+kernel refuses any sub-scheduler under them (`-EOPNOTSUPP`), and with no subs a
+local insert goes straight to the CPU's local queue, never to its rescue queue
+(`scx_resolve_local_dsq`). Both therefore set `rescue_bandwidth_ppt =
+SCX_RESCUE_DISABLE` and keep a 1000 ms watchdog: the kernel's check then stands
+down, and a lost runnable task ejects the scheduler after a nominal 1 to 1.5 s.
 
-`scx_way` sets the rescue knobs to the kernel defaults itself, so a change of
-the kernel's defaults cannot silently break the relation, and static asserts
-in `scx_way.bpf.c` recompute the threshold with the kernel's integer arithmetic
-and refuse a build whose watchdog is not above twice it. A stall under
-`scx_way` is now ejected after 10 to 15 s. `scx_broken` is still ejected after
-about one second: `test.sh` reads the kernel's own measure of the wait and
-fails unless it is under 2.5 s (the timeout, its half-timeout check interval
-and 1 s for a shared host), printing it as `WAY-STALL caught=<s>`.
+| Scheduler | `timeout_ms` | Rescue |
+|---|---:|---|
+| `scx_way` | 1,000 | off (`SCX_RESCUE_DISABLE`) |
+| `scx_broken` (test only) | 1,000 | off (`SCX_RESCUE_DISABLE`) |
 
-After `tools/run-vm.sh` passes a run, `run.sh` judges the kernel log the guest
-handed over with `tests/way-sched/check-log.sh`: any `sched_ext:` record of
-warning priority fails the run (`WAY-SCHED FAILED: <n> sched_ext warning(s)`).
-The expected ejection reports of `scx_broken` are of error priority and are
-not matched; the backtrace the kernel prints after each of them
+**If `scx_way` ever gains `sub_attach`**, rescue must be configured and the
+watchdog raised above the overload threshold first. The loader refuses ops
+that set `sub_attach` with rescue off; with rescue on, the kernel's warning
+and this suite's log check below catch a watchdog not above the threshold.
+
+`test.sh` prints the kernel's own measure of the stall test's wait as
+`WAY-STALL caught=<s>`, as evidence only; the gate is exit kind 1026 and the
+ejection. The in-tree `scx_simple` keeps the 30 s default and rescue at its
+defaults, and does not warn.
+
+After `tools/run-vm.sh` passes a run, which authenticates the kernel log the
+guest handed over, `run.sh` judges that log with `tests/way-sched/check-log.sh`:
+any `sched_ext:` record of warning priority fails the run (`WAY-SCHED FAILED:
+<n> sched_ext warning(s)`). The script is sound only in that order. The
+expected ejection reports of `scx_broken` are of error priority and are not
+matched; the backtrace the kernel prints after each of them
 (`scx_log_sched_disable`, `stack_trace_print`) has no level of its own, so it
 is recorded at the default level, 4, but its lines do not start with
-`sched_ext:`. A judge of every warning-priority record must treat that backtrace (eight
-or nine lines on this kernel) after each expected ejection as part of it. The in-tree `scx_simple` keeps the 30 s default and does not warn.
+`sched_ext:`. A judge of every warning-priority record must treat that
+backtrace (eight or nine lines on this kernel) after each expected ejection as
+part of it.
 
 ## Scorer and observations
 

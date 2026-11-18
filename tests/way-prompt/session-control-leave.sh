@@ -78,6 +78,7 @@ if [ "$1" = 1.5 ]; then
     [ -e "$S/state/handback-notice" ] || exit 1
     echo 'notice visible for 1.5 seconds' >> "$S/log"
     [ "${WAY_TEST_FAIL_SLEEP:-0}" != 1 ] || exit 1
+    [ "${WAY_TEST_HOLD_SLEEP:-0}" != 1 ] || /bin/sleep 30
     [ "${WAY_TEST_REAL_SLEEP:-0}" = 1 ] && /bin/sleep "$1"
 fi
 exit 0
@@ -90,7 +91,7 @@ EOF
 
 leave() { # leave: run the helper's leave; sets rc
     rc=0
-    PATH="$dir/bin:$PATH" timeout 30 sh "$dir/session-control" leave > "$dir/out" 2>&1 || rc=$?
+    PATH="${dir:?}/bin:$PATH" timeout -k 1 "${1:-30}" sh "${dir:?}/session-control" leave > "${dir:?}/out" 2>&1 || rc=$?
 }
 
 # 1. After an approval: the desktop reads active only after five polls.
@@ -139,15 +140,34 @@ if [ "$failures" = "$before" ]; then say 'PASS no-return'; fi
 setup notice-deadline never
 printf '2 1000 invocation-1\n' > "$dir/state/return"
 start=$(date +%s%N)
-WAY_TEST_REAL_SLEEP=1 leave
+WAY_TEST_REAL_SLEEP=1 leave 3
 elapsed_ms=$(( ($(date +%s%N) - start) / 1000000 ))
 before=$failures
-[ "$rc" = 0 ] || fail "notice-deadline: leave exited $rc: $(cat "$dir/out")"
+case "$rc" in
+    0) ;;
+    124|137) fail 'notice-deadline: its own 3-second timeout expired before hand-back' ;;
+    *) fail "notice-deadline: leave exited $rc: $(cat "${dir:?}/out")" ;;
+esac
 [ "$elapsed_ms" -ge 1400 ] && [ "$elapsed_ms" -lt 3000 ] ||
     fail "notice-deadline: hand-back took ${elapsed_ms}ms"
 grep -qx 'notice visible for 1.5 seconds' "$dir/log" || fail 'notice-deadline: notice absent'
 grep -qx 'stop way-prompt-kiosk.service desktop-active=no' "$dir/log" || fail 'notice-deadline: kiosk did not stop'
 if [ "$failures" = "$before" ]; then say "PASS notice-deadline ${elapsed_ms}ms"; fi
+
+# Exercise the deadline's own timeout with a deliberately held notice.
+setup notice-timeout never
+printf '2 1000 invocation-1\n' > "${dir:?}/state/return"
+start=$(date +%s%N)
+WAY_TEST_HOLD_SLEEP=1 leave 3
+elapsed_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+before=$failures
+case "$rc" in
+    124|137) ;;
+    *) fail "notice-timeout: own 3-second timeout did not trip (rc=$rc)" ;;
+esac
+[ "$elapsed_ms" -ge 2500 ] && [ "$elapsed_ms" -lt 5000 ] ||
+    fail "notice-timeout: expected a bounded stop, took ${elapsed_ms}ms"
+if [ "$failures" = "$before" ]; then say 'PASS notice-timeout: own 3-second limit tripped'; fi
 
 # 5. A failed notice timer never changes the already-final answer's hand-back.
 setup notice-interrupted 0
@@ -164,7 +184,7 @@ if [ "$failures" = "$before" ]; then say 'PASS notice-interrupted'; fi
 
 if [ "$failures" = 0 ]; then
     say "PASS ($helper)"
-    rm -rf "$base"
+    rm -rf "${base:?}"
 else
     say "FAILED: $failures check(s); evidence in $base"
     exit 1

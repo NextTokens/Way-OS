@@ -705,6 +705,13 @@ def install(medium, target):
 def on_walk(boot, password):
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
+    cpu_output = boot.command("printf 'WAY-CPUS %s\\n' \"$(grep -c '^processor' /proc/cpuinfo)\"")
+    measured = re.search(r'(?m)^WAY-CPUS (\d+)$', cpu_output)
+    assert measured, cpu_output
+    cpu_count = int(measured[1])
+    expected_cpus = int(os.environ.get('WL_VM_CPUS', '4'))
+    assert cpu_count == expected_cpus, (cpu_count, expected_cpus)
+    print(f'way-image guest CPUs: {cpu_count}', flush=True)
     assert '7.3.4-way' in boot.command('uname -r')
     boot.answer_units('first boot')
     assert 'running' in boot.command('systemctl is-system-running --wait')

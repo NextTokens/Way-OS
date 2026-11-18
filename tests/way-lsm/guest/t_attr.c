@@ -302,7 +302,7 @@ static void become_agent(void *arg)
 	EXPECT_OK(way_drop(~0ULL));
 	EXPECT_OK(exec_principal(&q));
 	EXPECT(q.id == p.id && q.flags == p.flags && q.acts_for == p.acts_for);
-	EXPECT(q.rights == WAY_RIGHT_MODEL_USE);
+	EXPECT(q.rights == 0);
 
 	EXPECT(write(*id_fd, &p.id, sizeof(p.id)) == sizeof(p.id));
 }

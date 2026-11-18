@@ -123,11 +123,11 @@ def main():
     print(f'way-secureboot walk evidence: {run}', flush=True)
     password = 'walk' + secrets.token_hex(8)
     disk = run / 'installed.qcow2'
-    walk.install(medium, disk)
+    probe = walk.install_with_kiosk_probe(medium, disk, run)
     start = time.monotonic()
     boot = Boot(disk, run / 'on')
     try:
-        walk.on_walk(boot, password)
+        walk.on_walk(boot, password, probe)
     except Exception:
         boot.diagnose('on')
         raise

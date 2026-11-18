@@ -87,6 +87,11 @@ remains weak. This tests the measurement pin's mitigation for a changed signed
 UKI; it does not establish coverage for unmeasured rootfs changes. The test
 uses the existing Secure Boot kernel and image as read-only inputs and leaves
 the normal image untouched.
+
+This signed test UKI walk has no private writable installed root filesystem for
+the kiosk probe and does not assert kiosk isolation. The full Secure Boot image
+walk asserts it for both kiosks on its private installed disk.
+
 Every boot of `secureboot.sh` prints its eight boot-chain registers (`WAY-BOOT-PCR n
 <value>`). The Secure Boot-off boot only prints them: it pins nothing, and its one check
 is that `enrol-boot` refuses without files. Each of the other boots (the single Secure Boot

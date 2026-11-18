@@ -257,9 +257,27 @@ choices are independent. There is no later preferences UI in this image.
 
 `tests/way-image/walk.py` creates a blank qcow2, installs, then interacts only
 through the real serial login and QMP keyboard/pointer/screenshot interfaces.
+The enabled boot uses `install_with_kiosk_probe`, which installs into that
+private disk and adds the test-only root probe before it returns a token bound
+to the disk. `on_walk` requires that token and reads both `WAY-KIOSK PASS`
+results. The installer compares the entire boot and EFI partitions before and
+after the root change. The returning boot reuses that installed disk; the
+separate AI-off boot does not assert live kiosk isolation. The Secure Boot and
+agentic full image walks use the same enabled-boot contract.
+
 It supplies a generated test password from memory. No test payload is attached
 and no test entry point is installed in the product. Commands run as the local
 user; privileged work goes through installed units and their authorization.
+
+Other consumers of the shared `Boot`, `install`, or kernel-log helpers do not
+call `on_walk`: the agentic action, seats, phrase, red-team image, and release
+walks test their own behavior and do not claim both kiosk probe results.
+Secure Boot refusals and regressions use their own signed probe or small guests;
+the audit-quote Secure Boot script boots a signed test UKI with no private
+writable root filesystem for this probe. Kiosk isolation is asserted by the
+standard, Secure Boot, and agentic full image walks, rather than by those
+specialized walks.
+
 The judge also checks refusal to overwrite a nonblank disk, all five Way
 devices, a clean systemd boot, labelled CLI and Ask Bar answers, the real
 presenter result, one changed systemd invocation, two harmless repeat polls,

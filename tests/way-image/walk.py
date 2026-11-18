@@ -5,9 +5,11 @@
 The private installed disk gets one test-only root probe unit for live kiosk
 introspection; the product medium and its kiosk units remain unchanged.
 """
+import hashlib
 import importlib.util
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import secrets
@@ -55,6 +57,20 @@ def trusted_advice(image, phrase_set, card=False):
                             795 if card else 720, 18)
 
 
+def partition_digest(raw, extent):
+    offset, length = extent
+    digest = hashlib.sha256()
+    with raw.open('rb') as stream:
+        stream.seek(offset)
+        while length:
+            chunk = stream.read(min(length, 1024 * 1024))
+            if not chunk:
+                raise ValueError('truncated installed disk partition')
+            digest.update(chunk)
+            length -= len(chunk)
+    return digest.digest()
+
+
 def install_kiosk_probe(disk, run):
     # Add only a test probe to this private installed copy. The normal login
     # has no root rights, so it reads the probe's root-owned run logs instead.
@@ -63,7 +79,9 @@ def install_kiosk_probe(disk, run):
     debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-        root_offset, _ = partitions(raw)['root']
+        layout = partitions(raw)
+        protected = {name: partition_digest(raw, layout[name]) for name in ('boot', 'esp')}
+        root_offset, _ = layout['root']
         volume = f'{raw}?offset={root_offset}'
         for source, target in (
             (ROOT / 'tests/way-prompt/kiosk_isolation.py',
@@ -83,6 +101,9 @@ def install_kiosk_probe(disk, run):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume],
                                     capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout, (path, result)
+        if partitions(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
+                                             for name in protected):
+            raise ValueError('kiosk probe changed a boot or EFI partition')
         subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k',
                         str(raw), str(staged)], check=True)
         subprocess.run(['qemu-img', 'check', str(staged)], check=True)
@@ -702,7 +723,21 @@ def install(medium, target):
     refused = subprocess.run(['python3', str(ROOT / 'image/install.py'), str(medium), str(target)], capture_output=True)
     assert refused.returncode and b'target is not blank' in refused.stderr
 
-def on_walk(boot, password):
+@dataclass(frozen=True)
+class KioskProbe:
+    disk: Path
+
+
+def install_with_kiosk_probe(medium, target, run):
+    """Install into a private disk and add the live kiosk probe as one operation."""
+    install(medium, target)
+    install_kiosk_probe(target, run)
+    return KioskProbe(target.resolve())
+
+
+def on_walk(boot, password, probe):
+    if not isinstance(probe, KioskProbe) or probe.disk != boot.disk.resolve():
+        raise ValueError('on_walk requires the kiosk probe installed on this boot disk')
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
     cpu_output = boot.command("printf 'WAY-CPUS %s\\n' \"$(grep -c '^processor' /proc/cpuinfo)\"")
@@ -874,11 +909,10 @@ def main():
     start = time.monotonic()
     password = 'walk' + secrets.token_hex(8)  # generated per test; never printed or tracked
     disk = run / 'installed.qcow2'
-    install(medium, disk)
-    install_kiosk_probe(disk, run)
+    probe = install_with_kiosk_probe(medium, disk, run)
     boot = Boot(disk, run / 'enabled')
     try:
-        on_walk(boot, password)
+        on_walk(boot, password, probe)
     except Exception:
         boot.diagnose('enabled')
         raise

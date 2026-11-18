@@ -167,6 +167,17 @@ screenshots. It imports the existing image walk's assertions, with only the VM
 boot wrapper and readiness handling changed. It waits for the visible armed
 consent button and verifies durable setup choices after login, because rendering
 can be delayed under load and a getty reset can truncate the wizard's last line.
+
+The shared installer adds the kiosk isolation test unit only to the root
+filesystem of the walk's private installed disk. Its two files and enablement
+link are outside the EFI system partition and the separate boot partition.
+The installer verifies those partitions are byte-for-byte unchanged. Thus the
+signed shim, GRUB, UKI (including kernel, initramfs and command line), signed
+modules, firmware variables and their boot measurements are unchanged by this
+test probe. The secure, UEFI and BIOS enabled walks each require live isolation
+results for both kiosks. Their returning and AI-off boots do not repeat those
+live assertions. The enrolment and quote tests still run on their own disks.
+
 It also waits briefly for the required restart/refusal journal record: completion
 of a systemd job can precede journald draining that unit's stdout.
 No test service or diagnostic payload is installed in the

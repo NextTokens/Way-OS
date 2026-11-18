@@ -495,6 +495,11 @@ state disk: the clean source is quoted; a permissive boot forges a fresh valid
 quote but gets `recorded-unquoted` under that same enrolment, and strict
 verification rejects it. Every walk copies OVMF firmware into its run directory.
 
+These release and quote walks do not call the full image `on_walk` and do not
+assert the live kiosk isolation probe. The full Secure Boot image walk asserts
+both kiosk results on a separate private installed copy; the release's signed
+medium and its enrolment and quote evidence remain untouched by that probe.
+
 The VM owner can replace virtual firmware, TPM state and disk, so the test is
 evidence of the protocol, not physical anti-rollback. The root filesystem and
 user-space verifier are not authenticated by this Secure Boot chain.

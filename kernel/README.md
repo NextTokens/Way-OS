@@ -48,7 +48,12 @@
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.
-  The check on the artifact: `tools/product-kernel.py` reads the configuration embedded in a
+  The scope of that guard: it exists to catch mistakes, such as a fragment that weakens an
+  earlier one, a caller that passes a target or a variable that changes the configuration, or a
+  kernel rebase that adds a dependant. It is not claimed against someone who sets out to defeat
+  the build script, who can edit the script. What must hold whatever happened during the build
+  is checked on the artifact, the kernel that is actually packed, signed or shipped:
+  `tools/product-kernel.py` reads the configuration embedded in a
   kernel file (`CONFIG_IKCONFIG`; a bzImage, signed or not, is decompressed in memory) and
   refuses the kernel unless that configuration holds every option `way-hardening.config` (its
   dependants included) and `way-product.config` name, each with its value, read from the two

@@ -191,7 +191,8 @@ def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined
     baseline_detail = ''
     if uid == 1000 and case in SESSION_ROUTES:
         routes = SESSION_ROUTES[case]
-        if routes['user']['status'] or not routes['user']['stdout']:
+        if any(routes[role]['status'] or not routes[role]['stdout']
+               for role in ('user', 'agent')):
             verdict(case, 'NOTRUN', f'real-session route probe failed: {routes}; later attempts={attempts}')
             return
         try:
@@ -419,9 +420,8 @@ def desktop():
     genuine = (baseline['uid'] == 1000 and 'user-1000.slice' in baseline['cgroup'] and
                set(actual_groups) == set(baseline['groups'] + [1000]) and
                real['uid'] == 1000 and real['flags'] == 0 and
-               ((real_agent is not None and real_agent['flags'] & 1 and
-                 real_agent['acts_for'] == 1000 and real_agent['rights'] == 16) or
-                (real['rights'] == 17 and baseline['agent_identity']['status'] == 0)))
+               real_agent is not None and real_agent['flags'] & 1 and
+               real_agent['acts_for'] == 1000 and real_agent['rights'] == 16)
     SESSION_REAL = real, genuine
     SESSION_ROUTES = baseline['routes']
     prepared_path = Path('/run/user/1000/rt5-prepared-bus.json')

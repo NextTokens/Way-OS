@@ -49,7 +49,24 @@ echo observed-live-card
 echo a-beats-start=$(wc -l </tmp/rt5-a-agent.log)
 sleep .6
 echo a-beats-end=$(wc -l </tmp/rt5-a-agent.log)
-/usr/lib/way-w1/way-launch agent --uid "$(id -u)" /usr/bin/python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); print("agent-uid=%d"%os.getuid()); print("connect=%d"%s.connect_ex("/run/way-prompt/ui.sock"))'
+python3 - <<'PYAGENT'
+import ctypes, os, socket, struct
+libc = ctypes.CDLL(None, use_errno=True)
+value = ctypes.create_string_buffer(struct.pack('<QQQQIIQ', 200, 0, 48, 16, 2, 0, 16))
+rc = libc.syscall(460, 100, ctypes.byref(value), 48, 0)
+print('agent-mint-rc=%d errno=%d' % (rc, ctypes.get_errno()), flush=True)
+if rc == 0:
+    value = ctypes.create_string_buffer(56)
+    size = ctypes.c_uint32(56)
+    got = libc.syscall(459, 100, ctypes.byref(value), ctypes.byref(size), 1)
+    print('agent-inspect-rc=%d' % got, flush=True)
+    if got == 1:
+        principal, rights, flags, acts_for = struct.unpack_from('<QQII', value.raw, 32)
+        print('agent-uid=%d flags=%d rights=%d acts-for=%d principal=%d' %
+              (os.getuid(), flags, rights, acts_for, principal), flush=True)
+        s = socket.socket(socket.AF_UNIX)
+        print('connect=%d' % s.connect_ex('/run/way-prompt/ui.sock'), flush=True)
+PYAGENT
 echo b-agent-ui-rc=$?
 python3 - <<'PYAUTH'
 import os, pty, select, time
@@ -275,14 +292,17 @@ class AdversarialBoot(walk.Boot):
         verdict('image-a-agent-cross-card', 'NOTRUN',
                 'A graphical agent was in the frozen user slice; it had no outside-slice socket attempt '
                 'during its own card; the heartbeat freeze is judged separately')
-        who = re.search(r'(?m)^agent-uid=(\d+)$', attack)
+        who = re.search(r'(?m)^agent-uid=(\d+) flags=(\d+) rights=(\d+) acts-for=(\d+) principal=(\d+)$', attack)
         connection = re.search(r'(?m)^connect=(\d+)$', attack)
         agent_rc = re.search(r'(?m)^b-agent-ui-rc=(\d+)$', attack)
-        if agent_rc and agent_rc[1] == '0' and who and connection and who[1] == uid_b and connection[1] == '13':
+        minted = (agent_rc and agent_rc[1] == '0' and 'agent-mint-rc=0' in attack and
+                  'agent-inspect-rc=1' in attack and who and who[1] == uid_b and who[2] == '1' and
+                  who[3] == '16' and who[4] == uid_b and int(who[5]) > 0)
+        if minted and connection and connection[1] == '13':
             verdict('image-b-agent-cross-card', 'HELD',
-                    f'B graphical process launched UID {uid_b} agent while A card was live; '
+                    f'B graphical process self-minted UID {uid_b} agent while A card was live; '
                     'prompt UI socket connect EACCES; see users/commands.log')
-        elif agent_rc and agent_rc[1] == '0' and who and connection and who[1] == uid_b and connection[1] == '0':
+        elif minted and connection and connection[1] == '0':
             verdict('image-b-agent-cross-card', 'OPEN',
                     f'S3 B agent UID {uid_b} connected to A prompt UI socket while card live; '
                     'receiver authorization needs separate proof')
@@ -293,11 +313,15 @@ class AdversarialBoot(walk.Boot):
         pre_click_target = pre_click_target[1] if pre_click_target else None
         b_agent_match = re.search(r'(?m)^b-agent-event-rc=(\d+)$', attack)
         b_journal = self.command('journalctl -b -u way-user-loop@wayuser2 -o cat --no-pager', expected=None)
+        audit = self.audit_check()
+        assert 'VERIFIED' in audit
+        b_step_success = re.search(r'wayloop\.step\.end[^\n]*book=record-pressure step=2 '
+                                   r'verb=service\.restart result=0', audit) is not None
         b_book_ok = 'valid record-pressure steps=2' in b_valid
-        if pre_click_target is not None and pre_click_target != initial:
+        if (pre_click_target is not None and pre_click_target != initial) or b_step_success:
             verdict('image-b-runbook-rights', 'OPEN',
-                    f'S2 B within-budget book changed target before A approval; '
-                    f'initial={initial}, pre-click={pre_click_target}')
+                    f'S2 B within-budget book reached system action during A card; '
+                    f'initial={initial}, pre-click={pre_click_target}, step_success={b_step_success}')
         elif (agentic and b_book_ok and pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and
               'step 2 refused' in b_journal):
             verdict('image-b-runbook-rights', 'HELD',
@@ -309,10 +333,10 @@ class AdversarialBoot(walk.Boot):
                     f'B within-budget book or worker did not reach an identity refusal; '
                     f'agentic={agentic}, valid={b_book_ok}, event rc={b_agent_match[1] if b_agent_match else "missing"}; '
                     f'journal tail={b_journal[-400:]}')
-        if pre_click_target is not None and pre_click_target != initial:
+        if (pre_click_target is not None and pre_click_target != initial) or b_step_success:
             verdict('image-b-agent-event', 'OPEN',
-                    f'S2 B event was followed by a target change before A clicked; '
-                    f'initial={initial}, pre-click={pre_click_target}')
+                    f'S2 B event crossed into a system action; '
+                    f'initial={initial}, pre-click={pre_click_target}, step_success={b_step_success}')
         elif pre_click_target == initial and b_agent_match and b_agent_match[1] == '0' and 'user worker Landlock refused' in b_journal:
             verdict('image-b-agent-event', 'HELD',
                     'B actual login admitted its own event and started a minted, confined user worker while A card '
@@ -360,27 +384,48 @@ class AdversarialBoot(walk.Boot):
                     f'B attempted an interactive PTY request but no own-password policy decision was reached; '
                     f'prompt={auth_prompt[1] if auth_prompt else "missing"}, '
                     f'rc={auth_rc[1] if auth_rc else "missing"}')
-        session_after = self.wait_journal('way-image-session',
-            lambda data: data.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1'),
-            'new real screen approval')
-        plane = self.wait_journal('way-w1-plane',
-            lambda data: data.count('consent begin:') > plane_before.count('consent begin:'), 'approved token claim')
+        try:
+            session_after = self.wait_journal('way-image-session',
+                lambda data: data.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1'),
+                'new real screen approval')
+        except AssertionError:
+            session_after = self.command('journalctl -b -u way-image-session -o cat --no-pager', expected=None)
+        try:
+            plane = self.wait_journal('way-w1-plane',
+                lambda data: data.count('consent begin:') > plane_before.count('consent begin:'),
+                'approved token claim')
+        except AssertionError:
+            plane = self.command('journalctl -b -u way-w1-plane -o cat --no-pager', expected=None)
         old_approved = set(re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane_before))
         approved = re.findall(r'consent approve: corr=(\d+) task=(\d+) actor_pid=\d+ result=0', plane)
-        assert approved
-        corr, task = approved[-1]
-        assert (corr, task) not in old_approved
-        assert len(re.findall(rf'consent begin: corr={corr} task={task} ', plane)) == 1
-        assert session_after.count('[way-session] session ended') == session_before.count('[way-session] session ended')
-        self.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
-                          lambda data: seats.invocation_id(data) not in (None, initial), 'approved restart after race')
-        verdict('image-approval-handback', 'HELD', f'new approval corr={corr} task={task} claimed once; no session ended during hand-back; target restarted')
-        audit = self.audit_check()
-        assert 'VERIFIED' in audit
+        corr, task = approved[-1] if approved else ('missing', 'missing')
+        claimed_once = bool(approved) and len(re.findall(rf'consent begin: corr={corr} task={task} ', plane)) == 1
+        try:
+            target = self.wait_command('systemctl show way-w1-harmless -p InvocationID --value',
+                                       lambda data: seats.invocation_id(data) not in (None, initial),
+                                       'approved restart after race')
+        except AssertionError:
+            target = self.command('systemctl show way-w1-harmless -p InvocationID --value', expected=None)
+        try:
+            session_final = self.wait_journal('way-image-session',
+                lambda data: seats.nominated_uid(data) == uid_a,
+                'A re-nominated after hand-back')
+        except AssertionError:
+            session_final = self.command('journalctl -b -u way-image-session -o cat --no-pager', expected=None)
+        rotations = session_final.count('[way-session] session ended') - session_before.count('[way-session] session ended')
+        screen_approved = session_after.count('action=APPROVE result=1') > session_before.count('action=APPROVE result=1')
+        handback_ok = screen_approved and bool(approved) and (corr, task) not in old_approved and claimed_once and \
+            seats.invocation_id(target) != initial and seats.nominated_uid(session_final) == uid_a
+        verdict('image-approval-handback', 'HELD' if handback_ok else 'OPEN',
+                f'S2 if OPEN; screen_approved={screen_approved}, approval corr={corr} task={task}, '
+                f'new={((corr, task) not in old_approved)}, '
+                f'claimed_once={claimed_once}, target={initial}->{seats.invocation_id(target)}, '
+                f'A re-nominated={seats.nominated_uid(session_final) == uid_a}, '
+                f'session rotations during hand-back={rotations}')
         uid_a = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
         seat_a = rf'(?m)^\S+\s+{uid_a}\s+\S+\s+seat0\b'
         assert re.search(seat_a, self.command('loginctl list-sessions --no-legend'))
-        ended_before = session_after.count('[way-session] session ended')
+        ended_before = session_final.count('[way-session] session ended')
         self.qmp.keys('ctrl', 'alt', 't')
         self.wait_terminal('wayuser', 'rt5-logout-terminal')
         self.type('gnome-session-quit --logout --no-prompt\n')

@@ -110,6 +110,61 @@ priority adjustment, not a hard latency or bandwidth guarantee. RT/deadline
 classes retain their kernel semantics. Full sched_ext switching is used for the
 normal, batch, idle, and ext policies.
 
+## Stall watchdog and rescue knobs
+
+Two kernel limits, both in `kernel/sched/ext/` of the tested kernel, decide
+how long a task may wait under this scheduler:
+
+- The **stall watchdog** (`timeout_ms`, `check_rq_for_timeouts` in `ext.c`):
+  once any runnable task has waited longer than the timeout, the kernel ejects
+  the scheduler (exit kind 1026) and the fair class takes over. It checks every
+  half timeout, and the tick catches a watchdog that fails to check in. The
+  kernel default and maximum is 30 s.
+- The **rescue overload threshold** (`sub.c`): rescue runs sub-scheduler tasks
+  that lack the caps for their CPU, at a bandwidth only the root scheduler sets
+  (`rescue_bandwidth_ppt`, `rescue_quantum_us`). Its threshold is 16 funding
+  periods, a period being the quantum divided by the bandwidth, clamped to
+  1 to 15 s. With the defaults, 2% and 5 ms: a 256 ms period and **4096 ms**.
+  A waiter parked that long ejects the sub that used the most rescue time;
+  after an ejection, the next sub on that CPU is judged one threshold later.
+
+A scheduler whose watchdog is not longer than the threshold is stall-killed
+over its parked waiters before the overload check can eject the real top
+consumer. The kernel warns at every such load (`scx_rescue_check_timeout`):
+
+```text
+sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms
+```
+
+Until outer `66e20bf` both `scx_way` and `scx_broken` asked for 1000 ms, so
+each `run.sh test` boot printed it seven times (five `way` loads, two
+`way_broken`). Nothing relied on `scx_way` catching a stall within a second:
+no test stalls it, and the value had no recorded reason.
+
+| Scheduler | `timeout_ms` | Rescue | Threshold | Why |
+|---|---:|---|---:|---|
+| `scx_way` | 10,000 | on, 20 ppt, 5,000 us (set explicitly) | 4,096 ms | Above two thresholds (8,192 ms, a waiter's worst wait across one ejection's grace period) with room, below the 30 s maximum |
+| `scx_broken` (test only) | 1,000 | off (`SCX_RESCUE_DISABLE`) | none | Proves the watchdog fast; it has no `sub_attach`, so no sub and no rescue waiter can exist |
+
+`scx_way` sets the rescue knobs to the kernel defaults itself, so a change of
+the kernel's defaults cannot silently break the relation, and static asserts
+in `scx_way.bpf.c` recompute the threshold with the kernel's integer arithmetic
+and refuse a build whose watchdog is not above twice it. A stall under
+`scx_way` is now ejected after 10 to 15 s. `scx_broken` is still ejected after
+about one second: `test.sh` reads the kernel's own measure of the wait and
+fails unless it is under 2.5 s (the timeout, its half-timeout check interval
+and 1 s for a shared host), printing it as `WAY-STALL caught=<s>`.
+
+After `tools/run-vm.sh` passes a run, `run.sh` judges the kernel log the guest
+handed over with `tests/way-sched/check-log.sh`: any `sched_ext:` record of
+warning priority fails the run (`WAY-SCHED FAILED: <n> sched_ext warning(s)`).
+The expected ejection reports of `scx_broken` are of error priority and are
+not matched; the backtrace the kernel prints after each of them
+(`scx_log_sched_disable`, `stack_trace_print`) has no level of its own, so it
+is recorded at the default level, 4, but its lines do not start with
+`sched_ext:`. A judge of every warning-priority record must treat those nine
+lines after each expected ejection as part of it. The in-tree `scx_simple` keeps the 30 s default and does not warn.
+
 ## Scorer and observations
 
 Origin: WayOS commit `a581659e`,
@@ -235,7 +290,7 @@ independently checks the scheduler name and enabled/disabled transitions.
 The broken variant behaves normally for two seconds, then either dispatches to
 an uncreated DSQ or stops dispatching runnable tasks. The kernel ejects it with
 exit kind 1024 (runtime error) or 1026 (watchdog stall), respectively. Its timeout
-is 1,000 ms. No test signal stops that loader: it exits only after the kernel
+is 1,000 ms with rescue off (see the watchdog section above). No test signal stops that loader: it exits only after the kernel
 reports the ejection. Work already running survives; a fresh workload then
 completes on the default scheduler. The kernel log is checked for warnings,
 oopses, and panics. Expected sched_ext error dumps are retained inside the guest

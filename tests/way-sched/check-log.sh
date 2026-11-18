@@ -3,6 +3,12 @@
 # Host side, after the guest has stopped: judges the serial log of one run.
 # Usage: sh tests/way-sched/check-log.sh <serial.log>
 #
+# Sound only as tests/way-sched/run.sh calls it: after tools/run-vm.sh has
+# passed the run, which authenticates the hand-over (bound to the init's
+# secret, whole from the boot's first record, ended). Alone this script would
+# accept a truncated or forged file that holds the end marker; never call it
+# on its own as a verdict.
+#
 # The guest's init hands the whole kernel log over at the end as records
 # "<priority>,<sequence>,<time>,<flags>;<message>" (tools/guest/init), and
 # tools/run-vm.sh passes a run only when that hand-over is whole and ended.

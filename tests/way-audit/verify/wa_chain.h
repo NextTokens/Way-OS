@@ -58,6 +58,7 @@ const struct way_audit_entry *wa_find(const struct wa_view *view, uint64_t seq);
 void wa_check(const struct wa_view *view, struct wa_report *report);
 
 const char *wa_kind_name(uint32_t kind);
+const char *wa_watch_name(uint32_t arg);
 void wa_hex(const uint8_t *bytes, size_t len, char *out);
 
 static inline uint32_t wa_kind(const struct way_audit_entry *e)

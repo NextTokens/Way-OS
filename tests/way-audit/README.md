@@ -69,3 +69,14 @@ device access when anchored. `--dump` lists records; `--wait MS` allows the work
 
 The verifier checks the currently retained ring. It is not a persistent collector or a remote
 attestation tool, and cannot authenticate discarded history against a kernel-memory attacker.
+
+`--dump` prints a refusal's `arg` as a number and its `name` in the kernel's own words, spaces
+included (`name=io_uring credentials`, `name=perf read`); a `refuse-watch` record also names
+its argument (`arg=5 watch=read`: `permission`, `mount`, `filesystem`, `mount-ns`, `group`,
+`read`, `response`, `unmark`, as `WAY_AUDIT_WATCH_*` in `linux/way.h`). A host check, which
+runs no guest and opens no device, builds the verifier's names against a kernel tree's header
+and fails if any kind or `WAY_AUDIT_WATCH_*` value the header defines has no name of its own:
+
+```sh
+WL_KERNEL_SRC=$PWD/linux sh tests/way-audit/host/names.sh
+```

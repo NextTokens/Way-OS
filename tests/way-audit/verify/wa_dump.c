@@ -18,11 +18,14 @@ static void print_bytes(const uint8_t *bytes, size_t len)
 	printf("\"");
 }
 
-static void print_refusal(const struct way_audit_refusal *p)
+static void print_refusal(uint32_t kind, const struct way_audit_refusal *p)
 {
 	printf(" target=%llu pid=%u arg=%u",
 	       (unsigned long long)le64toh(p->target.id),
 	       le32toh(p->target_pid), le32toh(p->arg));
+	if (kind == WAY_AUDIT_REFUSE_WATCH)
+		printf(" watch=%s", wa_watch_name(le32toh(p->arg)));
+	/* The name is the kernel's own words, spaces included ("io_uring credentials"). */
 	if (p->name[0])
 		printf(" name=%.*s", (int)sizeof(p->name), p->name);
 }
@@ -99,7 +102,7 @@ static void print_payload(const struct way_audit_entry *e)
 	case WAY_AUDIT_REFUSE_MODULE_UNLOAD:
 	case WAY_AUDIT_REFUSE_KERNEL:
 	case WAY_AUDIT_REFUSE_WATCH:
-		print_refusal(p);
+		print_refusal(wa_kind(e), p);
 		break;
 	case WAY_AUDIT_REFUSE_DEVICE:
 		print_device(p, len);

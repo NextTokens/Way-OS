@@ -156,6 +156,24 @@ const char *wa_kind_name(uint32_t kind)
 	}
 }
 
+/* What a REFUSE_WATCH record's arg says was to be watched. */
+const char *wa_watch_name(uint32_t arg)
+{
+	switch (arg) {
+	case WAY_AUDIT_WATCH_PERMISSION:	return "permission";
+	case WAY_AUDIT_WATCH_MOUNT:		return "mount";
+	case WAY_AUDIT_WATCH_FILESYSTEM:	return "filesystem";
+	case WAY_AUDIT_WATCH_MOUNT_NS:		return "mount-ns";
+	case WAY_AUDIT_WATCH_GROUP:		return "group";
+#ifdef WAY_AUDIT_WATCH_READ	/* kernel trees that judge who uses a fanotify group */
+	case WAY_AUDIT_WATCH_READ:		return "read";
+	case WAY_AUDIT_WATCH_RESPONSE:		return "response";
+	case WAY_AUDIT_WATCH_UNMARK:		return "unmark";
+#endif
+	default:				return "unknown";
+	}
+}
+
 /* Keep the first fault only: later ones usually follow from it. */
 static int fault(struct wa_report *r, uint64_t seq, const char *fmt, ...)
 {

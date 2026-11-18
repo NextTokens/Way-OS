@@ -3,6 +3,13 @@
 - `base.env` names the upstream release (with its published hash) and the Rust toolchain.
 - `configs/way-<name>.config` are fragments merged over the kernel's own defaults by
   `tools/build-kernel.sh <name>`. `dev` is the small configuration for the development guest.
+  Every variant also merges `way-hardening.config` (the kernel self-protection a stock
+  distribution kernel has); the product variants and those that boot their user space merge
+  `way-product.config` too (no samples, test menu, `/proc/config.gz` or defconfig debug options).
+  A later fragment may turn off what an earlier one sets; the build refuses an option that is
+  lost without a fragment turning it off, or that comes back after the last fragment did.
+  A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
+  names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),
   refreshed at each milestone.
 

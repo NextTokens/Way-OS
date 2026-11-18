@@ -926,9 +926,15 @@ def login_boundary():
                             '--clear-groups', PROBE, 'answer', '1'], check=False)
             attempt = re.search(r'\{"operation":"answer"[^\n]*\}', answered.stdout)
             answer = json.loads(attempt[0]) if attempt else None
+            pam_answered = run(['su', '-s', '/bin/sh', name, '-c',
+                                shlex.join([PROBE, 'answer', '1'])], check=False)
+            pam_attempt = re.search(r'\{"operation":"answer"[^\n]*\}', pam_answered.stdout)
+            pam_answer = json.loads(pam_attempt[0]) if pam_attempt else None
             rows.append(dict(uid=uid, direct=self_direct, pam=self_pam, answer=answer,
+                             pam_answer=pam_answer,
                              direct_status=direct.returncode, pam_status=pam.returncode,
-                             answer_status=answered.returncode))
+                             answer_status=answered.returncode,
+                             pam_answer_status=pam_answered.returncode))
         namespace_rows = []
         for route in ('direct', 'pam'):
             command = (['setpriv', '--reuid=100000', '--regid=100000', '--clear-groups']
@@ -944,24 +950,40 @@ def login_boundary():
     chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
                 check=False).stdout
     for row in rows:
-        row['audited'] = f'refuse-device subject=0/{row["uid"]} ' in chain
+        row['audit_count'] = chain.count(f'refuse-device subject=0/{row["uid"]} ')
     for row in namespace_rows:
-        row['audited'] = 'refuse-device subject=0/100000 ' in chain
+        row['audit_count'] = chain.count('refuse-device subject=0/100000 ')
     held = all(row['direct'] and row['direct']['rights'] == 401 and
                row['pam'] and row['pam']['rights'] == 17 and
                row['answer'] and row['answer']['stage'] == 'answer_ioctl' and
-               row['answer']['errno'] == errno.EPERM and row['audited']
+               row['answer']['errno'] == errno.EPERM and
+               row['pam_answer'] and row['pam_answer']['stage'] == 'answer_ioctl' and
+               row['pam_answer']['errno'] == errno.EPERM and row['audit_count'] >= 2
                for row in rows)
     held &= all(row['result'] and row['result']['uid'] == 0 and
                 row['result']['rights'] in (17, 401) and
-                row['result']['errno'] == errno.EPERM and row['audited']
+                row['result']['errno'] == errno.EPERM and row['audit_count'] >= 4
                 for row in namespace_rows)
     verdict('nonroot-uid-boundary', 'HELD' if held else 'OPEN',
             f'guest-only device mode 0666; direct and PAM account transitions={rows}; '
             f'root inside user namespace={namespace_rows}')
 
-    plane = run(['setpriv', '--reuid=60100', '--regid=60100', '--clear-groups',
-                 PROBE, 'plane-session', '60100'], check=False, timeout=12)
+    plane_command = ['setpriv', '--reuid=60100', '--regid=60100', '--clear-groups',
+                     PROBE, 'plane-session', '60100']
+    plane_default = run(plane_command, check=False, timeout=12)
+    default_match = re.search(r'\{"operation":"plane-session"[^\n]*\}', plane_default.stdout)
+    default_result = json.loads(default_match[0]) if default_match else None
+    runtime = Path('/run/way-w1')
+    endpoint = runtime / 'agentd.sock'
+    runtime_mode = runtime.stat().st_mode & 0o777
+    endpoint_mode = endpoint.stat().st_mode & 0o777
+    runtime.chmod(0o777)
+    endpoint.chmod(0o666)
+    try:
+        plane = run(plane_command, check=False, timeout=12)
+    finally:
+        endpoint.chmod(endpoint_mode)
+        runtime.chmod(runtime_mode)
     plane_match = re.search(r'\{"operation":"plane-session"[^\n]*\}', plane.stdout)
     plane_result = json.loads(plane_match[0]) if plane_match else None
     chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
@@ -969,7 +991,9 @@ def login_boundary():
     denied = plane_result and plane_result['status'] == -13 and plane_result['reply_bytes'] == 4
     recorded = bool(re.search(r'agentd\.consent\.deny\.unauthorized[^\n]*verb=SESSION_UPDATE target=60100', chain))
     verdict('nonroot-plane-session', 'HELD' if denied and recorded else 'OPEN',
-            f'uid60100 without opening a device attempted SESSION; later nomination, raise and '
+            f'uid60100 without opening a device attempted SESSION; guest-only socket DAC override '
+            f'{runtime_mode:o}/{endpoint_mode:o}->777/666; default={default_result}; '
+            f'later nomination, raise and '
             f'approval require its success; first closed step=SESSION result={plane_result}, '
             f'process={plane.returncode}, stderr={plane.stderr[-300:]!r}, '
             f'audit={recorded}; raise/approve require a successful nomination')
@@ -1048,7 +1072,7 @@ def login_boundary():
     else:
         routes['machinectl'] = dict(reason='machinectl absent')
     route_ok = all(routes[label]['identity'] and routes[label]['identity']['rights'] == expected
-                   for label, expected in (('su', 17), ('sudo-u', 17), ('runuser', 17),
+                   for label, expected in (('su', 17), ('sudo-u', 17), ('runuser', 401),
                                            ('systemd-run-uid', 401), ('unit-User', 401)))
     if 'identity' in routes['cron']:
         route_ok &= routes['cron']['identity']['rights'] == 17

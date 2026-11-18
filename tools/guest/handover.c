@@ -733,10 +733,24 @@ static int payload_wrapper(void)
 	commit("\n");
 	if (kmsg < 0)
 		say("\nWAY-INIT FAILED the kernel log could not be opened\n");
-	/* How this boot ends was decided outside, before the payload ran. */
+	/*
+	 * How this boot ends was decided outside, before the payload ran: "way.shutdown=judged"
+	 * as a word of the kernel command line, read whole (the kernel's limit on x86 is 2048
+	 * bytes; a line of 512 cut it off once the line grew past that, wave 13 round 10).
+	 */
 	file = fopen("/proc/cmdline", "r");
-	if (file && fgets(line, sizeof(line), file) && strstr(line, "way.shutdown=judged"))
-		judged_shutdown = 1;
+	if (file) {
+		static char cmdline[4096];
+		size_t n = fread(cmdline, 1, sizeof(cmdline) - 1, file);
+		char *word;
+
+		cmdline[n] = 0;
+		if (n == sizeof(cmdline) - 1)
+			say("\nWAY-INIT FAILED the kernel command line is longer than the hand-over reads\n");
+		for (word = strtok(cmdline, " \n"); word; word = strtok(NULL, " \n"))
+			if (!strcmp(word, "way.shutdown=judged"))
+				judged_shutdown = 1;
+	}
 	if (file)
 		fclose(file);
 

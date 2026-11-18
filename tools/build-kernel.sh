@@ -164,6 +164,48 @@ while IFS=$tab read -r opt val from; do
     fi
 done < "$wanted"
 rm -f "$wanted"
+
+# way-hardening.config names every symbol whose value its requests change (Kconfig defaults,
+# selects, and symbols that appear or vanish with them), so the check above holds each one and a
+# later fragment changes one only with an override line. This keeps that list whole: the
+# variant is resolved again, with and without the fragment, and a symbol whose value differs
+# but that the fragment does not name fails the build (a rebase that adds a dependant, say).
+# Builds of external modules (M=) configure nothing and skip it.
+hardening_check() {
+    hard=
+    rest=
+    for fragment in $FRAGMENTS; do
+        case "$fragment" in
+        */way-hardening.config) hard=$fragment ;;
+        *) rest="$rest $fragment" ;;
+        esac
+    done
+    [ -n "$hard" ] || return 0
+    for arg in "$@"; do case "$arg" in M=*) return 0 ;; esac; done
+    check=$OUT/.way-hardening-check.$$
+    rm -rf "$check"
+    for side in with without; do
+        mkdir -p "$check/$side"
+        case "$side" in with) set -- $FRAGMENTS ;; without) set -- $rest ;; esac
+        bounded make -C "$SRC" O="$check/$side" defconfig kvm_guest.config >/dev/null
+        (cd "$check/$side" && "$SRC/scripts/kconfig/merge_config.sh" -m -O "$check/$side" \
+            "$check/$side/.config" "$@" >/dev/null)
+        bounded make -C "$SRC" O="$check/$side" olddefconfig >/dev/null
+        sed -n -e 's/^\(CONFIG_[A-Z0-9_]*\)=\(.*\)$/\1 \2/p' \
+            -e 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1 n/p' "$check/$side/.config" |
+            LC_ALL=C sort > "$check/$side.list"
+    done
+    sed -n -e 's/^\(CONFIG_[A-Z0-9_]*\)=.*$/\1/p' -e 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/\1/p' \
+        "$hard" | LC_ALL=C sort -u > "$check/named"
+    LC_ALL=C comm -3 "$check/with.list" "$check/without.list" | sed 's/^\t//; s/ .*//' |
+        LC_ALL=C sort -u > "$check/changed"
+    unnamed=$(LC_ALL=C comm -23 "$check/changed" "$check/named" | tr '\n' ' ')
+    rm -rf "$check"
+    [ -z "$unnamed" ] && return 0
+    echo "build-kernel: way-hardening.config changes these symbols without naming them: $unnamed" >&2
+    return 1
+}
+hardening_check "$@" || missing=1
 [ "$missing" -eq 0 ] || fail "the final configuration does not match its fragments"
 # Written only when it changes, through a name of this call's own: builds of external
 # modules (M=) may run side by side on one output (tools/kernel-variant.sh --make).

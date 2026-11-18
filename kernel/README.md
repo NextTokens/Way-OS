@@ -11,6 +11,9 @@
   line directly above; any other change fails the build, naming the option and both fragments.
   The last fragment to name an option then decides, and the build refuses an option whose last
   value the configuration does not hold (lost to a dependency, or brought back by a select).
+  `way-hardening.config` also names its
+  dependants (what its requests change through defaults and selects); the build resolves each
+  variant again without it and fails if a symbol changes that the fragment does not name.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),

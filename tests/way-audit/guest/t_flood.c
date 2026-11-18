@@ -330,7 +330,7 @@ void t_one_users_agents_leave_other_users_alone(void)
 {
 	unsigned int records, herd_records = 0, shared_gaps = 0, affected = 0;
 	uint64_t before = au_head(), named, herd_dropped = 0, shared = 0;
-	double baseline_at = -1, started, waited, flood_seconds;
+	double baseline_at = -1, started, waited, flood_seconds, minting;
 	double first_affected = -1, last_affected = -1;
 	struct sample base, samples[SAMPLES];
 	struct wa_report report;
@@ -369,6 +369,7 @@ void t_one_users_agents_leave_other_users_alone(void)
 	while (atomic_load(&h->minted) + atomic_load(&h->broken) < HERD &&
 	       now() - waited < 70)
 		usleep(100000);
+	minting = now() - waited;
 	EXPECT_EQ(atomic_load(&h->minted), HERD);
 
 	atomic_store(&h->go, 1);
@@ -436,8 +437,8 @@ void t_one_users_agents_leave_other_users_alone(void)
 			last_affected = s->at;
 		}
 	}
-	printf("WAY-AUDIT-DATA herd agents=%u flood=%.1fs admitted=%u refused=%u records=%u stated=%llu shared_gaps=%u shared_dropped=%llu harmed_samples=%u/%u first=%.2fs last=%.2fs\n",
-	       atomic_load(&h->minted), flood_seconds,
+	printf("WAY-AUDIT-DATA herd agents=%u mint=%.1fs/70s flood=%.1fs admitted=%u refused=%u records=%u stated=%llu shared_gaps=%u shared_dropped=%llu harmed_samples=%u/%u first=%.2fs last=%.2fs\n",
+	       atomic_load(&h->minted), minting, flood_seconds,
 	       atomic_load(&h->admitted), atomic_load(&h->refused),
 	       herd_records, (unsigned long long)herd_dropped, shared_gaps,
 	       (unsigned long long)shared, affected, SAMPLES, first_affected,

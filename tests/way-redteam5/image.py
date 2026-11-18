@@ -281,10 +281,13 @@ class AdversarialBoot(walk.Boot):
                                 '/usr/bin/python3 /tmp/rt5-rights.py /tmp/rt5-unit-rights',
                                 expected=None)
         unit = self.command('cat /tmp/rt5-unit-rights', expected=None)
-        stack = self.command('for service in gdm-password login sshd su sudo systemd-user cron atd; do '
-                             'if test -f /etc/pam.d/$service; then '
-                             'printf "%s=" "$service"; '
-                             'grep -E "common-session|pam_way_rights" /etc/pam.d/$service | tr "\\n" ","; '
+        stack = self.command('for service in common-session common-session-noninteractive '
+                             'gdm-password login sshd su sudo systemd-user cron atd; do '
+                             'path=/etc/pam.d/$service; '
+                             'if ! test -f "$path"; then path=/usr/lib/pam.d/$service; fi; '
+                             'if test -f "$path"; then '
+                             'printf "%s[%s]=" "$service" "$path"; '
+                             'grep -E "common-session|pam_way_rights" "$path" | tr "\\n" ","; '
                              'echo; else echo "$service=absent"; fi; done')
         console_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', console)
         unit_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', unit)

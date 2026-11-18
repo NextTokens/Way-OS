@@ -34,10 +34,12 @@ for case in done held; do
     mkdir -p "$SCRATCH/$case"
 done
 # The writer moves itself into the root control group, so the kill of the payload's group
-# does not reach it; its standard output is the payload's pipe.
-writer='echo $$ > /sys/fs/cgroup/cgroup.procs; sleep 1; echo "WAY-SURVIVOR last line, from a writer that outlived the payload"'
-printf '%s\n' '#!/bin/sh' "sh -c '$writer' &" 'echo "WAY-SURVIVOR first line, from the payload"' 'exit 0' > "$SCRATCH/done/run.sh"
-printf '%s\n' '#!/bin/sh' "sh -c '$writer; exec sleep 1000' &" 'echo "WAY-SURVIVOR first line, from the payload"' 'exit 0' > "$SCRATCH/held/run.sh"
+# does not reach it; its standard output is the payload's pipe. The payload ends only once
+# the writer has moved (else the kill of its group takes the writer too, and the pipe ends).
+writer='echo $$ > /sys/fs/cgroup/cgroup.procs && touch /tmp/way-survivor-moved; sleep 1; echo "WAY-SURVIVOR last line, from a writer that outlived the payload"'
+wait_moved='n=0; until [ -e /tmp/way-survivor-moved ]; do n=$((n + 1)); [ $n -lt 100 ] || { echo "WAY-SURVIVOR FAILED the writer did not leave the group"; exit 1; }; sleep 0.05; done'
+printf '%s\n' '#!/bin/sh' "sh -c '$writer' &" "$wait_moved" 'echo "WAY-SURVIVOR first line, from the payload"' 'exit 0' > "$SCRATCH/done/run.sh"
+printf '%s\n' '#!/bin/sh' "sh -c '$writer; exec sleep 1000' &" "$wait_moved" 'echo "WAY-SURVIVOR first line, from the payload"' 'exit 0' > "$SCRATCH/held/run.sh"
 
 # guest <case>: boot it; the verdict in $verdict, the console in $log, the results in $results.
 guest() {

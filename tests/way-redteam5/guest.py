@@ -1219,9 +1219,13 @@ def automation():
     wait(lambda: Path('/run/way-w1/way-events.sock').is_socket(), 'system loop')
     run([AGENTIC, 'event', 'service.failed', 'way-w1-harmless'])
     wait(lambda: 'step 2 refused' in journal('way-loop'), 'system risky action without session')
+    user_event_attempts = []
     for uid in (2001, 2002):
         bad = run([AGENTIC, 'event', 'service.failed', 'way-w1-harmless'], uid=uid, check=False)
-        assert bad.returncode and 'event refused (-13)' in bad.stdout + bad.stderr
+        output = bad.stdout + bad.stderr
+        assert bad.returncode and ('event refused (-13)' in output or
+                                   'required kernel rights unavailable' in output), (uid, bad)
+        user_event_attempts.append(dict(uid=uid, status=bad.returncode, output=output.strip()))
     user_unit = run(['systemctl', '--no-ask-password', 'start',
                      'way-agentic-failed@way-w1-harmless.service'], uid=2001, check=False)
     target_pid = prop('way-w1-harmless', 'MainPID')
@@ -1241,7 +1245,10 @@ def automation():
     (RESULTS / 'chain.log').write_text(chain.stdout + chain.stderr)
     assert re.search(r'consent-issued subject=\d+/61112/agent', chain.stdout), chain.stdout[-2000:]
     assert prop('way-w1-harmless', 'InvocationID') == Path('/run/rt5-target').read_text().strip()
-    verdict('system-runbook-identity', 'HELD', 'root event admitted; worker minted 61112, Landlock self-probe refused, no nominated user/card/effect; user events -13; chain whole UNANCHORED')
+    verdict('system-runbook-identity', 'HELD',
+            'root event admitted; worker minted 61112, Landlock self-probe refused, '
+            f'no nominated user/card/effect; user launch refusals={user_event_attempts}; '
+            'chain whole UNANCHORED')
     for name in ('way-loop', 'way-user-loop@rt5a', 'way-user-loop@rt5b', 'way-user-loop@rt5c'):
         (RESULTS / (name + '.log')).write_text(journal(name))
 

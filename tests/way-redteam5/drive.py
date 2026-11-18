@@ -38,7 +38,7 @@ def main():
     if mode == 'desktop':
         phrase = 'test-' + uuid.uuid4().hex[:16]
         (payload / 'test-phrase').write_text(phrase + '\n')
-    env = dict(os.environ, WL_VM_SECONDS='300', WL_VM_MEMORY='2048',
+    env = dict(os.environ, WL_VM_SECONDS='480', WL_VM_MEMORY='2048',
                WL_INSTANCE_BASE='way-prompt' if mode == 'desktop' else 'base',
                WL_INSTANCE_DISPLAY='1' if mode == 'desktop' else '0')
     p = subprocess.Popen(['sh', str(ROOT / 'tools/instance/run-instance.sh'), str(payload)],

@@ -300,6 +300,19 @@ def kiosk_x(unit, label):
 
 def desktop():
     global SESSION_REAL, SESSION_ROUTES
+    request_times = []
+
+    def pace_request():
+        # The plane permits three cards per uid in a rolling minute. These
+        # independent cases need a real card each, not a rate refusal.
+        now = time.monotonic()
+        request_times[:] = [stamp for stamp in request_times if now - stamp < 62]
+        if len(request_times) >= 3:
+            time.sleep(max(0, request_times[0] + 62 - now))
+            now = time.monotonic()
+            request_times[:] = [stamp for stamp in request_times if now - stamp < 62]
+        request_times.append(now)
+
     wait(lambda: 'session uid=1000' in Path('/run/way-prompt/presenter.log').read_text(), 'nomination')
     session = Path('/etc/way-prompt/desktop').read_text().split()[0]
     run(['busctl', '--system', 'call', 'org.freedesktop.login1', '/org/freedesktop/login1',
@@ -401,6 +414,7 @@ def desktop():
     os.kill(presenter_pid, 0)
     os.kill(presenter_pid, signal.SIGSTOP)
     pending_out = (RESULTS / 'deny-request.log').open('w')
+    pace_request()
     pending_request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000',
         '/usr/lib/way-w1/wayagent-cli', 'ask', '--budget', '2', '--repoll', '2',
         'service.restart', 'way-w1-harmless'], env=ENV, stdout=pending_out, stderr=pending_out)
@@ -551,6 +565,7 @@ def desktop():
             out, request = pending_out, pending_request
         else:
             out = (RESULTS / (answer + '-request.log')).open('w')
+            pace_request()
             request = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000', '/usr/lib/way-w1/wayagent-cli',
                                         'ask', '--budget', '2', '--repoll', '2', 'service.restart',
                                         'way-w1-harmless'], env=ENV, stdout=out, stderr=out)
@@ -769,6 +784,7 @@ def desktop():
     old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
     os.kill(presenter_pid, signal.SIGSTOP)
     pending_log = (RESULTS / 'direct-pending-request.log').open('w')
+    pace_request()
     pending = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000', '/usr/lib/way-w1/wayagent-cli',
                                 'ask', '--budget', '2', '--repoll', '2', 'service.restart',
                                 'way-w1-harmless'], env=ENV, stdout=pending_log, stderr=pending_log)
@@ -825,6 +841,7 @@ def desktop():
         invocation = prop('way-w1-harmless', 'InvocationID')
         old_shown = Path('/run/way-prompt/presenter.log').read_text().count('shown task=')
         foreign_log = (RESULTS / ('foreign-' + decision + '-request.log')).open('w')
+        pace_request()
         foreign = subprocess.Popen([LAUNCH, 'agent', '--uid', '1000',
                                     '/usr/lib/way-w1/wayagent-cli', 'ask', '--budget', '2',
                                     '--repoll', '2', 'service.restart', 'way-w1-harmless'],

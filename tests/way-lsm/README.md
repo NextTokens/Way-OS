@@ -35,7 +35,7 @@ the module is then absent (not listed, no `/dev/way`, no principal to read):
 WL_KERNEL_SRC=$PWD/linux sh tests/way-lsm/run.sh off
 ```
 
-A fourth mode runs the route tests of `guest/t_routes.c` and `guest/t_handed.c` alone on the red-team kernel (the
+A fourth mode runs the route tests of `guest/t_routes.c`, `guest/t_handed.c` and `guest/t_credentials.c` alone on the red-team kernel (the
 `redteam` variant), which builds `kexec_file_load` and fanotify; the normal image has neither, so
 there the kexec and fanotify tests only say that they were not judged. In this mode a route that is missing
 fails the run:
@@ -60,7 +60,8 @@ sh tests/way-lsm/run.sh routes
 | `guest/t_attr.c` | The module is listed; the first process holds every right; get and set follow the LSM calls; DROP cannot be undone, also after fork and exec; MINT_AGENT needs the right and a single thread, gives distinct ids, and its result cannot mint; a set-uid program keeps the principal |
 | `guest/t_enforce.c` | An agent cannot load a module, make the kernel request one, use `bpf`, trace or signal another principal (also through a file's I/O signal owner); a real attempt is written to the kernel log and a routine look at `/proc` is not |
 | `guest/t_routes.c` | An agent that kept every capability cannot join the process events connector, take a loaded kexec image away (`kexec_file_load` with `KEXEC_FILE_UNLOAD`), or be told by a fanotify group who opened a file or be handed the file; each refusal is on the audit chain, and plain root gets through each |
-| `guest/t_handed.c` | A fanotify group that plain root made, in an agent's hands (sent over a socket after minting, held from before, or read through a ring personality registered before minting): the agent's read names no other process and carries no file or pidfd, it is handed no permission event, its answers and its removal of marks are refused with their records, and the open that waits is let through by the root that kept the group; an event read before minting is not answered after it. Runs in `routes` mode with the tests above; `guest/routes.h` has what the two files share |
+| `guest/t_handed.c` | A fanotify group plain root made, sent to an agent or held from before minting: the read names no other process and carries no file or pidfd, including the exact sentinels with `FAN_REPORT_FD_ERROR`; the agent gets no permission event, cannot answer one or remove marks, and a root holder lets a waiting open through. A pre-mint io_uring personality is refused before fanotify use and for new `/dev/kmsg` and `/proc/kmsg` opens, while the agent's own personality works. Runs in `routes` mode; `guest/routes.h` has the shared helpers |
+| `guest/t_credentials.c` | A forked holder of a pre-mint SQPOLL ring cannot mint until its inherited descriptor or mapping is gone; an agent cannot read or ioctl a kept or handed perf event, while plain root still uses it. The direct agent perf open is refused too |
 | `guest/t_peer.c` | `/dev/way` returns a peer's principal, also for a socket peer that lies about itself, and fails cleanly on a bad descriptor |
 
 ## How the tests are judged

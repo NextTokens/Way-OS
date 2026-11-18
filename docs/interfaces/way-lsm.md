@@ -75,7 +75,10 @@ struct way_op {             /* 16 bytes */
 | Operation | Effect | Errors |
 |---|---|---|
 | `WAY_OP_DROP` | `rights &= op.rights`. Always allowed. Unknown bits are ignored | |
-| `WAY_OP_MINT_AGENT` | Fresh `id`; `AGENT` set; `acts_for` = caller's real uid; `rights &= op.rights & ~MINT` | `EPERM` without `MINT` or if already an agent; `EBUSY` if the process has more than one thread or shares its memory; `EAGAIN` when the minter's audit account is exhausted |
+| `WAY_OP_MINT_AGENT` | Fresh `id`; `AGENT` set; `acts_for` = caller's real uid; `rights &= op.rights & ~MINT` | `EPERM` without `MINT` or if already an agent; `EBUSY` if the process has more than one thread, shares its memory, or still has an SQPOLL ring in its io_uring context, descriptor table or mappings; `EAGAIN` when the minter's audit account is exhausted |
+
+An `EBUSY` mint has made no agent and leaves no `MINT` record, as with the existing
+single-thread check.
 
 Anything malformed (unknown `op`, non-zero `reserved` or `flags`, wrong `ctx_len`): `EINVAL`.
 
@@ -180,7 +183,8 @@ a `ptrace_may_access()` check made with `PTRACE_MODE_NOAUDIT`, which is what rea
 | Loading a kernel to start in place of the running one: `kexec_load`, and `kexec_file_load` of any image, signed or not, with its initramfs; taking a loaded image or crash kernel away, by `kexec_load` with no segments or `kexec_file_load` with `KEXEC_FILE_UNLOAD`; `CAP_SYS_BOOT` cannot bypass this | `kernel_load_data`, `kernel_read_file`; `kernel_kexec_unload`, a hook this fork adds and asks in `kexec_file_load` for `KEXEC_FILE_UNLOAD`, after the capability and flag checks and before the kexec lock is taken: that flag reads no file, so no other hook is asked |
 | The `bpf(2)` system call, every command | `bpf` |
 | Tracing a task whose principal id differs: `ptrace` attach and everything else decided by `ptrace_may_access()` (`process_vm_readv`, `/proc/<pid>/mem`, `pidfd_getfd`, ...) | `ptrace_access_check`, `ptrace_traceme` |
-| Opening a perf event, including a task or CPU event; `CAP_PERFMON` cannot bypass this | `perf_event_open` |
+| Opening a perf event, including a task or CPU event; reading, newly mapping or changing one kept from before minting or handed over afterwards. `CAP_PERFMON` cannot bypass this | `perf_event_open`, `perf_event_read`, `perf_event_write` (the latter covers ioctl) |
+| Submitting an io_uring request under a registered personality that lacks the agent's own principal, including one registered before minting; a personality with the same principal registered after minting works | `uring_override_creds`, asked before the request is prepared |
 | Signalling a task whose principal id differs, signal 0 included; also through a file's I/O signal owner (`F_SETOWN`), where the signal is silently not delivered | `task_kill`, `file_set_fowner`, `file_send_sigiotask` |
 | Every interface the kernel guards with a lockdown reason, when asked for the calling task: `/dev/mem` and `/dev/port`, `/proc/kcore`, registering a kprobe, tracefs, debugfs, MSR writes, `ioperm` and `iopl`, PCI configuration access, unsafe module parameters, ACPI table overrides (kexec has a lockdown reason too; an agent is refused it earlier, by the row above). For an agent the kernel always answers as if locked down | `locked_down` |
 | Opening anything on tracefs, debugfs or a bpf filesystem, wherever it is mounted and however the file is reached: directories and read-only files included (lockdown lets world-readable debugfs files through, and a program pinned in a bpf filesystem runs on a plain `open` and `read`), and through an overlay whose layer is one of them, whoever mounted the overlay | `file_open` |
@@ -217,6 +221,8 @@ kinds. The payload is `struct way_audit_refusal`.
 | Kernel for kexec | `kexec_load`, `kexec_file_load` | `REFUSE_KERNEL` | `kexec` | 0; for `kexec_file_load` with `KEXEC_FILE_UNLOAD` the call's flags (1, or 3 with `KEXEC_FILE_ON_CRASH`) |
 | tracefs, debugfs, bpf filesystem | `open`, `openat`; through an overlay also `getdents64` of a merged directory, which opens the lower layer when it is read | `REFUSE_KERNEL` | the filesystem type: `tracefs`, `debugfs`, `bpf` | 0 |
 | Kernel log | `syslog`, `open` of `/dev/kmsg` or `/proc/kmsg`, `read` of `/proc/kmsg` | `REFUSE_KERNEL` | `kernel log` | the syslog action (2 read, 3 read all, 10 buffer size, ...) |
+| A ring personality with a different principal | `io_uring` request submission | `REFUSE_KERNEL` | `io_uring credentials` | 0 |
+| A kept or handed perf event | `read`, `mmap`, `ioctl` | `REFUSE_TRACE` | `perf read` for read and mmap; `perf write` for ioctl | 0 |
 | Linux audit | `sendmsg` on a `NETLINK_AUDIT` socket; `bind` with groups; `setsockopt(NETLINK_ADD_MEMBERSHIP)` | `REFUSE_KERNEL` | `audit` | the netlink message type (1000 `AUDIT_GET`, 1001 `AUDIT_SET`, 1013 `AUDIT_LIST_RULES`, ...); 0 for the group |
 | Connector group | `bind` with groups on a `NETLINK_CONNECTOR` socket; `setsockopt(NETLINK_ADD_MEMBERSHIP)` on one | `REFUSE_KERNEL` | `connector` | 0 |
 | Mark | `fanotify_mark` | `REFUSE_WATCH` 0x0029 | the type of the filesystem watched | `WAY_AUDIT_WATCH_*`: 0 permission events on one object, 1 a mount, 2 a filesystem, 3 a mount namespace |
@@ -293,14 +299,13 @@ What an agent that holds such a group still has, by decision:
   (answer before minting);
 - whatever a task that is no agent reads for it: a helper that reads the group and passes on
   the process ids or the files, a process that shares its descriptor table with the agent
-  (`CLONE_FILES`) without being one, a ring with `IORING_SETUP_SQPOLL` whose submission thread
-  belongs to a non-agent. That is the boundary named below for every refusal.
+  (`CLONE_FILES`) without being one, or a separate non-agent that serves it through its own
+  `IORING_SETUP_SQPOLL` ring. That is the boundary named below for every refusal.
 
-A request submitted through a ring under a registered personality runs with the credentials
-of whoever registered it as subjective ones; the task's real credentials stay its own, and
-this hook judges both, so a personality the task registered before minting does not read or
-answer for it. (The other refusals that are made at use judge the subjective credentials
-only; see "held before minting" below.)
+A request naming a personality registered before minting is refused by
+`uring_override_creds` before it reaches the fanotify hook. A personality registered after
+minting with the same principal is admitted, and the fanotify hook still judges both the
+subjective and the real credentials of the reader or respondent.
 
 Lockdown reasons that are left alone: the kernel debuggers (`kgdb`, `kdb`, `xmon`), which ask
 for whoever is at the debugger and not for the task that was stopped; `xfrm` secrets, asked
@@ -322,8 +327,8 @@ agent's process with its own uids (records stamp the running task's real credent
 overriding does not change, `way-audit.md`). A non-agent is
 not affected: it reads and lists the same overlays. An agent's own overlay was refused before
 too, as its credentials are the mounter's. What stays outside: a non-agent process that opens
-the file and hands the agent the descriptor, or serves it (a ring with `IORING_SETUP_SQPOLL`
-whose submission thread belongs to a non-agent, an NFS server exporting debugfs), acts with
+the file and hands the agent the descriptor, or serves it (its own `IORING_SETUP_SQPOLL` ring,
+an NFS server exporting debugfs), acts with
 its own credentials; that is the same as any other non-agent doing it for the agent. And an
 overlay shares the merged listing of a directory between the descriptors that have it open:
 the listing is cached on the overlay inode for as long as a descriptor that has listed the
@@ -353,12 +358,12 @@ mechanism named, on purpose:
 | `/proc/<pid>` entries that are not behind `ptrace_may_access()` (`cmdline`, `stat`, `status`, `comm`, `cgroup`) | The supervisor: a pid namespace, or `hidepid=` on the mount, which asks the trace check the module refuses | World-readable by upstream design |
 | Packet and raw sockets, netfilter logging and queueing, traffic control; taskstats (accounting of every task, built in) | `CAP_NET_RAW`, `CAP_NET_ADMIN` and the network namespace | The module does not look at the network and Landlock mediates TCP only. An agent that keeps these capabilities in the host's network namespace can capture other principals' traffic and read every task's accounting; nothing else in the kernel layer stops it |
 | The Way audit chain itself (`WAY_IOC_AUDIT_READ`) | `WAY_RIGHT_AUDIT_READ` together with `CAP_AUDIT_READ` (`way-audit.md`) | Mediated by a right, which the supervisor drops |
-| A descriptor or mapping the caller held before minting, or that a task which is no agent hands it afterwards, over a socket (an open trace file, a connector socket that had joined the process-event group, a mapping of `/dev/mem`, a ring with a registered personality) | Whoever mints: close before `WAY_OP_MINT_AGENT`. Whoever hands an agent a descriptor: it acts with its own credentials when it opens | Minting takes nothing away, and most refusals are made where the object is opened, made or joined, not where it is used. Checks made at use still hold through such a descriptor when the agent makes the call itself: registering a kprobe, reading `/proc/kmsg`, and reading or answering a fanotify group, which is why a fanotify group is no longer in this row (what it still gives is listed under "A fanotify group in an agent's hands"). They do not hold through a ring personality the task registered before minting (a ring is kept, not handed over: the kernel refuses to send one over a socket), except for the fanotify group: a request submitted under the personality runs with the task's old credentials as subjective ones, which is what those checks judge. Measured for the kernel log on `a28e212b8` and on the kernel that judges the fanotify group: an agent that was refused `/dev/kmsg` and `/proc/kmsg` directly opened both and read them that way; the kprobe write is judged by the same credentials and was not run. A ring is closed before minting like the rest |
+| A descriptor or mapping held before minting, or handed to an agent afterwards | The minter and the hander for retained objects; the listed use hooks where upstream offers one | **Carry it (from reading the code):** an open tracefs, debugfs or bpf file, a `/dev/kmsg` descriptor already opened for reading, a connector socket already joined to a group, and `/dev/mem` or perf mappings made before minting; their use has no matching Way check. **Checked at use (measured in guests):** a read of `/proc/kmsg`, a fanotify group read or response, and perf event read or ioctl. **Checked at use (from reading the code):** kprobe registration and a new perf event mmap. An old io_uring personality carries credentials into a new request; `uring_override_creds` checks the agent's real principal against those credentials on each submission (measured), while a personality registered after minting with the same principal works. A normal ring without a personality uses the current credentials for a post-mint submission (measured for a kernel-log open). Async work can capture credentials when it is queued (from reading the code): in guests, a linked poll submitted before minting and released afterwards got `EPERM` for its `/dev/kmsg` open, while a queued `IOSQE_ASYNC` read made minting return `EBUSY` because its worker was active. Those schedules show no bypass; they do not prove that every pending request has drained at minting. A pre-mint `IORING_SETUP_SQPOLL` ring carries `sq_creds` and a poller with the creator's credentials: a forked child with the ring opened and read `/dev/kmsg` after minting, both before and after exec (measured). Minting now returns `EBUSY` while an SQPOLL ring is in the task's io_uring context, descriptor table or mappings, so a child must close and unmap it before minting; this also covers a ring whose fd was closed but whose mapping remains. The ring creator already got `EBUSY` from the single-thread mint rule (measured). A separate non-agent can still open or serve data for the agent with its own credentials. |
 
 Not covered, by decision or not yet: changing another task's scheduling, priority or limits
 (needs no capability within one uid), `reboot(2)` and the other power commands, starting a
 kexec image that is already loaded among them, mounting (`CAP_SYS_ADMIN`; a fresh `/proc` mount has no `hidepid`), kernel keyrings of the same
-uid, and whatever the caller held before minting.
+uid, and the retained objects marked "carry it" above.
 
 ## For the units that build on this
 

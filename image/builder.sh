@@ -130,7 +130,7 @@ GRUB_TIMEOUT=1
 GRUB_TIMEOUT_STYLE=menu
 GRUB_TERMINAL='console serial'
 GRUB_SERIAL_COMMAND='serial --unit=0 --speed=115200'
-GRUB_CMDLINE_LINUX='console=tty0 console=ttyS0,115200 security=apparmor panic=-1'
+GRUB_CMDLINE_LINUX='console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit_burst=400'
 GRUB_CMDLINE_LINUX_DEFAULT='quiet'
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true

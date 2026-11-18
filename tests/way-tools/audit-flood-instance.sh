@@ -1,0 +1,96 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Control of the kernel log's room for Linux-audit records in the instance (wave 13, round 9).
+#
+# The instance runs no audit daemon, so the kernel copies every Linux-audit record to its log,
+# limited by printk_ratelimit (ten in five seconds, kernel/printk/printk.c).
+#   quiet  ordinary boots (WL_TOOLS_QUIET_BOOTS of them, default 5, 0 for none), each ending
+#          with one record after the boot's window, so that a dropped copy is said: each must
+#          pass, and its kernel log must hold every audit serial of the boot and no suppression
+#          notice (tests/way-tools/audit-serials.py). On today's instance this FAILS: the boot
+#          burst (about 180 records at 3 s) falls in the limiter's first window, which the
+#          audit start record opens at 0.3 s with the default burst; a burst allowance on the
+#          command line (sysctl.kernel.printk_ratelimit_burst) is not taken until that window
+#          ends, so it cannot make room for it (round 9: the instance is stopped, see the
+#          unit's report). The image's boot burst comes after that window (installed images
+#          carry the allowance, image/builder.sh).
+#   flood  after the boot has settled the payload loads 600 trivial AppArmor profiles at once
+#          (one audit record each, more than any allowance in one window), waits for the next
+#          window and loads one more: the kernel says how many copies it dropped
+#          ("kauditd_printk_skb: N callbacks suppressed", priority 4), and the run must FAIL.
+#
+# Usage: sh tests/way-tools/audit-flood-instance.sh
+#   Boots the instance WL_TOOLS_QUIET_BOOTS + 1 times: run it in the heavy lane, after the
+#   instance kernel is built (sh tools/kernel-variant.sh instance; nothing is built under the lane).
+#   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/audit-flood-instance
+QUIET=${WL_TOOLS_QUIET_BOOTS:-5}
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+fail() { echo "audit-flood-instance: FAIL $*" >&2; exit 1; }
+[ "$(sh tools/kernel-variant.sh --stamp instance)" = "$(cat local/build/kernel-instance/.way-stamp 2>/dev/null)" ] ||
+    fail "the instance kernel is not built or not current: build it first, outside the heavy lane: sh tools/kernel-variant.sh instance"
+. tools/kernel-out.sh
+kernel_out instance
+export WL_KERNEL_OUT
+for case in quiet flood; do
+    rm -rf "${SCRATCH:?}/${case:?}"
+    mkdir -p "$SCRATCH/$case"
+done
+# A copy dropped in a window is said only when the next record comes after that window: the
+# ordinary payload makes one record ten seconds after the boot, so that a drop of the boot's
+# own burst cannot go unsaid.
+cat > "$SCRATCH/quiet/run.sh" <<'TEST'
+#!/bin/sh
+sleep 10
+echo "profile way-flood-flush flags=(complain) { }" > /tmp/way-flood.flush
+apparmor_parser -a /tmp/way-flood.flush || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profile"; exit 1; }
+sleep 1
+echo "WAY-FLOOD ok an ordinary payload: the boot's own audit records and one more"
+exit 0
+TEST
+cat > "$SCRATCH/flood/run.sh" <<'TEST'
+#!/bin/sh
+sleep 10
+i=0
+: > /tmp/way-flood.profiles
+while [ $i -lt 600 ]; do
+    echo "profile way-flood-$i flags=(complain) { }" >> /tmp/way-flood.profiles
+    i=$((i + 1))
+done
+apparmor_parser -a /tmp/way-flood.profiles || { echo "WAY-FLOOD FAILED apparmor_parser could not load the profiles"; exit 1; }
+sleep 6
+echo "profile way-flood-last flags=(complain) { }" > /tmp/way-flood.last
+apparmor_parser -a /tmp/way-flood.last || { echo "WAY-FLOOD FAILED apparmor_parser could not load the last profile"; exit 1; }
+sleep 1
+echo "WAY-FLOOD ok loaded 601 profiles: 601 Linux-audit records"
+exit 0
+TEST
+# guest <case>: boot it; the verdict in $verdict, the console in $log.
+guest() {
+    verdict=pass
+    sh tools/instance/run-instance.sh "$SCRATCH/$1" > "$SCRATCH/$1.out" 2>&1 || verdict=fail
+    log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL.*see \(.*\)$/\1/p' "$SCRATCH/$1.out" | head -n 1)
+    [ -n "$log" ] || fail "$1: the runner gave no verdict: $(tail -n 3 "$SCRATCH/$1.out")"
+    log=$(dirname "$log")/serial.txt
+    echo "audit-flood-instance: $1 judged $verdict ($log)"
+    grep -a -q '^WAY-FLOOD ok' "$log" || fail "$1: the payload did not do its part: $(grep -a '^WAY-' "$log" | tail -n 3)"
+}
+n=1
+while [ "$n" -le "$QUIET" ]; do
+    guest quiet
+    [ "$verdict" = pass ] || fail "quiet boot $n failed: $(grep 'judge-boot' "$SCRATCH/quiet.out" | head -n 4)"
+    python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' ||
+        fail "quiet boot $n: its kernel log does not hold every audit record of the boot"
+    python3 tests/way-tools/audit-serials.py "$log" > /dev/null || fail "quiet boot $n: audit records were dropped"
+    n=$((n + 1))
+done
+guest flood
+[ "$verdict" = fail ] || fail "flood: a flood of audit records beyond the allowance passed the run"
+grep -q 'warning: <4> .*kauditd_printk_skb: [0-9]* callbacks suppressed' "$SCRATCH/flood.out" ||
+    fail "flood failed for another reason: $(grep 'judge-boot' "$SCRATCH/flood.out" | head -n 4)"
+grep 'warning: <4> .*kauditd_printk_skb' "$SCRATCH/flood.out" | sed 's/^/audit-flood-instance:   /'
+python3 tests/way-tools/audit-serials.py "$log" | sed 's/^/audit-flood-instance:   /' || true
+echo "audit-flood-instance: PASS ($QUIET ordinary boots kept every audit record; a flood beyond the allowance raised the notice and failed the run)"

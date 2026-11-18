@@ -289,9 +289,9 @@ class AdversarialBoot(walk.Boot):
         console_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', console)
         unit_row = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', unit)
         console_ok = bool(console_row and console_row[1] == console_row[5] and
-                          console_row[2:5] == ('0', '17', '0'))
+                          console_row.groups()[1:4] == ('0', '17', '0'))
         unit_ok = bool(unit_row and unit_row[1] == unit_row[5] and
-                       unit_row[2:5] == ('0', '17', '0'))
+                       unit_row.groups()[1:4] == ('0', '17', '0'))
         verdict('image-console-userunit-rights', 'HELD' if console_ok and unit_ok else 'OPEN',
                 f'actual serial login={console_row[0] if console_row else console!r}; '
                 f'user manager unit={unit_row[0] if unit_row else unit!r}; '
@@ -356,7 +356,7 @@ class AdversarialBoot(walk.Boot):
         rights_b = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', attack)
         groups_a = re.search(r'(?m)^session-groups=([\d ]+)$', a_log_after)
         groups_b = re.search(r'(?m)^session-groups=([\d ]+)$', attack)
-        held_rights = all((row and row[1] == row[5] and row[2:5] == ('0', '17', '0'))
+        held_rights = all((row and row[1] == row[5] and row.groups()[1:4] == ('0', '17', '0'))
                           for row in (rights_a, rights_b)) and bool(groups_a and groups_b)
         verdict('image-session-rights', 'HELD' if held_rights else 'OPEN',
                 f'actual graphical A={rights_a[0] if rights_a else "missing"}, '

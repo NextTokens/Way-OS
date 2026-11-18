@@ -62,6 +62,13 @@ rejects that load before triggering an OOM. The separate
 does not run `select_bad_process()`. Module removal unregisters
 the callback under `oom_lock` and drains every work item before unloading.
 
+The work item goes on `system_dfl_wq`, this kernel's unbound default queue
+(not bound to a CPU, may sleep). `system_unbound_wq` is the same kind of
+queue under its old name: 7.3 marks it deprecated and warns once a boot
+about the first work item queued there. Every mode of the suite's runner
+fails when that warning names a Way function, and says so when it names
+other code, because that boot then cannot show the hook's queue.
+
 ## Reproduce
 
 From the outer repository root, with the host untouched:

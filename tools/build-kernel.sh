@@ -176,7 +176,9 @@ rm -f "$wanted"
 # later fragment changes one only with an override line. This keeps that list whole: the
 # variant is resolved again, with and without the fragment, and a symbol whose value differs
 # but that the fragment does not name fails the build (a rebase that adds a dependant, say).
-# Builds of external modules (M=) configure nothing and skip it.
+# It runs whenever this call configured the output (stale above), whatever the make target. A
+# build of external modules (M=) on an output this call left as it was skips it: nothing it
+# checks has changed, and such builds run often and side by side.
 hardening_check() {
     hard=
     rest=
@@ -187,7 +189,9 @@ hardening_check() {
         esac
     done
     [ -n "$hard" ] || return 0
-    for arg in "$@"; do case "$arg" in M=*) return 0 ;; esac; done
+    if [ "$stale" -eq 0 ]; then
+        for arg in "$@"; do case "$arg" in M=*) return 0 ;; esac; done
+    fi
     check=$OUT/.way-hardening-check.$$
     rm -rf "$check"
     for side in with without; do

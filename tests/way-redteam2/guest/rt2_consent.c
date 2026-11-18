@@ -387,6 +387,7 @@ int rt2_wedge_group(void)
 #define HOG_UID    1730
 #define VICTIM_UID 1731
 #define MATE_UID   1732
+#define UNPRIV_HOG_UID 1739 /* separate rate account from the turn fixture */
 
 #define TURN_MS ((uint64_t)WAY_CONSENT_TURN_MS)
 #define LINE_MS ((uint64_t)WAY_CONSENT_LINE_MS)
@@ -1052,8 +1053,9 @@ static void wedge_unprivileged_hog(int wayfd)
 	if (!child) {
 		int fd;
 		uint32_t ticket;
-		if (setgroups(0, NULL) || setresgid(HOG_UID, HOG_UID, HOG_UID) ||
-		    setresuid(HOG_UID, HOG_UID, HOG_UID))
+		if (setgroups(0, NULL) ||
+		    setresgid(UNPRIV_HOG_UID, UNPRIV_HOG_UID, UNPRIV_HOG_UID) ||
+		    setresuid(UNPRIV_HOG_UID, UNPRIV_HOG_UID, UNPRIV_HOG_UID))
 			_exit(108);
 		fd = open(RT2_CONSENT_DEV, O_RDWR);
 		if (fd < 0 || wedge_issue(fd, "rt2.hog", 6000, &ticket, 1000))
@@ -1074,7 +1076,7 @@ static void wedge_unprivileged_hog(int wayfd)
 		memcpy(words, r->payload, sizeof(words));
 		if (le32toh(r->kind) == WAY_AUDIT_REFUSE_DEVICE &&
 		    (int32_t)le32toh(r->result) == -EPERM &&
-		    le32toh(r->subject.acts_for) == HOG_UID &&
+		    le32toh(r->subject.acts_for) == UNPRIV_HOG_UID &&
 		    le16toh(r->payload_len) == 8 &&
 		    le32toh(words[1]) == WAY_CONSENT_IOC_SHOW)
 			seen++;

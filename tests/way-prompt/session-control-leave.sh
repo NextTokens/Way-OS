@@ -77,6 +77,7 @@ S=${0%/bin/*}
 if [ "$1" = 1.5 ]; then
     [ -e "$S/state/handback-notice" ] || exit 1
     echo 'notice visible for 1.5 seconds' >> "$S/log"
+    [ "${WAY_TEST_FAIL_SLEEP:-0}" != 1 ] || exit 1
     [ "${WAY_TEST_REAL_SLEEP:-0}" = 1 ] && /bin/sleep "$1"
 fi
 exit 0
@@ -147,6 +148,19 @@ before=$failures
 grep -qx 'notice visible for 1.5 seconds' "$dir/log" || fail 'notice-deadline: notice absent'
 grep -qx 'stop way-prompt-kiosk.service desktop-active=no' "$dir/log" || fail 'notice-deadline: kiosk did not stop'
 if [ "$failures" = "$before" ]; then say "PASS notice-deadline ${elapsed_ms}ms"; fi
+
+# 5. A failed notice timer never changes the already-final answer's hand-back.
+setup notice-interrupted 0
+printf '2 1000 invocation-1\n' > "$dir/state/return"
+WAY_TEST_FAIL_SLEEP=1 leave
+before=$failures
+[ "$rc" = 0 ] || fail "notice-interrupted: leave exited $rc"
+[ ! -e "$dir/state/handback-notice" ] || fail 'notice-interrupted: marker left behind'
+grep -qx 'systemctl thaw user-1000.slice notice=gone' "$dir/log" ||
+    fail 'notice-interrupted: desktop was not thawed'
+grep -qx 'stop way-prompt-kiosk.service desktop-active=yes' "$dir/log" ||
+    fail 'notice-interrupted: kiosk did not stop after hand-back'
+if [ "$failures" = "$before" ]; then say 'PASS notice-interrupted'; fi
 
 if [ "$failures" = 0 ]; then
     say "PASS ($helper)"

@@ -19,6 +19,15 @@ wait_for() {
         n=$((n+1)); [ "$n" -lt 600 ] || fail "timeout $1"; sleep .05
     done
 }
+wait_desktop() {
+    n=0
+    until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
+        [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+        ! systemctl is-active --quiet way-prompt-kiosk.service; do
+        n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop restore'
+        sleep .05
+    done
+}
 mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-prompt
 cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
@@ -76,7 +85,7 @@ while [ ! -f /run/way-prompt/handback-notice ]; do
     sleep .02
 done
 echo 'WAY-PROMPT STEP card-notice'
-sleep 1
+wait_desktop
 echo 'WAY-PROMPT STEP restored'
 sleep 1
 # Leave a kiosk running while the configured desktop remains active. The old
@@ -113,7 +122,7 @@ probe=/usr/lib/way-w1/prompt-probe
 wayland=$(find /run/way-prompt-card -maxdepth 1 -type s -name 'wayland-*' | head -1)
 [ -S "$wayland" ] || fail 'live prompt socket'
 runuser -u way-prompt -- env XDG_RUNTIME_DIR=/run/way-prompt-card WAYLAND_DISPLAY=$(basename "$wayland") wayland-info > "$WAY_RESULTS/protocols.txt"
-as_user "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/user/61200/bus /run/user/61200/at-spi/bus > "$WAY_RESULTS/unconfined-sockets.log"
+as_user "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/way-prompt-card/bus /run/way-prompt-card/at-spi/bus > "$WAY_RESULTS/unconfined-sockets.log"
 # The user's real session/accessibility buses are reachable before the switch;
 # their event loops cannot serve injection or screen capture while frozen.
 rc=0
@@ -130,11 +139,11 @@ as_user timeout 1 gdbus call --session --dest org.gnome.Shell.Screenshot \
     --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false /run/user/1000/attack.png > "$WAY_RESULTS/capture-attack.log" 2>&1 || rc=$?
 [ "$rc" = 124 ] || fail 'desktop capture API not paused'
 echo 'user remote, accessibility and capture bus requests timed out while frozen' > "$WAY_RESULTS/bus-attacks.txt"
-[ ! -S /run/user/61200/bus ] && [ ! -S /run/user/61200/at-spi/bus ] || fail 'unexpected prompt bus'
+[ ! -S /run/way-prompt-card/bus ] && [ ! -S /run/way-prompt-card/at-spi/bus ] || fail 'unexpected prompt bus'
 kiosk=$(systemctl show way-prompt-kiosk -p MainPID --value)
 if as_user /usr/bin/kill -TERM "$kiosk" > "$WAY_RESULTS/signal-attack.log" 2>&1; then fail 'user killed compositor'; fi
 as_user "$probe" device /dev/way /dev/way-consent /dev/uinput /dev/tty8 /dev/dri/card0 > "$WAY_RESULTS/unconfined-devices.log"
-"$agent" way-prompt-injection "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/user/61200/bus /run/user/61200/at-spi/bus > "$WAY_RESULTS/confined.log" 2>&1
+"$agent" way-prompt-injection "$probe" socket "$wayland" /run/way-prompt/ui.sock /run/way-prompt-card/bus /run/way-prompt-card/at-spi/bus > "$WAY_RESULTS/confined.log" 2>&1
 if as_user busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > "$WAY_RESULTS/switch-attack.log" 2>&1; then fail 'user switched away'; fi
 # The user's compositor and accessibility services are frozen, not prompt peers.
 # A new unconfined process outside the slice can still try to create a look-alike.
@@ -146,11 +155,9 @@ sleep .3
 echo 'WAY-PROMPT STEP approve'
 wait "$request" || { cat "$WAY_RESULTS/approved.log"; fail 'approved restart'; }
 [ "$(wc -l < /run/way-prompt/starts)" = 2 ] || fail 'restart count'
-sleep 1
-[ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop restore'
-[ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] || fail 'desktop thaw'
+wait_desktop
 echo 'WAY-PROMPT STEP lookalike'
-sleep 1
+sleep 3
 systemctl stop way-prompt-cover
 # Fail the compositor executable for the third request. The nominee must deny.
 systemctl stop way-prompt-kiosk

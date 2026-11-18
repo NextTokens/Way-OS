@@ -4,6 +4,7 @@
 No payload disk, guest test unit, direct-kernel boot or product testing API.
 """
 import importlib.util
+import base64
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,45 @@ spec = importlib.util.spec_from_file_location('desktop_driver', ROOT / 'tests/wa
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
-from phrase_image import assert_text, text_score
+from phrase_image import assert_text, assert_text_in_band, text_score
+
+
+def trusted_notice(image):
+    try:
+        assert image.getpixel((20, 20)) == (21, 38, 56)
+        assert_text_in_band(image, 'Trusted screen closing.', 300, 425, 30)
+        assert_text_in_band(image,
+                            'Next is your ordinary desktop; it cannot speak for the system.',
+                            370, 490, 30)
+        return True
+    except AssertionError:
+        return False
+
+
+def trusted_advice(image, phrase_set, card=False):
+    first = ('This screen shows your private phrase. A screen without it is not the system’s.'
+             if phrase_set else
+             'Once you set a private phrase, this screen will show it. Then a screen without it is not the system’s.')
+    bottom = ('Change your phrase only on the attention screen. Your old phrase is never requested.'
+              if card else
+              'Change your phrase only here, after the attention key. Your old phrase is never requested.')
+    for line in (first,
+                 'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.',
+                 'The system never asks for your password or phrase in a desktop window.', bottom):
+        assert_text_in_band(image, line, 670 if card else 585,
+                            795 if card else 720, 18)
+
+
+def install_kiosk_probe(boot):
+    # Transfer only a test script through the existing serial shell. The
+    # installed disk remains free of test payloads and extra packages.
+    source = (ROOT / 'tests/way-prompt/kiosk_isolation.py').read_bytes()
+    encoded = base64.b64encode(source).decode('ascii')
+    boot.command(': > /run/way-kiosk-isolation.b64')
+    for offset in range(0, len(encoded), 512):
+        boot.command('printf %s ' + shlex.quote(encoded[offset:offset + 512]) +
+                     ' >> /run/way-kiosk-isolation.b64')
+    boot.command('base64 -d /run/way-kiosk-isolation.b64 > /run/way-kiosk-isolation.py')
 
 
 # What a failed walk saves from the guest, as the Secure Boot flake
@@ -429,6 +468,7 @@ class Boot:
             if image.getpixel((20, 20)) == (21, 38, 56):
                 assert_text(image, 'No phrase set. Do not approve.',
                             (180, 375, 1100, 430), 30, 180, .8)
+                trusted_advice(image, phrase_set=False)
                 break
             time.sleep(.1)
         else:
@@ -454,10 +494,12 @@ class Boot:
             if image.getpixel((20, 20)) == (21, 38, 56):
                 from phrase_image import assert_phrase
                 assert_phrase(image, phrase, card=False)
+                trusted_advice(image, phrase_set=True)
                 break
             time.sleep(.2)
         else:
             raise AssertionError('trusted phrase check did not appear')
+        self.wait_screen('00-phrase-check-notice', trusted_notice, timeout=8)
         self.wait_desktop('00-phrase-check-return', timeout=20)
 
     def diagnose(self, tag):
@@ -625,6 +667,7 @@ def install(medium, target):
 def on_walk(boot, password):
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
+    install_kiosk_probe(boot)
     assert '7.3.4-way' in boot.command('uname -r')
     boot.answer_units('first boot')
     assert 'running' in boot.command('systemctl is-system-running --wait')
@@ -646,6 +689,9 @@ def on_walk(boot, password):
         time.sleep(.1)
     else:
         raise AssertionError('secure attention did not appear over the greeter')
+    print(boot.command('python3 /run/way-kiosk-isolation.py way-sak-kiosk way-prompt-attention',
+                       timeout=15), flush=True)
+    boot.wait_screen('00-greeter-notice', trusted_notice, timeout=8)
     deadline = time.monotonic() + 7
     while time.monotonic() < deadline:
         shot = boot.shot('00-greeter-return')
@@ -690,12 +736,19 @@ def on_walk(boot, password):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         shot = boot.shot('05-consent')
-        pixel = desktop.Image.open(shot).convert('RGB').getpixel((10, 10))
+        image = desktop.Image.open(shot).convert('RGB')
+        pixel = image.getpixel((10, 10))
         if pixel == (21, 38, 56):
-            break
+            try:
+                trusted_advice(image, phrase_set=True, card=True)
+                break
+            except AssertionError:
+                pass
         time.sleep(.25)
     else:
         raise AssertionError('consent card did not appear after VT switch')
+    print(boot.command('python3 /run/way-kiosk-isolation.py way-prompt-kiosk way-prompt-card',
+                       timeout=15), flush=True)
     # A short noun must be refused without consuming the card. This also
     # proves the success path waits for the last key to reach the kiosk.
     boot.type('restar')
@@ -710,6 +763,7 @@ def on_walk(boot, password):
     boot.type('t')
     boot.wait_noun_armed('06-armed')
     boot.click_approve()
+    boot.wait_screen('07-card-notice', trusted_notice, timeout=5)
     prompt = boot.wait_decision(approvals_before, 1, 'approved presenter result')
     assert prompt.count('action=APPROVE result=0') > refusals_before and \
            'No approval sent; type the verb noun to approve.' in prompt

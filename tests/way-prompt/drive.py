@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from PIL import Image, ImageChops
 sys.dont_write_bytecode = True
 from verify import verify
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +50,16 @@ for line in process.stdout:
         time.sleep(.12)
         qmp.shot(run, '10-card-notice')
     elif step == 'restored':
-        qmp.shot(run, '03-restored')
+        baseline = Image.open(run / 'screenshots/01-desktop.png').convert('RGB')
+        region = (80, 100, 1100, 700)
+        deadline = time.monotonic() + 6
+        while True:
+            restored = Image.open(qmp.shot(run, '03-restored')).convert('RGB')
+            if not ImageChops.difference(baseline.crop(region), restored.crop(region)).getbbox():
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError('desktop framebuffer did not restore after notice')
+            time.sleep(.1)
     elif step == 'approve':
         time.sleep(.7)
         qmp.shot(run, '04-isolated')
@@ -69,7 +79,14 @@ for line in process.stdout:
         time.sleep(.05)
         qmp.click(850, 550)
     elif step == 'lookalike':
-        qmp.shot(run, '06-lookalike-no-token')
+        deadline = time.monotonic() + 3
+        while True:
+            shot = Image.open(qmp.shot(run, '06-lookalike-no-token')).convert('RGB')
+            if shot.getpixel((30, 30))[0] > 220:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError('ordinary desktop look-alike did not paint')
+            time.sleep(.1)
     elif step == 'done':
         qmp.shot(run, '07-fallback')
         complete = True

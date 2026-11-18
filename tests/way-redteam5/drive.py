@@ -11,7 +11,7 @@ import time
 import uuid
 from judge import judge, negative_checks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
-from phrase_image import assert_text
+from phrase_image import assert_text, assert_text_in_band
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('rt5_qmp', ROOT / 'tests/way-desktop/drive.py')
@@ -130,7 +130,19 @@ def main():
                     elif step == 'trusted':
                         time.sleep(.5); qmp.shot(run, step)
                     elif step in ('lookalike-notice-card', 'lookalike-notice-no-card'):
-                        time.sleep(.12); qmp.shot(run, step)
+                        deadline = time.monotonic() + 1.2
+                        while True:
+                            screen = desktop.Image.open(qmp.shot(run, step)).convert('RGB')
+                            try:
+                                assert_text_in_band(screen, 'Trusted screen closing.', 300, 425, 30)
+                                assert_text_in_band(screen,
+                                    'Next is your ordinary desktop; it cannot speak for the system.',
+                                    370, 490, 30)
+                                break
+                            except AssertionError:
+                                if time.monotonic() >= deadline:
+                                    raise
+                                time.sleep(.05)
                     elif step in ('attention-x', 'x-prompt-user', 'x-attention-user',
                                   'x-prompt-owner', 'x-attention-owner'):
                         time.sleep(.2); qmp.shot(run, step)
@@ -162,7 +174,10 @@ def main():
             for name in ('lookalike-notice-card', 'lookalike-notice-no-card'):
                 screen = desktop.Image.open(run / 'screenshots' / (name + '.png')).convert('RGB')
                 assert screen.getpixel((20, 20)) == (21, 38, 56), f'{name}: notice was not trusted'
-                assert_text(screen, 'Trusted screen closing.', (350, 340, 930, 390), 30, 180, .85)
+                assert_text_in_band(screen, 'Trusted screen closing.', 300, 425, 30)
+                assert_text_in_band(screen,
+                                    'Next is your ordinary desktop; it cannot speak for the system.',
+                                    370, 490, 30)
         print(f'outside judge rejected {negative_checks(mode, rows)} altered evidence lists', flush=True)
         (evidence / 'verdicts.json').write_text(json.dumps(rows, indent=2) + '\n')
         print(f'way-redteam5 judge: PASS ({mode}; {run})', flush=True)

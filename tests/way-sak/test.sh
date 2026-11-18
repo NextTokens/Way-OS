@@ -46,6 +46,30 @@ sleep 5
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
 printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+# A readable, loadable library without the interposed symbol must fail both
+# fixed units before Cage starts. Restore the real interposer for the walk.
+cp /usr/lib/way-prompt/no-xwayland.so /run/way-prompt/no-xwayland.good
+cp /usr/lib/x86_64-linux-gnu/libm.so.6 /usr/lib/way-prompt/no-xwayland.so
+symbol_errors=0
+for unit in way-prompt-kiosk way-sak-kiosk; do
+    if systemctl start "$unit.service" > "$WAY_RESULTS/$unit-symbol-gate.log" 2>&1; then
+        fail "$unit accepted a symbol-less preload"
+    fi
+    [ "$(systemctl show "$unit.service" -p MainPID --value)" = 0 ] ||
+        fail "$unit started Cage without the symbol"
+    journalctl --sync
+    journalctl -b --no-pager > "$WAY_RESULTS/$unit-gate-journal.log"
+    errors=$(grep -c 'undefined symbol: wlr_xwayland_create' "$WAY_RESULTS/$unit-gate-journal.log" || :)
+    if [ "$errors" -le "$symbol_errors" ]; then
+        cat "$WAY_RESULTS/$unit-gate-journal.log"
+        fail "$unit did not fail at the missing symbol"
+    fi
+    symbol_errors=$errors
+    systemctl reset-failed "$unit.service" || :
+done
+cp /run/way-prompt/no-xwayland.good /usr/lib/way-prompt/no-xwayland.so
+rm -f /run/way-prompt/no-xwayland.good
+echo 'WAY-SAK GATE both kiosks refused a loadable library without wlr_xwayland_create'
 sh /way/payload/session-control-retry.sh || fail 'session-control retry or session order'
 for lock in operation switch; do
     file=/run/way-prompt/$lock.lock

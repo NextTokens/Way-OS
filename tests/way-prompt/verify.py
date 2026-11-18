@@ -6,12 +6,26 @@ import re
 import sys
 from pathlib import Path
 from PIL import Image, ImageChops
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
+from phrase_image import assert_text_in_band
 
 def verify(run):
     images = {p.stem: Image.open(p).convert('RGB') for p in (run / 'screenshots').glob('*.png')}
     assert len(images) == 10 and all(im.size == (1280, 800) for im in images.values())
     title_and_card = (240, 175, 1040, 450)
     prompt = images['04-isolated']
+    for line in (
+        'This screen shows your private phrase. A screen without it is not the system’s.',
+        'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.',
+        'The system never asks for your password or phrase in a desktop window.',
+        'Change your phrase only on the attention screen. Your old phrase is never requested.',
+    ):
+        assert_text_in_band(prompt, line, 670, 795, 18)
+    notice = images['10-card-notice']
+    assert notice.getpixel((20, 20)) == (21, 38, 56)
+    assert_text_in_band(notice, 'Trusted screen closing.', 300, 425, 30)
+    assert_text_in_band(notice, 'Next is your ordinary desktop; it cannot speak for the system.',
+                        370, 490, 30)
     for name in ('02-prompt-deny', '04-isolated', '05-armed', '08-vt-switch-refused', '09-wrong-noun'):
         im = images[name]
         assert im.getpixel((20, 20)) == (21, 38, 56), f'{name}: not on prompt display'

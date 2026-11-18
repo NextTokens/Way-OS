@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 from PIL import Image, ImageChops, ImageDraw, ImageFont
-from phrase_image import assert_phrase, assert_text, text_score
+from phrase_image import assert_phrase, assert_text, assert_text_in_band, text_score
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,6 +122,18 @@ for name in ('02-no-card', '04-stale', '06-inactive'):
     print(f'way-sak glyphs {name}: expected={expected:.3f} altered={altered:.3f} '
           f'margin={expected - altered:.3f}')
     assert ImageChops.difference(images['01-desktop'], images[name]).getbbox()
+for line in (
+    'This screen shows your private phrase. A screen without it is not the system’s.',
+    'On a supported keyboard, Ctrl+Alt+F10 brings the real screen from anywhere.',
+    'The system never asks for your password or phrase in a desktop window.',
+    'Change your phrase only here, after the attention key. Your old phrase is never requested.',
+):
+    assert_text_in_band(images['02-no-card'], line, 585, 720, 18)
+notice = images['11-attention-notice']
+assert notice.getpixel((20, 20)) == (21, 38, 56)
+assert_text_in_band(notice, 'Trusted screen closing.', 300, 425, 30)
+assert_text_in_band(notice, 'Next is your ordinary desktop; it cannot speak for the system.',
+                    370, 490, 30)
 assert 'M' in phrase[4:] and 'O' in phrase[4:], 'test phrase must contain both glyphs'
 first_m, first_o = phrase.index('M', 4), phrase.index('O', 4)
 wrong = list(phrase)

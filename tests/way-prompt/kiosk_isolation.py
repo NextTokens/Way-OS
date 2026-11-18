@@ -60,6 +60,31 @@ def check(unit, runtime_name):
     pids = descendants(pid)
     unix_table = Path(f'/proc/{pid}/net/unix').read_text()
     sockets = owned_sockets(pids, unix_table)
+    for line in unix_table.splitlines():
+        if '/bus/cage/system' in line:
+            fields = line.split(maxsplit=7)
+            owners = []
+            for child in pids:
+                try:
+                    if any(os.readlink(fd) == f'socket:[{fields[6]}]'
+                           for fd in Path(f'/proc/{child}/fd').iterdir()):
+                        owners.append(child)
+                except OSError:
+                    pass
+            libraries = []
+            for child in owners:
+                maps = Path(f'/proc/{child}/maps').read_text()
+                libraries.append((Path(f'/proc/{child}/exe').resolve().name,
+                                  'libsystemd' in maps, 'libseat' in maps))
+            address = fields[7]
+            inside = subprocess.run(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
+                                     'import socket,sys; s=socket.socket(socket.AF_UNIX); '
+                                     's.connect("\\0"+sys.argv[1][1:])', address],
+                                    capture_output=True, text=True, timeout=4)
+            assert inside.returncode != 0 and 'Connection refused' in inside.stderr, inside
+            print(f'WAY-KIOSK abstract bus socket flags={fields[3]} type={fields[4]} '
+                  f'state={fields[5]} inode={fields[6]} owners={owners} '
+                  f'libraries={libraries} inside-connect=ECONNREFUSED', flush=True)
     x_sockets = [name for name in sockets if 'X11-unix' in name or 'Xwayland' in name]
     x_processes = [str(Path(f'/proc/{child}/exe').resolve()) for child in pids
                    if Path(f'/proc/{child}/exe').exists() and
@@ -78,8 +103,11 @@ def check(unit, runtime_name):
     assert os.stat(f'/proc/{pid}/ns/mnt').st_ino != os.stat('/proc/self/ns/mnt').st_ino
     directory = expected.stat()
     assert stat.S_IMODE(directory.st_mode) == 0o700 and directory.st_uid == 61200
+    assert stat.S_IMODE(Path('/usr/lib/way-prompt/no-xwayland.so').stat().st_mode) == 0o644
     wayland = [path for path in expected.glob('wayland-*') if path.is_socket()]
     assert len(wayland) == 1, wayland
+    assert not (expected / 'bus').is_socket()
+    assert not (expected / 'at-spi/bus').is_socket()
     assert str(wayland[0]) in sockets, sockets
     for child in pids:
         if Path(f'/proc/{child}/exe').exists() and Path(f'/proc/{child}/exe').resolve().name == 'cage':
@@ -121,11 +149,12 @@ def check(unit, runtime_name):
     finally:
         server.terminate()
         server.wait(timeout=3)
-    print(f'WAY-KIOSK PASS {unit}: no X server; private network, tmp and 0700 '
+    print(f'WAY-KIOSK PASS {unit}: effective XDG_RUNTIME_DIR={expected}; '
+          'no X server; private network, tmp and 0700 '
           'Wayland runtime; ordinary-user abstract control connected; '
           'private abstract control isolated', flush=True)
 
 
 if __name__ == '__main__':
-    assert Path('/way/payload').is_dir() and os.geteuid() == 0
+    assert (Path('/way/payload').is_dir() or Path('/etc/way/image-version').is_file()) and os.geteuid() == 0
     check(sys.argv[1], sys.argv[2])

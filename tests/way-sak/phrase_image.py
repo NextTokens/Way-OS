@@ -37,6 +37,29 @@ def assert_text(image: Image.Image, text: str, region: tuple[int, int, int, int]
     return actual
 
 
+def assert_text_in_band(image: Image.Image, text: str, top: int, bottom: int,
+                        size: int, threshold: int = 180, minimum: float = .80) -> float:
+    """Read one complete line without depending on its exact Pango baseline."""
+    best = 0.0
+    for y in range(top, bottom - size - 5):
+        region = (80, y, image.width - 80, y + size + 6)
+        score = text_score(image, text, region, size, threshold)
+        best = max(best, score)
+        # Long 18 px advice lines can have a single shifted Pango glyph even
+        # when their complete ink matches. Require near-exact line agreement.
+        if size == 18:
+            if score >= .995:
+                return score
+            continue
+        if score >= minimum:
+            try:
+                return assert_text(image, text, region, size, threshold, minimum)
+            except AssertionError:
+                pass
+    raise AssertionError(f'trusted screenshot does not show {text!r} in '
+                         f'y={top}..{bottom}: best line score={best:.3f}')
+
+
 def _count(ink: Image.Image) -> int:
     return ink.histogram()[255]
 

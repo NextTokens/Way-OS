@@ -1,0 +1,66 @@
+From 79d474b1256a79b4b37610c6c58254d08dfadd15 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 04:04:00 +0000
+Subject: [PATCH 48/51] Limit consent presentation when entering ordinary uids
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/cred.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/security/way/cred.c b/security/way/cred.c
+index 3cebe50cc..94ef81dee 100644
+--- a/security/way/cred.c
++++ b/security/way/cred.c
+@@ -5,10 +5,12 @@
+  */
+ 
+ #include <linux/export.h>
++#include <linux/binfmts.h>
+ #include <linux/cred.h>
+ #include <linux/lsm_hooks.h>
+ #include <linux/rcupdate.h>
+ #include <linux/sched.h>
++#include <linux/uidgid.h>
+ #include <linux/way.h>
+ 
+ #include "principal.h"
+@@ -25,9 +27,35 @@ static void way_cred_transfer(struct cred *new, const struct cred *old)
+ 	*way_cred(new) = *way_cred(old);
+ }
+ 
++/* An ordinary uid cannot inherit presentation authority from a root
++ * launcher. The login PAM hook further narrows session processes to MINT;
++ * separate agent launch paths still need their own rights until they mint. */
++static void way_limit_ordinary_uid(struct cred *new)
++{
++	u32 euid = __kuid_val(new->euid);
++
++	if (euid >= 1000 && euid <= 60000)
++		way_cred(new)->rights &= ~WAY_RIGHT_CONSENT_PRESENT;
++}
++
++static int way_task_fix_setuid(struct cred *new, const struct cred *old,
++			       int flags)
++{
++	way_limit_ordinary_uid(new);
++	return 0;
++}
++
++static int way_bprm_creds_for_exec(struct linux_binprm *bprm)
++{
++	way_limit_ordinary_uid(bprm->cred);
++	return 0;
++}
++
+ static struct security_hook_list way_cred_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(cred_prepare, way_cred_prepare),
+ 	LSM_HOOK_INIT(cred_transfer, way_cred_transfer),
++	LSM_HOOK_INIT(task_fix_setuid, way_task_fix_setuid),
++	LSM_HOOK_INIT(bprm_creds_for_exec, way_bprm_creds_for_exec),
+ };
+ 
+ void __init way_add_cred_hooks(void)
+-- 
+2.53.0
+

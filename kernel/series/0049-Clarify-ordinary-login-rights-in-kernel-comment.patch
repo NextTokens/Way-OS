@@ -1,0 +1,26 @@
+From ee909225f05bb2034345d5135cb0c9ad30dc34f2 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 05:31:25 +0000
+Subject: [PATCH 49/51] Clarify ordinary login rights in kernel comment
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/cred.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/security/way/cred.c b/security/way/cred.c
+index 94ef81dee..011dfe534 100644
+--- a/security/way/cred.c
++++ b/security/way/cred.c
+@@ -28,7 +28,7 @@ static void way_cred_transfer(struct cred *new, const struct cred *old)
+ }
+ 
+ /* An ordinary uid cannot inherit presentation authority from a root
+- * launcher. The login PAM hook further narrows session processes to MINT;
++ * launcher. The login PAM hook narrows sessions to MINT and CONSENT_ISSUE;
+  * separate agent launch paths still need their own rights until they mint. */
+ static void way_limit_ordinary_uid(struct cred *new)
+ {
+-- 
+2.53.0
+

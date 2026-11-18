@@ -1,7 +1,7 @@
 From 292052850aab54d8c681770c75e2b7b42f388ba7 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 04/47] way: do not report routine looks at another principal
+Subject: [PATCH 04/51] way: do not report routine looks at another principal
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

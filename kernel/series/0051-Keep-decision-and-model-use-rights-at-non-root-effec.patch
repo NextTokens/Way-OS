@@ -1,0 +1,50 @@
+From af298845a9b0212a64e836794ed4101b54a0897d Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 17:12:26 +0000
+Subject: [PATCH 51/51] Keep decision and model use rights at non-root
+ effective uid
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/principal.h | 8 +++++---
+ security/way/way_test.c  | 4 ++++
+ 2 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/security/way/principal.h b/security/way/principal.h
+index 5844a3268..34b42e661 100644
+--- a/security/way/principal.h
++++ b/security/way/principal.h
+@@ -72,10 +72,12 @@ static inline void way_rule_drop(struct way_cred *p, u64 keep)
+ 	p->rights &= keep;
+ }
+ 
+-/* Non-root workers need minting, consent requests, and audit roles.
+- * Presentation, redemption and policy administration stay with root roles. */
++/* Non-root callers may use the decision and model devices as well as mint,
++ * request consent and audit. Trusted presenter, executor, policy and model
++ * administration roles remain with root. */
+ #define WAY_NONROOT_RIGHTS (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | \
+-			    WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE)
++			    WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE | \
++			    WAY_RIGHT_DECIDE | WAY_RIGHT_MODEL_USE)
+ 
+ static inline void way_rule_limit_euid(struct way_cred *p, kuid_t euid)
+ {
+diff --git a/security/way/way_test.c b/security/way/way_test.c
+index 67b6162e4..aacc729bc 100644
+--- a/security/way/way_test.c
++++ b/security/way/way_test.c
+@@ -76,6 +76,10 @@ static void nonroot_credential_transition_never_regains_rights(struct kunit *tes
+ 	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHTS_ALL);
+ 	way_rule_limit_euid(&p, KUIDT_INIT(60100));
+ 	KUNIT_EXPECT_EQ(test, p.rights, WAY_NONROOT_RIGHTS);
++	KUNIT_EXPECT_EQ(test, p.rights, 413ULL);
++	KUNIT_EXPECT_EQ(test, p.rights & (WAY_RIGHT_CONSENT_PRESENT |
++		WAY_RIGHT_CONSENT_REDEEM | WAY_RIGHT_POLICY_ADMIN |
++		WAY_RIGHT_MODEL_ADMIN), 0ULL);
+ 	way_rule_limit_euid(&p, GLOBAL_ROOT_UID);
+ 	KUNIT_EXPECT_EQ(test, p.rights, WAY_NONROOT_RIGHTS);
+ 	way_rule_limit_euid(&p, KUIDT_INIT(65534));
+-- 
+2.53.0
+

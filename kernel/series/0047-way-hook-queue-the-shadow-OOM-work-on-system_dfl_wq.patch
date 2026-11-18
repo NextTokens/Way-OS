@@ -1,7 +1,7 @@
 From c168136b73f9d198056b5d00aa345e42f4f6302d Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 03:21:06 +0000
-Subject: [PATCH 47/47] way: hook: queue the shadow OOM work on system_dfl_wq
+Subject: [PATCH 47/51] way: hook: queue the shadow OOM work on system_dfl_wq
 
 way_hook_oom_finish() queued its work item on system_unbound_wq. This
 kernel marks that queue deprecated (__WQ_DEPRECATED in workqueue_init_early())

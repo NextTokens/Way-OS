@@ -1,0 +1,124 @@
+From f9480b53f33b7b4cd70e2bd6d46663672a87c5a9 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 13:16:24 +0000
+Subject: [PATCH 50/51] Restrict Way rights for every non-root effective uid
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/way/cred.c      | 25 +++++++++++++++----------
+ security/way/principal.h | 11 +++++++++++
+ security/way/way_test.c  | 15 +++++++++++++++
+ 3 files changed, 41 insertions(+), 10 deletions(-)
+
+diff --git a/security/way/cred.c b/security/way/cred.c
+index 011dfe534..946af7583 100644
+--- a/security/way/cred.c
++++ b/security/way/cred.c
+@@ -27,27 +27,31 @@ static void way_cred_transfer(struct cred *new, const struct cred *old)
+ 	*way_cred(new) = *way_cred(old);
+ }
+ 
+-/* An ordinary uid cannot inherit presentation authority from a root
+- * launcher. The login PAM hook narrows sessions to MINT and CONSENT_ISSUE;
+- * separate agent launch paths still need their own rights until they mint. */
+-static void way_limit_ordinary_uid(struct cred *new)
++/* Recheck after each uid change and each executable's privilege transition.
++ * There is no transition audit record; a refused use is recorded instead. */
++static void way_limit_nonroot_euid(struct cred *new)
+ {
+-	u32 euid = __kuid_val(new->euid);
+-
+-	if (euid >= 1000 && euid <= 60000)
+-		way_cred(new)->rights &= ~WAY_RIGHT_CONSENT_PRESENT;
++	way_rule_limit_euid(way_cred(new), new->euid);
+ }
+ 
+ static int way_task_fix_setuid(struct cred *new, const struct cred *old,
+ 			       int flags)
+ {
+-	way_limit_ordinary_uid(new);
++	way_limit_nonroot_euid(new);
+ 	return 0;
+ }
+ 
+ static int way_bprm_creds_for_exec(struct linux_binprm *bprm)
+ {
+-	way_limit_ordinary_uid(bprm->cred);
++	way_limit_nonroot_euid(bprm->cred);
++	return 0;
++}
++
++/* creds_for_exec precedes application of the file's setuid bit. */
++static int way_bprm_creds_from_file(struct linux_binprm *bprm,
++				    const struct file *file)
++{
++	way_limit_nonroot_euid(bprm->cred);
+ 	return 0;
+ }
+ 
+@@ -56,6 +60,7 @@ static struct security_hook_list way_cred_hooks[] __ro_after_init = {
+ 	LSM_HOOK_INIT(cred_transfer, way_cred_transfer),
+ 	LSM_HOOK_INIT(task_fix_setuid, way_task_fix_setuid),
+ 	LSM_HOOK_INIT(bprm_creds_for_exec, way_bprm_creds_for_exec),
++	LSM_HOOK_INIT(bprm_creds_from_file, way_bprm_creds_from_file),
+ };
+ 
+ void __init way_add_cred_hooks(void)
+diff --git a/security/way/principal.h b/security/way/principal.h
+index d79448508..5844a3268 100644
+--- a/security/way/principal.h
++++ b/security/way/principal.h
+@@ -72,6 +72,17 @@ static inline void way_rule_drop(struct way_cred *p, u64 keep)
+ 	p->rights &= keep;
+ }
+ 
++/* Non-root workers need minting, consent requests, and audit roles.
++ * Presentation, redemption and policy administration stay with root roles. */
++#define WAY_NONROOT_RIGHTS (WAY_RIGHT_MINT | WAY_RIGHT_CONSENT_ISSUE | \
++			    WAY_RIGHT_AUDIT_READ | WAY_RIGHT_AUDIT_WRITE)
++
++static inline void way_rule_limit_euid(struct way_cred *p, kuid_t euid)
++{
++	if (!uid_eq(euid, GLOBAL_ROOT_UID))
++		way_rule_drop(p, WAY_NONROOT_RIGHTS);
++}
++
+ /* An agent is refused even if it somehow held the right: agents do not mint. */
+ static inline bool way_rule_may_mint(const struct way_cred *p)
+ {
+diff --git a/security/way/way_test.c b/security/way/way_test.c
+index 540e43036..67b6162e4 100644
+--- a/security/way/way_test.c
++++ b/security/way/way_test.c
+@@ -68,6 +68,20 @@ static void drop_keeps_the_intersection(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, p.rights, 0);
+ }
+ 
++static void nonroot_credential_transition_never_regains_rights(struct kunit *test)
++{
++	struct way_cred p = first_task();
++
++	way_rule_limit_euid(&p, GLOBAL_ROOT_UID);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_RIGHTS_ALL);
++	way_rule_limit_euid(&p, KUIDT_INIT(60100));
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_NONROOT_RIGHTS);
++	way_rule_limit_euid(&p, GLOBAL_ROOT_UID);
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_NONROOT_RIGHTS);
++	way_rule_limit_euid(&p, KUIDT_INIT(65534));
++	KUNIT_EXPECT_EQ(test, p.rights, WAY_NONROOT_RIGHTS);
++}
++
+ /* Every held set against every mask over the ten rights. */
+ static void drop_never_adds_a_right(struct kunit *test)
+ {
+@@ -245,6 +259,7 @@ static void kernel_thread_holds_every_right(struct kunit *test)
+ static struct kunit_case way_test_cases[] = {
+ 	KUNIT_CASE(rights_are_ten_separate_bits),
+ 	KUNIT_CASE(drop_keeps_the_intersection),
++	KUNIT_CASE(nonroot_credential_transition_never_regains_rights),
+ 	KUNIT_CASE(drop_never_adds_a_right),
+ 	KUNIT_CASE(drop_cannot_be_undone),
+ 	KUNIT_CASE(drop_leaves_identity_alone),
+-- 
+2.53.0
+

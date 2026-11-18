@@ -1,7 +1,7 @@
 From bbfdb002c315515defadf7c7d07621edc950d377 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 02/47] way: add the Way security module
+Subject: [PATCH 02/51] way: add the Way security module
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

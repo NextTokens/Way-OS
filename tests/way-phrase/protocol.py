@@ -82,8 +82,16 @@ def main():
     finish(True)
     assert not stale.exists(), 'crashed temporary file survived'
     assert INDICATOR.read_bytes() == first + b'\n'
+    assert b' ' in first and first.strip() == first, 'inner spaces acceptance control'
     meta = INDICATOR.stat()
     assert meta.st_uid == 0 and meta.st_gid == group and meta.st_mode & 0o777 == 0o640
+
+    spaces = b' ' * 8
+    start()
+    assert request(61200, group, password.encode() + b'\t' + spaces + b'\t' + spaces + b'\n') == \
+        ['CONNECTED', 'READY', 'INVALID']
+    finish(False)
+    assert INDICATOR.read_bytes() == first + b'\n', 'spaces-only phrase replaced the marker'
 
     start()
     agent = subprocess.run(['/usr/lib/way-w1/way-launch', 'agent', '--uid', '50003',
@@ -115,7 +123,7 @@ def main():
         ['CONNECTED', 'READY', 'DENIED'], 'PAM did not lock out repeated attempts'
     finish(False)
     assert INDICATOR.read_bytes() == first + b'\n'
-    print('WAY-PHRASE PASS hardened unit, direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout')
+    print('WAY-PHRASE PASS hardened unit, inner spaces accepted, all spaces refused, direct empty-password refusal, peer uid, agent isolation, file mode, stale cleanup, PAM lockout')
 
 
 if __name__ == '__main__':

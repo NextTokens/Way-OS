@@ -180,8 +180,13 @@ int main(int argc, char **argv)
     *repeat++ = 0;
     size_t length = strlen(phrase);
     if (!password[0] || length < 8 || length > 40 || strcmp(phrase, repeat)) goto invalid;
-    for (size_t i = 0; i < length; i++)
-        if ((unsigned char)phrase[i] < 0x20 || (unsigned char)phrase[i] > 0x7e) goto invalid;
+    int has_non_space = 0;
+    for (size_t i = 0; i < length; i++) {
+        unsigned char character = (unsigned char)phrase[i];
+        if (character < 0x20 || character > 0x7e) goto invalid;
+        if (character != ' ') has_non_space = 1;
+    }
+    if (!has_non_space) goto invalid;
     if (!authenticate(username, password)) {
         ssize_t sent = write(client, "DENIED\n", 7);
         (void)sent;

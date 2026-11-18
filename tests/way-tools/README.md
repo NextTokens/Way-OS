@@ -171,7 +171,16 @@ stack depth", the clock source watchdog's "read timed out", and a kernel notice 
     kernel logs, on the console and in the results; the same with its forger outside the
     control group, and with a process that keeps the console closed: each fails the run. A
     warning raised by a shutdown hook fails a run whose shutdown is judged, and cannot
-    happen in a run the hand-over ends. A quiet payload passes both ways.
+    happen in a run the hand-over ends. A quiet payload passes both ways. A payload that
+    exits 0 and whose last line is a failure marker fails the run on that line.
+  - `guest-controls.sh` (needs a built kernel, `WL_KERNEL_OUT`): a script that forges the
+    exit text and is killed, or exits 1, fails; a burst of kernel records that runs from
+    the test's end to the power-off passes, and every record of it is found, in the
+    hand-over's print or on the console after its opening, numbered without a gap;
+    records whose text looks like the kernel's time stamps pass.
+  - `poweroff-warning.sh` (the same kernel): a warning raised in the kernel's own
+    power-off work, after the end line, fails the run; the same guest without it passes.
+    Both build the test module of `late-warn/` against that kernel.
   - `image-shutdown.py` (heavy lane): the whole shutdown of an installed image, once.
 
 `tests/way-redteam/judge-test.sh` keeps its cases about the marker forms on `run-vm.sh`.

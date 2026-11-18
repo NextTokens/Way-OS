@@ -50,6 +50,7 @@ fi
 export WL_KERNEL_OUT
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$include" \
     tests/way-redteam5/probe.c services/compat/way_rights_kernel.c services/compat/way_proc.c \
+    services/compat/way_ipc.c \
     -o "$payload/bin/rt5-probe"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror tests/way-redteam5/input.c -o "$payload/bin/rt5-input"
 cp tests/way-redteam5/guest.py "$payload/"

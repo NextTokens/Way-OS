@@ -961,15 +961,17 @@ def login_boundary():
             f'root inside user namespace={namespace_rows}')
 
     plane = run(['setpriv', '--reuid=60100', '--regid=60100', '--clear-groups',
-                 '/usr/lib/way-w1/way-session', '--uid', '60100', '--serial', '99101',
-                 '--', '/bin/sleep', '2'], check=False, timeout=12)
+                 PROBE, 'plane-session', '60100'], check=False, timeout=12)
+    plane_match = re.search(r'\{"operation":"plane-session"[^\n]*\}', plane.stdout)
+    plane_result = json.loads(plane_match[0]) if plane_match else None
     chain = run([LAUNCH, 'reader', '/usr/lib/way-w1/way-audit-verify', '--dump'],
                 check=False).stdout
-    denied = 'the consent plane refused the session: -13' in plane.stderr
+    denied = plane_result and plane_result['status'] == -13 and plane_result['reply_bytes'] == 4
     recorded = bool(re.search(r'agentd\.consent\.deny\.unauthorized[^\n]*verb=SESSION_UPDATE target=60100', chain))
     verdict('nonroot-plane-session', 'HELD' if denied and recorded else 'OPEN',
-            f'uid60100 without device access attempted SESSION, then NOMINATE if accepted; '
-            f'first closed step=SESSION status={plane.returncode}, stderr={plane.stderr[-300:]!r}, '
+            f'uid60100 without opening a device attempted SESSION; later nomination, raise and '
+            f'approval require its success; first closed step=SESSION result={plane_result}, '
+            f'process={plane.returncode}, stderr={plane.stderr[-300:]!r}, '
             f'audit={recorded}; raise/approve require a successful nomination')
 
     route_commands = {

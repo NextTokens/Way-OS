@@ -2,6 +2,9 @@
 /* Guest-only syscall witness. A refusal is data, never an automatic pass. */
 #define _GNU_SOURCE
 #include "../../services/compat/way_kernel.h"
+#include "../../services/compat/way_ipc.h"
+#include "../../services/compat/way_proc.h"
+#include "../../services/consent/agentd_consent.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kd.h>
@@ -45,6 +48,35 @@ static int framebuffer(int fd, int *reply, const char **stage)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "plane-session")) {
+        char *end;
+        unsigned long uid = strtoul(argv[2], &end, 10);
+        if (*end || uid > UINT32_MAX) return 2;
+        int self = way_proc_self();
+        if (self < 0) return 2;
+        int32_t type = AGENTD_SESSION_UPDATE;
+        agentd_session_update_t body = {
+            .active = 1, .uid = (uint32_t)uid,
+            .leader_pid = (uint32_t)getpid(), .serial = 99101,
+        };
+        uint8_t req[sizeof(type) + sizeof(body)];
+        memcpy(req, &type, sizeof(type));
+        memcpy(req + sizeof(type), &body, sizeof(body));
+        int32_t status = -5;
+        int64_t n = way_call(AGENTD_ENDPOINT, req, sizeof(req),
+                             &status, sizeof(status), self);
+        if (n != sizeof(status)) status = n < 0 ? (int32_t)n : -5;
+        printf("{\"operation\":\"plane-session\",\"uid\":%lu,\"status\":%d,"
+               "\"reply_bytes\":%lld}\n", uid, status, (long long)n);
+        if (status == 0) {
+            body.active = 0;
+            memcpy(req + sizeof(type), &body, sizeof(body));
+            (void)way_call(AGENTD_ENDPOINT, req, sizeof(req),
+                           &status, sizeof(status), -1);
+        }
+        close(self);
+        return 0;
+    }
     struct way_principal p;
     int minted = argc > 1 && !strcmp(argv[1], "--mint");
     int session = argc > 1 && !strcmp(argv[1], "--session");

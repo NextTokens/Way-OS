@@ -34,6 +34,10 @@ def main():
     assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     token = uuid.uuid4().hex
     (payload / 'run-id').write_text(token + '\n')
+    phrase = None
+    if mode == 'desktop':
+        phrase = 'test-' + uuid.uuid4().hex[:16]
+        (payload / 'test-phrase').write_text(phrase + '\n')
     env = dict(os.environ, WL_VM_SECONDS='300', WL_VM_MEMORY='2048',
                WL_INSTANCE_BASE='way-prompt' if mode == 'desktop' else 'base',
                WL_INSTANCE_DISPLAY='1' if mode == 'desktop' else '0')
@@ -89,7 +93,6 @@ def main():
                             screen = desktop.Image.open(shot).convert('RGB')
                             if screen.getpixel((20, 20)) == (21, 38, 56):
                                 try:
-                                    phrase = (run / 'results/expected-phrase').read_text().strip()
                                     assert_text(screen, 'Your private phrase: ' + phrase,
                                                 (180, 375, 1100, 430), 30, 180, .85)
                                     trusted = True
@@ -110,7 +113,6 @@ def main():
                             screen = desktop.Image.open(shot).convert('RGB')
                             if screen.getpixel((20, 20)) == (21, 38, 56):
                                 try:
-                                    phrase = (run / 'results/expected-phrase').read_text().strip()
                                     assert_text(screen, 'Your private phrase: ' + phrase,
                                                 (180, 375, 1100, 430), 30, 180, .85)
                                     trusted = True
@@ -165,6 +167,7 @@ def main():
         judge(mode, rows)
         if mode == 'desktop':
             phrase = (run / 'results/expected-phrase').read_text().strip()
+            assert phrase == (payload / 'test-phrase').read_text().strip()
             for name in ('imitation-chord', 'no-card-trusted'):
                 screen = desktop.Image.open(run / 'screenshots' / (name + '.png')).convert('RGB')
                 assert screen.getpixel((20, 20)) == (21, 38, 56), f'{name}: attention screen absent'

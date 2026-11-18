@@ -13,6 +13,7 @@ until pgrep -u 1000 -x gnome-shell >/dev/null; do
 done
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" {print $1; exit}')
 sh prompt/install-guest.sh "$session"
+install -o root -g way-prompt -m 0640 /way/payload/test-phrase /etc/way-prompt/indicator
 cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
 systemctl stop gdm3
 loginctl terminate-user 1000

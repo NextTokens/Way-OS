@@ -13,10 +13,15 @@
 #
 # Usage: sh tools/boot-journal.sh <disk.qcow2> <output file> [priority 0..4 output]
 # Writes what tools/judge-boot.sh --journal takes: the records of the last boot
-# with the kernel's transport and facility 0, then
-#   WAY-JOURNAL-END status=<journalctl's> missed=<n> stopped=<n>
-# missed being how often the journal of that boot says it missed kernel
-# messages, stopped how often it recorded its own stop. No mount, no root: the
+# with the kernel's transport and facility 0, priority by priority (a line
+# "WAY-JOURNAL-PRIORITY <p>" before those of priority p, 0 to 7: the short
+# output form does not show a record's priority, so the journal is asked for
+# each), then
+#   WAY-JOURNAL-END status=<s> missed=<n> total=<t> stopped=<n>
+# s being 0 when every journalctl ended with 0, missed how often the journal of
+# that boot says it missed kernel messages, total how many kernel records it
+# holds for the boot when asked without a priority, stopped how often it
+# recorded its own stop. No mount, no root: the
 # disk is copied to a raw file beside the output and read with debugfs.
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
@@ -26,7 +31,7 @@ PATH="$PATH:/usr/sbin:/sbin"
     exit 2
 }
 disk=$1 out=$2
-priority=${3:-}
+severe=${3:-}
 work=$(mktemp -d "$(dirname "$out")/boot-journal.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() { echo "boot-journal: $*" >&2; exit 1; }
@@ -47,17 +52,18 @@ rm -f "$work/disk.raw"
 # The journal directory is the one named after the machine.
 dir=$(dirname "$(find "$work/journal" -name '*.journal' | head -n 1)")
 status=0
-journalctl -D "$dir" -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 > "$work/records" 2> "$work/errors" || status=$?
-if [ -n "$priority" ]; then
-    journalctl -D "$dir" -b --no-pager -o short-monotonic -p 0..4 \
-        _TRANSPORT=kernel SYSLOG_FACILITY=0 > "${priority:?}" ||
-        fail "cannot read priority 0..4 kernel records from $disk"
-fi
+: > "$work/records"
+total=$(journalctl -D "$dir" -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 2> "$work/errors" | grep -c '^\[') || true
+for priority in 0 1 2 3 4 5 6 7; do
+    echo "WAY-JOURNAL-PRIORITY $priority" >> "$work/records"
+    journalctl -D "$dir" -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 \
+        PRIORITY=$priority >> "$work/records" 2>> "$work/errors" || status=1
+done
 driver=$(journalctl -D "$dir" -b --no-pager -o cat _TRANSPORT=driver 2>/dev/null || true)
 missed=$(printf '%s\n' "$driver" | grep -c 'Missed [0-9]* kernel messages' || true)
 stopped=$(printf '%s\n' "$driver" | grep -c '^Journal stopped' || true)
 {
     cat "$work/records"
-    echo "WAY-JOURNAL-END status=$status missed=$missed stopped=$stopped"
+    echo "WAY-JOURNAL-END status=$status missed=$missed total=${total:-0} stopped=$stopped"
 } > "$out"
 [ "$status" -eq 0 ] || fail "journalctl ended with status $status: $(head -n 2 "$work/errors")"

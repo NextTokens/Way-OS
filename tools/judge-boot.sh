@@ -1,19 +1,22 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Judge one boot of a guest: its console for the failure markers, and its
-# kernel log for the kernel splats, that tools/judge-log.sh names.
+# kernel log for the kernel splats and warnings, that tools/judge-log.sh names.
 #
 # Every runner and every walk that boots a guest calls this once per boot, so
 # that "no kernel warning" means the same thing everywhere. A guest keeps
 # kernel messages off its console while a test runs, so the console never
 # shows what a test provoked, and a console that programs write to cannot say
 # which lines are the kernel's. So the kernel log is fetched from the guest in
-# a form that proves three things, and a boot passes only when all hold:
+# a form that proves four things, and a boot passes only when all hold:
 #   whole    nothing is missing from the boot's first record on;
 #   ended    the capture reached the log's end, and was not cut short;
-#   kernel's the records judged are the kernel's own, not a program's words.
+#   kernel's the records judged are the kernel's own, not a program's words;
+#   graded   each record comes with its priority: one of priority 0 to 4
+#            (emergency to warning) fails the boot unless the allow-list
+#            (tools/kernel-log.allow) names it for this boot's scope.
 #
-# Usage: sh tools/judge-boot.sh [--name <boot>] --console <log> <kernel log>
+# Usage: sh tools/judge-boot.sh [--name <boot>] [--scope <word>]... --console <log> <kernel log>
 #   --console <log>   the boot's serial console; judged for failure markers
 # and one kernel log:
 #   --handover <console|shutdown>   (--printed is --handover console)
@@ -24,22 +27,27 @@
 #       before the test runs. After it, with everything else killed or
 #       stopped, it prints the log as /dev/kmsg gives it after WAY-KMSG-BEGIN
 #       until no record is left, each "[" of a record written as "\x5b", opens
-#       the console for kernel messages of every level, reads once more, and
-#       ends with
+#       the console for kernel messages of priority 0 to 4, writes one record
+#       of priority 4 of its own to show that ("WAY-HANDOVER console open" and
+#       the first 16 digits of the commitment), reads once more, and ends with
 #         WAY-KMSG-END <secret> last=<n> status=<s> tail=<console|shutdown>
 #       Ended: the first such line whose secret fits the first commitment on
 #       the console is that process's, and nothing else could have printed it.
 #       Whole: the sequence numbers run from 0 to n without a gap.
-#       Kernel's: records of facility 0. The test's own exit status is s, as
-#       that process saw it: it must be 0, whatever the test printed.
+#       Kernel's: records of facility 0. Graded: a record's first field.
+#       The test's own exit status is s, as that process saw it: it must be 0,
+#       whatever the test printed.
 #       The tail: from the hand-over's beginning to the power-off, every line
 #       of the console that begins with the kernel's time stamp is a kernel
-#       message and is judged, also where it cut a line the hand-over was
-#       printing (the two are put apart again: no record holds a "[", so a
-#       time stamp there is a console line's). The kernel's notice of the
-#       power-off (of level info) must be there, to show the console still
-#       open, then "reboot: Power down". What the caller expects decides whose
-#       word those lines are:
+#       message, also where it cut a line the hand-over was printing (the two
+#       are put apart again: no record holds a "[", so a time stamp there is
+#       a console line's). One that is also among the records is the same
+#       message shown again and is judged there. Any other came after the
+#       last read, when the console took priority 0 to 4 alone: it is judged
+#       as a record of those priorities, whose exact one is not known. The
+#       hand-over's own record must be among those lines, to show that a
+#       warning did reach the console, and "reboot: Power down". What the
+#       caller expects decides whose word those lines are:
 #         console   nothing else could write: in the small guest every other
 #                   process was killed, in the instance every other process
 #                   was frozen or stopped, and the hand-over powered the
@@ -47,37 +55,69 @@
 #         shutdown  the hand-over returned and the instance shut down in the
 #                   normal way; the programs of that shutdown are trusted not
 #                   to print such lines (not for hostile payloads).
-#   --journal <file> [--powered-off] [--tail <file>]
+#       A second hand-over after the end line is another boot on the same
+#       console, which is not judged: it fails this one.
+#   --journal <file> [--powered-off] [--tail <file>] [--before-test <bytes>]
 #       A walk of an installed image fetched it (an installed image has no
-#       test code in it, and its user cannot read /dev/kmsg): the output of
-#         journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0
-#       and then a line "WAY-JOURNAL-END status=<journalctl's> missed=<n>",
-#       n being how often the journal of that boot says it missed kernel
-#       messages. Whole: the first record is the boot's first ("Linux
-#       version") and missed=0. Ended: the end line, with status=0. Kernel's:
-#       the journal was asked for the kernel's transport and facility, not for
-#       a name a program can give itself.
+#       test code in it, and its user cannot read /dev/kmsg): for each
+#       priority p from 0 to 7, in that order, a line "WAY-JOURNAL-PRIORITY p"
+#       and the output of
+#         journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0 PRIORITY=p
+#       and then a line
+#         WAY-JOURNAL-END status=<s> missed=<n> total=<t>
+#       s being 0 when every journalctl ended with 0, n how often the journal
+#       of that boot says it missed kernel messages, t how many kernel records
+#       the journal holds for the boot when asked without a priority (counted
+#       before the others were read). Whole: the boot's first record ("Linux
+#       version") is there, missed=0, and the records that came by priority
+#       are no fewer than t. Ended: the end line, with status=0. Kernel's: the
+#       journal was asked for the kernel's transport and facility, not for a
+#       name a program can give itself. Graded: the priority it was asked for.
 #       --powered-off: the journal was read from the boot's disk after the
 #       power-off (tools/boot-journal.sh), so it holds the shutdown as far as
 #       the journal ran: the end line must also say "stopped=<at least 1>".
 #       What the kernel said after the journal stopped is not in it.
 #       --tail <file>: the console from the moment the power-off was asked
 #       for, of a boot whose console was open for kernel messages of every
-#       level (an installed image's is not, unless the boot was started that
-#       way: tests/way-tools/image-shutdown.sh does). The kernel's notice of
-#       the power-off must be there to show it, and "reboot: Power down"; the
-#       lines that begin with the kernel's time stamp are judged.
+#       level and shows each with its priority in front, "<n>" (an installed
+#       image's does neither, unless the boot was started that way:
+#       tests/way-tools/image-shutdown.py does, with ignore_loglevel and
+#       console_msg_format=syslog). The kernel's notice of the power-off must
+#       be there to show it, and "reboot: Power down"; the kernel's lines
+#       (facility 0 by that number) are judged with their priority, and a
+#       kernel line without a number fails the boot.
+#       --before-test <bytes>: how long the console was when the walk gave the
+#       guest its first input. Nothing of a test can stand above that point:
+#       an installed image holds no test code, so test text reaches its
+#       console only through what the walk types or clicks. See --measured.
 #   --measured        the boot has a TPM and is meant to be measured: the
 #                     kernel's "efi:" record, when the log has one, must name
-#                     the TPM event log (TPMEventLog=). Without the flag, and
-#                     for every boot, a line of the EFI stub that says it
-#                     failed to measure fails the boot: the firmware stopped
-#                     measuring, and what a test pins from that boot is short.
-#                     Only where the stub can have written it: above the
-#                     kernel's first console line and the guest's first WAY-
-#                     line. (An installed image boots quietly, so its console
-#                     may have no such line to bound it: its walks rely on the
-#                     flag and the kernel's record.)
+#                     the TPM event log (TPMEventLog=). With the hand-over, a
+#                     kernel line of time 0.000000 must stand above the
+#                     commitment, to show that the console holds the boot
+#                     from the kernel's start, and so the firmware's part
+#                     before it. With a journal, --before-test is required.
+#   --unmeasured      the caller expects a boot the firmware did not measure
+#                     (a control): the EFI stub's warning does not fail it.
+#   Without --unmeasured, and for every boot, a line of the EFI stub that says
+#   it failed to measure fails the boot: the firmware stopped measuring, and
+#   what a test pins from that boot is short. It is looked for only where no
+#   test can have written it, above a trusted boundary:
+#     with the hand-over   the line of the commitment, the one the end line
+#                          opens: the hand-over prints it before it starts the
+#                          test, in the small guest as the first process and
+#                          in the instance before the payload. All of the
+#                          console above it is read, so a boot that was reset
+#                          before its first process and came up again is read
+#                          twice over, each firmware part of it.
+#     with a journal       --before-test, measured by the walk itself. Without
+#                          it the stub's words are not looked for.
+#   The same words below the boundary are a program's, which may print what it
+#   likes. A console holds one boot: both boot scripts start QEMU with
+#   -no-reboot, so a guest that resets ends the run. The judge cannot see a
+#   second boot on a quiet console below the boundary; it relies on that.
+#   --scope <word>    passed on to tools/judge-log.sh: what this boot is
+#   --allow <file>    passed on: another allow-list
 #   --name <boot>     a word for the messages
 #
 # Exit status: 0 when the boot is clean, 1 when it is not (the reasons and the
@@ -86,15 +126,27 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 usage() { echo "judge-boot: $*" >&2; exit 2; }
-name=boot console="" handover="" journal="" tail="" powered_off=0 measured=0
+name=boot console="" handover="" journal="" tail="" powered_off=0 measured=0 unmeasured=0 before="" allow="" scopes=""
 while [ $# -gt 0 ]; do
     case "$1" in
     --name) [ $# -ge 2 ] || usage "--name needs a word"; name=$2; shift 2 ;;
     --console) [ $# -ge 2 ] || usage "--console needs a file"; console=$2; shift 2 ;;
     --journal) [ $# -ge 2 ] || usage "--journal needs a file"; journal=$2; shift 2 ;;
     --tail) [ $# -ge 2 ] || usage "--tail needs a file"; tail=$2; shift 2 ;;
+    --allow) [ $# -ge 2 ] || usage "--allow needs a file"; allow=$2; shift 2 ;;
+    --scope)
+        [ $# -ge 2 ] || usage "--scope needs a word"
+        case "$2" in *[!A-Za-z0-9:._+-]*|"") usage "a scope is one word of letters, digits and : . _ + -" ;; esac
+        scopes="$scopes --scope $2"
+        shift 2 ;;
+    --before-test)
+        [ $# -ge 2 ] || usage "--before-test needs a number of bytes"
+        case "$2" in *[!0-9]*|"") usage "--before-test needs a number of bytes" ;; esac
+        before=$2
+        shift 2 ;;
     --powered-off) powered_off=1; shift ;;
     --measured) measured=1; shift ;;
+    --unmeasured) unmeasured=1; shift ;;
     --printed) handover=console; shift ;;
     --handover)
         [ $# -ge 2 ] || usage "--handover needs console or shutdown"
@@ -103,11 +155,14 @@ while [ $# -gt 0 ]; do
     *) usage "unknown argument $1" ;;
     esac
 done
-[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] --console <log> (--handover <console|shutdown> | --journal <file> [--powered-off] [--tail <file>])"
+[ -n "$console" ] || usage "usage: judge-boot.sh [--name <boot>] [--scope <word>]... --console <log> (--handover <console|shutdown> | --journal <file> [--powered-off] [--tail <file>] [--before-test <bytes>])"
+[ "$measured" = 0 ] || [ "$unmeasured" = 0 ] || usage "--measured and --unmeasured contradict each other"
 if [ -n "$handover" ]; then
-    [ -z "$journal" ] && [ -z "$tail" ] && [ "$powered_off" = 0 ] || usage "name one kernel log: --handover or --journal <file>"
+    [ -z "$journal" ] && [ -z "$tail" ] && [ "$powered_off" = 0 ] && [ -z "$before" ] || usage "name one kernel log: --handover or --journal <file>"
 else
-    [ -n "$journal" ] || usage "name the kernel log: --handover <console|shutdown> or --journal <file> [--powered-off] [--tail <file>]"
+    [ -n "$journal" ] || usage "name the kernel log: --handover <console|shutdown> or --journal <file> [--powered-off] [--tail <file>] [--before-test <bytes>]"
+    [ "$measured" = 0 ] || [ -n "$before" ] ||
+        usage "--measured with a journal needs --before-test <bytes>: where the console stood before the walk's first input"
 fi
 
 faults=0
@@ -117,13 +172,15 @@ finish() {
         echo "judge-boot: $name: FAIL ($faults faults)" >&2
         exit 1
     fi
-    echo "judge-boot: $name: no failure marker; kernel log whole, ended and without a splat"
+    echo "judge-boot: $name: no failure marker; kernel log whole, ended and without a splat; no kernel record of priority 0 to 4 outside the allow-list"
     exit 0
 }
 work=$(mktemp -d "${TMPDIR:-/tmp}/judge-boot.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 : > "$work/kernel"
-STAMP='\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] '
+: > "$work/firmware"
+# A kernel line of a console: its time stamp, after "<n>" where the console shows priorities.
+STAMP='(<[0-9]+>)?\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] '
 
 if [ ! -s "$console" ]; then
     fault "no console log at $console"
@@ -153,6 +210,7 @@ apart() {
     ' "$1" > "$work/joined"
 }
 
+zero_above=""
 if [ -n "$handover" ]; then
     : > "$work/live"
     apart "$work/console"
@@ -164,6 +222,10 @@ if [ -n "$handover" ]; then
     END='^WAY-KMSG-END \([0-9a-f]\{64\}\) last=\(-\{0,1\}[0-9]\{1,\}\) status=\([0-9]\{1,\}\) tail=\(console\|shutdown\)$'
     end_at=""
     if [ -n "$commit" ]; then
+        # The firmware's part: all that stands above the commitment. No test ran before it.
+        commit_at=$(grep -n -a -x "WAY-INIT commit=$commit" "$work/joined" | head -n 1 | cut -d: -f1)
+        head -n "$((commit_at - 1))" "$work/joined" > "$work/firmware"
+        zero_above=$(awk -F '\t' -v upto="$commit_at" '$1 < upto && $2 ~ /^(<[0-9]+>)?\[    0\.000000\] / { print "yes"; exit }' "$work/live")
         for candidate in $(sed -n "s/$END/\\1/p" "$work/joined" | awk '!seen[$0]++' | head -n 500); do
             if [ "$(printf %s "$candidate" | sha256sum | cut -c1-64)" = "$commit" ]; then
                 end_at=$(grep -n -a "^WAY-KMSG-END $candidate last=" "$work/joined" | head -n 1 | cut -d: -f1)
@@ -189,6 +251,7 @@ if [ -n "$handover" ]; then
             # The records: "priority,sequence,microseconds,flags;text"; lines that begin with a
             # space belong to the record before. A line that is no record is a program's on a
             # console they share: a record it displaced or cut shows as a gap or in the count.
+            # The first field is eight times the facility plus the priority.
             sed -n "$((begin_at + 1)),$((end_at - 1))p" "$work/joined" > "$work/print"
             : > "$work/all"
             facts=$(awk -v kernel="$work/kernel" -v all="$work/all" '
@@ -211,7 +274,7 @@ if [ -n "$handover" ]; then
                     line = sprintf("[%5d.%06d] %s", int(field[3] / 1000000), field[3] % 1000000, text)
                     print line > all
                     if (int(field[1] / 8) == 0)
-                        print line > kernel
+                        print "<" (field[1] % 8) ">" line > kernel
                 }
                 END { printf "%d %s %s %s\n", count, (count ? first : "-"), (count ? previous : "-"), (gap == "" ? "-" : gap) }
             ' "$work/print")
@@ -226,23 +289,34 @@ if [ -n "$handover" ]; then
                     fault "the kernel log ends at record $3, and the hand-over says its last was $last: records are missing or were added"
                 fi
             fi
-            if :; then
-                # The tail: the kernel's lines on the console from the hand-over on. One that is
-                # also among the records is the same message shown again, and is judged there
-                # with its priority.
-                awk -F '\t' -v from="$begin_at" '$1 >= from { sub(/^[0-9]+\t/, ""); print }' "$work/live" > "$work/tail"
-                if [ -s "$work/all" ]; then
-                    { grep -a -v -x -F -f "$work/all" "$work/tail" || true; } >> "$work/kernel"
-                else
-                    cat "$work/tail" >> "$work/kernel"
-                fi
-                awk -F '\t' -v from="$end_at" '$1 >= from { sub(/^[0-9]+\t/, ""); print }' "$work/live" > "$work/after"
-                sed -n "$begin_at,\$p" "$work/joined" | grep -q -a -x 'WAY-DONE' || fault "no WAY-DONE with the kernel log"
-                grep -q -a 'reboot: Power down$' "$work/after" ||
-                    fault "the guest did not power itself off after the hand-over (no \"reboot: Power down\")"
-                grep -q -a 'ACPI: PM: Preparing to enter system sleep state S5$' "$work/after" ||
-                    fault "the console was not open for kernel messages at the power-off (the kernel's notice of it is not there)"
-            fi
+            # The tail: the kernel's lines on the console from the hand-over on. One that is
+            # also among the records is the same message shown again, and is judged there
+            # with its priority. The hand-over's own record shows the console open for
+            # priority 0 to 4. Every other line came after the last read, at one of those
+            # priorities ("<w>"), unless the console itself says which and whose it is.
+            awk -F '\t' -v from="$begin_at" '$1 >= from { sub(/^[0-9]+\t/, ""); print }' "$work/live" > "$work/tail"
+            : > "$work/proof"
+            awk -v all="$work/all" -v proof="WAY-HANDOVER console open $(printf %s "$commit" | cut -c1-16)" -v shown="$work/proof" '
+                BEGIN { while ((getline line < all) > 0) printed[line] = 1 }
+                {
+                    line = $0; number = ""
+                    if (match(line, /^<[0-9]+>/)) { number = substr(line, 2, RLENGTH - 2); line = substr(line, RLENGTH + 1) }
+                    text = line
+                    sub(/^\[ *[0-9]+\.[0-9]+\] /, "", text)
+                    if (text == proof) { print "shown" > shown; next }
+                    if (line in printed) next
+                    if (number == "") print "<w>" line
+                    else if (int(number / 8) == 0) print "<" (number % 8) ">" line
+                }
+            ' "$work/tail" >> "$work/kernel"
+            [ -s "$work/proof" ] ||
+                fault "the console was not shown open for the kernel's warnings at the hand-over (the hand-over's own record of priority 4 is not among the console's kernel lines)"
+            awk -F '\t' -v from="$end_at" '$1 >= from { sub(/^[0-9]+\t/, ""); print }' "$work/live" > "$work/after"
+            sed -n "$begin_at,\$p" "$work/joined" | grep -q -a -x 'WAY-DONE' || fault "no WAY-DONE with the kernel log"
+            grep -q -a 'reboot: Power down$' "$work/after" ||
+                fault "the guest did not power itself off after the hand-over (no \"reboot: Power down\")"
+            ! sed -n "$((end_at + 1)),\$p" "$work/joined" | grep -q -a '^WAY-INIT commit=' ||
+                fault "a second hand-over follows the judged one on this console: it holds another boot, which is not judged"
         fi
     fi
 else
@@ -251,20 +325,48 @@ else
     else
         tr -d '\r' < "$journal" > "$work/journal"
         end=$(grep -a '^WAY-JOURNAL-END ' "$work/journal" | tail -n 1)
+        total=""
         case "$end" in
-        "WAY-JOURNAL-END status=0 missed=0") [ "$powered_off" = 0 ] || fault "the journal of a boot that was powered off does not say that it stopped" ;;
-        "WAY-JOURNAL-END status=0 missed=0 stopped=0") fault "the journal does not hold its own stop: it does not reach the shutdown" ;;
-        "WAY-JOURNAL-END status=0 missed=0 stopped="[1-9]*) ;;
         "") fault "the journal does not reach its end (no WAY-JOURNAL-END): it was cut short" ;;
-        *) fault "the journal is not whole or was not read to its end: $end" ;;
+        *)
+            fields=$(printf '%s\n' "$end" | sed -n 's/^WAY-JOURNAL-END status=\([0-9]\{1,\}\) missed=\([0-9]\{1,\}\) total=\([0-9]\{1,\}\)\( stopped=\([0-9]\{1,\}\)\)\{0,1\}$/\1 \2 \3 \5/p')
+            if [ -z "$fields" ]; then
+                fault "the journal's end line is not understood (status, missed, total and, after a power-off, stopped): $end"
+            else
+                set -- $fields
+                total=$3
+                [ "$1" = 0 ] && [ "$2" = 0 ] || fault "the journal is not whole or was not read to its end: $end"
+                if [ "$powered_off" = 1 ]; then
+                    case "${4:-}" in
+                    "") fault "the journal of a boot that was powered off does not say that it stopped" ;;
+                    0) fault "the journal does not hold its own stop: it does not reach the shutdown" ;;
+                    esac
+                fi
+            fi ;;
         esac
-        # "[    0.000000] host kernel: message" becomes "[    0.000000] message".
-        sed -n 's/^\(\[ *[0-9]*\.[0-9]\{6\}\]\) [^ ]* kernel: /\1 /p' "$work/journal" > "$work/kernel"
-        if [ ! -s "$work/kernel" ]; then
+        # "[    0.000000] host kernel: message" under "WAY-JOURNAL-PRIORITY 5" becomes
+        # "<5>[    0.000000] message".
+        facts=$(awk -v kernel="$work/kernel" '
+            /^WAY-JOURNAL-PRIORITY [0-7]$/ { if ($2 != expect + 0) wrong = 1; p = $2; expect = p + 1; next }
+            /^WAY-JOURNAL-END / { exit }
+            /^\[ *[0-9]+\.[0-9][0-9][0-9][0-9][0-9][0-9]\] [^ ]+ kernel: / {
+                if (p == "") { wrong = 1; next }
+                at = index($0, " kernel: ")
+                print "<" p ">" substr($0, 1, index($0, "]")) " " substr($0, at + 9) > kernel
+                count++
+            }
+            END { printf "%d %d %d\n", count, expect, wrong }
+        ' "$work/journal")
+        set -- $facts
+        if [ "$2" != 8 ] || [ "$3" != 0 ]; then
+            fault "the journal's export does not carry the records' priorities (WAY-JOURNAL-PRIORITY 0 to 7, in that order)"
+        elif [ "$1" = 0 ]; then
             fault "the journal holds no kernel record"
         else
-            head -n 1 "$work/kernel" | grep -q -a -E '^\[ *[0-9]+\.[0-9]{6}\] Linux version ' ||
-                fault "the journal does not begin with the boot's first kernel record"
+            grep -q -a -E '^<[0-7]>\[ *0\.000000\] Linux version ' "$work/kernel" ||
+                fault "the journal does not hold the boot's first kernel record"
+            [ -z "$total" ] || [ "$1" -ge "$total" ] ||
+                fault "the journal holds $total kernel records for this boot and $1 came by their priority: some carry none"
         fi
     fi
     if [ -n "$tail" ]; then
@@ -274,34 +376,53 @@ else
             tr -d '\r' < "$tail" > "$work/power-off"
             : > "$work/live"
             apart "$work/power-off"
-            awk '{ sub(/^[0-9]+\t/, ""); print }' "$work/live" >> "$work/kernel"
+            bare=$(awk -v kernel="$work/kernel" '
+                {
+                    sub(/^[0-9]+\t/, "")
+                    if (!match($0, /^<[0-9]+>/)) { bare++; next }
+                    number = substr($0, 2, RLENGTH - 2)
+                    if (int(number / 8) == 0) print "<" (number % 8) ">" substr($0, RLENGTH + 1) >> kernel
+                }
+                END { print bare + 0 }
+            ' "$work/live")
+            [ "$bare" = 0 ] ||
+                fault "$bare kernel lines of the power-off's console carry no priority: the boot was not started with console_msg_format=syslog, and its shutdown cannot be judged this way"
             grep -q -a 'reboot: Power down$' "$work/live" ||
                 fault "the guest did not power itself off (no \"reboot: Power down\" on the console)"
             grep -q -a 'ACPI: PM: Preparing to enter system sleep state S5$' "$work/live" ||
                 fault "the console of the power-off was not open for kernel messages of every level (the kernel's notice of the power-off is not there): its shutdown cannot be judged this way"
         fi
     fi
+    # The firmware's part: what stood on the console before the walk's first input.
+    [ -z "$before" ] || head -c "$before" "$console" | tr -d '\r' > "$work/firmware"
 fi
 
-# The firmware's own word on measuring the boot: the EFI stub speaks before the kernel's
-# first line and before any program of the guest. The same words further down the console
-# are a program's, which may print what it likes.
-sed -e '/^\[ *[0-9]\{1,\}\.[0-9]\{6\}\] /q' -e '/^WAY-/q' "$work/console" > "$work/firmware"
-if grep -a 'EFI stub: WARNING: Failed to measure' "$work/firmware" > "$work/unmeasured"; then
+# The firmware's own word on measuring the boot: the EFI stub speaks before the kernel
+# and before any program of the guest. Only above the boundary: see the head of this file.
+if grep -a 'EFI stub: WARNING: Failed to measure' "$work/firmware" > "$work/unmeasured" && [ "$unmeasured" = 0 ]; then
     head -n 3 "$work/unmeasured" | while IFS= read -r line; do echo "judge-boot: $name:   $line" >&2; done
     fault "the firmware failed to measure this boot into the TPM (the EFI stub says so): its measurements are short"
 fi
-if [ "$measured" = 1 ] && grep -a -E '^(\[ *[0-9]+\.[0-9]{6}\] )?efi: ' "$work/kernel" > "$work/efi" &&
-    ! grep -q -a 'TPMEventLog=' "$work/efi"; then
-    fault "this boot was to be measured, and the kernel's efi record names no TPM event log (TPMEventLog=)"
+if [ "$measured" = 1 ]; then
+    if grep -a -E '^<[0-7w]>(\[ *[0-9]+\.[0-9]{6}\] )?efi: ' "$work/kernel" > "$work/efi" &&
+        ! grep -q -a 'TPMEventLog=' "$work/efi"; then
+        fault "this boot was to be measured, and the kernel's efi record names no TPM event log (TPMEventLog=)"
+    fi
+    if [ -n "$handover" ] && [ -n "${commit:-}" ] && [ -z "$zero_above" ]; then
+        fault "this boot was to be measured, and its console does not hold it from the kernel's start (no kernel line of time 0.000000 above the commitment): the firmware's part cannot be read there"
+    fi
 fi
 
 judged=0
-found=$(TMPDIR="$work" sh "$HERE/judge-log.sh" --console "$work/console" --kernel "$work/kernel") || judged=$?
+# shellcheck disable=SC2086  # the scopes are single words, checked above
+found=$(TMPDIR="$work" sh "$HERE/judge-log.sh" --console "$console" --kernel "$work/kernel" $scopes ${allow:+--allow "$allow"}) || judged=$?
 if [ "$judged" -eq 1 ]; then
     printf '%s\n' "$found" | while IFS= read -r line; do echo "judge-boot: $name:   $line" >&2; done
-    fault "a failure marker on the console or a splat in the kernel log"
+    fault "a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4 that the allow-list does not name"
 elif [ "$judged" -ne 0 ]; then
     fault "tools/judge-log.sh could not judge the logs (status $judged)"
+else
+    # What the allow-list passed, and which of its entries for this boot nothing met.
+    printf '%s\n' "$found" | grep '^judge-log: ' | while IFS= read -r line; do echo "judge-boot: $name:   $line" >&2; done
 fi
 finish

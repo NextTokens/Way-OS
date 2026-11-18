@@ -37,7 +37,10 @@ def run(*args, **kwargs):
 
 
 def open_console(disk, work):
-    """Add ignore_loglevel to every kernel line of the boot loader's configuration on `disk`."""
+    """Add ignore_loglevel and console_msg_format=syslog to every kernel line of the boot
+    loader's configuration on `disk`: the console then shows every kernel message, each with
+    its priority and facility in front ("<6>"), which is what gives the lines of the shutdown
+    their priority after the journal has stopped."""
     raw = work / 'disk.raw'
     run('qemu-img', 'convert', '-O', 'raw', disk, raw)
     table = json.loads(run('sfdisk', '-J', raw, capture_output=True, text=True).stdout)
@@ -52,7 +55,7 @@ def open_console(disk, work):
             def opened(match):
                 nonlocal lines
                 lines += 1
-                return re.sub(r'\s+quiet\b', '', match[0]) + ' ignore_loglevel'
+                return re.sub(r'\s+quiet\b', '', match[0]) + ' ignore_loglevel console_msg_format=syslog'
             config = re.sub(r'(?m)^\s*linux\s.*$', opened, config)
             assert lines, f'no kernel line in {path}'
             (work / 'grub.cfg').write_text(config)
@@ -72,13 +75,15 @@ def main():
     disk = work / 'installed.qcow2'
     walk.install(medium, disk)
     path, lines = open_console(disk, work)
-    print(f'image-shutdown: ignore_loglevel on {lines} kernel line(s) of {path}, on the test copy only', flush=True)
+    print(f'image-shutdown: ignore_loglevel and console_msg_format=syslog on {lines} kernel line(s) of {path}, '
+          'on the test copy only', flush=True)
     password = 'walk' + secrets.token_hex(8)
     boot = walk.Boot(disk, work / 'boot')
     try:
         boot.setup(password, 'yes', 'yes')
         boot.login(password)
-        assert 'ignore_loglevel' in boot.command('cat /proc/cmdline'), 'the copy did not boot with its console open'
+        assert 'ignore_loglevel console_msg_format=syslog' in boot.command('cat /proc/cmdline'), \
+            'the copy did not boot with its console open and showing priorities'
         boot.logged_in = False
         start = boot.log.stat().st_size
         boot.send('systemctl poweroff')
@@ -89,7 +94,8 @@ def main():
     tail.write_bytes(boot.log.read_bytes()[start:])
     run('sh', ROOT / 'tools/boot-journal.sh', disk, journal)
     disk.unlink()
-    run('sh', ROOT / 'tools/judge-boot.sh', '--name', 'image-shutdown', '--console', boot.log,
+    run('sh', ROOT / 'tools/judge-boot.sh', '--name', 'image-shutdown', '--scope', 'guest:image',
+        '--scope', 'walk:image-shutdown', '--console', boot.log, '--before-test', str(boot.acted or 0),
         '--journal', journal, '--powered-off', '--tail', tail)
     print(f'image-shutdown: PASS (the boot\'s journal and every kernel message of the shutdown judged; {work})')
 

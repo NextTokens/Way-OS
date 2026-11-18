@@ -185,7 +185,7 @@ secret=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
     echo "5,0,0,-;Linux version 7.3.4"
     echo "WAY-DONE"
     echo "WAY-KMSG-END $secret last=0 status=$status tail=console"
-    echo "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
+    echo "[    9.000001] WAY-HANDOVER console open $(printf %s "$secret" | sha256sum | cut -c1-16)"
     echo "[    9.000002] reboot: Power down"
 } | sed 's/$/\r/'
 STANDIN

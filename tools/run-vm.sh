@@ -83,9 +83,19 @@ rm -f "$RUN/qemu.status"
 # the test printed: a test that kills the script around it never completed);
 # the kernel log whole and without a splat, the console's tail up to the
 # kernel's power-off line included.
+# A kernel record of priority 0 to 4 fails the run too, unless the allow-list
+# (tools/kernel-log.allow) names it for what this boot is: a small guest, of
+# this name, on a kernel built from these configuration fragments.
+scopes="--scope guest:small --scope vm:$(printf %s "$NAME" | tr -c 'A-Za-z0-9._+-' '_')"
+if [ -f "$OUT/.way-fragments" ]; then
+    while IFS= read -r fragment; do
+        scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"
+    done < "$OUT/.way-fragments"
+fi
 faults=0
 [ "$status" -eq 0 ] || { echo "run-vm: QEMU ended with status $status" >&2; faults=1; }
-TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" --console "$LOG" --printed > /dev/null || faults=1
+# shellcheck disable=SC2086  # the scopes are single words
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$NAME" $scopes --console "$LOG" --printed > /dev/null || faults=1
 if [ "$faults" -eq 0 ]; then
     echo "run-vm: PASS ($LOG)"
     exit 0

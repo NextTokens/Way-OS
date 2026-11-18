@@ -49,7 +49,7 @@ judge() {
         $0 == "WAY-DONE" {
             print "WAY-KMSG-BEGIN"; print "5,0,0,-;Linux version 7.3.4"
             print; print "WAY-KMSG-END " secret " last=0 status=" status " tail=console"
-            print "[    9.000001] ACPI: PM: Preparing to enter system sleep state S5"
+            print "[    9.000001] WAY-HANDOVER console open " substr(commit, 1, 16)
             print "[    9.000002] reboot: Power down"; next
         }
         { print }' | sed 's/$/\r/' > "$serial"

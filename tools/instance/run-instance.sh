@@ -21,6 +21,8 @@
 #                         itself is stopped 60 seconds earlier, so that a
 #                         payload that hangs still reports and powers off
 #   WL_INSTANCE_VERBOSE=1 show the whole serial console, not only WAY- lines
+#   WL_INSTANCE_SCOPE       words more for what this boot is, for the allow-list
+#                           of kernel warnings (tools/kernel-log.allow)
 #   WL_INSTANCE_SHUTDOWN=judged  let the instance shut down in the normal way
 #                         after the payload and judge the kernel's messages
 #                         of that shutdown too. Not for a payload that may be
@@ -163,7 +165,24 @@ tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
-TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" --console "$RUN/serial.txt" --handover "$HANDOVER" > /dev/null ||
+# A kernel record of priority 0 to 4 fails the run too, unless the allow-list
+# (tools/kernel-log.allow) names it for what this boot is: an instance, with
+# this payload, built in this folder (the suites build theirs in a scratch
+# folder of their own name: way-w1, way-auditquote), on a kernel built from
+# these configuration fragments; and what WL_INSTANCE_SCOPE adds, a word or
+# several.
+word() { printf %s "$1" | tr -c 'A-Za-z0-9._+-' '_'; }
+scopes="--scope guest:instance --scope payload:$(word "$(basename "$PAYLOAD")") --scope suite:$(word "$(basename "$(dirname "$PAYLOAD")")")"
+for extra in ${WL_INSTANCE_SCOPE:-}; do
+    scopes="$scopes --scope $(word "$extra")"
+done
+if [ -f "$KERNEL_OUT/.way-fragments" ]; then
+    while IFS= read -r fragment; do
+        scopes="$scopes --scope config:$(basename "$fragment" .config | tr -c 'A-Za-z0-9._+\n-' '_')"
+    done < "$KERNEL_OUT/.way-fragments"
+fi
+# shellcheck disable=SC2086  # the scopes are single words
+TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" $scopes --console "$RUN/serial.txt" --handover "$HANDOVER" > /dev/null ||
     fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS

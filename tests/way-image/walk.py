@@ -165,6 +165,42 @@ class Boot:
         self.logged_in = False
         self.wait_path(run / 'qmp.sock')
         self.qmp = desktop.QMP(run / 'qmp.sock')
+        self.watch_input()
+
+    def watch_input(self):
+        """Note how long the console was when this walk first gave the guest
+        input: a line typed on the serial port, a key or the pointer. An
+        installed image holds no test code, so nothing of a test can stand on
+        the console above that point; tools/judge-boot.sh looks there, and
+        only there, for the firmware's word that it failed to measure the boot
+        (--before-test). Looking at the screen is no input. Every Boot calls
+        this once its process and its QMP connection exist."""
+        self.acted = None
+
+        def note():
+            if self.acted is None:
+                self.acted = self.log.stat().st_size if self.log.exists() else 0
+
+        class Noted:
+            """The guest's serial input, noting the first write."""
+            def __init__(self, stream):
+                self._stream = stream
+
+            def write(self, data):
+                note()
+                return self._stream.write(data)
+
+            def __getattr__(self, name):
+                return getattr(self._stream, name)
+
+        self.process.stdin = Noted(self.process.stdin)
+        call = self.qmp.call
+
+        def noted_call(command, **arguments):
+            if command in ('send-key', 'input-send-event'):
+                note()
+            return call(command, **arguments)
+        self.qmp.call = noted_call
 
     def text(self):
         # Keep cursors in the append-only stream: stripping an incomplete OSC
@@ -626,7 +662,14 @@ class Boot:
 
     def judge_boot(self, *kernel_log):
         # --measured: an image's boot has a TPM where it has firmware to measure into it.
+        # --before-test: the console's length at this walk's first input (watch_input); a
+        # walk that gave none had no test text on its console at all.
+        if not hasattr(self, 'acted'):
+            raise AssertionError(f'boot {self.run.name!r} did not note its first input (watch_input)')
+        before = self.log.stat().st_size if self.acted is None else self.acted
         judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name, '--measured',
+                                 '--scope', 'guest:image', '--scope', 'walk:' + self.run.name,
+                                 '--before-test', str(before),
                                  '--console', str(self.log), *kernel_log], capture_output=True, text=True)
         if judged.returncode:
             raise AssertionError(f'kernel log of boot {self.run.name!r} did not pass; see {self.run}:\n'
@@ -675,10 +718,13 @@ class Boot:
         kernel's own records by transport and facility, and for how often it
         missed kernel messages; the end line proves the answer was not cut
         short. There is no shutdown to judge in such a boot."""
+        # Priority by priority: the short output form does not show it (tools/judge-boot.sh).
         data = self.command(
-            'journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0; '
-            'echo "WAY-JOURNAL-END status=$? missed=$(journalctl -b --no-pager -o cat '
-            '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"', timeout=120)
+            'q="journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0"; '
+            't=$($q | grep -c "^\\["); s=0; '
+            'for p in 0 1 2 3 4 5 6 7; do echo "WAY-JOURNAL-PRIORITY $p"; $q PRIORITY=$p || s=1; done; '
+            'echo "WAY-JOURNAL-END status=$s missed=$(journalctl -b --no-pager -o cat '
+            '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages") total=$t"', timeout=120)
         path = self.run / 'kernel.log'
         path.write_text(data)
         self.judge_boot('--journal', str(path))

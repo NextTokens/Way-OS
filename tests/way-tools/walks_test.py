@@ -41,10 +41,12 @@ SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-too
 FAKE = SCRATCH / 'root'
 FIRST = 'Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP PREEMPT_DYNAMIC'
 STAMP = '[   {}.000000] way-instance kernel: '
-END = 'WAY-JOURNAL-END status=0 missed=0'
-FETCH = ('journalctl -b --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0; '
-         'echo "WAY-JOURNAL-END status=$? missed=$(journalctl -b --no-pager -o cat '
-         '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages")"')
+END = 'WAY-JOURNAL-END status=0 missed=0 total=2'
+FETCH = ('q="journalctl -b -q --no-pager -o short-monotonic _TRANSPORT=kernel SYSLOG_FACILITY=0"; '
+         't=$($q | grep -c "^\\["); s=0; '
+         'for p in 0 1 2 3 4 5 6 7; do echo "WAY-JOURNAL-PRIORITY $p"; $q PRIORITY=$p || s=1; done; '
+         'echo "WAY-JOURNAL-END status=$s missed=$(journalctl -b --no-pager -o cat '
+         '_TRANSPORT=driver | grep -c "Missed [0-9]* kernel messages") total=$t"')
 
 cases = 0
 wrong = 0
@@ -68,9 +70,18 @@ def load(name, path):
 
 
 def journal(*messages, first=True, end=END):
-    lines = [STAMP.format(0) + FIRST] if first else []
-    lines += [STAMP.format(1) + 'Run /sbin/init as init process']
-    lines += [STAMP.format(12) + message for message in messages]
+    """The journal's kernel records as a walk fetches them: priority by priority. A message
+    is of priority 6, or a pair (priority, text)."""
+    by = {priority: [] for priority in range(8)}
+    if first:
+        by[5].append(STAMP.format(0) + FIRST)
+    by[6].append(STAMP.format(1) + 'Run /sbin/init as init process')
+    for message in messages:
+        priority, words = message if isinstance(message, tuple) else (6, message)
+        by[priority].append(STAMP.format(12) + words)
+    lines = []
+    for priority in range(8):
+        lines += [f'WAY-JOURNAL-PRIORITY {priority}'] + by[priority]
     lines += [end] if end else []
     return '\n'.join(lines) + '\n\nWAY-CMD-7:0\n'
 
@@ -98,6 +109,7 @@ def boot_of(cls, name, answer, serial=None):
     boot.asked = []
     boot.sent = []
     boot.logged_in = True
+    boot.acted = None   # as watch_input() leaves it for a walk that gave the guest no input
 
     def command(command, expected=0, timeout=30):
         boot.asked.append(command)
@@ -171,11 +183,85 @@ def boot_class_cases(label, cls, module):
                               ['efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000'])
     expect(f'{label}: a boot whose kernel names no TPM event log fails the walk (walks are measured boots)',
            got == 'fail' and 'TPMEventLog' in detail, f'{got}: {detail[:200]}')
+    # The stub's words count only above the walk's first input: below it they are a test's.
+    words = 'EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007\r\n'
+    boot = boot_of(cls, 'stub-words', None)
+    boot.acted = boot.log.stat().st_size
+    with boot.log.open('a') as file:
+        file.write('$ sh probe.sh\r\n' + words)
+    start = boot.log.stat().st_size
+    (FAKE / 'journal').write_text(journal(end=END + ' stopped=1').replace('\nWAY-CMD-7:0\n', ''))
+    (FAKE / 'readable').write_text('yes')
+    real, module.ROOT = module.ROOT, FAKE
+    try:
+        got, detail = judged(lambda: boot.shutdown_log(start))
+        expect(f'{label}: the stub\'s words below the walk\'s first input are a test\'s', got == 'pass', f'{got}: {detail[:200]}')
+        del boot.acted
+        got, detail = judged(lambda: boot.shutdown_log(start))
+        expect(f'{label}: a boot that did not note its first input is not judged',
+               got == 'fail' and 'watch_input' in detail, f'{got}: {detail[:200]}')
+    finally:
+        module.ROOT = real
+    # watch_input(): the first line typed, key pressed or pointer moved; looking is no input.
+    boot = boot_of(cls, 'input', None)
+
+    class Wire:
+        def __init__(self):
+            self.written = b''
+
+        def write(self, data):
+            self.written += data
+
+        def flush(self):
+            pass
+
+    class Monitor:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, command, **arguments):
+            self.calls.append(command)
+
+    class Guest:
+        pass
+    boot.process, boot.qmp = Guest(), Monitor()
+    boot.process.stdin = Wire()
+    wire = boot.process.stdin
+    boot.watch_input()
+    boot.qmp.call('screendump', filename='x', format='png')
+    looked = boot.acted
+    with boot.log.open('a') as file:
+        file.write('more of the boot\r\n')
+    size = boot.log.stat().st_size
+    boot.qmp.call('send-key', keys=[])
+    with boot.log.open('a') as file:
+        file.write('and what the key did\r\n')
+    boot.process.stdin.write(b'ls\n')
+    boot.process.stdin.flush()
+    expect(f'{label}: watch_input() notes the console\'s length at the first key, and looking at the screen is no input',
+           looked is None and boot.acted == size and wire.written == b'ls\n'
+           and boot.qmp.calls == ['screendump', 'send-key'], f'{looked} {boot.acted} {size}')
+    boot = boot_of(cls, 'typed', None)
+    boot.process, boot.qmp = Guest(), Monitor()
+    boot.process.stdin = Wire()
+    boot.watch_input()
+    size = boot.log.stat().st_size
+    boot.process.stdin.write(b'wayuser\n')
+    with boot.log.open('a') as file:
+        file.write('wayuser\r\n')
+    boot.qmp.call('input-send-event', events=[])
+    expect(f'{label}: watch_input() notes the console\'s length at the first line typed',
+           boot.acted == size, f'{boot.acted} {size}')
+    got, detail = powered_off(cls, module, 'off-warning', [(4, 'something the kernel thought worth a warning')])
+    expect(f'{label}: a kernel record of priority 4 that is no splat fails the walk',
+           got == 'fail' and 'warning: <4>' in detail, f'{got}: {detail[:200]}')
+    got, detail = powered_off(cls, module, 'off-notice', [(5, 'something the kernel thought worth a notice')])
+    expect(f'{label}: a kernel record of priority 5 passes', got == 'pass', f'{got}: {detail[:200]}')
     got, detail = powered_off(cls, module, 'off-unread', readable=False)
     expect(f'{label}: a journal that cannot be read from the disk fails', got == 'fail', got)
     got, detail = powered_off(cls, module, 'off-no-stop', end=END + ' stopped=0')
     expect(f'{label}: a journal without its own stop fails', got == 'fail', got)
-    got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-END status=0 missed=1 stopped=1')
+    got, detail = powered_off(cls, module, 'off-missed', end='WAY-JOURNAL-END status=0 missed=1 total=2 stopped=1')
     expect(f'{label}: a journal that missed kernel messages fails', got == 'fail', got)
     # An installed system's console takes errors only, so a walk cannot see a warning of the
     # shutdown after the journal stopped, and does not pretend to: the console is not judged.
@@ -236,7 +322,7 @@ def main():
     # A root for the walks' code in which tools/boot-journal.sh is a stand-in: it gives the
     # prepared journal, or fails as it does when a disk holds none. The judges are the real ones.
     (FAKE / 'tools').mkdir(parents=True, exist_ok=True)
-    for name in ('judge-boot.sh', 'judge-log.sh'):
+    for name in ('judge-boot.sh', 'judge-log.sh', 'kernel-log.allow'):
         shutil.copyfile(ROOT / 'tools' / name, FAKE / 'tools' / name)
     (FAKE / 'tools/boot-journal.sh').write_text(
         '#!/bin/sh\nhere=$(dirname "$0")/..\n[ "$(cat "$here/readable")" = yes ] || '
@@ -288,6 +374,7 @@ def main():
     #    guest's, packed by tools/mk-initramfs.sh with tools/guest/init.
     for walk, built, verdict, judges in [
             ('tests/way-auditquote/secureboot.py', 'tests/way-auditquote/secureboot.sh', 'guest: PASS', 1),
+            # Two: the walk's three boots, and its control, a boot that is unmeasured on purpose.
             ('tests/way-auditquote/secureboot-replay.py', 'tests/way-auditquote/secureboot.sh', ": PASS ({serial})", 2),
             ('tests/way-release/quote.py', 'tests/way-release/quote.sh', "print('way-release quote: PASS", 1),
             ('tests/way-release/permissive.py', 'tests/way-release/quote.sh', "'PASS', serial", 1),
@@ -300,7 +387,9 @@ def main():
             control = source.find("print('way-auditquote unmeasured-boot control: PASS")
             ordered = ordered and positions[0] < control < positions[1]
         expect(f'{walk}: judges each boot\'s console with tools/judge-boot.sh --printed before its verdict',
-               bool(call) and len(positions) == judges and ordered)
+               bool(call) and len(positions) == judges and ordered
+               and source.count("'--printed', '--measured'") == 1
+               and before(source, "'--printed', '--measured'", verdict))
         expect(f'{walk}: its initramfs is the small guest\'s, whose init hands the kernel log over',
                'tools/mk-initramfs.sh' in text(built)
                and 'WAY-KMSG-END %s last=' in text('tools/guest/handover.c'))

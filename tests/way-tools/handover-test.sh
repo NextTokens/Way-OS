@@ -7,7 +7,9 @@
 # What it shows: every record is printed once and in order, also when many more arrive while
 # the log is being printed (a healthy burst of late kernel records must never fail a run or
 # go unjudged); the end line names the last record, the test's exit status and what follows;
-# and the program writes nothing into the kernel log, whose writes the kernel rate-limits.
+# the program writes one record into the kernel log and no more (the kernel rate-limits such
+# writes); a payload's output is passed on byte for byte, whatever the bytes and however the
+# writes fall, and output that cannot be written is not a pass.
 #
 # Usage: sh tests/way-tools/handover-test.sh
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
@@ -21,17 +23,17 @@ cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -o "$SCRATCH/selftest" "$WL
     fail "tools/guest/handover.c does not build for the host"
 cc -static -O2 -Wall -Wextra -Werror -o "$SCRATCH/handover" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c does not build as the guest's static program"
-# The rate limit of /dev/kmsg cannot lose what is never written there.
-if grep -n 'write(kmsg' "$WL/tools/guest/handover.c"; then
-    fail "the hand-over writes into the kernel log"
-fi
+# The kernel limits writes into /dev/kmsg to ten in five seconds a descriptor: the hand-over
+# writes one record, its proof that the console is open, and nothing else.
+[ "$(grep -c 'write(kmsg' "$WL/tools/guest/handover.c")" = 1 ] && grep -q 'write(kmsg_out, record, (size_t)length) != length' "$WL/tools/guest/handover.c" ||
+    fail "the hand-over writes into the kernel log elsewhere than its one record"
 checks=0
 # run <name> <records> <late> <status> <none|console>: the console of one hand-over.
 run() {
     "$SCRATCH/selftest" "$2" "$3" "$4" "$5" > "$SCRATCH/$1.console" || fail "$1: the program failed"
     if [ "$5" = console ] && [ "$1" != endless ]; then
         # What the kernel says on its way down, which this test has no kernel to say.
-        printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/$1.console"
+        printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/$1.console"
     fi
 }
 # printed <name> <at least>: the records on that console are 0 to the one the end line names,
@@ -71,21 +73,21 @@ judged fail failed console
 grep -q "exit status, as the hand-over saw it, was 5" "$SCRATCH/failed.judge" || fail "a failed test was failed for another reason"
 run trusted 20 5 0 shutdown
 grep -q ' status=0 tail=shutdown$' "$SCRATCH/trusted.console" || fail "the end line does not say that the normal shutdown follows"
-printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/trusted.console"
+printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/trusted.console"
 judged pass trusted shutdown
 judged fail trusted console
 # A record's text cannot be taken for the console's structure: every tenth record of the log
 # is a program's with a kernel-shaped time stamp in it, and none is printed with a "[".
 grep -q '^13,3,3000,-;\\x5b    1.000000\] data that a program wrote, record 3$' "$SCRATCH/plain.console" ||
     fail "a record with a \"[\" is not printed with it escaped"
-! sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' "$SCRATCH/plain.console" | grep -v '^WAY-' | grep -q '\[' ||
+! sed -n '/^WAY-KMSG-BEGIN$/,/^WAY-KMSG-END /p' "$SCRATCH/plain.console" | grep -v '^WAY-' | grep -v 'WAY-HANDOVER console open' | grep -q '\[' ||
     fail "a printed record holds a \"[\""
 # A log that never stops growing: the hand-over gives up after its bound and says so; the
 # judge fails the run on that line. (The bound is small here; a guest's is 100000 rounds.)
 cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -DWAY_HANDOVER_ROUNDS=40 -o "$SCRATCH/selftest-bounded" "$WL/tools/guest/handover.c"
 "$SCRATCH/selftest-bounded" 10 -1 0 console > "$SCRATCH/endless.console" 2> /dev/null || true
 grep -q '^WAY-INIT FAILED the kernel log never stopped growing' "$SCRATCH/endless.console" || fail "a log that never stopped growing was handed over without a word"
-printf '%s\n' "[    9.000000] ACPI: PM: Preparing to enter system sleep state S5" "[    9.000001] reboot: Power down" >> "$SCRATCH/endless.console"
+printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/endless.console"
 judged fail endless console
 # The instance's wrapper passes the payload's output on itself: a failure line that a payload
 # prints last, just before it exits 0, is on the console when the wrapper goes on, whatever
@@ -97,6 +99,43 @@ judged fail endless console
 "$SCRATCH/selftest" forward '(sleep 0.3; echo "WAY-PAYLOAD FAILED said by what the payload left running") & echo "the payload ends"; exit 3' > "$SCRATCH/leftover.console"
 grep -q '^WAY-TEST exit=3$' "$SCRATCH/leftover.console" || fail "the payload's exit status was not reported"
 checks=$((checks + 2))
+# The payload's output is passed on byte for byte. (It was once handed on as a C string: a
+# NUL byte in it hid everything up to the end of that read, a failure line included.)
+#   A failure line after a NUL byte: the bytes are the payload's, and the judge finds the line.
+printf 'ok\n\000WAY-SUITE FAILED after a NUL\nWAY-TEST exit=0\n' > "$SCRATCH/nul.want"
+"$SCRATCH/selftest" forward "printf 'ok\\n\\000WAY-SUITE FAILED after a NUL\\n'" > "$SCRATCH/nul.console"
+cmp -s "$SCRATCH/nul.console" "$SCRATCH/nul.want" || fail "a NUL byte and what followed it were not passed on as they came ($(wc -c < "$SCRATCH/nul.console") bytes of $(wc -c < "$SCRATCH/nul.want"))"
+sh "$WL/tools/judge-log.sh" --console "$SCRATCH/nul.console" > "$SCRATCH/nul.judge" 2>&1 && fail "the judge did not find a failure line that follows a NUL byte"
+grep -q -x 'marker: WAY-SUITE FAILED after a NUL' "$SCRATCH/nul.judge" || fail "the failure line after a NUL was not named as a marker"
+#   A failure line in the middle of a megabyte, on a console that takes it slowly and would
+#   block: every write is continued until all of it is written.
+burst='head -c 524288 /dev/zero | tr "\000" x; printf "\nWAY-SUITE FAILED in the middle of a burst\n"; head -c 524288 /dev/zero | tr "\000" y; echo'
+{ sh -c "$burst"; echo "WAY-TEST exit=0"; } > "$SCRATCH/burst.want"
+WAY_SELFTEST_NONBLOCK=1 WAY_SELFTEST_COPY="$SCRATCH/burst.copy" "$SCRATCH/selftest" forward "$burst" | { sleep 0.4; cat; } > "$SCRATCH/burst.console"
+cmp -s "$SCRATCH/burst.console" "$SCRATCH/burst.want" || fail "a megabyte of output was not passed on whole ($(wc -c < "$SCRATCH/burst.console") bytes of $(wc -c < "$SCRATCH/burst.want"))"
+grep -a -q -x 'WAY-SUITE FAILED in the middle of a burst' "$SCRATCH/burst.console" || fail "a failure line in the middle of a burst was lost"
+sh -c "$burst" | cmp -s - "$SCRATCH/burst.copy" || fail "the results' copy of the output is not what the payload wrote"
+#   A failure line that the payload wrote in two writes.
+"$SCRATCH/selftest" forward 'printf "WAY-SUI"; sleep 0.3; printf "TE FAILED split across two writes\n"' > "$SCRATCH/split.console"
+grep -q -x 'WAY-SUITE FAILED split across two writes' "$SCRATCH/split.console" || fail "a failure line split across two writes was not passed on whole"
+#   Output that cannot be written is no pass: the status is 125 where it was 0.
+[ "$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see')" = "WAY-TEST exit=125" ] ||
+    fail "a console that cannot be written to left the payload's status at 0"
+[ "$(WAY_SELFTEST_CONSOLE=/dev/full "$SCRATCH/selftest" forward 'echo a line nobody will see; exit 3')" = "WAY-TEST exit=3" ] ||
+    fail "a console that cannot be written to changed a status that was not 0"
+[ "$(WAY_SELFTEST_COPY=/dev/full "$SCRATCH/selftest" forward 'echo a line' | tail -n 1)" = "WAY-TEST exit=125" ] ||
+    fail "a copy of the output that cannot be written left the payload's status at 0"
+WAY_SELFTEST_LOST=1 "$SCRATCH/selftest" 20 0 0 console > "$SCRATCH/lost.console"
+printf '%s\n' "[    9.000001] reboot: Power down" >> "$SCRATCH/lost.console"
+grep -q ' status=125 tail=console$' "$SCRATCH/lost.console" && grep -q '^WAY-INIT FAILED output could not be written' "$SCRATCH/lost.console" ||
+    fail "lost output is not in the end line's status and in a failure line"
+judged fail lost console
+checks=$((checks + 7))
+# The console is opened for the kernel's warnings, and the hand-over's own record shows it.
+grep -q '^\[    9.000000\] WAY-HANDOVER console open [0-9a-f]\{16\}$' "$SCRATCH/plain.console" || fail "the hand-over's own record is not on the console"
+grep -v 'WAY-HANDOVER console open' "$SCRATCH/plain.console" > "$SCRATCH/closed.console"
+judged fail closed console
+grep -q "not shown open for the kernel's warnings" "$SCRATCH/closed.judge" || fail "a console without the hand-over's record was failed for another reason"
 # The check that everything else is stopped, on control group trees made of plain files
 # (no process is signalled here). Anything that cannot be read is a failure, never "empty".
 tree() {

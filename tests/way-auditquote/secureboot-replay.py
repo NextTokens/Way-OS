@@ -240,8 +240,10 @@ def control():
         raise SystemExit('way-auditquote unmeasured-boot control: FAIL (' + '; '.join(problems) +
                          '); see ' + evidence)
     # The guest's init hands its kernel log over at the end: whole, and no splat in it.
+    # --unmeasured: this boot's firmware is made to fail measuring, and the stub says so.
     command('sh', ROOT / 'tools/judge-boot.sh', '--name', 'auditquote-unmeasured-control',
-            '--console', serial, '--printed')
+            '--console', serial, '--printed', '--unmeasured',
+            '--scope', 'guest:signed', '--scope', 'probe:auditquote-replay')
     print('way-auditquote unmeasured-boot control: PASS (refused: ' + ' | '.join(shown) +
           '); evidence ' + evidence, flush=True)
 
@@ -262,7 +264,8 @@ try:
             raise RuntimeError('Secure Boot ' + mode + ' failed; see ' + str(serial))
         # The guest's init hands its kernel log over at the end: whole, and no splat in it.
         command('sh', ROOT / 'tools/judge-boot.sh', '--name', 'auditquote-replay-' + mode,
-                '--console', serial, '--printed', '--measured')
+                '--console', serial, '--printed', '--measured',
+            '--scope', 'guest:signed', '--scope', 'probe:auditquote-replay')
         print(f'way-auditquote Secure Boot {mode}: PASS ({serial})', flush=True)
 finally:
     state.unlink(missing_ok=True)

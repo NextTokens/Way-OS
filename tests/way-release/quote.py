@@ -93,7 +93,8 @@ def main():
             raise RuntimeError('enrolled quote failed; see ' + str(serial))
         # The guest's init hands its kernel log over at the end: whole, and no splat in it.
         subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', 'release-quote',
-                        '--console', str(serial), '--printed', '--measured'], check=True)
+                        '--console', str(serial), '--printed', '--measured',
+                        '--scope', 'guest:signed', '--scope', 'probe:release-quote'], check=True)
         subprocess.run(['python3', str(ROOT / 'tools/release/ship-enrolment.py'),
                         str(medium), str(enrol), str(shipped), str(run)], check=True)
         print('way-release quote: PASS (event-log replay, offline enrolment, enrolled-quoted guest)', run)

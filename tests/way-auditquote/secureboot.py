@@ -48,6 +48,7 @@ if result.returncode or 'WAY-TEST exit=0' not in text or marker not in text:
     raise SystemExit(f'way-auditquote Secure Boot guest: FAIL; see {log}')
 # The guest's init hands its kernel log over at the end: whole, and no splat in it.
 subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', 'auditquote-' + mode,
-                '--console', str(log), '--printed', '--measured'], check=True)
+                '--console', str(log), '--printed', '--measured',
+                        '--scope', 'guest:signed', '--scope', 'probe:auditquote-secureboot'], check=True)
 label = 'Secure Boot' if mode == 'secure' else 'UEFI Secure Boot-off'
 print(f'way-auditquote {label} guest: PASS ({log})')

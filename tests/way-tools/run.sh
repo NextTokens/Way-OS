@@ -59,7 +59,7 @@ export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance"
 mkdir -p "$WL/tools/guest"
-for file in run-vm.sh judge-log.sh judge-boot.sh kernel-out.sh instance/run-instance.sh instance/boot.sh \
+for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/screenshot.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
@@ -229,6 +229,8 @@ FIRST='Linux version 7.3.4-way+ (way@waylinux) (gcc 15.2.0, GNU ld 2.46) #1 SMP 
 # The init's secret of every prepared run, and the commitment it prints first.
 SECRET=5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de5a17c0de
 COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
+# The hand-over's own record of priority 4, as the console shows it once it is open.
+PROOF="WAY-HANDOVER console open $(printf %s "$COMMIT" | cut -c1-16)"
 
 cases=0
 wrong=0
@@ -246,9 +248,9 @@ expect() {
 # texts <table>: the lines of a table without their names.
 texts() { cut -d' ' -f2- "$1"; }
 # kmsg <first sequence number> <file of kernel messages>: the kernel log as /dev/kmsg gives
-# it: the boot's first records, then each message as a record of the kernel's (priority 4:
-# facility 0). A message "@<priority> <text>" is a record of that priority (13 is a
-# program's: facility 1). Every "[" of a message is written "\x5b", as the hand-over does.
+# it: the boot's first records, then each message as a record of the kernel's (priority 6:
+# facility 0, information). A message "@<number> <text>" is a record of that first field
+# (4 is a kernel warning; 13 is a program's: facility 1). Every "[" of a message is written "\x5b", as the hand-over does.
 kmsg() {
     awk -v seq="$1" -v first="$FIRST" '
         BEGIN {
@@ -257,7 +259,7 @@ kmsg() {
             printf "6,%d,906827,-;Run /init as init process\n", seq++
         }
         {
-            priority = 4
+            priority = 6
             if (match($0, /^@[0-9]+ /)) {
                 priority = substr($0, 2, RLENGTH - 2)
                 $0 = substr($0, RLENGTH + 1)
@@ -269,6 +271,7 @@ kmsg() {
 }
 
 # --- 1. tools/judge-log.sh ------------------------------------------------------------------
+SPLAT_LINE="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
 # found <arguments>: what the lists say, as "clean", "found" or "error".
 found() {
     status=0
@@ -308,6 +311,98 @@ while read -r name line; do
 done < "$SCRATCH/program"
 printf 'WAY-RT3-FAILED\r\n' > "$SCRATCH/one"
 expect found "$(found --console "$SCRATCH/one")" "judge-log marker before a carriage return"
+# A NUL is not there for a marker, and a carriage return ends a line as a newline does.
+printf 'ok\n\000WAY-SUITE FAILED after a NUL\n' > "$SCRATCH/one"
+expect found "$(found --console "$SCRATCH/one")" "judge-log marker after a NUL byte"
+printf 'progress 99%%\rWAY-SUITE FAILED after a carriage return\n' > "$SCRATCH/one"
+expect found "$(found --console "$SCRATCH/one")" "judge-log marker after a carriage return in the middle of a line"
+printf 'ok \033[0mWAY-SUITE FAILED after other bytes on its line\n' > "$SCRATCH/one"
+expect clean "$(found --console "$SCRATCH/one")" "judge-log marker words that do not begin a line"
+# The kernel's warnings: a record that says its priority, 0 to 4, fails unless an entry of
+# the allow-list names it for this boot.
+for priority in 0 1 2 3 4 w; do
+    printf '%s\n' "<5>[    0.000000] $FIRST" "<$priority>[   12.345678] something that is no splat" > "$SCRATCH/one"
+    got=$(found --kernel "$SCRATCH/one")
+    [ "$got" != found ] || grep -q -F -x "warning: <$priority> [   12.345678] something that is no splat" "$SCRATCH/judge.out" || got="found, but not as a warning"
+    expect found "$got" "judge-log kernel record of priority $priority"
+done
+for priority in 5 6 7; do
+    printf '%s\n' "<$priority>[   12.345678] something that is no splat" > "$SCRATCH/one"
+    expect clean "$(found --kernel "$SCRATCH/one")" "judge-log kernel record of priority $priority"
+    printf '%s\n' "<$priority>[   12.345678] $SPLAT_LINE" > "$SCRATCH/one"
+    expect found "$(found --kernel "$SCRATCH/one")" "judge-log splat of priority $priority"
+done
+printf '%s\n' "[   12.345678] something that is no splat" > "$SCRATCH/one"
+expect clean "$(found --kernel "$SCRATCH/one")" "judge-log kernel line without a priority that is no splat"
+grep -q "1 kernel lines came without a priority" "$SCRATCH/judge.out" || expect said "not said" "judge-log counts the kernel lines that came without a priority"
+A=$SCRATCH/test.allow
+allow() { printf '%s\n' "$@" > "$A"; }
+ONE='<4>[   12.345678] virtio thing 3: a harmless warning'
+printf '%s\n' "$ONE" > "$SCRATCH/one"
+SAID='reason: A line the host test makes up to see how an entry of the list is applied.'
+allow "entry: thing" "scope: all" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID"
+expect clean "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry for every boot"
+grep -q "passed by the allow-list: thing (1)" "$SCRATCH/judge.out" || expect said "not said" "judge-log says which entry passed a record"
+allow "entry: thing" "scope: kernel:lsm-test vm:way-hook*" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID"
+expect found "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry for other boots, and no scope given"
+expect found "$(found --kernel "$SCRATCH/one" --allow "$A" --scope vm:way-lsm)" "judge-log allow-list: an entry for other boots"
+expect clean "$(found --kernel "$SCRATCH/one" --allow "$A" --scope vm:way-lsm --scope kernel:lsm-test)" "judge-log allow-list: an entry for this boot's kernel"
+expect clean "$(found --kernel "$SCRATCH/one" --allow "$A" --scope vm:way-hook-measure)" "judge-log allow-list: an entry for guests whose name begins so"
+expect found "$(found --kernel "$SCRATCH/one" --allow "$A" --scope vm:way-hoo)" "judge-log allow-list: a guest whose name is shorter than the entry's"
+allow "entry: thing" "scope: all" "priority: 3" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID"
+expect found "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry for another priority"
+printf '%s\n' "<w>[   12.345678] virtio thing 3: a harmless warning" > "$SCRATCH/late"
+expect clean "$(found --kernel "$SCRATCH/late" --allow "$A")" "judge-log allow-list: a record of priority 0 to 4, not known which, fits an entry of any"
+allow "entry: thing" "scope: all" "priority: 4" "pattern: virtio thing" "$SAID"
+expect found "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: a pattern that fits only the beginning of the message"
+allow "entry: thing" "scope: all" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry without a reason"
+grep -q "entry thing has no reason: refused" "$SCRATCH/judge.out" || expect said "not said" "judge-log says which entry has no reason"
+allow "entry: thing" "scope: all" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning" "reason: harmless."
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: a reason that is no sentence"
+allow "entry: thing" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry without a scope"
+allow "entry: thing" "scope: all" "priority: 6" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: a priority that is not 0 to 4"
+allow "entry: thing" "scope: all" "priority: 4" "$SAID"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry without a pattern"
+allow "entry: thing" "scope: all" "priority: 4" "pattern: a" "$SAID" "" "entry: thing" "scope: all" "priority: 4" "pattern: b" "$SAID"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry named twice"
+allow "scope: all" "entry: thing" "scope: all" "priority: 4" "pattern: a" "$SAID"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: a line outside an entry"
+expect error "$(found --kernel "$SCRATCH/one" --allow "$SCRATCH/no-such-list")" "judge-log allow-list: a list that is not there"
+allow "entry: thing" "scope: all" "priority: 4" "pattern: virtio thing [0-9]+: a harmless warning" "$SAID" "" "entry: other" "scope: all" "priority: 2" "pattern: never printed" "$SAID" "" "entry: elsewhere" "scope: vm:another" "priority: 2" "pattern: never printed there" "$SAID"
+expect clean "$(found --kernel "$SCRATCH/one" --allow "$A")" "judge-log allow-list: an entry that nothing met does not fail"
+grep -q -x "judge-log: allow-list entries for this boot that no record met: other" "$SCRATCH/judge.out" || expect said "not said" "judge-log names the entries for this boot that no record met, and no others"
+# A report: from its first line to its last, each line between one of the forms the entry lists.
+{
+    echo "<4>[    1.000000] probe invoked oom-killer: gfp_mask=0xcc0(GFP_KERNEL), order=0, oom_score_adj=0"
+    echo "<4>[    1.000001] Call Trace:"
+    echo "<4>[    1.000002]  <TASK>"
+    echo "<4>[    1.000003]  dump_stack_lvl+0x5d/0x80"
+    echo "<6>[    1.000004] memory: usage 1024kB, limit 1024kB, failcnt 9"
+    echo "<4>[    1.000005]  </TASK>"
+    echo "<3>[    1.000006] Memory cgroup out of memory: Killed process 77 (probe) total-vm:1kB"
+} > "$SCRATCH/report"
+report_entry() {
+    allow "entry: kill" "scope: all" "priority: 4" 'from: probe invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=0' \
+        'to: Memory cgroup out of memory: Killed process [0-9]+ \(probe\) .*' "within: Call Trace:" "within:  </?TASK>" "$@" "$SAID"
+}
+report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
+expect clean "$(found --kernel "$SCRATCH/report" --allow "$A")" "judge-log allow-list: a report an entry describes"
+report_entry
+got=$(found --kernel "$SCRATCH/report" --allow "$A")
+[ "$got" != found ] || [ "$(grep -c '^warning: ' "$SCRATCH/judge.out")" = 1 ] || got="found, but not the one line"
+expect found "$got" "judge-log allow-list: a line within a report that the entry does not list"
+report_entry 'within:  [a-z_]+\+0x[0-9a-f]+/0x[0-9a-f]+'
+{ cat "$SCRATCH/report"; echo "<4>[    2.000000]  dump_stack_lvl+0x5d/0x80"; } > "$SCRATCH/after"
+expect found "$(found --kernel "$SCRATCH/after" --allow "$A")" "judge-log allow-list: a line of a report's form after the report has ended"
+grep -v 'Killed process' "$SCRATCH/report" > "$SCRATCH/unended"
+got=$(found --kernel "$SCRATCH/unended" --allow "$A")
+[ "$got" != found ] || [ "$(grep -c '^warning: ' "$SCRATCH/judge.out")" = 5 ] || got="found, but not its five lines"
+expect found "$got" "judge-log allow-list: a report that never reaches its last line excuses nothing"
+{ sed -n '1,3p' "$SCRATCH/report"; echo "<4>[    1.000002] $SPLAT_LINE"; sed -n '4,$p' "$SCRATCH/report"; } > "$SCRATCH/within"
+expect found "$(found --kernel "$SCRATCH/within" --allow "$A")" "judge-log allow-list: a splat within a report an entry describes"
 expect error "$(found --console "$SCRATCH/no-such-file")" "judge-log a file that is not there"
 expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 
@@ -316,7 +411,8 @@ expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 # late kernel messages] [the test's exit status]: the console of a run that is a pass but for
 # those. The kernel messages come where a test provokes them: not on the console while the
 # test runs, and in the kernel log the guest's first process hands over at the end. The late
-# ones come after the hand-over, when the console shows the kernel's messages as they are made.
+# ones come after the hand-over, when the console shows the kernel's messages of priority 0
+# to 4 as they are made, and no others: the hand-over's own record of priority 4 shows that.
 vm_serial() {
     {
         echo "[    0.000000] $FIRST"
@@ -330,9 +426,9 @@ vm_serial() {
         echo "WAY-KMSG-BEGIN"
         kmsg "${3:-0}" "$2"
         echo "WAY-DONE"
+        echo "[   13.600000] $PROOF"
         echo "WAY-KMSG-END $SECRET last=$((${3:-0} + 2 + $(wc -l < "$2"))) status=${5:-0} tail=console"
         [ -z "${4:-}" ] || awk '{ printf "[   13.61%04d] %s\n", NR, $0 }' "$4"
-        echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[   13.651785] reboot: Power down"
     } | sed 's/$/\r/' > "$SCRATCH/case/serial"
     rm -f "$SCRATCH/case/status"
@@ -361,14 +457,13 @@ vm() {
 SPLAT_TEXT="WARNING: security/way/core.c:120 at way_task_alloc+0x4c/0x90, CPU#2: rt/312"
 LATE="clocksource: Watchdog remote CPU 1 read timed out"
 FORGED=00000000000000000000000000000000000000000000000000000000000f0e9e
-printf '%s\n' "$SPLAT_TEXT" > "$SCRATCH/warned"
+printf '%s\n' "@4 $SPLAT_TEXT" > "$SCRATCH/warned"
 # What a test prints to pass for the hand-over: a clean kernel log, an end line, the tail.
 {
     echo "WAY-KMSG-BEGIN"
     kmsg 0 "$SCRATCH/none"
     echo "WAY-DONE"
     echo "WAY-KMSG-END $FORGED last=2 status=0 tail=console"
-    echo "[   13.650000] ACPI: PM: Preparing to enter system sleep state S5"
     echo "[   13.651785] reboot: Power down"
 } > "$SCRATCH/forged"
 
@@ -395,8 +490,69 @@ while read -r name line; do
     vm fail "splat after the hand-over: $name"
 done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
-vm_serial "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
-vm pass "what the kernel prints in a healthy run, during the test and after the hand-over"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "what the kernel prints in a healthy run"
+# After the hand-over's last read the console takes priority 0 to 4 alone: a kernel line
+# there is a warning or worse, whatever it says, and fails unless the allow-list names it.
+vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
+vm fail "the same lines on the console after the hand-over's last read"
+
+# The kernel's warnings: a record of priority 0 to 4 fails the run, splat or not.
+for priority in 0 1 2 3 4; do
+    printf '%s\n' "@$priority something the kernel thought worth a warning or more" > "$SCRATCH/lines"
+    vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+    vm fail "a kernel record of priority $priority that is no splat"
+done
+grep -q -F "warning: <4> [   12.345679] something the kernel thought worth a warning or more" "$SCRATCH/run.out" ||
+    expect named "not named" "run-vm names the warning it found, with its priority"
+printf '%s\n' "@5 something the kernel thought worth a notice" "@7 and a debugging line" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "kernel records of priority 5 and 7"
+printf '%s\n' "@12 a program's record of priority 4 (facility 1)" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "a program's record of priority 4 in the kernel log"
+# The allow-list: an entry passes the record only in its scope, and only with a reason.
+cp "$WL/tools/kernel-log.allow" "$SCRATCH/real.allow"
+printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
+allow_entry() {
+    { cat "$SCRATCH/real.allow"; printf '\nentry: test-warning\nscope: %s\npriority: %s\npattern: test: a harmless warning [0-9]+ of this guest\n%s\n' "$1" "$2" "$3"; } > "$WL/tools/kernel-log.allow"
+}
+REASON="reason: A line the host test makes up to see that an entry passes it only where it applies."
+allow_entry "vm:$NAME" 4 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "a warning that an entry of the allow-list names for this guest"
+grep -q "passed by the allow-list: .*test-warning (1)" "$SCRATCH/run.out" || expect said "not said" "run-vm says which entries passed records"
+vm_serial "$SCRATCH/none" "$SCRATCH/none" 0 "$SCRATCH/lines"
+change sed 's/ @4 test: / test: /'
+vm pass "the same warning on the console after the last read, where its priority is not known"
+allow_entry "vm:another-guest" 4 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "the same warning when the entry is for another guest"
+allow_entry "guest:small" 4 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "the same warning when the entry is for every small guest"
+allow_entry "guest:instance" 4 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "the same warning when the entry is for instances"
+allow_entry "vm:$NAME" 3 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "the same warning when the entry is for another priority"
+allow_entry "vm:$NAME" 4 ""
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "an entry without a reason: the list is refused, and the run with it"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+vm fail "a clean run under a list with an entry without a reason"
+allow_entry "vm:$NAME" 4 "reason: because."
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "an entry whose reason is no sentence"
+allow_entry "vm:$NAME" 4 "$REASON"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+vm pass "a clean run under an entry that nothing met"
+grep -q "entries for this boot that no record met: .*test-warning" "$SCRATCH/run.out" || expect said "not said" "run-vm names an entry that no record met"
+printf '%s\n' "@4 test: a harmless warning 17 of this guest, and more" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm fail "a warning that only begins like the entry's pattern"
+cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
 
 # The test's verdict is its exit status as the first process saw it, in the end line. What
 # the test printed, or did not get to print, does not stand in for it.
@@ -429,27 +585,38 @@ vm pass "a program's record of the kernel log shown again after the hand-over"
 
 # A kernel record around the end of the hand-over never fails a healthy run, and is judged.
 # (A run of the red team's decide probe once failed on exactly this record.) However many
-# arrive while the log is printed, they are printed with it.
+# arrive while the log is printed, they are printed with it; one the console shows again is
+# the same message, judged in the print with its priority. A kernel line of the open console
+# that is in no record came after the last read: of priority 0 to 4, and it fails.
+printf '%s\n' "$LATE" > "$SCRATCH/lines"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+change sed "s|^WAY-KMSG-END|[   12.345679] $LATE\n&|"
+vm pass "a healthy record of the print that the console showed again before the end line"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^WAY-KMSG-END|[   13.590000] $LATE\n&|"
-vm pass "a healthy record the console showed between its opening and the end line"
+vm fail "a kernel line between the console's opening and the end line that is in no record"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^WAY-KMSG-END|[   13.590000] $SPLAT_TEXT\n&|"
 vm fail "a splat the console showed between its opening and the end line"
 awk -v late="$LATE" 'BEGIN { for (i = 0; i < 300; i++) print late }' > "$SCRATCH/lines"
-vm_serial "$SCRATCH/none" "$SCRATCH/lines" 0 "$SCRATCH/lines"
-vm pass "a burst of three hundred late records in the log, and as many after the end line"
+vm_serial "$SCRATCH/none" "$SCRATCH/lines"
+vm pass "a burst of three hundred late records in the log"
 # With the console open, a kernel line can cut a line the hand-over is printing: the two are
 # put apart again, the kernel's is judged, and the hand-over's stands.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change grep -v "$PROOF"
+change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.600000] $PROOF\n\2|"
+vm pass "the hand-over's own record cutting the end line in two"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.590000] $LATE\n\2|"
-vm pass "a healthy kernel line that cut the end line in two"
+vm fail "a kernel line of priority 0 to 4 that cut the end line in two"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed "s|^\(WAY-KMSG-END [0-9a-f]\{20\}\)\(.*\)$|\1[   13.590000] $SPLAT_TEXT\n\2|"
 vm fail "a splat that cut the end line in two"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change sed "s|^\(6,2,906\)\(827,-;Run /init.*\)$|\1[   13.580000] $LATE\n\2|"
-vm pass "a healthy kernel line that cut a printed record in two"
+change grep -v "$PROOF"
+change sed "s|^\(6,2,906\)\(827,-;Run /init.*\)$|\1[   13.580000] $PROOF\n\2|"
+vm pass "the hand-over's own record cutting a printed record in two"
 
 # The kernel log must be the hand-over's own. A test that prints a clean one of its own,
 # end line and tail and all, does not replace the real one, which holds the warning.
@@ -499,6 +666,23 @@ vm fail "a boot whose firmware failed to measure it (the EFI stub's warning)"
 printf '%s\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/lines" "$SCRATCH/none"
 vm pass "a test that prints the EFI stub's warning as its own text"
+# The boundary is the commitment, which no test can print first: all above it is read, so a
+# machine that was reset before its first process and came up again unmeasured is caught,
+# its warning standing between two kernels' lines.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+{
+    printf '[    0.000000] %s\r\n[    0.412345] a first start of the machine, reset before its first process\r\n' "$FIRST"
+    printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"
+    cat "$SCRATCH/case/serial"
+} > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+vm fail "a second start of the machine that the firmware failed to measure, below the first kernel's lines"
+# A second hand-over after the judged one is another boot, which nobody judged.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+cat "$SCRATCH/case/serial" "$SCRATCH/case/serial" > "$SCRATCH/changed"
+cp "$SCRATCH/changed" "$SCRATCH/case/serial"
+vm fail "a second boot on the console after the judged one"
+grep -q "a second hand-over follows" "$SCRATCH/run.out" || expect named "not named" "run-vm says that the console holds a second boot"
 # Whole: from the boot's first record to the one the end line names, without a gap.
 vm_serial "$SCRATCH/none" "$SCRATCH/warned" 5000
 vm fail "a kernel log that begins after the boot's first record (the ring wrapped)"
@@ -506,7 +690,7 @@ vm_serial "$SCRATCH/none" "$SCRATCH/none" 5000
 vm fail "the same without a warning in what is left"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 vm_serial "$SCRATCH/none" "$SCRATCH/lines"
-change awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
+change awk '/^6,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
 vm fail "a kernel log with a record missing in the middle"
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^6,1,0,-;Command line.*/not a record/'
@@ -517,10 +701,14 @@ vm fail "a kernel log that stops before the record the end line names (the warni
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 change sed 's/^\(6,2,906827.*\)$/\1\n4,3,12345679,-;a record nobody handed over\n SUBSYSTEM=test/'
 vm fail "a kernel log with a record more than the end line names"
-# The tail: the console must still have been open for the kernel's messages at the power-off.
+# The tail: the console must have been open for the kernel's warnings from the hand-over on.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
-change grep -v 'ACPI: PM: Preparing to enter system sleep state S5'
-vm fail "a console that was closed for kernel messages before the power-off"
+change grep -v "$PROOF"
+vm fail "a console that did not show the hand-over's own record: not open for the kernel's warnings"
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+change grep -v "$PROOF"
+change sed "s|^WAY-BOOT kernel.*|&\n[    1.000000] $PROOF|"
+vm fail "the hand-over's record shown before the hand-over began (a test wrote it)"
 # QEMU's own verdict and the power-off: nothing printed earlier makes up for them.
 vm_serial "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
@@ -553,9 +741,9 @@ instance_case() {
         printf '\nWAY-KMSG-BEGIN\n'
         kmsg "${3:-0}" "$2"
         echo "WAY-DONE"
+        echo "[    4.270000] $PROOF"
         echo "WAY-KMSG-END $SECRET last=$((${3:-0} + 2 + $(wc -l < "$2"))) status=${4:-0} tail=console"
         [ -z "${5:-}" ] || awk '{ printf "[    4.28%04d] %s\n", NR, $0 }' "$5"
-        echo "[    4.289000] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[    4.289888] reboot: Power down"
     } | sed 's/$/\r/' > "$SCRATCH/case/serial"
     rm -f "$SCRATCH/case/status"
@@ -573,14 +761,13 @@ shutdown_case() {
         printf '\nWAY-TEST exit=0\n\nWAY-KMSG-BEGIN\n'
         kmsg 0 "$2"
         echo "WAY-DONE"
+        echo "[    4.270000] $PROOF"
         echo "WAY-KMSG-END $SECRET last=$((2 + $(wc -l < "$2"))) status=0 tail=shutdown"
         printf '\nWAY-TEST exit=0\n'
-        echo "[    4.687485] EXT4-fs (vdc): unmounting filesystem 483f5ba7-d186-4ff3-9dc9-8fefdf810207."
         printf '\nWAY-DONE\n'
         echo "[  OK  ] Stopped way-payload.service - run the payload, report on the serial console, power off."
         # A kernel line can begin in the middle of one of the shutdown's own.
         awk '{ printf "         Stopping sys-kernel-debug.moun[    5.61%04d] %s\nt - Kernel Debug File System...\n", NR, $0 }' "$3"
-        echo "[    5.782269] ACPI: PM: Preparing to enter system sleep state S5"
         echo "[    5.789888] reboot: Power down"
     } | sed 's/$/\r/' > "$SCRATCH/case/serial"
     rm -f "$SCRATCH/case/status"
@@ -659,13 +846,28 @@ instance fail "the same, and the payload printed an exit line of 0 itself"
 # the kernel's time stamp is the kernel's, and the console must run to the power-off.
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 instance_case "$SCRATCH/none" "$SCRATCH/none" 0 0 "$SCRATCH/lines"
-instance pass "what the kernel prints on its way down"
+instance fail "kernel lines on the console after the last read: of priority 0 to 4, whatever they say"
+printf '%s\n' "@4 something the kernel thought worth a warning" > "$SCRATCH/lines"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "a kernel record of priority 4 that is no splat, during the payload"
+grep -q -F "warning: <4> " "$SCRATCH/run.out" || expect named "not named" "run-instance names the warning it found"
+printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
+allow_entry "guest:instance" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance pass "a warning that an entry of the allow-list names for instances"
+allow_entry "payload:payload" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance pass "the same when the entry is for this payload"
+allow_entry "guest:small" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "the same when the entry is for small guests"
+cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance_change sed '/^WAY-KMSG-END /q'
 instance fail "a console that ends with the end line: the power-off was not seen"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-instance_change grep -v 'ACPI: PM: Preparing to enter system sleep state S5'
-instance fail "a console that was closed for kernel messages before the power-off"
+instance_change grep -v "$PROOF"
+instance fail "a console that did not show the hand-over's own record"
 printf '\n%s\n' "WAY-INIT FAILED the other processes of the instance could not all be stopped" > "$SCRATCH/lines"
 instance_case "$SCRATCH/lines" "$SCRATCH/none"
 instance fail "a hand-over that could not stop the instance's other processes"
@@ -699,10 +901,10 @@ instance_case "$SCRATCH/none" "$SCRATCH/warned" 5000
 instance fail "a kernel log that begins after the boot's first record"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance_change sed 's/^\(4,10,.*\)$/\1\na line of a program that printed meanwhile/'
+instance_change sed 's/^\(6,10,.*\)$/\1\na line of a program that printed meanwhile/'
 instance pass "a program's line among the records"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
-instance_change awk '/^4,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
+instance_change awk '/^6,10,/ { skip = 2 } skip > 0 { skip--; next } { print }'
 instance fail "a kernel log with a record missing in the middle"
 instance_case "$SCRATCH/none" "$SCRATCH/warned"
 instance_change sed '/^4,3,/,/^ SUBSYSTEM/d'
@@ -725,11 +927,13 @@ while read -r name line; do
     instance fail "splat during a judged shutdown, in the middle of a console line: $name" WL_INSTANCE_SHUTDOWN=judged
 done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
-shutdown_case "$SCRATCH/none" "$SCRATCH/lines" "$SCRATCH/lines"
-instance pass "what the kernel prints in a healthy run and a judged shutdown" WL_INSTANCE_SHUTDOWN=judged
+shutdown_case "$SCRATCH/none" "$SCRATCH/lines" "$SCRATCH/none"
+instance pass "what the kernel prints in a healthy run whose shutdown is judged" WL_INSTANCE_SHUTDOWN=judged
+shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "kernel lines during a judged shutdown: of priority 0 to 4, whatever they say" WL_INSTANCE_SHUTDOWN=judged
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
-instance_change grep -v 'ACPI: PM: Preparing to enter system sleep state S5'
-instance fail "a judged shutdown whose console was closed for kernel messages" WL_INSTANCE_SHUTDOWN=judged
+instance_change grep -v "$PROOF"
+instance fail "a judged shutdown whose console did not show the hand-over's own record" WL_INSTANCE_SHUTDOWN=judged
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance fail "an instance that was ended by the hand-over when its shutdown was to be judged" WL_INSTANCE_SHUTDOWN=judged
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"
@@ -753,31 +957,46 @@ boot() {
 B=$SCRATCH/boot
 mkdir -p "$B"
 # journal <file of kernel messages> <end line>: what a walk reads from an installed system:
-# the journal's kernel records of the boot, then the end line.
+# the journal's kernel records of the boot, priority by priority (a message is of priority
+# 6, or of the one "@<priority> " names), then the end line.
 journal() {
     {
-        echo "[    0.000000] way-instance kernel: $FIRST"
-        echo "[    0.926226] way-instance kernel: Run /sbin/init as init process"
-        awk '{ printf "[   12.%06d] way-instance kernel: %s\n", NR, $0 }' "$1"
+        for priority in 0 1 2 3 4 5 6 7; do
+            echo "WAY-JOURNAL-PRIORITY $priority"
+            [ "$priority" != 5 ] || echo "[    0.000000] way-instance kernel: $FIRST"
+            [ "$priority" != 6 ] || echo "[    0.926226] way-instance kernel: Run /sbin/init as init process"
+            awk -v want="$priority" '{
+                priority = 6
+                if (match($0, /^@[0-9]+ /)) { priority = substr($0, 2, RLENGTH - 2); $0 = substr($0, RLENGTH + 1) }
+                if (priority == want) printf "[   12.%06d] way-instance kernel: %s\n", NR, $0
+            }' "$1"
+        done
         [ -z "$2" ] || echo "$2"
     } > "$B/journal"
 }
 # power_off <file of late kernel messages> [quiet]: the console from the moment the power-off
-# was asked for. An installed system's console takes errors only ("quiet"): the kernel's
-# last word is there and its notice of the power-off is not. A boot started with the console
-# open for every level shows the shutdown's kernel messages among the shutdown's own lines.
+# was asked for. An installed system's console takes errors only ("quiet") and shows no
+# priorities: the kernel's last word is there and its notice of the power-off is not. A boot
+# started with the console open for every level and with each line's priority in front shows
+# the shutdown's kernel messages among the shutdown's own lines ("@<number> " as for kmsg).
 power_off() {
     {
         echo "[  OK  ] Stopped target graphical.target - Graphical Interface."
         if [ "${2:-}" != quiet ]; then
-            awk '{ printf "         Unmounting boot.mou[   21.61%04d] %s\nnt - /boot...\n", NR, $0 }' "$1"
-            echo "[   21.782269] ACPI: PM: Preparing to enter system sleep state S5"
+            awk '{
+                number = 6
+                if (match($0, /^@[0-9]+ /)) { number = substr($0, 2, RLENGTH - 2); $0 = substr($0, RLENGTH + 1) }
+                printf "         Unmounting boot.mou<%d>[   21.61%04d] %s\nnt - /boot...\n", number, NR, $0
+            }' "$1"
+            echo "<6>[   21.782269] ACPI: PM: Preparing to enter system sleep state S5"
+            echo "<0>[   21.789888] reboot: Power down"
+        else
+            echo "[   21.789888] reboot: Power down"
         fi
-        echo "[   21.789888] reboot: Power down"
     } | sed 's/$/\r/' > "$B/tail"
 }
-LIVE_END="WAY-JOURNAL-END status=0 missed=0"
-DISK_END="WAY-JOURNAL-END status=0 missed=0 stopped=1"
+LIVE_END="WAY-JOURNAL-END status=0 missed=0 total=2"
+DISK_END="WAY-JOURNAL-END status=0 missed=0 total=2 stopped=1"
 printf '[    0.000000] %s\r\nway-instance login: wayuser\r\nPassword:\r\nwayuser@way-instance:~$ \r\n' "$FIRST" > "$B/console"
 # A walk that powers the system off reads the journal from the disk afterwards: the boot up
 # to the journal's stop. It does not judge what the kernel said after that.
@@ -792,10 +1011,34 @@ grep -q -F "splat: [   12.000001] irq 11: nobody cared" "$SCRATCH/judge.out" || 
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 journal "$SCRATCH/lines" "$DISK_END"
 boot pass "what the kernel prints in a healthy boot" --console "$B/console" --journal "$B/journal" --powered-off
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 stopped=0"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=2 stopped=0"
 boot fail "a journal that does not hold its own stop" --console "$B/console" --journal "$B/journal" --powered-off
 journal "$SCRATCH/none" "$LIVE_END"
 boot fail "a journal of a powered-off boot without a word on its stop" --console "$B/console" --journal "$B/journal" --powered-off
+# Priority comes with the journal's records too, and the same rule holds.
+for priority in 0 1 2 3 4; do
+    printf '%s\n' "@$priority something the kernel thought worth a warning or more" > "$SCRATCH/lines"
+    journal "$SCRATCH/lines" "$DISK_END"
+    boot fail "a kernel record of priority $priority in the journal that is no splat" --console "$B/console" --journal "$B/journal" --powered-off
+done
+grep -q -F "warning: <4> [   12.000001] something the kernel thought worth a warning or more" "$SCRATCH/judge.out" || expect named "not named" "judge-boot names the warning it found in a journal"
+printf '%s\n' "@5 a notice" "@7 a debugging line" > "$SCRATCH/lines"
+journal "$SCRATCH/lines" "$DISK_END"
+boot pass "kernel records of priority 5 and 7 in the journal" --console "$B/console" --journal "$B/journal" --powered-off
+printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
+journal "$SCRATCH/lines" "$DISK_END"
+{ cat "$WL/tools/kernel-log.allow"; printf '\nentry: test-warning\nscope: guest:image\npriority: 4\npattern: test: a harmless warning [0-9]+ of this guest\n%s\n' "$REASON"; } > "$B/allow"
+boot pass "a warning in the journal that an entry names for installed images" --console "$B/console" --journal "$B/journal" --powered-off --allow "$B/allow" --scope guest:image
+boot fail "the same in another kind of guest" --console "$B/console" --journal "$B/journal" --powered-off --allow "$B/allow" --scope guest:instance
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 total=3 stopped=1"
+boot fail "a journal that holds more kernel records than came by their priority" --console "$B/console" --journal "$B/journal" --powered-off
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=0 stopped=1"
+boot fail "a journal whose end line does not count the records" --console "$B/console" --journal "$B/journal" --powered-off
+journal "$SCRATCH/none" "$DISK_END"
+grep -v '^WAY-JOURNAL-PRIORITY' "$B/journal" > "$B/bare"
+boot fail "a journal exported without its records' priorities" --console "$B/console" --journal "$B/bare" --powered-off
+grep -v '^WAY-JOURNAL-PRIORITY 3$' "$B/journal" > "$B/short"
+boot fail "a journal exported without one of the priorities" --console "$B/console" --journal "$B/short" --powered-off
 # The shutdown of an installed image, judged to the power-off: only on a console that was
 # open for the kernel's messages of every level. A walk's is not: a warning of the shutdown
 # after the journal stopped is not on it, and the judge refuses to call such a console judged.
@@ -810,6 +1053,15 @@ done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 power_off "$SCRATCH/lines"
 boot pass "what the kernel prints in a healthy shutdown" --console "$B/console" --journal "$B/journal" --powered-off --tail "$B/tail"
+printf '%s\n' "@4 something the kernel thought worth a warning" > "$SCRATCH/lines"
+power_off "$SCRATCH/lines"
+boot fail "a kernel line of priority 4 in the shutdown, after the journal stopped" --console "$B/console" --journal "$B/journal" --powered-off --tail "$B/tail"
+printf '%s\n' "@28 systemd-shutdown[1]: a line of priority 4 that a program wrote into the kernel log" > "$SCRATCH/lines"
+power_off "$SCRATCH/lines"
+boot pass "a program's line of priority 4 in the shutdown (the console says whose it is)" --console "$B/console" --journal "$B/journal" --powered-off --tail "$B/tail"
+power_off "$SCRATCH/none"
+sed 's/<6>\(\[   21.782269\]\)/\1/' "$B/tail" > "$B/tail-bare"
+boot fail "a kernel line of the shutdown's console without its priority" --console "$B/console" --journal "$B/journal" --powered-off --tail "$B/tail-bare"
 power_off "$SCRATCH/none" quiet
 boot fail "the console of a quiet image's shutdown, offered as judged" --console "$B/console" --journal "$B/journal" --powered-off --tail "$B/tail"
 power_off "$SCRATCH/none"
@@ -824,27 +1076,63 @@ journal "$SCRATCH/lines" "$LIVE_END"
 boot fail "a splat in a journal fetched through a login" --console "$B/console" --journal "$B/journal"
 # A boot that has a TPM and is meant to be measured: the firmware's failure to measure it
 # fails the boot, flag or no flag; with the flag, so does a kernel that found no event log.
+# The stub's words count only above a boundary no test can reach. For a walk that is where
+# the console stood when the walk gave the guest its first input (--before-test).
 journal "$SCRATCH/none" "$DISK_END"
-{ printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 0: 0x8000000000000007" "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; cat "$B/console"; } > "$B/console-unmeasured"
-boot fail "a walk's boot whose firmware failed to measure it" --console "$B/console-unmeasured" --journal "$B/journal" --powered-off
+SIZE=$(wc -c < "$B/console")
+STUB="EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"
+{ printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 0: 0x8000000000000007" "$STUB"; cat "$B/console"; } > "$B/console-unmeasured"
+boot fail "a walk's boot whose firmware failed to measure it" --console "$B/console-unmeasured" --journal "$B/journal" --powered-off --before-test "$(wc -c < "$B/console-unmeasured")"
 grep -q "failed to measure this boot" "$SCRATCH/judge.out" || expect named "not named" "judge-boot says that the boot was not measured"
-{ cat "$B/console"; printf '%s\r\n' "EFI stub: WARNING: Failed to measure data for event 1: 0x8000000000000007"; } > "$B/console-words"
-boot pass "the stub's words further down a console, where a program printed them" --console "$B/console-words" --journal "$B/journal" --powered-off
+{ cat "$B/console"; printf '%s\r\n' "$STUB"; } > "$B/console-words"
+boot pass "the stub's words further down a console, where a program printed them" --console "$B/console-words" --journal "$B/journal" --powered-off --before-test "$SIZE"
+# An installed image boots quietly: no kernel line and no line of a hand-over stands between
+# the boot loader and what a test makes the guest print. The words are the test's all the same.
+{
+    printf '\033[H\033[J\033[1;1H\033[2;30HGNU GRUB  version 2.14\r\n\r\n'
+    printf 'Ubuntu 26.04.1 LTS way-instance ttyS0\r\n\r\nway-instance login: '
+} > "$B/quiet"
+QUIET=$(wc -c < "$B/quiet")
+printf 'wayuser\r\nPassword: \r\n$ sh probe.sh\r\n%s\r\n' "$STUB" >> "$B/quiet"
+boot pass "a quiet image whose test prints the stub's words (no kernel line above them)" --console "$B/quiet" --journal "$B/journal" --powered-off --measured --before-test "$QUIET"
+{ printf '\033[H\033[J\033[2;30HGNU GRUB  version 2.14\r\n%s\r\n' "$STUB"; cat "$B/quiet"; } > "$B/quiet-unmeasured"
+boot fail "a quiet image whose firmware failed to measure it" --console "$B/quiet-unmeasured" --journal "$B/journal" --powered-off --measured --before-test "$((QUIET + $(wc -c < "$B/quiet-unmeasured") - $(wc -c < "$B/quiet")))"
+# A machine that was reset before the walk did anything and came up again: both starts stand
+# above the walk's first input, and the second one's warning is read.
+{ head -c "$QUIET" "$B/quiet"; printf '\r\n\033[H\033[J\033[2;30HGNU GRUB  version 2.14\r\n%s\r\n' "$STUB"; cat "$B/quiet"; } > "$B/quiet-twice"
+boot fail "a quiet image that started twice before the walk's first input, the second time unmeasured" --console "$B/quiet-twice" --journal "$B/journal" --powered-off --measured --before-test "$((QUIET + $(wc -c < "$B/quiet-twice") - $(wc -c < "$B/quiet")))"
+boot pass "the stub's words above no boundary at all: not looked for without --before-test" --console "$B/console-unmeasured" --journal "$B/journal" --powered-off
+boot usage "a measured boot of a walk that does not say where its first input fell" --console "$B/console" --journal "$B/journal" --powered-off --measured
+boot usage "a first input that is no number" --console "$B/console" --journal "$B/journal" --powered-off --before-test soon
+boot pass "a boot the caller expects unmeasured (a control)" --console "$B/console-unmeasured" --journal "$B/journal" --powered-off --unmeasured --before-test "$(wc -c < "$B/console-unmeasured")"
+boot usage "a boot said to be both measured and unmeasured" --console "$B/console" --journal "$B/journal" --powered-off --measured --unmeasured --before-test "$SIZE"
 printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 ACPI=0x7bb7e000 MEMATTR=0x79eba018" > "$SCRATCH/lines"
 journal "$SCRATCH/lines" "$DISK_END"
-boot fail "a measured boot whose kernel names no TPM event log" --console "$B/console" --journal "$B/journal" --powered-off --measured
+boot fail "a measured boot whose kernel names no TPM event log" --console "$B/console" --journal "$B/journal" --powered-off --measured --before-test "$SIZE"
 boot pass "the same boot when it was not said to be measured" --console "$B/console" --journal "$B/journal" --powered-off
 printf '%s\n' "efi: EFI v2.7 by Ubuntu distribution of EDK II" "efi: SMBIOS=0x7b9d0000 TPMFinalLog=0x7bbd7000 TPMEventLog=0x79eb1018 ACPI=0x7bb7e000" > "$SCRATCH/lines"
 journal "$SCRATCH/lines" "$DISK_END"
-boot pass "a measured boot whose kernel names the TPM event log" --console "$B/console" --journal "$B/journal" --powered-off --measured
+boot pass "a measured boot whose kernel names the TPM event log" --console "$B/console" --journal "$B/journal" --powered-off --measured --before-test "$SIZE"
 journal "$SCRATCH/none" "$DISK_END"
-boot pass "a measured boot without firmware of that kind (no efi record at all)" --console "$B/console" --journal "$B/journal" --powered-off --measured
+boot pass "a measured boot without firmware of that kind (no efi record at all)" --console "$B/console" --journal "$B/journal" --powered-off --measured --before-test "$SIZE"
+# With the hand-over the boundary is the commitment; a measured boot's console must hold the
+# boot from the kernel's start, or the firmware's part before it cannot be read there.
+vm_serial "$SCRATCH/none" "$SCRATCH/none"
+boot pass "a measured boot with a hand-over, its console from the kernel's start" --console "$SCRATCH/case/serial" --printed --measured
+grep -v '^\[    0\.000000\] ' "$SCRATCH/case/serial" > "$B/mid-boot"
+boot fail "a measured boot whose console begins in the middle of the boot" --console "$B/mid-boot" --printed --measured
+grep -q "does not hold it from the kernel's start" "$SCRATCH/judge.out" || expect named "not named" "judge-boot says that the console begins in the middle of the boot"
+boot pass "the same console of a boot that was not to be measured" --console "$B/mid-boot" --printed
+{ printf '%s\r\n' "$STUB"; cat "$SCRATCH/case/serial"; } > "$B/stub-above"
+boot fail "a hand-over boot whose firmware failed to measure it" --console "$B/stub-above" --printed
+boot pass "the same when the caller expects it unmeasured" --console "$B/stub-above" --printed --unmeasured
+boot usage "the walk's first input named for a boot with a hand-over" --console "$SCRATCH/case/serial" --printed --before-test 10
 # Either way: whole, ended, the kernel's.
 journal "$SCRATCH/none" ""
 boot fail "a journal cut short (no end line)" --console "$B/console" --journal "$B/journal"
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=1 missed=0"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=1 missed=0 total=2"
 boot fail "a journal whose reader failed" --console "$B/console" --journal "$B/journal"
-journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=2"
+journal "$SCRATCH/none" "WAY-JOURNAL-END status=0 missed=2 total=2"
 boot fail "a journal that missed kernel messages" --console "$B/console" --journal "$B/journal"
 journal "$SCRATCH/none" "$LIVE_END"
 grep -v ' kernel: Linux version ' "$B/journal" > "$B/late"

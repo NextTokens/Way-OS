@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Kernel records of priority 0 to 4 (emergency to warning) that do not fail a run.
+#
+# tools/judge-log.sh fails a boot for every such record of the kernel's own unless an entry
+# here names it for that boot. This file is read like code: every entry is a decision that a
+# message is provoked by a test on purpose, or is not the project's to fix and does no harm,
+# and it says why. A message nobody has looked into gets no entry: the run fails until
+# somebody has, and the lead decides what is not plain. Never to turn a run green.
+#
+# An entry is a paragraph, a blank line after it:
+#   entry:    its name (small letters, digits, -)
+#   scope:    where it applies: "all", or words of the boot being judged, any of which will
+#             do (a word ending in * fits every word that begins so). The runners give:
+#               guest:small | guest:instance | guest:image   the kind of guest
+#               vm:<name>            the small guest's name (tools/run-vm.sh)
+#               payload:<folder>     the instance's payload folder (run-instance.sh)
+#               walk:<boot>          the walk's name for the boot (tests/way-image/walk.py)
+#               config:<fragment>    each configuration fragment the kernel was built from,
+#                                    without ".config" (config:way-lsm-test)
+#             Give the tightest scope the message has.
+#   priority: the record's priority, 0 to 4. A record of another priority does not fit. (A
+#             kernel line of the console's tail, whose priority is known only to be 0 to 4,
+#             fits an entry of any.)
+#   pattern:  an extended regular expression that must fit the whole message, from its first
+#             character to its last, without the time stamp. Write what varies as what it
+#             is ([0-9]+, [0-9a-f]+), not as ".*". No braces.
+#   reason:   a sentence or more; further lines begin with two spaces. An entry without one
+#             is refused, and the whole list with it.
+# For a report of many lines (a kill by the out-of-memory killer with its stack), instead of
+# pattern:
+#   from:     the report's first line (of the entry's priority)
+#   to:       its last line
+#   within:   a form a line between the two may have; as many as needed. A line between
+#             them that has none of these forms is judged by itself.
+# A report that never reaches its last line excuses nothing. A splat (tools/judge-log.sh
+# lists them) fails a run whatever stands here.
+#
+# Entries for this boot that no record met are named with every verdict, so that one that
+# has gone stale is seen.
+
+entry: power-down
+scope: all
+priority: 0
+pattern: reboot: Power down
+reason: The kernel's own last word before it powers the machine off, printed as an emergency
+  so that it is always seen. Every boot the judge passes must end with it.
+
+entry: kunit-rust-workqueue
+scope: config:way-lsm-test
+priority: 4
+pattern: workqueue: work func _RNv[A-Za-z0-9_]+6kernel9workqueue[A-Za-z0-9_]+5tests4Test[A-Za-z0-9_]+ enqueued on deprecated workqueue\. Use system_.percpu.dfl._wq instead\.
+reason: An upstream KUnit case of the Rust workqueue binding queues its work on the system
+  workqueue that this kernel deprecates, and the kernel says so once a boot. Only the
+  lsm-test variant builds KUnit (its suite runs KUnit cases); the case is upstream's.
+
+entry: hook-oom-kill
+scope: vm:way-hook*
+priority: 4
+from: hook_guest invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=-?[0-9]+
+to: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
+within: CPU: [0-9]+ UID: 0 PID: [0-9]+ Comm: hook_guest Not tainted [0-9A-Za-z.+-]+ #[0-9]+ PREEMPT\([a-z]+\) 
+within: Hardware name: QEMU Standard PC \(Q35 \+ ICH9, 2009\), BIOS [0-9A-Za-z.+-]+ [0-9/]+
+within: Call Trace:
+within:  </?TASK>
+within:  (\? )?[A-Za-z0-9_.]+\+0x[0-9a-f]+/0x[0-9a-f]+
+within: RIP: 0033:0x[0-9a-f]+
+within: Code: [0-9a-f <>]+
+within: RSP: 002b:[0-9a-f]+ EFLAGS: [0-9a-f]+
+within: R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+ R[A-Z0-9]+: [0-9a-f]+
+within: Memory cgroup min protection [0-9]+kB -- low protection [0-9]+kB
+reason: The hook suite fills a memory control group on purpose, to see the shadow hook of the
+  out-of-memory killer at work (tests/way-hook/guest/hook.c), and the kernel reports the kill
+  it was asked for: who asked, that task's stack and registers, the group's protection, the
+  kill. A kill of any other task, or a line of another form among these, is not excused.
+
+entry: hook-needs-decide
+scope: vm:way-hook*
+priority: 4
+pattern: way_hook_oom: Unknown symbol way_decide_shadow \(err -2\)
+reason: The hook suite loads way_hook_oom.ko before the decision core on purpose and requires
+  that the load fails (tests/way-hook/test.sh); this is the module loader saying why it did.
+
+entry: tools-test-module
+scope: vm:way-tools-controls* vm:way-tools-poweroff*
+priority: 4
+pattern: late_warn: loading out-of-tree module taints kernel\.
+reason: The controls of tests/way-tools build their test module (late-warn/) outside the kernel
+  tree and load it; the kernel says once that such a module taints it.
+
+entry: decide-test-module
+scope: vm:way-decide*
+priority: 4
+pattern: decide_probe: loading out-of-tree module taints kernel\.
+reason: The decide suite builds its probe module outside the kernel tree and loads it
+  (tests/way-decide/test.sh); the kernel says once that such a module taints it.
+
+entry: engine-test-switch
+scope: vm:way-redteam*
+priority: 4
+pattern: way_engine: unknown parameter 'allow_unverified' ignored
+reason: The red-team batteries load way_engine.ko with its test-only switch on every kernel
+  (tests/way-redteam/test.sh) and report themselves whether it took; a kernel built without
+  the switch says that it ignores the parameter, which is the answer the product should give.
+
+entry: redteam-kexec-image
+scope: vm:way-redteam*
+priority: 3
+pattern: kexec-bzImage64: File is too short to be a bzImage
+reason: A red-team probe hands the kexec loader a file that is no kernel, and the loader
+  refuses it in these words. Allowed on the lead's word that the probe means to do so.
+
+entry: store-tampered-fixtures
+scope: vm:way-store*
+priority: 3
+pattern: fs-verity \(loop[0-9]+, inode [0-9]+\): (FILE CORRUPTED! pos=[0-9]+, level=-?[0-9]+, want_hash=sha256:[0-9a-f]+, real_hash=sha256:[0-9a-f]+|Incorrect file signature)
+reason: The store suite builds model files that are corrupted or signed wrongly on purpose
+  (tests/way-store/build.sh) and reads them to see them refused; fs-verity reports each one.

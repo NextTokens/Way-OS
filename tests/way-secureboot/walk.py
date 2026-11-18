@@ -39,6 +39,7 @@ class Boot(walk.Boot):
         self.qmp = None
         self.wait_path(run / 'qmp.sock')
         self.qmp = walk.desktop.QMP(run / 'qmp.sock')
+        self.watch_input()
 
     def setup(self, password, ai, agents):
         self.wait('Choose a password for wayuser')

@@ -6,8 +6,8 @@
  * must not be able to forge it, cut it short or hide a record of it. So the
  * hand-over is done by one process whose image is fixed before the test starts
  * and which runs no other program afterwards, opens no file by name that the
- * test could have changed, writes nothing into the kernel log, and prints on
- * the console the host records:
+ * test could have changed, writes one record of its own into the kernel log
+ * (below), and prints on the console the host records:
  *
  *   before the test   it opens the kernel log and the console, draws a secret
  *                     and prints only its SHA-256 ("WAY-INIT commit=");
@@ -31,10 +31,26 @@
  * printed record can hold what the console's own kernel lines begin with, a
  * time stamp in brackets, whatever a program wrote into the kernel log.
  *
- * Before the end line the console is opened for kernel messages of every
- * level, and the log is read once more: from then to the power-off a kernel
- * message is on the console as it is made, and is judged there. That is the
- * kernel's word because nothing else can write by then:
+ * Before the end line the console is opened for the kernel's messages of
+ * priority 0 to 4 (emergency to warning) and for no others, and the log is read
+ * once more. From then to the power-off a kernel message of those priorities is
+ * on the console as it is made, and the judge fails the run for each one that
+ * its allow-list does not name: a console line has no priority of its own, so
+ * the level the console is opened at gives it one. To show that such a message
+ * does reach the console, this process writes one record of priority 4 into the
+ * kernel log right after the opening ("WAY-HANDOVER console open <the first 16
+ * digits of the commitment>", of the facility the kernel gives a program's
+ * records, so it is not taken for the kernel's own); the judge looks for it
+ * among the console's kernel lines. A message of priority 5 to 7 made after
+ * the last read is not seen at all.
+ *
+ * What the test printed is passed on byte for byte where this process passes
+ * it on (the instance's payload): a NUL or any other byte goes to the console
+ * as it came, every write is repeated until all of it is written, and a write
+ * that fails is not silent: the run then ends with a failure line and a status
+ * that is not 0 in the end line.
+ *
+ * Those console lines are the kernel's word because nothing else can write by then:
  *   - as the first process of the small guest (and of every signed image made
  *     of its initramfs) this program runs tools/guest/init, the script, as
  *     its child, and after it kills every other process;
@@ -56,7 +72,8 @@
  *
  * What root in the guest can still do against it is in tests/way-tools/README.md.
  * Built with -DWAY_HANDOVER_SELFTEST it is a host-side test of its own printing
- * (tests/way-tools/handover-test.sh).
+ * (tests/way-tools/handover-test.sh): there it prints the console line of its
+ * own record itself, since no kernel shows it.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -140,22 +157,45 @@ static void hex(const unsigned char *bytes, size_t count, char *out)
 
 static int console = -1;	/* the console the host records, opened before the test */
 static int kmsg = -1;		/* the kernel log, opened before the test */
-static char secret[65];
+static int kmsg_out = -1;	/* the same, for this process's one record */
+static char secret[65], commitment[65];
 
-/* Write all of it to the console: the kernel's console code may take the line in parts. */
-static void say(const char *text)
+static int lost;	/* output that could not be written: to the console, or to the results' copy */
+
+/*
+ * Write exactly these bytes, all of them: a short write is continued, an interrupted one
+ * repeated, a descriptor that would block waited for. -1 when the rest cannot be written.
+ */
+static int put_all(int fd, const char *bytes, size_t length)
 {
-	size_t done = 0, length = strlen(text);
+	size_t done = 0;
 
 	while (done < length) {
-		ssize_t n = write(console, text + done, length - done);
+		ssize_t n = write(fd, bytes + done, length - done);
 
-		if (n < 0 && errno != EINTR && errno != EAGAIN)
-			return;
-		if (n > 0)
+		if (n > 0) {
 			done += (size_t)n;
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else if (n < 0 && errno == EAGAIN) {
+			struct pollfd wait = { .fd = fd, .events = POLLOUT };
+
+			poll(&wait, 1, 1000);
+		} else {
+			return -1;
+		}
 	}
+	return 0;
 }
+
+/* To the console; what cannot be written there is counted, and the end line says so. */
+static void put(const char *bytes, size_t length)
+{
+	if (put_all(console, bytes, length) < 0)
+		lost = 1;
+}
+
+static void say(const char *text) { put(text, strlen(text)); }
 
 static void pause_ms(long ms)
 {
@@ -168,7 +208,7 @@ static void pause_ms(long ms)
 static void commit(const char *before)
 {
 	unsigned char random[32], digest[32];
-	char line[128], digest_hex[65];
+	char line[128];
 
 	if (getrandom(random, sizeof(random), 0) != (ssize_t)sizeof(random)) {
 		say("\nWAY-INIT FAILED no random bytes for the hand-over's secret\n");
@@ -176,8 +216,8 @@ static void commit(const char *before)
 	}
 	hex(random, sizeof(random), secret);
 	sha256((const unsigned char *)secret, 64, digest);
-	hex(digest, sizeof(digest), digest_hex);
-	snprintf(line, sizeof(line), "%sWAY-INIT commit=%s\n", before, digest_hex);
+	hex(digest, sizeof(digest), commitment);
+	snprintf(line, sizeof(line), "%sWAY-INIT commit=%s\n", before, commitment);
 	say(line);
 }
 
@@ -199,12 +239,37 @@ static void drain(void)
 	}
 }
 static int open_console(void) { return 0; }
+/* The kernel's console line of the proof record, as the console would show it. */
+static int console_proof(void)
+{
+	char line[96];
+
+	(void)kmsg_out;
+	snprintf(line, sizeof(line), "[    9.000000] WAY-HANDOVER console open %.16s\n", commitment);
+	say(line);
+	return 0;
+}
 #else
 static void drain(void) { tcdrain(console); }
+/* Kernel messages of priority 0 to 4 reach the console from here on, and no others. */
 static int open_console(void)
 {
 	klogctl(7, NULL, 0);	/* SYSLOG_ACTION_CONSOLE_ON */
-	return klogctl(8, NULL, 8);	/* SYSLOG_ACTION_CONSOLE_LEVEL */
+	return klogctl(8, NULL, 5);	/* SYSLOG_ACTION_CONSOLE_LEVEL: below 5 */
+}
+/*
+ * This process's one record in the kernel log: of priority 4, so that it reaches the
+ * console exactly when a kernel warning would. 0 when it was written.
+ */
+static int console_proof(void)
+{
+	char record[96];
+	int length = snprintf(record, sizeof(record), "<4>WAY-HANDOVER console open %.16s\n", commitment);
+
+	if (kmsg_out < 0 || write(kmsg_out, record, (size_t)length) != length)
+		return -1;
+	pause_ms(20);
+	return 0;
 }
 #endif
 
@@ -224,17 +289,19 @@ static int print_records(void)
 			continue;
 		if (n <= 0)	/* EAGAIN: no record is left */
 			break;
+		size_t o = 0;
+
 		record[n] = 0;
 		if (sscanf(record, "%*u,%lld,", &sequence) == 1)
 			last = sequence;
 		/* No "[" in a printed record: see the head of this file. */
-		for (ssize_t i = 0, o = 0; i <= n; i++) {
+		for (ssize_t i = 0; i < n; i++) {
 			if (record[i] == '[')
-				o += sprintf(printed + o, "\\x5b");
+				o += (size_t)sprintf(printed + o, "\\x5b");
 			else
 				printed[o++] = record[i];
 		}
-		say(printed);
+		put(printed, o);
 		count++;
 	}
 	return count;
@@ -254,11 +321,14 @@ static int print_records(void)
  * arrives while the log is being printed is printed with it, however many
  * arrive. A log that never stops growing is a failure, said so here.
  *
- * Then the console is opened for every level and the log is read once more
- * (a record made between the last read and the opening would otherwise be in
- * neither place), and the end line follows. From the opening on a kernel
- * message is on the console as it is made; one may cut a line this process
- * prints then, and the judge puts the two apart again.
+ * Then the console is opened for the kernel's messages of priority 0 to 4,
+ * this process writes its own record of priority 4 to show the opening, and
+ * the log is read once more (a record made between the last read and the
+ * opening would otherwise be in neither place); the end line follows. From
+ * the opening on such a kernel message is on the console as it is made; one
+ * may cut a line this process prints then, and the judge puts the two apart
+ * again. Output that could not be written makes the status in the end line
+ * 125 where it was 0.
  */
 static void hand_over(const char *before, int status, const char *tail, int (*still_alone)(void))
 {
@@ -277,10 +347,17 @@ static void hand_over(const char *before, int status, const char *tail, int (*st
 	drain();
 	if (open_console() < 0)
 		say("\nWAY-INIT FAILED the console could not be opened for kernel messages\n");
+	if (console_proof() < 0)
+		say("\nWAY-INIT FAILED the hand-over's own record could not be written into the kernel log\n");
 	print_records();
 	/* What was stopped must still be stopped now that the last record is read. */
 	if (still_alone && still_alone() < 0)
 		say("\nWAY-INIT FAILED something else in the instance could run again before the end line\n");
+	if (lost) {
+		say("\nWAY-INIT FAILED output could not be written (to the console, or to the results' copy of it)\n");
+		if (status == 0)
+			status = 125;
+	}
 	snprintf(line, sizeof(line), "WAY-KMSG-END %s last=%lld status=%d tail=%s\n", secret, last, status, tail);
 	say(line);
 	drain();
@@ -326,6 +403,7 @@ static int first_process(void)
 	/* The kernel log by a device node of this process's own making, gone before anything else runs. */
 	mknod("/.way-kmsg", S_IFCHR | 0600, makedev(1, 11));
 	kmsg = open("/.way-kmsg", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+	kmsg_out = kmsg;
 	unlink("/.way-kmsg");
 	console = fcntl(1, F_DUPFD_CLOEXEC, 100);
 	if (console < 0) {
@@ -569,9 +647,9 @@ static int stop_everything_else(int real)
 
 /*
  * The payload's output is this process's to pass on: it reads the payload's pipe and
- * writes to the console (and to the results' output.log) itself, so that a line the
- * payload printed last is on the console before anything is stopped, whatever else is
- * slow. It returns when the payload has ended and the pipe holds nothing more: at its end
+ * writes to the console (and to the results' output.log) itself, byte for byte, so that
+ * a line the payload printed last is on the console before anything is stopped, whatever
+ * else is slow and whatever bytes stand before it. It returns when the payload has ended and the pipe holds nothing more: at its end
  * of file, or, should a process that outlived the payload keep it open, when it is empty.
  */
 static void forward(int from, int copy, pid_t payload, int *status, void (*ended)(void))
@@ -585,12 +663,14 @@ static void forward(int from, int copy, pid_t payload, int *status, void (*ended
 		ssize_t n;
 
 		poll(&wait, 1, gone ? 100 : 50);
-		n = read(from, text, sizeof(text) - 1);
+		n = read(from, text, sizeof(text));
 		if (n > 0) {
-			text[n] = 0;
-			say(text);
-			if (copy >= 0 && write(copy, text, n) < 0)
+			/* Exactly the bytes that were read, whatever they are: see the head of this file. */
+			put(text, (size_t)n);
+			if (copy >= 0 && put_all(copy, text, (size_t)n) < 0) {
+				lost = 1;
 				copy = -1;
+			}
 			quiet = 0;
 		} else if (n == 0) {
 			break;	/* end of file: nothing holds the pipe any more */
@@ -643,6 +723,7 @@ static int payload_wrapper(void)
 
 	console = open("/dev/console", O_WRONLY | O_NOCTTY | O_CLOEXEC);
 	kmsg = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	kmsg_out = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	if (console < 0)
 		console = fcntl(1, F_DUPFD_CLOEXEC, 100);
 	commit("\n");
@@ -726,7 +807,7 @@ static int payload_wrapper(void)
 			;
 		kill_payload_group();
 	}
-	snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", exit_status(status));
+	snprintf(line, sizeof(line), "\nWAY-TEST exit=%d\n", lost && !exit_status(status) ? 125 : exit_status(status));
 	say(line);
 	if (copy >= 0)
 		fsync(copy);
@@ -738,10 +819,8 @@ static int payload_wrapper(void)
 	if (output[0] >= 0) {
 		ssize_t n;
 
-		while ((n = read(output[0], text, sizeof(text) - 1)) > 0) {
-			text[n] = 0;
-			say(text);
-		}
+		while ((n = read(output[0], text, sizeof(text))) > 0)
+			put(text, (size_t)n);
 	}
 	hand_over("\n", exit_status(status), "console", still_alone);
 	reboot(RB_POWER_OFF);
@@ -770,10 +849,17 @@ int main(int argc, char **argv)
 	console = 1;
 	/* forward <command>: pass a payload's output on, as the instance's wrapper does. */
 	if (argc == 3 && !strcmp(argv[1], "forward")) {
-		int output[2], status = 0;
+		int output[2], status = 0, copy = -1;
 		pid_t payload;
 
-		if (pipe2(output, O_CLOEXEC) < 0)
+		/* The console and the copy can be other files, and the console one that would block. */
+		if (getenv("WAY_SELFTEST_CONSOLE"))
+			console = open(getenv("WAY_SELFTEST_CONSOLE"), O_WRONLY | O_CLOEXEC);
+		if (getenv("WAY_SELFTEST_COPY"))
+			copy = open(getenv("WAY_SELFTEST_COPY"), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+		if (getenv("WAY_SELFTEST_NONBLOCK"))
+			fcntl(console, F_SETFL, fcntl(console, F_GETFL) | O_NONBLOCK);
+		if (console < 0 || pipe2(output, O_CLOEXEC) < 0)
 			return 2;
 		payload = fork();
 		if (payload == 0) {
@@ -782,8 +868,12 @@ int main(int argc, char **argv)
 			_exit(127);
 		}
 		close(output[1]);
-		forward(output[0], -1, payload, &status, NULL);
-		printf("WAY-TEST exit=%d\n", exit_status(status));
+		forward(output[0], copy, payload, &status, NULL);
+		if (console != 1)
+			fcntl(1, F_SETFL, fcntl(1, F_GETFL) & ~O_NONBLOCK);
+		else if (getenv("WAY_SELFTEST_NONBLOCK"))
+			fcntl(console, F_SETFL, fcntl(console, F_GETFL) & ~O_NONBLOCK);
+		printf("WAY-TEST exit=%d\n", lost && !exit_status(status) ? 125 : exit_status(status));
 		return 0;
 	}
 	/* stopped <tree> <real|any>: is everything in that control group tree stopped? */
@@ -814,7 +904,7 @@ int main(int argc, char **argv)
 		if (i % 10 == 3)
 			snprintf(record, sizeof(record), "13,%d,%d,-;[    1.000000] data that a program wrote, record %d\n", i, i * 1000, i);
 		else
-			snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 4, i, i * 1000, i);
+			snprintf(record, sizeof(record), "%d,%d,%d,-;record %d of the log\n SUBSYSTEM=test\n", i % 2 ? 6 : 5, i, i * 1000, i);
 		if (write(pipes[1], record, strlen(record)) < 0)
 			return 2;
 	}
@@ -832,6 +922,8 @@ int main(int argc, char **argv)
 		}
 		_exit(0);
 	}
+	if (getenv("WAY_SELFTEST_LOST"))	/* as if a write to the console had failed */
+		lost = 1;
 	hand_over("\n", atoi(argv[3]), argv[4], NULL);
 	(void)writer;
 	wait(NULL);

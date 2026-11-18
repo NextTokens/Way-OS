@@ -2,27 +2,47 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # What a guest's logs must not contain: the one place every judge takes it from.
 #
-# Two lists, for two kinds of text that must not be confused:
+# Three rules, for two kinds of text that must not be confused:
 #   - failure markers of a suite, looked for at the start of a line of what the
-#     guest's programs printed (a console);
+#     guest's programs printed (a console). A NUL byte is not there for this
+#     (a terminal shows none), and a carriage return ends a line as a newline
+#     does (what follows it stands at the start of a line on a terminal);
 #   - kernel splats: reports the kernel prints about itself (BUG, Oops, a
 #     warning with its call trace, a sanitizer or lock-proof report, a stall, a
 #     lockup, a hung task), looked for only in records that are known to be the
-#     kernel's own. A program may print "BUG: " as ordinary data, and a console
-#     that programs write to cannot say who wrote a line; so the caller
-#     (tools/judge-boot.sh) hands over kernel records it has taken from a source
-#     that says so: the kernel log's own record form, where the kernel's
-#     records carry facility 0, or a journal asked for by that field.
+#     kernel's own, of whatever priority. A program may print "BUG: " as
+#     ordinary data, and a console that programs write to cannot say who wrote
+#     a line; so the caller (tools/judge-boot.sh) hands over kernel records it
+#     has taken from a source that says so: the kernel log's own record form,
+#     where the kernel's records carry facility 0, or a journal asked for by
+#     that field;
+#   - the kernel's warnings: every such record of priority 0 to 4 (emergency
+#     to warning) fails the run, splat or not, unless an entry of the
+#     allow-list (tools/kernel-log.allow: its head says how it is written)
+#     names it for this boot's scope. An entry without a reason is refused,
+#     and so is the whole list with it. Entries that apply to this boot and
+#     that no record met are named, so that a stale one is seen.
 # It prints each such line once, the first ten of each kind, and says how many
 # there were.
 #
 # Usage: sh tools/judge-log.sh [--console <file>]... [--kernel <file>]...
+#            [--scope <word>]... [--allow <file>]
 #   --console <file>  what programs printed: judged for failure markers
-#   --kernel <file>   kernel records, one message a line, with or without the
-#                     kernel's time stamp in front: judged for splats
-# Exit status: 0 when there is nothing, 1 when there is a marker or a splat,
-# 2 when it was called wrongly or a file cannot be read.
+#   --kernel <file>   kernel records, one message a line: "<P>" and then the
+#                     message, with or without the kernel's time stamp in
+#                     front. P is the record's priority, 0 to 7, or "w" for a
+#                     record known only to be of priority 0 to 4 (a line of a
+#                     console that was open for those alone). A line without
+#                     "<P>" has no known priority: it is judged for splats only
+#                     and counted, and the count is printed.
+#   --scope <word>    a word for what this boot is (guest:small, vm:way-hook,
+#                     kernel:lsm-test, ...): entries of the allow-list apply by it
+#   --allow <file>    another allow-list than tools/kernel-log.allow
+# Exit status: 0 when there is nothing, 1 when there is a marker, a splat or a
+# warning, 2 when it was called wrongly, a file cannot be read or the
+# allow-list is not well formed.
 set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
 
 # --- failure markers --------------------------------------------------------
 # WAY-<SUITE> FAILED, whatever follows (a colon, a quote, more text: every form
@@ -88,36 +108,100 @@ SPLAT="$SPLAT|${S}irq [0-9]+: nobody cared"
 # is a notice without a trace, not a splat.
 SPLAT="$SPLAT|${S}WARNING: "
 
-# --- the allow-list ---------------------------------------------------------
-# Kernel records the expressions above match that are known and harmless. Keep
-# it short; every entry says why. A line here is not a failure and is not
-# printed.
-#
-# The list is empty. Its one entry was UBSAN's alignment report outside the
-# project's own code, which the debug variant printed over a hundred times a
-# boot; that variant no longer sets CONFIG_UBSAN_ALIGNMENT (the reason is in
-# kernel/configs/way-debug.config), so the report cannot be healthy any more
-# and fails like any other. HARMLESS is an expression for such lines and OWN
-# one for the lines among them that stay failures (the project's own code).
+# --- the splats' own exceptions ---------------------------------------------
+# Kernel records the expressions above match that are known and harmless. The
+# list is empty and is meant to stay so: a splat fails at every priority, and
+# the allow-list below does not excuse one. (Its one entry was UBSAN's
+# alignment report outside the project's own code, which the debug variant
+# printed over a hundred times a boot; that variant no longer sets
+# CONFIG_UBSAN_ALIGNMENT, see kernel/configs/way-debug.config.) HARMLESS is an
+# expression for such lines and OWN one for the lines among them that stay
+# failures (the project's own code).
 HARMLESS=''
 OWN='/(security|drivers)/way/'
 
 fail() { echo "judge-log: $*" >&2; exit 2; }
-[ $# -ge 2 ] || fail "usage: judge-log.sh [--console <file>]... [--kernel <file>]..."
+USAGE="usage: judge-log.sh [--console <file>]... [--kernel <file>]... [--scope <word>]... [--allow <file>]"
+[ $# -ge 2 ] || fail "$USAGE"
 work=$(mktemp -d "${TMPDIR:-/tmp}/judge-log.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 : > "$work/console"
 : > "$work/kernel"
+scopes=" " allow="$HERE/kernel-log.allow"
 while [ $# -gt 0 ]; do
     case "$1" in
-    --console|--kernel)
+    --console)
         [ $# -ge 2 ] || fail "$1 needs a file"
         [ -r "$2" ] || fail "cannot read $2"
-        tr -d '\r' < "$2" >> "$work/${1#--}"
+        tr -d '\000' < "$2" | tr '\r' '\n' >> "$work/console"
         shift 2 ;;
-    *) fail "usage: judge-log.sh [--console <file>]... [--kernel <file>]..." ;;
+    --kernel)
+        [ $# -ge 2 ] || fail "$1 needs a file"
+        [ -r "$2" ] || fail "cannot read $2"
+        tr -d '\r' < "$2" >> "$work/kernel"
+        shift 2 ;;
+    --scope)
+        [ $# -ge 2 ] || fail "$1 needs a word"
+        case "$2" in *[!A-Za-z0-9:._+-]*|"") fail "a scope is one word of letters, digits and : . _ + -" ;; esac
+        scopes="$scopes$2 "
+        shift 2 ;;
+    --allow)
+        [ $# -ge 2 ] || fail "$1 needs a file"
+        allow=$2
+        shift 2 ;;
+    *) fail "$USAGE" ;;
     esac
 done
+[ -r "$allow" ] || fail "no allow-list at $allow"
+
+# --- the allow-list ---------------------------------------------------------
+# Read and checked whole before a record is looked at; the form is in the
+# file's own head. Out comes one line a pattern: kind, entry, scopes, priority,
+# expression (tabs between).
+awk '
+    function bad(text) { printf "judge-log: allow-list %s: %s\n", FILENAME, text > "/dev/stderr"; wrong = 1 }
+    function close_entry(   forms) {
+        if (id == "") return
+        if (seen[id]++) bad("entry " id " is there twice")
+        if (scope == "") bad("entry " id " has no scope")
+        if (priority !~ /^[0-4]$/) bad("entry " id " has no priority from 0 to 4")
+        forms = (pattern != "") + (from != "" || to != "" || withins > 0)
+        if (forms != 1) bad("entry " id " needs either a pattern or a report (from, to and what stands within)")
+        if (pattern == "" && (from == "" || to == "")) bad("entry " id ": a report needs both from and to")
+        gsub(/^ +| +$/, "", reason)
+        if (reason == "") bad("entry " id " has no reason: refused")
+        else if (length(reason) < 30 || reason !~ / / || reason !~ /\.$/) bad("entry " id ": its reason is no sentence: refused")
+        if (pattern != "") printf "one\t%s\t%s\t%s\t%s\n", id, scope, priority, pattern
+        else {
+            printf "from\t%s\t%s\t%s\t%s\n", id, scope, priority, from
+            printf "to\t%s\t-\t-\t%s\n", id, to
+            for (i = 1; i <= withins; i++) printf "within\t%s\t-\t-\t%s\n", id, within[i]
+        }
+        id = scope = priority = pattern = from = to = reason = ""; withins = 0; reasoning = 0
+    }
+    function value(   text) { text = $0; sub(/^[a-z]+: /, "", text); return text }
+    function expression(   text) {
+        text = value()
+        if (text == "") bad("line " NR ": an empty expression")
+        if (text ~ /\t/) bad("line " NR ": a tab in an expression")
+        if (text ~ /\{/) bad("line " NR ": no braces in an expression (write the repetition out, or [0-9]+)")
+        return text
+    }
+    /^#/ { next }
+    /^[ \t]*$/ { close_entry(); next }
+    /^entry: / { close_entry(); id = value(); if (id !~ /^[a-z0-9-]+$/) bad("line " NR ": an entry is named in small letters, digits and -"); next }
+    id == "" { bad("line " NR " stands outside an entry: " $0); next }
+    /^scope: / { scope = value(); reasoning = 0; next }
+    /^priority: / { priority = value(); reasoning = 0; next }
+    /^pattern: / { pattern = expression(); reasoning = 0; next }
+    /^from: / { from = expression(); reasoning = 0; next }
+    /^to: / { to = expression(); reasoning = 0; next }
+    /^within: / { within[++withins] = expression(); reasoning = 0; next }
+    /^reason: / { reason = value(); reasoning = 1; next }
+    /^  / && reasoning { reason = reason " " $0; gsub(/  +/, " ", reason); next }
+    { bad("line " NR " is not understood: " $0) }
+    END { close_entry(); exit wrong ? 2 : 0 }
+' "$allow" > "$work/entries" || fail "the allow-list $allow is not well formed: nothing is judged with it"
 
 # report <kind> <file of lines>: each line once, in the order it was met.
 report() {
@@ -129,7 +213,8 @@ report() {
 }
 
 { grep -a -E "$MARKER" "$work/console" || true; } > "$work/markers"
-{ grep -a -E "$SPLAT" "$work/kernel" || true; } > "$work/hits"
+sed 's/^<[0-7w]>//' "$work/kernel" > "$work/text"
+{ grep -a -E "$SPLAT" "$work/text" || true; } > "$work/hits"
 if [ -z "$HARMLESS" ]; then
     cp "$work/hits" "$work/splats"
 else
@@ -138,7 +223,85 @@ else
         grep -a -E "$HARMLESS" "$work/hits" | grep -a -E "$OWN" || true
     } > "$work/splats"
 fi
+
+# The warnings. A record of priority 0 to 4 passes only by an entry that
+# applies to this boot: by its own pattern, or as a line of a report an entry
+# describes (from its first line to its last, each line between being one of
+# the forms the entry lists; a report that never reaches its last line excuses
+# nothing). A pattern must fit the whole message, and the priority must be the
+# entry's own, unless the record's is known only as "0 to 4".
+awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/account" '
+    function applies(list,   i, k, word) {
+        k = split(list, word, " ")
+        for (i = 1; i <= k; i++) {
+            if (word[i] == "all") return 1
+            if (word[i] ~ /\*$/) { if (index(scopes, " " substr(word[i], 1, length(word[i]) - 1)) > 0) return 1 }
+            else if (index(scopes, " " word[i] " ") > 0) return 1
+        }
+        return 0
+    }
+    BEGIN {
+        while ((getline row < entries) > 0) {
+            split(row, f, "\t")
+            id = f[2]
+            if (f[1] == "one" || f[1] == "from") {
+                order[++n] = id; kind[id] = f[1]; inscope[id] = applies(f[3]); priority[id] = f[4]; fits[id] = "^(" f[5] ")$"
+            } else if (f[1] == "to") {
+                ends[id] = "^(" f[5] ")$"
+            } else {
+                within[id, ++withins[id]] = "^(" f[5] ")$"
+            }
+        }
+        FS = "\n"
+    }
+    {
+        if ($0 !~ /^<[0-7w]>/) { unknown++; next }
+        p = substr($0, 2, 1); line = substr($0, 4); text = line
+        sub(/^\[ *[0-9]+\.[0-9]+\] /, "", text)
+        low = (p == "w" || p + 0 <= 4)
+        by = ""
+        for (i = 1; i <= n && by == ""; i++) {
+            id = order[i]
+            if (inscope[id] && kind[id] == "from" && (p == "w" || p == priority[id]) && text ~ fits[id]) { open[id]++; by = id }
+        }
+        for (i = 1; i <= n && by == ""; i++) {
+            id = order[i]
+            if (!inscope[id] || kind[id] != "from" || open[id] < 1) continue
+            if (text ~ ends[id]) {
+                by = id
+                if (--open[id] == 0) { met[id] += held[id] + low; held[id] = 0; low = 0 }
+            } else {
+                for (w = 1; w <= withins[id] && by == ""; w++) if (text ~ within[id, w]) by = id
+            }
+        }
+        if (by != "") {
+            if (low) { held[by]++; kept[by, held[by]] = "<" p "> " line }
+            next
+        }
+        if (!low) next
+        for (i = 1; i <= n && by == ""; i++) {
+            id = order[i]
+            if (inscope[id] && kind[id] == "one" && (p == "w" || p == priority[id]) && text ~ fits[id]) { met[id]++; by = id }
+        }
+        if (by == "") print "<" p "> " line
+    }
+    END {
+        for (i = 1; i <= n; i++) {
+            id = order[i]
+            if (!inscope[id]) continue
+            if (open[id] > 0) for (k = 1; k <= held[id]; k++) print kept[id, k] "    (a report by entry " id " that never ended)"
+            if (met[id] > 0) allowed = allowed (allowed == "" ? "" : ", ") id " (" met[id] ")"
+            else unmet = unmet (unmet == "" ? "" : ", ") id
+        }
+        if (allowed != "") print "judge-log: records of priority 0 to 4 passed by the allow-list: " allowed > account
+        if (unmet != "") print "judge-log: allow-list entries for this boot that no record met: " unmet > account
+        if (unknown > 0) print "judge-log: " unknown " kernel lines came without a priority and were judged for splats only" > account
+    }
+' "$work/kernel" > "$work/warnings"
+
 report marker "$work/markers"
 report splat "$work/splats"
-[ -s "$work/markers" ] || [ -s "$work/splats" ] || exit 0
+report warning "$work/warnings"
+[ ! -s "$work/account" ] || cat "$work/account"
+[ -s "$work/markers" ] || [ -s "$work/splats" ] || [ -s "$work/warnings" ] || exit 0
 exit 1

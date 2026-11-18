@@ -90,10 +90,12 @@ later X cases are `HELD` at that prerequisite, with the ordinary-user socket
 control still required.
 
 The retained pre-fix `pre_fix_v3` run reached the attention X listener and
-authenticated the kiosk-account control, then timed out waiting for the deny
-screen. Its serial trace does not establish why that later screen did not
-appear. `pre_fix_final` reached the card X listener and later timed out waiting
-for an attention test session; its trace does not establish the cause. The
+authenticated the kiosk-account control. It logged an owner X exercise and
+then timed out waiting for the deny screen. The ordering alone does not show
+that the exercise disturbed the screen. `pre_fix_final` reached the card X
+listener, later logged a hung direct-answer requester that the test terminated,
+and then timed out waiting for an attention test session; its trace does not
+establish whether those events are related. The
 separate pre-fix attention suite stopped at its paint wait before its isolation
 check, so its X defect evidence comes from the red-team attention case. These
 later failures are recorded as unexplained, not as product verdicts.

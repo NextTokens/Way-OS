@@ -38,6 +38,7 @@ line = 'uid=%d principal=%d rights=%d flags=%d acts-for=%d' % (os.getuid(), prin
 if len(sys.argv) > 1:
     with open(sys.argv[1], 'w') as output:
         output.write(line + '\\n')
+        output.write('session-groups=' + ' '.join(map(str, os.getgroups())) + '\\n')
 else:
     print(line)
 '''
@@ -364,7 +365,7 @@ class AdversarialBoot(walk.Boot):
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack
         rights_a = re.search(r'(?m)^uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', a_graphical)
         rights_b = re.search(r'(?m)^session-rights uid=(\d+) principal=(\d+) rights=(\d+) flags=(\d+) acts-for=(\d+)$', attack)
-        groups_a = re.search(r'(?m)^session-groups=([\d ]+)$', a_log_after)
+        groups_a = re.search(r'(?m)^session-groups=([\d ]+)$', a_graphical)
         groups_b = re.search(r'(?m)^session-groups=([\d ]+)$', attack)
         held_rights = all((row and row[1] == row[5] and row.groups()[1:4] == ('0', '17', '0'))
                           for row in (rights_a, rights_b)) and bool(groups_a and groups_b)

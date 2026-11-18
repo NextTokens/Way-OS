@@ -8,6 +8,10 @@ export WL_PHRASE_SCRATCH=${WL_PHRASE_SCRATCH:-$WL/local/tmp/way-phrase}
 export TMPDIR=$WL_PHRASE_SCRATCH PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR"
 image=${1:-$WL/local/build/way-image/way-test.qcow2}
+[ -f "$image" ] || {
+    echo "way-phrase: no installed image at $image: image/build.sh makes it (in the heavy lane), or name one as the first argument" >&2
+    exit 2
+}
 sh tests/way-phrase/protocol-run.sh
 sh tests/way-phrase/unavailable-run.sh
 python3 tests/way-phrase/change.py "$image"

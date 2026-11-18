@@ -26,10 +26,15 @@ env = dict(os.environ, TMPDIR=str(scratch),
            WL_PROMPT_SCRATCH=str(scratch / "prompt"),
            WL_PROMPT_OUT=str(root / "local/build/way-auditload-prompt"),
            WL_AUDITLOG_OUT=str(root / "local/build/way-auditload-auditlog"))
+# The services are built against the kernel's headers: the tree at linux/, or WL_KERNEL_SRC.
+kernel = Path(os.environ.get("WL_KERNEL_SRC", root / "linux"))
+if not (kernel / "include/uapi/linux/way.h").is_file():
+    raise SystemExit(f"way-auditload: no kernel tree with the project's headers at {kernel}: "
+                     "tools/fetch-kernel.sh makes linux/, or set WL_KERNEL_SRC to one")
 source = Path(subprocess.check_output(["sh", str(root / "tests/way-prompt/build.sh")],
                                       env=env, text=True).strip())
 subprocess.run(["make", "-C", str(root / "services/auditlog"),
-                f"OUT={env['WL_AUDITLOG_OUT']}"], env=env, check=True)
+                f"OUT={env['WL_AUDITLOG_OUT']}", f"KERNEL_SRC={kernel}"], env=env, check=True)
 payload = scratch / f"payload-{variant}"
 if payload.exists():
     shutil.rmtree(payload)

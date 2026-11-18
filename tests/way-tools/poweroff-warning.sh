@@ -15,13 +15,14 @@
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$WL"
-OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-dev}
 SRC=${WL_KERNEL_SRC:-$WL/linux}
+# The dev variant's kernel, built when it is absent (a small guest: no lane is held here).
+OUT=${WL_KERNEL_OUT:-$(WL_KERNEL_SRC=$SRC sh tools/kernel-variant.sh dev)}
 SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/poweroff-warning
 NAME=way-tools-poweroff
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 fail() { echo "poweroff-warning: FAIL $*" >&2; exit 1; }
-[ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT"
+[ -f "$OUT/arch/x86/boot/bzImage" ] || fail "no kernel build at $OUT (WL_KERNEL_OUT names one; without it tools/kernel-variant.sh dev builds it)"
 mkdir -p "$SCRATCH/module" "$SCRATCH/quiet" "$SCRATCH/warning"
 cp tests/way-tools/late-warn/late_warn.c tests/way-tools/late-warn/Kbuild "$SCRATCH/module/"
 # (pahole, which the module's type information needs, is in the project's tool root.)

@@ -69,6 +69,9 @@ def open_console(disk, work):
 
 def main():
     medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'local/build/way-image/way-test.qcow2'
+    if not medium.is_file():
+        raise SystemExit(f'image-shutdown: no installed image at {medium}: image/build.sh makes it (in the heavy lane), '
+                         'or name one as the first argument')
     work = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / ('shutdown-' + secrets.token_hex(3))
     work.mkdir(parents=True)
     print(f'image-shutdown evidence: {work}', flush=True)

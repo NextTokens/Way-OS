@@ -56,7 +56,7 @@ def old_root(commit):
         (root / path).write_bytes(data)
     # The guest's start-up, the installer and what walk.py loads come from the current tree:
     # the control is about how a walk ends.
-    for folder in ['tests/way-desktop', 'tests/way-sak', 'image', 'tools/instance']:
+    for folder in ['tests/way-desktop', 'tests/way-sak', 'image', 'tools/instance', 'local']:
         (root / folder).symlink_to(ROOT / folder)
     for name in os.listdir(ROOT / 'tests/way-image'):   # the kiosk probe's unit and the like
         if not (root / 'tests/way-image' / name).exists():

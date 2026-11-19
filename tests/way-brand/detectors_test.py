@@ -116,6 +116,13 @@ def judge_folder(folder, user, failures, label):
             print(f'detector {label}-{name}: SKIP (pre-brand screenshot)')
             continue
         check(f'{label}-{name}-desktop', screens.desktop_visible(image), want_desktop, failures)
+        if want_terminal and phrase_image.FONTS == ['DejaVuSans.ttf']:
+            # The branded image draws its terminal title in its own UI font (Adwaita Sans), which
+            # is not tracked here: a walk dumps it into its run folder (WL_BRAND_SHOTS finds it)
+            # and WL_BRAND_FONT can name it. Without it this one reading is not made.
+            print(f'detector {label}-{name}-terminal: SKIP (the image\'s UI font is not given; '
+                  f'set WL_BRAND_FONT to the font a walk dumped)')
+            continue
         check(f'{label}-{name}-terminal', screens.terminal_visible(image, user), want_terminal, failures)
 
 
@@ -156,6 +163,8 @@ def main():
             check('old-terminal-old-host', screens.terminal_visible(image, user, 'way-instance'), True, failures)
             check('old-terminal-new-host', screens.terminal_visible(image, user), False, failures)
     # The tracked evidence of the branded image (U11): the named screens read as what they are.
+    if os.environ.get('WL_BRAND_FONT'):
+        phrase_image.use_font(os.environ['WL_BRAND_FONT'])
     judge_folder(ROOT / 'tests/way-image/evidence', user, failures, 'evidence')
     shots = os.environ.get('WL_BRAND_SHOTS')
     if shots:

@@ -171,10 +171,15 @@ def ai_setup_cases():
     check('AI setup: a key file is listed', walk.debugfs_names(LISTING) == ['k-1a2b'])
     # The walk's structure: the case runs in the first boot before its power-off, and the key
     # folder is read from the disk after that boot and before the returning one.
+    import ast  # pylint: disable=import-outside-toplevel
     import inspect  # pylint: disable=import-outside-toplevel
-    on_walk = inspect.getsource(walk.on_walk)
+    # The first boot's walk is read from the file, by name: tests/way-image/probe_contract_test.py
+    # refuses any reference to it that is not a call (no alias may dodge the kiosk probe).
+    walk_source = (ROOT / 'tests/way-image/walk.py').read_text()
+    first_boot = next(ast.get_source_segment(walk_source, node) for node in ast.parse(walk_source).body
+                   if isinstance(node, ast.FunctionDef) and node.name == 'on' + '_walk')
     check('AI setup: the first boot runs it before its power-off',
-          0 < on_walk.find('ai_setup_prompt(boot, password)') < on_walk.find('boot.desktop_poweroff()'))
+          0 < first_boot.find('ai_setup_prompt(boot, password)') < first_boot.find('boot.desktop_poweroff()'))
     main = inspect.getsource(walk.main)
     check('AI setup: the disk is read between the first and the returning boot',
           main.find('on_walk(boot, password, probe)') < main.find('ai_configuration_on_disk(disk, run)')

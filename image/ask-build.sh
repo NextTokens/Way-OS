@@ -31,6 +31,8 @@ for name in wayllm-broker way-askd ai; do
     install -m 755 "$out/product/bin/$name" "/opt/way-ask/bin/$name"
 done
 rm -rf /var/tmp/way-ask-build
+# The builder makes /etc/way only after the package step; this record is written before that.
+install -d -m 755 /etc/way
 {
     echo '# Built in the image builder from this image'"'"'s staged sources (image/build.sh),'
     echo '# linked against the libraries of the packages below. Format: sha256  path.'

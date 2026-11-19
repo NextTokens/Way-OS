@@ -4,7 +4,9 @@
 # directory: the static audit probe, test.sh, the mode and the LSM order the
 # guest must report in it.
 #
-# Usage: sh tests/way-lsmorder/build.sh <product|default|bpffirst>
+# Usage: sh tests/way-lsmorder/build.sh <product|default|bpffirst> [order]
+#   order  the list the boot passes with lsm= (bpffirst), which the guest must
+#          then report; product and default must report lsm-order
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE=$WL/tests/way-lsmorder
@@ -12,7 +14,7 @@ MODE=${1:?mode}
 PAYLOAD=${WL_TEST_OUT:-$WL/local/tmp/way-lsmorder/payload-$MODE}
 case "$MODE" in
 product|default) order=$(cat "$HERE/lsm-order") ;;
-bpffirst) order=$(sed 's/apparmor,bpf/bpf,apparmor/' "$HERE/lsm-order") ;;
+bpffirst) order=${2:?bpffirst needs the lsm= list it boots with} ;;
 *) echo "build: mode must be product, default or bpffirst" >&2; exit 2 ;;
 esac
 rm -rf "${PAYLOAD:?}"

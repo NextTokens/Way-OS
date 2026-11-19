@@ -57,11 +57,29 @@ def wait_greeter_users(boot, name):
     raise AssertionError('two account choices did not appear in the greeter')
 
 
-def wait_menu(boot, name, point):
+def _flat_grey(pixel, low, high):
+    return max(pixel) - min(pixel) <= 6 and low <= pixel[0] <= high
+
+
+def quick_settings_open(image):
+    """The shell's quick-settings menu (the system menu at the top right) is open: its panel's
+    flat grey where the desktop shows the wallpaper (calibrated on the stack's Part 2 screenshots,
+    03-system-menu-*.png: (54, 54, 58) open, the wallpaper's blue before)."""
+    return all(_flat_grey(image.getpixel(point), 40, 70) for point in ((920, 100), (1000, 60), (1100, 140)))
+
+
+def power_menu_open(image):
+    """The power submenu is open in it: its card, and its last item, Switch User…, read where the
+    walk then clicks (04-power-menu-*.png)."""
+    return _flat_grey(image.getpixel((1040, 350)), 60, 95) and \
+        text_score(image, 'Switch User…', (905, 348, 1030, 372), 15, 160) > .9
+
+
+def wait_menu(boot, name, ready):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         image = walk.desktop.Image.open(boot.shot(name)).convert('RGB')
-        if min(image.getpixel(point)) >= 180:
+        if ready(image):
             return
         time.sleep(.2)
     raise AssertionError(f'{name} did not open')
@@ -77,7 +95,9 @@ def wait_password_prompt(boot, name, label):
         ready = lambda im: any(walk.screens.accent_pixel(im.getpixel((640, y))) for y in range(462, 486)) and \
                            45 < im.getpixel((640, 489))[0] < 80
     else:
-        ready = lambda im: text_score(im, label, (510, 475, 720, 502), 15, 150) > .8
+        # The label is the entry's placeholder; under Adwaita it starts at x 478, after the
+        # cursor at 477, and the entry's reveal icon starts at 785 (06-password-change.png).
+        ready = lambda im: text_score(im, label, (480, 475, 760, 502), 15, 150) > .8
     boot.wait_screen(name, ready)
 
 
@@ -152,9 +172,9 @@ def main():
                      '-p ActiveState -p SubState -p Result -p NRestarts -p InvocationID '
                      '-p ExecMainStatus -p MemoryCurrent', expected=None)
         boot.qmp.click(1240, 15)
-        wait_menu(boot, '03-system-menu', (1235, 75))
+        wait_menu(boot, '03-system-menu', quick_settings_open)
         boot.qmp.click(1235, 75)
-        wait_menu(boot, '04-power-menu', (1040, 350))
+        wait_menu(boot, '04-power-menu', power_menu_open)
         boot.qmp.click(970, 355)
         wait_greeter_users(boot, '05-switch-greeter')
         boot.qmp.click(630, 395)
@@ -337,9 +357,9 @@ echo probe-complete
         assert re.search(rf'^\d+ [^\n]* consent-issued subject=\d+/{uid_b}/agent\b[^\n]* uid={uid_b}\b', audit, re.M)
         assert re.search(rf'^\d+ [^\n]* asker_uid={uid_b}\b', audit, re.M)
         boot.qmp.click(1240, 15)
-        wait_menu(boot, '13-system-menu', (1235, 75))
+        wait_menu(boot, '13-system-menu', quick_settings_open)
         boot.qmp.click(1235, 75)
-        wait_menu(boot, '13-power-menu', (1040, 350))
+        wait_menu(boot, '13-power-menu', power_menu_open)
         boot.qmp.click(970, 355)
         wait_greeter_users(boot, '13-return-greeter')
         boot.qmp.click(630, 300)

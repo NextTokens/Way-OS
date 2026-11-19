@@ -1,14 +1,25 @@
 # Deliberate findings of tools/publish-check.sh, one per line:
-#   <class> | <path glob> | <text the finding contains> | <reason>
-# Every entry needs its reason. Key material found by parsing is never allowed here.
-home-path | * | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+#   <class> | <path> | <exact finding> | <reason>
+# An entry allows one exact finding (its full text, or sha256: of it) in one file, and fails
+# the check when it allows nothing. Key material found by parsing is never allowed here.
+# Write a digest with: python3 tools/publish-check.py --digests (locally, never in a public log).
+home-path | desktop/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | docs/interfaces/way-reprobuild.md | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | image/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/agentic/build.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/agentic/image.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/auditlog/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/broker/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | services/kernel.mk | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | tools/build-kernel.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | hosttests/way-consent/tests/transitions.rs | /home/user | a sample file path inside a consent request of a unit test; no account exists
 home-path | tests/way-agentic/user-test.sh | /home/waytestretry | home of a disposable account that the test creates inside a test guest
 home-path | tests/way-image/walk.py | /home/wayuser | home of the synthetic account of the test image, inside the guest
 machine-path | tools/instance/seed/user-data | /mnt | the test guest mounts its own seed disk here; not a path of the host
-email | docs/interfaces/way-instance.md | web-search-provider@ubuntu.com | the identifier of a desktop-shell extension quoted from a guest log; not a mailbox
-credential | tests/way-seats/admin-test.sh | secret | fixed password of a disposable account created inside a test guest and destroyed with it
-credential | tests/way-tools/forge.c | secret | an all-zero forged hand-over secret that the host test uses to show a forgery is refused
-private-key | tests/way-release/retire-test.sh | PRIVATE KEY----- | stand-ins the key-retirement test plants in its scratch; the marker is followed by the words "stand-in, not a key" and no key material
-home-path | tests/way-redteam5/guest.py | /home/rt5high | home of a disposable account inside a red-team test guest (older versions of the file; history mode)
-home-path | tests/way-release/audit-test.py | /home/user | a sample path inside a constructed test disk image (older versions of the file; history mode)
+machine-path | tools/instance/seed/user-data | /mnt/way/install.sh | the install script on the test guest's own seed disk; not a path of the host
+email | docs/interfaces/way-instance.md | sha256:b1b363d847aa0df02a9585a22abb80792b0886d297d4ec341bac9e59a35b61fe | the identifier of a desktop-shell extension quoted from a guest log; not a mailbox
+credential | tests/way-seats/admin-test.sh | sha256:6495b105ea1a519c43beedd895896583ae31e7858a5fe676f6f60962b495bd5d | fixed password of a disposable account created inside a test guest and destroyed with it
+credential | tests/way-tools/forge.c | sha256:b4265acc632188294933ce09957ad2d9cb901b5604c741a4fb45afc473351f6b | an all-zero forged hand-over secret that the host test uses to show a forgery is refused
+private-key | tests/way-release/retire-test.sh | -----BEGIN PRIVATE KEY----- | stand-ins the key-retirement test plants in its scratch; the marker is followed by the words "stand-in, not a key" and no key material
+private-key | tests/way-release/retire-test.sh | -----BEGIN RSA PRIVATE KEY----- | a stray stand-in key of the same test; the marker is followed by "stand-in, not a key" and no key material

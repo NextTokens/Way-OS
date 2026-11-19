@@ -46,7 +46,12 @@ succeeds: the kernel refuses a change whose record cannot carry the subject);
 `guest/audit_probe.c`. A record that kauditd's rate-limited printing has not shown after ten
 seconds is sent (or the child killed) once more, with a note; the check fails if neither copy
 appears. The signal-information check also needs the probe's exit status 0 (the reply must name
-the probe's own pid). Passes when every boot prints `run-vm: PASS`.
+the probe's own pid). Passes when every boot prints `run-vm: PASS`: the judged runner
+(tools/judge-boot.sh through tools/run-vm.sh) also fails a boot for any kernel record of priority
+0 to 4 that tools/kernel-log.allow does not name, and this suite has no entry there. On a kernel
+with main's order the judge fails the product mode by itself on `<3> audit: error in
+audit_log_subj_ctx` (and the obj_ctx and audit_log_exit() errors), besides the suite's own
+assertions.
 
 ## Instance (heavy)
 
@@ -54,7 +59,10 @@ the probe's own pid). Passes when every boot prints `run-vm: PASS`.
 
 The same checks in the Ubuntu instance (tools/instance/run-instance.sh), under a profile of the
 distribution's policy in unconfined or complain mode (`aa-exec -p`), and the kernel log of the
-whole boot. Passes when run-instance.sh prints PASS. It depends on the audit daemon being off in
+whole boot. Passes when run-instance.sh prints PASS (judged the same way; the instance's command
+line carries the limiter pair `sysctl.kernel.printk_ratelimit=1
+sysctl.kernel.printk_ratelimit_burst=400`, so the boot's AppArmor records are all printed and no
+suppression line is left to fail it). It depends on the audit daemon being off in
 the guest (no product path runs one today): a running daemon receives the records and holds the
 daemon registration, so the AUDIT_SIGNAL_INFO and OBJ_PID checks become notes, and the last line,
 `WAY-LSMORDER <n> failed, <m> not probed`, counts them. The small-guest modes run both checks

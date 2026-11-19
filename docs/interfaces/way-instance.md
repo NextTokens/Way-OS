@@ -206,8 +206,10 @@ AppArmor is named in `CONFIG_LSM` (`kernel/configs/way-dev.config`), before bpf:
 `landlock,yama,ipe,way,apparmor,bpf`. A kernel that builds AppArmor (this fragment) runs it
 with or without a parameter, and the instance and both images still pass `security=apparmor`,
 which then changes nothing. The kernel reports `capability,landlock,yama,ipe,way,apparmor,bpf,ima`
-(capability is always first and ima always last); `tests/way-lsmorder/lsm-order` holds that
-line and `sh tests/way-lsmorder/run.sh` fails when a boot reports another.
+(capability first, ima last; the Secure Boot and release kernels, which build lockdown as an
+early module, report `lockdown,` in front of it); `tests/way-lsmorder/lsm-order` holds that line,
+`sh tests/way-lsmorder/run.sh` fails when a boot reports another, and
+`python3 tests/way-lsmorder/order-check.py` fails when a tracked file states another.
 
 Why bpf is last. The BPF LSM registers every hook from boot and answers each with its default
 until a BPF program is attached (this project attaches none). Most hooks ask every module and

@@ -1103,11 +1103,23 @@ AI_SETUP_HELPER = '/usr/lib/way-image/way-ai-setup'
 POLKIT_ONE_SHOT = re.compile(r'successfully authenticated as unix-user:wayuser to gain ONE-SHOT '
                              r'authorization for action org\.freedesktop\.policykit\.exec\b')
 POLKIT_AUTH_FAILED = re.compile(r'pam_unix\(polkit-1:auth\): authentication failure;.*\buser=wayuser\b')
+# pkexec's own journal line when it runs the program it was authorised for (the auth facility).
+PKEXEC_RAN = re.compile(r'wayuser: Executing command \[USER=root\] .*\[COMMAND=/usr/lib/way-image/way-ai-setup set\]')
 # pkexec's refusal, and the text agent it starts when it would ask on a terminal instead.
 NOT_AUTHORIZED = 'Not authorized'
 TEXT_AGENT = re.compile(r'AUTHENTICATING FOR|^Password:', re.M)
 POLKIT_JOURNAL = ("journalctl -b --no-pager -o cat | grep -E "
-                  "'polkit-1:auth|ONE-SHOT authorization for action org.freedesktop.policykit.exec' || true")
+                  "'polkit-1:auth|ONE-SHOT authorization for action org.freedesktop.policykit.exec|"
+                  "Executing command .*way-ai-setup' || true")
+# What the walk saves when the authorisation does not come: polkitd's, pkexec's and the shell's lines.
+POLKIT_EVIDENCE = ("journalctl -b --no-pager -o short-monotonic -t polkitd -t pkexec "
+                   "-t polkit-agent-helper-1 -t gnome-shell | tail -n 80")
+
+
+def authorisations(journal):
+    """How many times the owner was authorised for the helper, by polkitd's one-shot line or, where
+    polkitd says nothing of it, by pkexec's own line for the helper."""
+    return max(len(POLKIT_ONE_SHOT.findall(journal)), len(PKEXEC_RAN.findall(journal)))
 
 
 def setup_record(output, name, host, result):
@@ -1187,11 +1199,22 @@ def ai_setup_prompt(boot, password):
     journal = boot.wait_command(POLKIT_JOURNAL, lambda data: POLKIT_AUTH_FAILED.search(data),
                                 'the refusal of a wrong password', timeout=20)
     assert not POLKIT_ONE_SHOT.search(journal), 'a wrong password was accepted'
-    time.sleep(3)
+    # GNOME's dialog says "Sorry, that didn't work" and starts a new authentication; give it time.
+    time.sleep(5)
     boot.shot('10-ai-setup-dialog-again')
-    boot.type(password + '\n')
-    boot.wait_command(POLKIT_JOURNAL, lambda data: POLKIT_ONE_SHOT.search(data),
-                      'the owner\'s one-shot authorisation', timeout=20)
+    boot.type(password)
+    boot.shot('10-ai-setup-password-typed')
+    boot.qmp.keys('ret')
+    try:
+        journal = boot.wait_command(POLKIT_JOURNAL, lambda data: authorisations(data) >= 1,
+                                    'the owner\'s one-shot authorisation', timeout=30)
+    except AssertionError:
+        boot.shot('10-ai-setup-no-authorisation')
+        boot.command(POLKIT_EVIDENCE, expected=None)
+        raise
+    print('AI setup authorised once: ' + ('polkitd one-shot line' if POLKIT_ONE_SHOT.search(journal)
+                                          else 'pkexec ran the helper (polkitd logged no one-shot line)'),
+          flush=True)
     # The helper wrote its prepare records before its first prompt.
     audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.prepare.outcome', 'none', 'ready'),
                'the helper\'s first prompt')
@@ -1221,7 +1244,7 @@ def ai_setup_prompt(boot, password):
           f'{"a text prompt" if TEXT_AGENT.search(out) else "no prompt"}', flush=True)
     assert NOT_AUTHORIZED in out and not TEXT_AGENT.search(out), f'pkexec from the serial login: {out}'
     journal = boot.command(POLKIT_JOURNAL)
-    assert len(POLKIT_ONE_SHOT.findall(journal)) == 1, 'a refused request was authorised'
+    assert authorisations(journal) == 1, 'a refused request was authorised'
     print('AI setup refused outside the active session (no session; serial login): PASS', flush=True)
 
 

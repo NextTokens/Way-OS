@@ -156,6 +156,14 @@ def ai_setup_cases():
     check('AI setup: the one-shot authorisation line', bool(walk.POLKIT_ONE_SHOT.search(ONE_SHOT)))
     check('AI setup: another action is not it', not walk.POLKIT_ONE_SHOT.search(ONE_SHOT.replace('policykit.exec', 'login1.power-off')))
     check('AI setup: the wrong password line', bool(walk.POLKIT_AUTH_FAILED.search(WRONG)))
+    ran = ('wayuser: Executing command [USER=root] [TTY=/dev/pts/0] [CWD=/home/wayuser] '
+           '[COMMAND=/usr/lib/way-image/way-ai-setup set]')
+    check('AI setup: pkexec ran the helper', bool(walk.PKEXEC_RAN.search(ran)))
+    check('AI setup: pkexec running another program is not it',
+          not walk.PKEXEC_RAN.search(ran.replace('way-ai-setup set', 'way-audit-verify')))
+    check('AI setup: one authorisation by either line', walk.authorisations(ONE_SHOT + '\n' + ran) == 1
+          and walk.authorisations(ran) == 1 and walk.authorisations(ONE_SHOT) == 1
+          and walk.authorisations(ran + '\n' + ran) == 2 and walk.authorisations('') == 0)
     check('AI setup: another user\'s failure is not it', not walk.POLKIT_AUTH_FAILED.search(WRONG.replace('user=wayuser', 'user=waysecond')))
     check('AI setup: the text agent is a prompt', bool(walk.TEXT_AGENT.search('==== AUTHENTICATING FOR org.freedesktop.policykit.exec ====\nPassword: ')))
     check('AI setup: pkexec\'s refusal is no prompt', not walk.TEXT_AGENT.search('Error executing command as another user: Not authorized\n\nThis incident has been reported.\n'))
@@ -173,7 +181,7 @@ def ai_setup_cases():
           < main.find('returning_walk(boot, password)'))
     case = inspect.getsource(walk.ai_setup_prompt)
     check('AI setup: a wrong password comes before the owner\'s',
-          case.find("boot.type('wrong'") < case.find("boot.type(password + '\\n')"))
+          0 <= case.find("boot.type('wrong'") < case.find("boot.type(password)"))
     check('AI setup: the cancel is Ctrl+C after the model', case.find("'walk-model\\n'") < case.find("keys('ctrl', 'c')"))
 
 

@@ -198,7 +198,7 @@ are recorded PCR observations, not signed TPM quotes.
 The image is still made on the distribution's cloud image (the builder guest's own
 disk), but its packages are this project's list: `image/packages/preview.list` names
 every installed binary package of the distribution exactly, with no distributor metapackage
-(1,110 in the standard image, 1,117 in the Secure Boot and release images), and
+(1,112 in the standard image, 1,119 in the Secure Boot and release images), and
 `image/packages/own.list` names this project's own two (`waylinux-brand`,
 `waylinux-base-files`, built from `brand/`). The builder guest takes
 packages only from the dated archive snapshot `WL_ARCHIVE_SNAPSHOT` of

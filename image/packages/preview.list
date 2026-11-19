@@ -105,6 +105,8 @@ finalrd
 findutils
 fontconfig
 fontconfig-config
+fonts-adwaita
+fonts-adwaita-sans
 fonts-dejavu-core
 fonts-dejavu-mono
 fonts-ubuntu-console

@@ -144,6 +144,17 @@ the login manager): their compromise is outside the threat model, by design.
   release still needs"), `docs/interfaces/way-secureboot.md` (the boot-chain steps and the
   final section).
 
+- **The release audit's read budget can refuse a valid filesystem.** What the audit will
+  read from one filesystem is bounded — at most four times the filesystem's size, each file
+  opened at most three times, and files that share blocks claiming more — and the fixed
+  per-file cost dominates when a filesystem holds an extreme number of very small files:
+  such a valid filesystem can exceed the bound and be refused. The refusal is on the safe
+  side; a valid image can nonetheless be turned away.
+  *Why:* the audit bounds its own work so that what it reads cannot stall it. *Lift:* a
+  stated bound of the release tooling.
+  *Roadmap:* goal 5. *Traced to:* `docs/interfaces/way-release.md` ("The signature audit",
+  the bounds list).
+
 - **Nothing distributes a revocation to verifiers, and module trust does not age.** A
   verifier trusts the certificates in its keys folder; there is no revocation list the
   release publishes for the approval certificate or the subkeys. The sealed model-store
@@ -312,6 +323,17 @@ the login manager): their compromise is outside the threat model, by design.
   `docs/interfaces/way-prompt.md` ("Two-user image binding", "Acceptance and limits"),
   `docs/interfaces/way-image.md` ("Two local accounts on seat0").
 
+- **While a card is shown, only the active desktop user's sessions are frozen.** Another
+  local user's sessions are not frozen and keep running; their separation from the card
+  rests on seat, session and account isolation, which the image battery measures directly
+  (a second account's process stays alive during the card, and what it tries then is
+  refused or recorded).
+  *Why:* the prompt freezes the active desktop's own slice so that desktop's compositor
+  cannot interfere with the card; other users were never the thing being frozen.
+  *Lift:* a stated scope of the prompt's design.
+  *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-prompt.md` ("Session
+  transition"), `tests/way-redteam5/README.md` (the image case).
+
 - **A card's availability is not guaranteed.** Requester withdrawal, expiry or loss of the
   return session can deny or cancel a card. Under contention there is no uninterrupted card:
   the slot is shared by turns, so any waiting user's card can take down the card that is up
@@ -364,6 +386,16 @@ the login manager): their compromise is outside the threat model, by design.
   and the measured-boot limit above it), `docs/STATUS.md` (the wave-12 note: the audit-only
   replay remains an expected GAP, the emulator's reset counter, and the enrolment policy for
   releases).
+
+- **A record's actor is whoever was running.** The kernel stamps the running task as an
+  audit record's actor, or no actor outside task context: a hook that executes in an
+  asynchronous kernel worker names that worker, not the task that submitted the work.
+  *Why:* the record is stamped where it is made, and a caller in task context has no way to
+  name another actor through the audit entry point yet. *Lift:* an interface extension the
+  audit document names as not yet existing.
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-audit.md` ("The in-kernel entry
+  point"), `docs/interfaces/way-lsm.md` (the io_uring paragraph: a ring's credentials are
+  judged when its request is prepared, not when it runs).
 
 - **Retention is bounded and availability is not guaranteed.** The in-kernel ring holds 4096
   records; a rate-bounded flood can push history out of it, and what has left the ring is

@@ -30,7 +30,7 @@ mkdir -p /boot/efi/EFI/BOOT /boot/efi/EFI/Linux /boot/efi/loader
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /boot/efi/EFI/BOOT/BOOTX64.EFI
 printf 'default way.efi\ntimeout 0\neditor no\nauto-entries no\nauto-firmware no\n' > /boot/efi/loader/loader.conf
 . kernel/repro-ids
-printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400 quiet splash\n' "$root_uuid" > /var/tmp/way-cmdline
+printf 'root=UUID=%s ro console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400 quiet splash plymouth.ignore-serial-consoles\n' "$root_uuid" > /var/tmp/way-cmdline
 /usr/lib/systemd/ukify build --linux="/boot/vmlinuz-$release" \
     --initrd="/boot/initrd.img-$release" --cmdline=@/var/tmp/way-cmdline \
     --uname="$release" --os-release=@/etc/os-release \

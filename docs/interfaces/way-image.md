@@ -776,12 +776,14 @@ settings database, before the kernel's initrd and GRUB's menu are made:
   entries and the Secure Boot image's UKI `.osrel` follow `os-release`.
 - `waylinux-brand`: the mark (`waylinux-logo`), the wordmark, two wallpapers rendered from SVG at
   build time, the Plymouth theme (default), the GSettings defaults (wallpaper, accent, Adwaita,
-  login logo, no overview at start-up). The shipped command lines carry `quiet splash`: GRUB's
-  `GRUB_CMDLINE_LINUX_DEFAULT` in `image/builder.sh` and the UKI's line in
-  `image/secureboot/builder.sh`, the two places they are built. With `splash`, the screen shows
-  the theme instead of boot text until the login screen. The serial console keeps the kernel's
-  lines and the login prompt the walks read; what Plymouth itself writes there is seen in the
-  guest.
+  login logo, no overview at start-up). The shipped command lines carry
+  `quiet splash plymouth.ignore-serial-consoles`: GRUB's `GRUB_CMDLINE_LINUX_DEFAULT` in
+  `image/builder.sh` and the UKI's line in `image/secureboot/builder.sh`, the two places they are
+  built. With `splash`, the screen shows the theme instead of boot text until the login screen.
+  Plymouth leaves the serial console alone: first boot asks its questions there
+  (`way-firstboot.service`, `/dev/ttyS0`), and with `splash` alone Plymouth managed that console
+  too and took keystrokes. The stack's walks lost the answer at a hidden "Repeat password:"
+  prompt while `plymouth-quit-wait` was pending.
 - The plain GNOME session (`gnome-session`) replaces the distributor's; its session, desktop
   extensions (dock, desktop icons), shell theme, settings, artwork and desktop metapackage are
   purged. GDM's default session is `gnome.desktop`; the host name is `waylinux`.

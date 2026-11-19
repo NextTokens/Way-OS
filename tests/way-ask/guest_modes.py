@@ -221,21 +221,14 @@ try:
     trace_output = witness.communicate(timeout=5)
     assert witness.returncode == 99 and token.encode() not in b''.join(trace_output), \
         'exec tracer did not fail on a real argv leak'
-    assert Path('/usr/bin/pkexec').is_file() and os.access('/usr/bin/pkexec', os.X_OK), \
-        'pkexec missing; refusal by policy was not exercised'
     assert Path('/usr/local/bin/way-ai-setup').is_file() and \
         Path('/usr/lib/way-image/way-ai-setup').is_file(), 'setup helper or wrapper missing'
     for principal in ('way-second', 'way-agent', 'way-system-agent'):
         pwd.getpwnam(principal)
-        denied = cmd('runuser', '-u', principal, '--', '/usr/local/bin/way-ai-setup', 'remove')
-        denial_text = (denied.stdout + denied.stderr).lower()
-        assert denied.returncode != 0 and \
-            (b'not authorized' in denial_text or b'not authorised' in denial_text) and \
-            b'authentication agent' not in denial_text, (principal, denied)
         denied = cmd('runuser', '-u', principal, '--', '/usr/lib/way-image/way-ai-setup', 'remove')
         assert denied.returncode != 0 and b'run as administrator inside an installed Way guest' in denied.stderr, \
             (principal, denied)
-    print('WAY-ASK second user and agent principals refused setup: PASS', flush=True)
+    print('WAY-ASK second user and agent principals refused direct helper: PASS', flush=True)
     for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1, signal.SIGSEGV):
         interrupted_prompt(f'https://localhost:{server.server_port}/answer', sent_signal)
     assert not audit_has(b'"provider.key.set.outcome..actor_uid=0 host=localhost '
@@ -324,6 +317,16 @@ try:
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert answer.returncode == 3 and b'AI not configured' in answer.stdout
     print('WAY-ASK guest removal returns to not-configured mode: PASS', flush=True)
+    if not (Path('/usr/bin/pkexec').is_file() and os.access('/usr/bin/pkexec', os.X_OK)):
+        print('WAY-ASK wrapper refusal checks: NOT RUN (pkexec absent)', flush=True)
+        raise AssertionError('pkexec missing; refusal by policy was not exercised')
+    for principal in ('way-second', 'way-agent', 'way-system-agent'):
+        denied = cmd('runuser', '-u', principal, '--', '/usr/local/bin/way-ai-setup', 'remove')
+        denial_text = (denied.stdout + denied.stderr).lower()
+        assert denied.returncode != 0 and \
+            (b'not authorized' in denial_text or b'not authorised' in denial_text) and \
+            b'authentication agent' not in denial_text, (principal, denied)
+    print('WAY-ASK second user and agent principals refused by polkit rule: PASS', flush=True)
 finally:
     server.shutdown(); server.server_close(); thread.join(timeout=2)
     Path('/etc/way/image-version').unlink(missing_ok=True)

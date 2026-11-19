@@ -1,0 +1,89 @@
+# Host checks on every push and pull request, on a stock hosted runner.
+#
+# Runs what needs no KVM and no tool root (local/toolroot is unpacked from the packages of the
+# development distribution, which a hosted runner does not carry). What does not run here, and
+# why, is listed in README.md ("Checks on every push"). Guest suites and the red-team batteries
+# need a machine with KVM and are run there.
+#
+# No secrets, read-only access to the repository, actions pinned by commit.
+name: host
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: no machine, personal or secret data in the tree
+        run: sh tools/publish-check.sh
+      - name: the publish check's host cases
+        run: python3 -B tests/way-tools/publish_check_test.py
+
+  static:
+    name: host tests without a kernel tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: the development guard's cases
+        run: python3 -B .claude/hooks/test_guard.py
+      - name: the image walk's judges
+        run: |
+          python3 -B tests/way-image/audit_check_test.py
+          python3 -B tests/way-image/probe_contract_test.py
+          python3 -B tests/way-image/walk_checks_test.py
+      - name: the fourth and fifth red-team batteries' outside judges
+        run: |
+          python3 -B tests/way-redteam4/judge-test.py
+          python3 -B tests/way-redteam5/test_judge.py
+      - name: the service units' start-up order
+        run: sh tests/way-ask/units-test.sh
+      - name: release key retirement
+        run: sh tests/way-release/retire-test.sh
+      - name: kernel variant and output-lock self-test
+        run: sh tests/way-variants/selftest.sh
+
+  kernel:
+    name: kernel series and the host tests that need its tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: kernel/series rebuilds the kernel tree exactly from the hash-checked release
+        run: WL_SERIES_SCRATCH="$RUNNER_TEMP/series" sh tools/check-series.sh
+      - name: the kernel tree in linux/
+        run: |
+          sh tools/fetch-kernel.sh
+          git -C linux -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false \
+              am -q --keep-cr "$PWD"/kernel/series/*.patch
+          test "$(git -C linux rev-parse 'HEAD^{tree}')" = "$(cat kernel/series.tree)"
+      - name: the Rust toolchain named in kernel/base.env
+        run: |
+          . kernel/base.env
+          rustup toolchain install "$WL_RUST_TOOLCHAIN" --profile minimal --component clippy,rust-src
+      - name: the audit verifier names every kind the kernel header defines
+        run: sh tests/way-audit/host/names.sh
+      - name: kernel logic host tests (consent, decide, engine, store) and clippy
+        run: |
+          sh hosttests/way-consent/run.sh
+          sh hosttests/way-decide/run.sh
+          sh hosttests/way-engine/run.sh
+          sh hosttests/way-store/run.sh

@@ -238,7 +238,7 @@ way-preview-alpha1.qcow2" "$(ls -A "$SCRATCH/out1")" \
 
 run_ok "verify: the signed default form" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
-expect yes "$(says "$CFP")" "verify: prints the fingerprint of the published key"
+expect yes "$(says "256 $CFP")" "verify: lists the fingerprint of the published key"
 run_ok "verify: a bare public key file instead of allowed_signers" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian.pub"
 
@@ -265,7 +265,7 @@ run_ok "verify: an allowed_signers file without a last line end" \
 printf 'way-preview namespaces="way-preview" %s\n' "$(cat "$KEYS/custodian.pub")" > "$SCRATCH/signers-options"
 run_ok "verify: an allowed_signers line with options" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$SCRATCH/signers-options"
-expect yes "$(says "$CFP")" "verify: lists the fingerprint of a key whose line has options"
+expect yes "$(says "256 $CFP")" "verify: lists the fingerprint of a key whose line has options"
 printf 'way-preview namespaces="other" %s\n' "$(cat "$KEYS/custodian.pub")" > "$SCRATCH/signers-othernamespace"
 run_fail "verify: the key allowed for another namespace only" "signature does not verify" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$SCRATCH/signers-othernamespace"
@@ -278,7 +278,10 @@ run_fail "verify: a file of two bare keys" "begins with a bare key but holds 2 l
 : > "$SCRATCH/signers-empty"
 run_fail "verify: an empty signers file" "is empty" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$SCRATCH/signers-empty"
-run_fail "verify: a signers file that is not there" "public key file" \
+run_fail "verify: a signers path with a line end in it; the FAIL line stays one line" "is not there" \
+    sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$SCRATCH/signers
+verify: PASS forged"
+run_fail "verify: a signers file that is not there" "public key file '$SCRATCH/signers-absent' is not there" \
     sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$SCRATCH/signers-absent"
 fresh out1 ns-git
 rm -f "$SCRATCH/ns-git/MANIFEST.sig"
@@ -288,7 +291,7 @@ run_fail "verify: a signature by the right key in another namespace (git)" "sign
 
 # --- the arguments and the files around the manifest ----------------------------------------
 run_fail "verify: called with one argument" "usage" sh "$P/verify" "$SCRATCH/out1/MANIFEST"
-run_fail "verify: a manifest that is not there" "the manifest" \
+run_fail "verify: a manifest that is not there" "the manifest '$SCRATCH/absent/MANIFEST' is not there" \
     sh "$P/verify" "$SCRATCH/absent/MANIFEST" "$S"
 run_fail "verify: a file that is not a manifest" "is not a preview manifest" \
     sh "$P/verify" "$VARS" "$S"
@@ -594,7 +597,7 @@ run_fail "verify: the backup holder's signature once its line is gone (rotation 
 
 # --- sign --------------------------------------------------------------------------------------
 run_fail "sign: called with one argument" "usage" sh "$P/sign" "$SCRATCH/out1/MANIFEST"
-run_fail "sign: a manifest that is not there" "the manifest" sh "$P/sign" "$SCRATCH/absent/MANIFEST" "$KEYS/custodian"
+run_fail "sign: a manifest that is not there" "the manifest '$SCRATCH/absent/MANIFEST' is not there" sh "$P/sign" "$SCRATCH/absent/MANIFEST" "$KEYS/custodian"
 run_fail "sign: a file that is not a manifest" "not a preview manifest" sh "$P/sign" "$VARS" "$KEYS/custodian"
 fresh out1 s-nul
 printf 'WAYPREVIEW01\nversion alp\000ha1\n' > "$SCRATCH/s-nul/MANIFEST"
@@ -604,7 +607,14 @@ fresh out1 s-nonl
 printf 'WAYPREVIEW01\nversion alpha1' > "$SCRATCH/s-nonl/MANIFEST"
 run_fail "sign: a manifest whose last line has no line end" "has no line end" \
     sh "$P/sign" "$SCRATCH/s-nonl/MANIFEST" "$KEYS/custodian"
-run_fail "sign: a key that is not there" "the key file" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/absent"
+fresh out1 dash/-signme
+run_ok "sign: a manifest path that begins with a dash" \
+    sh -c 'cd "$1" && exec sh "$2" -signme/MANIFEST "$3"' _ "$SCRATCH/dash" "$P/sign" "$KEYS/custodian"
+run_ok "verify: the manifest signed through that path" sh "$P/verify" "$SCRATCH/dash/-signme/MANIFEST" "$S"
+run_fail "sign: a key path with a line end in it; the FAIL line stays one line" "is not there" \
+    sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/absent
+sign: PASS forged"
+run_fail "sign: a key that is not there" "the key file '$KEYS/absent' is not there" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/absent"
 fresh out1 s-notkey
 printf 'not a key\n' > "$KEYS/notakey"
 run_fail "sign: a file that is not a key given as the key" "could not sign" sh "$P/sign" "$SCRATCH/s-notkey/MANIFEST" "$KEYS/notakey"

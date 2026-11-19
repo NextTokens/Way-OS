@@ -1,0 +1,176 @@
+# Recovering a preview VM from outside
+
+Owner decision 9: the replaceable VM preview carries this project's kernels only, and a VM that
+no longer boots can be recovered with a tested procedure that needs nothing from inside it.
+This document is that procedure, what it keeps and loses, and its limits. The removal of the
+distribution kernel and of the distributor's loaders, and the check that proves it on every
+built image, are in [interfaces/way-image.md](interfaces/way-image.md), "Kernel files, what can
+boot them".
+
+**Read this first.** This is for the virtual-machine preview only. It does not make the boot
+chain completely trusted or enforced (see "Limits" below), the recovery policy for physical
+machines is decided later, at hardware acceptance, and nothing here rolls back an update:
+there are no updates yet. If the preview is ever updated in place, "previous" below will mean
+the image before the update; today it means a second copy of the same build.
+
+## What you need
+
+- The VM's disk file (a qcow2 image). Shut the VM down first.
+- The pristine preview image of the **same build** you installed from (the published
+  `way-test.qcow2` or release image, checked against its published SHA-256), and for the
+  Secure Boot preview its published firmware variable file.
+- `qemu-img`, and for level 3 `debugfs` (e2fsprogs). Both run as an ordinary user. Nothing is
+  mounted, no device is opened and nothing inside the broken VM is run or needed.
+- This repository's `tools/preview-recover.py` (Python 3, no other module), or the plain
+  commands it stands for, given under each level.
+
+## The three levels
+
+| | When | What it does | Kept | Lost |
+|---|---|---|---|---|
+| 1. Previous UKI | the current unified kernel image (UKI) is damaged or refused | nothing to do: the firmware starts the previous UKI by itself | everything | nothing; the current UKI stays damaged until level 2 |
+| 2. Boot chain restore | the VM does not boot at all: both UKIs damaged, GRUB menu or command line broken, boot files lost | replaces the boot chain (BIOS boot code, BIOS boot partition, EFI system partition, boot partition) with the pristine image's | the whole root filesystem: the account and password, the setup choices (`/etc/way/setup`), home folders, the audit journal, anything installed | any change made to the boot or EFI partitions since installation (the preview makes none) |
+| 3. Fresh disk | the root filesystem itself is damaged | copies `/home` and the setup record out, then you install a fresh disk | a copy of `/home` and of the setup record, on the host | everything else on the old disk; the account is created again at first boot |
+
+### Level 1: the previous UKI (automatic, Secure Boot preview)
+
+The Secure Boot preview's EFI system partition holds two UKIs, `\EFI\Linux\way.efi` (current)
+and `\EFI\Linux\way-previous.efi` (previous), both signed by this project. The preview's
+firmware variable file names them as boot entries in that order
+(`image/secureboot/boot-entries.sh`). The firmware tries the current one; when it cannot load
+it or its signature does not verify (a damaged file, an altered command line, kernel or
+initrd), it says so on the console (`BdsDxe: failed to load Boot0001 ...`) and starts the
+previous one. A store without these entries (a fresh firmware variable file) starts the
+removable path `\EFI\BOOT\BOOTX64.EFI`, systemd-boot signed by this project, which boots the
+current UKI and offers both in its menu (hold a key while it starts).
+
+The first preview has no earlier release: its previous slot holds **the same UKI** (built
+once, signed twice). It therefore recovers a damaged *file*, not a faulty *kernel*: a kernel
+that fails to boot fails in both slots, and then level 2 or 3 applies.
+
+Where it works: with the preview's own variable file and Secure Boot on (`secure` mode), the
+firmware's signature check refuses a damaged UKI. With Secure Boot off (`uefi` mode) nothing is
+verified, so a damaged UKI may start and fail later; with BIOS, the Secure Boot image boots
+through GRUB, which has no fallback. Both then need level 2.
+
+### Level 2: restore the boot chain from the pristine image
+
+```sh
+python3 tools/preview-recover.py boot-chain broken.qcow2 way-preview.qcow2 repaired.qcow2
+```
+
+`repaired.qcow2` is the broken disk with its boot chain copied from the pristine image; start
+the VM on it (keep `broken.qcow2` until it does). The tool refuses unless both disks have the
+same GPT partition table and the same root filesystem identity, which is what holds when the
+pristine image is the one the disk was installed from: a different build has other UUIDs, and
+its kernel command line would name another root filesystem. It also refuses links, devices and
+an existing output path. For the Secure Boot preview, also copy the published firmware variable
+file over the VM's if the firmware's settings may have changed (the boot entries and the keys
+live there, not on the disk).
+
+What it does, as plain commands (the sector numbers are the image's own; read them from
+`sgdisk -p`, and check the two tables are the same first):
+
+```sh
+qemu-img convert -O raw broken.qcow2 broken.raw
+qemu-img convert -O raw way-preview.qcow2 pristine.raw
+sgdisk -p broken.raw; sgdisk -p pristine.raw          # must be identical
+dd if=pristine.raw of=broken.raw bs=440 count=1 conv=notrunc          # BIOS boot code
+# for each of: BIOS boot partition, EFI system partition, boot partition (start S, end E):
+dd if=pristine.raw of=broken.raw bs=512 skip=S seek=S count=$((E - S + 1)) conv=notrunc
+qemu-img convert -O qcow2 broken.raw repaired.qcow2
+```
+
+(The tool also compares the root filesystem's UUID, which the plain commands leave to you.)
+
+### Level 3: keep a copy of the home folders, then start fresh
+
+```sh
+python3 tools/preview-recover.py save-home broken.qcow2 saved-home
+qemu-img create -f qcow2 fresh.qcow2 12G
+python3 image/install.py way-preview.qcow2 fresh.qcow2
+```
+
+`saved-home/home` holds the home folders and `saved-home/etc-way/setup` the setup record; owners
+and modes are not kept. The fresh disk asks for the account and the two consent questions again
+at first boot. Plain equivalent: `debugfs -R 'rdump /home saved-home' 'broken.raw?offset=<root
+partition byte offset>'` on the raw copy made as in level 2.
+
+## Chosen, and not chosen
+
+Chosen: the firmware's own fallback between two signed UKIs (level 1), and repair or
+replacement from the host with only `qemu-img` and the pristine image (levels 2 and 3), because
+they need nothing from inside the VM, no second image to publish and keep current, and no root
+login (the preview's account is not an administrator and root is locked).
+
+Considered and not chosen as the procedure:
+- **A snapshot before first boot** (`qemu-img snapshot -c pristine vm.qcow2`, restored with
+  `qemu-img snapshot -a pristine vm.qcow2`). Sound advice, but it helps only those who took it,
+  loses everything since the first boot, and is specific to qcow2 and QEMU.
+- **A helper VM** (the project's small guest, or a second copy of the preview) with the broken
+  disk attached. It does what level 2 does, but needs a rescue image to publish, sign and keep
+  current, and root inside it; the host-side copy needs neither.
+- **A separate data disk.** The preview has one disk; splitting `/home` onto a second one is a
+  change to the image, not to recovery, and is left to the installer work.
+
+## What the image gave up with the distribution kernel
+
+Before decision 9 every image also carried the distribution's kernel, its 72 MB initrd and its
+modules, bootable from GRUB's menu (BIOS) or its command line (UEFI, through the distributor's
+shim). That was a second way in when this project's kernel failed. It is gone, on purpose:
+- a kernel of ours that does not boot is no longer bypassed by booting the distribution's; the
+  first preview's previous UKI is the same kernel, so such a failure needs level 2 or 3, and a
+  kernel that fails in every build needs a new preview;
+- no hardware the distribution kernel drives and ours does not (the preview targets virtual
+  machines; see the product kernel's hardware table in the release plan) can be used through it;
+- the distributor's ZFS modules, its headers and its kernel meta packages are gone, and an APT
+  pin (`image/guest/way-boot.pref`) refuses them and the distributor's Secure Boot loaders in
+  any later install or upgrade; installing one by hand with `dpkg -i` as root is still possible
+  and would be a deliberate act, not an upgrade;
+- the Secure Boot preview boots only with its own variable store (or with Secure Boot off): it
+  no longer carries a Microsoft-signed shim, so firmware that trusts only Microsoft's keys
+  refuses it. Physical machines, which need that, are decided at hardware acceptance.
+
+## Limits
+
+- **No complete, enforced boot trust is claimed.** What is verified today, per image kind:
+  the standard and agentic images (BIOS GRUB) verify nothing at boot: GRUB, its configuration,
+  the kernel, the initrd and the command line are unsigned, modules are unsigned and there is
+  no lockdown; the build-time check proves which files ship, not what boots later. The Secure
+  Boot and release images, in `secure` mode with their own variable store, have the firmware
+  verify the UKI (kernel, initrd, command line, `.osrel` together) or the project-signed
+  systemd-boot and then the UKI, against this project's certificate only; the kernel then
+  enforces module signatures and integrity lockdown. Not verified there: the root filesystem
+  and everything in it, the BIOS path's GRUB menu, the firmware variable store itself (the VM's
+  owner can rewrite it, keys included), systemd-boot's `loader.conf` on the EFI partition, and
+  which project-signed UKI starts: any UKI signed with the key and not revoked boots (no
+  revocation is published for the preview and there is no anti-rollback), which is also what
+  lets the previous slot work. systemd-boot is the distributor's build of it, signed by this
+  project: its code is trusted, the distributor's keys are not. Measured boot records
+  what ran; nothing here enforces a measurement.
+- **Physical machines** get their recovery policy at hardware acceptance (decision 9). Nothing
+  here was tried on hardware.
+- **Not an update rollback.** There are no updates; level 1 falls back between two files of
+  the same build, level 2 copies the image you installed, level 3 starts again.
+- The fallback is the firmware's: OVMF in these tests. Another hypervisor's firmware may treat
+  a refused boot entry differently; level 2 does not depend on it.
+
+## Test
+
+`tests/way-recovery/run.sh` breaks an installed preview on purpose and recovers it by this
+document, judged from outside; every boot that reaches the login ends in a judged power-off
+(`tools/judge-boot.sh`), boots that start no kernel, or that panic on purpose, are said to be
+unjudged. A heavy-lane command:
+
+```sh
+flock local/locks/lane-heavy.lock sh tests/way-recovery/run.sh uki    # Secure Boot preview
+flock local/locks/lane-heavy.lock sh tests/way-recovery/run.sh grub   # standard image
+```
+
+`uki`: first boot and setup, a file written in the home folder; an altered command line in the
+current UKI (the firmware refuses it and starts the previous one, the file and setup are there);
+both UKIs altered (the firmware refuses both, nothing starts); level 2; the current UKI boots,
+everything kept. `grub`: every GRUB entry naming a missing kernel (GRUB stops); level 2; a wrong
+kernel command line (`init=` of a missing program: the kernel panics, on purpose); level 2;
+everything kept. Both end with level 3's copy holding the file, and the tool refusing another
+image's boot chain. Results are recorded in the unit report of the change that added them.

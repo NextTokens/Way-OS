@@ -212,6 +212,10 @@ to (the UKI it is in, or the `<release>` of `initrd.img-<release>`), not to the 
 own path names: in the initrd of a release kernel every module must be signed, and only
 the initrd of a kernel judged the vendor's may carry the vendor's unsigned modules.
 
+The preview profile (`--preview`, which `tools/release/audit.sh` uses; owner decision 9) refuses
+every vendor-only and vendor-unsigned file as well: the preview ships no vendor kernel, module or
+loader, and a file signed only by the vendor is named and refused.
+
 A release kernel must have the release module certificate built in and no staging
 certificate. The re-signed `/boot/vmlinuz-<release>` inode must be owned by root, not
 writable by others, and carry no time later than the source date. A partition that is
@@ -525,10 +529,15 @@ themselves. None of the following is done by any script here:
   copy of an OVMF variable store. On hardware these are KEK-authorised updates, and
   PK and KEK are platform keys this project does not hold. No SBAT revocation is
   published or exercised, and MOK is not touched.
-- **Closing the vendor-trust boot path.** The image boots through the distribution's
-  shim, re-signed, and that shim still accepts the vendor's signed GRUB and kernel,
-  which the image also ships. A release that must boot only the governed kernel needs
-  its own shim or loader accepted by a third party, or its own platform keys.
+- **Closing the vendor-trust boot path.** Done for the VM preview (owner decision 9):
+  the image carries no shim, no vendor GRUB or MOK manager and no vendor kernel; the
+  firmware starts the release-signed UKI itself (current, then previous) or, from a
+  store without those entries, the release-signed systemd-boot at the removable path;
+  the audit runs with `--preview`, which refuses every vendor-only or vendor-unsigned
+  file. This rests on the VM's own variable store, whose `db` holds only the release
+  certificates. Hardware whose firmware trusts only Microsoft's keys still needs a shim
+  or loader accepted by a third party, or the owner's platform keys: decided at
+  hardware acceptance.
 - **An authenticated root.** Secure Boot covers shim, the UKI, the kernel and the
   modules. The root filesystem, the user-space verifier in it and
   `/etc/way/boot.enrolment` are ordinary files: no dm-verity or equivalent protects

@@ -1,8 +1,10 @@
 # UEFI and Secure Boot for the Way test image
 
-This additive image variant uses the existing GPT disk, its EFI system partition,
-the distribution's shim and signed GRUB, and a project-signed unified kernel image
-(UKI). Its scripts are in `image/secureboot/`; its outside judges are in
+This additive image variant uses the existing GPT disk, its EFI system partition
+and project-signed unified kernel images (UKI) that the firmware starts itself.
+Since owner decision 9 it carries no shim, no distributor-signed GRUB and no MOK
+manager, and no distribution kernel ([way-image.md](way-image.md), "Kernel files,
+what can boot them"; recovery: [../preview-recovery.md](../preview-recovery.md)). Its scripts are in `image/secureboot/`; its outside judges are in
 `tests/way-secureboot/`. It makes no kernel source changes; its baseline was
 `dc080d59b`, now an ancestor of `main`. The new kernel configuration fragment is
 `image/secureboot/kernel.config`.
@@ -78,18 +80,24 @@ is mounted or passed to an installer.
    Microsoft certificates. Offline variable-file provisioning was chosen over
    MOK interaction because it is reproducible, requires no unattended enrollment
    bypass in shim, and cannot target the host's variable store.
-2. OVMF authenticates `EFI/BOOT/BOOTX64.EFI`, the distribution shim with an added
-   project signature. Shim authenticates the distribution's GRUB using its
-   embedded vendor trust. This still trusts the distribution's shim/GRUB code and
-   vendor-signed second stages; it is not an exclusively project-controlled loader.
-   In particular, a vendor-signed alternate kernel can be authorized by shim;
-   this test does not make Way governance mandatory on every allowed boot path.
-3. GRUB's UEFI menu chainloads `EFI/Linux/way.efi`. This signed UKI contains the
-   systemd EFI stub, project kernel, initramfs, command line and OS metadata.
-   Changing an authenticated section invalidates its PE signature. The signed
-   stub uses the embedded command line under Secure Boot. The separate kernel
-   file is also project-signed. The BIOS menu retains the ordinary kernel/initrd
-   path, which has no firmware authentication guarantee.
+2. The variable store names two boot entries, `\EFI\Linux\way.efi` (current) and
+   `\EFI\Linux\way-previous.efi` (previous), in that order
+   (`image/secureboot/boot-entries.sh`). OVMF loads the first and authenticates it
+   against `db`; when it cannot (a damaged or altered UKI) it says so
+   (`BdsDxe: failed to load Boot0001 ...`) and tries the previous one. Only this
+   project's certificate is in `db`, so nothing the distributor signed can start:
+   until decision 9 the image booted the distributor's shim (re-signed, still
+   embedding the distributor's vendor certificate) and its signed GRUB, which also
+   accepted a distributor-signed kernel. A store without the entries starts the
+   removable path `EFI/BOOT/BOOTX64.EFI`: systemd-boot, the distributor's build
+   signed by this project, whose `loader.conf` defaults to `way.efi` and disables
+   auto-detected entries; it asks the firmware to load and verify the UKI.
+3. Each UKI contains the systemd EFI stub, project kernel, initramfs, command line
+   and OS metadata. Changing an authenticated section invalidates its PE signature.
+   The signed stub uses the embedded command line under Secure Boot. The separate
+   kernel file is also project-signed. The first preview's previous slot holds the
+   same UKI. The BIOS menu (GRUB, our kernel only) retains the ordinary
+   kernel/initrd path, which has no firmware authentication guarantee.
 4. The kernel embeds the project module certificate and enforces
    `CONFIG_MODULE_SIG_FORCE=y`. Every module in `modules.order` is explicitly
    signed before the existing instance packer copies it. The product omits sample
@@ -101,11 +109,12 @@ is mounted or passed to an installer.
    custom EFI/LSM patch and a mutable command-line dependency. Consequently this
    image kernel is also locked down on BIOS and with Secure Boot disabled.
 
-Unsigned external initrds and GRUB command-line changes cannot change the
+Unsigned external initrds and command-line changes cannot change the
 authenticated UKI's contents. This is not a claim that every alternate boot path
-or every binary trusted by shim is forbidden: the firmware owner can authorize
-other code, vendor trust remains in shim, and no project anti-rollback policy is
-implemented. The GRUB configuration and root filesystem are not authenticated.
+is forbidden: the firmware owner can authorize other code, any UKI signed with the
+project key and not revoked starts (no project anti-rollback policy is
+implemented), and systemd-boot's `loader.conf`, the BIOS GRUB configuration and the
+root filesystem are not authenticated.
 
 ## Model trust and audit
 
@@ -172,8 +181,8 @@ The shared installer adds the kiosk isolation test unit only to the root
 filesystem of the walk's private installed disk. Its two files and enablement
 link are outside the EFI system partition and the separate boot partition.
 The installer verifies those two partitions are byte-for-byte unchanged (a
-SHA-256 of each, before and after): that check covers the signed shim, GRUB and
-UKI (including kernel, initramfs and command line), and so the boot measurements
+SHA-256 of each, before and after): that check covers the signed loader and both
+UKIs (including kernel, initramfs and command line), and so the boot measurements
 made of them. The signed modules live on the root filesystem, which the check
 does not cover; they are unchanged by construction, since the installer only adds
 the probe's two files and one link there (and, for the shutdown flush unit, its
@@ -192,8 +201,11 @@ No test service or diagnostic payload is installed in the
 product image. A separate signed test UKI carries the module and full store tests;
 it uses the same normal kernel, with no Way test configuration switches.
 Negative boot tests mutate the product UKI's kernel, initramfs or command line,
-or replace it with an unsigned/wrong-key UKI. They require an explicit bootloader
-signature refusal, not just a timeout or absence of a login prompt.
+or replace it with an unsigned/wrong-key UKI, in both UKI slots (the firmware
+would otherwise fall back to the intact previous one). They require an explicit
+firmware refusal of the boot entries or of the loader's load request, not just a
+timeout or absence of a login prompt. The fallback itself is tested by
+`tests/way-recovery/run.sh uki`.
 
 This is a test image. Secure Boot authenticates the selected boot code and the
 kernel enforces module trust and lockdown. It does not authenticate the mutable

@@ -119,10 +119,12 @@ serial log. These commands never boot or install onto a host disk.
 | `/usr/lib/way-image` | First boot, session launcher, guest software TPM and audit-check wrapper/verifier |
 | `/usr/lib/way-auditlog`, `/var/lib/way-auditlog/audit.wal` | Persistent collector and its journal, including links across boots |
 | `/etc/way/{image-manifest,distribution-packages}` | Source identity, binary hashes and distribution package versions |
+| `/etc/apt/preferences.d/way-boot.pref` | APT pin: no distribution kernel, kernel module, header or meta package, and no distributor Secure Boot loader, is ever installed |
 | `/etc/way/setup` | Durable owner choices; created only after successful first boot |
 
-The distribution's own kernel and modules remain installed as a fallback boot
-entry. Its package database is not told that Way is the distribution kernel.
+No distribution kernel is installed (owner decision 9; "Kernel files, what can boot them"
+below): the Way kernel is the only one, and an APT pin keeps distribution kernels out.
+Its package database is not told that Way is the distribution kernel.
 Updating the Way files requires rebuilding the image; there is no package
 repository, transactional update or rollback manager in this unit.
 
@@ -192,30 +194,86 @@ are recorded PCR observations, not signed TPM quotes.
 
 ## Kernel files, what can boot them, what checks them
 
-Each product image holds more than one kernel file. The distribution's own kernel stays
-installed beside the Way kernel on purpose: `image/builder.sh` fails if it is lost. It is not
-this project's kernel: it carries neither the Way module nor this project's hardening, and the
-artifact check (`tools/product-kernel.py`, `kernel/README.md`) does not cover it. Whether it stays
-in a product image is the owner's decision; nothing here changes what is installed. Drawn from
-`image/builder.sh`, `image/secureboot/builder.sh`, the GRUB configuration and `/boot` archive of an
-image builder run, and earlier scans of a Secure Boot and a release image (the release audit,
-`tools/release/audit.py`, lists the same three kernels in the release image). GRUB has no
-password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`).
+**Owner decision 9.** The replaceable VM preview carries this project's kernels only, with a
+tested procedure for recovering the VM from outside ([../preview-recovery.md](../preview-recovery.md)).
+Removing the distribution's fallback kernel means removing the boot path, not hiding a menu
+entry. This does not by itself establish a complete, enforced boot trust (what is and is not
+verified in each image kind is listed below and in the recovery document), the recovery policy
+for physical machines is decided later, at hardware acceptance, and nothing here is a rollback
+mechanism for updates, which do not exist yet.
 
-| Image | Kernel file | What can start it | Artifact check |
+**What booted before** (outer `3e9479e`, kernel `a28e212b8`; read from the built standard,
+Secure Boot and release images by `tools/preview-kernels.py --list`, and from their dpkg
+database). Every image carried, besides the Way kernel, the distribution's kernel
+`7.0.0-38-generic`: `/boot/vmlinuz-7.0.0-38-generic` with its initrd, `config` and `System.map`,
+the links `vmlinuz`, `vmlinuz.old`, `initrd.img` and `initrd.img.old` to it, the module tree
+`/usr/lib/modules/7.0.0-38-generic` (with the distributor's ZFS modules), and the packages
+`linux-image-7.0.0-38-generic`, `linux-modules-7.0.0-38-generic`,
+`linux-main-modules-zfs-7.0.0-38-generic`, `linux-image-virtual` and `linux-virtual` (plus
+`linux-headers-virtual`, `linux-headers-generic` and the version's headers). GRUB's menu
+(`/boot/grub/grub.cfg`, and `way-bios.cfg` in the Secure Boot image) listed `Ubuntu, with Linux
+7.0.0-38-generic` under `Advanced options`, and GRUB's command line (no password) could start
+any kernel file on the disk. The Secure Boot and release images booted
+firmware → the distributor's shim (re-signed by the project, still embedding the distributor's
+vendor certificate) → the distributor-signed GRUB → `Way signed system`, chainloading
+`/EFI/Linux/way.efi`; the same shim also accepts the distributor-signed kernel, so a
+distribution kernel booted from GRUB's command line under Secure Boot. The ESP also held the
+MOK manager, a second shim and GRUB under `/EFI/ubuntu` (the standard image: the cloud image's
+shim, GRUB, MOK manager and `fbx64.efi` fallback, unused by BIOS). Had the Way kernel been
+missing, GRUB's default entry would have failed and the distribution kernel stayed one menu
+choice (or one command) away. What would have brought it back after removal: the meta
+packages (`linux-virtual` pulls a new `linux-image-*` with every kernel update), a later
+`apt upgrade` or `do-release-upgrade` inside the guest, and the distributor's `shim-signed`,
+`grub-efi-amd64-signed` and `fwupd-signed` packages, whose upgrades re-install their signed
+loaders onto the ESP.
+
+**What is removed, and what holds it out.** `image/guest/boot-purge.sh`, run by
+`image/builder.sh` on our own kernel after its initrd is made, purges every installed package
+of the kernel set (`linux-image-*`, `linux-modules-*`, `linux-main-modules-*`, `linux-headers-*`,
+the `linux-generic*`/`linux-virtual*` meta packages and the like) and of the loader set
+(`shim-signed`, `grub-efi-amd64-signed`, `fwupd-signed`, ...), after `apt-get -s` shows the purge
+removes nothing else; deletes what their scripts leave (module trees and initramfs state of
+other kernels, other kernels' files and links in `/boot`); and clears the cloud image's
+`/EFI/ubuntu` and `/EFI/BOOT` from the EFI system partition. `image/guest/way-boot.pref`
+(installed as `/etc/apt/preferences.d/way-boot.pref`) pins both sets to priority -1, so apt
+never installs one, asked or as a dependency or an upgrade; the builder proves it on the
+archive's own indexes (no candidate with the pin, a candidate without it; `apt-get -s install
+linux-generic` refused; no kernel or loader in `apt-get -s dist-upgrade`). The image's tools
+assumed nothing else about that kernel: initramfs and GRUB regeneration now find only ours, and
+nothing of ours read the running kernel's name except to require ours (`uname -r` in the
+builder and the walks). What the image loses is said in
+[../preview-recovery.md](../preview-recovery.md): a boot when our kernel fails.
+
+| Image | What can boot | How | Verified at boot |
 |---|---|---|---|
-| standard, agentic (BIOS) | `/boot/vmlinuz-7.3.4-way+`, the Way kernel | GRUB's default entry (`Ubuntu`, menu for 1 s) and `Advanced options` → `with Linux 7.3.4-way+` | yes: the packed kernel in `image/build.sh`, the file the builder installs |
-| standard, agentic (BIOS) | `/boot/vmlinuz-7.0.0-38-generic`, the distribution's (`/boot/vmlinuz` and `vmlinuz.old` link to it) | `Advanced options` → `with Linux 7.0.0-38-generic`; GRUB's menu editor and command line can start any kernel file on the disk; BIOS checks no signature | no |
-| Secure Boot (UEFI) | `/EFI/Linux/way.efi`, the project-signed UKI; its `.linux` is the project-signed Way kernel | firmware (project certificate in `db`) → `BOOTX64.EFI`, the distribution shim with a project signature → the distribution's GRUB → its only UEFI entry, `Way signed system`, chainloading the UKI | yes: `--uki` in `image/secureboot/sign-disk.py`, `.linux` byte for byte the signed kernel `image/secureboot/build.sh` checked |
-| Secure Boot (UEFI) | `/boot/vmlinuz-7.3.4-way+`, project-signed | no UEFI menu entry; GRUB's command line under shim (the project key is in `db`); booted by BIOS, the standard menu (`way-bios.cfg`) | yes: the signed kernel in `image/secureboot/build.sh` |
-| Secure Boot (UEFI) | `/boot/vmlinuz-7.0.0-38-generic`, signed by the distribution | no UEFI menu entry; GRUB's command line under shim (shim's vendor trust, [way-secureboot.md](way-secureboot.md)); booted by BIOS, `Advanced options` | no |
-| release (UEFI) | `/EFI/Linux/way.efi`, the release-signed UKI | as for Secure Boot, with the release signers | yes: `--uki` in `tools/release/resign-image.py` (and `embed-kernel` requires `.linux` to be the kernel it inserts) |
-| release (UEFI) | `/boot/vmlinuz-7.3.4-way+`, release-signed | as for Secure Boot | yes: `tools/release/resign-image.py`, before signing and, signed, through `--uki` |
-| release (UEFI) | `/boot/vmlinuz-7.0.0-38-generic`, vendor signature only | as for Secure Boot; the release audit accepts it as a vendor kernel | no |
+| standard, agentic (BIOS) | `/boot/vmlinuz-7.3.4-way+` with `initrd.img-7.3.4-way+`, the only kernel | BIOS GRUB (built by `grub-install` from `grub-pc-bin`): `Ubuntu` and `Advanced options` → `with Linux 7.3.4-way+`; its command line can start any kernel file it can read, and the only one on the disk is ours | nothing: BIOS checks no signature; GRUB, its configuration, kernel, initrd and command line are unsigned |
+| Secure Boot, release (UEFI, `secure`, own variable store) | `/EFI/Linux/way.efi`, then `/EFI/Linux/way-previous.efi`: project-signed UKIs of the same build (release: release-signed) | the firmware itself, through the store's boot entries in that order (`image/secureboot/boot-entries.sh`): no shim, no GRUB, no MOK manager | the firmware verifies the UKI (kernel, initrd, command line, `.osrel` in one signature) against this project's certificate, the only one in `db`; the kernel enforces module signatures and integrity lockdown |
+| Secure Boot, release (UEFI, store without the entries) | the same UKIs | the removable path `/EFI/BOOT/BOOTX64.EFI`: systemd-boot (the distributor's build, signed by this project), `loader.conf` default `way.efi`, no auto-detected entries | as above when Secure Boot is on; nothing when it is off (`uefi` mode) |
+| Secure Boot (BIOS mode) | `/boot/vmlinuz-7.3.4-way+` (project-signed) with its initrd | BIOS GRUB's ordinary menu, now our kernel only | nothing at boot; the kernel still enforces module signatures and lockdown |
 
-GRUB's own EFI images under `/boot/grub/x86_64-efi` (`core.efi`, `grub.efi`) and the shim, GRUB
-and MOK manager copies under `/EFI/ubuntu` are loaders, not kernels; the firmware's removable-media
-path starts `/EFI/BOOT/BOOTX64.EFI`.
+GRUB has no password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`).
+
+**The check on the built image.** `tools/preview-kernels.py IMAGE --release <release> --kind
+grub|uki --kernel <checked kernel>` reads the built disk through the release audit's bounded
+readers (nothing mounted, no guest name becomes a host path) and fails the build when anything
+other than this project's boot chain is present: a Linux kernel by content anywhere but
+`/boot/vmlinuz-<release>` (whose version and, with `--kernel`, bytes it compares), a UKI other
+than the two slots (both required for `uki`, none allowed for `grub`), any other file on the EFI
+partition (for `uki`: only the signed systemd-boot, which must carry no vendor certificate, the
+two UKIs and a `loader.conf` naming one of them; for `grub`: nothing that runs), a shim anywhere,
+a kernel, initrd or companion file of another release in a boot area or a `/boot` link that
+does not lead to ours, a module tree other than ours or a module outside it, another kernel's
+initramfs state or package archive, a GRUB loader command (`linux`, `initrd`, `chainloader`,
+`multiboot`, ...) naming anything else or hidden behind a variable or `eval`, a kernel or loader
+package in the dpkg database, and a missing or altered pin. `image/build.sh` (`--kind grub`),
+`services/agentic/image.sh` (`grub`), `image/secureboot/build.sh` (`uki`) and
+`tools/release/build-test-image.sh` (`uki`, with the gate-signed kernel, beside the release
+audit, which now runs with `--preview`: no vendor-signed file may ship) run it before the image
+is kept. Host test: `python3 tests/way-image/preview_kernels_test.py`, a good disk of each kind
+and one deliberately wrong disk per rule. What it does not cover: which kernel a running guest's
+root installs later by hand (`dpkg -i`, or a file copied into `/boot` and started from GRUB's
+command line on the BIOS images: that remains possible to root, as the table says; the pin
+stops apt, not root).
 
 ## First boot
 

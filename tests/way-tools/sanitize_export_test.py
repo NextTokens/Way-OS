@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host cases of tools/sanitize-export.py and tools/sanitize-verify.py, on synthetic repositories.
+
+A small history holds a planted machine path (replaced by a literal rule from a private rules
+file), a run identifier (replaced by the tracked pattern) next to a line of code that FORMATS
+such a name (untouched), commit-id references in a document and in a message (rewritten into
+published ids), an id of another repository (left), a commit that was rebased away and is cited
+by its old id (rewritten into its rebased copy), a merge, an empty commit, an executable and a
+symbolic link, a binary blob holding the planted path (byte for byte), a renamed file and a file
+that exists only in the past. The export keeps the structure, writes UTC times for the same
+instants (or keeps the offsets), gives the same ids twice, passes the verifier, and the verifier
+refuses a tampered map and an export made with other rules. Path rules drop and replace a file
+through the whole history. Wrong rules files and a dangling citation under --strict are refused.
+
+Every planted string is put together at run time, so this file itself holds none of them.
+No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
+"""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+EXPORT = ROOT / "tools/sanitize-export.py"
+VERIFY = ROOT / "tools/sanitize-verify.py"
+RULES = ROOT / "tools/sanitize-rules.txt"
+SCRATCH = Path(os.environ.get("WL_TOOLS_TEST_SCRATCH", ROOT / "local/tmp/way-tools-test")) / "sanitize"
+SLASH = "/"
+MOUNT = SLASH + "da" + "ta"  # the kind of path the private rules replace
+RUN_ID = "vm-way-lsm-" + "2026" + "1117-103318-" + "2185544"
+FORMATTED = "name = f\"vm-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}\"\n"
+ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, TZ="UTC")
+cases = wrong = 0
+
+
+def expect(what, good):
+    global cases, wrong
+    cases += 1
+    if not good:
+        wrong += 1
+        print(f"sanitize-export-test: WRONG {what}", file=sys.stderr)
+
+
+def git(repo, *args, date=None):
+    env = dict(ENV)
+    if date:
+        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
+    run = subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test Person", "-c",
+                          "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
+                         capture_output=True, env=env)
+    if run.returncode:
+        raise RuntimeError(f"git {args}: {run.stderr.decode()}")
+    return run.stdout.decode().strip()
+
+
+def tool(script, *args):
+    run = subprocess.run([sys.executable, "-B", str(script), *map(str, args)], capture_output=True, text=True, env=ENV)
+    return run.returncode, run.stdout, run.stderr
+
+
+class History:
+    def __init__(self):
+        self.n = 0
+
+    def commit(self, repo, message, *extra):
+        self.n += 1
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--allow-empty", "-m", message, *extra, date=f"2026-11-1{self.n % 10} 10:00:00 -0500")
+        return git(repo, "rev-parse", "HEAD")
+
+
+def build():
+    if SCRATCH.exists():
+        shutil.rmtree(SCRATCH)
+    SCRATCH.mkdir(parents=True)
+    other = SCRATCH / "kernel"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "k.c").write_text("int k;\n")
+    h = History()
+    kernel_id = h.commit(other, "kernel commit")
+
+    repo = SCRATCH / "source"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "docs").mkdir()
+    (repo / "docs/record.md").write_text(f"Disk use was 17% of `{MOUNT}`.\nRun dir local/tmp/{RUN_ID}/serial.log\n")
+    (repo / "run.py").write_text("import os, time\n" + FORMATTED)
+    (repo / "tool.sh").write_text("#!/bin/sh\necho ok\n")
+    os.chmod(repo / "tool.sh", 0o755)
+    os.symlink("tool.sh", repo / "link.sh")
+    (repo / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n\0\0" + MOUNT.encode() + b"\0" + bytes(range(256)))
+    (repo / "past.txt").write_text(f"old note on {MOUNT}\n")
+    first = h.commit(repo, "First")
+    (repo / "past.txt").unlink()
+    git(repo, "mv", "run.py", "runner.py")
+    second = h.commit(repo, f"Rename the runner; follows {first[:7]}")
+    h.commit(repo, "An empty commit")
+    git(repo, "checkout", "-q", "-b", "side")
+    (repo / "side.txt").write_text("side\n")
+    side = h.commit(repo, "Side work")
+    git(repo, "checkout", "-q", "main")
+    (repo / "main.txt").write_text("main\n")
+    h.commit(repo, "Main work")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side", date="2026-11-19 10:00:00 -0500")
+    merge = git(repo, "rev-parse", "HEAD")
+    # A commit made on a branch that was then rebased away: only its rebased copy is in main.
+    git(repo, "checkout", "-q", "-b", "gone")
+    (repo / "fix.txt").write_text("fix\n")
+    gone = h.commit(repo, "A fix")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "cherry-pick", gone, date="2026-11-19 11:00:00 -0500")
+    picked = git(repo, "rev-parse", "HEAD")
+    git(repo, "branch", "-q", "-D", "gone", "side")
+    (repo / "docs/ids.md").write_text(
+        f"Outer commit {second[:7]}, the merge {merge}, kernel {kernel_id[:9]}, rebased {gone[:7]}.\n")
+    cite = h.commit(repo, f"Cite {second[:7]} and {merge[:10]}; kernel {kernel_id[:12]} stays")
+    private = SCRATCH / "rules.private"
+    private.write_text(f"text | all | `{MOUNT}` | the drive that holds the repository | the data mount of a machine in a record\n"
+                       f"text | all | {MOUNT} | the drive | the data mount of a machine, anywhere else\n")
+    return repo, other, private, dict(first=first, second=second, merge=merge, gone=gone, picked=picked,
+                                      kernel=kernel_id, cite=cite, side=side)
+
+
+def export(repo, other, private, name, *extra, rules=RULES):
+    out, mapping = SCRATCH / f"{name}.git", SCRATCH / f"{name}.map"
+    status, stdout, stderr = tool(EXPORT, "--source", repo, "--out", out, "--map", mapping, "--rules", rules,
+                                  "--private", private, "--other-repo", other, *extra)
+    return status, stdout + stderr, out, mapping
+
+
+def read_map(mapping):
+    if not mapping.exists():
+        return {}
+    return dict(line.split() for line in mapping.read_text().splitlines())
+
+
+def main():
+    repo, other, private, ids = build()
+    status, out, pub, mapping = export(repo, other, private, "one")
+    expect(f"the export succeeds (exit {status}: {out})", status == 0)
+    m = read_map(mapping)
+    show = lambda rev, path: git(pub, "show", f"{rev}:{path}")
+    tip = m[ids["cite"]]
+    count = git(repo, "rev-list", "--count", "main")
+    expect("one published commit per original, map complete",
+           len(m) == int(count) and git(pub, "rev-list", "--count", "--all") == count and len(set(m.values())) == len(m))
+    expect("the merge keeps both parents, in their order",
+           git(pub, "rev-list", "--parents", "-1", m[ids["merge"]]).split()[1:]
+           == [m[p] for p in git(repo, "rev-list", "--parents", "-1", ids["merge"]).split()[1:]])
+    expect("the empty commit stays, empty",
+           git(pub, "log", "--format=%s", "--all").count("An empty commit") == 1)
+    record = show(tip, "docs/record.md")
+    expect("the planted machine path is replaced by its private literal rule",
+           MOUNT not in record and "17% of the drive that holds the repository" in record)
+    expect("the run identifier is written <id>", "local/tmp/vm-way-lsm-<id>/serial.log" in record and RUN_ID not in record)
+    expect("code that formats a run name is untouched", show(tip, "runner.py").endswith(FORMATTED.rstrip("\n")))
+    first_pub = m[ids["first"]]
+    expect("a file that exists only in the past is cleaned in its past version",
+           show(first_pub, "past.txt") == "old note on the drive" and "past.txt" not in git(pub, "ls-tree", "--name-only", tip))
+    expect("the renamed file keeps its content and new name",
+           "runner.py" in git(pub, "ls-tree", "--name-only", tip) and "run.py" in git(pub, "ls-tree", "--name-only", first_pub))
+    blob_src = git(repo, "rev-parse", f"{ids['cite']}:shot.png")
+    expect("a binary blob passes byte for byte (the same id)", git(pub, "rev-parse", f"{tip}:shot.png") == blob_src)
+    modes = lambda r, rev: sorted(l.split()[0] + l.split("\t")[1] for l in git(r, "ls-tree", "-r", rev).splitlines())
+    expect("file modes are the same (executable, symbolic link)", modes(repo, ids["cite"]) == modes(pub, tip)
+           and any(x.startswith("100755") for x in modes(pub, tip)) and any(x.startswith("120000") for x in modes(pub, tip)))
+    doc = show(tip, "docs/ids.md")
+    expect("a 7-character outer id in a document becomes its published id at 7 or more",
+           f"Outer commit {m[ids['second']][:7]}" in doc and ids["second"][:7] not in doc)
+    expect("a full outer id in a document becomes the full published id", m[ids["merge"]] in doc and ids["merge"] not in doc)
+    expect("an id of the other repository is left", f"kernel {ids['kernel'][:9]}" in doc)
+    expect("an id of a rebased-away commit becomes the published copy of its rebased commit",
+           f"rebased {m[ids['picked']][:7]}" in doc and ids["gone"][:7] not in doc)
+    message = git(pub, "log", "-1", "--format=%B", tip)
+    expect("ids in a commit message are rewritten, the other repository's kept",
+           f"Cite {m[ids['second']][:7]} and {m[ids['merge']][:10]}" in message and ids["kernel"][:12] in message)
+    expect("an id in an older message is rewritten too",
+           f"follows {first_pub[:7]}" in git(pub, "log", "-1", "--format=%s", m[ids["second"]]))
+    src_times = git(repo, "log", "--format=%an %ae %at %ct %ai", "main")
+    pub_times = git(pub, "log", "--format=%an %ae %at %ct %ai", "main")
+    expect("identities kept, the same instants, written in UTC",
+           [l.rsplit(" ", 3)[0] for l in src_times.splitlines()] == [l.rsplit(" ", 3)[0] for l in pub_times.splitlines()]
+           and all(l.endswith("+0000") for l in pub_times.splitlines()) and "-0500" in src_times)
+    status, out, pub2, mapping2 = export(repo, other, private, "two")
+    expect("a second export gives the same ids", status == 0 and mapping2.read_text() == mapping.read_text()
+           and git(pub2, "rev-parse", "main") == git(pub, "rev-parse", "main"))
+    status, out, keep, keep_map = export(repo, other, private, "keep", "--timezone", "keep")
+    expect("--timezone keep keeps the offsets", status == 0 and "-0500" in git(keep, "log", "-1", "--format=%ai", "main"))
+
+    verify = lambda pub_repo, mp, *extra: tool(VERIFY, "--source", repo, "--export", pub_repo, "--map", mp,
+                                               "--rules", RULES, "--private", private, "--other-repo", other, *extra)
+    status, out, err = verify(pub, mapping)
+    expect(f"the verifier passes the export (exit {status}: {out}{err})", status == 0 and "sanitize-verify: PASS" in out)
+    expect("the verifier shows the tip's changed paths", "docs/record.md: 2 lines by rules" in out and "docs/ids.md:" in out)
+    status, out, err = verify(keep, keep_map, "--timezone", "keep")
+    expect(f"the verifier passes the export with kept offsets (exit {status})", status == 0)
+    status, out, err = verify(keep, keep_map)
+    expect("the verifier refuses offsets that are not UTC when UTC is asked", status == 1)
+    lines = mapping.read_text().splitlines()
+    bad_map = SCRATCH / "bad.map"
+    bad_map.write_text("\n".join([lines[1].split()[0] + " " + lines[0].split()[1],
+                                  lines[0].split()[0] + " " + lines[1].split()[1]] + lines[2:]) + "\n")
+    status, out, err = verify(pub, bad_map)
+    expect("the verifier refuses a map that swaps two commits", status == 1 and "FAIL" in out)
+    bare_private = SCRATCH / "none.private"
+    bare_private.write_text("# no literal rules\n")
+    status, out, other_pub, other_map = export(repo, other, bare_private, "norules")
+    status, out, err = verify(other_pub, other_map)
+    expect("the verifier refuses an export that misses a replacement of the rules",
+           status == 1 and "beyond the rules" in out)
+
+    # Path rules, unused by default: drop a path and replace one, through the whole history.
+    content = SCRATCH / "replacement.txt"
+    content.write_text("replaced\n")
+    path_rules = SCRATCH / "path-rules.txt"
+    path_rules.write_text(RULES.read_text().replace("local/sanitize/rules.private", "rules.private")
+                          + "drop-path | path:shot.png | - | - | a screenshot that is not published\n"
+                          + "replace-path | path:docs/record.md | - | replacement.txt | a record that is published in another form\n")
+    status, out, paths, paths_map = export(repo, other, private, "paths", rules=path_rules)
+    pm = read_map(paths_map)
+    expect(f"path rules: the export succeeds (exit {status}: {out})", status == 0)
+    expect("a dropped path is in no commit", all("shot.png" not in git(paths, "ls-tree", "-r", "--name-only", c) for c in pm.values()))
+    expect("a replaced path has the given content in every commit",
+           all(git(paths, "show", f"{c}:docs/record.md") == "replaced" for c in pm.values()))
+    status, out, err = tool(VERIFY, "--source", repo, "--export", paths, "--map", paths_map, "--rules", path_rules,
+                            "--private", private, "--other-repo", other)
+    expect(f"the verifier passes the path-rule export (exit {status}: {out}{err})", status == 0)
+
+    # Refusals.
+    short = SCRATCH / "short-rules.txt"
+    short.write_text("pattern | all | x+ | y | too short\n")
+    status, out, *_ = export(repo, other, private, "short", rules=short)
+    expect(f"a rule without a written reason is refused (exit {status})", status == 2)
+    status, out, *_ = export(repo, other, SCRATCH / "missing.private", "missing")
+    expect(f"a missing private rules file is refused (exit {status})", status == 2 and "not there" in out)
+    status, out, *_ = export(repo, other, private, "one")
+    expect(f"an existing output is never overwritten (exit {status})", status == 2)
+    # A citation of a commit that is in no exported history and has no rebased copy dangles.
+    git(repo, "checkout", "-q", "-b", "lost")
+    (repo / "lost.txt").write_text("lost\n")
+    lost = History().commit(repo, "Lost work")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "branch", "-q", "-D", "lost")
+    (repo / "docs/ids.md").write_text(f"See {lost[:8]}.\n")
+    History().commit(repo, "Cite lost work")
+    status, out, *_ = export(repo, other, private, "dangling", "--strict")
+    expect(f"--strict refuses a dangling citation (exit {status})", status == 1 and f"dangling {lost[:8]}" in out)
+    status, out, *_ = export(repo, other, private, "dangling-lax")
+    expect(f"without --strict a dangling citation is reported, the export written (exit {status})",
+           status == 0 and f"dangling {lost[:8]}" in out)
+
+    if not wrong:
+        shutil.rmtree(SCRATCH)
+        print(f"sanitize-export-test: PASS ({cases} cases)")
+        return 0
+    print(f"sanitize-export-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check an export of tools/sanitize-export.py against its source, read-only.
+
+Usage:
+  sanitize-verify.py --source REPO --export REPO --map FILE [--ref NAME ...] [--rules FILE]
+                     [--private FILE] [--other-repo DIR ...] [--timezone utc|keep] [--list N]
+
+What it proves, over every commit of the export (not only the tip):
+  structure  one published commit per original and no other commit; the map is complete and
+             one to one; each published commit has the published copies of its original's
+             parents, in their order; each ref points at the copy of its original
+  records    author and committer names and addresses unchanged, the same instants, the
+             offset +0000 with --timezone utc (unchanged with keep); no other header changed
+             but tree, parent and dropped signatures
+  trees      the same paths with the same modes (paths of drop-path rules gone, of
+             replace-path rules replaced); every binary blob byte for byte the same
+  texts      every text blob and every message equals its original after the rules' text
+             replacements, except at commit-id words: there the original word names a commit
+             of the source (directly, or a rebased one by its patch-id) and the published word
+             is at least as long and a prefix of that commit's published id
+  ids        no word of the export names a source commit that is not published; every
+             rewritten word names exactly one object of the export and none of an --other-repo
+It also prints the tip's diff summary: each changed path with its replaced and rewritten words.
+The rules' own semantics come from tools/sanitize-export.py; the id check does not.
+Exit 0 when every check holds, 1 otherwise, 2 on a wrong command.
+"""
+import argparse
+import importlib.util
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("sanitize_export", HERE / "sanitize-export.py")
+sx = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sx)
+TOKEN = sx.TOKEN
+SIGNATURES = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
+
+
+class Check:
+    def __init__(self, args):
+        self.args = args
+        self.src, self.out = sx.Reader(args.source), sx.Reader(args.export)
+        rules, _ = sx.load_rules(Path(args.rules), args.private)
+        self.edits = [r for r in rules if r.kind in ("text", "pattern")]
+        self.keep_ids = [r for r in rules if r.kind == "keep-ids"]
+        self.drops = [r for r in rules if r.kind == "drop-path"]
+        self.replaces = [r for r in rules if r.kind == "replace-path"]
+        self.source_ids, self.source_commits = sx.all_objects(args.source)
+        self.export_ids, self.export_commits = sx.all_objects(args.export)
+        self.export_set = set(self.export_ids)
+        self.other = []
+        for repo in args.other_repo:
+            self.other += sx.all_objects(repo)[0]
+        self.other.sort()
+        self.map = {}
+        for line in Path(args.map).read_text().splitlines():
+            a, b = line.split()
+            self.map[a] = b
+        self.failures, self.counts, self.tip_changes = [], {}, {}
+        self.aliases = {}
+
+    def fail(self, text):
+        self.failures.append(text)
+
+    def count(self, key, n=1):
+        self.counts[key] = self.counts.get(key, 0) + n
+
+    # --- structure -------------------------------------------------------------------------
+    def structure(self):
+        a = self.args
+        tips = []
+        for name in a.ref:
+            src = sx.git(a.source, "rev-parse", f"refs/heads/{name}").decode().strip()
+            pub = sx.git(a.export, "rev-parse", f"refs/heads/{name}").decode().strip()
+            tips.append((name, src, pub))
+            if self.map.get(src) != pub:
+                self.fail(f"ref {name}: published {pub[:12]} is not the copy of {src[:12]}")
+        listing = sx.git(a.source, "rev-list", "--parents", *[s for _, s, _ in tips]).decode().split("\n")
+        parents = {l.split()[0]: l.split()[1:] for l in listing if l}
+        published = sx.git(a.export, "rev-list", "--parents", "--all").decode().split("\n")
+        pub_parents = {l.split()[0]: l.split()[1:] for l in published if l}
+        self.count("original commits", len(parents))
+        self.count("published commits", len(pub_parents))
+        self.count("map lines", len(self.map))
+        if set(self.map) != set(parents):
+            self.fail(f"map: {len(set(parents) - set(self.map))} originals missing, "
+                      f"{len(set(self.map) - set(parents))} not in the source history")
+        if len(set(self.map.values())) != len(self.map):
+            self.fail("map: two originals share a published commit")
+        if set(self.map.values()) != set(pub_parents) or len(self.export_commits) != len(pub_parents):
+            self.fail("the export holds commits that are not in the map, or misses some")
+        for orig, pub in self.map.items():
+            if pub_parents.get(pub) != [self.map.get(p) for p in parents.get(orig, [])]:
+                self.fail(f"parents of {pub[:12]} are not the copies of the parents of {orig[:12]}")
+        self.tips = tips
+        self.order = [l.split()[0] for l in reversed(listing) if l]
+
+    # --- what words name -------------------------------------------------------------------
+    def source_commit(self, word):
+        found = sx.with_prefix(self.source_commits, word, 2)
+        return found[0] if len(found) == 1 else None
+
+    def alias(self, commit):
+        """The exported original with the same patch as an unexported one, recomputed here."""
+        if commit not in self.aliases:
+            def pid(c):
+                if len(sx.git(self.args.source, "rev-list", "--parents", "-1", c).split()) != 2:
+                    return None
+                out = sx.git(self.args.source, "patch-id", "--stable", data=sx.git(self.args.source, "show", c))
+                return out.split()[0] if out.strip() else None
+            mine = pid(commit)
+            subject = sx.git(self.args.source, "log", "-1", "--format=%s", commit).decode().strip()
+            same = sx.git(self.args.source, "log", "--format=%H", "--fixed-strings", f"--grep={subject}",
+                          *[s for _, s, _ in self.tips]).decode().split()
+            hits = [c for c in same if c in self.map and mine and pid(c) == mine]
+            self.aliases[commit] = hits[0] if len(hits) == 1 else None
+        return self.aliases[commit]
+
+    def compare_words(self, expected, published, where, keep):
+        """expected (original after the text rules) and published differ only at id words."""
+        e_parts, p_parts = TOKEN.split(expected), TOKEN.split(published)
+        e_words, p_words = TOKEN.findall(expected), TOKEN.findall(published)
+        if e_parts != p_parts or len(e_words) != len(p_words):
+            self.fail(f"{where}: differs from its original beyond the rules and commit-id words")
+            return 0
+        rewritten = 0
+        for e, p in zip(e_words, p_words):
+            e, p = e.decode(), p.decode()
+            commit = None if keep else self.source_commit(e)
+            target = None
+            if commit and not sx.with_prefix(self.other, e, 1):
+                target = commit if commit in self.map else self.alias(commit)
+            if e == p:
+                if target and not self.map[target].startswith(p):
+                    self.fail(f"{where}: {e} names published commit {target[:12]} but was left")
+                continue
+            if not target or len(p) < len(e) or not self.map[target].startswith(p):
+                self.fail(f"{where}: {e} became {p}, which is not the published id of the commit it names")
+                continue
+            rewritten += 1
+            if len(sx.with_prefix(self.export_ids, p, 2)) != 1 or sx.with_prefix(self.other, p, 1):
+                self.fail(f"{where}: rewritten word {p} does not name exactly one object")
+        return rewritten
+
+    # --- trees, blobs, records ---------------------------------------------------------------
+    def scope(self, path):
+        edits = [r for r in self.edits if r.applies(path)]
+        return (edits, any(r.applies(path) for r in self.keep_ids),
+                any(r.applies(path) for r in self.drops), next((r for r in self.replaces if r.applies(path)), None))
+
+    def walk(self, oid, reader, prefix=""):
+        """path -> (mode, oid) of every entry below a tree, folders included."""
+        out = {}
+        kind, data = reader.read(oid)
+        i = 0
+        while i < len(data):
+            space = data.index(b" ", i)
+            nul = data.index(b"\0", space)
+            mode, name = data[i:space].decode(), data[space + 1:nul].decode("utf-8", "surrogateescape")
+            child = data[nul + 1:nul + 21].hex()
+            i = nul + 21
+            out[prefix + name] = (mode, child)
+            if mode == "40000":
+                out.update(self.walk(child, reader, prefix + name + "/"))
+        return out
+
+    def blob_pair(self, path, old, new):
+        key = (path, old, new)
+        if key in self.seen:
+            return
+        self.seen.add(key)
+        edits, keep, _, repl = self.scope(path)
+        before = self.src.read(old)[1]
+        after = self.out.read(new)[1]
+        if repl:
+            if after != Path(repl.replacement).read_bytes():
+                self.fail(f"{path}: not the content its replace-path rule names")
+            return
+        if b"\0" in before[:8000]:
+            self.count("binary blob versions")
+            if before != after:
+                self.fail(f"{path}: a binary blob changed")
+            return
+        self.count("text blob versions")
+        expected = before
+        for rule in edits:
+            expected = rule.apply(expected)
+        if expected != before:
+            self.count("text blob versions with rule replacements")
+        rewritten = self.compare_words(expected, after, f"{path} ({old[:12]})", keep)
+        if rewritten:
+            self.count("text blob versions with rewritten ids")
+
+    def tip_diff(self):
+        """The tips' trees, path by path: what the rules and the id rewriting changed."""
+        for _, src, pub in self.tips:
+            o_tree = self.walk(self.record(self.src, src)[0][0].split()[1].decode(), self.src)
+            p_tree = self.walk(self.record(self.out, pub)[0][0].split()[1].decode(), self.out)
+            for path, (mode, oid) in sorted(o_tree.items()):
+                if mode in ("40000", "160000") or path not in p_tree or p_tree[path][1] == oid:
+                    continue
+                edits, keep, _, _ = self.scope(path)
+                before, after = self.src.read(oid)[1], self.out.read(p_tree[path][1])[1]
+                expected = before
+                for rule in edits:
+                    expected = rule.apply(expected)
+                ruled = sum(1 for x, y in zip(before.split(b"\n"), expected.split(b"\n")) if x != y)
+                ids = sum(1 for x, y in zip(TOKEN.findall(expected), TOKEN.findall(after)) if x != y)
+                self.tip_changes[path] = (ruled, ids, len(before), len(after))
+
+    def commits(self):
+        self.seen = set()
+        for orig in self.order:
+            pub = self.map.get(orig)
+            if not pub:
+                continue
+            o_head, o_msg = self.record(self.src, orig)
+            p_head, p_msg = self.record(self.out, pub)
+            o_keep = [l for l in o_head if not l.startswith((b"tree ", b"parent ")) and not l.startswith(SIGNATURES)
+                      and not l.startswith(b" ")]
+            p_keep = [l for l in p_head if not l.startswith((b"tree ", b"parent "))]
+            if len(o_keep) != len(p_keep):
+                self.fail(f"commit {pub[:12]}: headers differ")
+            for a, b in zip(o_keep, p_keep):
+                if a.startswith((b"author ", b"committer ")):
+                    ma, mb = sx.PERSON.match(a), sx.PERSON.match(b)
+                    tz = b"+0000" if self.args.timezone == "utc" else ma.group(4)
+                    if not mb or ma.group(1, 2, 3) != mb.group(1, 2, 3) or mb.group(4) != tz:
+                        self.fail(f"commit {pub[:12]}: {a.split()[0].decode()} changed beyond the time zone")
+                elif a != b:
+                    self.fail(f"commit {pub[:12]}: header {a.split()[0].decode()} changed")
+            if (o_msg is None) != (p_msg is None):
+                self.fail(f"commit {pub[:12]}: message presence changed")
+            elif o_msg is not None:
+                expected = o_msg
+                for rule in self.edits:
+                    if rule.applies(None):
+                        expected = rule.apply(expected)
+                if expected != o_msg:
+                    self.count("messages with rule replacements")
+                if self.compare_words(expected, p_msg, f"message of {orig[:12]}", False):
+                    self.count("messages with rewritten ids")
+            o_tree = self.walk(o_head[0].split()[1].decode(), self.src)
+            p_tree = self.walk(p_head[0].split()[1].decode(), self.out)
+            for path, (mode, oid) in o_tree.items():
+                drop = self.scope(path)[2]
+                if drop:
+                    if path in p_tree:
+                        self.fail(f"{path}: a dropped path is still in {pub[:12]}")
+                    continue
+                if path not in p_tree:
+                    if not any(path.startswith(p + "/") for p in o_tree if self.scope(p)[2]):
+                        self.fail(f"{path}: missing from {pub[:12]}")
+                    continue
+                pmode, poid = p_tree[path]
+                if pmode != mode:
+                    self.fail(f"{path}: mode {mode} became {pmode} in {pub[:12]}")
+                if mode not in ("40000", "160000"):
+                    self.blob_pair(path, oid, poid)
+                elif mode == "160000" and poid != oid:
+                    self.fail(f"{path}: a gitlink changed")
+            extra = set(p_tree) - set(o_tree)
+            if extra:
+                self.fail(f"{pub[:12]}: paths that the original does not have: {sorted(extra)[:3]}")
+
+    def record(self, reader, oid):
+        data = reader.read(oid)[1]
+        head, blank, message = data.partition(b"\n\n")
+        if not blank:
+            return data.rstrip(b"\n").split(b"\n"), None
+        return head.split(b"\n"), message
+
+    # --- words left in the export ------------------------------------------------------------
+    def words(self):
+        """Every hex word of every published text blob and message, by what it names."""
+        published = set(self.map.values())
+        kinds = {}
+        pub_commits = sorted(published)
+        blobs = set()
+        for pub in published:
+            head, msg = self.record(self.out, pub)
+            self.classify(msg or b"", f"message of {pub[:12]}", pub_commits, kinds, False)
+        for path, old, new in self.seen:
+            if (new, path) in blobs:
+                continue
+            blobs.add((new, path))
+            data = self.out.read(new)[1]
+            if b"\0" not in data[:8000]:
+                self.classify(data, path, pub_commits, kinds, self.scope(path)[1])
+        for kind, places in sorted(kinds.items()):
+            self.count(f"words naming {kind}", len(places))
+        self.word_kinds = kinds
+
+    def classify(self, data, where, pub_commits, kinds, keep):
+        for m in TOKEN.finditer(data):
+            w = m.group().decode()
+            if len(sx.with_prefix(pub_commits, w, 2)) == 1 and w in self.rewritten_words():
+                kind = "a published commit (rewritten)"
+            elif sx.with_prefix(self.other, w, 1):
+                kind = "an object of an other repository"
+            elif self.source_commit(w) and not keep:
+                kind = "an unpublished source commit"
+                self.fail(f"{where}: {w} names a source commit that is not published")
+            elif self.source_commit(w):
+                kind = "a source commit inside a keep-ids path"
+            else:
+                kind = "nothing in these repositories"
+            kinds.setdefault(kind, set()).add((where, w))
+
+    def rewritten_words(self):
+        if not hasattr(self, "_rewritten"):
+            self._rewritten = set()
+            for pub in self.map.values():
+                for n in range(7, 41):
+                    self._rewritten.add(pub[:n])
+        return self._rewritten
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--export", required=True)
+    parser.add_argument("--map", required=True)
+    parser.add_argument("--ref", action="append")
+    parser.add_argument("--rules", default=str(HERE / "sanitize-rules.txt"))
+    parser.add_argument("--private")
+    parser.add_argument("--other-repo", action="append", default=[])
+    parser.add_argument("--timezone", choices=("utc", "keep"), default="utc")
+    parser.add_argument("--list", type=int, default=12, help="words of each kind to print")
+    args = parser.parse_args(argv)
+    args.ref = args.ref or ["main"]
+    try:
+        check = Check(args)
+        check.structure()
+        check.commits()
+        check.words()
+        check.tip_diff()
+    except (sx.Fail, OSError, ValueError) as error:
+        print(f"sanitize-verify: {error}", file=sys.stderr)
+        return 2
+    for key, value in sorted(check.counts.items()):
+        print(f"{key}: {value}")
+    for kind, places in sorted(check.word_kinds.items()):
+        if kind != "a published commit (rewritten)":
+            sample = sorted(places)[:args.list]
+            print(f"  {kind}: " + "; ".join(f"{w} in {where}" for where, w in sample)
+                  + (" ..." if len(places) > args.list else ""))
+    print("tip diff summary (path: lines changed by the rules, commit-id words rewritten, bytes before -> after):")
+    for path, (ruled, ids, before, after) in sorted(check.tip_changes.items()):
+        print(f"  {path}: {ruled} lines by rules, {ids} ids, {before} -> {after} bytes")
+    if not check.tip_changes:
+        print("  (the tips' trees are identical)")
+    for failure in check.failures[:50]:
+        print(f"FAIL {failure}")
+    if check.failures:
+        print(f"sanitize-verify: FAIL ({len(check.failures)} failures)", file=sys.stderr)
+        return 1
+    print("sanitize-verify: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -13,10 +13,10 @@ private | all | local/sanitize/rules.private | - | the literal strings that leav
 # the run part as <id>, as the tip does. Code that FORMATS such a name holds no digits of a
 # date and is untouched; so are dates alone (results/20261114-*.log) and times alone.
 pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
-# The kernel patch series records ids of the kernel repository (From and index lines): they
-# name objects there, not outer commits, and are never rewritten.
-keep-ids | path:kernel/series/*.patch | - | - | the exported kernel patches cite objects of the kernel repository, which keeps its ids
-keep-ids | path:kernel/series.tree | - | - | the tree id of the kernel repository that the series rebuilds
+# No keep-ids rule: the kernel patch series cites objects of the kernel repository (its From
+# and index lines), which the export tells apart by looking them up there (--other-repo) and
+# leaves alone; an outer commit that a kernel commit message cites as test evidence is
+# rewritten like any other.
 # The earlier project's tree, cited by the commit its code was copied from; that repository is
 # not part of this export and keeps its ids.
 foreign-id | all | a581659e | - | the commit of the earlier project tree that ported code names as its origin

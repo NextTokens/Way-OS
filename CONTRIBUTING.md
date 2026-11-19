@@ -97,3 +97,6 @@ and notes you push.
 not yet fixed in an issue, a pull request, a commit message or a test name. A security policy
 with a private contact will be published in this repository; until it is, open an issue that
 says only that you have a security report and asks for a private channel, with no details.
+
+**The history is a sanitized export** of the development history: `docs/HISTORY.md` says what
+that means for commit ids cited elsewhere.

@@ -105,6 +105,7 @@ def build():
                                          f"Replay local/tmp/way-auditquote/{REPLAY}/serial.log\n"
                                          f"Evidence local/tmp/way-secureboot/{SB_WALK}\n")
     (repo / "run.py").write_text("import os, time\n" + FORMATTED + FORMATTED_HEX)
+    (repo / "scratch.sh").write_text('work=$(mktemp -d "$WL/local/tmp/way-x/case.XXXXXXXX")\n')  # a template, no run
     (repo / "late.bin").write_bytes(LATE_NUL)
     # A kernel patch as git format-patch writes it, with the author's local offset in Date:.
     git(other, "checkout", "-q", "-b", "work")

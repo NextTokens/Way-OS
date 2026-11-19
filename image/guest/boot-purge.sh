@@ -29,8 +29,10 @@ if [ -s /var/tmp/way-boot-purge.list ]; then
     sed -n 's/^Purg \([^ ]*\).*/\1/p' "$results/boot-purge-plan.log" | LC_ALL=C sort > /var/tmp/way-boot-purge.plan
     extra=$(LC_ALL=C comm -13 /var/tmp/way-boot-purge.list /var/tmp/way-boot-purge.plan)
     [ -z "$extra" ] || fail "boot purge would also remove: $(echo $extra)"
-    apt-get purge -y $(cat /var/tmp/way-boot-purge.list) > "$results/boot-purge.log" 2>&1 ||
-        fail 'boot purge failed'
+    # The distributor marks shim-signed (and so its GRUB) protected, to keep a UEFI machine
+    # bootable through them; here they are what must go, and the plan above shows nothing else does.
+    apt-get purge -y --allow-remove-essential $(cat /var/tmp/way-boot-purge.list) \
+        > "$results/boot-purge.log" 2>&1 || fail 'boot purge failed'
 fi
 rm -f /var/tmp/way-boot-purge.list /var/tmp/way-boot-purge.plan
 # What the packages' removal scripts leave behind for a kernel that is no longer there.

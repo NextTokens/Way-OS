@@ -382,6 +382,8 @@ finally:
             except subprocess.TimeoutExpired:
                 p.kill(); p.wait()
     server.shutdown(); server.server_close(); thread.join(timeout=2)
+    for name in ('ca.key', 'server.key'):
+        (WORK / name).unlink(missing_ok=True)
     for log in logs:
         log.close()
         data = Path(log.name).read_bytes()

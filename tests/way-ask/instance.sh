@@ -6,6 +6,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 kernel_src=${WL_KERNEL_SRC:-$root/linux}
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/instance-$$"
 mkdir -p "$work/payload/bin" "$work/payload/lib"
+trap 'rm -f "${work:?}/payload/ca.key" "${work:?}/payload/server.key"' EXIT
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 EXTRA_CFLAGS=-Werror

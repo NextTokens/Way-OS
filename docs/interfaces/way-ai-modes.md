@@ -38,7 +38,7 @@ the test double.
 The installed `way-ai-setup` helper requires root. In an active local session, `wayuser` can
 start it from any terminal through `pkexec` after authenticating with their own password
 (`AUTH_SELF`); a direct root invocation also works. A second user or an agent principal does
-not receive this grant and, without separate administrator authentication, is refused. This
+not receive this grant: the rule explicitly refuses them. This
 owner-password path means a process that convinces `wayuser` to authenticate could select an
 endpoint and enter its own key; the audit records the selected endpoint host for review.
 The tool offers set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
@@ -46,7 +46,11 @@ key is read without terminal echo and is never an argument or environment variab
 fixed, documented chat JSON request and response path are used. The endpoint's exact host
 is the allow-list entry. Setup rejects nonprintable or unsupported URL characters and has
 the broker's own parser validate the staged provider file before activation. An exclusive
-lock covers the whole operation, including the prompt. Setup writes each credential under a fresh private name, syncs it,
+lock covers the whole operation, including the prompt; a waiting setup reports only that another
+setup is in progress. After taking the lock, setup unlinks a crashed run's fixed staging
+entry without following a symlink and removes the key named by that regular staged file, if
+it is not the active key. A crash before the staged provider file is written may leave an
+unreferenced private key; successful activation or removal clears it. Setup writes each credential under a fresh private name, syncs it,
 then atomically switches the provider file to the matching endpoint and key name. The old
 broker keeps its old key name until restart, so it cannot send the new credential to the old
 endpoint. After a successful restart, setup removes retired keys. Remove deletes the provider
@@ -65,16 +69,31 @@ second user can ask through the shared answer endpoint but cannot inspect or cha
 without administrator authentication. Per-user billing and keys remain later integrations.
 
 The key is typed on a local TTY with echo disabled and its original terminal state is
-restored on normal completion, read errors and interruption. Input uses one bounded buffer
+restored on normal completion and read errors. On Linux x86_64, the prompt restores the TTY
+for every catchable signal whose default action terminates or dumps the process: SIGHUP,
+SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGUSR1, SIGSEGV, SIGUSR2,
+SIGPIPE, SIGALRM, SIGTERM, SIGSTKFLT, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGIO,
+SIGPWR, SIGSYS and real-time signals 34 through 64. Synchronous faults restore the TTY and
+then take their default action. SIGKILL cannot be caught; job-control stop signals do not
+end the prompt and are outside this termination claim. Input uses one bounded buffer
 which is zeroed before return. It reaches the provider only in an HTTPS
 authorization header assembled in the broker worker's memory. The broker clears its own
 temporary buffers; copies internal to the TLS/HTTP library are not under its direct control.
 The broker neither prints request headers nor upstream bodies. Errors use fixed
 messages; credentials never enter the protocol reply. `LimitCORE=0` and `RLIMIT_CORE=0`
 prevent core dumps. Setup and broker write no secret to logs, the journal, the audit chain
-or crash reports. The audit chain records intent before activation and a second record for
-completion or failure, with the administrator identity and endpoint host, never the key,
-its length or a derivative. The existing 160-byte audit value holds the bounded host and
+or crash reports. The audit chain records `provider.key.<operation>.intent` before activation
+and `provider.key.<operation>.outcome` with a `result` value. The distinct values are
+`unchanged` for a failed stage whose temporary files were removed,
+`stage-cleanup-incomplete` if either temporary removal or sync failed,
+`invalid-endpoint` for a rejected URL, `activated` for a
+successful set or replace, `active-unsynced`, `activated-restart-failed` or
+`activated-cleanup-failed` for a post-rename error, `removed` for successful removal,
+`partial-remove` or `removed-restart-failed` for removal errors, and `noop` for removal when
+already unconfigured. A rejected URL records `host=invalid`; a pre-activation failure that
+did not act on a host records `host=none`. Other records name the host selected or removed.
+Every record includes the administrator identity, never the key, its length or a derivative.
+The existing 160-byte audit value holds the bounded host, result and
 actor UID; no kernel change is needed. Tests use only generated throwaway keys and a local
 TLS stand-in server. Guest checks trace setup's descendant execs, inspect the journal and
 audit chain, and scan files readable by a second user under `/etc`, `/var`, `/run` and `/tmp`.

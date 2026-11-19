@@ -102,14 +102,17 @@ def ai(*args):
     return subprocess.run([str(BIN / 'ai'), *args], cwd=WORK, capture_output=True, timeout=5)
 
 
-def setup_env(test_root, broker_path=None):
-    return {**os.environ, 'WAY_AI_SETUP_TEST_ROOT': str(test_root),
-            'WAY_AI_SETUP_TEST_BROKER': str(broker_path or BIN / 'wayllm-broker')}
+def setup_env(test_root, broker_path=None, restart_fail=False):
+    env = {**os.environ, 'WAY_AI_SETUP_TEST_ROOT': str(test_root),
+           'WAY_AI_SETUP_TEST_BROKER': str(broker_path or BIN / 'wayllm-broker')}
+    if restart_fail:
+        env['WAY_AI_SETUP_TEST_RESTART_FAIL'] = '1'
+    return env
 
 
 def setup(operation, endpoint='', model='', key='', test_root=install,
-          expected=0, broker_path=None):
-    env = setup_env(test_root, broker_path)
+          expected=0, broker_path=None, restart_fail=False):
+    env = setup_env(test_root, broker_path, restart_fail)
     p = subprocess.Popen([str(SETUP), operation], cwd=WORK, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     processes.append(p)
@@ -121,6 +124,31 @@ def setup(operation, endpoint='', model='', key='', test_root=install,
     output, error = p.communicate(data, timeout=5)
     check(p.returncode == expected and token.encode() not in output + error and wrong.encode() not in output + error,
           f'{operation} exits {expected} without printing the key')
+    return output, error
+
+
+def blocked_validator(path):
+    path.write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import time
+base = Path(__file__)
+base.with_suffix('.entered').write_text(str(os.getpid()))
+while not base.with_suffix('.release').exists():
+    time.sleep(.01)
+raise SystemExit(1)
+''')
+    path.chmod(0o700)
+    return path.with_suffix('.entered'), path.with_suffix('.release')
+
+
+def wait_for(path):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        time.sleep(.01)
+    raise AssertionError(f'{path.name} did not appear')
 
 
 def broker():
@@ -143,20 +171,106 @@ try:
           test_root=failure_root, expected=1, broker_path=Path('/bin/false'))
     check(not list((failure_root / 'etc/wayllm/keys').iterdir()) and
           not (failure_root / 'etc/wayllm/providers.d/primary.conf').exists() and
-          b'provider.key.set.failed' in (failure_root / 'audit.log').read_bytes(),
+          b'provider.key.set.outcome actor_uid=' in (failure_root / 'audit.log').read_bytes() and
+          b'host=none result=unchanged' in (failure_root / 'audit.log').read_bytes() and
+          b'provider.key.set.failed' not in (failure_root / 'audit.log').read_bytes(),
           'failed staged parse removes the new key and records failure')
     setup('set', f'https://localhost:{server.server_port}/answer\tbad', 'test-model', token,
           test_root=failure_root, expected=1)
-    check(not list((failure_root / 'etc/wayllm/keys').iterdir()),
-          'unprintable endpoint refused before activation')
+    check(not list((failure_root / 'etc/wayllm/keys').iterdir()) and
+          b'host=invalid result=invalid-endpoint' in (failure_root / 'audit.log').read_bytes() and
+          b'host=localhost' not in (failure_root / 'audit.log').read_bytes(),
+          'invalid endpoint is refused and audit does not name the old host')
     stale = failure_root / 'etc/wayllm/providers.d/primary.conf.new'
-    stale.write_text('occupied staging name\n')
+    outside = failure_root / 'outside-staging-target'
+    outside.write_text('link target survives\n')
+    stale.symlink_to(outside)
     setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
-          test_root=failure_root, expected=1)
-    check(stale.read_text() == 'occupied staging name\n' and
-          not list((failure_root / 'etc/wayllm/keys').iterdir()),
-          'failed config create cleans only this invocation’s key')
-    stale.unlink()
+          test_root=failure_root)
+    check(not stale.exists() and not stale.is_symlink() and
+          outside.read_text() == 'link target survives\n' and
+          (failure_root / 'etc/wayllm/providers.d/primary.conf').exists(),
+          'lock-held recovery unlinks only the staging name without following a link')
+    setup('remove', test_root=failure_root)
+    setup('remove', test_root=failure_root)
+    check(b'provider.key.remove.intent' in (failure_root / 'audit.log').read_bytes() and
+          b'provider.key.remove.outcome actor_uid=' in (failure_root / 'audit.log').read_bytes() and
+          b'host=none result=noop' in (failure_root / 'audit.log').read_bytes() and
+          b'provider.key.remove.complete' not in (failure_root / 'audit.log').read_bytes(),
+          'already-unconfigured removal has intent and a distinct noop outcome')
+
+    crash_root = WORK / 'crashed-install'
+    crash_root.mkdir()
+    crash_validator = WORK / 'crash-validator'
+    entered, release = blocked_validator(crash_validator)
+    crashed = subprocess.Popen([str(SETUP), 'set'], env=setup_env(crash_root, crash_validator),
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(crashed)
+    crashed.stdin.write(f'https://localhost:{server.server_port}/answer\ntest-model\n{token}\n'.encode())
+    crashed.stdin.close()
+    wait_for(entered)
+    check((crash_root / 'etc/wayllm/providers.d/primary.conf.new').is_file() and
+          len(list((crash_root / 'etc/wayllm/keys').glob('primary-*'))) == 1,
+          'crash fixture reached the window after both staging writes and before rename')
+    crashed.kill()
+    crashed.wait(timeout=5)
+    release.touch()
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', wrong,
+          test_root=crash_root)
+    check(not (crash_root / 'etc/wayllm/providers.d/primary.conf.new').exists() and
+          len(list((crash_root / 'etc/wayllm/keys').glob('primary-*'))) == 1 and
+          wrong == next((crash_root / 'etc/wayllm/keys').glob('primary-*')).read_text(),
+          'next setup recovers crashed staging and orphan key under the lock')
+    setup('remove', test_root=crash_root)
+
+    cleanup_root = WORK / 'cleanup-install'
+    cleanup_root.mkdir()
+    cleanup_validator = WORK / 'cleanup-validator'
+    entered, release = blocked_validator(cleanup_validator)
+    pending = subprocess.Popen([str(SETUP), 'set'], env=setup_env(cleanup_root, cleanup_validator),
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(pending)
+    pending.stdin.write(f'https://localhost:{server.server_port}/answer\ntest-model\n{token}\n'.encode())
+    pending.stdin.close()
+    pending.stdin = None
+    wait_for(entered)
+    cleanup_keys = cleanup_root / 'etc/wayllm/keys'
+    cleanup_keys.chmod(0o500)
+    release.touch()
+    _, error = pending.communicate(timeout=5)
+    check(pending.returncode == 1 and b'provider configuration refused' in error and
+          b'Permission denied' not in error and
+          len(list(cleanup_keys.glob('primary-*'))) == 1 and
+          not (cleanup_root / 'etc/wayllm/providers.d/primary.conf.new').exists() and
+          b'host=none result=stage-cleanup-incomplete' in (cleanup_root / 'audit.log').read_bytes(),
+          'failed staging reports first error and still removes the staged config')
+    cleanup_keys.chmod(0o700)
+    setup('remove', test_root=cleanup_root)
+    check(not list(cleanup_keys.iterdir()), 'recoverable staged key removed after cleanup obstruction')
+
+    restart_root = WORK / 'restart-install'
+    restart_root.mkdir()
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
+          test_root=restart_root, expected=1, restart_fail=True)
+    check((restart_root / 'etc/wayllm/providers.d/primary.conf').exists() and
+          b'host=localhost result=activated-restart-failed' in (restart_root / 'audit.log').read_bytes() and
+          b'provider.key.set.failed' not in (restart_root / 'audit.log').read_bytes(),
+          'post-rename restart failure records the active new pair')
+    setup('remove', test_root=restart_root)
+
+    invalid_root = WORK / 'invalid-replacement'
+    invalid_root.mkdir()
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
+          test_root=invalid_root)
+    retained_key = next((invalid_root / 'etc/wayllm/keys').glob('primary-*'))
+    setup('replace', f'https://localhost:{server.server_port}/answer\tbad', 'test-model', wrong,
+          test_root=invalid_root, expected=1)
+    outcome_line = next(line for line in (invalid_root / 'audit.log').read_bytes().splitlines()
+                        if line.startswith(b'provider.key.replace.outcome '))
+    check(b'host=invalid result=invalid-endpoint' in outcome_line and
+          b'host=localhost' not in outcome_line and retained_key.read_text() == token,
+          'invalid replacement names no previously configured host and keeps its key')
+    setup('remove', test_root=invalid_root)
     lock_root = WORK / 'locked-install'
     lock_root.mkdir()
     first = subprocess.Popen([str(SETUP), 'set'], env=setup_env(lock_root),
@@ -169,7 +283,9 @@ try:
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     processes.append(second)
     time.sleep(.1)
-    check(second.poll() is None, 'remove waits for active setup lock')
+    check(second.poll() is None and bool(select.select([second.stderr], [], [], 5)[0]) and
+          b'another setup is in progress; waiting' in os.read(second.stderr.fileno(), 160),
+          'waiting setup reports contention without another run’s details')
     first.communicate(f'https://localhost:{server.server_port}/answer\ntest-model\n{token}\n'.encode(), timeout=5)
     check(first.returncode == 0, 'locked setup completed')
     second.communicate(timeout=5)
@@ -255,11 +371,14 @@ try:
     check(ai('hello').returncode == 3 and not key_file.exists(),
           'remove returns to not-configured mode')
     audit = (install / 'audit.log').read_bytes()
-    check(b'provider.key.set.intent' in audit and b'provider.key.set.complete' in audit and
+    check(b'provider.key.set.intent' in audit and b'provider.key.set.outcome' in audit and
           audit.count(b'provider.key.replace.intent') == 3 and
-          audit.count(b'provider.key.replace.complete') == 3 and
-          b'provider.key.remove.intent' in audit and b'provider.key.remove.complete' in audit and
-          b'host=localhost' in audit and token.encode() not in audit and wrong.encode() not in audit,
+          audit.count(b'provider.key.replace.outcome') == 3 and
+          b'provider.key.remove.intent' in audit and b'provider.key.remove.outcome' in audit and
+          b'host=localhost result=activated' in audit and
+          b'host=localhost result=removed' in audit and
+          b'provider.key.set.complete' not in audit and b'provider.key.replace.complete' not in audit and
+          token.encode() not in audit and wrong.encode() not in audit,
           'audit records intent, outcome, actor and host, never key bytes')
     for p in (a, b):
         proc = Path('/proc') / str(p.pid)
@@ -281,3 +400,7 @@ finally:
     server.shutdown(); server.server_close(); thread.join(timeout=2)
     for log in logs:
         log.close()
+    for path in WORK.rglob('*'):
+        if path.name in ('ca.key', 'server.key') or path.name.startswith('primary-'):
+            if path.is_file() or path.is_symlink():
+                path.unlink()

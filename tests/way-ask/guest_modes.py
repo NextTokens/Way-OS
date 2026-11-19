@@ -11,6 +11,7 @@ import re
 import resource
 import select
 import secrets
+import signal
 import ssl
 import subprocess
 import termios
@@ -107,7 +108,7 @@ def setup(operation, answers):
             os.waitpid(pid, 0)
 
 
-def interrupted_prompt(endpoint):
+def interrupted_prompt(endpoint, sent_signal):
     pid, tty = pty.fork()
     if pid == 0:
         os.execv('/usr/lib/way-image/way-ai-setup', ['way-ai-setup', 'set'])
@@ -126,7 +127,12 @@ def interrupted_prompt(endpoint):
             if select.select([tty], [], [], .1)[0]: transcript += os.read(tty, 4096)
         partial = token[:12].encode()
         os.write(tty, partial)
-        os.write(tty, b'\x03')
+        if sent_signal == signal.SIGINT:
+            os.write(tty, b'\x03')
+        elif sent_signal == signal.SIGQUIT:
+            os.write(tty, b'\x1c')
+        else:
+            os.kill(pid, sent_signal)
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             ended, status = os.waitpid(pid, os.WNOHANG)
@@ -142,7 +148,7 @@ def interrupted_prompt(endpoint):
         assert partial not in transcript, 'partial key echoed on interrupted terminal'
         assert not Path('/etc/wayllm/providers.d/primary.conf').exists()
         assert not list(Path('/etc/wayllm/keys').glob('primary-*'))
-        print('WAY-ASK interrupted key prompt restored terminal echo: PASS', flush=True)
+        print(f'WAY-ASK signal {sent_signal} restored terminal echo: PASS', flush=True)
     finally:
         os.close(tty)
 
@@ -168,13 +174,23 @@ try:
     trace_output = witness.communicate(timeout=5)
     assert witness.returncode == 99 and token.encode() not in b''.join(trace_output), \
         'exec tracer did not fail on a real argv leak'
+    assert Path('/usr/bin/pkexec').is_file() and os.access('/usr/bin/pkexec', os.X_OK), \
+        'pkexec missing; refusal by policy was not exercised'
+    assert Path('/usr/local/bin/way-ai-setup').is_file() and \
+        Path('/usr/lib/way-image/way-ai-setup').is_file(), 'setup helper or wrapper missing'
     for principal in ('way-second', 'way-agent', 'way-system-agent'):
+        pwd.getpwnam(principal)
         denied = cmd('runuser', '-u', principal, '--', '/usr/local/bin/way-ai-setup', 'remove')
-        assert denied.returncode != 0, (principal, denied)
+        denial_text = (denied.stdout + denied.stderr).lower()
+        assert denied.returncode != 0 and \
+            (b'not authorized' in denial_text or b'not authorised' in denial_text) and \
+            b'authentication agent' not in denial_text, (principal, denied)
         denied = cmd('runuser', '-u', principal, '--', '/usr/lib/way-image/way-ai-setup', 'remove')
-        assert denied.returncode != 0, (principal, denied)
+        assert denied.returncode != 0 and b'run as administrator inside an installed Way guest' in denied.stderr, \
+            (principal, denied)
     print('WAY-ASK second user and agent principals refused setup: PASS', flush=True)
-    interrupted_prompt(f'https://localhost:{server.server_port}/answer')
+    for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1):
+        interrupted_prompt(f'https://localhost:{server.server_port}/answer', sent_signal)
     setup('set', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                   (b'Provider model name:', 'test-model'),
                   (b'Provider key (input hidden):', token)])
@@ -229,8 +245,8 @@ try:
     (RESULTS / 'journal-export').write_bytes(journal.stdout)
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
     assert audit.returncode in (0, 2) and b'provider.key.set.intent' in audit.stdout and \
-        b'provider.key.set.complete' in audit.stdout and b'provider.key.replace.intent' in audit.stdout and \
-        b'provider.key.replace.complete' in audit.stdout and b'host=localhost' in audit.stdout and \
+        b'provider.key.set.outcome' in audit.stdout and b'provider.key.replace.intent' in audit.stdout and \
+        b'provider.key.replace.outcome' in audit.stdout and b'host=localhost result=activated' in audit.stdout and \
         token.encode() not in audit.stdout and \
         wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-set.log').write_bytes(audit.stdout)
@@ -244,7 +260,7 @@ try:
     assert not key.exists()
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
     assert audit.returncode in (0, 2) and b'provider.key.remove.intent' in audit.stdout and \
-        b'provider.key.remove.complete' in audit.stdout and \
+        b'provider.key.remove.outcome' in audit.stdout and b'host=localhost result=removed' in audit.stdout and \
         token.encode() not in audit.stdout and wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-remove.log').write_bytes(audit.stdout)
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')

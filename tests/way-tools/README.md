@@ -277,17 +277,23 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   stub's words above and below each boundary, a machine that started twice, a console that
   begins in the middle of the boot, a second hand-over after the judged one.
   Every case runs; the last line says how many gave another verdict than expected. Each case is
-  one call of `expect` (`verdict.sh`), which prints one verdict line, `way-tools: ok …` or
-  `way-tools: WRONG …`, and appends the same line to a ledger file in the scratch. The verdict
-  is read from that ledger, so a case that ran in a subshell, a pipeline or a command
-  substitution counts too; and the suite checks itself: the verdict lines printed must be the
-  cases its own shell counted, and their WRONG lines the ones it counted, or the suite fails
-  and says so (`way-tools: self-check: …`). A program the suite runs (`walks_test.py`,
-  `handover-test.sh` and the others) is one case, by its exit status; its own lines carry its
-  own prefix (`walks: ok …`), so the `way-tools: ok` lines of the output are the suite's cases.
+  one call of `expect` (`verdict.sh`), which appends its verdict line, `way-tools: ok …` or
+  `way-tools: WRONG …`, to a ledger file in the scratch and then prints the same line. The
+  verdict is read from that ledger, so a case that ran in a subshell, a pipeline (also one whose
+  reader has gone), a command substitution or a background job counts too; `verdict_end` waits
+  for the suite's background jobs first, and closes the ledger: a case after the verdict (an
+  EXIT trap, say) fails the run. The suite checks itself: the ledger must be its opening line
+  and then exactly the cases its own shell counted, with as many WRONG lines as it counted, or
+  the suite fails and says so (`way-tools: self-check: …`). It cannot catch code in the suite's
+  own shell that changes the counters and the ledger together. A program the suite runs
+  (`walks_test.py`, `handover-test.sh` and the others) is one case, by its exit status; its own
+  lines carry its own prefix (`walks: ok …`), so the `way-tools: ok` lines of the output are
+  the suite's cases.
 - `verdict-test.sh` (run by `run.sh`) holds the host cases of that verdict: a wrong case in the
-  suite's shell, an ok or wrong case in a subshell, a pipeline and a command substitution, a
-  file-fed loop, a got of two lines, a lost ledger line, a program's look-alike line.
+  suite's shell; an ok and a wrong case in a subshell, a pipeline and a command substitution; a
+  wrong case on a pipe whose reader has gone; an unwaited background job; a case in an EXIT trap
+  and one after the verdict; a subshell's failure followed by an emptied ledger; a lost and an
+  extra ledger line; a file-fed loop; a got of two lines; a program's look-alike line.
 - `handover-test.sh` (run by `run.sh`) builds the hand-over program for the host and feeds it
   a kernel log that grows while it prints: every record once and in order, whatever the
   burst, and the end line's fields. A payload's output is passed on byte for byte: a failure

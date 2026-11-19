@@ -12,10 +12,10 @@ rm -rf "${SCRATCH:?}"
 mkdir -p "$SCRATCH"
 total=0
 bad=0
-# suite <name> <status wanted> <last line wanted (a grep pattern)> <body>
+# suite <name> <status wanted> <last line wanted (a grep pattern)> <body> [<after the verdict>]
 suite() {
     total=$((total + 1))
-    printf '%s\n' 'set -eu' ". \"$WL/tests/way-tools/verdict.sh\"" "verdict_start \"$SCRATCH/$1.ledger\"" "$4" 'verdict_end' > "$SCRATCH/$1.sh"
+    printf '%s\n' 'set -eu' ". \"$WL/tests/way-tools/verdict.sh\"" "verdict_start \"$SCRATCH/$1.ledger\"" "$4" 'verdict_end' "${5:-}" > "$SCRATCH/$1.sh"
     status=0
     sh "$SCRATCH/$1.sh" > "$SCRATCH/$1.out" 2>&1 || status=$?
     last=$(tail -n 1 "$SCRATCH/$1.out")
@@ -31,6 +31,21 @@ suite parent-wrong 1 '^way-tools: FAIL (1 of 3 cases' 'expect a a one; expect b 
 suite subshell-wrong 1 'self-check' 'expect a a one; ( expect b x "in a subshell" ); expect c c three'
 suite subshell-ok 1 'self-check' 'expect a a one; ( expect b b "in a subshell" ); expect c c three'
 suite pipeline-ok 1 'self-check' 'printf "x\n" | while read -r x; do expect a a "in a pipeline"; done; expect c c three'
+suite pipeline-wrong 1 'self-check' 'printf "x\n" | while read -r x; do expect a b "in a pipeline"; done; expect c c three'
+# The reader of the pipeline has gone before the case prints: the print fails, the ledger line is there.
+suite broken-pipe 1 'self-check' 'expect a b "on a pipe whose reader has gone" 2>&1 | true; expect c c three'
+suite broken-pipe-late 1 'self-check' '( echo match; sleep 0.05; expect a b "after the reader found its match" ) 2>&1 | grep -q match; expect c c three'
+# A background job nobody waits for: verdict_end waits for it before it reads the ledger.
+suite unwaited-background-wrong 1 'self-check' '( sleep 0.2; expect a b "in a background job" ) & expect c c three'
+suite unwaited-background-ok 1 'self-check' 'expect a a "in a background job" & expect c c three'
+# After the verdict: the ledger is closed, a later case fails the run.
+suite exit-trap 1 'a case after the verdict' 'trap '"'"'expect a b "in an EXIT trap"'"'"' EXIT; expect c c three'
+suite exit-trap-ok 1 'a case after the verdict' 'trap '"'"'expect a a "an ok case in an EXIT trap"'"'"' EXIT; expect c c three'
+suite after-verdict 1 'a case after the verdict' 'expect c c three' 'expect a a "after the verdict"'
+# A subshell's failure, then the ledger emptied: its opening line is gone.
+suite subshell-wrong-then-emptied 1 'self-check' '( expect a b "in a subshell" ); : > "$VERDICT_LEDGER"; expect c c three'
+# A line in the ledger that no case wrote.
+suite extra-ledger-line 1 'self-check' 'expect a a one; echo "some other line" >> "$VERDICT_LEDGER"'
 suite substitution-ok 1 'self-check' 'got=$(expect a a "in a substitution"); expect c c three'
 suite substitution-wrong 1 'self-check' 'got=$(expect a x "in a substitution" 2>&1); expect c c three'
 suite file-fed-loop-ok 0 '^way-tools: PASS (2 cases)$' 'printf "x\ny\n" > "$VERDICT_LEDGER.in"; while read -r x; do expect a a "loop $x"; done < "$VERDICT_LEDGER.in"'
@@ -41,6 +56,8 @@ suite child-ok-lines 0 '^way-tools: PASS (1 cases)$' 'echo "way-tools: ok a line
 suite no-case 0 '^way-tools: PASS (0 cases)$' ':'
 # Each case printed exactly one line into the ledger: the multi-line got is one line.
 lines=$(grep -c '^way-tools: ' "$SCRATCH/multi-line-got.ledger" || true)
+opening=$(head -n 1 "$SCRATCH/multi-line-got.ledger")
+[ "$opening" = 'way-tools-ledger: open' ] || lines="no opening line"
 total=$((total + 1))
 if [ "$lines" -eq 2 ]; then
     echo "verdict-test: ok one ledger line per case for a got of two lines (2 lines)"

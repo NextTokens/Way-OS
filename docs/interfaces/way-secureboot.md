@@ -84,11 +84,10 @@ is mounted or passed to an installer.
    `\EFI\Linux\way-previous.efi` (previous), in that order
    (`image/secureboot/boot-entries.sh`). OVMF loads the first and authenticates it
    against `db`; when it cannot (a damaged or altered UKI) it says so and tries the
-   previous one. The console wording is expected, not yet seen in a guest: a
-   `BdsDxe: failed to load Boot#### ...` line naming `way.efi`, then a
-   `BdsDxe: starting Boot#### ...` line naming `way-previous.efi`; no test matches the
-   entry number, and the tests' patterns are kept in one place
-   (`tests/way-secureboot/firmware.py`), to be corrected there by the first guest run. Only this
+   previous one. As the preview stack's guest runs showed (2026-11-19):
+   `BdsDxe: failed to load Boot0000 "file way.efi" from \EFI\Linux\way.efi: Access Denied -- rejected probably by Secure Boot`, then `BdsDxe: starting Boot0001 "file way-previous.efi" from
+   \EFI\Linux\way-previous.efi`; no test matches the entry number, and the tests' patterns are
+   kept in one place (`tests/way-secureboot/firmware.py`). Only this
    project's certificate is in `db`, so nothing the distributor signed can start:
    until decision 9 the image booted the distributor's shim (re-signed, still
    embedding the distributor's vendor certificate) and its signed GRUB, which also

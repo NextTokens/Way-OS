@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The firmware's console lines the Secure Boot tests match, in one place.
 
-EXPECTED, NOT YET SEEN IN A GUEST: OVMF's wording when it refuses or starts one of the preview's
-boot entries (way.efi, then way-previous.efi, from the variable store's own entries; docs/
-interfaces/way-secureboot.md) is taken from OVMF's sources, not from a boot of this image. The
-first guest run of the preview stack settles it; correct it here, not in each test.
+SEEN IN A GUEST (the preview stack's heavy pass, 2026-11-19: the Secure Boot refusals, the release
+revocation walk and the recovery walk's level 1, each matched by the patterns below). OVMF printed,
+for the preview's boot entries (way.efi, then way-previous.efi, from the variable store's own
+entries; docs/interfaces/way-secureboot.md):
+    BdsDxe: failed to load Boot0000 "file way.efi" from \\EFI\\Linux\\way.efi: Access Denied -- rejected probably by Secure Boot
+    BdsDxe: starting Boot0001 "file way-previous.efi" from \\EFI\\Linux\\way-previous.efi
+and, with both refused, "BdsDxe: starting Boot0004 "UEFI Misc Device"" (the removable path). If a
+firmware prints otherwise, correct it here, not in each test.
 
 The entry NUMBER (Boot0000, Boot0001, ...) is never matched: which number a slot has is the
 variable store's business. A line is tied to a slot by the slot's file name on that same line

@@ -50,10 +50,10 @@ and `\EFI\Linux\way-previous.efi` (previous), both signed by this project. The p
 firmware variable file names them as boot entries in that order
 (`image/secureboot/boot-entries.sh`). The firmware tries the current one; when it cannot load
 it or its signature does not verify (a damaged file, an altered command line, kernel or
-initrd), it says so on the console and starts the previous one (the wording is expected,
-not yet seen in a guest: a `BdsDxe: failed to load Boot#### ...` line naming `way.efi`, then
-`BdsDxe: starting Boot#### ...` naming `way-previous.efi`; which entry number each has is the
-variable store's business, and no test depends on it). A store without these entries (a fresh firmware variable file) starts the
+initrd), it says so on the console and starts the previous one (as the preview stack's guest
+runs showed: `BdsDxe: failed to load Boot0000 "file way.efi" from \EFI\Linux\way.efi: Access Denied -- rejected probably by Secure Boot`, then `BdsDxe: starting Boot0001 "file way-previous.efi" from
+\EFI\Linux\way-previous.efi`; which entry number each has is the variable store's business,
+and no test depends on it). A store without these entries (a fresh firmware variable file) starts the
 removable path `\EFI\BOOT\BOOTX64.EFI`, systemd-boot signed by this project, which boots the
 current UKI and offers both in its menu (hold a key while it starts).
 

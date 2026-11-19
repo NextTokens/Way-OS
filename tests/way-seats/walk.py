@@ -71,7 +71,10 @@ def wait_password_prompt(boot, name, label):
     if label == 'Password':
         # GDM's generic placeholder has different glyph metrics from the
         # password-change prompts; its accent-coloured entry border is the stable cue.
-        ready = lambda im: walk.screens.accent_pixel(im.getpixel((503, 489))) and \
+        # Under Adwaita (the WayLinux brand) the focused entry spans x 467-813 with its top
+        # border at y 471-472 on the centre column (stack Part 2, 01-user-a-password.png);
+        # (503, 489), the distributor theme's border point, now falls on the placeholder text.
+        ready = lambda im: any(walk.screens.accent_pixel(im.getpixel((640, y))) for y in range(462, 486)) and \
                            45 < im.getpixel((640, 489))[0] < 80
     else:
         ready = lambda im: text_score(im, label, (510, 475, 720, 502), 15, 150) > .8

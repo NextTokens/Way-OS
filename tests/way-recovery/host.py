@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host test of tools/preview-recover.py on small GPT disks made by an ordinary user.
+
+boot-chain must copy the boot code, the BIOS boot, EFI and boot partitions from the pristine
+disk and leave every byte of the root partition as the broken disk has it; it must refuse a
+disk of another build and an existing output. save-home must copy /home and the setup record.
+"""
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests/way-release'))
+import fixtures  # noqa: E402
+
+TOOL = ROOT / 'tools/preview-recover.py'
+EPOCH = 1700000000
+
+
+def raw_of(image, raw):
+    subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(image), str(raw)], check=True)
+    return raw
+
+
+def extents(raw):
+    sys.path.insert(0, str(ROOT / 'tools'))
+    spec = __import__('importlib.util').util.spec_from_file_location('recover', TOOL)
+    recover = __import__('importlib.util').util.module_from_spec(spec)
+    spec.loader.exec_module(recover)
+    return {kind: (start, length) for kind, _, start, length in recover.gpt(raw)}, recover
+
+
+def span(raw, start, length):
+    with raw.open('rb') as disk:
+        disk.seek(start)
+        return disk.read(length)
+
+
+def tool(*args):
+    return subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True)
+
+
+def main():
+    work = ROOT / 'local/tmp' / ('preview-recover-test-' + secrets.token_hex(4))
+    work.mkdir(parents=True)
+    failures = []
+
+    def check(name, good, detail=''):
+        print(f"preview-recover test: {'ok' if good else 'FAIL'} {name}")
+        if not good:
+            failures.append(name)
+            print(detail[-1500:])
+
+    try:
+        def disk(name, marker):
+            files = {'esp': fixtures.fat_image(work / f'{name}.esp', {'EFI/Linux/way.efi': b'uki ' + marker})}
+            for kind, content in (('boot', {'grub/grub.cfg': b'linux /vmlinuz-x\n'}),
+                                  ('root', {'etc/way/setup': b'recorded=1\nai=enabled\nagents=enabled\n',
+                                            'home/wayuser/notes.txt': marker})):
+                files[kind] = fixtures.ext4_image(work / f'{name}.{kind}',
+                                                  fixtures.tree(work / name / kind, content, EPOCH),
+                                                  16 * fixtures.MIB, EPOCH)
+            files['bios'] = work / f'{name}.bios'
+            files['bios'].write_bytes(b'\x90' * fixtures.MIB)
+            return fixtures.disk(work / f'{name}.qcow2', [(kind, files[kind]) for kind in ('esp', 'boot', 'root', 'bios')])
+
+        pristine = disk('pristine', b'pristine')
+        # The broken disk: the pristine one, then its root written (the user's files) and its
+        # boot chain damaged (EFI partition, boot partition, BIOS boot partition, boot code).
+        broken_raw = raw_of(pristine, work / 'broken.raw')
+        layout, recover = extents(broken_raw)
+        with broken_raw.open('r+b') as image:
+            for kind in (recover.ESP, recover.XBOOTLDR, recover.BIOS_BOOT):
+                start, length = layout[kind]
+                image.seek(start + length // 2)
+                image.write(b'\xde\xad' * 2048)
+            image.seek(0)
+            image.write(b'\xcc' * 440)
+            start, length = layout[recover.ROOT_X86_64]
+            image.seek(start + length - 8192)
+            image.write(b'user data written after installation')
+        broken = work / 'broken.qcow2'
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(broken_raw), str(broken)], check=True)
+        output = work / 'repaired.qcow2'
+        result = tool('boot-chain', broken, pristine, output)
+        check('boot-chain restores', result.returncode == 0 and output.is_file(), result.stdout + result.stderr)
+        repaired, original = raw_of(output, work / 'repaired.raw'), raw_of(pristine, work / 'pristine.raw')
+        for kind in (recover.ESP, recover.XBOOTLDR, recover.BIOS_BOOT):
+            check(f'{kind} partition is the pristine one', span(repaired, *layout[kind]) == span(original, *layout[kind]))
+        check('boot code is the pristine one', span(repaired, 0, 440) == span(original, 0, 440))
+        check('root partition is the broken disk\'s, byte for byte',
+              span(repaired, *layout[recover.ROOT_X86_64]) == span(broken_raw, *layout[recover.ROOT_X86_64]))
+        for path in (repaired, original, broken_raw):
+            path.unlink()
+        again = tool('boot-chain', broken, pristine, output)
+        check('an existing output is refused', again.returncode == 1 and 'exists' in again.stderr, again.stderr)
+        other = disk('other', b'other build')
+        foreign = tool('boot-chain', broken, other, work / 'never.qcow2')
+        check('another build\'s disk is refused', foreign.returncode == 1 and not (work / 'never.qcow2').exists()
+              and 'partition tables' in foreign.stderr, foreign.stderr)
+        link = work / 'link.qcow2'
+        link.symlink_to(pristine)
+        linked = tool('boot-chain', broken, link, work / 'never.qcow2')
+        check('a link is refused', linked.returncode == 1 and 'not a regular file' in linked.stderr, linked.stderr)
+        saved = work / 'saved'
+        result = tool('save-home', output, saved)
+        check('save-home copies /home and the setup record', result.returncode == 0 and
+              (saved / 'home/wayuser/notes.txt').read_bytes() == b'pristine' and
+              b'recorded=1' in (saved / 'etc-way/setup').read_bytes(), result.stdout + result.stderr)
+    finally:
+        shutil.rmtree(work)
+    print('preview-recover test: ' + ('PASS' if not failures else f'FAIL ({len(failures)})'))
+    return 1 if failures else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

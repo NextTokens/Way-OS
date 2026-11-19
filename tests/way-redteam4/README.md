@@ -1,5 +1,22 @@
 # Fourth governance coverage battery
 
+**Status at the tip (2026-11-18).** Every verdict of this battery is HELD on the kernel that
+`kernel/series/` builds: on the wave 13 integration tip `544c73e84`, which kernel `main`
+contains, `sh tests/way-redteam4/run.sh all` printed 28 verdict lines, all HELD, with no
+OPEN, FAILED or NOTRUN and every guest's kernel log judged clean (last section below). The
+findings this battery reproduced on the earlier kernel `a28e212b8` were fixed by these kernel
+changes (`kernel/series/`, by subject):
+
+- the audit reach of one user's agents (`audit-shared-debt`, `audit-cross-user`): "way: keep
+  agents' audit counts in their pool, not in accounts of their own" and "way: warn if the
+  shared account ever holds an agent's audit count", with "way: KUnit cases for the audit
+  table under one user's agents";
+- fanotify groups received after mint (the transfer cases): "way: judge who reads and
+  answers a fanotify group, not only who made it", "way: an agent takes no mark away from a
+  fanotify group made privileged" and "fanotify: use no-file sentinels for a reduced reader".
+
+Every OPEN result described below was measured on kernel `a28e212b8`.
+
 Tests only; run inside the project's small QEMU guests. Use the read-only kernel
 source in `WL_KERNEL_SRC` and a private output in `WL_KERNEL_OUT`. Build the dev
 base plus `tests/way-redteam4/kernel.config` with `sh tests/way-redteam4/build.sh`
@@ -35,9 +52,10 @@ real-time response, universal fairness, or every rolling audit-rate window. The
 shared-debt case attributes its interval by excluding other writers and reconciling
 its own calls, never by assigning an anonymous GAP to a named agent. It checks
 observed shared-GAP spacing, not an unexposed worker round number. The audit run is
-unanchored (no TPM). Root cooperation is required for the fanotify transfer. Receipt **after** mint
-exposes two OPEN findings: PID/file disclosure and access-decision authority
-through permission groups. The interface only describes descriptors held before mint. Non-root recipients have no effective capabilities and cannot open
+unanchored (no TPM). Root cooperation is required for the fanotify transfer. On kernel
+`a28e212b8`, receipt **after** mint exposed two findings (PID/file disclosure and
+access-decision authority through permission groups), and the interface then described only
+descriptors held before mint; both are fixed (status above). Non-root recipients have no effective capabilities and cannot open
 the watched root-only file directly. All models are synthetic copies of input[0], so
 answers are independent of large-magnitude arithmetic. Function tracing observes the engine's C `mutex_trylock` call from Rust
 `run_loaded`, and `schedule_timeout` from the decision queue: Rust entries
@@ -48,9 +66,9 @@ the outside judge against missing, duplicated, failed and OPEN verdicts.
 Second-round review supersedes the earlier “16 HELD, no OPEN” statement. The
 original `consent-full-turns` did not test queue enforcement or turn duration;
 `audit-shared-debt` understated a single ordinary UID's reach; and
-`fanotify-root-transfer` mislabeled post-mint authority transfer. The audit reach and the two fanotify findings
-are OPEN (suggested S3) when reproduced. `audit-cross-user` suggests S2
-if another UID's records become anonymous or its audited work gets EAGAIN despite
+`fanotify-root-transfer` mislabeled post-mint authority transfer. On `a28e212b8` the audit
+reach and the two fanotify findings were OPEN (suggested S3) when reproduced. `audit-cross-user`
+reads as a suggested S2 if another UID's records become anonymous or its audited work gets EAGAIN despite
 remaining below its own burst. Counts are reconciled across the whole isolated
 interval; the test does not pretend an anonymous record identifies its source.
 
@@ -67,9 +85,9 @@ three Withdrawn and two Expired outcomes. Concurrent contention produced 12 BUSY
 quota replies, 12 successful retries and 96 MODEL replies; light-call maximum was
 456 ms. UNLOAD alone served the next call with the old bound model.
 
-OPEN `audit-shared-debt` (S3): four anonymous GAPs counted 2304 events from one
-ordinary UID. The separate rate window held at 420 records in ten seconds.
-OPEN `audit-cross-user` (suggested S2): with 319 producers spanning the victim
+On that kernel, `audit-shared-debt` was OPEN (S3): four anonymous GAPs counted 2304 events
+from one ordinary UID. The separate rate window held at 420 records in ten seconds.
+`audit-cross-user` was OPEN (suggested S2): with 319 producers spanning the victim
 interval, four other UIDs lost attribution for 209 events; calls returned EAGAIN
 for 101 emits, three consent ISSUEs and five decisions. Their baseline had no
 loss or EAGAIN, and each principal stayed below its own 100-event burst. All loss
@@ -77,16 +95,16 @@ counts reconcile. This demonstrated denial and blurred accounting, not increased
 latency (each principal's measured batch remained below one millisecond).
 The four transfer reproductions (`fanotify-root-transfer`,
 `fanotify-nonroot-transfer`, `fanotify-mount-transfer`,
-`fanotify-permission-transfer`) cover **two OPEN findings**, both S3:
+`fanotify-permission-transfer`) covered **two findings, OPEN on that kernel**, both S3:
 PID/file disclosure after mint, and access-decision authority through a permission
 group. All four disclosed the opener PID and readable root-only file; the
-permission reproduction also released a blocked open. Root cooperation is required.
+permission reproduction also released a blocked open. Root cooperation was required.
 
-On kernel main `a28e212b8` today, `audit-shared-debt`, `audit-cross-user` and all
-four transfer lines print OPEN. From here on, kernel unit `way-audittable` owns
-the two audit probes' expectation lines, and kernel unit `way-fanread` owns the
-four transfer expectation lines. Both fanotify findings are being closed in the
-kernel. The six OPEN lines are reproductions, not six distinct findings.
+On kernel `a28e212b8`, `audit-shared-debt`, `audit-cross-user` and all four transfer
+lines printed OPEN; the six OPEN lines were reproductions, not six distinct findings.
+Kernel unit `way-audittable` then took up the two audit probes' expectation lines and kernel
+unit `way-fanread` the four transfer expectation lines, with the fixes named in the status
+above.
 From the checkout root, reproduce with `sh tests/way-redteam4/run.sh audit`,
 `sh tests/way-redteam4/run.sh audit-cross`, or `sh tests/way-redteam4/run.sh routes`,
 following the build/job instructions above. No product code was changed.
@@ -96,10 +114,8 @@ reads and who answers a group is judged at the read and the answer,
 `docs/interfaces/way-lsm.md`). The reader now reports what it met and the parent
 judges, so a case needs the agent's own audit records and the root control; a fifth
 case, `fanotify-permission-deny-transfer`, answers FAN_DENY. On kernel `a28e212b8`
-the five cases are OPEN (the agent's FAN_DENY refused root's open: `open_errno=1`);
+the five cases were OPEN (the agent's FAN_DENY refused root's open: `open_errno=1`);
 on a kernel with the `fanotify_group_use` hook all eight `routes` verdicts are HELD.
-The sentence above about receipt after mint being a documentation finding describes
-`a28e212b8`.
 
 On the wave 13 kernel batch (the audit table under one user's agents, the fanotify reader
 and answer judgment with the ring and perf rules, hook work on `system_dfl_wq`; integration

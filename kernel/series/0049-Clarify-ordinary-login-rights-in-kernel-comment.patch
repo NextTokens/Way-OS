@@ -1,7 +1,7 @@
 From ee909225f05bb2034345d5135cb0c9ad30dc34f2 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 05:31:25 +0000
-Subject: [PATCH 49/51] Clarify ordinary login rights in kernel comment
+Subject: [PATCH 49/53] Clarify ordinary login rights in kernel comment
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

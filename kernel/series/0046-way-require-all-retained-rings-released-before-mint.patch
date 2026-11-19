@@ -1,7 +1,7 @@
 From 481991417bfab347c8beef5006b6d1e201de41b6 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 01:37:07 +0000
-Subject: [PATCH 46/51] way: require all retained rings released before mint
+Subject: [PATCH 46/53] way: require all retained rings released before mint
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

@@ -1,7 +1,7 @@
 From 6fe7940bfb18cf1e9be9ba53f4c62304fc6f4e61 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 04:39:46 +0000
-Subject: [PATCH 34/51] way: refuse agents the process-event connector's groups
+Subject: [PATCH 34/53] way: refuse agents the process-event connector's groups
 
 The connector's process events group (NETLINK_CONNECTOR, CN_IDX_PROC)
 is sent the fork, exec and exit of every process, with their ids, and

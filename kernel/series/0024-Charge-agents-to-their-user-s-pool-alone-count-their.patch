@@ -1,7 +1,7 @@
 From 8e18b3754abfd57fc1b32a1d0edf8a65da49a21e Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 00:39:22 +0000
-Subject: [PATCH 24/51] Charge agents to their user's pool alone; count their
+Subject: [PATCH 24/53] Charge agents to their user's pool alone; count their
  drops by name
 
 With an account per agent plus the pool, a run of 46 agents of different

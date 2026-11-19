@@ -1,0 +1,50 @@
+From 606dfaa225cb4c992a10de3daf2fc1daa88813a6 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 23:42:42 +0000
+Subject: [PATCH 53/53] audit: keep the context length until the
+ AUDIT_SIGNAL_INFO reply is sized
+
+The AUDIT_SIGNAL_INFO reply copies the sender's security context and
+then releases it before computing the reply's size from lsmctx.len.
+security_release_secctx() clears the whole lsm_context, its length
+included, so the reply is always sized without the context: the audit
+daemon gets the sender's uid and pid and an empty context whenever an
+LSM provides one.
+
+Release the context after the reply has been built. audit_send_reply()
+copies the payload into the reply it makes and queues that for a
+later thread, so the context is no longer needed by then.
+
+Measured in a QEMU guest with AppArmor: the reply was 8 bytes, the
+context "unconfined" missing (outer repository, tests/way-lsmorder).
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ kernel/audit.c | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/kernel/audit.c b/kernel/audit.c
+index 278eeafbf..a894e7265 100644
+--- a/kernel/audit.c
++++ b/kernel/audit.c
+@@ -1545,13 +1545,14 @@ static int audit_receive_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
+ 		}
+ 		sig_data->uid = from_kuid(&init_user_ns, audit_sig_uid);
+ 		sig_data->pid = audit_sig_pid;
+-		if (lsmprop_is_set(&audit_sig_lsm)) {
++		if (lsmprop_is_set(&audit_sig_lsm))
+ 			memcpy(sig_data->ctx, lsmctx.context, lsmctx.len);
+-			security_release_secctx(&lsmctx);
+-		}
+ 		audit_send_reply(skb, seq, AUDIT_SIGNAL_INFO, 0, 0,
+ 				 sig_data, struct_size(sig_data, ctx,
+ 						       lsmctx.len));
++		/* Releasing the context clears it, its length included. */
++		if (lsmprop_is_set(&audit_sig_lsm))
++			security_release_secctx(&lsmctx);
+ 		kfree(sig_data);
+ 		break;
+ 	case AUDIT_TTY_GET: {
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
 From a21594c14a42b1561704f51d4df8b46363f89882 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 22:10:19 +0000
-Subject: [PATCH 38/51] way: KUnit cases for the audit table under one user's
+Subject: [PATCH 38/53] way: KUnit cases for the audit table under one user's
  agents
 
 Two cases on a table of their own: one user's 400 agents all refused at

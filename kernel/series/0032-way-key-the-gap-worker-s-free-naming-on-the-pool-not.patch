@@ -1,7 +1,7 @@
 From 5199ef4936a858370e75cc1e8d5977dc554a887f Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 04:38:58 +0000
-Subject: [PATCH 32/51] way: key the gap worker's free naming on the pool, not
+Subject: [PATCH 32/53] way: key the gap worker's free naming on the pool, not
  on its account
 
 An account whose pool named an agent free in the current round is no

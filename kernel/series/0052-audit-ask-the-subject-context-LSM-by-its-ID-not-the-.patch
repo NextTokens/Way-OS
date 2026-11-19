@@ -1,0 +1,80 @@
+From 9ca7b4ca39975b82dc243b2f349654dc8d23f1dc Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 23:16:44 +0000
+Subject: [PATCH 52/53] audit: ask the subject-context LSM by its ID, not the
+ first provider
+
+audit_log_subj_ctx() and the AUDIT_SIGNAL_INFO reply ask for a subject
+context with LSM_ID_UNDEF when at most one LSM provides contexts.
+security_lsmprop_to_secctx() then calls the first LSM that registered
+the lsmprop_to_secctx hook, assuming it is the one that provides them.
+
+The BPF LSM registers every hook from boot and answers each with its
+default, -EOPNOTSUPP here. When bpf comes before the providing LSM in
+the LSM order (for example CONFIG_LSM ending in "bpf" and AppArmor
+appended by security=apparmor), every record with a subject loses its
+subj= field and audit_panic() is called. What that does depends on the
+audit failure mode: nothing with mode 0, a rate-limited "audit: error
+in audit_log_subj_ctx" with mode 1 (the default), and with mode 2 it
+panics the machine. AUDIT_SIGNAL_INFO fails with -EOPNOTSUPP.
+
+The providing LSMs announce themselves with audit_cfg_lsm(), so ask
+the first of them by its ID. Excusing -EOPNOTSUPP instead would drop
+the context the providing LSM has. With no provider announced, the old
+lookup is kept.
+
+Measured in a QEMU guest booted with security=apparmor and with an
+explicit lsm= list that puts bpf before apparmor (outer repository,
+tests/way-lsmorder).
+
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ kernel/audit.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/audit.c b/kernel/audit.c
+index 9412af914..278eeafbf 100644
+--- a/kernel/audit.c
++++ b/kernel/audit.c
+@@ -94,6 +94,18 @@ static u32 audit_obj_secctx_cnt;
+ static const struct lsm_id *audit_subj_lsms[MAX_LSM_COUNT];
+ static const struct lsm_id *audit_obj_lsms[MAX_LSM_COUNT];
+ 
++/*
++ * The module to ask for a subject context where a record has room for one.
++ * LSM_ID_UNDEF would ask the first module that registered the hook, and that
++ * need not be one that provides contexts: the BPF LSM registers every hook
++ * and answers -EOPNOTSUPP, so with bpf ahead of the provider in the LSM order
++ * the context would be lost. With no provider, the old lookup is kept.
++ */
++static int audit_subj_lsmid(void)
++{
++	return audit_subj_secctx_cnt ? audit_subj_lsms[0]->id : LSM_ID_UNDEF;
++}
++
+ /**
+  * struct audit_net - audit private network namespace data
+  * @sk: communication socket
+@@ -1520,7 +1532,8 @@ static int audit_receive_msg(struct sk_buff *skb, struct nlmsghdr *nlh,
+ 	case AUDIT_SIGNAL_INFO:
+ 		if (lsmprop_is_set(&audit_sig_lsm)) {
+ 			err = security_lsmprop_to_secctx(&audit_sig_lsm,
+-							 &lsmctx, LSM_ID_UNDEF);
++							 &lsmctx,
++							 audit_subj_lsmid());
+ 			if (err < 0)
+ 				return err;
+ 		}
+@@ -2314,7 +2327,8 @@ int audit_log_subj_ctx(struct audit_buffer *ab, struct lsm_prop *prop)
+ 		return 0;
+ 
+ 	if (audit_subj_secctx_cnt < 2) {
+-		error = security_lsmprop_to_secctx(prop, &ctx, LSM_ID_UNDEF);
++		error = security_lsmprop_to_secctx(prop, &ctx,
++						   audit_subj_lsmid());
+ 		if (error < 0) {
+ 			if (error != -EINVAL)
+ 				goto error_path;
+-- 
+2.53.0
+

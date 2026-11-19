@@ -1,7 +1,7 @@
 From c138ed01e330f5880a1648d867b86d2632d97ae9 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:07 +0000
-Subject: [PATCH 08/51] way: engine: state the inclusive accumulation bound
+Subject: [PATCH 08/53] way: engine: state the inclusive accumulation bound
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

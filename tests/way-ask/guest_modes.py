@@ -49,6 +49,17 @@ def cmd(*args):
     return subprocess.run(args, capture_output=True, timeout=10)
 
 
+def audit_has(output, name, host, result):
+    # The verifier displays the fixed-size kernel payload as a quoted string;
+    # its zero padding appears as dots after the complete result value.
+    exact_key = name.encode() + b'.'
+    fields = re.compile(rb'actor_uid=[0-9]+ host=([a-zA-Z0-9.-]+) '
+                        rb'result=([a-z-]+)\.*"$')
+    return any((match := fields.search(line)) is not None and
+               exact_key in line and match.groups() == (host.encode(), result.encode())
+               for line in output.splitlines())
+
+
 def setup(operation, answers):
     comparison, writer = os.pipe()
     pid, tty = pty.fork()
@@ -137,7 +148,10 @@ def interrupted_prompt(endpoint, sent_signal):
         while time.monotonic() < deadline:
             ended, status = os.waitpid(pid, os.WNOHANG)
             if ended:
-                assert os.waitstatus_to_exitcode(status) != 0
+                if sent_signal == signal.SIGSEGV:
+                    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSEGV
+                else:
+                    assert os.waitstatus_to_exitcode(status) != 0
                 break
             if select.select([tty], [], [], .1)[0]:
                 try: transcript += os.read(tty, 4096)
@@ -189,8 +203,15 @@ try:
         assert denied.returncode != 0 and b'run as administrator inside an installed Way guest' in denied.stderr, \
             (principal, denied)
     print('WAY-ASK second user and agent principals refused setup: PASS', flush=True)
-    for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1):
+    for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1, signal.SIGSEGV):
         interrupted_prompt(f'https://localhost:{server.server_port}/answer', sent_signal)
+    assert not audit_has(b'"provider.key.set.outcome..actor_uid=0 host=localhost '
+                         b'result=activated-restart-failed........"',
+                         'provider.key.set.outcome', 'localhost', 'activated') and \
+        not audit_has(b'"provider.key.remove.outcome..actor_uid=0 host=localhost '
+                      b'result=removed-restart-failed........"',
+                      'provider.key.remove.outcome', 'localhost', 'removed'), \
+        'audit parser accepted an outcome prefix'
     setup('set', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                   (b'Provider model name:', 'test-model'),
                   (b'Provider key (input hidden):', token)])
@@ -244,9 +265,11 @@ try:
     assert journal.returncode == 0 and token.encode() not in journal.stdout and wrong.encode() not in journal.stdout
     (RESULTS / 'journal-export').write_bytes(journal.stdout)
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.set.intent' in audit.stdout and \
-        b'provider.key.set.outcome' in audit.stdout and b'provider.key.replace.intent' in audit.stdout and \
-        b'provider.key.replace.outcome' in audit.stdout and b'host=localhost result=activated' in audit.stdout and \
+    assert audit.returncode in (0, 2) and \
+        audit_has(audit.stdout, 'provider.key.set.intent', 'localhost', 'pending') and \
+        audit_has(audit.stdout, 'provider.key.set.outcome', 'localhost', 'activated') and \
+        audit_has(audit.stdout, 'provider.key.replace.intent', 'localhost', 'pending') and \
+        audit_has(audit.stdout, 'provider.key.replace.outcome', 'localhost', 'activated') and \
         token.encode() not in audit.stdout and \
         wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-set.log').write_bytes(audit.stdout)
@@ -259,8 +282,9 @@ try:
     setup('remove', [])
     assert not key.exists()
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.remove.intent' in audit.stdout and \
-        b'provider.key.remove.outcome' in audit.stdout and b'host=localhost result=removed' in audit.stdout and \
+    assert audit.returncode in (0, 2) and \
+        audit_has(audit.stdout, 'provider.key.remove.intent', 'localhost', 'pending') and \
+        audit_has(audit.stdout, 'provider.key.remove.outcome', 'localhost', 'removed') and \
         token.encode() not in audit.stdout and wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-remove.log').write_bytes(audit.stdout)
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')

@@ -49,7 +49,10 @@ the broker's own parser validate the staged provider file before activation. An 
 lock covers the whole operation, including the prompt; a waiting setup reports only that another
 setup is in progress. After taking the lock, setup unlinks a crashed run's fixed staging
 entry without following a symlink and removes the key named by that regular staged file, if
-it is not the active key. A crash before the staged provider file is written may leave an
+it is not the active key. Recovery first writes `provider.key.recover.intent`, then a
+`provider.key.recover.outcome` value of `config-only`, `config-and-key`, an `-incomplete`
+form of either, or `unchanged`. These records describe entry removal without naming the
+credential. A crash before the staged provider file is written may leave an
 unreferenced private key; successful activation or removal clears it. Setup writes each credential under a fresh private name, syncs it,
 then atomically switches the provider file to the matching endpoint and key name. The old
 broker keeps its old key name until restart, so it cannot send the new credential to the old
@@ -76,13 +79,22 @@ SIGPIPE, SIGALRM, SIGTERM, SIGSTKFLT, SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF, SIGI
 SIGPWR, SIGSYS and real-time signals 34 through 64. Synchronous faults restore the TTY and
 then take their default action. SIGKILL cannot be caught; job-control stop signals do not
 end the prompt and are outside this termination claim. Input uses one bounded buffer
-which is zeroed before return. It reaches the provider only in an HTTPS
+which is zeroed before return. A terminating signal after the last input byte has been read
+still aborts setup before a credential is staged. It reaches the provider only in an HTTPS
 authorization header assembled in the broker worker's memory. The broker clears its own
 temporary buffers; copies internal to the TLS/HTTP library are not under its direct control.
 The broker neither prints request headers nor upstream bodies. Errors use fixed
 messages; credentials never enter the protocol reply. `LimitCORE=0` and `RLIMIT_CORE=0`
 prevent core dumps. Setup and broker write no secret to logs, the journal, the audit chain
-or crash reports. The audit chain records `provider.key.<operation>.intent` before activation
+or crash reports. After the exclusive lock, `provider.key.prepare.intent` precedes
+directory preparation and crash recovery; `provider.key.prepare.outcome` records `ready` or
+`failed`. Recovery has its own intent and outcome. Preflight failures after the first intent
+record an outcome if the audit chain accepts it. A failure before the installed-guest/root
+check, valid operation, trusted test base or exclusive lock cannot be recorded safely: the
+helper has no trusted, serialized audit context yet. If the audit chain itself refuses an
+outcome after a mutation, the prior intent remains but userspace cannot force a second
+record into the unavailable chain; setup reports the audit error. The audit chain records
+`provider.key.<operation>.intent` before activation
 and `provider.key.<operation>.outcome` with a `result` value. The distinct values are
 `unchanged` for a failed stage whose temporary files were removed,
 `stage-cleanup-incomplete` if either temporary removal or sync failed,

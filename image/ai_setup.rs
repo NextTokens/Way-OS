@@ -5,8 +5,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::fs::MetadataExt;
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(way_ai_setup_test))]
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::AtomicI32;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,12 +19,12 @@ unsafe extern "C" {
     fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
     fn tcgetattr(fd: i32, state: *mut Termios) -> i32;
     fn tcsetattr(fd: i32, action: i32, state: *const Termios) -> i32;
-    fn signal(number: i32, handler: usize) -> usize;
     fn siginterrupt(number: i32, interrupt: i32) -> i32;
     fn raise(number: i32) -> i32;
 }
 #[cfg(way_ai_setup_test)]
 unsafe extern "C" { fn fchown(fd: i32, uid: u32, gid: u32) -> i32; }
+unsafe extern "C" { fn signal(number: i32, handler: usize) -> usize; }
 unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 #[cfg(not(way_ai_setup_test))]
 #[repr(C)]
@@ -39,8 +40,17 @@ struct Termios {
 const _: [(); 60] = [(); std::mem::size_of::<Termios>()];
 #[cfg(not(way_ai_setup_test))]
 static TTY_FD: AtomicI32 = AtomicI32::new(-1);
-#[cfg(not(way_ai_setup_test))]
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(way_ai_setup_test)]
+extern "C" fn test_interruption(_number: i32) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+#[cfg(way_ai_setup_test)]
+struct TestSignalGuard(usize);
+#[cfg(way_ai_setup_test)]
+impl Drop for TestSignalGuard {
+    fn drop(&mut self) { unsafe { signal(10, self.0); } }
+}
 #[cfg(not(way_ai_setup_test))]
 static mut SAVED_TTY: Termios = Termios {
     iflag: 0, oflag: 0, cflag: 0, lflag: 0, line: 0, cc: [0; 32], ispeed: 0, ospeed: 0,
@@ -175,7 +185,15 @@ fn fixed_directory(path: &Path, mode: u32) -> io::Result<()> {
 }
 fn line(prompt: &str, secret: bool) -> io::Result<String> {
     #[cfg(way_ai_setup_test)]
-    let _ = secret;
+    let late_marker = if secret { std::env::var_os("WAY_AI_SETUP_TEST_LATE_SIGNAL_MARKER") }
+        else { None };
+    #[cfg(way_ai_setup_test)]
+    let test_guard = if late_marker.is_some() {
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        let prior = unsafe { signal(10, test_interruption as *const () as usize) };
+        if prior == usize::MAX { return Err(io::Error::last_os_error()); }
+        Some(TestSignalGuard(prior))
+    } else { None };
     #[cfg(way_ai_setup_test)]
     let mut input: Box<dyn Read> = Box::new(io::stdin());
     #[cfg(not(way_ai_setup_test))]
@@ -203,6 +221,20 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
                 Err(error) => return Err(error),
             }
         }
+        #[cfg(way_ai_setup_test)]
+        if let Some(marker) = &late_marker {
+            fs::write(marker, b"ready")?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !INTERRUPTED.load(Ordering::SeqCst) {
+                if std::time::Instant::now() >= deadline {
+                    return Err(io::Error::other("late signal test timed out"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        if secret && INTERRUPTED.load(Ordering::SeqCst) {
+            return Err(io::Error::other("input interrupted"));
+        }
         if len != 0 && bytes[len - 1] == b'\r' { len -= 1; }
         let value = std::str::from_utf8(&bytes[..len])
             .map_err(|_| io::Error::other("invalid input encoding"))?;
@@ -212,6 +244,11 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
     byte.fill(0);
     #[cfg(not(way_ai_setup_test))]
     { drop(input); drop(guard); if secret { println!(); } }
+    #[cfg(way_ai_setup_test)]
+    drop(test_guard);
+    if secret && INTERRUPTED.load(Ordering::SeqCst) {
+        return Err(io::Error::other("input interrupted"));
+    }
     result
 }
 fn endpoint_host(url: &str) -> io::Result<&str> {
@@ -287,7 +324,7 @@ fn configured_host(config: &Path) -> String {
             .and_then(|url| endpoint_host(url).ok().map(str::to_owned))))
         .unwrap_or_else(|| "none".into())
 }
-fn recover_staging(config_dir: &Path, key_dir: &Path, config: &Path) -> io::Result<()> {
+fn recover_staging(base: &Path, config_dir: &Path, key_dir: &Path, config: &Path) -> io::Result<()> {
     let staged = config_dir.join("primary.conf.new");
     let active_name = match fs::symlink_metadata(config) {
         Ok(meta) if meta.file_type().is_file() => {
@@ -308,16 +345,43 @@ fn recover_staging(config_dir: &Path, key_dir: &Path, config: &Path) -> io::Resu
                     .find_map(|line| line.strip_prefix("key_name = ").map(str::to_owned)))
                     .filter(|name| managed_key(name))
             } else { None };
+            let remove_key = staged_name.filter(|name| Some(name) != active_name.as_ref());
+            audit(base, "recover", "intent", "none", "pending")?;
             // Unlink the named entry; remove_file never follows a symlink.
-            fs::remove_file(&staged)?;
-            File::open(config_dir)?.sync_all()?;
-            if let Some(name) = staged_name.filter(|name| Some(name) != active_name.as_ref()) {
-                match fs::remove_file(key_dir.join(name)) {
-                    Ok(()) => File::open(key_dir)?.sync_all()?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(error),
+            let mut removed_config = false;
+            let mut removed_key = false;
+            let mut first_error = None;
+            match fs::remove_file(&staged) {
+                Ok(()) => removed_config = true,
+                Err(error) => first_error = Some(error),
+            }
+            if removed_config {
+                if let Err(error) = File::open(config_dir).and_then(|dir| dir.sync_all()) {
+                    first_error.get_or_insert(error);
+                }
+                if let Some(name) = remove_key {
+                    match fs::remove_file(key_dir.join(name)) {
+                        Ok(()) => {
+                            removed_key = true;
+                            if let Err(error) = File::open(key_dir).and_then(|dir| dir.sync_all()) {
+                                first_error.get_or_insert(error);
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                        Err(error) => { first_error.get_or_insert(error); }
+                    }
                 }
             }
+            let result = match (removed_config, removed_key, first_error.is_some()) {
+                (false, _, _) => "unchanged",
+                (true, false, false) => "config-only",
+                (true, true, false) => "config-and-key",
+                (true, false, true) => "config-only-incomplete",
+                (true, true, true) => "config-and-key-incomplete",
+            };
+            let recorded = audit(base, "recover", "outcome", "none", result);
+            if let Some(error) = first_error { return Err(error); }
+            recorded?;
         }
         Ok(_) => return Err(io::Error::other("unsafe staged provider entry")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -375,15 +439,26 @@ fn run() -> io::Result<()> {
     }
     let base = base()?;
     let _lock = setup_lock(&base)?;
-    let ids = broker_ids(&base)?;
+    audit(&base, "prepare", "intent", "none", "pending")?;
     let config_dir = location(&base, "/etc/wayllm/providers.d");
     let key_dir = location(&base, "/etc/wayllm/keys");
-    fixed_directory(&config_dir, 0o755)?;
-    fixed_directory(&key_dir, 0o700)?;
-    own_descriptor(&File::open(&key_dir)?, ids)?;
     let config = config_dir.join("primary.conf");
-    recover_staging(&config_dir, &key_dir, &config)?;
-    let exists = config.exists() || fs::read_dir(&key_dir)?.next().is_some();
+    let prepared = (|| -> io::Result<((u32, u32), bool)> {
+        let ids = broker_ids(&base)?;
+        fixed_directory(&config_dir, 0o755)?;
+        fixed_directory(&key_dir, 0o700)?;
+        own_descriptor(&File::open(&key_dir)?, ids)?;
+        recover_staging(&base, &config_dir, &key_dir, &config)?;
+        let exists = config.exists() || fs::read_dir(&key_dir)?.next().is_some();
+        Ok((ids, exists))
+    })();
+    let (ids, exists) = match prepared {
+        Ok(values) => { audit(&base, "prepare", "outcome", "none", "ready")?; values }
+        Err(error) => {
+            let _ = audit(&base, "prepare", "outcome", "none", "failed");
+            return Err(error);
+        }
+    };
     let operation = if args[1] == "remove" { "remove" }
         else if config.exists() { "replace" } else { "set" };
     let mut host = if operation == "remove" { configured_host(&config) } else { "none".into() };

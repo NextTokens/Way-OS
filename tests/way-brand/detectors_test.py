@@ -22,6 +22,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / 'tests/way-image'))
 sys.path.insert(0, str(ROOT / 'brand'))
 import screens  # noqa: E402
+import phrase_image  # noqa: E402  (on the path screens.py gives)
 import marker  # noqa: E402
 import brand  # noqa: E402
 import svg  # noqa: E402
@@ -158,6 +159,12 @@ def main():
     judge_folder(ROOT / 'tests/way-image/evidence', user, failures, 'evidence')
     shots = os.environ.get('WL_BRAND_SHOTS')
     if shots:
+        # The walk dumped the image's own UI font into its run folder (tests/way-image/walk.py,
+        # guest_ui_font): its screenshots are read in that font too, as the walk read them.
+        for folder in list(Path(shots).parents)[:2]:
+            for font in sorted(folder.glob('*-Regular.ttf')):
+                phrase_image.use_font(font)
+                print(f'detectors: walk screenshots read in the image font {font.name} too')
         judge_folder(Path(shots), user, failures, 'walk')
     print(f'detectors: {"FAIL " + ", ".join(failures) if failures else "PASS"}')
     return 1 if failures else 0

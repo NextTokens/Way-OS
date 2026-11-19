@@ -94,8 +94,10 @@
   `secureboot-replay.py`). Host test: `python3 tests/way-image/product_kernel_test.py`.
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
-- `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`, every
-  `Date:` header in UTC), refreshed at each milestone by `sh tools/export-series.sh`. `series.tree` names the tree those patches give on the release
+- `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),
+  refreshed at each milestone; every refresh ends with
+  `python3 -B tools/patch-dates-utc.py kernel/series/*.patch`, which writes each patch's `Date:`
+  header as the same instant in UTC (`--check` verifies it). `series.tree` names the tree those patches give on the release
   (`git -C linux rev-parse 'main^{tree}'`, written with each refresh); `sh tools/check-series.sh`
   unpacks the hash-checked release into scratch, applies the series and requires that tree,
   and, where `linux/` exists, that its `main` holds it too.

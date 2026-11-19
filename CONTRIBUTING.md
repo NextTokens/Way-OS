@@ -15,9 +15,11 @@ tests are held to.
   their result lines.
 - **Kernel changes** are published as the patch series in `kernel/series/`, not as a kernel
   tree. Rebuild the tree (`sh tools/fetch-kernel.sh`, then `git -C linux am` the series, as
-  `README.md` shows), commit your change in `linux/`, refresh `kernel/series/` and
-  `kernel/series.tree` with `sh tools/export-series.sh` (`git format-patch` of
-  `base-v<version>..main`, every `Date:` header in UTC) and check it with
+  `README.md` shows), commit your change in `linux/`, replace the files in `kernel/series/` with a new export,
+  `git -C linux format-patch -o ../kernel/series base-v<version>..main` (the version is in
+  `kernel/base.env`), write every patch's `Date:` header in UTC with
+  `python3 -B tools/patch-dates-utc.py kernel/series/*.patch`, write the new tree id into
+  `kernel/series.tree` (`git -C linux rev-parse 'main^{tree}'`) and check it with
   `sh tools/check-series.sh`. Make commits with the time zone set to UTC (`TZ=UTC`), in both
   repositories.
   In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream

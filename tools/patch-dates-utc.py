@@ -7,7 +7,8 @@ Usage: patch-dates-utc.py FILE...           in place; prints how many headers ch
 
 The header is the line `Date: ...` between a mail's `From <commit id>` line and the first empty
 line; the message and the diff are not touched, so the patch applies exactly as before. The same
-code is the export's patch-date-utc rule (tools/sanitize-export.py).
+code is the export's patch-date-utc rule (tools/sanitize-export.py). Every refresh of
+kernel/series/ ends with it (kernel/README.md), whatever produced the patches.
 """
 import importlib.util
 import sys

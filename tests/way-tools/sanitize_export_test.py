@@ -15,7 +15,7 @@ through the whole history. New forms: hexadecimal run folders in a record and in
 blob that is binary only after its first 8000 bytes, a format-patch Date: header written in UTC
 (the patch still applies to the same tree), the report's list of rewritten words with path and
 line, and a run name of an unknown form listed by the report and refused by --strict and by the
-verifier, and the series refresh (tools/export-series.sh) writing UTC dates that still apply.
+verifier, and the series refresh's date step (tools/patch-dates-utc.py).
 Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPORT = ROOT / "tools/sanitize-export.py"
 VERIFY = ROOT / "tools/sanitize-verify.py"
 RULES = ROOT / "tools/sanitize-rules.txt"
+SCRIPT_DIR = ROOT / "tools"
 SCRATCH = Path(os.environ.get("WL_TOOLS_TEST_SCRATCH", ROOT / "local/tmp/way-tools-test")) / "sanitize"
 SLASH = "/"
 MOUNT = SLASH + "da" + "ta"  # the kind of path the private rules replace
@@ -300,7 +301,7 @@ def main():
     status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
     expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
 
-    # The series refresh writes UTC dates and the tree id; the series still applies to that tree.
+    # The date step of a series refresh: format-patch output written in UTC, checked, still applying.
     kern = SCRATCH / "kern"
     kern.mkdir()
     git(kern, "init", "-q", "-b", "main")
@@ -309,23 +310,27 @@ def main():
     git(kern, "commit", "-q", "-m", "base", date="2026-11-13 09:00:00 -0500")
     git(kern, "tag", "base-v1")
     (kern / "a.c").write_text("int a;\nint b;\n")
-    git(kern, "commit", "-q", "-am", "one change", date="2026-11-14 23:30:00 -0500")
-    series_out = SCRATCH / "series-out"
-    run = subprocess.run(["sh", str(ROOT / "tools/export-series.sh")], capture_output=True, text=True,
-                         env=dict(ENV, WL_KERNEL_TREE=str(kern), WL_SERIES_BASE="base-v1", WL_SERIES_OUT=str(series_out)))
-    patches = sorted((series_out / "series").glob("*.patch")) if (series_out / "series").exists() else []
-    dates = [l for p in patches for l in p.read_text().splitlines() if l.startswith("Date: ")]
-    expect(f"the series refresh writes its patches with UTC dates (exit {run.returncode}: {run.stderr})",
-           run.returncode == 0 and len(patches) == 1 and dates == ["Date: Sun, 15 Nov 2026 04:30:00 +0000"])
-    expect("the series refresh writes the tree id", (series_out / "series.tree").exists()
-           and (series_out / "series.tree").read_text().strip() == git(kern, "rev-parse", "main^{tree}"))
-    if patches:
-        again = SCRATCH / "kern-again"
-        git(SCRATCH, "clone", "-q", "-b", "main", str(kern), str(again))
-        git(again, "reset", "-q", "--hard", "base-v1")
-        git(again, "am", "-q", str(patches[0]))
-        expect("the refreshed series applies and gives that tree",
-               git(again, "rev-parse", "HEAD^{tree}") == git(kern, "rev-parse", "main^{tree}"))
+    git(kern, "commit", "-q", "-am", "one change\n\nDate: Sat, 14 Nov 2026 23:30:00 -0500 is a body line",
+        date="2026-11-14 23:30:00 -0500")
+    series = SCRATCH / "series"
+    git(kern, "format-patch", "-q", "-o", str(series), "base-v1..main")
+    patches = sorted(series.glob("*.patch"))
+    dates = SCRIPT_DIR / "patch-dates-utc.py"
+    first = subprocess.run([sys.executable, "-B", str(dates), "--check", *map(str, patches)], capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-B", str(dates), *map(str, patches)], capture_output=True, text=True)
+    second = subprocess.run([sys.executable, "-B", str(dates), "--check", *map(str, patches)], capture_output=True, text=True)
+    text = patches[0].read_text()
+    expect(f"the date step writes the header in UTC, leaves the body, and --check tells the two apart "
+           f"({first.returncode}, {run.returncode}, {second.returncode})",
+           first.returncode == 1 and run.returncode == 0 and second.returncode == 0
+           and "\nDate: Sun, 15 Nov 2026 04:30:00 +0000\n" in text
+           and "Date: Sat, 14 Nov 2026 23:30:00 -0500 is a body line" in text)
+    again = SCRATCH / "kern-again"
+    git(SCRATCH, "clone", "-q", "-b", "main", str(kern), str(again))
+    git(again, "reset", "-q", "--hard", "base-v1")
+    git(again, "am", "-q", str(patches[0]))
+    expect("the patch with its UTC date applies and gives the same tree",
+           git(again, "rev-parse", "HEAD^{tree}") == git(kern, "rev-parse", "main^{tree}"))
 
     # Refusals.
     short = SCRATCH / "short-rules.txt"

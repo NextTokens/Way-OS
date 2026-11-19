@@ -26,8 +26,8 @@ not the development repository itself.
   evidence stays traceable; the map and the original history are kept, unchanged, by the
   project.
 
-From the export on, commits are made with the time zone set to UTC, and the kernel patch
-series is refreshed with `tools/export-series.sh`, which writes UTC dates.
+From the export on, commits are made with the time zone set to UTC, and every refresh of the
+kernel patch series writes its `Date:` headers in UTC (`tools/patch-dates-utc.py`).
 
 The export is made by `tools/sanitize-export.py` from the rules in `tools/sanitize-rules.txt`
 and checked by `tools/sanitize-verify.py`; the rules file describes what it replaces by kind and

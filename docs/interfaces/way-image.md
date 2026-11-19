@@ -423,7 +423,7 @@ not covered by it:
   manager have stopped (it is ordered before basic.target, the user slice and the display
   manager); after it, the stop of the early-boot units it is ordered after (journald, the local
   file systems, /tmp, securityfs and the rest of sysinit.target) up to the journal's stop.
-  Control (tests/way-tools/image-flush.py): a burst of about 600 audit records at the
+  Control (tests/way-tools/image-flush.py): a burst of about 800 audit records at the
   confirmation (`--mode confirm`) passes the walk of b6edf11, its copies lost unsaid, and fails
   the current walk on the kernel's notice: the two-sided proof. A burst while the dialog is
   shown (`--mode dialog`) is one-sided: the old code failed it too (measured in round 13: the

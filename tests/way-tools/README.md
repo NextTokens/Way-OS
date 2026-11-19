@@ -304,7 +304,7 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     the run, in the middle of a run, as the payload's last act (before round 11 that passed,
     its copies lost unsaid), and as the last act before a judged shutdown.
     `WL_TOOLS_QUIET_BOOTS=0` skips the ordinary boots.
-  - `image-flush.py` (heavy lane): the first boot of the image walk with a burst of about 600
+  - `image-flush.py` (heavy lane): the first boot of the image walk with a burst of about 800
     audit records (`who` denials of the image's user) late in its desktop power-off: in the line
     that asks for the power-off (`--mode line`), while the dialog is shown (`dialog`), or at
     the confirmation (`confirm`, from a session process on the logout's SIGTERM). The judged

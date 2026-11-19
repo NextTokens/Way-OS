@@ -468,21 +468,21 @@ def main():
                 + f'judge-boot: boot: FAIL ({faults} faults)\n')
     notice = 'warning: <4> [   86.4] kauditd_printk_skb: 400 callbacks suppressed'
     expect('dialog control: a walk failed by the burst\'s notice alone, its drops all said, passes the control',
-           flush_control.burst_reason(detail_of(notice), export_of(200, 400), DONE) is None)
+           flush_control.burst_reason(detail_of(notice), export_of(400, 400), DONE) is None)
     for name, detail, export, marker in [
-            ('a burst whose completion marker is missing', detail_of(notice), export_of(200, 400), None),
-            ('a burst that did not complete its runs', detail_of(notice), export_of(200, 400), DONE.replace('=200', '=120')),
+            ('a burst whose completion marker is missing', detail_of(notice), export_of(400, 400), None),
+            ('a burst that did not complete its runs', detail_of(notice), export_of(400, 400), DONE.replace('=200', '=120')),
             ('a substring-only match (the notice text in a failure outside the judge)',
-             'the power-off dialog did not appear; screen: kauditd_printk_skb: 400 callbacks suppressed', export_of(200, 400), DONE),
+             'the power-off dialog did not appear; screen: kauditd_printk_skb: 400 callbacks suppressed', export_of(400, 400), DONE),
             ('the notice text inside another finding of the judge',
-             detail_of('warning: <4> [ 9.0] way: note kauditd_printk_skb: 400 callbacks suppressed'), export_of(200, 400), DONE),
-            ('a notice of zero drops', detail_of(notice.replace('400 callbacks', '0 callbacks')), export_of(200, 400), DONE),
-            ('a walk that passed', '', export_of(200, 400), DONE),
-            ('a walk that failed before its log was judged', 'the power-off dialog did not appear', export_of(200, 400), DONE),
-            ('a second finding beside the notice', detail_of(notice, 'splat: <4> [ 9.0] WARNING: at x'), export_of(200, 400), DONE),
-            ('a second fault of the judge', detail_of(notice, faults=2), export_of(200, 400), DONE),
-            ('a finding that is not the notice', detail_of('warning: <3> [ 9.0] some error'), export_of(200, 400), DONE),
-            ('missing serials the notices do not say', detail_of(notice), export_of(200, 400, notice=False) + '<4>[ 4.0] kauditd_printk_skb: 7 callbacks suppressed\n', DONE),
+             detail_of('warning: <4> [ 9.0] way: note kauditd_printk_skb: 400 callbacks suppressed'), export_of(400, 400), DONE),
+            ('a notice of zero drops', detail_of(notice.replace('400 callbacks', '0 callbacks')), export_of(400, 400), DONE),
+            ('a walk that passed', '', export_of(400, 400), DONE),
+            ('a walk that failed before its log was judged', 'the power-off dialog did not appear', export_of(400, 400), DONE),
+            ('a second finding beside the notice', detail_of(notice, 'splat: <4> [ 9.0] WARNING: at x'), export_of(400, 400), DONE),
+            ('a second fault of the judge', detail_of(notice, faults=2), export_of(400, 400), DONE),
+            ('a finding that is not the notice', detail_of('warning: <3> [ 9.0] some error'), export_of(400, 400), DONE),
+            ('missing serials the notices do not say', detail_of(notice), export_of(400, 400, notice=False) + '<4>[ 4.0] kauditd_printk_skb: 7 callbacks suppressed\n', DONE),
             ('a small loss, not the burst', detail_of(notice), export_of(200, 40), DONE),
             ('no who denial in the export', detail_of(notice), export_of(0, 400).replace('profile="who"', 'profile="x"'), DONE),
             ('a loss that does not add up to the burst', detail_of(notice), export_of(20, 200), DONE)]:

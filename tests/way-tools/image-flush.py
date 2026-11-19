@@ -6,7 +6,8 @@ The first boot of the image walk (tests/way-image/walk.py, on_walk: first-boot s
 graphical login, the AI, the desktop terminal, one approved restart, the audit check, and the
 desktop power-off: the terminal, the power-off dialog, the click that confirms it), with a burst
 of Linux-audit records late in its ending: a script of the image's user runs the distribution's
-`who` 200 times, twenty at a time, each denied three files by its AppArmor profile, about 600
+`who` 200 times, twenty at a time, each denied four reads by its AppArmor profile (/etc/nsswitch.conf and
+/etc/passwd, twice each; measured in round 14), about 800
 records in well under the limiter's one-second window. Where (--mode):
   line     in the typed line that asks for the power-off, before it (round 12);
   dialog   while the power-off dialog is shown: started from that line, three seconds later,
@@ -26,7 +27,7 @@ Then the shutdown, and the journal read from the disk and judged.
                  missing from the export are exactly the copies the notices say were dropped, at
                  least 100 of them, the first after the burst's first
                  `who` denial, and the burst's printed `who` denials and the missing serials add up
-                 to its about 600 records (within 100).
+                 to its about 800 records (within 100).
   --old <commit> (line and confirm only) that commit's walk, whose flush came before the burst:
                  the walk passes, its copies lost unsaid (the serials of the export show a trailing
                  loss as "whole").
@@ -74,7 +75,7 @@ PREFIX = {'line': 'sh /tmp/way-burst.sh; ', 'dialog': 'sh /tmp/way-burst-later.s
           'confirm': 'sh /tmp/way-burst-at-exit.sh & '}
 
 
-BURST_RECORDS = 600   # 200 runs of `who`, three denials each
+BURST_RECORDS = 800   # 200 runs of `who`, four denials each (measured: nsswitch.conf and passwd, twice each)
 AUDIT = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')
 NOTICE = re.compile(r'kauditd_printk_skb: (\d+) callbacks suppressed')
 

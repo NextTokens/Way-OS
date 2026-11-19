@@ -6,19 +6,20 @@ file says where the work stands.
 ## Toward the first release
 
 The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source) beside it. Nothing
-has run on real hardware yet.
+has run on real hardware yet. The owner's decisions about publication and the preview are in
+`DECISIONS.md`.
 
 | Goal | State 2026-11-18 |
 |---|---|
-| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use; the stricter test runner is in its last review round; the wave's final integration run is next |
-| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel in guests; the audit-context fix is reviewed and waits for the integration run |
-| 3 An installable system that people can use | The test image passes its outside walk in guests; no way onto a real machine yet; first-boot setup is on the serial console only |
-| 4 AI that ships | Model store, engine and broker tested with test models; answers come from a mock; the model set and the provider are owner decisions |
-| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; no release keys, versioning or hosting yet |
+| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use; the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); the wave's final integration run is next |
+| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs; the audit-context fix is reviewed and waits for the integration run |
+| 3 An installable system that people can use | The test image passes its outside walk in guests. Decided: the preview carries the WayLinux brand and this project's kernels only. In progress: a root built from a pinned package list, the brand, the boot path with a tested recovery. No way onto a real machine yet; first-boot setup is on the serial console only |
+| 4 AI that ships | Decided: with no provider or key the system is explicitly in an "AI not configured" mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. Being built. Answers in today's images still come from a mock; the model set is open |
+| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; the packaged preview measured at 1.29 GiB as a compressed image, which fits one release asset; no release keys, versioning or hosting yet |
 | 6 Updates after installation | Not started |
 | 7 It runs on real hardware | Not started; needs machines |
-| 8 Ready to be public | Publish-safety audit of files and history running; licence texts, security policy and outsider documents not yet written |
-| 9 Independent assurance, and keeping up with upstream | Independent review of every change and the batteries are routine; no outside review, no automatic checks on push, no rebase onto a newer base yet |
+| 8 Ready to be public | Publish-safety audit done. Decided: a sanitized history with a private map to the original, the licence split drawn by component, the reviews and known limitations published. In progress or in review: the export tool, licence texts and headers, the provenance inventory, the security policy, a publish check. Nothing is pushed yet |
+| 9 Independent assurance, and keeping up with upstream | Independent review of every change and the batteries are routine; the closing review of the wave is under way; no outside review, no automatic checks on push, no rebase onto a newer base yet |
 
 ## Work packages
 

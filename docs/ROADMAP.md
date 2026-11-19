@@ -17,7 +17,7 @@ The same items, with their current state, are on the project board:
 
 The governance work is mature inside virtual machines: the security module, consent, the audit
 chain, the decision core, the engine and the model store are merged, hardened and attacked by
-five red-team batteries on every merge. The installable-system side has barely started: the
+five red-team batteries before every kernel change is merged. The installable-system side has barely started: the
 product kernel is configured for virtual machines, nothing has run on real hardware, there is no
 update mechanism, the images are signed with test keys, and the answers of the `ai` path come
 from a mock.
@@ -73,7 +73,7 @@ Exit condition for the first release:
 - Every test guest's kernel log is clean under the log judge (any unexplained kernel warning fails the run).
 - The published patch series rebuilds the kernel tree exactly from the upstream tarball.
 
-Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use. A stricter test runner that fails any run with an unexplained kernel warning is in its last review round.
+Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use. A stricter test runner that fails any run with an unexplained kernel warning is merged. The final integration run of the current wave is next.
 
 ### Goal 2: a hardened kernel whose contents can be verified
 
@@ -86,7 +86,7 @@ Exit condition for the first release:
 - The refusal tests pass (unsigned kernel, unsigned module, altered image).
 - Audit records keep their subject and object context under the shipped module order.
 
-Where it stands: The hardening configuration and the artifact checks are merged. The first Secure Boot walks on the hardened kernel passed in all three modes. A fix for audit context under the shipped module order is reviewed and waits for the final integration run of the current wave.
+Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in all three modes, with whole audit serials and clean kernel logs under the stricter runner. A fix for audit context under the shipped module order is reviewed and waits for the final integration run of the current wave.
 
 ### Goal 3: an installable system that people can use
 
@@ -98,7 +98,7 @@ Exit condition for the first release:
 - Nothing that exists only for testing ships in the image.
 - The open product decisions are closed (which kernels the image carries, the audit daemon, console and log settings).
 
-Where it stands: The test image builds reproducibly and passes its outside walk in guests: three boots, the consent prompt, kiosk isolation and the power-off confirmation. It has not yet been tried on real hardware.
+Where it stands: The test image builds reproducibly and passes its outside walk in guests: three boots, the consent prompt, kiosk isolation and the power-off confirmation. It has not yet been tried on real hardware. Decided 2026-11-18: the preview carries the WayLinux brand and this project's kernels only; a root built from a pinned package list, the brand and the boot path are being built.
 
 ### Goal 4: AI that ships
 
@@ -110,7 +110,7 @@ Exit condition for the first release:
 - Signed packs install and verify on an installed system.
 - The `ai` path works against a real provider with a key the person supplies, and degrades cleanly with no network.
 
-Where it stands: The model store, the engine and the broker exist and are tested with test models; answers in today's images come from a mock. The model set, the reference encoder for intent routing and the provider are open decisions.
+Where it stands: The model store, the engine and the broker exist and are tested with test models; answers in today's images come from a mock. Decided 2026-11-18: with no provider or key the system is explicitly in an 'AI not configured' mode, with a secure bring-your-own-key setup; this is a mode and cuts no AI work. That mode and setup are being built. The model set and the reference encoder for intent routing are still to come.
 
 ### Goal 5: release engineering that lets anyone verify a download
 
@@ -160,7 +160,7 @@ Exit condition for the first release:
 - An installation guide, a user guide, the security model with its stated limits and a contribution guide exist.
 - Checks run automatically on every change.
 
-Where it stands: The publish-safety audit is running. The README states the licence split; licence files and policies are not yet added.
+Where it stands: The publish-safety audit is done: no secrets or personal data, a machine-specific detail to remove. Decided 2026-11-18: a sanitized history is published with a private map to the original, the reviews and known limitations are published, the licence split is drawn by component, and the project does the provenance and distribution-policy work itself. The README states the licence split; licence files and policies are not yet added.
 
 ### Goal 9: independent assurance, and keeping up with upstream
 
@@ -183,10 +183,16 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 
 | Item | Goal | State | Waits for |
 |---|---|---|---|
-| Publish-safety audit of the files and the whole history | 8 | In Progress |  |
-| First push of the source to the repository | 8 | Todo | Owner decision |
-| Licence texts and third-party notices at the root | 8 | Todo | Owner decision |
-| Security policy with a contact and disclosure rules | 8 | Todo | Owner decision |
+| Publish-safety audit of the files and the whole history | 8 | Done |  |
+| Machine details out of the tip, with a repeatable check | 8 | In Progress |  |
+| Publish a sanitized history, with a private map to the original | 8 | In Progress |  |
+| Publish the security reviews and the known limitations | 8 | In Progress |  |
+| Provenance inventory of everything carried over from the earlier projects | 8 | In Progress |  |
+| A licence line on every source file | 8 | In Progress |  |
+| Attribution for the test-guest screenshots | 8 | In Progress |  |
+| Licence texts, the component boundary and third-party notices | 8 | In Progress |  |
+| First push of the source to the repository | 8 | Todo |  |
+| Security policy and private vulnerability reporting | 8 | Todo | Owner input |
 | README for readers outside the project | 8 | Todo |  |
 | Contribution guide | 8 | Todo |  |
 | Checks that run on every push | 9 | Todo |  |
@@ -197,24 +203,26 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 |---|---|---|---|
 | Governance core merged | 1 | Done |  |
 | Five red-team batteries in routine use | 1 | Done |  |
+| Stricter test runner: an unexplained kernel warning fails the run | 1 | Done |  |
 | Hardened product configuration with a build guard and an artifact check | 2 | Done |  |
 | Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel, in guests | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
 | Byte-identical builds of both image kinds | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
-| Stricter test runner: an unexplained kernel warning fails the run | 1 | In Progress |  |
 | Audit records keep their context under the shipped module order | 2 | In Progress |  |
+| The WayLinux brand, and compliance with the base distribution's policy | 3 | In Progress |  |
+| 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Final integration run of the current wave | 1 | Todo |  |
 | Closing review of the current wave | 9 | Todo |  |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | Build the preview image from the signed kernel line | 3 | Todo |  |
 | Nothing test-only in a shipped image | 3 | Todo |  |
 | First-boot setup on the screen | 3 | Todo |  |
-| Branding of the derived image | 3 | Todo | Legal answer |
-| Decide which kernels the image carries | 3 | Todo | Owner decision |
-| Replace mock answers in the preview | 4 | Todo | Owner decision |
-| Preview signing key and signed downloads | 5 | Todo | Owner decision |
+| WayLinux presentation in the image, with a build-time check | 3 | Todo |  |
+| WayLinux-only kernels in the preview, with a tested recovery from outside the VM | 3 | Todo |  |
+| Preview download-signing key and signed downloads | 5 | Todo | Owner input |
+| Measure the packaged preview image against the hosting limit | 5 | Todo |  |
 | Recipe for testers' virtual machines | 5 | Todo |  |
 | Install-and-use guide for the preview | 8 | Todo |  |
 | The security model and its stated limits | 8 | Todo |  |
@@ -251,6 +259,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Full red-team rerun on the candidate, on hardware | 9 | Todo |  |
 | Stable updates of the base kernel, and the long-term base | 9 | Todo | Owner decision |
 | Send general fixes upstream | 9 | Todo | Owner decision |
+| Sign-offs on the kernel patch series | 9 | Todo | Owner input |
 | Complete documentation | 8 | Todo |  |
 | Release-candidate exit | 5 | Todo |  |
 
@@ -270,15 +279,17 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 
 ## What waits for the owner
 
-These items cannot be closed by work alone. The first four gate the shortest path (stages 0 and 1).
+The decisions the owner has taken are recorded in `DECISIONS.md` and are not asked again.
+What is left is of two kinds.
 
-- **Licence texts and third-party notices at the root** (0 Public source).
-- **Branding of the derived image** (1 Alpha: VM preview).
-- **Preview signing key and signed downloads** (1 Alpha: VM preview).
-- **Replace mock answers in the preview** (1 Alpha: VM preview).
-- First push of the source to the repository (0 Public source; owner decision).
-- Security policy with a contact and disclosure rules (0 Public source; owner decision).
-- Decide which kernels the image carries (1 Alpha: VM preview; owner decision).
+**Facts only the owner can supply:**
+
+- Security policy and private vulnerability reporting (0 Public source).
+- Preview download-signing key and signed downloads (1 Alpha: VM preview).
+- Sign-offs on the kernel patch series (3 Release candidate).
+
+**Decisions and outside dependencies still ahead:**
+
 - Choose and obtain the reference machines (2 Beta: on hardware; hardware).
 - A way onto a real machine (2 Beta: on hardware; owner decision).
 - Disk encryption (2 Beta: on hardware; owner decision).

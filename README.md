@@ -39,6 +39,7 @@ The Rust toolchain named in `kernel/base.env` must be installed with `rustup`, w
 | `docs/PLAN.md` | The plan: what the system is and why it is built this way |
 | `docs/ROADMAP.md` | The road to the first release: goals, stages and their exit conditions |
 | `docs/STATUS.md` | Where the work stands |
+| `docs/DECISIONS.md` | Decisions the owner has taken about publication and the first release |
 | `kernel/` | Base release, configuration fragments, exported patch series |
 | `tools/` | Fetch, build and guest scripts |
 | `linux/` | The kernel tree (untracked; its own repository) |

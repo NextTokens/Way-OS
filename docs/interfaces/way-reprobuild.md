@@ -1,22 +1,69 @@
 # Build path hygiene for the Way test image
 
-`tools/build-kernel.sh` passes the kernel's C and Rust compilers prefix maps for
-its source tree, output tree, repository and build user's home. Kbuild already
-maps C `__FILE__` and Rust macro paths; these extra maps cover debug data and
-Rust strings from the kernel and modules. The maps use `/src`, `/build`,
-`/waylinux` and `/home/build` as neutral names. The script fixes the kernel
-build user and host, build number and commit-derived timestamp for repeatable
-build metadata. The values to replace are discovered at build time; they are
-not stored in source files. A missing or root-valued `HOME` adds no home map,
-and the map of the most specific directory takes precedence. Kbuild compiles
-under resolved paths (the source tree and the output are `$(realpath)` of what
-make is given), so a tree reached through a symbolic link, such as `linux/` in
-a unit worktree, is compiled under the link's target. The script therefore
-resolves the source tree and the output once, gives make only the resolved
-paths, and maps every directory both as it was given and resolved; a source
-path set to the link or to its target builds the same bytes. The build records
-the ordered configuration fragment paths beside `.config`; changing that set
-recreates the configuration before compiling.
+`tools/build-kernel.sh` passes the kernel's compilers prefix maps for its
+source tree, output tree, repository (checkout) and build user's home, in the
+three flag sets Kbuild takes from the environment: `KCFLAGS` (C), `KCPPFLAGS`
+(the preprocessor; Kbuild adds it to the flags of `.S` files and of the boot,
+compressed and EFI stubs, which drop `KCFLAGS`, and GCC hands the map to the
+assembler as `--debug-prefix-map`) and `KRUSTFLAGS` (Rust). Kbuild already maps
+C `__FILE__`; these maps cover debug data and Rust panic locations in the
+kernel and modules. The maps use `/src`, `/build`, `/waylinux` and
+`/home/build` as neutral names. The script fixes the kernel build user and
+host, build number and commit-derived timestamp for repeatable build metadata.
+The values to replace are discovered at build time; they are not stored in
+source files. The build records the ordered configuration fragment paths beside
+`.config`; changing that set recreates the configuration before compiling.
+
+Kbuild compiles under resolved paths: the source tree is `$(realpath)` of the
+directory make enters, the output `$(realpath)` of `O=`, an external module
+`$(realpath)` of `M=`, and the compilers take the working directory from
+`getcwd()`. So a directory reached through a symbolic link (such as `linux/`
+in a unit worktree) is compiled under the link's target. The script resolves
+each directory once, physically (`cd -P`, so `..` after a link leaves the
+link's target, as the kernel's own lookup does), and uses that one value
+everywhere: make gets `-C`, `O=` and `M=` resolved, its environment gets the
+resolved `HOME` and the tool paths of `env.sh` built from the resolved
+checkout, and the maps name the resolved directories. The spelling a caller
+used reaches nothing, so it needs no map. `HOME` unset or empty adds no home
+map, and so does a home that resolves to `/`; a relative `HOME` or one that is
+not a directory is refused. GCC and rustc apply the last map that matches, so
+the maps go shortest directory first and the most specific one wins.
+
+What is refused, with one line and before anything is created or run: a
+directory of the build (checkout, kernel tree, output, `HOME`, `M=`, any
+configuration fragment, and the Rust sysroot) spelled with any character but
+letters, digits and `. _ / + , @ -`, or beginning with `-`. Kbuild expands the
+three flag sets unquoted in the shell of its recipes, so a quote, backslash,
+`$`, backquote, glob character or blank would be read again by that shell
+(a paired quote is stripped silently, an unmatched one breaks every compile);
+`=` ends the old path of a map; a trailing newline is checked before any
+command substitution could strip it. Also refused: `KCFLAGS`, `KCPPFLAGS` or
+`KRUSTFLAGS` set by the caller (no caller sets them; a flag of the caller's,
+an include directory or a define, could put any path into the kernel); `M=`
+that is relative or lies outside the checkout, the kernel tree and `HOME`; and
+a Rust sysroot (`rustc --print sysroot`, where Kbuild compiles Rust's core
+library from) outside the mapped directories: its file names stay in the
+kernel (a main build's `vmlinux` holds 109 of them, 38 in `.rodata`).
+Not mapped and not refused, because they cannot reach the kernel image or a
+module: `TMPDIR` (the compilers' scratch files: a C, `.S` and Rust object
+built with a distinctive `TMPDIR`, with and without `-pipe`, holds no trace of
+it, and a real build with `TMPDIR` outside every mapped directory passed the
+path scan), `CARGO_HOME` (the kernel build runs no cargo), and the host tools
+Kbuild builds and runs (objtool, `resolve_btfids`, the proc-macro libraries),
+which stay in the output and are not shipped.
+
+Which layouts the byte-for-byte promise covers: two builds of one commit and
+variant give the same kernel image and modules whatever checkout path they run
+from and however the kernel tree, the output and `HOME` are spelled (links,
+`..`, a trailing or doubled slash), as long as the four directories are
+separate or nested as this project nests them (the output inside the
+checkout). An output inside the kernel tree now maps to `/build` (before this
+change `/src/...` won). GCC matches a map as a plain string prefix, so a map
+for `/a/b` would also rewrite a sibling `/a/bd`; rustc matches whole path
+components. A compiler input lies in the kernel tree, the output or the Rust
+sysroot under `HOME`, and none of this project's layouts has an input in a
+sibling whose name extends a mapped directory's.
+
 Kernel WARN/BUG file names consequently appear as `/src/mm/...` instead of
 `mm/...` in diagnostics; the file and line numbers still identify the source.
 For a kernel tree without Git metadata, the script uses `SOURCE_DATE_EPOCH`
@@ -57,9 +104,15 @@ and image paths shown above, and prints all three paths before scanning. It
 first runs a private self-test that plants every identifier pattern in scratch
 files and exercises the non-Git timestamp and fragment-set fallback with a
 stub kernel tree. It also builds that stub through symbolic links to the source
-tree, output, checkout and home, and requires that each directory, as given and
-resolved, maps to its neutral name in the C, assembler and Rust flags. The
-self-test also plants hidden identifiers in a compressed
+tree, output, checkout, home and an external module, and with `..` after a
+link, and requires that make receives the resolved directories and the
+resolved `HOME`, that no link spelling reaches make, and that each resolved
+directory maps to its neutral name in `KCFLAGS`, `KCPPFLAGS` and `KRUSTFLAGS`
+by each compiler's own matching rule; that every spelling of `HOME` gives the
+same maps; and that each refused path, flag set, module and sysroot is refused
+with one line, creating nothing and running no make. A stub cannot prove what
+Kbuild and the compilers do with the flags: that needs real builds (the
+byte-identity proof). The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing those
 guest files and a compressed `vmlinuz` with a hidden identifier. Crafted ext4

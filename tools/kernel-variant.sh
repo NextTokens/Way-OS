@@ -34,9 +34,12 @@
 # Lock order: an output's lock before the Secure Boot keys lock, never the other way: a run that
 # holds keys (WL_SECUREBOOT_KEYS_HELD) and asks for an output it does not hold is refused.
 # Builds are refused when the drive is more than 85% full.
+# Directories are resolved physically (cd -P), as tools/build-kernel.sh and Kbuild resolve them:
+# an output spelled through a link is the same output, under the same lock, as its target, and
+# the tree linux/ links to gets the same output as linux/ itself.
 set -eu
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
 REGISTRY=$WL/kernel/variants.conf
 # tools/build-kernel.sh bounds the build in a user scope only when it can reach the bus.
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
@@ -88,7 +91,7 @@ lock_output() {
 source_tree() {
     src=${WL_KERNEL_SRC:-$WL/linux}
     [ -f "$src/Makefile" ] || fail "no kernel tree at $src"
-    src=$(cd "$src" && pwd)
+    src=$(cd -P -- "$src" && pwd -P)
 }
 
 # Prints the stamp inputs of variant $variant from tree $src.
@@ -98,7 +101,7 @@ stamp_inputs() {
         echo "commit=$commit"
         echo "diff=$(git -C "$src" diff HEAD --binary | sha256sum | cut -c1-64)"
         echo "untracked=$(git -C "$src" ls-files --others --exclude-standard -z |
-            (cd "$src" && xargs -0r sha256sum --) | sha256sum | cut -c1-64)"
+            (cd -P -- "$src" && xargs -0r sha256sum --) | sha256sum | cut -c1-64)"
     else
         echo "no-git=$(date +%s%N)-$$"
     fi
@@ -128,7 +131,8 @@ default_output() {
         scope=$(WL_KERNEL_SRC=$src sh "$builder" --scope)
         [ -z "$scope" ] || out=$out-$scope
     fi
-    [ "$src" = "$WL/linux" ] || out=$out-$(basename "$src")
+    linux=$(cd -P -- "$WL/linux" 2>/dev/null && pwd -P) || linux=
+    [ "$src" = "$linux" ] || out=$out-$(basename -- "$src")
 }
 
 # A fragment newer than .config (same contents, touched) would make tools/build-kernel.sh
@@ -166,7 +170,7 @@ under_lane() {
 
 ensure() {
     mkdir -p "$out"
-    out=$(cd "$out" && pwd)
+    out=$(cd -P -- "$out" && pwd -P)
     stamp=$(stamp_of)
     lock_output -s "$out"
     if ! current; then
@@ -199,7 +203,7 @@ ensure() {
 }
 
 make_in() {
-    out=$(cd "$1" 2>/dev/null && pwd) || fail "no kernel build at $1"
+    out=$(cd -P -- "$1" 2>/dev/null && pwd -P) || fail "no kernel build at $1"
     shift
     [ -f "$out/.way-fragments" ] || fail "no configured kernel build at $out"
     base=$(head -n 1 "$out/.way-fragments")

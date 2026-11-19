@@ -127,6 +127,25 @@ out=$($KV alpha)
 $KV alpha > /dev/null
 [ "$(builds "$out")" = 1 ] || fail 'an unchanged request rebuilt'
 pass 'an unchanged tree and fragments reuse the output'
+# Physical paths: the tree through a link, or through '..' after a link (a decoy sits where a
+# logical change of directory would land), is the tree itself and gets its output; an output
+# spelled through a link is given, held and locked as its target.
+ln -s "$SRC" "$T/src-link"
+[ "$(WL_KERNEL_SRC=$T/src-link $KV alpha)" = "$out" ] || fail 'the tree through a link got another output'
+mkdir -p "$T/far/inner" "$T/tree"
+echo 'all:' > "$T/tree/Makefile"
+ln -s "$T/far/inner" "$T/near"
+ln -s "$SRC" "$T/far/tree"
+[ "$(WL_KERNEL_SRC=$T/near/../tree $KV alpha)" = "$out" ] ||
+    fail "'..' after a link did not reach the link target's tree"
+[ ! -e "$T/local/build/kernel-alpha-tree" ] || fail "'..' after a link built the decoy tree"
+ln -s "$out" "$T/out-link"
+[ "$($KV --into "$T/out-link" alpha)" = "$out" ] || fail 'an output through a link was not given as its target'
+[ ! -e "$T/out-link.lock" ] || fail 'an output through a link was locked under another name'
+[ "$(. "$T/tools/kernel-out.sh"; kernel_hold "$T/out-link"; printf '%s' "$WL_KERNEL_HELD")" = "$out" ] ||
+    fail 'kernel_hold held an output through a link under another name'
+[ "$(builds "$out")" = 1 ] || fail 'a spelling through a link rebuilt the output'
+pass 'a tree or an output through a link, or .. after a link, is its target: one output, one lock'
 # Under the heavy lane (an ancestor is "flock <...>/lane-heavy.lock <command>") an output
 # that is current is given as ever, and one that would have to be built is refused, with
 # the command to run first; a variant that says it cannot be built earlier is built.

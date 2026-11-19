@@ -937,9 +937,10 @@ def compressed_test(check, work):
 def fake_kernel_build(work, name):
     """A kernel tree and an output for tools/build-kernel.sh, with a make that compiles nothing.
 
-    The make records, for its last call, the environment the script built and the two
-    directories Kbuild would compile under: $(realpath) of the tree it enters with -C and of
-    O=. Returns the tree, the output and the directory to put first on PATH.
+    The make records every call's arguments (calls) and, for its last call, the environment the
+    script built (build-env). A stub rustc answers the one question the script asks it, the
+    sysroot: a directory beside it, or what the file sysroot-answer beside it says. Returns the
+    tree, the output and the directory to put first on PATH.
     """
     source = work / f'{name}-kernel'
     output = work / f'{name}-output'
@@ -961,12 +962,19 @@ done
 printf '%s\\n' "$*" >> "$out/calls"
 printf 'epoch=%s\\ntimestamp=%s\\nKCFLAGS=%s\\nKCPPFLAGS=%s\\nKRUSTFLAGS=%s\\n' \\
     "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$KCFLAGS" "$KCPPFLAGS" "$KRUSTFLAGS" > "$out/build-env"
-printf 'srctree=%s\\nobjtree=%s\\n' "$(cd "$src" && pwd -P)" "$(cd "$out" && pwd -P)" >> "$out/build-env"
+printf 'home=%s\\n' "${HOME-(unset)}" >> "$out/build-env"
 for arg do
     [ "$arg" != defconfig ] || : > "$out/.config"
 done
 ''')
     fake_make.chmod(0o755)
+    fake_rustc = binary / 'rustc'
+    fake_rustc.write_text('''#!/bin/sh
+[ "$*" = "--print sysroot" ] || exit 1
+here=$(cd -P "$(dirname "$0")" && pwd -P)
+if [ -f "$here/sysroot-answer" ]; then cat "$here/sysroot-answer"; else echo "$here/sysroot"; fi
+''')
+    fake_rustc.chmod(0o755)
     # The stub does no compilation, so it must not occupy a real kernel slot.
     fake_flock = binary / 'flock'
     fake_flock.write_text('#!/bin/sh\nexit 0\n')
@@ -1023,62 +1031,249 @@ def kernel_fallback_test(work):
     print('way-reprobuild: non-Git timestamp and fragment-set self-test PASS')
 
 
-def remapped(path, flags, option):
-    """What a compiler records for path under the prefix maps in flags: the last map that
-    matches wins, as in GCC (-ffile-prefix-map, a plain prefix of the string) and rustc
-    (--remap-path-prefix, a prefix of whole components)."""
+def remapped(path, flags, compiler):
+    """What a compiler records for an absolute path under the prefix maps in flags, by that
+    compiler's own rule (checked against GCC 15.2 and rustc 1.93 in this unit's review round):
+    both split FROM=TO at the last '=' and apply the last map that matches. GCC
+    (-ffile-prefix-map, which it also hands the assembler) matches FROM as a plain string
+    prefix: FROM /a/b turns /a/bc/x into TOc/x, and FROM /a/b/ eats the slash. rustc
+    (--remap-path-prefix) matches whole path components, ignoring empty and '.' components."""
+    option = {'gcc': '-ffile-prefix-map=', 'rustc': '--remap-path-prefix='}[compiler]
     result = path
     for flag in flags.split():
-        if not flag.startswith(option + '='):
+        if not flag.startswith(option):
             continue
-        old, new = flag[len(option) + 1:].split('=', 1)
-        if option == '--remap-path-prefix':
-            matches = path == old or path.startswith(old.rstrip('/') + '/')
-        else:
-            matches = path.startswith(old)
-        if matches:
-            result = new + path[len(old):]
+        old, new = flag[len(option):].rsplit('=', 1)
+        if compiler == 'gcc':
+            if path.startswith(old):
+                result = new + path[len(old):]
+            continue
+        parts = [part for part in path.split('/') if part not in ('', '.')]
+        prefix = [part for part in old.split('/') if part not in ('', '.')]
+        if old.startswith('/') and parts[:len(prefix)] == prefix:
+            rest = parts[len(prefix):]
+            result = new + ('/' + '/'.join(rest) if rest else '')
     return result
 
 
+def remapped_rules_test():
+    """The helper's rules, on the cases measured with the real compilers."""
+    assert remapped('/a/bc/x', '-ffile-prefix-map=/a/b=/s', 'gcc') == '/sc/x'
+    assert remapped('/a/bc/x', '--remap-path-prefix=/a/b=/s', 'rustc') == '/a/bc/x'
+    assert remapped('/a/b/x', '-ffile-prefix-map=/a/b/=/s', 'gcc') == '/sx'
+    assert remapped('/a/b/x', '--remap-path-prefix=/a/b/=/s', 'rustc') == '/s/x'
+    assert remapped('/a/./b//x', '--remap-path-prefix=/a/b=/s', 'rustc') == '/s/x'
+    assert remapped('/a/./b//x', '-ffile-prefix-map=/a/b=/s', 'gcc') == '/a/./b//x'
+    assert remapped('/a/x', '-ffile-prefix-map=/a=/X=Y', 'gcc') == '/a/x'
+    assert remapped('/a/b/x', '-ffile-prefix-map=/a=/w -ffile-prefix-map=/a/b=/s', 'gcc') == '/s/x'
+    assert remapped('/a/b/x', '-ffile-prefix-map=/a/b=/s -ffile-prefix-map=/a=/w', 'gcc') == '/w/b/x'
+
+
+def stub_build(env, cwd, script, args=('dev', 'bzImage')):
+    return subprocess.run(['sh', str(script), *args], cwd=cwd, env=env,
+                          capture_output=True, text=True)
+
+
+def make_calls(output):
+    """Each recorded make call as {'-C': dir, 'O': dir, 'M': dir or None}."""
+    calls = []
+    for line in (output / 'calls').read_text().splitlines():
+        words = line.split()
+        call = {'-C': words[words.index('-C') + 1] if '-C' in words else None, 'M': None}
+        for word in words:
+            if word.startswith('O='):
+                call['O'] = word[2:]
+            if word.startswith('M='):
+                call['M'] = word[2:]
+        calls.append(call)
+    return calls
+
+
+def maps_of(fields):
+    return {name: fields[name] for name in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS')}
+
+
+def assert_mapped(fields, cases):
+    for name, compiler in (('KCFLAGS', 'gcc'), ('KCPPFLAGS', 'gcc'), ('KRUSTFLAGS', 'rustc')):
+        for path, expected in cases:
+            got = remapped(path, fields[name], compiler)
+            assert got == expected, f'{name} leaves {path} as {got}, not {expected}'
+
+
 def linked_paths_test(work):
-    """A checkout, kernel tree, output and home reached through symbolic links: Kbuild compiles
-    under the resolved paths, so every spelling must map to the same neutral prefix."""
+    """A checkout, kernel tree, output, home and external module reached through symbolic
+    links, and '..' after a link. Kbuild compiles under $(realpath) of what make is given, so
+    make must be given the resolved directories, its HOME resolved, and every resolved
+    directory must map to its neutral name in the C, assembler and Rust flags.
+
+    What a stub cannot prove: that Kbuild hands the three flag sets to every compiler step
+    (C, .S, Rust, the vDSO, the boot and EFI stubs), that GCC hands the map to the assembler,
+    the compilers' own matching (remapped() models it as measured), or that two real builds are
+    byte for byte the same; those take real builds (docs/interfaces/way-reprobuild.md)."""
+    remapped_rules_test()
     source, output, binary = fake_kernel_build(work, 'spelled')
     home = work / 'spelled-home'
+    module = work / 'spelled-module'
     home.mkdir()
+    module.mkdir()
     links = {}
     for name, target in (('source', source), ('output', output), ('home', home),
-                         ('checkout', ROOT)):
+                         ('checkout', ROOT), ('module', module)):
         links[name] = work / f'link-to-{name}'
         links[name].symlink_to(target, target_is_directory=True)
     env = dict(os.environ, WL_KERNEL_SRC=str(links['source']), WL_KERNEL_OUT=str(links['output']),
                WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='789', HOME=str(links['home']),
                LC_ALL='C', PATH=str(binary) + os.pathsep + os.environ['PATH'])
-    subprocess.run(['sh', str(links['checkout'] / 'tools/build-kernel.sh'), 'dev', 'bzImage'],
-                   cwd=links['checkout'], env=env, check=True, stdout=subprocess.DEVNULL)
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
+        env.pop(var, None)
+    script = links['checkout'] / 'tools/build-kernel.sh'
+    result = stub_build(env, links['checkout'], script,
+                        ('dev', f'M={links["module"]}', 'modules'))
+    assert result.returncode == 0, result.stderr
     fields = build_fields(output)
-    # The fake make reports what Kbuild would compile under: the resolved directories.
-    assert fields['srctree'] == str(source.resolve()), fields['srctree']
-    assert fields['objtree'] == str(output.resolve()), fields['objtree']
+    # What make was handed, as it was handed: the resolved directories, and nothing else.
+    for call in make_calls(output):
+        assert call['-C'] == str(source.resolve()), f'make -C {call["-C"]}'
+        assert call['O'] == str(output.resolve()), f'make O={call["O"]}'
+    assert make_calls(output)[-1]['M'] == str(module.resolve()), make_calls(output)[-1]
+    assert fields['home'] == str(home.resolve()), f'make HOME={fields["home"]}'
+    recorded = (output / 'calls').read_text() + (output / 'build-env').read_text()
+    for name, link in links.items():
+        assert str(link) not in recorded, f'the {name} link reached make'
+    cases = [(f'{source.resolve()}/init/main.c', '/src/init/main.c'),
+             (str(output.resolve()), '/build'),
+             (f'{output.resolve()}/init/main.o', '/build/init/main.o'),
+             (f'{ROOT}/kernel/configs/way-dev.config', '/waylinux/kernel/configs/way-dev.config'),
+             (f'{home.resolve()}/.rustup/lib.rs', '/home/build/.rustup/lib.rs')]
+    assert_mapped(fields, cases)
+    print('way-reprobuild: linked source, output, checkout, home and module self-test PASS '
+          f'({len(cases)} paths in the C, assembler and Rust flags; make given resolved paths)')
+
+
+def dotdot_test(work):
+    """'..' after a link: the kernel follows the link, then goes up from its target. A decoy
+    sits where a logical change of directory would land."""
+    source, output, binary = fake_kernel_build(work, 'dotdot-stub')
+    env = dict(os.environ, WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='1', LC_ALL='C',
+               PATH=str(binary) + os.pathsep + os.environ['PATH'])
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
+        env.pop(var, None)
+    base = work / 'dotdot'
+    (base / 'far/inner').mkdir(parents=True)
+    shutil.copytree(source, base / 'far/kernel', symlinks=True)
+    shutil.copytree(source, base / 'kernel', symlinks=True)
+    (base / 'far/out').mkdir()
+    (base / 'out').mkdir()
+    (base / 'near').symlink_to(base / 'far/inner', target_is_directory=True)
+    env.update(WL_KERNEL_SRC=str(base / 'near/../kernel'), WL_KERNEL_OUT=str(base / 'near/../out'),
+               HOME='/')
+    result = stub_build(env, ROOT, ROOT / 'tools/build-kernel.sh')
+    assert result.returncode == 0, result.stderr
+    assert not (base / 'out/calls').exists(), '.. after a link: make built the decoy output'
+    for call in make_calls(base / 'far/out'):
+        assert call['-C'] == str((base / 'far/kernel').resolve()), f'.. after a link: make -C {call["-C"]}'
+        assert call['O'] == str((base / 'far/out').resolve()), f'.. after a link: make O={call["O"]}'
+    print("way-reprobuild: '..' after a link self-test PASS (make given the link target's parent)")
+
+
+def home_forms_test(work):
+    """HOME in every spelling: one canonical directory, or refused."""
+    source, output, binary = fake_kernel_build(work, 'home')
+    home = work / 'home-dir'
+    home.mkdir()
+    (work / 'home-link').symlink_to(home, target_is_directory=True)
+    (work / 'relhome').mkdir()
+    env = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output),
+               WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='1', LC_ALL='C',
+               PATH=str(binary) + os.pathsep + os.environ['PATH'])
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
+        env.pop(var, None)
+    reference = None
+    failures = []
+    spellings = [str(home), f'{home}/', f'{home}//', f'{home}/.', f'/{home}',
+                 str(work / 'home-link'), f'{work}/home-link/']
+    for spelling in spellings:
+        env['HOME'] = spelling
+        result = stub_build(env, work, ROOT / 'tools/build-kernel.sh')
+        try:
+            assert result.returncode == 0, f'HOME={spelling!r}: {result.stderr}'
+            fields = build_fields(output)
+            assert fields['home'] == str(home.resolve()), \
+                f'HOME={spelling!r}: make HOME={fields["home"]}'
+            assert_mapped(fields, [(f'{home.resolve()}/sub/x.c', '/home/build/sub/x.c')])
+            if reference is None:
+                reference = maps_of(fields)
+            assert maps_of(fields) == reference, f'HOME={spelling!r} changes the maps'
+        except AssertionError as error:
+            failures.append(str(error))
+    for spelling, why in (('relhome', 'not an absolute path'),
+                          (str(work / 'missing-home'), 'not a directory')):
+        env['HOME'] = spelling
+        result = stub_build(env, work, ROOT / 'tools/build-kernel.sh')
+        lines = result.stderr.strip().splitlines()
+        if not (result.returncode != 0 and len(lines) == 1 and why in lines[0]):
+            failures.append(f'HOME={spelling!r}: not refused ({result.returncode} {result.stderr!r})')
+    assert not failures, f'{len(failures)} home cases fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: home spellings self-test PASS ({len(spellings)} spellings, one map; '
+          'relative and missing refused)')
+
+
+def refusal_test(work):
+    """Every refused path, flag and sysroot: one line, nothing created, make never run."""
+    source, output, binary = fake_kernel_build(work, 'refuse')
+    module = work / 'refuse-module'
+    module.mkdir()
+    place = work / 'refusals'
+    place.mkdir()
+    base = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_FRAGMENTS='',
+                SOURCE_DATE_EPOCH='1', LC_ALL='C', HOME='/',
+                PATH=str(binary) + os.pathsep + os.environ['PATH'])
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
+        base.pop(var, None)
+    chars = ["'", '"', '\\', '$', '`', '*', '?', '[', ']', ';', '&', '|', '<', '>', '(', ')',
+             '{', '}', '#', '~', '!', '%', ':', '=', ' ', '\t', '\n', 'é']
     cases = []
-    for spelling in (links['source'], source.resolve()):
-        cases.append((f'{spelling}/init/main.c', '/src/init/main.c'))
-    for spelling in (links['output'], output.resolve()):
-        cases += [(str(spelling), '/build'), (f'{spelling}/init/main.o', '/build/init/main.o')]
-    for spelling in (links['checkout'], ROOT):
-        cases.append((f'{spelling}/kernel/configs/way-dev.config',
-                      '/waylinux/kernel/configs/way-dev.config'))
-    for spelling in (links['home'], home.resolve()):
-        cases.append((f'{spelling}/.rustup/lib.rs', '/home/build/.rustup/lib.rs'))
-    for variable, option in (('KCFLAGS', '-ffile-prefix-map'),
-                             ('KCPPFLAGS', '-ffile-prefix-map'),
-                             ('KRUSTFLAGS', '--remap-path-prefix')):
-        for path, expected in cases:
-            got = remapped(path, fields[variable], option)
-            assert got == expected, f'{variable} leaves {path} as {got}, not {expected}'
-    print(f'way-reprobuild: linked source, output, checkout and home self-test PASS '
-          f'({len(cases)} paths, each in the C, assembler and Rust flags)')
+    for n, char in enumerate(chars):
+        cases.append((f'output with {char!r}', {'WL_KERNEL_OUT': f'{place}/out{n}{char}x'}, ()))
+        cases.append((f'kernel tree with {char!r}', {'WL_KERNEL_SRC': f'{source}{char}x'}, ()))
+    cases += [
+        ('output with a trailing newline', {'WL_KERNEL_OUT': f'{place}/out-nl\n'}, ()),
+        ('kernel tree with a trailing newline', {'WL_KERNEL_SRC': f'{source}\n'}, ()),
+        ('output beginning with a dash', {'WL_KERNEL_OUT': '-out'}, ()),
+        ('kernel tree beginning with a dash', {'WL_KERNEL_SRC': '-kernel'}, ()),
+        ('HOME with a quote', {'HOME': f"{place}/h'x"}, ()),
+        ('fragment with a glob', {'WL_KERNEL_FRAGMENTS': f'{place}/*.config'}, ()),
+        ('module with a semicolon', {}, (f'M={module};x',)),
+        ('relative module', {}, ('M=../refuse-module',)),
+        ('module outside the mapped directories', {}, ('M=/usr',)),
+        ('caller KCFLAGS', {'KCFLAGS': '-DCALLER'}, ()),
+        ('caller KCPPFLAGS', {'KCPPFLAGS': '-DCALLER'}, ()),
+        ('caller KRUSTFLAGS', {'KRUSTFLAGS': '--cfg caller'}, ()),
+        ('Rust sysroot outside the mapped directories', {'sysroot': '/usr/lib/elsewhere'}, ()),
+    ]
+    failures = []
+    for n, (what, change, extra) in enumerate(cases):
+        env = dict(base, WL_KERNEL_OUT=str(place / f'refused-out-{n}'))
+        answer = binary / 'sysroot-answer'
+        if 'sysroot' in change:
+            answer.write_text(change['sysroot'] + '\n')
+        env.update({k: v for k, v in change.items() if k != 'sysroot'})
+        args = ('dev', *extra, 'modules') if extra else ('dev', 'bzImage')
+        result = stub_build(env, place, ROOT / 'tools/build-kernel.sh', args)
+        answer.unlink(missing_ok=True)
+        lines = result.stderr.strip('\n').split('\n')
+        made = [path.name for path in place.iterdir()]
+        for name in made:
+            shutil.rmtree(place / name, ignore_errors=True)
+        if result.returncode == 0:
+            failures.append(f'{what}: accepted')
+        elif not (len(lines) == 1 and lines[0].startswith('build-kernel: ') and 'refused' in lines[0]):
+            failures.append(f'{what}: not one refusal line: {result.stderr[-160:]!r}')
+        if made:
+            failures.append(f'{what}: created {made}')
+    assert not failures, f'{len(failures)} refusal checks fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: refusal self-test PASS ({len(cases)} cases: one line each, '
+          'nothing created, make never run)')
 
 
 def socket_path_test(check, work):
@@ -1145,6 +1340,9 @@ def main():
         ext4_limits_test(check, work, work / 'initrd.img-fixture')
         kernel_fallback_test(work)
         linked_paths_test(work)
+        dotdot_test(work)
+        home_forms_test(work)
+        refusal_test(work)
 
 
 if __name__ == '__main__':

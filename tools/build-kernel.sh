@@ -13,8 +13,46 @@
 #   WL_KERNEL_FRAGMENTS  further configuration fragments, space separated
 #   WL_JOBS              parallel jobs (default 12)
 set -eu
+unset CDPATH
 
-WL=$(cd "$(dirname "$0")/.." && pwd)
+fail() { echo "build-kernel: $*" >&2; exit 1; }
+
+# Every directory the build names (the checkout, the kernel tree, the output, the home, an
+# external module, each fragment) is spelled with these characters only, and does not begin
+# with '-'. Kbuild expands the compiler flags that carry the prefix maps unquoted in the shell
+# of its recipes, so a quote, a backslash, '$', a backquote, a glob character, a blank or any
+# other character that shell or make would read is refused, as is '=' (it ends the old path of
+# a map) and a newline anywhere, a trailing one included: each path is checked as it was given,
+# before any command substitution could strip it, and again once resolved. A refusal is one
+# line, before anything is created or run.
+path_chars='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/+,@-'
+nl='
+'
+check_path() {
+    case "$2" in
+    '') fail "$1 is empty: refused" ;;
+    -*|*[!$path_chars]*)
+        shown=$(printf '%s' "$2" | tr -c "$path_chars" '?')
+        case "$2" in
+        -*) fail "$1 $shown: refused: a path beginning with '-' would be read as an option" ;;
+        *) fail "$1 $shown: refused: only letters, digits and . _ / + , @ - may name a directory of the build (a '?' above stands for another character)" ;;
+        esac ;;
+    esac
+}
+# Sets $resolved to the physical path of directory $2 (cd -P: '..' after a link leaves the
+# link's target, as the kernel's own lookup does), or refuses. Each directory is resolved once
+# and that value is used everywhere after: make, the environment, the maps.
+resolve() {
+    check_path "$1" "$2"
+    resolved=$(cd -P -- "$2" 2>/dev/null && pwd -P && echo .) || fail "$1 $2: cannot resolve it"
+    resolved=${resolved%.}
+    resolved=${resolved%"$nl"}
+    check_path "$1 (resolved)" "$resolved"
+}
+
+check_path "this script's path" "$0"
+resolve "the checkout" "$(dirname -- "$0")/.."
+WL=$resolved
 . "$WL/env.sh"
 
 NAME="${1:-dev}"
@@ -28,8 +66,6 @@ JOBS="${WL_JOBS:-12}"
 KBUILD_BUILD_USER="way"
 KBUILD_BUILD_HOST="waylinux"
 export KBUILD_BUILD_USER KBUILD_BUILD_HOST
-
-fail() { echo "build-kernel: $*" >&2; exit 1; }
 
 # Only the fragments change the configuration: everything after the validation below must leave
 # .config as it was validated. So the make arguments a caller may add are targets that do not
@@ -52,49 +88,131 @@ for var in $(env | sed -n 's/^\(KCONFIG_[A-Z0-9_]*\)=.*/\1/p') KBUILD_DEFCONFIG 
         fail "$var is set in the environment: it would make Kbuild read or write another configuration than the one validated here"
     fi
 done
-[ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
-mkdir -p "$OUT"
+# The three compiler flag sets are this script's: they carry the prefix maps below, and a flag a
+# caller added (an include directory, a define, a map of its own) could put any path into the
+# kernel. No caller of this script sets them.
+for var in KCFLAGS KCPPFLAGS KRUSTFLAGS; do
+    if [ -n "$(printenv "$var" 2>/dev/null || :)" ]; then
+        fail "$var is set in the environment: refused; the compiler flags are this script's (they carry its path maps)"
+    fi
+done
 # Kbuild compiles under resolved paths: the source tree is $(realpath) of the directory make
-# enters with -C, the output is $(realpath) of O=, and the compilers take the working
-# directory from getcwd(). A tree or an output reached through a symbolic link is therefore
-# compiled under the link's target. So both are resolved once, here, and make is given only
-# the resolved form; the form they were given in is kept for the prefix maps below.
-SRC_GIVEN=$(cd "$SRC" && pwd) && SRC=$(cd "$SRC" && pwd -P) || fail "cannot resolve the kernel tree $SRC"
-OUT_GIVEN=$(cd "$OUT" && pwd) && OUT=$(cd "$OUT" && pwd -P) || fail "cannot resolve the output $OUT"
+# enters with -C, the output is $(realpath) of O=, an external module is $(realpath) of M=, and
+# the compilers take the working directory from getcwd(). A directory reached through a symbolic
+# link is therefore compiled under the link's target. So every directory is resolved once, here,
+# and only the resolved path is handed on: to make (-C, O=, M=), to its environment (HOME;
+# env.sh's paths come from the resolved checkout) and to the maps. The spelling a caller used
+# is handed to nothing, so it needs no map. Everything that can be refused is refused before
+# the output is created.
+set -f
+for fragment in $FRAGMENTS; do
+    check_path "configuration fragment" "$fragment"
+done
+set +f
+check_path "the kernel tree" "$SRC"
+[ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
+resolve "the kernel tree" "$SRC"
+SRC=$resolved
+check_path "the output" "$OUT"
+# HOME is rustup's home and holds the Rust sources Kbuild compiles core from: unset or empty, it
+# is left so; otherwise it must be an absolute path to a directory and is used resolved.
+home_map=
+if [ -n "${HOME:-}" ]; then
+    check_path "HOME" "$HOME"
+    case "$HOME" in /*) ;; *) fail "HOME $HOME: refused: not an absolute path" ;; esac
+    [ -d "$HOME" ] || fail "HOME $HOME: refused: not a directory"
+    resolve "HOME" "$HOME"
+    HOME=$resolved
+    [ "$HOME" = / ] || home_map=$HOME
+fi
+# Is $1 one of the mapped directories or inside one? (The output is added once it exists.)
+mapped_dirs="$home_map$nl$WL$nl$SRC"
+inside_mapped() {
+    while IFS= read -r dir; do
+        [ -n "$dir" ] || continue
+        case "$1" in "$dir"|"$dir"/*) return 0 ;; esac
+    done <<EOF
+$mapped_dirs
+EOF
+    return 1
+}
+# An external module (M=) must be an absolute path inside the checkout, the kernel tree or HOME
+# (the one caller, tests/way-decide/build.sh, builds in the checkout's scratch). It is handed to
+# make resolved, so Kbuild's $(realpath) of it is a path the maps name.
+argc=$#
+for arg in "$@"; do
+    case "$arg" in
+    M=*)
+        module=${arg#M=}
+        check_path "the external module M=" "$module"
+        case "$module" in /*) ;; *) fail "the external module M=$module: refused: not an absolute path" ;; esac
+        resolve "the external module M=" "$module"
+        inside_mapped "$resolved" ||
+            fail "the external module M=$module: refused: it lies outside the checkout, the kernel tree and HOME, which the prefix maps name"
+        arg=M=$resolved ;;
+    esac
+    set -- "$@" "$arg"
+done
+shift "$argc"
+# env_words <name>...: the names that are set, as name='value' words for env -i (by eval).
+env_words() {
+    words=
+    for mk_name in "$@"; do
+        eval "mk_set=\${$mk_name+set}"
+        [ "$mk_set" = set ] || continue
+        eval "mk_value=\$$mk_name"
+        mk_value=$(printf '%s\n' "$mk_value" | sed "s/'/'\\\\''/g") || fail "cannot pass $mk_name to make"
+        words="$words $mk_name='$mk_value'"
+    done
+}
+# Kbuild compiles Rust's core library from the sysroot rustc reports (rust/Makefile,
+# RUST_LIB_SRC), and its file names stay in the kernel (panic locations, debug data). Only a
+# sysroot inside a mapped directory (rustup's, under HOME) leaves them neutral. rustc is asked
+# with the variables it reads from the environment make will have.
+env_words PATH HOME LD_LIBRARY_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
+rust_sysroot=$(eval "exec env -i $words rustc --print sysroot") || fail "rustc --print sysroot failed"
+check_path "the Rust sysroot" "$rust_sysroot"
+inside_mapped "$rust_sysroot" ||
+    fail "the Rust sysroot $rust_sysroot: refused: it lies outside HOME, the checkout and the kernel tree, so the paths of Rust's core library would stay in the kernel"
+# The output may not exist yet: the directory it would be created in is resolved and checked
+# first, so a refused path creates nothing.
+if [ ! -d "$OUT" ]; then
+    parent=$OUT
+    while [ ! -d "$parent" ]; do
+        parent=$(dirname -- "$parent")
+    done
+    resolve "the output's nearest existing directory" "$parent"
+    mkdir -p -- "$OUT"
+fi
+resolve "the output" "$OUT"
+OUT=$resolved
 for fragment in $FRAGMENTS; do
     [ -f "$fragment" ] || fail "no configuration fragment $fragment"
 done
 
 # Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or Rust diagnostics.
-# Each directory below is mapped to its neutral prefix in every spelling a compiler can see:
-# the one it was given in and its resolved one (pwd -P: what realpath and getcwd() return, one
-# string per directory). Make is given only resolved paths and its environment is built from
-# scratch (no PWD), so no other spelling reaches a compiler. The maps go to C (KCFLAGS), to the
-# preprocessor and the assembler (KCPPFLAGS: Kbuild uses it for .S files too, and GCC passes
-# the map to the assembler) and to Rust (KRUSTFLAGS). GCC and rustc apply the last map that
-# matches, so the maps are given shortest directory first and the most specific one wins.
+# Each directory is mapped, resolved, to its neutral prefix: in KCFLAGS (C), in KCPPFLAGS (the
+# preprocessor and the assembler: Kbuild adds it to the flags of .S files too, and GCC hands the
+# map to the assembler as --debug-prefix-map) and in KRUSTFLAGS (Rust). GCC and rustc apply the
+# last map that matches, so the maps are given shortest directory first and the most specific
+# one wins (the output inside the checkout maps to /build, not /waylinux/...).
 map_list=
 add_mapping() {
-    for spelling in "$1" "$(cd "$1" 2>/dev/null && pwd -P)"; do
-        case "$spelling" in
-        ''|/) continue ;;
-        *[[:space:]=]*) fail "cannot map $spelling to $2: a path with a blank or '=' cannot be named in a prefix map" ;;
-        esac
-        map_list="$map_list${#spelling} $spelling=$2
-"
-    done
+    [ "$1" != / ] || fail "$2: refused: the root directory cannot be mapped"
+    map_list="$map_list${#1} $1=$2$nl"
 }
-if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
-    add_mapping "$HOME" /home/build
-fi
+[ -z "$home_map" ] || add_mapping "$home_map" /home/build
 add_mapping "$WL" /waylinux
-add_mapping "$OUT_GIVEN" /build
-add_mapping "$SRC_GIVEN" /src
+add_mapping "$OUT" /build
+add_mapping "$SRC" /src
+KCFLAGS=
+KCPPFLAGS=
+KRUSTFLAGS=
 set -f
 for mapping in $(printf '%s' "$map_list" | awk '!seen[$0]++' | LC_ALL=C sort -s -n -k1,1 | cut -d' ' -f2-); do
-    KCFLAGS="${KCFLAGS:-} -ffile-prefix-map=$mapping"
-    KCPPFLAGS="${KCPPFLAGS:-} -ffile-prefix-map=$mapping"
-    KRUSTFLAGS="${KRUSTFLAGS:-} --remap-path-prefix=$mapping"
+    KCFLAGS="${KCFLAGS:+$KCFLAGS }-ffile-prefix-map=$mapping"
+    KCPPFLAGS="${KCPPFLAGS:+$KCPPFLAGS }-ffile-prefix-map=$mapping"
+    KRUSTFLAGS="${KRUSTFLAGS:+$KRUSTFLAGS }--remap-path-prefix=$mapping"
 done
 set +f
 KBUILD_BUILD_VERSION=1
@@ -119,17 +237,11 @@ export KCFLAGS KCPPFLAGS KRUSTFLAGS KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP 
 #   LIBCLANG_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME     the toolchain (env.sh, base.env)
 #   KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP
 #   SOURCE_DATE_EPOCH KCFLAGS KCPPFLAGS KRUSTFLAGS            identity and reproducibility, above
-make_env=
-for mk_name in PATH HOME TMPDIR LANG LC_ALL LD_LIBRARY_PATH C_INCLUDE_PATH LIBRARY_PATH \
+env_words PATH HOME TMPDIR LANG LC_ALL LD_LIBRARY_PATH C_INCLUDE_PATH LIBRARY_PATH \
         PKG_CONFIG_PATH M4 BISON_PKGDATADIR LIBCLANG_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME \
         KBUILD_BUILD_USER KBUILD_BUILD_HOST KBUILD_BUILD_VERSION KBUILD_BUILD_TIMESTAMP \
-        SOURCE_DATE_EPOCH KCFLAGS KCPPFLAGS KRUSTFLAGS; do
-    eval "mk_set=\${$mk_name+set}"
-    [ "$mk_set" = set ] || continue
-    eval "mk_value=\$$mk_name"
-    mk_value=$(printf '%s\n' "$mk_value" | sed "s/'/'\\\\''/g") || fail "cannot pass $mk_name to make"
-    make_env="$make_env $mk_name='$mk_value'"
-done
+        SOURCE_DATE_EPOCH KCFLAGS KCPPFLAGS KRUSTFLAGS
+make_env=$words
 
 # One of two build slots, held until this script exits.
 mkdir -p "$WL/local/locks"

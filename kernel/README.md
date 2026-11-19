@@ -37,7 +37,7 @@
   new file; the build fails unless it passes.
   Every make the script runs, and `merge_config.sh`, gets an environment the script builds
   itself (`env -i`) from this list, each name with the value it has once the script has set its
-  own; a name that is unset is left out: `PATH`, `HOME` (rustup's home), `TMPDIR`, `LANG`,
+  own; a name that is unset is left out: `PATH`, `HOME` (rustup's home, resolved), `TMPDIR`, `LANG`,
   `LC_ALL`; the toolchain from `env.sh` and `base.env`: `LD_LIBRARY_PATH`, `C_INCLUDE_PATH`,
   `LIBRARY_PATH`, `PKG_CONFIG_PATH`, `M4`, `BISON_PKGDATADIR`, `LIBCLANG_PATH`,
   `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, `CARGO_HOME`; identity and reproducibility, set by the
@@ -46,6 +46,8 @@
   else inherited reaches Kbuild: `KBUILD_EXTMOD`, `CONFIG_` (merge_config.sh's prefix), an outer
   make's `MAKEFLAGS` or `MAKEFILES` and every other variable are ignored, not refused. The
   project's own `WL_*` variables are read by the script and not passed on.
+  `KCFLAGS`, `KCPPFLAGS` and `KRUSTFLAGS` set by a caller are refused, not merged: the script
+  sets them to its prefix maps (docs/interfaces/way-reprobuild.md, with the paths it refuses).
   What the dependant check does not prove: it compares final configurations, so a future
   default of the hardening that a later fragment explicitly turns off has the same final value
   with and without the fragment and stays unseen.

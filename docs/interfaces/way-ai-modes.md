@@ -92,6 +92,17 @@ non-dumpable state also restricts other users' `/proc` inspection and ptrace acc
 the guest exec witness observes setup and the validator it starts before either can read
 the key. The host service test checks the environment passed at broker exec; the guest
 also requires that a peer under the broker account cannot read its `/proc` environment.
+Once a setup prompt appears, the host test first reads a dumpable same-user control's
+environment and then requires the same-user read of setup's environment to be refused;
+if that distinction cannot be observed on a host, the test fails. Guest root reads the
+broker's actual environment and working directory. The host broker test cannot read
+its non-dumpable `/proc/<pid>/cwd`, so it checks the known cwd inherited at `Popen`.
+The broker worker forks without exec or credential changes and inherits its parent's
+non-dumpable state while it holds the key; an independently faulted worker requires a
+separate instrumented test build and is not part of the staged guest check. The guest
+setup fault check temporarily installs a recording core pipe, proves it fires for a
+dumpable same-account control despite `RLIMIT_CORE=0`, requires it not to fire for
+setup, and restores the previous guest pattern in a `finally` block.
 Setup and broker write no secret to logs, the journal, the audit chain
 or crash reports. After the exclusive lock, `provider.key.prepare.intent` precedes
 directory preparation and crash recovery; `provider.key.prepare.outcome` records `ready` or

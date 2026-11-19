@@ -6,7 +6,6 @@ import contextlib
 import errno
 import fcntl
 import http.server
-import errno
 import json
 import os
 from pathlib import Path

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Installed instance proof with an ephemeral key and loopback TLS test double."""
 import http.server
-import errno
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -33,15 +33,60 @@ def crash_inventory():
     return {str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in paths}
 
 
-def proc_metadata_safe(pid, supplied_env):
+def proc_metadata_safe(pid):
     proc = Path('/proc') / str(pid)
     listing = (proc / 'cmdline').read_bytes()
-    try:
-        environment = (proc / 'environ').read_bytes()
-    except OSError as error:
-        assert error.errno in (errno.EACCES, errno.EPERM), error
-        environment = b'\0'.join(f'{name}={value}'.encode() for name, value in supplied_env.items())
+    # Guest root has CAP_SYS_PTRACE. Refusal is a test failure, not a fallback
+    # to this test process's unrelated environment.
+    environment = (proc / 'environ').read_bytes()
     return token.encode() not in listing + environment and wrong.encode() not in listing + environment
+
+
+CORE_PATTERN = Path('/proc/sys/kernel/core_pattern')
+CORE_RECORDER = Path('/usr/local/bin/way-ai-core-recorder')
+CORE_RECORDS = RESULTS / 'core-pattern-records.log'
+
+
+@contextmanager
+def recording_core_pattern():
+    previous = CORE_PATTERN.read_text()
+    CORE_RECORDS.unlink(missing_ok=True)
+    CORE_RECORDER.write_text('#!/bin/sh\nprintf "%s %s\\n" "$1" "$2" '
+                             '>> /way/results/core-pattern-records.log\n')
+    CORE_RECORDER.chmod(0o700)
+    try:
+        CORE_PATTERN.write_text('|/usr/local/bin/way-ai-core-recorder %P %e\n')
+        assert CORE_PATTERN.read_text().strip() == '|/usr/local/bin/way-ai-core-recorder %P %e'
+        yield CORE_RECORDS
+    finally:
+        try:
+            CORE_PATTERN.write_text(previous)
+            assert CORE_PATTERN.read_text() == previous, 'guest core_pattern was not restored'
+        finally:
+            CORE_RECORDER.unlink(missing_ok=True)
+
+
+def core_record_for(records, pid):
+    if not records.exists():
+        return []
+    return [line.split(' ', 1)[1] for line in records.read_text().splitlines()
+            if line.startswith(f'{pid} ')]
+
+
+def prove_dumpable_control(records):
+    code = ('import ctypes,os,resource,signal; '
+            'assert ctypes.CDLL(None).prctl(4,1,0,0,0)==0; '
+            'resource.setrlimit(resource.RLIMIT_CORE,(0,0)); '
+            'os.kill(os.getpid(),signal.SIGSEGV)')
+    control = subprocess.Popen(['python3', '-c', code],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert control.wait(timeout=10) == -signal.SIGSEGV, 'dumpable control did not die from SIGSEGV'
+    deadline = time.monotonic() + 5
+    while not core_record_for(records, control.pid) and time.monotonic() < deadline:
+        time.sleep(.02)
+    names = core_record_for(records, control.pid)
+    assert len(names) == 1 and 'python' in names[0], names
+    print('WAY-ASK core pipe fired for dumpable same-account control: PASS', flush=True)
 
 
 def active_key():
@@ -107,7 +152,7 @@ def setup(operation, answers):
                 assert traced, transcript
                 setup_pid = int(traced.group(1))
                 assert resource.prlimit(setup_pid, resource.RLIMIT_CORE) == (0, 0)
-                assert proc_metadata_safe(setup_pid, os.environ)
+                assert proc_metadata_safe(setup_pid)
             os.write(tty, answer.encode() + b'\n')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -137,7 +182,7 @@ def setup(operation, answers):
             os.waitpid(pid, 0)
 
 
-def interrupted_prompt(endpoint, sent_signal):
+def interrupted_prompt(endpoint, sent_signal, core_records=None):
     pid, tty = pty.fork()
     if pid == 0:
         os.execv('/usr/lib/way-image/way-ai-setup', ['way-ai-setup', 'set'])
@@ -183,7 +228,11 @@ def interrupted_prompt(endpoint, sent_signal):
         assert not Path('/etc/wayllm/providers.d/primary.conf.new').exists()
         assert not list(Path('/etc/wayllm/keys').glob('primary-*'))
         if sent_signal == signal.SIGSEGV:
+            assert core_records is not None, 'fault case lacks the recording core pipe'
             time.sleep(2)  # Let a piped crash reporter finish if one was started.
+            assert not core_record_for(core_records, pid), \
+                'recording core pipe received the setup process'
+            print('WAY-ASK core pipe did not fire for non-dumpable setup: PASS', flush=True)
             after_crash = crash_inventory()
             assert after_crash == before_crash, (before_crash, after_crash)
             journal = cmd('journalctl', '-b', '-o', 'export')
@@ -229,8 +278,12 @@ try:
         assert denied.returncode != 0 and b'run as administrator inside an installed Way guest' in denied.stderr, \
             (principal, denied)
     print('WAY-ASK second user and agent principals refused direct helper: PASS', flush=True)
-    for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1, signal.SIGSEGV):
+    for sent_signal in (signal.SIGINT, signal.SIGQUIT, signal.SIGUSR1):
         interrupted_prompt(f'https://localhost:{server.server_port}/answer', sent_signal)
+    with recording_core_pattern() as records:
+        prove_dumpable_control(records)
+        interrupted_prompt(f'https://localhost:{server.server_port}/answer',
+                           signal.SIGSEGV, records)
     assert not audit_has(b'"provider.key.set.outcome..actor_uid=0 host=localhost '
                          b'result=activated-restart-failed........"',
                          'provider.key.set.outcome', 'localhost', 'activated') and \
@@ -270,7 +323,9 @@ try:
     restored = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert restored.returncode == 0, restored
     pid = int(cmd('systemctl', 'show', 'wayllm-broker.service', '-p', 'MainPID', '--value').stdout)
-    assert proc_metadata_safe(pid, os.environ)
+    assert proc_metadata_safe(pid), 'guest root could not inspect broker argv and environment'
+    assert os.readlink(f'/proc/{pid}/cwd') == '/', 'guest root saw an unexpected broker cwd'
+    print('WAY-ASK guest root read broker environment and actual cwd: PASS', flush=True)
     denied_proc = cmd('runuser', '-u', 'way-ask', '--', 'cat', f'/proc/{pid}/environ')
     assert denied_proc.returncode != 0 and not denied_proc.stdout, \
         'broker account could inspect the non-dumpable broker environment'

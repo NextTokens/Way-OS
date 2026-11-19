@@ -62,6 +62,35 @@ def proc_metadata_safe(pid, supplied_env):
     return token.encode() not in listing + environment and wrong.encode() not in listing + environment
 
 
+def require_prompt_environ_denial(pid):
+    # Establish that this host permits a same-user /proc read for a dumpable
+    # process. Otherwise a policy denial could hide a missing setup flag.
+    marker = b'WAY_AI_PROC_CONTROL=readable'
+    control = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'],
+                               env={'WAY_AI_PROC_CONTROL': 'readable'},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                visible = marker in (Path('/proc') / str(control.pid) / 'environ').read_bytes()
+            except OSError:
+                visible = False
+            if visible or time.monotonic() >= deadline:
+                break
+            time.sleep(.01)
+        check(visible, 'dumpable same-user control environment is readable')
+    finally:
+        control.terminate()
+        control.wait(timeout=5)
+    try:
+        (Path('/proc') / str(pid) / 'environ').read_bytes()
+        denied = False
+    except OSError as error:
+        denied = error.errno in (errno.EACCES, errno.EPERM)
+    check(denied, 'setup environment is refused to same user after key prompt')
+
+
 def openssl(*args):
     with open(WORK / 'certificate.log', 'ab') as log:
         subprocess.run(['openssl', *args], check=True, stdout=log, stderr=log)
@@ -334,6 +363,7 @@ try:
     late.stdin.close()
     late.stdin = None
     wait_for(marker)
+    require_prompt_environ_denial(late.pid)
     os.kill(late.pid, signal.SIGUSR1)
     late_output, late_error = late.communicate(timeout=5)
     check(late.returncode == 1 and b'input interrupted' in late_error and

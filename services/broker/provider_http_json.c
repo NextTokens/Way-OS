@@ -170,7 +170,10 @@ void provider_http_json(const provider_config_t *cfg, const way_ask_request *q,
     long status = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     if (status < 200 || status >= 300) {
-        error = WAYLLM_ERR_PROVIDER; why = "provider HTTP status refused"; goto done;
+        error = WAYLLM_ERR_PROVIDER;
+        why = status == 401 || status == 403 ?
+              "provider authentication refused" : "provider HTTP status refused";
+        goto done;
     }
     json_simple_value_type_t type;
     len = json_simple_extract(body.data, body.len, cfg->response_path, answer, sizeof(answer), &type);

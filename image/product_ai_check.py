@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 FORBIDDEN = (
-    b'[mock] reverse=', b'provider_mock', b'AI MOCK', b'--default mock',
+    b'[mock] reverse=', b'provider_mock', b'--default mock',
     b'way-ask-test-ca', b'https://localhost:', b'https://127.0.0.1:',
     b'key_name = fixture', b'Bearer fixture',
 )
@@ -15,13 +15,18 @@ def check(root: Path) -> None:
     for name in ('wayllm-broker', 'way-askd', 'ai'):
         if not (root / 'ask/bin' / name).is_file():
             raise ValueError(f'missing product answer binary: {name}')
-    if (root / 'keys').exists() or list(root.rglob('*.key')):
+    if any(path.name == 'keys' or path.suffix in ('.key', '.pem')
+           for path in root.rglob('*')):
         raise ValueError('credential file staged in product image')
-    for path in [*root.joinpath('ask/bin').rglob('*'), *root.joinpath('guest').rglob('*')]:
+    for path in root.rglob('*'):
+        if path.is_symlink():
+            raise ValueError(f'symlink in product payload: {path.relative_to(root)}')
         if not path.is_file():
             continue
         data = path.read_bytes()
-        if any(marker in data for marker in FORBIDDEN):
+        if any(marker in data for marker in FORBIDDEN) or (
+            path.parent == root / 'ask/bin' and b'AI MOCK' in data
+        ):
             raise ValueError(f'test double or test credential in {path.relative_to(root)}')
     if any(root.rglob('*.conf')):
         raise ValueError('provider configuration staged in product image')

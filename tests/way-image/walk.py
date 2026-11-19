@@ -249,6 +249,7 @@ class Boot:
 
     def setup(self, password, ai, agents):
         self.wait('Choose a password for wayuser')
+        assert 'AI is not configured.' in self.text(), 'first boot did not explain AI mode'
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)

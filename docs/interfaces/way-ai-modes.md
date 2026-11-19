@@ -45,7 +45,9 @@ deletes both and restarts the broker. A failed write leaves the earlier usable s
 
 The credential rests at `/etc/wayllm/keys/primary`, in a directory owned by `way-ask`
 and mode 0700, with the regular file owned by `way-ask` and mode 0600. The broker's
-`way-ask` service principal alone reads it. The answer route, shell client, Ask Bar and
+`way-ask` service principal alone reads it. The answer route runs as the separate
+`way-ask-route` user, which can create its socket through the runtime directory's group
+permission but cannot traverse the credential directory. The shell client, Ask Bar and
 agent principals receive only the request result. A machine administrator with root
 authority can replace it and, as with all local root secrets, can read it; an ordinary
 second user can ask through the shared answer endpoint but cannot inspect, replace or remove

@@ -8,7 +8,7 @@ work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/instance-$$"
 mkdir -p "$work/payload/bin" "$work/payload/lib"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
-make -C "$root/services" -f broker/Makefile way-ask EXTRA_CFLAGS=-Werror
+make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 EXTRA_CFLAGS=-Werror
 cp "$root/tools/instance/payloads/way-ask/"* "$work/payload/"
 cp "$root/tests/way-ask/guest_modes.py" "$work/payload/"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
@@ -24,6 +24,8 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
     -C link-arg="$work/ai_setup_audit.o" "$root/image/ai_setup.rs" \
     -o "$work/payload/bin/way-ai-setup"
+cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
+    -o "$work/payload/bin/way-audit-verify" "$root/tests/way-audit/verify/"*.c
 for name in wayllm-broker way-askd ai; do
     binary="$root/local/build/way-ask/product/bin/$name"
     cp "$binary" "$work/payload/bin/"

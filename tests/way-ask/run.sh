@@ -10,7 +10,7 @@ export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export ASAN_OPTIONS=detect_leaks=1:exitcode=97 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=97
 builds=${*:-plain san}
-if ! make -C "$root/services" -f broker/Makefile way-ask EXTRA_CFLAGS=-Werror \
+if ! make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 EXTRA_CFLAGS=-Werror \
     > "$work/product-build.log" 2>&1; then
     cat "$work/product-build.log"
     exit 1

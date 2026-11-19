@@ -166,7 +166,7 @@ try:
           'configured over-budget request refused without dispatch')
     setup('replace', endpoint, 'test-model', wrong)
     result = ai('hello')
-    check(result.returncode == 1 and b'provider HTTP status refused' in result.stdout,
+    check(result.returncode == 1 and b'provider authentication refused' in result.stdout,
           'wrong key is configured but refused')
     setup('replace', endpoint, 'test-model', token)
     check(ai('hello').returncode == 0, 'replacement restores configured answer')

@@ -45,8 +45,8 @@ install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
 install -m 755 guest/audit-check /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
 cp guest/agent-request /usr/lib/way-image/agent-request
-chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request
-printf 'u way-ask - "Way answer service" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\ng way-system-agent 61112\nu way-system-agent 61112:61112 "Confined Way system agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
+chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request /opt/way-ask/bin/*
+printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\ng way-system-agent 61112\nu way-system-agent 61112:61112 "Confined Way system agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
 install -d -m 0700 -o way-ask -g way-ask /etc/wayllm/keys
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf

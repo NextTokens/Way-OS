@@ -9,7 +9,7 @@ install -d /opt/way-ask/bin /opt/way-ask/lib /etc/wayllm/providers.d /usr/local/
 cp /way/payload/bin/* /opt/way-ask/bin/
 cp /way/payload/lib/* /opt/way-ask/lib/
 chmod 755 /opt/way-ask/bin/* /opt/way-ask/lib/*
-printf 'u way-ask - "Way answer service" /nonexistent\n' > /etc/sysusers.d/way-ask.conf
+printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\n' > /etc/sysusers.d/way-ask.conf
 systemd-sysusers /etc/sysusers.d/way-ask.conf
 for name in wayllm-broker way-askd ai; do
     cat > "/usr/local/bin/$name" <<WRAPPER

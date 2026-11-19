@@ -41,10 +41,10 @@ the maintained distribution libraries instead of a second vendored TLS stack.
   provider or usable credential exists. Explicit tokens above a provider's ceiling are refused.
 
 All three use `WAY_RUNTIME_DIR`, an absolute directory, through the existing shim.
-The endpoint directory must be writable only by the service account. Socket permissions
+The endpoint directory is writable by the broker and its route group. Socket permissions
 may allow other users to ask questions; neither configuration nor credentials belong in
-that directory. The instance payload creates a dedicated service user and permits ordinary
-users to connect while keeping endpoint replacement restricted to that service user.
+that directory. The broker and answer route have separate service users. The route can
+create its socket, while only the broker can traverse the credential directory.
 
 ### Start-up ordering
 
@@ -252,9 +252,9 @@ an accepted connection closes.
 
 `tests/way-ask/instance.sh` stages the executables and their shared libraries as files and
 uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload
-creates the service user, installs broker/answer units and `/usr/local/bin/ai`, runs a bash
-client as `nobody` both directly and through a oneshot systemd unit, verifies long labelled
-the no-provider mode and the original caller's kernel identity, then configures a local TLS
+creates the service users, installs broker/answer units and `/usr/local/bin/ai`, runs a bash
+client as `nobody` both directly and through a oneshot systemd unit, verifies the no-provider
+mode and the original caller's kernel identity, then configures a local TLS
 stand-in with a generated key and checks the guest journal and process metadata. The payload
 contains both `run.sh` and `test.sh`. Its setup refuses to run outside `/way/payload`.
 

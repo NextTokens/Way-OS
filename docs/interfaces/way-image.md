@@ -445,6 +445,10 @@ record format come from WayOS `userland/coreutils/firstboot.c:400–466` at
 The image explains that AI questions are unavailable until `way-ai-setup set` configures
 an HTTPS provider and credential. It contains no mock provider or test credential; the
 build checks the staged payload and refuses a test artifact.
+After login, the local owner can run `way-ai-setup set`, `replace` or `remove` from a
+terminal. Polkit authenticates that owner for this one root helper. The helper reads the
+credential from the terminal with echo disabled; the broker account owns its 0600 file.
+The separate answer-route account and a second local user cannot read it.
 
 The password is entered without echo, passed to `chpasswd` on stdin, and never
 placed on argv, in tracked files or in the medium. After provisioning succeeds,

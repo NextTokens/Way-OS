@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import resource
 import select
 import secrets
 import ssl
@@ -51,6 +52,10 @@ def setup(operation, answers):
                 ready, _, _ = select.select([tty], [], [], .1)
                 if ready:
                     transcript += os.read(tty, 4096)
+            if marker == b'Provider key (input hidden):':
+                assert resource.prlimit(pid, resource.RLIMIT_CORE) == (0, 0)
+                proc = Path('/proc') / str(pid)
+                assert token.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
             os.write(tty, answer.encode() + b'\n')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -72,7 +77,10 @@ def setup(operation, answers):
     finally:
         os.close(tty)
         if not reaped:
-            os.kill(pid, 15)
+            try:
+                os.kill(pid, 15)
+            except ProcessLookupError:
+                pass
             os.waitpid(pid, 0)
 
 
@@ -95,6 +103,7 @@ try:
     assert key.stat().st_mode & 0o777 == 0o600
     assert key.parent.stat().st_mode & 0o777 == 0o700
     assert cmd('runuser', '-u', 'nobody', '--', 'cat', str(key)).returncode != 0
+    assert cmd('runuser', '-u', 'way-ask-route', '-g', 'way-ask', '--', 'cat', str(key)).returncode != 0
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert answer.returncode == 0 and b'[AI MODEL/UNVALIDATED] Local test double answer.' in answer.stdout, answer
     assert requests and requests[-1][0] == 'Bearer ' + token
@@ -104,6 +113,9 @@ try:
     journal = cmd('journalctl', '-b', '-o', 'export')
     assert journal.returncode == 0 and token.encode() not in journal.stdout
     (RESULTS / 'journal-export').write_bytes(journal.stdout)
+    audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
+    assert audit.returncode in (0, 2) and b'provider.key.set' in audit.stdout and token.encode() not in audit.stdout, audit
+    (RESULTS / 'audit-set.log').write_bytes(audit.stdout)
     for path in Path('/etc/wayllm').rglob('*'):
         if path.is_file() and path.stat().st_mode & 0o004:
             assert token.encode() not in path.read_bytes(), path
@@ -111,6 +123,9 @@ try:
     print('WAY-ASK guest local TLS test double, private key, journal and process leak checks: PASS', flush=True)
     setup('remove', [])
     assert not key.exists()
+    audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
+    assert audit.returncode in (0, 2) and b'provider.key.remove' in audit.stdout and token.encode() not in audit.stdout, audit
+    (RESULTS / 'audit-remove.log').write_bytes(audit.stdout)
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert answer.returncode == 3 and b'AI not configured' in answer.stdout
     print('WAY-ASK guest removal returns to not-configured mode: PASS', flush=True)

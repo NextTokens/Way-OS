@@ -50,7 +50,6 @@ fn fixed_directory(path: &Path, mode: u32) -> io::Result<()> {
 fn line(prompt: &str, secret: bool) -> io::Result<String> {
     #[cfg(way_ai_setup_test)]
     let _ = secret;
-    print!("{prompt}"); io::stdout().flush()?;
     #[cfg(way_ai_setup_test)]
     let mut input: Box<dyn Read> = Box::new(io::stdin());
     #[cfg(not(way_ai_setup_test))]
@@ -63,6 +62,7 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
         }
         Box::new(tty)
     };
+    print!("{prompt}"); io::stdout().flush()?;
     let mut bytes = Vec::new();
     let mut byte = [0u8];
     let result = loop {

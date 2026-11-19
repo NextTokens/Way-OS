@@ -37,7 +37,7 @@ chmod 755 /usr/lib/way-desktop/ask
 for pair in 'broker wayllm-broker' 'ask way-askd'; do
     set -- $pair
     args=''
-    [ "$1" != broker ] || args='--config /etc/way-desktop/providers'
+    [ "$1" != broker ] || args='--config /etc/way-desktop/providers --default mock'
     cat > "/run/systemd/system/way-desktop-$1.service" <<UNIT
 [Service]
 Type=exec

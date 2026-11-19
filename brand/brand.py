@@ -272,6 +272,11 @@ def brand_tree(root, values):
     Image.new('RGB', (1, 1), rgb(values['LUMEN'])).save(pixel, 'PNG')
     write(root, '/usr/share/plymouth/themes/waylinux/progress.png', pixel.getvalue())
     write(root, '/usr/share/doc/waylinux-brand/copyright', copyright_text(values, 'brand'))
+    # Settings lists a panel only with its desktop file: the distributor's own panel (dock and
+    # desktop icons, which are gone) is not installed.
+    write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-brand',
+          "# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
+          'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n')
 
 
 def copyright_text(values, kind):
@@ -365,6 +370,7 @@ def stage(out, build):
     write(brand, '/DEBIAN/control', control(
         values, 'waylinux-brand', f"{values['NAME']} artwork and desktop defaults",
         f'Provides: {rel(PROVIDES)}\nConflicts: {rel(REPLACES)}\nReplaces: {rel(REPLACES)}\n'))
+    write(brand, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-brand\n')
     postinst, prerm = brand_scripts()
     write(brand, '/DEBIAN/postinst', postinst, 0o755)
     write(brand, '/DEBIAN/prerm', prerm, 0o755)

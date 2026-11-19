@@ -21,7 +21,7 @@ purge=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' |
     grep -E '^(ubuntu-session|gnome-shell-ubuntu-extensions|yaru-.*|ubuntu-settings|ubuntu-wallpapers.*|plymouth-theme-ubuntu.*|ubuntu-desktop-minimal)$' || :)
 # shellcheck disable=SC2086
 [ -z "$purge" ] || apt-get purge -y $purge >> "$log" 2>&1 || fail "purge $purge"
-rm -f /usr/share/pixmaps/ubuntu-logo*
+rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop
 update-alternatives --set default.plymouth /usr/share/plymouth/themes/waylinux/waylinux.plymouth >> "$log" 2>&1 ||
     fail 'boot splash'
 glib-compile-schemas /usr/share/glib-2.0/schemas

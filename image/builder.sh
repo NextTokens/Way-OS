@@ -100,6 +100,7 @@ idle-delay=uint32 0
 show-banners=false
 DCONF
 dconf update
+sh ./brand/brand.sh
 for unit in way-w1-plane way-w1-gate wayllm-broker way-ask; do
     mkdir -p "/etc/systemd/system/$unit.service.d"
     cat > "/etc/systemd/system/$unit.service.d/image.conf" <<'UNIT'
@@ -169,7 +170,7 @@ first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]
 systemctl disable way-payload.service way-modules.service
 rm -f /etc/systemd/system/way-payload.service /etc/systemd/system/way-modules.service /usr/local/sbin/way-payload
 rm -f /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
-printf '[daemon]\nAutomaticLoginEnable=false\n' > /etc/gdm3/custom.conf
+printf '[daemon]\nAutomaticLoginEnable=false\nDefaultSession=gnome.desktop\n' > /etc/gdm3/custom.conf
 if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
 rm -f /etc/sudoers.d/90-cloud-init-users /etc/ssh/ssh_host_* /root/.ssh/authorized_keys
 passwd -l root

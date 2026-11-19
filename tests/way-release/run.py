@@ -126,7 +126,7 @@ def main():
             for slot in ('way.efi', 'way-previous.efi'):
                 assert firmware.refused(text, slot), f'the firmware did not refuse the {slot} boot entry'
             assert firmware.started(text), 'firmware did not start the signed loader'
-            assert not re.search(r'Linux version|Choose a password|way-instance login:', boot.text())
+            assert not re.search(r'Linux version|Choose a password|[\w-]+ login:', boot.text())
         finally:
             boot.close()
         print('revoked kernel subkey: old UKI explicitly refused PASS', flush=True)

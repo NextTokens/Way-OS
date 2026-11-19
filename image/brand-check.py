@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build-time brand check of a BUILT image: the distributor's marks must not be shown.
 
-    brand-check.py [--enforce G,..] [--report G,..] [--json OUT] DISK
+    brand-check.py [--builder | --enforce G,.. --report G,..] [--json OUT] DISK
 
 DISK is the raw canonical disk the builders make, or a qcow2 (converted to a private raw copy
 under local/ first). It is read through the project's unprivileged readers only: the root and
@@ -46,6 +46,10 @@ from reproducible import partitions  # noqa: E402
 import brand as brand_conf  # noqa: E402
 
 GROUPS = ('brand', 'dress', 'identity', 'services', 'boot')
+# What the image builders enforce (--builder): the groups whose units have landed. The others
+# are reported. The lead adds 'services' when way-previewroot lands and 'boot' with
+# way-previewkernel; this is the one line that changes.
+LANDED = ('brand', 'dress', 'identity')
 # The distributor's names as a person would read them.
 SHOWN = re.compile(r'(?i)ubuntu|canonical|launchpad|snapcraft|landscape\.canonical')
 # (group, installed package name pattern)
@@ -116,10 +120,9 @@ FILE_GROUPS = [
 # Lines of these files that are read, not all lines: a .desktop file shows its names only.
 SHOWN_LINES = {'.desktop': re.compile(r'^(Name|GenericName|Comment|X-GNOME-FullName)(\[[^]]*\])?=')}
 # Factual attribution allowed in shown files (investigation 4.4).
-ALLOWED = [
-    ('/usr/lib/os-release', re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')),
-    ('/etc/os-release', re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')),
-]
+# In every copy of os-release (the files and a unified kernel image's .osrel): read by tools,
+# never shown.
+OS_RELEASE_ALLOWED = re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')
 
 
 def legal_allowed():
@@ -204,7 +207,7 @@ class Image:
                 raise RuntimeError(f'mdir failed: {result.stderr.strip()}')
             self._esp = sorted(line.strip()[2:] if line.startswith('::') else line.strip()
                                for line in result.stdout.splitlines() if line.strip())
-            self._esp = ['/' + p.lstrip('/') for p in self._esp]
+            self._esp = ['/' + p.strip('/') for p in self._esp]
         return self._esp
 
     def esp_file(self, path):
@@ -243,7 +246,7 @@ def pe_section(data, wanted):
     return None
 
 
-def shown_findings(image, group, path, text, kind='root'):
+def shown_findings(image, group, path, text, kind='root', os_release=False):
     findings = []
     legal = legal_allowed() if path == '/etc/legal' else set()
     lines_rule = SHOWN_LINES.get(Path(path).suffix)
@@ -257,7 +260,8 @@ def shown_findings(image, group, path, text, kind='root'):
             continue
         if not SHOWN.search(line):
             continue
-        if line.strip() in legal or any(p == path and rule.match(line) for p, rule in ALLOWED):
+        if line.strip() in legal or (os_release or path.endswith('/os-release')) and \
+                OS_RELEASE_ALLOWED.match(line):
             continue
         findings.append((group, 'shown-name', f'{kind}:{path}:{number}', line.strip()[:160]))
     return findings
@@ -322,7 +326,7 @@ def check(raw):
                 osrel = pe_section(data, b'.osrel')
                 if osrel is not None:
                     findings += shown_findings(image, 'identity', path,
-                                               osrel.decode('utf-8', 'replace'), 'esp')
+                                               osrel.decode('utf-8', 'replace'), 'esp', True)
         findings += boot_findings(image, packages)
         return findings, len(packages)
     finally:
@@ -346,7 +350,11 @@ def main(argv=None):
     parser.add_argument('--enforce', default=','.join(GROUPS))
     parser.add_argument('--report', default='')
     parser.add_argument('--json')
+    parser.add_argument('--builder', action='store_true',
+                        help='enforce the landed groups (LANDED) and report the others')
     args = parser.parse_args(argv)
+    if args.builder:
+        args.enforce, args.report = ','.join(LANDED), ','.join(g for g in GROUPS if g not in LANDED)
     enforce = [g for g in args.enforce.split(',') if g]
     report = [g for g in args.report.split(',') if g]
     unknown = set(enforce + report) - set(GROUPS)

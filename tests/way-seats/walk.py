@@ -70,8 +70,8 @@ def wait_menu(boot, name, point):
 def wait_password_prompt(boot, name, label):
     if label == 'Password':
         # GDM's generic placeholder has different glyph metrics from the
-        # password-change prompts; its orange entry border is the stable cue.
-        ready = lambda im: im.getpixel((503, 489))[0] > 150 and \
+        # password-change prompts; its accent-coloured entry border is the stable cue.
+        ready = lambda im: walk.screens.accent_pixel(im.getpixel((503, 489))) and \
                            45 < im.getpixel((640, 489))[0] < 80
     else:
         ready = lambda im: text_score(im, label, (510, 475, 720, 502), 15, 150) > .8

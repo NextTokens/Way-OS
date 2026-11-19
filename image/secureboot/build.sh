@@ -46,7 +46,7 @@ snapshot=$(sed -n 's/^archive_snapshot=//p' "$payload/manifest")
     printf 'format=1\nouter_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit"
     printf 'kernel_release=%s\nbase=desktop\n' "$(cat "$payload/kernel/kernel.release")"
     printf 'archive_snapshot=%s\n' "$snapshot"
-    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* archive.sh archive-excludes *builder.sh test.sh)
+    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes *builder.sh test.sh)
     (cd "$payload" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$payload/manifest"
 name=way-secureboot-builder-$(date +%Y%m%d-%H%M%S)-$$
@@ -73,6 +73,7 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
 rm -f "$TMPDIR/image.raw"
 python3 image/secureboot/sign-disk.py "$TMPDIR/canonical.raw"
 python3 image/reproducible.py fat "$TMPDIR/canonical.raw" "$epoch" "$outer_commit" "$kernel_commit"
+python3 image/brand-check.py --builder --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 python3 image/reproducible.py scan "$TMPDIR/canonical.raw" "$old_root_uuid" "$old_boot_uuid" "$outer_commit" "$kernel_commit"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"

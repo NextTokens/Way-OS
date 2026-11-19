@@ -10,7 +10,7 @@ them, and a correction is a change to `brand.conf` or to one drawing, then a reb
   offered under **CC BY-SA 4.0**.
 - The **WayLinux name and logo** are the project's marks, under the short trademark policy drafted
   in `../docs/TRADEMARKS.md` (also proposed).
-- The scripts (`brand.py`, `svg.py`, `check.py`) are code: GPL-3.0-or-later like the rest of the
+- The scripts (`brand.py`, `svg.py`, `marker.py`) are code: GPL-3.0-or-later like the rest of the
   project's code outside the kernel.
 
 ## What is here
@@ -25,7 +25,10 @@ them, and a correction is a change to `brand.conf` or to one drawing, then a reb
 | `brand.py` | Fills the drawings from `brand.conf`, renders the PNG sizes, writes the identity files, and builds the two packages below. |
 | `svg.py` | A small deterministic renderer for the SVG subset the drawings use (Pillow), so the build needs no SVG tool. |
 | `marker.py` | The desktop marker the walk detectors use: the wallpaper as GNOME shows it at the walk's screen size. |
-| `check.py` | Host self-test of the brand: one copy of each choice, renders, identity values, packages. |
+
+Tests: `sh tests/way-brand/run.sh` (host only): one copy of each choice, the renders (the 16 px
+mark keeps its posts and waypoint apart), identity values, reproducible packages, the walk
+detectors on new pictures and `image/brand-check.py` on stand-in disks.
 
 `@NAME@` tokens in the drawings are filled from `brand.conf`; the filled SVG is valid SVG that any
 viewer and the desktop's own loader show.

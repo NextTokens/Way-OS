@@ -30,6 +30,9 @@ sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 sys.path.insert(0, str(ROOT / 'image'))
 from phrase_image import assert_text, assert_text_in_band, text_score
 from reproducible import partitions
+spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
+screens = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(screens)
 
 
 def trusted_notice(image):
@@ -387,24 +390,19 @@ class Boot:
 
     @staticmethod
     def desktop_visible(image):
-        # The desktop's Home label and unobscured central wallpaper emblem
-        # distinguish the ready desktop from an open terminal or Ask Bar.
-        if text_score(image, 'Home', (1175, 745, 1250, 770), 14, 160) < .9:
-            return False
-        emblem = image.crop((480, 240, 800, 560))
-        visible = sum(r > 130 and g > 95 and b > 110 and r > g + 20
-                      for r, g, b in emblem.get_flattened_data())
-        return visible > 18000
+        # Our own wallpaper, unobscured over the centre, distinguishes the ready
+        # desktop from an open terminal, the Ask Bar or the overview (screens.py).
+        return screens.desktop_visible(image)
 
     def wait_desktop(self, name='desktop-ready', timeout=20):
         return self.wait_screen(name, self.desktop_visible, timeout)
 
     def wait_terminal(self, user='wayuser', name='terminal-ready', timeout=12):
-        title = f'{user}@way-instance: ~'
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             image = desktop.Image.open(self.shot(name)).convert('RGB')
-            if text_score(image, title, (530, 188, 820, 211), 16, 160) > .9:
+            # user@host with the brand's host name, wherever the window was placed.
+            if screens.terminal_visible(image, user):
                 return image
             # A GNOME Terminal Preferences window is a different application
             # state and cannot receive the shell command.

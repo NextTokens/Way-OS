@@ -146,6 +146,7 @@ cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads
 cp image/builder.sh "$PAYLOAD/test.sh"
 cp image/archive.sh "$PAYLOAD/archive.sh"
 cp image/archive-excludes "$PAYLOAD/archive-excludes"
+sh image/brand-stage.sh "$PAYLOAD"
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
     printf 'format=1\n'
@@ -154,7 +155,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
     printf 'archive_snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT"
-    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* archive.sh archive-excludes test.sh)
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     (cd "$PAYLOAD" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
@@ -178,6 +179,7 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$PAYLOAD/archive-excludes"
 rm -f "$TMPDIR/image.raw"
+python3 image/brand-check.py --builder --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"

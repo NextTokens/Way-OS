@@ -66,6 +66,7 @@ sh tools/release/audit.sh
 python3 tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind uki \
     --release "$(cat "$WL_SECUREBOOT_SCRATCH/builder/kernel/kernel.release")" \
     --kernel "$WL_SECUREBOOT_SCRATCH/gate/vmlinuz.signed.efi"
+TMPDIR=$WL_SECUREBOOT_SCRATCH python3 image/brand-check.py --builder "$WL_SECUREBOOT_OUT/way-release.qcow2"
 # The output folder describes the release image only: the staging image, its
 # hash, its manifest of staging-signed inputs and its key fingerprints go.
 {

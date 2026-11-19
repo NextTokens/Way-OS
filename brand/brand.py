@@ -141,12 +141,15 @@ def identity(values, build):
 
 def gschema_override(values):
     bg = '/usr/share/backgrounds/waylinux'
+    start = values['DESKTOP_WALLPAPER']
+    if start not in ('dark', 'light'):
+        raise ValueError('DESKTOP_WALLPAPER is dark or light')
     return f"""# {values['NAME']} desktop defaults (waylinux-brand). Plain GNOME session, Adwaita, our wallpaper and accent.
 [org.gnome.desktop.background]
-picture-uri='file://{bg}/waylinux-light.png'
-picture-uri-dark='file://{bg}/waylinux-dark.png'
+picture-uri='file://{bg}/waylinux-{start}.png'
+picture-uri-dark='file://{bg}/waylinux-{start}.png'
 picture-options='zoom'
-primary-color='{values['PAPER']}'
+primary-color='{values['NIGHT']}'
 secondary-color='{values['NIGHT']}'
 color-shading-type='solid'
 
@@ -187,6 +190,15 @@ def background_properties(values):
     <options>zoom</options>
     <shade_type>solid</shade_type>
     <pcolor>{values['PAPER']}</pcolor>
+    <scolor>{values['NIGHT']}</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>{values['NAME']} Night</name>
+    <filename>{bg}/waylinux-dark.png</filename>
+    <filename-dark>{bg}/waylinux-dark.png</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>{values['NIGHT']}</pcolor>
     <scolor>{values['NIGHT']}</scolor>
   </wallpaper>
 </wallpapers>

@@ -117,9 +117,9 @@ def font_cases():
         check('fonts: DejaVu Sans alone is compared at the exact size, as before',
               image._candidates(27) == [('DejaVuSans.ttf', 27)])
         image.use_font('/x/AdwaitaSans-Regular.ttf')
-        check('fonts: an added font comes first, within two sizes; DejaVu stays exact',
+        check('fonts: an added font comes first; then every font is tried within two sizes',
               image._candidates(27) == [('/x/AdwaitaSans-Regular.ttf', s) for s in range(25, 30)]
-              + [('DejaVuSans.ttf', 27)])
+              + [('DejaVuSans.ttf', s) for s in range(25, 30)])
     finally:
         image.FONTS[:] = saved
     schema = ('<key name="font-name" type="s">\n      <default>\'Adwaita Sans 11\'</default>\n'

@@ -8,9 +8,13 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 # The fonts glyphs are compared in. DejaVu Sans, at the exact size given, is what the distributor's
 # desktop layer of the instance suites renders. A walk of a built image adds that image's own UI
 # font (use_font; the WayLinux image's GNOME default is Adwaita Sans, since the brand purges the
-# distributor's settings): Pillow's pixel size for one GTK point size differs between fonts, so an
-# added font is tried within SPREAD pixels of the given size, and the best fit is scored with the
-# same rules (width within 3 px, height within 1 px, and per-glyph agreement in assert_text).
+# distributor's settings). On such an image a surface draws in one or the other: GNOME's interface
+# font (the login screen, terminal titles, menus) or the generic sans-serif, which is still DejaVu
+# Sans (the Ask Bar's line), and the pixel size moved by a point from the distributor's look (the
+# stack's Part 2 screenshots: the Ask Bar line fits DejaVu Sans at 13 px, the walk said 14). So once
+# a font is added, every font is tried within SPREAD pixels of the given size, and the best fit is
+# scored with the same rules (width within 3 px, height within 1 px, per-glyph agreement in
+# assert_text). With DejaVu Sans alone the size stays exact, as before.
 FONTS = ['DejaVuSans.ttf']
 SPREAD = 2
 
@@ -22,9 +26,9 @@ def use_font(path) -> None:
 
 
 def _candidates(size: int) -> list[tuple[str, int]]:
-    return [(font, size) if font == 'DejaVuSans.ttf' else (font, other)
-            for font in FONTS
-            for other in ([size] if font == 'DejaVuSans.ttf' else range(size - SPREAD, size + SPREAD + 1))]
+    if FONTS == ['DejaVuSans.ttf']:
+        return [('DejaVuSans.ttf', size)]
+    return [(font, other) for font in FONTS for other in range(size - SPREAD, size + SPREAD + 1)]
 
 
 @lru_cache(maxsize=4096)

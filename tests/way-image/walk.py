@@ -877,13 +877,24 @@ class Boot:
         self.qmp.keys('ctrl', 'alt', 't')
         self.wait_terminal(name='08-power-terminal')
         self.type('gnome-session-quit --power-off\n')
+        # The shell's power-off dialog under the WayLinux look (Adwaita, dark): its flat grey at
+        # four points of the dialog and its Power Off button's grey on the column x 730 (the stack's
+        # Part 2 screenshot 09-power-pending.png). The former test, two bright pixels, also took an
+        # open terminal's white for the distributor's light dialog.
+        def flat(pixel, colour):
+            return all(abs(a - b) <= 4 for a, b in zip(pixel, colour))
+
+        def power_button_rows(im):
+            return [y for y in range(380, 560) if flat(im.getpixel((730, y)), (74, 74, 77))]
+
         def power_dialog(im):
-            return min(im.getpixel((450, 315))) > 220 and \
-                   min(im.getpixel((830, 485))) > 220
+            return all(flat(im.getpixel(point), (54, 54, 58))
+                       for point in ((450, 315), (830, 485), (640, 320), (640, 500))) and \
+                len(power_button_rows(im)) >= 20
         im = self.wait_screen('08-power-dialog', power_dialog)
-        bottom = max(y for y in range(300, 650) if min(im.getpixel((640, y))) > 220)
+        rows = power_button_rows(im)
         start = self.log.stat().st_size
-        self.qmp.click(730, bottom - 44)
+        self.qmp.click(730, (rows[0] + rows[-1]) // 2)
         try:
             rc = self.process.wait(timeout=self.POWEROFF_WAIT)
         except subprocess.TimeoutExpired:

@@ -171,10 +171,14 @@ can be delayed under load and a getty reset can truncate the wizard's last line.
 The shared installer adds the kiosk isolation test unit only to the root
 filesystem of the walk's private installed disk. Its two files and enablement
 link are outside the EFI system partition and the separate boot partition.
-The installer verifies those partitions are byte-for-byte unchanged. Thus the
-signed shim, GRUB, UKI (including kernel, initramfs and command line), signed
-modules, firmware variables and their boot measurements are unchanged by this
-test probe. The secure, UEFI and BIOS enabled walks each require live isolation
+The installer verifies those two partitions are byte-for-byte unchanged (a
+SHA-256 of each, before and after): that check covers the signed shim, GRUB and
+UKI (including kernel, initramfs and command line), and so the boot measurements
+made of them. The signed modules live on the root filesystem, which the check
+does not cover; they are unchanged by construction, since the installer only adds
+the probe's two files and one link there (and, for the shutdown flush unit, its
+script, unit, token and one link, under the same partition check). Firmware
+variables are not on the disk and are not touched. The secure, UEFI and BIOS enabled walks each require live isolation
 results for both kiosks. Their returning and AI-off boots do not repeat those
 live assertions. With `WL_KERNEL_PRIORITY_LOG=1`, each finished boot also saves
 its journal's kernel priority 0–4 records beside the serial log, and prints

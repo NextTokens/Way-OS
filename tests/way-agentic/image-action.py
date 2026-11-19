@@ -7,11 +7,15 @@ walk=importlib.util.module_from_spec(spec);spec.loader.exec_module(walk)
 run=pathlib.Path(os.environ.get('WL_AGENTIC_TEST_SCRATCH',root/'local/tmp/way-agentic'))/('image-action-'+secrets.token_hex(3));run.mkdir()
 print('way-agentic image action evidence:',run,flush=True)
 disk=run/'installed.qcow2'
-walk.install(pathlib.Path(os.environ.get('WL_AGENTIC_IMAGE_OUT',root/'local/build/way-agentic/image'))/'way-agentic.qcow2',disk)
+# The combined installer: the live kiosk probe (and the shutdown flush unit) on this disk.
+probe=walk.install_with_kiosk_probe(pathlib.Path(os.environ.get('WL_AGENTIC_IMAGE_OUT',root/'local/build/way-agentic/image'))/'way-agentic.qcow2',disk,run)
 b=walk.Boot(disk,run/'guest')
+assert probe.disk==b.disk.resolve()
 try:
     password='walk'+secrets.token_hex(8)
     b.setup(password,'yes','yes');b.login(password);b.graphical_login(password)
+    # graphical_login passes the secure attention screen over the greeter: its live isolation.
+    walk.kiosk_probe_result(b,'attention','way-sak-kiosk')
     b.phrase=walk.fresh_phrase();b.set_phrase(password,b.phrase)
     assert 'active' in b.command('systemctl is-active way-loop way-agentic-watch')
     initial=b.command('systemctl show way-w1-harmless -p InvocationID --value')
@@ -28,10 +32,12 @@ try:
     assert re.search(r'^2$',b.command("journalctl -b -u way-w1-harmless --no-pager | grep -c 'Started way-w1-harmless.service'"),re.M)
     prompt=b.command('journalctl -b -u way-image-session --no-pager')
     assert 'frozen=yes' in prompt and 'action=APPROVE result=1' in prompt,prompt
+    # The card's live isolation, read once the ordinary session is back (frozen during the card).
+    walk.kiosk_probe_result(b,'card','way-prompt-kiosk')
     audit=b.audit_check()
     assert 'VERIFIED' in audit and 'dropped: 0 events' in audit,audit
     assert 'running' in b.command('systemctl is-system-running --wait')
     b.poweroff()
-    print('PASS installed Ask Bar exact action, isolated card, confined requester, one restart, TPM audit',flush=True)
+    print('PASS installed Ask Bar exact action, isolated card (both kiosks live-checked), confined requester, one restart, TPM audit',flush=True)
 finally:
     b.close()

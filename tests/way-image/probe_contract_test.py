@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keep the shared image walk's kiosk probe coupled to every caller."""
+"""Keep the shared image walk's kiosk probe coupled to every caller.
+
+Limits: callers are found by the NAME on_walk, in Python files under tests/ only. A caller in a
+shell script or outside tests/ is not seen. A reference to on_walk that is not a direct call (an
+alias, `runner = walk.on_walk; runner(...)`) fails test_no_alias_of_on_walk, except in the
+functions OLD_CODE names: the image-flush control's old-code leg runs a past commit's walk,
+whose on_walk predates the probe token. The runtime check in on_walk itself (a token for this
+boot's disk, and the disk's shutdown flush unit) is the primary guard; this test catches a
+caller that would only fail at run time.
+"""
 import ast
 import importlib.util
 import os
@@ -13,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_REF = os.environ.get('WAY_PROBE_SOURCE_REF')
 WALKS = ('tests/way-image/walk.py', 'tests/way-secureboot/walk.py')
 SELF = 'tests/way-image/probe_contract_test.py'
+# (path, function) where a reference to on_walk that is not a call is expected: an old commit's walk.
+OLD_CODE = {('tests/way-tools/image-flush.py', 'walk_old')}
 
 
 def source(path):
@@ -37,6 +48,24 @@ def callers(tree):
         while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
             owner = parents.get(owner)
         yield owner, call
+
+
+def aliases(tree):
+    """(function, line) of every reference to on_walk that is not the callee of a direct call
+    and not its definition."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        named = (isinstance(node, ast.Name) and node.id == 'on_walk') or \
+                (isinstance(node, ast.Attribute) and node.attr == 'on_walk')
+        if not named:
+            continue
+        parent = parents.get(node)
+        if isinstance(parent, ast.Call) and parent.func is node:
+            continue
+        owner = parent
+        while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner = parents.get(owner)
+        yield (owner.name if owner else None), node.lineno
 
 
 class ProbeContract(unittest.TestCase):
@@ -77,6 +106,24 @@ class ProbeContract(unittest.TestCase):
                     self.assertIsInstance(installer.args[1], ast.Name)
                     self.assertEqual(installer.args[1].id, 'disk')
         self.assertTrue(set(WALKS).issubset(found))
+
+    def test_no_alias_of_on_walk(self):
+        paths = (WALKS if SOURCE_REF else
+                 sorted(path.relative_to(ROOT).as_posix() for path in ROOT.glob('tests/**/*.py')
+                        if path.relative_to(ROOT).as_posix() != SELF))
+        for path in paths:
+            content = source(path)
+            if 'on_walk' not in content:
+                continue
+            for owner, line in aliases(ast.parse(content, filename=path)):
+                with self.subTest(path=path, line=line):
+                    self.assertIn((path, owner), OLD_CODE, f'{path}:{line}: on_walk referred to without a call')
+
+    def test_alias_detection(self):
+        caught = list(aliases(ast.parse('def f(walk, boot):\n    runner = walk.on_walk\n    runner(boot, "x")\n')))
+        self.assertEqual(caught, [('f', 2)])
+        self.assertEqual(list(aliases(ast.parse('def f(walk, boot, probe):\n    walk.on_walk(boot, "x", probe)\n'))), [])
+        self.assertEqual(list(aliases(ast.parse('def g(boot):\n    return map(on_walk, [boot])\n'))), [('g', 2)])
 
     @unittest.skipIf(bool(SOURCE_REF), 'runtime binding is checked on this worktree')
     def test_installer_adds_probe_before_returning_disk_token(self):

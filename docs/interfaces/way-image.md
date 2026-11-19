@@ -267,7 +267,11 @@ private walk disk, with the same partition check): it checks the unit's token on
 the disk before it returns the probe token, and `on_walk` refuses a disk without
 it, since the desktop power-off requires the unit's record. The returning boot reuses that installed disk; the
 separate AI-off boot does not assert live kiosk isolation. The Secure Boot and
-agentic full image walks use the same enabled-boot contract.
+agentic full image walks use the same enabled-boot contract. The agentic image
+action (`tests/way-agentic/image-action.py`), which reaches the approval card by
+its own path (the extension, the polkit bridge and a confined requester), installs
+through the same combined installer and asserts both `WAY-KIOSK PASS` lines too:
+the attention kiosk's after its graphical login, the card's after the approval.
 
 It supplies a generated test password from memory. No test payload is attached
 and no test entry point is installed in the product. Commands run as the local
@@ -317,6 +321,12 @@ supervisor loop against stand-in `loginctl`, `systemctl`, `getent`, `id`,
 (hand-back races, greeter and two-user switches, the attention screen).
 `python3 tests/way-image/walk_checks_test.py` runs the walk's new checks on the
 journal lines of real failed and passing walks.
+`python3 tests/way-image/probe_contract_test.py` (also run by `sh tests/way-tools/run.sh`)
+checks that every `on_walk` caller in `tests/**/*.py` passes the token of the combined
+installer, that the installer gives the disk the kiosk probe and the shutdown flush unit,
+and that `on_walk` refuses a token for another disk or a disk without the unit; it finds
+callers by the name `on_walk` in Python under `tests/` only, and the runtime check in
+`on_walk` is the primary guard.
 
 The older project's `docs/beta.md:48–66` at `a581659e` is restated for this
 Linux/Ubuntu **test** system below. These rows do not claim the old release

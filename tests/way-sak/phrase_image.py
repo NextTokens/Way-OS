@@ -1,7 +1,42 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Read the disposable phrase from the actual trusted-screen glyphs."""
+from functools import lru_cache
+
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+# The fonts glyphs are compared in. DejaVu Sans, at the exact size given, is what the distributor's
+# desktop layer of the instance suites renders. A walk of a built image adds that image's own UI
+# font (use_font; the WayLinux image's GNOME default is Adwaita Sans, since the brand purges the
+# distributor's settings): Pillow's pixel size for one GTK point size differs between fonts, so an
+# added font is tried within SPREAD pixels of the given size, and the best fit is scored with the
+# same rules (width within 3 px, height within 1 px, and per-glyph agreement in assert_text).
+FONTS = ['DejaVuSans.ttf']
+SPREAD = 2
+
+
+def use_font(path) -> None:
+    """Compare glyphs in this font too (the guest's own UI font), before DejaVu Sans."""
+    if str(path) not in FONTS:
+        FONTS.insert(0, str(path))
+
+
+def _candidates(size: int) -> list[tuple[str, int]]:
+    return [(font, size) if font == 'DejaVuSans.ttf' else (font, other)
+            for font in FONTS
+            for other in ([size] if font == 'DejaVuSans.ttf' else range(size - SPREAD, size + SPREAD + 1))]
+
+
+@lru_cache(maxsize=4096)
+def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size)
+
+
+@lru_cache(maxsize=4096)
+def _rendered(path: str, size: int, text: str) -> Image.Image:
+    rendered = Image.new('L', (1500, 100))
+    ImageDraw.Draw(rendered).text((0, 0), text, font=_font(path, size), fill=255)
+    return rendered.crop(rendered.getbbox())
 
 
 def text_score(image: Image.Image, text: str, region: tuple[int, int, int, int],
@@ -13,10 +48,22 @@ def text_score(image: Image.Image, text: str, region: tuple[int, int, int, int],
     if not bounds:
         return 0.0
     ink = ink.crop(bounds)
-    rendered = Image.new('L', (1500, 100))
-    ImageDraw.Draw(rendered).text((0, 0), text,
-                                  font=ImageFont.truetype('DejaVuSans.ttf', size), fill=255)
-    rendered = rendered.crop(rendered.getbbox())
+    return max(_line_score(ink, _rendered(font, other, text)) for font, other in _candidates(size))
+
+
+def _best_font(image: Image.Image, text: str, region: tuple[int, int, int, int],
+               size: int, threshold: int) -> tuple[str, int]:
+    """The candidate font and size whose rendering of the line fits the screen best."""
+    ink = image.crop(region).convert('RGB').getchannel('R').point(
+        lambda value: 255 if value > threshold else 0)
+    bounds = ink.getbbox()
+    if not bounds:
+        return 'DejaVuSans.ttf', size
+    ink = ink.crop(bounds)
+    return max(_candidates(size), key=lambda c: _line_score(ink, _rendered(c[0], c[1], text)))
+
+
+def _line_score(ink: Image.Image, rendered: Image.Image) -> float:
     if abs(rendered.width - ink.width) > 3 or abs(rendered.height - ink.height) > 1:
         return 0.0
     rendered = rendered.resize(ink.size, Image.Resampling.BILINEAR).point(
@@ -72,10 +119,9 @@ def _line_glyph_scores(image: Image.Image, line: str, region: tuple[int, int, in
     if not bounds:
         return [0.0] * len(line)
     ink = ink.crop(bounds)
-    font = ImageFont.truetype('DejaVuSans.ttf', size)
-    rendered = Image.new('L', (1500, 100))
-    ImageDraw.Draw(rendered).text((0, 0), line, font=font, fill=255)
-    rendered = rendered.crop(rendered.getbbox())
+    path, size = _best_font(image, line, region, size, threshold)
+    font = _font(path, size)
+    rendered = _rendered(path, size, line)
     if abs(rendered.width - ink.width) > 3 or abs(rendered.height - ink.height) > 1:
         return [0.0] * len(line)
     # Pango and Pillow differ by a few pixels in accumulated advances. Compare

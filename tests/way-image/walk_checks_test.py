@@ -100,7 +100,33 @@ def main():
     assert any('is-system-running --wait' in c for c in healthy.commands), \
         'the unit check must wait for the boot to settle'
     ai_setup_cases()
+    font_cases()
     print('walk-checks: PASS')
+
+
+def font_cases():
+    """The glyph comparisons in the walked image's own UI font (walk.guest_ui_font)."""
+    def check(name, condition):
+        if not condition:
+            raise SystemExit(f'walk-checks: FAIL {name}')
+        print(f'walk-checks: PASS {name}')
+    image = walk.phrase_image
+    saved = list(image.FONTS)
+    try:
+        image.FONTS[:] = ['DejaVuSans.ttf']
+        check('fonts: DejaVu Sans alone is compared at the exact size, as before',
+              image._candidates(27) == [('DejaVuSans.ttf', 27)])
+        image.use_font('/x/AdwaitaSans-Regular.ttf')
+        check('fonts: an added font comes first, within two sizes; DejaVu stays exact',
+              image._candidates(27) == [('/x/AdwaitaSans-Regular.ttf', s) for s in range(25, 30)]
+              + [('DejaVuSans.ttf', 27)])
+    finally:
+        image.FONTS[:] = saved
+    schema = ('<key name="font-name" type="s">\n      <default>\'Adwaita Sans 11\'</default>\n'
+              '      <summary>Default font</summary>')
+    match = walk.UI_FONT_DEFAULT.search(schema)
+    check('fonts: GNOME\'s default font family is read from its schema', bool(match) and match[1] == 'Adwaita Sans')
+    check('fonts: another key is not it', not walk.UI_FONT_DEFAULT.search(schema.replace('font-name', 'document-font-name')))
 
 
 # The AI setup case (walk.ai_setup_prompt): its readers on lines of the forms the guest prints.

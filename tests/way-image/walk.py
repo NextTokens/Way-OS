@@ -29,6 +29,7 @@ spec.loader.exec_module(desktop)
 sys.path.insert(0, str(ROOT / 'tests/way-sak'))
 sys.path.insert(0, str(ROOT / 'image'))
 from phrase_image import assert_text, assert_text_in_band, text_score
+import phrase_image
 from reproducible import partitions
 spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
 screens = importlib.util.module_from_spec(spec)
@@ -904,7 +905,49 @@ class Boot:
             self.qmp.sock.close()
         self.output.close()
 
+UI_FONTS = {}
+UI_FONT_DEFAULT = re.compile(r'<key name="font-name" type="s">\s*<default>\'([A-Za-z ]+) [0-9.]+\'</default>')
+
+
+def guest_ui_font(medium, run):
+    """The walked image's own UI font, for the glyph comparisons (tests/way-sak/phrase_image.py,
+    use_font): the family of GNOME's default font-name in the image's schema, and its Regular
+    file from the image's font packages, dumped from a raw copy of the image. None when the image
+    names no such font file (the comparisons then use DejaVu Sans alone, as before)."""
+    raw = run / 'ui-font.raw'
+    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
+    try:
+        subprocess.run(['qemu-img', 'convert', '-U', '-O', 'raw', '-S', '4k', str(medium), str(raw)], check=True)
+        root_offset, _ = partitions(raw)['root']
+        volume = f'{raw}?offset={root_offset}'
+
+        def read(path):
+            return subprocess.run([str(debugfs), '-R', f'cat {path}', volume], capture_output=True,
+                                  check=True).stdout.decode('utf-8', 'replace')
+        match = UI_FONT_DEFAULT.search(read('/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml'))
+        if not match:
+            return None
+        family, wanted = match[1], match[1].replace(' ', '') + '-Regular.ttf'
+        listing = subprocess.run([str(debugfs), '-R', 'ls -p /var/lib/dpkg/info', volume],
+                                 capture_output=True, text=True, check=True).stdout
+        for name in sorted(n for n in debugfs_names(listing) if n.startswith('fonts-') and n.endswith('.list')):
+            for line in read(f'/var/lib/dpkg/info/{name}').splitlines():
+                if line.endswith('/' + wanted):
+                    target = run / wanted
+                    subprocess.run([str(debugfs), '-R', f'dump {line} {target}', volume],
+                                   check=True, capture_output=True)
+                    print(f'walk glyphs: also in the image\'s UI font {family} ({line})', flush=True)
+                    return target
+        return None
+    finally:
+        raw.unlink(missing_ok=True)
+
+
 def install(medium, target):
+    if str(medium) not in UI_FONTS:
+        UI_FONTS[str(medium)] = guest_ui_font(medium, target.parent)
+        if UI_FONTS[str(medium)]:
+            phrase_image.use_font(UI_FONTS[str(medium)])
     info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(medium)]))
     subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(target), str(info['virtual-size'])], check=True)
     subprocess.run(['python3', str(ROOT / 'image/install.py'), str(medium), str(target)], check=True)

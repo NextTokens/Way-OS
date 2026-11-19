@@ -577,7 +577,7 @@ class AdversarialBoot(walk.Boot):
 
 
 if __name__ == '__main__':
-    disk = os.statvfs('.')
+    disk = os.statvfs(ROOT)
     assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     os.environ['WL_SEATS_SCRATCH'] = str(EVIDENCE)
     walk.Boot = AdversarialBoot

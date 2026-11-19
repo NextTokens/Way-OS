@@ -14,7 +14,7 @@ mkdir -p "$PAYLOAD"
 cp "$WL/tools/release/ext4.py" "$PAYLOAD/ext4.py"
 cp "$WL/tests/way-redteam3/ext4_deadline.py" "$PAYLOAD/ext4_deadline.py"
 cp "$WL/tests/way-redteam3/ext4-instance.sh" "$PAYLOAD/run.sh"
-df -h .
+df -h "$WL"
 status=0
 flock "$WL/local/locks/lane-heavy.lock" \
 	sh "$WL/tools/instance/run-instance.sh" "$PAYLOAD" > "$LOG" 2>&1 || status=$?

@@ -31,9 +31,9 @@ consent-full|consent-edges|consent-deadlines) source=consent ;;
 decide-replace|decide-unload|decide-unload-bound|decide-fifo) source=decide ;;
 *) echo 'unknown case' >&2; exit 2 ;;
 esac
-used=$(df -P . | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
+used=$(df -P "$WL" | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
 [ "$used" -le 85 ] || { echo 'disk above 85%, stopping' >&2; exit 85; }
-df -h .
+df -h "$WL"
 mkdir -p "$WL/local/tmp/way-coverage/runs"
 export TMPDIR=$(mktemp -d "$WL/local/tmp/way-coverage/runs/$case.XXXXXXXX")
 echo "way-redteam4 run: $TMPDIR"

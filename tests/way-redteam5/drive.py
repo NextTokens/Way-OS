@@ -30,7 +30,7 @@ def type_command(qmp, value):
 
 def main():
     mode, payload, evidence = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    disk = os.statvfs('.')
+    disk = os.statvfs(ROOT)
     assert 1 - disk.f_bavail / disk.f_blocks <= .85, 'disk stop above 85% after lane wait'
     token = uuid.uuid4().hex
     (payload / 'run-id').write_text(token + '\n')

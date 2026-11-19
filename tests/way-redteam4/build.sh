@@ -12,7 +12,7 @@ export WL_KERNEL_OUT=$WL/local/build/kernel-way-coverage
 export WL_KERNEL_FRAGMENTS=$WL/tests/way-redteam4/kernel.config
 export WL_JOBS=4
 mkdir -p "$TMPDIR"
-used=$(df -P . | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
+used=$(df -P "$WL" | awk 'NR==2 {gsub(/%/,"",$5); print $5}')
 [ "$used" -le 85 ] || { echo 'disk above 85%, stopping' >&2; exit 85; }
-df -h .
+df -h "$WL"
 exec nice -n 10 sh tools/build-kernel.sh dev

@@ -3,3 +3,11 @@
 # never allows anything in the tree of a revision.
 home-path | tests/way-redteam5/guest.py | /home/rt5high | home of a disposable account that the red-team battery created inside its test guest; later versions ask the guest's account database
 home-path | tests/way-release/audit-test.py | /home/user | a sample path in a table of refused signature locations of a host test; no account exists
+# Early versions of the publish check itself (before its texts were put together at run time)
+# and of its allow-list, and two of its commit messages:
+home-path | tools/publish-check.py | /home/build | the neutral home of reproducible builds, named in the check's own documentation; it is no one's home
+home-path | tools/publish-check.py | /home/NAME | a placeholder for any home folder in the check's own documentation
+home-path | tools/publish-check.py | /Users/NAME | a placeholder for any home folder in the check's own documentation
+machine-path | tools/publish-check.py | /mnt/way | the test guest's own seed-disk mount, named in a comment of the check
+email | tools/publish-allow.txt | sha256:b1b363d847aa0df02a9585a22abb80792b0886d297d4ec341bac9e59a35b61fe | the identifier of a desktop-shell extension, written out in an early version of the allow-list; not a mailbox
+home-path | commit | /home/build | commit messages of the publish check that name the neutral home of reproducible builds

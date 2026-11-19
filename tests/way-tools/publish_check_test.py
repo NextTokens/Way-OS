@@ -9,7 +9,13 @@ stale entry fails, an entry without a reason or with a pattern is refused, and k
 found by parsing is never allowed; a key without markers is found as one base64 line, wrapped
 over lines, and as base64 text inside a binary blob; a blob above the scan limit is a finding by
 its size and is not read; e-mail addresses are printed with their local part masked; --history
-finds what a later commit removed, judges every (path, blob) pair and reads commit messages.
+finds what a later commit removed, judges every (path, blob) pair and reads commit messages,
+also one that holds the byte 0x1e. Real private keys made at test time (Ed25519, P-256 and
+RSA; PKCS#8, traditional and OpenSSH forms) are found without their markers on one line and
+wrapped at 12, 16, 64 and 76 characters, in a text file and in a blob with NUL bytes, and
+public keys are not; the per-object and total finding caps fail the check and say so; an
+object git cannot give fails the check. The keys live only in the scratch, which is removed
+however the test ends.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -89,8 +95,115 @@ def digest(text):
     return "sha256:" + hashlib.sha256(text.encode("latin-1")).hexdigest()
 
 
+def openssl(*args):
+    return subprocess.run(["openssl", *args], check=True, capture_output=True).stdout
+
+
+def body(pem):
+    """The base64 of a PEM or OpenSSH key file, without its marker lines."""
+    return "".join(l for l in pem.decode().splitlines() if l and not l.startswith("-----"))
+
+
+def real_keys(folder):
+    """name -> base64 body of real keys made here: never kept, never committed."""
+    folder.mkdir()
+    keys = {}
+    ed = openssl("genpkey", "-algorithm", "ed25519")
+    p256 = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+    rsa = openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048")
+    for name, pem in (("ed25519-pkcs8", ed), ("p256-pkcs8", p256), ("rsa-pkcs8", rsa)):
+        keys[name] = body(pem)
+        (folder / name).write_bytes(pem)
+    keys["p256-sec1"] = body(openssl("pkey", "-in", str(folder / "p256-pkcs8"), "-traditional"))
+    keys["rsa-pkcs1"] = body(openssl("pkey", "-in", str(folder / "rsa-pkcs8"), "-traditional"))
+    keys["p256-public"] = body(openssl("pkey", "-in", str(folder / "p256-pkcs8"), "-pubout"))
+    for name, kind in (("ed25519-openssh", ["-t", "ed25519"]), ("p256-openssh", ["-t", "ecdsa", "-b", "256"]),
+                       ("rsa-openssh", ["-t", "rsa", "-b", "2048"])):
+        subprocess.run(["ssh-keygen", "-q", *kind, "-N", "", "-C", "", "-f", str(folder / name)],
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        keys[name] = body((folder / name).read_bytes())
+    return keys
+
+
+def key_cases():
+    repo = new_repo("keys")
+    keys = real_keys(SCRATCH / "made")
+    names = []
+    for name, b64 in keys.items():
+        for width in (0, 12, 16, 64, 76):
+            lines = [b64] if not width else [b64[i:i + width] for i in range(0, len(b64), width)]
+            text_name = f"{name}-{width}.txt"
+            (repo / text_name).write_text("the key follows\n" + "\n".join(lines) + "\nend\n")
+            (repo / f"{name}-{width}.bin").write_bytes(b"\0\0head\n" + "\n".join(lines).encode() + b"\n\0tail")
+            names.append((name, text_name, f"{name}-{width}.bin"))
+    pem = (SCRATCH / "made" / "p256-pkcs8").read_text()
+    (repo / "marked.pem").write_text(pem)
+    (repo / "escaped.json").write_text('{"key": "' + "\\n".join(keys["rsa-pkcs8"][i:i + 64]
+                                       for i in range(0, len(keys["rsa-pkcs8"]), 64)) + '"}\n')
+    (repo / "spaced.txt").write_text("key: " + " ".join(keys["ed25519-pkcs8"][i:i + 16]
+                                     for i in range(0, len(keys["ed25519-pkcs8"]), 16)) + "\n")
+    commit(repo)
+    status, out, err = check(repo)
+    parsed = {l.split()[1].split(":")[0] for l in out.splitlines()
+              if l.startswith("private-key ") and l.endswith("(parsed)")}
+    for name, text_name, bin_name in names:
+        want = not name.endswith("-public")
+        expect(f"{'a real' if want else 'no'} key found in {text_name}", (text_name in parsed) == want)
+        expect(f"{'a real' if want else 'no'} key found in {bin_name}", (bin_name in parsed) == want)
+    expect("a key with its PEM markers is also found by parsing", "marked.pem" in parsed)
+    expect("a key in a JSON string with escaped newlines is found", "escaped.json" in parsed)
+    expect("a key split by spaces on one line is found", "spaced.txt" in parsed)
+    expect("a text key is reported at the line its base64 starts",
+           "private-key ed25519-pkcs8-64.txt:2: " in out and "private-key rsa-openssh-12.txt:2: " in out)
+
+
+def cap_and_missing_cases():
+    many = new_repo("many")
+    (many / "many.txt").write_text("".join(f"x{n}.y" + AT + "mail-provider.net\n" for n in range(30)))
+    for n in range(12):
+        (many / f"one-{n}.txt").write_text("a" + str(n) + AT + "mail-provider.net\n")
+    commit(many)
+    status, out, err = check(many, "--object-findings", "10")
+    lines = out.splitlines()
+    expect("the per-object cap fails the check and says so",
+           status == 1 and "finding-cap many.txt:0: more than 10 findings in this object; the rest are not listed" in lines
+           and sum(l.startswith("email many.txt:") for l in lines) == 10)
+    status, out, err = check(many, "--total-findings", "5")
+    lines = out.splitlines()
+    expect("the total cap fails the check and says so",
+           status == 1 and len([l for l in lines if l.startswith("email ")]) == 5
+           and any(l.startswith("finding-cap total: ") and "beyond the cap of 5" in l for l in lines))
+
+    gone = new_repo("missing")
+    (gone / "kept.txt").write_text("fine\n")
+    (gone / "lost.txt").write_text("this blob will be removed from the object store\n")
+    commit(gone)
+    oid = subprocess.run(["git", "-C", str(gone), "rev-parse", "HEAD:lost.txt"], capture_output=True,
+                         text=True, check=True).stdout.strip()
+    (gone / ".git/objects" / oid[:2] / oid[2:]).unlink()
+    status, out, err = check(gone)
+    expect(f"an object git cannot give fails the check (exit {status})",
+           status == 1 and f"unscanned lost.txt:0: object {oid} missing from the repository: not scanned" in out)
+
+
+def separator_case():
+    repo = new_repo("separator")
+    (repo / "a.txt").write_text("fine\n")
+    commit(repo, "Subject\n\nbefore \x1e then key=" + KEY_ID + "\n")
+    status, out, err = check(repo, "--history", "main")
+    expect("a commit message holding the byte 0x1e cannot hide what follows it",
+           status == 1 and any(l.startswith("credential commit:") for l in out.splitlines()))
+
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
+    try:
+        return all_cases()
+    finally:
+        shutil.rmtree(SCRATCH, ignore_errors=True)  # it holds the real keys made here
+
+
+def all_cases():
     planted = {
         "machine-path": ("a.sh", "df -h " + SLASH + "da" + "ta" + SLASH + "proj"),
         "home-path": ("b.md", "see " + SLASH + "ho" + "me" + SLASH + "someone" + SLASH + "notes"),
@@ -123,9 +236,9 @@ def main():
         expect(f"{cls} found at {name}:2", f"{cls} {name}:2: " in out)
     expect("a file above 1 MB is found", "large-file big.bin:0: 1000001 bytes" in out)
     expect("raw DER key material is found by parsing", "private-key key.der:0: PKCS#8 material at byte 2 (parsed)" in out)
-    expect("a markerless key on one base64 line is found", "private-key key.txt:3: PKCS#8 material in base64 (parsed)" in out)
+    expect("a markerless key on one base64 line is found", "private-key key.txt:3: PKCS#8 material in base64 at byte" in out)
     expect("a markerless key wrapped as 64-character base64 lines is found",
-           "private-key wrapped.txt:2: PKCS#8 material in base64 (parsed)" in out)
+           "private-key wrapped.txt:2: PKCS#8 material in base64 at byte" in out)
     expect("base64 key text inside a blob with NUL bytes is found",
            "private-key mixed.bin:0: PKCS#8 material in base64 at byte" in out)
     expect("an OpenSSH key body is found by parsing", "private-key ssh.txt:1: OpenSSH material in base64" in out)
@@ -199,8 +312,9 @@ def main():
            any(l.startswith("email commit:") and "***@mail-provider.net" in l for l in lines) and "jane.roe" not in out)
     expect("--history ignores the reserved addresses of the commit identities", "example.invalid" not in out)
 
-    if not wrong:
-        shutil.rmtree(SCRATCH)
+    key_cases()
+    cap_and_missing_cases()
+    separator_case()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

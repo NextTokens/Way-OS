@@ -6,14 +6,19 @@ Usage:
   publish-check.py [--repo DIR] [--allow FILE] [--rev REV]   the tree of REV (default HEAD)
   publish-check.py [--repo DIR] [--allow FILE] --history REV  every (path, blob) pair and every
                                                               commit record reachable from REV
-  --scan-limit BYTES  a blob larger than this is a finding by its size and is not scanned
-                      (default 16 MiB); --digests  also print the sha256 of each finding's
-                      full text, to write an allow entry (never in a public log)
+  --scan-limit BYTES  an object larger than this is a finding by its size and is not
+                      scanned (default 16 MiB)
+  --object-findings N, --total-findings N  caps on what is kept (default 100 per object,
+                      5000 in all); reaching either is itself a failing finding
+  --digests           also print the sha256 of each finding's full text, to write an allow
+                      entry (never in a public log)
 
-No network; reads the repository through git only, one object at a time. Each finding is
-printed as `<class> <where>:<line>: <text>`, the text abbreviated for printing and the local
-part of every e-mail address masked. Exit 1 on a finding or a stale allow entry, 2 on a wrong
-command or allow-list, 0 otherwise.
+No network; reads the repository through git only, one object at a time and framed by the
+size git states for it (blobs, and in --history the raw commit objects with their identities
+and messages). Each finding is printed as `<class> <where>:<line>: <text>`, the text
+abbreviated for printing and the local part of every e-mail address masked. Exit 1 on a
+finding, a stale allow entry, a cap reached or an object git cannot give; 2 on a wrong
+command or allow-list; 0 otherwise.
 
 Classes:
   machine-path  an absolute path that exists on one machine only (a data or removable-drive
@@ -23,11 +28,15 @@ Classes:
   session       an agent session identifier or its private folder
   email         an e-mail address that is not a reserved, example or no-reply address
   private-key   a private-key marker, or private-key material found by parsing (PKCS#8,
-                PKCS#1, SEC1, encrypted PKCS#8, OpenSSH), raw, or base64 on one line or
-                wrapped over several, in text and in binary blobs
+                PKCS#1, SEC1, encrypted PKCS#8, OpenSSH): raw DER, or base64 found by what it
+                decodes to, whatever its wrapping (spaces, newlines, escaped newlines), in
+                text and in binary blobs; the smallest such key, Ed25519 in PKCS#8, is 48 bytes
   credential    a token or password shape (cloud, forge and API tokens, credentials in a URL,
                 an assigned password, secret or API key)
   large-file    a blob above 1,000,000 bytes (above the scan limit: not scanned, and said so)
+  unscanned     an object git does not give (missing), or a commit record above the scan
+                limit; never allowed
+  finding-cap   an object or the whole run had more findings than the caps keep; never allowed
 
 What it does NOT cover: run identifiers (dates, times, process numbers and random suffixes in
 paths); host names, user names and paths of machines other than the one it runs on; the time
@@ -59,8 +68,14 @@ from pathlib import Path
 LARGE = 1_000_000
 SCAN_LIMIT = 16 * 1024 * 1024
 CHUNK = 1 << 20
+OBJECT_FINDINGS = 100
+TOTAL_FINDINGS = 5000
+SMALLEST_KEY = 48      # bytes of DER: an Ed25519 or X25519 key in PKCS#8
+LARGEST_KEY = 16384    # bytes of DER decoded for one candidate (an RSA-16384 key fits)
+RUN_DECODE = 1 << 20   # base64 characters of one run decoded whole
 CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
-           "private-key", "credential", "large-file")
+           "private-key", "credential", "large-file", "unscanned", "finding-cap")
+NEVER_ALLOWED = ("unscanned", "finding-cap")
 
 # Paths that exist on one machine only. A path inside a guest or a build (the neutral home
 # of reproducible builds, a guest's own mounts) is allowed by an entry with its reason.
@@ -85,11 +100,6 @@ CREDENTIAL = re.compile(
     r"|\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]{3,}@[^/\s'\"]+"
     r"|\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['\"][^'\"\s$]{8,}['\"]"
     r"|\bAuthorization:\s*(?:Bearer|token)\s+[A-Za-z0-9._~+/-]{20,}", re.I)
-# Base64 on one line, or wrapped: consecutive lines of base64 characters only (PEM bodies
-# with or without their markers, keys pasted into a file).
-BASE64_RUN = re.compile(rb"(?:[A-Za-z0-9+/]{4}){24,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
-BASE64_WRAPPED = re.compile(rb"(?:^[ \t]*[A-Za-z0-9+/]{16,}={0,2}[ \t]*\r?(?:\n|\Z)){2,}", re.M)
-
 # DER bodies of the key-algorithm identifiers a PKCS#8 structure names.
 KEY_OIDS = {
     bytes.fromhex("2a864886f70d010101"),  # rsaEncryption
@@ -181,25 +191,88 @@ def parsed_keys(data):
     return found
 
 
-def decoded_keys(data):
-    """(offset, kind) of private-key material in base64 inside a blob, text or binary."""
-    found, seen = [], set()
-    spans = [(m.start(), re.sub(rb"\s", b"", m.group())) for m in BASE64_WRAPPED.finditer(data)]
-    spans += [(m.start(), m.group()) for m in BASE64_RUN.finditer(data)]
-    for offset, text in spans:
-        text = text.rstrip(b"=")
-        if len(text) % 4 == 1:
-            text = text[:-1]  # one character too many for any byte: drop it
-        text += b"=" * (-len(text) % 4)
-        try:
-            raw = base64.b64decode(text, validate=True)
-        except (binascii.Error, ValueError):
+# Base64 is found by what it decodes to. A token is a run of base64 characters; tokens joined
+# by whitespace (or by escaped newlines in a string) form one run, however the lines are cut.
+TOKEN = re.compile(rb"[A-Za-z0-9+/]+={0,2}")
+GAP = re.compile(rb"[ \t\r\n]*")
+ESCAPED = re.compile(rb"\\[nrt]")
+OPENSSH_B64 = b"b3BlbnNzaC1rZXktdjE"  # "openssh-key-v1" in base64
+
+
+def b64(chars):
+    chars = chars.rstrip(b"=")
+    if len(chars) % 4 == 1:
+        chars = chars[:-1]
+    try:
+        return base64.b64decode(chars + b"=" * (-len(chars) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return b""
+
+
+def runs(data):
+    """Runs of base64 tokens joined only by whitespace: (offset of each token, token)."""
+    norm = ESCAPED.sub(b"  ", data)  # same length: offsets stay
+    run, end = [], -1
+    for m in TOKEN.finditer(norm):
+        if run and not (GAP.fullmatch(norm, end, m.start()) and not run[-1][1].endswith(b"=")):
+            yield run
+            run = []
+        run.append((m.start(), m.group()))
+        end = m.end()
+    if run:
+        yield run
+
+
+def joined(run, i, need):
+    """At least `need` base64 characters from token i on (fewer if the run ends or pads)."""
+    out = bytearray()
+    for _, token in run[i:]:
+        out += token
+        if len(out) >= need or token.endswith(b"="):
+            break
+    return bytes(out)
+
+
+def candidate_key(run, i):
+    """The kind of key whose base64 starts at token i of a run, or None."""
+    token = run[i][1]
+    if token.startswith(OPENSSH_B64[:4]):
+        head = b64(joined(run, i, 20)[:20])
+        if head.startswith(b"openssh-key-v1"):
+            return "OpenSSH"
+        return None
+    if not token.startswith(b"M"):
+        return None  # the base64 of a DER SEQUENCE (0x30) starts with M
+    head = b64(joined(run, i, 8)[:8])
+    outer = tlv(head + bytes(LARGEST_KEY), 0, len(head) + LARGEST_KEY) if len(head) >= 2 else None
+    if outer is None or outer[0] != 0x30 or not SMALLEST_KEY <= outer[2] <= LARGEST_KEY:
+        return None
+    need = -(-outer[2] // 3) * 4
+    raw = b64(joined(run, i, need)[:need])
+    return der_private_key(raw, 0) if len(raw) >= outer[2] else None
+
+
+def key_findings(data):
+    """(offset, text) of private-key material in a blob: raw DER where the blob holds NUL
+    bytes, and base64 found by what it decodes to."""
+    seen = set()
+    if b"\0" in data:
+        for offset, kind in parsed_keys(data):
+            seen.add(offset)
+            yield offset, f"{kind} material at byte {offset} (parsed)"
+    for run in runs(data):
+        if sum(len(t) for _, t in run) * 3 // 4 < SMALLEST_KEY:
             continue
-        for _, kind in parsed_keys(raw)[:1]:
-            if offset not in seen:
+        for i, (offset, _) in enumerate(run):
+            kind = candidate_key(run, i)
+            if kind and offset not in seen:
                 seen.add(offset)
-                found.append((offset, kind))
-    return found
+                yield offset, f"{kind} material in base64 at byte {offset} (parsed)"
+        whole = b64(joined(run, 0, RUN_DECODE)[:RUN_DECODE])  # a key inside a larger encoded file
+        for at, kind in parsed_keys(whole)[:1]:
+            if run[0][0] not in seen:
+                seen.add(run[0][0])
+                yield run[0][0], f"{kind} material in base64 (byte {at} of the run decoded) (parsed)"
 
 
 def strings(data, least=6):
@@ -262,38 +335,25 @@ def shown(cls, text):
 
 
 def blob_findings(data, machine):
-    """(class, line, full text) of one blob that was read whole; line 0 for a binary blob."""
-    out = []
+    """(class, line, full text) of one blob that was read whole, as a generator: the caller
+    caps how many it takes. Line 0 for a binary blob or a whole-blob finding."""
     if len(data) > LARGE:
-        out.append(("large-file", 0, f"{len(data)} bytes"))
-    for_binary = b"\0" in data[:8192]
-    if for_binary:
-        for offset, kind in parsed_keys(data):
-            out.append(("private-key", 0, f"{kind} material at byte {offset} (parsed)"))
-        for offset, kind in decoded_keys(data):
-            out.append(("private-key", 0, f"{kind} material in base64 at byte {offset} (parsed)"))
-        for _, run in strings(data):
-            for cls, _, match in text_findings(run, machine):
-                out.append((cls, 0, match))
-        return out
-    newlines = [m.start() for m in re.finditer(rb"\n", data)]
+        yield "large-file", 0, f"{len(data)} bytes"
+    binary = b"\0" in data[:8192]
 
     def line_of(offset):
-        lo, hi = 0, len(newlines)
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if newlines[mid] < offset:
-                lo = mid + 1
-            else:
-                hi = mid
-        return lo + 1
+        return 0 if binary else data.count(b"\n", 0, offset) + 1
 
+    for offset, text in key_findings(data):
+        yield "private-key", line_of(offset), text
+    if binary:
+        for _, run in strings(data):
+            for cls, _, match in text_findings(run, machine):
+                yield cls, 0, match
+        return
     text = data.decode("latin-1")  # one character per byte: offsets stay byte offsets
     for cls, offset, match in text_findings(text, machine):
-        out.append((cls, line_of(offset), match))
-    for offset, kind in decoded_keys(data):
-        out.append(("private-key", line_of(offset), f"{kind} material in base64 (parsed)"))
-    return out
+        yield cls, line_of(offset), match
 
 
 def sha(text):
@@ -393,9 +453,10 @@ def pairs_of_history(repo, rev):
         yield path, oid, commit
 
 
-def scan_blobs(repo, oids, machine, limit):
-    """oid -> findings, read through one `git cat-file --batch`, one object at a time: the size
-    in the header decides first, and no object above the limit is held in memory."""
+def objects(repo, oids, limit):
+    """(oid, kind, size, bytes or None) through one `git cat-file --batch`, one object at a time:
+    the size in the header decides first, and no object above the limit is held. kind is None
+    for an object git does not have."""
     proc = subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
@@ -409,38 +470,62 @@ def scan_blobs(repo, oids, machine, limit):
 
     writer = threading.Thread(target=feed, daemon=True)
     writer.start()
-    result, skipped = {}, 0
-    for oid in oids:
-        header = proc.stdout.readline().split()
-        if len(header) < 3:  # "<oid> missing"
-            result[oid] = []
-            continue
-        kind, size = header[1], int(header[2])
-        if kind != b"blob" or size > limit:
-            left = size
-            while left:
-                left -= len(proc.stdout.read(min(CHUNK, left)))
+    try:
+        for oid in oids:
+            header = proc.stdout.readline().split()
+            if len(header) != 3:  # "<oid> missing", or git stopped
+                yield oid, None, 0, None
+                continue
+            kind, size = header[1].decode(), int(header[2])
+            if size > limit:
+                left = size
+                while left:
+                    got = len(proc.stdout.read(min(CHUNK, left)))
+                    if not got:
+                        break
+                    left -= got
+                proc.stdout.read(1)
+                yield oid, kind, size, None
+                continue
+            data = proc.stdout.read(size)
             proc.stdout.read(1)
-            if kind == b"blob":
-                skipped += 1
-                result[oid] = [("large-file", 0, f"{size} bytes, not scanned: above the scan limit of {limit} bytes")]
-            continue
-        data = proc.stdout.read(size)
-        proc.stdout.read(1)
-        result[oid] = blob_findings(data, machine)
-    writer.join()
-    proc.wait()
-    return result, skipped
+            yield oid, kind, size, data if len(data) == size else None
+    finally:
+        writer.join()
+        proc.stdout.close()
+        proc.wait()
 
 
-def commit_records(repo, rev):
-    """(commit, text) of every commit: its author, its committer and its message."""
-    out = git(repo, "log", "--format=%H%x1f%an <%ae>%n%cn <%ce>%n%B%x1e", rev)
-    for record in out.decode("utf-8", "replace").split("\x1e"):
-        record = record.strip("\n")
-        if record:
-            commit, _, text = record.partition("\x1f")
-            yield commit, text
+class Report:
+    """Findings kept for printing, at most `total`; reaching the cap is itself a failure."""
+
+    def __init__(self, allow, total, digests):
+        self.allow, self.total, self.digests = allow, total, digests
+        self.kept, self.dropped, self.allowed = set(), 0, 0
+
+    def add(self, cls, path, where, line, text):
+        if cls not in NEVER_ALLOWED and self.allow.covers(cls, path, text):
+            self.allowed += 1
+            return
+        extra = f" ({sha(text)})" if self.digests else ""
+        finding = f"{cls} {where}:{line}: {shown(cls, text)}{extra}"
+        if finding in self.kept:
+            return
+        if len(self.kept) < self.total:
+            self.kept.add(finding)
+        else:
+            self.dropped += 1
+
+
+def capped(findings, cap):
+    """At most `cap` findings of one object, then a failing finding that says so."""
+    out = []
+    for finding in findings:
+        if len(out) == cap:
+            out.append(("finding-cap", 0, f"more than {cap} findings in this object; the rest are not listed"))
+            break
+        out.append(finding)
+    return out
 
 
 def main(argv=None):
@@ -448,6 +533,8 @@ def main(argv=None):
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--allow", type=Path)
     parser.add_argument("--scan-limit", type=int, default=SCAN_LIMIT)
+    parser.add_argument("--object-findings", type=int, default=OBJECT_FINDINGS)
+    parser.add_argument("--total-findings", type=int, default=TOTAL_FINDINGS)
     parser.add_argument("--digests", action="store_true")
     which = parser.add_mutually_exclusive_group()
     which.add_argument("--rev", default="HEAD")
@@ -471,47 +558,60 @@ def main(argv=None):
         print(f"publish-check: no commit {rev} in {repo}", file=sys.stderr)
         return 2
     machine = Machine(repo)
-    pairs = list(pairs_of_history(repo, rev) if args.history else pairs_of_tree(repo, rev))
-    oids = list(dict.fromkeys(oid for _, oid, _ in pairs))
-    found, skipped = scan_blobs(repo, oids, machine, args.scan_limit)
-    findings, allowed = set(), 0
-    for path, oid, commit in pairs:
-        where = f"{commit[:12]}:{path}" if commit else path
-        for cls, line, text in found.get(oid, ()):
-            if allow.covers(cls, path, text):
-                allowed += 1
-            else:
-                extra = f" ({sha(text)})" if args.digests else ""
-                findings.add(f"{cls} {where}:{line}: {shown(cls, text)}{extra}")
+    report = Report(allow, args.total_findings, args.digests)
+    places = {}
+    for path, oid, commit in (pairs_of_history(repo, rev) if args.history else pairs_of_tree(repo, rev)):
+        places.setdefault(oid, []).append((path, f"{commit[:12]}:{path}" if commit else path))
+    skipped = 0
+    for oid, kind, size, data in objects(repo, list(places), args.scan_limit):
+        if kind is None:
+            found = [("unscanned", 0, f"object {oid} missing from the repository: not scanned")]
+        elif data is None:
+            skipped += 1
+            found = [("large-file", 0, f"{size} bytes, not scanned: above the scan limit of {args.scan_limit} bytes")]
+        else:
+            found = capped(blob_findings(data, machine), args.object_findings)
+        for path, where in places[oid]:
+            for cls, line, text in found:
+                report.add(cls, path, where, line, text)
+    pairs = sum(len(v) for v in places.values())
+    blobs = len(places)
+    places = None
     commits = 0
     if args.history:
-        for commit, text in commit_records(repo, rev):
+        ids = git(repo, "rev-list", rev).decode().split()
+        for oid, kind, size, data in objects(repo, ids, args.scan_limit):
             commits += 1
-            for cls, line, full in blob_findings(text.encode("utf-8", "replace"), machine):
-                if allow.covers(cls, "commit", full):
-                    allowed += 1
-                else:
-                    findings.add(f"{cls} commit:{commit[:12]}:{line}: {shown(cls, full)}")
+            where = f"commit:{oid[:12]}"
+            if kind is None:
+                found = [("unscanned", 0, f"commit {oid} missing from the repository: not scanned")]
+            elif data is None:
+                found = [("unscanned", 0, f"commit record of {size} bytes above the scan limit: not scanned")]
+            else:
+                found = capped(blob_findings(data, machine), args.object_findings)
+            for cls, line, text in found:
+                report.add(cls, "commit", where, line, text)
     stale = [e for e in allow.entries if not e["used"]]
-    for finding in sorted(findings):
+    for finding in sorted(report.kept):
         print(finding)
+    if report.dropped:
+        print(f"finding-cap total: {report.dropped} more findings beyond the cap of {args.total_findings} are not listed")
     for entry in stale:
         message = f"allow-list line {entry['line']} ({entry['cls']} {entry['path']}) allows nothing"
         if args.history:
             print(f"publish-check: note: {message} in this history", file=sys.stderr)
         else:
             print(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
-    what = (f"history of {rev}: {len(pairs)} path and blob pairs, {len(oids)} blobs, {commits} commits"
-            if args.history else f"tree of {rev}: {len(pairs)} files")
+    what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
+            if args.history else f"tree of {rev}: {pairs} files")
     if skipped:
         what += f"; {skipped} blobs above the scan limit not scanned"
-    failed = len(findings) + (0 if args.history else len(stale))
-    if failed:
-        print(f"publish-check: FAIL ({len(findings)} findings, "
-              f"{0 if args.history else len(stale)} stale allow entries, {allowed} allowed; {what})",
-              file=sys.stderr)
+    stale_failing = 0 if args.history else len(stale)
+    if report.kept or report.dropped or stale_failing:
+        print(f"publish-check: FAIL ({len(report.kept) + report.dropped} findings, {stale_failing} stale allow "
+              f"entries, {report.allowed} allowed; {what})", file=sys.stderr)
         return 1
-    print(f"publish-check: PASS ({allowed} allowed; {what})")
+    print(f"publish-check: PASS ({report.allowed} allowed; {what})")
     return 0
 
 

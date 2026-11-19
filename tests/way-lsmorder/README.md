@@ -16,7 +16,10 @@ object when one module provides contexts. With bpf ahead of apparmor those got B
 Finds every `lsm=` list and `CONFIG_LSM` value in the tracked files and fails on one with bpf
 ahead of apparmor, or with modules of `lsm-order` in another relative order. The bpffirst list of
 `run.sh` is its one exception, named by file, line and text; an exception that stops matching
-fails too.
+fails too. It holds every bare order string of four or more module names in the tracked files
+(documents, comments, WAY-LSM lines) to the same rules, and a full order from capability to ima
+that names apparmor must be `lsm-order` itself. `--file <path>` checks given files instead, for
+instance an old document taken with `git show`.
 
 ## Small guest (no lock)
 
@@ -40,7 +43,10 @@ succeeds: the kernel refuses a change whose record cannot carry the subject);
 `obj_pid_has_apparmor_object` (an OBJ_PID record under one kill(2) rule carries
 `obj=unconfined`); `no_audit_context_errors` (no `audit: error in audit_log_subj_ctx`, `_obj_ctx` or
 `audit_log_exit()`, no `audit_panic: N callbacks suppressed`). The guest program is
-`guest/audit_probe.c`. Passes when every boot prints `run-vm: PASS`.
+`guest/audit_probe.c`. A record that kauditd's rate-limited printing has not shown after ten
+seconds is sent (or the child killed) once more, with a note; the check fails if neither copy
+appears. The signal-information check also needs the probe's exit status 0 (the reply must name
+the probe's own pid). Passes when every boot prints `run-vm: PASS`.
 
 ## Instance (heavy)
 
@@ -48,7 +54,11 @@ succeeds: the kernel refuses a change whose record cannot carry the subject);
 
 The same checks in the Ubuntu instance (tools/instance/run-instance.sh), under a profile of the
 distribution's policy in unconfined or complain mode (`aa-exec -p`), and the kernel log of the
-whole boot. Passes when run-instance.sh prints PASS.
+whole boot. Passes when run-instance.sh prints PASS. It depends on the audit daemon being off in
+the guest (no product path runs one today): a running daemon receives the records and holds the
+daemon registration, so the AUDIT_SIGNAL_INFO and OBJ_PID checks become notes, and the last line,
+`WAY-LSMORDER <n> failed, <m> not probed`, counts them. The small-guest modes run both checks
+unconditionally.
 
 Measured on kernel main (bpf before apparmor): every check above fails but `attr_apparmor_current`
 and, with AppArmor off, the error check. Record: local/tmp/way-lsmorder/RESULT.md of the unit

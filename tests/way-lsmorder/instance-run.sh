@@ -9,6 +9,7 @@
 set -u
 here=$(dirname "$0")
 failed=0
+skipped=0
 ok() { echo "WAY-LSMORDER ok $*"; }
 bad() { echo "WAY-LSMORDER FAILED $*"; failed=$((failed + 1)); }
 
@@ -57,17 +58,20 @@ esac
 
 if pidof auditd >/dev/null 2>&1; then
 	echo "WAY-LSMORDER note auditd runs; AUDIT_SIGNAL_INFO is not probed"
+	skipped=$((skipped + 1))
 else
-	out=$(aa-exec -p "$profile" -- /root/way-lsmorder-probe siginfo)
-	echo "WAY-LSMORDER $out"
-	case "$out" in
-	*" ctx=$profile"*) ok "signal_info_has_the_profile" ;;
+	# The probe also checks that the reply names its own pid, and exits 1 if not.
+	if out=$(aa-exec -p "$profile" -- /root/way-lsmorder-probe siginfo); then status=0; else status=$?; fi
+	echo "WAY-LSMORDER $out (exit $status)"
+	case "$status $out" in
+	"0 "*" ctx=$profile"*) ok "signal_info_has_the_profile" ;;
 	*) bad "signal_info_has_the_profile" ;;
 	esac
 fi
 
 if pidof auditd >/dev/null 2>&1; then
 	echo "WAY-LSMORDER note auditd runs; OBJ_PID is not probed"
+	skipped=$((skipped + 1))
 else
 	if out=$(aa-exec -p "$profile" -- /root/way-lsmorder-probe objpid); then
 		ok "audit_config_changes_are_allowed"
@@ -100,5 +104,7 @@ fi
 echo "WAY-LSMORDER boot user-avc records: $(dmesg | grep -c 'type=1107 ')"
 dmesg | grep 'type=1107 ' | grep -v -F "$marker" | head -3 | sed 's/^/WAY-LSMORDER boot /'
 rm -f /root/way-lsmorder-probe
-echo "WAY-LSMORDER $failed failed"
+# Checks an audit daemon in the guest would have taken over count here, so a
+# run that proved less says so in its last line.
+echo "WAY-LSMORDER $failed failed, $skipped not probed"
 [ "$failed" -eq 0 ]

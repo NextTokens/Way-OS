@@ -85,11 +85,40 @@ class ProbeContract(unittest.TestCase):
         events = []
         with mock.patch.object(walk, 'install', side_effect=lambda *_: events.append('install')), \
              mock.patch.object(walk, 'install_kiosk_probe',
-                               side_effect=lambda *_: events.append('probe')):
+                               side_effect=lambda *_: events.append('probe')), \
+             mock.patch.object(walk, 'flush_token_of',
+                               side_effect=lambda *_: events.append('flush unit') or '0' * 16):
             token = walk.install_with_kiosk_probe(Path('/probe-contract/medium'), disk,
                                                   Path('/probe-contract/run'))
-        self.assertEqual(events, ['install', 'probe'])
+        self.assertEqual(events, ['install', 'probe', 'flush unit'])
         self.assertEqual(token, walk.KioskProbe(disk))
+
+    def test_combined_installer_installs_the_shutdown_flush_unit(self):
+        # install() writes the shutdown flush unit into every private walk disk, so the combined
+        # installer's disk carries both; its token is checked before the probe token is returned.
+        tree = ast.parse(source(WALKS[0]))
+        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+        calls = lambda name: [call for call in ast.walk(functions[name]) if isinstance(call, ast.Call)]
+        self.assertTrue(any(named_call(call, 'install_flush_at_stop') for call in calls('install')))
+        names = [call.func.id for call in calls('install_with_kiosk_probe') if isinstance(call.func, ast.Name)]
+        self.assertEqual([name for name in names if name in ('install', 'install_kiosk_probe', 'flush_token_of')],
+                         ['install', 'install_kiosk_probe', 'flush_token_of'])
+
+    @unittest.skipIf(bool(SOURCE_REF), 'runtime binding is checked on this worktree')
+    def test_on_walk_refuses_a_disk_without_the_shutdown_flush_unit(self):
+        walk = self.load_walk()
+
+        class UnstartedBoot:
+            disk = Path('/probe-contract/disk-without-unit')
+            setup_called = False
+
+            def setup(self, *_args):
+                self.setup_called = True
+
+        boot = UnstartedBoot()
+        with self.assertRaises(ValueError):
+            walk.on_walk(boot, 'unused', walk.KioskProbe(boot.disk))
+        self.assertFalse(boot.setup_called)
 
     @unittest.skipIf(bool(SOURCE_REF), 'runtime binding is checked on this worktree')
     def test_probe_is_bound_to_boot_disk_before_setup(self):

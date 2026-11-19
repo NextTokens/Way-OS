@@ -159,18 +159,37 @@ def old_root(commit):
     return root
 
 
-def walk_once(label, source_root, mode):
+def prepared(label, source_root):
     module = load(f'walk_{label}', source_root / 'tests/way-image/walk.py')
     module.ROOT = source_root
     run = SCRATCH / label
     shutil.rmtree(run, ignore_errors=True)
     run.mkdir(parents=True)
-    disk = run / 'installed.qcow2'
-    module.install(MEDIUM, disk)
-    if hasattr(module, 'install_kiosk_probe'):   # the walk's main does so before the first boot
-        module.install_kiosk_probe(disk, run)
-    password = 'walk' + secrets.token_hex(8)
+    return module, run, run / 'installed.qcow2'
+
+
+def walk_current(label, mode):
+    """The current walk's first boot, on a disk from its combined installer (the kiosk probe
+    and the shutdown flush unit, bound to this disk; tests/way-image/probe_contract_test.py)."""
+    module, run, disk = prepared(label, ROOT)
+    probe = module.install_with_kiosk_probe(MEDIUM, disk, run)
     boot = module.Boot(disk, run / 'boot')
+    return walk_once(module, run, disk, boot, mode, lambda password: module.on_walk(boot, password, probe))
+
+
+def walk_old(label, source_root, mode):
+    """An old commit's walk, whose on_walk takes no probe token (it predates it)."""
+    module, run, disk = prepared(label, source_root)
+    module.install(MEDIUM, disk)
+    if hasattr(module, 'install_kiosk_probe'):   # that walk's main did so before the first boot
+        module.install_kiosk_probe(disk, run)
+    boot = module.Boot(disk, run / 'boot')
+    old_walk = module.on_walk
+    return walk_once(module, run, disk, boot, mode, lambda password: old_walk(boot, password))
+
+
+def walk_once(module, run, disk, boot, mode, first_boot):
+    password = 'walk' + secrets.token_hex(8)
     login, typed, screen = boot.login, boot.type, boot.wait_screen
 
     def login_and_stage(value):
@@ -192,7 +211,7 @@ def walk_once(label, source_root, mode):
         return image
     boot.login, boot.type, boot.wait_screen = login_and_stage, type_with_burst, screen_then_wait
     try:
-        module.on_walk(boot, password)
+        first_boot(password)
         verdict, detail = 'PASS', ''
     except AssertionError as error:
         verdict, detail = 'FAIL', str(error)
@@ -244,11 +263,11 @@ def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     good = True
     if args.old:
-        verdict, detail, serials, _, marker = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
+        verdict, detail, serials, _, marker = walk_old(f'old-{args.mode}', old_root(args.old), args.mode)
         print(f'image-flush: {args.mode}: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
         print(f'image-flush:   {serials}; burst marker: {marker or "NOT FOUND"}')
         good &= verdict == 'PASS' and bool(marker) and marker.endswith(' ran=200')
-    verdict, detail, serials, export, marker = walk_once(f'new-{args.mode}', ROOT, args.mode)
+    verdict, detail, serials, export, marker = walk_current(f'new-{args.mode}', args.mode)
     text = export.read_text(errors='replace') if export.exists() else ''
     reason = burst_reason(detail if verdict == 'FAIL' else '', text, marker)
     print(f'image-flush: {args.mode}: current code: walk {verdict} (wanted FAIL for the burst\'s reason alone): '

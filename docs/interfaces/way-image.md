@@ -261,7 +261,11 @@ The enabled boot uses `install_with_kiosk_probe`, which installs into that
 private disk and adds the test-only root probe before it returns a token bound
 to the disk. `on_walk` requires that token and reads both `WAY-KIOSK PASS`
 results. The installer compares the entire boot and EFI partitions before and
-after the root change. The returning boot reuses that installed disk; the
+after the root change. That installer is also where the disk gets its test-only
+shutdown flush unit (`install_flush_at_stop`, written by `install` into every
+private walk disk, with the same partition check): it checks the unit's token on
+the disk before it returns the probe token, and `on_walk` refuses a disk without
+it, since the desktop power-off requires the unit's record. The returning boot reuses that installed disk; the
 separate AI-off boot does not assert live kiosk isolation. The Secure Boot and
 agentic full image walks use the same enabled-boot contract.
 

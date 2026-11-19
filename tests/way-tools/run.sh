@@ -1264,6 +1264,12 @@ expect 0 "$status" "the hand-over program's own printing (handover-test.sh, exit
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-tools/walks_test.py" || status=$?
 expect 0 "$status" "the walks' kernel-log judges (walks_test.py, exit status)"
+# Every on_walk caller passes the token of the combined installer, which puts the kiosk probe
+# and the shutdown flush unit on that disk (tests/way-image/probe_contract_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/probe_contract_test.py" > "$SCRATCH/probe-contract.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/probe-contract.out" | sed 's/^/way-tools:   probe contract: /'
+expect 0 "$status" "every on_walk caller uses the combined installer (probe_contract_test.py, exit status)"
 # A warning that reaches the journal while a live walk fetches it is in the export and fails
 # the walk (journal-race.py; with --old <commit> it also shows that the code of that commit
 # passed the same boot).

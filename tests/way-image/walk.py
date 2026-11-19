@@ -702,6 +702,14 @@ class Boot:
         if read.returncode:
             raise AssertionError(f'kernel log of boot {self.run.name!r} could not be read from its disk:\n'
                                  + read.stderr)
+        if priority:
+            # A print for the run's log, taken from the same export the judge reads (one
+            # query); the judge's verdict on these lines is the one that counts.
+            lines = [line for line in priority.read_text(errors='replace').splitlines() if line.strip()]
+            for line in lines:
+                print(f'kernel priority 0-4 {self.run.name}: {line}', flush=True)
+            if not lines:
+                print(f'kernel priority 0-4 {self.run.name}: none', flush=True)
         self.flushed(journal.read_text(errors='replace'))
         self.judge_boot('--journal', str(journal), '--powered-off')
         self.audit_count(journal)
@@ -882,7 +890,9 @@ def install_flush_at_stop(disk):
     try:
         (work / 'flush-token').write_text(token + '\n')
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-        root_offset, _ = partitions(raw)['root']
+        layout = partitions(raw)
+        protected = {name: partition_digest(raw, layout[name]) for name in ('boot', 'esp')}
+        root_offset, _ = layout['root']
         volume = f'{raw}?offset={root_offset}'
         unit = '/etc/systemd/system/way-image-flush-at-stop.service'
         link = '/etc/systemd/system/multi-user.target.wants/way-image-flush-at-stop.service'
@@ -900,6 +910,9 @@ def install_flush_at_stop(disk):
         for path in ('/usr/lib/way-image-test/flush-at-stop.sh', unit, link, '/var/lib/way-image-test/flush-token'):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout and ('User:     0' in result.stdout or path == link), (path, result.stdout[:300])
+        if partitions(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
+                                             for name in protected):
+            raise ValueError('the shutdown flush unit changed a boot or EFI partition')
         subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k', str(raw), str(work / 'disk.qcow2')], check=True)
         os.replace(work / 'disk.qcow2', disk)
         Path(f'{disk}.flush-token').write_text(token + '\n')
@@ -918,15 +931,24 @@ class KioskProbe:
 
 
 def install_with_kiosk_probe(medium, target, run):
-    """Install into a private disk and add the live kiosk probe as one operation."""
+    """Install into a private disk and add the live kiosk probe as one operation. The one
+    place where a disk gets both the probe and the shutdown flush unit: install() writes the
+    unit into every private walk disk (install_flush_at_stop), and this installer checks that
+    this disk carries its token before it returns the disk-bound token on_walk() requires
+    (desktop_poweroff() needs the unit's record)."""
     install(medium, target)
     install_kiosk_probe(target, run)
+    flush_token_of(target)
     return KioskProbe(target.resolve())
 
 
 def on_walk(boot, password, probe):
     if not isinstance(probe, KioskProbe) or probe.disk != boot.disk.resolve():
         raise ValueError('on_walk requires the kiosk probe installed on this boot disk')
+    try:
+        flush_token_of(boot.disk)
+    except OSError:
+        raise ValueError('on_walk requires the shutdown flush unit installed on this boot disk') from None
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
     cpu_output = boot.command("printf 'WAY-CPUS %s\\n' \"$(grep -c '^processor' /proc/cpuinfo)\"")

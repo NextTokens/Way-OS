@@ -178,7 +178,9 @@ test probe. The secure, UEFI and BIOS enabled walks each require live isolation
 results for both kiosks. Their returning and AI-off boots do not repeat those
 live assertions. With `WL_KERNEL_PRIORITY_LOG=1`, each finished boot also saves
 its journal's kernel priority 0–4 records beside the serial log, and prints
-them in the outside walk log. The enrolment and quote tests still run on their own disks.
+them in the outside walk log; they are copied from the one journal export the
+judge reads, not asked for again, and the judge's verdict on them is the one that
+counts. The enrolment and quote tests still run on their own disks.
 
 It also waits briefly for the required restart/refusal journal record: completion
 of a systemd job can precede journald draining that unit's stdout.

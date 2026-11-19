@@ -13,6 +13,7 @@
 # nothing in the guest has a say in how it is read.
 #
 # Usage: sh tools/boot-journal.sh <disk.qcow2> <output file> [priority 0..4 output]
+# (the third: the export's records of priority 0 to 4, copied from it for the run's log)
 # Writes what tools/judge-boot.sh --journal takes: the records of the last boot
 # with the kernel's transport and facility 0, from ONE journal query with each
 # record's priority, put in form by tools/journal-export.py, its end line
@@ -58,4 +59,10 @@ missed=$(printf '%s\n' "$driver" | grep -c 'Missed [0-9]* kernel messages' || tr
 stopped=$(printf '%s\n' "$driver" | grep -c '^Journal stopped' || true)
 echo "WAY-JOURNAL-TAIL status=$status missed=$missed stopped=$stopped" >> "$work/records"
 python3 -I "$(dirname "$0")/journal-export.py" < "$work/records" > "$out" || fail "the journal's export has no end"
+# The optional third file: the export's records of priority 0 to 4, for the run's log. Taken
+# from the export (the one query), not asked of the journal again; tools/judge-boot.sh judges
+# them, this file only shows them.
+if [ -n "$severe" ]; then
+    grep -a -E '^<[0-4]>' "$out" > "${severe:?}" || true
+fi
 [ "$status" -eq 0 ] || fail "journalctl ended with status $status: $(head -n 2 "$work/errors")"

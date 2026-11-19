@@ -35,44 +35,57 @@ the test double.
 
 ## Bring your own key
 
-An administrator runs `way-ai-setup` on the installed guest's trusted console. It offers
-set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
+The installed `way-ai-setup` helper requires root. In an active local session, `wayuser` can
+start it from any terminal through `pkexec` after authenticating with their own password
+(`AUTH_SELF`); a direct root invocation also works. A second user or an agent principal does
+not receive this grant and, without separate administrator authentication, is refused. This
+owner-password path means a process that convinces `wayuser` to authenticate could select an
+endpoint and enter its own key; the audit records the selected endpoint host for review.
+The tool offers set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
 key is read without terminal echo and is never an argument or environment variable. A
 fixed, documented chat JSON request and response path are used. The endpoint's exact host
-is the allow-list entry. Setup writes each credential under a fresh private name, syncs it,
+is the allow-list entry. Setup rejects nonprintable or unsupported URL characters and has
+the broker's own parser validate the staged provider file before activation. An exclusive
+lock covers the whole operation, including the prompt. Setup writes each credential under a fresh private name, syncs it,
 then atomically switches the provider file to the matching endpoint and key name. The old
 broker keeps its old key name until restart, so it cannot send the new credential to the old
 endpoint. After a successful restart, setup removes retired keys. Remove deletes the provider
-file and managed credentials, then restarts the broker. A failed staging write leaves the
+file, syncs its directory, deletes managed credentials, then restarts the broker. A failed staging write leaves the
 earlier pair active; after the provider-file rename the new pair is active, even if a later
 restart or retired-key cleanup reports an error.
 
 The active credential rests at `/etc/wayllm/keys/primary-<random id>`, in a directory owned by `way-ask`
 and mode 0700, with the regular file owned by `way-ask` and mode 0600. The broker's
 `way-ask` service principal alone reads it. The answer route runs as the separate
-`way-ask-route` user, which can create its socket through the runtime directory's group
-permission but cannot traverse the credential directory. The shell client, Ask Bar and
+`way-ask-route` user, which can create its socket through the sticky runtime directory's group
+permission but cannot replace the broker's socket or traverse the credential directory. The shell client, Ask Bar and
 agent principals receive only the request result. A machine administrator with root
 authority can replace it and, as with all local root secrets, can read it; an ordinary
-second user can ask through the shared answer endpoint but cannot inspect, replace or remove
-the key. Per-user billing and keys remain later integrations.
+second user can ask through the shared answer endpoint but cannot inspect or change the key
+without administrator authentication. Per-user billing and keys remain later integrations.
 
-The key is typed on a local TTY with echo disabled, reaches the provider only in an HTTPS
-authorization header assembled in the broker worker's memory, and is cleared from temporary
-buffers. The broker neither prints request headers nor upstream bodies. Errors use fixed
+The key is typed on a local TTY with echo disabled and its original terminal state is
+restored on normal completion, read errors and interruption. Input uses one bounded buffer
+which is zeroed before return. It reaches the provider only in an HTTPS
+authorization header assembled in the broker worker's memory. The broker clears its own
+temporary buffers; copies internal to the TLS/HTTP library are not under its direct control.
+The broker neither prints request headers nor upstream bodies. Errors use fixed
 messages; credentials never enter the protocol reply. `LimitCORE=0` and `RLIMIT_CORE=0`
 prevent core dumps. Setup and broker write no secret to logs, the journal, the audit chain
-or crash reports. The audit chain records `provider.key.set`, `.replace` or `.remove`, with
-the administrator identity and no key value; it must record a change before making it
-active. Tests use only a generated throwaway key and local TLS stand-in server, and examine
-logs, a journal export, audit records, process argv and environments, and files readable by
-another user for those bytes. No real provider is contacted in tests.
+or crash reports. The audit chain records intent before activation and a second record for
+completion or failure, with the administrator identity and endpoint host, never the key,
+its length or a derivative. The existing 160-byte audit value holds the bounded host and
+actor UID; no kernel change is needed. Tests use only generated throwaway keys and a local
+TLS stand-in server. Guest checks trace setup's descendant execs, inspect the journal and
+audit chain, and scan files readable by a second user under `/etc`, `/var`, `/run` and `/tmp`.
+No real provider is contacted in tests.
 
 Threats: a second ordinary user is stopped by directory ownership and modes; a process
 list reader is stopped by TTY input instead of argv or environment; a log or crash reader
 is stopped by fixed diagnostics, no header dumps and disabled cores; a malicious provider
 response is stopped by bounded JSON parsing and labelled unvalidated text; a configured
 provider outside the selected host is stopped by the exact allow-list and TLS verification.
+The configured provider receives the key and every question sent to it.
 Root compromise, a compromised broker or a malicious administrator are outside this
 credential boundary. TPM sealing and per-user keys are later work: the preview is a
 replaceable QEMU guest with one system-wide administrator-selected provider, and does not

@@ -143,6 +143,7 @@ printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nW
     > "$PAYLOAD/packages/archive.env"
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
+cp image/49-way-ai-setup.rules image/way-ai-setup-wrapper.sh "$PAYLOAD/guest/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
     services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"
 cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"

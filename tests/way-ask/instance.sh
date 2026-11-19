@@ -11,6 +11,10 @@ export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 EXTRA_CFLAGS=-Werror
 cp "$root/tools/instance/payloads/way-ask/"* "$work/payload/"
 cp "$root/tests/way-ask/guest_modes.py" "$work/payload/"
+cp "$root/tests/way-ask/scan_readable.py" "$work/payload/"
+cp "$root/image/49-way-ai-setup.rules" "$root/image/way-ai-setup-wrapper.sh" "$work/payload/"
+cc -static -O2 -Wall -Wextra -Werror "$root/tests/way-ask/trace_execs.c" \
+    -o "$work/payload/bin/trace-execs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
     -keyout "$work/payload/ca.key" -out "$work/payload/ca.pem" > "$work/certificate.log" 2>&1
 openssl req -newkey rsa:2048 -nodes -subj /CN=localhost \

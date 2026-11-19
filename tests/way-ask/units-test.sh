@@ -101,6 +101,9 @@ for name in ('wayllm-broker.service', 'way-ask.service'):
         failures.append(f'{name}: no Restart=on-failure (the second line of defence)')
     if not data.get(('Unit', 'StartLimitBurst')):
         failures.append(f'{name}: restart policy without an explicit start limit')
+    if name == 'wayllm-broker.service' and \
+       (data.get(('Service', 'RuntimeDirectoryMode')) or [''])[-1] != '1775':
+        failures.append('wayllm-broker.service: runtime directory is not sticky')
 builder = root / 'image/builder.sh'
 if builder.exists():
     for block in re.findall(r'image\.conf" <<\'UNIT\'\n(.*?)\nUNIT', builder.read_text(), re.S):

@@ -22,11 +22,12 @@ def check(ok, why):
     assert ok, why
     checks+=1
 
-def call(argv, extra=None, ok=True):
+def call(argv, extra=None, ok=True, expected=None):
     p=sp.run(list(map(str,argv)),env={**env,**(extra or {})},cwd=work,stdout=sp.PIPE,stderr=sp.STDOUT,timeout=15)
     text=p.stdout.decode(errors='replace')
     if ok: check(p.returncode==0,(argv,p.returncode,text))
     else: check(p.returncode!=0,(argv,text))
+    if expected is not None: check(p.returncode==expected,(argv,p.returncode,text))
     check('Sanitizer' not in text and 'runtime error:' not in text,text)
     return text
 
@@ -68,7 +69,11 @@ try:
     for hostile in ['restart way-w1-harmless; proc.kill 1','restart way-w1-harmless and restart x',
                     'restart  way-w1-harmless','restart way-w1-harmless\n','restart way-w1-harmless\x1b[2J',
                     'restart way-w1-harmless\u202e','restart '+'x'*3080]:
-        call([ask/'ai',hostile],ok=False)
+        refused=any(c in hostile for c in ['\n','\x1b','\u202e']) or len(hostile)>3072
+        answer=call([ask/'ai',hostile],ok=False,expected=2 if refused else 3)
+        check(('[AI ERROR] AI not configured.' in answer) if not refused else
+              (bool(answer) and 'AI not configured.' not in answer),
+              ('hostile input must be classified before dispatch', repr(hostile), answer))
     check('prompt task=' not in text('prompt.log'),'hostile inputs raised no card')
     ai=start('action',[ask/'ai','restart','way-w1-harmless'])
     wait_for(lambda:'prompt task=' in text('prompt.log'),'exact action raises card')

@@ -64,6 +64,7 @@ int provider_config_name_valid(const char *name);
  * malformed config, duplicate name, enumeration failure or exhausted bound. */
 int provider_config_reload(const char *dir, provider_config_t *out_table,
                             int max_entries);
+int provider_config_validate_file(const char *path);
 
 /* Render a request template by substituting ${PROMPT}, ${MODEL},
  * ${MAX_TOKENS}, ${TEMPERATURE}, ${API_KEY}. Returns rendered length

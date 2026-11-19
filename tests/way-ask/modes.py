@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import select
 import secrets
 import socket
 import ssl
@@ -101,19 +102,25 @@ def ai(*args):
     return subprocess.run([str(BIN / 'ai'), *args], cwd=WORK, capture_output=True, timeout=5)
 
 
-def setup(operation, endpoint='', model='', key=''):
-    env = {**os.environ, 'WAY_AI_SETUP_TEST_ROOT': str(install)}
+def setup_env(test_root, broker_path=None):
+    return {**os.environ, 'WAY_AI_SETUP_TEST_ROOT': str(test_root),
+            'WAY_AI_SETUP_TEST_BROKER': str(broker_path or BIN / 'wayllm-broker')}
+
+
+def setup(operation, endpoint='', model='', key='', test_root=install,
+          expected=0, broker_path=None):
+    env = setup_env(test_root, broker_path)
     p = subprocess.Popen([str(SETUP), operation], cwd=WORK, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     processes.append(p)
     listing = (Path('/proc') / str(p.pid) / 'cmdline').read_bytes()
     environment = (Path('/proc') / str(p.pid) / 'environ').read_bytes()
     check(token.encode() not in listing + environment and wrong.encode() not in listing + environment,
-          'setup key absent from argv and environment')
+          'setup initial argv and environment exclude the key')
     data = f'{endpoint}\n{model}\n{key}\n'.encode() if operation != 'remove' else b''
     output, error = p.communicate(data, timeout=5)
-    check(p.returncode == 0 and token.encode() not in output + error and wrong.encode() not in output + error,
-          f'{operation} succeeds without echoing key')
+    check(p.returncode == expected and token.encode() not in output + error and wrong.encode() not in output + error,
+          f'{operation} exits {expected} without printing the key')
 
 
 def broker():
@@ -130,6 +137,46 @@ def active_key():
 
 
 try:
+    failure_root = WORK / 'failed-install'
+    failure_root.mkdir()
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
+          test_root=failure_root, expected=1, broker_path=Path('/bin/false'))
+    check(not list((failure_root / 'etc/wayllm/keys').iterdir()) and
+          not (failure_root / 'etc/wayllm/providers.d/primary.conf').exists() and
+          b'provider.key.set.failed' in (failure_root / 'audit.log').read_bytes(),
+          'failed staged parse removes the new key and records failure')
+    setup('set', f'https://localhost:{server.server_port}/answer\tbad', 'test-model', token,
+          test_root=failure_root, expected=1)
+    check(not list((failure_root / 'etc/wayllm/keys').iterdir()),
+          'unprintable endpoint refused before activation')
+    stale = failure_root / 'etc/wayllm/providers.d/primary.conf.new'
+    stale.write_text('occupied staging name\n')
+    setup('set', f'https://localhost:{server.server_port}/answer', 'test-model', token,
+          test_root=failure_root, expected=1)
+    check(stale.read_text() == 'occupied staging name\n' and
+          not list((failure_root / 'etc/wayllm/keys').iterdir()),
+          'failed config create cleans only this invocation’s key')
+    stale.unlink()
+    lock_root = WORK / 'locked-install'
+    lock_root.mkdir()
+    first = subprocess.Popen([str(SETUP), 'set'], env=setup_env(lock_root),
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(first)
+    check(bool(select.select([first.stdout], [], [], 5)[0]) and
+          b'HTTPS provider endpoint:' in os.read(first.stdout.fileno(), 80),
+          'first setup acquired lock before prompting')
+    second = subprocess.Popen([str(SETUP), 'remove'], env=setup_env(lock_root),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(second)
+    time.sleep(.1)
+    check(second.poll() is None, 'remove waits for active setup lock')
+    first.communicate(f'https://localhost:{server.server_port}/answer\ntest-model\n{token}\n'.encode(), timeout=5)
+    check(first.returncode == 0, 'locked setup completed')
+    second.communicate(timeout=5)
+    check(second.returncode == 0 and
+          not (lock_root / 'etc/wayllm/providers.d/primary.conf').exists() and
+          not list((lock_root / 'etc/wayllm/keys').iterdir()),
+          'waiting removal completed after setup without resurrecting its key')
     b = broker()
     a = start('way-askd', [])
     result = ai('hello')
@@ -148,6 +195,15 @@ try:
     stop(b)
     endpoint = f'https://localhost:{server.server_port}/answer'
     setup('set', endpoint, 'test-model', token)
+    check(subprocess.run([str(BIN / 'wayllm-broker'), '--check-config-file',
+                          str(install / 'etc/wayllm/providers.d/primary.conf')],
+                         capture_output=True, timeout=5).returncode == 0,
+          'broker parser accepts activated provider file')
+    malformed = WORK / 'malformed-provider.conf'
+    malformed.write_text('name = primary\nbase_url = https://localhost/answer\n')
+    check(subprocess.run([str(BIN / 'wayllm-broker'), '--check-config-file', str(malformed)],
+                         capture_output=True, timeout=5).returncode == 1,
+          'broker parser refuses malformed staged file')
     key_file = active_key()
     check(key_file.stat().st_mode & 0o777 == 0o600 and
           key_file.parent.stat().st_mode & 0o777 == 0o700,
@@ -199,9 +255,12 @@ try:
     check(ai('hello').returncode == 3 and not key_file.exists(),
           'remove returns to not-configured mode')
     audit = (install / 'audit.log').read_bytes()
-    check(b'provider.key.set' in audit and audit.count(b'provider.key.replace') == 3 and
-          b'provider.key.remove' in audit and token.encode() not in audit and wrong.encode() not in audit,
-          'audit records operations and actor, never key bytes')
+    check(b'provider.key.set.intent' in audit and b'provider.key.set.complete' in audit and
+          audit.count(b'provider.key.replace.intent') == 3 and
+          audit.count(b'provider.key.replace.complete') == 3 and
+          b'provider.key.remove.intent' in audit and b'provider.key.remove.complete' in audit and
+          b'host=localhost' in audit and token.encode() not in audit and wrong.encode() not in audit,
+          'audit records intent, outcome, actor and host, never key bytes')
     for p in (a, b):
         proc = Path('/proc') / str(p.pid)
         check(token.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes() and

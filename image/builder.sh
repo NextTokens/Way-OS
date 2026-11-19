@@ -90,19 +90,9 @@ cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 exec /usr/local/bin/ai "$@"
 WRAPPER
 chmod 755 /usr/lib/way-desktop/ask
-cat > /usr/local/bin/way-ai-setup <<'WRAPPER'
-#!/bin/sh
-exec /usr/bin/pkexec /usr/lib/way-image/way-ai-setup "$@"
-WRAPPER
+cp guest/way-ai-setup-wrapper.sh /usr/local/bin/way-ai-setup
 chmod 755 /usr/local/bin/way-ai-setup
-cat > /etc/polkit-1/rules.d/49-way-ai-setup.rules <<'RULE'
-polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.policykit.exec" &&
-        action.lookup("program") == "/usr/lib/way-image/way-ai-setup" &&
-        subject.user == "wayuser" && subject.local && subject.active)
-        return polkit.Result.AUTH_SELF;
-});
-RULE
+cp guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules
 cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
 #!/bin/sh
 echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'

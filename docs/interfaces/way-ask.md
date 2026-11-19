@@ -11,6 +11,7 @@ mkdir -p "$TMPDIR"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 make -C services -f broker/Makefile             # local/build/way-ask/product/bin
+make -C services -f broker/Makefile SAN=1       # sanitized product: product-san/bin
 make -C services -f broker/Makefile TEST_MOCK=1 # test double: plain/bin
 sh tests/way-ask/run.sh                        # plain and ASan/UBSan scenarios
 sh tests/way-ask/instance.sh                   # guest-only installation and smoke test
@@ -29,6 +30,8 @@ the maintained distribution libraries instead of a second vendored TLS stack.
 - `wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME]` owns the
   provider table. Endpoint `wayllm-broker`; a single provider selects itself, and an
   empty directory means AI is not configured. The mock exists only in test builds.
+  The local `--check-config-file FILE` mode runs the same parser on a staged setup file
+  and exits before the broker starts or contacts any endpoint.
   Configuration is read
   at startup, so a change takes effect on restart. A bad table prevents startup.
 - `way-askd` owns endpoint `way-ask`. A question produces **one** broker invocation with
@@ -261,7 +264,9 @@ contains both `run.sh` and `test.sh`. Its setup refuses to run outside `/way/pay
 The current operating-mode contract is [way-ai-modes.md](way-ai-modes.md). Product builds
 omit the mock object and its CLI label. `way-ai-setup set|replace|remove` reads a key
 without echo from a local TTY, stages it in a 0600 file under a 0700 broker-owned directory,
-records the change in the kernel audit chain, and restarts the broker. A product image has
+validates the provider file with the broker parser, records intent and outcome with the
+endpoint host in the kernel audit chain, and restarts the broker. The runtime directory is
+sticky so the answer route cannot replace the broker's socket. A product image has
 no preloaded provider.
 
 `tests/way-ask/regressions.sh` runs the existing `way-lsm normal`, `way-audit notpm` and

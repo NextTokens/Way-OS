@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A passing product fixture and a deliberately failing test-double fixture."""
+"""Real product binaries pass; a real test-double broker fails the image gate."""
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[2]
@@ -12,20 +14,29 @@ spec.loader.exec_module(checker)
 scratch = root / 'local/tmp/way-aimode'
 scratch.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=scratch) as directory:
-    payload = Path(directory)
+    work = Path(directory)
+    payload = work / 'payload'
+    output = work / 'build'
     (payload / 'ask/bin').mkdir(parents=True)
     (payload / 'guest').mkdir()
+    def build(mock):
+        subprocess.run(['make', '-C', str(root / 'services'), '-f', 'broker/Makefile',
+                        'way-ask', f'OUT_ROOT={output}', f'TEST_MOCK={int(mock)}',
+                        'EXTRA_CFLAGS=-Werror'], check=True, stdout=subprocess.DEVNULL)
+        return output / ('plain' if mock else 'product') / 'bin'
+    product = build(False)
     for name in ('wayllm-broker', 'way-askd', 'ai'):
-        (payload / 'ask/bin' / name).write_bytes(b'product binary fixture')
+        shutil.copy2(product / name, payload / 'ask/bin' / name)
     checker.check(payload)
-    (payload / 'ask/bin/wayllm-broker').write_bytes(b'test binary [mock] reverse=abc')
+    mock = build(True)
+    shutil.copy2(mock / 'wayllm-broker', payload / 'ask/bin/wayllm-broker')
     try:
         checker.check(payload)
     except ValueError as error:
         assert 'test double' in str(error), error
     else:
         raise AssertionError('mock-containing image passed')
-    (payload / 'ask/bin/wayllm-broker').write_bytes(b'product binary fixture')
+    shutil.copy2(product / 'wayllm-broker', payload / 'ask/bin/wayllm-broker')
     (payload / 'keys').mkdir()
     try:
         checker.check(payload)
@@ -33,4 +44,15 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
         assert 'credential' in str(error), error
     else:
         raise AssertionError('credential-containing image passed')
+    (payload / 'keys').rmdir()
+    fixture = payload / 'guest/test-fixture'
+    for marker in (b'way-ai-test-ca', b'--ca-file', b'WAY_AI_SETUP_TEST_ROOT'):
+        fixture.write_bytes(marker)
+        try:
+            checker.check(payload)
+        except ValueError as error:
+            assert 'test credential' in str(error), error
+        else:
+            raise AssertionError(f'test artifact marker passed: {marker!r}')
+    fixture.unlink()
 print('product AI payload check and failing examples: PASS')

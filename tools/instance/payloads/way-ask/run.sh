@@ -5,12 +5,17 @@ set -eu
 [ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] && [ -d /way/results ] || {
     echo 'way-ask: this payload must run inside the instance' >&2; exit 2;
 }
-install -d /opt/way-ask/bin /opt/way-ask/lib /etc/wayllm/providers.d /usr/local/bin /etc/sysusers.d
+install -d /opt/way-ask/bin /opt/way-ask/lib /usr/lib/way-image /etc/wayllm/providers.d \
+    /usr/local/bin /etc/sysusers.d /etc/polkit-1/rules.d
 cp /way/payload/bin/* /opt/way-ask/bin/
 cp /way/payload/lib/* /opt/way-ask/lib/
 chmod 755 /opt/way-ask/bin/* /opt/way-ask/lib/*
-printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\n' > /etc/sysusers.d/way-ask.conf
+printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\nu way-agent - "Way agent" /nonexistent\nu way-system-agent - "Way system agent" /nonexistent\nu way-second - "Second test user" /nonexistent\n' > /etc/sysusers.d/way-ask.conf
 systemd-sysusers /etc/sysusers.d/way-ask.conf
+cp /way/payload/bin/way-ai-setup /usr/lib/way-image/way-ai-setup
+cp /way/payload/way-ai-setup-wrapper.sh /usr/local/bin/way-ai-setup
+chmod 755 /usr/local/bin/way-ai-setup /usr/lib/way-image/way-ai-setup
+cp /way/payload/49-way-ai-setup.rules /etc/polkit-1/rules.d/
 for name in wayllm-broker way-askd ai; do
     cat > "/usr/local/bin/$name" <<WRAPPER
 #!/bin/sh

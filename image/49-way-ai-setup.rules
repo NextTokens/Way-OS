@@ -1,0 +1,6 @@
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/lib/way-image/way-ai-setup" &&
+        subject.user == "wayuser" && subject.local && subject.active)
+        return polkit.Result.AUTH_SELF;
+});

@@ -372,6 +372,21 @@ int provider_config_reload(const char *dir, provider_config_t *table, int cap)
     return loaded;
 }
 
+/* Setup validates its staged file with the same parser used at startup.
+ * This entry point reads no key and performs no network operation. */
+int provider_config_validate_file(const char *path)
+{
+    char buf[8192];
+    provider_config_t c = {0};
+    int n = read_file_all(AT_FDCWD, path, buf, sizeof(buf) - 1);
+    int bad = n <= 0 || memchr(buf, 0, n) || parse_one(buf, n, &c) ||
+              !request_template_valid(c.request_template) ||
+              same_text(c.name, "mock") || same_text(c.name, "local");
+    zero_buf(buf, sizeof(buf));
+    memset(&c, 0, sizeof(c));
+    return bad ? -1 : 0;
+}
+
 static int append_byte(char *out, uint32_t cap, uint32_t *op, char c)
 {
     if (*op + 1 >= cap) { *op = cap + 1; return -1; }

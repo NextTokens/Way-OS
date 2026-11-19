@@ -8,8 +8,9 @@ TEST_DOUBLE = (
     b'[mock] reverse=', b'provider_mock', b'--default mock', b'AI MOCK',
 )
 CREDENTIAL = (
-    b'way-ask-test-ca', b'https://localhost:', b'https://127.0.0.1:',
-    b'key_name = fixture', b'Bearer fixture',
+    b'way-ask-test-ca', b'way-ai-test-ca', b'https://localhost:',
+    b'https://127.0.0.1:', b'key_name = fixture', b'Bearer fixture',
+    b'WAY_AI_SETUP_TEST_ROOT',
 )
 
 
@@ -27,6 +28,8 @@ def check(root: Path) -> None:
             continue
         data = path.read_bytes()
         if any(marker in data for marker in CREDENTIAL) or (
+            path.parent != root / 'ask/bin' and b'--ca-file' in data
+        ) or (
             path.parent == root / 'ask/bin' and
             any(marker in data for marker in TEST_DOUBLE)
         ):

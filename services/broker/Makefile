@@ -12,7 +12,11 @@ endif
 ifeq ($(TEST_MOCK),1)
 MOCKFLAGS := -DWAY_ASK_TEST_MOCK
 else
+ifeq ($(SAN),1)
+VARIANT := product-san
+else
 VARIANT := product
+endif
 endif
 OUT := $(OUT_ROOT)/$(VARIANT)
 CC ?= cc

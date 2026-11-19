@@ -6,11 +6,14 @@ import json
 import os
 from pathlib import Path
 import pty
+import pwd
+import re
 import resource
 import select
 import secrets
 import ssl
 import subprocess
+import termios
 import time
 
 RESULTS = Path('/way/results')
@@ -46,9 +49,16 @@ def cmd(*args):
 
 
 def setup(operation, answers):
+    comparison, writer = os.pipe()
     pid, tty = pty.fork()
     if pid == 0:
-        os.execv('/opt/way-ask/bin/way-ai-setup', ['way-ai-setup', operation])
+        os.close(writer)
+        os.set_inheritable(comparison, True)
+        os.execv('/way/payload/bin/trace-execs',
+                 ['trace-execs', str(comparison), '/usr/lib/way-image/way-ai-setup', operation])
+    os.close(comparison)
+    os.write(writer, f'{token}\n{wrong}\n'.encode())
+    os.close(writer)
     transcript = b''
     reaped = False
     try:
@@ -61,8 +71,11 @@ def setup(operation, answers):
                 if ready:
                     transcript += os.read(tty, 4096)
             if marker == b'Provider key (input hidden):':
-                assert resource.prlimit(pid, resource.RLIMIT_CORE) == (0, 0)
-                proc = Path('/proc') / str(pid)
+                traced = re.search(rb'WAY-ASK traced setup pid=(\d+)', transcript)
+                assert traced, transcript
+                setup_pid = int(traced.group(1))
+                assert resource.prlimit(setup_pid, resource.RLIMIT_CORE) == (0, 0)
+                proc = Path('/proc') / str(setup_pid)
                 metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
                 assert token.encode() not in metadata and wrong.encode() not in metadata
             os.write(tty, answer.encode() + b'\n')
@@ -82,6 +95,7 @@ def setup(operation, answers):
         else:
             raise AssertionError('setup did not finish')
         assert token.encode() not in transcript and wrong.encode() not in transcript, 'key echoed on terminal'
+        assert b'WAY-ASK exec trace checked ' in transcript, 'descendant execs were not traced'
         (RESULTS / f'setup-{operation}.log').write_bytes(transcript)
     finally:
         os.close(tty)
@@ -91,6 +105,46 @@ def setup(operation, answers):
             except ProcessLookupError:
                 pass
             os.waitpid(pid, 0)
+
+
+def interrupted_prompt(endpoint):
+    pid, tty = pty.fork()
+    if pid == 0:
+        os.execv('/usr/lib/way-image/way-ai-setup', ['way-ai-setup', 'set'])
+    transcript = b''
+    try:
+        for marker, answer in ((b'HTTPS provider endpoint:', endpoint),
+                               (b'Provider model name:', 'test-model')):
+            deadline = time.monotonic() + 5
+            while marker not in transcript:
+                assert time.monotonic() < deadline, transcript
+                if select.select([tty], [], [], .1)[0]: transcript += os.read(tty, 4096)
+            os.write(tty, answer.encode() + b'\n')
+        deadline = time.monotonic() + 5
+        while b'Provider key (input hidden):' not in transcript:
+            assert time.monotonic() < deadline, transcript
+            if select.select([tty], [], [], .1)[0]: transcript += os.read(tty, 4096)
+        partial = token[:12].encode()
+        os.write(tty, partial)
+        os.write(tty, b'\x03')
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            ended, status = os.waitpid(pid, os.WNOHANG)
+            if ended:
+                assert os.waitstatus_to_exitcode(status) != 0
+                break
+            if select.select([tty], [], [], .1)[0]:
+                try: transcript += os.read(tty, 4096)
+                except OSError: pass
+        else:
+            raise AssertionError('interrupted setup did not exit')
+        assert termios.tcgetattr(tty)[3] & termios.ECHO, 'terminal echo stayed disabled'
+        assert partial not in transcript, 'partial key echoed on interrupted terminal'
+        assert not Path('/etc/wayllm/providers.d/primary.conf').exists()
+        assert not list(Path('/etc/wayllm/keys').glob('primary-*'))
+        print('WAY-ASK interrupted key prompt restored terminal echo: PASS', flush=True)
+    finally:
+        os.close(tty)
 
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), StandIn)
@@ -105,12 +159,31 @@ thread.start()
 try:
     Path('/etc/way/image-version').parent.mkdir(exist_ok=True)
     Path('/etc/way/image-version').write_text('1\n')
+    read_fd, write_fd = os.pipe()
+    witness = subprocess.Popen(['/way/payload/bin/trace-execs', str(read_fd), '--leak-selftest'],
+                               pass_fds=(read_fd,), capture_output=True)
+    os.close(read_fd)
+    os.write(write_fd, f'{token}\n{wrong}\n'.encode())
+    os.close(write_fd)
+    trace_output = witness.communicate(timeout=5)
+    assert witness.returncode == 99 and token.encode() not in b''.join(trace_output), \
+        'exec tracer did not fail on a real argv leak'
+    for principal in ('way-second', 'way-agent', 'way-system-agent'):
+        denied = cmd('runuser', '-u', principal, '--', '/usr/local/bin/way-ai-setup', 'remove')
+        assert denied.returncode != 0, (principal, denied)
+        denied = cmd('runuser', '-u', principal, '--', '/usr/lib/way-image/way-ai-setup', 'remove')
+        assert denied.returncode != 0, (principal, denied)
+    print('WAY-ASK second user and agent principals refused setup: PASS', flush=True)
+    interrupted_prompt(f'https://localhost:{server.server_port}/answer')
     setup('set', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                   (b'Provider model name:', 'test-model'),
                   (b'Provider key (input hidden):', token)])
     key = active_key()
     assert key.stat().st_mode & 0o777 == 0o600
     assert key.parent.stat().st_mode & 0o777 == 0o700
+    broker_account = pwd.getpwnam('way-ask')
+    assert (key.stat().st_uid, key.stat().st_gid) == \
+        (broker_account.pw_uid, broker_account.pw_gid), 'key owner was not assigned on the open file'
     assert cmd('runuser', '-u', 'nobody', '--', 'cat', str(key)).returncode != 0
     assert cmd('runuser', '-u', 'way-ask-route', '-g', 'way-ask', '--', 'cat', str(key)).returncode != 0
     assert cmd('runuser', '-u', 'nobody', '--', 'sh', '-c',
@@ -137,12 +210,28 @@ try:
     proc = Path('/proc') / str(pid)
     metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
     assert token.encode() not in metadata and wrong.encode() not in metadata
+    leak_fixture = Path('/tmp/way-ai-readable-leak-fixture')
+    leak_fixture.write_text(token)
+    leak_fixture.chmod(0o644)
+    scan = subprocess.run(['runuser', '-u', 'way-second', '--', 'python3',
+                           '/way/payload/scan_readable.py', '/tmp'],
+                          input=f'{token}\n{wrong}\n'.encode(), capture_output=True, timeout=30)
+    assert scan.returncode == 99 and token.encode() not in scan.stdout + scan.stderr, \
+        'readable-file scanner missed injected leak'
+    leak_fixture.unlink()
+    scan = subprocess.run(['runuser', '-u', 'way-second', '--', 'python3',
+                           '/way/payload/scan_readable.py'],
+                          input=f'{token}\n{wrong}\n'.encode(), capture_output=True, timeout=120)
+    assert scan.returncode == 0 and b'WAY-ASK second-user readable-file scan: PASS' in scan.stdout, scan
+    print(scan.stdout.decode().strip(), flush=True)
     journal = cmd('journalctl', '-b', '-o', 'export')
     assert journal.returncode == 0 and token.encode() not in journal.stdout and wrong.encode() not in journal.stdout
     (RESULTS / 'journal-export').write_bytes(journal.stdout)
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.set' in audit.stdout and \
-        b'provider.key.replace' in audit.stdout and token.encode() not in audit.stdout and \
+    assert audit.returncode in (0, 2) and b'provider.key.set.intent' in audit.stdout and \
+        b'provider.key.set.complete' in audit.stdout and b'provider.key.replace.intent' in audit.stdout and \
+        b'provider.key.replace.complete' in audit.stdout and b'host=localhost' in audit.stdout and \
+        token.encode() not in audit.stdout and \
         wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-set.log').write_bytes(audit.stdout)
     for path in Path('/etc/wayllm').rglob('*'):
@@ -154,7 +243,8 @@ try:
     setup('remove', [])
     assert not key.exists()
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.remove' in audit.stdout and \
+    assert audit.returncode in (0, 2) and b'provider.key.remove.intent' in audit.stdout and \
+        b'provider.key.remove.complete' in audit.stdout and \
         token.encode() not in audit.stdout and wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-remove.log').write_bytes(audit.stdout)
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')

@@ -72,6 +72,13 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
 }
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--check-config-file")) {
+        if (provider_config_validate_file(argv[2])) {
+            fputs("wayllm-broker: staged provider configuration refused\n", stderr);
+            return 1;
+        }
+        return 0;
+    }
     const char *dir = NULL;
     for (int i = 1; i < argc; ++i) {
         if (i + 1 >= argc) goto usage;

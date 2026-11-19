@@ -3,10 +3,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-#[cfg(way_ai_setup_test)]
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::os::fd::AsRawFd;
 #[cfg(not(way_ai_setup_test))]
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[cfg(not(way_ai_setup_test))]
@@ -14,10 +15,87 @@ unsafe extern "C" {
     fn geteuid() -> u32;
     fn setrlimit(resource: i32, limit: *const Limit) -> i32;
     fn way_audit_emit(category: u32, severity: u32, key: *const i8, value: *const i8) -> i32;
+    fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
+    fn tcgetattr(fd: i32, state: *mut Termios) -> i32;
+    fn tcsetattr(fd: i32, action: i32, state: *const Termios) -> i32;
+    fn signal(number: i32, handler: usize) -> usize;
+    fn siginterrupt(number: i32, interrupt: i32) -> i32;
 }
+#[cfg(way_ai_setup_test)]
+unsafe extern "C" { fn fchown(fd: i32, uid: u32, gid: u32) -> i32; }
+unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
 #[cfg(not(way_ai_setup_test))]
 #[repr(C)]
 struct Limit { current: u64, maximum: u64 }
+#[cfg(not(way_ai_setup_test))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Termios {
+    iflag: u32, oflag: u32, cflag: u32, lflag: u32,
+    line: u8, cc: [u8; 32], ispeed: u32, ospeed: u32,
+}
+#[cfg(not(way_ai_setup_test))]
+const _: [(); 60] = [(); std::mem::size_of::<Termios>()];
+#[cfg(not(way_ai_setup_test))]
+static TTY_FD: AtomicI32 = AtomicI32::new(-1);
+#[cfg(not(way_ai_setup_test))]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(way_ai_setup_test))]
+static mut SAVED_TTY: Termios = Termios {
+    iflag: 0, oflag: 0, cflag: 0, lflag: 0, line: 0, cc: [0; 32], ispeed: 0, ospeed: 0,
+};
+#[cfg(not(way_ai_setup_test))]
+extern "C" fn restore_on_signal(_signal: i32) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    let fd = TTY_FD.load(Ordering::SeqCst);
+    if fd >= 0 { unsafe { tcsetattr(fd, 0, &raw const SAVED_TTY); } }
+}
+#[cfg(not(way_ai_setup_test))]
+struct HiddenTty { tty: File, saved: Termios, handlers: Vec<(i32, usize)> }
+#[cfg(not(way_ai_setup_test))]
+impl HiddenTty {
+    fn new() -> io::Result<Self> {
+        let tty = File::open("/dev/tty")?;
+        let mut saved = unsafe { std::mem::zeroed::<Termios>() };
+        if unsafe { tcgetattr(tty.as_raw_fd(), &mut saved) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut guard = Self { tty, saved, handlers: Vec::new() };
+        unsafe { std::ptr::write(&raw mut SAVED_TTY, saved); }
+        INTERRUPTED.store(false, Ordering::SeqCst);
+        TTY_FD.store(guard.tty.as_raw_fd(), Ordering::SeqCst);
+        for number in [2, 15, 1] { // SIGINT, SIGTERM, SIGHUP.
+            let prior = unsafe { signal(number, restore_on_signal as *const () as usize) };
+            if prior == usize::MAX { return Err(io::Error::last_os_error()); }
+            guard.handlers.push((number, prior));
+            if unsafe { siginterrupt(number, 1) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            return Err(io::Error::other("input interrupted"));
+        }
+        let mut hidden = saved;
+        hidden.lflag &= !0x00000008; // Linux ECHO on the x86_64 guest.
+        if unsafe { tcsetattr(guard.tty.as_raw_fd(), 0, &hidden) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            return Err(io::Error::other("input interrupted"));
+        }
+        Ok(guard)
+    }
+}
+#[cfg(not(way_ai_setup_test))]
+impl Drop for HiddenTty {
+    fn drop(&mut self) {
+        unsafe { tcsetattr(self.tty.as_raw_fd(), 0, &self.saved); }
+        TTY_FD.store(-1, Ordering::SeqCst);
+        for (number, prior) in self.handlers.drain(..).rev() {
+            unsafe { signal(number, prior); }
+        }
+    }
+}
 
 fn base() -> io::Result<PathBuf> {
     #[cfg(way_ai_setup_test)]
@@ -27,6 +105,41 @@ fn base() -> io::Result<PathBuf> {
     { Ok(PathBuf::from("/")) }
 }
 fn location(base: &Path, path: &str) -> PathBuf { base.join(path.trim_start_matches('/')) }
+fn setup_lock(base: &Path) -> io::Result<File> {
+    let run = location(base, "/run");
+    fs::create_dir_all(&run)?;
+    let file = OpenOptions::new().read(true).write(true).create(true).mode(0o600)
+        .custom_flags(0o400000).open(run.join("way-ai-setup.lock"))?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.uid() != fs::metadata(base)?.uid() {
+        return Err(io::Error::other("unsafe setup lock"));
+    }
+    if unsafe { flock(file.as_raw_fd(), 2) } != 0 { return Err(io::Error::last_os_error()); }
+    Ok(file)
+}
+fn broker_ids(base: &Path) -> io::Result<(u32, u32)> {
+    #[cfg(way_ai_setup_test)]
+    { let meta = fs::metadata(base)?; Ok((meta.uid(), meta.gid())) }
+    #[cfg(not(way_ai_setup_test))]
+    {
+        let _ = base;
+        for line in fs::read_to_string("/etc/passwd")?.lines() {
+            let fields: Vec<&str> = line.split(':').collect();
+            if fields.len() >= 4 && fields[0] == "way-ask" {
+                let uid = fields[2].parse().map_err(|_| io::Error::other("invalid broker uid"))?;
+                let gid = fields[3].parse().map_err(|_| io::Error::other("invalid broker gid"))?;
+                return Ok((uid, gid));
+            }
+        }
+        Err(io::Error::other("broker account absent"))
+    }
+}
+fn own_descriptor(file: &File, ids: (u32, u32)) -> io::Result<()> {
+    if unsafe { fchown(file.as_raw_fd(), ids.0, ids.1) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 fn check_guest() -> io::Result<()> {
     #[cfg(not(way_ai_setup_test))]
     {
@@ -53,47 +166,46 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
     #[cfg(way_ai_setup_test)]
     let mut input: Box<dyn Read> = Box::new(io::stdin());
     #[cfg(not(way_ai_setup_test))]
-    let mut input: Box<dyn Read> = {
-        let tty = File::open("/dev/tty")?;
-        if secret {
-            let status = Command::new("/usr/bin/stty").arg("-echo")
-                .stdin(tty.try_clone()?).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-            if !status.success() { return Err(io::Error::other("cannot hide credential input")); }
-        }
-        Box::new(tty)
-    };
-    print!("{prompt}"); io::stdout().flush()?;
-    let mut bytes = Vec::new();
+    let guard = if secret { Some(HiddenTty::new()?) } else { None };
+    #[cfg(not(way_ai_setup_test))]
+    let mut input: Box<dyn Read> = Box::new(match guard.as_ref() {
+        Some(hidden) => hidden.tty.try_clone()?,
+        None => File::open("/dev/tty")?,
+    });
+    let mut bytes = [0u8; 256];
     let mut byte = [0u8];
-    let result = loop {
-        match input.read(&mut byte) {
-            Ok(0) => break Err(io::Error::other("input ended")),
-            Ok(_) if byte[0] == b'\n' => break Ok(()),
-            Ok(_) if bytes.len() >= 255 => break Err(io::Error::other("input exceeded its bound")),
-            Ok(_) => bytes.push(byte[0]),
-            Err(error) => break Err(error),
+    let result = (|| -> io::Result<String> {
+        print!("{prompt}"); io::stdout().flush()?;
+        let mut len = 0;
+        loop {
+            #[cfg(not(way_ai_setup_test))]
+            if INTERRUPTED.load(Ordering::SeqCst) {
+                return Err(io::Error::other("input interrupted"));
+            }
+            match input.read(&mut byte) {
+                Ok(0) => return Err(io::Error::other("input ended")),
+                Ok(_) if byte[0] == b'\n' => break,
+                Ok(_) if len == 255 => return Err(io::Error::other("input exceeded its bound")),
+                Ok(_) => { bytes[len] = byte[0]; len += 1; }
+                Err(error) => return Err(error),
+            }
         }
-    };
+        if len != 0 && bytes[len - 1] == b'\r' { len -= 1; }
+        let value = std::str::from_utf8(&bytes[..len])
+            .map_err(|_| io::Error::other("invalid input encoding"))?;
+        Ok(value.to_owned())
+    })();
+    bytes.fill(0);
     byte.fill(0);
     #[cfg(not(way_ai_setup_test))]
-    if secret {
-        let tty = File::open("/dev/tty")?;
-        let status = Command::new("/usr/bin/stty").arg("echo")
-            .stdin(tty).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-        println!();
-        if !status.success() { return Err(io::Error::other("cannot restore terminal echo")); }
-    }
-    if let Err(error) = result { bytes.fill(0); return Err(error); }
-    if bytes.last() == Some(&b'\r') { bytes.pop(); }
-    if std::str::from_utf8(&bytes).is_err() {
-        bytes.fill(0);
-        return Err(io::Error::other("invalid input encoding"));
-    }
-    Ok(String::from_utf8(bytes).expect("validated UTF-8"))
+    { drop(input); drop(guard); if secret { println!(); } }
+    result
 }
 fn endpoint_host(url: &str) -> io::Result<&str> {
     let rest = url.strip_prefix("https://").ok_or_else(|| io::Error::other("endpoint must use HTTPS"))?;
-    if url.len() > 191 || url.contains(['@', '#', '\\', '\n', '\r', ' ']) {
+    if url.len() > 191 || !url.bytes().all(|b| b.is_ascii_alphanumeric() ||
+        matches!(b, b'-' | b'.' | b'_' | b'~' | b':' | b'/' | b'?' | b'&' | b'=' |
+                    b'%' | b'+' | b',' | b';' | b'!')) {
         return Err(io::Error::other("invalid endpoint"));
     }
     let authority = rest.split('/').next().unwrap_or("");
@@ -106,6 +218,21 @@ fn endpoint_host(url: &str) -> io::Result<&str> {
     }
     Ok(host)
 }
+fn validate_staged(path: &Path) -> io::Result<()> {
+    #[cfg(way_ai_setup_test)]
+    let mut command = Command::new(std::env::var_os("WAY_AI_SETUP_TEST_BROKER")
+        .ok_or_else(|| io::Error::other("test broker is required"))?);
+    #[cfg(not(way_ai_setup_test))]
+    let mut command = {
+        let mut command = Command::new("/opt/way-ask/lib/ld-linux-x86-64.so.2");
+        command.args(["--library-path", "/opt/way-ask/lib", "/opt/way-ask/bin/wayllm-broker"]);
+        command
+    };
+    let status = command.arg("--check-config-file").arg(path)
+        .stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    if !status.success() { return Err(io::Error::other("provider configuration refused")); }
+    Ok(())
+}
 fn model_valid(model: &str) -> bool {
     !model.is_empty() && model.len() <= 47 && model.bytes().all(|b|
         b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
@@ -113,47 +240,39 @@ fn model_valid(model: &str) -> bool {
 fn key_valid(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
-fn save(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
 fn erase(secret: &mut String) {
     // The String remains allocated until drop; clear its bytes before that.
     unsafe { secret.as_mut_vec().fill(0); }
     secret.clear();
 }
-fn audit(base: &Path, operation: &str) -> io::Result<()> {
+fn audit(base: &Path, operation: &str, phase: &str, host: &str) -> io::Result<()> {
+    let name = format!("provider.key.{operation}.{phase}");
     #[cfg(way_ai_setup_test)]
     {
         let mut file = OpenOptions::new().append(true).create(true).mode(0o600)
             .open(location(base, "/audit.log"))?;
-        writeln!(file, "provider.key.{operation} actor_uid={}", fs::metadata(base)?.uid())?;
+        writeln!(file, "{name} actor_uid={} host={host}", fs::metadata(base)?.uid())?;
         return file.sync_all();
     }
     #[cfg(not(way_ai_setup_test))]
     {
         let _ = base;
-        let key = std::ffi::CString::new(format!("provider.key.{operation}"))?;
+        let key = std::ffi::CString::new(name)?;
         let actor = std::env::var("PKEXEC_UID").unwrap_or_else(|_| "0".into());
         if !actor.bytes().all(|b| b.is_ascii_digit()) || actor.len() > 10 {
             return Err(io::Error::other("invalid administrator identity"));
         }
-        let value = std::ffi::CString::new(format!("actor_uid={actor}"))?;
+        let value = std::ffi::CString::new(format!("actor_uid={actor} host={host}"))?;
         let result = unsafe { way_audit_emit(1, 0, key.as_ptr(), value.as_ptr()) };
         if result <= 0 { return Err(io::Error::other("audit refused provider change")); }
         Ok(())
     }
 }
-fn owner(path: &Path) -> io::Result<()> {
-    #[cfg(not(way_ai_setup_test))]
-    {
-        let status = Command::new("/usr/bin/chown").arg("way-ask:way-ask").arg(path)
-            .stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-        if !status.success() { return Err(io::Error::other("cannot assign broker ownership")); }
-    }
-    #[cfg(way_ai_setup_test)] { let _ = path; }
-    Ok(())
+fn configured_host(config: &Path) -> String {
+    fs::read_to_string(config).ok().and_then(|text| text.lines()
+        .find_map(|line| line.strip_prefix("base_url = ")
+            .and_then(|url| endpoint_host(url).ok().map(str::to_owned))))
+        .unwrap_or_else(|| "none".into())
 }
 fn new_key_name() -> io::Result<String> {
     let mut random = [0u8; 8];
@@ -200,53 +319,92 @@ fn run() -> io::Result<()> {
         return Err(io::Error::other("usage: way-ai-setup set|replace|remove"));
     }
     let base = base()?;
+    let _lock = setup_lock(&base)?;
+    let ids = broker_ids(&base)?;
     let config_dir = location(&base, "/etc/wayllm/providers.d");
     let key_dir = location(&base, "/etc/wayllm/keys");
     fixed_directory(&config_dir, 0o755)?;
     fixed_directory(&key_dir, 0o700)?;
-    owner(&key_dir)?;
+    own_descriptor(&File::open(&key_dir)?, ids)?;
     let config = config_dir.join("primary.conf");
     let exists = config.exists() || fs::read_dir(&key_dir)?.next().is_some();
     let operation = if args[1] == "remove" { "remove" }
         else if exists { "replace" } else { "set" };
-    if operation == "remove" {
-        if !exists { println!("AI is already not configured."); return Ok(()); }
-        audit(&base, operation)?;
-        if config.exists() { fs::remove_file(&config)?; }
-        cleanup_keys(&key_dir, None)?;
-        restart()?;
-        println!("AI not configured. Provider and credential removed.");
-        return Ok(());
-    }
-    let endpoint = line("HTTPS provider endpoint: ", false)?;
-    let host = endpoint_host(&endpoint)?;
-    let model = line("Provider model name: ", false)?;
-    if !model_valid(&model) { return Err(io::Error::other("invalid model name")); }
-    let mut secret = line("Provider key (input hidden): ", true)?;
-    if !key_valid(&secret) { erase(&mut secret); return Err(io::Error::other("invalid credential")); }
-    let key_name = new_key_name()?;
-    let config_text = format!("name = primary\nbase_url = {endpoint}\ndefault_model = {model}\nrequest_template = {{\"model\":\"${{MODEL}}\",\"messages\":[{{\"role\":\"user\",\"content\":\"${{PROMPT}}\"}}],\"max_tokens\":${{MAX_TOKENS}},\"temperature\":${{TEMPERATURE}}}}\nresponse_path = choices[0].message.content\nmax_output_tokens = 256\nallowed_hosts = {host}\nkey_name = {key_name}\nauth_header = Authorization: Bearer ${{API_KEY}}\n");
-    let new_key = key_dir.join(&key_name);
-    let new_config = config_dir.join("primary.conf.new");
-    let staged = (|| -> io::Result<()> {
-        save(&new_key, secret.as_bytes(), 0o600)?;
-        owner(&new_key)?;
-        save(&new_config, config_text.as_bytes(), 0o644)?;
-        File::open(&key_dir)?.sync_all()?;
-        audit(&base, operation)?;
-        // The old broker retains its old key name until restart. This single
-        // config rename switches endpoint and key name together for a new one.
-        fs::rename(&new_config, &config)?;
-        File::open(&config_dir)?.sync_all()?;
-        restart()?;
-        cleanup_keys(&key_dir, Some(&key_name))
+    let mut host = configured_host(&config);
+    let outcome = (|| -> io::Result<&'static str> {
+        if operation == "remove" {
+            if !exists { return Ok("AI is already not configured."); }
+            audit(&base, operation, "intent", &host)?;
+            if config.exists() { fs::remove_file(&config)?; }
+            File::open(&config_dir)?.sync_all()?;
+            cleanup_keys(&key_dir, None)?;
+            restart()?;
+            return Ok("AI not configured. Provider and credential removed.");
+        }
+        let endpoint = line("HTTPS provider endpoint: ", false)?;
+        host = endpoint_host(&endpoint)?.to_owned();
+        let model = line("Provider model name: ", false)?;
+        if !model_valid(&model) { return Err(io::Error::other("invalid model name")); }
+        let mut secret = line("Provider key (input hidden): ", true)?;
+        if !key_valid(&secret) { erase(&mut secret); return Err(io::Error::other("invalid credential")); }
+        let changed = (|| -> io::Result<()> {
+            let key_name = new_key_name()?;
+            let config_text = format!("name = primary\nbase_url = {endpoint}\ndefault_model = {model}\nrequest_template = {{\"model\":\"${{MODEL}}\",\"messages\":[{{\"role\":\"user\",\"content\":\"${{PROMPT}}\"}}],\"max_tokens\":${{MAX_TOKENS}},\"temperature\":${{TEMPERATURE}}}}\nresponse_path = choices[0].message.content\nmax_output_tokens = 256\nallowed_hosts = {host}\nkey_name = {key_name}\nauth_header = Authorization: Bearer ${{API_KEY}}\n");
+            let new_key = key_dir.join(&key_name);
+            let new_config = config_dir.join("primary.conf.new");
+            let mut activated = false;
+            let mut created_key = false;
+            let mut created_config = false;
+            let staged = (|| -> io::Result<()> {
+                let mut key_file = OpenOptions::new().write(true).create_new(true)
+                    .mode(0o600).open(&new_key)?;
+                created_key = true;
+                own_descriptor(&key_file, ids)?;
+                key_file.write_all(secret.as_bytes())?;
+                key_file.sync_all()?;
+                drop(key_file);
+                let mut config_file = OpenOptions::new().write(true).create_new(true)
+                    .mode(0o644).open(&new_config)?;
+                created_config = true;
+                config_file.write_all(config_text.as_bytes())?;
+                config_file.sync_all()?;
+                drop(config_file);
+                validate_staged(&new_config)?;
+                File::open(&key_dir)?.sync_all()?;
+                audit(&base, operation, "intent", &host)?;
+                // The old broker retains its old key name until restart. This
+                // rename switches endpoint and key name together for a new one.
+                fs::rename(&new_config, &config)?;
+                activated = true;
+                File::open(&config_dir)?.sync_all()?;
+                restart()?;
+                cleanup_keys(&key_dir, Some(&key_name))
+            })();
+            if !activated && created_key {
+                fs::remove_file(&new_key)?;
+                File::open(&key_dir)?.sync_all()?;
+            }
+            if created_config && new_config.exists() {
+                fs::remove_file(&new_config)?;
+                File::open(&config_dir)?.sync_all()?;
+            }
+            staged
+        })();
+        erase(&mut secret);
+        changed?;
+        Ok("AI provider configured. Questions use model output labelled unvalidated.")
     })();
-    erase(&mut secret);
-    if new_config.exists() && new_key.exists() { let _ = fs::remove_file(&new_key); }
-    if new_config.exists() { let _ = fs::remove_file(&new_config); }
-    staged?;
-    println!("AI provider configured. Questions use model output labelled unvalidated.");
-    Ok(())
+    match outcome {
+        Ok(message) => {
+            audit(&base, operation, "complete", &host)?;
+            println!("{message}");
+            Ok(())
+        }
+        Err(error) => {
+            let _ = audit(&base, operation, "failed", &host);
+            Err(error)
+        }
+    }
 }
 fn main() {
     if let Err(error) = run() {

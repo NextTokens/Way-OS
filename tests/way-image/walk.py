@@ -1276,11 +1276,9 @@ def ai_setup_active(boot, password):
 
 
 def ai_setup_refusals(boot):
-    """Outside the active session: refused, and no prompt anywhere."""
-    # No session (the owner's user manager).
-    out = boot.command(f'systemd-run --user --wait --pipe --quiet -- pkexec {AI_SETUP_HELPER} set < /dev/null',
-                       expected=None, timeout=60)
-    assert NOT_AUTHORIZED in out and not TEXT_AGENT.search(out), f'pkexec outside a session: {out}'
+    """Outside the active session: refused, and no prompt. (A process of the owner's user manager,
+    which has no session, is not a case here: polkit counts it to the owner's display session and
+    raises the desktop's dialog, asking the owner's password: the stack's Part 2 walk, tip cb8ac05.)"""
     # The serial login of the owner: the lead's expectation is a refusal without a prompt.
     out = boot.command(f'timeout 20 pkexec {AI_SETUP_HELPER} set < /dev/null', expected=None, timeout=60)
     print(f'AI setup from the serial login: {"refused" if NOT_AUTHORIZED in out else "not refused"}, '

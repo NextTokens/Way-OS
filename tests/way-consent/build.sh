@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build only; the resulting program must run in the project guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)

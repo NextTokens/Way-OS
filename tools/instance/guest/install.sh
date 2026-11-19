@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs once inside the instance, as root, at the end of its first boot: the
 # seed's user-data mounts the seed disk and calls this script from it.
 #

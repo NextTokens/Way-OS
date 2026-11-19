@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Configure and build the forked kernel for a guest.
 #
 # Runs as an ordinary user, bounded in memory and CPU, and writes only under

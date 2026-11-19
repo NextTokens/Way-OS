@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs inside the project QEMU guest.
 cd /way || exit 1
 ./afalg

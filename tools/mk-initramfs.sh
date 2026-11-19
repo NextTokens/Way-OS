@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Pack the development guest's initramfs: the first process (tools/guest/handover.c,
 # built here as a static program), a static BusyBox, the script that process runs
 # (tools/guest/init), the modules to load, and an optional test payload.

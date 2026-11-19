@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Guest entry for the red-team suite. Packed into the initramfs as
 # /way/test.sh and run as root by the guest's init; never runs on the host.
 #

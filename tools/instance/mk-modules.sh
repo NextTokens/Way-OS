@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Put the built kernel's modules on a disk image for the instance.
 #
 # The distribution image carries modules for its own kernel only. This packs

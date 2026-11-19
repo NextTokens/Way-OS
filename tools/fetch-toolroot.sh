@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Unpack the build tools the host lacks into local/toolroot.
 #
 # Nothing is installed and no root is needed: the packages are fetched from the

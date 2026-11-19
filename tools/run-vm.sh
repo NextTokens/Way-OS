@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot the development guest once and print its serial console.
 #
 # The guest is an ordinary user process (QEMU with KVM), bounded in memory, CPU

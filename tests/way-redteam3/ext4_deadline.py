@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Guest-only regression for red-team finding RT3-1.
 
 The release audit's ext4 reader, given hostile block pointers, must answer in time:

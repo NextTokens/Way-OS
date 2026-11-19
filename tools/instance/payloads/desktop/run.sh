@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Makes the desktop disk: installs the distribution's GNOME desktop in the
 # instance and logs the default user in automatically. It needs the network
 # and its result is kept as a prepared disk of its own:

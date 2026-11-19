@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Red-team attack battery against the Way governance core, in a guest.
 #
 # Usage:

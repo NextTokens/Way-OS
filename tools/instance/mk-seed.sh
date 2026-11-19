@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the cloud-init seed disk for the instance's first boot.
 #
 # The seed is a small FAT image labelled CIDATA, which cloud-init reads as its

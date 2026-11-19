@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the guest payload for the Way security module tests: the static test
 # program, the scripts it needs, and one module to try loading.
 #

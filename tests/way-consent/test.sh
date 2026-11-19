@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Guest entry, invoked with sh by the initramfs.
 cd /way || exit 1
 mode=$(cat mode)

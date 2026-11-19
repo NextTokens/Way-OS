@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build and run the third-pass connector probe in a private BusyBox guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)

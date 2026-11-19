@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build environment for this repository. Sourced by the scripts in tools/ after
 # they set WL to the repository root; not meant to be run.
 #

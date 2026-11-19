@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the second red-team battery (the rt2 program of guest/*.c). Private
 # scratch and payload name, so this unit never overwrites another unit's
 # files.

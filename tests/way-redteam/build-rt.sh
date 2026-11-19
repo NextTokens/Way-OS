@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the second attack battery (the rt program: guest/rt_*.c). The first
 # battery is guest/redteam.c with its own build.sh; this one keeps a private
 # scratch and payload name so the two never overwrite each other's files.

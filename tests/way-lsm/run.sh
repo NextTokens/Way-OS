@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the payload, pack it into an initramfs of its own and boot the guest.
 #
 # Usage: sh tests/way-lsm/run.sh [normal|kunit|off|routes]

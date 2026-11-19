@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Guest side of the small-model engine tests. Packed into the guest as
 # /way/test.sh by tests/way-engine/run.sh and run there as root by the guest's
 # init; it never runs on the machine that hosts development.

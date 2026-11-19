@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Regression for red-team finding RT3-1: stage the release audit's ext4 reader and its
 # hostile filesystem in an instance guest, under the shared heavy lane (taken here: do
 # not wrap this script in the lane lock). Passes only when every case held and none

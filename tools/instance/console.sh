@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot the instance with its serial console on this terminal.
 #
 # For looking around by hand: root is logged in on the serial console without

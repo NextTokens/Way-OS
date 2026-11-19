@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Take a picture of a running instance's display, from outside the instance.
 #
 # The instance must have been started with WL_INSTANCE_DISPLAY=1, which leaves

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Guest entry for the second red-team battery. Packed into the initramfs as
 # /way/test.sh and run as root by the guest's init; never runs on the host.
 cd /way || exit 1

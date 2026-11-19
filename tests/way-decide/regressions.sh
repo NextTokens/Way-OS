@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run unchanged suite payloads with private copies of their path-only harnesses.
 # Avoid overwriting another unit's headers, payload, initramfs or guest logs.
 set -eu

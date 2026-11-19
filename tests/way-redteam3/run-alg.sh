@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The private variant builds AF_ALG; judge its module request by the chain.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)

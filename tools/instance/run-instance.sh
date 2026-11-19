@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot the instance once with a payload and judge the run from outside.
 #
 # The payload is a directory with a program named run.sh. It reaches the

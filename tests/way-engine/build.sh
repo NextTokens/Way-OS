@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the guest payload for the small-model engine tests: the static test
 # programs, the model files with their golden vectors, and test.sh.
 #

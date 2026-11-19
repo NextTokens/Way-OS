@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Fetch the upstream kernel release this fork is based on and set up linux/.
 #
 # The source is a pinned release tarball from kernel.org, checked against the

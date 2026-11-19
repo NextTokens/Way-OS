@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the host tests of the consent tickets: the unit tests inside the
 # kernel's logic files and the suites under tests/, then clippy over both.
 #

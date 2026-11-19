@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Make the prepared instance disk: the first boot of the distribution image.
 #
 # Creates local/build/instance/base.qcow2 as a copy-on-write overlay of the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """PreToolUse guard for agent sessions in this repository.
 
 Blocks three kinds of mistake:

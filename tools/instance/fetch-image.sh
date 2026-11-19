@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Fetch the distribution cloud image the instance is made from.
 #
 # The image is a dated release build, checked three ways: the signature on the

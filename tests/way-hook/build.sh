@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build artifacts run only inside the project's QEMU guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the first attack battery (the redteam program: guest/redteam.c). The
 # second battery is guest/rt_*.c with its own build-rt.sh; run-rt.sh packs
 # both into one guest, and this script's payload directory is where it picks

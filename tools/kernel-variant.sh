@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The kernel build a suite boots, by the variant names of kernel/variants.conf.
 #
 # Usage:

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The instance's gate, run inside it as root by tools/instance/run-instance.sh:
 # the distribution's user space is up on this project's kernel, and the ways in
 # and out (payload disk, modules disk, results disk) work.

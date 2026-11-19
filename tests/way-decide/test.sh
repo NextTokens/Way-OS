@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Executed with sh inside the project guest, never on the host.
 set -eu
 cd /way

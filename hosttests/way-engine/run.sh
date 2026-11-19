@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the host tests of the small-model engine, and regenerate the model files
 # and golden vectors the guest tests replay.
 #

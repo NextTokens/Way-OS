@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Behaviour tests for guard.py: run with `python3 .claude/hooks/test_guard.py`."""
 import os
 import sys

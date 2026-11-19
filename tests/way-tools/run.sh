@@ -35,6 +35,7 @@
 #     then the tree of HEAD, which must hold no machine, personal or secret data.
 #  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
 #     cases on synthetic repositories (sanitize_export_test.py).
+#  10. SPDX coverage of tracked source files (spdx_check.py).
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -1514,6 +1515,11 @@ expect 0 "$status" "the publish check on the tree of HEAD (exit status)"
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/sanitize_export_test.py" || status=$?
 expect 0 "$status" "the sanitized export's host cases (sanitize_export_test.py, exit status)"
+
+# --- 10. source licences --------------------------------------------------------------------
+status=0
+python3 -B "$HERE/tests/way-tools/spdx_check.py" --repo "$HERE" || status=$?
+expect 0 "$status" "tracked source SPDX coverage (exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

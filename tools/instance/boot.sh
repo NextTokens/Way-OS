@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Boot one instance disk under QEMU/KVM with this project's kernel.
 #
 # The low-level step shared by prepare.sh and run-instance.sh: it starts the

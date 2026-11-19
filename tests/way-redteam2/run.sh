@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the second red-team battery (tests/way-redteam2) in its own guest.
 #
 # Usage: sh tests/way-redteam2/run.sh [normal|debug]

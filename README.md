@@ -130,5 +130,8 @@ Each guest boot is judged by `tools/judge-boot.sh` with the lists in `tools/judg
 
 ## Licence
 
-Code in the kernel tree is GPL-2.0-only, as the kernel requires. Everything else in this
-repository is GPL-3.0-or-later.
+The kernel as a whole is GPL-2.0-only. The scheduler BPF programs and loader
+are also GPL-2.0-only. Separate project-owned user-space code is
+GPL-3.0-or-later where eligible. Imported assets and third-party material
+keep their own terms. See [the component table](docs/LICENSING.md) and
+[provenance inventory](docs/PROVENANCE.md) before reusing a component.

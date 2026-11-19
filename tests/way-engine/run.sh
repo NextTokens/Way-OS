@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the small-model engine's guest tests: build the payload, pack a guest
 # with the engine's modules, boot it and judge the serial log.
 #

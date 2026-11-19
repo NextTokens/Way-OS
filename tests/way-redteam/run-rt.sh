@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Run the second attack battery (the rt program) in its own guest. The first
 # battery is run by run.sh; this one shares its kernel build but not its
 # initramfs or scratch, so the two can be run and judged separately.

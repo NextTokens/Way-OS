@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Executed only inside the project QEMU guest.
 set -eu
 cd /way

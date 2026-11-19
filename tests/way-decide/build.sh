@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build artifacts only. These programs and modules run exclusively in the guest.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)

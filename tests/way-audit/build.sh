@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build the guest payload for the Way audit chain tests: the verifier, the
 # static test program and the guest's entry script.
 #

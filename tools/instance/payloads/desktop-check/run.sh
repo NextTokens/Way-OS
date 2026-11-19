@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Is the GNOME session of the default user up on this project's kernel? For
 # the desktop disk, with a display:
 #

@@ -287,15 +287,21 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
 - `preview.sh` (run by `run.sh`) tests the preview download tools (`tools/preview/`):
   package, sign and verify on a synthetic image, the default form (one qcow2 asset with
   zstd-compressed clusters plus the firmware variable file) and the split fallback a
-  lowered gate forces, determinism (two runs, identical bytes), and every tampering
-  that must fail: an altered, truncated, missing or swapped part, an altered manifest,
-  a signature by another key, a signature that belongs to another manifest, a truncated
-  signature, a manifest that lies about the image although it is validly signed, an
-  image record that matches no asset, an output path that exists already. Throwaway
-  OpenSSH keys stand in for the custodian's, the backup holder's and a stranger's; they
-  are made in scratch at run time, deleted however the test ends, and a scan asserts
-  that no private key material stayed behind. `sign`'s refusal of a key inside the
-  repository is checked with a key at a tracked path, removed on the spot.
+  lowered gate forces, determinism (two runs, identical bytes), and every refusal:
+  tampering in both forms; validly signed manifests that are still malformed (every
+  line kind, names that are paths, `..`, dash-leading or pattern names, duplicates,
+  counts, line ends, bytes that are not printable ASCII); signers files without a last
+  line end, with options, with another principal or namespace; the split form's output
+  path; sign's handling of an old signature and of links at its path; and sign's
+  refusal of a key inside the repository through a link, a linked worktree, a separate
+  git directory and a copy without git. Every tool run must end with exactly one
+  verdict line, PASS or FAIL naming the expected check, and that line must be the last;
+  every check of `verify` and `sign` has a case that fails when the check is taken out.
+  The test sets the C locale itself. Throwaway OpenSSH keys stand in for the
+  custodian's, the backup holder's and a stranger's; they are made in scratch at run
+  time, deleted however the test ends, and a scan asserts that no private key material
+  stayed behind. They lie in the repository's untracked `local/tmp/`, so the test names
+  their folder to `sign` through the test-only switch `WL_PREVIEW_TEST_KEYDIR`.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
   fragment `warn.config`):
   - `real-warning.sh`: a test makes the kernel run a real `WARN_ON()` and exits 0: the run

@@ -6,8 +6,9 @@
 # repository, where it could be committed: this key signs downloads only, and the
 # repository is public. "Inside" is decided on physical paths (every symbolic link
 # resolved, on both sides), for every place the repository has: the checkout this tool
-# was called from, the enclosing repository's top level, its git directory and every
-# worktree it lists, whatever link or worktree the tool is called through. It signs one
+# was called from, the enclosing git repository's git directory and every worktree git
+# lists for it (the main one among them), whatever link or worktree the tool is called
+# through. It signs one
 # thing, a preview MANIFEST, under the fixed signature namespace way-preview, so it cannot
 # be reused where a Secure Boot key or a release key is wanted: those are X.509
 # certificates under tools/release/ with their own gate and their own holders
@@ -87,17 +88,17 @@ stage="reading the manifest"
 # repository has.
 stage="deciding where the key lies"
 [ -f "$KEY" ] || die "the key file '$KEY' is not there"
-keyreal=$(realpath -- "$KEY") || die "the key file '$KEY' cannot be resolved to a physical path"
+keyreal=$(realpath -- "$KEY")
 [ -f "$0" ] || die "run this tool by its path (sh tools/preview/sign ...)"
-self=$(realpath -- "$0") || die "this tool's own path cannot be resolved"
+self=$(realpath -- "$0")
 toolroot=$(dirname -- "$(dirname -- "$(dirname -- "$self")")")
 places=$toolroot
-if command -v git > /dev/null && top=$(git -C "$toolroot" rev-parse --show-toplevel 2>/dev/null); then
-    common=$(git -C "$toolroot" rev-parse --path-format=absolute --git-common-dir) ||
-        die "git cannot name the git directory of '$top'"
-    worktrees=$(git -C "$toolroot" worktree list --porcelain | sed -n 's/^worktree //p') ||
-        die "git cannot list the worktrees of '$top'"
-    places=$places$NL$top$NL$common$NL$worktrees
+if command -v git > /dev/null && git -C "$toolroot" rev-parse --show-toplevel > /dev/null 2>&1; then
+    common=$(git -C "$toolroot" rev-parse --path-format=absolute --git-common-dir) &&
+        listing=$(git -C "$toolroot" worktree list --porcelain) ||
+        die "git cannot name the git directory and the worktrees of the repository at '$toolroot'"
+    worktrees=$(printf '%s\n' "$listing" | sed -n 's/^worktree //p')
+    places=$places$NL$common$NL$worktrees
 elif [ -e "$toolroot/.git" ]; then
     die "'$toolroot' is a git checkout and git cannot read it; git is needed to find every worktree of the repository"
 fi
@@ -113,14 +114,14 @@ if [ -n "${WL_PREVIEW_TEST_KEYDIR-}" ]; then
         die "WL_PREVIEW_TEST_KEYDIR '$WL_PREVIEW_TEST_KEYDIR' is not a folder"
 fi
 under() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }
+# The places are physical already: realpath for this tool, git for the git directory
+# and the worktrees (git records every worktree by its physical path).
 while IFS= read -r place; do
-    [ -n "$place" ] && [ -e "$place" ] || continue
-    real=$(realpath -- "$place") || continue
-    under "$keyreal" "$real" || continue
-    if [ -n "$testdir" ] && under "$keyreal" "$testdir" && under "$testdir" "$real/local/tmp"; then
+    under "$keyreal" "$place" || continue
+    if [ -n "$testdir" ] && under "$keyreal" "$testdir" && under "$testdir" "$place/local/tmp"; then
         continue
     fi
-    die "the key is inside the repository ($keyreal lies in $real); a download-signing key is kept outside it"
+    die "the key is inside the repository ($keyreal lies in $place); a download-signing key is kept outside it"
 done <<EOF
 $places
 EOF

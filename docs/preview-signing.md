@@ -1,7 +1,7 @@
 # Preview download signing
 
 How a preview release is packaged, signed, published and verified, and who holds the
-key. The owner's decision of 2026-11-18 (`DECISIONS.md`, decision 7): **a dedicated
+keys. The owner's decision of 2026-11-18 (`DECISIONS.md`, decision 7): **a dedicated
 preview download-signing key, with a custodian and a backup holder, separate from the
 Secure Boot keys and from the eventual release keys**; GitHub Releases is preferred
 while the packaged image fits its asset limit and suits the testers, and the packaged
@@ -15,26 +15,27 @@ throwaway keys made in scratch at test time and deleted after.
 
 ## What this key is, and what it never is
 
-This key signs **downloads only**: the manifest of a preview release that a tester
-downloads and verifies before booting. It is **never a Secure Boot key and never a
-release key**. Those are X.509 certificates with their own gate, enrolment and
-custody, described in `docs/interfaces/way-release.md`, and held by different people.
+The preview download-signing key signs **downloads only**: the manifest of a preview
+release that a tester downloads and verifies before booting. It is **never a Secure
+Boot key and never a release key**. Those are X.509 certificates with their own gate,
+enrolment and custody, described in `docs/interfaces/way-release.md`, and held by
+different people.
 
 The separation does not rest on procedure alone:
 
-- **Different formats and trust domains.** This key is an OpenSSH ed25519 key whose
-  signature lives in `MANIFEST.sig` under the fixed namespace `way-preview`. A Secure
-  Boot or release signature is X.509/PKCS#7 (Authenticode, module signatures, the
-  manifest gate of `tools/release/`). Neither side's verifier reads the other's
+- **Different formats and trust domains.** A preview key is an OpenSSH ed25519 key
+  whose signature lives in `MANIFEST.sig` under the fixed namespace `way-preview`. A
+  Secure Boot or release signature is X.509/PKCS#7 (Authenticode, module signatures,
+  the manifest gate of `tools/release/`). Neither side's verifier reads the other's
   format: firmware, the kernel's module check and the release gate accept nothing an
   OpenSSH key can produce, and `tools/preview/verify` accepts nothing they produce.
 - **Different tools and directories.** `tools/preview/` and `tools/release/` share no
   code, read no common key store, and are run by different roles. `sign` additionally
-  refuses every input that is not a preview `MANIFEST`, so the download key cannot be
+  refuses every input that is not a preview `MANIFEST`, so a download key cannot be
   used to sign boot material or release artifacts even by mistake.
-- **Different holders.** The custodian and the backup holder of this key hold no
-  release key, and the release-key holders hold no download key. A key compromise on
-  either side reaches nothing of the other.
+- **Different holders.** The custodian and the backup holder hold no release key, and
+  the release-key holders hold no download key. A key compromise on either side
+  reaches nothing of the other.
 
 ## The signature format, and why
 
@@ -44,7 +45,7 @@ formats, all detached signatures over the manifest:
 
 | Format | On this machine | On a common distribution | What a tester must do |
 |---|---|---|---|
-| OpenSSH signatures (`ssh-keygen -Y sign` / `-Y verify`) | yes (OpenSSH 10.2) | `openssh-client`, installed by default on general-purpose distributions, 8.2 (2020) or newer for `-Y` | `ssh-keygen -Y verify` with a two-line `allowed_signers` file; or `tools/preview/verify` |
+| OpenSSH signatures (`ssh-keygen -Y sign` / `-Y verify`) | yes (OpenSSH 10.2) | `openssh-client`, installed by default on general-purpose distributions, 8.2 (2020) or newer for `-Y` | `ssh-keygen -Y verify` with the published `allowed_signers` file; or `tools/preview/verify` |
 | OpenPGP detached signature (`gpg --detach-sign`) | yes | `gpg`, common but not universal, and often absent from minimal and container images | import the key into a keyring, then `gpg --verify` |
 | minisign / signify | **no** | rarely installed by default | install the tool first |
 
@@ -54,7 +55,7 @@ configuration — an `allowed_signers` file of one line per authorised key, comp
 fingerprint; the exit status is reliable (checked: 0 for a good signature, failure for
 altered bytes, a wrong key, a wrong namespace or a wrong identity); ed25519 keys are
 small and their fingerprints short enough to compare by eye; and a file with several
-keys gives rotation and backup signing without changing the format.
+keys gives two holders and rotation without changing the format.
 
 What speaks against the others: `gpg --verify` exits 0 for a cryptographically good
 signature from a key the tester has not trusted, leaving the fingerprint check
@@ -62,10 +63,23 @@ advisory — easy to skip, and the failure mode is exactly the one that matters 
 download; minisign and signify are the exact right shape but are not installed here
 and are not standard on tester machines.
 
-What a tester needs: `ssh-keygen` from `openssh-client` 8.2 or newer, `sha256sum`,
-`cat` and `wc` — and `zstd` too, but only in the split fallback form (below). The
-manual commands, with no need for this repository's scripts, are in "Verifying a
-download".
+## The systems the tools are written for
+
+The three tools are POSIX `sh` scripts written for **Linux**: any `sh` (dash, bash,
+BusyBox ash) with GNU coreutils, uutils coreutils or BusyBox. Each sets the C locale
+for itself, so the tester's language settings change nothing.
+
+- `verify` (the tester) needs `ssh-keygen` from OpenSSH 8.2 or newer, `sha256sum`,
+  `awk`, `head`, `wc`, `tr`, `cut`, `mktemp`, and `zstd` only in the split fallback
+  form. Sizes are read so that a `wc` that pads its number with spaces (the BSD one)
+  still compares right; the scripts are not tested on BSD or macOS, where `sha256sum`
+  is usually absent — a tester there uses the manual commands below with
+  `shasum -a 256`.
+- `sign` (the custodian and the backup holder) needs OpenSSH 8.2 or newer, `realpath`,
+  and git 2.31 or newer when it runs from a git checkout (to find every worktree of the
+  repository, below).
+- `package` runs on the project's build machine and needs `qemu-img` built with qcow2
+  zstd compression, `zstd` and GNU `split`.
 
 ## The packaged form and the manifest
 
@@ -80,94 +94,133 @@ the firmware variable file the tester's virtual machine needs to boot the image 
 OVMF variable store; its contents come from the image build's key enrolment, not from
 this tooling, which only packages, signs and checks the file's bytes).
 
-The tools and their uses:
+Every tool ends with exactly one last line: `<tool>: PASS ...`, or `<tool>: FAIL`
+followed by the check that failed. No other path ends a tool — also not a command that
+breaks under it, nor a signal — so the last line is always the verdict.
 
 - **`sh tools/preview/package IMAGE VARSFILE OUTDIR VERSION [GATEBYTES]`** makes the
-  assets and the `MANIFEST` from a built image, into an empty output directory. It
-  converts the image to a compressed qcow2; if that asset would reach the gate
-  (default 1.9 GiB = 2,040,109,465 bytes, keeping margin under the 2 GiB hosting
-  limit), it falls back to the split form: one zstd stream of the original image,
-  split into parts of at most the gate, which `verify` reassembles. The same input
-  gives the same bytes: every step is deterministic and the manifest carries no time,
-  path or host name. The manifest names every asset of every group with its size and
-  SHA-256, plus the size and SHA-256 of the image the tester must end up with; the
-  `image` and `vars` groups exist today and further groups (a source bundle, later)
-  are verified the same way.
+  assets and the `MANIFEST` from a built image, into an empty output directory. The
+  image must stand alone (one with a backing or data file is refused). It converts
+  the image to a compressed qcow2, with the layout options pinned; if that asset would
+  reach the gate (default 1.9 GiB = 2,040,109,465 bytes, keeping margin under the
+  2 GiB hosting limit), it falls back to the split form: one zstd stream of the
+  original image, split into parts of at most the gate, which `verify` reassembles.
+  The same input and the same `qemu-img` and `zstd` give the same bytes: every step is
+  deterministic and the manifest carries no time, path or host name. The manifest
+  names every asset of every group with its size and SHA-256, plus the size and
+  SHA-256 of the image the tester must end up with; the `image` and `vars` groups
+  exist today and further groups (a source bundle, later) are verified the same way.
 - **`sh tools/preview/sign MANIFEST KEY`** writes `MANIFEST.sig`, a detached OpenSSH
   signature under the namespace `way-preview`, and nothing else. The key comes by path
-  at run time. A key inside this repository is refused — the repository is public and
-  a private key never lives where it could be committed (the project's untracked
-  `local/` scratch is the one tolerated exception, so the host tests can exercise the
-  tool with throwaway keys; a real key is kept outside). A stale signature never
-  survives a new signing: `ssh-keygen` asks before overwriting and, told nothing,
-  keeps the old file while exiting 0, so `sign` removes the old signature first and
-  checks that the one left covers the manifest's bytes.
+  at run time and must lie **outside the repository**: the repository is public and a
+  private key never lives where it could be committed. `sign` decides this on physical
+  paths (every symbolic link resolved, on the key's side and the repository's), for
+  every place the repository has — the checkout `sign` was called from, the git
+  directory, and every worktree git lists — so neither a link nor a second worktree
+  gets a key past it. A stale signature never survives a new signing: `ssh-keygen`
+  asks before overwriting and, told nothing, keeps the old file while exiting 0, so
+  `sign` removes the old signature first (a link standing there is removed, never
+  written through) and checks that the one left covers the manifest's bytes.
 - **`sh tools/preview/verify MANIFEST SIGNERS [OUT]`** is what a tester runs. It
-  prints the fingerprint of the published key(s), checks the manifest's signature
-  against them (an `allowed_signers` file or a bare public key), then every asset
-  against the manifest — there, the right size, the pinned SHA-256 — and finally the
-  image the tester ends up with: for the default form the one image asset itself, for
-  the split form the parts put back together and unpacked. Any failed check stops
-  with a sentence naming it, and nothing partial is left behind.
+  prints the fingerprints of the published keys, checks the manifest's signature
+  against them (the `allowed_signers` file, or a bare public key) **before it reads
+  the manifest any further**, then reads the manifest strictly (printable ASCII, single
+  spaces, fixed lines in a fixed order, plain names that cannot leave the release
+  folder), checks every asset — a regular file of the release folder, the right size,
+  the pinned SHA-256 — and finally the image the tester ends up with: for the default
+  form the one image asset itself, for the split form the parts put back together and
+  unpacked. Any failed check stops with a sentence naming it, and nothing partial is
+  left behind: the split image is written to a private temporary file beside `OUT`,
+  removed however `verify` ends, and renamed to `OUT` only once its size and SHA-256
+  are right.
 
 `SIGNERS` for a tester is the published `download-key/preview-signers` file of this
-repository (one `way-preview <key>` line per authorised key), or any single public
-key file taken from it.
+repository (below), or any single public key taken from it.
 
-## The two holders
+## The two holders, and their two keys
 
 Roles, not names. Which two people fill them is a fact the owner supplies; until they
 are named, no real key is made.
 
-- **The custodian** holds the private key and signs preview releases. The key is
-  generated **away from this machine** (and away from any build host): on a personal
-  machine that is offline for the purpose, or on dedicated media, with
-  `ssh-keygen -t ed25519 -C way-preview-<year>` and a passphrase. The custodian keeps
-  the key file on encrypted removable media, together with a printed copy of the
-  public key and its fingerprint, and mounts the media only while signing.
-- **The backup holder** keeps a sealed copy of the same key file and can sign when
-  the custodian cannot. The copy is sealed and stored apart (different location,
-  different person), and the passphrase is not shared: if the custodian becomes
-  unavailable, the owner decides what happens to the key — normally rotation to a
-  newly generated key, signed into the signers file by whoever can sign then.
+Decision 7's "dedicated preview download-signing key, with a custodian and a backup
+holder" is implemented as **one dedicated signing role with two key pairs**:
 
-Neither holder keeps the key on a networked machine's disk, in the repository, in a
-backup of either, or in any agent's reach. The passphrase is each holder's own.
+- **The custodian** has a key pair of their own and signs preview releases.
+- **The backup holder** has a key pair of their own, generated the same way, and signs
+  when the custodian cannot.
+- **Both public keys** stand in the published signers file, each on its own line under
+  the principal `way-preview`. A signature by either verifies; a tester's `verify`
+  prints which key signed.
+- **No private key material is ever copied or shared**, between the holders or with
+  anyone else. Each holder's passphrase is their own. Losing one key loses nothing: the
+  other holder keeps signing, and the lost key's line is changed in the signers file
+  (below).
 
-## Publishing the public key and the fingerprint
+Each holder generates their key **away from this machine** (and away from any build
+host): on a personal machine that is offline for the purpose, or on dedicated media,
+with `ssh-keygen -t ed25519 -C way-preview-<role>-<year>` and a passphrase. Each keeps
+the key file on encrypted removable media, together with a printed copy of the public
+key and its fingerprint, and mounts the media only while signing. Neither holder keeps
+a key on a networked machine's disk, in the repository, in a backup of either, or in
+any agent's reach.
 
-The public key is published in two places, and a tester should take it from the
+**Not chosen: one key with a sealed copy for the backup holder.** It was considered and
+set aside, because a copy of a private key is a second place it can leak from, and a
+sealed copy is only usable if its passphrase travels with it (or the copy is
+re-encrypted under a second passphrase, which means handling the key in the clear once
+more). Two key pairs give the same continuity with no copy at all, a signature that
+says which holder made it, and a loss or exposure that is confined to one line of the
+signers file. The cost — a tester's signers file holds two lines instead of one — is
+nil for the tester, who takes the file whole.
+
+## Publishing the public keys and the fingerprints
+
+The public keys are published in two places, and a tester should take them from the
 repository, which is the more durable of the two:
 
 - `download-key/preview-signers` in this repository — the `allowed_signers` file
-  `verify` takes, one `way-preview <key>` line per authorised key — with
-  `download-key/preview.pub` beside it for the fingerprint;
-- the text of every preview release, which states the fingerprint of the key that
-  signed it.
+  `verify` takes, one `way-preview <key> <comment>` line per holder and no options on
+  any line;
+- the text of every preview release, which states the fingerprints of both keys and
+  which of them signed that release.
 
-The files do not exist yet, because no preview key exists yet; they are added in the
-commit that publishes the first key, and every later change to them is its own commit
-with its reason. `verify` prints the fingerprint of the key it used, so a tester
-compares that line with the published one — the one anchored place where trust is
-decided. The repository connection carries its own authentication (HTTPS); a tester
-who wants stronger anchoring takes the fingerprint from a second, independent channel.
+The file does not exist yet, because no preview key exists yet; it is added in the
+commit that publishes the first keys. Every change to it later — a key added, a key
+removed — is **a reviewed change to the repository**, its own commit with its reason,
+and that review is what rotation is: no tool signs a rotation, and none is needed,
+because the repository's history is the record of which keys were authorised when.
+`verify` prints the fingerprints of the keys it was given and the one that signed, so a
+tester compares those lines with the published ones — the one anchored place where
+trust is decided. The repository connection carries its own authentication (HTTPS); a
+tester who wants stronger anchoring takes the fingerprints from a second, independent
+channel.
 
-## Signing a preview (the custodian)
+## Signing a preview (the custodian, or the backup holder)
 
 1. Build the preview image and the firmware variable file the ordinary way, from the
    release line, so the byte-identical build evidence covers what is packaged.
-2. Package: `sh tools/preview/package IMAGE VARSFILE OUTDIR <version>` in a scratch
-   directory outside the repository. Read the summary lines; note the form chosen.
-3. Read the `MANIFEST`: the image's size and SHA-256 against the build's own record,
-   every asset present, the version right. This is the review step — the signature
-   says "these bytes", and these bytes must be what was meant.
-4. Sign, with the key by path:
+2. Package: `sh tools/preview/package IMAGE VARSFILE OUTDIR <version>`, with `OUTDIR`
+   a scratch directory outside the repository. Its last line must be
+   `package: PASS`; note the form it names.
+3. Read the `MANIFEST`: every asset present, the version right, and the image record
+   against the build. In the **default form** the image record is the compressed qcow2
+   asset `package` made, so its size and SHA-256 are not the build's own; check
+   instead that `qemu-img compare IMAGE OUTDIR/way-preview-<version>.qcow2` reports
+   the images identical. In the **split form** the image record is the build's image
+   itself: its size and SHA-256 must equal the build's own record. This is the review
+   step — the signature says "these bytes", and these bytes must be what was meant.
+4. Sign, with your own key by path:
    `sh tools/preview/sign OUTDIR/MANIFEST /media/.../way-preview-key`. Enter the
-   passphrase at the prompt. Check that `MANIFEST.sig` is the only new file.
+   passphrase at the prompt. The last line must be `sign: PASS`; `MANIFEST.sig` is the
+   only new file.
 5. Verify once as a tester would, against the published signers file:
-   `sh tools/preview/verify OUTDIR/MANIFEST download-key/preview-signers [OUT]`.
-6. Publish `OUTDIR` as the release (below). Keep the scratch until the release is
-   confirmed, then delete it.
+   `sh tools/preview/verify OUTDIR/MANIFEST download-key/preview-signers`, and in the
+   split form name an output path **outside** `OUTDIR`
+   (`... download-key/preview-signers /some/scratch/image.qcow2`): without one, the
+   unpacked image is written into `OUTDIR`, which is published next. The last line must
+   be `verify: PASS`.
+6. Publish `OUTDIR` as the release (below), with nothing else in it. Keep the scratch
+   until the release is confirmed, then delete it.
 
 ## Verifying a download (the tester)
 
@@ -177,19 +230,23 @@ With the repository's tool:
 sh tools/preview/verify MANIFEST download-key/preview-signers
 ```
 
-or, with no tool of this project, offline, using only `openssh-client`:
+Its last line is the verdict: `verify: PASS ...`, or `verify: FAIL` and the check that
+failed.
+
+Or, with no tool of this project, offline, using only `openssh-client`:
 
 ```
-ssh-keygen -lf download-key/preview.pub          # compare with the published fingerprint
+ssh-keygen -lf download-key/preview-signers     # the published keys' fingerprints
 ssh-keygen -Y verify -f download-key/preview-signers -I way-preview -n way-preview \
-    -s MANIFEST.sig < MANIFEST
-sha256sum <each asset>                           # against the manifest's lines
+    -s MANIFEST.sig < MANIFEST                  # prints the fingerprint of the key that signed
+sha256sum <each asset>                          # against the manifest's lines
 ```
 
-The default form needs nothing further: the verified `.qcow2` boots as it is. The
-split form is assembled by `verify`, or by hand with
-`cat IMAGE.zst.part* | zstd -d > IMAGE` and the manifest's image record checked
-afterwards.
+Compare the fingerprint `ssh-keygen -Y verify` prints with the published ones. The
+default form needs nothing further: the verified `.qcow2` boots as it is. The split
+form is assembled by `verify`, or by hand with
+`cat <the parts, in the manifest's order> | zstd -d > IMAGE` and the manifest's image
+record checked afterwards.
 
 ## The layout of a GitHub release
 
@@ -198,37 +255,45 @@ afterwards.
 | `way-preview-<version>.qcow2` | the image, a qcow2 with zstd-compressed clusters; boots as it is |
 | `way-preview-<version>-vars.fd` | the firmware variable file for the tester's VM |
 | `MANIFEST` | every asset with size and SHA-256, and the image record |
-| `MANIFEST.sig` | the detached signature by the preview key |
+| `MANIFEST.sig` | the detached signature by one holder's preview key |
 
 The split fallback (if an image asset would ever reach the gate) adds
 `way-preview-<version>.qcow2.zst.part001`… instead of the single image asset, and the
 release text says so. GitHub's limit is 2 GiB **per asset**; the packaging gate keeps
 every asset at or below 1.9 GiB, and the measured image (1.29 GiB) fits one asset
 with margin. The release text carries: the version and what it is (a preview,
-labelled as one that is not to be relied on); the fingerprint of the signing key; the
-verify commands; what a tester needs to boot it (a KVM machine, the virtual machine
-recipe); where the guide and the security policy are; and the plain statement of the
-preview's update story. Nothing in the release text overrides the manifest — sizes
-and hashes live there, under the signature.
+labelled as one that is not to be relied on); the fingerprints of both keys and which
+one signed; the verify commands; what a tester needs to boot it (a KVM machine, the
+virtual machine recipe); where the guide and the security policy are; and the plain
+statement of the preview's update story. Nothing in the release text overrides the
+manifest — sizes and hashes live there, under the signature.
 
 ## Rotation, loss and exposure
 
-- **Rotation on schedule.** Generate the new key away, as above. Add its line to
-  `download-key/preview-signers` (both keys verify during the transition), publish
-  releases under the new key, and remove the old line in a commit that says why once
-  no recent release needs it. Signatures made by the removed key stop verifying —
-  that is intended; releases older than the rotation window are re-signed or retired.
-- **Exposure.** Remove the exposed key's line from the signers file immediately,
-  delete the release assets it signed from every host they are on, publish a new
-  release signed by the replacement, and state plainly in the release text what
-  happened and from when the new key speaks. This key signs downloads only: exposure
-  touches nothing of Secure Boot or the release keys.
-- **Loss.** If the custodian loses the key (media failure, loss), the backup holder
-  unseals the copy and signs the rotation to a newly generated key. If both copies
-  are lost, generate a new key, publish it as a new `preview-signers` in its own
-  commit, and state in the release text that downloads signed by the old key can no
-  longer be verified (their bytes are still checked by nothing but themselves; a
-  tester who needs assurance takes the new release).
+Every change below is a reviewed change to `download-key/preview-signers` in the
+repository; none needs a tool beyond `sign` for the releases themselves.
+
+- **Rotation on schedule.** The holder whose key rotates generates a new key away, as
+  above. A reviewed commit adds its line to the signers file (old and new verify
+  during the transition); releases are signed with the new key; a later reviewed
+  commit removes the old line, saying why, once no current release needs it.
+  Signatures made by the removed key stop verifying under the current file — that is
+  intended; releases still offered are re-signed with `sign` by a current holder, or
+  retired.
+- **Exposure** (a key, or its media with the passphrase, may be in other hands; a key
+  lost where someone could find it counts as exposed). A reviewed commit removes the
+  exposed key's line immediately; the release assets it signed are deleted from every
+  host they are on; the other holder re-signs or publishes a new release; and the
+  release text states plainly what happened and from when the remaining key speaks.
+  The holder generates a new key, added by another reviewed commit. This key signs
+  downloads only: exposure touches nothing of Secure Boot or the release keys.
+- **Loss** (a key destroyed, for example by media failure, with no copy anywhere). The
+  other holder keeps signing; nothing is lost. The holder who lost theirs generates a
+  new key, and a reviewed commit adds its line and removes the lost one.
+- **Both keys lost or exposed.** Both holders generate new keys; a reviewed commit
+  replaces both lines; the release text states that downloads signed by the old keys
+  are no longer verified by the current signers file (a tester who needs assurance
+  takes a new release).
 - **Neither holder available.** The owner names the holders; the owner also decides
   what happens when neither can act. Until then, no release is signed.
 
@@ -241,7 +306,7 @@ would keep the no-unpacking form); GitHub's limits or terms change; the testers 
 bandwidth, availability or geography GitHub does not serve; or downloads must survive
 independently of one company's platform. The manifest and signature travel with the
 files unchanged — nothing in them names a host — so a move, or a mirror beside the
-primary, is a copy plus the same published fingerprint, and `verify` needs no change.
+primary, is a copy plus the same published fingerprints, and `verify` needs no change.
 
 ## What this tooling does not do
 
@@ -253,7 +318,10 @@ primary, is a copy plus the same published fingerprint, and `verify` needs no ch
   notice to a tester who cached an old signers file beyond the release text and the
   repository history.
 - The signature covers the manifest and the manifest covers the assets; the public
-  key's authenticity rests on where the tester got it, anchored by the fingerprint.
+  keys' authenticity rests on where the tester got them, anchored by the fingerprints.
 - The compressed qcow2 asset is checked for structural integrity at packaging
   (`qemu-img check`) and its disk bytes are compared with the input in the host test;
   that a downloaded image boots is proven by the image walks, not by `verify`.
+- The packaged bytes are reproducible for the same `qemu-img` and `zstd`; another
+  version of either may lay the same image out differently. The manifest pins the bytes
+  that were signed either way.

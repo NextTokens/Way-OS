@@ -221,6 +221,9 @@ for f in $(ls -A "$SCRATCH/out1"); do
 done
 expect yes "$same" "package: two runs give the same bytes (default form)"
 
+status=0
+qemu-img compare -q "$IMG" "$SCRATCH/out1/way-preview-alpha1.qcow2" || status=$?
+expect 0 "$status" "package: qemu-img compare finds the image asset identical to the input (the custodian's check)"
 qemu-img convert -O raw "$SCRATCH/out1/way-preview-alpha1.qcow2" "$SCRATCH/back.raw"
 if cmp -s "$SCRATCH/back.raw" "$RAW"; then fidelity="the same disk bytes"; else fidelity="other disk bytes"; fi
 expect "the same disk bytes" "$fidelity" "package: the image asset holds the input image's disk bytes"
@@ -556,6 +559,10 @@ ln -s "$SCRATCH/victim" "$SCRATCH/planted.qcow2.unfinished"
 run_ok "verify: a link planted at the old fixed temporary name" \
     sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/planted.qcow2"
 expect victim "$(cat "$SCRATCH/victim")" "verify: the planted link's target is untouched"
+run_ok "verify: an output path that begins with a dash" \
+    sh -c 'cd "$1" && exec sh "$2" "$3" "$4" -assembled.qcow2' _ "$SCRATCH/dash" "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S"
+expect "the built image's bytes" "$(if cmp -s "$SCRATCH/dash/-assembled.qcow2" "$IMG"; then echo "the built image's bytes"; else echo "other bytes"; fi)" \
+    "verify: the image is written to that path"
 run_fail "verify: an output folder that is not there" "is not there" \
     sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/no-such-folder/x.qcow2"
 if [ "$(id -u)" -ne 0 ]; then
@@ -685,6 +692,11 @@ cp -- "$P/sign" "$F/sep/tools/preview/sign"
 cp -- "$KEYS/custodian" "$F/sep.git/key"
 run_fail "sign: a key inside a separate git directory of the repository" "inside the repository" \
     sh "$F/sep/tools/preview/sign" "$SCRATCH/out1/MANIFEST" "$F/sep.git/key"
+standin bin-git-half git 'case " $* " in *" --show-toplevel "*) exec "$REALGIT" "$@" ;; esac; exit 1'
+run_fail "sign: git that finds the repository but cannot list it" "git cannot name the git directory and the worktrees" \
+    env REALGIT="$(command -v git)" PATH="$SCRATCH/bin-git-half:$PATH" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
+run_fail "sign: run from standard input, not by its path" "run this tool by its path" \
+    sh -c 'f=$1; shift; exec sh -s -- "$@" < "$f"' _ "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
 bin bin-nogit git
 run_fail "sign: a git checkout and no git to read it" "git is needed" \
     env PATH="$SCRATCH/bin-nogit" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"

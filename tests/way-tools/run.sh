@@ -37,8 +37,9 @@
 #     cases on synthetic repositories (sanitize_export_test.py).
 #  10. SPDX coverage of tracked source files (spdx_check.py) and the checker's own host cases.
 #  11. The preview download tools (preview.sh): package, sign and verify, the round trip
-#     on a synthetic image in both forms, determinism, and every tampering that must
-#     fail, with throwaway keys made in scratch and deleted after.
+#     on a synthetic image in both forms, determinism, every tampering and malformed
+#     manifest that must fail, sign's key refusal, and one verdict line as the last line
+#     of every tool run, with throwaway keys made in scratch and deleted after.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #

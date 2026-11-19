@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Installed instance proof with an ephemeral key and loopback TLS test double."""
 import http.server
+import errno
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,25 @@ PAYLOAD = Path('/way/payload')
 token = secrets.token_hex(24)
 wrong = secrets.token_hex(24)
 requests = []
+CRASH_DIRS = (Path('/var/crash'), Path('/var/lib/apport'),
+              Path('/var/lib/systemd/coredump'), Path('/var/spool/abrt'))
+
+
+def crash_inventory():
+    paths = [p for root in CRASH_DIRS if root.exists() for p in root.rglob('*') if p.is_file()]
+    paths.extend(p for root in (Path.cwd(), Path('/way')) for p in root.glob('core*') if p.is_file())
+    return {str(p): (p.stat().st_size, p.stat().st_mtime_ns) for p in paths}
+
+
+def proc_metadata_safe(pid, supplied_env):
+    proc = Path('/proc') / str(pid)
+    listing = (proc / 'cmdline').read_bytes()
+    try:
+        environment = (proc / 'environ').read_bytes()
+    except OSError as error:
+        assert error.errno in (errno.EACCES, errno.EPERM), error
+        environment = b'\0'.join(f'{name}={value}'.encode() for name, value in supplied_env.items())
+    return token.encode() not in listing + environment and wrong.encode() not in listing + environment
 
 
 def active_key():
@@ -87,9 +107,7 @@ def setup(operation, answers):
                 assert traced, transcript
                 setup_pid = int(traced.group(1))
                 assert resource.prlimit(setup_pid, resource.RLIMIT_CORE) == (0, 0)
-                proc = Path('/proc') / str(setup_pid)
-                metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
-                assert token.encode() not in metadata and wrong.encode() not in metadata
+                assert proc_metadata_safe(setup_pid, os.environ)
             os.write(tty, answer.encode() + b'\n')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -138,6 +156,7 @@ def interrupted_prompt(endpoint, sent_signal):
             if select.select([tty], [], [], .1)[0]: transcript += os.read(tty, 4096)
         partial = token[:12].encode()
         os.write(tty, partial)
+        before_crash = crash_inventory() if sent_signal == signal.SIGSEGV else None
         if sent_signal == signal.SIGINT:
             os.write(tty, b'\x03')
         elif sent_signal == signal.SIGQUIT:
@@ -161,7 +180,19 @@ def interrupted_prompt(endpoint, sent_signal):
         assert termios.tcgetattr(tty)[3] & termios.ECHO, 'terminal echo stayed disabled'
         assert partial not in transcript, 'partial key echoed on interrupted terminal'
         assert not Path('/etc/wayllm/providers.d/primary.conf').exists()
+        assert not Path('/etc/wayllm/providers.d/primary.conf.new').exists()
         assert not list(Path('/etc/wayllm/keys').glob('primary-*'))
+        if sent_signal == signal.SIGSEGV:
+            time.sleep(2)  # Let a piped crash reporter finish if one was started.
+            after_crash = crash_inventory()
+            assert after_crash == before_crash, (before_crash, after_crash)
+            journal = cmd('journalctl', '-b', '-o', 'export')
+            assert journal.returncode == 0 and \
+                b'COREDUMP_EXE=/usr/lib/way-image/way-ai-setup' not in journal.stdout, \
+                'setup crash entered the journal'
+            print('WAY-ASK SIGSEGV: no setup crash report or core in ' +
+                  ', '.join(str(path) for path in CRASH_DIRS) +
+                  f', {Path.cwd()}, /way, or journal', flush=True)
         print(f'WAY-ASK signal {sent_signal} restored terminal echo: PASS', flush=True)
     finally:
         os.close(tty)
@@ -177,11 +208,13 @@ thread = Thread(target=server.serve_forever, daemon=True)
 thread.start()
 
 try:
+    print('WAY-ASK guest core_pattern: ' + Path('/proc/sys/kernel/core_pattern').read_text().strip(),
+          flush=True)
     Path('/etc/way/image-version').parent.mkdir(exist_ok=True)
     Path('/etc/way/image-version').write_text('1\n')
     read_fd, write_fd = os.pipe()
     witness = subprocess.Popen(['/way/payload/bin/trace-execs', str(read_fd), '--leak-selftest'],
-                               pass_fds=(read_fd,), capture_output=True)
+                               pass_fds=(read_fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     os.close(read_fd)
     os.write(write_fd, f'{token}\n{wrong}\n'.encode())
     os.close(write_fd)
@@ -244,9 +277,10 @@ try:
     restored = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert restored.returncode == 0, restored
     pid = int(cmd('systemctl', 'show', 'wayllm-broker.service', '-p', 'MainPID', '--value').stdout)
-    proc = Path('/proc') / str(pid)
-    metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
-    assert token.encode() not in metadata and wrong.encode() not in metadata
+    assert proc_metadata_safe(pid, os.environ)
+    denied_proc = cmd('runuser', '-u', 'way-ask', '--', 'cat', f'/proc/{pid}/environ')
+    assert denied_proc.returncode != 0 and not denied_proc.stdout, \
+        'broker account could inspect the non-dumpable broker environment'
     leak_fixture = Path('/tmp/way-ai-readable-leak-fixture')
     leak_fixture.write_text(token)
     leak_fixture.chmod(0o644)

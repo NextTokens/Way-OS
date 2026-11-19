@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 static provider_config_t configs[PCFG_MAX_PROVIDERS];
 static int count;
@@ -72,6 +74,11 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
 }
 int main(int argc, char **argv)
 {
+    struct rlimit core = {0, 0};
+    if (prctl(PR_SET_DUMPABLE, 0) || setrlimit(RLIMIT_CORE, &core)) {
+        fputs("wayllm-broker: process protection failed\n", stderr);
+        return 1;
+    }
     if (argc == 3 && !strcmp(argv[1], "--check-config-file")) {
         if (provider_config_validate_file(argv[2])) {
             fputs("wayllm-broker: staged provider configuration refused\n", stderr);

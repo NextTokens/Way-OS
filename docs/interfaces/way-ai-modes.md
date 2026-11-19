@@ -80,12 +80,19 @@ SIGPWR, SIGSYS and real-time signals 34 through 64. Synchronous faults restore t
 then take their default action. SIGKILL cannot be caught; job-control stop signals do not
 end the prompt and are outside this termination claim. Input uses one bounded buffer
 which is zeroed before return. A terminating signal after the last input byte has been read
-still aborts setup before a credential is staged. It reaches the provider only in an HTTPS
-authorization header assembled in the broker worker's memory. The broker clears its own
+still aborts setup before a credential is staged. The credential reaches the provider only
+in an HTTPS authorization header assembled in the broker worker's memory. The broker clears its own
 temporary buffers; copies internal to the TLS/HTTP library are not under its direct control.
 The broker neither prints request headers nor upstream bodies. Errors use fixed
-messages; credentials never enter the protocol reply. `LimitCORE=0` and `RLIMIT_CORE=0`
-prevent core dumps. Setup and broker write no secret to logs, the journal, the audit chain
+messages; credentials never enter the protocol reply. Before either process reads a key,
+setup and broker set `PR_SET_DUMPABLE=0`: the kernel then skips core collection even
+when `core_pattern` pipes to a crash reporter. They also set `RLIMIT_CORE=0` as a
+second line for file cores; that limit alone does not prevent a piped core. The
+non-dumpable state also restricts other users' `/proc` inspection and ptrace access;
+the guest exec witness observes setup and the validator it starts before either can read
+the key. The host service test checks the environment passed at broker exec; the guest
+also requires that a peer under the broker account cannot read its `/proc` environment.
+Setup and broker write no secret to logs, the journal, the audit chain
 or crash reports. After the exclusive lock, `provider.key.prepare.intent` precedes
 directory preparation and crash recovery; `provider.key.prepare.outcome` records `ready` or
 `failed`. Recovery has its own intent and outcome. Preflight failures after the first intent

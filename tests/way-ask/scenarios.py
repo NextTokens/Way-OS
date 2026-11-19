@@ -6,6 +6,7 @@ import contextlib
 import errno
 import fcntl
 import http.server
+import errno
 import json
 import os
 from pathlib import Path
@@ -158,8 +159,15 @@ def start(name, args=()):
     while time.monotonic() < until:
         log.flush()
         if b': ready' in Path(log.name).read_bytes():
-            daemon_cwd = (Path('/proc') / str(p.pid) / 'cwd').resolve()
-            assert daemon_cwd == WORK, f'{name} cwd is {daemon_cwd}, expected {WORK}'
+            cwd_link = Path('/proc') / str(p.pid) / 'cwd'
+            try:
+                daemon_cwd = Path(os.readlink(cwd_link))
+                assert daemon_cwd == WORK, f'{name} cwd is {daemon_cwd}, expected {WORK}'
+            except OSError as error:
+                # The broker denies /proc/cwd inspection after marking itself
+                # non-dumpable. Popen inherits this process's checked cwd.
+                assert name == 'wayllm-broker' and error.errno in (errno.EACCES, errno.EPERM), error
+                assert Path.cwd() == WORK
             return p
         if p.poll() is not None:
             raise AssertionError(f'{name} exited: {Path(log.name).read_text()}')

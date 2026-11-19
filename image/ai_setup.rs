@@ -14,7 +14,6 @@ use std::process::{Command, Stdio};
 #[cfg(not(way_ai_setup_test))]
 unsafe extern "C" {
     fn geteuid() -> u32;
-    fn setrlimit(resource: i32, limit: *const Limit) -> i32;
     fn way_audit_emit(category: u32, severity: u32, key: *const i8, value: *const i8) -> i32;
     fn fchown(fd: i32, uid: u32, gid: u32) -> i32;
     fn tcgetattr(fd: i32, state: *mut Termios) -> i32;
@@ -26,7 +25,10 @@ unsafe extern "C" {
 unsafe extern "C" { fn fchown(fd: i32, uid: u32, gid: u32) -> i32; }
 unsafe extern "C" { fn signal(number: i32, handler: usize) -> usize; }
 unsafe extern "C" { fn flock(fd: i32, operation: i32) -> i32; }
-#[cfg(not(way_ai_setup_test))]
+unsafe extern "C" {
+    fn prctl(option: i32, ...) -> i32;
+    fn setrlimit(resource: i32, limit: *const Limit) -> i32;
+}
 #[repr(C)]
 struct Limit { current: u64, maximum: u64 }
 #[cfg(not(way_ai_setup_test))]
@@ -169,9 +171,14 @@ fn check_guest() -> io::Result<()> {
         if unsafe { geteuid() } != 0 || !Path::new("/etc/way/image-version").exists() {
             return Err(io::Error::other("run as administrator inside an installed Way guest"));
         }
-        if unsafe { setrlimit(4, &Limit { current: 0, maximum: 0 }) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+    }
+    // A piped core_pattern ignores RLIMIT_CORE. The kernel skips core
+    // collection entirely when this process is non-dumpable.
+    if unsafe { prctl(4, 0usize, 0usize, 0usize, 0usize) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { setrlimit(4, &Limit { current: 0, maximum: 0 }) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -188,7 +195,10 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
     let late_marker = if secret { std::env::var_os("WAY_AI_SETUP_TEST_LATE_SIGNAL_MARKER") }
         else { None };
     #[cfg(way_ai_setup_test)]
-    let test_guard = if late_marker.is_some() {
+    let post_string_marker = if secret { std::env::var_os("WAY_AI_SETUP_TEST_POST_STRING_MARKER") }
+        else { None };
+    #[cfg(way_ai_setup_test)]
+    let test_guard = if late_marker.is_some() || post_string_marker.is_some() {
         INTERRUPTED.store(false, Ordering::SeqCst);
         let prior = unsafe { signal(10, test_interruption as *const () as usize) };
         if prior == usize::MAX { return Err(io::Error::last_os_error()); }
@@ -205,7 +215,7 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
     });
     let mut bytes = [0u8; 256];
     let mut byte = [0u8];
-    let result = (|| -> io::Result<String> {
+    let mut result = (|| -> io::Result<String> {
         print!("{prompt}"); io::stdout().flush()?;
         let mut len = 0;
         loop {
@@ -242,11 +252,29 @@ fn line(prompt: &str, secret: bool) -> io::Result<String> {
     })();
     bytes.fill(0);
     byte.fill(0);
+    #[cfg(way_ai_setup_test)]
+    if let Some(marker) = &post_string_marker {
+        if result.is_ok() {
+            if let Err(error) = fs::write(marker, b"ready") {
+                if let Ok(value) = &mut result { erase(value); }
+                return Err(error);
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !INTERRUPTED.load(Ordering::SeqCst) {
+                if std::time::Instant::now() >= deadline {
+                    if let Ok(value) = &mut result { erase(value); }
+                    return Err(io::Error::other("post-string signal test timed out"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
     #[cfg(not(way_ai_setup_test))]
     { drop(input); drop(guard); if secret { println!(); } }
     #[cfg(way_ai_setup_test)]
     drop(test_guard);
     if secret && INTERRUPTED.load(Ordering::SeqCst) {
+        if let Ok(value) = &mut result { erase(value); }
         return Err(io::Error::other("input interrupted"));
     }
     result

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Product broker and setup against a local TLS test double; no provider account."""
 import http.server
+import errno
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,19 @@ def audit_has(data, name, host, result):
     prefix = name.encode() + b' '
     return any(line.startswith(prefix) and line.endswith(exact)
                for line in data.splitlines())
+
+
+def proc_metadata_safe(pid, supplied_env):
+    proc = Path('/proc') / str(pid)
+    listing = (proc / 'cmdline').read_bytes()
+    try:
+        environment = (proc / 'environ').read_bytes()
+    except OSError as error:
+        # A non-dumpable process denies this same-user /proc read. Check the
+        # exact environment supplied to exec as well as the denial.
+        assert error.errno in (errno.EACCES, errno.EPERM), error
+        environment = b'\0'.join(f'{name}={value}'.encode() for name, value in supplied_env.items())
+    return token.encode() not in listing + environment and wrong.encode() not in listing + environment
 
 
 def openssl(*args):
@@ -124,9 +138,7 @@ def setup(operation, endpoint='', model='', key='', test_root=install,
     p = subprocess.Popen([str(SETUP), operation], cwd=WORK, env=env,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     processes.append(p)
-    listing = (Path('/proc') / str(p.pid) / 'cmdline').read_bytes()
-    environment = (Path('/proc') / str(p.pid) / 'environ').read_bytes()
-    check(token.encode() not in listing + environment and wrong.encode() not in listing + environment,
+    check(proc_metadata_safe(p.pid, env),
           'setup initial argv and environment exclude the key')
     data = f'{endpoint}\n{model}\n{key}\n'.encode() if operation != 'remove' else b''
     output, error = p.communicate(data, timeout=5)
@@ -331,6 +343,26 @@ try:
           audit_has((late_root / 'audit.log').read_bytes(),
                     'provider.key.set.outcome', 'none', 'unchanged'),
           'terminating signal after final key byte refuses activation')
+    post_root = WORK / 'post-string-signal-install'
+    post_root.mkdir()
+    post_marker = post_root / 'after-string'
+    post_env = {**setup_env(post_root), 'WAY_AI_SETUP_TEST_POST_STRING_MARKER': str(post_marker)}
+    post = subprocess.Popen([str(SETUP), 'set'], env=post_env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(post)
+    post.stdin.write(f'https://localhost:{server.server_port}/answer\ntest-model\n{token}\n'.encode())
+    post.stdin.close()
+    post.stdin = None
+    wait_for(post_marker)
+    os.kill(post.pid, signal.SIGUSR1)
+    post_output, post_error = post.communicate(timeout=5)
+    check(post.returncode == 1 and b'input interrupted' in post_error and
+          token.encode() not in post_output + post_error and
+          not (post_root / 'etc/wayllm/providers.d/primary.conf').exists() and
+          not list((post_root / 'etc/wayllm/keys').glob('primary-*')) and
+          audit_has((post_root / 'audit.log').read_bytes(),
+                    'provider.key.set.outcome', 'none', 'unchanged'),
+          'signal after key String allocation refuses activation')
     lock_root = WORK / 'locked-install'
     lock_root.mkdir()
     first = subprocess.Popen([str(SETUP), 'set'], env=setup_env(lock_root),
@@ -441,9 +473,7 @@ try:
           token.encode() not in audit and wrong.encode() not in audit,
           'audit records intent, outcome, actor and host, never key bytes')
     for p in (a, b):
-        proc = Path('/proc') / str(p.pid)
-        check(token.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes() and
-              wrong.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes(),
+        check(proc_metadata_safe(p.pid, os.environ),
               'service argv and environment contain no key')
         check(resource.prlimit(p.pid, resource.RLIMIT_CORE) == (0, 0),
               'service core dumps disabled')

@@ -5,6 +5,12 @@ set -eu
 [ "$(id -u)" = 0 ] && [ "$PWD" = /way/payload ] && [ -d /way/results ] || {
     echo 'way-ask: this payload must run inside the instance' >&2; exit 2;
 }
+if ! command -v pkexec >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update > /way/results/pkexec-apt-update.log 2>&1
+    apt-get install -y --no-install-recommends pkexec > /way/results/pkexec-apt-install.log 2>&1
+fi
+command -v pkexec >/dev/null 2>&1
 install -d /opt/way-ask/bin /opt/way-ask/lib /usr/lib/way-image /etc/wayllm/providers.d \
     /usr/local/bin /etc/sysusers.d /etc/polkit-1/rules.d
 cp /way/payload/bin/* /opt/way-ask/bin/

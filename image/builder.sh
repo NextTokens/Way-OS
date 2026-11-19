@@ -27,6 +27,9 @@ sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
 python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev
 sh ./ask-build.sh
 python3 -I packages/guest.py enforce
+# The owner configures AI through pkexec (49-way-ai-setup.rules): a list without it
+# fails the build here (from way-aimode; the package is one line of preview.list).
+command -v pkexec >/dev/null || fail 'pkexec missing after package install'
 # The root file system is this project's, not the cloud image's (its label and fstab;
 # image/reproducible.py names the partitions).
 e2label /dev/vda1 waylinux-root

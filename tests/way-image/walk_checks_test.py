@@ -181,6 +181,9 @@ def ai_setup_cases():
           < main.find('returning_walk(boot, password)'))
     check('AI setup: a recorded failure fails the walk before its PASS verdict',
           0 < main.find('if AI_SETUP_FAILURES:') < main.find("'verdict': 'PASS'"))
+    secureboot = (ROOT / 'tests/way-secureboot/walk.py').read_text()
+    check('AI setup: the Secure Boot walk fails on a recorded failure before its PASS verdict',
+          0 < secureboot.find('if walk.AI_SETUP_FAILURES:') < secureboot.find("result = {'verdict': 'PASS'"))
     whole = inspect.getsource(walk.ai_setup_prompt)
     check('AI setup: the refusals run whatever the active part did',
           whole.find('ai_setup_active(boot, password)') < whole.find('ai_setup_refusals(boot)')

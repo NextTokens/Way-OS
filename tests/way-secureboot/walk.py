@@ -152,6 +152,12 @@ def main():
         raise
     finally:
         boot.close()
+    # The first boot's AI setup case records its failure and lets the walk go on
+    # (tests/way-image/walk.py, on_walk): the verdict is never PASS with one.
+    if walk.AI_SETUP_FAILURES:
+        (run / 'verdict.json').write_text(json.dumps({'verdict': 'FAIL', 'ai_setup': walk.AI_SETUP_FAILURES,
+            'mode': os.environ.get('WAY_SECUREBOOT_MODE', 'secure')}, indent=2) + '\n')
+        raise AssertionError('way-secureboot outside judge: FAIL, ' + '; '.join(walk.AI_SETUP_FAILURES))
     result = {'verdict': 'PASS', 'mode': os.environ.get('WAY_SECUREBOOT_MODE', 'secure'),
               'seconds': round(time.monotonic() - start, 1), 'payload_disks': 0,
               'returning_boot': True, 'disabled_choices': True}

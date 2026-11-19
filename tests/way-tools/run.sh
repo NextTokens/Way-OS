@@ -1547,7 +1547,7 @@ spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
 spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
 spdx_case 1 tools/instance/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
 
-# --- 11. the preview download tools----------------------------------------------------------
+# --- 11. the preview download tools ----------------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/preview.sh" > "$SCRATCH/preview-test.out" 2>&1 || status=$?
 grep '^preview-test: ' "$SCRATCH/preview-test.out" | sed 's/^/way-tools:   /'

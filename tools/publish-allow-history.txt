@@ -1,13 +1,25 @@
-# Findings of tools/publish-check.sh --history that exist only in past versions of a file, one
-# per line, in the format of tools/publish-allow.txt. Read by --history alone: an entry here
-# never allows anything in the tree of a revision.
-home-path | tests/way-redteam5/guest.py | /home/rt5high | home of a disposable account that the red-team battery created inside its test guest; later versions ask the guest's account database
-home-path | tests/way-release/audit-test.py | /home/user | a sample path in a table of refused signature locations of a host test; no account exists
-# Early versions of the publish check itself (before its texts were put together at run time)
-# and of its allow-list, and two of its commit messages:
-home-path | tools/publish-check.py | /home/build | the neutral home of reproducible builds, named in the check's own documentation; it is no one's home
-home-path | tools/publish-check.py | /home/NAME | a placeholder for any home folder in the check's own documentation
-home-path | tools/publish-check.py | /Users/NAME | a placeholder for any home folder in the check's own documentation
-machine-path | tools/publish-check.py | /mnt/way | the test guest's own seed-disk mount, named in a comment of the check
-email | tools/publish-allow.txt | sha256:b1b363d847aa0df02a9585a22abb80792b0886d297d4ec341bac9e59a35b61fe | the identifier of a desktop-shell extension, written out in an early version of the allow-list; not a mailbox
-home-path | commit | /home/build | commit messages of the publish check that name the neutral home of reproducible builds
+# Findings of `sh tools/publish-check.sh --history` that exist only in past versions, each bound to
+# the blobs (or commit messages) it was reviewed for; read by --history only, never by a tree check:
+#   <class> | <path> | sha256:<digest of the finding> | blob:<ids> (or commit:<ids> for path commit) | <reason>
+# Write a digest with --digests (locally). The texts are not written here, so this file has none.
+# A rebase or an export that changes a blob or a commit id needs the entry bound again.
+#
+# Disposable guest accounts of past test versions (later versions ask the guest's account database):
+home-path | tests/way-redteam5/guest.py | sha256:232671632896e73fc868fcaf8c8cccf8bbcd07a311bc70d56af5a31c0bed75d5 | blob:20e4f5097b063076e87fd181525f0186c47efe89,26ec90fddd7c7ab696abd076e2728b3486533bcf,27b73f138c00eee05eb0776070408b3904af11ca,99cda430f2c547a7b52d0cebb02e481d9daaa553 | home of a disposable account that the red-team battery created inside its test guest
+home-path | tests/way-release/audit-test.py | sha256:b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2 | blob:f9ad984df9c594c941d53277782ed1068d05fbc4 | a sample path in a table of refused signature locations of a host test; no account exists
+# The first version of the publish check and of its allow-list (before their texts were put
+# together at run time or written as digests):
+home-path | tools/publish-check.py | sha256:b094e4f0785974c7060c3c4a455765f632fb8170023457d615496c204bb88173 | blob:cc872fa8954d8ad43589da74f8e5efa3f7ce0107 | a placeholder for any home folder in the check's own documentation
+home-path | tools/publish-check.py | sha256:3a7b2bf49ad4df7ad234fd73142a60a2885fb797cc9f3fdf385519404b5b2cc7 | blob:cc872fa8954d8ad43589da74f8e5efa3f7ce0107 | a placeholder for any home folder in the check's own documentation
+home-path | tools/publish-check.py | sha256:7e320b225c91dc366386dd3f348b624bc78c58e7c8f623c9c2beb90d10f201e6 | blob:cc872fa8954d8ad43589da74f8e5efa3f7ce0107 | the neutral home of reproducible builds, named in the check's own documentation
+machine-path | tools/publish-check.py | sha256:f04611670a4ea0356d0bb6366ba31f541427130240245e76356b049e480d7e20 | blob:cc872fa8954d8ad43589da74f8e5efa3f7ce0107 | the test guest's own seed-disk mount, named in a comment of the check
+email | tools/publish-allow.txt | sha256:b1b363d847aa0df02a9585a22abb80792b0886d297d4ec341bac9e59a35b61fe | blob:a3d995eb2af60fede17c67abe6003dff1ef89978 | the identifier of a desktop-shell extension written out in that allow-list; not a mailbox
+home-path | tools/publish-allow.txt | sha256:232671632896e73fc868fcaf8c8cccf8bbcd07a311bc70d56af5a31c0bed75d5 | blob:a3d995eb2af60fede17c67abe6003dff1ef89978 | an entry of that allow-list for the disposable guest account above
+home-path | commit | sha256:7e320b225c91dc366386dd3f348b624bc78c58e7c8f623c9c2beb90d10f201e6 | commit:b06e018f018b6876b7792421f8b6cbadf21d76f5,7c1e72b0a3b5efe3824665f4edb93310ca50af45 | two commit messages of the publish check that name the neutral home of reproducible builds
+# The two earlier versions of this file, which wrote the texts out:
+home-path | tools/publish-allow-history.txt | sha256:232671632896e73fc868fcaf8c8cccf8bbcd07a311bc70d56af5a31c0bed75d5 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0,7594a6dee48a2bb2dda08b104c61f616da90ca3e | an earlier version of this file naming the disposable guest account above
+home-path | tools/publish-allow-history.txt | sha256:b98d692c4574a80e508cf6fa38e6f27ae5348e616448edaa7fe675e363669fd2 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0,7594a6dee48a2bb2dda08b104c61f616da90ca3e | an earlier version of this file naming the sample path above
+home-path | tools/publish-allow-history.txt | sha256:b094e4f0785974c7060c3c4a455765f632fb8170023457d615496c204bb88173 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0 | an earlier version of this file naming the placeholder above
+home-path | tools/publish-allow-history.txt | sha256:3a7b2bf49ad4df7ad234fd73142a60a2885fb797cc9f3fdf385519404b5b2cc7 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0 | an earlier version of this file naming the placeholder above
+home-path | tools/publish-allow-history.txt | sha256:7e320b225c91dc366386dd3f348b624bc78c58e7c8f623c9c2beb90d10f201e6 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0 | an earlier version of this file naming the neutral build home
+machine-path | tools/publish-allow-history.txt | sha256:f04611670a4ea0356d0bb6366ba31f541427130240245e76356b049e480d7e20 | blob:2cd58228cc9de3436448b0f27942af89b5897ff0 | an earlier version of this file naming the guest's seed-disk mount

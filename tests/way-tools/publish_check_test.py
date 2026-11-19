@@ -18,9 +18,10 @@ give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in bas
 in hex are found too. A crafted file of over a megabyte of one-letter tokens, and one of
 plausible key headers, are searched within a time bound (the second fails closed). An address in
 an annotated tag's message or in a note is found. Only findings no entry allows count toward the
-per-object cap: one real finding after 200 allowed ones fails as itself. The history allow-list
-allows a past version's finding under --history only, and is never stale. The keys live only in
-the scratch, which is removed however the test ends.
+per-object cap: one real finding after 200 allowed ones fails as itself. An entry of the history
+allow-list allows its finding only in the blobs or commit messages it names, under --history,
+and no tree check reads that list. The keys live only in the scratch, which is removed however
+the test ends.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -90,6 +91,12 @@ def new_repo(name):
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
     return repo
+
+
+def rev(repo, name):
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", name], check=True, capture_output=True,
+                          text=True, env=env).stdout.strip()
 
 
 def commit(repo, message="c"):
@@ -391,27 +398,39 @@ def all_cases():
            any(l.startswith("email commit:") and "***@mail-provider.net" in l for l in lines) and "jane.roe" not in out)
     expect("--history ignores the reserved addresses of the commit identities", "example.invalid" not in out)
 
-    # The history allow-list: read by --history only, never stale in a tree check.
+    # The history allow-list: bound to the blobs or commits it names; read by --history only.
     past = new_repo("past")
     old_home = SLASH + "ho" + "me" + SLASH + "guestfixture"
     (past / "probe.py").write_text("home = '" + old_home + "'\n")
-    commit(past)
+    commit(past, "Probe in " + old_home)
+    old_blob = rev(past, "HEAD:probe.py")
+    old_commit = rev(past, "HEAD")
     (past / "probe.py").write_text("home = account_home()\n")
     commit(past)
     history_allow = past.parent / "past-allow-history.txt"
-    history_allow.write_text(f"home-path | probe.py | {old_home} | a guest fixture home in a past version only\n")
+    bound = (f"home-path | probe.py | {digest(old_home)} | blob:{old_blob} | a guest fixture home in a past version\n"
+             f"home-path | commit | {digest(old_home)} | commit:{old_commit[:12]} | a guest fixture home in a past message\n")
+    history_allow.write_text(bound)
     status, out, err = check(past, "--history", "main")
-    expect(f"a history entry allows a finding of a past version (exit {status}: {out}{err})", status == 0)
-    status, out, err = check(past)
-    expect(f"a history entry is not stale in a tree check (exit {status}: {out}{err})", status == 0)
-    (past / "probe.py").write_text("home = '" + old_home + "'\n")
-    commit(past)
-    status, out, err = check(past)
-    expect("a history entry never allows the same finding in the tree of a revision",
-           status == 1 and "home-path probe.py:1: " + old_home in out)
-    history_allow.write_text("home-path | probe.py | " + old_home + " | short\n")
+    expect(f"a bound history entry allows its blob and its commit message (exit {status}: {out}{err})", status == 0)
+    (past / "probe.py").write_text("home = '" + old_home + "'  # again\n")
+    commit(past, "Again " + old_home)
     status, out, err = check(past, "--history", "main")
-    expect(f"a history entry without a reason is refused (got {status})", status == 2)
+    expect("under --history a history entry allows neither another blob nor another message with the same finding",
+           status == 1 and ":probe.py:1: " + old_home in out and "home-path commit:" in out)
+    history_allow.write_text("# an empty history allow-list\n")
+    status, out, err = check(past, allow_text="home-path | probe.py | " + old_home + " | the same text at the tip of a test\n")
+    history_allow.write_text("this line is not an entry\n")
+    status2, out2, err2 = check(past, allow_text="home-path | probe.py | " + old_home + " | the same text at the tip of a test\n")
+    expect("a tree check never reads the history allow-list (a broken one changes nothing)",
+           status == 0 and status2 == 0)
+    for broken in (f"home-path | probe.py | {old_home} | blob:{old_blob} | the text is not a digest here\n",
+                   f"home-path | probe.py | {digest(old_home)} | a guest fixture home with no ids\n",
+                   f"home-path | commit | {digest(old_home)} | blob:{old_blob} | a message bound to a blob\n",
+                   f"home-path | probe.py | {digest(old_home)} | blob:{old_blob} | short\n"):
+        history_allow.write_text(broken)
+        status, out, err = check(past, "--history", "main")
+        expect(f"a malformed history entry is refused under --history ({broken[:40]}...; got {status})", status == 2)
     history_allow.unlink()
 
     key_cases()

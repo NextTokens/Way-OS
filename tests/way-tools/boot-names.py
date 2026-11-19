@@ -60,6 +60,7 @@ KNOWN = {
     'tests/way-auditlog/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
     'tests/way-release/paths.sh': ('host', 'runs tests/way-reprobuild/run.sh, which builds and compares images; boots nothing'),
     'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
+    'tests/way-secureboot/firmware.py': ('host', 'the firmware wording the Secure Boot tests match; names tests/way-release/run.py, which imports it; boots nothing'),
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
     'tests/way-tools/publish_check_test.py': ('host', "the publish check's host test; its \"build.sh\" is a file it plants in a scratch repository; boots nothing"),
     'tools/sanitize-dryrun.py': ('host', "the export's gated dry run; runs tests/way-tools/run.sh (the host row above) in a checkout of the published tip"),

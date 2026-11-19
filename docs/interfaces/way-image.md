@@ -241,8 +241,13 @@ archive's own indexes (no candidate with the pin, a candidate without it; `apt-g
 linux-generic` refused; no kernel or loader in `apt-get -s dist-upgrade`). The image's tools
 assumed nothing else about that kernel: initramfs and GRUB regeneration now find only ours, and
 nothing of ours read the running kernel's name except to require ours (`uname -r` in the
-builder and the walks). What the image loses is said in
-[../preview-recovery.md](../preview-recovery.md): a boot when our kernel fails.
+builder and the walks). The purge's guard (`image/guest/purge-plan.sh`, host test
+`tests/way-image/purge_plan_test.py`) reads every way apt can name a removal in the simulated
+plan (`Purg` and `Remv` lines, the "will be REMOVED" list, the count in its summary) and
+refuses a plan that removes anything unlisted, installs or upgrades anything, or removes more
+packages than it names, so it does not depend on the apt version's output. What the image
+loses is said in [../preview-recovery.md](../preview-recovery.md): a boot when our kernel
+fails, and the distributor's signed firmware-update program (`fwupd-signed`).
 
 | Image | What can boot | How | Verified at boot |
 |---|---|---|---|
@@ -254,17 +259,26 @@ builder and the walks). What the image loses is said in
 GRUB has no password, and recovery entries are off (`GRUB_DISABLE_RECOVERY=true`).
 
 **The check on the built image.** `tools/preview-kernels.py IMAGE --release <release> --kind
-grub|uki --kernel <checked kernel>` reads the built disk through the release audit's bounded
+grub|uki --kernel <checked kernel>` (the kernel file is required: without it the tool refuses
+to run unless given `--version-only`, which compares kernels by their version string alone and
+says so in a warning and in its verdict; every build passes the file) reads the built disk through the release audit's bounded
 readers (nothing mounted, no guest name becomes a host path) and fails the build when anything
 other than this project's boot chain is present: a Linux kernel by content anywhere but
 `/boot/vmlinuz-<release>` (whose version and, with `--kernel`, bytes it compares), a UKI other
 than the two slots (both required for `uki`, none allowed for `grub`), any other file on the EFI
 partition (for `uki`: only the signed systemd-boot, which must carry no vendor certificate, the
-two UKIs and a `loader.conf` naming one of them; for `grub`: nothing that runs), a shim anywhere,
+two UKIs and a `loader.conf` naming one of them, which must be there; for `grub`: nothing that
+runs), a shim anywhere,
 a kernel, initrd or companion file of another release in a boot area or a `/boot` link that
 does not lead to ours, a module tree other than ours or a module outside it, another kernel's
 initramfs state or package archive, a GRUB loader command (`linux`, `initrd`, `chainloader`,
-`multiboot`, ...) naming anything else or hidden behind a variable or `eval`, a kernel or loader
+`multiboot`, ...) naming anything else or hidden behind a variable or `eval` (commands are read
+as GRUB splits them, at `;` and braces, past `if`/`then`/...), a command that reads another
+script (`source`, `configfile`, `normal FILE`) unless it names a `.cfg` in a grub folder the
+check reads itself (literally, or as GRUB's `$prefix`/`$config_directory`), a configuration
+in another loader's language (`legacy_configfile`, `syslinux_configfile`, ...), a script that
+points `$prefix` or `$config_directory` anywhere but a grub folder (GRUB's own `load.cfg`
+sets `prefix=($root)/grub`, which passes), a kernel or loader
 package in the dpkg database, and a missing or altered pin. `image/build.sh` (`--kind grub`),
 `services/agentic/image.sh` (`grub`), `image/secureboot/build.sh` (`uki`) and
 `tools/release/build-test-image.sh` (`uki`, with the gate-signed kernel, beside the release

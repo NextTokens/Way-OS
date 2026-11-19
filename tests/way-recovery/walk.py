@@ -48,6 +48,10 @@ def load(name, path):
     return module
 
 
+# The firmware's wording, expected and not yet seen in a guest; never the entry number.
+firmware = load('firmware', 'tests/way-secureboot/firmware.py')
+
+
 class Disk:
     """Edits of an installed disk from outside, on a private raw copy: what a person with only
     the VM's disk file could do to it (or what a fault could)."""
@@ -177,10 +181,8 @@ def walk_uki(medium, run, password, token):
     try:
         kept(boot, password, token, setup)
         text = boot.text()
-        assert re.search(r'failed to load Boot[0-9A-F]{4} "[^"]*" from \S*way\.efi', text), \
-            'the firmware did not refuse the altered current UKI'
-        assert re.search(r'BdsDxe: starting Boot[0-9A-F]{4} "[^"]*way-previous\.efi"', text), \
-            'the firmware did not start the previous UKI'
+        assert firmware.refused(text, 'way.efi'), 'the firmware did not refuse the altered current UKI'
+        assert firmware.started(text, 'way-previous.efi'), 'the firmware did not start the previous UKI'
     finally:
         boot.close()
     print('level 1: altered current UKI refused, previous UKI started by the firmware, '
@@ -189,15 +191,15 @@ def walk_uki(medium, run, password, token):
     with Disk(disk, run, walk) as edit:
         edit.uki_with_cmdline_flipped('/EFI/Linux/way-previous.efi')
     text = refused_only(secure.Boot(disk, run / 'broken'), run,
-                        r'(?i)error loading .*way(-previous)?\.efi|prohibited by secure boot policy', 90,
+                        firmware.UKI_REFUSED, 90,
                         'both UKIs damaged')
     for slot in ('way.efi', 'way-previous.efi'):
-        assert re.search(r'failed to load Boot[0-9A-F]{4} "[^"]*" from \S*' + re.escape(slot), text), slot
+        assert firmware.refused(text, slot), slot
     recover(disk, medium, run, 'restored')
     boot = secure.Boot(disk, run / 'recovered')
     try:
         kept(boot, password, token, setup)
-        assert re.search(r'BdsDxe: starting Boot[0-9A-F]{4} "[^"]*way\.efi"', boot.text())
+        assert firmware.started(boot.text(), 'way.efi')
     finally:
         boot.close()
     print('level 2: both UKIs damaged, boot chain restored from outside, current UKI boots, '

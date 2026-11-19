@@ -83,8 +83,12 @@ is mounted or passed to an installer.
 2. The variable store names two boot entries, `\EFI\Linux\way.efi` (current) and
    `\EFI\Linux\way-previous.efi` (previous), in that order
    (`image/secureboot/boot-entries.sh`). OVMF loads the first and authenticates it
-   against `db`; when it cannot (a damaged or altered UKI) it says so
-   (`BdsDxe: failed to load Boot0001 ...`) and tries the previous one. Only this
+   against `db`; when it cannot (a damaged or altered UKI) it says so and tries the
+   previous one. The console wording is expected, not yet seen in a guest: a
+   `BdsDxe: failed to load Boot#### ...` line naming `way.efi`, then a
+   `BdsDxe: starting Boot#### ...` line naming `way-previous.efi`; no test matches the
+   entry number, and the tests' patterns are kept in one place
+   (`tests/way-secureboot/firmware.py`), to be corrected there by the first guest run. Only this
    project's certificate is in `db`, so nothing the distributor signed can start:
    until decision 9 the image booted the distributor's shim (re-signed, still
    embedding the distributor's vendor certificate) and its signed GRUB, which also
@@ -144,13 +148,23 @@ the root filesystem or model trust provisioning is safe. A remote verifier still
 needs a nonce-bound signed TPM quote, an enrolled attestation key, expected
 measurements and event logs; this unit supplies none of those protocols.
 
-The observed boot event log uses PCR 0 for firmware, 4 for EFI applications,
-7 for Secure Boot policy/authorities, 8 for GRUB commands, 9 for files GRUB and
-the EFI kernel stub read, 11 for UKI section names and contents, and 14 for
-shim's MOK variables. PCR 12 remains zero in the diagnostic boot (no external
-command-line override). PCR 13 has no boot-chain events and holds the Way audit
-extensions. The judge reproduces PCRs 0, 2, 4, 7, 8, 9, 11 and 12 from the
-firmware event log; the existing audit verifier separately verifies PCR 13.
+The boot event log observed before decision 9 used PCR 0 for firmware, 4 for EFI
+applications, 7 for Secure Boot policy/authorities, 8 for GRUB commands, 9 for files
+GRUB and the EFI kernel stub read, 11 for UKI section names and contents, and 14 for
+shim's MOK variables. With the firmware starting the UKI (or this project's
+systemd-boot, then the UKI) and no shim or GRUB, PCRs 8 and 14 are expected to get no
+boot-chain events and PCR 9 only the stub's; this is expected, not yet seen in a guest.
+PCR 12 remains zero in the diagnostic boot (no external command-line override). PCR 13
+has no boot-chain events and holds the Way audit extensions. The judge
+(`tools/release/eventlog.py`) reproduces PCRs 0, 2, 4, 7, 8, 9, 11 and 12 from the
+firmware event log, requires the signed UKI's image measurement in PCR 4 and its
+sections in PCR 11, and refuses a PCR 4 image event naming the distributor's loaders
+(`shimx64.efi`, `grubx64.efi`, `mmx64.efi`, `fbx64.efi`). That refusal is by name only:
+an EFI program under another name that the firmware started before the UKI (which,
+under Secure Boot, only a file signed with this project's key or authorised in `db`
+can be) is replayed like any measurement and not refused. The trust model is the one
+above: any project-signed file the firmware will load runs; the replay shows what ran,
+it does not decide what may. The existing audit verifier separately verifies PCR 13.
 
 ## Keys for a release
 

@@ -23,7 +23,12 @@ It refuses, on every partition of the disk:
     module (by content) outside that tree;
   - initramfs-tools state, or an APT archive, of another kernel;
   - a GRUB loader command (linux, initrd, chainloader, multiboot, ...) that names any file
-    but ours, or that the check cannot read without running GRUB's script;
+    but ours, or that the check cannot read without running GRUB's script (eval, another
+    loader's configuration); a command that reads another GRUB script (source, configfile,
+    normal) unless that script is a .cfg the check reads itself; a script that points the
+    folder GRUB reads further scripts from ($prefix, $config_directory) anywhere but a grub
+    folder the check reads;
+  - on a --kind uki image, a missing loader/loader.conf;
   - an installed or remembered distribution kernel or distributor Secure Boot loader package
     in the dpkg database;
   - a missing or altered APT pin (image/guest/way-boot.pref) that keeps them out of the
@@ -64,10 +69,22 @@ INITRD_NAME = re.compile(r'initrd\.img-.+|initramfs-.+\.img|initrd-.+\.img')
 LOADERS = {'linux', 'linux16', 'linuxefi', 'initrd', 'initrd16', 'initrdefi', 'chainloader',
            'multiboot', 'multiboot2', 'module', 'module2', 'kfreebsd', 'knetbsd', 'kopenbsd',
            'legacy_kernel', 'legacy_initrd', 'xnu_kernel', 'xnu_kernel64', 'ntldr', 'freedos',
-           'truecrypt', 'plan9', 'appleloader', 'pxechainloader', 'bsd', 'netbsd'}
-# Commands that run text the check would have to evaluate as GRUB does.
+           'truecrypt', 'plan9', 'appleloader', 'pxechainloader', 'bsd', 'netbsd',
+           'legacy_initrd_nounzip'}
+# Commands that run text the check would have to evaluate as GRUB does, or a configuration in
+# another loader's language.
 OPAQUE = {'eval', 'extract_entries_source', 'extract_entries_configfile',
-          'extract_legacy_entries_source', 'extract_syslinux_entries_source', 'blscfg', 'syslinux_source'}
+          'extract_legacy_entries_source', 'extract_legacy_entries_configfile',
+          'extract_syslinux_entries_source', 'extract_syslinux_entries_configfile', 'blscfg',
+          'syslinux_source', 'syslinux_configfile', 'legacy_source', 'legacy_configfile'}
+# Commands that read another GRUB script. Its file must be one the check reads itself: a .cfg
+# under a grub folder of a boot area (or the root's /grub), named literally, in a folder named
+# literally or as GRUB's own $prefix / $config_directory.
+SCRIPT_READERS = {'source', 'configfile', 'normal'}
+SCRIPT_FOLDERS = {'$prefix', '${prefix}', '$config_directory', '${config_directory}'}
+# The variables those folders come from: the check does not follow a script that sets them.
+FOLDER_VARIABLES = {'prefix', 'config_directory'}
+GRUB_KEYWORDS = {'if', 'then', 'elif', 'else', 'fi', 'for', 'do', 'done', 'while', 'until', '!'}
 CHUNK = 65536
 REMOVABLE = ('efi', 'boot', 'bootx64.efi')
 UKI_SLOTS = {('efi', 'linux', 'way.efi'), ('efi', 'linux', 'way-previous.efi')}
@@ -94,12 +111,60 @@ def kernel_version(data):
     return data[start:data.find(b'\0', start, start + 256)].decode('ascii', 'replace')
 
 
+def grub_commands(text):
+    """(line number, words) for each command of a GRUB script, as GRUB splits them: at ';',
+    '{', '}' and a line's end outside quotes, comments dropped, quotes removed (a '$' is kept
+    in the word), and the keywords before a command (if, then, else, do, ...) stripped, so
+    that `if true; then linux /x; fi` yields `true` and `linux /x`. A ${name} stays one word."""
+    for number, line in enumerate(text.splitlines(), 1):
+        commands, words, word, quote, quoted, index = [], [], '', None, False, 0
+        while index < len(line):
+            char = line[index]
+            if quote:
+                if char == quote:
+                    quote = None
+                elif char == '\\' and quote == '"' and index + 1 < len(line):
+                    index += 1
+                    word += line[index]
+                else:
+                    word += char
+            elif char in '\'"':
+                quote, quoted = char, True
+            elif char == '\\' and index + 1 < len(line):
+                index += 1
+                word += line[index]
+            elif char == '#' and not word and not quoted:
+                break
+            elif char == '$' and line[index + 1:index + 2] == '{' and '}' in line[index:]:
+                end = line.index('}', index)
+                word += line[index:end + 1]
+                index = end
+            elif char in ' \t;{}':
+                if word or quoted:
+                    words.append(word)
+                word, quoted = '', False
+                if char in ';{}':
+                    commands.append(words)
+                    words = []
+            else:
+                word += char
+            index += 1
+        if word or quoted:
+            words.append(word)
+        commands.append(words)
+        for words in commands:
+            while words and words[0] in GRUB_KEYWORDS:
+                words = words[1:]
+            if words:
+                yield number, words
+
+
 class Check:
     def __init__(self, release, kind, kernel):
         self.release, self.kind = release, kind
         self.kernel = kernel.read_bytes() if kernel else None
         self.rows = []
-        self.found = {'kernel': 0, 'uki': 0, 'loader-ours': 0}
+        self.found = {'kernel': 0, 'uki': 0, 'loader-ours': 0, 'loader-conf': 0}
 
     def row(self, verdict, kind, label, detail):
         self.rows.append((verdict, kind, label, detail))
@@ -167,14 +232,27 @@ class Check:
     def grub(self, label, text):
         allowed = {f'vmlinuz-{self.release}', f'initrd.img-{self.release}', 'way.efi'}
         entries = []
-        for number, line in enumerate(text.splitlines(), 1):
-            words = line.strip().split()
-            if not words or words[0].startswith('#'):
-                continue
+        lines = text.splitlines()
+        for number, words in grub_commands(text):
             command = words[0]
+            line = lines[number - 1]
             if command in ('menuentry', 'submenu'):
                 entries.append(re.sub(r"^\s*\w+\s+'([^']*)'.*", r'\1', line))
-            if command in OPAQUE:
+            # Assignments (set name=value, name=value) of the folder variables must name a grub
+            # folder the check reads, as GRUB's own load.cfg does (prefix=($root)/grub); a
+            # search that sets one (--set=prefix) is refused, its value being a device.
+            pairs = [word.split('=', 1) for word in (words[1:] if command == 'set' else words[:1])
+                     if '=' in word]
+            searched = [word.split('=', 1)[-1] for word in words[1:] if word.startswith('--set=')] + \
+                [after for before, after in zip(words, words[1:]) if before == '--set']
+            wrong = [name for name, value in pairs if name in FOLDER_VARIABLES and
+                     not re.fullmatch(r'(\([^)]*\))?(/boot)?/grub/?', value)]
+            if FOLDER_VARIABLES & set(searched) or wrong:
+                self.foreign('grub', f'{label}:{number}', f'{" ".join(words)}: sets the folder '
+                             'GRUB reads further scripts from')
+            elif command in SCRIPT_READERS:
+                self.script(f'{label}:{number}', command, words[1:])
+            elif command in OPAQUE:
                 self.foreign('grub', f'{label}:{number}', f'{command}: GRUB text the check cannot read')
             elif command in LOADERS:
                 files = [word for word in words[1:] if not word.startswith('-')][:1]
@@ -187,6 +265,26 @@ class Check:
                     self.found['loader-ours'] += 1
                     self.row('ours', 'grub', f'{label}:{number}', f'{command} {" ".join(files)}')
         self.row('config', 'grub', label, 'entries: ' + ('; '.join(entries) or 'none'))
+
+    def script(self, label, command, arguments):
+        files = [word for word in arguments if not word.startswith('-')]
+        if command == 'normal' and not files:
+            return
+        good = len(files) == 1
+        if good:
+            path = re.sub(r'^\([^)]*\)', '', files[0])
+            folder, _, name = path.rpartition('/')
+            parts = [part for part in folder.split('/') if part]
+            # Any partition's grub folders are read (a device prefix may name which one).
+            good = bool(re.fullmatch(r'[A-Za-z0-9._+-]+\.cfg', name)) and (
+                folder in SCRIPT_FOLDERS or
+                ('$' not in folder and '..' not in parts and
+                 (parts[:1] == ['grub'] or parts[:2] == ['boot', 'grub'])))
+        if good:
+            self.row('ours', 'grub', label, f'{command} {files[0]}: a script the check reads')
+        else:
+            self.foreign('grub', label, f'{command} {" ".join(arguments)}: a script the check '
+                         'does not read')
 
     # -- the EFI partition -----------------------------------------------------------------
     def efi(self, check, partition, prefix, budget, work):
@@ -207,6 +305,7 @@ class Check:
             data = target.read_bytes()
             target.unlink()
             if self.kind == 'uki' and folded == LOADER_CONF:
+                self.found['loader-conf'] += 1
                 self.loader_conf(label, data)
             elif self.kind == 'uki' and folded == REMOVABLE:
                 self.removable(label, data)
@@ -328,7 +427,8 @@ class Check:
             label = prefix + '/' + '/'.join(names)
             in_area = not root or names[0] == 'boot'
             rel = names[1:] if root else names
-            if in_area and 'grub' in rel[:-1] and names[-1].endswith('.cfg'):
+            if names[-1].endswith('.cfg') and (in_area and 'grub' in rel[:-1] or
+                                               root and names[0] == 'grub' and len(names) > 1):
                 self.grub(label, system.read(inode).decode('utf-8', 'replace'))
                 continue
             if INITRD_NAME.fullmatch(names[-1]):
@@ -402,6 +502,9 @@ class Check:
         if self.kind == 'uki' and self.found['uki'] != 2:
             self.foreign('image', image.name, 'not both UKI slots of ours (/EFI/Linux/way.efi and '
                          f"way-previous.efi): {self.found['uki']} found")
+        if self.kind == 'uki' and not self.found['loader-conf']:
+            self.foreign('image', image.name, "no loader/loader.conf of ours on the EFI partition "
+                         "(systemd-boot would offer what it finds)")
         if not self.found['loader-ours']:
             self.foreign('image', image.name, 'no GRUB loader command starts our kernel (BIOS)')
 
@@ -415,13 +518,23 @@ def main():
     parser.add_argument('--release', required=True, help="this project's kernel release")
     parser.add_argument('--kind', required=True, choices=('grub', 'uki'),
                         help='grub: kernel and initrd through GRUB; uki: also /EFI/Linux/way.efi')
-    parser.add_argument('--kernel', type=Path, help='the checked kernel, compared byte for byte')
+    parser.add_argument('--kernel', type=Path, help='the checked kernel, compared byte for byte '
+                        '(every build gives it)')
+    parser.add_argument('--version-only', action='store_true',
+                        help='without --kernel: compare kernels by their version string alone')
     parser.add_argument('--list', action='store_true', help='print every row, not only refusals')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9][0-9A-Za-z.+~_-]*', args.release):
         print('preview-kernels: ERROR invalid release name', file=sys.stderr)
         return 2
+    if bool(args.kernel) == args.version_only:
+        print('preview-kernels: ERROR give --kernel <the build\'s kernel file> (every build does), '
+              'or --version-only to compare kernels by version string alone', file=sys.stderr)
+        return 2
+    if args.version_only:
+        print('preview-kernels: WARNING --version-only: kernel bytes are NOT compared; any kernel '
+              f'whose header names {args.release} passes as ours', file=sys.stderr)
     try:
         check = bounded()
         image = Path(args.image).resolve()
@@ -444,7 +557,8 @@ def main():
             print(f'preview-kernels: {verdict} {kind} {label} ({detail})',
                   file=sys.stderr if verdict == 'FOREIGN' else sys.stdout)
     refused = [row for row in judge.rows if row[0] == 'FOREIGN']
-    digest = hashlib.sha256(judge.kernel).hexdigest()[:16] if judge.kernel else 'not compared'
+    digest = hashlib.sha256(judge.kernel).hexdigest()[:16] if judge.kernel else \
+        'NOT compared (--version-only)'
     if refused:
         print(f'preview-kernels: FAIL {len(refused)} foreign boot items in {image.name} '
               f'(release {args.release}, kind {args.kind})', file=sys.stderr)

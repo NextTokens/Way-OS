@@ -11,6 +11,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/way-release'))
@@ -105,6 +106,27 @@ def main():
         link.symlink_to(pristine)
         linked = tool('boot-chain', broken, link, work / 'never.qcow2')
         check('a link is refused', linked.returncode == 1 and 'not a regular file' in linked.stderr, linked.stderr)
+        # A disk a running VM has open: qemu-nbd serving it on a UNIX socket (no client, no
+        # device, no privilege) holds the same image lock a running QEMU holds on its disk.
+        socket = work / 'nbd'
+        holder = subprocess.Popen(['qemu-nbd', f'--socket={socket}', '--format=qcow2', str(broken)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            for _ in range(100):
+                if socket.exists() or holder.poll() is not None:
+                    break
+                time.sleep(0.05)
+            busy = tool('boot-chain', broken, pristine, work / 'never.qcow2')
+            check('a disk open in a running VM is refused, nothing written',
+                  holder.poll() is None and busy.returncode == 1 and 'open in a running VM' in busy.stderr
+                  and len(busy.stderr.strip().splitlines()) == 1 and not (work / 'never.qcow2').exists()
+                  and not list(work.glob('.preview-recover-*')), busy.stderr)
+            busy = tool('save-home', broken, work / 'never')
+            check('save-home refuses a disk open in a running VM', busy.returncode == 1 and
+                  'open in a running VM' in busy.stderr and not (work / 'never').exists(), busy.stderr)
+        finally:
+            holder.terminate()
+            holder.wait(timeout=30)
         saved = work / 'saved'
         result = tool('save-home', output, saved)
         check('save-home copies /home and the setup record', result.returncode == 0 and

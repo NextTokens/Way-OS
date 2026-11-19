@@ -24,6 +24,9 @@ spec = importlib.util.spec_from_file_location('secure_walk', ROOT / 'tests/way-s
 assert spec is not None and spec.loader is not None
 secure_walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(secure_walk)
+spec = importlib.util.spec_from_file_location('firmware', ROOT / 'tests/way-secureboot/firmware.py')
+firmware = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(firmware)  # the firmware's wording: expected, not yet seen in a guest
 
 
 def command(*args, **kwargs):
@@ -117,14 +120,12 @@ def main():
         try:
             # Both UKI slots hold the revoked UKI: the firmware refuses its boot entry for each,
             # then starts the signed removable-path loader, whose UKI load it refuses too.
-            boot.wait(r'(?i)error loading .*way(-previous)?\.efi|security violation|prohibited by secure boot policy',
-                      timeout=90)
+            boot.wait(firmware.UKI_REFUSED, timeout=90)
             time.sleep(2)
             text = boot.text()
             for slot in ('way.efi', 'way-previous.efi'):
-                assert re.search(r'failed to load Boot[0-9A-F]{4} "[^"]*" from \S*' + re.escape(slot), text), \
-                    f'the firmware did not refuse the {slot} boot entry'
-            assert 'BdsDxe: starting' in text, 'firmware did not start the signed loader'
+                assert firmware.refused(text, slot), f'the firmware did not refuse the {slot} boot entry'
+            assert firmware.started(text), 'firmware did not start the signed loader'
             assert not re.search(r'Linux version|Choose a password|way-instance login:', boot.text())
         finally:
             boot.close()

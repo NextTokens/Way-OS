@@ -20,12 +20,11 @@ sys.path.append(str(ROOT / 'tests/way-auditquote'))  # measured.py: appended, sh
 from disk import copy_in, copy_out
 from measured import refusal
 from walk import Boot
+import firmware  # noqa: E402  (this folder; the wording is expected, not yet seen in a guest)
 
 
 # No shim or GRUB runs (owner decision 9): the firmware refuses the image itself.
-REFUSAL = (r'(?i)(failed to load Boot[0-9A-F]{4}\b.*(access denied|security violation)|'
-           r'error loading .*way(-previous)?\.efi.*(access denied|security violation)|'
-           r'security violation|prohibited by secure boot policy)')
+REFUSAL = firmware.REFUSAL
 
 
 def replay(text):

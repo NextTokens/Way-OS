@@ -15,10 +15,21 @@ the image before the update; today it means a second copy of the same build.
 
 ## What you need
 
-- The VM's disk file (a qcow2 image). Shut the VM down first.
-- The pristine preview image of the **same build** you installed from (the published
-  `way-test.qcow2` or release image, checked against its published SHA-256), and for the
-  Secure Boot preview its published firmware variable file.
+- The VM's disk file (a qcow2 image). Shut the VM down first: the tool refuses a disk that
+  QEMU (a running VM, `qemu-nbd`, another `qemu-img`) has open, by the image lock `qemu-img`
+  reports ("Failed to get shared "write" lock"); it cannot see a disk held by another
+  hypervisor, or by a QEMU started with `locking=off`.
+- The pristine preview image of the **same build** you installed from, and for the Secure
+  Boot preview its firmware variable file. For a published preview these are the release's
+  two assets `way-preview-<version>.qcow2` and `way-preview-<version>-vars.fd`, whose sizes
+  and SHA-256s the signed `MANIFEST` lists (the preview's download packaging and its
+  `verify` step: docs/preview-signing.md, which comes with the preview signing work); check
+  them with that step before using them here. The downloaded image is the pristine one only
+  while it is unchanged: run the VM on a copy, or download and check it again.
+- Free space beside the output: `boot-chain` makes two raw copies of the disk's virtual size
+  (12 GiB each for today's image, sparse where the file system allows) in a temporary folder
+  next to the output, plus the output qcow2 itself; `save-home` makes one raw copy next to
+  its folder, plus the copied files.
 - `qemu-img`, and for level 3 `debugfs` (e2fsprogs). Both run as an ordinary user. Nothing is
   mounted, no device is opened and nothing inside the broken VM is run or needed.
 - This repository's `tools/preview-recover.py` (Python 3, no other module), or the plain
@@ -39,8 +50,10 @@ and `\EFI\Linux\way-previous.efi` (previous), both signed by this project. The p
 firmware variable file names them as boot entries in that order
 (`image/secureboot/boot-entries.sh`). The firmware tries the current one; when it cannot load
 it or its signature does not verify (a damaged file, an altered command line, kernel or
-initrd), it says so on the console (`BdsDxe: failed to load Boot0001 ...`) and starts the
-previous one. A store without these entries (a fresh firmware variable file) starts the
+initrd), it says so on the console and starts the previous one (the wording is expected,
+not yet seen in a guest: a `BdsDxe: failed to load Boot#### ...` line naming `way.efi`, then
+`BdsDxe: starting Boot#### ...` naming `way-previous.efi`; which entry number each has is the
+variable store's business, and no test depends on it). A store without these entries (a fresh firmware variable file) starts the
 removable path `\EFI\BOOT\BOOTX64.EFI`, systemd-boot signed by this project, which boots the
 current UKI and offers both in its menu (hold a key while it starts).
 
@@ -63,8 +76,16 @@ python3 tools/preview-recover.py boot-chain broken.qcow2 way-preview.qcow2 repai
 the VM on it (keep `broken.qcow2` until it does). The tool refuses unless both disks have the
 same GPT partition table and the same root filesystem identity, which is what holds when the
 pristine image is the one the disk was installed from: a different build has other UUIDs, and
-its kernel command line would name another root filesystem. It also refuses links, devices and
-an existing output path. For the Secure Boot preview, also copy the published firmware variable
+its kernel command line would name another root filesystem. It also refuses links, devices,
+an existing output path, a disk that is in use (above), and a broken disk whose primary GPT
+header or partition table is damaged (a checksum that does not match): it then cannot prove
+that the disk is the pristine image's, and stops. Such a disk was installed with the pristine
+image's layout, so the plain commands below still apply with the sector numbers read from the
+pristine copy (`sgdisk -p pristine.raw`), and copying sectors 0 to 33 from it as well
+(`dd if=pristine.raw of=broken.raw bs=512 count=34 conv=notrunc`) restores the primary table;
+the root filesystem's identity is then yours to check. If that filesystem is damaged too,
+level 3 applies; its plain `debugfs` command needs only the root partition's byte offset, read
+from the pristine copy in the same way. For the Secure Boot preview, also copy the published firmware variable
 file over the VM's if the firmware's settings may have changed (the boot entries and the keys
 live there, not on the disk).
 
@@ -127,6 +148,11 @@ shim). That was a second way in when this project's kernel failed. It is gone, o
   pin (`image/guest/way-boot.pref`) refuses them and the distributor's Secure Boot loaders in
   any later install or upgrade; installing one by hand with `dpkg -i` as root is still possible
   and would be a deliberate act, not an upgrade;
+- the distributor's signed firmware-update program goes with `fwupd-signed` (its EFI binary,
+  which applies firmware capsules at the next boot under Secure Boot): fwupd can no longer
+  update firmware through capsules on the preview. It is moot in a VM (the firmware is the
+  hypervisor's, and the image masks `fwupd-refresh.timer`), and it is listed for completeness;
+  physical machines are decided at hardware acceptance;
 - the Secure Boot preview boots only with its own variable store (or with Secure Boot off): it
   no longer carries a Microsoft-signed shim, so firmware that trusts only Microsoft's keys
   refuses it. Physical machines, which need that, are decided at hardware acceptance.
@@ -156,6 +182,12 @@ shim). That was a second way in when this project's kernel failed. It is gone, o
   a refused boot entry differently; level 2 does not depend on it.
 
 ## Test
+
+On the host, without a guest: `python3 tests/way-recovery/host.py` builds small disks and
+checks the tool: the boot chain copied, the root partition kept byte for byte, another build's
+disk, an existing output and a link refused, a disk held open (by `qemu-nbd` serving it on a
+UNIX socket, which takes the same image lock a running QEMU holds) refused for both commands
+with nothing written, and `/home` saved.
 
 `tests/way-recovery/run.sh` breaks an installed preview on purpose and recovers it by this
 document, judged from outside; every boot that reaches the login ends in a judged power-off

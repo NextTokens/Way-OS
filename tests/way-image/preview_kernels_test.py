@@ -74,6 +74,10 @@ def disk(work, name, parts):
 
 
 def judge(work, image, kind, *more):
+    # Without the checked kernel file the tool refuses to run unless told to compare versions.
+    if '--kernel' not in more and '--bare' not in more:
+        more = ('--version-only', *more)
+    more = tuple(word for word in more if word != '--bare')
     result = subprocess.run([sys.executable, str(TOOL), str(image), '--release', RELEASE,
                              '--kind', kind, *map(str, more)], capture_output=True, text=True,
                             env={'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'TMPDIR': str(work)})
@@ -94,8 +98,13 @@ def main():
         image = disk(work, name, parts)
         code, text = judge(work, image, kind, *more)
         image.unlink()
-        if expected is None:
+        if expected == 'bare':
+            good = code == 2 and 'give --kernel' in text and 'PASS' not in text
+        elif expected is None:
             good = code == 0 and 'preview-kernels: PASS' in text
+            # A run without the kernel file says, loudly, that bytes were not compared.
+            if '--kernel' not in more:
+                good = good and 'WARNING --version-only' in text and 'NOT compared' in text
         else:
             # FAT short names read back in capitals: compare without case.
             good = code == 1 and all(item.casefold() in text.casefold() for item in expected)
@@ -179,6 +188,36 @@ def main():
         case('memtest-in-boot', 'grub',
              lambda parts: parts['boot'].update({'memtest86+x64.bin': b'memtest\n'}),
              ['FOREIGN file p2:/memtest86+x64.bin'])
+        case('bare-run-refused', 'uki', nothing, 'bare', '--bare')
+        case('loader-conf-missing', 'uki', lambda parts: parts['esp'].pop('loader/loader.conf'),
+             ['no loader/loader.conf of ours on the EFI partition'])
+        case('grub-reads-its-own-scripts', 'grub',
+             lambda parts: parts['boot'].update({
+                 'grub/grub.cfg': GRUB + b'if [ -f ${config_directory}/custom.cfg ]; then\n'
+                 b'  source ${config_directory}/custom.cfg\nfi\nsource "$prefix/custom.cfg"\n'
+                 b'configfile /boot/grub/menu2.cfg\nnormal\n',
+                 'grub/x86_64-efi/load.cfg': b'search.fs_uuid x root\nset prefix=($root)/grub\n'}), None)
+        case('grub-source-outside', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'source (hd0,gpt3)/home/u/menu.txt\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (source (hd0,gpt3)/home/u/menu.txt: a script the check does not read)'])
+        case('grub-source-climbs-out', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'source /grub/../etc/x.cfg\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (source /grub/../etc/x.cfg'])
+        case('grub-configfile-by-variable', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'configfile $here/x.cfg\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (configfile $here/x.cfg'])
+        case('grub-normal-outside', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'normal /opt/x.cfg\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (normal /opt/x.cfg'])
+        case('grub-legacy-configuration', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'legacy_configfile /boot/grub/menu.lst\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (legacy_configfile: GRUB text the check cannot read)'])
+        case('grub-prefix-moved', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'set prefix=(hd0,gpt3)/home/u\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (set prefix=(hd0,gpt3)/home/u: sets the folder'])
+        case('grub-loader-after-keyword', 'grub',
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + f'if true; then linux /vmlinuz-{VENDOR}; fi\n'.encode()}),
+             [f'FOREIGN grub p2:/grub/grub.cfg:5 (linux /vmlinuz-{VENDOR})'])
         case('no-kernel-of-ours', 'grub',
              lambda parts: parts['boot'].pop(f'vmlinuz-{RELEASE}'), [f'no /boot/vmlinuz-{RELEASE} of ours'])
     finally:

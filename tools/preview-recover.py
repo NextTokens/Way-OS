@@ -4,7 +4,9 @@
 
 Needs nothing from inside the broken VM: only its disk file, the pristine preview image of the
 same build, qemu-img and (for save-home) debugfs. Runs as an ordinary user; mounts nothing;
-never opens a device; writes only the new paths it is given.
+never opens a device; writes only the new paths it is given. A disk that a running VM (or any
+other program) has open is refused before anything is read: qemu-img reports the image lock
+QEMU holds on it, and that lock stays honoured while the tool reads (no --force-share).
 
   boot-chain BROKEN PRISTINE OUTPUT
       OUTPUT is BROKEN with its whole boot chain taken from PRISTINE: the BIOS boot code in the
@@ -52,11 +54,30 @@ def regular(path, new=False):
     return path
 
 
-def to_raw(image, raw):
-    info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
+def qemu_img(*args):
+    """Run qemu-img with QEMU's image locking as it is (never --force-share). A disk that a
+    running VM, qemu-nbd or another qemu-img holds is refused in one line."""
+    result = subprocess.run(['qemu-img', *map(str, args)], capture_output=True, text=True)
+    if result.returncode:
+        text = result.stderr.strip()
+        if 'lock' in text:
+            raise Refused(f'{args[-1]} is open in a running VM or another program ({text.splitlines()[0]}): '
+                          'shut the VM down first')
+        raise Refused(f'qemu-img {args[0]}: {text[-300:]}')
+    return result.stdout
+
+
+def not_in_use(image):
+    """The image's description, read with its lock honoured: refused while it is open."""
+    info = json.loads(qemu_img('info', '--output=json', image))
     if info.get('backing-filename'):
         raise Refused(f'{image} has a backing file: convert it to a standalone image first')
-    subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(image), str(raw)], check=True)
+    return info
+
+
+def to_raw(image, raw):
+    info = not_in_use(image)
+    qemu_img('convert', '-O', 'raw', image, raw)
     return info
 
 
@@ -118,6 +139,8 @@ def copy_range(source, target, offset, length):
 
 def boot_chain(broken, pristine, output):
     broken, pristine, output = regular(broken), regular(pristine), regular(output, new=True)
+    not_in_use(broken)
+    not_in_use(pristine)
     with tempfile.TemporaryDirectory(prefix='.preview-recover-', dir=output.parent) as work:
         work = Path(work)
         mine, theirs = work / 'broken.raw', work / 'pristine.raw'
@@ -143,12 +166,13 @@ def boot_chain(broken, pristine, output):
             copy_range(theirs, mine, start, length)
             print(f'preview-recover: restored {kind} partition ({length >> 20} MiB) from the pristine image')
         theirs.unlink()
-        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(mine), str(output)], check=True)
+        qemu_img('convert', '-O', 'qcow2', mine, output)
     print(f'preview-recover: boot chain restored; root filesystem {own} kept as it was: {output}')
 
 
 def save_home(broken, directory):
     broken, directory = regular(broken), regular(directory, new=True)
+    not_in_use(broken)
     directory.mkdir()
     with tempfile.TemporaryDirectory(prefix='.preview-recover-', dir=directory.parent) as work:
         raw = Path(work) / 'broken.raw'

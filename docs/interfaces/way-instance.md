@@ -225,6 +225,16 @@ its ID"), so an `lsm=` list with bpf ahead of apparmor keeps the audit subject; 
 context and the attribute file still need the order (AppArmor does not announce itself to audit
 as an object provider). Upstream's own default lists put bpf last too.
 
+What remains with a user's own order. A user who boots with an `lsm=` list of their own that puts
+bpf ahead of apparmor keeps the audit subject (the kernel asks the subject's module by its ID) but
+still loses two things: the `obj=` of OBJ_PID records (`audit_log_obj_ctx()` still asks the first
+module with the hook, since AppArmor announces itself to audit as a subject provider only) and the
+unnamed `/proc/<pid>/attr/*` files (`security_getprocattr()` with no module named takes the first
+one; `/proc/<pid>/attr/apparmor/*` keeps working). Our own boots never pass such a list:
+`python3 tests/way-lsmorder/order-check.py` fails on any tracked `lsm=` list or `CONFIG_LSM` with
+bpf ahead of apparmor, except the bpf-first mode of `tests/way-lsmorder/run.sh`, which boots one
+on purpose.
+
 **Linux-audit records in the kernel log.** No audit daemon runs and journald does not collect audit messages, so the kernel log is the
 ONLY place Linux-audit records go: the kernel copies each one there (`kauditd_printk_skb`,
 kernel/audit.c), under printk's shared rate limiter, by default ten copies in five seconds (two

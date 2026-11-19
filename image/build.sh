@@ -44,7 +44,7 @@ if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a kernel with sample or KUnit code' >&2; exit 1
 fi
 rm -rf "$PAYLOAD"
-mkdir -p "$PAYLOAD/bin" "$PAYLOAD/ask/bin" "$PAYLOAD/ask/lib" "$PAYLOAD/tpm/lib" "$OUT/helper" "$PAYLOAD/kernel"
+mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$PAYLOAD/ask-src" "$OUT/helper" "$PAYLOAD/kernel"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
 cp "$WL_KERNEL_OUT/System.map" "$PAYLOAD/kernel/"
@@ -80,7 +80,6 @@ if ! cmp -s "$PAYLOAD/kernel/config" "$packed_config"; then
     echo 'way-image: packed kernel configuration differs from build output' >&2; exit 1
 fi
 make -C services BACKEND=kernel OUT="$OUT/w1" KERNEL_SRC="$WL_KERNEL_SRC"
-make -C services -f broker/Makefile OUT_ROOT="$OUT/ask" EXTRA_CFLAGS=-Werror
 make -C services/auditlog OUT="$OUT/auditlog" KERNEL_SRC="$WL_KERNEL_SRC"
 cp "$OUT/auditlog/way-auditlog" "$PAYLOAD/bin/"
 cp "$OUT/w1/bin/"* "$PAYLOAD/bin/"
@@ -124,16 +123,20 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     -o "$PAYLOAD/bin/way-audit-verify" tests/way-audit/verify/*.c
-copy_libs() {
-    ldd "$1" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |
-        while read -r lib; do cp -L "$lib" "$2/"; done
-}
-for name in wayllm-broker way-askd ai; do
-    cp "$OUT/ask/plain/bin/$name" "$PAYLOAD/ask/bin/"
-    copy_libs "$OUT/ask/plain/bin/$name" "$PAYLOAD/ask/lib"
-done
-cp /usr/bin/swtpm "$PAYLOAD/tpm/swtpm"
-copy_libs /usr/bin/swtpm "$PAYLOAD/tpm/lib"
+# Nothing of the build machine's own system goes into an image. The Ask programs link
+# libcurl, so their sources are staged and the builder guest compiles and links them
+# against the image's libraries (image/ask-build.sh); image/packages/check.py fails the
+# build if any program file of the image is neither a package's nor this project's.
+git ls-files -z services/broker services/ask services/compat | xargs -0 cp --parents -t "$PAYLOAD/ask-src"
+cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
+. tools/instance/image.env
+cp image/packages/guest.py image/packages/preview.list image/packages/refused.list \
+    image/packages/held.list "$PAYLOAD/packages/"
+# The Secure Boot build writes uefi here (image/secureboot/build.sh).
+printf 'standard\n' > "$PAYLOAD/packages/kind"
+printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
+    "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS" \
+    > "$PAYLOAD/packages/archive.env"
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
@@ -150,7 +153,9 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     printf 'kernel_commit=%s\n' "$kernel_commit"
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
-    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh archive-excludes test.sh)
+    printf 'archive_snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT"
+    (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* archive.sh archive-excludes test.sh)
+    (cd "$PAYLOAD" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
@@ -176,6 +181,7 @@ rm -f "$TMPDIR/image.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
+python3 image/packages/check.py "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
 python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub \

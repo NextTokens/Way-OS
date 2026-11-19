@@ -18,7 +18,8 @@ until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); 
 ip route | grep -q '^default' || { echo "WAY-DESKTOP FAILED no network (run with WL_INSTANCE_NET=1)"; exit 1; }
 
 start=$(date +%s)
-apt-get update > "$WAY_RESULTS/apt-update.log" 2>&1 || { echo "WAY-DESKTOP FAILED apt-get update"; exit 1; }
+# The archive snapshot of tools/instance/image.env is the only source (and fetched).
+sh /way/payload/.way-apt-snapshot.sh || { echo "WAY-DESKTOP FAILED archive snapshot"; exit 1; }
 apt-get install -y --no-install-recommends ubuntu-desktop-minimal network-manager \
     > "$WAY_RESULTS/apt-install.log" 2>&1
 status=$?

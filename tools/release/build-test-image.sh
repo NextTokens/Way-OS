@@ -69,7 +69,7 @@ python3 tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind u
 # The output folder describes the release image only: the staging image, its
 # hash, its manifest of staging-signed inputs and its key fingerprints go.
 {
-    grep -E '^(format|outer_commit|kernel_commit|kernel_release|base)=' "$WL_SECUREBOOT_OUT/manifest"
+    grep -E '^(format|outer_commit|kernel_commit|kernel_release|base|archive_snapshot)=' "$WL_SECUREBOOT_OUT/manifest"
     printf 'source_date_epoch=%s\nimage=way-release.qcow2\n' "$SOURCE_DATE_EPOCH"
 } > "$WL_SECUREBOOT_SCRATCH/release.manifest"
 rm -f "$WL_SECUREBOOT_OUT/way-test.qcow2" "$WL_SECUREBOOT_OUT/way-test.qcow2.sha256" \

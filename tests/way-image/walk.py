@@ -1025,6 +1025,34 @@ def install_with_kiosk_probe(medium, target, run):
     return KioskProbe(target.resolve())
 
 
+# What the booted image's kernel exposes (image/guest/99-way-kernel-exposure.conf, whose
+# values docs/interfaces/way-image.md explains): the lowest and highest value accepted
+# under /proc/sys; a lower value, or one that can be switched back, is weaker and fails.
+KERNEL_EXPOSURE = {
+    'kernel/kptr_restrict': (2, 2),
+    'kernel/dmesg_restrict': (1, 1),
+    'kernel/perf_event_paranoid': (2, None),
+    'kernel/unprivileged_bpf_disabled': (1, 1),
+    'kernel/yama/ptrace_scope': (2, 3),
+    'kernel/kexec_load_disabled': (1, 1),
+}
+
+
+def assert_kernel_exposure(boot):
+    """Read the settings in the guest, as the logged-in user, and fail on a weaker one."""
+    paths = ' '.join(f'/proc/sys/{key}' for key in KERNEL_EXPOSURE)
+    data = boot.command(f"for f in {paths}; do printf 'WAY-SYSCTL %s %s\\n' \"$f\" \"$(cat \"$f\")\"; done")
+    values = {}
+    for key, (low, high) in KERNEL_EXPOSURE.items():
+        found = re.search(rf'(?m)^WAY-SYSCTL /proc/sys/{re.escape(key)} (-?\d+)$', data)
+        assert found, f'{key} not readable in the guest: {data}'
+        values[key] = value = int(found[1])
+        assert value >= low and (high is None or value <= high), \
+            f'{key} is {value}, weaker than the image sets ({low})'
+    print('kernel exposure settings: PASS ' +
+          ' '.join(f'{key.rsplit("/", 1)[-1]}={value}' for key, value in values.items()), flush=True)
+
+
 def on_walk(boot, password, probe):
     if not isinstance(probe, KioskProbe) or probe.disk != boot.disk.resolve():
         raise ValueError('on_walk requires the kiosk probe installed on this boot disk')
@@ -1034,6 +1062,7 @@ def on_walk(boot, password, probe):
         raise ValueError('on_walk requires the shutdown flush unit installed on this boot disk') from None
     boot.setup(password, 'yes', 'yes')
     boot.login(password)
+    assert_kernel_exposure(boot)
     cpu_output = boot.command("printf 'WAY-CPUS %s\\n' \"$(grep -c '^processor' /proc/cpuinfo)\"")
     measured = re.search(r'(?m)^WAY-CPUS (\d+)$', cpu_output)
     assert measured, cpu_output
@@ -1172,6 +1201,7 @@ def on_walk(boot, password, probe):
 def off_walk(boot, password):
     boot.setup(password, 'no', 'no')
     boot.login(password)
+    assert_kernel_exposure(boot)
     boot.answer_units('AI-off first boot')
     assert 'AI is off' in boot.command('ai hello kernel', expected=1)
     # Bypass ai and the answer route: a direct protocol client still gets denied.
@@ -1188,6 +1218,7 @@ def off_walk(boot, password):
 
 def returning_walk(boot, password):
     boot.login(password)
+    assert_kernel_exposure(boot)
     assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
     boot.answer_units('returning boot')
     assert '[AI MOCK]' in boot.command('ai hello again')

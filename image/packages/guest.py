@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""GUEST ONLY. The image builder's package step: the root's exact package list from the
+archive snapshot, then the image's sealed package configuration.
+
+    python3 -I packages/guest.py sync [package ...]   install the list (and the named build
+                                                      tools) from the snapshot, every installed
+                                                      package at the snapshot's version
+    python3 -I packages/guest.py enforce              purge what the list does not name; the
+                                                      installed set must equal the list
+    python3 -I packages/guest.py seal                 enforce again, then ship the archive entry
+                                                      disabled, refuse the refused packages, drop
+                                                      the indexes and record what was installed
+
+The kind of image (standard or uefi) is the payload's packages/kind; the snapshot is
+packages/archive.env, both written by image/build.sh. tools/instance/guest/apt-snapshot.sh
+has made the snapshot the guest's only package source before sync runs.
+"""
+import fnmatch
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+PAYLOAD = Path('/way/payload')
+HERE = PAYLOAD / 'packages'
+RESULTS = Path(os.environ.get('WAY_RESULTS', '/way/results'))
+LISTS = Path('/var/lib/apt/lists')
+SOURCES = Path('/etc/apt/sources.list.d/ubuntu.sources')
+PREFERENCES = Path('/etc/apt/preferences.d/waylinux-refused.pref')
+BUILDER_CONF = Path('/etc/apt/apt.conf.d/50way-snapshot')
+NAME = re.compile(r'[a-z0-9][a-z0-9+.-]+')
+KINDS = ('standard', 'uefi')
+APT = ['apt-get', '-y', '-o', 'Dpkg::Options::=--force-confdef',
+       '-o', 'Dpkg::Options::=--force-confold']
+# Accounts and groups that only the purged packages used (their maintainer scripts leave
+# them behind); and what cloud provisioning leaves outside its packages.
+LEFTOVER_USERS = ('landscape', 'snap_daemon', 'snapd-range-524288-root')
+LEFTOVER_GROUPS = ('landscape', 'lxd', 'snap_daemon', 'snapd-range-524288-root')
+NETPLAN_CLOUD = Path('/etc/netplan/50-cloud-init.yaml')
+NETPLAN_OWN = Path('/etc/netplan/50-way-network.yaml')
+# The builder instance's own network (tools/instance/seed/network-config), kept as it was.
+NETPLAN = '''# The wired network of this image: an address by DHCP on any ethernet card,
+# without waiting for one at boot.
+network:
+  version: 2
+  ethernets:
+    uplink:
+      match:
+        name: "en*"
+      dhcp4: true
+      optional: true
+'''
+
+
+def fail(message):
+    print(f'WAY-PACKAGES FAILED {message}', flush=True)
+    sys.exit(1)
+
+
+def say(message):
+    print(f'WAY-PACKAGES {message}', flush=True)
+
+
+def guard():
+    root = subprocess.run(['findmnt', '-n', '-o', 'SOURCE', '/'], capture_output=True, text=True)
+    if (os.getuid() != 0 or Path.cwd() != PAYLOAD or
+            'way.payload' not in Path('/proc/cmdline').read_text() or
+            root.stdout.strip() != '/dev/vda1'):
+        print('WAY-PACKAGES FAILED refusing to change packages outside the builder guest')
+        sys.exit(2)
+
+
+def entries(path):
+    rows = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith('#'):
+            rows.append(line.split())
+    return rows
+
+
+def kind():
+    value = (HERE / 'kind').read_text().strip()
+    if value not in KINDS:
+        fail(f'unknown image kind {value!r}')
+    return value
+
+
+def listed(image_kind):
+    names = set()
+    for row in entries(HERE / 'preview.list'):
+        if not NAME.fullmatch(row[0]) or len(row) > 2 or (len(row) == 2 and row[1] not in KINDS):
+            fail(f'malformed preview.list line {" ".join(row)!r}')
+        if row[0] in names:
+            fail(f'{row[0]} is listed twice')
+        if len(row) == 1 or row[1] == image_kind:
+            names.add(row[0])
+    return names
+
+
+def refused():
+    rows = entries(HERE / 'refused.list')
+    for row in rows:
+        if len(row) != 3 or row[2] not in ('refused', 'way-brand'):
+            fail(f'malformed refused.list line {" ".join(row)!r}')
+    return [row[0] for row in rows if row[2] == 'refused']
+
+
+def held_globs():
+    return [row[0] for row in entries(HERE / 'held.list')]
+
+
+def matches(name, globs):
+    return any(fnmatch.fnmatchcase(name, glob) for glob in globs)
+
+
+def archive():
+    values = {}
+    for line in (HERE / 'archive.env').read_text().splitlines():
+        key, _, value = line.partition('=')
+        values[key] = value.strip('"')
+    if not re.fullmatch(r'[0-9]{8}T[0-9]{6}Z', values.get('WL_ARCHIVE_SNAPSHOT', '')):
+        fail('archive.env names no snapshot')
+    return values
+
+
+def environment():
+    epoch = (PAYLOAD / 'kernel/source-date-epoch').read_text().strip()
+    if not epoch.isdigit():
+        fail('invalid source date epoch')
+    # The build's one clock: package scripts that stamp accounts, initrds or caches with
+    # the time use it, so two builds do not differ by the day they ran.
+    return dict(os.environ, DEBIAN_FRONTEND='noninteractive', SOURCE_DATE_EPOCH=epoch,
+                LC_ALL='C.UTF-8', APT_LISTCHANGES_FRONTEND='none')
+
+
+def run(command, log, check=True):
+    with (RESULTS / log).open('a') as output:
+        output.write('$ ' + ' '.join(command) + '\n')
+        output.flush()
+        done = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT, env=environment())
+    if check and done.returncode:
+        tail = (RESULTS / log).read_text(errors='replace').splitlines()[-25:]
+        print('\n'.join(tail))
+        fail(f'{command[0]} {command[1] if len(command) > 1 else ""} exited {done.returncode} '
+             f'(see {log})')
+    return done.returncode
+
+
+def output(command):
+    return subprocess.run(command, capture_output=True, text=True, check=True,
+                          env=environment()).stdout
+
+
+def installed():
+    """Package name -> (two-letter status, version), for every package dpkg knows."""
+    found = {}
+    for line in output(['dpkg-query', '-W', '-f', '${db:Status-Abbrev}\t${Package}\t${Version}\n']).splitlines():
+        status, name, version = line.split('\t')
+        found[name] = (status.strip(), version)
+    return found
+
+
+def present(packages):
+    # Wanted install or hold, and installed.
+    return {name for name, (status, _) in packages.items() if status in ('ii', 'hi')}
+
+
+def snapshot_lists(values):
+    """The index files apt fetched, all of which must come from the snapshot."""
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT']
+    prefix = re.sub(r'^https?://', '', url).replace('/', '_') + '_'
+    files = sorted(path for path in LISTS.iterdir() if path.is_file() and
+                   path.name not in ('lock',) and not path.name.startswith('auxfiles'))
+    strangers = [path.name for path in files if not path.name.startswith(prefix)]
+    if strangers:
+        fail(f'package indexes from another source than the snapshot: {strangers[:3]}')
+    if not any(path.name.endswith('InRelease') for path in files):
+        fail('no signed snapshot index (InRelease) was fetched')
+    return files
+
+
+def snapshot_versions(values):
+    versions = set()
+    for path in snapshot_lists(values):
+        if '_Packages' not in path.name:
+            continue
+        text = output(['/usr/lib/apt/apt-helper', 'cat-file', str(path)])
+        name = None
+        for line in text.splitlines():
+            if line.startswith('Package: '):
+                name = line[9:].strip()
+            elif line.startswith('Version: ') and name:
+                versions.add((name, line[9:].strip()))
+    if not versions:
+        fail('the snapshot indexes list no package')
+    return versions
+
+
+def sources_check(values):
+    """The guest's only source is the snapshot (tools/instance/guest/apt-snapshot.sh)."""
+    legacy = Path('/etc/apt/sources.list')
+    active = [line for line in (legacy.read_text() if legacy.exists() else '').splitlines()
+              if line.strip() and not line.lstrip().startswith('#')]
+    others = sorted(path.name for path in SOURCES.parent.iterdir() if path != SOURCES)
+    text = SOURCES.read_text() if SOURCES.exists() else ''
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    if active or others or f'URIs: {url}' not in text or 'Enabled: no' in text:
+        fail('the archive snapshot is not the only package source (run apt-snapshot.sh first)')
+
+
+def sync(extra):
+    values = archive()
+    sources_check(values)
+    for name in extra:
+        if not NAME.fullmatch(name):
+            fail(f'invalid build tool name {name!r}')
+    want = listed(kind())
+    packages = installed()
+    held = sorted(name for name in present(packages) if matches(name, held_globs()))
+    if held:
+        run(['apt-mark', 'hold'] + held, 'packages-sync.log')
+    targets = sorted((want | set(extra)) - set(held))
+    run(APT + ['install', '--no-install-recommends'] + targets, 'packages-sync.log')
+    # Packages of the base that the list also names are brought to the snapshot's version
+    # by the install above; the rest of the base is purged by enforce, or held.
+    run(APT + ['dist-upgrade', '--no-install-recommends'], 'packages-sync.log')
+    if held:
+        # The holds only kept the upgrade above off the kernels and the boot chain; the
+        # Secure Boot builder's own installation runs after this as it always did.
+        run(['apt-mark', 'unhold'] + held, 'packages-sync.log')
+    say(f'synced snapshot={values["WL_ARCHIVE_SNAPSHOT"]} installed={len(present(installed()))} '
+        f'held={len(held)}')
+
+
+def report(want, have):
+    missing, extra = sorted(want - have), sorted(have - want)
+    lines = [f'missing {name}' for name in missing] + [f'extra {name}' for name in extra]
+    (RESULTS / 'packages-diff.txt').write_text(''.join(line + '\n' for line in lines))
+    packages = installed()
+    (RESULTS / 'packages-installed.tsv').write_text(''.join(
+        f'{name}\t{version}\t{status}\n' for name, (status, version) in sorted(packages.items())))
+    for line in lines[:60]:
+        say(line)
+    return missing, extra
+
+
+def enforce():
+    values = archive()
+    image_kind = kind()
+    want = listed(image_kind)
+    for name in want:
+        if matches(name, refused()):
+            fail(f'{name} is both listed and refused')
+    packages = installed()
+    have = present(packages)
+    missing = want - have
+    if missing:
+        report(want, have)
+        fail(f'{len(missing)} listed packages are not installed (packages-diff.txt)')
+    purge = sorted(set(packages) - want)
+    if purge:
+        simulated = output(['apt-get', '-s', 'purge'] + [name for name in purge if name in have])
+        taken = set(re.findall(r'^(?:Purg|Remv) (\S+)', simulated, re.M))
+        if taken & want:
+            fail('purging the unlisted packages would remove listed ones: '
+                 + ' '.join(sorted(taken & want)[:20]))
+        run(['apt-mark', 'manual'] + sorted(want), 'packages-enforce.log')
+        gone = [name for name in purge if name in have]
+        if gone:
+            run(APT + ['purge'] + gone, 'packages-enforce.log')
+        rest = sorted(set(installed()) - want)
+        if rest:
+            # Configuration left by packages removed earlier (status rc).
+            run(['dpkg', '--purge'] + rest, 'packages-enforce.log')
+    for command, database, names in (('userdel', 'passwd', LEFTOVER_USERS),
+                                     ('groupdel', 'group', LEFTOVER_GROUPS)):
+        for name in names:
+            if subprocess.run(['getent', database, name], capture_output=True).returncode == 0:
+                status = run([command, name], 'packages-enforce.log', check=False)
+                say(f'{command} {name} exit={status}')
+    if NETPLAN_CLOUD.exists():
+        NETPLAN_OWN.write_text(NETPLAN)
+        NETPLAN_OWN.chmod(0o600)
+        NETPLAN_CLOUD.unlink()
+    # The cloud image's own sysctl file (IPv6 temporary addresses off) is not a package's;
+    # the image keeps the distribution's default from procps instead.
+    for leftover in (Path('/etc/cloud'), Path('/etc/sysctl.d/99-cloudimg-ipv6.conf')):
+        if leftover.exists():
+            run(['rm', '-rf', '--one-file-system', str(leftover)], 'packages-enforce.log')
+    verify(values, image_kind, want)
+
+
+def verify(values, image_kind, want):
+    packages = installed()
+    have = present(packages)
+    odd = sorted(f'{name}={status}' for name, (status, _) in packages.items()
+                 if status not in ('ii', 'hi'))
+    if odd:
+        fail(f'packages in an unfinished state: {odd[:10]}')
+    missing, extra = report(want, have)
+    if missing or extra:
+        fail(f'installed packages differ from preview.list ({image_kind}): '
+             f'{len(missing)} missing, {len(extra)} extra (packages-diff.txt)')
+    held = held_globs()
+    index = snapshot_versions(values)
+    stray = sorted(f'{name}={version}' for name, (_, version) in packages.items()
+                   if not matches(name, held) and (name, version) not in index)
+    if stray:
+        (RESULTS / 'packages-not-in-snapshot.txt').write_text('\n'.join(stray) + '\n')
+        fail(f'{len(stray)} installed versions are not in the snapshot: {stray[:5]}')
+    # Every listed package is at the snapshot's candidate: installing them again changes
+    # nothing. (A whole-system upgrade would also move the held kernels to another ABI.)
+    pending = output(['apt-get', '-s', 'install', '--no-install-recommends'] +
+                     sorted(name for name in want if not matches(name, held)))
+    moves = re.findall(r'^(?:Inst|Remv|Purg) (\S+)', pending, re.M)
+    if moves:
+        fail(f'packages differ from the snapshot\'s candidates: {moves[:10]}')
+    run(['apt-get', 'check'], 'packages-enforce.log')
+    say(f'enforced kind={image_kind} packages={len(have)} '
+        f'held={sum(1 for name in have if matches(name, held))}')
+
+
+def seal():
+    values = archive()
+    image_kind = kind()
+    enforce()
+    held = sorted(name for name, (status, _) in installed().items() if status == 'hi')
+    if held:
+        # The image keeps plain selections (unit way-previewkernel decides what refuses
+        # a distribution kernel).
+        run(['apt-mark', 'unhold'] + held, 'packages-seal.log')
+    inrelease = []
+    for path in snapshot_lists(values):
+        if path.name.endswith('InRelease'):
+            inrelease.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}')
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    SOURCES.write_text(
+        '# The packages of this image are Ubuntu packages, unmodified, installed from the\n'
+        f'# distributor\'s archive snapshot {values["WL_ARCHIVE_SNAPSHOT"]} (snapshot.ubuntu.com).\n'
+        '# This entry is disabled: WayLinux has no package updates yet, and packages from\n'
+        '# the distributor\'s archive would replace WayLinux files and bring back what the\n'
+        '# image leaves out (see /etc/apt/preferences.d/waylinux-refused.pref).\n'
+        'Types: deb\n'
+        f'URIs: {url}\n'
+        f'Suites: {values["WL_ARCHIVE_SUITES"]}\n'
+        f'Components: {values["WL_ARCHIVE_COMPONENTS"]}\n'
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
+        'Check-Valid-Until: no\n'
+        'Enabled: no\n')
+    Path('/etc/apt/sources.list').write_text(
+        '# The package sources of this image are in /etc/apt/sources.list.d/ (disabled).\n')
+    names = refused()
+    PREFERENCES.write_text(
+        '# Packages the WayLinux preview does not ship: commercial-service clients and\n'
+        '# their notices, update and release-upgrade notifiers, crash reporting, store and\n'
+        '# container tooling, cloud provisioning, and the distributor\'s metapackages.\n'
+        '# Refused from every source, so that no installation brings one back.\n'
+        f'Package: {" ".join(names)}\n'
+        'Pin: version *\n'
+        'Pin-Priority: -1\n')
+    BUILDER_CONF.unlink(missing_ok=True)
+    for path in LISTS.iterdir():
+        if path.is_file() and path.name != 'lock':
+            path.unlink()
+    run(['apt-get', 'clean'], 'packages-seal.log')
+    packages = installed()
+    Path('/etc/way/distribution-packages').write_text(''.join(
+        f'{name}\t{version}\n' for name, (_, version) in sorted(packages.items())))
+    Path('/etc/way/archive-snapshot').write_text(
+        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\n'
+        f'suites={values["WL_ARCHIVE_SUITES"]}\ncomponents={values["WL_ARCHIVE_COMPONENTS"]}\n'
+        f'kind={image_kind}\npackages={len(packages)}\n' + ''.join(line + '\n' for line in inrelease))
+    say(f'sealed kind={image_kind} snapshot={values["WL_ARCHIVE_SNAPSHOT"]} packages={len(packages)}')
+
+
+def main():
+    guard()
+    if len(sys.argv) >= 2 and sys.argv[1] == 'sync':
+        sync(sys.argv[2:])
+    elif sys.argv[1:] == ['enforce']:
+        enforce()
+    elif sys.argv[1:] == ['seal']:
+        seal()
+    else:
+        fail('usage: guest.py sync [package ...] | enforce | seal')
+
+
+if __name__ == '__main__':
+    main()

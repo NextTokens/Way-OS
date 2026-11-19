@@ -79,6 +79,16 @@ trap 'rm -rf "$DISKS"; if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then rm -f "$WL_
 # from a copy in which run.sh is executable: a checkout that does not keep
 # file modes must not turn a test into one that silently does not run.
 cp -R "$PAYLOAD" "$DISKS/payload"
+# Packages come from one dated snapshot of the archive (tools/instance/image.env): every
+# payload disk carries the values and the script that makes it the guest's only source.
+[ ! -e "$DISKS/payload/.way-archive" ] && [ ! -e "$DISKS/payload/.way-apt-snapshot.sh" ] ||
+    fail "$PAYLOAD has a file named .way-archive or .way-apt-snapshot.sh"
+(
+    . "$HERE/image.env"
+    printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
+        "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS"
+) > "$DISKS/payload/.way-archive"
+cp "$HERE/guest/apt-snapshot.sh" "$DISKS/payload/.way-apt-snapshot.sh"
 # The kernel log is part of the verdict, and nothing the payload can change may
 # take part in handing it over. So the payload disk, which the instance gets
 # read-only, has a run.sh of this script's: the static program

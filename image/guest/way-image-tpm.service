@@ -6,7 +6,7 @@ ConditionPathExists=/dev/vtpmx
 [Service]
 RuntimeDirectory=way-image-tpm
 RuntimeDirectoryMode=0700
-ExecStart=/usr/lib/way-image/tpm/lib/ld-linux-x86-64.so.2 --library-path /usr/lib/way-image/tpm/lib /usr/lib/way-image/tpm/swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=/run/way-image-tpm --seccomp action=none
+ExecStart=/usr/bin/swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=/run/way-image-tpm --seccomp action=none
 MemoryMax=64M
 TasksMax=16
 [Install]

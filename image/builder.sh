@@ -11,11 +11,22 @@ fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 started=$(date +%s)
 release=$(cat kernel/kernel.release)
 [ "$(uname -r)" = "$release" ] || fail 'builder kernel differs from package'
-if [ ! -d /usr/lib/grub/i386-pc ] || ! command -v gnome-terminal >/dev/null || ! command -v cage >/dev/null; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update > "$WAY_RESULTS/apt-update.log" 2>&1
-    apt-get install -y --no-install-recommends grub-pc-bin gnome-terminal cage wayland-utils > "$WAY_RESULTS/apt-install.log" 2>&1
-fi
+# The root's packages: exactly image/packages/preview.list, every one at the version of
+# the archive snapshot (tools/instance/image.env), the only source the guest is given.
+# The Ask programs are compiled and linked here against the image's own libraries with
+# tools from the same snapshot, which enforce then purges with everything else unlisted.
+export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
+case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
+sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
+python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev
+sh ./ask-build.sh
+python3 -I packages/guest.py enforce
+# The root file system is this project's, not the cloud image's (its label and fstab;
+# image/reproducible.py names the partitions).
+e2label /dev/vda1 waylinux-root
+sed -i 's/^LABEL=cloudimg-rootfs\([[:space:]]\)/LABEL=waylinux-root\1/' /etc/fstab
+grep -q '^LABEL=waylinux-root[[:space:]]' /etc/fstab && ! grep -q cloudimg /etc/fstab ||
+    fail 'root file system entry not renamed'
 systemctl stop gdm3 || :
 loginctl terminate-user ubuntu || :
 install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /usr/lib/way-auditlog /opt/way-ask \
@@ -26,11 +37,9 @@ cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/w
 cp bin/way-firstboot bin/way-audit-verify /usr/lib/way-image/
 install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
 install -m 755 guest/audit-check /usr/lib/way-image/
-cp -R ask/bin ask/lib /opt/way-ask/
-cp -R tpm /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
 cp guest/agent-request /usr/lib/way-image/agent-request
-chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request /opt/way-ask/bin/*
+chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request
 printf 'u way-ask - "Way answer service" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\ng way-system-agent 61112\nu way-system-agent 61112:61112 "Confined Way system agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
@@ -38,13 +47,23 @@ systemd-sysusers /etc/sysusers.d/way-auditlog.conf
 cp guest/70-way-auditlog.rules /etc/udev/rules.d/
 printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\n' > /etc/tmpfiles.d/way-image.conf
 cp guest/*.service /etc/systemd/system/
+if [ "$(cat packages/kind)" = standard ]; then
+    # The standard test image's in-guest TPM is the distribution's swtpm (preview.list);
+    # its AppArmor profile admits the service's state folder, and the profile cache is
+    # compiled again with that rule.
+    printf '# The Way test image keeps its software TPM state here (way-image-tpm.service).\nowner /run/way-image-tpm/ rw,\nowner /run/way-image-tpm/** rwk,\n' \
+        > /etc/apparmor.d/local/usr.bin.swtpm
+    apparmor_parser -r -W /etc/apparmor.d/usr.bin.swtpm
+fi
 cp guest/50-way-image.rules /etc/polkit-1/rules.d/
+# Kernel exposure settings of our own, not a distribution package's (the drop-in says why).
+install -m 644 guest/99-way-kernel-exposure.conf /etc/sysctl.d/99-way-kernel-exposure.conf
 sh guest/provision-prompt.sh
 for name in wayllm-broker way-askd ai; do
     cat > "/usr/local/bin/$name" <<WRAPPER
 #!/bin/sh
 export WAY_RUNTIME_DIR=\${WAY_RUNTIME_DIR:-/run/way-ask}
-exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/lib/ld-linux-x86-64.so.2 --library-path /opt/way-ask/lib /opt/way-ask/bin/$name "\$@"
+exec /usr/lib/way-w1/way-launch ordinary /opt/way-ask/bin/$name "\$@"
 WRAPPER
     chmod 755 "/usr/local/bin/$name"
 done
@@ -117,8 +136,6 @@ depmod "$release"
 install -m 644 kernel/bzImage "/boot/vmlinuz-$release"
 install -m 644 kernel/config "/boot/config-$release"
 install -m 644 kernel/System.map "/boot/System.map-$release"
-SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
-case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
 printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
 install -d /etc/dracut.conf.d
 printf 'hostonly_cmdline="no"\n' > /etc/dracut.conf.d/way-image.conf
@@ -156,8 +173,8 @@ if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi
 rm -f /etc/sudoers.d/90-cloud-init-users /etc/ssh/ssh_host_* /root/.ssh/authorized_keys
 passwd -l root
 systemctl disable ssh.service ssh.socket 2>/dev/null || :
-systemctl mask snapd.service snapd.socket snapd.seeded.service apt-daily.timer apt-daily-upgrade.timer \
-    unattended-upgrades.service motd-news.timer update-notifier-download.timer fwupd-refresh.timer
+# The store, the unattended upgrader and the update notifier are not installed (refused.list).
+systemctl mask apt-daily.timer apt-daily-upgrade.timer motd-news.timer fwupd-refresh.timer
 systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service wayllm-broker.service \
     way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service way-sak.service
 systemctl set-default graphical.target

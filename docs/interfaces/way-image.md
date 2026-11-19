@@ -112,14 +112,15 @@ serial log. These commands never boot or install onto a host disk.
 | `/boot/vmlinuz-7.3.4-way+`, `initrd.img-*`, `config-*`, `System.map-*` | Documented kernel file package; first GRUB entry points at Way |
 | `/lib/modules/7.3.4-way+` | Matching modules and depmod indexes; engine and decision modules load at boot |
 | `/usr/lib/way-w1` | Real plane, gate, clients, launcher, session supervisor, quota recorder and desktop presenter |
-| `/opt/way-ask/{bin,lib}`, `/usr/local/bin/{ai,wayllm-broker,way-askd}` | Broker, answer route and labelled CLI with their libraries; wrappers drop Way rights |
+| `/opt/way-ask/bin`, `/usr/local/bin/{ai,wayllm-broker,way-askd}` | Broker, answer route and labelled CLI, compiled and linked in the builder guest against the image's own C library and libcurl (hashes and tool versions in `/etc/way/guest-built`); wrappers drop Way rights |
 | `/etc/wayllm/providers.d` | Empty provider table: only the deterministic mock is available |
 | `/usr/share/gnome-shell/extensions/way-desktop@waylinux` | System Ask Bar extension and compiled schema; its Shell consent socket is not served |
 | `/usr/lib/way-prompt`, `/etc/way-prompt` | Separate Cage/GTK presenter, session-control helper and trusted return-session binding |
-| `/usr/lib/way-image` | First boot, session launcher, guest software TPM and audit-check wrapper/verifier |
+| `/usr/lib/way-image` | First boot, session launcher and audit-check wrapper/verifier (the standard image's software TPM is the distribution's `swtpm` package, `/usr/bin/swtpm`) |
 | `/usr/lib/way-auditlog`, `/var/lib/way-auditlog/audit.wal` | Persistent collector and its journal, including links across boots |
-| `/etc/way/{image-manifest,distribution-packages}` | Source identity, binary hashes and distribution package versions |
+| `/etc/way/{image-manifest,distribution-packages,archive-snapshot}` | Source identity, binary hashes, the archive snapshot, and the distribution package versions |
 | `/etc/apt/preferences.d/way-boot.pref` | APT pin: no distribution kernel, kernel module, header or meta package, and no distributor Secure Boot loader, is ever installed |
+| `/etc/sysctl.d/99-way-kernel-exposure.conf` | Kernel exposure settings of this project (below) |
 | `/etc/way/setup` | Durable owner choices; created only after successful first boot |
 
 No distribution kernel is installed (owner decision 9; "Kernel files, what can boot them"
@@ -191,6 +192,65 @@ journal verifier's status (0, 2 incomplete, 3 collector lag, 1 otherwise; see
 guest, via `/dev/vtpmx`, with fresh state each boot. It is useful test evidence,
 not a physical trust anchor against guest root. Archived journal checkpoints
 are recorded PCR observations, not signed TPM quotes.
+
+## The root's packages
+
+The image is still made on the distribution's cloud image (the builder guest's own
+disk), but its packages are this project's list: `image/packages/preview.list` names
+every installed binary package exactly, with no distributor metapackage (1,161 in the
+standard image, 1,168 in the Secure Boot and release images). The builder guest takes
+packages only from the dated archive snapshot `WL_ARCHIVE_SNAPSHOT` of
+`tools/instance/image.env` (`tools/instance/guest/apt-snapshot.sh`; phased updates are
+all taken, so the result does not depend on the disk's identity), brings every listed
+package to the snapshot's version, purges every package the list does not name, and
+fails unless the installed set equals the list and every version is the snapshot's
+(`image/packages/guest.py`). Two builds on different days therefore install the same
+packages at the same versions (`tests/way-reprobuild/packages.py` compares two images).
+
+Left out, by the categories of the base-distribution investigation (an engineering
+reading of the distributor's policy, not legal advice): commercial-service clients and
+their notices and APT hooks, update and release-upgrade notifiers, crash reporting,
+store and container tooling, cloud provisioning (with its account, network and sysctl
+leftovers) and the metapackages (`image/packages/refused.list`). The image ships
+`/etc/apt/sources.list.d/ubuntu.sources` pointing at the snapshot and **disabled**, and
+`/etc/apt/preferences.d/waylinux-refused.pref`, which refuses those packages from any
+source; no package index is shipped. The distribution's branding, artwork and trade
+dress are still installed: unit way-brand replaces them together with the walk detectors
+that key on them (they are marked `way-brand` in `refused.list`). The distribution's
+kernels and boot chain are held at the base disk's version (`image/packages/held.list`)
+for unit way-previewkernel. The partitions carry this project's names and identities
+(`waylinux-root`, `waylinux-boot`, `waylinux-bios`, `waylinux-efi`; disk and partition
+GUIDs derived from the commits, `image/reproducible.py`), and the root file system is
+labelled `waylinux-root`.
+
+No file of the build machine is in an image. The Ask programs, which need libcurl, are
+compiled and linked in the builder guest against the image's own libraries with tools
+from the same snapshot, which are purged again. Every image build ends with
+`image/packages/check.py`, which reads the built qcow2 itself (GPT, both ext4 file
+systems, the package database) and fails the build when a partition name, the package
+set, the archive entry or the refusals are wrong, or when a program file (any ELF
+object) is neither a package's file as dpkg recorded it, nor one this project staged,
+nor one linked in the guest on the image's loader and packaged libraries, nor a module
+of the image's kernel, nor a byte-for-byte copy of a package's file. The host self-test
+is `sh tests/way-packages/run.sh`.
+
+## Kernel exposure settings
+
+The image sets these in `/etc/sysctl.d/99-way-kernel-exposure.conf`, read after every
+file of the distribution, so they no longer depend on a distribution package (before,
+`procps` set `kptr_restrict` 1 and `ptrace_scope` 1, and the others were the kernel's
+build defaults). The image walk reads them back under `/proc/sys` in each booted image
+and fails on a weaker value; `image/packages/check.py` fails an image in which a later
+sysctl file sets one of them.
+
+| Setting | Value | Why |
+|---|---|---|
+| `kernel.kptr_restrict` | 2 | Kernel addresses are hidden from every reader, root included: they help an exploit and nothing in the image needs them |
+| `kernel.dmesg_restrict` | 1 | The kernel log only for `CAP_SYSLOG`; also what `CONFIG_SECURITY_DMESG_RESTRICT=y` makes the default |
+| `kernel.perf_event_paranoid` | 2 | No CPU-wide, kernel or tracepoint profiling without `CAP_PERFMON`; the upstream kernel has no stricter level (a process can still profile itself) |
+| `kernel.unprivileged_bpf_disabled` | 1 | No BPF for unprivileged users and no switching it back on until the next boot; stronger than the `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y` default (2), which an administrator may undo |
+| `kernel.yama.ptrace_scope` | 2 | Attaching with ptrace needs `CAP_SYS_PTRACE`, so a program cannot read or drive another program of the same user (an agent and its user's session); 3 would also forbid it to the administrator until reboot |
+| `kernel.kexec_load_disabled` | 1 | No other kernel can be loaded by kexec until the next boot; nothing in the image or its recovery uses kexec |
 
 ## Kernel files, what can boot them, what checks them
 

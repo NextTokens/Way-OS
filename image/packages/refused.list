@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Packages of the distribution that the preview does not ship, by category of
+# local/tmp/release-plan/BRAND-COMPLIANCE.md section 1.2 (an engineering reading of
+# the distributor's policy, not legal advice). One entry per line:
+#
+#   <package name or glob>  <category>  <state>
+#
+# state "refused": never in preview.list; the image builder purges it, the image
+# carries an APT preference (Pin-Priority -1) that refuses it, and
+# image/packages/check.py fails a built image that has it installed.
+# state "way-brand": refused in principle, still installed until unit way-brand
+# replaces the trade dress and artwork in one step with the walk detectors that key
+# on them (gnome-shell depends on ubuntu-wallpapers; gdm3 takes ubuntu-session as its
+# first session alternative). The check reports these and does not fail on them.
+# Moving an entry from way-brand to refused, and its line out of preview.list, is the
+# whole change for each.
+#
+# Kernels, initrds and the boot chain are not listed here: unit way-previewkernel
+# removes the boot path (see held.list).
+
+# Commercial service clients and their notices and APT hooks.
+ubuntu-pro-client               commercial-service  refused
+ubuntu-pro-client-l10n          commercial-service  refused
+ubuntu-advantage-desktop-daemon commercial-service  refused
+ubuntu-advantage-tools          commercial-service  refused
+landscape-common                commercial-service  refused
+landscape-client                commercial-service  refused
+motd-news-config                commercial-service  refused
+
+# Update and release-upgrade notifiers.
+update-notifier                 update-notifier     refused
+update-notifier-common          update-notifier     refused
+update-manager                  update-notifier     refused
+update-manager-core             update-notifier     refused
+python3-update-manager          update-notifier     refused
+ubuntu-release-upgrader-core    update-notifier     refused
+ubuntu-release-upgrader-gtk     update-notifier     refused
+python3-distupgrade             update-notifier     refused
+unattended-upgrades             update-notifier     refused
+
+# Crash reporting. libwhoopsie0, libwhoopsie-preferences0 and whoopsie-preferences
+# stay for now: gnome-control-center depends on whoopsie-preferences, and nothing that
+# sends a report (apport, whoopsie) is installed. Unit way-brand verifies the settings
+# panel that shows them (BRAND-COMPLIANCE.md section 3, "branded strings").
+apport                          crash-reporting     refused
+apport-core-dump-handler        crash-reporting     refused
+apport-symptoms                 crash-reporting     refused
+apport-gtk                      crash-reporting     refused
+python3-apport                  crash-reporting     refused
+python3-problem-report          crash-reporting     refused
+whoopsie                        crash-reporting     refused
+kerneloops                      crash-reporting     refused
+
+# Store and container tooling. libsnapd-glib-2-1 stays (a library that only talks to
+# a snapd socket; the distribution's pipewire and wireplumber builds depend on it), and
+# so does gir1.2-snapd-2 until way-brand removes gnome-shell-ubuntu-extensions, its
+# only remaining user.
+snapd                           store-container     refused
+snap-confine                    store-container     refused
+lxd-installer                   store-container     refused
+lxd-agent-loader                store-container     refused
+lxd                             store-container     refused
+gnome-software-plugin-snap      store-container     refused
+
+# Cloud provisioning (the cloud image stays only as the base of builder guests).
+cloud-init                      cloud-provisioning  refused
+cloud-init-base                 cloud-provisioning  refused
+cloud-guest-utils               cloud-provisioning  refused
+cloud-initramfs-copymods        cloud-provisioning  refused
+cloud-initramfs-dyn-netconf     cloud-provisioning  refused
+cloud-initramfs-growroot        cloud-provisioning  refused
+overlayroot                     cloud-provisioning  refused
+
+# The distributor's metapackages: the list names every package itself.
+ubuntu-minimal                  metapackage         refused
+ubuntu-standard                 metapackage         refused
+ubuntu-server                   metapackage         refused
+ubuntu-server-minimal           metapackage         refused
+ubuntu-cloud-minimal            metapackage         refused
+ubuntu-desktop                  metapackage         refused
+ubuntu-desktop-minimal          metapackage         refused
+ubuntu-kernel-accessories       metapackage         refused
+ubuntu-drivers-common           metapackage         refused
+
+# Branding, artwork and trade dress: replaced by unit way-brand.
+ubuntu-wallpapers               artwork             way-brand
+ubuntu-wallpapers-resolute      artwork             way-brand
+plymouth-theme-ubuntu-text      artwork             way-brand
+yaru-theme-gnome-shell          trade-dress         way-brand
+ubuntu-session                  trade-dress         way-brand
+gnome-shell-ubuntu-extensions   trade-dress         way-brand
+ubuntu-settings                 trade-dress         way-brand

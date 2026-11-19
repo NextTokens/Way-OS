@@ -39,10 +39,15 @@ grep -qx 'bash ./archive.sh' "$payload/base-builder.sh" || {
 }
 sed -i '/^bash \.\/archive\.sh$/d' "$payload/base-builder.sh"
 printf '#!/bin/sh\nset -eu\nsh ./base-builder.sh\nsh ./secureboot-builder.sh\n' > "$payload/test.sh"
+# This image's package list (image/packages/preview.list, kind uefi).
+printf 'uefi\n' > "$payload/packages/kind"
+snapshot=$(sed -n 's/^archive_snapshot=//p' "$payload/manifest")
 {
     printf 'format=1\nouter_commit=%s\nkernel_commit=%s\n' "$outer_commit" "$kernel_commit"
     printf 'kernel_release=%s\nbase=desktop\n' "$(cat "$payload/kernel/kernel.release")"
-    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* ask/bin/* guest/* prompt/* archive.sh archive-excludes *builder.sh test.sh)
+    printf 'archive_snapshot=%s\n' "$snapshot"
+    (cd "$payload" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* archive.sh archive-excludes *builder.sh test.sh)
+    (cd "$payload" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$payload/manifest"
 name=way-secureboot-builder-$(date +%Y%m%d-%H%M%S)-$$
 printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"
@@ -72,6 +77,7 @@ python3 image/reproducible.py scan "$TMPDIR/canonical.raw" "$old_root_uuid" "$ol
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-test.new.qcow2"
+python3 image/packages/check.py "$WL_IMAGE_OUT/way-test.new.qcow2" uefi "$payload/manifest"
 python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
 python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-test.new.qcow2" --kind uki \

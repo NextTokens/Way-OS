@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Judge a built image's root against image/packages, reading the image itself.
+
+    python3 image/packages/check.py IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
+
+Nothing is mounted and nothing the builder guest reported is trusted: the GPT, the file
+systems and the package database are read from the image with the project's readers
+(tests/way-reprobuild/check.py for the disk, tools/release/ext4.py for the files). The
+image fails when
+
+  - a partition does not carry this project's name, or the root file system its label,
+    or a name or label of the distribution's cloud image is left;
+  - the installed packages (dpkg's status in the image) differ from preview.list for the
+    kind, a package is in another state than installed, or a refused package is there;
+  - the archive entry is not the snapshot of tools/instance/image.env, disabled, the
+    refusing APT preference is missing, package indexes are shipped, or the image's
+    records of the snapshot disagree;
+  - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
+    shipped as they are, or a sysctl file read after them sets one of their keys;
+  - a program file (an ELF object, anywhere in the root or boot file system) is neither
+    a package's file as dpkg recorded it, nor a file this project staged (its SHA-256 in
+    a MANIFEST given), nor one the builder linked from staged sources against the image's
+    own libraries (/etc/way/guest-built, with its loader and libraries checked here), nor
+    a module of this image's kernel, nor a byte-for-byte copy of a package's file (the
+    boot loader's modules); or anything is left where host libraries used to be copied.
+
+The last rule is the check that no file of the build machine is in the image.
+"""
+import fnmatch
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'image')]
+import ext4  # noqa: E402  pylint: disable=wrong-import-position
+import reproducible  # noqa: E402  pylint: disable=wrong-import-position
+
+PACKAGES = ROOT / 'image/packages'
+KINDS = ('standard', 'uefi')
+ROOT_LABEL = 'waylinux-root'
+SOURCES = 'etc/apt/sources.list.d/ubuntu.sources'
+PREFERENCES = 'etc/apt/preferences.d/waylinux-refused.pref'
+# Where the image builder once copied the build machine's libraries and TPM emulator.
+FORBIDDEN = ('opt/way-ask/lib/', 'usr/lib/way-image/tpm/')
+MERGED = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/lib64'}
+LOADER = '/lib64/ld-linux-x86-64.so.2'
+LIBRARY_DIRS = ('usr/lib/x86_64-linux-gnu', 'usr/lib', 'usr/lib64')
+EXPOSURE = 'etc/sysctl.d/99-way-kernel-exposure.conf'
+SYSCTL_DIRS = ('etc/sysctl.d/', 'run/sysctl.d/', 'usr/local/lib/sysctl.d/', 'usr/lib/sysctl.d/')
+
+
+def load_reader():
+    spec = importlib.util.spec_from_file_location('way_packages_disk',
+                                                  ROOT / 'tests/way-reprobuild/check.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def entries(path):
+    return [line.split() for line in path.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith('#')]
+
+
+def listed(kind):
+    names = set()
+    for row in entries(PACKAGES / 'preview.list'):
+        if len(row) == 1 or row[1] == kind:
+            names.add(row[0])
+    return names
+
+
+def refused(state):
+    return [row[0] for row in entries(PACKAGES / 'refused.list') if row[2] == state]
+
+
+def archive():
+    values = {}
+    for line in (ROOT / 'tools/instance/image.env').read_text().splitlines():
+        match = re.fullmatch(r'(WL_ARCHIVE_[A-Z]+)="([^"]*)"', line.strip())
+        if match:
+            values[match[1]] = match[2]
+    return values
+
+
+def canonical(path):
+    path = path.strip('/')
+    head, _, rest = path.partition('/')
+    if head in MERGED:
+        return MERGED[head] + ('/' + rest if rest else '')
+    return path
+
+
+def our_hashes(manifests):
+    hashes, release = set(), None
+    for manifest in manifests:
+        for line in Path(manifest).read_text().splitlines():
+            match = re.fullmatch(r'([0-9a-f]{64})  \S+', line)
+            if match:
+                hashes.add(match[1])
+            elif line.startswith('kernel_release='):
+                release = line.split('=', 1)[1]
+    return hashes, release
+
+
+class Tree:
+    """The regular files of one ext4 file system of the image, by path."""
+
+    def __init__(self, partition, prefix=''):
+        self.system = ext4.Ext4(partition)
+        self.files = {}
+        for inode, _ in self.system.files():
+            for names in self.system.names_of[inode.number]:
+                self.files[prefix + '/'.join(names)] = inode
+
+    def read(self, path, limit=None):
+        return self.system.read(self.files[path], limit)
+
+    def text(self, path):
+        return self.read(path).decode('utf-8', 'replace') if path in self.files else ''
+
+
+def gpt(reader, image, scratch, size):
+    """(type, unique GUID, name, start, length) for every partition, from the image."""
+    header = reader.nbd_bytes(image, scratch, 512, 512)
+    found = []
+    entries_lba, count, entry_size = struct.unpack_from('<QII', header, 72)
+    table = reader.nbd_bytes(image, scratch, entries_lba * 512, count * entry_size)
+    for index, start, length, _ in reader.gpt_partitions(image, scratch, size):
+        entry = table[index * entry_size:(index + 1) * entry_size]
+        found.append((uuid.UUID(bytes_le=entry[:16]), uuid.UUID(bytes_le=entry[16:32]),
+                      entry[56:128].decode('utf-16le').rstrip('\0'), start, length))
+    return found, uuid.UUID(bytes_le=header[56:72])
+
+
+def sysctl_key(line):
+    line = line.strip()
+    if not line or line[0] in '#;' or '=' not in line:
+        return None
+    return line.split('=', 1)[0].strip().lstrip('-').replace('/', '.')
+
+
+def dpkg_status(text):
+    packages = {}
+    for block in text.split('\n\n'):
+        fields = dict(re.findall(r'^([A-Za-z-]+): (.*)$', block, re.M))
+        if 'Package' in fields:
+            packages[fields['Package']] = (fields.get('Status', ''), fields.get('Version', ''))
+    return packages
+
+
+def elf_links(data):
+    """The interpreter and needed libraries of a 64-bit little-endian ELF executable."""
+    if data[4:6] != b'\x02\x01':
+        raise ValueError('not a 64-bit little-endian ELF object')
+    phoff, = struct.unpack_from('<Q', data, 32)
+    phentsize, phnum = struct.unpack_from('<HH', data, 54)
+    interpreter, dynamic, loads = None, None, []
+    for index in range(phnum):
+        kind, _, offset, vaddr, _, filesz, _, _ = struct.unpack_from(
+            '<IIQQQQQQ', data, phoff + index * phentsize)
+        if kind == 3:
+            interpreter = data[offset:offset + filesz].split(b'\0', 1)[0].decode()
+        elif kind == 2:
+            dynamic = (offset, filesz)
+        elif kind == 1:
+            loads.append((vaddr, offset, filesz))
+    needed, strtab = [], None
+    if dynamic:
+        for position in range(dynamic[0], dynamic[0] + dynamic[1], 16):
+            tag, value = struct.unpack_from('<qQ', data, position)
+            if tag == 0:
+                break
+            if tag == 1:
+                needed.append(value)
+            elif tag == 5:
+                strtab = next(offset + value - vaddr for vaddr, offset, size in loads
+                              if vaddr <= value < vaddr + size)
+    names = [data[strtab + at:data.index(b'\0', strtab + at)].decode() for at in needed]
+    return interpreter, names
+
+
+class Judge:
+    def __init__(self, kind, manifests):
+        self.kind = kind
+        self.failures, self.notes = [], []
+        self.ours, self.release = our_hashes(manifests)
+        self.archive = archive()
+
+    def fail(self, message):
+        self.failures.append(message)
+
+    def layout(self, partitions, disk_guid, labels):
+        names = {kind: name for kind, _, name, _, _ in partitions}
+        for kind, wanted in reproducible.PARTITION_NAMES.items():
+            if names.get(kind) != wanted:
+                self.fail(f'partition {kind} is named {names.get(kind)!r}, not {wanted!r}')
+        for text in list(names.values()) + list(labels.values()):
+            if 'cloudimg' in text.lower():
+                self.fail(f'a name of the cloud image is left: {text!r}')
+        if labels.get('root') != ROOT_LABEL:
+            self.fail(f'root file system label is {labels.get("root")!r}, not {ROOT_LABEL!r}')
+        if disk_guid == uuid.UUID('00000000-0000-0000-0000-000000000000'):
+            self.fail('the disk has no GUID')
+
+    def packages(self, tree):
+        status = dpkg_status(tree.text('var/lib/dpkg/status'))
+        odd = sorted(name for name, (state, _) in status.items() if state != 'install ok installed')
+        if odd:
+            self.fail(f'packages not plainly installed: {odd[:10]}')
+        have = {name for name, (state, _) in status.items() if state == 'install ok installed'}
+        want = listed(self.kind)
+        if have != want:
+            self.fail(f'installed packages differ from preview.list ({self.kind}): missing '
+                      f'{sorted(want - have)[:15]}, extra {sorted(have - want)[:15]}')
+        bad = sorted(name for name in have
+                     if any(fnmatch.fnmatchcase(name, glob) for glob in refused('refused')))
+        if bad:
+            self.fail(f'refused packages installed: {bad}')
+        deferred = sorted(name for name in have
+                          if any(fnmatch.fnmatchcase(name, glob) for glob in refused('way-brand')))
+        if deferred:
+            self.notes.append(f'{len(deferred)} packages wait for unit way-brand: {" ".join(deferred)}')
+        recorded = dict(line.split('\t', 1) for line in
+                        tree.text('etc/way/distribution-packages').splitlines() if '\t' in line)
+        if recorded != {name: version for name, (_, version) in status.items()}:
+            self.fail('/etc/way/distribution-packages differs from the package database')
+        return status
+
+    def sources(self, tree):
+        values = self.archive
+        url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+        others = sorted(path for path in tree.files
+                        if path.startswith('etc/apt/sources.list.d/') and path != SOURCES)
+        if others:
+            self.fail(f'other archive entries: {others}')
+        stanzas = [block for block in re.split(r'\n\s*\n', tree.text(SOURCES))
+                   if re.search(r'^Types:', block, re.M)]
+        if not stanzas:
+            self.fail('no archive entry')
+        for block in stanzas:
+            if not re.search(r'^Enabled: no$', block, re.M):
+                self.fail('the archive entry is enabled')
+            if re.findall(r'^URIs: (.*)$', block, re.M) != [url]:
+                self.fail(f'the archive entry does not name the snapshot {url}')
+        if any(line.strip() and not line.lstrip().startswith('#')
+               for line in tree.text('etc/apt/sources.list').splitlines()):
+            self.fail('/etc/apt/sources.list has an entry')
+        preference = tree.text(PREFERENCES)
+        pinned = set(re.findall(r'^Package: (.*)$', preference, re.M)[0].split()) \
+            if 'Package: ' in preference else set()
+        if not set(refused('refused')) <= pinned or 'Pin-Priority: -1' not in preference:
+            self.fail('the APT preference that refuses the refused packages is missing or short')
+        shipped = [path for path in tree.files
+                   if path.startswith('var/lib/apt/lists/') and not path.endswith('/lock')]
+        if shipped:
+            self.fail(f'package indexes are shipped: {shipped[:3]}')
+        snapshot = values['WL_ARCHIVE_SNAPSHOT']
+        manifest = re.findall(r'^archive_snapshot=(.*)$', tree.text('etc/way/image-manifest'), re.M)
+        record = re.findall(r'^snapshot=(.*)$', tree.text('etc/way/archive-snapshot'), re.M)
+        if manifest != [snapshot] or record != [snapshot]:
+            self.fail(f'the image records snapshot {manifest} / {record}, not {snapshot}')
+        if f'kind={self.kind}' not in tree.text('etc/way/archive-snapshot').splitlines():
+            self.fail('the image records another kind')
+
+    def exposure(self, tree):
+        ours = (ROOT / 'image/guest' / Path(EXPOSURE).name).read_bytes()
+        if EXPOSURE not in tree.files or tree.read(EXPOSURE) != ours:
+            self.fail(f'{EXPOSURE} is missing or not the project\'s')
+            return
+        keys = {sysctl_key(line) for line in ours.decode().splitlines() if sysctl_key(line)}
+        name = Path(EXPOSURE).name
+        later = [path for path in tree.files if path.startswith(SYSCTL_DIRS) and
+                 path.endswith('.conf') and Path(path).name > name]
+        for path in sorted(later) + ['etc/sysctl.conf']:
+            touched = {sysctl_key(line) for line in tree.text(path).splitlines()} & keys
+            if touched:
+                self.fail(f'{path} sets {sorted(touched)} after the image\'s own settings')
+
+    def programs(self, trees):
+        owned, recorded = set(), {}
+        root = trees[0]
+        for path in root.files:
+            if path.startswith('var/lib/dpkg/info/') and path.endswith('.list'):
+                owned.update(canonical(line) for line in root.text(path).splitlines() if line)
+            elif path.startswith('var/lib/dpkg/info/') and path.endswith('.md5sums'):
+                for line in root.text(path).splitlines():
+                    digest, _, name = line.partition('  ')
+                    recorded[canonical(name)] = digest
+        copies = set(recorded.values())
+        built = {}
+        for line in root.text('etc/way/guest-built').splitlines():
+            match = re.fullmatch(r'([0-9a-f]{64})  /(\S+)', line)
+            if match:
+                built[match[2]] = match[1]
+        modules = f'usr/lib/modules/{self.release}/' if self.release else None
+        counts = dict(package=0, ours=0, built=0, module=0, copy=0)
+        for tree in trees:
+            for path in sorted(tree.files):
+                if any(path.startswith(prefix) for prefix in FORBIDDEN):
+                    self.fail(f'{path}: where build-machine files used to be copied')
+                    continue
+                inode = tree.files[path]
+                if inode.size < 64 or tree.read(path, 4) != b'\x7fELF':
+                    if path.startswith('opt/') and path not in built:
+                        self.fail(f'{path}: neither a package\'s file nor built from staged sources')
+                    continue
+                data = tree.read(path)
+                md5 = hashlib.md5(data).hexdigest()
+                sha = hashlib.sha256(data).hexdigest()
+                name = canonical(path)
+                if name in owned:
+                    if name in recorded and recorded[name] != md5:
+                        self.fail(f'{path}: differs from the file its package installed')
+                    counts['package'] += 1
+                elif sha in self.ours:
+                    counts['ours'] += 1
+                elif built.get(path) == sha:
+                    self.linked(root, owned, path, data)
+                    counts['built'] += 1
+                elif modules and name.startswith(modules):
+                    counts['module'] += 1
+                elif md5 in copies:
+                    counts['copy'] += 1
+                else:
+                    self.fail(f'{path}: a program file of no package and not this project\'s')
+        for path in built:
+            if path not in root.files:
+                self.fail(f'{path}: recorded as built in the guest but missing')
+        return counts
+
+    def linked(self, root, owned, path, data):
+        interpreter, needed = elf_links(data)
+        if interpreter != LOADER or canonical(interpreter) not in owned:
+            self.fail(f'{path}: loader {interpreter!r} is not the image\'s')
+        for library in needed:
+            if not any(f'{folder}/{library}' in owned for folder in LIBRARY_DIRS):
+                self.fail(f'{path}: needs {library}, which no package of the image provides')
+
+
+def main():
+    if len(sys.argv) < 4 or sys.argv[2] not in KINDS:
+        raise SystemExit('usage: check.py IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
+    image, kind, manifests = Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3:]
+    reader = load_reader()
+    scratch = reader.scratch_dir()
+    reader.check_disk_space(scratch)
+    info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
+    if info.get('format') != 'qcow2' or info.get('backing-filename'):
+        raise SystemExit('check.py: the image must be a standalone qcow2')
+    judge = Judge(kind, manifests)
+    partitions, disk_guid = gpt(reader, image, scratch, info['virtual-size'])
+    trees, labels = [], {}
+    with tempfile.TemporaryDirectory(prefix='packages-', dir=scratch) as temporary:
+        work = Path(temporary)
+        for kind_guid, _, _, start, length in partitions:
+            label = {reproducible.ROOT_TYPE: 'root', reproducible.BOOT_TYPE: 'boot'}.get(kind_guid)
+            if not label:
+                continue
+            partition = work / label
+            reader.ext4_partition(image, scratch, start, length, partition, [0])
+            with partition.open('rb') as stream:
+                stream.seek(1024 + 0x78)
+                labels[label] = stream.read(16).split(b'\0', 1)[0].decode('ascii', 'replace')
+            trees.append(Tree(partition, '' if label == 'root' else 'boot/'))
+        if [tree for tree in trees if 'var/lib/dpkg/status' in tree.files] != trees[:1]:
+            raise SystemExit('check.py: no root file system first in the image')
+        judge.layout(partitions, disk_guid, labels)
+        status = judge.packages(trees[0])
+        judge.sources(trees[0])
+        judge.exposure(trees[0])
+        counts = judge.programs(trees)
+        for tree in trees:
+            tree.system.close()
+    for note in judge.notes:
+        print(f'way-packages: note: {note}')
+    if judge.failures:
+        for failure in judge.failures[:40]:
+            print(f'way-packages: FAIL {failure}', file=sys.stderr)
+        print(f'way-packages: FAIL {len(judge.failures)} findings in {image.name}', file=sys.stderr)
+        sys.exit(1)
+    print(f'way-packages: PASS {image.name} kind={kind} packages={len(status)} '
+          f'snapshot={judge.archive["WL_ARCHIVE_SNAPSHOT"]} elf: ' +
+          ' '.join(f'{key}={value}' for key, value in counts.items()))
+
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+    main()

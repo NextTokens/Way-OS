@@ -7,6 +7,9 @@ set -euo pipefail
     [ "$(findmnt -n -o SOURCE /)" = /dev/vda1 ] || exit 2
 epoch=$(cat kernel/source-date-epoch)
 case "$epoch" in ''|*[!0-9]*) exit 2;; esac
+# The last package change is behind: the image's package configuration is sealed
+# (packages/guest.py: the exact list again, the archive entry disabled, refusals).
+python3 -I packages/guest.py seal
 export SOURCE_DATE_EPOCH=$epoch
 . kernel/repro-ids
 old_root_uuid=$(blkid -s UUID -o value /dev/vda1)

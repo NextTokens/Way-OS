@@ -109,6 +109,14 @@ marks `run.sh` executable on the payload disk itself, because a checkout with `c
 false does not keep file modes: there `git commit -- <path>` records a new script as not
 executable whatever `chmod` or `git update-index --chmod=+x` said.
 
+Packages come from one place. Every payload disk also carries `.way-apt-snapshot.sh` and
+its values `.way-archive` (from `WL_ARCHIVE_*` in `tools/instance/image.env`): a payload
+that installs packages runs `sh /way/payload/.way-apt-snapshot.sh` first, which makes the
+dated archive snapshot the instance's only package source and fetches its indexes, and
+prints `WAY-ARCHIVE FAILED ...` when the snapshot service cannot be used. A payload must
+not name these two files itself. `tests/way-packages/run.sh` fails when a guest script
+installs packages without it.
+
 - Exit 0 for success. Print facts as `WAY-<TAG> ...` lines. A run fails, even if the exit
   status is 0, on a failure marker at the start of a line (`WAY-<TAG> FAILED ...` or
   `WAY-<TAG>-FAILED ...`, `<TAG>` being capitals and digits) and on a kernel splat in the

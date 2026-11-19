@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Host self-test of the preview root's package rules (image/packages).
+
+Builds small GPT disks with ext4 file systems from fixture trees (unprivileged:
+sfdisk and mkfs.ext4 on files, qemu-img), and requires that image/packages/check.py
+passes the good one and fails each broken one for its own reason; that
+image/reproducible.py names the partitions in both GPT copies, deterministically;
+that tests/way-reprobuild/packages.py tells two package lists apart; and that the
+lists themselves and every guest script that installs packages keep the rules.
+"""
+import copy
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+import zlib
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-packages')).resolve()
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT / 'image'), str(ROOT / 'image/packages')]
+import check as image_check  # noqa: E402  pylint: disable=wrong-import-position
+import reproducible  # noqa: E402  pylint: disable=wrong-import-position
+
+RELEASE = '7.9.9-way+'
+FAILED = []
+
+
+def result(name, good, detail=''):
+    print(f"way-packages selftest: {'ok' if good else 'FAIL'} {name}{': ' + detail if detail and not good else ''}")
+    if not good:
+        FAILED.append(name)
+
+
+def elf(needed=(), interpreter=b'/lib64/ld-linux-x86-64.so.2', salt=b''):
+    """A small 64-bit ELF executable with an interpreter and DT_NEEDED entries."""
+    base = 0x400000
+    strtab = b'\0' + b''.join(name.encode() + b'\0' for name in needed) + salt + b'\0'
+    header_size, ph_size = 64, 56
+    phnum = 3 if interpreter else 2
+    interp_at = header_size + phnum * ph_size
+    interp = (interpreter + b'\0') if interpreter else b''
+    strtab_at = interp_at + len(interp)
+    dynamic_at = (strtab_at + len(strtab) + 7) & ~7
+    offsets, cursor = [], 1
+    for name in needed:
+        offsets.append(cursor)
+        cursor += len(name) + 1
+    dynamic = b''.join(struct.pack('<qQ', 1, at) for at in offsets)
+    dynamic += struct.pack('<qQ', 5, base + strtab_at) + struct.pack('<qQ', 0, 0)
+    size = dynamic_at + len(dynamic)
+    ident = b'\x7fELF\x02\x01\x01' + b'\0' * 9
+    data = bytearray(ident + struct.pack('<HHIQQQIHHHHHH', 2, 62, 1, base, header_size, 0, 0,
+                                         header_size, ph_size, phnum, 64, 0, 0))
+    data += struct.pack('<IIQQQQQQ', 1, 5, 0, base, base, size, size, 0x1000)
+    if interpreter:
+        data += struct.pack('<IIQQQQQQ', 3, 4, interp_at, base + interp_at, base + interp_at,
+                            len(interp), len(interp), 1)
+    data += struct.pack('<IIQQQQQQ', 2, 6, dynamic_at, base + dynamic_at, base + dynamic_at,
+                        len(dynamic), len(dynamic), 8)
+    data += interp + strtab
+    data += b'\0' * (dynamic_at - len(data)) + dynamic
+    return bytes(data)
+
+
+def kind_names(kind):
+    return sorted(image_check.listed(kind))
+
+
+def snapshot():
+    return image_check.archive()
+
+
+def good_tree(kind='standard'):
+    """path -> bytes for the root file system, and for the boot file system."""
+    values = snapshot()
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    names = kind_names(kind)
+    libc = elf(salt=b'libc')
+    loader = elf(interpreter=None, salt=b'loader')
+    curl = elf(('libc.so.6',), salt=b'curl')
+    grub = elf(interpreter=None, salt=b'grub-module')
+    ours = elf(('libc.so.6',), salt=b'ours')
+    ai = elf(('libcurl.so.4', 'libc.so.6'))
+    files = {
+        'usr/lib/x86_64-linux-gnu/libc.so.6': libc,
+        'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2': loader,
+        'usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0': curl,
+        'usr/lib/grub/i386-pc/normal.mod': grub,
+        'usr/lib/way-w1/agentd': ours,
+        f'usr/lib/modules/{RELEASE}/kernel/way.ko': elf(interpreter=None, salt=b'module'),
+        'opt/way-ask/bin/ai': ai,
+        'usr/local/bin/ai': b'#!/bin/sh\nexec /opt/way-ask/bin/ai "$@"\n',
+    }
+    lists = {
+        'libc6': ['/usr/lib/x86_64-linux-gnu/libc.so.6', '/lib64/ld-linux-x86-64.so.2',
+                  '/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'],
+        'libcurl4t64': ['/usr/lib/x86_64-linux-gnu/libcurl.so.4.8.0',
+                        '/usr/lib/x86_64-linux-gnu/libcurl.so.4'],
+        'grub-pc-bin': ['/usr/lib/grub/i386-pc/normal.mod'],
+    }
+    for package, paths in lists.items():
+        assert package in names, package
+        files[f'var/lib/dpkg/info/{package}.list'] = ('/.\n' + '\n'.join(paths) + '\n').encode()
+        files[f'var/lib/dpkg/info/{package}.md5sums'] = ''.join(
+            f'{hashlib.md5(files[path.lstrip("/")]).hexdigest()}  {path.lstrip("/")}\n'
+            for path in paths if path.lstrip('/') in files).encode()
+    files['var/lib/dpkg/status'] = ''.join(
+        f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
+        f'Description: fixture\n line\n\n' for index, name in enumerate(names)).encode()
+    files['etc/way/distribution-packages'] = ''.join(
+        f'{name}\t1.0-{index}\n' for index, name in enumerate(names)).encode()
+    files['etc/way/guest-built'] = (
+        '# fixture\n# tool gcc 1\n'
+        f'{hashlib.sha256(ai).hexdigest()}  /opt/way-ask/bin/ai\n').encode()
+    files['etc/way/image-manifest'] = (
+        f'format=1\nkernel_release={RELEASE}\narchive_snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\n').encode()
+    files['etc/way/archive-snapshot'] = (
+        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind={kind}\n').encode()
+    files['etc/apt/sources.list'] = b'# elsewhere\n'
+    files[image_check.SOURCES] = (
+        '# The packages of this image come from a snapshot.\n'
+        f'Types: deb\nURIs: {url}\nSuites: x\nComponents: main\nEnabled: no\n').encode()
+    files[image_check.PREFERENCES] = (
+        f'Package: {" ".join(image_check.refused("refused"))}\nPin: version *\n'
+        'Pin-Priority: -1\n').encode()
+    files['var/lib/apt/lists/lock'] = b''
+    files[image_check.EXPOSURE] = (ROOT / 'image/guest/99-way-kernel-exposure.conf').read_bytes()
+    files['usr/lib/sysctl.d/55-kernel-hardening.conf'] = b'kernel.kptr_restrict = 1\n'
+    boot = {'grub/i386-pc/normal.mod': grub, 'grub/grub.cfg': b'# fixture\n'}
+    manifest = (f'format=1\nkernel_release={RELEASE}\n'
+                f'{hashlib.sha256(ours).hexdigest()}  bin/agentd\n')
+    return files, boot, manifest
+
+
+def write_tree(files, folder):
+    for path, data in files.items():
+        target = folder / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def ext4_image(files, folder, label, path, megabytes):
+    write_tree(files, folder)
+    with path.open('wb') as stream:
+        stream.truncate(megabytes * 1024 * 1024)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-b', '4096', '-L', label, '-d', str(folder), str(path)],
+                   check=True)
+
+
+SFDISK_TYPES = {'root': reproducible.ROOT_TYPE, 'boot': reproducible.BOOT_TYPE,
+                'bios': reproducible.BIOS_TYPE, 'esp': reproducible.ESP_TYPE}
+
+
+def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-root'):
+    """A raw GPT disk laid out like the image (root 1, boot 13, BIOS 14, ESP 15) as qcow2."""
+    names = names or {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
+    folder = work / f'{name}-tree'
+    shutil.rmtree(folder, ignore_errors=True)
+    root = work / f'{name}.root'
+    boot = work / f'{name}.boot'
+    ext4_image(root_files, folder / 'root', root_label, root, 48)
+    ext4_image(boot_files, folder / 'boot', 'BOOT', boot, 16)
+    raw = work / f'{name}.raw'
+    raw.unlink(missing_ok=True)
+    with raw.open('wb') as stream:
+        stream.truncate(96 * 1024 * 1024)
+    layout = [
+        ('1', 2048 + 32768 + 2048 + 16384, 48 * 2048, 'root'),
+        ('13', 2048, 32768, 'boot'),
+        ('14', 2048 + 32768, 2048, 'bios'),
+        ('15', 2048 + 32768 + 2048, 16384, 'esp'),
+    ]
+    script = 'label: gpt\n' + ''.join(
+        f'{raw}{number} : start={start}, size={size}, type={SFDISK_TYPES[kind]}, name="{names[kind]}"\n'
+        for number, start, size, kind in layout)
+    subprocess.run(['sfdisk', '-q', str(raw)], input=script.encode(), check=True,
+                   stdout=subprocess.DEVNULL)
+    with raw.open('r+b') as target:
+        for path, start in ((root, layout[0][1]), (boot, layout[1][1])):
+            target.seek(start * 512)
+            with path.open('rb') as source:
+                shutil.copyfileobj(source, target)
+    image = work / f'{name}.qcow2'
+    image.unlink(missing_ok=True)
+    subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
+    for path in (root, boot, raw):
+        path.unlink()
+    shutil.rmtree(folder)
+    return image
+
+
+def run_check(image, kind, manifest_path):
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'), str(image),
+                           kind, str(manifest_path)], capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def check_cases(work):
+    files, boot, manifest = good_tree()
+    manifest_path = work / 'manifest'
+    manifest_path.write_text(manifest)
+    code, text = run_check(disk(work, 'good', files, boot), 'standard', manifest_path)
+    result('good image passes', code == 0 and 'way-packages: PASS' in text and 'built=1' in text, text)
+    uefi_files, uefi_boot, _ = good_tree('uefi')
+    code, text = run_check(disk(work, 'uefi', uefi_files, uefi_boot), 'uefi', manifest_path)
+    result('good uefi image passes', code == 0, text)
+    code, text = run_check(work / 'good.qcow2', 'uefi', manifest_path)
+    result('standard image judged as uefi fails', code == 1 and 'differ from preview.list' in text, text)
+
+    names = kind_names('standard')
+    status = files['var/lib/dpkg/status'].decode()
+
+    def mutate(change):
+        root, boot_files = copy.deepcopy(files), copy.deepcopy(boot)
+        change(root, boot_files)
+        return root, boot_files
+
+    def replace(path, old, new):
+        def change(root, _):
+            assert old in root[path].decode(), (path, old)
+            root[path] = root[path].decode().replace(old, new, 1).encode()
+        return change
+
+    def add(path, data):
+        def change(root, _):
+            root[path] = data
+        return change
+
+    def remove(path):
+        def change(root, _):
+            del root[path]
+        return change
+
+    first = names[0]
+    cases = [
+        ('extra refused package', add('var/lib/dpkg/status',
+                                      (status + 'Package: snapd\nStatus: install ok installed\n'
+                                       'Version: 2\n\n').encode()), 'refused packages installed'),
+        ('missing listed package', replace('var/lib/dpkg/status',
+                                           f'Package: {first}\nStatus: install ok installed\n',
+                                           f'Package: {first}-gone\nStatus: install ok installed\n'),
+         'differ from preview.list'),
+        ('package left as configuration', replace('var/lib/dpkg/status', 'install ok installed',
+                                                  'deinstall ok config-files'), 'not plainly installed'),
+        ('package record differs', replace('etc/way/distribution-packages', '\t1.0-0', '\t9'),
+         'distribution-packages differs'),
+        ('archive entry enabled', replace(image_check.SOURCES, 'Enabled: no\n', ''), 'entry is enabled'),
+        ('archive entry live', replace(image_check.SOURCES, 'snapshot.ubuntu.com', 'archive.ubuntu.com'),
+         'does not name the snapshot'),
+        ('second archive entry', add('etc/apt/sources.list.d/extra.list', b'deb http://x y z\n'),
+         'other archive entries'),
+        ('legacy archive line', add('etc/apt/sources.list', b'deb http://x y z\n'),
+         'sources.list has an entry'),
+        ('refusal missing', remove(image_check.PREFERENCES), 'APT preference'),
+        ('refusal short', replace(image_check.PREFERENCES, 'snapd ', ''), 'APT preference'),
+        ('indexes shipped', add('var/lib/apt/lists/x_Packages', b'Package: a\n'), 'indexes are shipped'),
+        ('snapshot record differs', replace('etc/way/archive-snapshot', 'snapshot=2', 'snapshot=1'),
+         'records snapshot'),
+        ('kind record differs', replace('etc/way/archive-snapshot', 'kind=standard', 'kind=uefi'),
+         'another kind'),
+        ('host library copied', add('opt/way-ask/lib/libc.so.6', files['usr/lib/x86_64-linux-gnu/libc.so.6']),
+         'where build-machine files'),
+        ('host TPM copied', add('usr/lib/way-image/tpm/swtpm', elf(salt=b'swtpm')), 'where build-machine files'),
+        ('foreign program', add('usr/local/bin/hostcopy', elf(salt=b'host')), 'of no package'),
+        ('changed package file', add('usr/lib/x86_64-linux-gnu/libc.so.6', elf(salt=b'other libc')),
+         'differs from the file its package installed'),
+        ('guest program changed', add('opt/way-ask/bin/ai', elf(('libcurl.so.4',), salt=b'x')),
+         'of no package'),
+        ('guest program missing', remove('opt/way-ask/bin/ai'), 'recorded as built in the guest but missing'),
+        ('non-program under /opt', add('opt/way-ask/share/data', b'data'), 'built from staged sources'),
+        ('kernel exposure settings missing', remove(image_check.EXPOSURE), 'missing or not the project'),
+        ('kernel exposure settings changed', replace(image_check.EXPOSURE, 'kptr_restrict = 2', 'kptr_restrict = 0'),
+         'missing or not the project'),
+        ('kernel exposure overridden later', add('usr/lib/sysctl.d/99-zz.conf', b'-kernel/kptr_restrict=0\n'),
+         "sets ['kernel.kptr_restrict'] after"),
+        ('kernel exposure overridden by sysctl.conf', add('etc/sysctl.conf', b'kernel.yama.ptrace_scope = 0\n'),
+         "sets ['kernel.yama.ptrace_scope'] after"),
+    ]
+    unowned = elf(('libhost.so.1',))
+    cases.append(('guest program needs a host library',
+                  lambda root, _: (root.__setitem__('opt/way-ask/bin/ai', unowned),
+                                   root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
+                                       hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
+                                       hashlib.sha256(unowned).hexdigest().encode()))),
+                  'needs libhost.so.1'))
+    own_loader = elf(('libc.so.6',), interpreter=b'/opt/way-ask/lib/ld-linux-x86-64.so.2')
+    cases.append(('guest program on its own loader',
+                  lambda root, _: (root.__setitem__('opt/way-ask/bin/ai', own_loader),
+                                   root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
+                                       hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
+                                       hashlib.sha256(own_loader).hexdigest().encode()))),
+                  'is not the image'))
+    cases.append(('foreign program on the boot file system',
+                  lambda _, boot_files: boot_files.__setitem__('grub/i386-pc/extra.mod', elf(salt=b'boot')),
+                  'boot/grub/i386-pc/extra.mod: a program file of no package'))
+    for index, (name, change, expected) in enumerate(cases):
+        root, boot_files = mutate(change)
+        image = disk(work, f'case{index}', root, boot_files)
+        code, text = run_check(image, 'standard', manifest_path)
+        result(name, code == 1 and expected in text, text[-400:])
+        image.unlink()
+    for name, names_change, label, expected in (
+            ('cloud image partition name', {'root': 'cloudimg-rootfs'}, 'waylinux-root', 'cloud image'),
+            ('unnamed boot partition', {'boot': ''}, 'waylinux-root', 'is named'),
+            ('cloud image root label', {}, 'cloudimg-rootfs', 'cloud image')):
+        wanted = {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
+        wanted.update(names_change)
+        image = disk(work, 'layout', files, boot, names=wanted, root_label=label)
+        code, text = run_check(image, 'standard', manifest_path)
+        result(name, code == 1 and expected in text, text[-400:])
+        image.unlink()
+    return work / 'good.qcow2', work / 'uefi.qcow2'
+
+
+def gpt_copies(raw):
+    sectors = raw.stat().st_size // 512
+    with raw.open('rb') as stream:
+        stream.seek(512)
+        primary = stream.read(512)
+        backup_lba, entries, count, crc = reproducible.gpt_header(primary, sectors, 1)
+        stream.seek(backup_lba * 512)
+        backup = stream.read(512)
+        _, backup_entries, _, backup_crc = reproducible.gpt_header(backup, sectors, backup_lba)
+        stream.seek(entries * 512)
+        table = stream.read(count * 128)
+        stream.seek(backup_entries * 512)
+        backup_table = stream.read(count * 128)
+    assert crc == backup_crc == zlib.crc32(table) and table == backup_table
+    rows = {}
+    for index in range(count):
+        entry = table[index * 128:(index + 1) * 128]
+        if entry[:16] != b'\0' * 16:
+            rows[uuid.UUID(bytes_le=entry[:16])] = (uuid.UUID(bytes_le=entry[16:32]),
+                                                    entry[56:128].decode('utf-16le').rstrip('\0'))
+    return primary[56:72], rows
+
+
+def naming_case(work):
+    local = ROOT / 'local/tmp/way-packages'
+    local.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='gpt-', dir=local) as name:
+        folder = Path(name)
+        cloud = {'root': 'cloudimg-rootfs', 'boot': '', 'bios': '', 'esp': ''}
+        files, boot, _ = good_tree()
+        image = disk(work, 'cloud', files, boot, names=cloud)
+        raws = []
+        for index, commits in enumerate((('a' * 40, 'b' * 40), ('a' * 40, 'b' * 40), ('c' * 40, 'b' * 40))):
+            raw = folder / f'disk{index}.raw'
+            subprocess.run(['qemu-img', 'convert', '-O', 'raw', str(image), str(raw)], check=True)
+            done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/reproducible.py'),
+                                   'name-partitions', str(raw), *commits], capture_output=True, text=True)
+            if done.returncode:
+                result('partition naming runs', False, done.stderr[-400:])
+                return
+            raws.append(raw)
+        guid, rows = gpt_copies(raws[0])
+        names = {kind: name for kind, (_, name) in rows.items()}
+        result('both GPT copies carry this project\'s names', names == reproducible.PARTITION_NAMES, str(names))
+        result('partition and disk GUIDs derive from the commits',
+               rows[reproducible.ROOT_TYPE][0] == uuid.UUID(reproducible.identity(
+                   'a' * 40, 'b' * 40, 'partition-waylinux-root')) and
+               guid == uuid.UUID(reproducible.identity('a' * 40, 'b' * 40, 'disk-guid')).bytes_le)
+        result('naming is deterministic', raws[0].read_bytes() == raws[1].read_bytes())
+        result('other commits give other GUIDs', gpt_copies(raws[2])[0] != guid)
+        dump = subprocess.run(['sfdisk', '--json', str(raws[0])], capture_output=True, text=True)
+        result('sfdisk reads the renamed table without complaint',
+               dump.returncode == 0 and 'waylinux-root' in dump.stdout and not dump.stderr.strip(),
+               dump.stderr)
+        # A disk lacking one of the four partitions is refused, not half renamed.
+        broken = folder / 'broken.raw'
+        with broken.open('wb') as stream:
+            stream.truncate(16 * 1024 * 1024)
+        subprocess.run(['sfdisk', '-q', str(broken)], input=b'label: gpt\nstart=2048, size=4096, '
+                       b'type=4f68bce3-e8cd-4db1-96e7-fbcaf984b709\n', check=True, stdout=subprocess.DEVNULL)
+        before = broken.read_bytes()
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/reproducible.py'), 'name-partitions',
+                               str(broken), 'a' * 40, 'b' * 40], capture_output=True, text=True)
+        result('a disk without the four partitions is refused unchanged',
+               done.returncode != 0 and broken.read_bytes() == before, done.stderr[-200:])
+
+
+def compare_case(work, good, uefi):
+    script = ROOT / 'tests/way-reprobuild/packages.py'
+    same = subprocess.run([sys.executable, '-B', str(script), str(good), str(good)],
+                          capture_output=True, text=True)
+    result('two equal package lists compare equal', same.returncode == 0 and 'PASS' in same.stdout,
+           same.stdout + same.stderr)
+    differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(uefi)],
+                            capture_output=True, text=True)
+    result('two different package lists are told apart', differ.returncode == 1 and 'differ' in
+           differ.stdout + differ.stderr, differ.stdout + differ.stderr)
+    files, boot, _ = good_tree()
+    files['var/lib/dpkg/status'] = files['var/lib/dpkg/status'].replace(b'Version: 1.0-0\n', b'Version: 2.0\n')
+    version = disk(work, 'version', files, boot)
+    differ = subprocess.run([sys.executable, '-B', str(script), str(good), str(version)],
+                            capture_output=True, text=True)
+    result('one version apart is told apart', differ.returncode == 1 and '2.0' in differ.stdout + differ.stderr,
+           differ.stdout + differ.stderr)
+
+
+def list_case():
+    rows = image_check.entries(image_check.PACKAGES / 'preview.list')
+    names = [row[0] for row in rows]
+    result('preview.list names each package once', len(names) == len(set(names)))
+    result('preview.list lines are a name and at most one kind',
+           all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', row[0]) and
+               (len(row) == 1 or (len(row) == 2 and row[1] in image_check.KINDS)) for row in rows))
+    refused_rows = image_check.entries(image_check.PACKAGES / 'refused.list')
+    result('refused.list lines are name, category, state',
+           all(len(row) == 3 and row[2] in ('refused', 'way-brand') for row in refused_rows))
+    import fnmatch  # pylint: disable=import-outside-toplevel
+    clash = [name for name in names for glob in image_check.refused('refused')
+             if fnmatch.fnmatchcase(name, glob)]
+    result('no listed package is refused', not clash, str(clash))
+    waiting = [name for name in image_check.refused('way-brand') if name not in names]
+    result('packages waiting for way-brand are still listed', not waiting, str(waiting))
+    metapackages = [name for name in names if name in {row[0] for row in refused_rows
+                                                       if row[1] == 'metapackage'}]
+    result('no distributor metapackage is listed', not metapackages, str(metapackages))
+
+
+def exposure_case():
+    """The drop-in sets exactly the keys the image walk reads back, within its bounds."""
+    import ast  # pylint: disable=import-outside-toplevel
+    tree = ast.parse((ROOT / 'tests/way-image/walk.py').read_text())
+    table = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                 and getattr(node.targets[0], 'id', '') == 'KERNEL_EXPOSURE')
+    values = {}
+    for line in (ROOT / 'image/guest/99-way-kernel-exposure.conf').read_text().splitlines():
+        key = image_check.sysctl_key(line)
+        if key:
+            values[key.replace('.', '/')] = int(line.split('=', 1)[1])
+    result('the walk reads back every kernel exposure setting', set(values) == set(table),
+           f'{sorted(values)} / {sorted(table)}')
+    result('the image sets each within the walk\'s bounds',
+           all(table[key][0] <= value and (table[key][1] is None or value <= table[key][1])
+               for key, value in values.items() if key in table), str(values))
+
+
+def guest_scripts_case():
+    """Every guest script that installs packages takes them from the snapshot."""
+    tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'image', 'tools/instance', 'services',
+                              'tests', 'desktop'], capture_output=True, text=True, check=True).stdout.split()
+    offenders = []
+    for path in tracked:
+        if not path.endswith('.sh') or path.startswith('tests/way-packages/'):
+            continue
+        text = (ROOT / path).read_text(errors='replace')
+        if not re.search(r'apt-get\s+(-\S+\s+)*(install|update|upgrade|dist-upgrade)', text):
+            continue
+        if '.way-apt-snapshot.sh' in text:
+            continue
+        # Runs only after image/builder.sh in the same builder guest (image/secureboot/build.sh
+        # composes the two), whose snapshot stays the only source until the seal.
+        if path == 'image/secureboot/builder.sh':
+            continue
+        offenders.append(path)
+    result('guest scripts that install packages use the snapshot', not offenders, str(offenders))
+    helper = (ROOT / 'tools/instance/run-instance.sh').read_text()
+    result('the instance runner hands every guest the snapshot',
+           '.way-apt-snapshot.sh' in helper and '.way-archive' in helper)
+
+
+def main():
+    if not SCRATCH.is_relative_to((ROOT / 'local/tmp').resolve()):
+        raise SystemExit('TMPDIR must stay under local/tmp')
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    os.environ['TMPDIR'] = str(SCRATCH)
+    list_case()
+    exposure_case()
+    guest_scripts_case()
+    with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
+        work = Path(name)
+        good, uefi = check_cases(work)
+        naming_case(work)
+        compare_case(work, good, uefi)
+    print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))
+    sys.exit(1 if FAILED else 0)
+
+
+if __name__ == '__main__':
+    main()

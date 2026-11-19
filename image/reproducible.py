@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+import zlib
 from compare_ext4 import compare as compare_ext4, entries as ext4_entries, load_excludes
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,6 +127,85 @@ def partitions(raw):
     if set(result) != {'root', 'boot', 'esp'}:
         raise ValueError('builder disk lacks root, boot or EFI partition')
     return result
+
+
+# This project's names for the four partitions of the image (the builder's base disk is
+# the distribution's cloud image, whose names are not ours).
+PARTITION_NAMES = {ROOT_TYPE: 'waylinux-root', BOOT_TYPE: 'waylinux-boot',
+                   BIOS_TYPE: 'waylinux-bios', ESP_TYPE: 'waylinux-efi'}
+
+
+def gpt_header(header, sectors, lba):
+    if header[:8] != b'EFI PART' or struct.unpack_from('<I', header, 8)[0] != 0x10000:
+        raise ValueError('invalid GPT header')
+    size, crc = struct.unpack_from('<II', header, 12)
+    if size != 92:
+        raise ValueError('unsupported GPT header size')
+    check = bytearray(header[:size])
+    check[16:20] = b'\0' * 4
+    if zlib.crc32(check) != crc:
+        raise ValueError('invalid GPT header checksum')
+    mine, other, first, last = struct.unpack_from('<QQQQ', header, 24)
+    entries, count, entry_size, entries_crc = struct.unpack_from('<QIII', header, 72)
+    if mine != lba or other not in (1, sectors - 1) or count > 4096 or entry_size != 128 or \
+            not first <= last < sectors or entries + (count * entry_size + 511) // 512 > sectors:
+        raise ValueError('invalid GPT geometry')
+    return other, entries, count, entries_crc
+
+
+def own_partition_table(raw, outer, kernel):
+    """Give the GPT this project's partition names, partition GUIDs and disk GUID.
+
+    Both copies of the table and of the header are rewritten with their checksums; the
+    partitions' extents and types stay. Nothing in the image refers to a partition GUID
+    (the boot entries use file system UUIDs), and the identities derive from the commits
+    like the file system UUIDs, so two builds of the same commits stay identical.
+    """
+    sectors = raw.stat().st_size // 512
+    with raw.open('r+b') as disk:
+        disk.seek(512)
+        primary = bytearray(disk.read(512))
+        backup_lba, entries_lba, count, entries_crc = gpt_header(primary, sectors, 1)
+        if backup_lba != sectors - 1:
+            raise ValueError('GPT backup header is not at the end of the disk')
+        disk.seek(backup_lba * 512)
+        backup = bytearray(disk.read(512))
+        _, backup_entries_lba, backup_count, backup_crc = gpt_header(backup, sectors, backup_lba)
+        if backup_count != count or backup_crc != entries_crc:
+            raise ValueError('GPT copies differ')
+        disk.seek(entries_lba * 512)
+        table = bytearray(disk.read(count * 128))
+        if zlib.crc32(table) != entries_crc:
+            raise ValueError('invalid GPT entry checksum')
+        disk.seek(backup_entries_lba * 512)
+        if disk.read(count * 128) != table:
+            raise ValueError('GPT entry copies differ')
+        named = set()
+        for index in range(count):
+            entry = memoryview(table)[index * 128:(index + 1) * 128]
+            if bytes(entry[:16]) == b'\0' * 16:
+                continue
+            kind = uuid.UUID(bytes_le=bytes(entry[:16]))
+            if kind not in PARTITION_NAMES or kind in named:
+                raise ValueError(f'unexpected GPT partition type {kind}')
+            named.add(kind)
+            name = PARTITION_NAMES[kind]
+            entry[16:32] = uuid.UUID(identity(outer, kernel, 'partition-' + name)).bytes_le
+            entry[56:128] = name.encode('utf-16le').ljust(72, b'\0')
+        if named != set(PARTITION_NAMES):
+            raise ValueError('disk lacks one of the root, boot, BIOS boot and EFI partitions')
+        disk_guid = uuid.UUID(identity(outer, kernel, 'disk-guid')).bytes_le
+        for header, lba, table_lba in ((primary, 1, entries_lba),
+                                       (backup, backup_lba, backup_entries_lba)):
+            header[56:72] = disk_guid
+            struct.pack_into('<I', header, 88, zlib.crc32(table))
+            header[16:20] = b'\0' * 4
+            struct.pack_into('<I', header, 16, zlib.crc32(header[:92]))
+            disk.seek(table_lba * 512)
+            disk.write(table)
+            disk.seek(lba * 512)
+            disk.write(header)
+    print('way-image: partition table named ' + ', '.join(sorted(PARTITION_NAMES.values())))
 
 
 def crc32c(data):
@@ -698,6 +778,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         for part in parts.values():
             part.unlink()
         esp.unlink()
+        own_partition_table(output, outer, kernel)
         reject_old_uuids(output, old_uuids, new_uuids)
         complete = True
     finally:
@@ -721,6 +802,8 @@ if __name__ == '__main__':
         raw = private(sys.argv[2])
         canonicalize_fat(raw, partitions(raw)['esp'], int(sys.argv[3]),
                          sys.argv[4], sys.argv[5])
+    elif len(sys.argv) == 5 and sys.argv[1] == 'name-partitions':
+        own_partition_table(private(sys.argv[2]), sys.argv[3], sys.argv[4])
     elif len(sys.argv) == 3 and sys.argv[1] == 'uuids':
         raw = private(sys.argv[2])
         layout = partitions(raw)

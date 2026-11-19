@@ -22,35 +22,73 @@ in a unit worktree) is compiled under the link's target. The script resolves
 each directory once, physically (`cd -P`, so `..` after a link leaves the
 link's target, as the kernel's own lookup does), and uses that one value
 everywhere: make gets `-C`, `O=` and `M=` resolved, its environment gets the
-resolved `HOME` and the tool paths of `env.sh` built from the resolved
-checkout, and the maps name the resolved directories. The spelling a caller
-used reaches nothing, so it needs no map. `HOME` unset or empty adds no home
-map, and so does a home that resolves to `/`; a relative `HOME` or one that is
-not a directory is refused. GCC and rustc apply the last map that matches, so
-the maps go shortest directory first and the most specific one wins.
+resolved `HOME`, `RUSTUP_HOME` and `CARGO_HOME` (each when set) and the tool
+paths of `env.sh` built from the resolved checkout, and the maps name the
+resolved directories. The output's record of its fragments (`.way-fragments`)
+names each fragment with its directory resolved. No spelling a caller used is
+handed to make or a compiler, so none needs a map. Two inherited variables are
+passed on as they are because they cannot reach the kernel image or a module
+(below): `TMPDIR`, and what a caller appended to `PATH`, `LD_LIBRARY_PATH`,
+`C_INCLUDE_PATH` and `LIBRARY_PATH` after `env.sh`'s own entries.
+`WL_KERNEL_FRAGMENTS` is a list split on blanks, so a fragment path holding a
+blank cannot be named in it (its pieces are refused as missing files). `HOME`
+unset or empty adds no home map, and so does a home that resolves to `/`; a
+relative `HOME` or one that is not a directory is refused. GCC and rustc apply
+the last map that matches, so the maps go shortest directory first and the
+most specific one wins.
 
-What is refused, with one line and before anything is created or run: a
-directory of the build (checkout, kernel tree, output, `HOME`, `M=`, any
-configuration fragment, and the Rust sysroot) spelled with any character but
+The kernel's Rust toolchain is rustup's (`kernel/base.env` names it, and
+`rustc` on `PATH` is rustup's proxy, here and inside Kbuild). The proxy takes
+its home from `RUSTUP_HOME`, else `HOME/.rustup` (with `HOME` unset or empty,
+from the password database); it creates that home if it is missing, and when
+the toolchain named by `RUSTUP_TOOLCHAIN` (which overrides every other choice
+of toolchain) is not installed there it downloads and installs it. So no
+rustc runs until it is certain the proxy only has to run an installed
+toolchain: `RUSTUP_TOOLCHAIN` is a plain name; `RUSTUP_HOME` and `CARGO_HOME`,
+when set, are existing directories; rustup's home is `RUSTUP_HOME`, or
+`HOME/.rustup` with `HOME` set; that home exists with its `settings.toml`, and
+the toolchain's `bin/rustc` is there (named with the settings' host triple,
+`x86_64-unknown-linux-gnu` when they name none). Otherwise the build is
+refused before rustc is asked anything. Asked then for its sysroot (where
+Kbuild compiles Rust's core library from, `rust/Makefile`), the answer must be
+a resolved path, that toolchain, and inside a mapped directory, since Kbuild
+uses it as reported and its file names stay in the kernel (a main build's
+`vmlinux` holds 109 of them, 38 in `.rodata`).
+
+What is refused, with one line and before anything is written (the output is
+created last, after every check, and rustc is asked only once the conditions
+above hold): a directory of the build (checkout, kernel tree, output, `HOME`,
+`RUSTUP_HOME`, `CARGO_HOME`, `M=`, any configuration fragment, and the Rust
+sysroot) spelled with any character but
 letters, digits and `. _ / + , @ -`, or beginning with `-`. Kbuild expands the
 three flag sets unquoted in the shell of its recipes, so a quote, backslash,
 `$`, backquote, glob character or blank would be read again by that shell
 (a paired quote is stripped silently, an unmatched one breaks every compile);
 `=` ends the old path of a map; a trailing newline is checked before any
-command substitution could strip it. Also refused: `KCFLAGS`, `KCPPFLAGS` or
-`KRUSTFLAGS` set by the caller (no caller sets them; a flag of the caller's,
-an include directory or a define, could put any path into the kernel); `M=`
-that is relative or lies outside the checkout, the kernel tree and `HOME`; and
-a Rust sysroot (`rustc --print sysroot`, where Kbuild compiles Rust's core
-library from) outside the mapped directories: its file names stay in the
-kernel (a main build's `vmlinux` holds 109 of them, 38 in `.rodata`).
+command substitution could strip it. Also refused: a missing fragment; an
+output that is an existing file or a link to nothing, that lies under a file,
+or that has `.` or `..` in the part of its path that does not exist yet (where
+`mkdir -p` would create directories the walk up the path cannot check);
+`KCFLAGS`, `KCPPFLAGS` or `KRUSTFLAGS` set by the caller (no caller sets them;
+a flag of the caller's, an include directory or a define, could put any path
+into the kernel); `M=` that is relative or lies outside the checkout, the
+kernel tree and `HOME` (the output does not exist yet when this is checked;
+no suite builds an external module from one checkout against an output another
+checkout configured: `tests/way-decide/build.sh`, and the copies of it the
+store and decide regression harnesses run, build in the scratch of the checkout
+that configured the output); the Rust toolchain and sysroot cases above.
 Not mapped and not refused, because they cannot reach the kernel image or a
 module: `TMPDIR` (the compilers' scratch files: a C, `.S` and Rust object
 built with a distinctive `TMPDIR`, with and without `-pipe`, holds no trace of
 it, and a real build with `TMPDIR` outside every mapped directory passed the
-path scan), `CARGO_HOME` (the kernel build runs no cargo), and the host tools
-Kbuild builds and runs (objtool, `resolve_btfids`, the proc-macro libraries),
-which stay in the output and are not shipped.
+path scan), the caller's additions to the tool search paths (GCC still searches
+`C_INCLUDE_PATH` with `-nostdinc`, but after the kernel's own `-I` directories,
+which hold every header the kernel includes: the real builds of this change,
+with `env.sh`'s tool-root headers there, read none of them, and their scan found
+no path of the drive the tool root is on), and the host tools Kbuild builds and runs
+(objtool, `resolve_btfids`, the proc-macro libraries), which stay in the output
+and are not shipped. `CARGO_HOME` is passed on resolved, though the kernel
+build runs no cargo, because rustup's proxy reads it.
 
 Which layouts the byte-for-byte promise covers: two builds of one commit and
 variant give the same kernel image and modules whatever checkout path they run
@@ -109,8 +147,12 @@ link, and requires that make receives the resolved directories and the
 resolved `HOME`, that no link spelling reaches make, and that each resolved
 directory maps to its neutral name in `KCFLAGS`, `KCPPFLAGS` and `KRUSTFLAGS`
 by each compiler's own matching rule; that every spelling of `HOME` gives the
-same maps; and that each refused path, flag set, module and sysroot is refused
-with one line, creating nothing and running no make. A stub cannot prove what
+same maps; and that each refused path, flag set, module, rustup home, toolchain
+and sysroot is refused with one line, creating nothing and running no make, and
+that rustc is not even asked where asking could write or download. Its rustc is
+a stub of rustup's proxy over a stub rustup home (the real proxy, given a home
+of the test's, would create it and download a toolchain), and the test refuses
+to run a build unless the rustc the build script would run is that stub. A stub cannot prove what
 Kbuild and the compilers do with the flags: that needs real builds (the
 byte-identity proof). The self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded

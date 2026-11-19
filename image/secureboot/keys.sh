@@ -17,8 +17,9 @@
 
 secureboot_scratch() {
     _sb_scratch=${WL_SECUREBOOT_SCRATCH:-${WL:?}/local/tmp/way-secureboot}
-    mkdir -p "$_sb_scratch"
-    (cd "$_sb_scratch" && pwd)
+    mkdir -p -- "$_sb_scratch"
+    # Physical, as tools/kernel-variant.sh names outputs: a scratch through a link is its target.
+    (CDPATH= cd -P -- "$_sb_scratch" && pwd -P)
 }
 
 # Every file prepare.sh makes, and module.pem made of this project key.

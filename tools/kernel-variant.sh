@@ -38,6 +38,7 @@
 # an output spelled through a link is the same output, under the same lock, as its target, and
 # the tree linux/ links to gets the same output as linux/ itself.
 set -eu
+unset CDPATH
 
 WL=$(cd -P -- "$(dirname -- "$0")/.." && pwd -P)
 REGISTRY=$WL/kernel/variants.conf
@@ -169,7 +170,7 @@ under_lane() {
 }
 
 ensure() {
-    mkdir -p "$out"
+    mkdir -p -- "$out"
     out=$(cd -P -- "$out" && pwd -P)
     stamp=$(stamp_of)
     lock_output -s "$out"

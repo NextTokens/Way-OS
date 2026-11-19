@@ -146,6 +146,22 @@ ln -s "$out" "$T/out-link"
     fail 'kernel_hold held an output through a link under another name'
 [ "$(builds "$out")" = 1 ] || fail 'a spelling through a link rebuilt the output'
 pass 'a tree or an output through a link, or .. after a link, is its target: one output, one lock'
+# CDPATH does not redirect a relative output, and an output named with a leading '-' is a name.
+mkdir -p "$T/cdpath-decoy/rel-out"
+[ "$(cd "$T" && CDPATH=$T/cdpath-decoy $KV --into rel-out alpha 2> /dev/null)" = "$T/rel-out" ] ||
+    fail 'CDPATH redirected a relative output'
+[ "$(cd "$T" && CDPATH=$T/cdpath-decoy sh -c '. "$1/tools/kernel-out.sh"; kernel_hold rel-out; printf "%s" "$WL_KERNEL_HELD"' sh "$T")" = "$T/rel-out" ] ||
+    fail 'CDPATH redirected kernel_hold'
+[ "$(cd "$T" && $KV --into -dash-out alpha 2> /dev/null)" = "$T/-dash-out" ] ||
+    fail "an output named with a leading '-' was not built there"
+pass "CDPATH does not redirect an output, and a leading '-' names one"
+# A Secure Boot scratch through a link is its target: the same output scope.
+mkdir -p "$T/sb-real"
+ln -s "$T/sb-real" "$T/sb-link"
+[ "$(WL_SECUREBOOT_SCRATCH=$T/sb-link sh "$T/image/secureboot/build-kernel.sh" --scope)" = \
+  "$(WL_SECUREBOOT_SCRATCH=$T/sb-real sh "$T/image/secureboot/build-kernel.sh" --scope)" ] ||
+    fail 'a Secure Boot scratch through a link got another scope'
+pass 'a Secure Boot scratch through a link has its target'"'"'s scope'
 # Under the heavy lane (an ancestor is "flock <...>/lane-heavy.lock <command>") an output
 # that is current is given as ever, and one that would have to be built is refused, with
 # the command to run first; a variant that says it cannot be built earlier is built.
@@ -536,11 +552,22 @@ FAKE
 printf '#!/bin/sh\nexit 1\n' > "$T3/bin/systemd-run"
 printf '#!/bin/sh\nshift 3\nbase=$1\nshift\ncat "$@" >> "$base"\n' > "$T3/src/scripts/kconfig/merge_config.sh"
 chmod 755 "$T3/bin/make" "$T3/bin/systemd-run" "$T3/src/scripts/kconfig/merge_config.sh"
+# rustc for the real build script: a stub of rustup's proxy over a stub rustup home, so the real
+# proxy is never run with the fixture's home (it would create one and download a toolchain).
+. "$T3/kernel/base.env"
+T3_TOOLCHAIN=$T3/rustup/toolchains/$WL_RUST_TOOLCHAIN-x86_64-unknown-linux-gnu
+mkdir -p "$T3_TOOLCHAIN/bin"
+printf 'version = "12"\n' > "$T3/rustup/settings.toml"
+printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T3_TOOLCHAIN/bin/rustc"
+printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T3/bin/rustc"
+chmod 755 "$T3_TOOLCHAIN/bin/rustc" "$T3/bin/rustc"
+[ "$(WL=$T3 PATH="$T3/bin:$PATH" sh -c '. "$WL/env.sh"; command -v rustc')" = "$T3/bin/rustc" ] ||
+    fail 'the fixture would run another rustc than its stub'
 echo 'all:' > "$T3/src/Makefile"
 closed() {
     printf '%s\n' "$1" > "$T3/mode"
     rm -rf "$T3/out-$1"
-    KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-$1 \
+    KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" RUSTUP_HOME=$T3/rustup WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-$1 \
         WL_KERNEL_FRAGMENTS="$T3/kernel/configs/way-hardening.config $T3/kernel/configs/alpha.config" \
         sh "$T3/tools/build-kernel.sh" dev kernelrelease > "$SCRATCH/closed-$1.log" 2>&1
 }
@@ -567,7 +594,7 @@ done
 closed pass || fail 'configuring the fixture output'
 printf 'CONFIG_FROM_AN_OLDER_TREE=y\n' >> "$T3/out-pass/.config"
 printf 'pass\n' > "$T3/mode"
-KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-pass \
+KBUILD_EXTMOD=$T3/extmod PATH="$T3/bin:$PATH" RUSTUP_HOME=$T3/rustup WL_KERNEL_SRC=$T3/src WL_KERNEL_OUT=$T3/out-pass \
     WL_KERNEL_FRAGMENTS="$T3/kernel/configs/way-hardening.config $T3/kernel/configs/alpha.config" \
     sh "$T3/tools/build-kernel.sh" dev kernelrelease > "$SCRATCH/closed-older.log" 2>&1 ||
     { cat "$SCRATCH/closed-older.log" >&2; fail 'an output from an older tree was not configured afresh'; }

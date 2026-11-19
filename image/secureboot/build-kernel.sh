@@ -14,7 +14,8 @@ cd "$WL"
 case "${1:-}" in
 --scope)
     scratch=$(secureboot_scratch)
-    [ "$scratch" = "$WL/local/tmp/way-secureboot" ] ||
+    default=$(CDPATH= cd -P -- "$WL/local/tmp/way-secureboot" 2>/dev/null && pwd -P) || default=
+    [ "$scratch" = "$default" ] ||
         printf '%s' "$scratch" | sha256sum | cut -c1-8
     exit 0 ;;
 --stamp)

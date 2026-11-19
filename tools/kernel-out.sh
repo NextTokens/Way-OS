@@ -31,7 +31,7 @@
 kernel_lock_fds=${kernel_lock_fds:-6 5 4}
 
 kernel_hold() {
-    _kernel_out=$(cd -P -- "$1" && pwd -P) || return 1
+    _kernel_out=$(CDPATH= cd -P -- "$1" && pwd -P) || return 1
     case ":${WL_KERNEL_HELD:-}:" in *":$_kernel_out:"*) return 0 ;; esac
     kernel_lock_order "$_kernel_out" || return 1
     kernel_lock_open || return 1
@@ -62,8 +62,8 @@ kernel_lock_open() {
 
 kernel_own() {
     : "${WL_KERNEL_OUT:?kernel_own needs WL_KERNEL_OUT}"
-    mkdir -p "$WL_KERNEL_OUT"
-    _kernel_out=$(cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
+    mkdir -p -- "$WL_KERNEL_OUT"
+    _kernel_out=$(CDPATH= cd -P -- "$WL_KERNEL_OUT" && pwd -P) || return 1
     kernel_lock_order "$_kernel_out" || return 1
     case ":${WL_KERNEL_HELD:-}:" in
     *":$_kernel_out:"*) echo "kernel_own: $_kernel_out is already held by this run" >&2

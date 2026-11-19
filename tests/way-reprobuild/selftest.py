@@ -938,9 +938,13 @@ def fake_kernel_build(work, name):
     """A kernel tree and an output for tools/build-kernel.sh, with a make that compiles nothing.
 
     The make records every call's arguments (calls) and, for its last call, the environment the
-    script built (build-env). A stub rustc answers the one question the script asks it, the
-    sysroot: a directory beside it, or what the file sysroot-answer beside it says. Returns the
-    tree, the output and the directory to put first on PATH.
+    script built (build-env). rustc is a stub of rustup's proxy (the real one, given a home
+    without a toolchain, creates the home and downloads one): it logs each call (proxy-calls),
+    and where the real proxy would create a home, read the password database or download a
+    toolchain it logs that and fails; otherwise it runs the stub toolchain's rustc, which reports
+    its sysroot (or what the file sysroot-answer in the toolchain says). The stub rustup home is
+    <name>-rustup (stub_rustup). Returns the tree, the output and the directory to put first on
+    PATH.
     """
     source = work / f'{name}-kernel'
     output = work / f'{name}-output'
@@ -962,19 +966,28 @@ done
 printf '%s\\n' "$*" >> "$out/calls"
 printf 'epoch=%s\\ntimestamp=%s\\nKCFLAGS=%s\\nKCPPFLAGS=%s\\nKRUSTFLAGS=%s\\n' \\
     "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$KCFLAGS" "$KCPPFLAGS" "$KRUSTFLAGS" > "$out/build-env"
-printf 'home=%s\\n' "${HOME-(unset)}" >> "$out/build-env"
+printf 'home=%s\\nrustup_home=%s\\ncargo_home=%s\\n' "${HOME-(unset)}" "${RUSTUP_HOME-(unset)}" \\
+    "${CARGO_HOME-(unset)}" >> "$out/build-env"
 for arg do
     [ "$arg" != defconfig ] || : > "$out/.config"
 done
 ''')
     fake_make.chmod(0o755)
-    fake_rustc = binary / 'rustc'
-    fake_rustc.write_text('''#!/bin/sh
-[ "$*" = "--print sysroot" ] || exit 1
-here=$(cd -P "$(dirname "$0")" && pwd -P)
-if [ -f "$here/sysroot-answer" ]; then cat "$here/sysroot-answer"; else echo "$here/sysroot"; fi
+    proxy = binary / 'rustc'
+    proxy.write_text('''#!/bin/sh
+log="$(dirname "$0")/proxy-calls"
+echo "rustc $*" >> "$log"
+if [ -n "${RUSTUP_HOME:-}" ]; then home=$RUSTUP_HOME
+elif [ -n "${HOME:-}" ]; then home=${HOME%/}/.rustup
+else echo "WOULD read the password database for a home" >> "$log"; exit 1; fi
+[ -d "$home" ] || { echo "WOULD create $home" >> "$log"; exit 1; }
+[ -f "$home/settings.toml" ] || { echo "WOULD write $home/settings.toml" >> "$log"; exit 1; }
+tc=$home/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu
+[ -x "$tc/bin/rustc" ] || { echo "WOULD download $RUSTUP_TOOLCHAIN" >> "$log"; exit 1; }
+exec "$tc/bin/rustc" "$@"
 ''')
-    fake_rustc.chmod(0o755)
+    proxy.chmod(0o755)
+    stub_rustup_home(work / f'{name}-rustup')
     # The stub does no compilation, so it must not occupy a real kernel slot.
     fake_flock = binary / 'flock'
     fake_flock.write_text('#!/bin/sh\nexit 0\n')
@@ -993,6 +1006,49 @@ for fragment do cat "$fragment" >> "$out/.config"; done
     return source, output, binary
 
 
+def stub_rustup_home(home):
+    """A rustup home holding the toolchain kernel/base.env names, with a stub rustc."""
+    toolchain = home / f'toolchains/{rust_toolchain()}-x86_64-unknown-linux-gnu'
+    (toolchain / 'bin').mkdir(parents=True)
+    (home / 'settings.toml').write_text('version = "12"\n')
+    rustc = toolchain / 'bin/rustc'
+    rustc.write_text('''#!/bin/sh
+[ "$*" = "--print sysroot" ] || exit 1
+here=$(cd -P "$(dirname "$0")/.." && pwd -P)
+if [ -f "$here/sysroot-answer" ]; then cat "$here/sysroot-answer"; else echo "$here"; fi
+''')
+    rustc.chmod(0o755)
+    return toolchain
+
+
+def rust_toolchain():
+    for line in (ROOT / 'kernel/base.env').read_text().splitlines():
+        if line.startswith('WL_RUST_TOOLCHAIN='):
+            return line.split('=', 1)[1].strip('"')
+    raise RuntimeError('no WL_RUST_TOOLCHAIN in kernel/base.env')
+
+
+def stub_env(binary, rustup, **values):
+    """The environment of a stub build: the stubs first on PATH, the stub rustup home, no
+    compiler flags or cargo home of the caller's."""
+    env = dict(os.environ, LC_ALL='C', SOURCE_DATE_EPOCH='1', WL_KERNEL_FRAGMENTS='',
+               PATH=str(binary) + os.pathsep + os.environ['PATH'], RUSTUP_HOME=str(rustup))
+    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS', 'CARGO_HOME'):
+        env.pop(var, None)
+    env.update(values)
+    return env
+
+
+def assert_stub_rustc(env):
+    """Refuses to run a build unless the rustc it would run is the stub (never the real rustup
+    proxy with a home of the test's: it would create the home and download a toolchain)."""
+    stub = env['PATH'].split(os.pathsep)[0] + '/rustc'
+    found = subprocess.run(['sh', '-c', 'WL=$1; . "$WL/env.sh"; command -v rustc', 'sh', str(ROOT)],
+                           env=env, capture_output=True, text=True).stdout.strip()
+    if found != stub:
+        raise RuntimeError(f'the build would run {found or "no rustc"}, not the stub {stub}')
+
+
 def build_fields(output):
     return dict(line.split('=', 1) for line in (output / 'build-env').read_text().splitlines())
 
@@ -1001,12 +1057,12 @@ def kernel_fallback_test(work):
     source, output, binary = fake_kernel_build(work, 'no-git')
     extra = work / 'extra.config'
     extra.write_text('CONFIG_WAY_REPRO_EXTRA=y\n')
-    env = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output),
-               WL_KERNEL_FRAGMENTS=str(extra), SOURCE_DATE_EPOCH='123',
-               HOME='/', LC_ALL='C',
-               PATH=str(binary) + os.pathsep + os.environ['PATH'])
+    env = stub_env(binary, work / 'no-git-rustup', WL_KERNEL_SRC=str(source),
+                   WL_KERNEL_OUT=str(output), WL_KERNEL_FRAGMENTS=str(extra),
+                   SOURCE_DATE_EPOCH='123', HOME='/')
 
     def build():
+        assert_stub_rustc(env)
         subprocess.run(['sh', 'tools/build-kernel.sh', 'dev', 'bzImage'],
                        cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
         fields = build_fields(output)
@@ -1070,6 +1126,7 @@ def remapped_rules_test():
 
 
 def stub_build(env, cwd, script, args=('dev', 'bzImage')):
+    assert_stub_rustc(env)
     return subprocess.run(['sh', str(script), *args], cwd=cwd, env=env,
                           capture_output=True, text=True)
 
@@ -1117,15 +1174,21 @@ def linked_paths_test(work):
     home.mkdir()
     module.mkdir()
     links = {}
+    rustup = work / 'spelled-rustup'
+    cargo = work / 'spelled-cargo'
+    cargo.mkdir()
+    fragments = work / 'spelled-fragments'
+    fragments.mkdir()
+    (fragments / 'extra.config').write_text('CONFIG_WAY_SPELLED=y\n')
     for name, target in (('source', source), ('output', output), ('home', home),
-                         ('checkout', ROOT), ('module', module)):
+                         ('checkout', ROOT), ('module', module), ('rustup', rustup),
+                         ('cargo', cargo), ('fragments', fragments)):
         links[name] = work / f'link-to-{name}'
         links[name].symlink_to(target, target_is_directory=True)
-    env = dict(os.environ, WL_KERNEL_SRC=str(links['source']), WL_KERNEL_OUT=str(links['output']),
-               WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='789', HOME=str(links['home']),
-               LC_ALL='C', PATH=str(binary) + os.pathsep + os.environ['PATH'])
-    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
-        env.pop(var, None)
+    env = stub_env(binary, links['rustup'], WL_KERNEL_SRC=str(links['source']),
+                   WL_KERNEL_OUT=str(links['output']), SOURCE_DATE_EPOCH='789',
+                   HOME=str(links['home']), CARGO_HOME=str(links['cargo']),
+                   WL_KERNEL_FRAGMENTS=str(links['fragments'] / 'extra.config'))
     script = links['checkout'] / 'tools/build-kernel.sh'
     result = stub_build(env, links['checkout'], script,
                         ('dev', f'M={links["module"]}', 'modules'))
@@ -1136,8 +1199,13 @@ def linked_paths_test(work):
         assert call['-C'] == str(source.resolve()), f'make -C {call["-C"]}'
         assert call['O'] == str(output.resolve()), f'make O={call["O"]}'
     assert make_calls(output)[-1]['M'] == str(module.resolve()), make_calls(output)[-1]
-    assert fields['home'] == str(home.resolve()), f'make HOME={fields["home"]}'
     recorded = (output / 'calls').read_text() + (output / 'build-env').read_text()
+    assert fields['home'] == str(home.resolve()), f'make HOME={fields["home"]}'
+    assert fields['rustup_home'] == str(rustup.resolve()), f'make RUSTUP_HOME={fields["rustup_home"]}'
+    assert fields['cargo_home'] == str(cargo.resolve()), f'make CARGO_HOME={fields["cargo_home"]}'
+    recorded_fragments = (output / '.way-fragments').read_text().split()
+    assert str(fragments.resolve() / 'extra.config') in recorded_fragments, recorded_fragments
+    recorded += (output / '.way-fragments').read_text()
     for name, link in links.items():
         assert str(link) not in recorded, f'the {name} link reached make'
     cases = [(f'{source.resolve()}/init/main.c', '/src/init/main.c'),
@@ -1154,10 +1222,7 @@ def dotdot_test(work):
     """'..' after a link: the kernel follows the link, then goes up from its target. A decoy
     sits where a logical change of directory would land."""
     source, output, binary = fake_kernel_build(work, 'dotdot-stub')
-    env = dict(os.environ, WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='1', LC_ALL='C',
-               PATH=str(binary) + os.pathsep + os.environ['PATH'])
-    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
-        env.pop(var, None)
+    env = stub_env(binary, work / 'dotdot-stub-rustup')
     base = work / 'dotdot'
     (base / 'far/inner').mkdir(parents=True)
     shutil.copytree(source, base / 'far/kernel', symlinks=True)
@@ -1183,11 +1248,8 @@ def home_forms_test(work):
     home.mkdir()
     (work / 'home-link').symlink_to(home, target_is_directory=True)
     (work / 'relhome').mkdir()
-    env = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output),
-               WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='1', LC_ALL='C',
-               PATH=str(binary) + os.pathsep + os.environ['PATH'])
-    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
-        env.pop(var, None)
+    env = stub_env(binary, work / 'home-rustup', WL_KERNEL_SRC=str(source),
+                   WL_KERNEL_OUT=str(output))
     reference = None
     failures = []
     spellings = [str(home), f'{home}/', f'{home}//', f'{home}/.', f'/{home}',
@@ -1225,11 +1287,24 @@ def refusal_test(work):
     module.mkdir()
     place = work / 'refusals'
     place.mkdir()
-    base = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_FRAGMENTS='',
-                SOURCE_DATE_EPOCH='1', LC_ALL='C', HOME='/',
-                PATH=str(binary) + os.pathsep + os.environ['PATH'])
-    for var in ('KCFLAGS', 'KCPPFLAGS', 'KRUSTFLAGS'):
-        base.pop(var, None)
+    rustup = work / 'refuse-rustup'
+    toolchain = next((rustup / 'toolchains').iterdir())
+    base = stub_env(binary, rustup, WL_KERNEL_SRC=str(source), HOME='/')
+    # Fixtures that exist before a case runs, outside the directory that must stay empty.
+    fixtures = work / 'refusal-fixtures'
+    (fixtures / 'safe').mkdir(parents=True)
+    (fixtures / "bad'dir").mkdir()
+    (fixtures / 'link_bad').symlink_to(fixtures / "bad'dir", target_is_directory=True)
+    (fixtures / 'a-file').write_text('')
+    (fixtures / 'dangling').symlink_to(fixtures / 'nothing-here')
+    (fixtures / 'home-without-rustup').mkdir()
+    (fixtures / 'rustup-without-settings').mkdir()
+    (fixtures / 'rustup-without-toolchain').mkdir()
+    (fixtures / 'rustup-without-toolchain/settings.toml').write_text('version = "12"\n')
+    (fixtures / 'with space').mkdir()
+    (fixtures / 'with space/x.config').write_text('')
+    (fixtures / 'toolchain-link').symlink_to(toolchain, target_is_directory=True)
+    (fixtures / 'other-sysroot').mkdir()
     chars = ["'", '"', '\\', '$', '`', '*', '?', '[', ']', ';', '&', '|', '<', '>', '(', ')',
              '{', '}', '#', '~', '!', '%', ':', '=', ' ', '\t', '\n', 'é']
     cases = []
@@ -1250,14 +1325,49 @@ def refusal_test(work):
         ('caller KCPPFLAGS', {'KCPPFLAGS': '-DCALLER'}, ()),
         ('caller KRUSTFLAGS', {'KRUSTFLAGS': '--cfg caller'}, ()),
         ('Rust sysroot outside the mapped directories', {'sysroot': '/usr/lib/elsewhere'}, ()),
+        ("'..' in the missing part of the output", {'WL_KERNEL_OUT': f'{place}/new/../out2'}, ()),
+        ("'..' in the missing part, then a link to a refused name",
+         {'WL_KERNEL_OUT': f'{fixtures}/safe/missing/../../link_bad/newout'}, ()),
+        ('the output is an existing file', {'WL_KERNEL_OUT': f'{fixtures}/a-file'}, ()),
+        ('the output is a link to nothing', {'WL_KERNEL_OUT': f'{fixtures}/dangling'}, ()),
+        ('the output lies under a file', {'WL_KERNEL_OUT': f'{fixtures}/a-file/out'}, ()),
+        ('a missing fragment', {'WL_KERNEL_FRAGMENTS': f'{fixtures}/missing.config'}, ()),
+        ('a fragment path holding a blank', {'WL_KERNEL_FRAGMENTS': f'{fixtures}/with space/x.config'}, ()),
+        ('no RUSTUP_HOME, a HOME without .rustup',
+         {'RUSTUP_HOME': None, 'HOME': f'{fixtures}/home-without-rustup'}, ()),
+        ('no RUSTUP_HOME, HOME /', {'RUSTUP_HOME': None, 'HOME': '/'}, ()),
+        ('no RUSTUP_HOME, HOME unset', {'RUSTUP_HOME': None, 'HOME': None}, ()),
+        ('no RUSTUP_HOME, HOME empty', {'RUSTUP_HOME': None, 'HOME': ''}, ()),
+        ('RUSTUP_HOME missing', {'RUSTUP_HOME': f'{fixtures}/no-such-rustup'}, ()),
+        ('RUSTUP_HOME without settings', {'RUSTUP_HOME': f'{fixtures}/rustup-without-settings'}, ()),
+        ('RUSTUP_HOME without the toolchain', {'RUSTUP_HOME': f'{fixtures}/rustup-without-toolchain'}, ()),
+        ('CARGO_HOME missing', {'CARGO_HOME': f'{fixtures}/no-such-cargo'}, ()),
+        ('relative RUSTUP_HOME', {'RUSTUP_HOME': 'refuse-rustup'}, ()),
+        ('Rust sysroot reported through a link', {'sysroot': f'{fixtures}/toolchain-link'}, ()),
+        ("Rust sysroot reported with '..'", {'sysroot': f'{toolchain}/../{toolchain.name}'}, ()),
+        ('Rust sysroot not the installed toolchain', {'sysroot': f'{fixtures}/other-sysroot'}, ()),
     ]
+    # Cases where asking rustc could write or download: the proxy must never be asked.
+    never_ask = {what for what, change, _ in cases
+                 if 'RUSTUP_HOME' in change or 'CARGO_HOME' in change}
+    def tree(directory):
+        return sorted(str(path.relative_to(directory)) for path in directory.rglob('*'))
+    calls = binary / 'proxy-calls'
+    before = tree(fixtures)
     failures = []
     for n, (what, change, extra) in enumerate(cases):
         env = dict(base, WL_KERNEL_OUT=str(place / f'refused-out-{n}'))
-        answer = binary / 'sysroot-answer'
+        answer = toolchain / 'sysroot-answer'
         if 'sysroot' in change:
             answer.write_text(change['sysroot'] + '\n')
-        env.update({k: v for k, v in change.items() if k != 'sysroot'})
+        for key, value in change.items():
+            if key == 'sysroot':
+                continue
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        calls.unlink(missing_ok=True)
         args = ('dev', *extra, 'modules') if extra else ('dev', 'bzImage')
         result = stub_build(env, place, ROOT / 'tools/build-kernel.sh', args)
         answer.unlink(missing_ok=True)
@@ -1271,9 +1381,18 @@ def refusal_test(work):
             failures.append(f'{what}: not one refusal line: {result.stderr[-160:]!r}')
         if made:
             failures.append(f'{what}: created {made}')
+        if tree(fixtures) != before:
+            failures.append(f'{what}: changed the fixtures: {sorted(set(tree(fixtures)) ^ set(before))}')
+            for name in set(tree(fixtures)) - set(before):
+                shutil.rmtree(fixtures / name, ignore_errors=True)
+        if what in never_ask and calls.exists():
+            failures.append(f'{what}: rustc was asked ({calls.read_text().strip()!r})')
+        if calls.exists() and 'WOULD' in calls.read_text():
+            failures.append(f'{what}: the proxy would have written or downloaded: {calls.read_text().strip()!r}')
     assert not failures, f'{len(failures)} refusal checks fail:\n' + '\n'.join(failures)
     print(f'way-reprobuild: refusal self-test PASS ({len(cases)} cases: one line each, '
-          'nothing created, make never run)')
+          f'nothing created, make never run; rustc never asked in the {len(never_ask)} cases where '
+          'asking could write or download)')
 
 
 def socket_path_test(check, work):

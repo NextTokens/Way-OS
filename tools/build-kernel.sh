@@ -44,7 +44,7 @@ check_path() {
 # and that value is used everywhere after: make, the environment, the maps.
 resolve() {
     check_path "$1" "$2"
-    resolved=$(cd -P -- "$2" 2>/dev/null && pwd -P && echo .) || fail "$1 $2: cannot resolve it"
+    resolved=$(cd -P -- "$2" 2>/dev/null && pwd -P && echo .) || fail "$1 $2: refused: no such directory"
     resolved=${resolved%.}
     resolved=${resolved%"$nl"}
     check_path "$1 (resolved)" "$resolved"
@@ -103,19 +103,49 @@ done
 # and only the resolved path is handed on: to make (-C, O=, M=), to its environment (HOME;
 # env.sh's paths come from the resolved checkout) and to the maps. The spelling a caller used
 # is handed to nothing, so it needs no map. Everything that can be refused is refused before
-# the output is created.
+# anything is written: the output is created last, after rustc was asked for its sysroot, and
+# rustc is asked only when that cannot write either (below).
+# The fragments: WL_KERNEL_FRAGMENTS is a list split on blanks, so a path holding a blank
+# cannot be named in it (its pieces are refused as missing files). Each fragment is recorded in
+# the output (.way-fragments) with its directory resolved, as every other directory here.
 set -f
+fragments_resolved=
 for fragment in $FRAGMENTS; do
     check_path "configuration fragment" "$fragment"
+    [ -f "$fragment" ] || fail "no configuration fragment $fragment: refused (WL_KERNEL_FRAGMENTS is split on blanks)"
+    resolve "the directory of configuration fragment $fragment" "$(dirname -- "$fragment")"
+    fragments_resolved="${fragments_resolved:+$fragments_resolved }${resolved%/}/${fragment##*/}"
 done
 set +f
+FRAGMENTS=$fragments_resolved
 check_path "the kernel tree" "$SRC"
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
 resolve "the kernel tree" "$SRC"
 SRC=$resolved
+# The output: an existing directory, or a path whose missing part is plain names under an
+# existing directory. A file, a link to nothing, or '.' or '..' among the missing names (where
+# mkdir -p would go somewhere the walk up cannot see) is refused; the existing directory it would
+# be made in is resolved and checked. It is created only after every refusal below.
 check_path "the output" "$OUT"
-# HOME is rustup's home and holds the Rust sources Kbuild compiles core from: unset or empty, it
-# is left so; otherwise it must be an absolute path to a directory and is used resolved.
+out_path=$OUT
+while :; do case "$out_path" in ?*/) out_path=${out_path%/} ;; *) break ;; esac; done
+out_create=
+if [ ! -d "$out_path" ]; then
+    parent=$out_path
+    while [ ! -d "$parent" ]; do
+        if [ -L "$parent" ] || [ -e "$parent" ]; then
+            fail "the output $OUT: refused: $parent exists and is not a directory (or is a link to nothing)"
+        fi
+        case "${parent##*/}" in
+        .|..) fail "the output $OUT: refused: '.' or '..' in the part of its path that does not exist yet" ;;
+        esac
+        parent=$(dirname -- "$parent")
+    done
+    resolve "the output's nearest existing directory" "$parent"
+    out_create=yes
+fi
+# HOME: unset or empty, it is left so; otherwise it must be an absolute path to a directory and
+# is used resolved.
 home_map=
 if [ -n "${HOME:-}" ]; then
     check_path "HOME" "$HOME"
@@ -125,7 +155,48 @@ if [ -n "${HOME:-}" ]; then
     HOME=$resolved
     [ "$HOME" = / ] || home_map=$HOME
 fi
-# Is $1 one of the mapped directories or inside one? (The output is added once it exists.)
+# The kernel's Rust toolchain is rustup's (kernel/base.env names it; rustc on PATH is rustup's
+# proxy, here and in Kbuild). The proxy takes its home from RUSTUP_HOME, else HOME/.rustup (with
+# HOME unset or empty, from the password database); it creates that home if it is missing, and
+# when the toolchain it is asked for (RUSTUP_TOOLCHAIN, which overrides every other choice) is
+# not installed there it downloads and installs it. So nothing runs rustc until it is certain the
+# proxy only has to run an installed toolchain: its home exists with its settings, and the
+# toolchain's rustc is there. RUSTUP_HOME and CARGO_HOME, when set, are used resolved.
+case "${RUSTUP_TOOLCHAIN:-}" in
+''|-*|*/*|*[!$path_chars]*) fail "RUSTUP_TOOLCHAIN '${RUSTUP_TOOLCHAIN:-}': refused: not a toolchain name (kernel/base.env sets it)" ;;
+esac
+for var in RUSTUP_HOME CARGO_HOME; do
+    eval "value=\${$var:-}"
+    [ -n "$value" ] || continue
+    check_path "$var" "$value"
+    case "$value" in /*) ;; *) fail "$var $value: refused: not an absolute path" ;; esac
+    [ -d "$value" ] || fail "$var $value: refused: not a directory (rustup would create it)"
+    resolve "$var" "$value"
+    eval "$var=\$resolved"
+    export "$var"
+done
+if [ -n "${RUSTUP_HOME:-}" ]; then
+    rustup_home=$RUSTUP_HOME
+elif [ -n "${HOME:-}" ]; then
+    rustup_home=${HOME%/}/.rustup
+else
+    fail "HOME is unset or empty and RUSTUP_HOME is not set: refused: rustup would choose a home of its own"
+fi
+[ -d "$rustup_home" ] && [ -f "$rustup_home/settings.toml" ] ||
+    fail "rustup's home $rustup_home: refused: it does not exist or has no settings.toml, so rustc would create it and download a toolchain"
+host=$(sed -n 's/^default_host_triple = "\([^"]*\)"$/\1/p' "$rustup_home/settings.toml" | head -n 1)
+toolchain=
+for name in "$RUSTUP_TOOLCHAIN-${host:-x86_64-unknown-linux-gnu}" "$RUSTUP_TOOLCHAIN"; do
+    if [ -x "$rustup_home/toolchains/$name/bin/rustc" ]; then
+        toolchain=$rustup_home/toolchains/$name
+        break
+    fi
+done
+[ -n "$toolchain" ] ||
+    fail "the Rust toolchain $RUSTUP_TOOLCHAIN: refused: not installed in rustup's home $rustup_home, so rustc would download it"
+resolve "the Rust toolchain" "$toolchain"
+toolchain=$resolved
+# Is $1 one of the mapped directories or inside one? (The output does not exist yet.)
 mapped_dirs="$home_map$nl$WL$nl$SRC"
 inside_mapped() {
     while IFS= read -r dir; do
@@ -137,8 +208,9 @@ EOF
     return 1
 }
 # An external module (M=) must be an absolute path inside the checkout, the kernel tree or HOME
-# (the one caller, tests/way-decide/build.sh, builds in the checkout's scratch). It is handed to
-# make resolved, so Kbuild's $(realpath) of it is a path the maps name.
+# (the one caller, tests/way-decide/build.sh, builds in its checkout's scratch, against an output
+# its checkout configured). It is handed to make resolved, so Kbuild's $(realpath) of it is a
+# path the maps name.
 argc=$#
 for arg in "$@"; do
     case "$arg" in
@@ -166,29 +238,25 @@ env_words() {
     done
 }
 # Kbuild compiles Rust's core library from the sysroot rustc reports (rust/Makefile,
-# RUST_LIB_SRC), and its file names stay in the kernel (panic locations, debug data). Only a
-# sysroot inside a mapped directory (rustup's, under HOME) leaves them neutral. rustc is asked
-# with the variables it reads from the environment make will have.
+# RUST_LIB_SRC) and its file names stay in the kernel (panic locations, debug data), spelled as
+# reported. So the answer must be a resolved path, the toolchain found above, and inside a
+# mapped directory (under HOME, for rustup's home). rustc is asked with the variables it reads
+# from the environment make will have.
 env_words PATH HOME LD_LIBRARY_PATH RUSTUP_TOOLCHAIN RUSTUP_HOME CARGO_HOME
 rust_sysroot=$(eval "exec env -i $words rustc --print sysroot") || fail "rustc --print sysroot failed"
-check_path "the Rust sysroot" "$rust_sysroot"
+resolve "the Rust sysroot" "$rust_sysroot"
+[ "$resolved" = "$rust_sysroot" ] ||
+    fail "the Rust sysroot $rust_sysroot: refused: reported through a link or with '.' or '..' (it is $resolved), which no map names"
+[ "$rust_sysroot" = "$toolchain" ] ||
+    fail "the Rust sysroot $rust_sysroot: refused: not the toolchain rustup's home holds ($toolchain)"
 inside_mapped "$rust_sysroot" ||
     fail "the Rust sysroot $rust_sysroot: refused: it lies outside HOME, the checkout and the kernel tree, so the paths of Rust's core library would stay in the kernel"
-# The output may not exist yet: the directory it would be created in is resolved and checked
-# first, so a refused path creates nothing.
-if [ ! -d "$OUT" ]; then
-    parent=$OUT
-    while [ ! -d "$parent" ]; do
-        parent=$(dirname -- "$parent")
-    done
-    resolve "the output's nearest existing directory" "$parent"
-    mkdir -p -- "$OUT"
+# Nothing above wrote anything. Now the output is made, if it is new, and resolved once.
+if [ -n "$out_create" ]; then
+    mkdir -p -- "$out_path" || fail "the output $OUT: cannot be created"
 fi
-resolve "the output" "$OUT"
+resolve "the output" "$out_path"
 OUT=$resolved
-for fragment in $FRAGMENTS; do
-    [ -f "$fragment" ] || fail "no configuration fragment $fragment"
-done
 
 # Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or Rust diagnostics.
 # Each directory is mapped, resolved, to its neutral prefix: in KCFLAGS (C), in KCPPFLAGS (the

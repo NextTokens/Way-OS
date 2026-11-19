@@ -33,7 +33,7 @@
 #     runs another suite's guest test again is covered by the entries meant for that test.
 #  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),
 #     then the tree of HEAD, which must hold no machine, personal or secret data.
-#  7. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
+#  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
 #     cases on synthetic repositories (sanitize_export_test.py).
 #
 # Every case runs; the last line says how many did not give the expected verdict.
@@ -1508,7 +1508,7 @@ sh "$HERE/tools/publish-check.sh" --repo "$HERE" > "$SCRATCH/publish-tip.log" 2>
 [ "$status" -eq 0 ] || cat "$SCRATCH/publish-tip.log" >&2
 expect 0 "$status" "the publish check on the tree of HEAD (exit status)"
 
-# --- 7. the sanitized export of the history ----------------------------------------------------
+# --- 9. the sanitized export of the history ----------------------------------------------------
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/sanitize_export_test.py" || status=$?
 expect 0 "$status" "the sanitized export's host cases (sanitize_export_test.py, exit status)"

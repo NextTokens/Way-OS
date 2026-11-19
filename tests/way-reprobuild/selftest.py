@@ -982,8 +982,16 @@ elif [ -n "${HOME:-}" ]; then home=${HOME%/}/.rustup
 else echo "WOULD read the password database for a home" >> "$log"; exit 1; fi
 [ -d "$home" ] || { echo "WOULD create $home" >> "$log"; exit 1; }
 [ -f "$home/settings.toml" ] || { echo "WOULD write $home/settings.toml" >> "$log"; exit 1; }
-tc=$home/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu
-[ -x "$tc/bin/rustc" ] || { echo "WOULD download $RUSTUP_TOOLCHAIN" >> "$log"; exit 1; }
+host=$(tr "'" '"' < "$home/settings.toml" |
+    sed -n '/^ *\\[/q; s/^ *default_host_triple *= *"\\([^"]*\\)".*/\\1/p')
+[ -n "$host" ] || host=$(uname -m)-unknown-linux-gnu
+case $RUSTUP_TOOLCHAIN in *-"$host") name=$RUSTUP_TOOLCHAIN ;; *) name=$RUSTUP_TOOLCHAIN-$host ;; esac
+tc=$home/toolchains/$name
+[ -x "$tc/bin/rustc" ] || { echo "WOULD download $name" >> "$log"; exit 1; }
+for record in rust-installer-version components manifest-rustc-$host \
+        multirust-channel-manifest.toml multirust-config.toml; do
+    [ -s "$tc/lib/rustlib/$record" ] || { echo "WOULD install $name again" >> "$log"; exit 1; }
+done
 exec "$tc/bin/rustc" "$@"
 ''')
     proxy.chmod(0o755)
@@ -1006,11 +1014,30 @@ for fragment do cat "$fragment" >> "$out/.config"; done
     return source, output, binary
 
 
-def stub_rustup_home(home):
-    """A rustup home holding the toolchain kernel/base.env names, with a stub rustc."""
-    toolchain = home / f'toolchains/{rust_toolchain()}-x86_64-unknown-linux-gnu'
+TOOLCHAIN_RECORDS = ('rust-installer-version', 'components', 'manifest-rustc-{host}',
+                     'multirust-channel-manifest.toml', 'multirust-config.toml')
+
+
+def stub_rustup_home(home, settings='version = "12"\n', host='x86_64-unknown-linux-gnu',
+                     leave_out=None):
+    """A rustup home holding the toolchain kernel/base.env names, with a stub rustc and the
+    records rustup and its installer leave in an installed toolchain (but leave_out)."""
+    toolchain = home / f'toolchains/{rust_toolchain()}-{host}'
     (toolchain / 'bin').mkdir(parents=True)
-    (home / 'settings.toml').write_text('version = "12"\n')
+    (home / 'settings.toml').write_text(settings)
+    rustlib = toolchain / 'lib/rustlib'
+    rustlib.mkdir(parents=True)
+    contents = {'rust-installer-version': '3\n',
+                'components': f'rustc-{host}\nrust-std-{host}\nrust-src\n',
+                f'manifest-rustc-{host}': 'file:bin/rustc\n',
+                'multirust-channel-manifest.toml': 'manifest-version = "2"\n',
+                'multirust-config.toml': 'config_version = "1"\n'}
+    for record, text in contents.items():
+        if record == leave_out:
+            continue
+        if leave_out == 'components without rustc' and record == 'components':
+            text = f'rust-std-{host}\nrust-src\n'
+        (rustlib / record).write_text(text)
     rustc = toolchain / 'bin/rustc'
     rustc.write_text('''#!/bin/sh
 [ "$*" = "--print sysroot" ] || exit 1
@@ -1280,6 +1307,82 @@ def home_forms_test(work):
           'relative and missing refused)')
 
 
+def rustup_forms_test(work):
+    """What the toolchain checks accept: a host triple in the settings, in any TOML spelling, is
+    the one used whatever the machine; with none, Linux on x86_64 is x86_64-unknown-linux-gnu. The
+    stub proxy completes the name the way rustup does and logs WOULD where rustup would install."""
+    source, output, binary = fake_kernel_build(work, 'forms')
+    uname = binary / 'uname'
+    failures = []
+    forms = [('no host in the settings, x86_64', 'version = "12"\n', 'x86_64'),
+             ('host spelled without blanks, aarch64 machine',
+              'version="12"\ndefault_host_triple="x86_64-unknown-linux-gnu"\n', 'aarch64'),
+             ('host in single quotes with a comment, aarch64 machine',
+              "  default_host_triple =  'x86_64-unknown-linux-gnu'  # set by hand\n", 'aarch64'),
+             ('a host under a table is not the default, x86_64',
+              'version = "12"\n[overrides]\ndefault_host_triple = "aarch64-unknown-linux-gnu"\n', 'x86_64')]
+    for n, (what, settings, machine) in enumerate(forms):
+        rustup = work / f'forms-rustup-{n}'
+        stub_rustup_home(rustup, settings=settings)
+        uname.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {machine} ;; *) echo Linux ;; esac\n')
+        uname.chmod(0o755)
+        calls = binary / 'proxy-calls'
+        calls.unlink(missing_ok=True)
+        env = stub_env(binary, rustup, WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output))
+        result = stub_build(env, work, ROOT / 'tools/build-kernel.sh')
+        if result.returncode != 0:
+            failures.append(f'{what}: refused: {result.stderr.strip()[-200:]!r}')
+        elif not calls.exists() or 'WOULD' in calls.read_text():
+            failures.append(f'{what}: the proxy would not run the installed toolchain: '
+                            f'{calls.read_text().strip() if calls.exists() else "not asked"!r}')
+    uname.unlink(missing_ok=True)
+    assert not failures, f'{len(failures)} toolchain forms fail:\n' + '\n'.join(failures)
+    print(f'way-reprobuild: toolchain forms self-test PASS ({len(forms)} settings spellings, '
+          'the installed toolchain run, nothing installed)')
+
+
+def root_order_test():
+    """A checkout or kernel tree at '/' cannot be made by a test, so this reads the script: the
+    root-directory refusals of the checkout, the kernel tree and the output all come before the
+    output is created (the output at '/' is a live case of refusal_test)."""
+    lines = (ROOT / 'tools/build-kernel.sh').read_text().splitlines()
+    made = [n for n, line in enumerate(lines) if line.strip() == 'mkdir -p -- "$out_path" || fail "the output $OUT: cannot be created"']
+    assert len(made) == 1, 'the output is not created in one place'
+    for what in ('the checkout', 'the kernel tree', 'the output'):
+        found = [n for n, line in enumerate(lines) if line.strip().startswith(f'not_root "{what}"')]
+        assert found, f'no root-directory refusal for {what}'
+        assert max(found) < made[0], f'the root-directory refusal for {what} comes after the output is made'
+    print('way-reprobuild: root-directory order self-test PASS (checkout, kernel tree and output '
+          'refused at / before the output is made)')
+
+
+def fragment_record_test(work):
+    """An output whose record of fragments holds another spelling of the same fragment (written
+    before fragments were recorded resolved) is configured afresh once, its record rewritten
+    resolved; the next build does not configure it again."""
+    source, output, binary = fake_kernel_build(work, 'record')
+    link = work / 'record-checkout-link'
+    link.symlink_to(ROOT, target_is_directory=True)
+    env = stub_env(binary, work / 'record-rustup', WL_KERNEL_SRC=str(source),
+                   WL_KERNEL_OUT=str(output))
+    def build():
+        (output / 'calls').unlink(missing_ok=True)
+        result = stub_build(env, work, ROOT / 'tools/build-kernel.sh')
+        assert result.returncode == 0, result.stderr
+        return [line for line in (output / 'calls').read_text().splitlines() if 'defconfig' in line]
+    build()
+    resolved = (output / '.way-fragments').read_text()
+    assert resolved == f'{ROOT.resolve()}/kernel/configs/way-dev.config\n', resolved
+    config = (output / '.config').read_bytes()
+    (output / '.way-fragments').write_text(f'{link}/kernel/configs/way-dev.config\n')
+    assert build(), 'an output recorded with a linked spelling was not configured afresh'
+    assert (output / '.way-fragments').read_text() == resolved, 'the record was not rewritten resolved'
+    assert (output / '.config').read_bytes() == config, 'configuring afresh changed .config'
+    assert not build(), 'the output was configured again on the build after'
+    print('way-reprobuild: fragment record self-test PASS (an old spelling configures afresh once, '
+          'the same .config, the record resolved; the next build does not configure)')
+
+
 def refusal_test(work):
     """Every refused path, flag and sysroot: one line, nothing created, make never run."""
     source, output, binary = fake_kernel_build(work, 'refuse')
@@ -1305,6 +1408,13 @@ def refusal_test(work):
     (fixtures / 'with space/x.config').write_text('')
     (fixtures / 'toolchain-link').symlink_to(toolchain, target_is_directory=True)
     (fixtures / 'other-sysroot').mkdir()
+    for record in TOOLCHAIN_RECORDS + ('components without rustc',):
+        leave = record.format(host='x86_64-unknown-linux-gnu')
+        stub_rustup_home(fixtures / f'rustup-no-{leave.replace(" ", "-")}', leave_out=leave)
+    stub_rustup_home(fixtures / 'rustup-other-host',
+                     settings='version="12"\ndefault_host_triple="aarch64-unknown-linux-gnu"\n')
+    stub_rustup_home(fixtures / 'rustup-unquoted-host',
+                     settings='default_host_triple = x86_64-unknown-linux-gnu\n')
     chars = ["'", '"', '\\', '$', '`', '*', '?', '[', ']', ';', '&', '|', '<', '>', '(', ')',
              '{', '}', '#', '~', '!', '%', ':', '=', ' ', '\t', '\n', 'é']
     cases = []
@@ -1346,10 +1456,18 @@ def refusal_test(work):
         ('Rust sysroot reported through a link', {'sysroot': f'{fixtures}/toolchain-link'}, ()),
         ("Rust sysroot reported with '..'", {'sysroot': f'{toolchain}/../{toolchain.name}'}, ()),
         ('Rust sysroot not the installed toolchain', {'sysroot': f'{fixtures}/other-sysroot'}, ()),
+        ('the output is the root directory', {'WL_KERNEL_OUT': '/', 'root': True}, ()),
+        ("settings that name another host, spelled without blanks",
+         {'RUSTUP_HOME': f'{fixtures}/rustup-other-host'}, ()),
+        ("settings whose host is not quoted", {'RUSTUP_HOME': f'{fixtures}/rustup-unquoted-host'}, ()),
+        ('settings that name no host on a machine that is not x86_64', {'uname': 'aarch64'}, ()),
     ]
+    for record in TOOLCHAIN_RECORDS + ('components without rustc',):
+        leave = record.format(host='x86_64-unknown-linux-gnu').replace(' ', '-')
+        cases.append((f'a toolchain without {leave}', {'RUSTUP_HOME': f'{fixtures}/rustup-no-{leave}'}, ()))
     # Cases where asking rustc could write or download: the proxy must never be asked.
     never_ask = {what for what, change, _ in cases
-                 if 'RUSTUP_HOME' in change or 'CARGO_HOME' in change}
+                 if {'RUSTUP_HOME', 'CARGO_HOME', 'uname', 'root'} & set(change)}
     def tree(directory):
         return sorted(str(path.relative_to(directory)) for path in directory.rglob('*'))
     calls = binary / 'proxy-calls'
@@ -1360,8 +1478,12 @@ def refusal_test(work):
         answer = toolchain / 'sysroot-answer'
         if 'sysroot' in change:
             answer.write_text(change['sysroot'] + '\n')
+        uname = binary / 'uname'
+        if 'uname' in change:
+            uname.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {change["uname"]} ;; *) echo Linux ;; esac\n')
+            uname.chmod(0o755)
         for key, value in change.items():
-            if key == 'sysroot':
+            if key in ('sysroot', 'uname', 'root'):
                 continue
             if value is None:
                 env.pop(key, None)
@@ -1371,6 +1493,7 @@ def refusal_test(work):
         args = ('dev', *extra, 'modules') if extra else ('dev', 'bzImage')
         result = stub_build(env, place, ROOT / 'tools/build-kernel.sh', args)
         answer.unlink(missing_ok=True)
+        uname.unlink(missing_ok=True)
         lines = result.stderr.strip('\n').split('\n')
         made = [path.name for path in place.iterdir()]
         for name in made:
@@ -1458,6 +1581,9 @@ def main():
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')
         kernel_fallback_test(work)
+        rustup_forms_test(work)
+        root_order_test()
+        fragment_record_test(work)
         linked_paths_test(work)
         dotdot_test(work)
         home_forms_test(work)

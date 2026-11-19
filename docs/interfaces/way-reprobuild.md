@@ -25,7 +25,12 @@ everywhere: make gets `-C`, `O=` and `M=` resolved, its environment gets the
 resolved `HOME`, `RUSTUP_HOME` and `CARGO_HOME` (each when set) and the tool
 paths of `env.sh` built from the resolved checkout, and the maps name the
 resolved directories. The output's record of its fragments (`.way-fragments`)
-names each fragment with its directory resolved. No spelling a caller used is
+names each fragment with its directory resolved. An output configured before
+this rule whose record holds another spelling of the same fragments (a link or
+a relative path) is configured afresh once on its next build, as for any
+change of the record: Kconfig resolves the same fragments to the same
+`.config`, and the record is rewritten resolved; later builds of it find the
+record equal and do not configure again. No spelling a caller used is
 handed to make or a compiler, so none needs a map. Two inherited variables are
 passed on as they are because they cannot reach the kernel image or a module
 (below): `TMPDIR`, and what a caller appended to `PATH`, `LD_LIBRARY_PATH`,
@@ -47,8 +52,19 @@ rustc runs until it is certain the proxy only has to run an installed
 toolchain: `RUSTUP_TOOLCHAIN` is a plain name; `RUSTUP_HOME` and `CARGO_HOME`,
 when set, are existing directories; rustup's home is `RUSTUP_HOME`, or
 `HOME/.rustup` with `HOME` set; that home exists with its `settings.toml`, and
-the toolchain's `bin/rustc` is there (named with the settings' host triple,
-`x86_64-unknown-linux-gnu` when they name none). Otherwise the build is
+the toolchain is installed there. The proxy completes a toolchain name without
+a target with its default host triple: the one `settings.toml` names
+(`default_host_triple`, a top-level key, any blanks around `=`, either quote),
+else the host it detects. That detection is read without running anything
+only where it is known, Linux on x86_64 (`x86_64-unknown-linux-gnu`, for the
+distribution's rustup this project uses); elsewhere, with no triple in the
+settings, the build is refused. Installed means as rustup and its installer
+leave a release toolchain: `bin/rustc`, the installer's records under
+`lib/rustlib` (`rust-installer-version`, the `components` list naming
+`rustc-<host>`, and that component's `manifest-rustc-<host>`) and rustup's own
+(`multirust-channel-manifest.toml`, `multirust-config.toml`); with any of them
+missing or empty rustup might take the toolchain as not installed and install
+it again in place. Otherwise the build is
 refused before rustc is asked anything. Asked then for its sysroot (where
 Kbuild compiles Rust's core library from, `rust/Makefile`), the answer must be
 a resolved path, that toolchain, and inside a mapped directory, since Kbuild
@@ -59,7 +75,8 @@ What is refused, with one line and before anything is written (the output is
 created last, after every check, and rustc is asked only once the conditions
 above hold): a directory of the build (checkout, kernel tree, output, `HOME`,
 `RUSTUP_HOME`, `CARGO_HOME`, `M=`, any configuration fragment, and the Rust
-sysroot) spelled with any character but
+sysroot) that is the root directory where it would be mapped (the checkout,
+the kernel tree, the output: refused as soon as each is resolved), or spelled with any character but
 letters, digits and `. _ / + , @ -`, or beginning with `-`. Kbuild expands the
 three flag sets unquoted in the shell of its recipes, so a quote, backslash,
 `$`, backquote, glob character or blank would be read again by that shell

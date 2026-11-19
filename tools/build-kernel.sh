@@ -49,10 +49,17 @@ resolve() {
     resolved=${resolved%"$nl"}
     check_path "$1 (resolved)" "$resolved"
 }
+# The checkout, the kernel tree and the output are each mapped to a prefix of their own (below),
+# and the root directory cannot be: a map of '/' would rename every path. Refused as soon as each
+# is resolved, before anything is written.
+not_root() {
+    [ "$2" != / ] || fail "$1 $2: refused: the root directory cannot be mapped"
+}
 
 check_path "this script's path" "$0"
 resolve "the checkout" "$(dirname -- "$0")/.."
 WL=$resolved
+not_root "the checkout" "$WL"
 . "$WL/env.sh"
 
 NAME="${1:-dev}"
@@ -107,7 +114,9 @@ done
 # rustc is asked only when that cannot write either (below).
 # The fragments: WL_KERNEL_FRAGMENTS is a list split on blanks, so a path holding a blank
 # cannot be named in it (its pieces are refused as missing files). Each fragment is recorded in
-# the output (.way-fragments) with its directory resolved, as every other directory here.
+# the output (.way-fragments) with its directory resolved, as every other directory here. An
+# output whose record holds another spelling of the same fragments (written before this rule)
+# is configured afresh once, to the same .config, and its record rewritten resolved.
 set -f
 fragments_resolved=
 for fragment in $FRAGMENTS; do
@@ -122,6 +131,7 @@ check_path "the kernel tree" "$SRC"
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
 resolve "the kernel tree" "$SRC"
 SRC=$resolved
+not_root "the kernel tree" "$SRC"
 # The output: an existing directory, or a path whose missing part is plain names under an
 # existing directory. A file, a link to nothing, or '.' or '..' among the missing names (where
 # mkdir -p would go somewhere the walk up cannot see) is refused; the existing directory it would
@@ -130,7 +140,10 @@ check_path "the output" "$OUT"
 out_path=$OUT
 while :; do case "$out_path" in ?*/) out_path=${out_path%/} ;; *) break ;; esac; done
 out_create=
-if [ ! -d "$out_path" ]; then
+if [ -d "$out_path" ]; then
+    resolve "the output" "$out_path"
+    not_root "the output" "$resolved"
+else
     parent=$out_path
     while [ ! -d "$parent" ]; do
         if [ -L "$parent" ] || [ -e "$parent" ]; then
@@ -184,16 +197,50 @@ else
 fi
 [ -d "$rustup_home" ] && [ -f "$rustup_home/settings.toml" ] ||
     fail "rustup's home $rustup_home: refused: it does not exist or has no settings.toml, so rustc would create it and download a toolchain"
-host=$(sed -n 's/^default_host_triple = "\([^"]*\)"$/\1/p' "$rustup_home/settings.toml" | head -n 1)
-toolchain=
-for name in "$RUSTUP_TOOLCHAIN-${host:-x86_64-unknown-linux-gnu}" "$RUSTUP_TOOLCHAIN"; do
-    if [ -x "$rustup_home/toolchains/$name/bin/rustc" ]; then
-        toolchain=$rustup_home/toolchains/$name
-        break
-    fi
+# The proxy completes a toolchain name without a target with its default host triple: the one
+# settings.toml names (default_host_triple, a top-level key, before any [table]; TOML allows any
+# blanks around '=' and either quote), else the host it detects. That detection is read here
+# without running anything only where it is known: Linux on x86_64, whose triple is
+# x86_64-unknown-linux-gnu for the distribution's rustup this project uses. Elsewhere, with no
+# triple in the settings, the build is refused.
+host=$(awk '/^[[:space:]]*\[/ { exit }
+    /^[[:space:]]*default_host_triple[[:space:]]*=/ {
+        v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v)
+        if (v ~ /^"[^"]*"$/ || v ~ /^\047[^\047]*\047$/) print substr(v, 2, length(v) - 2); else print "?"
+        exit
+    }' "$rustup_home/settings.toml") || fail "rustup's settings $rustup_home/settings.toml: cannot be read"
+case "$host" in
+'')
+    if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+        host=x86_64-unknown-linux-gnu
+    else
+        fail "rustup's settings $rustup_home/settings.toml name no default_host_triple and this machine is not Linux on x86_64: refused: the host triple rustup would complete the toolchain name with is not known without running it"
+    fi ;;
+-*|*[!$path_chars]*|*/*)
+    fail "rustup's settings $rustup_home/settings.toml: refused: default_host_triple is not a plain triple in quotes" ;;
+esac
+# The toolchain rustup would run: RUSTUP_TOOLCHAIN with the host triple added, unless the name
+# already ends with it. It must be installed as rustup and its installer leave a release
+# toolchain: bin/rustc, the installer's records under lib/rustlib (rust-installer-version, the
+# components list naming rustc-<host>, and that component's manifest) and rustup's own
+# (multirust-channel-manifest.toml, multirust-config.toml). With any of them missing the
+# toolchain is not taken as installed and the build is refused, as rustup might install it
+# again in place.
+case "$RUSTUP_TOOLCHAIN" in
+*-"$host") name=$RUSTUP_TOOLCHAIN ;;
+*) name=$RUSTUP_TOOLCHAIN-$host ;;
+esac
+toolchain=$rustup_home/toolchains/$name
+rustlib=$toolchain/lib/rustlib
+[ -x "$toolchain/bin/rustc" ] ||
+    fail "the Rust toolchain $name: refused: not installed in rustup's home $rustup_home, so rustc would download it"
+for record in rust-installer-version components "manifest-rustc-$host" \
+        multirust-channel-manifest.toml multirust-config.toml; do
+    [ -f "$rustlib/$record" ] && [ -s "$rustlib/$record" ] ||
+        fail "the Rust toolchain $name: refused: lib/rustlib/$record is missing or empty, so rustup may not take it as installed and install it again"
 done
-[ -n "$toolchain" ] ||
-    fail "the Rust toolchain $RUSTUP_TOOLCHAIN: refused: not installed in rustup's home $rustup_home, so rustc would download it"
+grep -qx "rustc-$host" "$rustlib/components" ||
+    fail "the Rust toolchain $name: refused: its lib/rustlib/components does not list rustc-$host"
 resolve "the Rust toolchain" "$toolchain"
 toolchain=$resolved
 # Is $1 one of the mapped directories or inside one? (The output does not exist yet.)

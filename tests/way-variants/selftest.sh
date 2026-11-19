@@ -556,7 +556,13 @@ chmod 755 "$T3/bin/make" "$T3/bin/systemd-run" "$T3/src/scripts/kconfig/merge_co
 # proxy is never run with the fixture's home (it would create one and download a toolchain).
 . "$T3/kernel/base.env"
 T3_TOOLCHAIN=$T3/rustup/toolchains/$WL_RUST_TOOLCHAIN-x86_64-unknown-linux-gnu
-mkdir -p "$T3_TOOLCHAIN/bin"
+mkdir -p "$T3_TOOLCHAIN/bin" "$T3_TOOLCHAIN/lib/rustlib"
+# What rustup and its installer leave in an installed toolchain (tools/build-kernel.sh checks it).
+for t3_record in rust-installer-version multirust-channel-manifest.toml multirust-config.toml \
+        manifest-rustc-x86_64-unknown-linux-gnu; do
+    echo 3 > "$T3_TOOLCHAIN/lib/rustlib/$t3_record"
+done
+printf 'rustc-x86_64-unknown-linux-gnu\nrust-src\n' > "$T3_TOOLCHAIN/lib/rustlib/components"
 printf 'version = "12"\n' > "$T3/rustup/settings.toml"
 printf '#!/bin/sh\n[ "$*" = "--print sysroot" ] || exit 1\ncd -P "$(dirname "$0")/.." && pwd -P\n' > "$T3_TOOLCHAIN/bin/rustc"
 printf '#!/bin/sh\n[ -n "${RUSTUP_HOME:-}" ] || exit 1\nexec "$RUSTUP_HOME/toolchains/$RUSTUP_TOOLCHAIN-x86_64-unknown-linux-gnu/bin/rustc" "$@"\n' > "$T3/bin/rustc"

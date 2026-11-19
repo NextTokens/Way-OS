@@ -707,6 +707,40 @@ into one's own binaries, without reducing rights in individual open-source
 components. The owner must decide that route, review package/source and licence
 obligations, branding, update delivery and signing before any publication.
 
+## The WayLinux brand and the build-time brand check
+
+The image presents itself as WayLinux (all choices PROPOSED until the owner confirms them; one
+place, `brand/brand.conf`; see `brand/README.md`). `image/brand-stage.sh` builds two packages from
+`brand/` on the build machine and `image/brand.sh` installs them in the builder guest, right after
+the desktop's settings database, before the kernel's initrd and GRUB's menu are made:
+
+- `waylinux-base-files`: `os-release`, `lsb-release`, `issue`, `issue.net`, `legal` (the factual
+  attribution) and the message-of-the-day header and help text. The distributor's copies are
+  diverted to `*.distrib`, so an upgrade of `base-files` cannot put its name back. GRUB's menu
+  entries and the Secure Boot image's UKI `.osrel` follow `os-release`.
+- `waylinux-brand`: the mark (`waylinux-logo`), the wordmark, two wallpapers rendered from SVG at
+  build time, the Plymouth theme (default; it shows only with `splash` on the command line, which
+  today's command lines do not carry), the GSettings defaults (wallpaper, accent, Adwaita, login
+  logo, no overview at start-up).
+- The plain GNOME session (`gnome-session`) replaces the distributor's; its session, desktop
+  extensions (dock, desktop icons), shell theme, settings, artwork and desktop metapackage are
+  purged. GDM's default session is `gnome.desktop`; the host name is `waylinux`.
+
+`image/brand-check.py` reads the canonical disk (or a qcow2, through a private raw copy) with
+`tools/release/ext4.py` and mtools, never mounting it, and fails on an installed deny-listed
+package, a deny-listed path, or a file shown to a person (identity files, motd scripts, GSettings
+overrides and dconf databases, session and application names, GRUB menu entries, a UKI's
+`.osrel`) naming the distributor outside the attribution. Its rules come in groups owned by the
+units that remove what they find: `brand`, `dress`, `identity` (this brand), `services`
+(the preview root's removals) and `boot` (the preview kernels and boot chain; the seam for its
+kernel, boot-entry and signature rules). Both image builders and `tools/release/build-test-image.sh`
+run it with `--builder`, which enforces the landed groups (`LANDED` in the script) and reports
+the others. Host cases: `sh tests/way-brand/run.sh`.
+
+The walk detectors key on markers of our own (`tests/way-image/screens.py`): the desktop is ready
+when the WayLinux wallpaper (`brand/marker.py`) shows unobscured over the screen's centre; a
+terminal is ready when `user@waylinux: ~` is read in its header band wherever the window is.
+
 ## Two local accounts on seat0
 
 First boot now offers a second account with an initial password after the two AI/agent consent questions. GDM requires that account to change its password at first login. Neither account receives a phrase from the wizard. Each holder sets one with Ctrl+Alt+F10 in the trusted prompt session; consent cards are denied until then. GDM Switch User retains both desktops; the trusted supervisor nominates only the active one. The first account can still use the original demo unit; each account has its own fixed restart unit. The greeter attention screen is generic and reveals no user phrase. The outside walk and boundary are in [way-seats.md](way-seats.md), and phrase rotation is in [way-sak.md](way-sak.md). The earlier single-user descriptions above record the original image build.

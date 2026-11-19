@@ -10,6 +10,90 @@ release is `docs/ROADMAP.md`.
 hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
 `docs/ROADMAP.md` lists what stands between today and a first release.
 
+## For readers outside the project
+
+### What it is
+
+The fork adds a Linux security module, `way`, and the services around it. An AI agent runs
+as a *principal* the kernel knows, with rights the kernel enforces; an action that needs a
+person's approval raises a consent card on a trusted screen that applications cannot
+imitate, and the approval comes back as a single-use token the kernel checks; every decision is recorded in a
+hash-chained audit trail that can be anchored in a TPM quote. Models are resources the kernel
+holds, meters and audits, and small learned policies run inside the kernel on an integer
+engine. `docs/PLAN.md` explains the design; `docs/interfaces/` holds the contract of each part.
+
+### What it is not yet
+
+The governance work is mature inside virtual machines: the security module, consent, the
+audit chain, the decision core, the engine and the model store are merged and are attacked by
+five red-team batteries on every merge. The installable-system side has barely started: the
+product kernel is configured for virtual machines, nothing has run on real hardware, there is
+no update mechanism, the images are signed with test keys, and the answers of the `ai` command
+come from a mock. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
+stands between today and a first release.
+
+### What a machine needs
+
+- **x86-64 Linux with KVM**, with `/dev/kvm` writable by your ordinary user. Nothing here
+  needs root and nothing is installed: the forked kernel runs only in QEMU guests. Do not boot
+  it on the machine you build on.
+- **The development distribution.** The scripts are written for an Ubuntu 26.04 LTS host.
+  `tools/fetch-toolroot.sh` fetches named packages of that release with `apt-get download`
+  (checked against the signed package index) and only unpacks them under `local/toolroot`:
+  clang and LLVM 21, bindgen, pahole, flex and bison, the headers the kernel's host tools
+  need, systemd-ukify, e2fsprogs, mtools and others (35 packages, about 40 MB, 160 MB
+  unpacked). On another distribution or release those names may not exist.
+- **Programs the scripts call but do not fetch:** `git`, `curl`, `tar` and `xz`, `make`,
+  `gcc`, `python3` with the `cryptography` module (release tests), `qemu-system-x86_64` and
+  `qemu-img`, `swtpm`, a static BusyBox at `/usr/bin/busybox`, `sbsign` (release tests), and
+  `rustup` with the toolchain named in `kernel/base.env`, its `rust-src` component and clippy.
+- **A git identity** (`user.name`, `user.email`): applying the kernel series makes commits.
+- **Disk and time.** About 1 GB of downloads (the kernel release, 162 MB; the packages; the
+  distribution's cloud image for the instance suites, about 800 MB), 2.1 GB for the kernel
+  tree, about 6 GiB for each kernel build output and 3.3 GiB for each image. Some jobs stop
+  above 85% disk use. A kernel build with 8 jobs took 4 to 5 minutes on the development
+  machine (`docs/interfaces/way-instance.md`, "Measured"). Guests take 2 GiB of memory each by default.
+
+### To a first passing guest
+
+From a fresh clone:
+
+```sh
+sh tools/fetch-toolroot.sh          # build tools, unpacked under local/ (no root)
+sh tools/fetch-kernel.sh            # the pinned release, hash-checked, into linux/
+git -C linux am "$PWD"/kernel/series/*.patch   # this project's kernel (an absolute path:
+                                    # git -C reads relative paths from inside linux/)
+sh tests/way-lsm/run.sh normal      # builds the dev kernel, boots a guest, judges it
+```
+
+The last command passes when it prints `run-vm: PASS`. `sh tools/check-series.sh` checks that
+the series gives exactly the tree the project tests. The other suites are the `run.sh` of each
+`tests/way-<area>/`; heavy ones (instance, image and desktop walks) are described in their
+interface documents. For a guest of your own: `sh tools/build-kernel.sh`, then
+`sh tools/mk-initramfs.sh` (a BusyBox guest; `WL_GUEST_PAYLOAD` adds a test) and
+`sh tools/run-vm.sh`.
+
+### Checks on every push
+
+`.github/workflows/host.yml` runs on every push and pull request, on a stock hosted runner
+with read-only access and no secrets: the publish check (`sh tools/publish-check.sh`) and its
+cases; the host tests that need neither the tool root nor KVM (the development guard, the image
+walk's judges, the fourth and fifth red-team judges, the unit start-up order, release key
+retirement, the kernel-variant self-test); `sh tools/check-series.sh`; and, on the kernel tree
+the series rebuilds, the audit verifier's names and the Rust host tests of consent, decide,
+engine and store with clippy. These need a development machine and are not run there:
+
+| Host test | Why not on a hosted runner |
+|---|---|
+| `sh tests/way-tools/run.sh` | refuses to run without a writable `/dev/kvm` (its stand-in runners check it as the real ones do); needs `qemu-img` and `debugfs` |
+| `sh tests/way-redteam/host-test.sh`, `sh tests/way-redteam2/host-test.sh` | the same `/dev/kvm` check in their end-to-end runner case |
+| `python3 tests/way-reprobuild/selftest.py`, `python3 tests/way-qcow2repro/selftest.py` | e2fsprogs and mtools from the tool root, `qemu-img` |
+| `python3 tests/way-image/product_kernel_test.py` | `ukify` from the tool root |
+| `python3 tests/way-release/gate-test.py`, `audit-test.py` | `sbsign`, which a stock runner does not have |
+| `sh tests/way-auditlog/host.sh`, `host-regressions.sh`; `sh tests/way-agentic/host.sh`, `host-regressions.sh` | static crypto, compression and entropy libraries from the tool root |
+
+The guest suites and the red-team batteries need KVM and run on the development machine.
+
 ## Rules for anyone working here
 
 - **The hosting machine is never touched.** No root, no installs, no kernel modules or BPF
@@ -18,19 +102,6 @@ hardware, there is no update mechanism, and the images are test builds: do not r
 - Everything stays inside this folder. `local/` and `linux/` are untracked working areas.
 - The kernel tree in `linux/` is its own git repository. Its permanent branch is `main`;
   unit branches under `tmp/` are merged into it and removed.
-
-## Building and booting
-
-```sh
-sh tools/fetch-toolroot.sh   # build tools the host lacks, unpacked under local/ (no root)
-sh tools/fetch-kernel.sh     # the pinned upstream release, hash-checked, into linux/
-sh tools/build-kernel.sh     # configure and build for the development guest
-sh tools/mk-initramfs.sh     # a small guest: BusyBox, an init script, the built modules
-sh tools/run-vm.sh           # boot it once under QEMU/KVM and judge the serial log
-```
-
-The Rust toolchain named in `kernel/base.env` must be installed with `rustup`, with the
-`rust-src` component.
 
 ## Layout
 

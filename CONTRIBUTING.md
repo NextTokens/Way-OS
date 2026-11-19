@@ -1,0 +1,84 @@
+# Contributing to waylinux
+
+waylinux is a Linux fork that governs AI agents from the kernel. Read `README.md` first (what
+the system is, what it is not yet, how to build it and run a first guest), then `docs/PLAN.md`
+(why it is built this way) and `docs/ROADMAP.md` (what stands between today and a first
+release). The interface documents under `docs/interfaces/` are the contracts the code and the
+tests are held to.
+
+## Proposing a change
+
+- For anything larger than a fix, open an issue first and say what you want to change and
+  why, so that the approach can be agreed before the work.
+- Send the change as a pull request against `main`, one topic per request, from a branch of
+  your own. Say in the description what you changed and exactly which checks you ran, with
+  their result lines.
+- **Kernel changes** are published as the patch series in `kernel/series/`, not as a kernel
+  tree. Rebuild the tree (`sh tools/fetch-kernel.sh`, then `git -C linux am` the series, as
+  `README.md` shows), commit your change in `linux/`, replace the files in `kernel/series/` with a new export,
+  `git -C linux format-patch -o ../kernel/series base-v<version>..main` (the version is in
+  `kernel/base.env`), write the new tree id into `kernel/series.tree`
+  (`git -C linux rev-parse 'main^{tree}'`) and check it with `sh tools/check-series.sh`.
+  In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream
+  files minimal, each with its reason.
+- How contributions are licensed and signed off is not settled yet; it will be stated here
+  before outside changes are merged.
+
+## Every change is reviewed independently of its author
+
+No change is merged on its author's word alone. Someone other than the author (a maintainer,
+or a reviewer the maintainers name) reads the diff against the interface documents and the
+checks below, and the change is merged only after that review passes. A review finding is
+fixed by a new commit, not argued away.
+
+## The gates a change must pass
+
+A gate is passed when it was run and its verdict line says so; a claim is not a run.
+
+1. **Host checks**, for every change: `sh tools/publish-check.sh`, and the host-side suites of
+   the area (they are listed, with what each needs, in `.github/workflows/host.yml` and in
+   `README.md`). They run on every push and pull request.
+2. **The guest suites of the area the change touches**: the `tests/way-<area>/run.sh` of each
+   area (for example `tests/way-consent/`, `tests/way-audit/`, `tests/way-image/`). They need
+   a machine with KVM; see `README.md`. Every guest verdict includes "no kernel warning": a
+   kernel splat in a suite that passed before is a finding, never a line to allow.
+3. **Kernel changes** also pass `sh tests/way-lsm/run.sh normal`, `sh tests/way-audit/run.sh
+   notpm`, `sh tests/way-consent/run.sh normal`, `sh tools/check-series.sh`, and the red-team
+   batteries in `tests/way-redteam/` to `tests/way-redteam5/` (their READMEs and run scripts say
+   how to run each and what each verdict requires).
+
+Tests judge behaviour from outside the product. No test code goes into the normal kernel image:
+test-only code is built only by a test configuration.
+
+## Building and testing safely
+
+Everything is built as an ordinary user, and the forked kernel runs only inside the QEMU/KVM
+guests that the project's scripts start. Never install the kernel or its modules on the machine
+you develop on, never load them there, and never run a test as root on it. Build output and
+scratch stay under `local/`, which is not tracked.
+
+## Commit style
+
+- One logical change per commit, with a true, plain subject line that says what the commit
+  does.
+- The body says why, and which tests were run with what result.
+- Keep files and functions small; comments say why, not what.
+
+## What must never be published
+
+The repository is public. Before you push, make sure your change and its commit messages hold:
+
+- no personal data: no names of people who did not ask to be named, no e-mail addresses
+  other than reserved or no-reply ones, no account names;
+- no machine details: no home or mount paths, host names, addresses or identifiers of the
+  machine you work on, and no run-specific paths (write paths relative to the repository root);
+- no secrets: no keys, tokens or passwords, not even for tests (tests make their keys in
+  scratch at run time and remove them; a deliberate stand-in is listed with its reason in
+  `tools/publish-allow.txt`).
+
+`sh tools/publish-check.sh` finds the common cases; it does not replace reading your diff.
+
+**Security problems are not reported in public.** Do not put the details of a weakness that is
+not yet fixed in an issue, a pull request, a commit message or a test name. A security policy
+with a private contact will be published in this repository; until it is, open an issue that
+says only that you have a security report and asks for a private channel, with no details.

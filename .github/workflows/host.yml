@@ -46,8 +46,9 @@ jobs:
           python3 -B tests/way-image/audit_check_test.py
           python3 -B tests/way-image/probe_contract_test.py
           python3 -B tests/way-image/walk_checks_test.py
-      - name: the fourth and fifth red-team batteries' outside judges
+      - name: the red-team batteries' outside judges and the third battery's log scan
         run: |
+          python3 -B tests/way-redteam3/scan_kernel_logs_test.py
           python3 -B tests/way-redteam4/judge-test.py
           python3 -B tests/way-redteam5/test_judge.py
       - name: the service units' start-up order
@@ -63,18 +64,18 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      # The kernel tree is made by commits (the release import, the series): a placeholder
+      # identity for the whole job, as a stock runner has none.
+      GIT_AUTHOR_NAME: waylinux-ci
+      GIT_AUTHOR_EMAIL: ci@waylinux.invalid
+      GIT_COMMITTER_NAME: waylinux-ci
+      GIT_COMMITTER_EMAIL: ci@waylinux.invalid
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: kernel/series rebuilds the kernel tree exactly from the hash-checked release
-        run: WL_SERIES_SCRATCH="$RUNNER_TEMP/series" sh tools/check-series.sh
-      - name: the kernel tree in linux/
-        run: |
-          sh tools/fetch-kernel.sh
-          git -C linux -c user.name=ci -c user.email=ci@example.invalid -c commit.gpgsign=false \
-              am -q --keep-cr "$PWD"/kernel/series/*.patch
-          test "$(git -C linux rev-parse 'HEAD^{tree}')" = "$(cat kernel/series.tree)"
+      - name: kernel/series rebuilds the kernel tree exactly from the hash-checked release, into linux/
+        run: sh tools/check-series.sh --into linux
       - name: the Rust toolchain named in kernel/base.env
         run: |
           . kernel/base.env

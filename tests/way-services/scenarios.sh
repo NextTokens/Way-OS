@@ -10,6 +10,8 @@
 # BIN holds the services as built, TESTBIN the helpers of this directory.
 # Every scenario gets its own directory under WORKDIR and its own set of
 # processes, and stops only the processes it started, by their ids.
+# With run.sh's /proc/self/cwd WORKDIR, call this script only with the run
+# directory as the caller's cwd, so children resolve the same socket paths.
 # Run through run.sh, which builds both first.
 
 set -u

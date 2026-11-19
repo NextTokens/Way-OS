@@ -158,6 +158,8 @@ def start(name, args=()):
     while time.monotonic() < until:
         log.flush()
         if b': ready' in Path(log.name).read_bytes():
+            daemon_cwd = (Path('/proc') / str(p.pid) / 'cwd').resolve()
+            assert daemon_cwd == WORK, f'{name} cwd is {daemon_cwd}, expected {WORK}'
             return p
         if p.poll() is not None:
             raise AssertionError(f'{name} exited: {Path(log.name).read_text()}')

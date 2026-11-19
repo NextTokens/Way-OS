@@ -33,7 +33,10 @@ def call(argv, extra=None, ok=True):
 def start(name,argv,extra=None,stdin=None):
     f=open(work/(name+'.log'),'wb'); logs.append(f)
     p=sp.Popen(list(map(str,argv)),env={**env,**(extra or {})},cwd=work,stdout=f,stderr=sp.STDOUT,stdin=stdin)
-    procs.append(p);return p
+    procs.append(p)
+    daemon_cwd=pathlib.Path(f'/proc/{p.pid}/cwd').resolve()
+    assert daemon_cwd==work.resolve(), f'{name} cwd is {daemon_cwd}, expected {work.resolve()}'
+    return p
 
 def wait_for(fn,why):
     end=time.monotonic()+12

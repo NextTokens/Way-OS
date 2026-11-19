@@ -36,9 +36,10 @@ done
 [ -n "$builds" ] || builds="plain san"
 
 mkdir -p "$work"
+work=$(cd "$work" && pwd) || { echo 'run.sh: cannot resolve private work directory' >&2; exit 2; }
 # Every child keeps this private directory as its cwd.  Socket names through
 # /proc/self/cwd stay short even when the checkout's absolute path is long.
-cd "$work"
+cd "$work" || { echo "run.sh: cannot enter private work directory: $work" >&2; exit 2; }
 runtime_work=/proc/self/cwd
 status=0
 
@@ -104,7 +105,7 @@ done
 
 cd "$root"
 if [ "$status" = 0 ]; then
-    rm -rf "$work"
+    rm -rf "${work:?}"
     echo "PASS way-services"
 else
     echo "FAIL way-services (kept: $work)"

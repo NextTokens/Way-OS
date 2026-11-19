@@ -90,7 +90,7 @@ Where it stands: The hardening configuration and the artifact checks are merged.
 
 ### Goal 3: an installable system that people can use
 
-A person installs the image, answers the first-boot questions and gets a desktop where approvals appear on a trusted screen that applications cannot imitate. The `ai` command and the Ask Bar work, and agents act only with consent.
+A person installs the image, answers the first-boot questions and gets a desktop where an agent's request for approval appears on a separate trusted screen that shows the person's private phrase, which applications cannot read. The `ai` command and the Ask Bar work, and agents act only with consent.
 
 Exit condition for the first release:
 
@@ -168,7 +168,7 @@ The release is checked by reviewers and tools other than those that wrote it, an
 
 Exit condition for the first release:
 
-- Every merged change is reviewed independently of its author (already the rule).
+- Every change is reviewed independently of its author before it merges, and the small commits that close a reviewer's last notes are read in a closing review of each wave.
 - A full red-team rerun and an outside security review on the release candidate.
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes that are not specific to this project are sent upstream.
@@ -191,8 +191,8 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | A licence line on every source file | 8 | In Progress |  |
 | Attribution for the test-guest screenshots | 8 | In Progress |  |
 | Licence texts, the component boundary and third-party notices | 8 | In Progress |  |
+| Security policy and private vulnerability reporting | 8 | In Progress | Owner input |
 | First push of the source to the repository | 8 | Todo |  |
-| Security policy and private vulnerability reporting | 8 | Todo | Owner input |
 | README for readers outside the project | 8 | Todo |  |
 | Contribution guide | 8 | Todo |  |
 | Checks that run on every push | 9 | Todo |  |
@@ -204,25 +204,31 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Governance core merged | 1 | Done |  |
 | Five red-team batteries in routine use | 1 | Done |  |
 | Stricter test runner: an unexplained kernel warning fails the run | 1 | Done |  |
+| Final integration run of the current wave | 1 | Done |  |
 | Hardened product configuration with a build guard and an artifact check | 2 | Done |  |
 | Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel, in guests | 2 | Done |  |
+| Audit records keep their context under the shipped module order | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
+| Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Byte-identical builds of both image kinds | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
-| Audit records keep their context under the shipped module order | 2 | In Progress |  |
+| Closing review of the current wave | 9 | In Progress |  |
+| Evidence pictures that match the current build | 9 | In Progress |  |
+| Kernel builds that do not depend on where the folders are | 5 | In Progress |  |
 | The WayLinux brand, and compliance with the base distribution's policy | 3 | In Progress |  |
+| WayLinux presentation in the image, with a build-time check | 3 | In Progress |  |
+| WayLinux-only kernels in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
-| Final integration run of the current wave | 1 | Todo |  |
-| Closing review of the current wave | 9 | Todo |  |
+| Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
+| The consent card says clearly who asks and what state it is in | 3 | Todo |  |
+| Remove the superseded approval dialog from the image | 3 | Todo |  |
+| A test that did not run is not a pass | 9 | Todo |  |
+| After a change to the test runner, run every suite that boots another suite's test | 9 | Todo |  |
 | Build the preview image from the signed kernel line | 3 | Todo |  |
 | Nothing test-only in a shipped image | 3 | Todo |  |
 | First-boot setup on the screen | 3 | Todo |  |
-| WayLinux presentation in the image, with a build-time check | 3 | Todo |  |
-| WayLinux-only kernels in the preview, with a tested recovery from outside the VM | 3 | Todo |  |
-| Preview download-signing key and signed downloads | 5 | Todo | Owner input |
-| Measure the packaged preview image against the hosting limit | 5 | Todo |  |
 | Recipe for testers' virtual machines | 5 | Todo |  |
 | Install-and-use guide for the preview | 8 | Todo |  |
 | The security model and its stated limits | 8 | Todo |  |

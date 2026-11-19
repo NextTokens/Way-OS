@@ -9,17 +9,17 @@ The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source)
 has run on real hardware yet. The owner's decisions about publication and the preview are in
 `DECISIONS.md`.
 
-| Goal | State 2026-11-18 |
+| Goal | State 2026-11-19 |
 |---|---|
-| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use; the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); the wave's final integration run is next |
-| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs; the audit-context fix is reviewed and waits for the integration run |
-| 3 An installable system that people can use | The test image passes its outside walk in guests. Decided: the preview carries the WayLinux brand and this project's kernels only. In progress: a root built from a pinned package list, the brand, the boot path with a tested recovery. No way onto a real machine yet; first-boot setup is on the serial console only |
-| 4 AI that ships | Decided: with no provider or key the system is explicitly in an "AI not configured" mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. Being built. Answers in today's images still come from a mock; the model set is open |
-| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; the packaged preview measured at 1.29 GiB as a compressed image, which fits one release asset; no release keys, versioning or hosting yet |
+| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use; the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); the wave's final integration run passed with no product failure and is merged. Known gap in the tests: in several batteries a case that did not run still counts as a pass (`ROADMAP.md`, goal 9) |
+| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs; the module order and two small audit patches that keep the context of Linux audit records are merged, with a suite that asserts them |
+| 3 An installable system that people can use | The test image passes its outside walk in guests. Decided: the preview carries the WayLinux brand and this project's kernels only. Written, passing their host tests and in independent review, but not yet built into an image and walked: a root built from a pinned package list, the brand, the boot path with a tested recovery. No way onto a real machine yet; first-boot setup is on the serial console only |
+| 4 AI that ships | Decided: with no provider or key the system is explicitly in an "AI not configured" mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. Written and through four review rounds; its guest proof is running. Answers in today's images still come from a mock; the model set is open |
+| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; both image kinds measured at 0.9 GiB packed and 1.3 GiB as a recompressed image, either of which fits one release asset; tools to package, sign and verify a download written and reviewed; a fix that makes kernel builds independent of the folder layout is in its proof builds; no release keys, versioning or hosting yet |
 | 6 Updates after installation | Not started |
 | 7 It runs on real hardware | Not started; needs machines |
-| 8 Ready to be public | Publish-safety audit done. Decided: a sanitized history with a private map to the original, the licence split drawn by component, the reviews and known limitations published. In progress or in review: the export tool, licence texts and headers, the provenance inventory, the security policy, a publish check. Nothing is pushed yet |
-| 9 Independent assurance, and keeping up with upstream | Independent review of every change and the batteries are routine; the closing review of the wave is under way; no outside review, no automatic checks on push, no rebase onto a newer base yet |
+| 8 Ready to be public | Publish-safety audit done. Decided: a sanitized history with a private map to the original, the licence split drawn by component, the reviews and known limitations published. Reviewed and being assembled into one stack on `main`: the publish check, the history export tool (three independent reviews, two independent exports of the whole history), licence texts and headers, the provenance inventory, the security policy, the download-signing tools. Nothing is pushed yet |
+| 9 Independent assurance, and keeping up with upstream | Independent review of every change and the batteries are routine; the first part of the wave's closing review is done and the second covers what merged last; no outside review, no automatic checks on push, no rebase onto a newer base yet |
 
 ## Work packages
 
@@ -121,7 +121,7 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   ("approval withdrawn" after an approved card; the AI-off install's `ai` not answering "AI is
   off"), cause not found; later runs of both modes passed. Open items are under the wave 11 entries
   of `local/tmp/review/FOLLOWUPS.md` (not tracked).
-- **Wave 12 on `main`.** Kernel `main` is at `a28e212b8`: the two reviewed branches merged
+- **Wave 12 on `main`.** Kernel `main` was at `a28e212b8` until wave 13: the two reviewed branches merged
   linearly (seven commits), the second rebased onto the first with an identical patch. The kernel
   leftovers of the red-team passes that this wave took up are closed (the routes left by decision
   to file permissions, Landlock and namespaces stay as `way-lsm.md` lists them). An agent is refused the groups of the process-event
@@ -167,6 +167,34 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   device. Open items are under the wave 12 entries of `local/tmp/review/FOLLOWUPS.md` (not
   tracked).
 
+- **Wave 13 on `main`.** Kernel `main` is at `0d3c4405f`; `kernel/series/` has 53 patches against
+  `base-v7.3.4`, and applied to the published tarball they give the tree of `main`. Merged in this
+  wave: the hardened product configuration with its build guard and its check of the built
+  kernels; the stricter test runner (every kernel record of priority 0 to 4 fails a boot unless
+  `tools/kernel-log.allow` names it with a reason and a scope; every judged ending first flushes
+  the kernel's rate limiter; the image walks check that each boot's audit serials are whole;
+  controls prove that a flood at the wrong moment fails a walk); the security-module order
+  `landlock,yama,ipe,way,apparmor,bpf` with two small patches to the kernel's audit code, so that
+  Linux audit records keep the context of who acted, and `tests/way-lsmorder`, which asserts both
+  in guests. Proved on the final tree by one integration run of 174 commands
+  (`local/tmp/way-merge13/RESULT-d.md`, not tracked). Sixteen commands failed on their first
+  attempt and none of those failures was the product's; each was explained from its log and has
+  a passing rerun: two were gaps in the allow-list (a rare form of the kernel's report for a
+  deliberate memory-limit kill; a test that another suite boots under a second name), closed
+  together with a host check that derives every such name (`tests/way-tools/boot-names.py`); two
+  were tests the stricter runner had left behind (the trusted-screen suite's list of failed
+  units; a red-team fixture that did not hold its state, redesigned so that it holds by
+  construction or ends with no verdict); the rest were the run's own setup, a wrong baseline in
+  its queue, and timing in two screen walks. A sweep of 367 logs found no trap, crash or
+  unaccounted kernel warning. Red-team batteries on this tree, verdicts and not-run counted
+  apart: the first, 40 held; the third, 13 legs held and 3 not run; the fourth, 28 held; the
+  fifth on the image, 8 held and 10 not run; no open finding and none failed. In several
+  batteries a case that prints "not run" because its timing or setup did not come about is
+  still counted as a pass; that is fixed for the two audit-lag tests and listed for the rest in
+  `ROADMAP.md`. After the merge, on `main`: the host self-tests, the dev kernel with `way-lsm`
+  and `way-consent`, `tests/way-lsmorder` and the first-workload rebuild harness pass. Open
+  items are under the wave 13 entries of `local/tmp/review/FOLLOWUPS.md` (not tracked).
+
 ## Waiting on the owner
 
 - **A second machine with shared-memory graphics** for the GPU and NPU part of W2. Those tests can
@@ -177,8 +205,11 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   decisions of WayOS2's spike SP10 for the model files, and the review of the 620 intent labels.
 - **A real model provider** for the `ai` path (the owner's key, used only by the owner, never in a
   test).
-- **Licences and publishing:** confirm GPL-2.0-only in the kernel tree and GPL-3.0-or-later
-  elsewhere; when and whether this repository and any image become public.
+- **Facts for publication and the preview.** The choices are made (`DECISIONS.md`); what is
+  still needed are facts only the owner has: the role address for security reports and who
+  monitors it; the two holders of the preview download key; sign-off lines on the kernel
+  patches; two statements about the origin of carried-over material; and the brand's logo,
+  palette, asset terms and home address, for which the brand files carry proposals.
 
 ## Notes that are not yet anyone's task
 

@@ -69,3 +69,8 @@ acceptance.
 - Sign-off lines on the kernel patch series: only the author can give them.
 - Specific authorship, employer, client or contributor facts about carried-over material, where the
   provenance inventory cannot establish them from the records. The inventory lists them one by one.
+- For the brand: the logo and palette, the terms under which the brand's own artwork is offered,
+  and the project's home address. Decision 6 settles the name; the brand files carry proposals
+  for the rest, marked as proposals.
+- For the security policy: confirmation of the response times it states and of its sentence on
+  good-faith research. The text is written with proposed figures.

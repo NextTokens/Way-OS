@@ -31,6 +31,8 @@
 #     tests/way-lsmorder/lsm-order.
 #  7. The allow-list's scopes by boot name (boot-names.py): every name under which a harness
 #     runs another suite's guest test again is covered by the entries meant for that test.
+#  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),
+#     then the tree of HEAD, which must hold no machine, personal or secret data.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -1494,6 +1496,15 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-lsmorder/order-check.py" > "$SCRATCH/order-check.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/order-check.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "every LSM order in the tracked files agrees with lsm-order (order-check.py, exit status)"
+
+# --- 8. the publish check -------------------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/publish_check_test.py" || status=$?
+expect 0 "$status" "the publish check's host cases (publish_check_test.py, exit status)"
+status=0
+sh "$HERE/tools/publish-check.sh" --repo "$HERE" > "$SCRATCH/publish-tip.log" 2>&1 || status=$?
+[ "$status" -eq 0 ] || cat "$SCRATCH/publish-tip.log" >&2
+expect 0 "$status" "the publish check on the tree of HEAD (exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

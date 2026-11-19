@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Check that what a push would publish holds no machine, personal or secret data.
+
+Usage:
+  publish-check.py [--repo DIR] [--allow FILE] [--rev REV]   the tree of REV (default HEAD)
+  publish-check.py [--repo DIR] [--allow FILE] --history REV  every blob and commit record
+                                                              reachable from REV
+
+No network. Reads the repository through git only. Each finding is printed as
+`<class> <where>:<line>: <text>`; the exit status is 1 when there is one, 2 when the
+command or the allow-list is wrong, 0 otherwise.
+
+Classes:
+  machine-path  an absolute path that exists on one machine only (a data or removable-drive
+                mount, a Windows drive, this checkout's own location)
+  home-path     a home folder (/home/NAME, /Users/NAME, C:\\Users\\NAME, this user's $HOME)
+  host-name     this machine's host name
+  session       an agent session identifier or its private folder
+  email         an e-mail address that is not a reserved, example or no-reply address
+  private-key   a private-key marker, or private-key material found by parsing (PKCS#8,
+                PKCS#1, SEC1, encrypted PKCS#8, OpenSSH), raw or base64-encoded
+  credential    a token or password shape (cloud, forge and API tokens, credentials in a URL,
+                an assigned password, secret or API key)
+  large-file    a file above 1,000,000 bytes
+
+The allow-list (default tools/publish-allow.txt) has one entry per line:
+  <class> | <path glob> | <text the finding contains> | <reason>
+Every entry needs a written reason. Key material found by parsing is never allowed.
+"""
+import argparse
+import base64
+import binascii
+import fnmatch
+import getpass
+import os
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+LARGE = 1_000_000
+CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
+           "private-key", "credential", "large-file")
+
+# Paths that exist on one machine only. A path inside a guest or a build (/home/build, a
+# guest's /mnt/way) is allowed by an entry with its reason.
+MACHINE = re.compile(
+    r"(?<![\w.$/-])/(?:data|mnt|media|Volumes|run/media)(?=[/\s'\"`)\],;:]|$)[^\s'\"`)\],;]*"
+    r"|(?<![\w\\])[A-Za-z]:\\(?!Users\\)[A-Za-z0-9._ -]{2,}\\[^\s'\"`]+")
+HOME = re.compile(r"(?<![\w.$/-])(?:/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+)"
+                  r"|(?<![\w])[A-Za-z]:\\Users\\[A-Za-z0-9._-]+")
+SESSION = re.compile(r"claude\.ai/(?:code/)?(?:session|chat)[/_][\w-]+|/tmp/claude-\d+/"
+                     r"|\.claude/projects/-[\w-]+|\bsession[_ -]?id\s*[:=]\s*['\"]?[0-9a-f-]{16,}",
+                     re.I)
+EMAIL = re.compile(r"(?<![\w.%+-])([A-Za-z0-9][A-Za-z0-9._%+-]*)@((?:[A-Za-z0-9-]+\.)+([A-Za-z]{2,24}))\b")
+EMAIL_NOT_TLD = {"service", "socket", "target", "timer", "mount", "path", "slice", "scope",
+                 "device", "swap", "conf", "automount"}
+EMAIL_RESERVED = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|example|invalid|test|localhost|local)$",
+                            re.I)
+KEY_MARKER = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-\d")
+CREDENTIAL = re.compile(
+    r"github_pat_[A-Za-z0-9_]{22,}|\bgh[pousr]_[A-Za-z0-9]{36,}|\bglpat-[A-Za-z0-9_-]{20,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b"
+    r"|\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|\bhf_[A-Za-z0-9]{30,}"
+    r"|\b[a-z][a-z0-9+.-]*://[^/\s:@'\"]+:[^/\s@'\"]{3,}@[^/\s'\"]+"
+    r"|\b(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*['\"][^'\"\s$]{8,}['\"]"
+    r"|\bAuthorization:\s*(?:Bearer|token)\s+[A-Za-z0-9._~+/-]{20,}", re.I)
+BASE64 = re.compile(rb"(?:[A-Za-z0-9+/]{4}){24,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+PEM = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----\r?\n((?:[^\n]*\n){1,400}?)-----END \1-----")
+
+# DER bodies of the key-algorithm identifiers a PKCS#8 structure names.
+KEY_OIDS = {
+    bytes.fromhex("2a864886f70d010101"),  # rsaEncryption
+    bytes.fromhex("2a864886f70d01010a"),  # RSASSA-PSS
+    bytes.fromhex("2a8648ce3d0201"),      # id-ecPublicKey
+    bytes.fromhex("2a8648ce380401"),      # id-dsa
+    bytes.fromhex("2b656e"), bytes.fromhex("2b656f"),  # X25519, X448
+    bytes.fromhex("2b6570"), bytes.fromhex("2b6571"),  # Ed25519, Ed448
+}
+PBES2 = bytes.fromhex("2a864886f70d01050d")
+
+
+def tlv(buf, i, end):
+    """One DER element at i: (tag, content start, content end), or None."""
+    if i + 2 > end:
+        return None
+    tag, length = buf[i], buf[i + 1]
+    i += 2
+    if length & 0x80:
+        n = length & 0x7F
+        if n == 0 or n > 3 or i + n > end:
+            return None
+        if buf[i] == 0:
+            return None  # not the shortest form: not DER
+        length = int.from_bytes(buf[i:i + n], "big")
+        if length < 0x80:
+            return None
+        i += n
+    if i + length > end:
+        return None
+    return tag, i, i + length
+
+
+def children(buf, start, end, limit=12):
+    out, i = [], start
+    while i < end and len(out) < limit:
+        element = tlv(buf, i, end)
+        if element is None:
+            return None
+        out.append(element)
+        i = element[2]
+    return out if i == end else None
+
+
+def small_int(buf, element, values):
+    tag, start, end = element
+    return tag == 0x02 and end - start == 1 and buf[start] in values
+
+
+def oid_of(buf, element):
+    parts = children(buf, element[1], element[2]) if element[0] == 0x30 else None
+    if parts and parts[0][0] == 0x06:
+        return bytes(buf[parts[0][1]:parts[0][2]])
+    return None
+
+
+def der_private_key(buf, i):
+    """The kind of private key whose DER encoding starts at buf[i], or None."""
+    outer = tlv(buf, i, len(buf))
+    if outer is None or outer[0] != 0x30 or outer[2] - outer[1] < 32:
+        return None
+    parts = children(buf, outer[1], outer[2])
+    if not parts or len(parts) < 2:
+        return None
+    if len(parts) >= 3 and small_int(buf, parts[0], (0, 1)) and parts[2][0] == 0x04:
+        if oid_of(buf, parts[1]) in KEY_OIDS:
+            return "PKCS#8"
+    if len(parts) == 9 and small_int(buf, parts[0], (0,)) and all(p[0] == 0x02 for p in parts):
+        if parts[1][2] - parts[1][1] >= 64:
+            return "PKCS#1 RSA"
+    if len(parts) >= 3 and small_int(buf, parts[0], (1,)) and parts[1][0] == 0x04:
+        if 20 <= parts[1][2] - parts[1][1] <= 66 and all(p[0] in (0xA0, 0xA1) for p in parts[2:]):
+            return "SEC1 EC"
+    if len(parts) == 2 and parts[1][0] == 0x04 and oid_of(buf, parts[0]) == PBES2:
+        return "encrypted PKCS#8"
+    return None
+
+
+def parsed_keys(data):
+    """(offset, kind) of private-key material in raw bytes."""
+    found = []
+    at = data.find(b"openssh-key-v1\0")
+    if at >= 0:
+        found.append((at, "OpenSSH"))
+    i = data.find(b"\x30")
+    while i >= 0 and len(found) < 20:
+        kind = der_private_key(data, i)
+        if kind:
+            found.append((i, kind))
+        i = data.find(b"\x30", i + 1)
+    return found
+
+
+def decoded_keys(data):
+    """(offset, kind) of private-key material in base64 inside a text: PEM bodies, long runs."""
+    found = []
+    spans = [(m.start(2), re.sub(rb"[^A-Za-z0-9+/=]", b"", m.group(2))) for m in PEM.finditer(data)]
+    spans += [(m.start(), m.group()) for m in BASE64.finditer(data)]
+    for offset, text in spans:
+        text = text.rstrip(b"=")
+        text = text[:len(text) - len(text) % 4]
+        try:
+            raw = base64.b64decode(text, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        for _, kind in parsed_keys(raw)[:1]:
+            found.append((offset, kind))
+    return found
+
+
+def strings(data, least=6):
+    """Printable runs of a binary blob, with their offsets: metadata can hold paths."""
+    for m in re.finditer(rb"[\x20-\x7e\t]{%d,}" % least, data):
+        yield m.start(), m.group().decode("ascii")
+
+
+class Machine:
+    """What names the machine the check runs on: its user, home, host and this checkout."""
+
+    def __init__(self, repo):
+        self.patterns = []
+        home = os.path.expanduser("~")
+        if len(home) > 5:
+            self.patterns.append(("home-path", re.compile(re.escape(home) + r"(?![\w.-])")))
+        root = str(Path(repo).resolve())
+        if not root.startswith(("/tmp/", "/var/tmp/")) and root.count("/") >= 2:
+            self.patterns.append(("machine-path", re.compile(re.escape(root) + r"(?![\w.-])")))
+        host = socket.gethostname().split(".")[0]
+        if len(host) >= 5 and host.lower() not in ("localhost", "ubuntu", "debian", "runner"):
+            self.patterns.append(("host-name", re.compile(r"(?<![\w-])" + re.escape(host) + r"(?![\w-])")))
+        try:
+            user = getpass.getuser()
+        except (KeyError, OSError):
+            user = ""
+        if len(user) >= 3:
+            self.patterns.append(("home-path", re.compile(r"/(?:home|Users)/" + re.escape(user) + r"\b")))
+
+
+def text_findings(text, machine):
+    """(class, offset, matched text) in one text."""
+    for cls, pattern in (("machine-path", MACHINE), ("home-path", HOME), ("session", SESSION),
+                         ("private-key", KEY_MARKER), ("credential", CREDENTIAL)):
+        for m in pattern.finditer(text):
+            yield cls, m.start(), m.group()
+    for m in EMAIL.finditer(text):
+        local, domain, tld = m.group(1), m.group(2), m.group(3)
+        if tld.lower() in EMAIL_NOT_TLD or EMAIL_RESERVED.search(domain):
+            continue
+        if local.lower() in ("noreply", "no-reply") or domain.lower() == "users.noreply.github.com":
+            continue
+        yield "email", m.start(), m.group()
+    for cls, pattern in machine.patterns:
+        for m in pattern.finditer(text):
+            yield cls, m.start(), m.group()
+
+
+def shown(cls, text):
+    """What a finding prints: never a whole secret, never more than one short line."""
+    text = text.replace("\n", " ").replace("\r", " ")
+    if cls == "credential":
+        return text[:6] + "..." if len(text) > 6 else text
+    return text if len(text) <= 120 else text[:117] + "..."
+
+
+def blob_findings(data, machine):
+    """(class, line, text) for one blob; line 0 for a whole-file or binary finding."""
+    out = []
+    if len(data) > LARGE:
+        out.append(("large-file", 0, f"{len(data)} bytes"))
+    if b"\0" in data[:8192]:
+        for offset, kind in parsed_keys(data):
+            out.append(("private-key", 0, f"{kind} material at byte {offset} (parsed)"))
+        for offset, run in strings(data):
+            for cls, _, match in text_findings(run, machine):
+                out.append((cls, 0, f"{shown(cls, match)} (at byte {offset})"))
+        return out
+    newlines = [m.start() for m in re.finditer(rb"\n", data)]
+
+    def line_of(offset):
+        lo, hi = 0, len(newlines)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if newlines[mid] < offset:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo + 1
+
+    text = data.decode("latin-1")  # one character per byte: offsets stay byte offsets
+    for cls, offset, match in text_findings(text, machine):
+        out.append((cls, line_of(offset), shown(cls, match)))
+    for offset, kind in decoded_keys(data):
+        out.append(("private-key", line_of(offset), f"{kind} material in base64 (parsed)"))
+    return out
+
+
+class Allow:
+    def __init__(self, path):
+        self.entries = []
+        self.errors = []
+        if not path.exists():
+            self.errors.append(f"{path}: no such file")
+            return
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fields = [field.strip() for field in line.split(" | ")]
+            if len(fields) != 4:
+                self.errors.append(f"line {number}: needs <class> | <path glob> | <text> | <reason>")
+                continue
+            cls, glob, text, reason = fields
+            if cls not in CLASSES:
+                self.errors.append(f"line {number}: unknown class {cls!r}")
+            elif not glob or not text:
+                self.errors.append(f"line {number}: an entry needs a path glob and a text")
+            elif len(reason.split()) < 4:
+                self.errors.append(f"line {number}: an entry needs a written reason (four words or more)")
+            else:
+                self.entries.append([cls, glob, text, number, 0])
+
+    def covers(self, cls, path, text):
+        if text.endswith("(parsed)"):
+            return False  # key material found by parsing is never allowed
+        for entry in self.entries:
+            if entry[0] == cls and fnmatch.fnmatchcase(path, entry[1]) and entry[2] in text:
+                entry[4] += 1
+                return True
+        return False
+
+
+def git(repo, *args, data=None):
+    return subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True,
+                          check=True).stdout
+
+
+def blobs_of_tree(repo, rev):
+    """(path, oid, None) of every blob in one tree."""
+    for record in git(repo, "ls-tree", "-r", "-z", "--full-tree", rev).split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            mode, kind, oid = meta.split()
+            if kind == b"blob":
+                yield path.decode("utf-8", "replace"), oid.decode(), None
+
+
+def blobs_of_history(repo, rev):
+    """(path, oid, commit) of every blob reachable from rev; commit is the first that added it."""
+    first = {}
+    out = git(repo, "log", "--reverse", "--format=commit %H", "--raw", "--no-abbrev", "-z",
+              "--no-renames", rev)
+    fields = out.split(b"\0")
+    commit, i = None, 0
+    while i < len(fields):
+        field = fields[i].lstrip(b"\n")
+        if field.startswith(b"commit "):
+            line, _, field = field.partition(b"\n")
+            commit = line.split()[1].decode()
+            field = field.lstrip(b"\n")
+        if field.startswith(b":") and i + 1 < len(fields):
+            oid = field.split()[3].decode()
+            path = fields[i + 1].decode("utf-8", "replace")
+            i += 1
+            if oid.strip("0") and oid not in first:
+                first[oid] = (path, commit)
+        i += 1
+    for line in git(repo, "rev-list", "--objects", rev).decode("utf-8", "replace").splitlines():
+        oid, _, path = line.partition(" ")
+        if oid in first:
+            yield first[oid][0], oid, first[oid][1]
+        elif path:
+            yield path, oid, None
+
+
+def read_blobs(repo, oids):
+    """oid -> bytes of every blob among oids, through one git cat-file --batch."""
+    out = git(repo, "cat-file", "--batch", data="".join(oid + "\n" for oid in oids).encode())
+    result, i = {}, 0
+    while i < len(out):
+        header_end = out.index(b"\n", i)
+        header = out[i:header_end].split()
+        if len(header) < 3:  # "<oid> missing"
+            i = header_end + 1
+            continue
+        oid, kind, size = header[0], header[1], int(header[2])
+        if kind == b"blob":
+            result[oid.decode()] = out[header_end + 1:header_end + 1 + size]
+        i = header_end + 1 + size + 1
+    return result
+
+
+def commit_records(repo, rev):
+    """(commit, text) of every commit: its author, its committer and its message."""
+    out = git(repo, "log", "--format=%H%x1f%an <%ae>%n%cn <%ce>%n%B%x1e", rev)
+    for record in out.decode("utf-8", "replace").split("\x1e"):
+        record = record.strip("\n")
+        if record:
+            commit, _, text = record.partition("\x1f")
+            yield commit, text
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[1]))
+    parser.add_argument("--allow", type=Path)
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--rev", default="HEAD")
+    which.add_argument("--history", metavar="REV")
+    args = parser.parse_args(argv)
+    repo = args.repo
+    allow = Allow(args.allow or Path(repo) / "tools/publish-allow.txt")
+    if allow.errors:
+        for error in allow.errors:
+            print(f"publish-check: allow-list {error}", file=sys.stderr)
+        return 2
+    rev = args.history or args.rev
+    try:
+        git(repo, "rev-parse", "--verify", "--quiet", rev + "^{commit}")
+    except subprocess.CalledProcessError:
+        print(f"publish-check: no commit {rev} in {repo}", file=sys.stderr)
+        return 2
+    machine = Machine(repo)
+    entries = list(blobs_of_history(repo, rev) if args.history else blobs_of_tree(repo, rev))
+    seen = {}
+    for path, oid, commit in entries:
+        seen.setdefault(oid, (path, commit))
+    contents = read_blobs(repo, list(seen))
+    findings, allowed = set(), 0
+    for oid, (path, commit) in seen.items():
+        data = contents.get(oid)
+        if data is None:
+            continue
+        where = f"{commit[:12]}:{path}" if commit else path
+        for cls, line, text in blob_findings(data, machine):
+            if allow.covers(cls, path, text):
+                allowed += 1
+            else:
+                findings.add(f"{cls} {where}:{line}: {text}")
+    commits = 0
+    if args.history:
+        for commit, text in commit_records(repo, rev):
+            commits += 1
+            for cls, line, shown_text in blob_findings(text.encode(), machine):
+                if allow.covers(cls, "commit", shown_text):
+                    allowed += 1
+                else:
+                    findings.add(f"{cls} commit:{commit[:12]}:{line}: {shown_text}")
+    for finding in sorted(findings):
+        print(finding)
+    if not args.history:
+        for cls, glob, text, number, used in allow.entries:
+            if not used:
+                print(f"publish-check: note: allow-list line {number} ({cls} {glob}) matched nothing",
+                      file=sys.stderr)
+    what = (f"history of {rev}: {len(contents)} blobs, {commits} commits" if args.history
+            else f"tree of {rev}: {len(contents)} files")
+    if findings:
+        print(f"publish-check: FAIL ({len(findings)} findings, {allowed} allowed; {what})", file=sys.stderr)
+        return 1
+    print(f"publish-check: PASS ({allowed} allowed; {what})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,14 @@
+# Deliberate findings of tools/publish-check.sh, one per line:
+#   <class> | <path glob> | <text the finding contains> | <reason>
+# Every entry needs its reason. Key material found by parsing is never allowed here.
+home-path | * | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | hosttests/way-consent/tests/transitions.rs | /home/user | a sample file path inside a consent request of a unit test; no account exists
+home-path | tests/way-agentic/user-test.sh | /home/waytestretry | home of a disposable account that the test creates inside a test guest
+home-path | tests/way-image/walk.py | /home/wayuser | home of the synthetic account of the test image, inside the guest
+machine-path | tools/instance/seed/user-data | /mnt | the test guest mounts its own seed disk here; not a path of the host
+email | docs/interfaces/way-instance.md | web-search-provider@ubuntu.com | the identifier of a desktop-shell extension quoted from a guest log; not a mailbox
+credential | tests/way-seats/admin-test.sh | secret | fixed password of a disposable account created inside a test guest and destroyed with it
+credential | tests/way-tools/forge.c | secret | an all-zero forged hand-over secret that the host test uses to show a forgery is refused
+private-key | tests/way-release/retire-test.sh | PRIVATE KEY----- | stand-ins the key-retirement test plants in its scratch; the marker is followed by the words "stand-in, not a key" and no key material
+home-path | tests/way-redteam5/guest.py | /home/rt5high | home of a disposable account inside a red-team test guest (older versions of the file; history mode)
+home-path | tests/way-release/audit-test.py | /home/user | a sample path inside a constructed test disk image (older versions of the file; history mode)

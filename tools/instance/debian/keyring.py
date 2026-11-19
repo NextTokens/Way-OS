@@ -9,6 +9,8 @@
 # Usage: python3 -I keyring.py <fingerprint> <output> <keyring>...
 #   Keyrings may be binary or ASCII-armoured. Prints "<fingerprint> <first user id>".
 #   Exit 1 when no keyring holds the certificate.
+#        python3 -I keyring.py --list <keyring>...
+#   Prints "<keyring> <fingerprint> <first user id>" for each certificate (for the record).
 import base64
 import hashlib
 import sys
@@ -87,6 +89,15 @@ def certificates(data):
 
 
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == '--list':
+        for path in sys.argv[2:]:
+            try:
+                with open(path, 'rb') as f:
+                    for fpr, uid, _ in certificates(dearmour(f.read())):
+                        print(f'{path} {fpr} {uid}')
+            except (OSError, ValueError) as error:
+                print(f'keyring: {path}: {error}', file=sys.stderr)
+        return 0
     if len(sys.argv) < 4:
         print('usage: keyring.py <fingerprint> <output> <keyring>...', file=sys.stderr)
         return 2

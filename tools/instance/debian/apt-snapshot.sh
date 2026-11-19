@@ -7,8 +7,9 @@
 # /way/payload/.way-apt-snapshot.sh, next to the values (.way-archive) and the keyring tool
 # (.way-apt-keyring.py); a payload that installs packages runs it first:
 #     sh /way/payload/.way-apt-snapshot.sh
-# It prints "WAY-ARCHIVE index <file> sha256=<hash> date=<its Date field>" for each signed
-# index APT accepted (and writes them to archive-indexes.txt in the results), then
+# It prints "WAY-ARCHIVE index <file> sha256=<hash> date=<its Date field> signer=<key>" for each
+# signed index APT accepted, after checking once more with sqv that the archive's own key signed
+# it (and writes them to archive-indexes.txt in the results), then
 # "WAY-ARCHIVE snapshot=<id>"; "WAY-ARCHIVE FAILED ..." (exit 1) when an archive could not be
 # used. The seam for the full pin: when WL_ARCHIVE_INDEX_PINS is set ("<file>=<sha256>" words),
 # every accepted index must be one of them, and every one of them accepted.
@@ -76,8 +77,19 @@ for index in /var/lib/apt/lists/*_InRelease; do
     name=$(basename "$index")
     sum=$(sha256sum "$index" | cut -d' ' -f1)
     date=$(sed -n 's/^Date: //p' "$index" | head -n 1 | tr ' ' '_')
-    echo "WAY-ARCHIVE index $name sha256=$sum date=$date"
-    printf '%s %s %s\n' "$name" "$sum" "$date" >> "$out/archive-indexes.txt"
+    case "$name" in
+    *_debian-security_*) keyring=/etc/apt/keyrings/way-security.pgp key=$WL_ARCHIVE_SECURITY_KEY ;;
+    *) keyring=/etc/apt/keyrings/way-archive.pgp key=$WL_ARCHIVE_KEY ;;
+    esac
+    # sqv writes the signed text out and will not overwrite a file.
+    rm -f /run/way-index.txt
+    signer=$(sqv --keyring="$keyring" --output=/run/way-index.txt --cleartext "$index" 2>> "$log") || {
+        tail -5 "$log"
+        failed "$name does not verify against its archive's key alone"
+    }
+    printf '%s\n' "$signer" | grep -qx "$key" || failed "$name is signed by $signer, not $key"
+    echo "WAY-ARCHIVE index $name sha256=$sum date=$date signer=$key"
+    printf '%s %s %s %s\n' "$name" "$sum" "$date" "$key" >> "$out/archive-indexes.txt"
     count=$((count + 1))
 done
 want=$(echo $WL_ARCHIVE_SUITES $WL_ARCHIVE_SECURITY_SUITES | wc -w)

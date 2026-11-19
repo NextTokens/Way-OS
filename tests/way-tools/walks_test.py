@@ -457,6 +457,23 @@ def main():
             ('no audit record', 'no records here', (None, None))]:
         expect(f'walk shutdown_record: {name}', walk_module.shutdown_record(export, token) == wanted,
                str(walk_module.shutdown_record(export, token)))
+    # What a failure line says of the shutdown flush unit (flush_unit_detail): its own report,
+    # systemd's lines about it (by the unit's name or its description), and nothing more.
+    unit_said = 'way-image-flush-at-stop: TIMEOUT: the record way-walk-flush-x is not in the journal after 10 s'
+    timed_out = 'way-image-flush-at-stop.service: Stopping timed out. Terminating.'
+    failed = "way-image-flush-at-stop.service: Failed with result 'timeout'."
+    stopping = '         Stopping Test-only flush of the kernel log\'s rate limiter at shutdown...'
+    for name, console, has, lacks in [
+            ('the unit\'s own report', unit_said, ['reported: ' + unit_said], ['printed no timeout']),
+            ('systemd\'s timeout and failure lines name the unit', '\n'.join(['x', timed_out, failed]),
+             ['printed no timeout or sync error', 'systemd about the unit: ' + timed_out + ' | ' + failed], ['reported:']),
+            ('systemd\'s line by the description', stopping, ['systemd about the unit: ' + stopping.strip()], ['reported:']),
+            ('nothing of the unit', 'reboot: Power down', ['printed no timeout or sync error on the console'],
+             ['systemd about', 'reported:', 'ran out'])]:
+        said = walk_module.flush_unit_detail(console)
+        expect(f'walk flush_unit_detail: {name}', all(part in said for part in has) and not any(part in said for part in lacks), said)
+    expect('image walk: flushed() and power_pending() say the same of the unit (flush_unit_detail)',
+           text('tests/way-image/walk.py').count('flush_unit_detail(self.log.read_bytes()') == 2)
     body = re.search(r'\n    def shutdown_log\(self, start\):.*?(?=\n    def )', text('tests/way-image/walk.py'), re.S)
     expect('image walk: every judged shutdown prints the shutdown record\'s serial line',
            bool(body) and 'self.shutdown_record_line(journal)' in body[0])

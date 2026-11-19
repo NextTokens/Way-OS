@@ -778,16 +778,13 @@ class Boot:
             what = f'who, token {token}'
         said = ''
         if getattr(self, 'flush_at_stop', False):
-            tail = self.log.read_bytes().decode(errors='replace')
-            said = ' | '.join(line.strip() for line in tail.splitlines() if 'way-image-flush-at-stop' in line)
-            said = (f'; the shutdown flush unit reported: {said[-600:]}' if said
-                    else '; no wait of the shutdown flush unit ran out (it reports one on the console)')
+            said = flush_unit_detail(self.log.read_bytes().decode(errors='replace'))
         assert any(mark.search(line) for line in export.splitlines()), \
             f'kernel log of boot {self.run.name!r}: the flush of the rate limiter ({what}) made no audit record in it{said}'
 
     def shutdown_record_line(self, export_path):
         """Print in the walk's log which serial the shutdown flush unit's record has in this
-        boot's export, and whether it is the boot's last audit record (shutdown_record)."""
+        boot's export, and whether it is the export's last audit record (shutdown_record)."""
         try:
             token = flush_token_of(self.disk)
         except OSError:
@@ -797,9 +794,9 @@ class Boot:
         if serial is None:
             where = 'not in the export'
         elif serial == last:
-            where = f'serial {serial}, the boot\'s last audit record'
+            where = f'serial {serial}, the export\'s last audit record'
         else:
-            where = f'serial {serial}; the boot\'s last audit record is serial {last}'
+            where = f'serial {serial}; the export\'s last audit record is serial {last}'
         print(f'{self.run.name}: shutdown flush record (way-walk-flush-{token}): {where}', flush=True)
 
     def audit_count(self, export_path):
@@ -845,18 +842,9 @@ class Boot:
     POWEROFF_WAIT = 60
 
     def power_pending(self, start, what):
-        """The failure line of a power-off that did not end. The shutdown flush unit writes on the
-        console only when one of its waits ran out: its own lines are quoted as its report, and
-        systemd's lines about it apart. When it wrote none, the line says that no wait of the
-        unit ran out, and names no cause."""
-        lines = self.log.read_bytes()[start:].decode(errors='replace').splitlines()
-        own = [line.strip() for line in lines if 'way-image-flush-at-stop:' in line]
-        systemd = [line.strip() for line in lines
-                   if 'way-image-flush-at-stop:' not in line and 'flush of the kernel log' in line]
-        detail = ('; the shutdown flush unit reported: ' + ' | '.join(own)[-600:] if own
-                  else '; no wait of the shutdown flush unit ran out (it reports one on the console)')
-        if systemd:
-            detail += '; systemd about the unit: ' + ' | '.join(systemd)[-300:]
+        """The failure line of a power-off that did not end, with what the console shows of the
+        shutdown flush unit (flush_unit_detail)."""
+        detail = flush_unit_detail(self.log.read_bytes()[start:].decode(errors='replace'))
         raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s{detail}')
 
     def poweroff(self):
@@ -973,6 +961,31 @@ def install_flush_at_stop(disk):
         print('way-image private disk: test-only shutdown flush of the rate limiter installed', flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def flush_unit_lines(console):
+    """(the shutdown flush unit's own lines, systemd's lines about the unit) on a console. The
+    unit writes its own, prefixed "way-image-flush-at-stop:", only when one of its waits ran out
+    or the journal could not be synced (tests/way-image/flush-at-stop.sh); systemd's name the
+    unit (way-image-flush-at-stop.service: a stop that timed out, a failure) or its description
+    (flush of the kernel log)."""
+    own, systemd = [], []
+    for line in console.splitlines():
+        if 'way-image-flush-at-stop:' in line:
+            own.append(line.strip())
+        elif 'way-image-flush-at-stop' in line or 'flush of the kernel log' in line:
+            systemd.append(line.strip())
+    return own, systemd
+
+
+def flush_unit_detail(console):
+    """What a failure line says of the shutdown flush unit: what the console showed, and no more."""
+    own, systemd = flush_unit_lines(console)
+    detail = ('; the shutdown flush unit reported: ' + ' | '.join(own)[-600:] if own
+              else '; the shutdown flush unit printed no timeout or sync error on the console')
+    if systemd:
+        detail += '; systemd about the unit: ' + ' | '.join(systemd)[-400:]
+    return detail
 
 
 AUDIT_SERIAL = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')

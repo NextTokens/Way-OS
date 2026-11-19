@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build-time brand check of a BUILT image: the distributor's marks must not be shown.
+
+    brand-check.py [--enforce G,..] [--report G,..] [--json OUT] DISK
+
+DISK is the raw canonical disk the builders make, or a qcow2 (converted to a private raw copy
+under local/ first). It is read through the project's unprivileged readers only: the root and
+boot filesystems with tools/release/ext4.py, the EFI partition with mtools. Nothing is mounted
+and no name from the image becomes a host path.
+
+Rules come in groups, each owned by the unit that removes what it finds (the release plan's
+brand investigation, 5):
+  brand     artwork and logos of the distributor               (way-brand, U5)
+  dress     the distributor's desktop trade dress             (way-brand, U6)
+  identity  shown text: os-release, issue, legal, motd, boot menu names, UKI .osrel,
+            GSettings overrides, session and application names (way-brand, U4)
+  services  commercial-service clients, notifiers, crash reporting, store, cloud provisioning,
+            metapackages, an enabled archive source             (way-previewroot, U3)
+  boot      distribution kernels, the distributor's boot chain   (way-previewkernel, U7)
+The boot group is the seam for way-previewkernel: kernel, boot-entry and EFI-signature rules
+belong there (BOOT_RULES below and boot_findings()).
+
+Enforced groups fail the check (exit 1) on any finding; reported groups are printed only. The
+default enforces every group: what a published preview needs. The image builders pass the groups
+whose units have landed. A finding names its group, rule and path.
+"""
+import argparse
+import fnmatch
+import json
+import os
+import re
+import stat
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'tools/release'))
+sys.path.insert(0, str(ROOT / 'image'))
+sys.path.insert(0, str(ROOT / 'brand'))
+import ext4  # noqa: E402
+from reproducible import partitions  # noqa: E402
+import brand as brand_conf  # noqa: E402
+
+GROUPS = ('brand', 'dress', 'identity', 'services', 'boot')
+# The distributor's names as a person would read them.
+SHOWN = re.compile(r'(?i)ubuntu|canonical|launchpad|snapcraft|landscape\.canonical')
+# (group, installed package name pattern)
+PACKAGES = [
+    ('brand', 'ubuntu-wallpapers*'), ('brand', 'plymouth-theme-ubuntu*'), ('brand', 'ubuntu-settings'),
+    ('dress', 'ubuntu-session'), ('dress', 'gnome-shell-ubuntu-extensions'), ('dress', 'yaru-*'),
+    ('dress', 'gnome-shell-extension-ubuntu-*'), ('dress', 'gnome-shell-extension-desktop-icons*'),
+    ('services', 'ubuntu-pro-client*'), ('services', 'ubuntu-advantage-*'), ('services', 'landscape-*'),
+    ('services', 'motd-news-config'), ('services', 'update-notifier*'), ('services', 'update-manager*'),
+    ('services', 'python3-update-manager'), ('services', 'ubuntu-release-upgrader*'),
+    ('services', 'python3-distupgrade'), ('services', 'unattended-upgrades'), ('services', 'apport*'),
+    ('services', 'python3-apport'), ('services', 'python3-problem-report'), ('services', 'libwhoopsie*'),
+    ('services', 'whoopsie*'), ('services', 'snapd'), ('services', 'gir1.2-snapd-*'),
+    ('services', 'libsnapd-glib*'), ('services', 'lxd-*'), ('services', 'cloud-init*'),
+    ('services', 'cloud-initramfs-*'), ('services', 'overlayroot'), ('services', 'ubuntu-minimal'),
+    ('services', 'ubuntu-standard'), ('services', 'ubuntu-server'), ('services', 'ubuntu-desktop*'),
+    ('services', 'ubuntu-kernel-accessories'), ('services', 'ubuntu-drivers-common'),
+]
+BOOT_RULES = [
+    ('boot', 'linux-image-*'), ('boot', 'linux-modules-*'), ('boot', 'linux-main-modules-*'),
+    ('boot', 'linux-headers-*'), ('boot', 'linux-virtual'), ('boot', 'linux-generic*'),
+    ('boot', 'shim-signed'), ('boot', 'grub-efi-amd64-signed'), ('boot', 'secureboot-db'),
+    ('boot', 'fwupd-signed'),
+]
+# (group, root path glob); a glob matches names in one directory level, as fnmatch does.
+PATHS = [
+    ('brand', '/usr/share/pixmaps/ubuntu-logo*'), ('brand', '/usr/share/backgrounds/*ubuntu*'),
+    ('brand', '/usr/share/backgrounds/warty-final*'), ('brand', '/usr/share/plymouth/themes/ubuntu-*'),
+    ('brand', '/usr/share/plymouth/ubuntu-logo*'),
+    ('dress', '/usr/share/gnome-shell/modes/ubuntu*'), ('dress', '/usr/share/wayland-sessions/ubuntu*'),
+    ('dress', '/usr/share/xsessions/ubuntu*'), ('dress', '/usr/share/gnome-shell/extensions/ubuntu-*'),
+    ('dress', '/usr/share/gnome-shell/extensions/ding@rastersoft.com'),
+    ('dress', '/usr/share/gnome-shell/extensions/tiling-assistant@ubuntu.com'),
+    ('dress', '/usr/share/themes/Yaru*'), ('dress', '/usr/share/icons/Yaru*'),
+    ('dress', '/usr/share/gnome-shell/theme/Yaru*'),
+    ('services', '/etc/update-motd.d/50-landscape-sysinfo'), ('services', '/etc/update-motd.d/50-motd-news'),
+    ('services', '/etc/update-motd.d/91-contract-ua-esm-status'),
+    ('services', '/etc/update-motd.d/91-release-upgrade'), ('services', '/etc/update-motd.d/95-hwe-eol'),
+    ('services', '/etc/apt/apt.conf.d/20apt-esm-hook.conf'), ('services', '/usr/bin/snap'),
+]
+# (group, partition, path glob)
+BOOT_PATHS = [('boot', 'esp', '/EFI/ubuntu'), ('boot', 'boot', '/vmlinuz-*-generic'),
+              ('boot', 'boot', '/initrd.img-*-generic')]
+# Shown text files of the root: (group, glob). Each line naming the distributor is a finding,
+# except the allowed lines below.
+SHOWN_FILES = [
+    ('identity', '/usr/lib/os-release'), ('identity', '/etc/os-release'), ('identity', '/etc/lsb-release'),
+    ('identity', '/etc/issue'), ('identity', '/etc/issue.net'), ('identity', '/etc/legal'),
+    ('identity', '/etc/hostname'), ('identity', '/etc/update-motd.d/*'),
+    ('identity', '/usr/share/glib-2.0/schemas/*.gschema.override'),
+    ('identity', '/etc/dconf/db/*.d/*'), ('identity', '/usr/share/wayland-sessions/*.desktop'),
+    ('identity', '/usr/share/xsessions/*.desktop'), ('identity', '/usr/share/applications/*.desktop'),
+    ('identity', '/etc/xdg/autostart/*.desktop'), ('identity', '/etc/default/grub'),
+    ('identity', '/etc/default/grub.d/*'), ('identity', '/usr/share/plymouth/themes/default.plymouth'),
+    ('identity', '/etc/alternatives/default.plymouth'), ('identity', '/etc/gdm3/greeter.dconf-defaults'),
+]
+# Shown files that leave with another group's packages are that group's findings.
+FILE_GROUPS = [
+    ('/etc/update-motd.d/50-landscape-sysinfo', 'services'), ('/etc/update-motd.d/50-motd-news', 'services'),
+    ('/etc/update-motd.d/91-*', 'services'), ('/etc/update-motd.d/95-hwe-eol', 'services'),
+    ('/etc/xdg/autostart/ubuntu-advantage-*', 'services'), ('/etc/xdg/autostart/update-notifier*', 'services'),
+    ('/etc/xdg/autostart/apport*', 'services'), ('/usr/share/applications/snap-*', 'services'),
+    ('/usr/share/applications/update-manager*', 'services'), ('/usr/share/applications/software-properties-*', 'services'),
+    ('/usr/share/glib-2.0/schemas/*ubuntu-settings*', 'brand'),
+    ('/usr/share/glib-2.0/schemas/*ubuntu-dock*', 'dress'), ('/usr/share/wayland-sessions/ubuntu*', 'dress'),
+    ('/usr/share/xsessions/ubuntu*', 'dress'), ('/usr/share/applications/gnome-ubuntu-panel.desktop', 'dress'),
+]
+# Lines of these files that are read, not all lines: a .desktop file shows its names only.
+SHOWN_LINES = {'.desktop': re.compile(r'^(Name|GenericName|Comment|X-GNOME-FullName)(\[[^]]*\])?=')}
+# Factual attribution allowed in shown files (investigation 4.4).
+ALLOWED = [
+    ('/usr/lib/os-release', re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')),
+    ('/etc/os-release', re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')),
+]
+
+
+def legal_allowed():
+    """The attribution lines of /etc/legal, from the brand's one configuration."""
+    values = brand_conf.conf()
+    return {line.strip() for line in brand_conf.legal(values).splitlines() if line.strip()}
+
+
+class Image:
+    """Read-only access to one built disk's root, boot and EFI partitions."""
+
+    def __init__(self, raw):
+        self.raw = Path(raw)
+        self.layout = partitions(self.raw)
+        self.root = ext4.Ext4(self.raw, seconds=900, offset=self.layout['root'][0])
+        self.boot = ext4.Ext4(self.raw, seconds=300, offset=self.layout['boot'][0])
+        self._esp = None
+
+    def close(self):
+        self.root.close()
+        self.boot.close()
+
+    def fs(self, name):
+        return {'root': self.root, 'boot': self.boot}[name]
+
+    def lookup(self, name, path, follow=True, depth=0):
+        """The inode of a path, or None; symbolic links are followed inside the filesystem."""
+        fs = self.fs(name)
+        if depth > 16:
+            raise ext4.Unsupported(f'symbolic link loop at {path}')
+        inode, done = fs.inode(2), []
+        parts = [p for p in path.strip('/').split('/') if p]
+        for index, part in enumerate(parts):
+            if not stat.S_ISDIR(inode.mode):
+                return None
+            for number, _kind, entry in fs.entries(inode):
+                if entry == part:
+                    inode = fs.inode(number)
+                    break
+            else:
+                return None
+            done.append(part)
+            last = index == len(parts) - 1
+            if stat.S_ISLNK(inode.mode) and (follow or not last):
+                target = self.link(fs, inode)
+                base = '/' if target.startswith('/') else '/' + '/'.join(done[:-1])
+                rest = '/'.join(parts[index + 1:])
+                joined = os.path.normpath(os.path.join(base, target, rest)) if rest else \
+                    os.path.normpath(os.path.join(base, target))
+                return self.lookup(name, joined, follow, depth + 1)
+        return inode
+
+    @staticmethod
+    def link(fs, inode):
+        if inode.size < 60 and not inode.flags & (ext4.EXTENTS_FL | ext4.INLINE_FL):
+            return inode.block[:inode.size].decode('utf-8', 'surrogateescape')
+        return fs.read(inode).decode('utf-8', 'surrogateescape')
+
+    def glob(self, name, pattern):
+        """Paths matching a glob whose wildcards are in the last component only."""
+        folder, leaf = pattern.rsplit('/', 1)
+        directory = self.lookup(name, folder or '/')
+        if directory is None or not stat.S_ISDIR(directory.mode):
+            return []
+        fs = self.fs(name)
+        return sorted(f'{folder}/{entry}' for _n, _k, entry in fs.entries(directory)
+                      if fnmatch.fnmatchcase(entry, leaf))
+
+    def text(self, name, path):
+        inode = self.lookup(name, path)
+        if inode is None or not stat.S_ISREG(inode.mode):
+            return None
+        return self.fs(name).read(inode, limit=4 * 1024 * 1024).decode('utf-8', 'replace')
+
+    def esp_paths(self):
+        """Every path on the EFI partition, from mtools."""
+        if self._esp is None:
+            offset = self.layout['esp'][0]
+            result = subprocess.run(['mdir', '-i', f'{self.raw}@@{offset}', '-/', '-b', '::/'],
+                                    capture_output=True, text=True, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
+            if result.returncode:
+                raise RuntimeError(f'mdir failed: {result.stderr.strip()}')
+            self._esp = sorted(line.strip()[2:] if line.startswith('::') else line.strip()
+                               for line in result.stdout.splitlines() if line.strip())
+            self._esp = ['/' + p.lstrip('/') for p in self._esp]
+        return self._esp
+
+    def esp_file(self, path):
+        offset = self.layout['esp'][0]
+        result = subprocess.run(['mtype', '-i', f'{self.raw}@@{offset}', f'::{path}'],
+                                capture_output=True, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
+        return result.stdout if result.returncode == 0 else None
+
+
+def installed_packages(image):
+    status = image.text('root', '/var/lib/dpkg/status') or ''
+    names = []
+    for record in status.split('\n\n'):
+        name = re.search(r'^Package: (\S+)', record, re.M)
+        state = re.search(r'^Status: (.*)$', record, re.M)
+        if name and state and state[1].split()[-1] in ('installed', 'half-installed', 'unpacked',
+                                                        'half-configured', 'triggers-awaited',
+                                                        'triggers-pending'):
+            names.append(name[1])
+    return names
+
+
+def pe_section(data, wanted):
+    """The bytes of one PE section, or None."""
+    if len(data) < 0x40 or data[:2] != b'MZ':
+        return None
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    if data[pe:pe + 4] != b'PE\0\0':
+        return None
+    count, optional = struct.unpack_from('<H', data, pe + 6)[0], struct.unpack_from('<H', data, pe + 20)[0]
+    table = pe + 24 + optional
+    for i in range(count):
+        name, vsize, _addr, size, pointer = struct.unpack_from('<8sIIII', data, table + 40 * i)
+        if name.rstrip(b'\0') == wanted:
+            return data[pointer:pointer + min(size, vsize or size)]
+    return None
+
+
+def shown_findings(image, group, path, text, kind='root'):
+    findings = []
+    legal = legal_allowed() if path == '/etc/legal' else set()
+    lines_rule = SHOWN_LINES.get(Path(path).suffix)
+    group = next((g for pattern, g in FILE_GROUPS if fnmatch.fnmatchcase(path, pattern)), group)
+    # A script shows what it prints, not its comments.
+    script = path.startswith('/etc/update-motd.d/')
+    for number, line in enumerate(text.splitlines(), 1):
+        if lines_rule and not lines_rule.match(line):
+            continue
+        if script and line.lstrip().startswith('#'):
+            continue
+        if not SHOWN.search(line):
+            continue
+        if line.strip() in legal or any(p == path and rule.match(line) for p, rule in ALLOWED):
+            continue
+        findings.append((group, 'shown-name', f'{kind}:{path}:{number}', line.strip()[:160]))
+    return findings
+
+
+def boot_findings(image, packages):
+    """The boot group: way-previewkernel's seam (kernels, boot entries, EFI signatures)."""
+    findings = []
+    for group, pattern in BOOT_RULES:
+        for name in packages:
+            if fnmatch.fnmatchcase(name, pattern):
+                findings.append((group, 'package', name, pattern))
+    for group, part, pattern in BOOT_PATHS:
+        if part == 'esp':
+            hits = [p for p in image.esp_paths() if fnmatch.fnmatchcase(p.lower(), pattern.lower())]
+        else:
+            hits = image.glob(part, pattern)
+        findings += [(group, 'path', f'{part}:{hit}', pattern) for hit in hits]
+    return findings
+
+
+def check(raw):
+    image = Image(raw)
+    try:
+        findings = []
+        packages = installed_packages(image)
+        if not packages:
+            findings.append(('identity', 'unreadable', '/var/lib/dpkg/status', 'no installed packages'))
+        for group, pattern in PACKAGES:
+            findings += [(group, 'package', name, pattern) for name in packages
+                         if fnmatch.fnmatchcase(name, pattern)]
+        for group, pattern in PATHS:
+            findings += [(group, 'path', f'root:{hit}', pattern) for hit in image.glob('root', pattern)]
+        seen = set()
+        for group, pattern in SHOWN_FILES:
+            for path in (image.glob('root', pattern) if '*' in pattern else [pattern]):
+                if path in seen:
+                    continue
+                seen.add(path)
+                text = image.text('root', path)
+                if text is not None:
+                    findings += shown_findings(image, group, path, text)
+        # The image must say who it is: os-release present and naming the brand.
+        values = brand_conf.conf()
+        release = image.text('root', '/etc/os-release') or ''
+        if f'ID={values["ID"]}' not in release.splitlines():
+            findings.append(('identity', 'os-release', 'root:/etc/os-release', f'ID is not {values["ID"]}'))
+        logo = image.lookup('root', f'/usr/share/icons/hicolor/scalable/apps/{values["LOGO"]}.svg')
+        if logo is None:
+            findings.append(('brand', 'logo', 'root:/usr/share/icons/hicolor', f'{values["LOGO"]} icon missing'))
+        # The boot menu as GRUB shows it, on the boot partition.
+        for path in ('/grub/grub.cfg', '/grub/way-bios.cfg'):
+            text = image.text('boot', path)
+            if text is not None:
+                menu = '\n'.join(line if re.match(r'\s*(menuentry|submenu)\b', line) else ''
+                                 for line in text.splitlines())
+                findings += shown_findings(image, 'identity', path, menu, 'boot')
+        # A unified kernel image carries a copy of os-release that boot menus show.
+        for path in image.esp_paths():
+            if path.lower().endswith('.efi') and path.lower().startswith('/efi/linux/'):
+                data = image.esp_file(path) or b''
+                osrel = pe_section(data, b'.osrel')
+                if osrel is not None:
+                    findings += shown_findings(image, 'identity', path,
+                                               osrel.decode('utf-8', 'replace'), 'esp')
+        findings += boot_findings(image, packages)
+        return findings, len(packages)
+    finally:
+        image.close()
+
+
+def private_raw(disk, scratch):
+    """A raw copy of a qcow2 under local/, or the raw itself."""
+    with open(disk, 'rb') as stream:
+        magic = stream.read(4)
+    if magic != b'QFI\xfb':
+        return Path(disk), None
+    raw = Path(scratch) / f'brand-check-{os.getpid()}.raw'
+    subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
+    return raw, raw
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('disk')
+    parser.add_argument('--enforce', default=','.join(GROUPS))
+    parser.add_argument('--report', default='')
+    parser.add_argument('--json')
+    args = parser.parse_args(argv)
+    enforce = [g for g in args.enforce.split(',') if g]
+    report = [g for g in args.report.split(',') if g]
+    unknown = set(enforce + report) - set(GROUPS)
+    if unknown or set(enforce) & set(report):
+        raise SystemExit(f'brand-check: bad groups {sorted(unknown) or sorted(set(enforce) & set(report))}')
+    scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
+    raw, temporary = private_raw(args.disk, scratch)
+    try:
+        findings, count = check(raw)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
+    failed = 0
+    for group in GROUPS:
+        mine = [f for f in findings if f[0] == group]
+        mode = 'enforced' if group in enforce else 'reported' if group in report else 'skipped'
+        if mode == 'skipped':
+            continue
+        print(f'brand-check {group} ({mode}): {len(mine)} finding(s)')
+        for _g, rule, where, what in mine:
+            print(f'  {rule} {where}: {what}')
+        failed += len(mine) if mode == 'enforced' else 0
+    if args.json:
+        Path(args.json).write_text(json.dumps(
+            {'packages': count, 'enforced': enforce, 'reported': report,
+             'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings]},
+            indent=2) + '\n')
+    verdict = 'FAIL' if failed else 'PASS'
+    print(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read)')
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" width="260" height="64">
+  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 (proposed; see brand/README.md)
+       WayLinux lock-up: the mark and the name drawn as monoline strokes of our own (no font is
+       used or shipped). @WAY@ and @LINUX@ are the two inks of the name: Lumen and Paper on dark
+       grounds, Cobalt and Night on light ones (brand/brand.py). -->
+  <title>WayLinux</title>
+  <rect x="0" y="0" width="64" height="64" rx="14" fill="@NIGHT@"/>
+  <rect x="9" y="13" width="13" height="39" rx="3" fill="@COBALT@"/>
+  <rect x="42" y="13" width="13" height="39" rx="3" fill="@COBALT@"/>
+  <rect x="28.5" y="26" width="7" height="38" fill="@LUMEN@"/>
+  <circle cx="32" cy="19.5" r="7.5" fill="@LUMEN@"/>
+  <g fill="none" stroke="@WAY@" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="78,20.75 84.5,43.25 91,25 97.5,43.25 104,20.75"/>
+    <circle cx="121.25" cy="36.5" r="6.75"/>
+    <path d="M128,29.75 L128,43.25"/>
+    <path d="M137.5,29.75 L145,43.25 M152.5,29.75 L142.5,54"/>
+  </g>
+  <g fill="none" stroke="@LINUX@" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="162.5,20.25 162.5,43.75 177.5,43.75"/>
+    <path d="M187,29.25 L187,43.75"/>
+    <path d="M197,29.25 L197,43.75 M197,35.5 A6.25,6.25 0 0 1 209.5,35.5 L209.5,43.75"/>
+    <path d="M219,29.25 L219,37.5 A6.25,6.25 0 0 0 231.5,37.5 M231.5,29.25 L231.5,43.75"/>
+    <path d="M240.5,29.25 L252.5,43.75 M252.5,29.25 L240.5,43.75"/>
+  </g>
+  <circle cx="187" cy="21.5" r="2.6" fill="@LINUX@"/>
+</svg>

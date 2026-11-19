@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 (proposed; see brand/README.md)
+       WayLinux mark, concept A "Gatepath": two gate posts and a waypoint whose path runs
+       through the gate and out of the tile. Original geometry; @NAME@ tokens come from
+       brand/brand.conf. -->
+  <title>WayLinux</title>
+  <rect x="0" y="0" width="64" height="64" rx="14" fill="@NIGHT@"/>
+  <rect x="9" y="13" width="13" height="39" rx="3" fill="@COBALT@"/>
+  <rect x="42" y="13" width="13" height="39" rx="3" fill="@COBALT@"/>
+  <rect x="28.5" y="26" width="7" height="38" fill="@LUMEN@"/>
+  <circle cx="32" cy="19.5" r="7.5" fill="@LUMEN@"/>
+</svg>

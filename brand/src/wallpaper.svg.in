@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3840 2160" width="3840" height="2160">
+  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 (proposed; see brand/README.md)
+       WayLinux wallpaper: a diagonal gradient from the ground colour to Cobalt and a faint route
+       rising from the lower left to a waypoint. No logo. @STOP0@..@STOP2@ are the variant's stops
+       (brand/brand.conf WALLPAPER_DARK, WALLPAPER_LIGHT). The walk detectors compare the screen
+       with this drawing (brand/marker.py), so it is also the desktop's own test marker. -->
+  <title>WayLinux wallpaper</title>
+  <defs>
+    <linearGradient id="band" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="@STOP0@"/>
+      <stop offset="0.55" stop-color="@STOP1@"/>
+      <stop offset="1" stop-color="@STOP2@"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="3840" height="2160" fill="url(#band)"/>
+  <polyline points="-40,2000 1300,1260 2100,1260 3000,640 3900,500" fill="none" stroke="@LUMEN@"
+            stroke-opacity="0.18" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="3000" cy="640" r="36" fill="@LUMEN@" fill-opacity="0.35"/>
+</svg>

@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Scan retained kernel logs and journals for splat heads.
 
-Usage: scan-kernel-logs.py MANIFEST [--root DIR]
+Usage: scan-kernel-logs.py MANIFEST [--root DIR] [--expect-kernel N --expect-journal M]
 
 MANIFEST names the evidence of one run, one file per line: `kernel <path>` or
 `journal <path>`, each path relative to the repository root (or to --root) and
 under local/tmp/. Lines starting with # are comments. A manifest names files of
 one run on one machine, so it is kept with that run's evidence under local/,
-never in the tracked tree.
+never in the tracked tree. A claim about a run names its counts: with
+--expect-kernel and --expect-journal the scan fails unless the manifest names
+exactly that many kernel logs and journals.
 """
 from pathlib import Path
 import argparse
@@ -64,6 +66,8 @@ def main():
     parser = argparse.ArgumentParser(description="scan retained kernel logs for splat heads")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--expect-kernel", type=int)
+    parser.add_argument("--expect-journal", type=int)
     args = parser.parse_args()
     entries = []
     for line in args.manifest.read_text().splitlines():
@@ -76,6 +80,10 @@ def main():
     assert len(set(entries)) == len(entries), "the manifest names a file twice"
     kernels = sum(kind == "kernel" for kind, _ in entries)
     journals = len(entries) - kernels
+    if args.expect_kernel is not None and kernels != args.expect_kernel:
+        sys.exit(f"the manifest names {kernels} kernel logs, not {args.expect_kernel}")
+    if args.expect_journal is not None and journals != args.expect_journal:
+        sys.exit(f"the manifest names {journals} journals, not {args.expect_journal}")
     print(f"manifest={args.manifest.name}")
     for pattern in HEADS:
         print("pattern=" + pattern)

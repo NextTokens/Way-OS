@@ -239,8 +239,14 @@ their copies). `tests/way-tools/boot-names.py` derives those names from the scri
 each harness's rewrite on a scratch copy and dry-runs the original and the copied run script
 with a stub that records the name tools/run-vm.sh is given) and fails when an entry whose
 `vm:` scope fits a test's own boot does not also fit the harness's boot of the same test (wave
-13: `decide-test-module` and `way-store-decide`). Names an entry gives are exact names or a
-prefix that only that suite's boots begin with.
+13: `decide-test-module` and `way-store-decide`). It does the same for an instance payload
+rebuilt in another folder, whose `suite:` word is that folder (`tests/way-agentic/w1.sh` and
+`tests/way-image/services.sh`: `suite:w1` for the W1 payload), and every other script that names
+another suite's run, build or test script must stand in its table with what it does, or the check
+fails; its head says what it does not see. A name an entry gives is an exact name, or a prefix
+that only the boots of the tests the entry is meant for begin with: `way-hook*` (the hook suite
+in each mode and under `WL_HOOK_NAME`), `way-redteam*` (the red-team batteries),
+`way-tools-controls*` and `way-tools-poweroff*` (the controls of tests/way-tools).
 
 The splats have a list of exceptions of their own in `tools/judge-log.sh`. It is empty and is
 meant to stay so (its one entry was UBSAN's alignment report, which the debug variant printed

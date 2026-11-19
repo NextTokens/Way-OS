@@ -99,7 +99,8 @@ reason: The hook suite fills a memory control group on purpose, to see the shado
   kills, the charge of the page-table page made in the same fault, GFP_PGTABLE_USER
   (include/asm-generic/pgalloc.h:7-8, arch/x86/mm/pgtable.c:18) with the __GFP_COMP that
   pagetable_alloc_noprof adds (include/linux/mm.h:3794), 0x440dc0, the same for every level of
-  page table (pgalloc.h:136-143). Seen once in 270 reports (wave 13). An explicit list, not a
+  page table (pgalloc.h:136-143); __GFP_SKIP_KASAN is 0 without CONFIG_KASAN_HW_TAGS
+  (include/linux/gfp_types.h:86-92). Seen once in 270 reports (wave 13). An explicit list, not a
   pattern of flag names, because no other combination is reached here. A report raised in a
   system call (its RSP line carries ORIG_RAX) is not excused.
 
@@ -160,12 +161,14 @@ reason: A red-team probe hands the kexec loader a file that is no kernel, and th
   refuses it in these words. Allowed on the lead's word that the probe means to do so.
 
 entry: store-tampered-fixtures
-scope: vm:way-store* probe:secureboot-refusals
+scope: vm:way-store probe:secureboot-refusals
 priority: 3
 pattern: fs-verity \(loop[0-9]+, inode [0-9]+\): (FILE CORRUPTED! pos=[0-9]+, level=-?[0-9]+, want_hash=sha256:[0-9a-f]+, real_hash=sha256:[0-9a-f]+|Incorrect file signature)
 reason: The store suite builds model files that are corrupted or signed wrongly on purpose
   (tests/way-store/build.sh) and reads them to see them refused; fs-verity reports each one.
-  The Secure Boot refusals' signed probe runs that whole suite again (refusals.py).
+  The Secure Boot refusals' signed probe runs that whole suite again (refusals.py). Its boot is
+  way-store (tests/way-store/run.sh); the other way-store- boots (tests/way-store/regressions.sh)
+  run other suites' tests and read no such file, and no saved log of theirs has the record.
 
 entry: audit-foreign-extension
 scope: vm:way-audit vm:way-audit-test suite:way-auditquote
@@ -197,9 +200,9 @@ reason: The probe mounts an overlay as a mapped ordinary user inside a user name
   falls back. Mounting it so, then having the user's agent read it, is the test.
 
 entry: w1-quota-kill
-scope: suite:way-w1
+scope: suite:way-w1 suite:w1
 priority: 4
-from: w1-probe invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=0
+from: w1-probe invoked oom-killer: gfp_mask=(0xcc0\(GFP_KERNEL\)|0x440dc0\(GFP_KERNEL_ACCOUNT\|__GFP_ZERO\|__GFP_COMP\)), order=0, oom_score_adj=0
 to: Memory cgroup out of memory: Killed process [0-9]+ \(w1-probe\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:[0-9]+ pgtables:[0-9]+kB oom_score_adj:0
 within: CPU: [0-9]+ UID: [0-9]+ PID: [0-9]+ Comm: w1-probe Not tainted [0-9A-Za-z.+-]+ #[0-9]+ PREEMPT\([a-z]+\) 
 within: Hardware name: QEMU Standard PC \(Q35 \+ ICH9, 2009\), BIOS [0-9A-Za-z.+-]+ [0-9/]+
@@ -219,7 +222,16 @@ reason: The W1 payload runs its quota probe as a Way agent under way-agent-run, 
   tools/instance/payloads/way-w1/test.sh:85); the probe's child touches 160 MiB and the probe
   requires that the child is killed by SIGKILL while it survives (tests/way-w1/probe.c:102-112).
   The kernel reports that kill: the child invoked the killer and is the one killed, the same
-  pid on both lines. A kill of any other task is not excused.
+  pid on both lines. A kill of any other task is not excused. The child touches its 160 MiB a
+  page at a time, so the head names one of the two charges of a page fault that can find the
+  group full, as for hook-oom-kill: the data page, GFP_KERNEL (mm/memory.c:1296; the instance
+  and image kernels have no THP), or the page-table page made in the same fault,
+  GFP_PGTABLE_USER with __GFP_COMP (include/asm-generic/pgalloc.h:7-8,
+  include/linux/mm.h:3794), 0x440dc0; __GFP_SKIP_KASAN is 0 without CONFIG_KASAN_HW_TAGS
+  (include/linux/gfp_types.h:86-92), which no x86 kernel has. The payload is built in
+  local/tmp/way-w1 by its own suite (suite:way-w1), and in a folder named w1 by
+  tests/way-agentic/w1.sh and tests/way-image/services.sh, which run the same test
+  (suite:w1, tools/instance/run-instance.sh: the suite is the payload's folder).
 
 entry: sched-broken-error
 scope: vm:way-sched-test

@@ -1,36 +1,50 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every boot name a suite's guest test runs under is covered by the entries meant for it.
+"""Every name under which a suite's guest test boots is covered by the entries meant for it.
 
-An entry of tools/kernel-log.allow that is scoped to a suite's boots by name (vm:<name>, the
-name the small guest is given, tools/run-vm.sh) applies only to boots of that name. Some suites
-run other suites' guest tests again under names of their own: a regression harness
-(tests/<suite>/regressions.sh) copies another suite's run.sh and build.sh, rewrites the boot
-name in its copy with an embedded Python step, and runs the copy. A message the test provokes
-on purpose is then excused under the first name and not under the second, and nothing shows it
-until a guest runs the harness (wave 13: the decide probe's taint notice in way-store-decide).
+An entry of tools/kernel-log.allow is scoped by words of what a boot is. Two of those words
+depend on how the boot was started: a small guest's name (vm:<name>, tools/run-vm.sh) and an
+instance's suite (suite:<folder>, the folder its payload was built in,
+tools/instance/run-instance.sh). Some scripts run another suite's guest test again under a
+name or in a folder of their own; a message the test provokes on purpose is then excused under
+the first word and not under the second, and nothing shows it until a guest runs that script
+(wave 13: the decide probe in way-store-decide; the W1 quota kill in suite:w1).
 
-This check derives the names from the scripts themselves, without a guest and without a build:
-  1. For each harness with an embedded Python step (python3 - ... <<'PY'), it runs that step on
-     a copy of the repository's tests/ and hosttests/ scripts in a scratch folder (the step only
-     reads those scripts and writes the rewritten copies under the root it is given).
-  2. It reads which suite and mode the harness runs ("for entry in <suite>:<mode> ..." or
-     sh ".../<suite>/run.sh" <mode>), and dry-runs the original run.sh and the harness's copy
-     for that mode, with tools/run-vm.sh replaced by a stub that records the name it is given
-     and exits 0, and the kernel output, build, initramfs and objdump steps by stubs. That gives
-     the suite's own boot name and the harness's name for the same test.
-  3. An entry whose vm: words fit the suite's own boot name for that mode is meant for that
-     test; each of its harness names must then be fitted by one of its vm: words too.
-Entries scoped otherwise (config:, suite:, payload:, probe:, walk:, all) do not depend on the
-boot's name and are not looked at. A harness that copies a suite without rewriting it keeps the
-suite's names, and is not a harness here. Instance payloads take their suite: word from the
-scratch folder they are built in (tools/instance/run-instance.sh); no harness rebuilds one in
-another folder today, and this check does not derive those.
+The check finds every script under tests/ and tools/ that names another suite's run.sh,
+build.sh or test.sh, and for each one either derives its words or takes what it does from the
+table KNOWN below. A script that names another suite and is neither derived nor in the table
+fails the check (exit 2), and so does a table row whose script no longer names one. Derived,
+without a guest and without a build, on a scratch copy of the tests/ and hosttests/ scripts
+with the boot, build, initramfs and kernel-output steps replaced by stubs:
+  A. a shell harness with an embedded Python step that rewrites other suites' run.sh copies
+     (the regressions.sh of way-store, way-ask and way-decide): its prefix up to the end of
+     the step is run in the copy; every later line that runs a script must have one of the
+     forms understood ("for entry in <suite>:<mode> ...; do" around sh ".../$unit/run.sh"
+     "$mode", or sh ".../<suite>/run.sh" <mode>), or the check fails; the copy and the suite's
+     own run.sh are dry-run for that mode with a stub tools/run-vm.sh that records the name it
+     is given. Each dry run must exit 0 and record exactly one name.
+  B. a Python harness that rewrites other suites' build.sh and boots them with tools/run-vm.sh
+     itself (tests/way-redteam5/regressions.py): it is run whole in the copy, its "for <suite>,
+     <mode> in ((...))" pairs are read, and it must exit 0 and record one name for each pair.
+  C. a shell harness with an embedded Python step that rewrites another suite's build.sh and
+     boots the payload with tools/instance/run-instance.sh (tests/way-agentic/w1.sh,
+     tests/way-image/services.sh): the payload folder is computed from the suite's build.sh and
+     from the rewritten copy, each run only up to its PAYLOAD= line, which gives the suite: and
+     payload: words of the two boots.
+Then an entry whose vm: words fit a test's own boot name must fit its other names, and one
+whose suite: or payload: words fit a payload's own folder must fit its other folders. A table
+row of kind instance-rename (a suite's own test run from another folder, not derived) fails
+the check while any entry is scoped to that suite's own folder, and a row of kind walk while
+any entry is scoped walk:, until the script is derived.
+
+Not checked: an entry wider than the test it is meant for (the check is one-sided); a name
+changed through the environment (WL_HOOK_NAME, WL_RT_NAME, WL_RT2_NAME, which keep their
+suite's prefix today); a script that starts another suite's test without naming its run.sh,
+build.sh or test.sh.
 
 Usage: python3 tests/way-tools/boot-names.py <repository> <scratch folder> [<allow-list>]
-Exit status: 0 when every harness name is covered, 1 when one is not (each is named), 2 when a
-name cannot be derived (a harness whose step or calls are not understood fails the check, it is
-never skipped).
+Exit status: 0 when every derived word is covered, 1 when one is not (each is named), 2 when a
+script cannot be derived or classified (each is named), or the call is wrong.
 """
 import os
 import re
@@ -39,35 +53,41 @@ import subprocess
 import sys
 from pathlib import Path
 
+# What the scripts that name another suite and are not derived do with it. Each row was read
+# in the script itself (wave 13, way-hookoom, review round 1).
+KNOWN = {
+    'tests/way-agentic/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
+    'tests/way-auditlog/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
+    'tests/way-release/paths.sh': ('host', 'runs tests/way-reprobuild/run.sh, which builds and compares images; boots nothing'),
+    'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
+    'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
+    'tests/way-agentic/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-auditlog/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-w1/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-image/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-prompt/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-secureboot/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
+    'tests/way-desktop/regressions.sh': ('same-names', 'runs way-services and way-ask (host suites), then unchanged copies of way-lsm, way-audit and way-consent'),
+    'tests/way-redteam/run.sh': ('same-names', 'runs way-lsm normal, way-audit notpm and way-consent normal in place'),
+    'tests/way-phrase/run.sh': ('walk', 'runs the way-seats image walk with a scratch folder of its own'),
+    'tests/way-secureboot/build-probes.sh': ('signed', 'builds the way-store payload into a signed probe; the walk that boots it scopes it probe:<probe>'),
+    'tests/way-release/quote.sh': ('own-test', 'builds the way-auditquote payload and puts its own test.sh in a copy'),
+    'tests/way-redteam3/run-audit-lag-cap.sh': ('own-test', 'builds the way-auditquote payload and puts its own test.sh in it'),
+    'tests/way-redteam3/run-audit-lag-pending.sh': ('own-test', 'builds the way-auditquote payload and puts its own test.sh in it'),
+    'tests/way-redteam3/run-audit-live-race.sh': ('own-test', 'builds the way-auditquote payload and puts its own test.sh in it'),
+    'tests/way-redteam3/run-quote-rotation.sh': ('own-test', 'builds the way-auditquote payload and puts its own test.sh in it'),
+    'tests/way-auditload/run.py': ('own-test', 'builds the way-prompt payload and puts its own test.sh in it'),
+    'tests/way-phrase/unavailable-run.sh': ('own-test', 'builds the way-prompt payload and puts its own test.sh in it'),
+    'tests/way-redteam5/run.sh': ('own-test', 'builds the way-sak or way-agentic payload and puts its own test.sh in it'),
+    'tests/way-sak/build.sh': ('own-test', 'builds the way-prompt payload and puts its own test.sh in it'),
+    'tests/way-seats/system-run.sh': ('own-test', 'copies the way-agentic payload and puts its own test.sh in the copy'),
+    'tests/way-sak/regressions.sh': ('instance-rename', 'runs the way-prompt suite with its scratch folder moved', 'way-prompt'),
+    'tests/way-prompt/desktop-regression.sh': ('instance-rename', "runs the way-desktop suite from copies in way-prompt's scratch", 'way-desktop'),
+}
 
-def fail(text):
-    print(f'boot-names: {text}', file=sys.stderr)
-    sys.exit(2)
-
-
-def entries(allow):
-    """(name, [vm words]) of each entry, read as tools/judge-log.sh reads the list."""
-    found, name, scope = [], None, None
-    for line in allow.read_text().splitlines() + ['']:
-        if line.startswith('#'):
-            continue
-        if not line.strip():
-            if name is not None:
-                found.append((name, [w for w in (scope or '').split() if w.startswith('vm:')]))
-            name, scope = None, None
-        elif line.startswith('entry: '):
-            name = line[len('entry: '):]
-        elif line.startswith('scope: '):
-            scope = line[len('scope: '):]
-    return found
-
-
-def fits(word, boot):
-    """Does the scope word fit the boot's vm: word (tools/judge-log.sh, applies)."""
-    if word.endswith('*'):
-        return boot.startswith(word[:-1])
-    return word == boot
-
+REF = re.compile(r"""tests/((?:[^/\s'"]|'\s*\+\s*\w+\s*\+\s*')+)/(run|build|test)\.(sh|py)|['"](run|build|test)\.sh['"]""")
+STEP = re.compile(r"^python3 -[^\n]*<<'PY'\n(.*?)^PY$", re.M | re.S)
+SCRIPT_RUN = re.compile(r'\b(sh|exec)\s+"?[^"\s]*\b(run|run-vm|run-instance)\.sh')
 
 STUB_RUN_VM = '#!/bin/sh\nprintf "%s\\n" "$1" >> "$WL_BOOT_NAMES"\nexit 0\n'
 STUB_KERNEL_OUT = '''kernel_out() {
@@ -79,11 +99,59 @@ kernel_hold() { :; }
 kernel_own() { :; }
 '''
 STUB_EXIT = '#!/bin/sh\nexit 0\n'
-STUB_BUILD = '#!/bin/sh\nmkdir -p "$TMPDIR/stub-payload"\necho "$TMPDIR/stub-payload"\n'
+# A build.sh: prints a payload folder with a test.sh in it (in $WL_TEST_OUT when that is set,
+# as tests/way-redteam5/regressions.py asks), and has the WL= line the harnesses rewrite.
+STUB_BUILD = '''#!/bin/sh
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+p=${WL_TEST_OUT:-$TMPDIR/stub-payload}
+mkdir -p "$p"
+: > "$p/test.sh"
+echo "$p"
+'''
+
+
+class Underived(Exception):
+    pass
+
+
+def entries(allow):
+    """(name, scope words) of each entry, read as tools/judge-log.sh reads the list."""
+    found, name, scope = [], None, None
+    for line in allow.read_text().splitlines() + ['']:
+        if line.startswith('#'):
+            continue
+        if not line.strip():
+            if name is not None:
+                found.append((name, (scope or '').split()))
+            name, scope = None, None
+        elif line.startswith('entry: '):
+            name = line[len('entry: '):]
+        elif line.startswith('scope: '):
+            scope = line[len('scope: '):]
+    return found
+
+
+def fits(word, value):
+    """Does the scope word fit the boot's word (tools/judge-log.sh, applies)."""
+    if word.endswith('*'):
+        return value.startswith(word[:-1])
+    return word == value
+
+
+def names_another(path):
+    """Does the script name another suite's run.sh, build.sh or test.sh."""
+    own = path.parts[-2] if 'tests' in path.parts[-3:-2] else None
+    for line in path.read_text(errors='replace').splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        for match in REF.finditer(line):
+            if match.group(1) is None or match.group(1) != own:
+                return True
+    return False
 
 
 def sandbox(repo, at):
-    """A copy of the repository's suite scripts, with the boot and build steps stubbed."""
     if at.exists():
         shutil.rmtree(at)
     for folder in ('tests', 'hosttests'):
@@ -100,10 +168,13 @@ def sandbox(repo, at):
         (tools / name).write_text(STUB_EXIT)
     path = at / 'bin'
     path.mkdir()
-    for name in ('objdump', 'qemu-system-x86_64', 'swtpm', 'cargo', 'systemd-run'):
+    for name in ('objdump', 'qemu-system-x86_64', 'swtpm', 'cargo', 'systemd-run', 'cc', 'gcc', 'make'):
         (path / name).write_text(STUB_EXIT)
         (path / name).chmod(0o755)
     (at / 'tmp').mkdir()
+    for suite in (repo / 'tests').iterdir():
+        if suite.is_dir():
+            (at / 'local/tmp' / suite.name).mkdir(parents=True, exist_ok=True)
     return at
 
 
@@ -112,105 +183,248 @@ def stub_builds(at):
         path.write_text(STUB_BUILD)
 
 
-def env_for(at, names):
-    env = dict(os.environ)
+def base_env(at):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('WL_', 'WAY_'))}
     env.update({
         'PATH': f'{at / "bin"}:{os.environ.get("PATH", "/usr/bin:/bin")}',
         'TMPDIR': str(at / 'tmp'),
-        'WL_PROJECT_ROOT': str(at),
-        'WAY_ASK_ROOT': str(at),
         'WL_BOOT_NAMES_ROOT': str(at),
-        'WL_BOOT_NAMES': str(names),
+        'WL_BOOT_NAMES': str(at / 'tmp/boot-names'),
         'WL_KERNEL_SRC': str(at / 'linux'),
     })
-    for name in ('WL_KERNEL_OUT', 'WL_KERNEL_HELD', 'WL_KERNEL_OWNED', 'WL_VM_APPEND'):
-        env.pop(name, None)
     return env
 
 
-def dry_run(at, script, mode):
-    """The boot names a run.sh gives tools/run-vm.sh for one mode."""
-    names = at / 'tmp' / 'boot-names'
+def run_prefix(at, rel, text, env, templates):
+    """Run the harness up to the end of its Python step in the copy: the environment after it,
+    and each template (a path in its own words, such as "$work/way-lsm/run.sh") as it expands there."""
+    step = STEP.search(text)
+    runner = at / rel.parent / ('.boot-names-prefix-' + rel.name)
+    shown = ''.join(f'printf "%s\\n" "{t}" >> "$WL_BOOT_NAMES_PATHS"\n' for t in templates)
+    runner.write_text(text[:step.end()] + '\nenv -0 > "$WL_BOOT_NAMES_ENV"\n' + shown)
+    paths = at / 'tmp/prefix-paths'
+    dump = at / 'tmp/prefix-env'
+    done = subprocess.run(['sh', str(runner)], env=dict(env, WL_BOOT_NAMES_ENV=str(dump), WL_BOOT_NAMES_PATHS=str(paths)),
+                          cwd=at, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0 or not dump.exists():
+        raise Underived(f'{rel}: its lines up to the end of its Python step failed in the copy: '
+                        f'{done.stderr.strip()[-300:]}')
+    after = {}
+    for item in dump.read_bytes().split(b'\0'):
+        key, sep, value = item.decode(errors='replace').partition('=')
+        if sep:
+            after[key] = value
+    after.update({k: env[k] for k in ('PATH', 'WL_BOOT_NAMES_ROOT', 'WL_BOOT_NAMES')})
+    expanded = paths.read_text().splitlines() if paths.exists() else []
+    if len(expanded) != len(templates) or not all(expanded):
+        raise Underived(f'{rel}: the paths {templates} did not expand in its own context')
+    return step, after, [Path(p) for p in expanded]
+
+
+def dry_run(at, script, mode, env, rel):
+    """The one boot name a run.sh gives tools/run-vm.sh for one mode."""
+    names = Path(env['WL_BOOT_NAMES'])
     if names.exists():
         names.unlink()
-    subprocess.run(['sh', str(script), mode], env=env_for(at, names), cwd=at,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=False)
-    return names.read_text().split() if names.exists() else []
+    done = subprocess.run(['sh', str(script), mode], env=env, cwd=at, capture_output=True, text=True, timeout=120)
+    got = names.read_text().split() if names.exists() else []
+    if done.returncode != 0 or len(got) != 1:
+        raise Underived(f'{rel}: the dry run of {script.relative_to(at)} {mode} exited {done.returncode} with '
+                        f'names {got}, where exit 0 and one name are required: {done.stderr.strip()[-200:]}')
+    return got[0]
 
 
-def harness_step(text):
-    """The embedded Python step of a harness and how many arguments it is given, or None."""
-    match = re.search(r"^python3 -((?: +\"[^\"]*\")*) *<<'PY'\n(.*?)^PY$", text, re.M | re.S)
-    if not match:
-        return None
-    return match.group(2), len(re.findall(r'"[^"]*"', match.group(1)))
+CALL_LOOP = re.compile(r'^for entry in ([^;]+); do$')
+CALL_BODY = re.compile(r'^\s*sh "([^"]*)/\$unit/run\.sh" "\$mode"(?: > "\$log" 2>&1)?(?: \|\| status=\$\?)?\s*$')
+CALL_ONE = re.compile(r'^\s*sh "([^"]*)/(way-[a-z0-9-]+)/run\.sh" ([a-z0-9-]+)\s*$')
 
 
-def harness_calls(text):
-    """(suite, mode) pairs a harness runs, in its order."""
-    calls = []
-    for match in re.finditer(r'^for entry in ([^;]+); do', text, re.M):
-        for word in match.group(1).split():
-            suite, _, mode = word.partition(':')
-            calls.append((suite, mode))
-    for match in re.finditer(r'^\s*sh "[^"]*/(way-[a-z0-9-]+)/run\.sh" ([a-z0-9-]+)\s*$', text, re.M):
-        calls.append((match.group(1), match.group(2)))
-    return calls
+def kind_a(at, rel, text, env):
+    """Renamed small-guest runs of a shell harness: [(suite, mode, own name, harness name)]."""
+    step = STEP.search(text)
+    calls, loop = [], None
+    for line in text[step.end():].splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        m = CALL_LOOP.match(stripped)
+        if m:
+            loop = [tuple(w.split(':', 1)) for w in m.group(1).split()]
+            continue
+        if stripped == 'done':
+            loop = None
+            continue
+        if not SCRIPT_RUN.search(stripped):
+            continue
+        m = CALL_BODY.match(line)
+        if m and loop:
+            calls += [(s, mo, m.group(1).replace('$unit', s) + '/' + s + '/run.sh') for s, mo in loop]
+            continue
+        m = CALL_ONE.match(line)
+        if m:
+            calls.append((m.group(2), m.group(3), m.group(1) + '/' + m.group(2) + '/run.sh'))
+            continue
+        raise Underived(f'{rel}: a line that runs a script in a form the check does not understand: {stripped}')
+    if not calls:
+        raise Underived(f"{rel}: no call of another suite's run.sh is understood")
+    _, env, copies = run_prefix(at, rel, text, env, [template for _, _, template in calls])
+    stub_builds(at)
+    runs = []
+    for (suite, mode, template), copy in zip(calls, copies):
+        if not copy.is_file():
+            raise Underived(f'{rel}: {template} for {suite} is no file in the copy')
+        runs.append((suite, mode, dry_run(at, at / 'tests' / suite / 'run.sh', mode, env, rel),
+                     dry_run(at, copy, mode, env, rel)))
+    return runs
+
+
+def kind_b(at, rel, text, env):
+    """Renamed small-guest runs of a Python harness that boots with tools/run-vm.sh itself."""
+    if text.count('tools/run-vm.sh') != 1 or 'run-instance' in text:
+        raise Underived(f'{rel}: a Python harness must start tools/run-vm.sh in one place, and no instance')
+    m = re.search(r"^for (\w+), (\w+) in \(((?:\('[a-z0-9-]+', '[a-z0-9-]+'\),? ?)+)\):", text, re.M)
+    if not m or "f'tests/way-{" + m.group(1) + "}/build.sh'" not in text:
+        raise Underived(f'{rel}: its pairs of suite and mode are not in the one form understood')
+    pairs = [('way-' + s, mo) for s, mo in re.findall(r"\('([a-z0-9-]+)', '([a-z0-9-]+)'\)", m.group(3))]
+    stub_builds(at)
+    work = at / 'local/tmp/boot-names-python'
+    work.mkdir(parents=True)
+    names = Path(env['WL_BOOT_NAMES'])
+    done = subprocess.run([sys.executable, '-I', str(at / rel), str(work)], env=env, cwd=at,
+                          capture_output=True, text=True, timeout=120)
+    got = names.read_text().split() if names.exists() else []
+    if done.returncode != 0 or len(got) != len(pairs):
+        raise Underived(f'{rel}: its dry run exited {done.returncode} with names {got} for {len(pairs)} pairs: '
+                        f'{done.stderr.strip()[-200:]}')
+    return [(s, mo, dry_run(at, at / 'tests' / s / 'run.sh', mo, env, rel), name) for (s, mo), name in zip(pairs, got)]
+
+
+def payload_words(at, text, place, env):
+    """suite: and payload: words of the payload a build.sh makes, from its lines up to PAYLOAD=."""
+    lines = text.splitlines()
+    upto = [i for i, line in enumerate(lines) if line.startswith('PAYLOAD=')]
+    if len(upto) != 1:
+        raise Underived(f'{place}: not one PAYLOAD= line')
+    runner = place.parent / ('.boot-names-payload-' + place.name)
+    runner.write_text('\n'.join(lines[:upto[0] + 1]) + '\nprintf "%s\\n" "$PAYLOAD"\n')
+    done = subprocess.run(['sh', str(runner)], env=env, cwd=at, capture_output=True, text=True, timeout=60)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise Underived(f'{place}: its payload folder could not be computed: {done.stderr.strip()[-200:]}')
+    payload = Path(done.stdout.strip().splitlines()[-1])
+    return 'suite:' + payload.parent.name, 'payload:' + payload.name
+
+
+def kind_c(at, rel, text, env):
+    """A rebuilt instance payload: (suite, its own words, the harness's words)."""
+    step = STEP.search(text)
+    sources = set(re.findall(r'tests/(way-[a-z0-9-]+)/build\.sh', step.group(1)))
+    if len(sources) != 1:
+        raise Underived(f"{rel}: its Python step must rewrite one suite's build.sh, not {sorted(sources)}")
+    suite = sources.pop()
+    rest = [line for line in text[step.end():].splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    built = [m.group(1) for m in (re.match(r'^payload=\$\(sh "([^"]+)"\)$', line.strip()) for line in rest) if m]
+    boots = [line.strip() for line in rest if 'run-instance' in line]
+    if len(built) != 1 or len(boots) != 1 or not boots[0].startswith('sh "$WL/tools/instance/run-instance.sh" "$payload"'):
+        raise Underived(f'{rel}: it must build one payload with payload=$(sh "...") and boot it once with '
+                        f'sh "$WL/tools/instance/run-instance.sh" "$payload"')
+    for line in rest:
+        if SCRIPT_RUN.search(line) and 'run-instance' not in line:
+            raise Underived(f'{rel}: a line that runs a script in a form the check does not understand: {line.strip()}')
+    _, env, (copy,) = run_prefix(at, rel, text, env, built)
+    if not copy.is_file():
+        raise Underived(f'{rel}: {built[0]} is no file in the copy')
+    theirs = payload_words(at, copy.read_text(), copy, env)
+    own_build = at / 'tests' / suite / 'build.sh'
+    return suite, payload_words(at, own_build.read_text(), own_build, env), theirs
+
+
+def kind_of(rel, text):
+    if str(rel) in KNOWN:
+        return 'table'
+    step = STEP.search(text) if rel.suffix == '.sh' else None
+    if step and 'run-instance' in text and 'build.sh' in step.group(1) and "'run.sh'" not in step.group(1):
+        return 'C'
+    if step and ('run.sh' in step.group(1)):
+        return 'A'
+    if rel.suffix == '.py' and 'tools/run-vm.sh' in text:
+        return 'B'
+    if step:
+        return 'step'
+    return 'unknown'
 
 
 def main():
     if len(sys.argv) not in (3, 4):
-        fail('usage: boot-names.py <repository> <scratch folder> [<allow-list>]')
+        print('usage: boot-names.py <repository> <scratch folder> [<allow-list>]', file=sys.stderr)
+        sys.exit(2)
     repo, scratch = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     allow = Path(sys.argv[3]) if len(sys.argv) == 4 else repo / 'tools/kernel-log.allow'
     if not allow.is_file():
-        fail(f'no allow-list at {allow}')
+        print(f'boot-names: no allow-list at {allow}', file=sys.stderr)
+        sys.exit(2)
     listed = entries(allow)
-    gaps, pairs = [], 0
-    for harness in sorted(repo.glob('tests/*/regressions.sh')):
-        text = harness.read_text()
-        step = harness_step(text)
-        if step is None:
-            continue
-        code, arguments = step
-        at = sandbox(repo, scratch / harness.parent.name)
-        work = at / 'local/tmp/boot-names-work'
-        work.mkdir(parents=True)  # the harnesses make their folders before the step runs
-        args = [str(at)] + [str(work)] * max(arguments - 1, 0)
-        done = subprocess.run([sys.executable, '-I', '-', *args], input=code, text=True, cwd=at,
-                              env=env_for(at, at / 'tmp/unused'), capture_output=True, timeout=120)
-        if done.returncode != 0:
-            fail(f'{harness.relative_to(repo)}: its Python step failed in the scratch copy: {done.stderr.strip()[-300:]}')
-        stub_builds(at)
-        calls = harness_calls(text)
-        if not calls:
-            fail(f'{harness.relative_to(repo)}: no "<suite>:<mode>" or "sh .../<suite>/run.sh <mode>" call is understood')
-        for suite, mode in calls:
-            copies = [p for p in (at / 'local').rglob('run.sh') if p.parent.name == suite]
-            if len(copies) != 1:
-                fail(f'{harness.relative_to(repo)}: {len(copies)} rewritten copies of {suite}/run.sh, not one')
-            own = dry_run(at, at / 'tests' / suite / 'run.sh', mode)
-            theirs = dry_run(at, copies[0], mode)
-            if not own or not theirs:
-                fail(f'{harness.relative_to(repo)}: no boot name derived for {suite} {mode} (own {own}, harness {theirs})')
-            pairs += 1
-            print(f'boot-names: {harness.relative_to(repo)} runs {suite} {mode}: its own boot {" ".join(own)}, '
-                  f'the harness\'s {" ".join(theirs)}')
-            for entry, words in listed:
-                if not any(fits(w, 'vm:' + n) for w in words for n in own):
-                    continue
-                for name in theirs:
-                    covered = any(fits(w, 'vm:' + name) for w in words)
-                    print(f'boot-names: {entry} ({" ".join(words)}): {suite} {mode} as {" ".join(own)} '
-                          f'and, by {harness.relative_to(repo)}, as {name}: {"covered" if covered else "NOT COVERED"}')
-                    if not covered:
-                        gaps.append((entry, name, harness.relative_to(repo)))
-    if pairs == 0:
-        fail('no harness that renames another suite\'s boot was found: nothing was derived')
-    for entry, name, harness in gaps:
-        print(f'boot-names: entry {entry} does not apply to vm:{name}, the name {harness} gives the test it is meant for',
-              file=sys.stderr)
-    print(f'boot-names: {pairs} renamed runs derived, {len(gaps)} not covered')
+    me = Path('tests/way-tools/boot-names.py')
+    scripts = sorted(p.relative_to(repo) for p in list((repo / 'tests').glob('*/*')) + list((repo / 'tools').rglob('*'))
+                     if p.is_file() and p.suffix in ('.sh', '.py'))
+    candidates = [p for p in scripts if p != me and names_another(repo / p)]
+    problems, gaps, small, instance, tabled = [], [], 0, 0, 0
+    for row in sorted(set(KNOWN) - {str(p) for p in candidates}):
+        problems.append(f'{row}: a row of the table, but no script there names another suite now; correct the row')
+    for rel in candidates:
+        text = (repo / rel).read_text()
+        kind = kind_of(rel, text)
+        try:
+            if kind in 'ABC':
+                at = sandbox(repo, scratch / rel.parent.name / rel.stem)
+                env = base_env(at)
+            if kind == 'C':
+                suite, own, theirs = kind_c(at, rel, text, env)
+                instance += 1
+                print(f"boot-names: {rel} rebuilds the {suite} payload: its own words {' '.join(own)}, "
+                      f"the harness's {' '.join(theirs)}")
+                for entry, words in listed:
+                    for i, prefix in ((0, 'suite:'), (1, 'payload:')):
+                        mine = [w for w in words if w.startswith(prefix)]
+                        if any(fits(w, own[i]) for w in mine) and not any(fits(w, theirs[i]) for w in mine):
+                            gaps.append(f'entry {entry} ({" ".join(words)}) does not apply to {theirs[i]}, the '
+                                        f'{prefix[:-1]} word {rel} gives the {suite} payload it is meant for')
+            elif kind in 'AB':
+                for suite, mode, own, theirs in (kind_a if kind == 'A' else kind_b)(at, rel, text, env):
+                    small += 1
+                    print(f"boot-names: {rel} runs {suite} {mode}: its own boot {own}, the harness's {theirs}")
+                    for entry, words in listed:
+                        mine = [w for w in words if w.startswith('vm:')]
+                        if any(fits(w, 'vm:' + own) for w in mine) and not any(fits(w, 'vm:' + theirs) for w in mine):
+                            gaps.append(f'entry {entry} ({" ".join(words)}) does not apply to vm:{theirs}, the name '
+                                        f'{rel} gives the {suite} {mode} test it is meant for')
+            elif kind == 'step':
+                problems.append(f'{rel}: an embedded Python step that the check does not understand (neither run.sh '
+                                f'copies nor one rebuilt payload)')
+            elif kind == 'table':
+                row = KNOWN[str(rel)]
+                tabled += 1
+                print(f'boot-names: {rel}: {row[0]} (table): {row[1]}')
+                if row[0] == 'own-test' and not re.search(r'(\bcp\b|copy2?\()[^\n]*payload[^\n/]*(/"?|\s*/\s*")test\.sh', text):
+                    problems.append(f'{rel}: the table says it puts its own test.sh in the payload, and no such copy is there')
+                for entry, words in listed:
+                    if row[0] == 'instance-rename' and any(w.startswith('suite:') and fits(w, 'suite:' + row[2]) for w in words):
+                        problems.append(f'{rel}: entry {entry} is scoped to suite:{row[2]}, whose test this script runs '
+                                        f'from another folder, which the check does not derive')
+                    if row[0] == 'walk' and any(w.startswith('walk:') for w in words):
+                        problems.append(f"{rel}: entry {entry} is scoped by a walk's name, which this script changes "
+                                        f'and the check does not derive')
+            else:
+                problems.append(f"{rel}: it names another suite's scripts, is not derived and is not in the table")
+        except Underived as error:
+            problems.append(str(error))
+    for text in problems:
+        print(f'boot-names: CANNOT DERIVE: {text}', file=sys.stderr)
+    for text in gaps:
+        print(f'boot-names: {text}', file=sys.stderr)
+    print(f'boot-names: {small} renamed small-guest runs and {instance} rebuilt instance payloads derived, '
+          f'{tabled} scripts by the table, {len(gaps)} not covered, {len(problems)} not derived')
+    if problems or small == 0 or instance == 0:
+        sys.exit(2)
     sys.exit(1 if gaps else 0)
 
 

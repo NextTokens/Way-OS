@@ -571,7 +571,7 @@ got=$(found --kernel "$SCRATCH/hook-boot" $NARROW)
 [ "$got" != found ] || ! grep -q "hook-oom-kill-unreported (" "$SCRATCH/judge.out" || got="found, but the follower entry passed records"
 expect found "$got" "judge-log allow-list: the same boot under the hook entry as it was before (nine reports, so the four kills are not the follower's)"
 # Still not excused: the page-table mask for another task, a kill outside the memory group, a
-# mask the entry does not name, the names without their number, a report raised in a system
+# mask the entry does not name, the right names with another number, a report raised in a system
 # call, and another suite's boot.
 sed 's/hook_guest/hook_other/g' "$SCRATCH/hook-table" > "$SCRATCH/hook-x"
 # shellcheck disable=SC2086
@@ -610,8 +610,87 @@ sed 's/^scope: vm:way-decide vm:way-store-decide$/scope: vm:way-decide*/' "$HERE
 cmp -s "$HERE/tools/kernel-log.allow" "$SCRATCH/decide-before.allow" && expect "a changed list" "the same list" "boot-names.py: the decide entry as it was before, made from today's"
 status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/decide-before.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
-[ "$status" != 1 ] || grep -q "entry decide-test-module does not apply to vm:way-store-decide" "$SCRATCH/boot-names.out" || status="1, but not for way-store-decide"
+[ "$status" != 1 ] || grep -q "entry decide-test-module (vm:way-decide\*) does not apply to vm:way-store-decide" "$SCRATCH/boot-names.out" || status="1, but not for way-store-decide"
 expect 1 "$status" "boot-names.py: the decide entry as it was before misses the store's run of the decide test (exit status)"
+# The W1 payload's quota kill (tools/kernel-log.allow, w1-quota-kill), as the instance records it:
+# headed by the data page's charge or by the page-table page's, in the folder of its own suite
+# (suite:way-w1) and in the folder w1 of the two scripts that rebuild it (suite:w1). Under the
+# entry as it was before (GFP_KERNEL, suite:way-w1 only; W1_BEFORE restores it) the page-table
+# report and every report under suite:w1 fail.
+# w1_report <mask> <data|table> [syscall]: one report, in kernel record form.
+w1_report() {
+    hook_report 817 "$1" "$2" ${3:+"$3"} | sed -e 's/hook_guest/w1-probe/g' -e 's/CPU: 2 UID: 0 PID: 817/CPU: 1 UID: 61111 PID: 817/' \
+        -e 's#/way-hook#/system.slice/way-w1-limits.service#g' -e 's/UID:0 pgtables/UID:61111 pgtables/' -e 's/oom_score_adj=800/oom_score_adj=0/' \
+        -e 's/oom_score_adj:800/oom_score_adj:0/'
+}
+W1_BEFORE_FROM='from: w1-probe invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=0'
+W1_BEFORE_FROM="$W1_BEFORE_FROM" awk '/^entry: / { entry = $2 } entry == "w1-quota-kill" && /^from: / { print ENVIRON["W1_BEFORE_FROM"]; next }
+    entry == "w1-quota-kill" && /^scope: / { print "scope: suite:way-w1"; next } { print }' "$HERE/tools/kernel-log.allow" > "$SCRATCH/w1-before.allow"
+cmp -s "$HERE/tools/kernel-log.allow" "$SCRATCH/w1-before.allow" && expect "a narrower list" "the same list" "judge-log allow-list: the W1 entry as it was before, made from today's"
+w1_report "$HOOK_DATA" data > "$SCRATCH/w1-data"
+w1_report "$HOOK_TABLE" table > "$SCRATCH/w1-table"
+for word in way-w1 w1; do
+    for kind in data table; do
+        expect clean "$(found --kernel "$SCRATCH/w1-$kind" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope payload:payload --scope "suite:$word")" "judge-log allow-list: the W1 quota kill headed by the $kind charge, suite:$word"
+    done
+done
+expect clean "$(found --kernel "$SCRATCH/w1-data" --allow "$SCRATCH/w1-before.allow" --scope guest:instance --scope payload:payload --scope suite:way-w1)" "judge-log allow-list: the W1 kill headed by the data charge under the entry as it was before, suite:way-w1"
+expect found "$(found --kernel "$SCRATCH/w1-table" --allow "$SCRATCH/w1-before.allow" --scope guest:instance --scope payload:payload --scope suite:way-w1)" "judge-log allow-list: the W1 kill headed by the page-table charge under the entry as it was before"
+expect found "$(found --kernel "$SCRATCH/w1-data" --allow "$SCRATCH/w1-before.allow" --scope guest:instance --scope payload:payload --scope suite:w1)" "judge-log allow-list: the W1 kill in the rebuilt payload's folder under the entry as it was before"
+sed 's/w1-probe/w1-other/g' "$SCRATCH/w1-table" > "$SCRATCH/w1-x"
+expect found "$(found --kernel "$SCRATCH/w1-x" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope suite:w1)" "judge-log allow-list: the W1 kill's form for another task"
+sed 's/Memory cgroup out of memory: Killed process/Out of memory: Killed process/' "$SCRATCH/w1-table" > "$SCRATCH/w1-x"
+expect found "$(found --kernel "$SCRATCH/w1-x" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope suite:w1)" "judge-log allow-list: a kill of w1-probe outside its memory group"
+w1_report '0x400cc0(GFP_KERNEL_ACCOUNT)' table > "$SCRATCH/w1-x"
+expect found "$(found --kernel "$SCRATCH/w1-x" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope suite:w1)" "judge-log allow-list: a kill of w1-probe with a mask the entry does not name"
+w1_report "$HOOK_TABLE" table syscall > "$SCRATCH/w1-x"
+expect found "$(found --kernel "$SCRATCH/w1-x" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope suite:w1)" "judge-log allow-list: a kill of w1-probe raised in a system call"
+expect found "$(found --kernel "$SCRATCH/w1-table" --allow "$HERE/tools/kernel-log.allow" --scope guest:instance --scope payload:payload --scope suite:way-prompt)" "judge-log allow-list: the W1 kill in another suite's instance"
+# The store's tampered fixtures: excused in the store suite's own boot, not in the store
+# harness's boots of other suites' tests.
+printf '%s\n' "<5>[    0.000000] $FIRST" '<3>[    2.000000] fs-verity (loop0, inode 12): Incorrect file signature' > "$SCRATCH/verity"
+expect clean "$(found --kernel "$SCRATCH/verity" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope vm:way-store)" "judge-log allow-list: the store's tampered fixture in way-store"
+for boot in way-store-decide way-store-engine-test way-store-way-lsm; do
+    expect found "$(found --kernel "$SCRATCH/verity" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope "vm:$boot")" "judge-log allow-list: the store's tampered fixture in $boot, which runs another suite's test"
+done
+# boot-names.py: the W1 entry as it was before misses the rebuilt payloads' folder; and it
+# fails closed (exit 2, naming the script) for a harness it cannot derive, a call it does not
+# understand beside one it does, and a run script that fails after it gave its name.
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/w1-before.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+[ "$status" != 1 ] || [ "$(grep -c 'entry w1-quota-kill .* does not apply to suite:w1' "$SCRATCH/boot-names.out")" = 2 ] || status="1, but not for both rebuilds of the W1 payload"
+expect 1 "$status" "boot-names.py: the W1 entry as it was before misses tests/way-agentic/w1.sh and tests/way-image/services.sh (exit status)"
+# fake_repo <name>: a copy of the scripts boot-names.py reads, to plant a script in.
+fake_repo() {
+    rm -rf "${SCRATCH:?}/fake-$1"
+    mkdir -p "$SCRATCH/fake-$1/tools"
+    (cd "$HERE" && find tests hosttests -mindepth 2 -maxdepth 2 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.md' \) |
+        while IFS= read -r f; do mkdir -p "$SCRATCH/fake-$1/$(dirname "$f")"; cp "$f" "$SCRATCH/fake-$1/$f"; done)
+    cp "$HERE/tools/kernel-log.allow" "$SCRATCH/fake-$1/tools/"
+}
+# fake_names <name> <case> <grep text>: exit 2 and the reason named.
+fake_names() {
+    status=0
+    python3 -I "$HERE/tests/way-tools/boot-names.py" "$SCRATCH/fake-$1" "$SCRATCH/boot-names-$1" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+    [ "$status" != 2 ] || grep -q -F "$3" "$SCRATCH/boot-names.out" || status="2, but not for $3"
+    expect 2 "$status" "boot-names.py fails closed: $2 (exit status)"
+}
+fake_repo plain
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$SCRATCH/fake-plain" "$SCRATCH/boot-names-plain" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+expect 0 "$status" "boot-names.py on an unchanged copy of the scripts (exit status)"
+fake_repo sed
+mkdir -p "$SCRATCH/fake-sed/tests/way-zz"
+printf '%s\n' '#!/bin/sh' 'WL=$(cd "$(dirname "$0")/../.." && pwd)' \
+    "sed 's/NAME=way-lsm/NAME=way-zz-lsm/' \"\$WL/tests/way-lsm/run.sh\" > \"\$WL/local/tmp/way-zz/run.sh\"" \
+    'sh "$WL/local/tmp/way-zz/run.sh" normal' > "$SCRATCH/fake-sed/tests/way-zz/regressions.sh"
+fake_names sed "a harness that renames with sed" "tests/way-zz/regressions.sh: it names another suite's scripts, is not derived and is not in the table"
+fake_repo shape
+printf '%s\n' '( sh "$TMPDIR/regressions/way-lsm/run.sh" off )' >> "$SCRATCH/fake-shape/tests/way-store/regressions.sh"
+fake_names shape "a call it does not understand beside the ones it does" "tests/way-store/regressions.sh: a line that runs a script in a form the check does not understand"
+fake_repo late
+printf '%s\n' 'exit 3' >> "$SCRATCH/fake-late/tests/way-decide/run.sh"
+fake_names late "a run script that fails after it gave its name" "the dry run of tests/way-decide/run.sh normal exited 3"
 expect error "$(found --console "$SCRATCH/no-such-file")" "judge-log a file that is not there"
 expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 

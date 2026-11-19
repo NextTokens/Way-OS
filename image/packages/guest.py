@@ -31,6 +31,7 @@ LISTS = Path('/var/lib/apt/lists')
 SOURCES = Path('/etc/apt/sources.list.d/ubuntu.sources')
 PREFERENCES = Path('/etc/apt/preferences.d/waylinux-refused.pref')
 BUILDER_CONF = Path('/etc/apt/apt.conf.d/50way-snapshot')
+CNF_METADATA = Path('/var/lib/command-not-found/commands.db.metadata')
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]+')
 KINDS = ('standard', 'uefi')
 APT = ['apt-get', '-y', '-o', 'Dpkg::Options::=--force-confdef',
@@ -441,6 +442,12 @@ def seal():
     for path in LISTS.iterdir():
         if path.is_file() and path.name != 'lock':
             path.unlink()
+    # command-not-found keeps the stat data (inode numbers among it) of the index files it read,
+    # to know when to read them again. Those files are gone now, and their inode numbers differ
+    # from build to build: the stack's two standard builds differed in this file alone
+    # (Part 2, b1 and b2). Its database (commands.db) stays; without the metadata it is read
+    # again the next time package lists are fetched.
+    CNF_METADATA.unlink(missing_ok=True)
     run(['apt-get', 'clean'], 'packages-seal.log')
     packages = installed()
     Path('/etc/way/distribution-packages').write_text(''.join(

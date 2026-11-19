@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs inside the instance, as root, started by way-payload.service.
 #
 # Waits for the boot to finish, runs /way/payload/run.sh from the payload disk,

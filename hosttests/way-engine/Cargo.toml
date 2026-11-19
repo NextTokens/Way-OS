@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests for the Way small-model engine. They compile the same Rust source
 # files as the kernel module (drivers/way/engine/{fixed,format,infer}.rs in the
 # kernel tree) and need nothing beyond the standard library.

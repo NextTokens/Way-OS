@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installed in the instance by install.sh. The image carries modules for the
 # distribution's kernel only; the modules of the kernel that is running come
 # on a disk of their own (tools/instance/mk-modules.sh), mounted as that

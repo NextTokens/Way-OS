@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Installed in the instance by install.sh. Runs only when the outside asked for
 # a payload on the kernel command line (way.payload or way.payload=<seconds>).
 [Unit]

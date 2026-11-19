@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host checks on every push and pull request, on a stock hosted runner.
 #
 # Runs what needs no KVM and no tool root (local/toolroot is unpacked from the packages of the

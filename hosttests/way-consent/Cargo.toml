@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host tests for the Way consent tickets. They compile the same Rust source
 # files as the kernel (security/way/consent/{limits,token,witness,rate,
 # request,audit,table}.rs in the kernel tree) and need nothing beyond the

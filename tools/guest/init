@@ -1,4 +1,5 @@
 #!/bin/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The script of the development guest. It is packed into the guest's initramfs
 # by tools/mk-initramfs.sh as /way-init.sh and runs only inside the virtual
 # machine, as the child of the guest's first process (tools/guest/handover.c).

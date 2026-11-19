@@ -35,7 +35,7 @@
 #     then the tree of HEAD, which must hold no machine, personal or secret data.
 #  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
 #     cases on synthetic repositories (sanitize_export_test.py).
-#  10. SPDX coverage of tracked source files (spdx_check.py).
+#  10. SPDX coverage of tracked source files (spdx_check.py) and the checker's own host cases.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -1520,6 +1520,27 @@ expect 0 "$status" "the sanitized export's host cases (sanitize_export_test.py, 
 status=0
 python3 -B "$HERE/tests/way-tools/spdx_check.py" --repo "$HERE" || status=$?
 expect 0 "$status" "tracked source SPDX coverage (exit status)"
+# The checker on scratch repositories of one tracked file each: what it must count as source.
+spdx_case() { # <expected status> <name> <description> <file text, printf format>
+    # Not fed through a pipe: a function at the end of a pipeline runs in a subshell, and its
+    # count and verdict would be lost.
+    R="$SCRATCH/spdx-case"
+    rm -rf "${R:?}"
+    mkdir -p "$R"
+    git -C "$R" init -q
+    mkdir -p "$R/$(dirname "$2")"
+    printf "$4" > "$R/$2"
+    git -C "$R" add -- "$2"
+    status=0
+    python3 -B "$HERE/tests/way-tools/spdx_check.py" --repo "$R" --no-exceptions > "$R.log" 2>&1 || status=$?
+    expect "$1" "$status" "SPDX check: $3"
+}
+spdx_case 1 tools/guest/init "an extension-less script without a line fails" '#!/bin/sh\necho hi\n'
+spdx_case 0 tools/guest/init "an extension-less script with its line passes" '#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later\necho hi\n'
+spdx_case 1 .github/workflows/host.yml "a YAML file without a line fails" 'on: push\njobs: {}\n'
+spdx_case 0 .github/workflows/host.yml "a YAML file with its line passes" '# SPDX-License-Identifier: GPL-3.0-or-later\non: push\n'
+spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
+spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

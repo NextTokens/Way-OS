@@ -15,9 +15,13 @@ private | all | local/sanitize/rules.private | - | the literal strings that leav
 pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
 # Run and walk folders named with a random hexadecimal suffix (secrets.token_hex(3) or (4)) by the
 # suites: replay-run-, run-, quote-run-, permissive-run-, release-run-, fw- (Secure Boot and
-# release scratch), walk- (the seats walk), change- (way-phrase), image-action- (way-agentic). The
-# suffix is 6 or 8 hexadecimal digits with at least one letter, so dates and numbers stay.
-pattern | all | (?<![0-9A-Za-z_.-])((?:replay-run|quote-run|permissive-run|release-run|run|walk|fw|change|image-action)-)(?=[0-9a-f]{6}(?![0-9A-Za-z_-])|[0-9a-f]{8}(?![0-9A-Za-z_-]))(?=[0-9]*[a-f])[0-9a-f]{6,8} | \1<id> | a run folder named by a random suffix names one run on the development machine
+# release scratch), walk- (the seats walk), change- (way-phrase), image-action- (way-agentic),
+# audit-test-, gate-test-, host- (way-release host tests), shutdown- (way-tools). The suffix is
+# exactly 6 or 8 hexadecimal digits, all digits included, but not all zeros (the placeholders that
+# measure the longest socket path), and not followed by another part of the name.
+pattern | all | (?<![0-9A-Za-z_.-])((?:replay-run|quote-run|permissive-run|release-run|run|walk|fw|change|image-action|audit-test|gate-test|host|shutdown)-)(?!0+(?![0-9A-Za-z_-]))(?:[0-9a-f]{8}|[0-9a-f]{6})(?![0-9A-Za-z_-]) | \1<id> | a run folder named by a random suffix names one run on the development machine
+# The instance seed's instance-id: way-instance- and the date and time without separators.
+pattern | all | (?<![0-9A-Za-z_.-])(way-instance-)20[0-9]{12}(?![0-9]) | \1<id> | an instance id carries the date and time of one guest run on the development machine
 # The Secure Boot suite's scratch folders w- (walk) and r- (refusals), cited by its evidence file.
 pattern | all | (local/tmp/way-secureboot/[wr]-)[0-9a-f]{8}(?![0-9A-Za-z_]) | \1<id> | a scratch folder of one Secure Boot run on the development machine
 # The kernel patch series (git format-patch output) wrote the author's local time-zone offset

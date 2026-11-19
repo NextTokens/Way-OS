@@ -45,6 +45,18 @@ FORMATTED_HEX = "run = SCRATCH / ('replay-run-' + secrets.token_hex(4))\n"
 REPLAY = "replay-run-" + "54f4" + "17e9"      # a hexadecimal run folder, in a record
 REPLAY_MSG = "replay-run-" + "8384" + "16fe"  # the same form, in a commit message
 SB_WALK = "w-" + "0ad0" + "f5ad"             # the Secure Boot suite's walk folder
+GATE_DIGITS = "gate-test-" + "1234" + "5678"     # a hexadecimal run folder whose suffix is all digits
+SHUTDOWN_HEX = "shutdown-" + "9a8b" + "7c"         # a suite prefix rule line 20 did not know
+INSTANCE_ID = "way-instance-" + "2026" + "1118093000"  # the instance seed's date and time
+PLACEHOLDER = "quote-run-" + "0000" + "0000"       # all zeros: a placeholder, not a run
+# Forms the leftover detector sees now and did not before (no rule replaces them):
+WIDENED = ["local/tmp/product-kernel-" + "k8m2" + "p4q7",   # Python tempfile, a suite prefix
+           "local/tmp/way-hook/tmp" + "a8k2" + "m9q1",      # Python tempfile, the default prefix
+           "local/tmp/way-sak/runtime-payload-" + "Ab3d" + "E9",  # six-character dash mktemp
+           "/run/way-archive." + "Ab3d" + "E9",             # mktemp under /run/
+           ".way-wanted." + "4321",                         # the kernel build's process-numbered file
+           "regressions-" + "123456",                       # a process-numbered name in a message
+           "decide." + "Ab3d" + "E9qZ"]                      # a mktemp name in a message
 LATE_NUL = b"a" * 9000 + b"\0" + RUN_ID.encode() + b"\n"  # binary only after 8000 bytes
 ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, TZ="UTC")
 cases = wrong = 0
@@ -103,7 +115,9 @@ def build():
     (repo / "docs").mkdir()
     (repo / "docs/record.md").write_text(f"Disk use was 17% of `{MOUNT}`.\nRun dir local/tmp/{RUN_ID}/serial.log\n"
                                          f"Replay local/tmp/way-auditquote/{REPLAY}/serial.log\n"
-                                         f"Evidence local/tmp/way-secureboot/{SB_WALK}\n")
+                                         f"Evidence local/tmp/way-secureboot/{SB_WALK}\n"
+                                         f"Gate {GATE_DIGITS} and {SHUTDOWN_HEX}; seed {INSTANCE_ID}\n"
+                                         f"Socket length measured with {PLACEHOLDER}\n")
     (repo / "run.py").write_text("import os, time\n" + FORMATTED + FORMATTED_HEX)
     (repo / "scratch.sh").write_text('work=$(mktemp -d "$WL/local/tmp/way-x/case.XXXXXXXX")\n')  # a template, no run
     (repo / "late.bin").write_bytes(LATE_NUL)
@@ -187,6 +201,10 @@ def main():
            show(tip, "runner.py").endswith((FORMATTED + FORMATTED_HEX).rstrip("\n")))
     expect("a hexadecimal run folder in a record is written <id>",
            "local/tmp/way-auditquote/replay-run-<id>/serial.log" in record and REPLAY not in record)
+    expect("rule line 20 also takes an all-digit suffix and the suite prefixes it did not know",
+           "Gate gate-test-<id> and shutdown-<id>" in record and GATE_DIGITS not in record and SHUTDOWN_HEX not in record)
+    expect("the instance seed's date-time id is written <id>", "seed way-instance-<id>" in record and INSTANCE_ID not in record)
+    expect("an all-zero placeholder is left as it is", f"measured with {PLACEHOLDER}" in record)
     expect("the Secure Boot suite's walk folder is written <id>",
            "local/tmp/way-secureboot/w-<id>" in record and SB_WALK not in record)
     expect("a hexadecimal run folder in a commit message is written <id>",
@@ -249,7 +267,7 @@ def main():
                                                "--rules", RULES, "--private", private, "--other-repo", other, *extra)
     status, out, err = verify(pub, mapping)
     expect(f"the verifier passes the export (exit {status}: {out}{err})", status == 0 and "sanitize-verify: PASS" in out)
-    expect("the verifier shows the tip's changed paths", "docs/record.md: 4 lines by rules" in out and "docs/ids.md:" in out)
+    expect("the verifier shows the tip's changed paths", "docs/record.md: 5 lines by rules" in out and "docs/ids.md:" in out)
     status, out, err = verify(keep, keep_map, "--timezone", "keep")
     expect(f"the verifier passes the export with kept offsets (exit {status})", status == 0)
     status, out, err = verify(keep, keep_map)
@@ -321,6 +339,18 @@ def main():
                         f"run-name-ok | all | {novel_hex} | - | a made-up case name of a test\n")
     status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
     expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
+    # Each widened form of the leftover detector is listed (none of them was before).
+    wide = SCRATCH / "wide"
+    wide.mkdir()
+    git(wide, "init", "-q", "-b", "main")
+    (wide / "record.md").write_text("".join(f"see {w}/x\n" for w in WIDENED[:5]))
+    History().commit(wide, f"Stopped {WIDENED[5]} early; the run {WIDENED[6]} failed")
+    status, out, *_ = export(wide, other, private, "wide", "--strict")
+    missing = [w for w in WIDENED if w.split("/")[-1] not in out]
+    expect(f"every widened run-name form is listed and --strict stops (exit {status}; missing {missing})",
+           status == 1 and not missing and "run-name tempfile-suffix" in out and "run-name pid-suffix commit:" in out
+           and "run-name mktemp-suffix commit:" in out)
+
     # Every option of the dry run reaches every tool it stands for.
     status, out, err = tool(DRYRUN, "--source", novel, "--work", SCRATCH / "dry-rules", "--kernel", other,
                             "--private", private, "--rules", ok_rules, "--no-host-suite")

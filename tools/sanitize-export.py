@@ -81,15 +81,49 @@ EDITS = ("text", "pattern", "patch-date-utc")
 # Shapes of run-specific names, looked for in the export (see the report). A date and time; a
 # name with a random hexadecimal suffix; a process number or a mktemp-style suffix in a scratch
 # or build path. Each found word is listed unless a run-name-ok rule names it.
+# Prefixes the suites give their run folders, read from their generators (tests/, tools/,
+# image/): with a random hexadecimal suffix (secrets.token_hex(3) or (4)) ...
+RUN_HEX_PREFIXES = (rb"replay-run|quote-run|permissive-run|release-run|run|walk|fw|change|image-action|"
+                    rb"audit-test|gate-test|host|shutdown|w|r")
+# ... with a process number ($$, os.getpid()) ...
+RUN_PID_PREFIXES = (rb"run|regressions|instance|host|services|session-loop|leave|reboot|retire|probe|"
+                    rb"way-release-decoy|nonexistent-way-release|way-auditlog(?:-[a-z]+)*|way-auditquote(?:-[a-z]+)*|"
+                    rb"way-auditharden(?:-[a-z]+)*|way-qcow2repro(?:-[a-z]+)*|disk-peak-bad-entry|untouched-builder|"
+                    rb"way-tools-kept|h-[a-z0-9]+")
+# ... and Python's tempfile names: the default prefix tmp and the suites' own prefixes, then eight
+# characters of [a-z0-9_].
+TEMPFILE_PREFIXES = (rb"tmp|(?:compare-[a-z0-9]+|way-mtimes|way-auditquote|product-kernel|way-rt3-ext4|kernel|"
+                     rb"expanded|journal|nbd|decompress|selftest|audit)-")
+SCRATCH_PATH = rb"(?:local/(?:tmp|build)/|/tmp/|/run/)[\w./{},-]*?"
 RUN_SHAPES = (
+    # a date and a time, with or without separators, anywhere
     ("date-time", re.compile(rb"(?<![0-9])20[0-9]{6}[-T_]?[0-2][0-9][0-5][0-9][0-5][0-9](?![0-9])")),
+    # any name with a 6- to 8-digit hexadecimal suffix that mixes digits and letters, anywhere
     ("hex-suffix", re.compile(rb"(?<![0-9A-Za-z_.-])[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-"
                               rb"(?=[0-9a-f]{6,8}(?![0-9A-Za-z_]))(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{6,8}")),
-    ("pid-suffix", re.compile(rb"local/(?:tmp|build)/[\w./{},-]*?[A-Za-z][\w]*-[0-9]{4,8}(?![\w])")),
-    ("mktemp-suffix", re.compile(rb"(?:local/(?:tmp|build)/|/tmp/)[\w./{},-]*?[A-Za-z][\w-]*(?:"
+    # a suite's hexadecimal run folder whose suffix is all digits (not all zeros: placeholders)
+    ("hex-suffix", re.compile(rb"(?<![0-9A-Za-z_.-])(?:" + RUN_HEX_PREFIXES + rb")-(?!0+(?![\w-]))"
+                              rb"(?:[0-9]{8}|[0-9]{6})(?![\w-])")),
+    # a process number at the end of a name in a scratch, build or runtime path
+    ("pid-suffix", re.compile(SCRATCH_PATH + rb"[A-Za-z][\w]*-[0-9]{4,8}(?![\w])")),
+    # a suite's process-numbered name anywhere (a message, a log line), and the kernel build's
+    # hidden .way-*.<pid> files
+    ("pid-suffix", re.compile(rb"(?<![\w.-])(?:" + RUN_PID_PREFIXES + rb")-[0-9]{3,8}(?![\w-])"
+                              rb"|\.way-(?:wanted|validated|hardening-check|fragments\.new)\.[0-9]{3,8}(?![\w])")),
+    # mktemp: .XXXXXX to .XXXXXXXXXX (digits or capitals with letters), or -XXXXXX to -XXXXXXXXXX
+    # (capitals and small letters), in a scratch, build or runtime path; templates of X are left
+    ("mktemp-suffix", re.compile(SCRATCH_PATH + rb"[A-Za-z][\w-]*(?:"
                                  rb"\.(?=[A-Za-z0-9]{6,10}(?![\w]))(?!X+(?![\w]))(?=[A-Za-z]*[0-9]|[a-z0-9]*[A-Z])(?=[0-9]*[A-Za-z])"
-                                 rb"[A-Za-z0-9]{6,10}|-(?=[A-Za-z0-9]{8}(?![\w]))(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])"
-                                 rb"[A-Za-z0-9]{8})")),
+                                 rb"[A-Za-z0-9]{6,10}|-(?=[A-Za-z0-9]{6,10}(?![\w]))(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])"
+                                 rb"[A-Za-z0-9]{6,10})")),
+    # mktemp outside a path (a message): a lower-case name, a dot and 6 to 10 characters with a
+    # digit and a small letter directly before a capital, which code names (check.Ext4Reader,
+    # padding.PKCS1v15, x509.NameOID) do not combine
+    ("mktemp-suffix", re.compile(rb"(?<![\w./-])[a-z][a-z0-9-]*\.(?=[A-Za-z0-9]{6,10}(?![\w]))"
+                                 rb"(?=[A-Za-z]*[0-9])(?=[A-Za-z0-9]*[a-z][A-Z])[A-Za-z0-9]{6,10}")),
+    # Python tempfile, anywhere: a known prefix and eight of [a-z0-9_] with a digit or an underscore
+    ("tempfile-suffix", re.compile(rb"(?<![\w.-])(?:" + TEMPFILE_PREFIXES + rb")(?!0{8}(?![\w-]))"
+                                   rb"(?=[a-z0-9_]{8}(?![\w-]))(?=[a-z]*[0-9_])[a-z0-9_]{8}")),
 )
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")

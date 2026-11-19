@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(ROOT / 'tools/release'), str(ROOT / 'image')]
 import ext4  # noqa: E402  pylint: disable=wrong-import-position
+import product_ai_check  # noqa: E402  pylint: disable=wrong-import-position
 import reproducible  # noqa: E402  pylint: disable=wrong-import-position
 
 PACKAGES = ROOT / 'image/packages'
@@ -343,6 +344,12 @@ class Judge:
                     counts['ours'] += 1
                 elif built.get(path) == sha:
                     self.linked(root, owned, path, data)
+                    # The Ask programs as the image carries them: the product, no test double
+                    # and no test credential (way-aimode's rule, image/product_ai_check.py).
+                    try:
+                        product_ai_check.check_binary(path, data)
+                    except ValueError as error:
+                        self.fail(f'{path}: {error}')
                     counts['built'] += 1
                 elif modules and name.startswith(modules):
                     counts['module'] += 1

@@ -20,7 +20,7 @@ ip route | grep -q '^default' || { echo "WAY-DESKTOP FAILED no network (run with
 start=$(date +%s)
 # The archive snapshot of tools/instance/image.env is the only source (and fetched).
 sh /way/payload/.way-apt-snapshot.sh || { echo "WAY-DESKTOP FAILED archive snapshot"; exit 1; }
-apt-get install -y --no-install-recommends ubuntu-desktop-minimal network-manager \
+apt-get install -y --no-install-recommends ubuntu-desktop-minimal network-manager pkexec \
     > "$WAY_RESULTS/apt-install.log" 2>&1
 status=$?
 echo "WAY-DESKTOP install exit=$status seconds=$(( $(date +%s) - start ))"

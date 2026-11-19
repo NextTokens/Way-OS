@@ -55,4 +55,44 @@ with tempfile.TemporaryDirectory(dir=scratch) as directory:
         else:
             raise AssertionError(f'test artifact marker passed: {marker!r}')
     fixture.unlink()
+    # The preview stack's form: the payload carries the Ask sources and the guest builds them.
+    stack = work / 'stack'
+    (stack / 'ask-src/services/broker').mkdir(parents=True)
+    (stack / 'guest').mkdir()
+    (stack / 'brand').mkdir()
+    (stack / 'ask-src/services/broker/provider_mock.c').write_bytes(b'"[mock] reverse=" --ca-file')
+    (stack / 'ask-src/product_ai_check.py').write_bytes((root / 'image/product_ai_check.py').read_bytes())
+    build_script = stack / 'ask-build.sh'
+    build_script.write_text('make -f broker/Makefile TEST_MOCK=0\n')
+    (stack / 'brand/brand.conf').write_text('NAME="WayLinux"\n')
+    (stack / 'guest/99-way-kernel-exposure.conf').write_text('kernel.kptr_restrict = 2\n')
+    checker.check(stack)
+    for name, change, expected in (
+            ('a guest build with the test double', lambda: build_script.write_text('make\n'),
+             'neither staged nor built'),
+            ('another configuration file', lambda: (stack / 'guest/providers.conf').write_text('x\n'),
+             'provider configuration'),
+            ('a test credential outside the sources', lambda: (stack / 'guest/x').write_bytes(b'way-ai-test-ca'),
+             'test credential')):
+        saved = {p: p.read_bytes() for p in stack.rglob('*') if p.is_file()}
+        change()
+        try:
+            checker.check(stack)
+        except ValueError as error:
+            assert expected in str(error), (name, error)
+        else:
+            raise AssertionError(f'stack payload passed with {name}')
+        for p in [p for p in stack.rglob('*') if p.is_file() and p not in saved]:
+            p.unlink()
+        for p, data in saved.items():
+            p.write_bytes(data)
+    checker.check(stack)
+    # The binary rule, used in the guest (ask-build.sh) and on the built image (check.py).
+    checker.check_binaries(product)
+    try:
+        checker.check_binaries(mock)
+    except ValueError as error:
+        assert 'test double' in str(error), error
+    else:
+        raise AssertionError('mock-containing programs passed the binary rule')
 print('product AI payload check and failing examples: PASS')

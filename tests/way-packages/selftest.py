@@ -302,6 +302,13 @@ def check_cases(work):
                                        hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
                                        hashlib.sha256(unowned).hexdigest().encode()))),
                   'needs libhost.so.1'))
+    mocked = elf(('libcurl.so.4', 'libc.so.6'), salt=b'[mock] reverse=')
+    cases.append(('guest program with the answer test double',
+                  lambda root, _: (root.__setitem__('opt/way-ask/bin/ai', mocked),
+                                   root.__setitem__('etc/way/guest-built', root['etc/way/guest-built'].replace(
+                                       hashlib.sha256(files['opt/way-ask/bin/ai']).hexdigest().encode(),
+                                       hashlib.sha256(mocked).hexdigest().encode()))),
+                  'test double or test credential in opt/way-ask/bin/ai'))
     own_loader = elf(('libc.so.6',), interpreter=b'/opt/way-ask/lib/ld-linux-x86-64.so.2')
     cases.append(('guest program on its own loader',
                   lambda root, _: (root.__setitem__('opt/way-ask/bin/ai', own_loader),
@@ -470,7 +477,8 @@ def image_builders_case():
         'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"'),
     }
     for path, (kind, image) in builders.items():
-        lines = (ROOT / path).read_text().splitlines()
+        # A guarded variable (${OUT:?}) names the same file.
+        lines = [re.sub(r'\$\{(\w+):\?\}', r'$\1', line) for line in (ROOT / path).read_text().splitlines()]
         check = [n for n, line in enumerate(lines)
                  if line.startswith(f'python3 image/packages/check.py {image} {kind} ')]
         moved = [n for n, line in enumerate(lines) if line.startswith('mv ') and image in line]

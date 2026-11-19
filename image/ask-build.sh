@@ -16,14 +16,19 @@ out=/var/tmp/way-ask-build
 rm -rf /var/tmp/way-ask-build
 # The same make file and flags as a build on the development machine; the curl headers
 # and library are the image's (its libcurl4-openssl-dev, at the snapshot's version).
-# The source and output paths are mapped to the same neutral names there.
+# The source and output paths are mapped to the same neutral names there. The product build:
+# TEST_MOCK=0 leaves the answer test double out (services/broker/Makefile writes product/).
 env -u HOME make -C ask-src/services -f broker/Makefile OUT_ROOT="$out" ASK_ROOT= \
-    EXTRA_CFLAGS=-Werror > "$WAY_RESULTS/ask-build.log" 2>&1 || {
+    TEST_MOCK=0 EXTRA_CFLAGS=-Werror > "$WAY_RESULTS/ask-build.log" 2>&1 || {
     tail -20 "$WAY_RESULTS/ask-build.log"; fail 'Ask programs did not build in the guest';
 }
+# No test double and no test credential in what is installed (image/product_ai_check.py,
+# staged with the sources; image/packages/check.py applies the same rule to the built image).
+python3 -I ask-src/product_ai_check.py --binaries "$out/product/bin" ||
+    fail 'the Ask programs built in the guest are not the product'
 install -d /opt/way-ask/bin
 for name in wayllm-broker way-askd ai; do
-    install -m 755 "$out/plain/bin/$name" "/opt/way-ask/bin/$name"
+    install -m 755 "$out/product/bin/$name" "/opt/way-ask/bin/$name"
 done
 rm -rf /var/tmp/way-ask-build
 {

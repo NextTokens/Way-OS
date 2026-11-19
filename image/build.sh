@@ -133,6 +133,9 @@ cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/inc
 # build if any program file of the image is neither a package's nor this project's.
 git ls-files -z services/broker services/ask services/compat | xargs -0 cp --parents -t "$PAYLOAD/ask-src"
 cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
+# The product check of the built Ask programs runs in the guest (image/ask-build.sh); it carries
+# the markers it refuses, so it travels with the sources, which never enter the image.
+cp image/product_ai_check.py "$PAYLOAD/ask-src/product_ai_check.py"
 . tools/instance/image.env
 cp image/packages/guest.py image/packages/preview.list image/packages/refused.list \
     image/packages/held.list image/packages/own.list "$PAYLOAD/packages/"

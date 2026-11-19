@@ -265,6 +265,17 @@ Kept, because a kept package depends on them:
 - `aptdaemon`: `language-selector-gnome`.
 
 The package services cannot fetch anything, since the archive entry is disabled.
+
+`pkexec` is a line of the list, at the snapshot's version. It is how the owner configures AI
+(`/usr/local/bin/way-ai-setup`; its only polkit rule is `49-way-ai-setup.rules`). The builder
+fails when it is missing after the package step. No refusal names it or a package it depends on
+(`polkitd`, `libpolkit-agent-1-0`, `libpolkit-gobject-1-0`, `libpam0g`, `libglib2.0-0t64`,
+`libc6`; all listed). It is a setuid-root program, so its version matters. The cloud base disk
+of 2026-10-16 carries polkit `127-2ubuntu1.1`, a release after the upstream fixes of
+CVE-2021-4034 and CVE-2021-3560. The version the snapshot installs is written in
+`/etc/way/distribution-packages` and `results/packages-installed.tsv`. It is checked against
+the distributor's security notices for polkit and the image's
+`/usr/share/doc/pkexec/changelog.Debian.gz`. The heavy pass shows it.
 `openssh-client` stays because its `ssh-keygen` makes each clone's host keys. `chrony`
 stays as the only time service.
 
@@ -285,7 +296,12 @@ labelled `waylinux-root`.
 
 No file of the build machine is in an image. The Ask programs, which need libcurl, are
 compiled and linked in the builder guest against the image's own libraries with tools
-from the same snapshot, which are purged again. Every image build ends with
+from the same snapshot, which are purged again. They are built as the product (`TEST_MOCK=0`).
+`image/product_ai_check.py` judges them twice: in the guest right after they are built, and
+on the built image through `image/packages/check.py`. Its payload check runs in every image
+build. The AI setup helper `/usr/lib/way-image/way-ai-setup` is built on the build machine
+like this project's other programs, statically, and is ours by its hash in the manifest.
+Its wrapper and its polkit rule are staged files of this repository. Every image build ends with
 `image/packages/check.py`, which reads the built qcow2 itself (GPT, both ext4 file
 systems, the package database) and fails the build when a partition name, the package
 set, the archive entry or the refusals are wrong, or when a program file (any ELF

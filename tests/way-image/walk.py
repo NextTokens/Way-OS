@@ -1352,7 +1352,7 @@ def off_walk(boot, password):
 def returning_walk(boot, password):
     boot.login(password)
     assert_kernel_exposure(boot)
-    assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
+    assert 'Choose a password' not in boot.text() and 'Enable AI questions' not in boot.text()
     boot.answer_units('returning boot')
     assert '[AI ERROR] AI not configured.' in boot.command('ai hello again', expected=3)
     assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')

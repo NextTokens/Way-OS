@@ -46,7 +46,7 @@ class Boot(walk.Boot):
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
-        self.wait(re.escape('Enable local AI features? [yes/no]:'))
+        self.wait(re.escape('Enable AI questions when a provider is configured? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
         self.send(agents)

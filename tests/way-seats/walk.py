@@ -104,7 +104,7 @@ def main():
         boot.send(password_a)
         boot.wait('Repeat password:')
         boot.send(password_a)
-        boot.wait(re.escape('Enable local AI features? [yes/no]:'))
+        boot.wait(re.escape('Enable AI questions when a provider is configured? [yes/no]:'))
         boot.send('yes')
         boot.wait(re.escape('Enable agent automation? [yes/no]:'))
         boot.send('yes')

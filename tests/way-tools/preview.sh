@@ -168,6 +168,10 @@ shorten() { truncate -s "$(($(wc -c < "$2") - $1))" "$2"; }
 # it, does not reach the tool. The cases that need that are skipped there.
 applet() { env PATH=/nonexistent sh -c "command -v $1" > /dev/null 2>&1; }
 skipped() { echo "preview-test: (not run with this sh, which carries its own $1: $2)"; }
+# KILLTOOL: a stand-in's lines that send TERM to the tool that runs it, $TOOLNAME
+# (verify or sign): the outermost ancestor running it, since a shell may run the
+# stand-in from a subshell of the tool (bash does, for a command substitution).
+KILLTOOL='p=$PPID; top=; while [ "$p" -gt 1 ]; do case "$(tr "\000" " " < /proc/$p/cmdline)" in *"tools/preview/$TOOLNAME"*) top=$p ;; esac; p=$(cut -d" " -f4 < /proc/$p/stat); done; kill -TERM "$top"'
 # standin <folder> <tool> <script>: a stand-in for one tool, first on PATH.
 standin() {
     mkdir -p "$SCRATCH/$1"
@@ -615,10 +619,10 @@ fi
 bin bin-nozstd zstd
 run_fail "verify: the split form without zstd" "zstd is needed" \
     env PATH="$SCRATCH/bin-nozstd" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/t12.qcow2"
-standin bin-signal zstd 'kill -TERM "$PPID"; cat > /dev/null; exit 0'
+standin bin-signal zstd "$KILLTOOL; cat > /dev/null; exit 0"
 mkdir -p "$SCRATCH/sigout"
 run_fail "verify: a signal while assembling" "stopped by a signal while assembling" \
-    env PATH="$SCRATCH/bin-signal:$PATH" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/sigout/x.qcow2"
+    env TOOLNAME=verify PATH="$SCRATCH/bin-signal:$PATH" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/sigout/x.qcow2"
 expect "" "$(ls -A "$SCRATCH/sigout")" "verify: a signal leaves nothing behind"
 
 # --- rotation and the two holders -----------------------------------------------------------
@@ -705,10 +709,10 @@ standin bin-sk-other ssh-keygen 'case " $* " in *" -Y sign "*) for last; do :; d
 fresh out1 s-other
 run_fail "sign: a signature over other bytes" "does not cover the manifest's bytes" \
     env REALSK="$REALSK" OTHERSIG="$SCRATCH/sout1/MANIFEST.sig" PATH="$SCRATCH/bin-sk-other:$PATH" sh "$P/sign" "$SCRATCH/s-other/MANIFEST" "$KEYS/custodian"
-standin bin-sk-signal ssh-keygen 'case " $* " in *" -Y sign "*) kill -TERM "$PPID"; exit 0 ;; esac; exec "$REALSK" "$@"'
+standin bin-sk-signal ssh-keygen "case \" \$* \" in *\" -Y sign \"*) $KILLTOOL; exit 0 ;; esac; exec \"\$REALSK\" \"\$@\""
 fresh out1 s-signal
 run_fail "sign: a signal while signing" "stopped by a signal while signing" \
-    env REALSK="$REALSK" PATH="$SCRATCH/bin-sk-signal:$PATH" sh "$P/sign" "$SCRATCH/s-signal/MANIFEST" "$KEYS/custodian"
+    env TOOLNAME=sign REALSK="$REALSK" PATH="$SCRATCH/bin-sk-signal:$PATH" sh "$P/sign" "$SCRATCH/s-signal/MANIFEST" "$KEYS/custodian"
 if applet dirname; then
     skipped dirname "sign: a command under it breaks; the last line is still FAIL"
 else

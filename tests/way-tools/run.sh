@@ -36,6 +36,9 @@
 #  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
 #     cases on synthetic repositories (sanitize_export_test.py).
 #  10. SPDX coverage of tracked source files (spdx_check.py) and the checker's own host cases.
+#  11. The preview download tools (preview.sh): package, sign and verify, the round trip
+#     on a synthetic image in both forms, determinism, and every tampering that must
+#     fail, with throwaway keys made in scratch and deleted after.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -1542,6 +1545,12 @@ spdx_case 0 .github/workflows/host.yml "a YAML file with its line passes" '# SPD
 spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
 spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
 spdx_case 1 tools/instance/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
+
+# --- 11. the preview download tools----------------------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/preview.sh" > "$SCRATCH/preview-test.out" 2>&1 || status=$?
+grep '^preview-test: ' "$SCRATCH/preview-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the preview download tools: package, sign, verify (preview.sh, exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

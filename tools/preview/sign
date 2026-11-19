@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Sign a preview release manifest with the download-signing key.
+#
+# The key is supplied by path at run time and is refused when it lies inside this
+# repository, where it could be committed: this key signs downloads only, and the
+# repository is public. It signs one thing, a preview MANIFEST, under the fixed
+# signature namespace way-preview, so it cannot be reused where a Secure Boot key or a
+# release key is wanted: those are X.509 certificates under tools/release/ with their
+# own gate and their own holders (docs/interfaces/way-release.md), and nothing there
+# reads an OpenSSH key. Writes the detached signature and nothing else.
+#
+# Usage: sh tools/preview/sign MANIFEST KEY
+#   MANIFEST  the manifest to sign (it must begin with the WAYPREVIEW01 line)
+#   KEY       the OpenSSH private key, by path, outside the repository
+set -eu
+
+die() { echo "sign: FAIL $*" >&2; exit 1; }
+
+[ $# -eq 2 ] || die "usage: sh tools/preview/sign MANIFEST KEY"
+MANIFEST=$1
+KEY=$2
+command -v ssh-keygen > /dev/null || die "ssh-keygen (OpenSSH 8.2 or newer) is needed to sign"
+[ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
+[ "$(sed -n 1p "$MANIFEST")" = WAYPREVIEW01 ] ||
+    die "'$MANIFEST' is not a preview manifest; this key signs preview downloads only"
+keyreal=$(realpath -e -- "$KEY" 2>/dev/null) || die "the key file '$KEY' is not there"
+
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+case "$keyreal" in
+"$repo"/local/*)
+    # The build machine's untracked scratch: the project's own tests sign here with
+    # throwaway keys they delete. A real key is kept outside the repository.
+    ;;
+"$repo"/*)
+    die "the key is inside the repository ($keyreal); a download-signing key is kept outside it"
+    ;;
+esac
+
+# A stale signature must never survive a new signing: ssh-keygen -Y sign asks before
+# overwriting an existing signature file and, told nothing, keeps the old one while
+# still exiting 0 — a re-signed manifest would keep the earlier key's signature. The
+# old file is the output of this very tool, so it is replaced, and the signature that
+# stands afterwards is checked against the bytes that were signed.
+if [ -e "$MANIFEST.sig" ]; then
+    rm -- "${MANIFEST:?}.sig"
+fi
+ssh-keygen -Y sign -f "$keyreal" -n way-preview "$MANIFEST" ||
+    die "ssh-keygen could not sign with '$KEY' (not a private key, or a passphrase it did not get)"
+[ -f "$MANIFEST.sig" ] || die "ssh-keygen wrote no signature file"
+ssh-keygen -Y check-novalidate -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" > /dev/null 2>&1 ||
+    die "the signature ssh-keygen wrote does not cover the manifest's bytes"
+echo "sign: wrote $(basename -- "$MANIFEST").sig for $(basename -- "$MANIFEST") (namespace way-preview)"

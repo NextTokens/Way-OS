@@ -1,0 +1,195 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# What a tester runs on a downloaded preview release, offline.
+#
+# In order: the signature of the manifest against the published public key; every asset
+# of every group against the manifest (existence, size, SHA-256); and the image the
+# tester must end up with against the manifest's image record — for the default form
+# that is the single image asset (a qcow2 with compressed clusters that boots as it is,
+# nothing to unpack), for the split fallback the parts are put together and unpacked
+# first. Any failed check stops with a sentence that names it.
+#
+# Usage: sh tools/preview/verify MANIFEST SIGNERS [OUT]
+#   MANIFEST  the release's MANIFEST; its assets lie beside it
+#   SIGNERS   the published allowed_signers file, or a bare OpenSSH public key file
+#   OUT       where the split form writes the unpacked image
+#             (default: beside the manifest; refused when it exists)
+#
+# Needs OpenSSH's ssh-keygen 8.2 or newer (for -Y), sha256sum and the usual shell
+# tools; only the split fallback form needs zstd as well.
+set -eu
+
+die() { echo "verify: FAIL $*" >&2; exit 1; }
+
+[ $# -eq 2 ] || [ $# -eq 3 ] || die "usage: sh tools/preview/verify MANIFEST SIGNERS [OUT]"
+MANIFEST=$1
+SIGNERS=$2
+OUT=${3-}
+for tool in ssh-keygen sha256sum wc cut grep sed cat mktemp; do
+    command -v "$tool" > /dev/null || die "$tool is needed to verify a preview"
+done
+[ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
+[ -f "$SIGNERS" ] || die "the public key file '$SIGNERS' is not there"
+[ "$(sed -n 1p "$MANIFEST")" = WAYPREVIEW01 ] || die "'$MANIFEST' is not a preview manifest"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/way-preview-verify.XXXXXX")
+trap 'rm -rf "${WORK:?}"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# A bare public key is wrapped as a one-line allowed_signers file with the role
+# principal; a file with more lines is taken to be allowed_signers already.
+is_key_type() {
+    case "$1" in
+    ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) return 0 ;;
+    esac
+    return 1
+}
+signers=$SIGNERS
+lines=$(wc -l < "$SIGNERS")
+[ "$lines" -ge 1 ] || die "the public key file is empty"
+first=$(sed -n 1p "$SIGNERS")
+set -- $first
+if [ "$lines" -eq 1 ] && [ $# -ge 2 ] && is_key_type "$1"; then
+    signers=$WORK/allowed_signers
+    printf 'way-preview %s\n' "$first" > "$signers"
+fi
+
+echo "verify: public key(s) of $(basename -- "$SIGNERS"):"
+ssh-keygen -lf "$signers" 2>/dev/null ||
+    echo "verify: (their fingerprints could not be listed; compare the published one yourself)"
+
+[ -f "$MANIFEST.sig" ] || die "the signature file '$MANIFEST.sig' is not there"
+if message=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" 2>&1); then
+    echo "verify: $message"
+else
+    die "the manifest signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key)"
+fi
+
+# The manifest is read strictly: fixed lines in a fixed order, every count checked, no
+# asset name that could leave the release directory. What is not understood stops the
+# verification instead of being skipped.
+name_ok() {
+    [ "$1" != . ] && [ "$1" != .. ] && printf '%s' "$1" | grep -q '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+}
+size_ok() { printf '%s' "$1" | grep -q '^[0-9][0-9]*$'; }
+sha_ok() { printf '%s' "$1" | grep -q '^[0-9a-f]\{64\}$'; }
+
+dir=$(dirname -- "$MANIFEST")
+: > "$WORK/assets"
+section=magic
+lineno=0
+groups=0
+seen=0
+counted=0
+want=0
+while IFS= read -r line || [ -n "$line" ]; do
+    lineno=$((lineno + 1))
+    set -- $line
+    case "$section" in
+    magic)
+        [ "$line" = WAYPREVIEW01 ] || die "manifest line $lineno is not the WAYPREVIEW01 first line"
+        section=version ;;
+    version)
+        [ $# -eq 2 ] && [ "$1" = version ] || die "manifest line $lineno is not a version line: $line"
+        name_ok "$2" || die "manifest line $lineno has a version that is not a plain word"
+        section=form ;;
+    form)
+        [ $# -eq 2 ] && [ "$1" = form ] && { [ "$2" = qcow2 ] || [ "$2" = split ]; } ||
+            die "manifest line $lineno is not a form line (qcow2 or split): $line"
+        FORM=$2
+        section=image ;;
+    image)
+        [ $# -eq 4 ] && [ "$1" = image ] || die "manifest line $lineno is not an image line: $line"
+        INAME=$2 ISIZE=$3 ISHA=$4
+        { name_ok "$INAME" && size_ok "$ISIZE" && sha_ok "$ISHA"; } ||
+            die "manifest line $lineno has an image record that is not a name, a size and a SHA-256"
+        section=groups ;;
+    groups)
+        [ $# -eq 2 ] && [ "$1" = groups ] && size_ok "$2" || die "manifest line $lineno is not a groups line: $line"
+        groups=$2
+        [ "$groups" -ge 1 ] || die "the manifest names no group of assets"
+        section=group ;;
+    group)
+        [ $# -eq 2 ] && [ "$1" = group ] || die "manifest line $lineno is not a group line: $line"
+        name_ok "$2" || die "manifest line $lineno has a group name that is not a plain word"
+        [ "$2" != image ] || [ "$seen" -eq 0 ] ||
+            die "manifest line $lineno names a second group 'image'"
+        GNAME=$2
+        seen=$((seen + 1))
+        [ "$seen" -le "$groups" ] || die "manifest line $lineno names more groups than the manifest said"
+        if [ "$seen" -eq 1 ]; then
+            [ "$GNAME" = image ] ||
+                die "the first group of assets must be the image ($GNAME stands there instead)"
+        fi
+        counted=0
+        section=assets ;;
+    assets)
+        [ $# -eq 2 ] && [ "$1" = assets ] && size_ok "$2" || die "manifest line $lineno is not an assets line: $line"
+        want=$2
+        if [ "$want" -eq 0 ]; then
+            if [ "$seen" -lt "$groups" ]; then section=group; else section=last; fi
+        else
+            section=asset
+        fi ;;
+    asset)
+        [ $# -eq 4 ] && [ "$1" = asset ] || die "manifest line $lineno is not an asset line: $line"
+        { name_ok "$2" && size_ok "$3" && sha_ok "$4"; } ||
+            die "manifest line $lineno has an asset that is not a name, a size and a SHA-256"
+        cut -d' ' -f2 "$WORK/assets" | grep -qx -- "$2" && die "manifest line $lineno names the asset '$2' twice"
+        printf '%s %s %s %s\n' "$GNAME" "$2" "$3" "$4" >> "$WORK/assets"
+        counted=$((counted + 1))
+        [ "$counted" -le "$want" ] || die "manifest line $lineno is one asset more than the group said"
+        if [ "$counted" -eq "$want" ]; then
+            if [ "$seen" -lt "$groups" ]; then section=group; else section=last; fi
+        fi ;;
+    last)
+        die "manifest line $lineno stands after the manifest's last asset: $line" ;;
+    esac
+done < "$MANIFEST"
+[ "$section" = last ] || die "the manifest ends before its last asset"
+[ "$seen" -eq "$groups" ] || die "the manifest names $groups groups and holds $seen"
+
+# Every asset of every group, the same way: there when downloaded, as large as the
+# manifest says, and of the bytes the manifest pins.
+while read -r gname aname asize asha; do
+    [ -f "$dir/$aname" ] || die "asset '$aname' is missing"
+    got=$(wc -c < "$dir/$aname")
+    [ "$got" = "$asize" ] || die "asset '$aname' has $got bytes; the manifest says $asize"
+    got=$(sha256sum -- "$dir/$aname" | cut -d' ' -f1)
+    [ "$got" = "$asha" ] || die "asset '$aname' has SHA-256 $got; the manifest says $asha"
+    echo "verify: asset $aname ok ($asize bytes, group $gname)"
+done < "$WORK/assets"
+
+case "$FORM" in
+qcow2)
+    # Nothing to unpack: the image the tester ends up with is the one image asset, and
+    # the manifest's image record must say exactly that.
+    n=$(grep -c '^image ' "$WORK/assets")
+    [ "$n" -eq 1 ] ||
+        die "form qcow2: the image group holds $n assets; exactly one image asset is that form"
+    imageasset=$(grep '^image ' "$WORK/assets")
+    set -- $imageasset
+    [ "$2" = "$INAME" ] && [ "$3" = "$ISIZE" ] && [ "$4" = "$ISHA" ] ||
+        die "no asset matches the manifest's image record: it names $INAME ($ISIZE bytes, SHA-256 $ISHA), the asset is $2 ($3 bytes, SHA-256 $4)"
+    echo "verify: PASS image $INAME ($ISIZE bytes, SHA-256 $ISHA); it boots as it is (a qcow2 with compressed clusters; no unpacking)"
+    ;;
+split)
+    # The parts, in the manifest's order, are one zstd stream whose bytes are the image.
+    # Only this form needs zstd; the default form needs no unpacking.
+    command -v zstd > /dev/null || die "zstd is needed to unpack the split form of a preview"
+    if [ -z "$OUT" ]; then OUT=$dir/$INAME; fi
+    [ -e "$OUT" ] && die "'$OUT' exists already; move it away or name another output path"
+    parts=$(grep '^image ' "$WORK/assets" | cut -d' ' -f2)
+    nparts=$(printf '%s\n' "$parts" | wc -l)
+    for part in $parts; do
+        cat "$dir/$part"
+    done | zstd -q -d -c > "$OUT.unfinished" ||
+        { rm -f -- "${OUT:?}.unfinished"; die "the parts do not form one valid zstd stream"; }
+    got=$(wc -c < "$OUT.unfinished")
+    [ "$got" = "$ISIZE" ] || { rm -f -- "${OUT:?}.unfinished"; die "the assembled image has $got bytes; the manifest says $ISIZE"; }
+    got=$(sha256sum -- "$OUT.unfinished" | cut -d' ' -f1)
+    [ "$got" = "$ISHA" ] || { rm -f -- "${OUT:?}.unfinished"; die "the assembled image has SHA-256 $got; the manifest says $ISHA"; }
+    mv -- "$OUT.unfinished" "$OUT"
+    echo "verify: PASS image $INAME assembled from $nparts parts into '$OUT' ($ISIZE bytes, SHA-256 $ISHA)"
+    ;;
+esac

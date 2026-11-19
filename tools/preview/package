@@ -1,0 +1,137 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Make the downloadable assets of a preview release from a built image.
+#
+# The default form is one image asset: the image as a qcow2 with zstd-compressed
+# clusters, which boots as it is and needs no unpacking, beside one small second asset,
+# the firmware variable file the tester's virtual machine boots the image with. When
+# that image asset would reach the size gate (a hosting limit of 2 GiB an asset must
+# stay under, with margin), the fallback form takes over: the original image is
+# compressed into one zstd stream that is split into numbered parts, each at most the
+# gate, and tools/preview/verify puts the image back together. The same input gives the
+# same bytes: every command here is deterministic and the manifest carries no time, no
+# path and no host name. The manifest has room for further groups of assets beside the
+# image and the firmware variable file (a source bundle, later), and verify judges every
+# group the same way.
+#
+# Usage: sh tools/preview/package IMAGE VARSFILE OUTDIR VERSION [GATEBYTES]
+#   IMAGE     the built disk image (qcow2 or raw; read only)
+#   VARSFILE  the firmware variable file shipped beside the image (read only)
+#   OUTDIR    the output directory: created when absent, refused when not empty
+#   VERSION   the version string of the asset names ([A-Za-z0-9._-]+)
+#   GATEBYTES the size gate in bytes (default 1.9 GiB = 2040109465): an image asset that
+#             would reach it selects the split fallback, and no part is larger
+#
+# Needs qemu-img (built with qcow2 zstd compression), zstd and GNU split: this runs on
+# the project's build machine, not on a tester's.
+set -eu
+
+die() { echo "package: FAIL $*" >&2; exit 1; }
+
+[ $# -eq 4 ] || [ $# -eq 5 ] || die "usage: sh tools/preview/package IMAGE VARSFILE OUTDIR VERSION [GATEBYTES]"
+IMAGE=$1
+VARS=$2
+OUTDIR=$3
+VERSION=$4
+GATE=${5:-$((19 * 1024 * 1024 * 1024 / 10))}
+
+for tool in qemu-img zstd sha256sum split wc cut grep tr; do
+    command -v "$tool" > /dev/null || die "$tool is needed to package a preview"
+done
+[ -f "$IMAGE" ] || die "the image file '$IMAGE' is not there"
+[ -f "$VARS" ] || die "the firmware variable file '$VARS' is not there"
+printf '%s' "$VERSION" | grep -q '^[A-Za-z0-9][A-Za-z0-9._-]*$' ||
+    die "the version '$VERSION' may hold only letters, digits, dots, dashes and underscores"
+printf '%s' "$GATE" | grep -q '^[0-9][0-9]*$' || die "the gate '$GATE' is not a number of bytes"
+[ "$GATE" -ge 1048576 ] || die "the gate must be at least one mebibyte"
+[ "$(wc -c < "$IMAGE")" -gt 0 ] || die "the image file is empty"
+if [ -e "$OUTDIR" ]; then
+    [ -d "$OUTDIR" ] || die "'$OUTDIR' is a file, not a directory"
+    [ -z "$(ls -A "$OUTDIR")" ] || die "'$OUTDIR' is not empty; name an empty directory so nothing is replaced"
+fi
+mkdir -p "$OUTDIR"
+
+# The one asset that is never split: a firmware variable file a VM's firmware reads as
+# one file. One that would reach the gate is wrong, not split.
+VARSASSET_SIZE=$(wc -c < "$VARS")
+[ "$VARSASSET_SIZE" -lt "$GATE" ] ||
+    die "the firmware variable file is $VARSASSET_SIZE bytes and would reach the gate; only the image is ever split"
+
+stem=way-preview-$VERSION
+imageasset=$stem.qcow2
+# The split form hands the tester the original image's bytes back, so its name keeps the
+# input's extension; the qcow2 form always names its converted asset.
+ext=${IMAGE##*.}
+if [ "$ext" = "$IMAGE" ]; then ext=img; fi
+ext=$(printf '%s' "$ext" | tr 'A-Z' 'a-z')
+printf '%s' "$ext" | grep -q '^[a-z0-9][a-z0-9]*$' || ext=img
+finalname=$stem.$ext
+varsasset=$stem-vars.fd
+
+sha() { sha256sum -- "$1" | cut -d' ' -f1; }
+
+# The default form: one qcow2 asset with compressed clusters. qcow2 has no timestamps
+# and each cluster is compressed on its own, so the same input and the same qemu-img
+# give the same bytes (the release manifest pins them with SHA-256 either way).
+qemu-img convert -c -O qcow2 -o compression_type=zstd "$IMAGE" "$OUTDIR/$imageasset" ||
+    die "qemu-img could not convert '$IMAGE' to a compressed qcow2"
+qemu-img check -q "$OUTDIR/$imageasset" ||
+    die "the converted image does not pass qemu-img check"
+
+size=$(wc -c < "$OUTDIR/$imageasset")
+if [ "$size" -lt "$GATE" ]; then
+    form=qcow2
+    finalname=$imageasset
+    imagesize=$size
+    imagesha=$(sha "$OUTDIR/$imageasset")
+    imageassets=$imageasset
+else
+    # The fallback: one zstd stream of the original image, split into parts of at most
+    # the gate. The stream is checked before the manifest is written: what the manifest
+    # promises, the parts must hold.
+    form=split
+    rm -- "${OUTDIR:?}/${imageasset:?}"
+    zstd -q -19 -T1 -c -- "$IMAGE" |
+        split -b "$GATE" --numeric-suffixes=1 -a 3 - "$OUTDIR/$finalname.zst.part" ||
+        die "the image could not be compressed and split"
+    nparts=0
+    for part in "$OUTDIR/$finalname.zst.part"[0-9][0-9][0-9]; do
+        if [ -f "$part" ]; then nparts=$((nparts + 1)); fi
+    done
+    [ "$nparts" -ge 1 ] || die "no parts were written"
+    cat "$OUTDIR/$finalname.zst.part"[0-9][0-9][0-9] | zstd -q -t ||
+        die "the parts just written are not one valid zstd stream"
+    got=$(cat "$OUTDIR/$finalname.zst.part"[0-9][0-9][0-9] | zstd -q -d -c | sha256sum | cut -d' ' -f1)
+    imagesha=$(sha "$IMAGE")
+    [ "$got" = "$imagesha" ] ||
+        die "the parts just written do not hold the image's bytes"
+    imagesize=$(wc -c < "$IMAGE")
+    imageassets=
+    for part in "$OUTDIR/$finalname.zst.part"[0-9][0-9][0-9]; do
+        imageassets="$imageassets ${part##*/}"
+    done
+fi
+
+cp -- "$VARS" "$OUTDIR/$varsasset" || die "could not copy the firmware variable file"
+varssha=$(sha "$VARS")
+
+{
+    printf 'WAYPREVIEW01\n'
+    printf 'version %s\n' "$VERSION"
+    printf 'form %s\n' "$form"
+    printf 'image %s %s %s\n' "$finalname" "$imagesize" "$imagesha"
+    printf 'groups 2\n'
+    printf 'group image\n'
+    printf 'assets %s\n' "$(printf '%s\n' $imageassets | wc -l)"
+    for asset in $imageassets; do
+        printf 'asset %s %s %s\n' "$asset" "$(wc -c < "$OUTDIR/$asset")" "$(sha "$OUTDIR/$asset")"
+    done
+    printf 'group vars\n'
+    printf 'assets 1\n'
+    printf 'asset %s %s %s\n' "$varsasset" "$VARSASSET_SIZE" "$varssha"
+} > "$OUTDIR/MANIFEST"
+
+echo "package: form $form, image $finalname ($imagesize bytes)"
+for asset in $imageassets "$varsasset" MANIFEST; do
+    echo "package: asset $asset $(wc -c < "$OUTDIR/$asset") bytes"
+done

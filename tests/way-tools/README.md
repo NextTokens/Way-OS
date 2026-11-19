@@ -284,6 +284,18 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   written in two writes; a console or a copy that cannot be written makes the status 125.
 - `walks_test.py` (run by `run.sh`) runs the walks' own judges on a boot object that was
   never started, and checks that every walk reaches one for every boot.
+- `preview.sh` (run by `run.sh`) tests the preview download tools (`tools/preview/`):
+  package, sign and verify on a synthetic image, the default form (one qcow2 asset with
+  zstd-compressed clusters plus the firmware variable file) and the split fallback a
+  lowered gate forces, determinism (two runs, identical bytes), and every tampering
+  that must fail: an altered, truncated, missing or swapped part, an altered manifest,
+  a signature by another key, a signature that belongs to another manifest, a truncated
+  signature, a manifest that lies about the image although it is validly signed, an
+  image record that matches no asset, an output path that exists already. Throwaway
+  OpenSSH keys stand in for the custodian's, the backup holder's and a stranger's; they
+  are made in scratch at run time, deleted however the test ends, and a scan asserts
+  that no private key material stayed behind. `sign`'s refusal of a key inside the
+  repository is checked with a key at a tracked path, removed on the spot.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
   fragment `warn.config`):
   - `real-warning.sh`: a test makes the kernel run a real `WARN_ON()` and exits 0: the run

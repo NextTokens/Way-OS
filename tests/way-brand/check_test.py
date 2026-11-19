@@ -118,6 +118,10 @@ def main():
     case('identity-os-release', 'identity', root={'usr/lib/os-release': 'NAME="Ubuntu"\nID=ubuntu\n'})
     case('identity-os-release-id', 'identity', root={'usr/lib/os-release': 'NAME="Other"\nID=other\n'})
     case('identity-issue', 'identity', root={'etc/issue': 'Ubuntu 26.04.1 LTS \\n \\l\n'})
+    # The distributor's script diverted aside is never run by run-parts, so never shown; the
+    # same text under a name run-parts runs is a finding (identity-motd).
+    case('identity-motd-diverted', None, root={'etc/update-motd.d/10-help-text.distrib':
+                                                '#!/bin/sh\nprintf " * Support: https://ubuntu.com/pro\\n"\n'})
     case('identity-motd', 'identity', root={'etc/update-motd.d/10-help-text':
                                              '#!/bin/sh\nprintf " * Support: https://ubuntu.com/pro\\n"\n'})
     case('identity-legal', 'identity', root={'etc/legal': brand.legal(brand.conf()) +

@@ -155,6 +155,10 @@ FILE_GROUPS = [
     ('/usr/share/glib-2.0/schemas/*ubuntu-dock*', 'dress'), ('/usr/share/wayland-sessions/ubuntu*', 'dress'),
     ('/usr/share/xsessions/ubuntu*', 'dress'), ('/usr/share/applications/gnome-ubuntu-panel.desktop', 'dress'),
 ]
+# The message of the day is what `run-parts --lsbsysinit /etc/update-motd.d` runs (pam_motd):
+# only names of one of its three forms (run-parts(8)). Others are never run, so never shown: the
+# distributor's scripts that waylinux-base-files diverts aside as *.distrib among them.
+MOTD_RUN = re.compile(r'^[a-z0-9]+$|^_?([a-z0-9_.]+-)+[a-z0-9]+$|^[a-zA-Z0-9_-]+$')
 # Lines of these files that are read, not all lines: a .desktop file shows its names only.
 SHOWN_LINES = {'.desktop': re.compile(r'^(Name|GenericName|Comment|X-GNOME-FullName)(\[[^]]*\])?=')}
 # Factual attribution allowed in shown files (investigation 4.4).
@@ -393,6 +397,8 @@ def check(raw):
                 if path in seen:
                     continue
                 seen.add(path)
+                if path.startswith('/etc/update-motd.d/') and not MOTD_RUN.match(path.rsplit('/', 1)[1]):
+                    continue
                 text = image.text('root', path)
                 if text is not None:
                     findings += shown_findings(image, group, path, text)

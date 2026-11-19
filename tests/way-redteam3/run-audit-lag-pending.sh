@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build then take the lane lock for the single instance guest. The guest judges its
 # final cap sample as HELD or OPEN; a fixture that did not hold (it used to say NOTRUN,
-# and the step passed) exits 4 (lag-verdict.sh).
+# and the step passed) exits 4 (lag-verdict.sh). RT3-4 is recorded as fixed (c87a3c3,
+# 1c6c33c; docs/review/redteam3.md), so its OPEN line is a regression and fails the step.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -25,4 +26,4 @@ cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
 } | tee "$TMPDIR/instance.log"
 read -r status < "$TMPDIR/instance.status"
 sh "$WL/tests/way-redteam3/lag-verdict.sh" audit-lag-pending "$TMPDIR/instance.log" "$status" \
-	'WAY-RT3-HELD RT3-4 ' 'WAY-RT3-OPEN RT3-4 '
+	--fixed RT3-4 'WAY-RT3-OPEN RT3-4 ' 'WAY-RT3-HELD RT3-4 '

@@ -49,7 +49,8 @@
 #   - the TPM (the in-flight tail only): swtpm is stopped for at most 0.4 s, against the 750 ms
 #     the kernel waits for a PCR_Extend (drivers/char/tpm/tpm2-cmd.c).
 # When any of this did not hold, the test prints WAY-RT3-NOTHELD and exits 4: not a pass, not a
-# verdict on the product (the runner fails the step; run-audit-lag-*.sh names it).
+# verdict on the product (the runner fails the step; run-audit-lag-*.sh names it). A verifier
+# that has not ended by 72 s is killed and the test fails, exit 1, naming a product failure.
 #
 # Uses: $log $verify $probe $collector_pid $tpm_pid $WAY_RESULTS. Sets verify_pid, rc, elapsed.
 
@@ -147,11 +148,29 @@ fixture_run() {
 		sleep .2
 	done
 	if kill -0 "$verify_pid" 2>/dev/null; then fixture_final; fi
+	fixture_wait
+	fixture_check
+}
+
+# The verifier's cap falls 60 s after its own start (LIVE_MAX), which is after t0; its last
+# sample may add up to ten 100 ms PCR re-samples (LIVE_MISMATCH_SAMPLES), and the tests accept
+# a cap up to 70 s. A verifier still running at 72 s did not stop at its cap: that is the
+# product's failure, said as such, not a runner timeout and not a fixture that did not hold.
+fixture_wait_limit=7200
+fixture_wait() {
+	while kill -0 "$verify_pid" 2>/dev/null; do
+		if [ $(($(now_cs) - t0)) -ge "$fixture_wait_limit" ]; then
+			kill -CONT "$verify_pid" 2>/dev/null || :
+			kill -KILL "$verify_pid" 2>/dev/null || :
+			echo "WAY-RT3-FAILED $fixture_name: product failure: the verifier did not stop by $((fixture_wait_limit / 100)) s (its cap is 60 s)"
+			exit 1
+		fi
+		sleep .1
+	done
 	rc=0
 	wait "$verify_pid" || rc=$?
 	verify_pid=
 	elapsed=$((($(now_cs) - t0) / 100))
-	fixture_check
 }
 
 # The tail at the cap, arranged with the verifier stopped: the collector catches up whole (the

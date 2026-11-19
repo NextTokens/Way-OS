@@ -12,14 +12,24 @@ def locked(fn):
     with open(D + '/ring.lock', 'a') as l:
         fcntl.flock(l, fcntl.LOCK_EX)
         return fn()
-def ring():
+def parse(text):
+    # Whole lines only: a line without its newline is an append still being copied.
+    return [tuple(map(int, x.split())) for x in text.splitlines(keepends=True) if x.endswith('\n')]
+def read_ring():
     try:
-        return [tuple(map(int, x.split())) for x in open(RING)]
+        return parse(open(RING).read())
     except FileNotFoundError:
         return []
+def ring():
+    # Writers append under the lock, one at a time, so a reader without it sees a prefix of the
+    # file whose last line may still be being copied: parse() drops it, and it is read whole
+    # next time (an earlier reader parsed it and crashed the anchor role). Readers must not
+    # take the lock: the fixture stops the collector and the verifier at any moment, and a
+    # stopped holder would block every writer.
+    return read_ring()
 def append(kind, n=1):
     def go():
-        r = ring(); s = r[-1][0] if r else 0
+        r = read_ring(); s = r[-1][0] if r else 0
         with open(RING, 'a') as f:
             for i in range(n): f.write(f'{s + 1 + i} {kind}\n')
     locked(go)

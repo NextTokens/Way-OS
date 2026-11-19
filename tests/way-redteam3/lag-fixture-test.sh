@@ -8,12 +8,17 @@
 #     when the verifier ended on lag before the final arrangement, on gaps, on a last sample
 #     that is not the final journal, and on a cap sample with the wrong tail; it lets the
 #     product's verdict decide otherwise;
+#   - fixture_wait kills a verifier that has not ended by its bound and fails, exit 1, with a
+#     line naming a product failure;
 #   - lag-verdict.sh passes a run only on a verdict line: NOTHELD exits 4, NOTRUN or no line
-#     fails.
+#     fails, and the line of a finding recorded as fixed (RT3-4's OPEN) fails as a regression.
+#     Exit table: NOTHELD 4; fixed finding's line 1; failed run 1; no verdict line 1; HELD 0.
 # With "sim" it also runs the whole fixture for both tails against stand-ins (lag-fixture-sim.py)
 # whose collector drains everything in every pulse (the case the old fixture lost) and whose
 # verifier answers VERIFIED at any caught-up sample: each must end at the cap with exit 3 and
-# the tail asked for. About two and a half minutes.
+# the tail asked for. About two and a half minutes. The simulation is a host aid for working on
+# the fixture's shell logic, not gate evidence: its stand-ins only imitate the kernel, the
+# collector and the verifier; the guest runs of run-audit-lag-*.sh are the proof.
 # Usage: sh tests/way-redteam3/lag-fixture-test.sh [sim]
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -84,7 +89,8 @@ fixture 0 '' 'VERIFIED with the fixture held is left to the product verdict' 'rc
 verdict() { # <want status> <want text> <name> <instance status> <console lines...>
     want=$1 text=$2 name=$3 status=$4; shift 4
     printf '%s\n' "$@" > "$SCRATCH/out"
-    out=$(sh "$HERE/lag-verdict.sh" lag "$SCRATCH/out" "$status" 'WAY-RT3-HELD RT3-4 ' 'WAY-RT3-OPEN RT3-4 ') && got=0 || got=$?
+    out=$(sh "$HERE/lag-verdict.sh" lag "$SCRATCH/out" "$status" --fixed RT3-4 'WAY-RT3-OPEN RT3-4 ' \
+        'WAY-RT3-HELD RT3-4 ') && got=0 || got=$?
     case "$got:$out" in
     "$want:"*"$text"*) echo "lag-fixture-test: verdict, $name: $got as expected: $out" ;;
     *) bad "verdict, $name: expected $want with '$text', got $got: $out" ;;
@@ -95,7 +101,23 @@ verdict 1 'printed no verdict line' 'NOTRUN on a passing run (the integration st
 verdict 4 'FIXTURE NOT HELD' 'a fixture that did not hold' 1 'WAY-RT3-NOTHELD live lag pending: x' 'WAY-TEST exit=4'
 verdict 1 'run-instance exited 1' 'a failed run' 1 'WAY-RT3-FAILED live lag cap: verifier exited 0 after 61s'
 verdict 0 'PASS (WAY-RT3-HELD RT3-4' 'a held verdict' 0 'WAY-RT3-HELD RT3-4 clean collector lag' 'run-instance: PASS in 80s'
-verdict 0 'PASS (WAY-RT3-OPEN RT3-4' 'an open finding' 0 'WAY-RT3-OPEN RT3-4 x' 'run-instance: PASS in 80s'
+verdict 1 'REGRESSION: the fixed finding RT3-4 reproduced: WAY-RT3-OPEN RT3-4 x' 'the fixed RT3-4 open again' 0 \
+    'WAY-RT3-OPEN RT3-4 x' 'run-instance: PASS in 80s'
+printf '%s\n' 'WAY-RT3-OPEN RT3-2 x' > "$SCRATCH/out"
+out=$(sh "$HERE/lag-verdict.sh" lag "$SCRATCH/out" 0 'WAY-RT3-OPEN RT3-2 ') && got=0 || got=$?
+[ "$got:$out" = "0:way-redteam3 lag: PASS (WAY-RT3-OPEN RT3-2 x)" ] &&
+    echo "lag-fixture-test: verdict, an OPEN line not named --fixed stays a verdict: 0 as expected: $out" ||
+    bad "verdict, an OPEN line not named --fixed: got $got: $out"
+
+# fixture_wait: a verifier that never reaches its cap (a stand-in that sleeps), bound reached.
+sleep 1000 & stuck=$!
+pids="$pids $stuck"
+fixture 1 'WAY-RT3-FAILED test: product failure: the verifier did not stop by 72 s (its cap is 60 s)' \
+    'a verifier that does not stop at its cap' "verify_pid=$stuck; t0=\$((\$(now_cs) - 7190)); fixture_wait"
+# It is this shell's child: reaped by wait, which says how it ended (137: SIGKILL).
+reaped=0; wait "$stuck" 2>/dev/null || reaped=$?
+[ "$reaped" -eq 137 ] && echo 'lag-fixture-test: the stuck verifier was killed (SIGKILL)' ||
+    bad "fixture_wait did not kill the stuck verifier (wait gave $reaped)"
 verdict 1 'printed no verdict line' 'a verdict name that only begins like one' 0 'WAY-RT3-HELDX RT3-4 x'
 
 if [ "${1:-}" = sim ]; then

@@ -1,0 +1,81 @@
+# AI operating modes
+
+Decision 8 makes the absence of a usable provider an explicit operating mode. It does not
+remove the answer route, the agent gate, the consent path or the later local-model work.
+
+## State and authority
+
+The broker is the authority for answer state. It reads the bounded provider table at startup
+and checks a credential on each request. With no selected provider, or a selected keyed
+provider whose credential is missing or unsafe, it returns `AI_NOT_CONFIGURED` without making
+a network request. A selected provider with a usable credential is **configured**. A failed
+connection, TLS check, HTTP response or provider authentication moves that request to
+**configured but unavailable or refused**; this never falls back to the mock or erases the
+configuration. The table is refreshed by a broker restart after an administrator's atomic
+replacement. The service's status is obtained through the answer protocol, not a public key
+status file. Any user allowed to ask can learn the state, provider name and fixed error cause;
+only the broker can read the credential bytes. The setup record's `ai=disabled` still means
+the owner switched AI off and takes precedence over every provider state.
+
+| Surface | AI not configured | Configured and answering | Configured, unreachable or refused |
+|---|---|---|---|
+| `ai` question | `[AI ERROR] AI not configured. Set up a provider to ask questions.`; exit 3 | Each answer line is `[AI MODEL/UNVALIDATED]`; exit 0 | `[AI ERROR]` with a fixed transport, TLS or HTTP cause; exit 1 |
+| Ask Bar question | The same labelled explanation, visible in the answer area | The same labelled model rows | The same labelled error; no provider body shown |
+| Exact `ai restart way-w1-harmless` action | Still asks for a consent card, then executes only after one-use approval, if agents are enabled | Same | Same |
+| Gate, triggers and runbooks | Model-dependent `llm.chat` has no handler and refuses. Exact verbs, observation tools, recorded triggers and reviewed runbook steps work under their existing rights, quotas and consent rules. No model output creates an action. | Same until an explicitly reviewed model-dependent handler is added | Same; no model fallback or automatic action |
+| First boot | Says AI questions are unavailable until provider setup; agent automation is a separate choice | An already configured machine skips first boot; setup reports readiness | An already configured machine keeps its setup and reports the fixed provider failure when asked |
+
+The broker checks configuration even for a direct socket caller. Explicitly naming `mock`
+in a product has no special meaning and cannot produce an answer. Test builds alone compile
+the deterministic mock. It is a test double with visible `[AI MOCK]` provenance, never a
+provider. Product builds omit its object and reject a mock provenance response. The image
+staging gate scans binaries and configuration for the mock signature and test credentials or
+endpoints; the gate's negative fixture must fail. A product image cannot contain or enable
+the test double.
+
+## Bring your own key
+
+An administrator runs `way-ai-setup` on the installed guest's trusted console. It offers
+set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
+key is read without terminal echo and is never an argument or environment variable. A
+fixed, documented chat JSON request and response path are used. The endpoint's exact host
+is the allow-list entry. Setup writes a validated provider file, then a credential in a
+private directory. Replace writes a new credential and provider file atomically; remove
+deletes both and restarts the broker. A failed write leaves the earlier usable state.
+
+The credential rests at `/etc/wayllm/keys/primary`, in a directory owned by `way-ask`
+and mode 0700, with the regular file owned by `way-ask` and mode 0600. The broker's
+`way-ask` service principal alone reads it. The answer route, shell client, Ask Bar and
+agent principals receive only the request result. A machine administrator with root
+authority can replace it and, as with all local root secrets, can read it; an ordinary
+second user can ask through the shared answer endpoint but cannot inspect, replace or remove
+the key. Per-user billing and keys remain later integrations.
+
+The key is typed on a local TTY with echo disabled, reaches the provider only in an HTTPS
+authorization header assembled in the broker worker's memory, and is cleared from temporary
+buffers. The broker neither prints request headers nor upstream bodies. Errors use fixed
+messages; credentials never enter the protocol reply. `LimitCORE=0` and `RLIMIT_CORE=0`
+prevent core dumps. Setup and broker write no secret to logs, the journal, the audit chain
+or crash reports. The audit chain records `provider.key.set`, `.replace` or `.remove`, with
+the administrator identity and no key value; it must record a change before making it
+active. Tests use only a generated throwaway key and local TLS stand-in server, and examine
+logs, a journal export, audit records, process argv and environments, and files readable by
+another user for those bytes. No real provider is contacted in tests.
+
+Threats: a second ordinary user is stopped by directory ownership and modes; a process
+list reader is stopped by TTY input instead of argv or environment; a log or crash reader
+is stopped by fixed diagnostics, no header dumps and disabled cores; a malicious provider
+response is stopped by bounded JSON parsing and labelled unvalidated text; a configured
+provider outside the selected host is stopped by the exact allow-list and TLS verification.
+Root compromise, a compromised broker or a malicious administrator are outside this
+credential boundary. TPM sealing and per-user keys are later work: the preview is a
+replaceable QEMU guest with one system-wide administrator-selected provider, and does not
+claim protection from root or offline disk access. Those limits must be stated with the
+preview rather than hidden.
+
+## Remaining release work
+
+The owner's real-provider acceptance with the owner's real key, used only by the owner;
+intent routing against the reference encoder and its vectors; and signed model packs
+provisioned on an installed system remain required. So do the full provider implementation,
+its tests and the local runtime from goal 4. This mode postpones none of them.

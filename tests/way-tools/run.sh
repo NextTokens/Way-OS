@@ -664,11 +664,13 @@ status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/w1-before.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
 [ "$status" != 1 ] || [ "$(grep -c 'entry w1-quota-kill .* does not apply to suite:w1' "$SCRATCH/boot-names.out")" = 2 ] || status="1, but not for both rebuilds of the W1 payload"
 expect 1 "$status" "boot-names.py: the W1 entry as it was before misses tests/way-agentic/w1.sh and tests/way-image/services.sh (exit status)"
-# fake_repo <name>: a copy of the scripts boot-names.py reads, to plant a script in.
+# fake_repo <name>: a copy of the scripts boot-names.py reads (tests/ and hosttests/, and the
+# scripts under tools/, where a row of its table may stand), to plant a script in.
 fake_repo() {
     rm -rf "${SCRATCH:?}/fake-$1"
     mkdir -p "$SCRATCH/fake-$1/tools"
-    (cd "$HERE" && find tests hosttests -mindepth 2 -maxdepth 2 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.md' \) |
+    (cd "$HERE" && { find tests hosttests -mindepth 2 -maxdepth 2 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.md' \)
+                     find tools -type f \( -name '*.sh' -o -name '*.py' \); } |
         while IFS= read -r f; do mkdir -p "$SCRATCH/fake-$1/$(dirname "$f")"; cp "$f" "$SCRATCH/fake-$1/$f"; done)
     cp "$HERE/tools/kernel-log.allow" "$SCRATCH/fake-$1/tools/"
 }

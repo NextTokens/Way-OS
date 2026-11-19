@@ -24,4 +24,6 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/tests/way
 cp "$WL/tests/way-desktop/cover.js" "$PAYLOAD/"
 cp "$WL/tests/way-prompt/kiosk_isolation.py" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-prompt/"*.sh "$PAYLOAD/"
+cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
+python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

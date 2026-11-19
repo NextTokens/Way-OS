@@ -22,4 +22,6 @@ done
 cp -R "$WL/desktop/extension" "$PAYLOAD/"
 cp "$WL/tests/way-desktop/cover.js" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-desktop/"*.sh "$PAYLOAD/"
+cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
+python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

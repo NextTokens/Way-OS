@@ -6,6 +6,7 @@
     brand.py identity DIR BUILD   the identity files (os-release ...) under DIR
     brand.py stage DIR BUILD      both package trees and their .deb files under DIR
     brand.py svg NAME [VARIANT]   a filled SVG source on standard output
+    brand.py overlay DIR          the test instances' brand overlay (wallpaper, settings) under DIR
 
 BUILD is the outer commit (12 hex digits are used as BUILD_ID). Packages are built with the
 build machine's dpkg-deb, owned by root, with every time set to SOURCE_DATE_EPOCH, so two
@@ -377,6 +378,31 @@ def stage(out, build):
     return out
 
 
+def overlay(out):
+    """The brand's look for the test instances' desktop (tools/instance/payloads/brand-overlay.sh)."""
+    values = conf()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'waylinux-dark.png').write_bytes(render_png(source('wallpaper', values, 'dark'), WALLPAPER,
+                                                       ground=rgb(values['NIGHT'])))
+    bg = 'file:///usr/share/backgrounds/waylinux/waylinux-dark.png'
+    (out / '90-waylinux-brand').write_text(f"""[org/gnome/desktop/background]
+picture-uri='{bg}'
+picture-uri-dark='{bg}'
+picture-options='zoom'
+primary-color='{values['NIGHT']}'
+[org/gnome/desktop/screensaver]
+picture-uri='{bg}'
+[org/gnome/desktop/interface]
+accent-color='{values['ACCENT_NAME']}'
+gtk-theme='Adwaita'
+icon-theme='Adwaita'
+cursor-theme='Adwaita'
+[org/gnome/shell]
+disabled-extensions=['ubuntu-dock@ubuntu.com', 'ding@rastersoft.com', 'ubuntu-appindicators@ubuntu.com', 'tiling-assistant@ubuntu.com']
+start-in-overview=false
+""")
+
+
 def main(argv):
     if len(argv) >= 2 and argv[0] == 'value':
         print(conf()[argv[1]])
@@ -386,6 +412,8 @@ def main(argv):
             write(Path(argv[1]), path, text, mode)
     elif len(argv) == 3 and argv[0] == 'stage':
         print(stage(argv[1], argv[2]))
+    elif len(argv) == 2 and argv[0] == 'overlay':
+        overlay(Path(argv[1]))
     elif len(argv) in (2, 3) and argv[0] == 'svg':
         sys.stdout.write(source(argv[1], conf(), argv[2] if len(argv) == 3 else None))
     else:

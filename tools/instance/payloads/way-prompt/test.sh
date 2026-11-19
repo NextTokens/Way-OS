@@ -40,6 +40,7 @@ as_user gsettings set org.gnome.desktop.notifications show-banners false
 session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
+(cd /way/payload && sh ./brand-overlay.sh)
 # Start the tested desktop only after device and bus policy exists. This removes
 # old descriptors and gives the session the new group membership.
 systemctl stop gdm3

@@ -66,6 +66,7 @@ as_user gsettings set org.gnome.shell disable-user-extensions false
 as_user gsettings set org.gnome.shell enabled-extensions "['way-desktop@waylinux']"
 as_user gsettings set org.gnome.desktop.session idle-delay 0
 as_user gsettings set org.gnome.desktop.notifications show-banners false
+(cd /way/payload && sh ./brand-overlay.sh)
 # Install happened after initial login. A fresh guest session loads the new extension.
 systemctl stop gdm3
 loginctl terminate-user ubuntu || :

@@ -718,6 +718,7 @@ class Boot:
         self.flushed(journal.read_text(errors='replace'))
         self.judge_boot('--journal', str(journal), '--powered-off')
         self.audit_count(journal)
+        self.shutdown_record_line(journal)
         print(f'{self.run.name}: kernel log of the boot read from its disk and judged, up to the '
               'journal\'s stop, no splat: PASS', flush=True)
 
@@ -779,9 +780,27 @@ class Boot:
         if getattr(self, 'flush_at_stop', False):
             tail = self.log.read_bytes().decode(errors='replace')
             said = ' | '.join(line.strip() for line in tail.splitlines() if 'way-image-flush-at-stop' in line)
-            said = f'; the shutdown flush unit: {said[-600:]}' if said else '; the shutdown flush unit said nothing on the console'
+            said = (f'; the shutdown flush unit reported: {said[-600:]}' if said
+                    else '; no wait of the shutdown flush unit ran out (it reports one on the console)')
         assert any(mark.search(line) for line in export.splitlines()), \
             f'kernel log of boot {self.run.name!r}: the flush of the rate limiter ({what}) made no audit record in it{said}'
+
+    def shutdown_record_line(self, export_path):
+        """Print in the walk's log which serial the shutdown flush unit's record has in this
+        boot's export, and whether it is the boot's last audit record (shutdown_record)."""
+        try:
+            token = flush_token_of(self.disk)
+        except OSError:
+            print(f'{self.run.name}: shutdown flush record: this disk has no shutdown flush unit', flush=True)
+            return
+        serial, last = shutdown_record(Path(export_path).read_text(errors='replace'), token)
+        if serial is None:
+            where = 'not in the export'
+        elif serial == last:
+            where = f'serial {serial}, the boot\'s last audit record'
+        else:
+            where = f'serial {serial}; the boot\'s last audit record is serial {last}'
+        print(f'{self.run.name}: shutdown flush record (way-walk-flush-{token}): {where}', flush=True)
 
     def audit_count(self, export_path):
         """Print the boot's Linux-audit records in the walk's own log: how many, and whether a
@@ -826,14 +845,19 @@ class Boot:
     POWEROFF_WAIT = 60
 
     def power_pending(self, start, what):
-        """The failure line of a power-off that did not end: what the shutdown flush unit said on
-        the console (it says only when a wait of its ran out) and systemd's lines about it."""
-        tail = self.log.read_bytes()[start:].decode(errors='replace')
-        said = [line.strip() for line in tail.splitlines()
-                if 'way-image-flush-at-stop' in line or 'flush of the kernel log' in line]
-        raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s'
-                             + ('; the shutdown flush unit: ' + ' | '.join(said)[-600:] if said
-                                else '; the shutdown flush unit said nothing on the console'))
+        """The failure line of a power-off that did not end. The shutdown flush unit writes on the
+        console only when one of its waits ran out: its own lines are quoted as its report, and
+        systemd's lines about it apart. When it wrote none, the line says that no wait of the
+        unit ran out, and names no cause."""
+        lines = self.log.read_bytes()[start:].decode(errors='replace').splitlines()
+        own = [line.strip() for line in lines if 'way-image-flush-at-stop:' in line]
+        systemd = [line.strip() for line in lines
+                   if 'way-image-flush-at-stop:' not in line and 'flush of the kernel log' in line]
+        detail = ('; the shutdown flush unit reported: ' + ' | '.join(own)[-600:] if own
+                  else '; no wait of the shutdown flush unit ran out (it reports one on the console)')
+        if systemd:
+            detail += '; systemd about the unit: ' + ' | '.join(systemd)[-300:]
+        raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s{detail}')
 
     def poweroff(self):
         self.flush_limiter()
@@ -843,6 +867,7 @@ class Boot:
         try:
             rc = self.process.wait(timeout=self.POWEROFF_WAIT)
         except subprocess.TimeoutExpired:
+            self.shot('09-power-pending')
             self.power_pending(start, 'the guest did not power itself off')
         assert rc == 0, f'guest did not power itself off: {rc}'
         self.shutdown_log(start)
@@ -948,6 +973,22 @@ def install_flush_at_stop(disk):
         print('way-image private disk: test-only shutdown flush of the rate limiter installed', flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+AUDIT_SERIAL = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')
+
+
+def shutdown_record(export_text, token):
+    """(serial of the shutdown flush unit's record with this token, the export's last audit
+    serial); the first is None when the record is not there, the second None when no record is."""
+    serial, last = None, None
+    for match in AUDIT_SERIAL.finditer(export_text):
+        number = int(match.group(1))
+        last = number if last is None else max(last, number)
+        if serial is None and re.search(r'apparmor="STATUS" operation="profile_remove" .*name="way-walk-flush-'
+                                        + re.escape(token) + '"', match.group(2)):
+            serial = number
+    return serial, last
 
 
 def flush_token_of(disk):

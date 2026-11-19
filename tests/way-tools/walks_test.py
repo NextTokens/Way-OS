@@ -61,10 +61,10 @@ def expect(name, ok, detail=''):
     global cases, wrong
     cases += 1
     if ok:
-        print(f'way-tools: ok walks: {name}')
+        print(f'walks: ok {name}')
     else:
         wrong += 1
-        print(f'way-tools: WRONG walks: {name}{": " + detail if detail else ""}', file=sys.stderr)
+        print(f'walks: WRONG {name}{": " + detail if detail else ""}', file=sys.stderr)
 
 
 def load(name, path):
@@ -443,6 +443,26 @@ def main():
            "assert not re.search(r'WAY-BOOT|Linux version|" in text('tests/way-secureboot/refusals.py'))
     expect('release walk: the revoked boot is asserted to have started no kernel',
            "assert not re.search(r'Linux version|" in text('tests/way-release/run.py'))
+
+    # The walk's line for the shutdown flush unit's record: its serial, and whether it is last.
+    walk_module = load('image_walk_record', ROOT / 'tests/way-image/walk.py')
+    record = lambda n, token: (f'<5>[ 9.0] audit: type=1400 audit(9.0:{n}): apparmor="STATUS" operation="profile_remove" '
+                               f'info="profile does not exist" error=-2 profile="unconfined" name="way-walk-flush-{token}" pid=1 comm="sh"')
+    other = lambda n: f'<5>[ 8.0] audit: type=1400 audit(8.0:{n}): apparmor="DENIED" operation="open" profile="who" name="/etc/x"'
+    token = '0f1e2d3c4b5a6978'
+    for name, export, wanted in [
+            ('the record is the boot\'s last', '\n'.join([other(1), other(2), record(3, token)]), (3, 3)),
+            ('a record after it', '\n'.join([other(1), record(2, token), other(3)]), (2, 3)),
+            ('another disk\'s record', '\n'.join([other(1), record(2, '1111111111111111')]), (None, 2)),
+            ('no audit record', 'no records here', (None, None))]:
+        expect(f'walk shutdown_record: {name}', walk_module.shutdown_record(export, token) == wanted,
+               str(walk_module.shutdown_record(export, token)))
+    body = re.search(r'\n    def shutdown_log\(self, start\):.*?(?=\n    def )', text('tests/way-image/walk.py'), re.S)
+    expect('image walk: every judged shutdown prints the shutdown record\'s serial line',
+           bool(body) and 'self.shutdown_record_line(journal)' in body[0])
+    body = re.search(r'\n    def poweroff\(self\):.*?(?=\n    def )', text('tests/way-image/walk.py'), re.S)
+    expect('image walk: poweroff() takes the pending screenshot, as desktop_poweroff() does',
+           bool(body) and "self.shot('09-power-pending')" in body[0])
 
     # The one-sided dialog control's verdict (tests/way-tools/image-flush.py, burst_reason).
     flush_control = load('image_flush', ROOT / 'tests/way-tools/image-flush.py')

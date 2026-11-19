@@ -115,11 +115,15 @@ def os_release(values, build):
 
 
 def legal(values):
-    return (f"{values['NAME']} is built from {values['BASE_NAME']} packages. Each program's licence "
-            f"is in /usr/share/doc/*/copyright; the source of the {values['NAME']} project is "
-            f"published at {values['HOME_URL']}.\n\n"
-            f"{values['NAME']} is not affiliated with or endorsed by {values['BASE_OWNER'].removesuffix(' Ltd.')}. "
-            f"{values['BASE_MARK']} is a registered trademark of {values['BASE_OWNER']}\n")
+    """The factual attribution of /etc/legal, wrapped for an 80-column console."""
+    import textwrap
+    first = (f"{values['NAME']} is built from {values['BASE_NAME']} packages. Each program's licence "
+             f"is in /usr/share/doc/*/copyright; the source of the {values['NAME']} project is "
+             f"published at {values['HOME_URL']}.")
+    second = (f"{values['NAME']} is not affiliated with or endorsed by "
+              f"{values['BASE_OWNER'].removesuffix(' Ltd.')}. "
+              f"{values['BASE_MARK']} is a registered trademark of {values['BASE_OWNER']}")
+    return '\n'.join(textwrap.fill(p, 76) for p in (first, '', second)).replace('\n\n\n', '\n\n') + '\n'
 
 
 def identity(values, build):

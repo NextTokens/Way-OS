@@ -273,11 +273,16 @@ This does not affect the warnings-as-errors compiler build or the runtime tests.
 judge. QMP supplies virtual hardware keys and clicks; there is no UI testing action or
 accessibility backdoor. Screenshots and raw guest results remain in the run directory.
 The committed [outside result](../../tests/way-prompt/evidence/outside-judge.json) and
-[screenshots](../../tests/way-prompt/evidence/) come from the final passing run.
+[screenshots](../../tests/way-prompt/evidence/) come from the final passing run of the earlier
+build, before the private phrase: the card a person sees today also shows their phrase and the
+advice lines ([way-sak.md](way-sak.md)), and a card without the phrase is what that card teaches
+a person to distrust. Today's judge asks for ten screenshots; this set has nine.
 
 The screenshots show the desktop, the prompt before denial, restored GNOME, the prompt
-surviving user interference and a VT shortcut, wrong-noun refusal, a correctly armed
-approval, the ordinary look-alike after return, and the desktop after startup failure.
+surviving user interference and a VT shortcut, wrong-noun refusal, the correct noun being
+typed (`05-armed.png`: the field still shows `restar` and the status line still holds the
+refusal of the wrong noun before it, as the shot is taken right after typing), the ordinary
+look-alike after return, and the desktop after startup failure.
 The test checks the service starts exactly twice (initial start plus one restart), both
 repeated polls succeed without executing again, and the failure produces no third start.
 

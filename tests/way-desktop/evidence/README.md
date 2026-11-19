@@ -12,5 +12,19 @@ endorsement of this project by their owners, or of their products by this projec
 implied. What branding a published image may carry is an open item of the road to the first
 release (`docs/ROADMAP.md`, "Branding of the derived image").
 
+## Historical: the approval dialog in these pictures is no longer served
+
+All the pictures in this folder were taken on 2026-11-14, from a build made before the private
+phrase existed. `05-early-click.png` to `09-armed-confirmation.png` show the first consent
+path, a GNOME Shell dialog ("Allow this agent action?") drawn inside the person's desktop. The
+installed image no longer serves that dialog's consent socket
+(`docs/interfaces/way-image.md`). It was replaced by the separate consent session of
+`docs/interfaces/way-prompt.md`: a card on its own screen that applications cannot draw on,
+which today also shows the person's private phrase and advice lines
+(`docs/interfaces/way-sak.md`). A dialog inside the desktop, without the phrase, is exactly
+what that card teaches a person to distrust. These five pictures are a historical record of
+the first path, not evidence of how approval works today. The other pictures (desktop, Ask Bar)
+are from the same run.
+
 The account names on the screens are synthetic accounts of the test guest; no person's
 data is shown.

@@ -12,5 +12,17 @@ endorsement of this project by their owners, or of their products by this projec
 implied. What branding a published image may carry is an open item of the road to the first
 release (`docs/ROADMAP.md`, "Branding of the derived image").
 
+## These pictures are from an earlier build
+
+All the pictures in this folder were taken on 2026-11-14, from a build made **before the
+private phrase existed**. `consent.png` shows the approval card of that build, without the phrase line and the
+advice lines. The card a person sees today (`desktop/prompt/card.js`)
+also shows their private phrase at the top ("Your private phrase: ...") and four advice lines
+at the bottom, and a card without the phrase is exactly what that card teaches a person to
+distrust. No picture here shows the attention screen. The pictures will be regenerated from
+the current image; until then, read them as a record of that earlier build, not as the
+system of today. Today's walks check the phrase and the advice lines themselves
+(`tests/way-image/walk.py`, `tests/way-prompt/verify.py`).
+
 The account names on the screens are synthetic accounts of the test guest; no person's
 data is shown.

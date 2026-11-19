@@ -287,7 +287,15 @@ acts_for user, and its own tightly confined compositor/presenter. The root execu
 boundary and the need to isolate agents from input devices would remain. This unit does not
 claim to implement that separation.
 
-## Acceptance evidence
+## Acceptance evidence (historical)
+
+**Historical.** This section records the first consent path: a GNOME Shell dialog inside the
+person's desktop. The installed image no longer serves that dialog's consent socket
+([way-image.md](way-image.md)); it was replaced by the separate consent session of
+[way-prompt.md](way-prompt.md), whose card today also shows the person's private phrase and
+advice lines ([way-sak.md](way-sak.md)). A dialog in the desktop without the phrase is what that
+card teaches a person to distrust. Pictures 05 to 09 below show the retired dialog; all the
+pictures are from a build of 2026-11-14, before the private phrase.
 
 The passing run took 37 seconds with no failed boot units. The outside judge observed an
 early APPROVE attempt at **148 ms**, rejected it, and observed exactly one later approval

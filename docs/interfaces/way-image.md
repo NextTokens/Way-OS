@@ -372,8 +372,11 @@ returning and disabled runs together took **72.9 s** with guest flushes honored.
 The returning run reported
 two intact linked audit boots; the disabled run rejected both `ai` and a direct
 broker-protocol request, and the gate reported status -14 without a restart.
-The precise final image hash and path-neutral evidence are retained under
-[`tests/way-image/evidence/`](../../tests/way-image/evidence/).
+The precise final image hash and path-neutral evidence of that run are retained under
+[`tests/way-image/evidence/`](../../tests/way-image/evidence/). Its pictures are of an earlier
+build, from before the private phrase: the card a person sees today also shows their phrase and
+the advice lines ([way-sak.md](way-sak.md)), and a card without the phrase is what that card
+teaches a person to distrust.
 
 Required existing guest suites passed on the same kernel branch/build: LSM
 19/19, audit notpm 16/16 (correctly UNANCHORED), and consent 8/8. The unchanged

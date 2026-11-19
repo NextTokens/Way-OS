@@ -31,7 +31,9 @@
 #  - the output path of the split form: one that exists, a link that points nowhere, a
 #    planted link at the old fixed temporary name, a missing or read-only folder, the
 #    mode the image gets, nothing left behind on a refusal or a signal;
-#  - the tools' last line when a command under them breaks, or a signal comes;
+#  - the tools' last line when a command under them breaks, or a signal comes (sent to
+#    the tool's own PID at a point a stand-in marks, never found by a search);
+#  - a case that cannot run here is named and counted on the last line, never passed;
 #  - sign: a stale signature is replaced, a link at the signature path is never
 #    written through, a folder there is refused, a file that is not a whole printable
 #    manifest is refused; a key inside the repository is refused whether it is named
@@ -56,7 +58,7 @@ INREPO=$WL/local/tmp/preview-sign-test.$$
 TOP=$WL/preview-sign-test.$$
 die() { echo "preview-test: FAIL $*" >&2; exit 2; }
 
-for tool in qemu-img ssh-keygen zstd sha256sum dd tr head cmp find xargs grep sed truncate git stat env ln; do
+for tool in qemu-img ssh-keygen zstd sha256sum dd tr head cmp find xargs grep sed truncate git stat env ln mkfifo; do
     command -v "$tool" > /dev/null || die "$tool is needed to test the preview tools"
 done
 REALSK=$(command -v ssh-keygen)
@@ -80,6 +82,7 @@ trap 'exit 2' HUP INT TERM
 
 cases=0
 wrong=0
+notrun=0
 expect() {
     cases=$((cases + 1))
     if [ "$1" = "$2" ]; then
@@ -167,11 +170,49 @@ shorten() { truncate -s "$(($(wc -c < "$2") - $1))" "$2"; }
 # ash runs its own applets first), so that a PATH without it, or with a stand-in for
 # it, does not reach the tool. The cases that need that are skipped there.
 applet() { env PATH=/nonexistent sh -c "command -v $1" > /dev/null 2>&1; }
-skipped() { echo "preview-test: (not run with this sh, which carries its own $1: $2)"; }
-# KILLTOOL: a stand-in's lines that send TERM to the tool that runs it, $TOOLNAME
-# (verify or sign): the outermost ancestor running it, since a shell may run the
-# stand-in from a subshell of the tool (bash does, for a command substitution).
-KILLTOOL='p=$PPID; top=; while [ "$p" -gt 1 ]; do case "$(tr "\000" " " < /proc/$p/cmdline)" in *"tools/preview/$TOOLNAME"*) top=$p ;; esac; p=$(cut -d" " -f4 < /proc/$p/stat); done; kill -TERM "$top"'
+# notrun <case> <reason>: a case that cannot run here. It is named with its reason and
+# counted, and the last line says how many did not run: never a silent pass.
+notrun() {
+    notrun=$((notrun + 1))
+    echo "preview-test: (not run: $1: $2)"
+}
+skipped() { notrun "$2" "this sh carries its own $1"; }
+# signal_at <command...>: runs the command, a tool run, and sends it TERM at the exact
+# point a stand-in under it marks. The stand-in runs AT_POINT there: it says "ready"
+# into the FIFO $SIGNAL/ready and waits on the FIFO $SIGNAL/go. The test then sends TERM
+# to the tool's own process, whose PID it knows because it started it (the command
+# execs in place, so the PID it wrote is the tool's), and only then lets the stand-in
+# go on. kill returns once the signal is pending, and a pending signal is taken before
+# the tool runs on, so the signal always lands while the work it is meant to interrupt
+# is still under way, whatever the load, and never reaches another process. No sleep,
+# no search through the process tree. A command that ends without reaching the point
+# is sent no signal. The output and the exit status are the command's.
+SIGNAL=$SCRATCH/signal
+AT_POINT='echo ready > "$SIGNAL/ready"; read -r go < "$SIGNAL/go"'
+signal_at() {
+    rm -rf "${SIGNAL:?}"
+    mkdir "$SIGNAL"
+    mkfifo "$SIGNAL/ready" "$SIGNAL/go"
+    (
+        export SIGNAL
+        st=0
+        sh -c 'printf "%s\n" "$$" > "$0/pid"; exec "$@"' "$SIGNAL" "$@" || st=$?
+        echo done > "$SIGNAL/ready"
+        exit "$st"
+    ) &
+    sub=$!
+    while :; do
+        at=
+        read -r at < "$SIGNAL/ready" || :
+        case "$at" in
+        ready) kill -TERM "$(cat "$SIGNAL/pid")" || :; echo go > "$SIGNAL/go" ;;
+        done) break ;;
+        esac
+    done
+    st=0
+    wait "$sub" || st=$?
+    return "$st"
+}
 # standin <folder> <tool> <script>: a stand-in for one tool, first on PATH.
 standin() {
     mkdir -p "$SCRATCH/$1"
@@ -366,7 +407,7 @@ if [ "$(id -u)" -ne 0 ]; then
         sh "$P/verify" "$SCRATCH/d-unreadable/MANIFEST" "$S"
     chmod 644 "$SCRATCH/d-unreadable/way-preview-alpha1-vars.fd"
 else
-    echo "preview-test: (the unreadable-asset case does not run as root: root reads every file)"
+    notrun "verify: an asset that cannot be read" "it does not run as root, who reads every file"
 fi
 
 # --- validly signed manifests that are refused ----------------------------------------------
@@ -476,6 +517,8 @@ if [ "$(id -u)" -ne 0 ]; then
     c m-noread; chmod 000 "$SCRATCH/m-noread/MANIFEST"
     run_fail "verify: a manifest that cannot be read" "cannot be read" sh "$P/verify" "$SCRATCH/m-noread/MANIFEST" "$S"
     chmod 644 "$SCRATCH/m-noread/MANIFEST"
+else
+    notrun "verify: a manifest that cannot be read" "it does not run as root, who reads every file"
 fi
 # The manifest is replaced right after its signature verified (a stand-in ssh-keygen
 # does it): verify goes on with the private copy it verified, not with the new file.
@@ -615,14 +658,16 @@ if [ "$(id -u)" -ne 0 ]; then
     run_fail "verify: an output folder it cannot write" "no file could be made" \
         sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/readonly/x.qcow2"
     chmod 755 "$SCRATCH/readonly"
+else
+    notrun "verify: an output folder it cannot write" "it does not run as root, who writes every folder"
 fi
 bin bin-nozstd zstd
 run_fail "verify: the split form without zstd" "zstd is needed" \
     env PATH="$SCRATCH/bin-nozstd" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/t12.qcow2"
-standin bin-signal zstd "$KILLTOOL; cat > /dev/null; exit 0"
+standin bin-signal zstd "$AT_POINT; cat > /dev/null; exit 0"
 mkdir -p "$SCRATCH/sigout"
 run_fail "verify: a signal while assembling" "stopped by a signal while assembling" \
-    env TOOLNAME=verify PATH="$SCRATCH/bin-signal:$PATH" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/sigout/x.qcow2"
+    signal_at env PATH="$SCRATCH/bin-signal:$PATH" sh "$P/verify" "$SCRATCH/sout1/MANIFEST" "$S" "$SCRATCH/sigout/x.qcow2"
 expect "" "$(ls -A "$SCRATCH/sigout")" "verify: a signal leaves nothing behind"
 
 # --- rotation and the two holders -----------------------------------------------------------
@@ -709,10 +754,10 @@ standin bin-sk-other ssh-keygen 'case " $* " in *" -Y sign "*) for last; do :; d
 fresh out1 s-other
 run_fail "sign: a signature over other bytes" "does not cover the manifest's bytes" \
     env REALSK="$REALSK" OTHERSIG="$SCRATCH/sout1/MANIFEST.sig" PATH="$SCRATCH/bin-sk-other:$PATH" sh "$P/sign" "$SCRATCH/s-other/MANIFEST" "$KEYS/custodian"
-standin bin-sk-signal ssh-keygen "case \" \$* \" in *\" -Y sign \"*) $KILLTOOL; exit 0 ;; esac; exec \"\$REALSK\" \"\$@\""
+standin bin-sk-signal ssh-keygen "case \" \$* \" in *\" -Y sign \"*) $AT_POINT; exit 0 ;; esac; exec \"\$REALSK\" \"\$@\""
 fresh out1 s-signal
 run_fail "sign: a signal while signing" "stopped by a signal while signing" \
-    env TOOLNAME=sign REALSK="$REALSK" PATH="$SCRATCH/bin-sk-signal:$PATH" sh "$P/sign" "$SCRATCH/s-signal/MANIFEST" "$KEYS/custodian"
+    signal_at env REALSK="$REALSK" PATH="$SCRATCH/bin-sk-signal:$PATH" sh "$P/sign" "$SCRATCH/s-signal/MANIFEST" "$KEYS/custodian"
 if applet dirname; then
     skipped dirname "sign: a command under it breaks; the last line is still FAIL"
 else
@@ -777,8 +822,14 @@ run_fail "sign: git that finds the repository but cannot list it" "git cannot na
 run_fail "sign: run from standard input, not by its path" "run this tool by its path" \
     sh -c 'f=$1; shift; exec sh -s -- "$@" < "$f"' _ "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
 bin bin-nogit git
-run_fail "sign: a git checkout and no git to read it" "git is needed" \
-    env PATH="$SCRATCH/bin-nogit" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
+# This case needs the suite to run from a git checkout (sign looks for .git at the top of
+# the tree it runs from); from a copy without one, it is not run, and says so.
+if [ -e "$WL/.git" ]; then
+    run_fail "sign: a git checkout and no git to read it" "git is needed" \
+        env PATH="$SCRATCH/bin-nogit" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
+else
+    notrun "sign: a git checkout and no git to read it" "the suite does not run from a git checkout ('$WL' has no .git)"
+fi
 mkdir -p "$SCRATCH/plain/tools/preview"
 cp -- "$P/sign" "$SCRATCH/plain/tools/preview/sign"
 cp -- "$KEYS/custodian" "$SCRATCH/plain/key"
@@ -819,4 +870,8 @@ if [ "$wrong" -ne 0 ]; then
     echo "preview-test: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2
     exit 1
 fi
-echo "preview-test: PASS ($cases cases)"
+if [ "$notrun" -ne 0 ]; then
+    echo "preview-test: PASS ($cases cases; $notrun more not run here, named above)"
+else
+    echo "preview-test: PASS ($cases cases)"
+fi

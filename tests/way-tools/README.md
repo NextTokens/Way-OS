@@ -315,6 +315,13 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   worktree, a separate git directory, the caller's `GIT_DIR` and a copy without git.
   Every tool run must end with exactly one verdict line, PASS or FAIL naming the expected check, and that line must be the last;
   every check of `verify` and `sign` has a case that fails when the check is taken out.
+  The signal cases send TERM to the tool's own PID, which the test knows because it
+  started the tool, at the point a stand-in marks through a FIFO and while that stand-in
+  waits. They use no sleep and no search through the process tree, so neither load nor
+  the command lines of the processes that launch the suite change their outcome. A case
+  that cannot run here (as root, with a shell that carries its own copy of a tool, from
+  a copy that is not a git checkout) is named with its reason. The last line then says
+  how many cases did not run; such a case never passes silently.
   The test sets the C locale itself. Throwaway OpenSSH keys stand in for the
   custodian's, the backup holder's and a stranger's; they are made in scratch at run
   time, deleted however the test ends, and a scan asserts that no private key material

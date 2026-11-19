@@ -89,7 +89,7 @@ else
 	esac
 fi
 
-errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx|audit_panic: [0-9]+ callbacks suppressed')
+errors=$(dmesg | grep -E 'audit: error in audit_log_|audit_panic: [0-9]+ callbacks suppressed')
 if [ -z "$errors" ]; then
 	ok "no_audit_context_errors_in_the_boot"
 else

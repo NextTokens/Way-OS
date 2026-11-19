@@ -29,8 +29,8 @@ AUDIT_USER_AVC message, logged even with auditing off, carries `subj=unconfined`
 carries the sender's context); `audit_config_changes_are_allowed` (switching auditing off again
 succeeds: the kernel refuses a change whose record cannot carry the subject);
 `obj_pid_has_apparmor_object` (an OBJ_PID record under one kill(2) rule carries
-`obj=unconfined`); `no_audit_context_errors` (no `audit: error in audit_log_subj_ctx` or
-`_obj_ctx`, no `audit_panic: N callbacks suppressed`). The guest program is
+`obj=unconfined`); `no_audit_context_errors` (no `audit: error in audit_log_subj_ctx`, `_obj_ctx` or
+`audit_log_exit()`, no `audit_panic: N callbacks suppressed`). The guest program is
 `guest/audit_probe.c`. Passes when every boot prints `run-vm: PASS`.
 
 ## Instance (heavy)

@@ -168,7 +168,9 @@ def sandbox(repo, at):
         (tools / name).write_text(STUB_EXIT)
     path = at / 'bin'
     path.mkdir()
-    for name in ('objdump', 'qemu-system-x86_64', 'swtpm', 'cargo', 'systemd-run', 'cc', 'gcc', 'make'):
+    # Rust's tools are stubs too: the real rustc here is the rustup proxy, which must never run
+    # with another home (it would fetch a toolchain).
+    for name in ('objdump', 'qemu-system-x86_64', 'swtpm', 'cargo', 'rustc', 'rustup', 'systemd-run', 'cc', 'gcc', 'make'):
         (path / name).write_text(STUB_EXIT)
         (path / name).chmod(0o755)
     (at / 'tmp').mkdir()

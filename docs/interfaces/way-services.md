@@ -425,8 +425,10 @@ A requester that stops polling loses nothing but the answer: the gate settles th
   peer's pidfd answers with the principal, and the services use its `acts_for`; the socket
   credential still supplies the pid and gid. `SO_PEERCRED`'s effective uid is the stub
   build's answer, used by the host tests. The gate does not ask whether the requester is an
-  agent: the same rule applies to every requester, and every action through it needs
-  consent whoever asks.
+  agent: the same rule applies to every requester, and whether a consent card is shown
+  depends on the action's risk class and on the asker's uid (read-only actions never show
+  one; system-level and destructive actions always do; actions that change things show one
+  only for an asker who is not root).
 - `way_peer_may_read(peer, fd)`: "may this principal read this open file" has no kernel
   answer today. The kernel build fails closed; the mode-bit approximation exists only in
   the stub build used by host tests.

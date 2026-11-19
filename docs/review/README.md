@@ -50,9 +50,10 @@ or noted): it is stated in `docs/LIMITATIONS.md`, traceable statement by stateme
   per-wave result file and a follow-up list that holds the waves' open items; both live
   under `local/` and are not published. The public record therefore names evidence it does
   not publish; the alternative — not naming it — would hide where the open items are kept.
-  Before publication the follow-up list was read item by item: none of its open items is a
-  security weakness at the tip, and every open item that is a limit of the system appears
-  in `docs/LIMITATIONS.md`.
+  The follow-up list was read item by item on 2026-11-18, through wave 13: none of its open
+  items is a security weakness at the tip, and every open item that is a limit of the
+  system appears in `docs/LIMITATIONS.md`, except one whose tracked source arrives with
+  another branch and which is added when that branch merges.
 - **The per-change reviews.** Every merged change is reviewed independently of its author
   before it lands; those review discussions are internal and are not published. The change
   itself, its tests and its results are.

@@ -144,16 +144,17 @@ the login manager): their compromise is outside the threat model, by design.
   release still needs"), `docs/interfaces/way-secureboot.md` (the boot-chain steps and the
   final section).
 
-- **The release audit's read budget can refuse a valid filesystem.** What the audit will
-  read from one filesystem is bounded — at most four times the filesystem's size, each file
-  opened at most three times, and files that share blocks claiming more — and the fixed
-  per-file cost dominates when a filesystem holds an extreme number of very small files:
-  such a valid filesystem can exceed the bound and be refused. The refusal is on the safe
-  side; a valid image can nonetheless be turned away.
+- **The release audit's read budget can stop it on a valid filesystem.** What the audit
+  will read from one filesystem is bounded — at most four times the filesystem's size, each
+  file opened at most three times, and files that share blocks claiming more. From that
+  bound it follows that the fixed per-file cost dominates when a filesystem holds an
+  extreme number of very small files: such a valid filesystem can exceed the bound, and the
+  audit then stops with an error and gives no verdict — it is never a verdict, not a failed
+  signature check.
   *Why:* the audit bounds its own work so that what it reads cannot stall it. *Lift:* a
   stated bound of the release tooling.
   *Roadmap:* goal 5. *Traced to:* `docs/interfaces/way-release.md` ("The signature audit",
-  the bounds list).
+  the time bound and the bounds list).
 
 - **Nothing distributes a revocation to verifiers, and module trust does not age.** A
   verifier trusts the certificates in its keys folder; there is no revocation list the
@@ -231,12 +232,11 @@ the login manager): their compromise is outside the threat model, by design.
   `kdb`, `xmon`) are left alone because they ask for whoever is at the debugger, not for
   the task that was stopped; the `xfrm` secrets reason is left alone because it is asked
   while a message is built that other listeners get too; and the hibernation reason is left
-  alone because it is asked whenever the sleep states are only listed. Nothing is refused
-  outside task context: an agent is answered as if the system were locked down, and the
-  system itself is not.
-  *Why:* each reason is named with its own in the interface document; none of them is asked
-  in the calling task's context, where the module judges. *Lift:* a stated boundary of the
-  design.
+  alone because refusing it would refuse merely listing the sleep states, which is asked in
+  a task's own context. Nothing is refused outside task context: an agent is answered as if
+  the system were locked down, and the system itself is not.
+  *Why:* each reason is named with its own in the interface document. *Lift:* a stated
+  boundary of the design.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("What an agent is refused",
   the lockdown paragraph).
 
@@ -289,11 +289,14 @@ the login manager): their compromise is outside the threat model, by design.
   `docs/interfaces/way-prompt.md` ("The kernel's turns for the shown card").
 
 - **The agent gate does not ask whether a requester is an agent.** It applies the same
-  rule to every requester, and every action through it needs consent whoever asks.
-  *Why:* the gate as shipped is one consent door that treats every caller alike.
-  *Lift:* a stated behaviour of the gate, not a defect.
-  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-services.md` ("Principal and
-  rights").
+  rule to every requester, and whether a consent card is shown depends on the action's
+  risk class and on the asker's uid: read-only actions never show one, system-level and
+  destructive actions always do, and actions that change things show one only for an asker
+  who is not root.
+  *Why:* the gate's display decision is written against the action's risk class and the
+  asker's uid.
+  *Roadmap:* goal 1. *Traced to:* `services/gate/gate.c` (the display decision),
+  `docs/interfaces/way-services.md` ("Principal and rights").
 
 - **A look-alike after the trusted screen closes is not prevented.** The closing notice is
   advice: a desktop program can still draw an imitation, and a person can be misled into
@@ -323,16 +326,19 @@ the login manager): their compromise is outside the threat model, by design.
   `docs/interfaces/way-prompt.md` ("Two-user image binding", "Acceptance and limits"),
   `docs/interfaces/way-image.md` ("Two local accounts on seat0").
 
-- **While a card is shown, only the active desktop user's sessions are frozen.** Another
-  local user's sessions are not frozen and keep running; their separation from the card
-  rests on seat, session and account isolation, which the image battery measures directly
-  (a second account's process stays alive during the card, and what it tries then is
-  refused or recorded).
+- **While a card is shown, what is frozen is the active desktop user's slice.** The freeze
+  covers that user's session scope and user manager; other users' sessions, and processes
+  of the same user started outside that slice, keep running. What holds those off the card
+  is the kernel's rule for non-root processes, which withholds the present right from them,
+  and the seat, session and account separation between users — the image battery measures
+  both directly (a second account's process, and a same-uid helper outside the frozen
+  slice, stay alive during the card, and what they try then is refused or recorded).
   *Why:* the prompt freezes the active desktop's own slice so that desktop's compositor
-  cannot interfere with the card; other users were never the thing being frozen.
-  *Lift:* a stated scope of the prompt's design.
+  cannot interfere with the card; everything else is held off by the kernel's rights rule
+  and user separation, not by freezing.
   *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-prompt.md` ("Session
-  transition"), `tests/way-redteam5/README.md` (the image case).
+  transition", "Input, capture and interference boundaries"),
+  `tests/way-redteam5/README.md` (the desktop case's same-uid helper, and the image case).
 
 - **A card's availability is not guaranteed.** Requester withdrawal, expiry or loss of the
   return session can deny or cancel a card. Under contention there is no uninterrupted card:
@@ -394,8 +400,7 @@ the login manager): their compromise is outside the threat model, by design.
   name another actor through the audit entry point yet. *Lift:* an interface extension the
   audit document names as not yet existing.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-audit.md` ("The in-kernel entry
-  point"), `docs/interfaces/way-lsm.md` (the io_uring paragraph: a ring's credentials are
-  judged when its request is prepared, not when it runs).
+  point").
 
 - **Retention is bounded and availability is not guaranteed.** The in-kernel ring holds 4096
   records; a rate-bounded flood can push history out of it, and what has left the ring is

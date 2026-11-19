@@ -165,6 +165,11 @@ SHOWN_LINES = {'.desktop': re.compile(r'^(Name|GenericName|Comment|X-GNOME-FullN
 # In every copy of os-release (the files and a unified kernel image's .osrel): read by tools,
 # never shown.
 OS_RELEASE_ALLOWED = re.compile(r'^(ID_LIKE|UBUNTU_CODENAME)=')
+# A boot loader's own .osrel (the project-signed systemd-boot on the EFI partition) names the
+# loader and its package version, which carries the distributor's name as a version string
+# (259.9-0ubuntu0.1): factual attribution, as the release plan's allow list has version strings.
+# Exactly these two lines, with one Debian version token and nothing else.
+LOADER_VERSION = re.compile(r'^(NAME="systemd-boot |VERSION=")[0-9][0-9A-Za-z.+~]*-[0-9A-Za-z.+~]+"$')
 
 
 def legal_allowed():
@@ -352,6 +357,8 @@ def shown_findings(image, group, path, text, kind='root', os_release=False):
             continue
         if line.strip() in legal or (os_release or path.endswith('/os-release')) and \
                 OS_RELEASE_ALLOWED.match(line):
+            continue
+        if os_release and kind in ('esp', 'boot') and LOADER_VERSION.match(line.strip()):
             continue
         findings.append((group, 'shown-name', f'{kind}:{path}:{number}', line.strip()[:160]))
     return findings

@@ -129,6 +129,12 @@ def main():
     case('identity-grub', 'identity', boot={'grub/grub.cfg': "menuentry 'Ubuntu, with Linux 7.0.0-38-generic' {\n}\n"})
     case('identity-uki-osrel', 'identity', esp={'EFI/Linux/way.efi': fixtures.pe_image(
         {'.osrel': b'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 26.04.1 LTS"\n'})})
+    # The project-signed systemd-boot's own .osrel: its name and package version are factual; a
+    # distributor name in any other form there is a finding (identity-uki-elsewhere).
+    case('identity-loader-version', None, esp={'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image(
+        {'.osrel': b'ID=systemd-boot\nVERSION="259.9-0ubuntu0.1"\nNAME="systemd-boot 259.9-0ubuntu0.1"\n'})})
+    case('identity-loader-name', 'identity', esp={'EFI/BOOT/BOOTX64.EFI': fixtures.pe_image(
+        {'.osrel': b'NAME="systemd-boot for Ubuntu 259.9-0ubuntu0.1"\n'})})
     case('identity-uki-elsewhere', 'identity', esp={'EFI/BOOT/way2.efi': fixtures.pe_image(
         {'.osrel': b'NAME="Ubuntu"\n'})})
     case('identity-uki-boot-partition', 'identity', boot={'efi/way.efi': fixtures.pe_image(

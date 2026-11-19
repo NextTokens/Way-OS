@@ -44,6 +44,13 @@ fails the run:
 sh tests/way-lsm/run.sh routes
 ```
 
+The guest program (`way_guest`) also has a `--taskctx` mode that no runner calls: it runs only
+the two ring cases of `guest/t_credentials.c`, `mint_refuses_an_inherited_sqpoll_ring` and
+`mint_refuses_a_task_context_only_ring`, and exits 0 only when both pass. It was run by hand on a
+kernel from before the task-context rule, where the first passed and the second failed; that
+fail-before evidence is kept outside the repository. To run it, boot a guest whose payload's
+`test.sh` calls `/way/way_guest --taskctx` (see `tools/mk-initramfs.sh` and `WL_GUEST_PAYLOAD`).
+
 `run.sh` packs an initramfs named after the mode (`way-lsm`, `way-lsm-test`, `way-lsm-off`,
 `way-lsm-routes`), so it does not replace the development guest's `initramfs-dev`.
 

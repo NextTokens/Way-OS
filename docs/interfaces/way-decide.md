@@ -39,9 +39,11 @@ sessions. CALL requires DECIDE; BIND requires MODEL_ADMIN and remains a root rol
 Who therefore still holds DECIDE on an installed image: every process that root starts
 at a non-root uid without a login session and without a launcher that drops it, the
 distribution's own services with `User=` among them. Before wave 13 those processes
-held every right; they now hold the two rights of use and none of the four
-trusted-role rights. What bounds them here is this device's own checks: the
-per-principal queue and quota, the fixed schemas and the audit record of every call.
+held every right; they now hold the two rights of use (DECIDE, MODEL_USE) and keep MINT,
+CONSENT_ISSUE, AUDIT_READ and AUDIT_WRITE (the non-root set, value 413), and none of the four
+trusted-role rights. What bounds them here is this device's own checks: the per-principal queue
+and quota, the fixed schemas, and an audit record of every completed call and of every refusal
+for a missing right (a call refused as malformed, with `EINVAL`, leaves no record).
 
 Magic `0xBF`; native-endian fixed layouts with aligned u64 fields, no embedded
 pointers. There is no 32-bit compat ioctl adapter in this first implementation.

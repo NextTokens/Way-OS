@@ -199,7 +199,9 @@ through that directory's open descriptor (`/proc/self/fd/<n>/disk.sock`, the des
 inherited by the NBD process), so the scan and the release audit, which reads disks the
 same way, do not depend on how long the scratch path is: a UNIX socket address holds 107
 bytes, and under a deep checkout the path itself was longer (`AF_UNIX path too long`).
-The self-test reads a disk through a scratch path of more than 200 bytes. It scans all partitions and free sectors as well as the
+The self-test pads its scratch folder until the socket path a disk reader would need there
+(`<scratch>/nbd-00000000/disk.sock`) is more than 100 bytes over the 107-byte limit of a UNIX
+socket address, so the folder's own path is over about 184 bytes, and reads a disk through it. It scans all partitions and free sectors as well as the
 filesystem, so deleted build data cannot evade the check. It searches for the
 repository's resolved and unresolved absolute paths, the kernel worktree path,
 the current user's home, user name and host name

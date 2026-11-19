@@ -10,7 +10,9 @@ says only that, and the details are published when the fix is merged.
 The short version: everything is proven in virtual machines, the images are signed with test
 keys, there is no update mechanism, the AI answers come from a mock, and the kernel module
 governs agent principals only — what a supervisor does not confine, and what the interface
-documents leave to other layers, is not protected by the kernel here.
+documents leave to other layers, is not protected by the kernel here. And the system rests
+on trusted components (distribution root, the supervisor and launcher, the prompt account,
+the login manager): their compromise is outside the threat model, by design.
 
 ## What runs only in virtual machines
 
@@ -18,8 +20,8 @@ documents leave to other layers, is not protected by the kernel here.
   guests, and the product kernel is configured for virtual machines; by rule the development
   machine is never a test target.
   *Why:* no second machine yet. *Lift:* the reference machines of goal 7.
-  *Roadmap:* goal 7. *Traced to:* `README.md` ("Status"), `docs/ROADMAP.md` (goal 7, "Where
-  it stands").
+  *Roadmap:* goal 7. *Traced to:* `README.md` ("What it is not yet"), `docs/ROADMAP.md`
+  (goal 7, "Where it stands").
 
 - **The trusted input chord is implemented on the guest's virtual keyboard only.** The
   attention chord (Ctrl+Alt+F10) is reserved in the QEMU virtio keyboard's receive path; a
@@ -28,25 +30,74 @@ documents leave to other layers, is not protected by the kernel here.
   trusted or out of scope of this boundary.
   *Why:* the receive path is driver work, and only the virtio model is reviewed. *Lift:* goal
   7's hardware work.
-  *Roadmap:* goals 3 and 7. *Traced to:* `docs/interfaces/way-sak.md`.
+  *Roadmap:* goals 3 and 7. *Traced to:* `docs/interfaces/way-sak.md`, `docs/STATUS.md`
+  (work package W5: "the guarantee covers the virtio keyboard only").
 
 - **The TPM evidence is not a hardware trust claim.** The audit tests and walks run against
   a TPM emulator inside the guest or a software TPM; the owner of the VM can replace
   firmware, TPM state and disk, so a passing test says nothing about a physical machine's
-  TPM.
+  TPM — the software TPM is evidence for these tests, not an anchor against that owner.
   *Why:* no hardware TPM has been available to the project. *Lift:* measured boot and quotes
   on real TPMs (goal 7, and goal 2's exit conditions).
   *Roadmap:* goals 2 and 7. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that
-  remain"), `docs/interfaces/way-release.md` ("What a real release still needs").
+  remain"), `docs/interfaces/way-release.md` ("What a real release still needs"),
+  `docs/interfaces/way-secureboot.md` (final section).
+
+## What the system trusts
+
+- **The system does not defend against its own trusted components.** The governance design
+  assumes these are not compromised: the agent gate and the supervisor together with
+  distribution root (compromise of them is outside the agent threat model); the prompt
+  account, distribution root, the login manager (logind), PID 1 and the VM controller; and
+  for the model store, root before provisioning and sealing (it can add its own trust anchor
+  or seal an empty ring and prevent service; after sealing, root can still deny service by
+  removing keys, damaging files or stopping users). Root compromise, physical devices
+  controlled by an attacker, GPU or device vulnerabilities, and a privileged service leaking
+  descriptors are not solved by the trusted screen.
+  *Why:* the kernel governs agents; these components set up, carry and draw the governance,
+  and no layer inside a machine defends against the machine's own root. *Lift:* each trusted
+  component is confined and audited where the design allows; that is where hardening lands.
+  *Roadmap:* goals 1, 2 and 3. *Traced to:* `docs/interfaces/way-w1.md` ("Remaining
+  boundaries"), `docs/interfaces/way-seats.md` ("...remain trusted as described in
+  way-prompt.md"), `docs/interfaces/way-prompt.md` ("Acceptance and limits"),
+  `docs/interfaces/way-store.md` ("Threat boundary").
+
+- **An unconfined process of the desktop user is outside the agent threat model.** It can
+  reach the session and accessibility buses and the compositor's input interfaces under
+  their own policy, change user desktop settings and install user extensions; protection
+  against ordinary windows is not protection against malicious shell extensions or a
+  compromised compositor. Agents must always enter through the confined launcher; an agent
+  started as an ordinary desktop process loses the guarantee.
+  *Why:* the threat model governs agents, not the user's own desktop; the launcher is where
+  confinement is set up. *Lift:* the confined launcher is the only supported way to start an
+  agent; making the kernel layer carry more of it is goal 1's work.
+  *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-desktop.md` ("Trust boundary
+  and input injection").
+
+- **Trusted distribution root remains an event authority for the agent triggers.** The
+  trigger and runbook system accepts events from trusted root as authoritative; this does
+  not authenticate a root-authored event against a malicious root.
+  *Why:* root is already the service and session administrator. *Lift:* outside the threat
+  model by design, as above.
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-agentic.md` ("Events and admission").
+
+- **There is no atomic handoff with the login manager.** A privileged GDM or logind
+  transition that happens after the seat check remains inside the trusted seat-management
+  boundary.
+  *Why:* seat management belongs to logind, which is trusted. *Lift:* concurrent seats are
+  goal 3 work; the trust itself is by design.
+  *Roadmap:* goal 3. *Traced to:* `docs/interfaces/way-seats.md`.
 
 ## Keys and updates
 
 - **Everything is signed with test keys.** Signing, rotation and revocation tooling exists
   and is tested, but with keys the tools make themselves; there are no release keys, no
   custody, no key ceremony, and the release tooling's custody steps (offline root, separate
-  holders) are described and nowhere performed.
+  holders) are described and nowhere performed. The release manifest is also written and
+  signed in one step by the build itself: no approval exists that the build cannot reach.
   *Why:* release engineering waits on the owner's key decisions. *Lift:* goal 5's exit
-  conditions (release keys held by the documented procedure).
+  conditions (release keys held by the documented procedure; an independent manifest
+  authority).
   *Roadmap:* goal 5. *Traced to:* `docs/STATUS.md` (goal 5; work package W6),
   `docs/interfaces/way-release.md` ("What a real release still needs").
 
@@ -57,25 +108,55 @@ documents leave to other layers, is not protected by the kernel here.
   *Roadmap:* goal 6. *Traced to:* `docs/ROADMAP.md` (goal 6, "Where it stands"),
   `docs/interfaces/way-image.md` ("Measurements and limits").
 
-- **The test image's boot path still accepts the distribution's signed components, and the
-  root filesystem is not authenticated.** The re-signed shim still accepts the vendor's
-  signed bootloader and kernel, which the image also ships, and Secure Boot covers the boot
-  chain but not the root filesystem: no dm-verity or equivalent protects it, the user-space
-  verifier in it, or the boot enrolment file.
+- **The test image's boot path is not project-controlled.** The re-signed shim still accepts
+  the vendor's signed bootloader and kernel, which the image also ships, so a vendor-signed
+  alternate kernel can be authorized: the test does not make Way governance mandatory on
+  every allowed boot path. The BIOS menu also retains the ordinary kernel/initrd path, which
+  has no firmware authentication guarantee. And the root filesystem is not authenticated: no
+  dm-verity or equivalent protects it, the user-space verifier in it, or the boot enrolment
+  file.
   *Why:* closing the vendor-trust boot path needs the project's own loader accepted by a
   third party or its own platform keys. *Lift:* goals 2 and 5.
   *Roadmap:* goals 2 and 5. *Traced to:* `docs/interfaces/way-release.md` ("What a real
-  release still needs").
+  release still needs"), `docs/interfaces/way-secureboot.md` (the boot-chain steps and the
+  final section).
 
-- **Nothing distributes a revocation to verifiers.** A verifier trusts the certificates in
-  its keys folder; there is no revocation list the release publishes for the approval
-  certificate or the subkeys, and the sealed model-store keyring cannot take a replacement
-  certificate.
-  *Why:* revocation distribution is release-engineering work not yet built. *Lift:* goal 5
-  (rotation and revocation exercised on a release candidate) and goal 6 (rotation on
-  installed systems).
+- **Nothing distributes a revocation to verifiers, and module trust does not age.** A
+  verifier trusts the certificates in its keys folder; there is no revocation list the
+  release publishes for the approval certificate or the subkeys. The sealed model-store
+  keyring cannot take a replacement certificate, old signed modules stay valid for an old
+  kernel, and nothing rebuilds or revokes on a schedule.
+  *Why:* revocation distribution and re-signing schedules are release-engineering work not
+  yet built. *Lift:* goal 5 (rotation and revocation exercised on a release candidate) and
+  goal 6 (rotation on installed systems).
   *Roadmap:* goals 5 and 6. *Traced to:* `docs/interfaces/way-release.md` ("What a real
   release still needs").
+
+- **Firmware updates are not exercised as they happen on hardware.** The tests write their
+  firmware-database updates straight into a copy of a firmware variable store; on hardware
+  those are KEK-authorised updates, and the platform keys are not this project's. No SBAT
+  revocation is published or exercised, and MOK is not touched.
+  *Why:* the tests can only write the store they control. *Lift:* goal 7's hardware work and
+  the owner's platform-key decisions.
+  *Roadmap:* goals 2 and 7. *Traced to:* `docs/interfaces/way-release.md` ("What a real
+  release still needs").
+
+- **The vendor anchors are not checked at the source.** The pinned vendor digests were
+  filled from one build machine's firmware template and one image's shim; a release must
+  compare them with the vendors' own publications and review every change to the pin file.
+  *Why:* one build machine produced everything so far. *Lift:* a release step, not yet
+  written.
+  *Roadmap:* goals 5 and 8. *Traced to:* `docs/interfaces/way-release.md` ("What a real
+  release still needs").
+
+- **What the verified boot does not cover.** The measured, signed boot authenticates the
+  boot chain and the modules; it does not authenticate the mutable root filesystem, the
+  administrator's pre-seal model policy, the user-space services, the desktop, the provider
+  configuration or the journal storage, and it is not encryption, remote attestation,
+  rollback protection, physical-device acceptance or an update/recovery system.
+  *Why:* those are separate mechanisms, each with its own goal. *Lift:* goals 2, 6 and 7.
+  *Roadmap:* goals 2, 6 and 7. *Traced to:* `docs/interfaces/way-secureboot.md` (final
+  section).
 
 ## The kernel module's stated boundaries
 
@@ -83,43 +164,58 @@ documents leave to other layers, is not protected by the kernel here.
   by it, also when its target is an agent: a supervisor can trace and stop its agents. Within
   one principal everything is allowed.
   *Why:* the design separates the supervisor from the governed agent; the module is one
-  layer of it. *Lift:* this is a boundary, not a defect — the supervisor's confinement
-  (Landlock, control groups, capability and right drops) carries the rest, and goal 1's
-  enforcement matrix grows only where a red-team pass shows a route.
+  layer of it. *Lift:* a boundary, not a defect — the supervisor's confinement carries the
+  rest.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("What an agent is refused").
 
-- **It does not label files and does not look at the network.** File access, device nodes,
-  raw and packet sockets, netfilter and traffic control are left to file permissions,
-  Landlock and namespaces, on purpose: an agent that keeps network capabilities in the
-  host's network namespace can read other principals' traffic, and an agent with
-  `CAP_DAC_OVERRIDE` and no Landlock domain reads root-only files; nothing else in the
-  kernel layer stops it.
-  *Why:* a design decision — the supervisor sets up the confinement before `exec`. *Lift:*
-  the launcher's confinement is mandatory in the shipped images; the matrix itself stays as
-  the interface document states it.
+- **It does not look at files, the network or resource use.** File access, device nodes,
+  raw and packet sockets, netfilter and traffic control, and resource limits are left to
+  file permissions, Landlock, namespaces and control groups, set up by the supervisor
+  before `exec`. Concretely: the world-readable `/proc/<pid>` entries (`cmdline`, `stat`,
+  `status`, `comm`, `cgroup`) are behind no check the module makes — a pid namespace or a
+  `hidepid` mount is the supervisor's job; taskstats, the accounting of every task, is built
+  in; and an agent that keeps network capabilities in the host's network namespace can
+  capture other principals' traffic and read every task's accounting — nothing else in the
+  kernel layer stops it. This confinement applies to agents started through the confined
+  launcher; an agent started as an ordinary desktop process keeps what its caller gave it.
+  *Why:* a design decision — the supervisor is the confinement layer. *Lift:* the confined
+  launcher is the only supported way to start an agent (`docs/interfaces/way-desktop.md`);
+  the matrix itself stays as the interface document states it.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("Left to file permissions,
-  Landlock and namespaces").
+  Landlock and namespaces", and the paragraph above it).
 
 - **Some operations are deliberately not mediated.** Changing another task's scheduling,
   priority or limits, `reboot(2)` and the other power commands, starting an already-loaded
-  kexec image, mounting, and kernel keyrings of the same uid are not covered, by decision or
-  not yet.
+  kexec image, mounting (a fresh `/proc` mount brings back the world-readable entries), and
+  kernel keyrings of the same uid are not covered, by decision or not yet.
   *Why:* each is named with its reason in the interface document. *Lift:* each route is a
-  candidate for the enforcement matrix when a review takes it up.
+  candidate for the enforcement matrix when the project decides to take it up.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("Not covered, by decision or
   not yet").
 
+- **The lockdown answers are per task, not for the system.** The kernel debuggers (`kgdb`,
+  `kdb`, `xmon`), the `xfrm` secrets reason and the hibernation-listing reason are left
+  alone, and nothing is refused outside task context: an agent is answered as if the system
+  were locked down, and the system itself is not.
+  *Why:* those reasons are asked outside the calling task's context, where the module does
+  not judge. *Lift:* a stated boundary of the design.
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("What an agent is refused",
+  the lockdown paragraph).
+
 - **What an agent held before it was minted, or is handed afterwards by a willing non-agent,
   is the minter's and the hander's responsibility.** Retained descriptors and mappings —
-  the interface document lists the kinds — are not examined at use unless that list names a
-  check for them; a non-agent that opens a file or serves data for an agent acts with its
-  own credentials.
+  the interface document lists the kinds, and which uses are checked and which are simply
+  carried — keep what they had. A non-agent that opens a file or serves data for an agent
+  acts with its own credentials, and while a non-agent is listing a merged directory, its
+  listing can also serve the agent's read of that directory: what the agent can learn that
+  way are names the non-agent is listing.
   *Why:* the boundary is at minting and at the checked operations; a supervisor that hands
   an agent its own powers defeats any layer. *Lift:* the use-time checks grow per route, as
   the fanotify and perf reads already did.
-  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("Left to file permissions,
-  Landlock and namespaces", the retained-objects rows), `docs/review/redteam3.md` (the
-  pre-mint connector group, "documented pre-mint descriptor boundary").
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("However the file is
+  reached"; "Left to file permissions, Landlock and namespaces", the retained-objects row),
+  `docs/review/redteam3.md` (the pre-mint connector group, "documented pre-mint descriptor
+  boundary").
 
 ## Consent and the trusted screen
 
@@ -134,69 +230,119 @@ documents leave to other layers, is not protected by the kernel here.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-consent.md` ("Presenter, executor and
   service seam").
 
+- **The kernel does not yet check the answering presenter against the plane's nomination.**
+  For an answer, the presenter named by the caller must satisfy the caller's user binding,
+  but the kernel does not yet compare that process with the presenter the consent plane
+  nominated; until it does, the separation between two users' cards rests on the device mode
+  and on the launchers dropping rights. Related, where a second presenter can reach the
+  device (which the shipped image's device mode does not allow): the plane is not yet a good
+  neighbour — it neither waits in line after a busy slot nor shows a displaced card again,
+  so such a card ends unanswered at its deadline.
+  *Why:* the nomination check is kernel work not yet written; the single-presenter image
+  never exercises the second case. *Lift:* both are named open items of the consent
+  interface.
+  *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-consent.md` ("Identity and
+  authority"), `docs/review/redteam.md` (note 3 of the original review),
+  `docs/interfaces/way-prompt.md` ("The kernel's turns for the shown card").
+
 - **A look-alike after the trusted screen closes is not prevented.** The closing notice is
   advice: a desktop program can still draw an imitation, and a person can be misled into
   typing a password or a new phrase into it. The private phrase is the check, and it depends
   on the person comparing it. The project records this phrase-harvest limit as open by
-  design: the notice and the phrase guide the person, and cannot prevent the typing.
+  design: the notice and the phrase guide the person, and cannot prevent the typing. The
+  phrase itself can also be revealed or defeated — by shoulder observation, by a person
+  typing it into an ordinary window, by compromise of the privileged kiosk account, or by
+  root compromise — and it does not authenticate a request or change either consent answer:
+  the kernel ticket and the single-use token govern execution.
   *Why:* the limit is the person, not the screen; the phrase exists precisely because of
-  it. *Lift:* user guidance, and any future unforgeable indicator is an open design
+  it. *Lift:* user guidance; an accessible, unforgeable indicator is an open design
   question.
-  *Roadmap:* goal 3. *Traced to:* `docs/interfaces/way-sak.md`, `docs/interfaces/way-prompt.md`
-  (both open with this limit), `tests/way-redteam5/README.md` ("remains OPEN by design").
+  *Roadmap:* goal 3. *Traced to:* `docs/interfaces/way-sak.md`,
+  `docs/interfaces/way-prompt.md` (both open with this limit),
+  `tests/way-redteam5/README.md` ("remains OPEN by design"), `docs/STATUS.md` (work package
+  W5's gaps).
 
-- **The prompt is a single-seat implementation with a fixed account mapping.** General
-  multiuser routing, concurrent seats and user authentication remain supervisor work; the
-  current binding of requester to desktop account is trusted configuration, and
-  accessibility in the privileged prompt is disabled, so an accessible trusted-input design
-  is still needed.
-  *Why:* one seat was built and tested first. *Lift:* goal 3's seats and accessibility
-  work.
-  *Roadmap:* goal 3. *Traced to:* `docs/interfaces/way-prompt.md` ("Acceptance and limits"),
-  `docs/interfaces/way-image.md` ("Measurements and limits").
+- **One seat with two local accounts works; concurrent seats and accessible trusted input do
+  not exist yet.** Two local accounts on one seat, per-account phrases, greeter switching
+  and per-user card routing work on the test image. What remains: more than one seat at a
+  time, an accessible trusted-input path (accessibility in the privileged prompt is
+  disabled), and the login-manager trust above.
+  *Why:* one seat with two accounts was built and tested first. *Lift:* goal 3's seats and
+  accessibility work.
+  *Roadmap:* goal 3. *Traced to:* `docs/interfaces/way-seats.md`,
+  `docs/interfaces/way-prompt.md` ("Two-user image binding", "Acceptance and limits"),
+  `docs/interfaces/way-image.md` ("Two local accounts on seat0").
 
 - **A card's availability is not guaranteed.** Requester withdrawal, expiry or loss of the
-  return session can deny or cancel a card. The shown-card slot is shared by turns so no
-  presenter can park on it, but the waiting places and the ticket table are still bounded:
-  users acting together can fill them for a minute and delay another user's ticket.
-  *Why:* bounded tables are part of the consent design, and the alternative (unbounded
-  queues) has its own failures. *Lift:* the bounds are stated in the interface document and
-  can be revisited with evidence.
-  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-prompt.md` ("Acceptance and limits"),
-  `docs/interfaces/way-consent.md` ("One card, shared by turns").
+  return session can deny or cancel a card. Under contention there is no uninterrupted card:
+  the slot is shared by turns, so any waiting user's card can take down the card that is up
+  once it has had its turn (fifteen seconds), also the card of a user who is still reading;
+  a ticket whose remaining life is shorter than the turns ahead of it ends unanswered at its
+  deadline; and users acting together can fill the waiting places and the ticket table for
+  a minute, delaying another user's ticket.
+  *Why:* bounded tables and fair turns are part of the consent design; the alternative
+  (unbounded queues or a lockable slot) has its own failures. *Lift:* the bounds are stated
+  in the interface document and can be revisited with evidence.
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-consent.md` ("One card, shared by
+  turns"), `docs/interfaces/way-prompt.md` ("Acceptance and limits").
 
 ## The audit chain
 
-- **The anchor protects the past, not the future.** Kernel code can stop recording; root can
-  destroy the anchor's value for the rest of a boot (loudly, and it cannot make a false
-  history verify); there is no remote proof — the verifier runs on the machine it checks —
-  and the TPM path is not authenticated against an interposer in the development
-  configuration.
+- **The anchor protects the past, not the future.** Kernel code can stop recording, and can
+  rewrite the records that are not yet in the register (those after the newest anchor,
+  normally milliseconds' worth). Root can destroy the anchor's value for the rest of a boot
+  (loudly, and it cannot make a false history verify), and can extend the register through
+  the TPM device: confining agents away from that device is the supervisor's job, and the
+  kernel does not refuse user-space extensions of this register. There is no remote proof —
+  the verifier runs on the machine it checks — and the TPM path is not authenticated against
+  an interposer in the development configuration. The timestamps are the kernel's clock
+  since boot and no better; the wall clock at the chain's start can be set by root and
+  proves nothing.
   *Why:* no audit mechanism inside the kernel survives kernel compromise; these are the
   anchor's stated limits. *Lift:* signed quotes and remote attestation are the direction;
   today they exist as local TPM quotes.
   *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-audit.md` ("What the anchor proves,
   and its limits").
 
-- **With audit-only quotes, a permissive boot can rewrite history and obtain fresh quotes
-  that verify.** Pinning the key alone does not prove which kernel extended the audit
-  register; an independently enrolled boot-chain digest is required to constrain that, which
-  is why the release policy is to verify with enrolled measurements.
-  *Why:* a quote proves what signed it, not what booted. *Lift:* the enrolment policy for
-  releases (already implemented and tested) and measured boot on real TPMs.
-  *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that remain"),
-  `docs/STATUS.md` (the wave-12 note on the audit-only replay gap).
+- **An audit-only quote does not prove which kernel wrote the history.** A quote proves that
+  the holder of the attestation key signed the selected register values, a nonce and clock
+  information; it does not prove that the Way kernel produced the audit register's contents,
+  and no check local to the archive can identify the register's extender from a valid quote.
+  With audit-only quotes, a history rewritten by root can still be quoted and verified. The
+  journal nonce and the reset counter narrow this (an old quote cannot be reused at a new
+  journal head; two boots cannot both claim quotes within one reset) but cannot stop fresh
+  quotes after another reboot. A trusted boot-chain pin limits it to boots with the enrolled
+  measurements; unmeasured root-filesystem changes, an alternate boot with the same
+  measurements, and a boot whose registers were filled in by hand rather than measured
+  remain outside that proof — the last is a limit of measured boot itself. Verifying with an
+  independently enrolled boot digest refuses the rewritten history and is the policy the
+  project states for releases; the audit-only gap itself remains open.
+  *Why:* a quote proves what signed it, not what booted or what extended the register.
+  *Lift:* the enrolment policy for releases, and measured boot on real TPMs.
+  *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that remain",
+  and the measured-boot limit above it), `docs/STATUS.md` (the wave-12 note: the audit-only
+  replay remains an expected GAP; use the enrolment policy for releases).
 
 - **Retention is bounded and availability is not guaranteed.** The in-kernel ring holds 4096
   records; a rate-bounded flood can push history out of it, and what has left the ring is
   gone unless the collector kept it. Root can stop the collector, delete the archive or deny
   disk space; a power loss can lose an uncounted previous-boot tail; there is no log
-  rotation or capacity management — operators must provision storage.
+  rotation or capacity management — operators must provision storage — and batched syncing
+  leaves an unsynced interval.
   *Why:* a local-only log cannot survive its own machine's owner; copies or remote
   collection remain needed for availability. *Lift:* collection and archival practices, and
   any remote-collection work is after the first release.
   *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-audit.md` ("What the anchor proves,
   and its limits"), `docs/interfaces/way-auditlog.md` ("Limits that remain").
+
+- **A quote's key is not yet bound to a machine.** The endorsement primary key is stable
+  only while the TPM endorsement seed is; binding it to an expected machine needs enrolment
+  with a verified endorsement certificate and credential activation, or an independently
+  retained key pin — still to be done.
+  *Why:* binding a key to hardware is an enrolment procedure the tests have not performed.
+  *Lift:* goal 7's real-TPM work.
+  *Roadmap:* goals 2 and 7. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that
+  remain").
 
 ## AI answers
 
@@ -207,6 +353,13 @@ documents leave to other layers, is not protected by the kernel here.
   the person's own key).
   *Roadmap:* goal 4. *Traced to:* `README.md` ("What it is not yet"), `docs/STATUS.md`
   (goal 4), `docs/interfaces/way-ask.md` ("Tests, guest integration and omitted parts").
+
+- **The provider allow-list is by hostname.** A configured provider is restricted to named
+  hostnames; the allowance identifies hostnames, not the addresses they resolve to.
+  *Why:* the configured name is what the check can hold. *Lift:* a stated bound of the
+  provider path's design.
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ask.md` ("Provider configuration and
+  credentials").
 
 - **The in-kernel small model is advice, never a permit.** No benefit over the rule is
   claimed; all four decision schemas run in shadow authority, and the one live call site
@@ -237,28 +390,37 @@ documents leave to other layers, is not protected by the kernel here.
 - **The batteries are finite samples.** No claim of general memory safety, real-time
   response, universal fairness, or every rolling audit-rate window is made: the scheduling
   and race cases are finite samples, and the decision probes check finite input patterns
-  against a host reference, not every possible value.
+  against a host reference, not every possible value. In the image battery, an API call is
+  not treated as input or frame delivery, and the hand-back timings checked are finite, not
+  exhaustive.
   *Why:* finite runs cannot show more. *Lift:* coverage-guided fuzzing of the kernel
   interfaces is planned at the release-candidate stage.
   *Roadmap:* goals 1 and 9. *Traced to:* `tests/way-redteam4/README.md` ("Limits"),
-  `docs/review/redteam3.md` ("Still untested after the fifth leg").
+  `docs/review/redteam3.md` ("Still untested after the fifth leg"),
+  `tests/way-redteam5/README.md` (its verdict rules).
 
 - **Cases that did not run show nothing either way.** Each review record and battery README
   names the cases that had not run on the kernel variant used (`NOTRUN` lines and the
   "still untested" lists); those are coverage gaps, not findings, and the project treats
-  them as open questions to run, never as passes.
+  them as open questions to run, never as passes. Two more named gaps: the greeter is
+  covered only by successful graphical login and the two-user hand-back, not by reading a
+  principal of a greeter-session process; and the `at` observation is the image's daemon
+  listing (no `at` daemon present), not an `at`-job rights probe.
   *Why:* kernel variants differ in what they build; a case the variant cannot run is
   honestly labelled. *Lift:* the roadmap item that runs the coverage cases still listed as
   not run.
   *Roadmap:* goals 1 and 9. *Traced to:* `docs/review/redteam.md` (the wave-12 correction),
   `docs/review/redteam3.md` ("Still untested" sections), `tests/way-redteam/README.md`,
-  `docs/STATUS.md` (the wave-12 list of cases that stay `NOTRUN` on today's variants).
+  `tests/way-redteam5/README.md`, `docs/STATUS.md` (the wave-12 list of cases that stay
+  `NOTRUN` on today's variants).
 
-- **The debug kernel cannot carry KASAN on the current toolchain.** With this GCC, KASAN
-  would silently drop the kernel's Rust support and with it the governance core; the debug
-  evidence is lockdep, UBSAN and the atomic-sleep checkers, not KASAN.
-  *Why:* a toolchain gap, not a choice: a clang tool root is what unlocks it. *Lift:* a
-  toolchain change, recorded as a toolchain need of the project.
+- **The debug kernel cannot carry KASAN on the current toolchain, and several debug options
+  are not selectable in this base.** With this GCC, KASAN would silently drop the kernel's
+  Rust support and with it the governance core; integer-wrap checking, two other UBSAN
+  checks, credentials debugging and full reference-count checking are not selectable in the
+  base kernel either. The debug evidence is lockdep, UBSAN and the atomic-sleep checkers.
+  *Why:* a toolchain and base-kernel gap, not a choice: a clang tool root is what unlocks
+  KASAN. *Lift:* a toolchain change, recorded as a toolchain need of the project.
   *Roadmap:* goal 9. *Traced to:* `docs/review/redteam.md` ("The debug kernel"),
   `tests/way-redteam/README.md`.
 

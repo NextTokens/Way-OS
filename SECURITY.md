@@ -27,9 +27,12 @@ The private report form asks for a summary, details, a proof of concept and an i
 statement. What helps us most:
 
 - **The affected component**: the `way` kernel module (principals, rights, the enforcement
-  matrix), consent and the trusted screen (tickets, tokens, the card, the attention chord,
-  the private phrase), the audit chain and its verifiers, the decision core and the engine,
-  the images and their boot chain, the release tooling, or a test runner or judge.
+  matrix), the model store (model signatures, the sealed keyring), consent and the trusted
+  screen (tickets, tokens, the card, the attention chord, the private phrase), the audit
+  chain and its verifiers, the decision core and the engine, the agent launcher and its
+  confinement, the agent services (the gate, the consent plane, the broker, the agent
+  daemon, the `ai`/Ask path), the images and their boot chain, the release tooling, or a
+  test runner or judge.
 - **The exact version**: the commit of this repository, the kernel tree id in
   `kernel/series.tree` for kernel findings, or the manifest of an image you ran.
 - **How to reproduce it**: the commands, and the script or guest payload if you have one.
@@ -44,8 +47,11 @@ In scope:
 
 - the `way` kernel module: principals, rights, quotas, consent tickets and tokens, the
   enforcement matrix and its audit records;
+- the model store: model signatures, the sealed keyring, one-copy sharing and quotas;
 - consent and the trusted screen: the card, the presenter sessions, the attention chord and
   the private phrase;
+- the agent launcher and its confinement, and the services around the kernel: the gate, the
+  consent plane, the broker, the agent daemon and the `ai`/Ask path;
 - the audit chain: the kernel records, the TPM anchor, the collector and the verifiers;
 - the decision core and the small-model engine;
 - the images and their boot chain: build, signing, Secure Boot, first boot;
@@ -79,7 +85,8 @@ Not a vulnerability here:
    tests and, where it matters to users, a published note. Until then we keep them private
    and ask you to do the same. If you intend to publish after a fixed number of days, tell
    us the date and we will tell you honestly what we can meet.
-5. **Credit.** If you want credit for a report, you get it, worded as you choose.
+5. **Credit.** If you want credit for a report, you get it, worded as you choose; we may
+   decline wording that is offensive or harmful and ask for another.
 
 We will not take legal action against good-faith research that follows this policy. There is
 no bounty programme.

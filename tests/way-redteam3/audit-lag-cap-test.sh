@@ -1,11 +1,17 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Keep a real TPM-quoted collector moving but behind the kernel for one minute.
+# Keep a real TPM-quoted collector moving but behind the kernel for one minute, its journal
+# ending with the kernel's anchor at the cap (the anchored-tail control): the verifier must
+# end at its 60 s cap, INCONCLUSIVE for collector lag, exit 3. The state is held by
+# audit-lag-fixture.sh; when it did not hold the test says WAY-RT3-NOTHELD and exits 4.
 set -eu
 fail() { echo "WAY-RT3-FAILED live lag cap: $*"; exit 1; }
 finish() {
 	rc=$?
 	trap - EXIT
+	# The fixture may have left the verifier, the collector or swtpm stopped.
+	[ -z "${verify_pid:-}" ] || { kill -CONT "$verify_pid"; kill "$verify_pid"; } 2>/dev/null || :
+	[ -z "${tpm_pid:-}" ] || kill -CONT "$tpm_pid" 2>/dev/null || :
 	[ -z "${collector_pid:-}" ] || kill -CONT "$collector_pid" 2>/dev/null || :
 	systemctl stop way-auditlog >/dev/null 2>&1 || :
 	journalctl -b -u way-auditlog --no-pager > "$WAY_RESULTS/collector.log"
@@ -43,40 +49,9 @@ collector_pid=$(systemctl show way-auditlog -p MainPID --value)
 [ "$collector_pid" -gt 1 ] || fail 'collector pid'
 kill -STOP "$collector_pid"
 "$probe" many 3000 0 > "$WAY_RESULTS/producer.log" || fail 'initial backlog'
-"$verify" verify "$log" --live --require-quoted > "$WAY_RESULTS/lagged.log" 2>&1 &
-verify_pid=$!
-start=$(date +%s)
-last_growth=$start
-last_size=$(stat -c %s "$log")
-batch=43
-n=0
-while kill -0 "$verify_pid" 2>/dev/null; do
-	n=$((n+1)); [ "$n" -lt 400 ] || fail 'verifier exceeded 100 s'
-	current=$(date +%s)
-	[ "$((current - start))" -le 70 ] || fail 'verifier exceeded 70 s cap'
-	# A short run advances the WAL; keeping the service active makes its lock
-	# visible to the verifier while the queued kernel records remain ahead.
-	kill -CONT "$collector_pid"
-	sleep .03
-	kill -STOP "$collector_pid"
-	size=$(stat -c %s "$log")
-	if [ "$size" -gt "$last_size" ]; then last_growth=$current; last_size=$size; fi
-	[ "$((current - last_growth))" -lt 4 ] || fail 'collector made no WAL progress'
-	kernel_head=$("$probe" status | sed -n 's/.*head=\([0-9]*\).*/\1/p')
-	journal_frames=$((size / 512))
-	backlog=$((kernel_head - journal_frames))
-	# Keep more than one collector pulse queued, within the kernel's audit
-	# buffer. The 700-record floor let the verifier catch up; a 3000-record
-	# replenishment made the buffer report GAPs. Both fail this fixture.
-	if [ "$backlog" -lt 1500 ]; then
-		"$probe" many 1000 "$batch" >> "$WAY_RESULTS/producer.log" || fail 'backlog replenishment'
-		batch=$((batch + 1000))
-	fi
-	sleep .2
-done
-rc=0
-wait "$verify_pid" || rc=$?
-elapsed=$(($(date +%s) - start))
+fixture_name='live lag cap'
+. /way/payload/audit-lag-fixture.sh
+fixture_run .03 anchored
 [ "$rc" -eq 3 ] || fail "verifier exited $rc after ${elapsed}s"
 [ "$elapsed" -ge 58 ] && [ "$elapsed" -le 70 ] || fail "cap was ${elapsed}s"
 grep -q 'way-auditlog: INCONCLUSIVE' "$WAY_RESULTS/lagged.log" || fail 'not inconclusive'

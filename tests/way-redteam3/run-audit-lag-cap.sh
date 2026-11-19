@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build then take the lane lock for the single instance guest.
+# Build then take the lane lock for the single instance guest. Passes only on the guest's
+# HELD line; a fixture that did not hold exits 4 (lag-verdict.sh).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
@@ -14,5 +15,13 @@ kernel_out instance
 export WL_KERNEL_OUT
 payload=$(sh "$WL/tests/way-auditquote/build.sh")
 cp "$WL/tests/way-redteam3/audit-lag-cap-test.sh" "$payload/test.sh"
-flock "$WL/local/locks/lane-heavy.lock" \
-	sh "$WL/tools/instance/run-instance.sh" "$payload"
+cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
+{
+	status=0
+	flock "$WL/local/locks/lane-heavy.lock" \
+		sh "$WL/tools/instance/run-instance.sh" "$payload" 2>&1 || status=$?
+	echo "$status" > "$TMPDIR/instance.status"
+} | tee "$TMPDIR/instance.log"
+read -r status < "$TMPDIR/instance.status"
+sh "$WL/tests/way-redteam3/lag-verdict.sh" audit-lag-cap "$TMPDIR/instance.log" "$status" \
+	'WAY-RT3-HELD live quoted lag capped at '

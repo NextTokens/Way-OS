@@ -15,6 +15,13 @@ and one more: a full order as the kernel reports it, from capability to ima, tha
 must be lsm-order itself, so a later change of order cannot leave a document stale. (A full order
 without apparmor is the report of a kernel that does not build it and is held to the two rules.)
 
+What it is: a tripwire over literal spellings on one line, not an enforcement. A list split
+across a line continuation, held in a variable (lsm=$LIST) or assembled at run time escapes it;
+outside a git checkout it cannot run. A built-in list that does not name apparmor passes it,
+because it cannot put bpf ahead of apparmor, though security=apparmor then appends AppArmor after
+bpf. The order a kernel really runs is checked by booting it: lsm_order in
+tests/way-lsmorder/test.sh and instance-run.sh.
+
 Usage: python3 tests/way-lsmorder/order-check.py [--file <path>]...
   --file  check these files (tracked or not) instead of the tracked files, for instance an old
           version of a document taken with git show

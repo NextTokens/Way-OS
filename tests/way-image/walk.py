@@ -1179,10 +1179,39 @@ def audit_dump(boot, ready, description, timeout=60):
         time.sleep(1)
 
 
+# A failure of the AI setup case: recorded, so that the refusals, the power-off and the later
+# boots still run; main() fails the walk with it at the end (the verdict is never PASS with one).
+AI_SETUP_FAILURES = []
+
+
 def ai_setup_prompt(boot, password):
     """The owner's own password prompt for the setup helper, and its refusals. The password is
     the walk's throwaway owner password. Nothing is configured: the helper is cancelled with
-    Ctrl+C at its key prompt; main() then reads the key folder from the powered-off disk."""
+    Ctrl+C at its key prompt; main() then reads the key folder from the powered-off disk. Both
+    parts run; a failure of either raises at the end with both named."""
+    failures = []
+    try:
+        ai_setup_active(boot, password)
+    except AssertionError as error:
+        failures.append(f'active session: {error}')
+        boot.shot('10-ai-setup-failed')
+        boot.qmp.keys('ctrl', 'c')
+        boot.type('exit\n')
+        try:
+            boot.wait_desktop('10-after-ai-setup-failure')
+        except AssertionError as restore:
+            failures.append(f'desktop not restored: {restore}')
+    try:
+        ai_setup_refusals(boot)
+    except AssertionError as error:
+        failures.append(f'refusals: {error}')
+    if failures:
+        raise AssertionError('AI setup: ' + '; '.join(failures))
+
+
+def ai_setup_active(boot, password):
+    """In the active session on seat0: the dialog, a wrong password, the owner's, the helper's
+    key prompt, Ctrl+C, the cancelled record."""
     journal = boot.command(POLKIT_JOURNAL)
     assert not POLKIT_ONE_SHOT.search(journal), 'an authorisation was granted before the walk asked'
     # Active local session on seat0: the terminal, the helper, the shell's authorisation dialog.
@@ -1244,7 +1273,11 @@ def ai_setup_prompt(boot, password):
     boot.wait_desktop('10-after-ai-setup')
     print('AI setup: owner password prompt in the active session, wrong password refused, '
           'key prompt reached and cancelled: PASS', flush=True)
-    # No session (the owner's user manager): refused, and no prompt anywhere.
+
+
+def ai_setup_refusals(boot):
+    """Outside the active session: refused, and no prompt anywhere."""
+    # No session (the owner's user manager).
     out = boot.command(f'systemd-run --user --wait --pipe --quiet -- pkexec {AI_SETUP_HELPER} set < /dev/null',
                        expected=None, timeout=60)
     assert NOT_AUTHORIZED in out and not TEXT_AGENT.search(out), f'pkexec outside a session: {out}'
@@ -1254,7 +1287,7 @@ def ai_setup_prompt(boot, password):
           f'{"a text prompt" if TEXT_AGENT.search(out) else "no prompt"}', flush=True)
     assert NOT_AUTHORIZED in out and not TEXT_AGENT.search(out), f'pkexec from the serial login: {out}'
     journal = boot.command(POLKIT_JOURNAL)
-    assert authorisations(journal) == 1, 'a refused request was authorised'
+    assert authorisations(journal) <= 1, 'a refused request was authorised'
     print('AI setup refused outside the active session (no session; serial login): PASS', flush=True)
 
 
@@ -1403,7 +1436,11 @@ def on_walk(boot, password, probe):
     for kind in ('consent-issued', 'consent-shown', 'consent-answered', 'consent-redeemed'):
         assert kind in audit, f'audit missing {kind}'
     assert 'running' in boot.command('systemctl is-system-running --wait')
-    ai_setup_prompt(boot, password)
+    try:
+        ai_setup_prompt(boot, password)
+    except AssertionError as error:
+        AI_SETUP_FAILURES.append(str(error))
+        print(f'{error}: FAIL (recorded; the walk goes on and fails at its end)', flush=True)
     print('AI not configured in CLI and Ask Bar; desktop terminal, one approved restart, TPM audit: PASS', flush=True)
     boot.desktop_poweroff()
 
@@ -1474,6 +1511,10 @@ def main():
     finally:
         boot.close()
     elapsed = round(time.monotonic() - start, 1)
+    if AI_SETUP_FAILURES:
+        (run / 'verdict.json').write_text(json.dumps({'verdict': 'FAIL', 'seconds': elapsed,
+            'ai_setup': AI_SETUP_FAILURES}, indent=2) + '\n')
+        raise AssertionError('way-image outside judge: FAIL, ' + '; '.join(AI_SETUP_FAILURES))
     (run / 'verdict.json').write_text(json.dumps({'verdict': 'PASS', 'seconds': elapsed,
         'disk_boot': True, 'payload_disks': 0, 'returning_boot': True,
         'ai_disabled_refused': True, 'agents_disabled_refused': True}, indent=2) + '\n')

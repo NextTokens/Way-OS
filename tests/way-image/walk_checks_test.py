@@ -179,7 +179,13 @@ def ai_setup_cases():
     check('AI setup: the disk is read between the first and the returning boot',
           main.find('on_walk(boot, password, probe)') < main.find('ai_configuration_on_disk(disk, run)')
           < main.find('returning_walk(boot, password)'))
-    case = inspect.getsource(walk.ai_setup_prompt)
+    check('AI setup: a recorded failure fails the walk before its PASS verdict',
+          0 < main.find('if AI_SETUP_FAILURES:') < main.find("'verdict': 'PASS'"))
+    whole = inspect.getsource(walk.ai_setup_prompt)
+    check('AI setup: the refusals run whatever the active part did',
+          whole.find('ai_setup_active(boot, password)') < whole.find('ai_setup_refusals(boot)')
+          and 'raise AssertionError' in whole)
+    case = inspect.getsource(walk.ai_setup_active)
     check('AI setup: a wrong password comes before the owner\'s',
           0 <= case.find("boot.type('wrong'") < case.find("boot.type(password)"))
     check('AI setup: the cancel is Ctrl+C after the model', case.find("'walk-model\\n'") < case.find("keys('ctrl', 'c')"))

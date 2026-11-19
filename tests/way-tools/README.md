@@ -117,8 +117,10 @@ looked for only above a boundary that no test can reach, since a test may print 
 - for a walk of an installed image, which boots quietly and prints no such line: the length
   of the console when the walk gave the guest its first input (a line on the serial port, a
   key, the pointer), which the walks' boot class notes itself (`watch_input()`,
-  `--before-test`). An installed image holds no test code, so test text reaches its console
-  only through what the walk does. Without that number the judge does not look for the
+  `--before-test`). The product image holds no test code, and the two test-only units of the
+  walk's private disk (the kiosk probe and the shutdown flush unit) write nothing of their
+  own to the console before the first input (systemd's own status lines aside), so test text reaches its console only through what the
+  walk does. Without that number the judge does not look for the
   stub's words, and refuses `--measured`.
 
 A caller that knows its boot has a TPM and is meant to be measured says `--measured`: the
@@ -184,8 +186,10 @@ What root in a guest can still do, exactly:
   line it printed with a kernel-shaped time stamp would be taken for the kernel's. The
   kernel's own notice of the power-off is required on that console, so one that stays closed
   fails the run.
-- **A walk** runs no test code in the guest but one test-only shutdown unit (the desktop
-  power-off's flush, written into the walk's private disk) and its user is not root. Its journal is the
+- **A walk** runs no test code in the guest but the two test-only units the combined
+  installer writes into the walk's private disk (`install_with_kiosk_probe` in
+  `tests/way-image/walk.py`: the kiosk probe and the desktop power-off's shutdown flush
+  unit), and its user is not root. Its journal is the
   system's own: the judge sees what journald recorded, fetched by ONE query whose records
   carry their priorities (`tools/journal-export.py` puts them in form, `journal-race.py` is
   the control: a warning that reaches the journal while the walk fetches it is in the export

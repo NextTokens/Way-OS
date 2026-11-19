@@ -15,12 +15,16 @@ printf %s "way-walk-flush-$token" > /sys/kernel/security/apparmor/.remove 2>/dev
 # stops before it), takes it; then until the journal holds it, and the journal is on the disk:
 # the walk reads it from there after the power-off. Bounded (the unit's TimeoutStopSec=30); a
 # record that never arrives is not made up here: the walk then finds none and fails.
-timeout 3 grep -m 1 -F -q "way-walk-flush-$token" /dev/kmsg
+# A wait that runs out says so on the console (the walk quotes it in its failure line); a
+# healthy stop prints nothing.
+say() { printf 'way-image-flush-at-stop: %s\n' "$*" > /dev/console 2>/dev/null; }
+timeout 3 grep -m 1 -F -q "way-walk-flush-$token" /dev/kmsg ||
+    say "TIMEOUT: the record way-walk-flush-$token did not reach the kernel log within 3 s"
 n=0
 until journalctl -k -b -q -o cat --no-pager 2>/dev/null | grep -F -q "way-walk-flush-$token"; do
     n=$((n + 1))
-    [ "$n" -lt 40 ] || break
+    [ "$n" -lt 40 ] || { say "TIMEOUT: the record way-walk-flush-$token is not in the journal after 10 s"; break; }
     sleep 0.25
 done
-journalctl --sync 2>/dev/null
+journalctl --sync 2>/dev/null || say "the journal could not be synced"
 exit 0

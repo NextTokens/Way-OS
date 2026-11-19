@@ -171,9 +171,14 @@ class Boot:
     def watch_input(self):
         """Note how long the console was when this walk first gave the guest
         input: a line typed on the serial port, a key or the pointer. The
-        installed image holds no test code that runs before it (the walk's
-        test-only shutdown unit, install_flush_at_stop, runs only as the guest
-        goes down), so nothing of a test can stand on the console above that point; tools/judge-boot.sh looks there, and
+        product image holds no test code. The walk's private installed disk holds
+        two test-only units, both written by the combined installer
+        (install_with_kiosk_probe): the kiosk probe, which starts at boot and
+        writes its results only under /run/way-kiosk-probe and its journal, and
+        the shutdown flush unit, which runs only as the guest goes down and
+        writes to the console only when one of its waits runs out. So no test
+        text stands on the console above that point (systemd's own status lines
+        aside); tools/judge-boot.sh looks there, and
         only there, for the firmware's word that it failed to measure the boot
         (--before-test). Looking at the screen is no input. Every Boot calls
         this once its process and its QMP connection exist."""
@@ -750,8 +755,9 @@ class Boot:
         are, security/apparmor/capability.c), and it names the token, which ties it to this
         flush; the export must hold it, or the walk fails. Through the serial login, at every
         ending through it. The desktop power-off does not use it: its last interaction is the
-        click that confirms it, so its flush is the test-only shutdown unit the walk writes into
-        its private disk (install_flush_at_stop), as the guest goes down. Cost: one window (a
+        click that confirms it, so its flush is the test-only shutdown unit of the walk's private
+        disk (install_flush_at_stop; with the kiosk probe, one of the disk's two test-only units
+        from the combined installer), as the guest goes down. Cost: one window (a
         second on the image) and the command."""
         path = self.prepare_flush()
         data = self.command(f'sh {path}')
@@ -769,8 +775,13 @@ class Boot:
         else:
             mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
             what = f'who, token {token}'
+        said = ''
+        if getattr(self, 'flush_at_stop', False):
+            tail = self.log.read_bytes().decode(errors='replace')
+            said = ' | '.join(line.strip() for line in tail.splitlines() if 'way-image-flush-at-stop' in line)
+            said = f'; the shutdown flush unit: {said[-600:]}' if said else '; the shutdown flush unit said nothing on the console'
         assert any(mark.search(line) for line in export.splitlines()), \
-            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter ({what}) made no audit record in it'
+            f'kernel log of boot {self.run.name!r}: the flush of the rate limiter ({what}) made no audit record in it{said}'
 
     def audit_count(self, export_path):
         """Print the boot's Linux-audit records in the walk's own log: how many, and whether a
@@ -809,12 +820,30 @@ class Boot:
         self.audit_count(path)
         print(f'{self.run.name}: kernel log fetched and judged, no splat: PASS', flush=True)
 
+    # How long a walk waits for the guest to end after its power-off was asked: the shutdown
+    # flush unit may take up to its TimeoutStopSec (30 s, tests/way-image/flush-at-stop.service)
+    # on top of the rest of the shutdown, so twice that.
+    POWEROFF_WAIT = 60
+
+    def power_pending(self, start, what):
+        """The failure line of a power-off that did not end: what the shutdown flush unit said on
+        the console (it says only when a wait of its ran out) and systemd's lines about it."""
+        tail = self.log.read_bytes()[start:].decode(errors='replace')
+        said = [line.strip() for line in tail.splitlines()
+                if 'way-image-flush-at-stop' in line or 'flush of the kernel log' in line]
+        raise AssertionError(f'{what} within {self.POWEROFF_WAIT} s'
+                             + ('; the shutdown flush unit: ' + ' | '.join(said)[-600:] if said
+                                else '; the shutdown flush unit said nothing on the console'))
+
     def poweroff(self):
         self.flush_limiter()
         self.logged_in = False
         start = self.log.stat().st_size
         self.send('systemctl poweroff')
-        rc = self.process.wait(timeout=30)
+        try:
+            rc = self.process.wait(timeout=self.POWEROFF_WAIT)
+        except subprocess.TimeoutExpired:
+            self.power_pending(start, 'the guest did not power itself off')
         assert rc == 0, f'guest did not power itself off: {rc}'
         self.shutdown_log(start)
         print('guest powered itself off: PASS', flush=True)
@@ -843,10 +872,10 @@ class Boot:
         start = self.log.stat().st_size
         self.qmp.click(730, bottom - 44)
         try:
-            rc = self.process.wait(timeout=15)
+            rc = self.process.wait(timeout=self.POWEROFF_WAIT)
         except subprocess.TimeoutExpired:
             self.shot('09-power-pending')
-            raise AssertionError('desktop power-off confirmation did not end the guest')
+            self.power_pending(start, 'desktop power-off confirmation did not end the guest')
         assert rc == 0, f'power-off returned {rc}'
         self.shutdown_log(start)
         print('desktop power-off confirmation ended the guest: PASS', flush=True)

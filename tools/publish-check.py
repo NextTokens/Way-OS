@@ -14,7 +14,7 @@ command or the allow-list is wrong, 0 otherwise.
 Classes:
   machine-path  an absolute path that exists on one machine only (a data or removable-drive
                 mount, a Windows drive, this checkout's own location)
-  home-path     a home folder (/home/NAME, /Users/NAME, C:\\Users\\NAME, this user's $HOME)
+  home-path     a home folder (of Linux, macOS or Windows, and this user's own)
   host-name     this machine's host name
   session       an agent session identifier or its private folder
   email         an e-mail address that is not a reserved, example or no-reply address
@@ -26,7 +26,8 @@ Classes:
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
   <class> | <path glob> | <text the finding contains> | <reason>
-Every entry needs a written reason. Key material found by parsing is never allowed.
+Every entry needs a written reason. Key material found by parsing is never allowed. A
+finding in the allow-list itself is covered when an entry there lists its text.
 """
 import argparse
 import base64
@@ -44,8 +45,8 @@ LARGE = 1_000_000
 CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
            "private-key", "credential", "large-file")
 
-# Paths that exist on one machine only. A path inside a guest or a build (/home/build, a
-# guest's /mnt/way) is allowed by an entry with its reason.
+# Paths that exist on one machine only. A path inside a guest or a build (the neutral home
+# of reproducible builds, a guest's own mounts) is allowed by an entry with its reason.
 MACHINE = re.compile(
     r"(?<![\w.$/-])/(?:data|mnt|media|Volumes|run/media)(?=[/\s'\"`)\],;:]|$)[^\s'\"`)\],;]*"
     r"|(?<![\w\\])[A-Za-z]:\\(?!Users\\)[A-Za-z0-9._ -]{2,}\\[^\s'\"`]+")
@@ -267,9 +268,10 @@ def blob_findings(data, machine):
 
 
 class Allow:
-    def __init__(self, path):
+    def __init__(self, path, own_path=None):
         self.entries = []
         self.errors = []
+        self.own_path = own_path
         if not path.exists():
             self.errors.append(f"{path}: no such file")
             return
@@ -293,6 +295,8 @@ class Allow:
     def covers(self, cls, path, text):
         if text.endswith("(parsed)"):
             return False  # key material found by parsing is never allowed
+        if path == self.own_path:
+            return any(entry[0] == cls and text in entry[2] for entry in self.entries)
         for entry in self.entries:
             if entry[0] == cls and fnmatch.fnmatchcase(path, entry[1]) and entry[2] in text:
                 entry[4] += 1
@@ -379,7 +383,12 @@ def main(argv=None):
     which.add_argument("--history", metavar="REV")
     args = parser.parse_args(argv)
     repo = args.repo
-    allow = Allow(args.allow or Path(repo) / "tools/publish-allow.txt")
+    allow_path = (args.allow or Path(repo) / "tools/publish-allow.txt").resolve()
+    try:
+        own = allow_path.relative_to(Path(repo).resolve()).as_posix()
+    except ValueError:
+        own = None
+    allow = Allow(allow_path, own)
     if allow.errors:
         for error in allow.errors:
             print(f"publish-check: allow-list {error}", file=sys.stderr)

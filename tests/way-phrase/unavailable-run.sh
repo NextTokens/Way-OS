@@ -6,7 +6,7 @@ cd "$WL"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 # The test needs the attention-key device (unavailable-test.sh), which the image variant's
 # kernel has: asked for here, as protocol-run.sh does, not left to the caller's environment.
-export WL_KERNEL_SRC=$WL/linux
+export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT

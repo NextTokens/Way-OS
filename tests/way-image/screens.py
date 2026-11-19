@@ -9,7 +9,7 @@ is read in the header band wherever the window was placed.
 from pathlib import Path
 import sys
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'brand'))
@@ -52,8 +52,14 @@ def _clusters(ink, gap):
 
 
 def title_visible(image, title, threshold=160, rows=TITLE_ROWS, size=TITLE_SIZE):
-    """Whether one line reads `title` alone in its run of ink, anywhere in the rows."""
+    """Whether one line reads `title` alone in its run of ink, anywhere in the rows: light on a
+    dark header (the dark style) or dark on a light one (GNOME's default style, as the WayLinux
+    image shows its terminal: the stack's walk screenshot 03-terminal-ready.png)."""
     image = image.convert('RGB')
+    return any(_title_in(view, title, threshold, rows, size) for view in (image, ImageOps.invert(image)))
+
+
+def _title_in(image, title, threshold, rows, size):
     band = size + 7
     for y in range(rows[0], rows[1] - band, 2):
         ink = image.crop((0, y, image.width, y + band)).getchannel('R').point(

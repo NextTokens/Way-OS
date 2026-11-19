@@ -62,7 +62,7 @@ An entry allows one exact finding in one file: the path is compared whole, the f
 full matched text (or `sha256:<hex>` of it, for a secret that must not be written out), and
 every entry needs a written reason. An entry that allows nothing in the tree checked is stale
 and fails the check. Key material found by parsing is never allowed. A finding inside the
-allow-list itself is covered when an entry there names exactly its text.
+allow-list itself is covered when an entry there names exactly its text (or its digest).
 
 Beside it, an optional history allow-list (the allow-list's name with `-history`, by default
 tools/publish-allow-history.txt), same format, allows findings that exist only in past versions
@@ -464,7 +464,7 @@ class Allow:
                 self.entries.append({"cls": cls, "path": where, "text": text, "line": number, "used": 0})
 
     def names(self, cls, text):
-        return any(e["cls"] == cls and e["text"] == text for e in self.entries)
+        return any(e["cls"] == cls and e["text"] in (text, sha(text)) for e in self.entries)
 
     def covers(self, cls, path, text):
         if text.endswith("(parsed)"):

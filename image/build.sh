@@ -131,7 +131,7 @@ git ls-files -z services/broker services/ask services/compat | xargs -0 cp --par
 cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
 . tools/instance/image.env
 cp image/packages/guest.py image/packages/preview.list image/packages/refused.list \
-    image/packages/held.list "$PAYLOAD/packages/"
+    image/packages/held.list image/packages/own.list "$PAYLOAD/packages/"
 # The Secure Boot build writes uefi here (image/secureboot/build.sh).
 printf 'standard\n' > "$PAYLOAD/packages/kind"
 printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \

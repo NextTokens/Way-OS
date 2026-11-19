@@ -537,6 +537,22 @@ def agreement_case():
                and '--report' not in lines[0] for lines in strict.values()), str(strict))
 
 
+def staging_case():
+    """image/build.sh puts in the payload's packages/ every file guest.py reads from there (the
+    host tests cannot run guest.py; a missing file would fail only in the builder guest)."""
+    guest_text = (ROOT / 'image/packages/guest.py').read_text()
+    read = set(re.findall(r"HERE / '([^']+)'", guest_text))
+    build = (ROOT / 'image/build.sh').read_text().replace('\\\n', ' ')
+    copied = set(re.findall(r'image/packages/([A-Za-z0-9_.-]+)', ' '.join(
+        line for line in build.splitlines() if line.lstrip().startswith('cp ') and '"$PAYLOAD/packages/"' in line)))
+    written = set(re.findall(r'"\$PAYLOAD/packages/([A-Za-z0-9_.-]+)"', build))
+    missing = sorted(read - copied - written)
+    result('image/build.sh stages every file guest.py reads', bool(read) and not missing,
+           f'missing {missing}')
+    sources = {p.name for p in (ROOT / 'image/packages').iterdir() if p.suffix == '.list'}
+    result('every list of image/packages is staged', sources <= copied, str(sorted(sources - copied)))
+
+
 def guest_scripts_case():
     """Every guest script that installs packages takes them from the snapshot."""
     tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'image', 'tools/instance', 'services',
@@ -575,6 +591,7 @@ def main():
     guest_scripts_case()
     image_builders_case()
     agreement_case()
+    staging_case()
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)

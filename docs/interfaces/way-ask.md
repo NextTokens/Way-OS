@@ -1,7 +1,7 @@
 # Asking the system: provider broker, answer route and `ai`
 
 Built under `services/broker/` and `services/ask/`. This is the answer-only part of W5.
-The code is a C port of the broker, configuration parser, JSON extractor, mock provider,
+The code is a C port of the broker, configuration parser, JSON extractor, test-only mock provider,
 answer route and shell renderer from the old tree at `a581659e`. Each carried file names
 its source. Linux supplies transport, process identity, TLS and service management.
 
@@ -10,8 +10,8 @@ export TMPDIR=$PWD/local/tmp/way-ask
 mkdir -p "$TMPDIR"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
-make -C services -f broker/Makefile             # local/build/way-ask/plain/bin
-make -C services -f broker/Makefile SAN=1       # local/build/way-ask/san/bin
+make -C services -f broker/Makefile             # local/build/way-ask/product/bin
+make -C services -f broker/Makefile TEST_MOCK=1 # test double: plain/bin
 sh tests/way-ask/run.sh                        # plain and ASan/UBSan scenarios
 sh tests/way-ask/instance.sh                   # guest-only installation and smoke test
 sh tests/way-ask/regressions.sh                # existing LSM, audit, consent guest suites
@@ -27,8 +27,9 @@ the maintained distribution libraries instead of a second vendored TLS stack.
 ## Processes and trust
 
 - `wayllm-broker --config DIR [--keys DIR] [--ca-file FILE] [--default NAME]` owns the
-  provider table. Endpoint `wayllm-broker`; default `mock` unless explicitly selected.
-  An empty configuration directory serves just the built-in mock. Configuration is read
+  provider table. Endpoint `wayllm-broker`; a single provider selects itself, and an
+  empty directory means AI is not configured. The mock exists only in test builds.
+  Configuration is read
   at startup, so a change takes effect on restart. A bad table prevents startup.
 - `way-askd` owns endpoint `way-ask`. A question produces **one** broker invocation with
   the configured provider's chat request template. The route is a separate small process,
@@ -36,7 +37,8 @@ the maintained distribution libraries instead of a second vendored TLS stack.
 - `ai [--provider NAME] [--model NAME] [--tokens N] [--timeout-ms N] [--brief] [--] QUESTION`
   joins its question arguments with spaces. It works from any shell. Default: 120 output
   tokens, 27 seconds, long answer. It exits 0 for an answer, 1 for a service/refusal/display
-  failure, 2 for invalid arguments. Explicit tokens above a provider's ceiling are refused.
+  failure, 2 for invalid arguments, and 3 with an `AI not configured` explanation when no
+  provider or usable credential exists. Explicit tokens above a provider's ceiling are refused.
 
 All three use `WAY_RUNTIME_DIR`, an absolute directory, through the existing shim.
 The endpoint directory must be writable only by the service account. Socket permissions
@@ -160,7 +162,7 @@ fetches or later calls that could escape the original deadline.
 
 ## Provider configuration and credentials
 
-At most six `.conf` files plus the built-in mock. The parser accepts `key = value`, blank
+At most six `.conf` files; a mock is linked only in `TEST_MOCK=1` test builds. The parser accepts `key = value`, blank
 lines and whole-line `#`/`;` comments. Values support escaped newline, tab, quote and
 backslash as in the old parser. Unknown/duplicate keys, duplicate names, reserved `mock`
 and `local` names, malformed/oversize files and tables, and symlinked files fail startup.
@@ -202,7 +204,7 @@ values are refused. One trailing newline is accepted. No command accepts a crede
 value on argv or over IPC, and no command lists or returns credentials. Plaintext scratch
 and copied headers are cleared; core dumps are disabled. Credentials and test CA private
 keys are never tracked: the host tests generate throwaway fixtures only inside the private
-`local/tmp/way-ask/` run directory. Those fixtures authorize only the mock test server.
+`local/tmp/way-ask/` run directory. Those fixtures authorize only a local TLS test double.
 
 ## Errors and presentation
 
@@ -213,7 +215,7 @@ keys are never tracked: the host tests generate throwaway fixtures only inside t
 | -2 | provider HTTP/transport failure or answer service unavailable |
 | -3 | provider not registered |
 | -4 | no configured token budget, or requested tokens over budget |
-| -5 | missing/unsafe credential |
+| -5 | legacy credential error; missing/unsafe selected credentials now use -21 |
 | -6 | deadline expired (arrival versus active work has a distinct cause) |
 | -7 | internal/worker/protocol failure |
 | -8 | invalid delegated requester handle |
@@ -222,6 +224,7 @@ keys are never tracked: the host tests generate throwaway fixtures only inside t
 | -18 | TLS certificate/hostname/handshake failure |
 | -19 | invalid answer JSON |
 | -20 | oversize HTTP body or decoded answer |
+| -21 | AI not configured: no provider or no usable credential; no network request |
 
 `ai` flushes its wait line before calling. Every physical model line, including blank lines
 and wraps, starts `[AI MODEL/UNVALIDATED] `; mock lines start `[AI MOCK] `. C0 controls,
@@ -251,8 +254,15 @@ an accepted connection closes.
 uses `tools/instance/run-instance.sh`. Inside the throwaway Ubuntu guest only, the payload
 creates the service user, installs broker/answer units and `/usr/local/bin/ai`, runs a bash
 client as `nobody` both directly and through a oneshot systemd unit, verifies long labelled
-mock text and the original caller's kernel identity, and stops both services. The payload
+the no-provider mode and the original caller's kernel identity, then configures a local TLS
+stand-in with a generated key and checks the guest journal and process metadata. The payload
 contains both `run.sh` and `test.sh`. Its setup refuses to run outside `/way/payload`.
+
+The current operating-mode contract is [way-ai-modes.md](way-ai-modes.md). Product builds
+omit the mock object and its CLI label. `way-ai-setup set|replace|remove` reads a key
+without echo from a local TTY, stages it in a 0600 file under a 0700 broker-owned directory,
+records the change in the kernel audit chain, and restarts the broker. A product image has
+no preloaded provider.
 
 `tests/way-ask/regressions.sh` runs the existing `way-lsm normal`, `way-audit notpm` and
 `way-consent normal` suites with `WL_KERNEL_SRC` and `WL_KERNEL_OUT` selecting this unit's

@@ -3,14 +3,29 @@
 # Stage artifacts as files; installation and service changes happen only in QEMU.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
+kernel_src=${WL_KERNEL_SRC:-$root/linux}
 work="${WAY_ASK_SCRATCH:-$root/local/tmp/way-ask}/instance-$$"
 mkdir -p "$work/payload/bin" "$work/payload/lib"
 export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 make -C "$root/services" -f broker/Makefile way-ask EXTRA_CFLAGS=-Werror
 cp "$root/tools/instance/payloads/way-ask/"* "$work/payload/"
+cp "$root/tests/way-ask/guest_modes.py" "$work/payload/"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
+    -keyout "$work/payload/ca.key" -out "$work/payload/ca.pem" > "$work/certificate.log" 2>&1
+openssl req -newkey rsa:2048 -nodes -subj /CN=localhost \
+    -keyout "$work/payload/server.key" -out "$work/payload/server.csr" >> "$work/certificate.log" 2>&1
+printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$work/payload/extensions"
+openssl x509 -req -in "$work/payload/server.csr" -CA "$work/payload/ca.pem" \
+    -CAkey "$work/payload/ca.key" -CAcreateserial -days 1 -extfile "$work/payload/extensions" \
+    -out "$work/payload/server.pem" >> "$work/certificate.log" 2>&1
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
+    -c "$root/services/compat/way_audit_kernel.c" -o "$work/ai_setup_audit.o"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+    -C link-arg="$work/ai_setup_audit.o" "$root/image/ai_setup.rs" \
+    -o "$work/payload/bin/way-ai-setup"
 for name in wayllm-broker way-askd ai; do
-    binary="$root/local/build/way-ask/plain/bin/$name"
+    binary="$root/local/build/way-ask/product/bin/$name"
     cp "$binary" "$work/payload/bin/"
     ldd "$binary" | awk '$2 == "=>" && $3 ~ /^\// {print $3}
                          $1 ~ /^\/.*ld-linux/ {print $1}' |
@@ -20,4 +35,5 @@ WL=$root
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT
-sh "$root/tools/instance/run-instance.sh" "$work/payload"
+flock "$root/local/locks/lane-heavy.lock" \
+    sh "$root/tools/instance/run-instance.sh" "$work/payload"

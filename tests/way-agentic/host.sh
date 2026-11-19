@@ -13,6 +13,6 @@ for variant in plain san; do
     sh services/agentic/build.sh "$variant"
     make -s -C services OUT_ROOT="$out/gate" SAN="$san" EXTRA_CFLAGS=-Werror
     make -s -C tests/way-services OUT_ROOT="$out/gate" SAN="$san" EXTRA_CFLAGS=-Werror
-    make -s -C services -f broker/Makefile OUT_ROOT="$out/ask" SAN="$san" EXTRA_CFLAGS=-Werror
+    make -s -C services -f broker/Makefile OUT_ROOT="$out/ask" TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror
     python3 tests/way-agentic/host.py "$variant"
 done

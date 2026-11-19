@@ -8,7 +8,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export TMPDIR=$(sh "$WL/tests/way-redteam3/new-run-dir.sh" answer-restarts)
 echo "way-redteam3 run dir: $TMPDIR"
 mkdir -p "$TMPDIR/payload/bin" "$TMPDIR/payload/lib"
-make -C "$WL/services" -f broker/Makefile way-ask \
+make -C "$WL/services" -f broker/Makefile way-ask TEST_MOCK=1 \
 	OUT_ROOT="$WL/local/build/way-redteam3-ask" EXTRA_CFLAGS=-Werror
 cp "$WL/tools/instance/payloads/way-ask/"* "$TMPDIR/payload/"
 cp "$WL/tests/way-redteam3/answer-restart-test.sh" "$TMPDIR/payload/test.sh"

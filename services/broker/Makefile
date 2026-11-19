@@ -9,6 +9,11 @@ SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-r
 else
 VARIANT := plain
 endif
+ifeq ($(TEST_MOCK),1)
+MOCKFLAGS := -DWAY_ASK_TEST_MOCK
+else
+VARIANT := product
+endif
 OUT := $(OUT_ROOT)/$(VARIANT)
 CC ?= cc
 AR ?= ar
@@ -20,7 +25,7 @@ REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
 endif
 endif
 override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux -ffile-prefix-map=$(abspath $(OUT_ROOT))=/build/ask
-ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP
+ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(MOCKFLAGS) $(EXTRA_CFLAGS) -MMD -MP
 $(OUT)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<

@@ -40,7 +40,7 @@ install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /usr/lib/way-
     /usr/local/bin /etc/polkit-1/rules.d /usr/share/gnome-shell/extensions/way-desktop@waylinux
 cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
     bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
-cp bin/way-firstboot bin/way-audit-verify /usr/lib/way-image/
+cp bin/way-firstboot bin/way-ai-setup bin/way-audit-verify /usr/lib/way-image/
 install -m 755 bin/way-auditlog /usr/lib/way-auditlog/
 install -m 755 guest/audit-check /usr/lib/way-image/
 cp guest/session /usr/lib/way-image/session
@@ -48,6 +48,7 @@ cp guest/agent-request /usr/lib/way-image/agent-request
 chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session /usr/lib/way-image/agent-request
 printf 'u way-ask - "Way answer service" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\ng way-system-agent 61112\nu way-system-agent 61112:61112 "Confined Way system agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
+install -d -m 0700 -o way-ask -g way-ask /etc/wayllm/keys
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
 systemd-sysusers /etc/sysusers.d/way-auditlog.conf
 cp guest/70-way-auditlog.rules /etc/udev/rules.d/
@@ -79,6 +80,19 @@ cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 exec /usr/local/bin/ai "$@"
 WRAPPER
 chmod 755 /usr/lib/way-desktop/ask
+cat > /usr/local/bin/way-ai-setup <<'WRAPPER'
+#!/bin/sh
+exec /usr/bin/pkexec /usr/lib/way-image/way-ai-setup "$@"
+WRAPPER
+chmod 755 /usr/local/bin/way-ai-setup
+cat > /etc/polkit-1/rules.d/49-way-ai-setup.rules <<'RULE'
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec" &&
+        action.lookup("program") == "/usr/lib/way-image/way-ai-setup" &&
+        subject.user == "wayuser" && subject.local && subject.active)
+        return polkit.Result.AUTH_SELF;
+});
+RULE
 cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
 #!/bin/sh
 echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'
@@ -125,7 +139,7 @@ UNIT
 cat >> /etc/systemd/system/wayllm-broker.service.d/image.conf <<'UNIT'
 [Service]
 ExecStart=
-ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --default mock --setup-file /etc/way/setup
+ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --keys /etc/wayllm/keys --setup-file /etc/way/setup
 UNIT
 for unit in gdm3 serial-getty@ttyS0 getty@tty1; do
     mkdir -p "/etc/systemd/system/$unit.service.d"

@@ -62,12 +62,13 @@ try:
     start('broker',[ask/'wayllm-broker','--config',providers])
     start('ask',[ask/'way-askd'])
     wait_for(lambda:(work/'way-ask.sock').exists(),'ask endpoint')
-    q=call([ask/'ai','why restart way-w1-harmless?'])
-    check('[AI MOCK]' in q and not (work/'restarts').exists(),'question did not act')
+    q=call([ask/'ai','why restart way-w1-harmless?'],ok=False)
+    check('[AI ERROR] AI not configured.' in q and not (work/'restarts').exists(),
+          'unconfigured question did not act')
     for hostile in ['restart way-w1-harmless; proc.kill 1','restart way-w1-harmless and restart x',
                     'restart  way-w1-harmless','restart way-w1-harmless\n','restart way-w1-harmless\x1b[2J',
                     'restart way-w1-harmless\u202e','restart '+'x'*3080]:
-        call([ask/'ai',hostile],ok=not any(c in hostile for c in ['\n','\x1b','\u202e']) and len(hostile)<=3072)
+        call([ask/'ai',hostile],ok=False)
     check('prompt task=' not in text('prompt.log'),'hostile inputs raised no card')
     ai=start('action',[ask/'ai','restart','way-w1-harmless'])
     wait_for(lambda:'prompt task=' in text('prompt.log'),'exact action raises card')

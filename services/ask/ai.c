@@ -143,13 +143,24 @@ int main(int argc, char **argv)
     way_ask_response r;
     way_ask_call("way-ask",&q,&r,-1);
     if (r.status) {
+        if (r.status == WAYLLM_ERR_NOT_CONFIGURED) {
+            emit("AI ERROR", r.error, strlen(r.error), cols); return 3;
+        }
         char line[192];
         const char *why=!strcmp(r.error,"wait nearly over on arrival") ?
             "no answer: the model was busy with other requests until this one's wait was nearly over - nothing was asked; try again" : r.error;
         snprintf(line,sizeof(line),"status=%d: %s",r.status,why);
         emit("AI ERROR",line,strlen(line),cols); return 1;
     }
-    if (emit(r.provenance==WAY_ASK_MOCK ? "AI MOCK" : "AI MODEL/UNVALIDATED",r.text,r.text_len,cols)) return 1;
+#ifdef WAY_ASK_TEST_MOCK
+    const char *label = r.provenance==WAY_ASK_MOCK ? "AI MOCK" : "AI MODEL/UNVALIDATED";
+#else
+    if (r.provenance != WAY_ASK_MODEL) {
+        fputs("[AI ERROR] answer provenance refused\n", stderr); return 1;
+    }
+    const char *label = "AI MODEL/UNVALIDATED";
+#endif
+    if (emit(label,r.text,r.text_len,cols)) return 1;
     if (r.flags & WAY_ASK_CUT_LENGTH) {
         const char *notice="answer cut short: length limit reached";
         emit("AI NOTICE",notice,strlen(notice),cols);

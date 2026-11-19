@@ -252,7 +252,7 @@ class Boot:
         self.send(password)
         self.wait('Repeat password:')
         self.send(password)
-        self.wait(re.escape('Enable local AI features? [yes/no]:'))
+        self.wait(re.escape('Enable AI questions when a provider is configured? [yes/no]:'))
         self.send(ai)
         self.wait(re.escape('Enable agent automation? [yes/no]:'))
         self.send(agents)
@@ -1074,8 +1074,9 @@ def on_walk(boot, password, probe):
     assert 'ai=enabled' in boot.command('cat /etc/way/setup')
     boot.command('test -c /dev/way -a -c /dev/way-consent -a -c /dev/way-store -a -c /dev/way-engine -a -c /dev/way-decide')
     boot.command('test ! -r /dev/way-consent -a ! -w /dev/way -a ! -x /run/way-prompt')
-    answer = boot.command('ai --provider mock hello kernel')
-    assert '[AI MOCK]' in answer
+    answer = boot.command('ai hello kernel', expected=3)
+    assert '[AI ERROR] AI not configured.' in answer
+    assert '[AI ERROR] AI not configured.' in boot.command('ai --provider mock hello kernel', expected=3)
     assert re.search(r'^active$', boot.command('systemctl is-active way-sak.service'), re.M)
     boot.qmp.keys('ctrl', 'alt', 'f10')
     deadline = time.monotonic() + 4
@@ -1120,7 +1121,7 @@ def on_walk(boot, password, probe):
     boot.hold_ask_hotkey()
     boot.type('hello kernel\n')
     def labelled_answer(im):
-        return sum(g > r + 25 and b > r + 15 for r, g, b in
+        return sum(r > g + 25 and r > b + 25 for r, g, b in
                    (im.getpixel((x, y)) for x in range(115, 210) for y in range(530, 765))) > 50
     boot.wait_screen('04-ask', labelled_answer)
     boot.qmp.keys('esc')
@@ -1193,7 +1194,7 @@ def on_walk(boot, password, probe):
     for kind in ('consent-issued', 'consent-shown', 'consent-answered', 'consent-redeemed'):
         assert kind in audit, f'audit missing {kind}'
     assert 'running' in boot.command('systemctl is-system-running --wait')
-    print('AI, desktop terminal, Ask Bar, one approved restart, TPM audit: PASS', flush=True)
+    print('AI not configured in CLI and Ask Bar; desktop terminal, one approved restart, TPM audit: PASS', flush=True)
     boot.desktop_poweroff()
 
 def off_walk(boot, password):
@@ -1219,7 +1220,7 @@ def returning_walk(boot, password):
     assert_kernel_exposure(boot)
     assert 'Choose a password' not in boot.text() and 'Enable local AI' not in boot.text()
     boot.answer_units('returning boot')
-    assert '[AI MOCK]' in boot.command('ai hello again')
+    assert '[AI ERROR] AI not configured.' in boot.command('ai hello again', expected=3)
     assert 'ai=enabled\nagents=enabled' in boot.command('cat /etc/way/setup')
     assert 'boots=2' in boot.audit_check()
     boot.poweroff()

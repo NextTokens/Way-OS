@@ -121,6 +121,10 @@ cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-contr
     desktop/prompt/way-sak.service desktop/prompt/way-phrase.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
+    -c services/compat/way_audit_kernel.c -o "$OUT/helper/ai_setup_audit.o"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
+    -C link-arg="$OUT/helper/ai_setup_audit.o" image/ai_setup.rs -o "$PAYLOAD/bin/way-ai-setup"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     -o "$PAYLOAD/bin/way-audit-verify" tests/way-audit/verify/*.c
 # Nothing of the build machine's own system goes into an image. The Ask programs link
@@ -158,6 +162,7 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     (cd "$PAYLOAD" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$PAYLOAD/manifest"
+python3 image/product_ai_check.py "$PAYLOAD"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
 printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"

@@ -19,7 +19,7 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 Environment=WAY_RUNTIME_DIR=/run/way-ask
 UMask=0000
-ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --default mock
+ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --keys /etc/wayllm/keys
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

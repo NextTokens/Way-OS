@@ -11,7 +11,7 @@
 #include <unistd.h>
 static provider_config_t configs[PCFG_MAX_PROVIDERS];
 static int count;
-static const char *keys, *ca, *default_provider = "mock";
+static const char *keys, *ca, *default_provider;
 static const char *setup_file;
 /* Image deployments explicitly select an owner-controlled first-boot record.
  * Check it for every call, including direct broker clients. Missing, unsafe,
@@ -49,8 +49,23 @@ static void invoke(const way_ask_request *q, way_ask_response *r, way_msg_t *msg
         way_peer_close(&owner);
     }
     const char *name = q->provider[0] ? q->provider : default_provider;
-    if (!strcmp(name, "mock")) { provider_mock(q, r); return; }
+#ifdef WAY_ASK_TEST_MOCK
+    if (name && !strcmp(name, "mock")) { provider_mock(q, r); return; }
+#endif
+    if (!count) {
+        way_ask_error(r, WAYLLM_ERR_NOT_CONFIGURED, "AI not configured. Set up a provider to ask questions.");
+        return;
+    }
+    if (!name) {
+        way_ask_error(r, WAYLLM_ERR_NOT_CONFIGURED, "AI not configured. Set up a provider to ask questions.");
+        return;
+    }
     for (int i = 0; i < count; ++i) if (!strcmp(name, configs[i].name)) {
+        if (!provider_http_key_ready(&configs[i], keys)) {
+            way_ask_error(r, WAYLLM_ERR_NOT_CONFIGURED,
+                          "AI not configured. Provider credential is missing or unsafe.");
+            return;
+        }
         provider_http_json(&configs[i], q, r, keys, ca); return;
     }
     way_ask_error(r, WAYLLM_ERR_NO_PROVIDER, "requested provider is not registered");
@@ -70,9 +85,15 @@ int main(int argc, char **argv)
     if (!dir) goto usage;
     count = provider_config_reload(dir, configs, PCFG_MAX_PROVIDERS);
     if (count < 0) { fputs("wayllm-broker: provider configuration refused\n", stderr); return 1; }
-    int found = !strcmp(default_provider, "mock");
-    for (int i = 0; i < count; ++i) if (!strcmp(default_provider, configs[i].name)) found = 1;
-    if (!found) { fputs("wayllm-broker: default provider absent\n", stderr); return 1; }
+    if (!default_provider && count == 1) default_provider = configs[0].name;
+    if (default_provider) {
+        int found = 0;
+#ifdef WAY_ASK_TEST_MOCK
+        found = !strcmp(default_provider, "mock");
+#endif
+        for (int i = 0; i < count; ++i) if (!strcmp(default_provider, configs[i].name)) found = 1;
+        if (!found) { fputs("wayllm-broker: default provider absent\n", stderr); return 1; }
+    }
     if (curl_global_init(CURL_GLOBAL_DEFAULT)) return 1;
     int rc = way_ask_serve("wayllm-broker", invoke);
     curl_global_cleanup();

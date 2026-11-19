@@ -235,7 +235,7 @@ try:
     config('unbudgeted', max_output_tokens=None)
     config('tlswrong', base_url=f'https://127.0.0.1:{server.server_port}/answer', allowed_hosts='127.0.0.1')
     config('clear', base_url=f'http://localhost:{server.server_port}/answer')
-    broker = start('wayllm-broker', ['--config', str(CONFIG), '--keys', str(KEYS), '--ca-file', str(WORK/'ca.pem')])
+    broker = start('wayllm-broker', ['--config', str(CONFIG), '--keys', str(KEYS), '--ca-file', str(WORK/'ca.pem'), '--default', 'remote'])
     ask = start('way-askd')
     h,text,_ = call('mock', prompt='abc')
     check(h[3] == 0 and h[5] == 1 and text.startswith(b'[mock] reverse=cba') and len(text)>900, 'mock long answer')
@@ -247,7 +247,7 @@ try:
                          ('wirebig',-20),('status',-2),('redirect',-2)]:
         h,_,elapsed = call(model=model, timeout=200 if model=='slow' else 1200)
         check(h[3] == status, f'{model}: typed error {status} in {elapsed:.3f}s')
-    for name,status in [('denied',-11),('missing',-5),('unbudgeted',-4),('tlswrong',-18),('clear',-1),('absent',-3)]:
+    for name,status in [('denied',-11),('missing',-21),('unbudgeted',-4),('tlswrong',-18),('clear',-1),('absent',-3)]:
         count = len(requests)
         h,_,_ = call(provider=name)
         check(h[3] == status and len(requests)==count, name+' refused before HTTP request')
@@ -267,7 +267,7 @@ try:
         check(call(attach=f.fileno())[0][3] == -8, 'forged requester descriptor refused')
         check(call(endpoint='way-ask',attach=f.fileno())[0][3] == -1, 'answer route refuses caller attachments')
     (KEYS/'fixture').chmod(0o644)
-    check(call()[0][3] == -5, 'unsafe credential permissions refused')
+    check(call()[0][3] == -21, 'unsafe credential permissions refused')
     (KEYS/'fixture').chmod(0o600)
     with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
         slow = pool.submit(call, model='slow', timeout=400)
@@ -301,7 +301,7 @@ try:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     processes.append(client)
     time.sleep(.25)
-    broker = start('wayllm-broker', ['--config', str(CONFIG)])
+    broker = start('wayllm-broker', ['--config', str(CONFIG), '--default', 'mock'])
     ask = start('way-askd')
     output, _ = client.communicate(timeout=4)
     check(client.returncode == 0 and b'[AI MOCK] [mock] reverse=etuor etal' in output,
@@ -312,7 +312,7 @@ try:
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     processes.append(client)
     time.sleep(.25)
-    broker = start('wayllm-broker', ['--config', str(CONFIG)])
+    broker = start('wayllm-broker', ['--config', str(CONFIG), '--default', 'mock'])
     output, _ = client.communicate(timeout=4)
     check(client.returncode == 0 and b'[AI MOCK] [mock] reverse=rekorb etal' in output,
           'answer waits for broker startup')

@@ -113,7 +113,7 @@ serial log. These commands never boot or install onto a host disk.
 | `/lib/modules/7.3.4-way+` | Matching modules and depmod indexes; engine and decision modules load at boot |
 | `/usr/lib/way-w1` | Real plane, gate, clients, launcher, session supervisor, quota recorder and desktop presenter |
 | `/opt/way-ask/bin`, `/usr/local/bin/{ai,wayllm-broker,way-askd}` | Broker, answer route and labelled CLI, compiled and linked in the builder guest against the image's own C library and libcurl (hashes and tool versions in `/etc/way/guest-built`); wrappers drop Way rights |
-| `/etc/wayllm/providers.d` | Empty provider table: only the deterministic mock is available |
+| `/etc/wayllm/providers.d`, `/etc/wayllm/keys` | Empty provider table means AI not configured; the broker alone reads 0600 credentials from its 0700 directory after setup |
 | `/usr/share/gnome-shell/extensions/way-desktop@waylinux` | System Ask Bar extension and compiled schema; its Shell consent socket is not served |
 | `/usr/lib/way-prompt`, `/etc/way-prompt` | Separate Cage/GTK presenter, session-control helper and trusted return-session binding |
 | `/usr/lib/way-image` | First boot, session launcher and audit-check wrapper/verifier (the standard image's software TPM is the distribution's `swtpm` package, `/usr/bin/swtpm`) |
@@ -438,11 +438,13 @@ stops apt, not root).
 ## First boot
 
 The serial-console wizard asks for a password for the local account `wayuser`,
-then explicitly asks **Enable local AI features?** and **Enable agent
+then explicitly asks **Enable AI questions when a provider is configured?** and **Enable agent
 automation?**. It accepts only `yes` or `no`, without defaults. The wording and
 record format come from WayOS `userland/coreutils/firstboot.c:400–466` at
 `a581659e`; provisioning and durable writes are new Rust code with no crates.
-This test image explains that its AI answers are mocked.
+The image explains that AI questions are unavailable until `way-ai-setup set` configures
+an HTTPS provider and credential. It contains no mock provider or test credential; the
+build checks the staged payload and refuses a test artifact.
 
 The password is entered without echo, passed to `chpasswd` on stdin, and never
 placed on argv, in tracked files or in the medium. After provisioning succeeds,
@@ -559,7 +561,7 @@ qualification, a real local language model, VMware or hardware acceptance.
 | 4 | Ask and persist both consent questions; exercise disabled choices too |
 | 5 | Password login on the serial console |
 | 6 | Shell commands execute under the created account |
-| 7 | One `ai` question yields a labelled mock reply |
+| 7 | With no provider, `ai` explains AI is not configured and exits 3, including when `mock` is named |
 | 8 | A confined agent's restart requires approved consent and kernel redemption |
 | 9 | Guest poweroff causes QEMU to end by itself |
 | 10 | Boot settles to systemd `running`, with no failed unit |
@@ -567,7 +569,7 @@ qualification, a real local language model, VMware or hardware acceptance.
 | D2 | Graphical keystrokes do not appear on the serial console |
 | D3 | Open the installed GNOME terminal with its desktop shortcut |
 | D4 | Type a command in that terminal, observe its file/output, then close it |
-| D5 | Ask Bar answers visibly under the mock label |
+| D5 | Ask Bar visibly explains AI is not configured; exact actions still enter the consent path |
 | D6 | Type `restart` and click the armed graphical consent button; exactly one restart |
 | D7 | Open GNOME's power-off dialog from the desktop terminal and confirm with a pointer click |
 

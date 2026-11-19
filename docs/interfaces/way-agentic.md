@@ -24,6 +24,10 @@ remain ordinary questions and can never turn a model answer into an action.
 NUL/control characters, invalid UTF-8, Unicode direction/format controls and
 requests exceeding 3072 bytes fail before dispatch. No prefix is executed.
 Provider/model/token options still apply only to questions.
+Without a configured provider, ordinary questions return the labelled `AI not configured`
+mode and exit 3; they execute nothing. The exact restart grammar, observation tools,
+triggers and reviewed runbook steps retain their existing rights and consent path.
+The unimplemented `llm.chat` row still refuses, without invoking a model.
 
 `ai` routes this exact command before calling the answer service. It `exec`s
 `/usr/lib/way-agentic/way-action` with three separate arguments (`action`,

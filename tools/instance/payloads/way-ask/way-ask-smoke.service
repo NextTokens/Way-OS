@@ -6,5 +6,5 @@ After=way-ask.service
 [Service]
 Type=oneshot
 User=nobody
-ExecStart=/bin/bash -c 'ai --provider mock hello kernel'
+ExecStart=/bin/bash -c 'out=$(ai hello kernel); [ "$?" = 3 ] && grep -q "AI not configured" <<< "$out"'
 NoNewPrivileges=yes

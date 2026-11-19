@@ -55,6 +55,14 @@ static int read_key(const char *dir, const char *name, char key[129])
     key[n] = 0;
     return 0;
 }
+int provider_http_key_ready(const provider_config_t *cfg, const char *keys)
+{
+    if (!cfg->key_name[0]) return 1;
+    char key[129] = {0};
+    int ready = read_key(keys, cfg->key_name, key) == 0;
+    explicit_bzero(key, sizeof(key));
+    return ready;
+}
 /* Header fields cannot override framing, routing or libcurl's request machinery. */
 static int header_safe(const char *s)
 {
@@ -113,7 +121,8 @@ void provider_http_json(const provider_config_t *cfg, const way_ask_request *q,
     }
     if (!auth_template_valid(cfg)) goto done;
     if (cfg->key_name[0] && read_key(keys, cfg->key_name, key)) {
-        error = WAYLLM_ERR_NO_KEY; why = "provider credential missing or unsafe"; goto done;
+        error = WAYLLM_ERR_NOT_CONFIGURED;
+        why = "AI not configured. Provider credential is missing or unsafe."; goto done;
     }
     if (provider_config_render(cfg->auth_header, "", 0, "", 0, 0, key, auth, sizeof(auth)) < 0)
         goto done;

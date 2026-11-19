@@ -20,6 +20,12 @@ WRAPPER
     chmod 755 "/usr/local/bin/$name"
 done
 cp /way/payload/*.service /etc/systemd/system/
+mkdir -p /etc/systemd/system/wayllm-broker.service.d
+cat > /etc/systemd/system/wayllm-broker.service.d/test-ca.conf <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/wayllm-broker --config /etc/wayllm/providers.d --keys /etc/wayllm/keys --ca-file /way/payload/ca.pem
+UNIT
 systemctl daemon-reload
 systemctl start wayllm-broker.service way-ask.service
 sh /way/payload/test.sh

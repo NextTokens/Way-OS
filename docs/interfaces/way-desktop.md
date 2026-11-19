@@ -88,7 +88,9 @@ The shared answer transport waits up to 1.5 seconds for a route or broker socket
 not yet accepted the request, within the original answer deadline. If startup does not
 complete, the bar shows the CLI's labelled route or broker unavailable error.
 
-- `[AI MOCK]` rows are green; `[AI MODEL/UNVALIDATED]` rows are amber.
+- `[AI MOCK]` rows are green in a test fixture only; product images cannot contain the mock.
+  With no provider or usable key the bar shows `[AI ERROR] AI not configured`.
+  `[AI MODEL/UNVALIDATED]` rows are amber when a provider answers.
 - `[AI ERROR]` is red; `[AI NOTICE]` is neutral.
 - Every model line keeps its provenance prefix. Model text is never interpreted as markup
   or an action. This bar has no planner, verb dispatch or execution route.

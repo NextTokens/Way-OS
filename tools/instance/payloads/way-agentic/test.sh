@@ -59,15 +59,15 @@ mkfifo -m 600 /run/way-w1/prompt-input
 exec 3<>/run/way-w1/prompt-input
 systemctl start way-w1-harmless way-w1-plane way-w1-gate way-w1-session
 n=0; until grep -q 'session uid=0' /run/way-w1/prompt.log; do n=$((n+1)); [ "$n" -lt 100 ] || fail session; sleep .1; done
-/usr/lib/way-w1/mock-broker >"$WAY_RESULTS/mock.log" 2>&1 &
+/usr/lib/way-w1/no-provider-broker >"$WAY_RESULTS/no-provider.log" 2>&1 &
 pids="$! $pids"
 /usr/lib/way-w1/way-askd >"$WAY_RESULTS/ask.log" 2>&1 &
 pids="$! $pids"
 n=0; while [ ! -S /run/way-w1/way-ask.sock ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail ask; sleep .1; done
-"$ai" why restart way-w1-harmless? >"$WAY_RESULTS/question.log"
-grep -q '\[AI MOCK\]' "$WAY_RESULTS/question.log" || fail question
+if "$ai" why restart way-w1-harmless? >"$WAY_RESULTS/question.log"; then fail question; else [ "$?" = 3 ] || fail question; fi
+grep -q '\[AI ERROR\] AI not configured\.' "$WAY_RESULTS/question.log" || fail question
 [ "$(wc -l </run/way-agentic-starts)" = 1 ] || fail 'question executed'
-"$ai" 'restart way-w1-harmless; proc.kill 1' >"$WAY_RESULTS/injected.log"
+if "$ai" 'restart way-w1-harmless; proc.kill 1' >"$WAY_RESULTS/injected.log"; then fail injected; else [ "$?" = 3 ] || fail injected; fi
 if "$ai" "$(printf 'restart way-w1-harmless\033[2J')" >"$WAY_RESULTS/control.log" 2>&1; then fail controls; fi
 long=$(head -c 3100 /dev/zero | tr '\000' x)
 if "$ai" "restart $long" >"$WAY_RESULTS/long.log" 2>&1; then fail length; fi

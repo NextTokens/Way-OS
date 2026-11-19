@@ -108,10 +108,10 @@ fn run() -> io::Result<()> {
     }
     println!("=== Way test image first-boot setup ===");
     println!("Create the local login wayuser. No password is supplied with this image.");
-    println!("This test image answers AI questions with a labelled mock provider.");
+    println!("AI is not configured. Questions are unavailable until you set up a provider with way-ai-setup set.");
     if std::env::args().len() != 1 { return Err(io::Error::other("setup is incomplete")); }
     let mut secret = password("wayuser")?;
-    let ai = yes_no("Enable local AI features? [yes/no]: ")?;
+    let ai = yes_no("Enable AI questions when a provider is configured? [yes/no]: ")?;
     let agents = yes_no("Enable agent automation? [yes/no]: ")?;
     let second = yes_no("Add a second local user now? [yes/no]: ")?;
     if !Command::new("/usr/bin/id").arg("wayuser").stdout(Stdio::null())

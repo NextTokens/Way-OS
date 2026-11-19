@@ -30,11 +30,11 @@ cc -static -O2 -Wall -Wextra -Werror -I "$out/gate-kernel/include" \
  -o "$payload/bin/agentic-refusals" tests/way-agentic/refusals.c services/compat/way_rights_kernel.c services/compat/way_proc.c
 cc -static -O2 -Wall -Wextra -Werror \
  -o "$payload/bin/agentic-pressure" tests/way-agentic/pressure.c
-# Mock answer route requires no curl, so use a static protocol server fixture.
+# No-provider answer route requires no curl, so use a static protocol server fixture.
 cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/way-askd" \
  services/ask/ask.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
-cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/mock-broker" \
- tests/way-agentic/mock.c services/broker/server.c services/broker/protocol.c services/broker/provider_mock.c services/compat/way_ipc.c services/compat/way_proc.c
+cc -static -O2 -std=gnu11 -Wall -Wextra -Werror -o "$payload/bin/no-provider-broker" \
+ tests/way-agentic/no_provider.c services/broker/server.c services/broker/protocol.c services/compat/way_ipc.c services/compat/way_proc.c
 swtpm=${WL_SWTPM:-/usr/bin/swtpm}
 cp "$swtpm" "$payload/swtpm/"
 ldd "$swtpm" | awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\/.*ld-linux/ {print $1}' |

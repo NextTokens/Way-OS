@@ -15,7 +15,8 @@ through the whole history. New forms: hexadecimal run folders in a record and in
 blob that is binary only after its first 8000 bytes, a format-patch Date: header written in UTC
 (the patch still applies to the same tree), the report's list of rewritten words with path and
 line, and a run name of an unknown form listed by the report and refused by --strict and by the
-verifier. Wrong rules files and a dangling citation under --strict are refused;
+verifier, and the series refresh (tools/export-series.sh) writing UTC dates that still apply.
+Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
 Every planted string is put together at run time, so this file itself holds none of them.
@@ -298,6 +299,33 @@ def main():
                         f"run-name-ok | all | {novel_hex} | - | a made-up case name of a test\n")
     status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
     expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
+
+    # The series refresh writes UTC dates and the tree id; the series still applies to that tree.
+    kern = SCRATCH / "kern"
+    kern.mkdir()
+    git(kern, "init", "-q", "-b", "main")
+    (kern / "a.c").write_text("int a;\n")
+    git(kern, "add", "-A")
+    git(kern, "commit", "-q", "-m", "base", date="2026-11-13 09:00:00 -0500")
+    git(kern, "tag", "base-v1")
+    (kern / "a.c").write_text("int a;\nint b;\n")
+    git(kern, "commit", "-q", "-am", "one change", date="2026-11-14 23:30:00 -0500")
+    series_out = SCRATCH / "series-out"
+    run = subprocess.run(["sh", str(ROOT / "tools/export-series.sh")], capture_output=True, text=True,
+                         env=dict(ENV, WL_KERNEL_TREE=str(kern), WL_SERIES_BASE="base-v1", WL_SERIES_OUT=str(series_out)))
+    patches = sorted((series_out / "series").glob("*.patch")) if (series_out / "series").exists() else []
+    dates = [l for p in patches for l in p.read_text().splitlines() if l.startswith("Date: ")]
+    expect(f"the series refresh writes its patches with UTC dates (exit {run.returncode}: {run.stderr})",
+           run.returncode == 0 and len(patches) == 1 and dates == ["Date: Sun, 15 Nov 2026 04:30:00 +0000"])
+    expect("the series refresh writes the tree id", (series_out / "series.tree").exists()
+           and (series_out / "series.tree").read_text().strip() == git(kern, "rev-parse", "main^{tree}"))
+    if patches:
+        again = SCRATCH / "kern-again"
+        git(SCRATCH, "clone", "-q", "-b", "main", str(kern), str(again))
+        git(again, "reset", "-q", "--hard", "base-v1")
+        git(again, "am", "-q", str(patches[0]))
+        expect("the refreshed series applies and gives that tree",
+               git(again, "rev-parse", "HEAD^{tree}") == git(kern, "rev-parse", "main^{tree}"))
 
     # Refusals.
     short = SCRATCH / "short-rules.txt"

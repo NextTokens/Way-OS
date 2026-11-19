@@ -29,7 +29,9 @@ Gates, in order:
   tip           the tips' trees: the same paths, modes and types; every binary blob the same id
   patch-dates   every Date: header of kernel/series/*.patch at the published tip in UTC
   check-series  (--check-series DOWNLOADS) tools/check-series.sh at the published tip, offline,
-                with the release tarball from DOWNLOADS
+                with the release tarball from DOWNLOADS (a tip older than that check is checked
+                in a copy with this checkout's; --series-tree names the tree a tip without
+                kernel/series.tree must give)
   host-suite    at the published tip: sh tests/way-tools/run.sh and sh tools/publish-check.sh
                 (left out only with --no-host-suite, and the PASS line then says so)
 No network (check-series runs offline); nothing outside WORK is written.
@@ -238,10 +240,28 @@ class Run:
         return f"{len(patches)} patches, every Date: header in UTC"
 
     def check_series(self):
+        """The published tip's series rebuilds its kernel/series.tree. A tip older than
+        tools/check-series.sh is checked in a copy with this checkout's check (and fetch)."""
         env = dict(self.env, WL_KERNEL_OFFLINE="1", WL_KERNEL_DOWNLOADS=str(Path(self.args.check_series).resolve()),
                    WL_SERIES_SCRATCH=str(self.work / "tmp/series"))
-        run = self.sh("sh", "tools/check-series.sh", cwd=self.co, env=env, save="check-series.txt")
-        return run.stdout.strip().splitlines()[-1] if run.stdout.strip() else "PASS"
+        where, note = self.co, "the tip's own check"
+        if not (self.co / "tools/check-series.sh").exists():
+            where = self.work / "co-series"
+            self.sh("git", "clone", "-q", self.pub, where)
+            for name in ("check-series.sh", "fetch-kernel.sh"):
+                if not (where / "tools" / name).exists():
+                    (where / "tools" / name).write_bytes((HERE / name).read_bytes())
+            note = f"this checkout's check, in a copy of the tip ({where.name})"
+        if not (where / "kernel/series.tree").exists():
+            if not self.args.series_tree:
+                raise Stop("the published tip has no kernel/series.tree (give --series-tree)")
+            if where == self.co:
+                where = self.work / "co-series"
+                self.sh("git", "clone", "-q", self.pub, where)
+            (where / "kernel/series.tree").write_text(self.args.series_tree + "\n")
+            note += f", expected tree {self.args.series_tree[:12]} given by --series-tree"
+        run = self.sh("sh", "tools/check-series.sh", cwd=where, env=env, save="check-series.txt")
+        return (run.stdout.strip().splitlines() or ["PASS"])[-1] + f" ({note})"
 
     def host_suite(self):
         if not (self.co / "tests/way-tools/run.sh").exists():
@@ -279,6 +299,7 @@ def main(argv=None):
     parser.add_argument("--other-repo", action="append", default=[])
     parser.add_argument("--freeze-check", action="store_true")
     parser.add_argument("--check-series", metavar="DOWNLOADS")
+    parser.add_argument("--series-tree", metavar="ID", help="the tree the series must give, for a tip without kernel/series.tree")
     parser.add_argument("--no-host-suite", action="store_true")
     args = parser.parse_args(argv)
     work = Path(args.work).resolve()

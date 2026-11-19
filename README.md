@@ -3,9 +3,12 @@
 A Linux fork that carries the work of two earlier operating-system projects into a mature
 kernel: models as kernel-governed resources, memory the kernel can share and reclaim for AI
 workloads, agents governed from below with consent tokens and a tamper-evident audit trail,
-and small learned policies inside the kernel. The plan is `docs/PLAN.md`.
+and small learned policies inside the kernel. The plan is `docs/PLAN.md`; the road to the first
+release is `docs/ROADMAP.md`.
 
-**Status:** early. See the work packages in section 6 of the plan.
+**Status:** the governance work is proven in virtual machines only. Nothing has run on real
+hardware, there is no update mechanism, and the images are test builds: do not rely on it yet.
+`docs/ROADMAP.md` lists what stands between today and a first release.
 
 ## Rules for anyone working here
 
@@ -33,7 +36,9 @@ The Rust toolchain named in `kernel/base.env` must be installed with `rustup`, w
 
 | Path | What |
 |---|---|
-| `docs/PLAN.md` | The plan |
+| `docs/PLAN.md` | The plan: what the system is and why it is built this way |
+| `docs/ROADMAP.md` | The road to the first release: goals, stages and their exit conditions |
+| `docs/STATUS.md` | Where the work stands |
 | `kernel/` | Base release, configuration fragments, exported patch series |
 | `tools/` | Fetch, build and guest scripts |
 | `linux/` | The kernel tree (untracked; its own repository) |

@@ -182,6 +182,12 @@ worktree and branch.
 
 ## 6. Work packages
 
+Since 2026-11-18 the work is organised by release goals and stages: see `ROADMAP.md`. The work
+packages below are how the capabilities were first built, and each now serves a goal there: W0, W1
+and W3 serve goal 1 (the kernel governs agents and models); W2 serves goal 1 (the model store) and,
+for its GPU and NPU part, goal 7 after the first release; W4 is after the first release; W5 and W6
+serve goal 3 (an installable system).
+
 A package is done when its gate is shown working in a guest.
 
 | Id | Delivers | Gate |
@@ -215,5 +221,7 @@ run.
 
 - A second machine with shared-memory graphics before the GPU part of W2. Guests are enough
   for everything else.
-- Whether this repository becomes public, and when.
+- When this repository becomes public. It exists on GitHub since 2026-11-18, private for now, and
+  is written as if it were public already. The other decisions that wait for the owner are listed
+  in `ROADMAP.md`.
 - Confirmation of the licence split in section 5.2.

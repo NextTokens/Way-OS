@@ -48,7 +48,7 @@ class Check:
     def __init__(self, args):
         self.args = args
         self.src, self.out = sx.Reader(args.source), sx.Reader(args.export)
-        rules, _ = sx.load_rules(Path(args.rules), args.private)
+        rules, self.rule_files = sx.load_rules(Path(args.rules), args.private)
         self.edits = [r for r in rules if r.kind in sx.EDITS]
         self.keep_ids = [r for r in rules if r.kind == "keep-ids"]
         self.drops = [r for r in rules if r.kind == "drop-path"]
@@ -385,6 +385,8 @@ def main(argv=None):
     except (sx.Fail, OSError, ValueError) as error:
         print(f"sanitize-verify: {error}", file=sys.stderr)
         return 2
+    print("rules files: " + " ".join(str(f) for f in check.rule_files))
+    print("other repositories: " + " ".join(str(Path(r).resolve()) for r in args.other_repo))
     for key, value in sorted(check.counts.items()):
         print(f"{key}: {value}")
     for kind, places in sorted(check.word_kinds.items()):

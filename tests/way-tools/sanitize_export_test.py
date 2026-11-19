@@ -17,7 +17,7 @@ blob that is binary only after its first 8000 bytes, a format-patch Date: header
 line, and a run name of an unknown form listed by the report and refused by --strict and by the
 verifier, the series refresh's date step (tools/patch-dates-utc.py), and the gated dry run
 (tools/sanitize-dryrun.py): its PASS line only when every gate passed, a failing gate stopping
-it, and its freeze gate refusing a tag.
+it, its freeze gate refusing a tag, and each of its options reaching every tool it stands for.
 Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
@@ -321,6 +321,23 @@ def main():
                         f"run-name-ok | all | {novel_hex} | - | a made-up case name of a test\n")
     status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
     expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
+    # Every option of the dry run reaches every tool it stands for.
+    status, out, err = tool(DRYRUN, "--source", novel, "--work", SCRATCH / "dry-rules", "--kernel", other,
+                            "--private", private, "--rules", ok_rules, "--no-host-suite")
+    expect(f"the dry run gives its --rules to the exports and the verifier (exit {status}: {out[-300:]})",
+           status == 0 and all(str(ok_rules) in (SCRATCH / "dry-rules/proof" / f).read_text()
+                               for f in ("export-report1.txt", "export-report2.txt", "verify.txt")))
+    extra = SCRATCH / "extra"
+    extra.mkdir()
+    git(extra, "init", "-q", "-b", "main")
+    status, out, err = dry("dry-other", "--private", private, "--other-repo", extra)
+    reports = [(SCRATCH / "dry-other/proof" / f).read_text() if (SCRATCH / "dry-other/proof" / f).exists() else ""
+               for f in ("export-report1.txt", "export-report2.txt", "verify.txt")]
+    expect(f"the dry run gives every --other-repo to the exports as to the verifier (exit {status})",
+           status == 0 and all(f"other repositories: {other.resolve()} {extra.resolve()}" in r for r in reports))
+    status, out, err = dry("dry-tree", "--private", private, "--series-tree", "0" * 40)
+    expect(f"an option no gate would use is refused (--series-tree without --check-series; exit {status})",
+           status == 2 and "--check-series" in err and not (SCRATCH / "dry-tree").exists())
 
     # The date step of a series refresh: format-patch output written in UTC, checked, still applying.
     kern = SCRATCH / "kern"

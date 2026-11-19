@@ -668,7 +668,8 @@ class Export:
                  f"commits: {len(self.order)} original, {len(self.published)} published; "
                  f"objects written: {len(self.objects)}; passes: {self.passes}",
                  f"timezone: {self.args.timezone}; signatures dropped: {self.dropped_signatures}",
-                 "rules files: " + " ".join(str(f) for f in self.rule_files)]
+                 "rules files: " + " ".join(str(f) for f in self.rule_files),
+                 "other repositories: " + " ".join(str(Path(r).resolve()) for r in self.args.other_repo)]
         for rule in self.rules:
             unit = {"text": "occurrences in distinct blob versions and messages",
                     "pattern": "occurrences in distinct blob versions and messages",

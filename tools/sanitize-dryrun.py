@@ -34,6 +34,9 @@ Gates, in order:
                 kernel/series.tree must give)
   host-suite    at the published tip: sh tests/way-tools/run.sh and sh tools/publish-check.sh
                 (left out only with --no-host-suite, and the PASS line then says so)
+The rules, the private rules and every foreign repository (--kernel first, then each
+--other-repo) are given alike to both exports, the verifier and the messages gate; an option
+that no gate would use (--series-tree without --check-series) is refused.
 No network (check-series runs offline); nothing outside WORK is written.
 """
 import argparse
@@ -109,12 +112,21 @@ class Run:
             raise Stop(f"{len(others)} refs besides refs/heads/main: {' '.join(others[:8])}")
         return "only refs/heads/main"
 
+    def shared(self):
+        """The options the export and the verifier both take, the same for both: the rules, the
+        private rules and every foreign repository (the kernel first)."""
+        a = self.args
+        out = ["--rules", a.rules, "--private", a.private]
+        for other in [a.kernel] + a.other_repo:
+            out += ["--other-repo", other]
+        return out
+
     def export(self):
         a = self.args
         for n in (1, 2):
             cmd = [sys.executable, "-B", HERE / "sanitize-export.py", "--source", self.src, "--ref", "main",
-                   "--out", self.work / f"pub{n}.git", "--map", self.work / f"map{n}.txt", "--private", a.private,
-                   "--other-repo", a.kernel, "--report", self.proof / f"export-report{n}.txt", "--strict"]
+                   "--out", self.work / f"pub{n}.git", "--map", self.work / f"map{n}.txt", *self.shared(),
+                   "--report", self.proof / f"export-report{n}.txt", "--strict"]
             self.sh(*cmd, save=f"export{n}.log")
         report = (self.proof / "export-report1.txt").read_text()
         words = re.search(r"commit-id words rewritten: (\d+)", report).group(1)
@@ -138,9 +150,7 @@ class Run:
     def verify(self):
         a = self.args
         cmd = [sys.executable, "-B", HERE / "sanitize-verify.py", "--source", self.src, "--export", self.pub,
-               "--map", self.work / "map1.txt", "--private", a.private, "--other-repo", a.kernel, "--list", "40"]
-        for other in a.other_repo:
-            cmd += ["--other-repo", other]
+               "--map", self.work / "map1.txt", *self.shared(), "--list", "40"]
         self.sh(*cmd, save="verify.txt")
         return "sanitize-verify: PASS"
 
@@ -302,6 +312,10 @@ def main(argv=None):
     parser.add_argument("--series-tree", metavar="ID", help="the tree the series must give, for a tip without kernel/series.tree")
     parser.add_argument("--no-host-suite", action="store_true")
     args = parser.parse_args(argv)
+    if args.series_tree and not args.check_series:
+        print("sanitize-dryrun: --series-tree is used by the check-series gate only: give --check-series too",
+              file=sys.stderr)
+        return 2
     work = Path(args.work).resolve()
     if work.exists():
         print(f"sanitize-dryrun: {work} exists; give a new folder", file=sys.stderr)

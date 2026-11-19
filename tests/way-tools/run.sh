@@ -73,10 +73,11 @@ mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
     "$KERNEL/arch/x86/boot" "$WL/local/build/instance" "$WL/local/tmp"
 export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
-mkdir -p "$WL/tools/instance"
+mkdir -p "$WL/tools/instance/guest"
 mkdir -p "$WL/tools/guest"
+# instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
-    instance/image.env instance/screenshot.sh guest/handover.c; do
+    instance/image.env instance/screenshot.sh instance/guest/apt-snapshot.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 : > "$KERNEL/arch/x86/boot/bzImage"

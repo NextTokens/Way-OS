@@ -212,9 +212,26 @@ def sources_check(values):
         fail('the archive snapshot is not the only package source (run apt-snapshot.sh first)')
 
 
+SUID_DUMPABLE = Path('/proc/sys/fs/suid_dumpable')
+
+
+def quiet_coredump():
+    """The base's apport.service runs with fs.suid_dumpable=2 and a pipe as core_pattern. When
+    an upgrade below makes dpkg's procps trigger restart systemd-sysctl, that writes
+    core_pattern=core under suid_dumpable=2 and the kernel warns at priority 4 (the boot of the
+    desktop layer showed it: tools/kernel-log.allow, desktop-layer-sysctl-restart). apport is
+    purged by enforce anyway; set suid_dumpable to 0 first, so neither its stop nor a restart
+    of systemd-sysctl makes an unsafe pair."""
+    SUID_DUMPABLE.write_text('0\n')
+    run(['systemctl', 'stop', 'apport.service'], 'packages-sync.log', check=False)
+    # apport's stop may restore a value of its own; 0 again before any package moves.
+    SUID_DUMPABLE.write_text('0\n')
+
+
 def sync(extra):
     values = archive()
     sources_check(values)
+    quiet_coredump()
     for name in extra:
         if not NAME.fullmatch(name):
             fail(f'invalid build tool name {name!r}')

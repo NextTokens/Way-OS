@@ -49,9 +49,10 @@ printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\n' > /
 cp guest/*.service /etc/systemd/system/
 if [ "$(cat packages/kind)" = standard ]; then
     # The standard test image's in-guest TPM is the distribution's swtpm (preview.list);
-    # its AppArmor profile admits the service's state folder, and the profile cache is
-    # compiled again with that rule.
-    printf '# The Way test image keeps its software TPM state here (way-image-tpm.service).\nowner /run/way-image-tpm/ rw,\nowner /run/way-image-tpm/** rwk,\n' \
+    # its AppArmor profile admits the service's state folder and the proxy device's
+    # creation (vtpmx_ioc_new_dev requires CAP_SYS_ADMIN, drivers/char/tpm/tpm_vtpm_proxy.c),
+    # and the profile cache is compiled again with that rule.
+    printf '# The Way test image keeps its software TPM state here (way-image-tpm.service).\nowner /run/way-image-tpm/ rw,\nowner /run/way-image-tpm/** rwk,\n# --vtpm-proxy opens /dev/vtpmx and creates the device, which needs CAP_SYS_ADMIN.\n/dev/vtpmx rw,\ncapability sys_admin,\n' \
         > /etc/apparmor.d/local/usr.bin.swtpm
     apparmor_parser -r -W /etc/apparmor.d/usr.bin.swtpm
 fi

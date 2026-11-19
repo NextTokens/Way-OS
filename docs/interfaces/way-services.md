@@ -421,11 +421,15 @@ A requester that stops polling loses nothing but the answer: the gate settles th
   session and nominating the prompt have no bit in the module yet. The gate's checks of its
   own `FS`, `PROCESS`, `AI` and `IPC` classes have no counterpart: either bits are added or
   those checks become the confinement the supervisor sets up.
-- The services take the user from `SO_PEERCRED` (effective uid). The principal's `acts_for`
-  is the better answer for an agent, and the principal says whether the requester is an agent
-  at all, which the gate does not yet ask.
-- `way_peer_may_read(peer, fd)`: "may this principal read this open file" has no kernel answer
-  today; the stand-in approximates it from mode bits.
+- In the shipped kernel build the peer's user comes from the kernel: `WAY_IOC_PEER` on the
+  peer's pidfd answers with the principal, and the services use its `acts_for`; the socket
+  credential still supplies the pid and gid. `SO_PEERCRED`'s effective uid is the stub
+  build's answer, used by the host tests. The gate does not ask whether the requester is an
+  agent: the same rule applies to every requester, and every action through it needs
+  consent whoever asks.
+- `way_peer_may_read(peer, fd)`: "may this principal read this open file" has no kernel
+  answer today. The kernel build fails closed; the mode-bit approximation exists only in
+  the stub build used by host tests.
 - `way_policy_check(domain, risk)` needs a policy the module keeps or enforces.
 - Containers: a peer from another user namespace shows the overflow uid here. The principal's
   `acts_for` in the caller's namespace is what should bind a card to a user.

@@ -71,4 +71,4 @@ cannot be made from the published record and the published tests is not made.
 ## Reporting
 
 These records describe findings that are closed. To report a new weakness, use the private
-channels in `SECURITY.md` — not a public issue.
+channel in `SECURITY.md` — not a public issue.

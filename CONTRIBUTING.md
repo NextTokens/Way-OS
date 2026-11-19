@@ -98,7 +98,7 @@ and notes you push.
 
 **Security problems are not reported in public.** Do not put the details of a weakness that is
 not yet fixed in an issue, a pull request, a commit message or a test name. Report through
-the private channels in `SECURITY.md`. The limits that are already documented are in
+the private channel in `SECURITY.md`. The limits that are already documented are in
 `docs/LIMITATIONS.md`; the review records and what they omit are indexed in
 `docs/review/README.md`.
 

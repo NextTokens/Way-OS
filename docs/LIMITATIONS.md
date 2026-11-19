@@ -26,8 +26,8 @@ the login manager): their compromise is outside the threat model, by design.
 - **The trusted input chord is implemented on the guest's virtual keyboard only.** The
   attention chord (Ctrl+Alt+F10) is reserved in the QEMU virtio keyboard's receive path; a
   machine with other physical keyboard models needs a reviewed receive-path implementation
-  for that driver before the claim applies there. Guest root and the VM's controller remain
-  trusted or out of scope of this boundary.
+  for that driver before the claim applies there. Guest root, the VM's controller and a
+  compromised virtual input driver remain trusted or out of scope of this boundary.
   *Why:* the receive path is driver work, and only the virtio model is reviewed. *Lift:* goal
   7's hardware work.
   *Roadmap:* goals 3 and 7. *Traced to:* `docs/interfaces/way-sak.md`, `docs/STATUS.md`
@@ -51,9 +51,10 @@ the login manager): their compromise is outside the threat model, by design.
   account, distribution root, the login manager (logind), PID 1 and the VM controller; and
   for the model store, root before provisioning and sealing (it can add its own trust anchor
   or seal an empty ring and prevent service; after sealing, root can still deny service by
-  removing keys, damaging files or stopping users). Root compromise, physical devices
-  controlled by an attacker, GPU or device vulnerabilities, and a privileged service leaking
-  descriptors are not solved by the trusted screen.
+  removing keys, damaging files or stopping users — and removing a signer does not revoke a
+  model snapshot already registered). Root compromise, physical devices controlled by an
+  attacker, GPU or device vulnerabilities, and a privileged service leaking descriptors are
+  not solved by the trusted screen.
   *Why:* the kernel governs agents; these components set up, carry and draw the governance,
   and no layer inside a machine defends against the machine's own root. *Lift:* each trusted
   component is confined and audited where the design allows; that is where hardening lands.
@@ -61,6 +62,28 @@ the login manager): their compromise is outside the threat model, by design.
   boundaries"), `docs/interfaces/way-seats.md` ("...remain trusted as described in
   way-prompt.md"), `docs/interfaces/way-prompt.md` ("Acceptance and limits"),
   `docs/interfaces/way-store.md` ("Threat boundary").
+
+- **An attacker able to replace the boot kernel, load arbitrary privileged kernel code or
+  write kernel memory is outside the model store's protection.** Deploying the store needs
+  a trusted boot chain and those capabilities restricted; the agents' module and BPF
+  refusals do not restrict ordinary root that way.
+  *Why:* the store seals trust and verifies what it loads; it cannot defend against the
+  kernel it runs in. *Lift:* the boot-trust work of goals 2 and 7.
+  *Roadmap:* goals 2 and 7. *Traced to:* `docs/interfaces/way-store.md` ("Threat
+  boundary").
+
+- **The model-use right outlives a root-started transition to a non-root user.** The PAM
+  login hook drops it from ordinary login sessions, but on an installed image every process
+  that root starts at a non-root uid without a login session and without a launcher that
+  drops it — the distribution's own services with `User=` among them — keeps it. Such a
+  process can read the bytes of any live model (models are signed, immutable and readable
+  by every holder by design) and create buffers charged to itself; it cannot register,
+  load or replace a model.
+  *Why:* a right the kernel holds is dropped by the paths that start processes, and only
+  they know who should not keep it. *Lift:* launchers that drop it; stated by the store's
+  document as the design.
+  *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-store.md` (the MODEL_USE
+  paragraph).
 
 - **An unconfined process of the desktop user is outside the agent threat model.** It can
   reach the session and accessibility buses and the compositor's input interfaces under
@@ -194,11 +217,15 @@ the login manager): their compromise is outside the threat model, by design.
   not yet").
 
 - **The lockdown answers are per task, not for the system.** The kernel debuggers (`kgdb`,
-  `kdb`, `xmon`), the `xfrm` secrets reason and the hibernation-listing reason are left
-  alone, and nothing is refused outside task context: an agent is answered as if the system
-  were locked down, and the system itself is not.
-  *Why:* those reasons are asked outside the calling task's context, where the module does
-  not judge. *Lift:* a stated boundary of the design.
+  `kdb`, `xmon`) are left alone because they ask for whoever is at the debugger, not for
+  the task that was stopped; the `xfrm` secrets reason is left alone because it is asked
+  while a message is built that other listeners get too; and the hibernation reason is left
+  alone because it is asked whenever the sleep states are only listed. Nothing is refused
+  outside task context: an agent is answered as if the system were locked down, and the
+  system itself is not.
+  *Why:* each reason is named with its own in the interface document; none of them is asked
+  in the calling task's context, where the module judges. *Lift:* a stated boundary of the
+  design.
   *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-lsm.md` ("What an agent is refused",
   the lockdown paragraph).
 
@@ -233,17 +260,29 @@ the login manager): their compromise is outside the threat model, by design.
 - **The kernel does not yet check the answering presenter against the plane's nomination.**
   For an answer, the presenter named by the caller must satisfy the caller's user binding,
   but the kernel does not yet compare that process with the presenter the consent plane
-  nominated; until it does, the separation between two users' cards rests on the device mode
-  and on the launchers dropping rights. Related, where a second presenter can reach the
-  device (which the shipped image's device mode does not allow): the plane is not yet a good
-  neighbour — it neither waits in line after a busy slot nor shows a displaced card again,
-  so such a card ends unanswered at its deadline.
+  nominated. The kernel's own rule already withholds the present, answer and redeem rights
+  from any process with a non-root effective uid — ordinary login sessions keep only mint
+  and issue through their PAM path — so one ordinary user cannot present, answer or redeem
+  another's card; what that rule leaves, a root-effective presenter and the nomination
+  itself, rests on the device mode and on the launchers dropping rights until the check is
+  written. Related, where a second presenter can reach the device (which the shipped
+  image's device mode does not allow): the plane is not yet a good neighbour — it neither
+  waits in line after a busy slot nor shows a displaced card again, so such a card ends
+  unanswered at its deadline.
   *Why:* the nomination check is kernel work not yet written; the single-presenter image
   never exercises the second case. *Lift:* both are named open items of the consent
   interface.
   *Roadmap:* goals 1 and 3. *Traced to:* `docs/interfaces/way-consent.md` ("Identity and
-  authority"), `docs/review/redteam.md` (note 3 of the original review),
+  authority"), `tests/way-redteam2/README.md` (the wave-13 presenter note),
+  `docs/review/redteam.md` (note 3 of the original review),
   `docs/interfaces/way-prompt.md` ("The kernel's turns for the shown card").
+
+- **The agent gate does not ask whether a requester is an agent.** It applies the same
+  rule to every requester, and every action through it needs consent whoever asks.
+  *Why:* the gate as shipped is one consent door that treats every caller alike.
+  *Lift:* a stated behaviour of the gate, not a defect.
+  *Roadmap:* goal 1. *Traced to:* `docs/interfaces/way-services.md` ("Principal and
+  rights").
 
 - **A look-alike after the trusted screen closes is not prevented.** The closing notice is
   advice: a desktop program can still draw an imitation, and a person can be misled into
@@ -316,12 +355,15 @@ the login manager): their compromise is outside the threat model, by design.
   measurements, and a boot whose registers were filled in by hand rather than measured
   remain outside that proof — the last is a limit of measured boot itself. Verifying with an
   independently enrolled boot digest refuses the rewritten history and is the policy the
-  project states for releases; the audit-only gap itself remains open.
+  project states for releases; the audit-only gap itself remains open. On the in-guest TPM
+  emulator a normal reboot does not advance the reset counter, so only boots after a
+  power-loss reset are quoted.
   *Why:* a quote proves what signed it, not what booted or what extended the register.
   *Lift:* the enrolment policy for releases, and measured boot on real TPMs.
   *Roadmap:* goal 2. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that remain",
   and the measured-boot limit above it), `docs/STATUS.md` (the wave-12 note: the audit-only
-  replay remains an expected GAP; use the enrolment policy for releases).
+  replay remains an expected GAP, the emulator's reset counter, and the enrolment policy for
+  releases).
 
 - **Retention is bounded and availability is not guaranteed.** The in-kernel ring holds 4096
   records; a rate-bounded flood can push history out of it, and what has left the ring is

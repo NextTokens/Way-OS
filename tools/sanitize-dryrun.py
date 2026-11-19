@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Export a repository's history and prove the export, every check a gate.
+
+Usage:
+  sanitize-dryrun.py --source REPO --work DIR --private FILE --kernel REPO [--ref NAME]
+                     [--other-repo REPO ...] [--freeze-check] [--check-series DOWNLOADS]
+                     [--no-host-suite]
+
+The source is only read: it is cloned (bare, objects copied, unreachable ones too) into
+WORK/src.git, and with --ref the clone's main is set to that branch (the clone only). WORK must
+not exist. Every check below is a gate: the first that fails stops the run with
+`sanitize-dryrun: FAIL at <gate>: <why>` and exit 1; the line `sanitize-dryrun: PASS` is printed
+only when every gate passed. Each gate's output is saved in WORK/proof/.
+
+Gates, in order:
+  freeze        (--freeze-check) the source holds no ref but refs/heads/main: no other branch,
+                tag, note, stash, replace or remote ref, which the export would not carry
+  export        two exports with --strict (no dangling or ambiguous citation, no run name left)
+  determinism   the two maps, refs and object sets are identical
+  verify        tools/sanitize-verify.py over every commit (structure, records, trees, texts,
+                ids, leftovers), with the kernel and every --other-repo
+  structure     commit, merge and root counts equal; the parent graph mapped back through the
+                map is the original's; git fsck --full --strict
+  history-check tools/publish-check.py --history on a checkout of the export (the export's own
+                check and allow-list when it has them, else this checkout's)
+  messages      every published commit message: no run-name shape, no literal of the private
+                rules, no data or removable-drive mount path, no host or user name
+  tip           the tips' trees: the same paths, modes and types; every binary blob the same id
+  patch-dates   every Date: header of kernel/series/*.patch at the published tip in UTC
+  check-series  (--check-series DOWNLOADS) tools/check-series.sh at the published tip, offline,
+                with the release tarball from DOWNLOADS
+  host-suite    at the published tip: sh tests/way-tools/run.sh and sh tools/publish-check.sh
+                (left out only with --no-host-suite, and the PASS line then says so)
+No network (check-series runs offline); nothing outside WORK is written.
+"""
+import argparse
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+spec = importlib.util.spec_from_file_location("sanitize_export", HERE / "sanitize-export.py")
+sx = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sx)
+MOUNT = re.compile(rb"(?<![\w.$/-])/(?:data|mnt|media|Volumes|run/media)(?=[/\s'\"`)\],;:]|$)")
+
+
+class Stop(Exception):
+    pass
+
+
+class Run:
+    def __init__(self, args):
+        self.args = args
+        self.work = Path(args.work).resolve()
+        self.proof = self.work / "proof"
+        self.env = dict(os.environ, TMPDIR=str(self.work / "tmp"), GIT_NO_REPLACE_OBJECTS="1")
+        self.passed = []
+
+    def sh(self, *cmd, cwd=None, env=None, save=None, check=True):
+        run = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env or self.env, capture_output=True, text=True,
+                             errors="replace")
+        if save:
+            (self.proof / save).write_text(f"$ {' '.join(map(str, cmd))}\n{run.stdout}{run.stderr}\nexit {run.returncode}\n")
+        if check and run.returncode:
+            raise Stop(f"`{' '.join(map(str, cmd[:4]))} ...` exit {run.returncode}: "
+                       f"{(run.stderr or run.stdout).strip().splitlines()[-1:] or ''}")
+        return run
+
+    def git(self, repo, *args):
+        return self.sh("git", "-C", repo, *args).stdout
+
+    def gate(self, name, function):
+        try:
+            detail = function()
+        except Stop as stop:
+            print(f"sanitize-dryrun: FAIL at {name}: {stop}")
+            raise
+        self.passed.append(name)
+        print(f"sanitize-dryrun: ok {name}" + (f": {detail}" if detail else ""))
+        sys.stdout.flush()
+
+    # --- gates ---------------------------------------------------------------------------
+    def clone(self):
+        a = self.args
+        self.src = self.work / "src.git"
+        self.sh("git", "clone", "-q", "--bare", "--no-hardlinks", a.source, self.src)
+        if a.ref != "main":
+            self.git(self.src, "update-ref", "refs/heads/main", f"refs/heads/{a.ref}")
+        tip = self.git(self.src, "rev-parse", "main").strip()
+        count = self.git(self.src, "rev-list", "--count", "main").strip()
+        refs = self.git(a.source, "for-each-ref", "--format=%(refname)")
+        (self.proof / "source.txt").write_text(f"source {a.source} ref {a.ref}: {tip}, {count} commits\n"
+                                               f"refs of the source:\n{refs}")
+        return f"{a.ref} = {tip[:12]}, {count} commits"
+
+    def freeze(self):
+        refs = self.git(self.args.source, "for-each-ref", "--format=%(refname)").split()
+        others = [r for r in refs if r != "refs/heads/main"]
+        stash = self.sh("git", "-C", self.args.source, "rev-parse", "--verify", "--quiet", "refs/stash", check=False)
+        if others or stash.returncode == 0:
+            raise Stop(f"{len(others)} refs besides refs/heads/main: {' '.join(others[:8])}")
+        return "only refs/heads/main"
+
+    def export(self):
+        a = self.args
+        for n in (1, 2):
+            cmd = [sys.executable, "-B", HERE / "sanitize-export.py", "--source", self.src, "--ref", "main",
+                   "--out", self.work / f"pub{n}.git", "--map", self.work / f"map{n}.txt", "--private", a.private,
+                   "--other-repo", a.kernel, "--report", self.proof / f"export-report{n}.txt", "--strict"]
+            self.sh(*cmd, save=f"export{n}.log")
+        report = (self.proof / "export-report1.txt").read_text()
+        words = re.search(r"commit-id words rewritten: (\d+)", report).group(1)
+        left = re.search(r"run-name shapes left in the export: (\d+)", report).group(1)
+        return f"twice, --strict; {words} rewritten words listed, {left} run-name shapes left"
+
+    def determinism(self):
+        m1, m2 = (self.work / "map1.txt").read_bytes(), (self.work / "map2.txt").read_bytes()
+        if m1 != m2:
+            raise Stop("the two maps differ")
+        r1, r2 = (self.git(self.work / f"pub{n}.git", "for-each-ref", "--format=%(objectname) %(refname)")
+                  for n in (1, 2))
+        o1, o2 = (self.git(self.work / f"pub{n}.git", "cat-file", "--batch-all-objects", "--batch-check")
+                  for n in (1, 2))
+        if r1 != r2 or o1 != o2:
+            raise Stop("the two exports' refs or object sets differ")
+        self.pub = self.work / "pub1.git"
+        self.map = dict(line.split() for line in m1.decode().splitlines())
+        return f"maps ({len(self.map)} lines), refs and {len(o1.splitlines())} objects identical"
+
+    def verify(self):
+        a = self.args
+        cmd = [sys.executable, "-B", HERE / "sanitize-verify.py", "--source", self.src, "--export", self.pub,
+               "--map", self.work / "map1.txt", "--private", a.private, "--other-repo", a.kernel, "--list", "40"]
+        for other in a.other_repo:
+            cmd += ["--other-repo", other]
+        self.sh(*cmd, save="verify.txt")
+        return "sanitize-verify: PASS"
+
+    def structure(self):
+        lines = []
+        for what, args in (("commits", ["rev-list", "--count", "main"]),
+                           ("merges", ["rev-list", "--count", "--merges", "main"]),
+                           ("roots", ["rev-list", "--count", "--max-parents=0", "main"])):
+            s, p = self.git(self.src, *args).strip(), self.git(self.pub, *args).strip()
+            lines.append(f"{what}: source {s}, export {p}")
+            if s != p:
+                raise Stop(f"{what}: source {s}, export {p}")
+        total = self.git(self.pub, "rev-list", "--count", "--all").strip()
+        if total != self.git(self.src, "rev-list", "--count", "main").strip() or int(total) != len(self.map):
+            raise Stop(f"the export holds {total} commits, the map {len(self.map)}")
+        back = {v: k for k, v in self.map.items()}
+        mapped = sorted(" ".join(back[i] for i in l.split()) for l in self.git(self.pub, "rev-list", "--parents", "main").splitlines())
+        orig = sorted(self.git(self.src, "rev-list", "--parents", "main").splitlines())
+        if mapped != orig:
+            raise Stop("the parent graph mapped back through the map is not the original's")
+        self.sh("git", "-C", self.pub, "fsck", "--full", "--strict", save="fsck.txt")
+        lines.append(f"parent graph mapped back: identical ({len(orig)} commits); fsck --full --strict clean")
+        (self.proof / "structure.txt").write_text("\n".join(lines) + "\n")
+        return "; ".join(lines)
+
+    def checkout(self):
+        self.co = self.work / "co"
+        self.sh("git", "clone", "-q", self.pub, self.co)
+
+    def history_check(self):
+        tool = self.co / "tools/publish-check.py"
+        allow = self.co / "tools/publish-allow.txt"
+        if not tool.exists():
+            tool, allow = HERE / "publish-check.py", HERE / "publish-allow.txt"
+        run = self.sh(sys.executable, "-B", tool, "--repo", self.co, "--allow", allow, "--history", "main",
+                      save="publish-history.txt")
+        empty = self.work / "tmp/empty-allow.txt"
+        empty.write_text("# nothing allowed\n")
+        lone = self.work / "tmp/empty-allow-history.txt"
+        if lone.exists():
+            lone.unlink()
+        used = self.sh(sys.executable, "-B", tool, "--repo", self.co, "--allow", empty, "--history", "main",
+                       check=False)
+        (self.proof / "publish-history-without-allow.txt").write_text(used.stdout + used.stderr)
+        return f"{run.stdout.strip().splitlines()[-1]} (check {tool}, allow {allow} and its -history file)"
+
+    def messages(self):
+        rules, _ = sx.load_rules(Path(self.args.rules), self.args.private)
+        literals = [r.match.encode() for r in rules if r.kind == "text"]
+        ok = [r.match.encode() for r in rules if r.kind == "run-name-ok"]
+        names = machine_words()
+        log = subprocess.run(["git", "-C", str(self.pub), "log", "--format=%H%x1f%B%x1e", "main"],
+                             capture_output=True, check=True).stdout
+        bad, count = [], 0
+        for record in log.split(b"\x1e"):
+            if not record.strip():
+                continue
+            count += 1
+            commit, _, body = record.strip(b"\n").partition(b"\x1f")
+            where = commit.decode()[:12]
+            bad += [f"{where}:{l}: {shape} {w}" for shape, l, w in sx.run_names(body, ok)]
+            bad += [f"{where}: a literal of the private rules" for lit in literals if lit in body]
+            bad += [f"{where}: a mount path" for _ in MOUNT.finditer(body)]
+            bad += [f"{where}: this machine's {n}" for n, rx in names if rx.search(body)]
+        (self.proof / "messages.txt").write_text(f"{count} messages searched\n" + "\n".join(bad) + "\n")
+        if bad:
+            raise Stop(f"{len(bad)} findings in messages, first: {bad[0]}")
+        return f"{count} messages: no run name, private literal, mount, host or user name"
+
+    def tip(self):
+        def tree(repo):
+            out = {}
+            for line in self.git(repo, "ls-tree", "-r", "-z", "main").split("\0"):
+                if line:
+                    meta, path = line.split("\t", 1)
+                    mode, kind, oid = meta.split()
+                    out[path] = (mode, kind, oid)
+            return out
+        o, p = tree(self.src), tree(self.pub)
+        if {k: v[:2] for k, v in o.items()} != {k: v[:2] for k, v in p.items()}:
+            raise Stop("the tips' paths, modes or types differ")
+        reader = sx.Reader(self.src)
+        binary = [path for path, (mode, kind, oid) in o.items() if kind == "blob" and sx.binary(reader.read(oid)[1])]
+        reader.close()
+        changed = [path for path in o if o[path][2] != p[path][2]]
+        if any(path in changed for path in binary):
+            raise Stop("a binary blob changed at the tip")
+        (self.proof / "tip.txt").write_text(f"paths {len(o)}, changed {len(changed)}, binary {len(binary)} identical\n"
+                                            + "\n".join(sorted(changed)) + "\n")
+        return f"{len(o)} paths, modes and types identical; {len(binary)} binary blobs identical; {len(changed)} paths changed"
+
+    def patch_dates(self):
+        patches = sorted((self.co / "kernel/series").glob("*.patch"))
+        if not patches:
+            return "no kernel/series/*.patch at the tip"
+        self.sh(sys.executable, "-B", HERE / "patch-dates-utc.py", "--check", *patches, save="patch-dates.txt")
+        return f"{len(patches)} patches, every Date: header in UTC"
+
+    def check_series(self):
+        env = dict(self.env, WL_KERNEL_OFFLINE="1", WL_KERNEL_DOWNLOADS=str(Path(self.args.check_series).resolve()),
+                   WL_SERIES_SCRATCH=str(self.work / "tmp/series"))
+        run = self.sh("sh", "tools/check-series.sh", cwd=self.co, env=env, save="check-series.txt")
+        return run.stdout.strip().splitlines()[-1] if run.stdout.strip() else "PASS"
+
+    def host_suite(self):
+        if not (self.co / "tests/way-tools/run.sh").exists():
+            raise Stop("the published tip has no tests/way-tools/run.sh (use --no-host-suite to leave it out)")
+        env = dict(self.env, WL_TOOLS_TEST_SCRATCH=str(self.work / "tmp/way-tools-test"))
+        one = self.sh("sh", "tests/way-tools/run.sh", cwd=self.co, env=env, save="host-way-tools.txt")
+        line = one.stdout.strip().splitlines()[-1]
+        if (self.co / "tools/publish-check.sh").exists():
+            two = self.sh("sh", "tools/publish-check.sh", cwd=self.co, save="host-publish-check.txt")
+            line += "; " + two.stdout.strip().splitlines()[-1]
+        return line
+
+
+def machine_words():
+    import getpass
+    import socket
+    host = socket.gethostname().split(".")[0]
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = ""
+    return [(n, re.compile(rb"(?i)(?<![\w-])" + re.escape(w.encode()) + rb"(?![\w-])"))
+            for n, w in (("host name", host), ("user name", user))
+            if len(w) >= 4 and w.lower() not in ("localhost", "ubuntu", "runner", "root", "user")]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--ref", default="main")
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--private", required=True)
+    parser.add_argument("--kernel", required=True)
+    parser.add_argument("--rules", default=str(HERE / "sanitize-rules.txt"))
+    parser.add_argument("--other-repo", action="append", default=[])
+    parser.add_argument("--freeze-check", action="store_true")
+    parser.add_argument("--check-series", metavar="DOWNLOADS")
+    parser.add_argument("--no-host-suite", action="store_true")
+    args = parser.parse_args(argv)
+    work = Path(args.work).resolve()
+    if work.exists():
+        print(f"sanitize-dryrun: {work} exists; give a new folder", file=sys.stderr)
+        return 2
+    (work / "proof").mkdir(parents=True)
+    (work / "tmp").mkdir()
+    run = Run(args)
+    gates = [("clone", run.clone)]
+    if args.freeze_check:
+        gates.append(("freeze", run.freeze))
+    gates += [("export", run.export), ("determinism", run.determinism), ("verify", run.verify),
+              ("structure", run.structure), ("checkout", run.checkout), ("history-check", run.history_check),
+              ("messages", run.messages), ("tip", run.tip), ("patch-dates", run.patch_dates)]
+    if args.check_series:
+        gates.append(("check-series", run.check_series))
+    if not args.no_host_suite:
+        gates.append(("host-suite", run.host_suite))
+    try:
+        for name, function in gates:
+            run.gate(name, function)
+    except Stop:
+        return 1
+    except (OSError, sx.Fail, subprocess.CalledProcessError) as error:
+        print(f"sanitize-dryrun: FAIL at {run.passed[-1] if run.passed else 'start'}+1: {error}")
+        return 1
+    left_out = [g for g, on in (("freeze", args.freeze_check), ("check-series", bool(args.check_series)),
+                                ("host-suite", not args.no_host_suite)) if not on]
+    print(f"sanitize-dryrun: PASS ({len(run.passed)} gates passed"
+          + (f"; left out by request: {', '.join(left_out)}" if left_out else "") + ")")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

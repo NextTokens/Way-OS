@@ -15,7 +15,9 @@ through the whole history. New forms: hexadecimal run folders in a record and in
 blob that is binary only after its first 8000 bytes, a format-patch Date: header written in UTC
 (the patch still applies to the same tree), the report's list of rewritten words with path and
 line, and a run name of an unknown form listed by the report and refused by --strict and by the
-verifier, and the series refresh's date step (tools/patch-dates-utc.py).
+verifier, the series refresh's date step (tools/patch-dates-utc.py), and the gated dry run
+(tools/sanitize-dryrun.py): its PASS line only when every gate passed, a failing gate stopping
+it, and its freeze gate refusing a tag.
 Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
@@ -33,6 +35,7 @@ EXPORT = ROOT / "tools/sanitize-export.py"
 VERIFY = ROOT / "tools/sanitize-verify.py"
 RULES = ROOT / "tools/sanitize-rules.txt"
 SCRIPT_DIR = ROOT / "tools"
+DRYRUN = ROOT / "tools/sanitize-dryrun.py"
 SCRATCH = Path(os.environ.get("WL_TOOLS_TEST_SCRATCH", ROOT / "local/tmp/way-tools-test")) / "sanitize"
 SLASH = "/"
 MOUNT = SLASH + "da" + "ta"  # the kind of path the private rules replace
@@ -42,7 +45,7 @@ FORMATTED_HEX = "run = SCRATCH / ('replay-run-' + secrets.token_hex(4))\n"
 REPLAY = "replay-run-" + "54f4" + "17e9"      # a hexadecimal run folder, in a record
 REPLAY_MSG = "replay-run-" + "8384" + "16fe"  # the same form, in a commit message
 SB_WALK = "w-" + "0ad0" + "f5ad"             # the Secure Boot suite's walk folder
-LATE_NUL = b"a" * 9000 + b"\0" + MOUNT.encode() + b"\n"  # binary only after 8000 bytes
+LATE_NUL = b"a" * 9000 + b"\0" + RUN_ID.encode() + b"\n"  # binary only after 8000 bytes
 ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, TZ="UTC")
 cases = wrong = 0
 
@@ -262,6 +265,23 @@ def main():
     status, out, err = verify(other_pub, other_map)
     expect("the verifier refuses an export that misses a replacement of the rules",
            status == 1 and "beyond the rules" in out)
+
+    # The gated dry run: every check passes and only then the PASS line; a failing check stops it.
+    dry = lambda name, *extra: tool(DRYRUN, "--source", repo, "--work", SCRATCH / name, "--kernel", other,
+                                    "--rules", RULES, "--no-host-suite", *extra)
+    status, out, err = dry("dry-ok", "--private", private)
+    expect(f"the dry run passes every gate and ends with its PASS line (exit {status}: {out[-600:]}{err[-300:]})",
+           status == 0 and out.strip().splitlines()[-1].startswith("sanitize-dryrun: PASS (")
+           and "left out by request: freeze, check-series, host-suite" in out)
+    status, out, err = dry("dry-fail", "--private", bare_private)
+    expect(f"a failing check stops the dry run, names itself and prints no PASS line (exit {status})",
+           status == 1 and "sanitize-dryrun: FAIL at history-check" in out and "sanitize-dryrun: PASS" not in out
+           and "sanitize-dryrun: ok messages" not in out)
+    git(repo, "tag", "a-tag")
+    status, out, err = dry("dry-freeze", "--private", private, "--freeze-check")
+    expect(f"the freeze gate refuses a source with a tag (exit {status})",
+           status == 1 and "sanitize-dryrun: FAIL at freeze" in out and "refs/tags/a-tag" in out)
+    git(repo, "tag", "-d", "a-tag")
 
     # Path rules, unused by default: drop a path and replace one, through the whole history.
     content = SCRATCH / "replacement.txt"

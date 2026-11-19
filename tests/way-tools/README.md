@@ -290,12 +290,13 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   lowered gate forces, determinism (two runs, identical bytes), and every refusal:
   tampering in both forms; validly signed manifests that are still malformed (every
   line kind, names that are paths, `..`, dash-leading or pattern names, duplicates,
-  counts, line ends, bytes that are not printable ASCII); signers files without a last
-  line end, with options, with another principal or namespace; the split form's output
-  path; sign's handling of an old signature and of links at its path; and sign's
-  refusal of a key inside the repository through a link, a linked worktree, a separate
-  git directory and a copy without git. Every tool run must end with exactly one
-  verdict line, PASS or FAIL naming the expected check, and that line must be the last;
+  counts, line ends, a literal `#` where a line end belongs, bytes that are not
+  printable ASCII, a manifest replaced right after its signature verified); signers
+  files without a last line end, with options, with another principal or namespace; the
+  split form's output path; sign's handling of an old signature and of links at its
+  path; and sign's refusal of a key inside the repository through a link, a linked
+  worktree, a separate git directory, the caller's `GIT_DIR` and a copy without git.
+  Every tool run must end with exactly one verdict line, PASS or FAIL naming the expected check, and that line must be the last;
   every check of `verify` and `sign` has a case that fails when the check is taken out.
   The test sets the C locale itself. Throwaway OpenSSH keys stand in for the
   custodian's, the backup holder's and a stranger's; they are made in scratch at run

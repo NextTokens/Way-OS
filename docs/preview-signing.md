@@ -122,9 +122,10 @@ breaks under it, nor a signal — so the last line is always the verdict.
   `sign` removes the old signature first (a link standing there is removed, never
   written through) and checks that the one left covers the manifest's bytes.
 - **`sh tools/preview/verify MANIFEST SIGNERS [OUT]`** is what a tester runs. It
-  prints the fingerprints of the published keys, checks the manifest's signature
-  against them (the `allowed_signers` file, or a bare public key) **before it reads
-  the manifest any further**, then reads the manifest strictly (printable ASCII, single
+  prints the fingerprints of the published keys, takes one private copy of the
+  manifest (at most 1 MiB), checks that copy's signature against the keys (the
+  `allowed_signers` file, or a bare public key) **before it reads any more of it than
+  the first line**, then reads the same copy strictly (printable ASCII, single
   spaces, fixed lines in a fixed order, plain names that cannot leave the release
   folder), checks every asset — a regular file of the release folder, the right size,
   the pinned SHA-256 — and finally the image the tester ends up with: for the default
@@ -211,8 +212,9 @@ channel.
    step — the signature says "these bytes", and these bytes must be what was meant.
 4. Sign, with your own key by path:
    `sh tools/preview/sign OUTDIR/MANIFEST /media/.../way-preview-key`. Enter the
-   passphrase at the prompt. The last line must be `sign: PASS`; `MANIFEST.sig` is the
-   only new file.
+   passphrase at the prompt (it is asked on the terminal). `sign` shows what
+   `ssh-keygen` reports as one line, then its verdict: the last line must be
+   `sign: PASS`; `MANIFEST.sig` is the only new file.
 5. Verify once as a tester would, against the published signers file:
    `sh tools/preview/verify OUTDIR/MANIFEST download-key/preview-signers`, and in the
    split form name an output path **outside** `OUTDIR`

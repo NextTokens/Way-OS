@@ -25,9 +25,10 @@ engine. `docs/PLAN.md` explains the design; `docs/interfaces/` holds the contrac
 ### What it is not yet
 
 The governance work is mature inside virtual machines: the security module, consent, the
-audit chain, the decision core, the engine and the model store are merged and are attacked by
-five red-team batteries on every merge. The installable-system side has barely started: the
-product kernel is configured for virtual machines, nothing has run on real hardware, there is
+audit chain, the decision core, the engine and the model store are merged, and five red-team
+batteries attack them: they are run by hand before a change to the kernel or its tests is
+merged and at each integration of a batch of changes (the automatic checks run no guest).
+The installable-system side has barely started: the product kernel is configured for virtual machines, nothing has run on real hardware, there is
 no update mechanism, the images are signed with test keys, and the answers of the `ai` command
 come from a mock. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
 stands between today and a first release.
@@ -92,7 +93,18 @@ engine and store with clippy. These need a development machine and are not run t
 | `python3 tests/way-release/gate-test.py`, `audit-test.py` | `sbsign`, which a stock runner does not have |
 | `sh tests/way-auditlog/host.sh`, `host-regressions.sh`; `sh tests/way-agentic/host.sh`, `host-regressions.sh` | static crypto, compression and entropy libraries from the tool root |
 
-The guest suites and the red-team batteries need KVM and run on the development machine.
+Nothing in the workflow boots a guest. The guest gates are run by hand on a machine with KVM,
+before a change to the kernel or its tests is merged and at each integration:
+
+- the suites of the area a change touches, `sh tests/way-<area>/run.sh`;
+- for every kernel change: `sh tests/way-lsm/run.sh normal`, `sh tests/way-audit/run.sh notpm`,
+  `sh tests/way-consent/run.sh normal`;
+- the red-team batteries: `sh tests/way-redteam/run-rt.sh normal`,
+  `sh tests/way-redteam2/run.sh normal`, the `run*.sh` probes of `tests/way-redteam3/`,
+  `sh tests/way-redteam4/run.sh all`, `sh tests/way-redteam5/run.sh <mode>` (their READMEs and
+  scripts say what each needs).
+
+Each guest boot is judged by `tools/judge-boot.sh` with the lists in `tools/judge-log.sh`.
 
 ## Rules for anyone working here
 

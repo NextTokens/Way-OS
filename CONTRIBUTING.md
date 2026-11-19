@@ -40,8 +40,12 @@ A gate is passed when it was run and its verdict line says so; a claim is not a 
    `README.md`). They run on every push and pull request.
 2. **The guest suites of the area the change touches**: the `tests/way-<area>/run.sh` of each
    area (for example `tests/way-consent/`, `tests/way-audit/`, `tests/way-image/`). They need
-   a machine with KVM; see `README.md`. Every guest verdict includes "no kernel warning": a
-   kernel splat in a suite that passed before is a finding, never a line to allow.
+   a machine with KVM; see `README.md`. Every guest boot is judged by `tools/judge-boot.sh`,
+   which takes what a boot must not show from `tools/judge-log.sh`: the suites' failure markers
+   on the console, and the kernel reports listed there in the boot's kernel log, less that
+   file's allow-list of known-harmless lines. Those two files are the rule; read them rather
+   than a summary. A kernel report in a suite that passed before is a finding: never add it
+   to the allow-list to make a suite pass.
 3. **Kernel changes** also pass `sh tests/way-lsm/run.sh normal`, `sh tests/way-audit/run.sh
    notpm`, `sh tests/way-consent/run.sh normal`, `sh tools/check-series.sh`, and the red-team
    batteries in `tests/way-redteam/` to `tests/way-redteam5/` (their READMEs and run scripts say
@@ -76,7 +80,14 @@ The repository is public. Before you push, make sure your change and its commit 
   scratch at run time and remove them; a deliberate stand-in is listed with its reason in
   `tools/publish-allow.txt`).
 
-`sh tools/publish-check.sh` finds the common cases; it does not replace reading your diff.
+`sh tools/publish-check.sh` finds the classes it names (machine and home paths, this
+machine's host name, agent session identifiers, e-mail addresses, private keys, credential
+shapes, large files). It does **not** find: run identifiers (dates, times, process numbers and
+random suffixes in paths); host names, user names and paths of machines other than the one it
+runs on; time zones and identities in commit records beyond e-mail addresses; personal names;
+secrets in shapes it does not know; what images and archives hold beyond their printable
+strings; rights, licences and provenance. Read your diff and your commit messages before you
+push.
 
 **Security problems are not reported in public.** Do not put the details of a weakness that is
 not yet fixed in an issue, a pull request, a commit message or a test name. A security policy

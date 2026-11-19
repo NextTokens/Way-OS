@@ -63,6 +63,11 @@ full matched text (or `sha256:<hex>` of it, for a secret that must not be writte
 every entry needs a written reason. An entry that allows nothing in the tree checked is stale
 and fails the check. Key material found by parsing is never allowed. A finding inside the
 allow-list itself is covered when an entry there names exactly its text.
+
+Beside it, an optional history allow-list (the allow-list's name with `-history`, by default
+tools/publish-allow-history.txt), same format, allows findings that exist only in past versions
+of a file: its entries are read by --history alone, so they never allow a finding in a tree
+checked without it, and are never stale there. Its own text is covered like the allow-list's.
 """
 import argparse
 import bisect
@@ -432,10 +437,10 @@ def sha(text):
 
 
 class Allow:
-    def __init__(self, path, own_path=None):
+    def __init__(self, path, own_paths=()):
         self.entries = []
         self.errors = []
-        self.own_path = own_path
+        self.own_paths = set(own_paths)
         if not path.exists():
             self.errors.append(f"{path}: no such file")
             return
@@ -458,11 +463,14 @@ class Allow:
             else:
                 self.entries.append({"cls": cls, "path": where, "text": text, "line": number, "used": 0})
 
+    def names(self, cls, text):
+        return any(e["cls"] == cls and e["text"] == text for e in self.entries)
+
     def covers(self, cls, path, text):
         if text.endswith("(parsed)"):
             return False  # key material found by parsing is never allowed
-        if path == self.own_path:
-            return any(e["cls"] == cls and e["text"] == text for e in self.entries)
+        if path in self.own_paths:
+            return self.names(cls, text)
         digest = None
         for entry in self.entries:
             if entry["cls"] != cls or entry["path"] != path:
@@ -600,13 +608,13 @@ def objects(repo, oids, limit):
 class Report:
     """Findings kept for printing, at most `total`; reaching the cap is itself a failure."""
 
-    def __init__(self, allow, total, digests):
-        self.allow, self.total, self.digests = allow, total, digests
+    def __init__(self, covers, total, digests):
+        self.covers, self.total, self.digests = covers, total, digests
         self.kept, self.dropped, self.allowed = set(), 0, 0
 
     def add(self, cls, path, where, line, text):
         """True when the finding counts against its object (no entry allows it)."""
-        if cls not in NEVER_ALLOWED and self.allow.covers(cls, path, text):
+        if cls not in NEVER_ALLOWED and self.covers(cls, path, text):
             self.allowed += 1
             return False
         extra = f" ({sha(text)})" if self.digests else ""
@@ -631,7 +639,7 @@ def judge(report, findings, places, cap):
                 continue
             open_places += 1
             if counts[k] == cap:
-                if cls in NEVER_ALLOWED or not report.allow.covers(cls, path, text):
+                if cls in NEVER_ALLOWED or not report.covers(cls, path, text):
                     report.add("finding-cap", path, where, 0,
                                f"more than {cap} findings that no entry allows in this object; the rest are not listed")
                     counts[k] += 1
@@ -657,15 +665,27 @@ def main(argv=None):
     args = parser.parse_args(argv)
     repo = args.repo
     allow_path = (args.allow or Path(repo) / "tools/publish-allow.txt").resolve()
-    try:
-        own = allow_path.relative_to(Path(repo).resolve()).as_posix()
-    except ValueError:
-        own = None
-    allow = Allow(allow_path, own)
-    if allow.errors:
-        for error in allow.errors:
-            print(f"publish-check: allow-list {error}", file=sys.stderr)
+    history_path = allow_path.with_name(allow_path.stem + "-history" + allow_path.suffix)
+
+    def inside(path):
+        try:
+            return path.relative_to(Path(repo).resolve()).as_posix()
+        except ValueError:
+            return None
+    own = inside(allow_path)
+    owns = {p for p in (own, inside(history_path)) if p}
+    allow = Allow(allow_path, owns)
+    past = Allow(history_path, owns) if history_path.exists() else None
+    for which, errors in (("allow-list", allow.errors), ("history allow-list", past.errors if past else [])):
+        for error in errors:
+            print(f"publish-check: {which} {error}", file=sys.stderr)
+    if allow.errors or (past and past.errors):
         return 2
+
+    def covered(cls, path, text):
+        if path in owns:
+            return allow.names(cls, text) or bool(past and past.names(cls, text))
+        return allow.covers(cls, path, text) or bool(args.history and past and past.covers(cls, path, text))
     rev = args.history or args.rev
     try:
         git(repo, "rev-parse", "--verify", "--quiet", rev + "^{commit}")
@@ -673,7 +693,7 @@ def main(argv=None):
         print(f"publish-check: no commit {rev} in {repo}", file=sys.stderr)
         return 2
     machine = Machine(repo)
-    report = Report(allow, args.total_findings, args.digests)
+    report = Report(covered, args.total_findings, args.digests)
     places = {}
     for path, oid, commit in (pairs_of_history(repo, rev) if args.history else pairs_of_tree(repo, rev)):
         places.setdefault(oid, []).append((path, f"{commit[:12]}:{path}" if commit else path))
@@ -710,6 +730,11 @@ def main(argv=None):
     stale = [e for e in allow.entries if not e["used"]]
     for finding in sorted(report.kept):
         print(finding)
+    if args.history and past:
+        for entry in past.entries:
+            if not entry["used"]:
+                print(f"publish-check: note: history allow-list line {entry['line']} ({entry['cls']} "
+                      f"{entry['path']}) allows nothing in this history", file=sys.stderr)
     if report.dropped:
         print(f"finding-cap total: {report.dropped} more findings beyond the cap of {args.total_findings} are not listed")
     for entry in stale:

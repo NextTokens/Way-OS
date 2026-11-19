@@ -10,16 +10,17 @@ found by parsing is never allowed; a key without markers is found as one base64 
 over lines, and as base64 text inside a binary blob; a blob above the scan limit is a finding by
 its size and is not read; e-mail addresses are printed with their local part masked; --history
 finds what a later commit removed, judges every (path, blob) pair and reads commit messages,
-also one that holds the byte 0x1e. Real private keys made at test time (Ed25519, P-256 and
-RSA; PKCS#8, traditional and OpenSSH forms) are found without their markers on one line and
-wrapped at 12, 16, 64 and 76 characters, in a text file and in a blob with NUL bytes, and
-public keys are not; the per-object and total finding caps fail the check and say so; an
-object git cannot give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in
-base64url and keys in hex are found too. A crafted file of over a megabyte of one-letter tokens,
-and one of plausible key headers, are searched within a time bound (the second fails closed).
-An address in an annotated tag's message or in a note is found. Only findings no entry allows
-count toward the per-object cap: one real finding after 200 allowed ones fails as itself. The
-keys live only in the scratch, which is removed however the test ends.
+also one that holds the byte 0x1e. Real private keys made at test time (Ed25519, P-256 and RSA;
+PKCS#8, traditional and OpenSSH forms) are found without their markers on one line and wrapped
+at 12, 16, 64 and 76 characters, in a text file and in a blob with NUL bytes, and public keys
+are not; the per-object and total finding caps fail the check and say so; an object git cannot
+give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in base64url and keys
+in hex are found too. A crafted file of over a megabyte of one-letter tokens, and one of
+plausible key headers, are searched within a time bound (the second fails closed). An address in
+an annotated tag's message or in a note is found. Only findings no entry allows count toward the
+per-object cap: one real finding after 200 allowed ones fails as itself. The history allow-list
+allows a past version's finding under --history only, and is never stale. The keys live only in
+the scratch, which is removed however the test ends.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -389,6 +390,29 @@ def all_cases():
     expect("--history reads commit messages, masked",
            any(l.startswith("email commit:") and "***@mail-provider.net" in l for l in lines) and "jane.roe" not in out)
     expect("--history ignores the reserved addresses of the commit identities", "example.invalid" not in out)
+
+    # The history allow-list: read by --history only, never stale in a tree check.
+    past = new_repo("past")
+    old_home = SLASH + "ho" + "me" + SLASH + "guestfixture"
+    (past / "probe.py").write_text("home = '" + old_home + "'\n")
+    commit(past)
+    (past / "probe.py").write_text("home = account_home()\n")
+    commit(past)
+    history_allow = past.parent / "past-allow-history.txt"
+    history_allow.write_text(f"home-path | probe.py | {old_home} | a guest fixture home in a past version only\n")
+    status, out, err = check(past, "--history", "main")
+    expect(f"a history entry allows a finding of a past version (exit {status}: {out}{err})", status == 0)
+    status, out, err = check(past)
+    expect(f"a history entry is not stale in a tree check (exit {status}: {out}{err})", status == 0)
+    (past / "probe.py").write_text("home = '" + old_home + "'\n")
+    commit(past)
+    status, out, err = check(past)
+    expect("a history entry never allows the same finding in the tree of a revision",
+           status == 1 and "home-path probe.py:1: " + old_home in out)
+    history_allow.write_text("home-path | probe.py | " + old_home + " | short\n")
+    status, out, err = check(past, "--history", "main")
+    expect(f"a history entry without a reason is refused (got {status})", status == 2)
+    history_allow.unlink()
 
     key_cases()
     cap_and_missing_cases()

@@ -1,0 +1,5 @@
+# Findings of tools/publish-check.sh --history that exist only in past versions of a file, one
+# per line, in the format of tools/publish-allow.txt. Read by --history alone: an entry here
+# never allows anything in the tree of a revision.
+home-path | tests/way-redteam5/guest.py | /home/rt5high | home of a disposable account that the red-team battery created inside its test guest; later versions ask the guest's account database
+home-path | tests/way-release/audit-test.py | /home/user | a sample path in a table of refused signature locations of a host test; no account exists

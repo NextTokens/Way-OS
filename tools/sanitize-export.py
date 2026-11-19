@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Export a sanitized copy of a repository's history, one published commit per original.
+
+Usage:
+  sanitize-export.py --source REPO --out DIR --map FILE [--ref NAME ...] [--rules FILE]
+                     [--private FILE] [--other-repo DIR ...] [--timezone utc|keep]
+                     [--report FILE] [--strict]
+
+The source is only read (git cat-file, rev-list, show, patch-id). The output is a new bare
+repository whose objects are written here directly, plus a MAP file of every original commit id
+to its published id (`<original> <published>`, oldest first). The map relates private evidence
+to the published history: it stays private, with the original. No network; nothing installed.
+
+What changes, and nothing else:
+  - text blobs and commit messages: the replacements of the rules file, in their order; a blob
+    with a NUL byte in its first 8000 bytes is binary and passes byte for byte;
+  - commit-id references: a hexadecimal word of 7 to 40 characters that names exactly one
+    commit of the source (any object of its store, reachable or not) is rewritten into the id
+    of that commit's published copy, at the same length, longer where it would not name one
+    object alone in the published repository or in an --other-repo. A cited commit outside the
+    export whose patch (git patch-id --stable) equals that of exactly one exported commit, a
+    commit that was rebased, is rewritten into that commit's published copy. A word that also
+    names an object of an --other-repo (the kernel repository) is ambiguous and left as it is;
+    a word naming no source commit (a kernel id, an id of another project, a digest) is left;
+  - author and committer: names and addresses as they are; with --timezone utc (the default)
+    the same instant, written with offset +0000;
+  - signatures (gpgsig, mergetag) cannot survive a rewrite and are dropped (counted);
+  - path rules: drop a path, or replace its content, through the whole history.
+File modes, names, tree structure, parents and the order of parents are kept. The same source,
+rules and options give the same published ids every time.
+
+Rules file: one rule per line, `<kind> | <scope> | <match> | <replacement> | <reason>`; every
+rule has a written reason (four words or more). Kinds:
+  text          exact text (in the untracked private file only: a tracked file would publish it)
+  pattern       a Python regular expression over bytes; the replacement may use \\1, \\g<name>
+  private       <match> names another rules file (relative to the root of the checkout that
+                holds this one), read at this place in the order; --private overrides the path.
+                It must exist: an export without it would leave what it holds
+  keep-ids      no commit-id rewriting in blobs at the paths of the scope
+  foreign-id    <match> is an id of a repository not given as --other-repo; it is left alone
+                and reported as such (an id of an earlier project, say)
+  drop-path     the paths of the scope leave every tree
+  replace-path  the blobs at the paths of the scope get the content of the file <replacement>
+                (relative to the rules file)
+Scopes: `all` (text blobs and messages), `blobs`, `messages`, `path:<glob>` (text blobs whose
+path matches the glob, fnmatch over the whole path). Fields are separated by ` | `; the
+replacement `-` is the empty text for text and pattern rules.
+
+Exit status: 0 done; 1 with --strict when a cited commit stays dangling or a word is ambiguous;
+2 on a wrong command, rules file or repository.
+"""
+import argparse
+import bisect
+import fnmatch
+import hashlib
+import heapq
+import os
+import re
+import subprocess
+import sys
+import zlib
+from pathlib import Path
+
+TOKEN = re.compile(rb"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
+KINDS = ("text", "pattern", "private", "keep-ids", "foreign-id", "drop-path", "replace-path")
+PERSON = re.compile(rb"^(author|committer) (.*) (\d+) ([+-]\d{4})$")
+MAX_PASSES = 6
+
+
+class Fail(Exception):
+    pass
+
+
+def git(repo, *args, data=None):
+    run = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    if run.returncode:
+        raise Fail(f"git {' '.join(args[:3])}: {run.stderr.decode(errors='replace').strip()}")
+    return run.stdout
+
+
+class Reader:
+    """Objects of one repository, read one at a time through one `git cat-file --batch`."""
+
+    def __init__(self, repo):
+        self.proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.cache = {}
+
+    def read(self, oid):
+        if oid in self.cache:
+            return self.cache[oid]
+        self.proc.stdin.write(oid.encode() + b"\n")
+        self.proc.stdin.flush()
+        head = self.proc.stdout.readline().split()
+        if len(head) != 3:
+            raise Fail(f"object {oid} missing from the source")
+        kind, size = head[1].decode(), int(head[2])
+        data = self.proc.stdout.read(size)
+        self.proc.stdout.read(1)
+        if kind != "blob":  # blobs are read once each; trees and commits more often
+            self.cache[oid] = (kind, data)
+        return kind, data
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait()
+
+
+def all_objects(repo):
+    """Sorted ids of every object in a repository's store, and the commits among them."""
+    out = git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)")
+    ids, commits = [], []
+    for line in out.decode().splitlines():
+        oid, kind = line.split()
+        ids.append(oid)
+        if kind == "commit":
+            commits.append(oid)
+    return sorted(ids), sorted(commits)
+
+
+def with_prefix(ids, prefix, limit=3):
+    i = bisect.bisect_left(ids, prefix)
+    out = []
+    while i < len(ids) and ids[i].startswith(prefix) and len(out) < limit:
+        out.append(ids[i])
+        i += 1
+    return out
+
+
+class Rule:
+    def __init__(self, kind, scope, match, replacement, reason, origin):
+        self.kind, self.scope, self.reason, self.origin = kind, scope, reason, origin
+        self.match, self.replacement = match, replacement
+        self.hits = 0
+        if kind == "pattern":
+            try:
+                self.regex = re.compile(match.encode())
+            except re.error as error:
+                raise Fail(f"{origin}: not a regular expression: {error}")
+
+    def applies(self, path):
+        """Whether this rule acts on a text blob at path (None: a commit message)."""
+        if self.scope == "all":
+            return True
+        if self.scope == "messages":
+            return path is None
+        if self.scope == "blobs":
+            return path is not None
+        return path is not None and fnmatch.fnmatchcase(path, self.scope[5:])
+
+    def apply(self, data):
+        if self.kind == "text":
+            needle = self.match.encode()
+            count = data.count(needle)
+            if count:
+                data = data.replace(needle, self.replacement.encode())
+        else:
+            data, count = self.regex.subn(self.replacement.encode(), data)
+        self.hits += count
+        return data
+
+
+def checkout_root(path):
+    run = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    return Path(run.stdout.strip()) if run.returncode == 0 else path.parent
+
+
+def load_rules(path, private_override, depth=0, seen=None):
+    seen = seen if seen is not None else set()
+    path = path.resolve()
+    if path in seen or depth > 3:
+        raise Fail(f"{path}: rules files include each other")
+    seen.add(path)
+    if not path.is_file():
+        raise Fail(f"rules file {path} is not there")
+    rules, files = [], [path]
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        origin = f"{path.name}:{number}"
+        fields = [field.strip() for field in line.split(" | ")]
+        if len(fields) != 5:
+            raise Fail(f"{origin}: needs <kind> | <scope> | <match> | <replacement> | <reason>")
+        kind, scope, match, replacement, reason = fields
+        if kind not in KINDS:
+            raise Fail(f"{origin}: unknown kind {kind!r}")
+        if not (scope in ("all", "blobs", "messages") or (scope.startswith("path:") and len(scope) > 5)):
+            raise Fail(f"{origin}: unknown scope {scope!r}")
+        if len(reason.split()) < 4:
+            raise Fail(f"{origin}: every rule needs a written reason (four words or more)")
+        if not match:
+            raise Fail(f"{origin}: empty match")
+        replacement = "" if replacement == "-" else replacement
+        if kind == "private":
+            target = Path(private_override) if private_override else checkout_root(path) / match
+            sub, sub_files = load_rules(target, None, depth + 1, seen)
+            rules += sub
+            files += sub_files
+            continue
+        if kind in ("keep-ids", "drop-path", "replace-path") and not scope.startswith("path:"):
+            raise Fail(f"{origin}: a {kind} rule has a path: scope")
+        if kind == "foreign-id" and not re.fullmatch(r"[0-9a-f]{7,40}", match):
+            raise Fail(f"{origin}: a foreign id is 7 to 40 lowercase hexadecimal digits")
+        if kind == "replace-path":
+            source = path.parent / replacement
+            if not source.is_file():
+                raise Fail(f"{origin}: replacement file {source} is not there")
+            replacement = str(source)
+        rules.append(Rule(kind, scope, match, replacement, reason, origin))
+    return rules, files
+
+
+class Export:
+    def __init__(self, args):
+        self.args = args
+        self.source = Path(args.source)
+        self.rules, self.rule_files = load_rules(Path(args.rules), args.private)
+        self.edits = [r for r in self.rules if r.kind in ("text", "pattern")]
+        self.keep_ids = [r for r in self.rules if r.kind == "keep-ids"]
+        self.drops = [r for r in self.rules if r.kind == "drop-path"]
+        self.replaces = [r for r in self.rules if r.kind == "replace-path"]
+        self.foreign = {r.match for r in self.rules if r.kind == "foreign-id"}
+        self.reader = Reader(self.source)
+        self.source_ids, self.source_commits = all_objects(self.source)
+        self.other = []
+        for repo in args.other_repo:
+            ids, _ = all_objects(repo)
+            self.other += ids
+        self.other.sort()
+        self.refs = []
+        for name in args.ref:
+            oid = git(self.source, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}")
+            self.refs.append((name, oid.decode().strip()))
+        listing = git(self.source, "rev-list", "--topo-order", "--reverse", "--parents",
+                      *[oid for _, oid in self.refs]).decode().split("\n")
+        self.order, self.parents = [], {}
+        for line in listing:
+            if line:
+                ids = line.split()
+                self.order.append(ids[0])
+                self.parents[ids[0]] = ids[1:]
+        self.position = {c: i for i, c in enumerate(self.order)}
+        self.scope_cache, self.resolved, self.findings = {}, {}, {}
+        self.aliases = {}
+
+    # --- what a word names -----------------------------------------------------------------
+    def note(self, kind, token, where):
+        self.findings.setdefault((kind, token), set()).add(where)
+
+    def resolve(self, token, where):
+        """The exported original commit a word cites, or None (and why, in the findings)."""
+        key = token
+        if key in self.resolved:
+            target, kind = self.resolved[key]
+        else:
+            target, kind = None, None
+            commits = with_prefix(self.source_commits, token)
+            if any(token.startswith(f) or f.startswith(token) for f in self.foreign):
+                kind = "foreign-rule"
+            elif not commits:
+                kind = None
+            elif len(commits) > 1:
+                kind = "ambiguous-in-source"
+            elif with_prefix(self.other, token, 1):
+                kind = "ambiguous-with-other-repo"
+            elif commits[0] in self.position:
+                target, kind = commits[0], "rewritten"
+            else:
+                target = self.alias(commits[0])
+                kind = "rewritten-rebased" if target else "dangling"
+            self.resolved[key] = (target, kind)
+        if kind and kind not in ("rewritten",):
+            self.note(kind, token, where)
+        return target
+
+    def alias(self, commit):
+        """The exported commit with the same patch as an unexported one (a rebased copy)."""
+        if commit in self.aliases:
+            return self.aliases[commit]
+        found = None
+        subject = git(self.source, "log", "-1", "--format=%s", commit).decode().strip()
+        mine = self.patch_id(commit)
+        if mine and subject:
+            same = git(self.source, "log", "--format=%H", "--fixed-strings", f"--grep={subject}",
+                       *[oid for _, oid in self.refs]).decode().split()
+            matches = [c for c in same if c in self.position and self.patch_id(c) == mine]
+            if len(matches) == 1:
+                found = matches[0]
+        self.aliases[commit] = found
+        return found
+
+    def patch_id(self, commit):
+        if len(git(self.source, "rev-list", "--parents", "-1", commit).split()) != 2:
+            return None  # a merge or a root has no single patch
+        out = git(self.source, "patch-id", "--stable", data=git(self.source, "show", commit))
+        return out.split()[0].decode() if out.strip() else None
+
+    def cited(self, data, where):
+        return {t for t in (self.resolve(m.group().decode(), where) for m in TOKEN.finditer(data)) if t}
+
+    # --- blobs and trees -------------------------------------------------------------------
+    def scope_of(self, path):
+        if path not in self.scope_cache:
+            edits = tuple(i for i, r in enumerate(self.edits) if r.applies(path))
+            keep = any(r.applies(path) for r in self.keep_ids)
+            drop = next((r for r in self.drops if r.applies(path)), None)
+            repl = next((r for r in self.replaces if r.applies(path)), None)
+            self.scope_cache[path] = (edits, keep, drop, repl)
+        return self.scope_cache[path]
+
+    def edited(self, data, edits):
+        if b"\0" in data[:8000]:
+            return data, True
+        for i in edits:
+            data = self.edits[i].apply(data)
+        return data, False
+
+    def rewrite_ids(self, data, where):
+        def one(match):
+            token = match.group().decode()
+            target = self.resolve(token, where)
+            if not target:
+                return match.group()
+            return self.abbrev(self.published[target], len(token), token, where).encode()
+        return TOKEN.sub(one, data)
+
+    def abbrev(self, published, length, token, where):
+        n = length
+        while n < 40 and (with_prefix(self.avoid, published[:n], 1)
+                          or len(with_prefix(self.published_sorted, published[:n], 2)) > 1):
+            n += 1
+        self.written.append((published[:n], published, token, where))
+        return published[:n]
+
+    def scan_tree(self, oid, prefix):
+        """First pass: the commits a tree's text blobs cite, after the replacements."""
+        key = (oid, prefix)
+        if key in self.tree_refs:
+            return self.tree_refs[key]
+        refs = set()
+        for mode, name, child in self.entries(oid):
+            path = prefix + name
+            edits, keep, drop, repl = self.scope_of(path)
+            if drop:
+                continue
+            if mode == b"40000":
+                refs |= self.scan_tree(child, path + "/")
+            elif mode != b"160000" and not repl and not keep:
+                bkey = (child, edits)
+                if bkey not in self.blob_text:
+                    data, binary = self.edited(self.reader.read(child)[1], edits)
+                    self.blob_text[bkey] = (data, binary,
+                                            set() if binary else self.cited(data, path))
+                refs |= self.blob_text[bkey][2]
+        self.tree_refs[key] = refs
+        return refs
+
+    def entries(self, oid):
+        kind, data = self.reader.read(oid)
+        if kind != "tree":
+            raise Fail(f"{oid} is a {kind}, not a tree")
+        out, i = [], 0
+        while i < len(data):
+            space = data.index(b" ", i)
+            nul = data.index(b"\0", space)
+            out.append((data[i:space], data[space + 1:nul].decode("utf-8", "surrogateescape"),
+                        data[nul + 1:nul + 21].hex()))
+            i = nul + 21
+        return out
+
+    def put(self, kind, data):
+        oid = hashlib.sha1(b"%s %d\0" % (kind.encode(), len(data)) + data).hexdigest()
+        self.objects[oid] = (kind, data)
+        return oid
+
+    def blob(self, oid, path):
+        edits, keep, drop, repl = self.scope_of(path)
+        if repl:
+            repl.hits += 1
+            return self.put("blob", Path(repl.replacement).read_bytes())
+        key = (oid, edits, keep)
+        if key not in self.blob_out:
+            if keep:
+                next(r for r in self.keep_ids if r.applies(path)).hits += 1
+                data, _ = self.edited(self.reader.read(oid)[1], edits)
+                binary = True  # no id rewriting here
+            else:
+                data, binary, _ = self.blob_text[(oid, edits)]
+            if not binary:
+                data = self.rewrite_ids(data, path)
+            self.blob_out[key] = self.put("blob", data)
+        return self.blob_out[key]
+
+    def tree(self, oid, prefix):
+        key = (oid, prefix)
+        if key in self.tree_out:
+            return self.tree_out[key]
+        out = []
+        for mode, name, child in self.entries(oid):
+            path = prefix + name
+            drop = self.scope_of(path)[2]
+            if drop:
+                drop.hits += 1
+                continue
+            if mode == b"40000":
+                new = self.tree(child, path + "/")
+                if new is None:
+                    continue
+            elif mode == b"160000":
+                new = child  # a gitlink names a commit of another repository
+            else:
+                new = self.blob(child, path)
+            out.append(mode + b" " + name.encode("utf-8", "surrogateescape") + b"\0" + bytes.fromhex(new))
+        if not out and prefix:
+            self.tree_out[key] = None  # a folder whose paths were all dropped leaves its tree
+            return None
+        self.tree_out[key] = self.put("tree", b"".join(out))
+        return self.tree_out[key]
+
+    # --- commits ---------------------------------------------------------------------------
+    def split_commit(self, oid):
+        kind, data = self.reader.read(oid)
+        if kind != "commit":
+            raise Fail(f"{oid} is a {kind}, not a commit")
+        head, blank, message = data.partition(b"\n\n")
+        if not blank:  # no message and no blank line after the headers
+            return data.rstrip(b"\n").split(b"\n"), None
+        return head.split(b"\n"), message
+
+    def message(self, oid):
+        message = self.split_commit(oid)[1]
+        if message is None:
+            return None
+        for rule in self.edits:
+            if rule.applies(None):
+                message = rule.apply(message)
+        return message
+
+    def schedule(self):
+        """Every commit after its parents and after every exported commit it cites."""
+        self.message_text = {c: self.message(c) for c in self.order}
+        needs = {}
+        for c in self.order:
+            lines, _ = self.split_commit(c)
+            tree = lines[0].split()[1].decode()
+            cited = self.scan_tree(tree, "") | self.cited(self.message_text[c] or b"", f"commit:{c[:12]}")
+            needs[c] = set(self.parents[c]) | (cited - {c})
+            if c in cited:
+                self.note("cites-itself", c[:12], f"commit:{c[:12]}")
+        waiting = {c: len(n) for c, n in needs.items()}
+        users = {}
+        for c, n in needs.items():
+            for d in n:
+                users.setdefault(d, []).append(c)
+        ready = [(self.position[c], c) for c, k in waiting.items() if k == 0]
+        heapq.heapify(ready)
+        order = []
+        while ready:
+            _, c = heapq.heappop(ready)
+            order.append(c)
+            for u in users.get(c, ()):
+                waiting[u] -= 1
+                if waiting[u] == 0:
+                    heapq.heappush(ready, (self.position[u], u))
+        if len(order) != len(self.order):
+            stuck = sorted(c[:12] for c, k in waiting.items() if k)
+            raise Fail("commits cite each other in a cycle (a keep-ids or foreign-id rule decides): "
+                       + " ".join(stuck[:20]))
+        return order
+
+    def person(self, line):
+        m = PERSON.match(line)
+        if not m:
+            raise Fail(f"an author or committer line it cannot read: {line[:60]!r}")
+        if self.args.timezone == "utc":
+            return b"%s %s %s +0000" % (m.group(1), m.group(2), m.group(3))
+        return line
+
+    def commit(self, oid):
+        lines, _ = self.split_commit(oid)
+        out, skip = [], False
+        for line in lines:
+            if skip and line.startswith(b" "):
+                continue  # continuation of a dropped multi-line header
+            skip = False
+            name = line.split(b" ", 1)[0]
+            if name == b"tree":
+                out.append(b"tree " + self.tree(line.split()[1].decode(), "").encode())
+            elif name == b"parent":
+                out.append(b"parent " + self.published[line.split()[1].decode()].encode())
+            elif name in (b"author", b"committer"):
+                out.append(self.person(line))
+            elif name in (b"gpgsig", b"gpgsig-sha256", b"mergetag"):
+                self.dropped_signatures += 1
+                skip = True
+            else:
+                out.append(line)
+        message = self.message_text[oid]
+        if message is None:
+            return self.put("commit", b"\n".join(out) + b"\n")
+        message = self.rewrite_ids(message, f"commit:{oid[:12]}")
+        return self.put("commit", b"\n".join(out) + b"\n\n" + message)
+
+    def one_pass(self):
+        self.objects, self.published, self.published_sorted, self.written = {}, {}, [], []
+        self.blob_out, self.tree_out, self.dropped_signatures = {}, {}, 0
+        for rule in self.drops + self.replaces + self.keep_ids:
+            rule.hits = 0  # counted again in each pass; replacements are counted once, at the scan
+        for c in self.schedule_order:
+            new = self.commit(c)
+            self.published[c] = new
+            bisect.insort(self.published_sorted, new)
+        everything = sorted(self.objects)
+        clashes = set()
+        for prefix, full, _, _ in self.written:
+            for other in with_prefix(everything, prefix, 3):
+                if other != full:
+                    clashes.add(other)
+        return clashes
+
+    def run(self):
+        self.blob_text, self.tree_refs = {}, {}
+        self.schedule_order = self.schedule()
+        self.avoid = list(self.other)
+        for passes in range(1, MAX_PASSES + 1):
+            clashes = self.one_pass()
+            if not clashes:
+                self.passes = passes
+                return
+            self.avoid = sorted(set(self.avoid) | clashes)
+        raise Fail(f"abbreviations still clash after {MAX_PASSES} passes")
+
+    # --- output ----------------------------------------------------------------------------
+    def write(self):
+        out = Path(self.args.out)
+        git(out.parent, "init", "-q", "--bare", str(out))
+        objects = out / "objects"
+        for oid in sorted(self.objects):
+            kind, data = self.objects[oid]
+            folder = objects / oid[:2]
+            folder.mkdir(exist_ok=True)
+            target = folder / oid[2:]
+            if not target.exists():
+                target.write_bytes(zlib.compress(b"%s %d\0" % (kind.encode(), len(data)) + data, 9))
+        for name, oid in self.refs:
+            git(out, "update-ref", f"refs/heads/{name}", self.published[oid])
+        git(out, "symbolic-ref", "HEAD", f"refs/heads/{self.refs[0][0]}")
+        fsck = subprocess.run(["git", "-C", str(out), "fsck", "--full", "--no-dangling"],
+                              capture_output=True, text=True)
+        if fsck.returncode:
+            raise Fail("git fsck refuses the export: " + fsck.stderr.strip()[:400])
+        with open(self.args.map, "w") as handle:
+            for c in self.order:
+                handle.write(f"{c} {self.published[c]}\n")
+
+    def report(self):
+        lines = [f"source refs: " + " ".join(f"{n}={o}" for n, o in self.refs),
+                 f"published refs: " + " ".join(f"{n}={self.published[o]}" for n, o in self.refs),
+                 f"commits: {len(self.order)} original, {len(self.published)} published; "
+                 f"objects written: {len(self.objects)}; passes: {self.passes}",
+                 f"timezone: {self.args.timezone}; signatures dropped: {self.dropped_signatures}",
+                 "rules files: " + " ".join(str(f) for f in self.rule_files)]
+        for rule in self.rules:
+            unit = {"text": "occurrences in distinct blob versions and messages",
+                    "pattern": "occurrences in distinct blob versions and messages",
+                    "drop-path": "paths dropped", "replace-path": "blobs replaced",
+                    "keep-ids": "blob versions kept without id rewriting"}.get(rule.kind, "")
+            lines.append(f"rule {rule.origin} {rule.kind} {rule.scope}: {rule.hits} {unit}".rstrip())
+        rewritten = {}
+        for prefix, full, token, where in self.written:
+            rewritten.setdefault(where, set()).add(f"{token}->{prefix}")
+        lines.append(f"commit-id words rewritten: {len(self.written)} in {len(rewritten)} places")
+        for where in sorted(rewritten):
+            lines.append(f"  rewritten {where}: {' '.join(sorted(rewritten[where]))}")
+        for (kind, token), where in sorted(self.findings.items()):
+            lines.append(f"  {kind} {token}: {' '.join(sorted(where)[:6])}")
+        for commit, target in sorted(self.aliases.items()):
+            if target:
+                lines.append(f"  rebased {commit} -> {target} (same patch-id)")
+        return "\n".join(lines) + "\n"
+
+    def failed(self):
+        return sorted(k for k in self.findings if k[0] in
+                      ("dangling", "ambiguous-in-source", "ambiguous-with-other-repo", "cites-itself"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--map", required=True)
+    parser.add_argument("--ref", action="append")
+    parser.add_argument("--rules", default=str(Path(__file__).resolve().parent / "sanitize-rules.txt"))
+    parser.add_argument("--private")
+    parser.add_argument("--other-repo", action="append", default=[])
+    parser.add_argument("--timezone", choices=("utc", "keep"), default="utc")
+    parser.add_argument("--report")
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+    args.ref = args.ref or ["main"]
+    out, map_file = Path(args.out).resolve(), Path(args.map).resolve()
+    if out.exists():
+        print(f"sanitize-export: {out} exists; the export writes a new repository", file=sys.stderr)
+        return 2
+    if map_file.exists() or out in map_file.parents:
+        print(f"sanitize-export: the map {map_file} exists or would be inside the export", file=sys.stderr)
+        return 2
+    try:
+        export = Export(args)
+        export.run()
+        export.write()
+        text = export.report()
+    except (Fail, OSError) as error:
+        print(f"sanitize-export: {error}", file=sys.stderr)
+        return 2
+    if args.report:
+        Path(args.report).write_text(text)
+    print(text, end="")
+    bad = export.failed()
+    if bad:
+        print(f"sanitize-export: {len(bad)} cited words dangle or are ambiguous (see above)", file=sys.stderr)
+        if args.strict:
+            return 1
+    print(f"sanitize-export: done; map {map_file}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

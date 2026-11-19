@@ -5,6 +5,7 @@
 #   sh tools/publish-check.sh --rev REV        the tree of REV
 #   sh tools/publish-check.sh --history REV    every blob and commit record reachable from REV
 # The classes, the allow-list (tools/publish-allow.txt) and the exit codes are described in
-# tools/publish-check.py. Host cases: tests/way-tools/publish-check-test.sh.
+# tools/publish-check.py (history-only entries: tools/publish-allow-history.txt). Host cases:
+# tests/way-tools/publish_check_test.py.
 set -eu
 exec python3 -B "$(dirname "$0")/publish-check.py" "$@"

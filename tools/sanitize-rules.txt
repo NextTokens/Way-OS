@@ -1,0 +1,22 @@
+# Rules of tools/sanitize-export.py for this repository's published history.
+#   <kind> | <scope> | <match> | <replacement> | <reason>
+# Kinds, scopes and the order they act in: see tools/sanitize-export.py. This file is tracked
+# and published, so it names what leaves the history by its kind and its shape, never by its
+# text: the literal strings are in the untracked private file named on the first line, kept
+# with the original history and its map (docs/HISTORY.md says what the export is).
+#
+# Literal strings first: the development machine's data mount in the sentences and disk checks
+# that named it, and the random suffixes of scratch directories cited in run records.
+private | all | local/sanitize/rules.private | - | the literal strings that leave the history are kept in an untracked file beside the original, so that this tracked file does not publish them again
+# A run directory's name carried the date, the time and the process number (or a short random
+# suffix) of one run on the development machine; records keep the directory's kind and write
+# the run part as <id>, as the tip does. Code that FORMATS such a name holds no digits of a
+# date and is untouched; so are dates alone (results/20261114-*.log) and times alone.
+pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
+# The kernel patch series records ids of the kernel repository (From and index lines): they
+# name objects there, not outer commits, and are never rewritten.
+keep-ids | path:kernel/series/*.patch | - | - | the exported kernel patches cite objects of the kernel repository, which keeps its ids
+keep-ids | path:kernel/series.tree | - | - | the tree id of the kernel repository that the series rebuilds
+# The earlier project's tree, cited by the commit its code was copied from; that repository is
+# not part of this export and keeps its ids.
+foreign-id | all | a581659e | - | the commit of the earlier project tree that ported code names as its origin

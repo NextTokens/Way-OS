@@ -95,7 +95,10 @@
   A build of `tools/build-kernel.sh dev` outside `variants.conf` gets the hardening only when it
   names `way-hardening.config` in `WL_KERNEL_FRAGMENTS`.
 - `series/` holds `main` exported as patches (`git format-patch base-v<version>..main`),
-  refreshed at each milestone.
+  refreshed at each milestone. `series.tree` names the tree those patches give on the release
+  (`git -C linux rev-parse 'main^{tree}'`, written with each refresh); `sh tools/check-series.sh`
+  unpacks the hash-checked release into scratch, applies the series and requires that tree,
+  and, where `linux/` exists, that its `main` holds it too.
 
 The tree itself is `linux/` at the top of the repository. It is a separate git repository,
 created by `tools/fetch-kernel.sh` from the release tarball:

@@ -288,8 +288,10 @@ are not in the list: `way-boot.pref` refuses them, and `image/packages/check.py`
 file to be the project's own and allows no other APT preference. Only the BIOS boot chain
 (GRUB) is held at the base disk's version during the sync (`image/packages/held.list`). The
 message-of-the-day parts of the refused services also go: `50-landscape-sysinfo`, which no
-package owns, and base-files' `50-motd-news`. A deleted conffile stays deleted when its
-package is upgraded. The partitions carry this project's names and identities
+package owns, and base-files' `50-motd-news`. The image's package step deletes both after
+every sync, and the strict brand check fails a built image that has one. dpkg's own rule, that a
+conffile the administrator deleted stays deleted, holds on an upgrade only while the new
+package does not change that file. The partitions carry this project's names and identities
 (`waylinux-root`, `waylinux-boot`, `waylinux-bios`, `waylinux-efi`; disk and partition
 GUIDs derived from the commits, `image/reproducible.py`), and the root file system is
 labelled `waylinux-root`.

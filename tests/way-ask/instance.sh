@@ -1,6 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stage artifacts as files; installation and service changes happen only in QEMU.
+# The guest needs pkexec, which the instance desktop layer carries from the archive snapshot
+# (tools/instance/payloads/desktop): the suite boots that layer unless WL_INSTANCE_BASE names
+# another, and fails by design on a base without pkexec (tests/way-ask/guest_modes.py).
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 kernel_src=${WL_KERNEL_SRC:-$root/linux}
@@ -42,5 +45,6 @@ WL=$root
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT
+export WL_INSTANCE_BASE=${WL_INSTANCE_BASE:-desktop}
 flock "$root/local/locks/lane-heavy.lock" \
     sh "$root/tools/instance/run-instance.sh" "$work/payload"

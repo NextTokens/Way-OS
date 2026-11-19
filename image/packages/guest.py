@@ -331,8 +331,10 @@ def enforce():
     # The message-of-the-day parts of the refused services (image/brand-check.py, services):
     # landscape-common's maintainer scripts make 50-landscape-sysinfo (no package owns it), and
     # base-files' 50-motd-news fetches the distributor's news, whose configuration
-    # (motd-news-config) is refused and whose timer the builder masks. A deleted conffile stays
-    # deleted when its package is upgraded.
+    # (motd-news-config) is refused and whose timer the builder masks. dpkg leaves a conffile
+    # the administrator deleted deleted on an upgrade only while the new package does not change
+    # it; what keeps these out of the image is that enforce deletes them after every sync, and
+    # the strict brand check (services group) fails a built image that has one.
     for leftover in (Path('/etc/update-motd.d/50-landscape-sysinfo'), Path('/etc/update-motd.d/50-motd-news')):
         if leftover.exists() or leftover.is_symlink():
             leftover.unlink()

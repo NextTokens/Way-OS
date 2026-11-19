@@ -8,7 +8,13 @@ Rust strings from the kernel and modules. The maps use `/src`, `/build`,
 build user and host, build number and commit-derived timestamp for repeatable
 build metadata. The values to replace are discovered at build time; they are
 not stored in source files. A missing or root-valued `HOME` adds no home map,
-and the more specific source and output maps take precedence. The build records
+and the map of the most specific directory takes precedence. Kbuild compiles
+under resolved paths (the source tree and the output are `$(realpath)` of what
+make is given), so a tree reached through a symbolic link, such as `linux/` in
+a unit worktree, is compiled under the link's target. The script therefore
+resolves the source tree and the output once, gives make only the resolved
+paths, and maps every directory both as it was given and resolved; a source
+path set to the link or to its target builds the same bytes. The build records
 the ordered configuration fragment paths beside `.config`; changing that set
 recreates the configuration before compiling.
 Kernel WARN/BUG file names consequently appear as `/src/mm/...` instead of
@@ -50,7 +56,10 @@ With these overrides, `run.sh` checks the kernel output, staged payload
 and image paths shown above, and prints all three paths before scanning. It
 first runs a private self-test that plants every identifier pattern in scratch
 files and exercises the non-Git timestamp and fragment-set fallback with a
-stub kernel tree. The self-test also plants hidden identifiers in a compressed
+stub kernel tree. It also builds that stub through symbolic links to the source
+tree, output, checkout and home, and requires that each directory, as given and
+resolved, maps to its neutral name in the C, assembler and Rust flags. The
+self-test also plants hidden identifiers in a compressed
 initramfs, a compressed module, a real compressed journal and an embedded
 kernel configuration, then checks a private GPT/ext4 image containing those
 guest files and a compressed `vmlinuz` with a hidden identifier. Crafted ext4

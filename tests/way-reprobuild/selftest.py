@@ -934,10 +934,16 @@ def compressed_test(check, work):
     print('way-reprobuild: compressed initramfs, module, journal and IKCONFIG self-test PASS')
 
 
-def kernel_fallback_test(work):
-    source = work / 'no-git-kernel'
-    output = work / 'no-git-output'
-    binary = work / 'bin'
+def fake_kernel_build(work, name):
+    """A kernel tree and an output for tools/build-kernel.sh, with a make that compiles nothing.
+
+    The make records, for its last call, the environment the script built and the two
+    directories Kbuild would compile under: $(realpath) of the tree it enters with -C and of
+    O=. Returns the tree, the output and the directory to put first on PATH.
+    """
+    source = work / f'{name}-kernel'
+    output = work / f'{name}-output'
+    binary = work / f'{name}-bin'
     (source / 'scripts/kconfig').mkdir(parents=True)
     output.mkdir()
     binary.mkdir()
@@ -945,12 +951,17 @@ def kernel_fallback_test(work):
     fake_make = binary / 'make'
     fake_make.write_text('''#!/bin/sh
 set -eu
+src=.
+previous=
 for arg do
     case $arg in O=*) out=${arg#O=};; esac
+    [ "$previous" != -C ] || src=$arg
+    previous=$arg
 done
 printf '%s\\n' "$*" >> "$out/calls"
-printf 'epoch=%s\\ntimestamp=%s\\nKCFLAGS=%s\\nKRUSTFLAGS=%s\\n' \\
-    "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$KCFLAGS" "$KRUSTFLAGS" > "$out/build-env"
+printf 'epoch=%s\\ntimestamp=%s\\nKCFLAGS=%s\\nKCPPFLAGS=%s\\nKRUSTFLAGS=%s\\n' \\
+    "$SOURCE_DATE_EPOCH" "$KBUILD_BUILD_TIMESTAMP" "$KCFLAGS" "$KCPPFLAGS" "$KRUSTFLAGS" > "$out/build-env"
+printf 'srctree=%s\\nobjtree=%s\\n' "$(cd "$src" && pwd -P)" "$(cd "$out" && pwd -P)" >> "$out/build-env"
 for arg do
     [ "$arg" != defconfig ] || : > "$out/.config"
 done
@@ -971,6 +982,15 @@ printf '#\\n# Automatically generated file; DO NOT EDIT.\\n# Linux/x86 fake Kern
 for fragment do cat "$fragment" >> "$out/.config"; done
 ''')
     merge.chmod(0o755)
+    return source, output, binary
+
+
+def build_fields(output):
+    return dict(line.split('=', 1) for line in (output / 'build-env').read_text().splitlines())
+
+
+def kernel_fallback_test(work):
+    source, output, binary = fake_kernel_build(work, 'no-git')
     extra = work / 'extra.config'
     extra.write_text('CONFIG_WAY_REPRO_EXTRA=y\n')
     env = dict(os.environ, WL_KERNEL_SRC=str(source), WL_KERNEL_OUT=str(output),
@@ -981,8 +1001,7 @@ for fragment do cat "$fragment" >> "$out/.config"; done
     def build():
         subprocess.run(['sh', 'tools/build-kernel.sh', 'dev', 'bzImage'],
                        cwd=ROOT, env=env, check=True, stdout=subprocess.DEVNULL)
-        fields = dict(line.split('=', 1) for line in
-                      (output / 'build-env').read_text().splitlines())
+        fields = build_fields(output)
         expected = datetime.datetime.fromtimestamp(
             int(env['SOURCE_DATE_EPOCH']), datetime.timezone.utc
         ).strftime('%a, %d %b %Y %H:%M:%S +0000')
@@ -1002,6 +1021,64 @@ for fragment do cat "$fragment" >> "$out/.config"; done
     assert 'CONFIG_WAY_REPRO_EXTRA=y' not in (output / '.config').read_text()
     assert (output / 'calls').read_text().count(' defconfig ') == first + 1
     print('way-reprobuild: non-Git timestamp and fragment-set self-test PASS')
+
+
+def remapped(path, flags, option):
+    """What a compiler records for path under the prefix maps in flags: the last map that
+    matches wins, as in GCC (-ffile-prefix-map, a plain prefix of the string) and rustc
+    (--remap-path-prefix, a prefix of whole components)."""
+    result = path
+    for flag in flags.split():
+        if not flag.startswith(option + '='):
+            continue
+        old, new = flag[len(option) + 1:].split('=', 1)
+        if option == '--remap-path-prefix':
+            matches = path == old or path.startswith(old.rstrip('/') + '/')
+        else:
+            matches = path.startswith(old)
+        if matches:
+            result = new + path[len(old):]
+    return result
+
+
+def linked_paths_test(work):
+    """A checkout, kernel tree, output and home reached through symbolic links: Kbuild compiles
+    under the resolved paths, so every spelling must map to the same neutral prefix."""
+    source, output, binary = fake_kernel_build(work, 'spelled')
+    home = work / 'spelled-home'
+    home.mkdir()
+    links = {}
+    for name, target in (('source', source), ('output', output), ('home', home),
+                         ('checkout', ROOT)):
+        links[name] = work / f'link-to-{name}'
+        links[name].symlink_to(target, target_is_directory=True)
+    env = dict(os.environ, WL_KERNEL_SRC=str(links['source']), WL_KERNEL_OUT=str(links['output']),
+               WL_KERNEL_FRAGMENTS='', SOURCE_DATE_EPOCH='789', HOME=str(links['home']),
+               LC_ALL='C', PATH=str(binary) + os.pathsep + os.environ['PATH'])
+    subprocess.run(['sh', str(links['checkout'] / 'tools/build-kernel.sh'), 'dev', 'bzImage'],
+                   cwd=links['checkout'], env=env, check=True, stdout=subprocess.DEVNULL)
+    fields = build_fields(output)
+    # The fake make reports what Kbuild would compile under: the resolved directories.
+    assert fields['srctree'] == str(source.resolve()), fields['srctree']
+    assert fields['objtree'] == str(output.resolve()), fields['objtree']
+    cases = []
+    for spelling in (links['source'], source.resolve()):
+        cases.append((f'{spelling}/init/main.c', '/src/init/main.c'))
+    for spelling in (links['output'], output.resolve()):
+        cases += [(str(spelling), '/build'), (f'{spelling}/init/main.o', '/build/init/main.o')]
+    for spelling in (links['checkout'], ROOT):
+        cases.append((f'{spelling}/kernel/configs/way-dev.config',
+                      '/waylinux/kernel/configs/way-dev.config'))
+    for spelling in (links['home'], home.resolve()):
+        cases.append((f'{spelling}/.rustup/lib.rs', '/home/build/.rustup/lib.rs'))
+    for variable, option in (('KCFLAGS', '-ffile-prefix-map'),
+                             ('KCPPFLAGS', '-ffile-prefix-map'),
+                             ('KRUSTFLAGS', '--remap-path-prefix')):
+        for path, expected in cases:
+            got = remapped(path, fields[variable], option)
+            assert got == expected, f'{variable} leaves {path} as {got}, not {expected}'
+    print(f'way-reprobuild: linked source, output, checkout and home self-test PASS '
+          f'({len(cases)} paths, each in the C, assembler and Rust flags)')
 
 
 def socket_path_test(check, work):
@@ -1067,6 +1144,7 @@ def main():
         crafted_fat_test(check, work)
         ext4_limits_test(check, work, work / 'initrd.img-fixture')
         kernel_fallback_test(work)
+        linked_paths_test(work)
 
 
 if __name__ == '__main__':

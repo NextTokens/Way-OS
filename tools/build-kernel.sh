@@ -53,27 +53,50 @@ for var in $(env | sed -n 's/^\(KCONFIG_[A-Z0-9_]*\)=.*/\1/p') KBUILD_DEFCONFIG 
     fi
 done
 [ -f "$SRC/Makefile" ] || fail "no kernel tree at $SRC (run tools/fetch-kernel.sh)"
-SRC=$(cd "$SRC" && pwd)
 mkdir -p "$OUT"
-OUT=$(cd "$OUT" && pwd)
+# Kbuild compiles under resolved paths: the source tree is $(realpath) of the directory make
+# enters with -C, the output is $(realpath) of O=, and the compilers take the working
+# directory from getcwd(). A tree or an output reached through a symbolic link is therefore
+# compiled under the link's target. So both are resolved once, here, and make is given only
+# the resolved form; the form they were given in is kept for the prefix maps below.
+SRC_GIVEN=$(cd "$SRC" && pwd) && SRC=$(cd "$SRC" && pwd -P) || fail "cannot resolve the kernel tree $SRC"
+OUT_GIVEN=$(cd "$OUT" && pwd) && OUT=$(cd "$OUT" && pwd -P) || fail "cannot resolve the output $OUT"
 for fragment in $FRAGMENTS; do
     [ -f "$fragment" ] || fail "no configuration fragment $fragment"
 done
 
-# Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or
-# Rust diagnostics. Map both trees before compiling built-in code and modules.
+# Kbuild's built-in prefix maps cover __FILE__, but not all C debug data or Rust diagnostics.
+# Each directory below is mapped to its neutral prefix in every spelling a compiler can see:
+# the one it was given in and its resolved one (pwd -P: what realpath and getcwd() return, one
+# string per directory). Make is given only resolved paths and its environment is built from
+# scratch (no PWD), so no other spelling reaches a compiler. The maps go to C (KCFLAGS), to the
+# preprocessor and the assembler (KCPPFLAGS: Kbuild uses it for .S files too, and GCC passes
+# the map to the assembler) and to Rust (KRUSTFLAGS). GCC and rustc apply the last map that
+# matches, so the maps are given shortest directory first and the most specific one wins.
+map_list=
 add_mapping() {
-    mapping=$1
+    for spelling in "$1" "$(cd "$1" 2>/dev/null && pwd -P)"; do
+        case "$spelling" in
+        ''|/) continue ;;
+        *[[:space:]=]*) fail "cannot map $spelling to $2: a path with a blank or '=' cannot be named in a prefix map" ;;
+        esac
+        map_list="$map_list${#spelling} $spelling=$2
+"
+    done
+}
+if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
+    add_mapping "$HOME" /home/build
+fi
+add_mapping "$WL" /waylinux
+add_mapping "$OUT_GIVEN" /build
+add_mapping "$SRC_GIVEN" /src
+set -f
+for mapping in $(printf '%s' "$map_list" | awk '!seen[$0]++' | LC_ALL=C sort -s -n -k1,1 | cut -d' ' -f2-); do
     KCFLAGS="${KCFLAGS:-} -ffile-prefix-map=$mapping"
     KCPPFLAGS="${KCPPFLAGS:-} -ffile-prefix-map=$mapping"
     KRUSTFLAGS="${KRUSTFLAGS:-} --remap-path-prefix=$mapping"
-}
-if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then
-    add_mapping "$HOME=/home/build"
-fi
-add_mapping "$WL=/waylinux"
-add_mapping "$OUT=/build"
-add_mapping "$SRC=/src"
+done
+set +f
 KBUILD_BUILD_VERSION=1
 if [ -e "$SRC/.git" ] &&
    KBUILD_BUILD_TIMESTAMP=$(git -C "$SRC" show -s --format=%cD HEAD 2>/dev/null) &&

@@ -423,6 +423,23 @@ the login manager): their compromise is outside the threat model, by design.
   *Roadmap:* goals 2 and 7. *Traced to:* `docs/interfaces/way-auditlog.md` ("Limits that
   remain").
 
+- **A user's own `lsm=` list with bpf before apparmor loses Linux-audit object context.** The
+  kernel's built-in order is `landlock,yama,ipe,way,apparmor,bpf`, and the project's own boots
+  never pass another: a host check fails on any tracked `lsm=` list or `CONFIG_LSM` with bpf
+  ahead of apparmor, except the one test mode that boots such a list on purpose. A user who
+  boots with a list of their own that puts bpf ahead of apparmor keeps the audit subject (the
+  kernel asks the subject's module by its ID) but still loses two things: the `obj=` of
+  OBJ_PID records, and the unnamed `/proc/<pid>/attr/*` files (`/proc/<pid>/attr/apparmor/*`
+  keeps working).
+  *Why:* the BPF LSM registers every hook from boot and answers each with its default;
+  `audit_log_obj_ctx()` still asks the first module with the hook, since AppArmor announces
+  itself to audit as a subject provider only, and `security_getprocattr()` with no module
+  named takes the first one. *Lift:* none is stated; the boots the project makes and tests use
+  the built-in order.
+  *Roadmap:* no goal names it. *Traced to:* `docs/interfaces/way-instance.md` ("Why bpf is
+  last", "What remains with a user's own order"), `tests/way-lsmorder/README.md` (the
+  `bpffirst` mode), `tests/way-lsmorder/order-check.py`.
+
 ## AI answers
 
 - **Today's answers come from a mock.** The `ai` command and the Ask Bar answer from the

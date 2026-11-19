@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 import secrets
 import shutil
 import subprocess
@@ -114,9 +115,16 @@ def main():
         shutil.copyfile(revoked, vars_file)
         boot = secure_walk.Boot(old_disk, runtime / 'revoked-old')
         try:
-            boot.wait(r'(?i)(bad shim(?: lock)? signature|security violation|verification failed|prohibited by secure boot policy)', timeout=90)
-            assert 'BdsDxe: starting' in boot.text(), 'firmware did not start signed shim'
-            assert 'GNU GRUB' in boot.text(), 'signed GRUB did not reach the UKI refusal'
+            # Both UKI slots hold the revoked UKI: the firmware refuses its boot entry for each,
+            # then starts the signed removable-path loader, whose UKI load it refuses too.
+            boot.wait(r'(?i)error loading .*way(-previous)?\.efi|security violation|prohibited by secure boot policy',
+                      timeout=90)
+            time.sleep(2)
+            text = boot.text()
+            for slot in ('way.efi', 'way-previous.efi'):
+                assert re.search(r'failed to load Boot[0-9A-F]{4} "[^"]*" from \S*' + re.escape(slot), text), \
+                    f'the firmware did not refuse the {slot} boot entry'
+            assert 'BdsDxe: starting' in text, 'firmware did not start the signed loader'
             assert not re.search(r'Linux version|Choose a password|way-instance login:', boot.text())
         finally:
             boot.close()

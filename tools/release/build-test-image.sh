@@ -46,6 +46,7 @@ python3 "$WL_SECUREBOOT_SCRATCH/tools/usr/bin/virt-fw-vars" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/boot.crt" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel.crt" \
     --add-db 9ee20b23-c64d-4cdb-a0b1-6db8c8510aad "$release/kernel-next.crt" \
+    $(sh image/secureboot/boot-entries.sh) \
     --sb -o "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new"
 # Moved into place: the keys of this scratch are held shared, and a reader sees one or the other.
 mv "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd.new" "$WL_SECUREBOOT_SCRATCH/firmware/enrolled.fd"
@@ -61,6 +62,10 @@ rm -f "$WL_SECUREBOOT_OUT/way-release.qcow2"
 python3 tools/release/resign-image.py "$WL_SECUREBOOT_OUT/way-test.qcow2" \
     "$release" "$WL_SECUREBOOT_OUT/way-release.qcow2"
 sh tools/release/audit.sh
+# Owner decision 9 on the release disk: only the release kernel, in the gate-signed form, can boot.
+python3 tools/preview-kernels.py "$WL_SECUREBOOT_OUT/way-release.qcow2" --kind uki \
+    --release "$(cat "$WL_SECUREBOOT_SCRATCH/builder/kernel/kernel.release")" \
+    --kernel "$WL_SECUREBOOT_SCRATCH/gate/vmlinuz.signed.efi"
 # The output folder describes the release image only: the staging image, its
 # hash, its manifest of staging-signed inputs and its key fingerprints go.
 {

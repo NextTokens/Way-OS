@@ -50,10 +50,14 @@ python3 "$TOOLS/usr/bin/virt-fw-vars" -i "$TMPDIR/firmware/blank.fd" \
     --set-pk "$guid" "$TMPDIR/keys/pk.crt" \
     --add-kek "$guid" "$TMPDIR/keys/kek.crt" \
     --add-db "$guid" "$TMPDIR/keys/project.crt" --sb \
+    $(sh "$WL/image/secureboot/boot-entries.sh") \
     -o "$TMPDIR/firmware/enrolled.fd.new" \
     --output-json "$TMPDIR/firmware/enrolled.json.new"
 mv "$TMPDIR/firmware/enrolled.json.new" "$TMPDIR/firmware/enrolled.json"
 mv "$TMPDIR/firmware/enrolled.fd.new" "$TMPDIR/firmware/enrolled.fd"
+# Which boot entries the template carries: a template made before them is made again.
+sh "$WL/image/secureboot/boot-entries.sh" --stamp > "$TMPDIR/firmware/boot-entries.new"
+mv "$TMPDIR/firmware/boot-entries.new" "$TMPDIR/firmware/boot-entries"
 # A private emulator executable keeps all of its state and sockets in unit
 # scratch; no host TPM device or privileged daemon is opened.
 cp /usr/bin/swtpm "$TMPDIR/tools/swtpm.new"

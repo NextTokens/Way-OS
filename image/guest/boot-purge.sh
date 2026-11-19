@@ -1,0 +1,79 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GUEST ONLY, run by image/builder.sh on the private builder disk. Owner decision 9: the image
+# boots this project's kernel only. This removes the distribution kernel's boot PATH, not its
+# menu entry: every distribution kernel package with its modules, initrds, headers and boot
+# links, and the distributor's Secure Boot loaders (shim, its signed GRUB and MOK manager, the
+# signed firmware updater) with their copies on the EFI system partition. An APT pin
+# (way-boot.pref) keeps all of them out of later installs and upgrades. The built image is
+# judged from outside by tools/preview-kernels.py; this script's own checks are the builder's.
+# Usage: sh guest/boot-purge.sh <our kernel release> <results directory>
+set -eu
+release=${1:?release}
+results=${2:?results}
+fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
+[ "$(uname -r)" = "$release" ] || fail 'boot purge must run on our kernel'
+export DEBIAN_FRONTEND=noninteractive
+install -m 644 guest/way-boot.pref /etc/apt/preferences.d/way-boot.pref
+# Installed (or half-installed, or remembered) packages of the two kinds, by the pin's patterns.
+kernel_re='^linux-(image|modules|main-modules|signed|unsigned|objects|buildinfo|headers)-|^linux-(generic|virtual|kvm|lowlatency|oem|hwe)'
+loader_re='^(shim|shim-signed|shim-unsigned|grub-efi-amd64-signed|grub-efi-amd64|fwupd-signed|secureboot-db)$'
+dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
+    awk -v k="$kernel_re" -v l="$loader_re" '$1 !~ /^u?n/ && ($2 ~ k || $2 ~ l) {print $2}' |
+    LC_ALL=C sort > /var/tmp/way-boot-purge.list
+cp /var/tmp/way-boot-purge.list "$results/boot-purge.list"
+if [ -s /var/tmp/way-boot-purge.list ]; then
+    # The purge may remove only these packages: a reverse dependency would go with them unsaid.
+    apt-get -s purge $(cat /var/tmp/way-boot-purge.list) > "$results/boot-purge-plan.log" 2>&1 ||
+        fail 'boot purge cannot be planned'
+    sed -n 's/^Purg \([^ ]*\).*/\1/p' "$results/boot-purge-plan.log" | LC_ALL=C sort > /var/tmp/way-boot-purge.plan
+    extra=$(LC_ALL=C comm -13 /var/tmp/way-boot-purge.list /var/tmp/way-boot-purge.plan)
+    [ -z "$extra" ] || fail "boot purge would also remove: $(echo $extra)"
+    apt-get purge -y $(cat /var/tmp/way-boot-purge.list) > "$results/boot-purge.log" 2>&1 ||
+        fail 'boot purge failed'
+fi
+rm -f /var/tmp/way-boot-purge.list /var/tmp/way-boot-purge.plan
+# What the packages' removal scripts leave behind for a kernel that is no longer there.
+for dir in /usr/lib/modules/* /var/lib/initramfs-tools/*; do
+    [ -e "$dir" ] || continue
+    [ "${dir##*/}" = "$release" ] || rm -rf -- "${dir:?}"
+done
+for file in /boot/*; do
+    name=${file##*/}
+    case "$name" in
+    grub|efi|lost+found|*-"$release") ;;
+    vmlinuz*|vmlinux*|initrd*|initramfs*|System.map*|config-*|abi-*|retpoline-*|memtest*)
+        rm -f -- "${file:?}" ;;
+    esac
+done
+# The distributor's loaders on the EFI system partition (the cloud image's shim, signed GRUB,
+# MOK manager and their configuration). The Secure Boot builder writes this project's own.
+esp=$(lsblk -nrpo NAME,PARTTYPE /dev/vda | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}')
+if [ -b "$esp" ]; then
+    mkdir -p /boot/efi
+    mountpoint -q /boot/efi || mount "$esp" /boot/efi
+    rm -rf /boot/efi/EFI/ubuntu /boot/efi/EFI/BOOT
+fi
+# The pin is proved, not assumed: with it, apt has no candidate for a kernel or a distributor
+# loader; without it (the same indexes), it has one.
+held='linux-image-virtual linux-generic linux-image-generic shim-signed grub-efi-amd64-signed'
+unpinned='-o Dir::Etc::PreferencesParts=/nonexistent -o Dir::Etc::Preferences=/nonexistent'
+# shellcheck disable=SC2086
+if ! apt-cache $unpinned policy linux-image-virtual | grep -q 'Candidate: [0-9]'; then
+    apt-get update > "$results/boot-purge-apt-update.log" 2>&1 || fail 'package indexes unavailable'
+fi
+# shellcheck disable=SC2086
+apt-cache $unpinned policy $held > "$results/boot-hold-unpinned.log"
+apt-cache policy $held > "$results/boot-hold.log"
+[ "$(grep -c 'Candidate: [0-9]' "$results/boot-hold-unpinned.log")" = 5 ] ||
+    fail 'the archive offers no kernel to prove the pin against'
+[ "$(grep -c 'Candidate: (none)' "$results/boot-hold.log")" = 5 ] || fail 'the APT pin does not hold'
+if apt-get -s install linux-generic > "$results/boot-hold-install.log" 2>&1; then
+    fail 'apt would install a distribution kernel'
+fi
+if apt-get -s dist-upgrade 2>&1 | grep -E '^Inst (linux-(image|modules|generic|virtual)|shim|grub-efi)'; then
+    fail 'an upgrade would install a distribution kernel or loader'
+fi
+ls /boot/vmlinuz-* /usr/lib/modules | grep -v -e "^/boot/vmlinuz-$release\$" -e "^$release\$" -e '^/usr/lib/modules:$' -e '^$' &&
+    fail 'a kernel other than ours remains'
+echo "WAY-IMAGE boot purge: $(wc -l < "$results/boot-purge.list") packages removed, pin holds, only $release remains"

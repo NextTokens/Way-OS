@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Refuse a built preview image that can boot any kernel but this project's.
+
+Owner decision 9: the replaceable VM preview carries this project's kernels only. This
+check reads the BUILT image (a standalone qcow2 under local/), never the builder's word,
+through the bounded readers the release audit uses (tests/way-reprobuild/check.py,
+tools/release/ext4.py): nothing is mounted and no name from the image becomes a host path.
+
+It refuses, on every partition of the disk:
+  - a Linux kernel (by content: a bzImage setup header, a PE file with a .linux section)
+    other than /boot/vmlinuz-<release> of a boot area, and that one when its embedded
+    version is not <release> (or, with --kernel, its bytes are not the checked kernel's);
+  - a unified kernel image other than the two slots /EFI/Linux/way.efi and way-previous.efi
+    of the EFI partition naming <release> (with --kernel, .linux byte for byte the checked
+    kernel), and either slot missing; none at all for --kind grub;
+  - on the EFI partition, anything but this project's chain (--kind uki: systemd-boot at
+    the removable path, the two UKI slots, its loader.conf; --kind grub: nothing that runs),
+    and a shim (a PE file with an embedded vendor certificate) anywhere;
+  - a kernel, initrd, System.map, config, vmlinux or memtest file by name in a boot area
+    for anything but <release>, and a /boot link that does not lead to one of ours;
+  - a module tree (/usr/lib/modules/*, /lib/modules/*) other than <release>, and a kernel
+    module (by content) outside that tree;
+  - initramfs-tools state, or an APT archive, of another kernel;
+  - a GRUB loader command (linux, initrd, chainloader, multiboot, ...) that names any file
+    but ours, or that the check cannot read without running GRUB's script;
+  - an installed or remembered distribution kernel or distributor Secure Boot loader package
+    in the dpkg database;
+  - a missing or altered APT pin (image/guest/way-boot.pref) that keeps them out of the
+    guest's installs and upgrades.
+A boot area is /boot of a filesystem that has /etc and /usr, or the whole of any other
+ext4 filesystem (the separate boot partition). Exit 0 PASS, 1 FAIL, 2 error.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools/release'))
+import ext4  # noqa: E402
+import signatures  # noqa: E402
+
+PIN = ROOT / 'image/guest/way-boot.pref'
+PIN_PATH = ('etc', 'apt', 'preferences.d', 'way-boot.pref')
+# Distribution kernel packages, their modules, headers (they make a module tree of their own)
+# and meta packages, and the distributor's Secure Boot loaders: guest/boot-purge.sh's set.
+KERNEL_PACKAGE = re.compile(
+    r'linux-(image|modules|main-modules|signed|unsigned|objects|buildinfo|headers)-.+|'
+    r'linux-(generic|virtual|kvm|lowlatency|oem|hwe)([-.].*)?|'
+    r'shim|shim-signed|shim-unsigned|grub-efi-amd64-signed|grub-efi-amd64|fwupd-signed|secureboot-db')
+# A kernel's companions by name in a boot area. Ours are <prefix><release> exactly.
+OURS_PREFIX = ('vmlinuz-', 'initrd.img-', 'System.map-', 'config-')
+KERNEL_NAMES = re.compile(r'(vmlinuz|vmlinux|bzImage|initrd|initramfs|System\.map|config-|abi-|'
+                          r'retpoline-|memtest|kernel-|linux)', re.I)
+INITRD_NAME = re.compile(r'initrd\.img-.+|initramfs-.+\.img|initrd-.+\.img')
+# GRUB commands that start, or hand a file to, something that runs: each must name ours.
+LOADERS = {'linux', 'linux16', 'linuxefi', 'initrd', 'initrd16', 'initrdefi', 'chainloader',
+           'multiboot', 'multiboot2', 'module', 'module2', 'kfreebsd', 'knetbsd', 'kopenbsd',
+           'legacy_kernel', 'legacy_initrd', 'xnu_kernel', 'xnu_kernel64', 'ntldr', 'freedos',
+           'truecrypt', 'plan9', 'appleloader', 'pxechainloader', 'bsd', 'netbsd'}
+# Commands that run text the check would have to evaluate as GRUB does.
+OPAQUE = {'eval', 'extract_entries_source', 'extract_entries_configfile',
+          'extract_legacy_entries_source', 'extract_syslinux_entries_source', 'blscfg', 'syslinux_source'}
+CHUNK = 65536
+REMOVABLE = ('efi', 'boot', 'bootx64.efi')
+UKI_SLOTS = {('efi', 'linux', 'way.efi'), ('efi', 'linux', 'way-previous.efi')}
+LOADER_CONF = ('loader', 'loader.conf')
+LOADER_KEYS = {'default', 'timeout', 'editor', 'auto-entries', 'auto-firmware', 'console-mode'}
+
+
+def bounded():
+    spec = importlib.util.spec_from_file_location('way_reprobuild_check',
+                                                  ROOT / 'tests/way-reprobuild/check.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def kernel_version(data):
+    """The version a bzImage's setup header names, or None if the bytes are no bzImage."""
+    if len(data) < 0x210 or data[0x202:0x206] != b'HdrS' or data[0x1fe:0x200] != b'\x55\xaa':
+        return None
+    pointer = int.from_bytes(data[0x20e:0x210], 'little')
+    start = 0x200 + pointer
+    if not pointer or start >= len(data):
+        return ''
+    return data[start:data.find(b'\0', start, start + 256)].decode('ascii', 'replace')
+
+
+class Check:
+    def __init__(self, release, kind, kernel):
+        self.release, self.kind = release, kind
+        self.kernel = kernel.read_bytes() if kernel else None
+        self.rows = []
+        self.found = {'kernel': 0, 'uki': 0, 'loader-ours': 0}
+
+    def row(self, verdict, kind, label, detail):
+        self.rows.append((verdict, kind, label, detail))
+
+    def foreign(self, kind, label, detail):
+        self.row('FOREIGN', kind, label, detail)
+
+    # -- the kernel files ------------------------------------------------------------------
+    def our_kernel(self, label, data):
+        version = kernel_version(data)
+        if version is None:
+            self.foreign('kernel', label, 'named as our kernel but no bzImage')
+        elif version.split(' ', 1)[0] != self.release:
+            self.foreign('kernel', label, f'names version {version.split(" ", 1)[0]!r}')
+        elif self.kernel is not None and data != self.kernel:
+            self.foreign('kernel', label, 'is not the checked kernel byte for byte')
+        else:
+            self.found['kernel'] += 1
+            self.row('ours', 'kernel', label, version.split(' (', 1)[0])
+
+    def uki(self, label, data, place_ok):
+        try:
+            parts = signatures.pe_sections(data)
+        except ValueError as error:
+            self.foreign('uki', label, f'unreadable PE file with a kernel: {error}')
+            return
+        name = parts.get(b'.uname', b'').decode('ascii', 'replace').strip('\0\n ')
+        version = kernel_version(parts.get(b'.linux', b''))
+        if not place_ok or self.kind != 'uki':
+            self.foreign('uki', label, f'unified kernel image (.uname {name!r}) where none of ours belongs')
+        elif name != self.release or version is None or version.split(' ', 1)[0] != self.release:
+            self.foreign('uki', label, f'.uname {name!r}, kernel version {version!r}')
+        elif self.kernel is not None and parts[b'.linux'] != self.kernel:
+            self.foreign('uki', label, '.linux is not the checked kernel byte for byte')
+        else:
+            self.found['uki'] += 1
+            self.row('ours', 'uki', label, f'.uname {name}')
+
+    def program(self, label, data, our_kernel_place, uki_place, grub_image=False):
+        """A file that may be a kernel, judged by its content."""
+        if our_kernel_place:
+            self.our_kernel(label, data)
+            return
+        if signatures.pe_image(data):
+            try:
+                parts = signatures.pe_sections(data)
+            except ValueError:
+                parts = {}
+            if b'.linux' in parts:
+                self.uki(label, data, uki_place)
+                return
+            if b'.vendor_cert' in parts:
+                self.foreign('shim', label, 'a shim with an embedded vendor certificate')
+                return
+        version = kernel_version(data)
+        if version == '' and grub_image:
+            # GRUB's lnxboot.img: GRUB itself behind a Linux boot header, with no kernel version.
+            self.row('loader', 'grub-image', label, "GRUB's own image behind a Linux boot header")
+        elif version is not None:
+            self.foreign('kernel', label, f'Linux kernel {version.split(" (", 1)[0]!r}')
+        elif signatures.pe_image(data):
+            self.row('loader', 'pe', label, 'EFI program without a kernel')
+
+    # -- GRUB ------------------------------------------------------------------------------
+    def grub(self, label, text):
+        allowed = {f'vmlinuz-{self.release}', f'initrd.img-{self.release}', 'way.efi'}
+        entries = []
+        for number, line in enumerate(text.splitlines(), 1):
+            words = line.strip().split()
+            if not words or words[0].startswith('#'):
+                continue
+            command = words[0]
+            if command in ('menuentry', 'submenu'):
+                entries.append(re.sub(r"^\s*\w+\s+'([^']*)'.*", r'\1', line))
+            if command in OPAQUE:
+                self.foreign('grub', f'{label}:{number}', f'{command}: GRUB text the check cannot read')
+            elif command in LOADERS:
+                files = [word for word in words[1:] if not word.startswith('-')][:1]
+                if command.startswith('initrd') or command.startswith('module'):
+                    files = [word for word in words[1:] if not word.startswith('-')]
+                names = [PurePosixPath(word).name for word in files]
+                if not names or any('$' in word for word in files) or set(names) - allowed:
+                    self.foreign('grub', f'{label}:{number}', f'{command} {" ".join(files)}')
+                else:
+                    self.found['loader-ours'] += 1
+                    self.row('ours', 'grub', f'{label}:{number}', f'{command} {" ".join(files)}')
+        self.row('config', 'grub', label, 'entries: ' + ('; '.join(entries) or 'none'))
+
+    # -- the EFI partition -----------------------------------------------------------------
+    def efi(self, check, partition, prefix, budget, work):
+        """The EFI partition holds exactly this project's boot chain, and nothing for a BIOS image.
+
+        uki: the removable-path loader (a PE file with no kernel and no embedded vendor
+        certificate: systemd-boot signed by this project), the current and the previous UKI, and
+        systemd-boot's loader.conf naming one of them. No shim, no distributor GRUB, no MOK
+        manager, no boot entry file, no configuration for another loader (owner decision 9).
+        grub: no EFI program at all; the image boots by BIOS.
+        """
+        reader = check.VfatReader(partition, budget)
+        for first, length, names in reader.files():
+            label = prefix + '/' + '/'.join(names)
+            folded = tuple(name.casefold() for name in names)
+            target = work / 'member'
+            reader.copy_file(first, length, target)
+            data = target.read_bytes()
+            target.unlink()
+            if self.kind == 'uki' and folded == LOADER_CONF:
+                self.loader_conf(label, data)
+            elif self.kind == 'uki' and folded == REMOVABLE:
+                self.removable(label, data)
+            elif self.kind == 'uki' and folded in UKI_SLOTS:
+                self.program(label, data, False, True)
+            elif signatures.pe_image(data):
+                self.program(label, data, False, False)
+                self.foreign('efi', label, 'an EFI program outside this project\'s boot chain')
+            elif folded[-1].endswith('.cfg'):
+                self.grub(label, data.decode('utf-8', 'replace'))
+                self.foreign('efi', label, 'loader configuration outside this project\'s boot chain')
+            else:
+                self.foreign('efi', label, 'a file outside this project\'s boot chain')
+
+    def loader_conf(self, label, data):
+        keys = {}
+        for line in data.decode('utf-8', 'replace').splitlines():
+            words = line.split(None, 1)
+            if words and not words[0].startswith('#'):
+                keys[words[0]] = words[1].strip() if len(words) > 1 else ''
+        if set(keys) - LOADER_KEYS or keys.get('default') not in ('way.efi', 'way-previous.efi') or \
+                keys.get('auto-entries') != 'no' or keys.get('auto-firmware') != 'no':
+            self.foreign('entry', label, f'loader.conf is not ours: {keys}')
+        else:
+            self.row('ours', 'entry', label, f"systemd-boot default {keys['default']}")
+
+    def removable(self, label, data):
+        try:
+            parts = signatures.pe_sections(data)
+        except ValueError as error:
+            self.foreign('efi', label, f'unreadable removable-path loader: {error}')
+            return
+        if b'.linux' in parts or kernel_version(data) is not None:
+            self.foreign('efi', label, 'the removable path holds a kernel, not the loader')
+        elif b'.vendor_cert' in parts:
+            self.foreign('efi', label, 'a shim with an embedded vendor certificate')
+        elif b'.sdmagic' not in parts:
+            self.foreign('efi', label, 'the removable path holds no systemd-boot')
+        else:
+            self.row('ours', 'loader', label, 'systemd-boot (its signature: the release audit)')
+
+    # -- ext4 ------------------------------------------------------------------------------
+    def ext4(self, check, partition, prefix):
+        system = ext4.Ext4(partition)
+        try:
+            self._ext4(system, prefix)
+        except ext4.Unsupported as error:
+            raise RuntimeError(f'{prefix} {error}') from error
+        finally:
+            system.close()
+
+    def _ext4(self, system, prefix):
+        top = {name: (number, kind) for number, kind, name in system.entries(system.inode(2))}
+        root = 'etc' in top and 'usr' in top
+        area = ('boot',) if root else ()
+
+        def lookup(names):
+            number = 2
+            for name in names:
+                found = {n: (i, k) for i, k, n in system.entries(system.inode(number))}.get(name)
+                if found is None or found[1] != stat.S_IFDIR and name != names[-1]:
+                    return None, None
+                number = found[0]
+            return number, system.inode(number)
+
+        def listing(names):
+            number, inode = lookup(names)
+            if inode is None or not stat.S_ISDIR(inode.mode):
+                return []
+            return list(system.entries(inode))
+
+        def link_target(inode):
+            if inode.size < 60 and not inode.flags & ext4.EXTENTS_FL:
+                return inode.block[:inode.size].decode('utf-8', 'replace')
+            return system.read(inode).decode('utf-8', 'replace')
+
+        boot_label = prefix + ('/boot' if root else '')
+        ours = {p + self.release for p in OURS_PREFIX}
+        for number, kind, name in listing(area):
+            label = f'{boot_label}/{name}'
+            if kind == stat.S_IFLNK:
+                target = link_target(system.inode(number))
+                if PurePosixPath(target).name not in ours:
+                    self.foreign('link', label, f'-> {target}')
+                else:
+                    self.row('ours', 'link', label, f'-> {target}')
+            elif kind == stat.S_IFREG and name in ours:
+                if not name.startswith('vmlinuz-'):
+                    self.row('ours', 'file', label, 'companion of our kernel')
+            elif KERNEL_NAMES.match(name) and name not in ('grub', 'efi'):
+                self.foreign('file', label, 'kernel, initrd or kernel companion by name')
+        if root:
+            for tree in (('usr', 'lib', 'modules'), ('lib', 'modules')):
+                for _, kind, name in listing(tree):
+                    label = f"{prefix}/{'/'.join(tree)}/{name}"
+                    if name == self.release and kind == stat.S_IFDIR:
+                        self.row('ours', 'modules', label, 'our module tree')
+                    else:
+                        self.foreign('modules', label, 'module tree of another kernel')
+            for _, _, name in listing(('var', 'lib', 'initramfs-tools')):
+                if name != self.release:
+                    self.foreign('initramfs', f'{prefix}/var/lib/initramfs-tools/{name}',
+                                 'initramfs-tools state of another kernel')
+            for _, _, name in listing(('var', 'cache', 'apt', 'archives')):
+                if name.endswith('.deb') and KERNEL_PACKAGE.fullmatch(name.split('_', 1)[0]):
+                    self.foreign('package', f'{prefix}/var/cache/apt/archives/{name}', 'kernel package archive')
+            self.packages(system, lookup, prefix)
+            number, inode = lookup(PIN_PATH)
+            pinned = inode is not None and stat.S_ISREG(inode.mode) and \
+                system.read(inode) == PIN.read_bytes()
+            if pinned:
+                self.row('ours', 'hold', prefix + '/' + '/'.join(PIN_PATH), 'APT pin keeps kernel packages out')
+            else:
+                self.foreign('hold', prefix + '/' + '/'.join(PIN_PATH),
+                             'the APT pin of image/guest/way-boot.pref is missing or altered')
+        # Every regular file: kernels, unified images and modules by content, GRUB configuration
+        # by its place.
+        for inode, names in system.files():
+            label = prefix + '/' + '/'.join(names)
+            in_area = not root or names[0] == 'boot'
+            rel = names[1:] if root else names
+            if in_area and 'grub' in rel[:-1] and names[-1].endswith('.cfg'):
+                self.grub(label, system.read(inode).decode('utf-8', 'replace'))
+                continue
+            if INITRD_NAME.fullmatch(names[-1]):
+                if not (in_area and len(rel) == 1 and names[-1] in ours):
+                    self.foreign('file', label, 'initrd by name')
+                continue
+            # A module tree is judged whole above: ours by name, any other refused as a tree.
+            if root and (names[:3] == ('usr', 'lib', 'modules') and len(names) > 4 or
+                         names[:2] == ('lib', 'modules') and len(names) > 3):
+                continue
+            head = system.read(inode, CHUNK)
+            kernelish = kernel_version(head) is not None or head[:2] == b'MZ'
+            if kernelish:
+                if inode.size > ext4.MAX_FILE:
+                    raise RuntimeError(f'{label} is larger than the check reads')
+                ours_place = in_area and len(rel) == 1 and names[-1] == f'vmlinuz-{self.release}'
+                self.program(label, system.read(inode), ours_place, False,
+                             grub_image=root and names[:3] == ('usr', 'lib', 'grub'))
+            elif in_area and len(rel) == 1 and names[-1] == f'vmlinuz-{self.release}':
+                self.our_kernel(label, head)
+            elif signatures.relocatable(signatures.opening(
+                    system.read(inode, CHUNK * 4) if signatures.packed(head) else head)):
+                data = system.read(inode)
+                try:
+                    module = signatures.module_object(signatures.expand(data))
+                except ValueError:
+                    module = False
+                if module:
+                    self.foreign('module', label, 'kernel module outside our module tree')
+
+    def packages(self, system, lookup, prefix):
+        number, inode = lookup(('var', 'lib', 'dpkg', 'status'))
+        if inode is None:
+            raise RuntimeError(f'{prefix} has no dpkg database')
+        for stanza in system.read(inode).decode('utf-8', 'replace').split('\n\n'):
+            fields = dict(re.findall(r'^([A-Za-z-]+): ?(.*)$', stanza, re.M))
+            name = fields.get('Package', '')
+            if KERNEL_PACKAGE.fullmatch(name):
+                self.foreign('package', f'{prefix}/var/lib/dpkg/status:{name}',
+                             f"{fields.get('Status', '?')} {fields.get('Version', '?')}")
+
+    # -- the disk --------------------------------------------------------------------------
+    def image(self, image, scratch):
+        check = bounded()
+        info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', str(image)]))
+        if info.get('format') != 'qcow2' or info.get('backing-filename'):
+            raise RuntimeError('image must be a standalone qcow2')
+        budget = check.ExpansionBudget(scratch)
+        written = [0]
+        with tempfile.TemporaryDirectory(prefix='preview-kernels-', dir=scratch) as temporary:
+            work = Path(temporary)
+            partition = work / 'partition'
+            for index, start, size, kind in check.gpt_partitions(image, scratch, info['virtual-size']):
+                prefix = f'p{index + 1}:'
+                sector = check.nbd_bytes(image, scratch, start, 512)
+                if sector[82:90] == b'FAT32   ':
+                    check.ext4_partition(image, scratch, start, size, partition, written)
+                    self.efi(check, partition, prefix, budget, work)
+                elif check.nbd_bytes(image, scratch, start + 1080, 2) == b'\x53\xef':
+                    check.ext4_partition(image, scratch, start, size, partition, written)
+                    self.ext4(check, partition, prefix)
+                elif kind == check.EFI_PARTITION:
+                    raise RuntimeError('EFI partition is not FAT32')
+                elif kind == BIOS_BOOT:
+                    self.row('loader', 'partition', prefix.rstrip(':'), "GRUB's BIOS core image")
+                else:
+                    raise RuntimeError(f'{prefix} a partition the check cannot read')
+                partition.unlink(missing_ok=True)
+        if not self.found['kernel']:
+            self.foreign('image', image.name, f'no /boot/vmlinuz-{self.release} of ours')
+        if self.kind == 'uki' and self.found['uki'] != 2:
+            self.foreign('image', image.name, 'not both UKI slots of ours (/EFI/Linux/way.efi and '
+                         f"way-previous.efi): {self.found['uki']} found")
+        if not self.found['loader-ours']:
+            self.foreign('image', image.name, 'no GRUB loader command starts our kernel (BIOS)')
+
+
+BIOS_BOOT = bytes.fromhex('4861682149646f6e744e656564454649')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('image')
+    parser.add_argument('--release', required=True, help="this project's kernel release")
+    parser.add_argument('--kind', required=True, choices=('grub', 'uki'),
+                        help='grub: kernel and initrd through GRUB; uki: also /EFI/Linux/way.efi')
+    parser.add_argument('--kernel', type=Path, help='the checked kernel, compared byte for byte')
+    parser.add_argument('--list', action='store_true', help='print every row, not only refusals')
+    parser.add_argument('--report', type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(r'[0-9][0-9A-Za-z.+~_-]*', args.release):
+        print('preview-kernels: ERROR invalid release name', file=sys.stderr)
+        return 2
+    try:
+        check = bounded()
+        image = Path(args.image).resolve()
+        if not image.is_relative_to(ROOT / 'local') and not image.is_relative_to(
+                Path(ROOT / 'local').resolve()):
+            raise ValueError('the image must be a file under local/')
+        if not image.is_file():
+            raise ValueError('the image is not a regular file')
+        scratch = check.scratch_dir()
+        check.check_disk_space(scratch)
+        judge = Check(args.release, args.kind, args.kernel)
+        judge.image(image, scratch)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        print(f'preview-kernels: ERROR {error}', file=sys.stderr)
+        return 2
+    if args.report:
+        args.report.write_text(''.join('\t'.join(row) + '\n' for row in judge.rows))
+    for verdict, kind, label, detail in judge.rows:
+        if args.list or verdict == 'FOREIGN':
+            print(f'preview-kernels: {verdict} {kind} {label} ({detail})',
+                  file=sys.stderr if verdict == 'FOREIGN' else sys.stdout)
+    refused = [row for row in judge.rows if row[0] == 'FOREIGN']
+    digest = hashlib.sha256(judge.kernel).hexdigest()[:16] if judge.kernel else 'not compared'
+    if refused:
+        print(f'preview-kernels: FAIL {len(refused)} foreign boot items in {image.name} '
+              f'(release {args.release}, kind {args.kind})', file=sys.stderr)
+        return 1
+    print(f'preview-kernels: PASS {image.name}: only release {args.release} can boot '
+          f"(kind {args.kind}; {judge.found['kernel']} kernel, {judge.found['uki']} UKI, "
+          f"{judge.found['loader-ours']} GRUB loader lines; kernel bytes {digest})")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

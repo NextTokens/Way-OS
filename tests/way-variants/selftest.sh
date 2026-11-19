@@ -26,7 +26,8 @@ fail() { echo "way-variants: FAIL $*" >&2; exit 1; }
 pass() { echo "way-variants: ok $*"; }
 
 cp "$WL/tools/kernel-variant.sh" "$WL/tools/kernel-out.sh" "$T/tools/"
-cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" "$T/image/secureboot/"
+cp "$WL/image/secureboot/keys.sh" "$WL/image/secureboot/build-kernel.sh" \
+    "$WL/image/secureboot/boot-entries.sh" "$T/image/secureboot/"
 cp "$WL/env.sh" "$T/"
 cp "$WL/kernel/base.env" "$T/kernel/"
 cp "$WL/tools/release/common.sh" "$T/tools/release/"
@@ -105,6 +106,7 @@ cat "$s/keys/project.key" "$s/keys/project.crt" > "$s/keys/module.pem"
 echo 'CONFIG_MODULE_SIG_KEY="way-module-signing.pem"' > "$s/signing.config"
 for f in firmware/code.fd firmware/blank.fd firmware/enrolled.fd firmware/enrolled.json \
          tools/swtpm tools/usr/bin/virt-fw-vars; do echo x > "$s/$f"; done
+sh "$(dirname "$0")/boot-entries.sh" --stamp > "$s/firmware/boot-entries"
 echo run >> "$s/prepare-runs"
 EOF
 

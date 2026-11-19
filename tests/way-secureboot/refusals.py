@@ -22,6 +22,12 @@ from measured import refusal
 from walk import Boot
 
 
+# No shim or GRUB runs (owner decision 9): the firmware refuses the image itself.
+REFUSAL = (r'(?i)(failed to load Boot[0-9A-F]{4}\b.*(access denied|security violation)|'
+           r'error loading .*way(-previous)?\.efi.*(access denied|security violation)|'
+           r'security violation|prohibited by secure boot policy)')
+
+
 def replay(text):
     encoded = text.split('WAY-EVENTLOG-BEGIN\n', 1)[1].split('WAY-EVENTLOG-END', 1)[0]
     data = base64.b64decode(encoded)
@@ -62,7 +68,7 @@ def replay(text):
     # The firmware puts at least a separator in 0 to 7; the kernel's stub measures into 9.
     for pcr in (0, 2, 4, 7, 9, 11, 13):
         assert actual[pcr] != bytes(32), f'PCR {pcr} was not measured/anchored'
-    # GRUB measures into PCR 9 too: the stub's own two events (EV_EVENT_TAG) must be there.
+    # A loader may measure into PCR 9 too: the stub's own two events (EV_EVENT_TAG) must be there.
     for name in ('LOADED_IMAGE::LoadOptions', 'Linux initrd'):
         assert any(e['pcr'] == 9 and e['type'] == '0x6' and name in e['description'] for e in events), \
             f"event log lacks the kernel stub's {name} measurement"
@@ -83,8 +89,12 @@ def run():
     copy_out(raw, '/EFI/Linux/way.efi', product)
     results = {}
 
-    def disk_with(uki, name):
+    def disk_with(uki, name, previous=False):
         copy_in(raw, uki, '/EFI/Linux/way.efi')
+        if previous:
+            # The firmware falls back to the previous UKI (docs/preview-recovery.md): a refusal
+            # case puts its image in both slots, so nothing the firmware may start is valid.
+            copy_in(raw, uki, '/EFI/Linux/way-previous.efi')
         target = run / (name + '.qcow2')
         subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(target)], check=True)
         return target
@@ -137,15 +147,17 @@ def run():
                     '--output', str(rogue), str(scratch/'uki.unsigned.efi')], check=True)
     cases += [('wrong-key', rogue), ('unsigned', scratch/'uki.unsigned.efi')]
     for name, uki in cases:
-        disk = disk_with(uki, name)
+        disk = disk_with(uki, name, previous=True)
         boot = Boot(disk, run / name)
         try:
-            boot.wait(r'(?i)(bad shim(?: lock)? signature|security violation|verification failed|prohibited by secure boot policy)', timeout=60)
+            # The firmware's own refusal of a boot entry, or systemd-boot's of a UKI it was
+            # asked to load: both come from the firmware's signature check (LoadImage).
+            boot.wait(REFUSAL, timeout=60)
             time.sleep(2)
             assert not re.search(r'WAY-BOOT|Linux version|Choose a password|Way setup complete', boot.text())
             results[name] = 'REFUSED'
             boot.shot('refused')
-            print(name + ': explicit bootloader refusal PASS', flush=True)
+            print(name + ': explicit firmware refusal PASS', flush=True)
         finally:
             boot.close()
     raw.unlink()

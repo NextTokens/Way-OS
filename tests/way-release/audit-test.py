@@ -302,6 +302,18 @@ def shipped():
         any(detail.split()[0].isdigit() and int(detail.split()[0]) > 600 for detail in read), read
 
 
+def preview():
+    """The preview profile refuses every file the vendor signed or shipped for its kernel."""
+    result, rows = run_audit(made['clean'], '--preview', status=1)
+    vendor = {(kind, label.split(':', 1)[1]) for verdict, kind, label, _ in rows
+              if verdict in ('vendor-only', 'vendor-unsigned')}
+    refused = {(kind, label.split(':', 1)[1]) for verdict, kind, label, reason in rows
+               if verdict == 'REFUSED' and 'preview profile' in reason}
+    assert vendor and refused == vendor, (sorted(vendor), sorted(refused))
+    assert not [row for row in rows if row[0] == 'REFUSED' and 'preview profile' not in row[3]], rows
+    assert 'way-release audit: FAIL' in result.stderr, result.stderr[-800:]
+
+
 def planted():
     """Each thing a release must never ship is found and named, and nothing else is refused."""
     result, rows = run_audit(made['planted'], status=1)
@@ -895,6 +907,8 @@ def main():
                   'whenever the swap is made', swapped_kernel)
         made['clean'], made['planted'] = image('clean', False), image('planted', True)
         cases.run('an image a release may ship passes, each file for its reason', shipped)
+        cases.run('the preview profile refuses every vendor-signed file and vendor kernel module',
+                  preview)
         cases.run('modules and PE files anywhere in the root, hidden initrd modules, modules of a '
                   "release kernel's initrd under another tree, an unread partition: each refused", planted)
         cases.run('vendor anchors are pinned: on the command line and in the shim', pins)

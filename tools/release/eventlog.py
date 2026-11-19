@@ -55,8 +55,7 @@ def replay_log(data, actual, signed_uki):
     seen_sections: dict[str, list[bytes | None]] = {name: [] for name in measured_sections}
     stub_events = set()
     uki_loaded = False
-    shim_loaded = False
-    grub_loaded = False
+    distributor_loader = None
     offset = 32 + size
     while offset < len(data):
         pcr, kind, count = struct.unpack_from('<III', data, offset)
@@ -76,10 +75,11 @@ def replay_log(data, actual, signed_uki):
             image_event = data[offset - length:offset].lower()
             if digests.get(0xb) == uki_authenticode:
                 uki_loaded = True
-            if 'bootx64.efi'.encode('utf-16le') in image_event:
-                shim_loaded = True
-            if 'grubx64.efi'.encode('utf-16le') in image_event:
-                grub_loaded = True
+            # Owner decision 9: the firmware starts the UKI itself, or through this project's
+            # signed systemd-boot at the removable path; no shim, GRUB or MOK manager runs.
+            for name in ('shimx64.efi', 'grubx64.efi', 'mmx64.efi', 'fbx64.efi'):
+                if name.encode('utf-16le') in image_event:
+                    distributor_loader = name
         if pcr == 9 and kind == 6 and length >= 8:
             stub_events.add(struct.unpack_from('<I', data, offset - length)[0])
         if pcr == 11 and kind == 0xd:
@@ -97,13 +97,15 @@ def replay_log(data, actual, signed_uki):
     for pcr in (0, 2, 4, 7, 9, 11):
         if pcrs[pcr] == bytes(32):
             raise ValueError(f'boot was not measured: PCR {pcr} remains empty')
-    # GRUB measures the files it reads into PCR 9 as well: a non-empty PCR 9 does not show
+    # A loader may measure the files it reads into PCR 9 as well: a non-empty PCR 9 does not show
     # that the stub's own two measurements, the last before the kernel runs, were accepted.
     for tag, name in STUB_EVENTS.items():
         if tag not in stub_events:
             raise ValueError(f"boot was not measured: firmware log lacks the kernel stub's {name} measurement (PCR 9)")
-    if not (uki_loaded and shim_loaded and grub_loaded):
-        raise ValueError('PCR 4 lacks signed UKI, shim or GRUB image measurements')
+    if not uki_loaded:
+        raise ValueError('PCR 4 lacks the signed UKI image measurement')
+    if distributor_loader:
+        raise ValueError(f'PCR 4 records a distributor loader: {distributor_loader}')
     for name, section_digests in seen_sections.items():
         if section_digests != measured_sections[name]:
             raise ValueError('PCR 11 does not match UKI section ' + name)

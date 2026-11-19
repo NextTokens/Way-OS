@@ -12,4 +12,5 @@ exec python3 tools/release/audit.py "$image" \
     --keys "$WL_SECUREBOOT_SCRATCH/release" --gate "$WL_SECUREBOOT_SCRATCH/gate" \
     --staging "$WL_SECUREBOOT_SCRATCH"/keys/*.crt \
     --vendor "$WL_SECUREBOOT_SCRATCH/vendor-db.pem" \
-    --source-date-epoch "$epoch" --report "$WL_SECUREBOOT_SCRATCH/audit-$(basename "$image").tsv"
+    --source-date-epoch "$epoch" --report "$WL_SECUREBOOT_SCRATCH/audit-$(basename "$image").tsv" \
+    --preview

@@ -476,7 +476,7 @@ def run_audit(image, public, report, *staging, success=True):
     return command('python3', AUDIT, image, '--keys', public, '--gate', SCRATCH / 'gate',
                    '--staging', *sorted((SCRATCH / 'keys').glob('*.crt')), *staging,
                    '--vendor', SCRATCH / 'vendor-db.pem', '--source-date-epoch', epoch,
-                   '--report', report, success=success, env={**os.environ, 'TMPDIR': str(work)})
+                   '--report', report, '--preview', success=success, env={**os.environ, 'TMPDIR': str(work)})
 
 
 def image(staging, foreign, chain):
@@ -506,12 +506,12 @@ def image(staging, foreign, chain):
                    row[2].casefold().endswith(tail.casefold()))
 
     assert not count('REFUSED', 'pe') and 'way-release audit: PASS' in passed.stdout
+    # Owner decision 9: the signed loader and the two UKI slots, no shim, GRUB or MOK manager.
     for tail in ('/EFI/BOOT/BOOTX64.EFI', '/EFI/Linux/way.efi', '/EFI/Linux/way.efi .linux',
+                 '/EFI/Linux/way-previous.efi', '/EFI/Linux/way-previous.efi .linux',
                  '/vmlinuz-' + release):
         assert count('gated-release', 'pe', tail) == 1, tail
-    for tail in ('/EFI/BOOT/grubx64.efi', '/EFI/BOOT/mmx64.efi'):
-        assert count('vendor-only', 'pe', tail) == 1, tail
-    assert count('gated-release', 'pe') == 4 and count('vendor-only', 'pe') >= 3
+    assert count('gated-release', 'pe') == 6 and count('vendor-only', 'pe') == 0
     assert count('deterministic', 'inode', '/vmlinuz-' + release) == 1
     assert count('clean', 'disk') == 1
     ours = [row for row in rows if row[:2] == ['gated-release', 'module']]
@@ -519,9 +519,8 @@ def image(staging, foreign, chain):
     in_uki = [row for row in ours if '/efi/linux/way.efi .initrd : ' in row[2].casefold()]
     assert len(in_root) >= 10 and len(in_uki) >= 2, (len(in_root), len(in_uki))
     assert all(f'/usr/lib/modules/{release}/' in row[2] for row in in_root)
-    assert count('vendor-only', 'module') >= 1000
-    # The distribution's unsigned staging drivers are counted apart, never in our tree.
-    assert not any(f'/modules/{release}/' in row[2] for row in rows if row[0] == 'vendor-unsigned')
+    # No distribution kernel, so no module of one (the preview profile refuses them).
+    assert count('vendor-only', 'module') == 0 and count('vendor-unsigned', 'module') == 0
     print('way-release host:', passed.stdout.strip().splitlines()[-1])
 
     # Plant what must never ship, in a private copy, and expect each to be named.
@@ -534,12 +533,10 @@ def image(staging, foreign, chain):
                     '--output', work / name, source)
             return work / name
 
-        # The vendor's second shim copy, not the release-signed one: the audit takes
-        # the vendor anchor from that, and without it every vendor file is unknown.
-        copy_out(raw, '/EFI/ubuntu/shimx64.efi', work / 'shim.efi')
-        copy_in(raw, sbsign(staging, work / 'shim.efi', 'shim-staged.efi'), '/EFI/ubuntu/shimx64.efi')
-        copy_out(raw, '/EFI/BOOT/grubx64.efi', work / 'plain.efi')
+        # The loader without its signature, and staging-signed, beside the release-signed one.
+        copy_out(raw, '/EFI/BOOT/BOOTX64.EFI', work / 'plain.efi')
         command('sbattach', '--remove', work / 'plain.efi')
+        copy_in(raw, sbsign(staging, work / 'plain.efi', 'loader-staged.efi'), '/EFI/BOOT/staged.efi')
         copy_in(raw, work / 'plain.efi', '/EFI/BOOT/plain.efi')
         copy_in(raw, sbsign(foreign, work / 'plain.efi', 'other.efi', *chain), '/EFI/Linux/other.efi')
         (work / 'broken.efi').write_bytes(b'not a program\n')
@@ -568,7 +565,7 @@ def image(staging, foreign, chain):
                    (line.split('\t') for line in (work / 'planted.tsv').read_text().splitlines())
                    if row[0] == 'REFUSED' and row[1] != 'disk'}
         expected = {
-            '/EFI/ubuntu/shimx64.efi': 'staging signature ships',
+            '/EFI/BOOT/staged.efi': 'staging signature ships',
             '/EFI/BOOT/plain.efi': 'unsigned PE file',
             '/EFI/Linux/other.efi': 'signature by an unknown signer',
             '/EFI/BOOT/broken.efi': 'EFI program is not a PE image',

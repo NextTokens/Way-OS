@@ -81,6 +81,9 @@ qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agent
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 python3 image/reproducible.py scan-expanded "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
+# Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
+python3 tools/preview-kernels.py "$WL_IMAGE_OUT/way-agentic.new.qcow2" --kind grub \
+    --release "$(cat "$payload/kernel/kernel.release")" --kernel "$payload/kernel/bzImage"
 mv "$WL_IMAGE_OUT/way-agentic.new.qcow2" "$WL_IMAGE_OUT/way-agentic.qcow2"
 sha256sum "$WL_IMAGE_OUT/way-agentic.qcow2" >"$WL_IMAGE_OUT/SHA256SUMS"
 echo "way-agentic image: $WL_IMAGE_OUT/way-agentic.qcow2"

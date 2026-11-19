@@ -177,6 +177,9 @@ qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
+# Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
+python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub \
+    --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
 mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)

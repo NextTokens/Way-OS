@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Replace the staging signatures of a private image through the manifest gate.
 
-Only this project's own files are re-signed: shim, the UKI, the kernel inside it
-and /boot/vmlinuz-<release>. Distribution files keep their vendor signatures.
+Only this project's own files are re-signed: the removable-path loader (systemd-boot),
+the UKI in both of its slots (current and previous), the kernel inside it and
+/boot/vmlinuz-<release>. The image carries no distributor loader (owner decision 9).
 tools/release/audit.py then judges every signature of the result.
 """
 import os
@@ -197,6 +198,8 @@ def sign_image(source, keys, target):
         finished = gate_sign('kernel', 'kernel', keys, prepare)
         command('python3', ROOT / 'tools/product-kernel.py', '--uki', finished, signed, 'release UKI')
         copy_in(raw, finished, '/EFI/Linux/way.efi')
+        # A first preview's previous slot holds the same UKI (docs/preview-recovery.md).
+        copy_in(raw, finished, '/EFI/Linux/way-previous.efi')
         # Fixed timestamps again, and no trace of the replaced files in free clusters.
         command('python3', ROOT / 'image/reproducible.py', 'fat', raw, epoch, outer, kernel)
         command('qemu-img', 'convert', '-O', 'qcow2', raw, target)

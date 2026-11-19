@@ -12,7 +12,8 @@ signature must make its file
                  bytes an approved manifest names; or
   vendor-only    every signature verifies under a pinned vendor anchor.
 Any other signature is refused: by a staging key, by a release key outside the
-gate, by an unknown key, or beside a release one. A file with no signature is
+gate, by an unknown key, or beside a release one. With --preview (the preview
+profile, owner decision 9) every vendor-only and vendor-unsigned file is refused too. A file with no signature is
 refused where one is required: on the EFI partition, as a kernel in /boot, as
 a module in the tree or the initrd of a release kernel. Elsewhere it is counted
 apart: vendor-unsigned for a module in the tree or initrd of a vendor kernel,
@@ -556,7 +557,7 @@ def collect(check, image, scratch, clock):
     return found
 
 
-def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS):
+def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS, preview=False):
     check = reader()
     scratch = Path(scratch)
     clock = Clock(seconds)
@@ -669,6 +670,13 @@ def audit_image(image, policy, scratch, epoch=None, seconds=AUDIT_SECONDS):
                      f'staging certificate remains on the disk ({who.split(": ", 1)[1]})')
     if not remains:
         audit.accept('clean', 'disk', 'every sector', f'{len(patterns)} staging certificates absent')
+    if preview:
+        # The preview profile (owner decision 9): no loader, kernel or module the distributor
+        # signed or shipped for its kernel. Each such file is refused under its own name.
+        for verdict, kind, label, _ in list(audit.rows):
+            if verdict in ('vendor-only', 'vendor-unsigned'):
+                audit.refuse(kind, label, f'{verdict} file in the preview profile: only this '
+                             "project's signatures may ship")
     return audit
 
 
@@ -692,6 +700,8 @@ def main():
     parser.add_argument('--seconds', type=int, default=AUDIT_SECONDS,
                         help='the time the whole audit may take')
     parser.add_argument('--report')
+    parser.add_argument('--preview', action='store_true',
+                        help='the preview profile: refuse every vendor-signed or vendor-kernel file')
     args = parser.parse_args()
     check = reader()
     try:
@@ -701,7 +711,7 @@ def main():
         scratch = check.scratch_dir()
         check.check_disk_space(scratch)
         policy = Policy(args.keys, args.gate, args.staging, args.vendor, load_pins(args.vendor_pins))
-        audit = audit_image(image, policy, scratch, args.source_date_epoch, args.seconds)
+        audit = audit_image(image, policy, scratch, args.source_date_epoch, args.seconds, args.preview)
     except (OSError, ValueError, LookupError, RuntimeError, subprocess.CalledProcessError,
             subprocess.TimeoutExpired) as error:
         print(f'way-release audit: ERROR {error}', file=sys.stderr)

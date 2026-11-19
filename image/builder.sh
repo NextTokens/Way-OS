@@ -104,7 +104,7 @@ for unit in gdm3 serial-getty@ttyS0 getty@tty1; do
     mkdir -p "/etc/systemd/system/$unit.service.d"
     printf '[Unit]\nRequires=way-firstboot.service\nAfter=way-firstboot.service\n' > "/etc/systemd/system/$unit.service.d/way-setup.conf"
 done
-# Save the kernel beside the distribution's; replace the transient modules mount
+# Install our kernel; replace the transient modules mount
 # with actual files. Sample/test modules are deliberately absent from the image.
 cp -R "/lib/modules/$release" /var/tmp/way-image-modules
 # Distribution sandboxes can retain references to the transient modules mount.
@@ -123,6 +123,8 @@ printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
 install -d /etc/dracut.conf.d
 printf 'hostonly_cmdline="no"\n' > /etc/dracut.conf.d/way-image.conf
 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
+# Owner decision 9: no distribution kernel or distributor-signed loader stays (guest/boot-purge.sh).
+sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
 GRUB_DEFAULT=0
@@ -144,7 +146,7 @@ sed -i "s/$old_root_uuid/$root_uuid/g; s/$old_boot_uuid/$boot_uuid/g" /boot/grub
 grep -q "vmlinuz-$release" /boot/grub/grub.cfg || fail 'Way boot entry absent'
 first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' /boot/grub/grub.cfg | head -1)
 [ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
-ls /boot/vmlinuz-* | grep -qv "vmlinuz-$release$" || fail 'distribution kernel was lost'
+! ls /boot/vmlinuz-* | grep -qv "vmlinuz-$release$" || fail 'a kernel other than ours is installed'
 # Remove all instance provisioning and credentials, including its console bypass.
 systemctl disable way-payload.service way-modules.service
 rm -f /etc/systemd/system/way-payload.service /etc/systemd/system/way-modules.service /usr/local/sbin/way-payload

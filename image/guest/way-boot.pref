@@ -1,0 +1,12 @@
+# This image boots this project's kernels only, through no loader the distributor signed (owner
+# decision 9; docs/interfaces/way-image.md, "Kernel files, what can boot them"). APT must never
+# install a distribution kernel, its modules or headers, a kernel meta package, or the
+# distributor's Secure Boot loaders: not when asked, not as a dependency, not in an upgrade.
+# tools/preview-kernels.py fails the build when this file is missing or differs.
+Package: linux-image-* linux-modules-* linux-main-modules-* linux-signed-* linux-unsigned-* linux-objects-* linux-buildinfo-* linux-headers-* linux-generic* linux-virtual* linux-kvm* linux-lowlatency* linux-oem-* linux-hwe-*
+Pin: version *
+Pin-Priority: -1
+
+Package: shim shim-signed shim-unsigned grub-efi-amd64-signed grub-efi-amd64 fwupd-signed secureboot-db
+Pin: version *
+Pin-Priority: -1

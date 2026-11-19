@@ -27,10 +27,11 @@ secureboot_keys_complete() {
     for _sb_file in keys/pk.key keys/pk.crt keys/kek.key keys/kek.crt keys/project.key \
                     keys/project.crt keys/rogue.key keys/rogue.crt keys/model.key keys/model.crt \
                     keys/module.pem signing.config firmware/code.fd firmware/blank.fd \
-                    firmware/enrolled.fd firmware/enrolled.json tools/swtpm \
+                    firmware/enrolled.fd firmware/enrolled.json firmware/boot-entries tools/swtpm \
                     tools/usr/bin/virt-fw-vars; do
         [ -s "$1/$_sb_file" ] || return 1
     done
+    sh "${WL:?}/image/secureboot/boot-entries.sh" --stamp | cmp -s - "$1/firmware/boot-entries" || return 1
     cat "$1/keys/project.key" "$1/keys/project.crt" | cmp -s - "$1/keys/module.pem"
 }
 

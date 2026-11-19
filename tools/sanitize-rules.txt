@@ -20,3 +20,10 @@ pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?
 # The earlier project's tree, cited by the commit its code was copied from; that repository is
 # not part of this export and keeps its ids.
 foreign-id | all | a581659e | - | the commit of the earlier project tree that ported code names as its origin
+# Commits that were rebased before they reached main, cited by their old ids in later commit
+# messages. The export finds them by their patch (git patch-id) while the old objects are in
+# the store; these rules hold the same answer when a garbage collection has pruned them.
+alias | all | 8ad6be29a1a6c8469501341e08cb3527ae2a32a1 | 8ad6be29a1a6c8469501341e08cb3527ae2a32a1 | a kernel hardening commit cited before its rebase onto main
+alias | all | f3ec3cdef92fc820b7c82c35a9878d45b2344416 | f3ec3cdef92fc820b7c82c35a9878d45b2344416 | a kernel hardening commit cited before its rebase onto main
+alias | all | e03b34a8c20cc71a905c78dd91a103b4f45f6cfa | e03b34a8c20cc71a905c78dd91a103b4f45f6cfa | a kernel build commit cited before its rebase onto main
+alias | all | 7b02b2f1033453233037f8f7fe0881227b0c90c4 | 7b02b2f1033453233037f8f7fe0881227b0c90c4 | a kernel hardening commit cited before its rebase onto main

@@ -11,7 +11,8 @@ symbolic link, a binary blob holding the planted path (byte for byte), a renamed
 that exists only in the past. The export keeps the structure, writes UTC times for the same
 instants (or keeps the offsets), gives the same ids twice, passes the verifier, and the verifier
 refuses a tampered map and an export made with other rules. Path rules drop and replace a file
-through the whole history. Wrong rules files and a dangling citation under --strict are refused.
+through the whole history. Wrong rules files and a dangling citation under --strict are refused;
+an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/sanitize (default local/tmp/way-tools-test).
@@ -251,6 +252,37 @@ def main():
     status, out, *_ = export(repo, other, private, "dangling-lax")
     expect(f"without --strict a dangling citation is reported, the export written (exit {status})",
            status == 0 and f"dangling {lost[:8]}" in out)
+
+    # An alias rule pins a rebased copy for a citation whose old object is gone from the store.
+    git(repo, "checkout", "-q", "-b", "pruned")
+    (repo / "pruned.txt").write_text("pruned\n")
+    old = History().commit(repo, "Pruned work")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "cherry-pick", old, date="2026-11-19 12:00:00 -0500")
+    copy = git(repo, "rev-parse", "HEAD")
+    git(repo, "branch", "-q", "-D", "pruned")
+    (repo / "docs/ids.md").write_text(f"See {old[:9]}.\n")
+    History().commit(repo, "Cite pruned work")
+    for name in ("ORIG_HEAD", "CHERRY_PICK_HEAD"):
+        if (repo / ".git" / name).exists():
+            git(repo, "update-ref", "-d", name)
+    git(repo, "reflog", "expire", "--expire=now", "--all")
+    git(repo, "gc", "-q", "--prune=now")
+    status, out, pruned_pub, _ = export(repo, other, private, "pruned", "--strict")
+    expect(f"without an alias rule a citation of a pruned commit names nothing and is left (exit {status})",
+           status == 0 and git(pruned_pub, "show", "main:docs/ids.md") == f"See {old[:9]}.")
+    alias_rules = SCRATCH / "alias-rules.txt"
+    alias_rules.write_text(RULES.read_text() + f"alias | all | {old} | {copy} | the rebased copy of a pruned commit\n")
+    status, out, alias_pub, alias_map = export(repo, other, private, "alias", "--strict", rules=alias_rules)
+    am = read_map(alias_map)
+    expect(f"an alias rule rewrites it into the copy's published id (exit {status}: {out})",
+           status == 0 and am and f"See {am[copy][:9]}." == git(alias_pub, "show", "main:docs/ids.md"))
+    status, out, err = tool(VERIFY, "--source", repo, "--export", alias_pub, "--map", alias_map, "--rules", alias_rules,
+                            "--private", private, "--other-repo", other)
+    expect(f"the verifier accepts the aliased citation (exit {status}: {out}{err})", status == 0)
+    alias_rules.write_text(RULES.read_text() + f"alias | all | {old[:20]} | {copy} | the rebased copy of a pruned commit\n")
+    status, out, *_ = export(repo, other, private, "alias-short", rules=alias_rules)
+    expect(f"an alias names full ids (exit {status})", status == 2)
 
     if not wrong:
         shutil.rmtree(SCRATCH)

@@ -49,6 +49,7 @@ class Check:
         self.keep_ids = [r for r in rules if r.kind == "keep-ids"]
         self.drops = [r for r in rules if r.kind == "drop-path"]
         self.replaces = [r for r in rules if r.kind == "replace-path"]
+        self.pinned = {r.match: r.replacement for r in rules if r.kind == "alias"}
         self.source_ids, self.source_commits = sx.all_objects(args.source)
         self.export_ids, self.export_commits = sx.all_objects(args.export)
         self.export_set = set(self.export_ids)
@@ -60,6 +61,7 @@ class Check:
         for line in Path(args.map).read_text().splitlines():
             a, b = line.split()
             self.map[a] = b
+        self.pinned = {o: n for o, n in self.pinned.items() if n in self.map and o not in self.map}
         self.failures, self.counts, self.tip_changes = [], {}, {}
         self.aliases = {}
 
@@ -101,11 +103,13 @@ class Check:
 
     # --- what words name -------------------------------------------------------------------
     def source_commit(self, word):
-        found = sx.with_prefix(self.source_commits, word, 2)
-        return found[0] if len(found) == 1 else None
+        found = set(sx.with_prefix(self.source_commits, word, 2)) | {o for o in self.pinned if o.startswith(word)}
+        return found.pop() if len(found) == 1 else None
 
     def alias(self, commit):
         """The exported original with the same patch as an unexported one, recomputed here."""
+        if commit in self.pinned:
+            return self.pinned[commit]
         if commit not in self.aliases:
             def pid(c):
                 if len(sx.git(self.args.source, "rev-list", "--parents", "-1", c).split()) != 2:

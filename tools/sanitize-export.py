@@ -40,6 +40,9 @@ rule has a written reason (four words or more). Kinds:
   keep-ids      no commit-id rewriting in blobs at the paths of the scope
   foreign-id    <match> is an id of a repository not given as --other-repo; it is left alone
                 and reported as such (an id of an earlier project, say)
+  alias         <match> (a full id) is a commit outside the export, cited by its old id, and
+                <replacement> (a full id) the exported commit that stands for it: a rebased
+                copy pinned by hand, which holds even when the old object is gone from the store
   drop-path     the paths of the scope leave every tree
   replace-path  the blobs at the paths of the scope get the content of the file <replacement>
                 (relative to the rules file)
@@ -63,7 +66,7 @@ import zlib
 from pathlib import Path
 
 TOKEN = re.compile(rb"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
-KINDS = ("text", "pattern", "private", "keep-ids", "foreign-id", "drop-path", "replace-path")
+KINDS = ("text", "pattern", "private", "keep-ids", "foreign-id", "alias", "drop-path", "replace-path")
 PERSON = re.compile(rb"^(author|committer) (.*) (\d+) ([+-]\d{4})$")
 MAX_PASSES = 6
 
@@ -201,6 +204,8 @@ def load_rules(path, private_override, depth=0, seen=None):
             continue
         if kind in ("keep-ids", "drop-path", "replace-path") and not scope.startswith("path:"):
             raise Fail(f"{origin}: a {kind} rule has a path: scope")
+        if kind == "alias" and not (re.fullmatch(r"[0-9a-f]{40}", match) and re.fullmatch(r"[0-9a-f]{40}", replacement)):
+            raise Fail(f"{origin}: an alias names two full commit ids")
         if kind == "foreign-id" and not re.fullmatch(r"[0-9a-f]{7,40}", match):
             raise Fail(f"{origin}: a foreign id is 7 to 40 lowercase hexadecimal digits")
         if kind == "replace-path":
@@ -222,6 +227,7 @@ class Export:
         self.drops = [r for r in self.rules if r.kind == "drop-path"]
         self.replaces = [r for r in self.rules if r.kind == "replace-path"]
         self.foreign = {r.match for r in self.rules if r.kind == "foreign-id"}
+        self.pinned = {r.match: r.replacement for r in self.rules if r.kind == "alias"}
         self.reader = Reader(self.source)
         self.source_ids, self.source_commits = all_objects(self.source)
         self.other = []
@@ -242,6 +248,9 @@ class Export:
                 self.order.append(ids[0])
                 self.parents[ids[0]] = ids[1:]
         self.position = {c: i for i, c in enumerate(self.order)}
+        self.inactive = sorted(old for old, new in self.pinned.items() if new not in self.position or old in self.position)
+        for old in self.inactive:
+            del self.pinned[old]  # an alias for another history: reported, not used
         self.scope_cache, self.resolved, self.findings = {}, {}, {}
         self.aliases = {}
 
@@ -257,8 +266,15 @@ class Export:
         else:
             target, kind = None, None
             commits = with_prefix(self.source_commits, token)
+            pinned = [old for old in self.pinned if old.startswith(token)]
             if any(token.startswith(f) or f.startswith(token) for f in self.foreign):
                 kind = "foreign-rule"
+            elif pinned and (len(pinned) > 1 or any(c != pinned[0] for c in commits)):
+                kind = "ambiguous-in-source"
+            elif pinned and with_prefix(self.other, token, 1):
+                kind = "ambiguous-with-other-repo"
+            elif pinned:
+                target, kind = self.pinned[pinned[0]], "rewritten-by-alias-rule"
             elif not commits:
                 kind = None
             elif len(commits) > 1:
@@ -576,6 +592,8 @@ class Export:
             lines.append(f"  rewritten {where}: {' '.join(sorted(rewritten[where]))}")
         for (kind, token), where in sorted(self.findings.items()):
             lines.append(f"  {kind} {token}: {' '.join(sorted(where)[:6])}")
+        for old in self.inactive:
+            lines.append(f"  alias rule for {old[:12]} not used: its commit is exported or its target is not")
         for commit, target in sorted(self.aliases.items()):
             if target:
                 lines.append(f"  rebased {commit} -> {target} (same patch-id)")
@@ -601,6 +619,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.ref = args.ref or ["main"]
     out, map_file = Path(args.out).resolve(), Path(args.map).resolve()
+    args.out, args.map = str(out), str(map_file)
     if out.exists():
         print(f"sanitize-export: {out} exists; the export writes a new repository", file=sys.stderr)
         return 2

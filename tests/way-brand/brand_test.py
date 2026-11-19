@@ -28,17 +28,28 @@ def check(name, ok, detail=''):
 
 
 def tracked_holders(value):
+    """Tracked files but brand.conf holding a value; None when git cannot answer."""
     result = subprocess.run(['git', '-C', str(ROOT), 'grep', '-l', '-i', '-F', value, '--', '.',
                              ':!brand/brand.conf'], capture_output=True, text=True)
+    # git grep: 0 found, 1 none found, anything else no answer (not a checkout, no git).
+    if result.returncode not in (0, 1):
+        return None
     return [line for line in result.stdout.splitlines() if line]
 
 
 def one_place(values):
+    # The one-copy checks read the tracked files: outside a git checkout they cannot pass.
+    # This tree must be a checkout itself: a copy inside another repository would be searched in that one.
+    inside = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--show-toplevel'], capture_output=True,
+                            text=True).stdout.strip() == str(ROOT)
+    check('one-place-git-checkout', inside, f'{ROOT} is not a git checkout; the one-copy checks need one')
+    if not inside:
+        return
     for key in ('NIGHT', 'SLATE', 'COBALT', 'LUMEN', 'PAPER', 'MIST', 'SIGNAL', 'HOME_URL'):
         holders = tracked_holders(values[key])
-        check(f'one-place-{key}', not holders, ', '.join(holders))
+        check(f'one-place-{key}', holders == [], 'git grep gave no answer' if holders is None else ', '.join(holders))
     holders = tracked_holders(f"{values['NAME']} {values['VERSION_ID']}")
-    check('one-place-version', not holders, ', '.join(holders))
+    check('one-place-version', holders == [], 'git grep gave no answer' if holders is None else ', '.join(holders))
 
 
 def sixteen_pixels(png):
@@ -52,6 +63,49 @@ def sixteen_pixels(png):
     left, right = [x for x in posts if x < 8], [x for x in posts if x >= 8]
     gaps = left and way and right and max(left) < min(way) - 1 and max(way) < min(right) - 1
     return bool(left and right and way and gaps), f'posts={posts} waypoint={way}'
+
+
+def diversions(base, scratch):
+    """The package's preinst and postrm, run in a scratch root: dpkg-divert is given that root
+    (--instdir, --admindir) by a stand-in first on PATH, and the scripts reach files through
+    $DPKG_ROOT as dpkg gives it to them. Nothing of the host's dpkg is read or written."""
+    root, stub = scratch / 'root', scratch / 'bin'
+    admin = root / 'var/lib/dpkg'
+    (admin / 'info').mkdir(parents=True)
+    (admin / 'updates').mkdir()
+    (admin / 'status').write_text('')
+    stub.mkdir()
+    (stub / 'dpkg-divert').write_text(f'#!/bin/sh\nexec /usr/bin/dpkg-divert --instdir="{root}" '
+                                      f'--admindir="{admin}" "$@"\n')
+    (stub / 'dpkg-divert').chmod(0o755)
+    env = dict(os.environ, DPKG_ROOT=str(root), PATH=f'{stub}:{os.environ["PATH"]}')
+    run = lambda script, *args: subprocess.run(['sh', str(base / 'DEBIAN' / script), *args], env=env,
+                                               capture_output=True, text=True)
+    place = lambda path: root / path.lstrip('/')
+    for path in brand.DIVERTED:
+        place(path).parent.mkdir(parents=True, exist_ok=True)
+        place(path).write_text('distributor\n')
+    added = run('preinst', 'install')
+    for path in brand.DIVERTED:
+        place(path).write_text('ours\n')  # dpkg unpacks the package
+    check('divert-install', added.returncode == 0 and all(
+        place(path + '.distrib').read_text() == 'distributor\n' for path in brand.DIVERTED), added.stderr[-300:])
+    # dpkg remove: the package's files (none of the diverted ones is a conffile) go before postrm.
+    # One stays, as if made again by hand: it must be kept aside, not block the removal.
+    kept = brand.DIVERTED[1]
+    for path in brand.DIVERTED:
+        if path != kept:
+            place(path).unlink()
+    removed = run('postrm', 'remove')
+    listed = (admin / 'diversions').read_text() if (admin / 'diversions').exists() else ''
+    check('divert-remove', removed.returncode == 0 and not listed.strip() and all(
+        place(path).read_text() == 'distributor\n' and not place(path + '.distrib').exists()
+        for path in brand.DIVERTED), removed.stderr[-300:])
+    check('divert-remove-keeps-a-file-in-the-way', place(kept + '.waylinux-old').read_text() == 'ours\n')
+    purged = run('postrm', 'purge')
+    check('divert-purge', purged.returncode == 0 and not place(kept + '.waylinux-old').exists(), purged.stderr[-300:])
+    conffiles = (base / 'DEBIAN/conffiles').read_text().split()
+    check('identity-not-conffiles', not set(conffiles) & set(brand.DIVERTED), str(conffiles))
 
 
 def main():
@@ -115,6 +169,7 @@ def main():
                         ('waylinux-base-files.deb', ('Depends: base-files',))):
         info = subprocess.run(['dpkg-deb', '-I', str(work / 'a' / deb)], capture_output=True, text=True).stdout
         check(f'control-{deb}', all(w in info for w in wanted), info[-300:])
+    diversions(base, work / 'divert')
     preinst = (base / 'DEBIAN/preinst').read_text()
     check('diverts-every-identity-file', all(p in preinst for p in brand.DIVERTED))
     listing = subprocess.run(['dpkg-deb', '-c', str(work / 'a' / 'waylinux-brand.deb')],

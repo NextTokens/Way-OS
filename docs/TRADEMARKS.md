@@ -31,11 +31,18 @@ as WayLinux.
 
 ## Other marks
 
-WayLinux is built from Ubuntu packages. Ubuntu is a registered trademark of Canonical Ltd.;
-WayLinux is not affiliated with or endorsed by Canonical. Linux® is the registered trademark of
-Linus Torvalds in the U.S. and other countries; whether the WayLinux name needs a sublicence for
-it is an open question for the owner (investigation 6, question 5).
+WayLinux combines this project's own kernel and programs with Ubuntu packages. Ubuntu is a
+registered trademark of Canonical Ltd.; WayLinux is not affiliated with or endorsed by Canonical.
+Linux® is the registered trademark of Linus Torvalds in the U.S. and other countries; whether the
+WayLinux name needs a sublicence for it is an open question for the owner (investigation 6,
+question 5). Debian is a registered trademark owned by Software in the Public Interest, Inc.; the
+image names it only as the family its packages belong to (`ID_LIKE` in os-release). GNOME and the
+GNOME logo are trademarks of the GNOME Foundation; the image's desktop is GNOME, unmodified in
+name. Every other name of a program, project or company that appears in the image or in this
+repository is its owner's, and names what a component is; none of them endorses WayLinux, and
+this policy grants nothing about them.
 
 ## Contact
 
-Questions about the marks go to the project's issue tracker until a contact address is published.
+Questions about the marks go to the WayLinux project, through the contact it names where it
+publishes its source. This draft names no address of its own.

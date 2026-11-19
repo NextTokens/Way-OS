@@ -117,9 +117,13 @@ def os_release(values, build):
 def legal(values):
     """The factual attribution of /etc/legal, wrapped for an 80-column console."""
     import textwrap
-    first = (f"{values['NAME']} is built from {values['BASE_NAME']} packages. Each program's licence "
-             f"is in /usr/share/doc/*/copyright; the source of the {values['NAME']} project is "
-             f"published at {values['HOME_URL']}.")
+    # True of the interim root (the distributor's cloud image plus packages) and of the root built
+    # from a pinned package list alike, and true before the project's source is public: the
+    # address is where the project is, not a claim that something is published there.
+    first = (f"{values['NAME']} combines this project's own kernel and programs with "
+             f"{values['BASE_NAME']} packages. Each program's licence is in "
+             f"/usr/share/doc/*/copyright. The source of the {values['NAME']} project's own parts "
+             f"is kept by the project, whose address is {values['HOME_URL']}.")
     second = (f"{values['NAME']} is not affiliated with or endorsed by "
               f"{values['BASE_OWNER'].removesuffix(' Ltd.')}. "
               f"{values['BASE_MARK']} is a registered trademark of {values['BASE_OWNER']}")
@@ -319,11 +323,23 @@ if [ "$1" = install ] || [ "$1" = upgrade ]; then
     done
 fi
 """
+    # dpkg-divert --rename refuses to put the distributor's copy back over a file that is there
+    # (dpkg-divert(1)). Ours are not conffiles, so dpkg has deleted them before this runs; a file
+    # still at the path (made by hand since) is kept aside as .waylinux-old, not lost.
     postrm = f"""#!/bin/sh
 set -e
 if [ "$1" = remove ] || [ "$1" = purge ] || [ "$1" = abort-install ]; then
     for path in {paths}; do
+        if [ -e "$DPKG_ROOT$path.distrib" ] && {{ [ -e "$DPKG_ROOT$path" ] || [ -L "$DPKG_ROOT$path" ]; }}; then
+            mv -f "$DPKG_ROOT$path" "$DPKG_ROOT$path.waylinux-old"
+            echo "waylinux-base-files: kept $path as $path.waylinux-old" >&2
+        fi
         dpkg-divert --package waylinux-base-files --remove --rename --divert "$path.distrib" "$path"
+    done
+fi
+if [ "$1" = purge ]; then
+    for path in {paths}; do
+        rm -f "$DPKG_ROOT$path.waylinux-old"
     done
 fi
 """
@@ -384,9 +400,10 @@ def stage(out, build):
     preinst, postrm = divert_scripts()
     write(base, '/DEBIAN/preinst', preinst, 0o755)
     write(base, '/DEBIAN/postrm', postrm, 0o755)
-    conffiles = sorted(p for p in identity(values, build) if p.startswith('/etc/')) + \
-        ['/etc/dpkg/dpkg.cfg.d/waylinux-base-files']
-    write(base, '/DEBIAN/conffiles', '\n'.join(conffiles) + '\n')
+    # The identity texts are not conffiles: they are made from brand.conf (change them there), the
+    # distributor's own conffiles wait under .distrib, and a kept conffile would stand in the way of
+    # putting those back on removal (divert_scripts()).
+    write(base, '/DEBIAN/conffiles', '/etc/dpkg/dpkg.cfg.d/waylinux-base-files\n')
     for tree in (brand, base):
         build_deb(tree, out / f'{tree.name}.deb', epoch)
     return out

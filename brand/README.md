@@ -58,5 +58,6 @@ Two packages, built on the build machine by `brand.py stage` (owned by root, eve
 ## What waits for the owner
 
 The logo concept and palette (A and the palette are built), the asset terms above, the project's
-home address (`HOME_URL`; today the public repository), the attribution wording in `/etc/legal`,
-and whether to keep `UBUNTU_CODENAME` (kept, not shown). See the investigation's section 6.
+home address (`HOME_URL`; today the repository's planned public address, where nothing is
+published yet), the attribution wording in `/etc/legal`, and whether to keep `UBUNTU_CODENAME`
+(kept, not shown). See the investigation's section 6.

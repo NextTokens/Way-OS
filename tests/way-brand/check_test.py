@@ -44,12 +44,18 @@ def clean_root():
         # A distributor name inside a script's comment and outside the shown fields is allowed.
         'etc/update-motd.d/20-way': '#!/bin/sh\n# derived from a Canonical script\necho hello\n',
         'usr/share/applications/tool.desktop': '[Desktop Entry]\nName=Tool\nExec=/usr/lib/ubuntu-x/tool\n',
+        # An archive source shipped disabled, with a factual comment, and a commented one-line entry.
+        'etc/apt/sources.list.d/ubuntu.sources': '# The Ubuntu archive, a dated snapshot\nTypes: deb\n'
+            'URIs: https://snapshot.ubuntu.com/ubuntu/20261101T000000Z\nSuites: resolute\n'
+            'Components: main\nEnabled: no\n',
+        'etc/apt/sources.list': '# deb http://archive.ubuntu.com/ubuntu resolute main\n',
     })
     return files
 
 
 def clean_boot():
-    return {'grub/grub.cfg': "menuentry 'WayLinux' --class waylinux {\n  linux /vmlinuz-7.3.4-way+\n}\n"}
+    return {'grub/grub.cfg': "menuentry 'WayLinux' --class waylinux {\n  linux /vmlinuz-7.3.4-way+\n}\n",
+            'vmlinuz-7.3.4-way+': fixtures.pe_image({'.text': b'stub'})}
 
 
 def clean_esp():
@@ -68,7 +74,8 @@ def make_disk(work, name, root, boot, esp, links=()):
     for link, target in links:
         (source / link).parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, source / link)
-    boot_source = fixtures.tree(folder / 'boot', {k: v.encode() for k, v in boot.items()}, EPOCH)
+    boot_source = fixtures.tree(folder / 'boot', {k: (v.encode() if isinstance(v, str) else v)
+                                                  for k, v in boot.items()}, EPOCH)
     parts = [('esp', fixtures.fat_image(folder / 'esp.img', esp, size=40 * MIB)),
              ('boot', fixtures.ext4_image(folder / 'boot.img', boot_source, 16 * MIB, EPOCH)),
              ('root', fixtures.ext4_image(folder / 'root.img', source, 24 * MIB, EPOCH))]
@@ -118,11 +125,19 @@ def main():
     case('identity-grub', 'identity', boot={'grub/grub.cfg': "menuentry 'Ubuntu, with Linux 7.0.0-38-generic' {\n}\n"})
     case('identity-uki-osrel', 'identity', esp={'EFI/Linux/way.efi': fixtures.pe_image(
         {'.osrel': b'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 26.04.1 LTS"\n'})})
+    case('identity-uki-elsewhere', 'identity', esp={'EFI/BOOT/way2.efi': fixtures.pe_image(
+        {'.osrel': b'NAME="Ubuntu"\n'})})
+    case('identity-uki-boot-partition', 'identity', boot={'efi/way.efi': fixtures.pe_image(
+        {'.osrel': b'PRETTY_NAME="Ubuntu 26.04.1 LTS"\n'})})
     case('identity-desktop-name', 'identity', root={'usr/share/applications/x.desktop':
                                                      '[Desktop Entry]\nName=Ubuntu Software\n'})
     case('identity-override', 'identity', root={'usr/share/glib-2.0/schemas/50_x.gschema.override':
                                                  "[org.gnome.login-screen]\nlogo='/usr/share/pixmaps/ubuntu-logo.svg'\n"})
     case('services-package', 'services', root={'var/lib/dpkg/status': dpkg_status(['waylinux-brand', 'snapd'])})
+    case('services-archive-source', 'services', root={'etc/apt/sources.list.d/ubuntu.sources':
+        'Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: resolute\nComponents: main\n'})
+    case('services-archive-line', 'services', root={'etc/apt/sources.list':
+        'deb http://archive.ubuntu.com/ubuntu resolute main\n'})
     case('services-motd', 'services', root={'etc/update-motd.d/50-landscape-sysinfo': '#!/bin/sh\necho x\n'})
     case('boot-esp-directory', 'boot', esp={'EFI/ubuntu/grubx64.efi': b'MZ'})
     case('boot-kernel-package', 'boot', root={'var/lib/dpkg/status': dpkg_status(['waylinux-brand', 'linux-image-7.0.0-38-generic'])})
@@ -141,6 +156,8 @@ def main():
             # A finding of one rule lands in its own group, never in another.
             others = [g for g in ('brand', 'dress', 'identity', 'services', 'boot') if g != group]
             ok = ok and all(f'brand-check {g} (enforced): 0 finding' in out for g in others)
+        # A folder of the EFI partition is never read as a file (mtype would type its files again).
+        ok = ok and not any(f'shown-name esp:/EFI/{folder}:' in out for folder in ('BOOT', 'Linux', 'ubuntu'))
         print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (strict={strict}, builder={builder})')
         if not ok:
             failures += 1

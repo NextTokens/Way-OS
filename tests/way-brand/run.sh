@@ -3,6 +3,13 @@
 # Host tests of the WayLinux brand: the brand package, the walk detectors on new pictures and
 # the build-time brand check on stand-in disks. No image, no guest. With a built image as the
 # first argument, the brand check is also run on it (enforced as the image builders do).
+#
+# Needs more of the repository than brand/, image/ and tests/way-brand/: the stand-in disks come
+# from tests/way-release/fixtures.py, brand-check.py reads ext4 with tools/release/ext4.py and the
+# partition table with image/reproducible.py, the detectors are tests/way-image/screens.py, which
+# imports the text reader of tests/way-sak (phrase_image.py). It must run in a git checkout: the
+# one-copy checks of brand_test.py grep the tracked files (they FAIL outside one), and the
+# detectors read the pre-brand screenshots from git (skipped, with a line, outside one).
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 export TMPDIR=${WL_BRAND_SCRATCH:-$WL/local/tmp/way-brand-test}

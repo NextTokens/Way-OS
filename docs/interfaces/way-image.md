@@ -729,8 +729,13 @@ the desktop's settings database, before the kernel's initrd and GRUB's menu are 
 `image/brand-check.py` reads the canonical disk (or a qcow2, through a private raw copy) with
 `tools/release/ext4.py` and mtools, never mounting it, and fails on an installed deny-listed
 package, a deny-listed path, or a file shown to a person (identity files, motd scripts, GSettings
-overrides and dconf databases, session and application names, GRUB menu entries, a UKI's
-`.osrel`) naming the distributor outside the attribution. Its rules come in groups owned by the
+overrides and dconf databases, session and application names, GRUB menu entries, the `.osrel`
+of every PE file on the EFI and boot partitions) naming the distributor outside the attribution,
+or on an enabled archive source (`services`). It does not open compiled resources (GResource
+bundles, compiled GSettings schemas, icon caches, message catalogs) or GRUB and Plymouth theme
+folders, because the distributor's marks reach such files only through its own packages
+(`yaru-*`, `ubuntu-settings`, `ubuntu-wallpapers*`, `plymouth-theme-ubuntu*` and the others in the
+script's deny list), and an installed one of those is a finding by itself. Its rules come in groups owned by the
 units that remove what they find: `brand`, `dress`, `identity` (this brand), `services`
 (the preview root's removals) and `boot` (the preview kernels and boot chain; the seam for its
 kernel, boot-entry and signature rules). Both image builders and `tools/release/build-test-image.sh`

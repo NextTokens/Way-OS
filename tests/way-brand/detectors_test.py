@@ -90,6 +90,12 @@ NAMED = {'02-desktop': (True, False), '03-terminal': (False, True), '04-ask': (F
 
 
 def old_evidence():
+    # This tree must be a checkout itself: a copy inside another repository would be searched in that one.
+    inside = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--show-toplevel'], capture_output=True,
+                            text=True).stdout.strip() == str(ROOT)
+    if not inside:
+        print(f'detector old-evidence: SKIP ({ROOT} is not a git checkout; the pre-brand screenshots are read from git)')
+        return
     for path in OLD_EVIDENCE:
         result = subprocess.run(['git', '-C', str(ROOT), 'show', f'{OLD_REV}:{path}'], capture_output=True)
         if result.returncode:

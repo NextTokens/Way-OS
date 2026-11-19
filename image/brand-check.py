@@ -9,17 +9,35 @@ under local/ first). It is read through the project's unprivileged readers only:
 boot filesystems with tools/release/ext4.py, the EFI partition with mtools. Nothing is mounted
 and no name from the image becomes a host path.
 
-Rules come in groups, each owned by the unit that removes what it finds (the release plan's
-brand investigation, 5):
-  brand     artwork and logos of the distributor               (way-brand, U5)
-  dress     the distributor's desktop trade dress             (way-brand, U6)
-  identity  shown text: os-release, issue, legal, motd, boot menu names, UKI .osrel,
-            GSettings overrides, session and application names (way-brand, U4)
-  services  commercial-service clients, notifiers, crash reporting, store, cloud provisioning,
-            metapackages, an enabled archive source             (way-previewroot, U3)
-  boot      distribution kernels, the distributor's boot chain   (way-previewkernel, U7)
-The boot group is the seam for way-previewkernel: kernel, boot-entry and EFI-signature rules
-belong there (BOOT_RULES below and boot_findings()).
+Rules come in groups. A group is enforced once the unit that removes what it finds has landed;
+the rules themselves are this check's (the release plan's brand investigation, 5: U8 checks
+what U3, U4, U5, U6 and U7 remove). What each group checks today:
+  brand     installed artwork packages, the distributor's logo, wallpaper and splash paths, and
+            that the WayLinux logo icon is present                   (removed by way-brand, U5)
+  dress     installed session, shell-extension and theme packages, their paths
+                                                                      (removed by way-brand, U6)
+  identity  shown text naming the distributor: os-release (and that ID is ours), lsb-release,
+            issue, legal (but its attribution), hostname, motd scripts (not their comments),
+            GSettings overrides, dconf keyfiles, GDM greeter defaults, the GRUB defaults and the
+            GRUB menuentry/submenu lines on the boot partition, the default Plymouth theme,
+            session, autostart and application names, and the .osrel section of every PE file
+            on the EFI and boot partitions                            (removed by way-brand, U4)
+  services  installed commercial-service clients, notifiers, crash reporting, store, cloud
+            provisioning and metapackages, their motd scripts, APT hook and autostart files, and
+            an ENABLED archive source in /etc/apt/sources.list or sources.list.d (a one-line
+            "deb" entry not commented out, or a deb822 stanza without "Enabled: no"); the
+            study ships the entry disabled                         (removed by way-previewroot, U3)
+  boot      installed distribution kernel, shim and signed-GRUB packages, /EFI/ubuntu and the
+            distribution's kernels and initrds on the boot partition
+                                                                 (removed by way-previewkernel, U7)
+Not checked yet, expected from the unit named: an EFI binary signed with a key that is not
+ours, and kernels on the boot partition that are not ours whatever their name (way-previewkernel,
+in BOOT_RULES/BOOT_PATHS and boot_findings(), the boot group's seam); ELF files under /opt or
+/usr/lib/way-* that come from no recorded package (way-previewroot, with the copied host
+libraries); the distributor's names in screenshots (the walks, U11). Not opened at all: compiled
+resources (GResource bundles, compiled GSettings schemas, icon caches, message catalogs) and
+GRUB or Plymouth theme folders; the packages that put the distributor's marks into such files
+are deny-listed instead, so their carrier cannot be installed without a finding.
 
 Enforced groups fail the check (exit 1) on any finding; reported groups are printed only. The
 default enforces every group: what a published preview needs. The image builders pass the groups
@@ -90,6 +108,8 @@ PATHS = [
     ('services', '/etc/update-motd.d/91-release-upgrade'), ('services', '/etc/update-motd.d/95-hwe-eol'),
     ('services', '/etc/apt/apt.conf.d/20apt-esm-hook.conf'), ('services', '/usr/bin/snap'),
 ]
+# Where APT reads its archive sources: an enabled entry lets an upgrade bring back what was removed.
+SOURCES = ('/etc/apt/sources.list', '/etc/apt/sources.list.d/*.list', '/etc/apt/sources.list.d/*.sources')
 # (group, partition, path glob)
 BOOT_PATHS = [('boot', 'esp', '/EFI/ubuntu'), ('boot', 'boot', '/vmlinuz-*-generic'),
               ('boot', 'boot', '/initrd.img-*-generic')]
@@ -205,10 +225,16 @@ class Image:
                                     capture_output=True, text=True, env={**os.environ, 'MTOOLS_SKIP_CHECK': '1'})
             if result.returncode:
                 raise RuntimeError(f'mdir failed: {result.stderr.strip()}')
-            self._esp = sorted(line.strip()[2:] if line.startswith('::') else line.strip()
-                               for line in result.stdout.splitlines() if line.strip())
-            self._esp = ['/' + p.strip('/') for p in self._esp]
+            listed = sorted(line.strip()[2:] if line.startswith('::') else line.strip()
+                            for line in result.stdout.splitlines() if line.strip())
+            # mdir ends a folder's name with '/'; the paths are kept without it.
+            self._esp = ['/' + p.strip('/') for p in listed]
+            self._esp_folders = {'/' + p.strip('/') for p in listed if p.endswith('/')}
         return self._esp
+
+    def esp_regular(self):
+        """The EFI partition's files, without its folders (mtype given a folder types its files)."""
+        return [p for p in self.esp_paths() if p not in self._esp_folders]
 
     def esp_file(self, path):
         offset = self.layout['esp'][0]
@@ -244,6 +270,48 @@ def pe_section(data, wanted):
         if name.rstrip(b'\0') == wanted:
             return data[pointer:pointer + min(size, vsize or size)]
     return None
+
+
+def pe_files(image):
+    """(partition, path, bytes) of every PE file on the EFI partition and the boot partition."""
+    for path in image.esp_regular():
+        data = image.esp_file(path)
+        if data and data[:2] == b'MZ':
+            yield 'esp', path, data
+    fs = image.fs('boot')
+    folders = [('', fs.inode(2))]
+    while folders:
+        folder, inode = folders.pop()
+        for number, _kind, entry in fs.entries(inode):
+            child = fs.inode(number)
+            path = f'{folder}/{entry}'
+            if stat.S_ISDIR(child.mode):
+                folders.append((path, child))
+            elif stat.S_ISREG(child.mode) and 0x40 <= child.size <= ext4.MAX_FILE and \
+                    fs.read(child, limit=2) == b'MZ':
+                yield 'boot', path, fs.read(child)
+
+
+def enabled_sources(path, text):
+    """(line, entry) of each archive source APT would use."""
+    found = []
+    if path.endswith('.sources'):
+        # deb822: stanzas apart by blank lines; a stanza is used unless it says Enabled: no.
+        stanza, first = [], None
+        for number, line in enumerate(text.splitlines() + [''], 1):
+            if line.strip() and not line.lstrip().startswith('#'):
+                stanza.append(line)
+                first = first or number
+                continue
+            if not line.strip() and stanza:
+                fields = {k.strip().lower(): v.strip() for k, _s, v in (l.partition(':') for l in stanza if ':' in l)}
+                if fields.get('enabled', 'yes').lower() not in ('no', 'false', '0') and 'uris' in fields:
+                    found.append((first, f"URIs: {fields['uris']}"[:160]))
+                stanza, first = [], None
+    else:
+        found = [(number, line.strip()[:160]) for number, line in enumerate(text.splitlines(), 1)
+                 if re.match(r'\s*deb(-src)?\s', line)]
+    return found
 
 
 def shown_findings(image, group, path, text, kind='root', os_release=False):
@@ -319,14 +387,19 @@ def check(raw):
                 menu = '\n'.join(line if re.match(r'\s*(menuentry|submenu)\b', line) else ''
                                  for line in text.splitlines())
                 findings += shown_findings(image, 'identity', path, menu, 'boot')
-        # A unified kernel image carries a copy of os-release that boot menus show.
-        for path in image.esp_paths():
-            if path.lower().endswith('.efi') and path.lower().startswith('/efi/linux/'):
-                data = image.esp_file(path) or b''
-                osrel = pe_section(data, b'.osrel')
-                if osrel is not None:
-                    findings += shown_findings(image, 'identity', path,
-                                               osrel.decode('utf-8', 'replace'), 'esp', True)
+        # A unified kernel image carries a copy of os-release that boot menus show: every PE file
+        # on the EFI and boot partitions, wherever it is placed.
+        for kind, path, data in pe_files(image):
+            osrel = pe_section(data, b'.osrel')
+            if osrel is not None:
+                findings += shown_findings(image, 'identity', path,
+                                           osrel.decode('utf-8', 'replace'), kind, True)
+        for pattern in SOURCES:
+            for path in (image.glob('root', pattern) if '*' in pattern else [pattern]):
+                text = image.text('root', path)
+                if text is not None:
+                    findings += [('services', 'archive-source', f'root:{path}:{line}', entry)
+                                 for line, entry in enabled_sources(path, text)]
         findings += boot_findings(image, packages)
         return findings, len(packages)
     finally:

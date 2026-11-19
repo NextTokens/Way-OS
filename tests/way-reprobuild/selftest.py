@@ -423,6 +423,39 @@ def crafted_fat_test(check, work):
         else:
             raise AssertionError(f'bad PE {label} was accepted')
 
+    def pe_with(parts):
+        built = bytearray(512)
+        built[:2] = b'MZ'
+        struct.pack_into('<I', built, 60, 128)
+        built[128:132] = b'PE\0\0'
+        struct.pack_into('<H', built, 134, len(parts))
+        struct.pack_into('<H', built, 148, 0)
+        for index, (name, data) in enumerate(parts):
+            start = len(built)
+            built += data
+            header = 152 + index * 40
+            built[header:header + len(name)] = name
+            struct.pack_into('<I', built, header + 8, len(data))
+            struct.pack_into('<II', built, header + 16, len(data), start)
+        return bytes(built)
+
+    # A boot loader's own .osrel (systemd-boot carries one) is no UKI; a part of a UKI is refused.
+    loader = work / 'loader.efi'
+    loader.write_bytes(pe_with(((b'.sdmagic', b'#### LoaderInfo ####'), (b'.osrel', b'ID=systemd-boot\n'),
+                                (b'.sbat', b'sbat,1\n'))))
+    assert set(check.pe_sections(loader)) == {b'.osrel'}, 'a boot loader\'s .osrel was refused'
+    for label, parts in (('linux-alone', ((b'.osrel', b'ID=way\n'), (b'.linux', b'KERNEL'))),
+                         ('initrd-alone', ((b'.initrd', b'INITRD'),)),
+                         ('cmdline-alone', ((b'.cmdline', b'quiet'),))):
+        path = work / f'partial-uki-{label}.efi'
+        path.write_bytes(pe_with(parts))
+        try:
+            check.pe_sections(path)
+        except RuntimeError as error:
+            assert 'incomplete UKI section set' in str(error), str(error)
+        else:
+            raise AssertionError(f'a partial UKI ({label}) was accepted')
+
     partition = volume('renamed-pe')
     subprocess.run([str(mtools / 'mcopy'), '-i', str(partition), str(uki),
                     '::/BOOTDATA.BIN'], check=True, stdout=subprocess.DEVNULL)

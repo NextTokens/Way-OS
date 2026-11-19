@@ -942,8 +942,12 @@ def pe_sections(path):
     spans.sort()
     if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
         raise RuntimeError('overlapping PE sections')
-    if sections and set(sections) != {b'.linux', b'.initrd', b'.cmdline', b'.osrel'}:
-        raise RuntimeError('incomplete UKI section set')
+    # A UKI has all four. A boot loader (the project-signed systemd-boot on the EFI partition)
+    # carries an .osrel of its own and nothing else of them: no UKI, but its .osrel is scanned
+    # as data all the same. Any other part of the set is refused.
+    if b'.linux' in sections or set(sections) - {b'.osrel'}:
+        if set(sections) != {b'.linux', b'.initrd', b'.cmdline', b'.osrel'}:
+            raise RuntimeError('incomplete UKI section set')
     return sections
 
 

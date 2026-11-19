@@ -200,6 +200,8 @@ try:
           outside.read_text() == 'link target survives\n' and
           (failure_root / 'etc/wayllm/providers.d/primary.conf').exists() and
           audit_has((failure_root / 'audit.log').read_bytes(),
+                    'provider.key.recover.intent', 'none', 'pending') and
+          audit_has((failure_root / 'audit.log').read_bytes(),
                     'provider.key.recover.outcome', 'none', 'config-only'),
           'lock-held recovery unlinks only the staging name without following a link')
     setup('remove', test_root=failure_root)
@@ -231,6 +233,8 @@ try:
     check(not (crash_root / 'etc/wayllm/providers.d/primary.conf.new').exists() and
           len(list((crash_root / 'etc/wayllm/keys').glob('primary-*'))) == 1 and
           wrong == next((crash_root / 'etc/wayllm/keys').glob('primary-*')).read_text() and
+          audit_has((crash_root / 'audit.log').read_bytes(),
+                    'provider.key.recover.intent', 'none', 'pending') and
           audit_has((crash_root / 'audit.log').read_bytes(),
                     'provider.key.recover.outcome', 'none', 'config-and-key') and
           token.encode() not in (crash_root / 'audit.log').read_bytes() and

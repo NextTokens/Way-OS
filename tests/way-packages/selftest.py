@@ -443,6 +443,31 @@ def exposure_case():
     result('the image sets each within the walk\'s bounds',
            all(table[key][0] <= value and (table[key][1] is None or value <= table[key][1])
                for key, value in values.items() if key in table), str(values))
+    # 1 locks both (kernel/bpf/syscall.c bpf_unpriv_handler; kernel/kexec_core.c accepts
+    # only 1); unprivileged_bpf_disabled 2 refuses too but can be undone, so it is weaker.
+    locked = ('kernel/unprivileged_bpf_disabled', 'kernel/kexec_load_disabled')
+    result('the walk accepts the locking settings only at the value the image sets',
+           all(table.get(key) == (values.get(key), values.get(key)) == (1, 1) for key in locked),
+           str({key: (table.get(key), values.get(key)) for key in locked}))
+
+
+def image_builders_case():
+    """Every build that publishes an image runs check.py on it before it is moved into place."""
+    builders = {
+        'image/build.sh': ('standard', '"$OUT/way-test.new.qcow2"'),
+        'image/secureboot/build.sh': ('uefi', '"$WL_IMAGE_OUT/way-test.new.qcow2"'),
+        'services/agentic/image.sh': ('standard', '"$WL_IMAGE_OUT/way-agentic.new.qcow2"'),
+    }
+    for path, (kind, image) in builders.items():
+        lines = (ROOT / path).read_text().splitlines()
+        check = [n for n, line in enumerate(lines)
+                 if line.startswith(f'python3 image/packages/check.py {image} {kind} ')]
+        moved = [n for n, line in enumerate(lines) if line.startswith('mv ') and image in line]
+        result(f'{path} checks its image ({kind}) before publishing it',
+               len(check) == 1 and len(moved) == 1 and check[0] < moved[0], f'{check} {moved}')
+    agentic = (ROOT / 'services/agentic/image.sh').read_text()
+    result('the agentic image is checked with its own manifest too',
+           '"$payload/manifest" "$payload/agentic.manifest"' in agentic)
 
 
 def guest_scripts_case():
@@ -477,6 +502,7 @@ def main():
     list_case()
     exposure_case()
     guest_scripts_case()
+    image_builders_case()
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)

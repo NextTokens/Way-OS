@@ -190,8 +190,9 @@ rm -rf /var/lib/cloud /var/log/journal/* /var/lib/systemd/random-seed
 rm -f /var/lib/dbus/machine-id
 ln -s /etc/machine-id /var/lib/dbus/machine-id
 truncate -s 0 /etc/machine-id
-# The empty machine-id is completed by systemd on each installed boot. SSH is
-# disabled, but provision distinct host keys before anyone later enables it.
+# The empty machine-id is completed by systemd on each installed boot. No SSH server
+# is installed (refused.list); the client's ssh-keygen (openssh-client, kept) still
+# provisions distinct host keys, so a server installed later starts with its own.
 cat > /etc/systemd/system/way-image-identity.service <<'UNIT'
 [Unit]
 Description=Create this image clone's SSH host keys

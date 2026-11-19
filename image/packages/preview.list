@@ -33,13 +33,7 @@ bcache-tools
 bind9-dnsutils
 bind9-host
 bind9-libs
-binutils
-binutils-common
-binutils-x86-64-linux-gnu
 bolt
-bpfcc-tools
-bpftool
-bpftrace
 bsdextrautils
 bsdutils
 btrfs-progs
@@ -237,7 +231,6 @@ htop
 hunspell-en-us
 hwdata
 ibverbs-providers
-ieee-data
 inetutils-telnet
 info
 init
@@ -295,7 +288,6 @@ libavc1394-0
 libayatana-appindicator3-1
 libayatana-ido3-0.4-0
 libayatana-indicator3-7
-libbinutils
 libblkid1
 libblockdev-crypto3
 libblockdev-fs3
@@ -309,17 +301,14 @@ libblockdev-utils3
 libblockdev3
 libbluetooth3
 libbpf1
-libbpfcc
 libbrotli1
 libbsd0
 libbytesize-common
 libbytesize1
 libbz2-1.0
 libc-bin
-libc-dev-bin
 libc-gconv-modules-extra
 libc6
-libc6-dev
 libcaca0
 libcairo-gobject-perl
 libcairo-gobject2
@@ -337,8 +326,6 @@ libcdio-cdda2t64
 libcdio-paranoia2t64
 libcdio19t64
 libcdparanoia0
-libclang-cpp21
-libclang1-21
 libcolord-gtk4-1t64
 libcolord2
 libcolorhug2
@@ -346,8 +333,6 @@ libcom-err2
 libcrack2
 libcrypt1
 libcryptsetup12
-libctf-nobfd0
-libctf0
 libcue2
 libcups2t64
 libcurl3t64-gnutls
@@ -465,7 +450,6 @@ libgpgmepp7
 libgphoto2-6t64
 libgphoto2-port12t64
 libgpm2
-libgprofng0
 libgraphene-1.0-0
 libgraphite2-3
 libgs-common
@@ -705,7 +689,6 @@ libsemanage2
 libsensors-config
 libsensors5
 libsepol2
-libsframe3
 libsgutils2-1.48
 libsharpyuv0
 libshout3
@@ -782,7 +765,6 @@ libunistring5
 libunity-protocol-private0
 libunity-scopes-json-def-desktop
 libunity9
-libunwind8
 libupower-glib3
 liburcu8t64
 libusb-1.0-0
@@ -884,7 +866,6 @@ linux-headers-generic
 linux-headers-virtual
 linux-image-7.0.0-38-generic
 linux-image-virtual
-linux-libc-dev
 linux-main-modules-zfs-7.0.0-38-generic
 linux-modules-7.0.0-38-generic
 linux-perf
@@ -906,7 +887,6 @@ lsof
 lvm2
 man-db
 manpages
-manpages-dev
 mawk
 mdadm
 media-types
@@ -938,8 +918,6 @@ open-iscsi
 open-vm-tools
 openprinting-ppds
 openssh-client
-openssh-server
-openssh-sftp-server
 openssl
 openssl-provider-legacy
 os-prober
@@ -983,7 +961,6 @@ python3-bcrypt
 python3-blinker
 python3-boto3
 python3-botocore
-python3-bpfcc
 python3-certifi
 python3-cffi-backend
 python3-chardet
@@ -1027,7 +1004,6 @@ python3-markupsafe
 python3-mdurl
 python3-minimal
 python3-more-itertools
-python3-netaddr
 python3-netifaces
 python3-netplan
 python3-oauthlib
@@ -1069,7 +1045,6 @@ python3.14-gdbm
 python3.14-minimal
 readline-common
 rfkill
-rpcsvc-proto
 rsync
 rsyslog
 rust-coreutils
@@ -1089,8 +1064,6 @@ sos
 sound-theme-freedesktop
 spice-vdagent
 squashfs-tools
-ssh-import-id
-strace
 sudo
 sudo-common
 sudo-rs

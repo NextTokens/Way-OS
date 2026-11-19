@@ -82,6 +82,39 @@ ubuntu-desktop-minimal          metapackage         refused
 ubuntu-kernel-accessories       metapackage         refused
 ubuntu-drivers-common           metapackage         refused
 
+# Hardening (the lead's decision, not a category of section 1.2): a preview ships no
+# remote-login daemon, no tracing or BPF tools and no binary-tools set by default. Only
+# packages that no kept package depends on are refused (read from the recorded
+# dependency fields of the release image; the heavy pass's solver run is the proof).
+# Kept for now, with the kept package that depends on them:
+#   cpp, cpp-15, cpp-x86-64-linux-gnu, cpp-15-x86-64-linux-gnu    x11-xserver-utils (xrdb)
+#   packagekit, libpackagekit-glib2-18, gir1.2-packagekitglib-1.0  gstreamer1.0-packagekit,
+#                                                                  software-properties-common
+#   aptdaemon, aptdaemon-data, python3-aptdaemon,                  language-selector-gnome
+#     python3-aptdaemon.gtk3widgets
+# The package services cannot fetch anything: the archive entry ships disabled.
+# openssh-client stays: way-image-identity.service makes the host keys with its
+# ssh-keygen. chrony stays: it is the image's only time service (systemd-timesyncd is
+# not installed), and certificate checks, the journal and the audit records need the
+# right time.
+openssh-server                  remote-login        refused
+openssh-sftp-server             remote-login        refused
+ssh-import-id                   remote-login        refused
+bpftool                         tracing-bpf         refused
+bpfcc-tools                     tracing-bpf         refused
+python3-bpfcc                   tracing-bpf         refused
+libbpfcc                        tracing-bpf         refused
+bpftrace                        tracing-bpf         refused
+strace                          tracing-bpf         refused
+binutils                        binary-tools        refused
+binutils-common                 binary-tools        refused
+binutils-x86-64-linux-gnu       binary-tools        refused
+libbinutils                     binary-tools        refused
+libctf0                         binary-tools        refused
+libctf-nobfd0                   binary-tools        refused
+libsframe3                      binary-tools        refused
+libgprofng0                     binary-tools        refused
+
 # Branding, artwork and trade dress: replaced by unit way-brand.
 ubuntu-wallpapers               artwork             way-brand
 ubuntu-wallpapers-resolute      artwork             way-brand

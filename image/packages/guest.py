@@ -374,7 +374,9 @@ def seal():
     PREFERENCES.write_text(
         '# Packages the WayLinux preview does not ship: commercial-service clients and\n'
         '# their notices, update and release-upgrade notifiers, crash reporting, store and\n'
-        '# container tooling, cloud provisioning, and the distributor\'s metapackages.\n'
+        '# container tooling, cloud provisioning, the distributor\'s metapackages, and,\n'
+        '# for a hardened preview, the remote-login daemon, tracing and BPF tools and the\n'
+        '# binary tools (image/packages/refused.list in the WayLinux repository).\n'
         '# Refused from every source, so that no installation brings one back.\n'
         f'Package: {" ".join(names)}\n'
         'Pin: version *\n'

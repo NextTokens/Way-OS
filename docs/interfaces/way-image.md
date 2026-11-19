@@ -197,21 +197,50 @@ are recorded PCR observations, not signed TPM quotes.
 
 The image is still made on the distribution's cloud image (the builder guest's own
 disk), but its packages are this project's list: `image/packages/preview.list` names
-every installed binary package exactly, with no distributor metapackage (1,161 in the
-standard image, 1,168 in the Secure Boot and release images). The builder guest takes
+every installed binary package exactly, with no distributor metapackage (1,134 in the
+standard image, 1,141 in the Secure Boot and release images). The builder guest takes
 packages only from the dated archive snapshot `WL_ARCHIVE_SNAPSHOT` of
 `tools/instance/image.env` (`tools/instance/guest/apt-snapshot.sh`; phased updates are
 all taken, so the result does not depend on the disk's identity), brings every listed
-package to the snapshot's version, purges every package the list does not name, and
-fails unless the installed set equals the list and every version is the snapshot's
-(`image/packages/guest.py`). Two builds on different days therefore install the same
-packages at the same versions (`tests/way-reprobuild/packages.py` compares two images).
+package to the snapshot's version, and purges every package the list does not name.
+
+Which step proves what:
+- **In the builder guest** (`image/packages/guest.py`, while the snapshot's indexes are
+  there), the build fails unless:
+  - the installed set equals the list;
+  - every installed version, except the held boot chain, stands in the snapshot's
+    signed indexes;
+  - installing the list again would change nothing.
+- **On the host**, `image/packages/check.py` reads the built image. The indexes are not
+  shipped, so it cannot compare versions with the snapshot. It checks names, install
+  states and refusals, and that the image's version record
+  (`/etc/way/distribution-packages`) agrees with its package database.
+- **Two builds of different days** install the same packages at the same versions: that
+  is `tests/way-reprobuild/packages.py`, which compares two images.
 
 Left out, by the categories of the base-distribution investigation (an engineering
 reading of the distributor's policy, not legal advice): commercial-service clients and
 their notices and APT hooks, update and release-upgrade notifiers, crash reporting,
 store and container tooling, cloud provisioning (with its account, network and sysctl
-leftovers) and the metapackages (`image/packages/refused.list`). The image ships
+leftovers) and the metapackages (`image/packages/refused.list`).
+
+A hardened preview also ships, by default, none of these:
+- **Remote login**: the remote-login daemon (`openssh-server`, `openssh-sftp-server`,
+  `ssh-import-id`).
+- **Tracing and BPF**: `bpftool`, `bpfcc-tools`, `python3-bpfcc`, `bpftrace`, `strace`.
+- **Binary tools**: the `binutils` set.
+- **Orphans**: the libraries and development files that only these needed.
+
+Kept, because a kept package depends on them:
+- the C pre-processor `cpp`: `x11-xserver-utils` needs it for `xrdb`;
+- `packagekit`: `gstreamer1.0-packagekit` and `software-properties-common`;
+- `aptdaemon`: `language-selector-gnome`.
+
+The package services cannot fetch anything, since the archive entry is disabled.
+`openssh-client` stays because its `ssh-keygen` makes each clone's host keys. `chrony`
+stays as the only time service.
+
+The image ships
 `/etc/apt/sources.list.d/ubuntu.sources` pointing at the snapshot and **disabled**, and
 `/etc/apt/preferences.d/waylinux-refused.pref`, which refuses those packages from any
 source; no package index is shipped. The distribution's branding, artwork and trade
@@ -234,6 +263,30 @@ nor one linked in the guest on the image's loader and packaged libraries, nor a 
 of the image's kernel, nor a byte-for-byte copy of a package's file. The host self-test
 is `sh tests/way-packages/run.sh`.
 
+What that rule does not cover, and what stands in for it:
+- **A non-program file outside `/opt`** (a script, a configuration, data) is not judged
+  by its origin. The builder scripts copy only files of this repository (the payload
+  that `image/build.sh` stages and hashes into the manifest); review of those scripts is
+  what keeps a build-machine file out.
+- **The EFI partition's bytes** are not verified file by file. They are staged by the
+  project and normalised by `image/reproducible.py`. The boot loaders there are copies
+  of package files, and the two-build `cmp` shows that they are stable, not where they
+  came from.
+- **Our own staged programs** are judged by their hashes in the manifest, not by what
+  they link against.
+
+The packages' source and notices are produced by a later step: U9 "Source and notices"
+of the base-distribution compliance plan (no unit runs it yet). It takes these records
+from this one, all in the image:
+- the snapshot's id and address, its suites and components, and the SHA-256 of every
+  signed index (`InRelease`) the build used: `/etc/way/archive-snapshot`;
+- the snapshot id: also `archive_snapshot=` in `/etc/way/image-manifest` and in the
+  build and release manifests;
+- every installed package's name and version: `/etc/way/distribution-packages`; the
+  source package of each is in the image's package database;
+- the build tools of the guest-built Ask programs, with their versions:
+  `/etc/way/guest-built`.
+
 ## Kernel exposure settings
 
 The image sets these in `/etc/sysctl.d/99-way-kernel-exposure.conf`, read after every
@@ -241,16 +294,18 @@ file of the distribution, so they no longer depend on a distribution package (be
 `procps` set `kptr_restrict` 1 and `ptrace_scope` 1, and the others were the kernel's
 build defaults). The image walk reads them back under `/proc/sys` in each booted image
 and fails on a weaker value; `image/packages/check.py` fails an image in which a later
-sysctl file sets one of them.
+sysctl file sets one of them. Each row was checked against the project's kernel source
+(kernel main `0d3c4405f`) and the built configurations; "undo" means a later write that
+the kernel accepts.
 
-| Setting | Value | Why |
-|---|---|---|
-| `kernel.kptr_restrict` | 2 | Kernel addresses are hidden from every reader, root included: they help an exploit and nothing in the image needs them |
-| `kernel.dmesg_restrict` | 1 | The kernel log only for `CAP_SYSLOG`; also what `CONFIG_SECURITY_DMESG_RESTRICT=y` makes the default |
-| `kernel.perf_event_paranoid` | 2 | No CPU-wide, kernel or tracepoint profiling without `CAP_PERFMON`; the upstream kernel has no stricter level (a process can still profile itself) |
-| `kernel.unprivileged_bpf_disabled` | 1 | No BPF for unprivileged users and no switching it back on until the next boot; stronger than the `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y` default (2), which an administrator may undo |
-| `kernel.yama.ptrace_scope` | 2 | Attaching with ptrace needs `CAP_SYS_PTRACE`, so a program cannot read or drive another program of the same user (an agent and its user's session); 3 would also forbid it to the administrator until reboot |
-| `kernel.kexec_load_disabled` | 1 | No other kernel can be loaded by kexec until the next boot; nothing in the image or its recovery uses kexec |
+| Setting | Value | Compiled default | Undo | Why |
+|---|---|---|---|---|
+| `kernel.kptr_restrict` | 2 | 0 | Root (`CAP_SYS_ADMIN`) may write 0 or 1 | Kernel addresses are hidden from every reader, root included. `%pK` prints zeros, and `/proc/kallsyms` shows none (`kernel/ksyms_common.c`, `kallsyms_show_value`). They help an exploit, and nothing in the image needs them |
+| `kernel.dmesg_restrict` | 1 | 1 (`CONFIG_SECURITY_DMESG_RESTRICT=y`) | Root (`CAP_SYS_ADMIN`) may write 0 | The kernel log only for `CAP_SYSLOG` |
+| `kernel.perf_event_paranoid` | 2 | 2 | Root may write any value | No kernel profiling, CPU-wide events or raw tracepoints without `CAP_PERFMON`; a process can still profile itself. `kernel/events/core.c` tests only above 1, above 0 and above -1, so no higher value does more |
+| `kernel.unprivileged_bpf_disabled` | 1 | 2 (`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`) | None until the next boot | No BPF for unprivileged users, locked. Once the value is 1, `bpf_unpriv_handler` (`kernel/bpf/syscall.c`) refuses every other write; `Documentation/admin-guide/sysctl/kernel.rst` agrees. 2 also refuses unprivileged BPF, but an administrator may write 0 or 1 to it. So 1 is the strongest value, stronger than the compiled default; the walk accepts only 1 |
+| `kernel.yama.ptrace_scope` | 2 | 1 | `CAP_SYS_PTRACE` may lower it | Attaching with ptrace (and `PTRACE_TRACEME`) needs `CAP_SYS_PTRACE`, so a program cannot attach to another program of the same user (an agent and its user's session). 3 would refuse every attach, root's too, until the next boot (`security/yama/yama_lsm.c`): not chosen, so the administrator can still diagnose |
+| `kernel.kexec_load_disabled` | 1 | 0 | None until the next boot (the setting accepts only 1) | Neither `kexec_load` nor `kexec_file_load` can load another kernel (`kernel/kexec_core.c`). Nothing in the image or its recovery uses kexec |
 
 ## Kernel files, what can boot them, what checks them
 

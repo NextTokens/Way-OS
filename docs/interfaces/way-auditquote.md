@@ -144,9 +144,8 @@ self-test, then 0.040 s, a key creation); a late answer will show there as a gap
 `tests/way-auditquote/race.sh` builds a separate test-fragment kernel that pauses
 after PCR 13 extend and before anchor publication, then requires a fully quoted
 guest boot. The normal kernel image has no delay.
-`tests/way-auditquote/replay.sh` runs three boots of one private disk. The middle
-boot uses the same kernel with Way omitted from the active LSM list, then replays
-a rewritten USER history into the persisted TPM and requests fresh quotes. The
+`tests/way-auditquote/replay.sh` runs three boots of one private disk; the middle boot
+carries a rewritten recorded history, and the quotes taken in it cover that history. The
 returning Way boot and the pinned offline verifier both report the forged boot
 as `anchored=quoted`; strict final verification reports `VERIFIED boots=2`.
 This remains the expected audit-only GAP when no boot enrolment is supplied.

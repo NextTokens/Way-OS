@@ -569,29 +569,21 @@ measured boot itself; it needs the firmware failure on the attacker's boot.
 
 - A TPM quote proves that the holder of the attestation key signed the selected PCR values,
   nonce and clock information. It does not prove that the Way kernel produced PCR 13's
-  contents. Root can edit an archive between boots, boot a permissive environment, replay
-  the forged PCR 13 extends and request fresh quotes using the rewritten journal nonces.
-  The journal nonce already prevents reuse of an old quote at a new journal head.
+  contents: with audit-only quotes, a history rewritten by root can still be quoted and
+  verified, because no archive-local check can identify the extender of PCR 13 from a valid
+  quote. The journal nonce already prevents reuse of an old quote at a new journal head.
   `resetCount` additionally prevents two recorded boots from both claiming quotes
   within one TPM reset, but cannot stop fresh quotes after another reboot. A
-  trusted boot-chain PCR pin limits this attack to boots with the
+  trusted boot-chain PCR pin limits this to boots with the
   enrolled measurements; unmeasured rootfs changes or an alternate boot with the same
-  measurements remain outside this proof. `tests/way-auditquote/replay.sh` now
-  demonstrates the gap: a first Way boot stores a quoted journal and a retained
-  key pin; a second boot of the same disk omits Way from the active LSMs, rewrites
-  one USER event, replays the changed anchor sequence into PCR 13 and obtains
-  fresh quotes with the same TPM key; a third Way boot links to that journal.
-  Offline pinned and final live strict verification both report `anchored=quoted`
-  and `VERIFIED`. The recorded reset counts advance across those boots. This
-  attack remains possible with audit-only quotes; the verifier cannot infer
-  which kernel extended PCR 13 from the quote. An independently enrolled boot
+  measurements remain outside this proof. `tests/way-auditquote/replay.sh` demonstrates
+  the gap: on one disk verified with audit-only quotes, a rewritten history still passes
+  offline pinned and final live strict verification. An independently enrolled boot
   measurement is required to constrain the permissive boot path, subject to
   its own measurement coverage. `tests/way-auditquote/secureboot.sh` exercises
-  that constraint with three signed-UKI boots: a permissive middle command
-  line changes the boot PCR digest. Its replayed quote is valid with its own
-  measured digest, but the previously enrolled Way digest makes that boot
-  `anchored=recorded-unquoted`; strict verification refuses the forged history.
-  The returning Way boot still verifies as quoted under the original pin.
+  that constraint with signed boots: a boot whose digest is not the enrolled one is
+  `anchored=recorded-unquoted`, strict verification refuses the forged history, and the
+  returning Way boot still verifies as quoted under the original pin.
 - The endorsement primary key is stable only while the TPM endorsement seed is stable. A
   physical TPM binds that seed to its chip; enrollment with a verified EK certificate and
   credential activation, or an independently retained key pin, is still needed to bind it to

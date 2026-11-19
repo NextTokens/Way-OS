@@ -1,5 +1,19 @@
 # Third governance red-team pass
 
+> **Current status (2026-11-18).** This is a historical record of kernel `a28e212b8`
+> (2026-11-17), in five legs. Its findings at the tip: **RT3-1** is fixed (outer commit
+> "way-release: no size, count or pointer of an image bounds the audit's work (red-team
+> RT3-1)"; regression `sh tests/way-redteam3/run-ext4.sh`); **RT3-2** was a documentation
+> overstatement, corrected (outer commit "way-audit.md: more agents add the pool's GAP, inside
+> the 43 records a second (red-team RT3-2)"); **RT3-3** records warning-priority notices in
+> test-guest kernel logs and is a log-hygiene note, not a governance finding; **RT3-4** is
+> fixed (outer commits "Auditlog: classify pending quoted suffix as collector lag" and
+> "Auditlog: cover enrolled lag and classify red-team cap probe"). The sections "What was not
+> proved", "Still outside the proof", "Still untested" and "Still untested after the fifth
+> leg" list what this pass did **not** run: they are open questions about coverage, not
+> confirmed weaknesses. The later batteries `tests/way-redteam4/` and `tests/way-redteam5/`
+> take up coverage these lists name; their READMEs say what each case requires.
+
 Kernel `main` at `a28e212b8`, after wave 12. All execution probes ran inside the project's QEMU guests; the host only compiled payloads and built the guest kernel. No product code changed. This pass found one S2 release-audit availability issue, one S3 audit-rate documentation overstatement, and two S4 findings: kernel-log hygiene and a live-lag verdict mismatch. It found no demonstrated kernel crash, consent bypass, audit rewrite, or model-signature bypass. An open-finding line is a successful reproduction, not a passing security verdict.
 
 ## Findings

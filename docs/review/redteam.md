@@ -1,5 +1,21 @@
 # Red-team review of the governance core
 
+> **Current status (2026-11-18).** This is a historical record of kernel `74626cdfd`
+> (2026-11-15) and of the fix waves that followed it. Every finding it lists is fixed in the
+> kernel that `kernel/series/` builds: RT-1, RT-2, RT-3 and RT-CO-3..5 by the `way-rtfix`
+> changes, RT-5 and RT-6 by `way-auditmint` (outer commit "way-auditmint: per-user agent audit
+> pool, hidden foreign tickets, collector capability drop"), RT-4 and RT-7 by `way-observe`
+> (outer commit "redteam.md: RT-4 and the capability-gated observation routes are fixed on
+> tmp/way-observe"). Each fix has a regression case in the batteries of `tests/way-redteam/`
+> (`sh tests/way-redteam/run-rt.sh normal` runs both), whose README says what every verdict
+> requires and which cases do not run on today's kernel variants; a case that does not run
+> shows nothing either way. RT-clock is an availability note about a guest's clock under load,
+> not a security finding, and the first battery's early S1 was refuted. The reproductions below
+> describe the kernel as it was then, not as it is now. What the security module deliberately
+> leaves to other layers (for example what an agent held before it was minted) is stated in
+> `docs/interfaces/way-lsm.md`; those are limits of the design, written down there, not
+> findings of this review.
+
 Unit `way-redteam`, 2026-11-15. The attacker is an unprivileged local user or
 a confined agent inside the project's own guests; the target is the
 governance core as `main` carries it (kernel `74626cdfd`). Every attack ran
@@ -194,8 +210,14 @@ other principals through system perf events
 interface alone, one user's session can read, show and answer another
 user's card
 
-* **What.** Rights are a ceiling inherited by everything
-  (`docs/interfaces/way-lsm.md`: "Nothing does that yet"). With the device
+* **Today.** The kernel refuses this itself (`docs/interfaces/way-consent.md`, "Identity
+  and authority"): for a non-root session LIST names only tickets of the caller's own user,
+  READ, SHOW and ANSWER require a presenter bound to the requester's user, a user who
+  inherited PRESENT cannot inspect or answer another user's ticket, and a task with a non-root
+  effective uid loses PRESENT, REDEEM and POLICY_ADMIN. The image's device mode is a second,
+  separate barrier. The rest of this entry describes kernel `74626cdfd`.
+* **What.** Rights were a ceiling inherited by everything (`docs/interfaces/way-lsm.md`
+  said then: "Nothing does that yet"). With the device
   nodes at their built-in mode (`miscdevice` 0666 for `/dev/way` and
   `/dev/way-consent`), an ordinary task of user B holds
   `CONSENT_PRESENT`, `AUDIT_READ`/`AUDIT_WRITE` and every other right:
@@ -213,8 +235,8 @@ user's card
   uid 1508's ticket on the test kernel. rt battery: an unprivileged user
   read another process's principal and rights through `/dev/way`
   (`RT-LSM-3`) and wrote a `USER` audit record (`RT-AU-4`).
-* **Why it matters.** "User B can never see or approve user A's card" is
-  true on the image and false on the kernel interface the image is built
+* **Why it mattered.** "User B can never see or approve user A's card" was
+  true on the image and false on the kernel interface the image was built
   over: one provisioning mistake (a missed udev rule, a mode change, a
   stray group) silently reopens it and the consent device would not
   notice. This is the documented ceiling-model gap, now with

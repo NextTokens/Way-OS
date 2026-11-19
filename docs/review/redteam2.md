@@ -1,5 +1,15 @@
 # Second red-team review of the governance core
 
+> **Current status (2026-11-18).** This is a historical record of kernel `b9c500eb0`
+> (2026-11-16). Its three findings are fixed in the kernel that `kernel/series/` builds and
+> each reproduction is now a regression of `sh tests/way-redteam2/run.sh normal`: RT2-1 and
+> RT2-3 (outer commits "RT2-1 and RT2-3 marked fixed; ..." and "way-redteam2: RT2-1 and RT2-3
+> reproductions become regressions - ..."), RT2-2 (outer commits "RT2-2 marked fixed; ..." and
+> "way-redteam2: the RT2-2 reproduction becomes a regression test"). No finding of this battery
+> is open. `tests/way-redteam2/README.md` says what each verdict requires; the probes it lists
+> as not running on today's kernel variants show nothing either way. The text below describes
+> the kernel as it was then.
+
 Unit `way-redteam2`, 2026-11-16. A fresh, independent pass over kernel `main`
 at `b9c500eb0` (waves 9 and 10 merged), after the first pass
 (`docs/review/redteam.md`, findings RT-1 to RT-7) and the two fix waves that

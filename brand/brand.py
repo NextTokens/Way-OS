@@ -348,6 +348,10 @@ fi
 
 
 def build_deb(tree, out, epoch):
+    # Modes do not depend on the build machine's umask.
+    for path in [tree, *tree.rglob('*')]:
+        if path.is_dir():
+            path.chmod(0o755)
     for path in sorted(tree.rglob('*'), reverse=True):
         os.utime(path, (epoch, epoch), follow_symlinks=False)
     os.utime(tree, (epoch, epoch))

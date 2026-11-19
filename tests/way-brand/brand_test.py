@@ -120,6 +120,8 @@ def main():
     listing = subprocess.run(['dpkg-deb', '-c', str(work / 'a' / 'waylinux-brand.deb')],
                              capture_output=True, text=True).stdout
     check('root-owned', listing and all(' root/root ' in line for line in listing.splitlines()))
+    check('directory-modes', all(line.startswith('drwxr-xr-x') for line in listing.splitlines()
+                                 if line.startswith('d')))
     shutil.rmtree(work)
     print(f'brand: {"FAIL " + ", ".join(failures) if failures else "PASS"}')
     return 1 if failures else 0

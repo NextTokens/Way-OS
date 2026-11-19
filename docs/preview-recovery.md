@@ -203,6 +203,8 @@ flock local/locks/lane-heavy.lock sh tests/way-recovery/run.sh grub   # standard
 current UKI (the firmware refuses it and starts the previous one, the file and setup are there);
 both UKIs altered (the firmware refuses both, nothing starts); level 2; the current UKI boots,
 everything kept. `grub`: every GRUB entry naming a missing kernel (GRUB stops); level 2; a wrong
-kernel command line (`init=` of a missing program: the kernel panics, on purpose); level 2;
+kernel command line (`init=` of a missing program, on purpose: the image's initramfs finds no
+such init and stops in its emergency mode, behind the locked root account; a kernel without an
+initramfs would panic); level 2;
 everything kept. Both end with level 3's copy holding the file, and the tool refusing another
 image's boot chain. Results are recorded in the unit report of the change that added them.

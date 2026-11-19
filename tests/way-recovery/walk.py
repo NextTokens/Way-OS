@@ -234,13 +234,18 @@ def walk_grub(medium, run, password, token):
             r'(?m)^(\s*linux\s+/vmlinuz-\S+ .*)$', r'\1 init=' + MISSING_INIT, text))
     boot = walk.Boot(disk, run / 'badcmd')
     try:
-        boot.wait(r'Requested init ' + re.escape(MISSING_INIT) + r' failed|Kernel panic', timeout=120)
+        # The image's initramfs (dracut) finds no such init in the root and stops in its emergency
+        # mode, behind the locked root account; a kernel without an initramfs would panic instead
+        # (the stack's Part 2 walk, tip 8d41f1c: badcmd/serial.log shows the emergency mode).
+        boot.wait(r'Requested init ' + re.escape(MISSING_INIT) + r' failed|Kernel panic|'
+                  r'Entering emergency mode\. Exit the shell to continue\.', timeout=120)
         time.sleep(2)
         assert 'login:' not in boot.text()
-        panic = [line for line in boot.text().splitlines() if 'panic' in line.lower() or MISSING_INIT in line]
-        for line in panic[:6]:
-            print(f'kernel lines of the deliberate wrong command line (not judged): {line.strip()}', flush=True)
-        print('wrong kernel command line: the kernel could not start user space, as caused on purpose: PASS',
+        stopped = [line for line in boot.text().splitlines()
+                   if 'panic' in line.lower() or MISSING_INIT in line or 'emergency mode' in line]
+        for line in stopped[:6]:
+            print(f'lines of the deliberate wrong command line (not judged): {line.strip()}', flush=True)
+        print('wrong kernel command line: the system could not start, as caused on purpose: PASS',
               flush=True)
     finally:
         boot.close()

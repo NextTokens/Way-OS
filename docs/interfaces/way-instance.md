@@ -213,14 +213,17 @@ Why bpf is last. The BPF LSM registers every hook from boot and answers each wit
 until a BPF program is attached (this project attaches none). Most hooks ask every module and
 pass over a default answer, so there the order of apparmor and bpf changes nothing. A few ask
 only the first module that registered the hook: `/proc/<pid>/attr/current` (and `exec`,
-`prev`), and the audit subject when one module provides contexts. Before, `CONFIG_LSM` ended
-in bpf and `security=apparmor` appended AppArmor after it; those lookups got BPF's "not
-supported": every user-space audit message lost its `subj=` with `audit: error in
-audit_log_subj_ctx` at error priority, `AUDIT_SIGNAL_INFO` failed, and the attribute file
-read `EINVAL`. The kernel's audit code now also asks the module that provides subject
-contexts by its ID (kernel commit "audit: ask the subject-context LSM by its ID"), so an
-`lsm=` list with bpf ahead of apparmor keeps the audit subject; the attribute file still
-needs the order. Upstream's own default lists put bpf last too.
+`prev`), and the audit subject and object when one module provides contexts. Before,
+`CONFIG_LSM` ended in bpf and `security=apparmor` appended AppArmor after it; those lookups got
+BPF's "not supported": every audit record with a subject lost its `subj=` with `audit: error
+in audit_log_subj_ctx` at error priority (user-space messages such as D-Bus's AUDIT_USER_AVC
+included), the kernel refused every audit configuration change once auditing was on (the
+change's record could not carry its subject), `AUDIT_SIGNAL_INFO` failed, OBJ_PID records lost
+`obj=`, and the attribute file read `EINVAL`. The kernel's audit code now also asks the module
+that provides subject contexts by its ID (kernel commit "audit: ask the subject-context LSM by
+its ID"), so an `lsm=` list with bpf ahead of apparmor keeps the audit subject; the object
+context and the attribute file still need the order (AppArmor does not announce itself to audit
+as an object provider). Upstream's own default lists put bpf last too.
 
 **Linux-audit records in the kernel log.** No audit daemon runs and journald does not collect audit messages, so the kernel log is the
 ONLY place Linux-audit records go: the kernel copies each one there (`kauditd_printk_skb`,

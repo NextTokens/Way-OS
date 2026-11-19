@@ -423,6 +423,13 @@ not covered by it:
   manager have stopped (it is ordered before basic.target, the user slice and the display
   manager); after it, the stop of the early-boot units it is ordered after (journald, the local
   file systems, /tmp, securityfs and the rest of sysinit.target) up to the journal's stop.
+  Control (tests/way-tools/image-flush.py): a burst of about 600 audit records at the
+  confirmation (`--mode confirm`) passes the walk of b6edf11, its copies lost unsaid, and fails
+  the current walk on the kernel's notice: the two-sided proof. A burst while the dialog is
+  shown (`--mode dialog`) is one-sided: the old code failed it too (measured in round 13: the
+  shutdown's own audit records, about seven seconds later, come after the limiter's window has
+  turned over and have the kernel say the drop), so only the current walk is run, and it must
+  fail for the burst's reason alone.
 The walk's flush records carry a token: through the login a fresh one for each ending (`who` is
 asked to read /tmp/way-flush-<token>, which its AppArmor profile denies), at shutdown one fresh
 for each installed disk (AppArmor refuses to remove the profile way-walk-flush-<token>, which

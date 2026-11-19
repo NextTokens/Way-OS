@@ -307,8 +307,13 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     audit records (`who` denials of the image's user) late in its desktop power-off: in the line
     that asks for the power-off (`--mode line`), while the dialog is shown (`dialog`), or at
     the confirmation (`confirm`, from a session process on the logout's SIGTERM). The judged
-    flush comes after it (the walk's shutdown unit) and the walk must fail on the notice;
-    `--old <commit>` shows that commit's walk passing the same burst. The judges' host cases
+    flush comes after it (the walk's shutdown unit) and the walk must fail, for the burst's
+    reason alone: the notice is the judge's one finding, and the missing serials are the copies
+    it says were dropped, inside the burst. `--old <commit>` (line and confirm) shows that
+    commit's walk passing the same burst: `confirm` is the two-sided proof. `dialog` is
+    one-sided, current code only (`--old` refused): the old code also failed a dialog-time
+    burst, as measured in round 13, because the shutdown's own audit records come after the
+    limiter's window has turned over and have the kernel say the drop. The judges' host cases
     (`run.sh`, `walks_test.py`) require the flush record at every ending, and `walks_test.py`
     checks where each walk ending flushes. The walk's flush does not hold against a hostile
     program of the image's user: its script and token live in /tmp as that user (each boot has

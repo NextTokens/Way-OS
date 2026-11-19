@@ -16,11 +16,24 @@ records in well under the limiter's one-second window. Where (--mode):
 Then the shutdown, and the journal read from the disk and judged.
   current code   the judged flush comes after the burst (round 13: the shutdown unit of the walk's
                  private disk, after every service, session and the display manager have stopped):
-                 the kernel's notice of the dropped copies is in the journal, and the walk must FAIL.
-  --old <commit> that commit's walk, whose flush came before the burst: the walk passes, its
-                 copies lost unsaid (the serials of the export show a trailing loss as "whole").
-Each prints its verdict and the serial check of the boot's export (tests/way-tools/audit-serials.py),
-and the run exits 0 when every verdict is the expected one.
+                 the kernel's notice of the dropped copies is in the journal, and the walk must FAIL,
+                 for that reason alone (burst_reason): the judge's one fault is the record of
+                 priority 0 to 4, every finding it names is a "kauditd_printk_skb: N callbacks
+                 suppressed" notice, the serials missing from the export are exactly the copies the
+                 notices say were dropped, at least 100 of them, the first after the burst's first
+                 `who` denial, and the burst's printed `who` denials and the missing serials add up
+                 to its about 600 records (within 100).
+  --old <commit> (line and confirm only) that commit's walk, whose flush came before the burst:
+                 the walk passes, its copies lost unsaid (the serials of the export show a trailing
+                 loss as "whole").
+confirm is the two-sided proof of the hole the round-13 shutdown flush closes. dialog is
+one-sided, the current code only: measured in round 13, the old code (b6edf11) also failed a
+dialog-time burst (400 missing serials, one notice), because the shutdown's own audit records
+(fusermount3 denials, about seven seconds later) come after the limiter's window has turned over
+and have the kernel say the drop; so there is no hole at dialog time to contrast, only the last
+window before the click, which is confirm's. --old with --mode dialog is refused. Each run prints
+its verdicts and the serial check of the boot's export (tests/way-tools/audit-serials.py), and
+exits 0 when every verdict is the expected one.
 
 Usage: python3 tests/way-tools/image-flush.py [--mode line|dialog|confirm] [--old <commit>]
   (heavy lane: one or two walks' first boots) The installed image must be built (image/build.sh);
@@ -32,6 +45,7 @@ import base64
 import time
 import importlib.util
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -51,6 +65,47 @@ STAGED = {
 }
 PREFIX = {'line': 'sh /tmp/way-burst.sh; ', 'dialog': 'sh /tmp/way-burst-later.sh & ',
           'confirm': 'sh /tmp/way-burst-at-exit.sh & '}
+
+
+BURST_RECORDS = 600   # 200 runs of `who`, three denials each
+AUDIT = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')
+NOTICE = re.compile(r'kauditd_printk_skb: (\d+) callbacks suppressed')
+
+
+def burst_reason(detail, export_text):
+    """None when the walk failed for the burst's reason alone (see the module's text), else why not."""
+    if not detail:
+        return 'the walk passed'
+    if not detail.startswith('kernel log of boot '):
+        return 'the walk failed before its kernel log was judged: ' + detail.splitlines()[0][:200]
+    faults = re.findall(r'^judge-boot: [^:]+: FAIL \((\d+) faults?\)$', detail, re.M)
+    if faults != ['1']:
+        return f'the judge did not fail with exactly one fault: {faults or "no FAIL line"}'
+    if not re.search(r'^judge-boot: [^:]+: a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4', detail, re.M):
+        return 'the judge\'s fault is not the one of a record of priority 0 to 4'
+    findings = [line for line in re.findall(r'^judge-boot: [^:]+:   (.*)$', detail, re.M)
+                if not line.startswith('judge-log: ')]
+    if not findings or not all(NOTICE.search(line) for line in findings):
+        return 'the judge names findings other than the notice of dropped copies: ' + \
+            '; '.join(line[:160] for line in findings if not NOTICE.search(line))[:400]
+    serials, who = {}, []
+    for match in AUDIT.finditer(export_text):
+        serials[int(match.group(1))] = match.group(2)
+        if 'profile="who"' in match.group(2) and 'way-flush-' not in match.group(2):
+            who.append(int(match.group(1)))
+    dropped = sum(int(n) for n in NOTICE.findall(export_text))
+    if not serials or not who:
+        return 'the export holds no audit record of the burst (no `who` denial)'
+    missing = [n for n in range(1, max(serials) + 1) if n not in serials]
+    if len(missing) != dropped:
+        return f'{len(missing)} serials are missing but the notices say {dropped} copies were dropped'
+    if len(missing) < 100:
+        return f'only {len(missing)} serials are missing: not the burst'
+    if missing[0] < min(who):
+        return f'the first missing serial ({missing[0]}) comes before the burst\'s first `who` denial ({min(who)})'
+    if abs(len(set(who)) + len(missing) - BURST_RECORDS) > 100:
+        return f'the burst\'s printed `who` denials ({len(set(who))}) and the missing serials ({len(missing)}) do not add up to its {BURST_RECORDS} records'
+    return None
 
 
 def load(name, path):
@@ -126,7 +181,7 @@ def walk_once(label, source_root, mode):
     export = run / 'boot' / 'kernel.log'
     serials = subprocess.run([sys.executable, str(ROOT / 'tests/way-tools/audit-serials.py'), str(export)],
                              capture_output=True, text=True).stdout.strip()
-    return verdict, detail, serials
+    return verdict, detail, serials, export
 
 
 def main():
@@ -134,20 +189,27 @@ def main():
     parser.add_argument('--old')
     parser.add_argument('--mode', choices=sorted(PREFIX), default='line')
     args = parser.parse_args()
+    if args.mode == 'dialog' and args.old:
+        parser.error('--old is refused with --mode dialog: the old code also catches a dialog-time burst (the '
+                     'shutdown\'s own audit records come after the window and have the kernel say the drop), so '
+                     'there is no hole to contrast; dialog is one-sided, and --mode confirm is the two-sided proof')
     SCRATCH.mkdir(parents=True, exist_ok=True)
     good = True
     if args.old:
-        verdict, detail, serials = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
+        verdict, detail, serials, _ = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
         print(f'image-flush: {args.mode}: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
         print(f'image-flush:   {serials}')
         good &= verdict == 'PASS'
-    verdict, detail, serials = walk_once(f'new-{args.mode}', ROOT, args.mode)
-    print(f'image-flush: {args.mode}: current code: walk {verdict} (wanted FAIL on the notice of dropped copies)')
+    verdict, detail, serials, export = walk_once(f'new-{args.mode}', ROOT, args.mode)
+    text = export.read_text(errors='replace') if export.exists() else ''
+    reason = burst_reason(detail if verdict == 'FAIL' else '', text)
+    print(f'image-flush: {args.mode}: current code: walk {verdict} (wanted FAIL for the burst\'s reason alone): '
+          + ('it did' if reason is None else 'NOT: ' + reason))
     print(f'image-flush:   {serials}')
     for line in detail.splitlines():
         if 'kauditd_printk_skb' in line or 'flush' in line:
             print('image-flush:   ' + line.strip()[:240])
-    good &= verdict == 'FAIL' and 'kauditd_printk_skb' in detail
+    good &= reason is None
     print('image-flush: ' + ('PASS' if good else 'FAIL'))
     return 0 if good else 1
 

@@ -20,8 +20,8 @@ plausible key headers, are searched within a time bound (the second fails closed
 an annotated tag's message or in a note is found. Only findings no entry allows count toward the
 per-object cap: one real finding after 200 allowed ones fails as itself. An entry of the history
 allow-list allows its finding only in the blobs or commit messages it names, under --history,
-and no tree check reads that list. The keys live only in the scratch, which is removed however
-the test ends.
+never in a blob of the tip's tree (a file put back to an allowed version), and no tree check
+reads that list. The keys live only in the scratch, which is removed however the test ends.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -418,6 +418,22 @@ def all_cases():
     status, out, err = check(past, "--history", "main")
     expect("under --history a history entry allows neither another blob nor another message with the same finding",
            status == 1 and ":probe.py:1: " + old_home in out and "home-path commit:" in out)
+    back = new_repo("back")
+    (back / "probe.py").write_text("home = '" + old_home + "'\n")
+    commit(back)
+    back_blob = rev(back, "HEAD:probe.py")
+    (back / "probe.py").write_text("home = account_home()\n")
+    commit(back)
+    back_allow = back.parent / "back-allow-history.txt"
+    back_allow.write_text(f"home-path | probe.py | {digest(old_home)} | blob:{back_blob} | a guest fixture home in a past version\n")
+    status, out, err = check(back, "--history", "main")
+    expect(f"a bound entry allows the past version (exit {status}: {out}{err})", status == 0)
+    (back / "probe.py").write_text("home = '" + old_home + "'\n")
+    commit(back)
+    status, out, err = check(back, "--history", "main")
+    expect(f"a history entry does not cover its blob once the file is put back to it at the tip (exit {status})",
+           status == 1 and ":probe.py:1: " + old_home in out)
+    back_allow.unlink()
     history_allow.write_text("# an empty history allow-list\n")
     status, out, err = check(past, allow_text="home-path | probe.py | " + old_home + " | the same text at the tip of a test\n")
     history_allow.write_text("this line is not an entry\n")

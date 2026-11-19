@@ -69,9 +69,10 @@ default tools/publish-allow-history.txt) for findings that exist only in past ve
   <class> | <path> | sha256:<digest of the finding> | blob:<id>[,<id>...] | <reason>
   <class> | commit | sha256:<digest of the finding> | commit:<id>[,<id>...] | <reason>
 An entry there allows its finding only in the blobs it names (at its path), or only in the
-messages of the commits it names: the versions it was reviewed for, never a later one. It holds
-digests and ids only, no finding text, and no check of a tree reads it. Tag and note records
-are never covered by it.
+messages of the commits it names: the versions it was reviewed for, never a later one, never a
+blob in the tree of the revision checked (a file put back to an allowed old version) and never
+that revision's own message. It holds digests and ids only, no finding text, and no check of a
+tree reads it. Tag and note records are never covered by it.
 """
 import argparse
 import bisect
@@ -728,9 +729,14 @@ def main(argv=None):
         return 2
     machine = Machine(repo)
     report = Report(allow, past, args.total_findings, args.digests)
+    # The history allow-list is for the past: never for a blob in the tree of rev (a file put
+    # back byte for byte to an allowed old version) nor for the message of rev itself.
+    present = {(path, oid) for path, oid, _ in pairs_of_tree(repo, rev)} if past else set()
+    tip = git(repo, "rev-parse", rev + "^{commit}").decode().strip() if past else ""
     places = {}
     for path, oid, commit in (pairs_of_history(repo, rev) if args.history else pairs_of_tree(repo, rev)):
-        places.setdefault(oid, []).append((path, f"{commit[:12]}:{path}" if commit else path, oid))
+        places.setdefault(oid, []).append((path, f"{commit[:12]}:{path}" if commit else path,
+                                           None if (path, oid) in present else oid))
     skipped = 0
     for oid, kind, size, data in objects(repo, list(places), args.scan_limit):
         if kind is None:
@@ -760,7 +766,8 @@ def main(argv=None):
         else:
             found = blob_findings(data, machine)
         where = labels[oid]
-        judge(report, found, [(label.split(":", 1)[0], label, oid if label.startswith("commit:") else None)
+        judge(report, found, [(label.split(":", 1)[0], label,
+                               oid if label.startswith("commit:") and oid != tip else None)
                               for label in where], args.object_findings)
     stale = [e for e in allow.entries if not e["used"]]
     for finding in sorted(report.kept):

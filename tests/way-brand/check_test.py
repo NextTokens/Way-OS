@@ -141,6 +141,12 @@ def main():
     case('services-motd', 'services', root={'etc/update-motd.d/50-landscape-sysinfo': '#!/bin/sh\necho x\n'})
     case('boot-esp-directory', 'boot', esp={'EFI/ubuntu/grubx64.efi': b'MZ'})
     case('boot-kernel-package', 'boot', root={'var/lib/dpkg/status': dpkg_status(['waylinux-brand', 'linux-image-7.0.0-38-generic'])})
+    # An exact exception (KEPT): passes while the kept package that needs it is installed, and is
+    # printed as kept; without that dependent it is a finding of its group like any other.
+    case('services-kept-with-dependent', None, root={'var/lib/dpkg/status': dpkg_status(
+        ['waylinux-brand', 'libsnapd-glib-2-1', 'libpipewire-0.3-modules'])})
+    case('services-kept-alone', 'services', root={'var/lib/dpkg/status': dpkg_status(
+        ['waylinux-brand', 'libsnapd-glib-2-1'])})
 
     failures = 0
     for name, group, root, boot, esp, case_links in cases:
@@ -150,12 +156,15 @@ def main():
         if group is None:
             ok = strict == 0 and builder == 0
         else:
-            landed = group in ('brand', 'dress', 'identity')
+            # Every group has landed since the preview stack: --builder enforces all five too.
+            landed = group in ('brand', 'dress', 'identity', 'services', 'boot')
             ok = strict == 1 and f'brand-check {group} (enforced): 0' not in out and \
                 (builder == 1) == landed and f'brand-check {group} (' in out_builder
             # A finding of one rule lands in its own group, never in another.
             others = [g for g in ('brand', 'dress', 'identity', 'services', 'boot') if g != group]
             ok = ok and all(f'brand-check {g} (enforced): 0 finding' in out for g in others)
+        if name == 'services-kept-with-dependent':
+            ok = ok and 'kept libsnapd-glib-2-1 (libsnapd-glib*): needed by libpipewire-0.3-modules' in out
         # A folder of the EFI partition is never read as a file (mtype would type its files again).
         ok = ok and not any(f'shown-name esp:/EFI/{folder}:' in out for folder in ('BOOT', 'Linux', 'ubuntu'))
         print(f'brand-check case {name}: {"PASS" if ok else "FAIL"} (strict={strict}, builder={builder})')

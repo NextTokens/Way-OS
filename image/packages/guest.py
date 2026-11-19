@@ -113,6 +113,22 @@ def held_globs():
     return [row[0] for row in entries(HERE / 'held.list')]
 
 
+def own():
+    """This project's packages (own.list) -> the version of the staged brand/<name>.deb
+    (image/brand-stage.sh). They are installed with the list, from those files."""
+    versions = {}
+    for row in entries(HERE / 'own.list'):
+        name, deb = row[0], PAYLOAD / 'brand' / f'{row[0]}.deb'
+        if len(row) != 1 or not NAME.fullmatch(name) or not deb.is_file():
+            fail(f'own package {" ".join(row)!r} is not staged as brand/{row[0]}.deb')
+        fields = dict(line.split(': ', 1) for line in
+                      output(['dpkg-deb', '-f', str(deb), 'Package', 'Version']).splitlines())
+        if fields.get('Package') != name or not fields.get('Version'):
+            fail(f'brand/{name}.deb is not the package {name}')
+        versions[name] = fields['Version']
+    return versions
+
+
 def matches(name, globs):
     return any(fnmatch.fnmatchcase(name, glob) for glob in globs)
 
@@ -241,7 +257,10 @@ def sync(extra):
     if held:
         run(['apt-mark', 'hold'] + held, 'packages-sync.log')
     targets = sorted((want | set(extra)) - set(held))
-    run(APT + ['install', '--no-install-recommends'] + targets, 'packages-sync.log')
+    # One solver run for the list and this project's own packages (from their staged files):
+    # waylinux-brand provides and replaces the distributor's artwork, which enforce then purges.
+    debs = [str(PAYLOAD / 'brand' / f'{name}.deb') for name in sorted(own())]
+    run(APT + ['install', '--no-install-recommends'] + targets + debs, 'packages-sync.log')
     # Packages of the base that the list also names are brought to the snapshot's version
     # by the install above; the rest of the base is purged by enforce, or held.
     run(APT + ['dist-upgrade', '--no-install-recommends'], 'packages-sync.log')
@@ -268,7 +287,8 @@ def report(want, have):
 def enforce():
     values = archive()
     image_kind = kind()
-    want = listed(image_kind)
+    ours = own()
+    want = listed(image_kind) | set(ours)
     for name in want:
         if matches(name, refused()):
             fail(f'{name} is both listed and refused')
@@ -308,10 +328,18 @@ def enforce():
     for leftover in (Path('/etc/cloud'), Path('/etc/sysctl.d/99-cloudimg-ipv6.conf')):
         if leftover.exists():
             run(['rm', '-rf', '--one-file-system', str(leftover)], 'packages-enforce.log')
-    verify(values, image_kind, want)
+    # The message-of-the-day parts of the refused services (image/brand-check.py, services):
+    # landscape-common's maintainer scripts make 50-landscape-sysinfo (no package owns it), and
+    # base-files' 50-motd-news fetches the distributor's news, whose configuration
+    # (motd-news-config) is refused and whose timer the builder masks. A deleted conffile stays
+    # deleted when its package is upgraded.
+    for leftover in (Path('/etc/update-motd.d/50-landscape-sysinfo'), Path('/etc/update-motd.d/50-motd-news')):
+        if leftover.exists() or leftover.is_symlink():
+            leftover.unlink()
+    verify(values, image_kind, want, ours)
 
 
-def verify(values, image_kind, want):
+def verify(values, image_kind, want, ours):
     packages = installed()
     have = present(packages)
     odd = sorted(f'{name}={status}' for name, (status, _) in packages.items()
@@ -325,20 +353,45 @@ def verify(values, image_kind, want):
     held = held_globs()
     index = snapshot_versions(values)
     stray = sorted(f'{name}={version}' for name, (_, version) in packages.items()
-                   if not matches(name, held) and (name, version) not in index)
+                   if not matches(name, held) and name not in ours and (name, version) not in index)
     if stray:
         (RESULTS / 'packages-not-in-snapshot.txt').write_text('\n'.join(stray) + '\n')
         fail(f'{len(stray)} installed versions are not in the snapshot: {stray[:5]}')
+    # This project's packages are at the version of the files staged for this build.
+    unstaged = sorted(f'{name}={packages[name][1]}' for name in ours if packages[name][1] != ours[name])
+    if unstaged:
+        fail(f'own packages at another version than staged: {unstaged}')
     # Every listed package is at the snapshot's candidate: installing them again changes
-    # nothing. (A whole-system upgrade would also move the held kernels to another ABI.)
+    # nothing. (The held boot chain is the base disk's; the own packages have no archive.)
     pending = output(['apt-get', '-s', 'install', '--no-install-recommends'] +
-                     sorted(name for name in want if not matches(name, held)))
+                     sorted(name for name in want if not matches(name, held) and name not in ours))
     moves = re.findall(r'^(?:Inst|Remv|Purg) (\S+)', pending, re.M)
     if moves:
         fail(f'packages differ from the snapshot\'s candidates: {moves[:10]}')
     run(['apt-get', 'check'], 'packages-enforce.log')
     say(f'enforced kind={image_kind} packages={len(have)} '
         f'held={sum(1 for name in have if matches(name, held))}')
+
+
+LEGACY_SOURCES_TEXT = '# The package sources of this image are in /etc/apt/sources.list.d/ (disabled).\n'
+
+
+def sources_text(values):
+    """The archive entry the image ships: the snapshot, disabled (image/brand-check.py's
+    archive-source rule reads it so; tests/way-packages/selftest.py checks that it does)."""
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    return ('# The packages of this image are Ubuntu packages, unmodified, installed from the\n'
+            f'# distributor\'s archive snapshot {values["WL_ARCHIVE_SNAPSHOT"]} (snapshot.ubuntu.com).\n'
+            '# This entry is disabled: WayLinux has no package updates yet, and packages from\n'
+            '# the distributor\'s archive would replace WayLinux files and bring back what the\n'
+            '# image leaves out (see /etc/apt/preferences.d/waylinux-refused.pref).\n'
+            'Types: deb\n'
+            f'URIs: {url}\n'
+            f'Suites: {values["WL_ARCHIVE_SUITES"]}\n'
+            f'Components: {values["WL_ARCHIVE_COMPONENTS"]}\n'
+            'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
+            'Check-Valid-Until: no\n'
+            'Enabled: no\n')
 
 
 def seal():
@@ -355,28 +408,17 @@ def seal():
         if path.name.endswith('InRelease'):
             inrelease.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}')
     url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
-    SOURCES.write_text(
-        '# The packages of this image are Ubuntu packages, unmodified, installed from the\n'
-        f'# distributor\'s archive snapshot {values["WL_ARCHIVE_SNAPSHOT"]} (snapshot.ubuntu.com).\n'
-        '# This entry is disabled: WayLinux has no package updates yet, and packages from\n'
-        '# the distributor\'s archive would replace WayLinux files and bring back what the\n'
-        '# image leaves out (see /etc/apt/preferences.d/waylinux-refused.pref).\n'
-        'Types: deb\n'
-        f'URIs: {url}\n'
-        f'Suites: {values["WL_ARCHIVE_SUITES"]}\n'
-        f'Components: {values["WL_ARCHIVE_COMPONENTS"]}\n'
-        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
-        'Check-Valid-Until: no\n'
-        'Enabled: no\n')
-    Path('/etc/apt/sources.list').write_text(
-        '# The package sources of this image are in /etc/apt/sources.list.d/ (disabled).\n')
+    SOURCES.write_text(sources_text(values))
+    Path('/etc/apt/sources.list').write_text(LEGACY_SOURCES_TEXT)
     names = refused()
     PREFERENCES.write_text(
         '# Packages the WayLinux preview does not ship: commercial-service clients and\n'
         '# their notices, update and release-upgrade notifiers, crash reporting, store and\n'
-        '# container tooling, cloud provisioning, the distributor\'s metapackages, and,\n'
-        '# for a hardened preview, the remote-login daemon, tracing and BPF tools and the\n'
-        '# binary tools (image/packages/refused.list in the WayLinux repository).\n'
+        '# container tooling, cloud provisioning, the distributor\'s metapackages, artwork\n'
+        '# and trade dress (replaced by waylinux-brand), and, for a hardened preview, the\n'
+        '# remote-login daemon, tracing and BPF tools and the binary tools\n'
+        '# (image/packages/refused.list in the WayLinux repository). Distribution kernels\n'
+        '# and the distributor\'s boot loaders are refused by way-boot.pref.\n'
         '# Refused from every source, so that no installation brings one back.\n'
         f'Package: {" ".join(names)}\n'
         'Pin: version *\n'
@@ -389,10 +431,14 @@ def seal():
     packages = installed()
     Path('/etc/way/distribution-packages').write_text(''.join(
         f'{name}\t{version}\n' for name, (_, version) in sorted(packages.items())))
+    # The source-and-notices step reads this: the snapshot, its signed indexes, and which
+    # installed packages are this project's own (their source is this repository).
     Path('/etc/way/archive-snapshot').write_text(
         f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\n'
         f'suites={values["WL_ARCHIVE_SUITES"]}\ncomponents={values["WL_ARCHIVE_COMPONENTS"]}\n'
-        f'kind={image_kind}\npackages={len(packages)}\n' + ''.join(line + '\n' for line in inrelease))
+        f'kind={image_kind}\npackages={len(packages)}\n'
+        + ''.join(f'own={name}={version}\n' for name, version in sorted(own().items()))
+        + ''.join(line + '\n' for line in inrelease))
     say(f'sealed kind={image_kind} snapshot={values["WL_ARCHIVE_SNAPSHOT"]} packages={len(packages)}')
 
 

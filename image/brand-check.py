@@ -30,18 +30,22 @@ what U3, U4, U5, U6 and U7 remove). What each group checks today:
   boot      installed distribution kernel, shim and signed-GRUB packages, /EFI/ubuntu and the
             distribution's kernels and initrds on the boot partition
                                                                  (removed by way-previewkernel, U7)
-Not checked yet, expected from the unit named: an EFI binary signed with a key that is not
-ours, and kernels on the boot partition that are not ours whatever their name (way-previewkernel,
-in BOOT_RULES/BOOT_PATHS and boot_findings(), the boot group's seam); ELF files under /opt or
-/usr/lib/way-* that come from no recorded package (way-previewroot, with the copied host
-libraries); the distributor's names in screenshots (the walks, U11). Not opened at all: compiled
+Checked elsewhere on the same built image, by the image builders: which kernels and loaders can
+boot it, whatever their names, and that no distribution kernel or distributor loader package is
+installed (tools/preview-kernels.py); every installed package and program file, and the archive
+entry (image/packages/check.py). The distributor's names in screenshots are the walks' (U11).
+Not checked anywhere yet: an EFI binary signed with a key that is not ours. Not opened at all: compiled
 resources (GResource bundles, compiled GSettings schemas, icon caches, message catalogs) and
 GRUB or Plymouth theme folders; the packages that put the distributor's marks into such files
 are deny-listed instead, so their carrier cannot be installed without a finding.
 
 Enforced groups fail the check (exit 1) on any finding; reported groups are printed only. The
-default enforces every group: what a published preview needs. The image builders pass the groups
-whose units have landed. A finding names its group, rule and path.
+default enforces every group: what a published preview needs, and what the image builders run
+since the preview stack (all five groups landed). A finding names its group, rule and path.
+
+A package that matches a rule but must stay is an exact exception (KEPT): one name, the kept
+package that depends on it, and why it shows nothing to a person by itself. It is printed as kept,
+not as a finding, and only while that dependent is installed; no pattern is widened for it.
 """
 import argparse
 import fnmatch
@@ -64,10 +68,24 @@ from reproducible import partitions  # noqa: E402
 import brand as brand_conf  # noqa: E402
 
 GROUPS = ('brand', 'dress', 'identity', 'services', 'boot')
-# What the image builders enforce (--builder): the groups whose units have landed. The others
-# are reported. The lead adds 'services' when way-previewroot lands and 'boot' with
-# way-previewkernel; this is the one line that changes.
-LANDED = ('brand', 'dress', 'identity')
+# What --builder enforces: the groups whose units have landed (all five since the preview stack
+# assembled way-previewroot and way-previewkernel with the brand); the others would be reported.
+LANDED = ('brand', 'dress', 'identity', 'services', 'boot')
+# Exact exceptions: name -> (the kept packages that depend on it, why it shows nothing itself).
+# Read from the dependency fields of the release image (preview stack, Part 1); each applies
+# only while one of those dependents is installed.
+KEPT = {
+    'libsnapd-glib-2-1': (('libpipewire-0.3-modules', 'libwireplumber-0.5-0'),
+                          'a library that talks to a snapd socket; no snapd is installed and it '
+                          'ships no shown file'),
+    'libwhoopsie0': (('whoopsie-preferences',),
+                     'a library of the error tracker; whoopsie, which sends reports, is not installed'),
+    'libwhoopsie-preferences0': (('gnome-control-center', 'whoopsie-preferences'),
+                                 'a library for the error-reporting setting; no shown file'),
+    'whoopsie-preferences': (('gnome-control-center',),
+                             'a D-Bus service and polkit action for that setting; whether Settings '
+                             'shows a row for it is a guest point (the Privacy panel)'),
+}
 # The distributor's names as a person would read them.
 SHOWN = re.compile(r'(?i)ubuntu|canonical|launchpad|snapcraft|landscape\.canonical')
 # (group, installed package name pattern)
@@ -354,13 +372,19 @@ def boot_findings(image, packages):
 def check(raw):
     image = Image(raw)
     try:
-        findings = []
+        findings, kept = [], []
         packages = installed_packages(image)
         if not packages:
             findings.append(('identity', 'unreadable', '/var/lib/dpkg/status', 'no installed packages'))
         for group, pattern in PACKAGES:
-            findings += [(group, 'package', name, pattern) for name in packages
-                         if fnmatch.fnmatchcase(name, pattern)]
+            for name in packages:
+                if not fnmatch.fnmatchcase(name, pattern):
+                    continue
+                users = [user for user in KEPT.get(name, ((), ''))[0] if user in packages]
+                if users:
+                    kept.append((group, name, pattern, users))
+                else:
+                    findings.append((group, 'package', name, pattern))
         for group, pattern in PATHS:
             findings += [(group, 'path', f'root:{hit}', pattern) for hit in image.glob('root', pattern)]
         seen = set()
@@ -401,7 +425,7 @@ def check(raw):
                     findings += [('services', 'archive-source', f'root:{path}:{line}', entry)
                                  for line, entry in enabled_sources(path, text)]
         findings += boot_findings(image, packages)
-        return findings, len(packages)
+        return findings, len(packages), kept
     finally:
         image.close()
 
@@ -436,7 +460,7 @@ def main(argv=None):
     scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
     raw, temporary = private_raw(args.disk, scratch)
     try:
-        findings, count = check(raw)
+        findings, count, kept = check(raw)
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
@@ -449,11 +473,14 @@ def main(argv=None):
         print(f'brand-check {group} ({mode}): {len(mine)} finding(s)')
         for _g, rule, where, what in mine:
             print(f'  {rule} {where}: {what}')
+        for _g, name, pattern, users in (k for k in kept if k[0] == group):
+            print(f'  kept {name} ({pattern}): needed by {", ".join(users)}; {KEPT[name][1]}')
         failed += len(mine) if mode == 'enforced' else 0
     if args.json:
         Path(args.json).write_text(json.dumps(
             {'packages': count, 'enforced': enforce, 'reported': report,
-             'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings]},
+             'findings': [dict(zip(('group', 'rule', 'where', 'what'), f)) for f in findings],
+             'kept': [dict(zip(('group', 'package', 'pattern', 'needed_by'), k)) for k in kept]},
             indent=2) + '\n')
     verdict = 'FAIL' if failed else 'PASS'
     print(f'brand-check: {verdict} ({failed} enforced finding(s), {count} packages read)')

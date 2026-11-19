@@ -114,7 +114,6 @@ friendly-recovery
 ftp
 fuse3
 fwupd
-fwupd-signed
 gawk
 gcc-15-base
 gcc-16-base
@@ -159,7 +158,6 @@ gir1.2-packagekitglib-1.0
 gir1.2-pango-1.0
 gir1.2-polkit-1.0
 gir1.2-rsvg-2.0
-gir1.2-snapd-2
 gir1.2-soup-3.0
 gir1.2-upowerglib-1.0
 gir1.2-vte-2.91
@@ -178,6 +176,7 @@ gnome-control-center-data
 gnome-desktop3-data
 gnome-menus
 gnome-online-accounts
+gnome-session
 gnome-session-bin
 gnome-session-canberra
 gnome-session-common
@@ -185,7 +184,6 @@ gnome-settings-daemon
 gnome-settings-daemon-common
 gnome-shell
 gnome-shell-common
-gnome-shell-ubuntu-extensions
 gnome-terminal
 gnome-terminal-data
 gnu-coreutils
@@ -201,7 +199,6 @@ gpgv
 grep
 groff-base
 grub-efi-amd64-bin
-grub-efi-amd64-signed
 grub-efi-amd64-unsigned
 grub-gfxpayload-lists
 grub-pc
@@ -860,21 +857,8 @@ libyaml-0-2
 libyelp-1-0
 libzstd1
 linux-base
-linux-headers-7.0.0-38
-linux-headers-7.0.0-38-generic
-linux-headers-generic
-linux-headers-virtual
-linux-image-7.0.0-38-generic
-linux-image-virtual
-linux-main-modules-zfs-7.0.0-38-generic
-linux-modules-7.0.0-38-generic
-linux-perf
 linux-sound-base
 linux-sysctl-defaults
-linux-tools-7.0.0-38
-linux-tools-7.0.0-38-generic
-linux-tools-common
-linux-virtual
 locales
 localsearch
 login
@@ -938,7 +922,6 @@ pipewire-bin
 pipewire-pulse
 pkexec
 plymouth
-plymouth-theme-ubuntu-text
 pnp.ids
 polkitd
 poppler-data
@@ -1051,14 +1034,12 @@ rust-coreutils
 samba-libs
 sbsigntool
 screen
-secureboot-db
 sed
 sensible-utils
 sg3-utils
 sg3-utils-udev
 sgml-base
 shared-mime-info
-shim-signed
 software-properties-common
 sos
 sound-theme-freedesktop
@@ -1094,10 +1075,6 @@ tpm2-tools	uefi
 trace-cmd
 tzdata
 ubuntu-keyring
-ubuntu-session
-ubuntu-settings
-ubuntu-wallpapers
-ubuntu-wallpapers-resolute
 ucf
 udev
 udisks2
@@ -1144,7 +1121,6 @@ xserver-common
 xwayland
 xxd
 xz-utils
-yaru-theme-gnome-shell
 yelp
 yelp-xsl
 zenity

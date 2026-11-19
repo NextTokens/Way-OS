@@ -9,19 +9,20 @@ set -eu
 }
 fail() { echo "WAY-IMAGE FAILED brand: $*"; exit 1; }
 . ./brand/brand.conf
-export DEBIAN_FRONTEND=noninteractive
 log=$WAY_RESULTS/brand-apt.log
-apt-get update > "$log" 2>&1 || fail 'package lists'
-apt-get install -y --no-install-recommends gnome-session \
-    ./brand/waylinux-brand.deb ./brand/waylinux-base-files.deb >> "$log" 2>&1 || fail 'brand packages'
-# The distributor's session, desktop extensions, shell theme, settings, artwork and the
-# metapackage that holds them (installed or left as configuration only).
-purge=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' |
+# The packages are the image's package step's (image/packages/guest.py, before this): it
+# installed gnome-session (preview.list) and waylinux-brand and waylinux-base-files
+# (own.list, from this payload's brand/*.deb) in one solver run with the list, and purged
+# the distributor's session, desktop extensions, shell theme, settings, artwork and the
+# metapackage that holds them (refused.list). Here they are only required to be so.
+left=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' |
     awk '$2 == "installed" || $2 == "config-files" { print $1 }' |
     grep -E '^(ubuntu-session|gnome-shell-ubuntu-extensions|yaru-.*|ubuntu-settings|ubuntu-wallpapers.*|plymouth-theme-ubuntu.*|ubuntu-desktop-minimal)$' || :)
-# shellcheck disable=SC2086
-[ -z "$purge" ] || apt-get purge -y $purge >> "$log" 2>&1 || fail "purge $purge"
-rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop
+[ -z "$left" ] || fail "the distributor's look is still installed: $left"
+dpkg-query -W -f='${db:Status-Status}\n' gnome-session 2>/dev/null | grep -qx installed ||
+    fail 'gnome-session is not installed'
+rm -f /usr/share/pixmaps/ubuntu-logo* /usr/share/applications/gnome-ubuntu-panel.desktop \
+    /usr/share/gnome-shell/modes/ubuntu.json
 update-alternatives --set default.plymouth /usr/share/plymouth/themes/waylinux/waylinux.plymouth >> "$log" 2>&1 ||
     fail 'boot splash'
 glib-compile-schemas /usr/share/glib-2.0/schemas

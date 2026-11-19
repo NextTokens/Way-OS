@@ -18,6 +18,12 @@ release=$(cat kernel/kernel.release)
 export SOURCE_DATE_EPOCH=$(cat kernel/source-date-epoch)
 case "$SOURCE_DATE_EPOCH" in ''|*[!0-9]*) fail 'invalid source date epoch';; esac
 sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be used'
+# Owner decision 9: no distribution kernel or distributor-signed loader stays (guest/boot-purge.sh).
+# First, with the pin it installs, so that the package step's solver never sees one: the list
+# names none, and enforce would otherwise purge them without the plan check of purge-plan.sh.
+sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
+# One solver run: the list, this project's own packages (brand/*.deb, own.list) and the
+# Ask build tools; the brand step below finds the distributor's look already purged.
 python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev
 sh ./ask-build.sh
 python3 -I packages/guest.py enforce
@@ -142,8 +148,7 @@ printf 'way_engine\nway_decide\n' > /etc/modules-load.d/way.conf
 install -d /etc/dracut.conf.d
 printf 'hostonly_cmdline="no"\n' > /etc/dracut.conf.d/way-image.conf
 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
-# Owner decision 9: no distribution kernel or distributor-signed loader stays (guest/boot-purge.sh).
-sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
+# The distribution's kernels and loaders went before the package step (guest/boot-purge.sh above).
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
 GRUB_DEFAULT=0
@@ -152,7 +157,7 @@ GRUB_TIMEOUT_STYLE=menu
 GRUB_TERMINAL='console serial'
 GRUB_SERIAL_COMMAND='serial --unit=0 --speed=115200'
 GRUB_CMDLINE_LINUX='console=tty0 console=ttyS0,115200 security=apparmor panic=-1 sysctl.kernel.printk_ratelimit=1 sysctl.kernel.printk_ratelimit_burst=400'
-GRUB_CMDLINE_LINUX_DEFAULT='quiet'
+GRUB_CMDLINE_LINUX_DEFAULT='quiet splash'
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_RECOVERY=true
 GRUB

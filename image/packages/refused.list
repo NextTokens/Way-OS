@@ -8,15 +8,19 @@
 # state "refused": never in preview.list; the image builder purges it, the image
 # carries an APT preference (Pin-Priority -1) that refuses it, and
 # image/packages/check.py fails a built image that has it installed.
-# state "way-brand": refused in principle, still installed until unit way-brand
-# replaces the trade dress and artwork in one step with the walk detectors that key
-# on them (gnome-shell depends on ubuntu-wallpapers; gdm3 takes ubuntu-session as its
-# first session alternative). The check reports these and does not fail on them.
-# Moving an entry from way-brand to refused, and its line out of preview.list, is the
-# whole change for each.
+# state "way-brand" (none left since the preview stack): refused in principle, still
+# installed until unit way-brand replaced them; the check reports these and does not
+# fail on them.
 #
-# Kernels, initrds and the boot chain are not listed here: unit way-previewkernel
-# removes the boot path (see held.list).
+# Every entry is also a package pattern of image/brand-check.py or a hardening choice;
+# tests/way-packages/selftest.py requires that no listed package matches a brand-check
+# pattern unless the check names it as an exact exception (KEPT, with the kept package
+# that depends on it).
+#
+# The distribution's kernels and the distributor's Secure Boot loaders are not listed
+# here: image/guest/boot-purge.sh (way-previewkernel) purges them before the package step
+# and image/guest/way-boot.pref refuses them; preview.list names none of them, and the
+# self-test requires that no listed package matches that pin.
 
 # Commercial service clients and their notices and APT hooks.
 ubuntu-pro-client               commercial-service  refused
@@ -39,9 +43,9 @@ python3-distupgrade             update-notifier     refused
 unattended-upgrades             update-notifier     refused
 
 # Crash reporting. libwhoopsie0, libwhoopsie-preferences0 and whoopsie-preferences
-# stay for now: gnome-control-center depends on whoopsie-preferences, and nothing that
-# sends a report (apport, whoopsie) is installed. Unit way-brand verifies the settings
-# panel that shows them (BRAND-COMPLIANCE.md section 3, "branded strings").
+# stay: gnome-control-center depends on whoopsie-preferences, and nothing that sends a
+# report (apport, whoopsie) is installed. They are exact exceptions of the brand check
+# (KEPT). Whether Settings' Privacy panel shows a row for them is seen in the guest.
 apport                          crash-reporting     refused
 apport-core-dump-handler        crash-reporting     refused
 apport-symptoms                 crash-reporting     refused
@@ -52,15 +56,16 @@ whoopsie                        crash-reporting     refused
 kerneloops                      crash-reporting     refused
 
 # Store and container tooling. libsnapd-glib-2-1 stays (a library that only talks to
-# a snapd socket; the distribution's pipewire and wireplumber builds depend on it), and
-# so does gir1.2-snapd-2 until way-brand removes gnome-shell-ubuntu-extensions, its
-# only remaining user.
+# a snapd socket; the distribution's pipewire and wireplumber builds depend on it; an
+# exact exception of the brand check). gir1.2-snapd-2 goes with its last user,
+# gnome-shell-ubuntu-extensions (the brand step).
 snapd                           store-container     refused
 snap-confine                    store-container     refused
 lxd-installer                   store-container     refused
 lxd-agent-loader                store-container     refused
 lxd                             store-container     refused
 gnome-software-plugin-snap      store-container     refused
+gir1.2-snapd-2                  store-container     refused
 
 # Cloud provisioning (the cloud image stays only as the base of builder guests).
 cloud-init                      cloud-provisioning  refused
@@ -106,6 +111,11 @@ python3-bpfcc                   tracing-bpf         refused
 libbpfcc                        tracing-bpf         refused
 bpftrace                        tracing-bpf         refused
 strace                          tracing-bpf         refused
+# The distribution kernel's perf and its tools: no kept package needs them, and the
+# kernel they were built for is purged (way-previewkernel).
+linux-tools-common              tracing-bpf         refused
+linux-tools-[0-9]*              tracing-bpf         refused
+linux-perf                      tracing-bpf         refused
 binutils                        binary-tools        refused
 binutils-common                 binary-tools        refused
 binutils-x86-64-linux-gnu       binary-tools        refused
@@ -115,11 +125,15 @@ libctf-nobfd0                   binary-tools        refused
 libsframe3                      binary-tools        refused
 libgprofng0                     binary-tools        refused
 
-# Branding, artwork and trade dress: replaced by unit way-brand.
-ubuntu-wallpapers               artwork             way-brand
-ubuntu-wallpapers-resolute      artwork             way-brand
-plymouth-theme-ubuntu-text      artwork             way-brand
-yaru-theme-gnome-shell          trade-dress         way-brand
-ubuntu-session                  trade-dress         way-brand
-gnome-shell-ubuntu-extensions   trade-dress         way-brand
-ubuntu-settings                 trade-dress         way-brand
+# Branding, artwork and trade dress, replaced by waylinux-brand and waylinux-base-files
+# (image/packages/own.list): waylinux-brand provides ubuntu-wallpapers (gnome-shell
+# depends on it) and plymouth-theme; gdm3 takes gnome-session (preview.list) instead
+# of the distributor's session. A pin refuses the real packages below, not the
+# provided names.
+ubuntu-wallpapers               artwork             refused
+ubuntu-wallpapers-resolute      artwork             refused
+plymouth-theme-ubuntu-text      artwork             refused
+ubuntu-settings                 artwork             refused
+yaru-*                          trade-dress         refused
+ubuntu-session                  trade-dress         refused
+gnome-shell-ubuntu-extensions   trade-dress         refused

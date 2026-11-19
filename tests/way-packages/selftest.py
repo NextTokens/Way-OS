@@ -27,7 +27,13 @@ SCRATCH = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp/way-packages')).resolv
 sys.dont_write_bytecode = True
 sys.path[:0] = [str(ROOT / 'image'), str(ROOT / 'image/packages')]
 import check as image_check  # noqa: E402  pylint: disable=wrong-import-position
+import guest as image_guest  # noqa: E402  pylint: disable=wrong-import-position
 import reproducible  # noqa: E402  pylint: disable=wrong-import-position
+import importlib.util  # noqa: E402  pylint: disable=wrong-import-position,wrong-import-order
+
+_SPEC = importlib.util.spec_from_file_location('brand_check', ROOT / 'image/brand-check.py')
+brand_check = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(brand_check)
 
 RELEASE = '7.9.9-way+'
 FAILED = []
@@ -71,7 +77,7 @@ def elf(needed=(), interpreter=b'/lib64/ld-linux-x86-64.so.2', salt=b''):
 
 
 def kind_names(kind):
-    return sorted(image_check.listed(kind))
+    return sorted(image_check.listed(kind) | image_check.own())
 
 
 def snapshot():
@@ -125,13 +131,13 @@ def good_tree(kind='standard'):
     files['etc/way/archive-snapshot'] = (
         f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind={kind}\n').encode()
     files['etc/apt/sources.list'] = b'# elsewhere\n'
-    files[image_check.SOURCES] = (
-        '# The packages of this image come from a snapshot.\n'
-        f'Types: deb\nURIs: {url}\nSuites: x\nComponents: main\nEnabled: no\n').encode()
+    # The entry the seal writes, as it writes it.
+    files[image_check.SOURCES] = image_guest.sources_text(values).encode()
     files[image_check.PREFERENCES] = (
         f'Package: {" ".join(image_check.refused("refused"))}\nPin: version *\n'
         'Pin-Priority: -1\n').encode()
     files['var/lib/apt/lists/lock'] = b''
+    files[image_check.BOOT_PIN] = (ROOT / 'image/guest/way-boot.pref').read_bytes()
     files[image_check.EXPOSURE] = (ROOT / 'image/guest/99-way-kernel-exposure.conf').read_bytes()
     files['usr/lib/sysctl.d/55-kernel-hardening.conf'] = b'kernel.kptr_restrict = 1\n'
     boot = {'grub/i386-pc/normal.mod': grub, 'grub/grub.cfg': b'# fixture\n'}
@@ -253,10 +259,15 @@ def check_cases(work):
         ('package record differs', replace('etc/way/distribution-packages', '\t1.0-0', '\t9'),
          'distribution-packages differs'),
         ('archive entry enabled', replace(image_check.SOURCES, 'Enabled: no\n', ''), 'entry is enabled'),
-        ('archive entry live', replace(image_check.SOURCES, 'snapshot.ubuntu.com', 'archive.ubuntu.com'),
+        ('archive entry live', replace(image_check.SOURCES, 'URIs: https://snapshot.ubuntu.com', 'URIs: https://archive.ubuntu.com'),
          'does not name the snapshot'),
         ('second archive entry', add('etc/apt/sources.list.d/extra.list', b'deb http://x y z\n'),
          'other archive entries'),
+        ('kernel pin altered', replace(image_check.BOOT_PIN, 'Pin-Priority: -1', 'Pin-Priority: 500'),
+         'way-boot.pref is missing or not the project'),
+        ('preference of no owner', add('etc/apt/preferences.d/extra.pref',
+                                       b'Package: *\nPin: release a=x\nPin-Priority: 1001\n'),
+         'APT preferences of no owner'),
         ('legacy archive line', add('etc/apt/sources.list', b'deb http://x y z\n'),
          'sources.list has an entry'),
         ('refusal missing', remove(image_check.PREFERENCES), 'APT preference'),
@@ -470,6 +481,62 @@ def image_builders_case():
            '"$payload/manifest" "$payload/agentic.manifest"' in agentic)
 
 
+def agreement_case():
+    """The three preview units agree on what the image holds (preview stack): the list, the
+    kernel unit's pin, the brand check's deny rules, the own packages and the archive entry."""
+    pin = (ROOT / 'image/guest/way-boot.pref').read_text()
+    pinned = [glob for line in pin.splitlines() if line.startswith('Package: ')
+              for glob in line.split()[1:]]
+    names = image_check.listed('standard') | image_check.listed('uefi')
+    ours = image_check.own()
+    import fnmatch  # pylint: disable=import-outside-toplevel
+    clash = sorted(name for name in names | ours if any(fnmatch.fnmatchcase(name, g) for g in pinned))
+    result('no listed package is one the kernel pin refuses', bool(pinned) and not clash, str(clash))
+    spec = importlib.util.spec_from_file_location('preview_kernels', ROOT / 'tools/preview-kernels.py')
+    kernels = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernels)
+    foreign = sorted(name for name in names | ours if kernels.KERNEL_PACKAGE.fullmatch(name))
+    result('no listed package is one tools/preview-kernels.py calls foreign', not foreign, str(foreign))
+    held = [row[0] for row in image_check.entries(image_check.PACKAGES / 'held.list')]
+    result('no held glob covers a pinned package',
+           not [g for g in held if any(fnmatch.fnmatchcase(p.rstrip('*'), g) or fnmatch.fnmatchcase(g, p)
+                                       for p in pinned)], str(held))
+    rules = brand_check.PACKAGES + brand_check.BOOT_RULES
+    denied = {name: pattern for name in names for _g, pattern in rules if fnmatch.fnmatchcase(name, pattern)}
+    unexcused = sorted(name for name in denied if name not in brand_check.KEPT)
+    result('every listed package a brand rule denies is an exact exception', not unexcused, str(unexcused))
+    lonely = sorted(name for name in denied if name in brand_check.KEPT
+                    and not set(brand_check.KEPT[name][0]) & names)
+    result('each exception\'s dependent is listed', not lonely, str(lonely))
+    stale = sorted(name for name in brand_check.KEPT if name not in names)
+    result('no exception outlives its package in the list', not stale, str(stale))
+    result('every exception says why it shows nothing',
+           all(len(reason) > 20 and users for users, reason in brand_check.KEPT.values()))
+    result('the brand check enforces every group', set(brand_check.LANDED) == set(brand_check.GROUPS))
+    stage = (ROOT / 'image/brand-stage.sh').read_text()
+    result('the own packages are the staged brand packages, not listed, not refused',
+           ours and all(f'{name}.deb' in stage for name in ours) and not ours & names and
+           not [n for n in ours for g in image_check.refused('refused') if fnmatch.fnmatchcase(n, g)],
+           str(sorted(ours)))
+    values = snapshot()
+    entry = brand_check.enabled_sources('/etc/apt/sources.list.d/ubuntu.sources',
+                                        image_guest.sources_text(values))
+    legacy = brand_check.enabled_sources('/etc/apt/sources.list', image_guest.LEGACY_SOURCES_TEXT)
+    result('the archive entry the seal writes passes the brand check\'s archive-source rule',
+           not entry and not legacy, f'{entry} {legacy}')
+    enabled = image_guest.sources_text(values).replace('Enabled: no\n', '')
+    result('the same entry enabled fails that rule',
+           bool(brand_check.enabled_sources('/etc/apt/sources.list.d/ubuntu.sources', enabled)))
+    builds = ('image/build.sh', 'image/secureboot/build.sh', 'tools/release/build-test-image.sh',
+              'services/agentic/image.sh')
+    strict = {path: [line for line in (ROOT / path).read_text().splitlines()
+                     if 'image/brand-check.py' in line and not line.lstrip().startswith('#')]
+              for path in builds}
+    result('every image build runs the strict brand check, once',
+           all(len(lines) == 1 and '--builder' not in lines[0] and '--enforce' not in lines[0]
+               and '--report' not in lines[0] for lines in strict.values()), str(strict))
+
+
 def guest_scripts_case():
     """Every guest script that installs packages takes them from the snapshot."""
     tracked = subprocess.run(['git', '-C', str(ROOT), 'ls-files', 'image', 'tools/instance', 'services',
@@ -487,6 +554,10 @@ def guest_scripts_case():
         # composes the two), whose snapshot stays the only source until the seal.
         if path == 'image/secureboot/builder.sh':
             continue
+        # Runs from image/builder.sh after the snapshot helper, in the same builder guest
+        # (its apt-get update only when the snapshot's indexes are not there yet).
+        if path == 'image/guest/boot-purge.sh':
+            continue
         offenders.append(path)
     result('guest scripts that install packages use the snapshot', not offenders, str(offenders))
     helper = (ROOT / 'tools/instance/run-instance.sh').read_text()
@@ -503,6 +574,7 @@ def main():
     exposure_case()
     guest_scripts_case()
     image_builders_case()
+    agreement_case()
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)

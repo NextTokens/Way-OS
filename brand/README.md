@@ -36,7 +36,8 @@ viewer and the desktop's own loader show.
 ## What an image gets
 
 Two packages, built on the build machine by `brand.py stage` (owned by root, every time at
-`SOURCE_DATE_EPOCH`) and installed in the builder guest by `image/brand.sh`:
+`SOURCE_DATE_EPOCH`), installed in the builder guest by the image's package step with the package
+list (`image/packages/own.list`, one solver run) and finished by `image/brand.sh`:
 
 - **`waylinux-brand`**: the mark as `waylinux-logo` in the `hicolor` sizes 16 to 512 and
   scalable, `waylinux-logo-text` and `waylinux-logo-text-dark` (the wordmark; GNOME's About page

@@ -77,6 +77,8 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$TMPDIR/canonical.raw" "$(cat "$payload/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$payload/archive-excludes"
 rm -f "$TMPDIR/image.raw"
+# The strict brand check, as on the standard image this one extends.
+python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$WL_IMAGE_OUT/way-agentic.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$WL_IMAGE_OUT/way-agentic.new.qcow2"

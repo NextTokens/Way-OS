@@ -20,7 +20,7 @@ python3 "$WL/tests/way-brand/brand_test.py" || rc=1
 python3 "$WL/tests/way-brand/detectors_test.py" || rc=1
 python3 "$WL/tests/way-brand/check_test.py" || rc=1
 if [ "$#" -ge 1 ]; then
-    python3 "$WL/image/brand-check.py" --builder "$1" || rc=1
+    python3 "$WL/image/brand-check.py" "$1" || rc=1
 fi
 [ "$rc" = 0 ] && echo 'way-brand: PASS' || echo 'way-brand: FAIL'
 exit "$rc"

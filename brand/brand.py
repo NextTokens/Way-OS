@@ -277,10 +277,13 @@ def brand_tree(root, values):
     write(root, '/usr/share/plymouth/themes/waylinux/progress.png', pixel.getvalue())
     write(root, '/usr/share/doc/waylinux-brand/copyright', copyright_text(values, 'brand'))
     # Settings lists a panel only with its desktop file: the distributor's own panel (dock and
-    # desktop icons, which are gone) is not installed.
+    # desktop icons, which are gone) is not installed. Nor is the shell's mode file of the
+    # distributor's session (gnome-shell-common), whose session package is purged.
     write(root, '/etc/dpkg/dpkg.cfg.d/waylinux-brand',
           "# The distributor's Settings panel for its dock is not installed on WayLinux.\n"
-          'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n')
+          'path-exclude=/usr/share/applications/gnome-ubuntu-panel.desktop\n'
+          "# Nor the shell mode of the distributor's session, which is not installed.\n"
+          'path-exclude=/usr/share/gnome-shell/modes/ubuntu.json\n')
 
 
 def copyright_text(values, kind):

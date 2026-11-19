@@ -197,17 +197,43 @@ are recorded PCR observations, not signed TPM quotes.
 
 The image is still made on the distribution's cloud image (the builder guest's own
 disk), but its packages are this project's list: `image/packages/preview.list` names
-every installed binary package exactly, with no distributor metapackage (1,134 in the
-standard image, 1,141 in the Secure Boot and release images). The builder guest takes
+every installed binary package of the distribution exactly, with no distributor metapackage
+(1,110 in the standard image, 1,117 in the Secure Boot and release images), and
+`image/packages/own.list` names this project's own two (`waylinux-brand`,
+`waylinux-base-files`, built from `brand/`). The builder guest takes
 packages only from the dated archive snapshot `WL_ARCHIVE_SNAPSHOT` of
 `tools/instance/image.env` (`tools/instance/guest/apt-snapshot.sh`; phased updates are
 all taken, so the result does not depend on the disk's identity), brings every listed
 package to the snapshot's version, and purges every package the list does not name.
 
+The builder's steps, in this order (`image/builder.sh`, then `image/archive.sh`), and why:
+1. **The snapshot** becomes the guest's only package source (`.way-apt-snapshot.sh`).
+2. **Purge and pin** (`image/guest/boot-purge.sh`): every distribution kernel and distributor
+   loader goes, after `apt-get -s` shows that nothing else does, and `way-boot.pref` refuses
+   them. First, so that the package step's solver never sees one; its plain purge of what the
+   list leaves out would otherwise take them without that plan check.
+3. **Package sync** (`image/packages/guest.py sync`): one solver run for the list, the two own
+   packages (from the payload's `brand/*.deb`) and the Ask build tools. `waylinux-brand`
+   provides `ubuntu-wallpapers` (gnome-shell depends on it by name) and replaces the
+   distributor's artwork in the same run. Then the Ask build, then `enforce`: everything not
+   listed is purged (the distributor's session, extensions, theme and artwork among it).
+4. **Brand** (`image/brand.sh`): it now installs nothing. It requires the distributor's look to
+   be gone and `gnome-session` present, and sets the splash, GRUB's distributor name and the
+   host name. It runs after the package step and before the initrd and GRUB's menu, which
+   take those.
+5. **Our files, our kernel, its initrd, GRUB**, then the clean-up of the instance's identity.
+6. **Seal** (`image/archive.sh` calls `guest.py seal`): `enforce` again, so that nothing a
+   later step installed is left; then the archive entry is shipped disabled, the refusals are
+   written and the indexes are dropped. Last before the archive, so that it records the final
+   package set.
+7. **Checks, on the host, on the built disk:** the strict brand check, `image/packages/check.py`
+   and `tools/preview-kernels.py`. They read what was built, not what the builder meant.
+
 Which step proves what:
 - **In the builder guest** (`image/packages/guest.py`, while the snapshot's indexes are
   there), the build fails unless:
-  - the installed set equals the list;
+  - the installed set equals the list plus the own packages, the latter at the staged files'
+    versions;
   - every installed version, except the held boot chain, stands in the snapshot's
     signed indexes;
   - installing the list again would change nothing.
@@ -230,6 +256,8 @@ A hardened preview also ships, by default, none of these:
 - **Tracing and BPF**: `bpftool`, `bpfcc-tools`, `python3-bpfcc`, `bpftrace`, `strace`.
 - **Binary tools**: the `binutils` set.
 - **Orphans**: the libraries and development files that only these needed.
+- **The distribution kernel's tools**: `linux-tools-*` and `linux-perf`, built for a kernel the
+  image does not have.
 
 Kept, because a kept package depends on them:
 - the C pre-processor `cpp`: `x11-xserver-utils` needs it for `xrdb`;
@@ -243,11 +271,14 @@ stays as the only time service.
 The image ships
 `/etc/apt/sources.list.d/ubuntu.sources` pointing at the snapshot and **disabled**, and
 `/etc/apt/preferences.d/waylinux-refused.pref`, which refuses those packages from any
-source; no package index is shipped. The distribution's branding, artwork and trade
-dress are still installed: unit way-brand replaces them together with the walk detectors
-that key on them (they are marked `way-brand` in `refused.list`). The distribution's
-kernels and boot chain are held at the base disk's version (`image/packages/held.list`)
-for unit way-previewkernel. The partitions carry this project's names and identities
+source; no package index is shipped. The distribution's artwork and trade dress are refused
+too, replaced by the two own packages. The distribution's kernels and the distributor's loaders
+are not in the list: `way-boot.pref` refuses them, and `image/packages/check.py` requires that
+file to be the project's own and allows no other APT preference. Only the BIOS boot chain
+(GRUB) is held at the base disk's version during the sync (`image/packages/held.list`). The
+message-of-the-day parts of the refused services also go: `50-landscape-sysinfo`, which no
+package owns, and base-files' `50-motd-news`. A deleted conffile stays deleted when its
+package is upgraded. The partitions carry this project's names and identities
 (`waylinux-root`, `waylinux-boot`, `waylinux-bios`, `waylinux-efi`; disk and partition
 GUIDs derived from the commits, `image/reproducible.py`), and the root file system is
 labelled `waylinux-root`.
@@ -711,17 +742,22 @@ obligations, branding, update delivery and signing before any publication.
 
 The image presents itself as WayLinux (all choices PROPOSED until the owner confirms them; one
 place, `brand/brand.conf`; see `brand/README.md`). `image/brand-stage.sh` builds two packages from
-`brand/` on the build machine and `image/brand.sh` installs them in the builder guest, right after
-the desktop's settings database, before the kernel's initrd and GRUB's menu are made:
+`brand/` on the build machine. The image's package step installs them with the package list in
+one solver run (above), and `image/brand.sh` finishes the brand right after the desktop's
+settings database, before the kernel's initrd and GRUB's menu are made:
 
 - `waylinux-base-files`: `os-release`, `lsb-release`, `issue`, `issue.net`, `legal` (the factual
   attribution) and the message-of-the-day header and help text. The distributor's copies are
   diverted to `*.distrib`, so an upgrade of `base-files` cannot put its name back. GRUB's menu
   entries and the Secure Boot image's UKI `.osrel` follow `os-release`.
 - `waylinux-brand`: the mark (`waylinux-logo`), the wordmark, two wallpapers rendered from SVG at
-  build time, the Plymouth theme (default; it shows only with `splash` on the command line, which
-  today's command lines do not carry), the GSettings defaults (wallpaper, accent, Adwaita, login
-  logo, no overview at start-up).
+  build time, the Plymouth theme (default), the GSettings defaults (wallpaper, accent, Adwaita,
+  login logo, no overview at start-up). The shipped command lines carry `quiet splash`: GRUB's
+  `GRUB_CMDLINE_LINUX_DEFAULT` in `image/builder.sh` and the UKI's line in
+  `image/secureboot/builder.sh`, the two places they are built. With `splash`, the screen shows
+  the theme instead of boot text until the login screen. The serial console keeps the kernel's
+  lines and the login prompt the walks read; what Plymouth itself writes there is seen in the
+  guest.
 - The plain GNOME session (`gnome-session`) replaces the distributor's; its session, desktop
   extensions (dock, desktop icons), shell theme, settings, artwork and desktop metapackage are
   purged. GDM's default session is `gnome.desktop`; the host name is `waylinux`.
@@ -738,9 +774,20 @@ folders, because the distributor's marks reach such files only through its own p
 script's deny list), and an installed one of those is a finding by itself. Its rules come in groups owned by the
 units that remove what they find: `brand`, `dress`, `identity` (this brand), `services`
 (the preview root's removals) and `boot` (the preview kernels and boot chain; the seam for its
-kernel, boot-entry and signature rules). Both image builders and `tools/release/build-test-image.sh`
-run it with `--builder`, which enforces the landed groups (`LANDED` in the script) and reports
-the others. Host cases: `sh tests/way-brand/run.sh`.
+kernel, boot-entry and signature rules). All five groups have landed with the preview stack. The standard, Secure Boot and agentic image
+builds and `tools/release/build-test-image.sh` run it strict: every group enforced, which is also
+what `--builder` means now. A package that a rule denies but that a kept package needs is an
+exact exception (`KEPT` in the script). It names its dependents and says why it shows nothing
+by itself, it is printed as kept, and it holds only while a dependent is installed. The four:
+- `libsnapd-glib-2-1`, needed by `libpipewire-0.3-modules` and `libwireplumber-0.5-0`;
+- `libwhoopsie0`, `libwhoopsie-preferences0` and `whoopsie-preferences`, needed by
+  `gnome-control-center`. Whether Settings' Privacy panel shows a row for them is a guest
+  point.
+
+The shell's mode file of the distributor's session (`modes/ubuntu.json` of
+`gnome-shell-common`) is path-excluded and removed, like the dock's Settings panel.
+`tests/way-packages/selftest.py` holds the package list against these rules, the kernel pin
+and `tools/preview-kernels.py`. Host cases: `sh tests/way-brand/run.sh`.
 
 The walk detectors key on markers of our own (`tests/way-image/screens.py`): the desktop is ready
 when the WayLinux wallpaper (`brand/marker.py`) shows unobscured over the screen's centre; a

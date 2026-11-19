@@ -179,7 +179,7 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$PAYLOAD/archive-excludes"
 rm -f "$TMPDIR/image.raw"
-python3 image/brand-check.py --builder --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
+python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "$TMPDIR/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"

@@ -50,6 +50,9 @@ KINDS = ('standard', 'uefi')
 ROOT_LABEL = 'waylinux-root'
 SOURCES = 'etc/apt/sources.list.d/ubuntu.sources'
 PREFERENCES = 'etc/apt/preferences.d/waylinux-refused.pref'
+# The kernel unit's pin (image/guest/way-boot.pref, installed by image/guest/boot-purge.sh):
+# no distribution kernel or distributor loader. tools/preview-kernels.py requires it too.
+BOOT_PIN = 'etc/apt/preferences.d/way-boot.pref'
 # Where the image builder once copied the build machine's libraries and TPM emulator.
 FORBIDDEN = ('opt/way-ask/lib/', 'usr/lib/way-image/tpm/')
 MERGED = {'bin': 'usr/bin', 'sbin': 'usr/sbin', 'lib': 'usr/lib', 'lib64': 'usr/lib64'}
@@ -82,6 +85,11 @@ def listed(kind):
 
 def refused(state):
     return [row[0] for row in entries(PACKAGES / 'refused.list') if row[2] == state]
+
+
+def own():
+    """This project's own packages (own.list), installed from the staged brand/*.deb files."""
+    return {row[0] for row in entries(PACKAGES / 'own.list')}
 
 
 def archive():
@@ -219,9 +227,9 @@ class Judge:
         if odd:
             self.fail(f'packages not plainly installed: {odd[:10]}')
         have = {name for name, (state, _) in status.items() if state == 'install ok installed'}
-        want = listed(self.kind)
+        want = listed(self.kind) | own()
         if have != want:
-            self.fail(f'installed packages differ from preview.list ({self.kind}): missing '
+            self.fail(f'installed packages differ from preview.list and own.list ({self.kind}): missing '
                       f'{sorted(want - have)[:15]}, extra {sorted(have - want)[:15]}')
         bad = sorted(name for name in have
                      if any(fnmatch.fnmatchcase(name, glob) for glob in refused('refused')))
@@ -256,6 +264,14 @@ class Judge:
         if any(line.strip() and not line.lstrip().startswith('#')
                for line in tree.text('etc/apt/sources.list').splitlines()):
             self.fail('/etc/apt/sources.list has an entry')
+        # APT preferences: this project's two files and no other (an owner for each).
+        strangers = sorted(path for path in tree.files if path.startswith('etc/apt/preferences.d/')
+                           and path not in (PREFERENCES, BOOT_PIN))
+        if strangers or tree.text('etc/apt/preferences').strip():
+            self.fail(f'APT preferences of no owner: {strangers or ["etc/apt/preferences"]}')
+        if BOOT_PIN not in tree.files or \
+                tree.read(BOOT_PIN) != (ROOT / 'image/guest/way-boot.pref').read_bytes():
+            self.fail(f'{BOOT_PIN} is missing or not the project\'s (image/guest/way-boot.pref)')
         preference = tree.text(PREFERENCES)
         pinned = set(re.findall(r'^Package: (.*)$', preference, re.M)[0].split()) \
             if 'Package: ' in preference else set()

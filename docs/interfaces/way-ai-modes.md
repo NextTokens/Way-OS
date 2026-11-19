@@ -39,11 +39,15 @@ An administrator runs `way-ai-setup` on the installed guest's trusted console. I
 set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
 key is read without terminal echo and is never an argument or environment variable. A
 fixed, documented chat JSON request and response path are used. The endpoint's exact host
-is the allow-list entry. Setup writes a validated provider file, then a credential in a
-private directory. Replace writes a new credential and provider file atomically; remove
-deletes both and restarts the broker. A failed write leaves the earlier usable state.
+is the allow-list entry. Setup writes each credential under a fresh private name, syncs it,
+then atomically switches the provider file to the matching endpoint and key name. The old
+broker keeps its old key name until restart, so it cannot send the new credential to the old
+endpoint. After a successful restart, setup removes retired keys. Remove deletes the provider
+file and managed credentials, then restarts the broker. A failed staging write leaves the
+earlier pair active; after the provider-file rename the new pair is active, even if a later
+restart or retired-key cleanup reports an error.
 
-The credential rests at `/etc/wayllm/keys/primary`, in a directory owned by `way-ask`
+The active credential rests at `/etc/wayllm/keys/primary-<random id>`, in a directory owned by `way-ask`
 and mode 0700, with the regular file owned by `way-ask` and mode 0600. The broker's
 `way-ask` service principal alone reads it. The answer route runs as the separate
 `way-ask-route` user, which can create its socket through the runtime directory's group

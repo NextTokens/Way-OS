@@ -20,6 +20,13 @@ wrong = secrets.token_hex(24)
 requests = []
 
 
+def active_key():
+    config = Path('/etc/wayllm/providers.d/primary.conf').read_text()
+    name = next(line.removeprefix('key_name = ') for line in config.splitlines()
+                if line.startswith('key_name = '))
+    return Path('/etc/wayllm/keys') / name
+
+
 class StandIn(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -101,7 +108,7 @@ try:
     setup('set', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                   (b'Provider model name:', 'test-model'),
                   (b'Provider key (input hidden):', token)])
-    key = Path('/etc/wayllm/keys/primary')
+    key = active_key()
     assert key.stat().st_mode & 0o777 == 0o600
     assert key.parent.stat().st_mode & 0o777 == 0o700
     assert cmd('runuser', '-u', 'nobody', '--', 'cat', str(key)).returncode != 0
@@ -114,12 +121,16 @@ try:
     setup('replace', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                       (b'Provider model name:', 'test-model'),
                       (b'Provider key (input hidden):', wrong)])
+    wrong_key = active_key()
+    assert wrong_key != key and not key.exists() and wrong_key.read_text() == wrong
     refused = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert refused.returncode == 1 and b'provider authentication refused' in refused.stdout, refused
     setup('replace', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
                       (b'Provider model name:', 'test-model'),
                       (b'Provider key (input hidden):', token)])
-    assert key.read_text() == token, 'replacement did not restore credential bytes'
+    key = active_key()
+    assert key != wrong_key and not wrong_key.exists() and key.read_text() == token, \
+        'replacement did not atomically switch the credential name'
     restored = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert restored.returncode == 0, restored
     pid = int(cmd('systemctl', 'show', 'wayllm-broker.service', '-p', 'MainPID', '--value').stdout)

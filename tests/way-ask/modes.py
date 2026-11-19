@@ -122,6 +122,13 @@ def broker():
                                   '--ca-file', str(WORK / 'ca.pem')])
 
 
+def active_key():
+    config = (install / 'etc/wayllm/providers.d/primary.conf').read_text()
+    name = next(line.removeprefix('key_name = ') for line in config.splitlines()
+                if line.startswith('key_name = '))
+    return install / 'etc/wayllm/keys' / name
+
+
 try:
     b = broker()
     a = start('way-askd', [])
@@ -141,7 +148,7 @@ try:
     stop(b)
     endpoint = f'https://localhost:{server.server_port}/answer'
     setup('set', endpoint, 'test-model', token)
-    key_file = install / 'etc/wayllm/keys/primary'
+    key_file = active_key()
     check(key_file.stat().st_mode & 0o777 == 0o600 and
           key_file.parent.stat().st_mode & 0o777 == 0o700,
           'credential is in private 0600 file under 0700 directory')
@@ -165,10 +172,19 @@ try:
     check(ai('--tokens', '999', 'hello').returncode == 1 and len(requests) == before,
           'configured over-budget request refused without dispatch')
     setup('replace', endpoint, 'test-model', wrong)
+    check(active_key() != key_file and not key_file.exists(),
+          'replacement switches to a fresh key name and retires the old file')
+    before = len(requests)
+    check(ai('hello').returncode == 3 and len(requests) == before,
+          'old broker cannot send replacement key to old endpoint before reload')
+    stop(b)
+    b = broker()
     result = ai('hello')
     check(result.returncode == 1 and b'provider authentication refused' in result.stdout,
           'wrong key is configured but refused')
     setup('replace', endpoint, 'test-model', token)
+    stop(b)
+    b = broker()
     check(ai('hello').returncode == 0, 'replacement restores configured answer')
     setup('replace', 'https://localhost:1/answer', 'test-model', token)
     stop(b)
@@ -176,6 +192,7 @@ try:
     result = ai('hello')
     check(result.returncode == 1 and b'provider transport failed' in result.stdout,
           'unreachable endpoint is configured but unavailable')
+    key_file = active_key()
     setup('remove')
     stop(b)
     b = broker()

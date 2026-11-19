@@ -155,6 +155,26 @@ fn owner(path: &Path) -> io::Result<()> {
     #[cfg(way_ai_setup_test)] { let _ = path; }
     Ok(())
 }
+fn new_key_name() -> io::Result<String> {
+    let mut random = [0u8; 8];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(format!("primary-{:016x}", u64::from_be_bytes(random)))
+}
+fn managed_key(name: &str) -> bool {
+    name == "primary" || name.strip_prefix("primary-").is_some_and(|suffix|
+        suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+fn cleanup_keys(directory: &Path, keep: Option<&str>) -> io::Result<()> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| io::Error::other("invalid credential filename"))?;
+        if managed_key(name) && Some(name) != keep {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    File::open(directory)?.sync_all()
+}
 fn restart() -> io::Result<()> {
     #[cfg(not(way_ai_setup_test))]
     {
@@ -186,15 +206,14 @@ fn run() -> io::Result<()> {
     fixed_directory(&key_dir, 0o700)?;
     owner(&key_dir)?;
     let config = config_dir.join("primary.conf");
-    let key = key_dir.join("primary");
-    let exists = config.exists() || key.exists();
+    let exists = config.exists() || fs::read_dir(&key_dir)?.next().is_some();
     let operation = if args[1] == "remove" { "remove" }
         else if exists { "replace" } else { "set" };
     if operation == "remove" {
         if !exists { println!("AI is already not configured."); return Ok(()); }
         audit(&base, operation)?;
         if config.exists() { fs::remove_file(&config)?; }
-        if key.exists() { fs::remove_file(&key)?; }
+        cleanup_keys(&key_dir, None)?;
         restart()?;
         println!("AI not configured. Provider and credential removed.");
         return Ok(());
@@ -205,22 +224,25 @@ fn run() -> io::Result<()> {
     if !model_valid(&model) { return Err(io::Error::other("invalid model name")); }
     let mut secret = line("Provider key (input hidden): ", true)?;
     if !key_valid(&secret) { erase(&mut secret); return Err(io::Error::other("invalid credential")); }
-    let config_text = format!("name = primary\nbase_url = {endpoint}\ndefault_model = {model}\nrequest_template = {{\"model\":\"${{MODEL}}\",\"messages\":[{{\"role\":\"user\",\"content\":\"${{PROMPT}}\"}}],\"max_tokens\":${{MAX_TOKENS}},\"temperature\":${{TEMPERATURE}}}}\nresponse_path = choices[0].message.content\nmax_output_tokens = 256\nallowed_hosts = {host}\nkey_name = primary\nauth_header = Authorization: Bearer ${{API_KEY}}\n");
-    let new_key = key_dir.join("primary.new");
+    let key_name = new_key_name()?;
+    let config_text = format!("name = primary\nbase_url = {endpoint}\ndefault_model = {model}\nrequest_template = {{\"model\":\"${{MODEL}}\",\"messages\":[{{\"role\":\"user\",\"content\":\"${{PROMPT}}\"}}],\"max_tokens\":${{MAX_TOKENS}},\"temperature\":${{TEMPERATURE}}}}\nresponse_path = choices[0].message.content\nmax_output_tokens = 256\nallowed_hosts = {host}\nkey_name = {key_name}\nauth_header = Authorization: Bearer ${{API_KEY}}\n");
+    let new_key = key_dir.join(&key_name);
     let new_config = config_dir.join("primary.conf.new");
     let staged = (|| -> io::Result<()> {
         save(&new_key, secret.as_bytes(), 0o600)?;
         owner(&new_key)?;
         save(&new_config, config_text.as_bytes(), 0o644)?;
-        audit(&base, operation)?;
-        fs::rename(&new_key, &key)?;
-        fs::rename(&new_config, &config)?;
         File::open(&key_dir)?.sync_all()?;
+        audit(&base, operation)?;
+        // The old broker retains its old key name until restart. This single
+        // config rename switches endpoint and key name together for a new one.
+        fs::rename(&new_config, &config)?;
         File::open(&config_dir)?.sync_all()?;
-        restart()
+        restart()?;
+        cleanup_keys(&key_dir, Some(&key_name))
     })();
     erase(&mut secret);
-    if new_key.exists() { let _ = fs::remove_file(&new_key); }
+    if new_config.exists() && new_key.exists() { let _ = fs::remove_file(&new_key); }
     if new_config.exists() { let _ = fs::remove_file(&new_config); }
     staged?;
     println!("AI provider configured. Questions use model output labelled unvalidated.");

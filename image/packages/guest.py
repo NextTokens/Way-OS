@@ -301,10 +301,22 @@ def enforce():
     purge = sorted(set(packages) - want)
     if purge:
         simulated = output(['apt-get', '-s', 'purge'] + [name for name in purge if name in have])
+        (RESULTS / 'packages-purge-plan.log').write_text(simulated)
         taken = set(re.findall(r'^(?:Purg|Remv) (\S+)', simulated, re.M))
         if taken & want:
+            # The solver's own reason, for the list's next iteration: what each listed package
+            # the purge would take depends on, and which of those the purge removes.
+            fields = output(['dpkg-query', '-W', '-f',
+                             '${Package}: Depends: ${Depends}; Pre-Depends: ${Pre-Depends}\n']
+                            + sorted(taken & want))
+            gone = sorted(taken - want)
+            (RESULTS / 'packages-purge-plan.log').write_text(
+                simulated + '\n# listed packages the purge would take, and their fields:\n' + fields +
+                '# unlisted packages it removes: ' + ' '.join(gone) + '\n')
+            for line in fields.splitlines():
+                say(f'needs: {line}')
             fail('purging the unlisted packages would remove listed ones: '
-                 + ' '.join(sorted(taken & want)[:20]))
+                 + ' '.join(sorted(taken & want)[:20]) + ' (packages-purge-plan.log)')
         run(['apt-mark', 'manual'] + sorted(want), 'packages-enforce.log')
         gone = [name for name in purge if name in have]
         if gone:

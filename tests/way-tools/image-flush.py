@@ -19,8 +19,9 @@ Then the shutdown, and the journal read from the disk and judged.
                  private disk, after every service, session and the display manager have stopped):
                  the kernel's notice of the dropped copies is in the journal, and the walk must FAIL,
                  for that reason alone (burst_reason): (i) the burst completed: its own marker,
-                 "way-burst-done-<token> ran=200", logged by the burst after its 200 runs, is in
-                 the journal on the disk; (ii) the walk failed in the kernel-log judge, whose one
+                 "way-burst-done-<token> ran=200 executed=200 statuses=...", logged by the burst
+                 once its 200 `who` runs have returned (each executed: no status 126 or 127), is
+                 in the journal on the disk; (ii) the walk failed in the kernel-log judge, whose one
                  fault is the record of
                  priority 0 to 4, every finding it names (its own lines, not a text anywhere) is a
                  "kauditd_printk_skb: N callbacks suppressed" notice with N > 0; (iii) the serials
@@ -63,8 +64,16 @@ SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-too
 MEDIUM = Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
 BURST_TOKEN = secrets.token_hex(8)
 # The burst, then its marker in the user's journal (the journal on the disk is read after the walk).
-BURST = ("ran=$(seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1; echo @' | wc -l)\n"
-         f"logger -t way-burst \"way-burst-done-{BURST_TOKEN} ran=$ran\"\n")
+# Each run prints the exit status of its `who` once `who` has returned: ran counts the runs that
+# got that far, executed those whose `who` was executed at all (any status but the shell's 126,
+# not executable, and 127, not found: `who` has run and been denied its reads, whatever its own
+# status then), statuses how often each status came.
+BURST = ("statuses=$(seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1; echo $?')\n"
+         "ran=$(printf '%s\\n' \"$statuses\" | grep -c .)\n"
+         "executed=$(printf '%s\\n' \"$statuses\" | grep -c -v -x -e 126 -e 127)\n"
+         "counted=$(printf '%s\\n' \"$statuses\" | sort -n | uniq -c | awk '{ printf \"%s%s:%s\", s, $2, $1; s = \",\" }')\n"
+         f"logger -t way-burst \"way-burst-done-{BURST_TOKEN} ran=$ran executed=$executed statuses=$counted\"\n")
+COMPLETE = re.compile(r' ran=200 executed=200 statuses=[0-9:,]+$')
 # The scripts the modes start from the power-off line (written through the serial login).
 STAGED = {
     '/tmp/way-burst.sh': BURST,
@@ -85,8 +94,8 @@ def burst_reason(detail, export_text, marker):
     condition was not met. marker: the burst's completion line found in the disk's journal, or None."""
     if not marker:
         return '(i) not met: the burst\'s completion marker is not in the journal on the disk'
-    if not marker.endswith(' ran=200'):
-        return f'(i) not met: the burst did not complete its 200 runs ({marker!r})'
+    if not COMPLETE.search(marker):
+        return f'(i) not met: the burst did not run `who` 200 times ({marker!r})'
     if not detail:
         return '(ii) not met: the walk passed'
     if not detail.startswith('kernel log of boot '):
@@ -96,8 +105,19 @@ def burst_reason(detail, export_text, marker):
         return f'(ii) not met: the judge did not fail with exactly one fault: {faults or "no FAIL line"}'
     if not re.search(r'^judge-boot: [^:]+: a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4', detail, re.M):
         return '(ii) not met: the judge\'s fault is not the one of a record of priority 0 to 4'
-    findings = [line for line in re.findall(r'^judge-boot: [^:]+:   (.*)$', detail, re.M)
-                if not line.startswith('judge-log: ')]
+    shown = [line for line in re.findall(r'^judge-boot: [^:]+:   (.*)$', detail, re.M)]
+    findings = [line for line in shown if not line.startswith('judge-log: ')]
+    # The judge prints at most ten different lines of each kind, then its count of them
+    # (tools/judge-log.sh, report): every kind it counted must be warnings, and their number of
+    # different lines must be the number shown here, or a finding went unseen.
+    summaries = [re.match(r'judge-log: (\d+) (\w+) lines \((\d+) different\)$', line) for line in shown]
+    summaries = [match for match in summaries if match]
+    if [match.group(2) for match in summaries] != ['warning']:
+        return '(ii) not met: the judge\'s counts are not of warnings alone: ' + \
+            (', '.join(match.group(0) for match in summaries) or 'no count line')
+    if int(summaries[0].group(3)) != len(set(findings)):
+        return (f'(ii) not met: the judge counted {summaries[0].group(3)} different warning lines and showed '
+                f'{len(set(findings))}: a finding is not shown')
     # The judge's own line for a record of priority 0 to 4 (tools/judge-log.sh, report warning).
     notice = re.compile(r'^warning: <[0-4]> (\[ *[0-9.]+\] )?kauditd_printk_skb: ([0-9]+) callbacks suppressed$')
     if not findings:
@@ -241,7 +261,7 @@ def burst_marker(module, disk, run):
         subprocess.run([str(ROOT / 'local/toolroot/usr/sbin/debugfs'), '-R', f'rdump /var/log/journal {work}',
                         f'{raw}?offset={offset}'], check=True, capture_output=True)
         raw.unlink()
-        wanted = re.compile(rb'way-burst-done-' + BURST_TOKEN.encode() + rb' ran=\d+')
+        wanted = re.compile(rb'way-burst-done-' + BURST_TOKEN.encode() + rb' ran=\d+ executed=\d+ statuses=[0-9:,]*')
         for path in sorted(work.rglob('*.journal')):
             found = wanted.search(path.read_bytes())
             if found:
@@ -266,7 +286,7 @@ def main():
         verdict, detail, serials, _, marker = walk_old(f'old-{args.mode}', old_root(args.old), args.mode)
         print(f'image-flush: {args.mode}: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
         print(f'image-flush:   {serials}; burst marker: {marker or "NOT FOUND"}')
-        good &= verdict == 'PASS' and bool(marker) and marker.endswith(' ran=200')
+        good &= verdict == 'PASS' and bool(marker) and bool(COMPLETE.search(marker))
     verdict, detail, serials, export, marker = walk_current(f'new-{args.mode}', args.mode)
     text = export.read_text(errors='replace') if export.exists() else ''
     reason = burst_reason(detail if verdict == 'FAIL' else '', text, marker)

@@ -446,7 +446,7 @@ def main():
 
     # The one-sided dialog control's verdict (tests/way-tools/image-flush.py, burst_reason).
     flush_control = load('image_flush', ROOT / 'tests/way-tools/image-flush.py')
-    DONE = 'way-burst-done-0123456789abcdef ran=200'
+    DONE = 'way-burst-done-0123456789abcdef ran=200 executed=200 statuses=0:200'
 
     def export_of(printed_who, dropped, notice=True, before=5):
         lines = [f'<5>[ 1.0] audit: type=1400 audit(1.0:{n}): apparmor="DENIED" profile="other"' for n in range(1, before + 1)]
@@ -460,9 +460,12 @@ def main():
         lines.append(f'<5>[ 3.0] audit: type=1400 audit(3.0:{serial + 1}): apparmor="DENIED" profile="fusermount3"')
         return '\n'.join(lines) + '\n'
 
-    def detail_of(*findings, faults=1):
+    def detail_of(*findings, faults=1, counted=None):
+        # As tools/judge-log.sh prints them: the different warning lines, ten at most, then its count.
+        counted = len(set(findings)) if counted is None else counted
         return ("kernel log of boot 'boot' did not pass; see x:\n"
                 + ''.join(f'judge-boot: boot:   {f}\n' for f in findings)
+                + (f'judge-boot: boot:   judge-log: {counted} warning lines ({counted} different)\n' if findings else '')
                 + 'judge-boot: boot:   judge-log: passed by the allow-list: power-down (1)\n'
                 + 'judge-boot: boot: a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4 that the allow-list does not name\n'
                 + f'judge-boot: boot: FAIL ({faults} faults)\n')
@@ -471,7 +474,16 @@ def main():
            flush_control.burst_reason(detail_of(notice), export_of(400, 400), DONE) is None)
     for name, detail, export, marker in [
             ('a burst whose completion marker is missing', detail_of(notice), export_of(400, 400), None),
-            ('a burst that did not complete its runs', detail_of(notice), export_of(400, 400), DONE.replace('=200', '=120')),
+            ('a burst that did not complete its runs', detail_of(notice), export_of(400, 400), DONE.replace('ran=200', 'ran=120')),
+            ('a burst whose who was not executed', detail_of(notice), export_of(400, 400),
+             DONE.replace('executed=200 statuses=0:200', 'executed=0 statuses=127:200')),
+            ('ten notices and an eleventh, unrelated warning the judge did not show',
+             detail_of(*[notice.replace('86.4', f'86.{n}') for n in range(10)], counted=11), export_of(400, 400), DONE),
+            ('a judge count that is not of warnings (a splat counted)',
+             detail_of(notice).replace('judge-log: 1 warning lines (1 different)', 'judge-log: 1 warning lines (1 different)\njudge-boot: boot:   judge-log: 1 splat lines (1 different)'),
+             export_of(400, 400), DONE),
+            ('no count line of the judge', detail_of(notice).replace('judge-boot: boot:   judge-log: 1 warning lines (1 different)\n', ''),
+             export_of(400, 400), DONE),
             ('a substring-only match (the notice text in a failure outside the judge)',
              'the power-off dialog did not appear; screen: kauditd_printk_skb: 400 callbacks suppressed', export_of(400, 400), DONE),
             ('the notice text inside another finding of the judge',

@@ -69,37 +69,37 @@ esac
 # An object context: the OBJ_PID record of a child killed under one rule.
 # AppArmor labels the object but does not announce itself as a provider of
 # object contexts, so the kernel asks the first module with the hook: only
-# the order gets this one right (bpffirst only reports it).
+# the order gets this one right. With bpf ahead, the record would lose obj=
+# and log an error, so bpffirst switches auditing on and off and kills no one.
 # Switching auditing off again is a configuration change, and the kernel
 # refuses one whose record cannot carry the subject.
-if out=$(/way/audit_probe objpid); then
+probe=objpid
+[ "$mode" = bpffirst ] && probe=config
+if out=$(/way/audit_probe "$probe"); then
 	ok "audit_config_changes_are_allowed"
 else
 	bad "audit_config_changes_are_allowed"
 fi
 echo "$out" | sed 's/^/WAY-LSMORDER /'
-child=$(echo "$out" | sed -n 's/.* killed //p')
-record=
-for i in 1 2 3 4 5 6 7 8 9 10; do
-	record=$(dmesg | grep "type=1318 " | grep " opid=$child ")
-	[ -n "$record" ] && break
-	sleep 1
-done
-echo "WAY-LSMORDER record ${record:-none}"
-case "$mode $record" in
-bpffirst*) note "obj_pid with bpf ahead of apparmor: ${record:-none}" ;;
-*" obj=unconfined "*) ok "obj_pid_has_apparmor_object" ;;
-*) bad "obj_pid_has_apparmor_object" ;;
-esac
+if [ "$probe" = objpid ]; then
+	child=$(echo "$out" | sed -n 's/.* killed //p')
+	record=
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		record=$(dmesg | grep "type=1318 " | grep " opid=$child ")
+		[ -n "$record" ] && break
+		sleep 1
+	done
+	echo "WAY-LSMORDER record ${record:-none}"
+	case "$record" in
+	*" obj=unconfined "*) ok "obj_pid_has_apparmor_object" ;;
+	*) bad "obj_pid_has_apparmor_object" ;;
+	esac
+else
+	note "obj_pid not probed: with bpf ahead of apparmor it needs the order"
+fi
 
 # The kernel's own complaint, at error priority, for any of the above.
-if [ "$mode" = bpffirst ]; then
-	dmesg | grep 'audit: error in audit_log_obj_ctx' | head -3 |
-		sed 's/^/WAY-LSMORDER note kernel /'
-	errors=$(dmesg | grep -E 'audit: error in audit_log_subj_ctx')
-else
-	errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx|audit_panic: [0-9]+ callbacks suppressed')
-fi
+errors=$(dmesg | grep -E 'audit: error in audit_log_(subj|obj)_ctx|audit_panic: [0-9]+ callbacks suppressed')
 if [ -z "$errors" ]; then
 	ok "no_audit_context_errors"
 else

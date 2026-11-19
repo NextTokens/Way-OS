@@ -20,7 +20,7 @@ tools/run-vm.sh, without policy (every task is `unconfined`):
 |---|---|---|
 | `product` | `security=apparmor` (instance, both images) | the order of `lsm-order` |
 | `default` | nothing | the built-in order alone gives the same, AppArmor on |
-| `bpffirst` | `lsm=` with bpf ahead of apparmor | the audit subject survives any order (kernel asks it by ID); attr/current and obj= are reported, not asserted |
+| `bpffirst` | `lsm=` with bpf ahead of apparmor | the audit subject survives any order (kernel asks it by ID); attr/current is reported, not asserted; no OBJ_PID record is made (it would lose obj= and log an error: the object needs the order), auditing is only switched on and off |
 
 Each boot asserts, one `WAY-LSMORDER ok|FAILED <name>` line each: `lsm_order`;
 `attr_current_is_apparmors`, `attr_apparmor_current`; `user_avc_has_apparmor_subject` (an

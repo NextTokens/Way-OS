@@ -13,6 +13,7 @@
  *                            exit), kills a child, removes the rule and
  *                            switches auditing off again: the kernel logs an
  *                            OBJ_PID record with the child's object context
+ *   audit_probe config       switches auditing on and off again, nothing else
  *
  * Prints one "audit_probe ..." line; exits 0 when the kernel accepted every
  * request, 1 otherwise. What the kernel logged is judged by test.sh.
@@ -270,6 +271,24 @@ off:
 	return ret;
 }
 
+static int config(void)
+{
+	int fd = nl_open(), rc;
+
+	rc = set_enabled(fd, 1);
+	if (rc) {
+		printf("audit_probe config enable: %s\n", strerror(-rc));
+		return 1;
+	}
+	rc = set_enabled(fd, 0);
+	if (rc) {
+		printf("audit_probe config disable: %s\n", strerror(-rc));
+		return 1;
+	}
+	printf("audit_probe config switched on and off\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -279,6 +298,8 @@ int main(int argc, char **argv)
 		return siginfo();
 	if (argc == 2 && !strcmp(argv[1], "objpid"))
 		return objpid();
-	fprintf(stderr, "usage: audit_probe avc <text> | siginfo | objpid\n");
+	if (argc == 2 && !strcmp(argv[1], "config"))
+		return config();
+	fprintf(stderr, "usage: audit_probe avc <text> | siginfo | objpid | config\n");
 	return 2;
 }

@@ -31,7 +31,9 @@ merged and at each integration of a batch of changes (the automatic checks run n
 The installable-system side has barely started: the product kernel is configured for virtual machines, nothing has run on real hardware, there is
 no update mechanism, the images are signed with test keys, and the answers of the `ai` command
 come from a mock. Do not install it on a machine you rely on. `docs/ROADMAP.md` lists what
-stands between today and a first release.
+stands between today and a first release. What the system does not protect is stated plainly
+in `docs/LIMITATIONS.md`; the security review records are indexed in `docs/review/README.md`;
+and security reports go through the private channel in `SECURITY.md`.
 
 ### What a machine needs
 
@@ -123,6 +125,9 @@ Each guest boot is judged by `tools/judge-boot.sh` with the lists in `tools/judg
 | `docs/ROADMAP.md` | The road to the first release: goals, stages and their exit conditions |
 | `docs/STATUS.md` | Where the work stands |
 | `docs/DECISIONS.md` | Decisions the owner has taken about publication and the first release |
+| `SECURITY.md` | How to report a security problem, what is supported, what to expect |
+| `docs/LIMITATIONS.md` | What the system does not protect and does not yet claim |
+| `docs/review/` | The security review records and their index |
 | `kernel/` | Base release, configuration fragments, exported patch series |
 | `tools/` | Fetch, build and guest scripts |
 | `linux/` | The kernel tree (untracked; its own repository) |

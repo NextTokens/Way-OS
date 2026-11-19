@@ -97,9 +97,10 @@ the commits it checks, and no other refs. Read your diff, your commit messages, 
 and notes you push.
 
 **Security problems are not reported in public.** Do not put the details of a weakness that is
-not yet fixed in an issue, a pull request, a commit message or a test name. A security policy
-with a private contact will be published in this repository; until it is, open an issue that
-says only that you have a security report and asks for a private channel, with no details.
+not yet fixed in an issue, a pull request, a commit message or a test name. Report through the
+private channel named in `SECURITY.md` (GitHub's private vulnerability reporting), and nowhere
+else. The limits that are already documented are in `docs/LIMITATIONS.md`; the review records
+and what they omit are indexed in `docs/review/README.md`.
 
 **The history is a sanitized export** of the development history: `docs/HISTORY.md` says what
 that means for commit ids cited elsewhere.

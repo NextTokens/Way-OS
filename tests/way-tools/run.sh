@@ -1541,6 +1541,7 @@ spdx_case 1 .github/workflows/host.yml "a YAML file without a line fails" 'on: p
 spdx_case 0 .github/workflows/host.yml "a YAML file with its line passes" '# SPDX-License-Identifier: GPL-3.0-or-later\non: push\n'
 spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
 spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
+spdx_case 1 tools/instance/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

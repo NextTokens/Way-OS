@@ -7,6 +7,13 @@
  * records go to the kernel's audit chain in BACKEND=kernel builds, stamping the emitter
  * itself. The host-test backend way_audit_file.c appends them to a file.
  *
+ * Changed from the original: the function is renamed from wayos_audit_emit;
+ * only the two categories the ported services emit (POLICY and AGENT) are
+ * kept, with their old values; the old system call's wire structure is
+ * removed; the backends above replace the old kernel call.  The category and
+ * severity values, the key and value bounds and the emit's arguments are the
+ * portions that keep their Apache-2.0 origin (see NOTICE).
+ *
  * The services depend on two properties and on nothing else:
  *   - a successful emit returns the record's own sequence number, greater
  *     than zero and never repeated (a consent card's correlation is the

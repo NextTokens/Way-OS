@@ -1,4 +1,5 @@
 #cloud-config
+# SPDX-License-Identifier: GPL-3.0-or-later
 # First boot of the waylinux instance. tools/instance/mk-seed.sh puts this file
 # on the seed disk as it is. It holds no secret: the only login is on the
 # serial console, which belongs to whoever runs the virtual machine.

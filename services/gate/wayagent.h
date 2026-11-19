@@ -4,7 +4,9 @@
  *
  * Origin: userland/libc/include/wayos/wayagent.h of the old WayOS tree at
  * commit a581659e.  Request and reply numbers, status codes, risk classes
- * and the 240-byte frames are the old ones.
+ * and the 240-byte frames are the old ones.  Those names, numbers, bounds and
+ * the frame layout are the portions that keep their Apache-2.0 origin (see
+ * NOTICE); the comments and the changes listed below are this project's.
  *
  * The gate is the boundary between a proposed action and the system.  Callers
  * speak verbs from a fixed registry; the gate checks its own rights, the

@@ -3,7 +3,8 @@
 """Require a licence identifier near the start of every tracked source file.
 
 A tracked file is source when its name ends in one of SOURCE_SUFFIXES, its name starts with
-"Makefile", or its first line starts with "#!" (scripts without an extension). Everything else
+"Makefile", it is a cloud-init seed file (CLOUD_INIT names), or its first line starts with
+"#!" (scripts without an extension). Everything else
 is data that cannot or need not carry a comment: documents (.md), kernel patches (.patch, each
 added file carries its own SPDX line inside), images, generated models and vectors, JSON, lock
 files, logs, settings read as values (.env, .conf, .txt, .tree, .sha256), dotfiles, and the
@@ -31,6 +32,8 @@ SOURCE_SUFFIXES = {
     ".xml", ".config",
 }
 HEAD_LINES = 30
+# cloud-init seed files have fixed names and no suffix; they are YAML text.
+CLOUD_INIT = {"user-data", "meta-data", "network-config", "vendor-data"}
 MARK = b"SPDX-License-Identifier:"
 
 # Exact path -> reason. Add an entry only after recording why that file cannot carry a header
@@ -47,7 +50,6 @@ EXCEPTIONS = {name: _STAMPED for name in (
     "kernel/configs/way-auditquote-delay.config",
     "kernel/configs/way-consent-test.config",
     "kernel/configs/way-consent.config",
-    "kernel/configs/way-decide.config",
     "kernel/configs/way-dev.config",
     "kernel/configs/way-engine.config",
     "kernel/configs/way-hook.config",
@@ -60,7 +62,8 @@ EXCEPTIONS = {name: _STAMPED for name in (
 
 def is_source(root: Path, name: str) -> bool:
     path = Path(name)
-    if path.suffix in SOURCE_SUFFIXES or path.name.startswith("Makefile"):
+    if (path.suffix in SOURCE_SUFFIXES or path.name.startswith("Makefile")
+            or path.name in CLOUD_INIT):
         return True
     try:
         with open(root / name, "rb") as stream:

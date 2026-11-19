@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # A network card, when the instance is given one, gets its address by DHCP
 # from QEMU's user-mode network. It is optional, so a boot with no card does
 # not wait for the network.

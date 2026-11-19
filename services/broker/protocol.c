@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Port of the synchronous answer contract in userland/servers/wayagent/planner.c
- * and userland/libc/include/wayos/wayllm_broker.h at a581659e. */
+ * and userland/libc/include/wayos/wayllm_broker.h at a581659e.  The code is
+ * new: it takes no lines from wayllm_broker.h and uses that header's typed
+ * errors only through protocol.h. */
 #include "protocol.h"
 #include "../compat/way_ipc.h"
 #include "../compat/way_proc.h"

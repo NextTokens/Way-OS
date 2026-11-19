@@ -17,11 +17,13 @@ the terms of included material require.
      services/gate/wayagent.h      from userland/libc/include/wayos/wayagent.h
      services/compat/way_audit.h   from userland/libc/include/wayos/audit.h
      services/broker/protocol.h    from userland/libc/include/wayos/wayllm_broker.h
-     services/broker/protocol.c    from userland/libc/include/wayos/wayllm_broker.h
 
-   Each file's origin note says how it was changed. Those portions keep
-   their Apache-2.0 terms; the files as a whole carry the GPL-3.0-or-later
-   line they state.
+   Each file's header comment says how it was changed from the original and
+   which portions keep their Apache-2.0 origin. Those portions keep their
+   Apache-2.0 terms; the files as a whole carry the GPL-3.0-or-later line
+   they state. services/broker/protocol.c is not in this list: it is new
+   code that takes no lines from wayllm_broker.h and uses its typed errors
+   only through protocol.h.
 
 2. Linux sched_ext example scheduler (GPL-2.0)
 

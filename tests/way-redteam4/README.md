@@ -105,7 +105,7 @@ lines printed OPEN; the six OPEN lines were reproductions, not six distinct find
 Kernel unit `way-audittable` then took up the two audit probes' expectation lines and kernel
 unit `way-fanread` the four transfer expectation lines, with the fixes named in the status
 above.
-From the checkout root, reproduce with `sh tests/way-redteam4/run.sh audit`,
+From the checkout root, rerun the current regressions with `sh tests/way-redteam4/run.sh audit`,
 `sh tests/way-redteam4/run.sh audit-cross`, or `sh tests/way-redteam4/run.sh routes`,
 following the build/job instructions above. No product code was changed.
 

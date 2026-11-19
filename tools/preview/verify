@@ -3,11 +3,16 @@
 # What a tester runs on a downloaded preview release, offline.
 #
 # In order: the signature of the manifest against the published public key; every asset
-# of every group against the manifest (existence, size, SHA-256); and the image the
-# tester must end up with against the manifest's image record — for the default form
-# that is the single image asset (a qcow2 with compressed clusters that boots as it is,
-# nothing to unpack), for the split fallback the parts are put together and unpacked
-# first. Any failed check stops with a sentence that names it.
+# of every group against the manifest (a regular file, its size, its SHA-256); and the
+# image the tester must end up with against the manifest's image record — for the
+# default form that is the single image asset (a qcow2 with compressed clusters that
+# boots as it is, nothing to unpack), for the split fallback the parts are put together
+# and unpacked first. Nothing of the manifest but its first line is read, and no asset
+# is opened, before the signature has verified.
+#
+# The last line printed is always exactly one of: "verify: PASS ..." (exit 0), or
+# "verify: FAIL <the check that failed>" (exit 1). No other path ends the tool: a
+# command that stops it unexpectedly, or a signal, ends it with a FAIL line too.
 #
 # Usage: sh tools/preview/verify MANIFEST SIGNERS [OUT]
 #   MANIFEST  the release's MANIFEST; its assets lie beside it
@@ -15,65 +20,142 @@
 #   OUT       where the split form writes the unpacked image
 #             (default: beside the manifest; refused when it exists)
 #
-# Needs OpenSSH's ssh-keygen 8.2 or newer (for -Y), sha256sum and the usual shell
-# tools; only the split fallback form needs zstd as well.
+# Written for Linux (GNU coreutils, uutils or BusyBox userland, any POSIX sh): needs
+# OpenSSH's ssh-keygen 8.2 or newer (for -Y), sha256sum, awk and the usual shell tools;
+# only the split fallback form needs zstd as well.
 set -eu
+set -f
+LC_ALL=C
+export LC_ALL
+IFS=' '
 
-die() { echo "verify: FAIL $*" >&2; exit 1; }
+NL='
+'
+# One output line per call: a line end inside a value (a path, a version) never starts
+# a line of its own, so that no value can forge a verdict line or hide the last one.
+say() {
+    rest=$*
+    text=
+    while :; do
+        case "$rest" in
+        *"$NL"*) text="$text${rest%%"$NL"*} "; rest=${rest#*"$NL"} ;;
+        *) break ;;
+        esac
+    done
+    printf '%s\n' "$text$rest"
+}
+finished=
+stage="reading the arguments"
+WORK=
+tmpout=
+die() {
+    finished=fail
+    say "verify: FAIL $*" >&2
+    exit 1
+}
+on_exit() {
+    status=$?
+    if [ -n "$tmpout" ]; then rm -f -- "${tmpout:?}"; fi
+    if [ -n "$WORK" ]; then rm -rf -- "${WORK:?}"; fi
+    if [ "$status" -ne 0 ] && [ -z "$finished" ]; then
+        say "verify: FAIL stopped unexpectedly while $stage (exit status $status)" >&2
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'die "stopped by a signal while $stage"' HUP INT TERM
 
 [ $# -eq 2 ] || [ $# -eq 3 ] || die "usage: sh tools/preview/verify MANIFEST SIGNERS [OUT]"
 MANIFEST=$1
 SIGNERS=$2
 OUT=${3-}
-for tool in ssh-keygen sha256sum wc cut grep sed cat mktemp; do
+# A path that begins with a dash is never taken for an option by a command below.
+case "$MANIFEST" in -*) MANIFEST=./$MANIFEST ;; esac
+case "$SIGNERS" in -*) SIGNERS=./$SIGNERS ;; esac
+case "$OUT" in -*) OUT=./$OUT ;; esac
+for tool in ssh-keygen sha256sum awk wc tr cut head cat mktemp dirname basename chmod mv rm; do
     command -v "$tool" > /dev/null || die "$tool is needed to verify a preview"
 done
+
+# Byte counts are read one way everywhere, without the padding some wc print.
+size_of() { wc -c < "$1" | tr -d ' \t'; }
+
+stage="reading the manifest's first line"
 [ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
 [ -f "$SIGNERS" ] || die "the public key file '$SIGNERS' is not there"
-[ "$(sed -n 1p "$MANIFEST")" = WAYPREVIEW01 ] || die "'$MANIFEST' is not a preview manifest"
+# Only the first 13 bytes are read here: the magic line and its line end.
+[ "$(head -c 13 < "$MANIFEST" | tr '\n' '#')" = 'WAYPREVIEW01#' ] ||
+    die "'$MANIFEST' is not a preview manifest"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/way-preview-verify.XXXXXX")
-trap 'rm -rf "${WORK:?}"' EXIT
-trap 'exit 1' HUP INT TERM
+stage="making a private work folder"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/way-preview-verify.XXXXXX") ||
+    die "no private work folder could be made under '${TMPDIR:-/tmp}'"
 
-# A bare public key is wrapped as a one-line allowed_signers file with the role
-# principal; a file with more lines is taken to be allowed_signers already.
+# A bare public key file (one key, no principal) is wrapped as a one-line allowed_signers
+# file with the role principal; any other file is taken to be allowed_signers already.
+stage="reading the public key file"
+KEYTYPES="ssh-ed25519 ssh-rsa ssh-dss ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ssh-ed25519@openssh.com sk-ecdsa-sha2-nistp256@openssh.com"
 is_key_type() {
-    case "$1" in
-    ssh-ed25519|ssh-rsa|ssh-dss|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) return 0 ;;
-    esac
+    case " $KEYTYPES " in *" $1 "*) return 0 ;; esac
     return 1
 }
 signers=$SIGNERS
-lines=$(wc -l < "$SIGNERS")
-[ "$lines" -ge 1 ] || die "the public key file is empty"
-first=$(sed -n 1p "$SIGNERS")
+# awk counts the lines that hold something, a last line without a line end as well.
+lines=$(awk 'NF { n++ } END { print n + 0 }' < "$SIGNERS")
+[ "$lines" -ge 1 ] || die "the public key file '$SIGNERS' is empty"
+first=$(awk 'NF { print; exit }' < "$SIGNERS")
 set -- $first
-if [ "$lines" -eq 1 ] && [ $# -ge 2 ] && is_key_type "$1"; then
+if is_key_type "$1"; then
+    [ "$lines" -eq 1 ] ||
+        die "the public key file '$SIGNERS' begins with a bare key but holds $lines lines; give the published signers file, or one key"
     signers=$WORK/allowed_signers
     printf 'way-preview %s\n' "$first" > "$signers"
 fi
 
-echo "verify: public key(s) of $(basename -- "$SIGNERS"):"
-ssh-keygen -lf "$signers" 2>/dev/null ||
-    echo "verify: (their fingerprints could not be listed; compare the published one yourself)"
+# The fingerprints are listed from the keys alone: an allowed_signers line may carry
+# options (namespaces=..., valid-before=...) that ssh-keygen -l does not read.
+say "verify: public key(s) of $(basename -- "$SIGNERS"):"
+awk -v types="$KEYTYPES" '
+    BEGIN { n = split(types, t, " "); for (i = 1; i <= n; i++) known[t[i]] = 1 }
+    /^[ \t]*#/ { next }
+    { for (i = 1; i < NF; i++) if ($i in known) { print $i, $(i + 1); break } }
+' < "$signers" > "$WORK/keys"
+ssh-keygen -lf "$WORK/keys" 2>/dev/null ||
+    say "verify: (their fingerprints could not be listed; compare the published one yourself)"
 
+# The signature, before anything more of the manifest is read: a fixed principal, a
+# fixed namespace, and ssh-keygen's own exit status.
+stage="verifying the manifest's signature"
 [ -f "$MANIFEST.sig" ] || die "the signature file '$MANIFEST.sig' is not there"
 if message=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" 2>&1); then
-    echo "verify: $message"
+    say "verify: $message"
 else
-    die "the manifest signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key)"
+    die "the manifest signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key, principal or namespace)"
 fi
 
-# The manifest is read strictly: fixed lines in a fixed order, every count checked, no
-# asset name that could leave the release directory. What is not understood stops the
-# verification instead of being skipped.
+# The manifest is read strictly: printable ASCII lines, each ended by a line end, fields
+# apart by single spaces, fixed lines in a fixed order, every count checked, no name
+# that could leave the release directory or be read as a pattern. What is not
+# understood stops the verification instead of being skipped. Character sets are
+# spelled out, never ranges, so that no locale can widen them.
+stage="reading the manifest"
+[ "$(tr -d '\n -~' < "$MANIFEST" | wc -c | tr -d ' \t')" = 0 ] ||
+    die "the manifest holds a byte that is not printable ASCII or a line end"
+ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 name_ok() {
-    [ "$1" != . ] && [ "$1" != .. ] && printf '%s' "$1" | grep -q '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+    case "$1" in [$ALNUM]*) ;; *) return 1 ;; esac
+    case "$1" in *[!$ALNUM._+-]*) return 1 ;; esac
+    return 0
 }
-size_ok() { printf '%s' "$1" | grep -q '^[0-9][0-9]*$'; }
-sha_ok() { printf '%s' "$1" | grep -q '^[0-9a-f]\{64\}$'; }
-
+size_ok() {
+    case "$1" in 0) return 0 ;; [123456789]*) ;; *) return 1 ;; esac
+    case "$1" in *[!0123456789]*) return 1 ;; esac
+    [ "${#1}" -le 18 ]
+}
+sha_ok() {
+    case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
+    [ "${#1}" -eq 64 ]
+}
 dir=$(dirname -- "$MANIFEST")
 : > "$WORK/assets"
 section=magic
@@ -82,12 +164,19 @@ groups=0
 seen=0
 counted=0
 want=0
-while IFS= read -r line || [ -n "$line" ]; do
+groupnames=' '
+assetnames=' '
+imagecount=0
+imageasset=
+line=
+while IFS= read -r line; do
     lineno=$((lineno + 1))
     set -- $line
+    [ "$*" = "$line" ] ||
+        die "manifest line $lineno is not in the manifest's form (fields apart by single spaces, none before the first or after the last)"
     case "$section" in
     magic)
-        [ "$line" = WAYPREVIEW01 ] || die "manifest line $lineno is not the WAYPREVIEW01 first line"
+        # The first line was checked before the signature, byte for byte.
         section=version ;;
     version)
         [ $# -eq 2 ] && [ "$1" = version ] || die "manifest line $lineno is not a version line: $line"
@@ -100,9 +189,9 @@ while IFS= read -r line || [ -n "$line" ]; do
         section=image ;;
     image)
         [ $# -eq 4 ] && [ "$1" = image ] || die "manifest line $lineno is not an image line: $line"
-        INAME=$2 ISIZE=$3 ISHA=$4
-        { name_ok "$INAME" && size_ok "$ISIZE" && sha_ok "$ISHA"; } ||
+        { name_ok "$2" && size_ok "$3" && sha_ok "$4"; } ||
             die "manifest line $lineno has an image record that is not a name, a size and a SHA-256"
+        INAME=$2 ISIZE=$3 ISHA=$4
         section=groups ;;
     groups)
         [ $# -eq 2 ] && [ "$1" = groups ] && size_ok "$2" || die "manifest line $lineno is not a groups line: $line"
@@ -112,33 +201,41 @@ while IFS= read -r line || [ -n "$line" ]; do
     group)
         [ $# -eq 2 ] && [ "$1" = group ] || die "manifest line $lineno is not a group line: $line"
         name_ok "$2" || die "manifest line $lineno has a group name that is not a plain word"
-        [ "$2" != image ] || [ "$seen" -eq 0 ] ||
-            die "manifest line $lineno names a second group 'image'"
+        case "$groupnames" in *" $2 "*) die "manifest line $lineno names the group '$2' twice" ;; esac
+        groupnames="$groupnames$2 "
         GNAME=$2
         seen=$((seen + 1))
-        [ "$seen" -le "$groups" ] || die "manifest line $lineno names more groups than the manifest said"
-        if [ "$seen" -eq 1 ]; then
-            [ "$GNAME" = image ] ||
-                die "the first group of assets must be the image ($GNAME stands there instead)"
+        if [ "$seen" -eq 1 ] && [ "$GNAME" != image ]; then
+            die "the first group of assets must be the image ($GNAME stands there instead)"
         fi
         counted=0
         section=assets ;;
     assets)
         [ $# -eq 2 ] && [ "$1" = assets ] && size_ok "$2" || die "manifest line $lineno is not an assets line: $line"
         want=$2
-        if [ "$want" -eq 0 ]; then
-            if [ "$seen" -lt "$groups" ]; then section=group; else section=last; fi
-        else
+        if [ "$GNAME" = image ] && [ "$want" -eq 0 ]; then
+            die "manifest line $lineno: the image group holds no asset"
+        fi
+        if [ "$want" -gt 0 ]; then
             section=asset
+        elif [ "$seen" -lt "$groups" ]; then
+            section=group
+        else
+            section=last
         fi ;;
     asset)
         [ $# -eq 4 ] && [ "$1" = asset ] || die "manifest line $lineno is not an asset line: $line"
         { name_ok "$2" && size_ok "$3" && sha_ok "$4"; } ||
             die "manifest line $lineno has an asset that is not a name, a size and a SHA-256"
-        cut -d' ' -f2 "$WORK/assets" | grep -qx -- "$2" && die "manifest line $lineno names the asset '$2' twice"
+        # Whole names compared as fixed strings: the quoted name is no pattern.
+        case "$assetnames" in *" $2 "*) die "manifest line $lineno names the asset '$2' twice" ;; esac
+        assetnames="$assetnames$2 "
         printf '%s %s %s %s\n' "$GNAME" "$2" "$3" "$4" >> "$WORK/assets"
+        if [ "$GNAME" = image ]; then
+            imagecount=$((imagecount + 1))
+            imageasset="$2 $3 $4"
+        fi
         counted=$((counted + 1))
-        [ "$counted" -le "$want" ] || die "manifest line $lineno is one asset more than the group said"
         if [ "$counted" -eq "$want" ]; then
             if [ "$seen" -lt "$groups" ]; then section=group; else section=last; fi
         fi ;;
@@ -146,50 +243,67 @@ while IFS= read -r line || [ -n "$line" ]; do
         die "manifest line $lineno stands after the manifest's last asset: $line" ;;
     esac
 done < "$MANIFEST"
+# read leaves a last line that has no line end in $line.
+[ -z "$line" ] || die "the manifest's last line has no line end"
 [ "$section" = last ] || die "the manifest ends before its last asset"
-[ "$seen" -eq "$groups" ] || die "the manifest names $groups groups and holds $seen"
 
-# Every asset of every group, the same way: there when downloaded, as large as the
-# manifest says, and of the bytes the manifest pins.
+# Every asset of every group, the same way: a regular file of the release directory (not
+# a link to bytes elsewhere), readable, as large as the manifest says, and of the bytes
+# the manifest pins.
 while read -r gname aname asize asha; do
-    [ -f "$dir/$aname" ] || die "asset '$aname' is missing"
-    got=$(wc -c < "$dir/$aname")
+    stage="checking the asset $aname"
+    path=$dir/$aname
+    if [ -L "$path" ]; then
+        die "asset '$aname' is a symbolic link; an asset is a regular file of the release directory"
+    fi
+    [ -f "$path" ] || die "asset '$aname' is missing"
+    [ -r "$path" ] || die "asset '$aname' cannot be read"
+    got=$(size_of "$path")
     [ "$got" = "$asize" ] || die "asset '$aname' has $got bytes; the manifest says $asize"
-    got=$(sha256sum -- "$dir/$aname" | cut -d' ' -f1)
+    got=$(sha256sum -- "$path" | cut -d' ' -f1)
     [ "$got" = "$asha" ] || die "asset '$aname' has SHA-256 $got; the manifest says $asha"
-    echo "verify: asset $aname ok ($asize bytes, group $gname)"
+    say "verify: asset $aname ok ($asize bytes, group $gname)"
 done < "$WORK/assets"
 
 case "$FORM" in
 qcow2)
     # Nothing to unpack: the image the tester ends up with is the one image asset, and
     # the manifest's image record must say exactly that.
-    n=$(grep -c '^image ' "$WORK/assets")
-    [ "$n" -eq 1 ] ||
-        die "form qcow2: the image group holds $n assets; exactly one image asset is that form"
-    imageasset=$(grep '^image ' "$WORK/assets")
-    set -- $imageasset
-    [ "$2" = "$INAME" ] && [ "$3" = "$ISIZE" ] && [ "$4" = "$ISHA" ] ||
-        die "no asset matches the manifest's image record: it names $INAME ($ISIZE bytes, SHA-256 $ISHA), the asset is $2 ($3 bytes, SHA-256 $4)"
-    echo "verify: PASS image $INAME ($ISIZE bytes, SHA-256 $ISHA); it boots as it is (a qcow2 with compressed clusters; no unpacking)"
+    stage="checking the image record"
+    [ "$imagecount" -eq 1 ] ||
+        die "form qcow2: the image group holds $imagecount assets; exactly one image asset is that form"
+    [ "$imageasset" = "$INAME $ISIZE $ISHA" ] ||
+        die "no asset matches the manifest's image record: it names $INAME ($ISIZE bytes, SHA-256 $ISHA), the image asset is $imageasset"
+    finished=pass
+    say "verify: PASS image $INAME ($ISIZE bytes, SHA-256 $ISHA); it boots as it is (a qcow2 with compressed clusters; no unpacking)"
     ;;
 split)
     # The parts, in the manifest's order, are one zstd stream whose bytes are the image.
-    # Only this form needs zstd; the default form needs no unpacking.
+    # Only this form needs zstd; the default form needs no unpacking. The image is
+    # written to a new private file beside OUT and renamed into place only once its size
+    # and SHA-256 are right; it is removed however the tool ends before that.
+    stage="assembling the split image"
     command -v zstd > /dev/null || die "zstd is needed to unpack the split form of a preview"
     if [ -z "$OUT" ]; then OUT=$dir/$INAME; fi
-    [ -e "$OUT" ] && die "'$OUT' exists already; move it away or name another output path"
-    parts=$(grep '^image ' "$WORK/assets" | cut -d' ' -f2)
-    nparts=$(printf '%s\n' "$parts" | wc -l)
+    if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+        die "'$OUT' exists already; move it away or name another output path"
+    fi
+    outdir=$(dirname -- "$OUT")
+    [ -d "$outdir" ] || die "the folder of the output path, '$outdir', is not there"
+    tmpout=$(mktemp -- "$OUT.unfinished.XXXXXX") || die "no file could be made beside '$OUT'"
+    parts=$(awk '$1 == "image" { printf "%s ", $2 }' < "$WORK/assets")
     for part in $parts; do
-        cat "$dir/$part"
-    done | zstd -q -d -c > "$OUT.unfinished" ||
-        { rm -f -- "${OUT:?}.unfinished"; die "the parts do not form one valid zstd stream"; }
-    got=$(wc -c < "$OUT.unfinished")
-    [ "$got" = "$ISIZE" ] || { rm -f -- "${OUT:?}.unfinished"; die "the assembled image has $got bytes; the manifest says $ISIZE"; }
-    got=$(sha256sum -- "$OUT.unfinished" | cut -d' ' -f1)
-    [ "$got" = "$ISHA" ] || { rm -f -- "${OUT:?}.unfinished"; die "the assembled image has SHA-256 $got; the manifest says $ISHA"; }
-    mv -- "$OUT.unfinished" "$OUT"
-    echo "verify: PASS image $INAME assembled from $nparts parts into '$OUT' ($ISIZE bytes, SHA-256 $ISHA)"
+        cat -- "$dir/$part"
+    done | zstd -q -d -c > "$tmpout" || die "the parts do not form one valid zstd stream"
+    got=$(size_of "$tmpout")
+    [ "$got" = "$ISIZE" ] || die "the assembled image has $got bytes; the manifest says $ISIZE"
+    got=$(sha256sum -- "$tmpout" | cut -d' ' -f1)
+    [ "$got" = "$ISHA" ] || die "the assembled image has SHA-256 $got; the manifest says $ISHA"
+    # mktemp made the file private; the image gets the mode the tester's umask gives.
+    chmod "$(printf '%o' $((0666 & ~$(umask))))" "$tmpout"
+    mv -- "$tmpout" "$OUT"
+    tmpout=
+    finished=pass
+    say "verify: PASS image $INAME assembled from $imagecount parts into '$OUT' ($ISIZE bytes, SHA-256 $ISHA)"
     ;;
 esac

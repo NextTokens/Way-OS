@@ -19,6 +19,8 @@ home-path | tests/way-agentic/user-test.sh | /home/waytestretry | home of a disp
 home-path | tests/way-image/walk.py | /home/wayuser | home of the synthetic account of the test image, inside the guest
 machine-path | tools/instance/seed/user-data | /mnt | the test guest mounts its own seed disk here; not a path of the host
 machine-path | tools/instance/seed/user-data | /mnt/way/install.sh | the install script on the test guest's own seed disk; not a path of the host
+machine-path | tools/instance/debian/seed/user-data | /mnt | the Debian-base test guest mounts its own seed disk here; not a path of the host
+machine-path | tools/instance/debian/seed/user-data | /mnt/way/install.sh | the install script on the Debian-base test guest's own seed disk; not a path of the host
 email | docs/interfaces/way-instance.md | sha256:b1b363d847aa0df02a9585a22abb80792b0886d297d4ec341bac9e59a35b61fe | the identifier of a desktop-shell extension quoted from a guest log; not a mailbox
 credential | tests/way-seats/admin-test.sh | sha256:6495b105ea1a519c43beedd895896583ae31e7858a5fe676f6f60962b495bd5d | fixed password of a disposable account created inside a test guest and destroyed with it
 credential | tests/way-tools/forge.c | sha256:b4265acc632188294933ce09957ad2d9cb901b5604c741a4fb45afc473351f6b | an all-zero forged hand-over secret that the host test uses to show a forgery is refused

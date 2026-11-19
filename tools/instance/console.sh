@@ -8,18 +8,21 @@
 # `poweroff` inside, or Ctrl-a x to stop the virtual machine at once.
 #
 # Usage: sh tools/instance/console.sh
-#   WL_INSTANCE_BASE   prepared disk to start from (default base)
+#   WL_INSTANCE_DIST   the base (tools/instance/base.sh; default ubuntu)
+#   WL_INSTANCE_BASE   prepared disk to start from, in the base's folder (default base)
 #   WL_VM_SECONDS      time limit for the session (default 3600)
 #   and what tools/instance/boot.sh reads
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-OUT="$WL/local/build/instance"
+. "$WL/tools/instance/base.sh"
+OUT="$INSTANCE_OUT"
 BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
 ID="console-$(date +%Y%m%d-%H%M%S)-$$"
-RUN="$WL/local/tmp/way-instance/$ID"
+RUN="$INSTANCE_SCRATCH/$ID"
 
 [ -f "$BASE" ] || { echo "console: no prepared disk at $BASE (run tools/instance/prepare.sh)" >&2; exit 2; }
+instance_disk_base "$BASE" || exit 2
 mkdir -p "$OUT/$ID" "$RUN"
 trap 'rm -rf "$OUT/$ID"' EXIT
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OUT/$ID/disk.qcow2"

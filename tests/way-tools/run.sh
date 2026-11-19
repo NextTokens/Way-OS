@@ -19,7 +19,10 @@
 #     kernel records and a kernel line that cut the end line in two.
 #  3. tools/instance/run-instance.sh: the same on the instance's console, which ends with the
 #     hand-over (nothing after it is judged or needed, whatever a surviving process prints
-#     there), and for an instance whose normal shutdown is judged.
+#     there), and for an instance whose normal shutdown is judged. Its base selector
+#     (tools/instance/base.sh): a payload on a base it does not list, and a prepared disk made
+#     from another base's image (or from none), are refused before anything boots; the run
+#     names its base, the judge gets base:<name>, and an entry joined with & needs both words.
 #  4. tools/judge-boot.sh by itself for the other way a kernel log reaches it, a journal read
 #     by a walk (from the disk after the power-off, or through a login), for a shutdown on a
 #     console open for every level, and for being called wrongly; and the hand-over program
@@ -77,18 +80,41 @@ export TMPDIR="$SCRATCH/tmp"
 rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance/guest"
 mkdir -p "$WL/tools/guest"
-# instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk.
+mkdir -p "$WL/tools/instance/debian"
+# instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
-    instance/image.env instance/screenshot.sh instance/guest/apt-snapshot.sh guest/handover.c; do
+    instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
+    instance/debian/keyring.py instance/screenshot.sh instance/guest/apt-snapshot.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 : > "$KERNEL/arch/x86/boot/bzImage"
 : > "$INITRD"
-rm -f "$BASE"
-qemu-img create -q -f qcow2 "$BASE" 1M
+# Stand-ins for each base's pinned image, where tools/instance/base.sh looks for it, and prepared
+# disks over them: the default base's, the Debian base's, and three that belong to no base they
+# are used under (one made from the other base's image in each folder, one made from none).
+pinned() { (WL=$WL WL_INSTANCE_DIST=$1; . "$WL/tools/instance/base.sh"; printf '%s\n' "$INSTANCE_IMAGE"); }
+UBUNTU_IMAGE=$(pinned ubuntu)
+DEBIAN_IMAGE=$(pinned debian)
+DEBIAN_DISKS=$WL/local/build/instance-debian
+mkdir -p "$(dirname "$UBUNTU_IMAGE")" "$(dirname "$DEBIAN_IMAGE")" "$DEBIAN_DISKS"
+rm -f "$BASE" "$UBUNTU_IMAGE" "$DEBIAN_IMAGE" "$DEBIAN_DISKS/$NAME-base.qcow2" "$DEBIAN_DISKS/$NAME-wrong.qcow2" \
+    "$WL/local/build/instance/$NAME-wrong.qcow2" "$WL/local/build/instance/$NAME-alone.qcow2"
+qemu-img create -q -f qcow2 "$UBUNTU_IMAGE" 1M
+qemu-img create -q -f qcow2 "$DEBIAN_IMAGE" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$UBUNTU_IMAGE" "$BASE" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$DEBIAN_DISKS/$NAME-base.qcow2" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$UBUNTU_IMAGE" "$DEBIAN_DISKS/$NAME-wrong.qcow2" 1M
+qemu-img create -q -f qcow2 -F qcow2 -b "$DEBIAN_IMAGE" "$WL/local/build/instance/$NAME-wrong.qcow2" 1M
+qemu-img create -q -f qcow2 "$WL/local/build/instance/$NAME-alone.qcow2" 1M
 # Not older than the kernel image, or the runner would pack modules from a build that is not one.
 : > "$MODULES"
 printf '#!/bin/sh\nexit 0\n' > "$SCRATCH/payload/run.sh"
+# Payloads that name their bases: the Debian base alone, the default base alone, and both.
+for bases in debian ubuntu both; do
+    mkdir -p "$SCRATCH/payload-$bases"
+    cp "$SCRATCH/payload/run.sh" "$SCRATCH/payload-$bases/run.sh"
+    case $bases in both) printf 'ubuntu\ndebian\n' ;; *) printf '%s\n' "$bases" ;; esac > "$SCRATCH/payload-$bases/bases"
+done
 
 cat > "$SCRATCH/bin/qemu-system-x86_64" <<'STANDIN'
 #!/bin/sh
@@ -104,6 +130,10 @@ for argument in "$@"; do
     file=*/payload.img,*) payload=${argument#file=}; payload=${payload%%,*} ;;
     esac
 done
+# What the runner put on the payload disk, by name.
+if [ -n "$payload" ]; then
+    debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
+fi
 if [ -z "$log" ]; then
     # tools/run-vm.sh: the serial console is this program's output.
     cat "$WL_TOOLS_CASE/serial"
@@ -1091,14 +1121,14 @@ instance() {
     got=pass
     env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
         WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M "$@" \
-        sh "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload" > "$SCRATCH/run.out" 2>&1 || got=fail
+        sh "$WL/tools/instance/run-instance.sh" "${CASE_PAYLOAD:-$SCRATCH/payload}" > "$SCRATCH/run.out" 2>&1 || got=fail
     log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/run.out")
     if [ -z "$log" ]; then
         got="no verdict line: $(tail -n 1 "$SCRATCH/run.out")"
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         run=$(dirname "$log")
-        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status"
+        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base"
         rmdir "$run/results" "$run" 2>/dev/null || got="$got, and files left in the run folder"
     fi
     expect "$want" "$got" "run-instance $what"
@@ -1227,6 +1257,71 @@ instance fail "an instance that did not finish"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 echo 124 > "$SCRATCH/case/status"
 instance fail "a time limit that ended QEMU"
+
+# The base selector. refused <payload> <name> <words the refusal must hold> [VAR=value...]: the
+# runner stops with status 2 and says why, and no guest was started.
+refused() {
+    payload=$1 what=$2 text=$3
+    shift 3
+    rm -f "$SCRATCH/case/arguments"
+    status=0
+    env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+        WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M "$@" \
+        sh "$WL/tools/instance/run-instance.sh" "$payload" > "$SCRATCH/run.out" 2>&1 || status=$?
+    got=refused
+    [ "$status" -eq 2 ] || got="exit status $status"
+    [ ! -f "$SCRATCH/case/arguments" ] || got="$got, after a guest was started"
+    grep -q -F -- "$text" "$SCRATCH/run.out" || got="$got, without saying \"$text\": $(tail -n 1 "$SCRATCH/run.out")"
+    expect refused "$got" "run-instance refuses $what"
+}
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+refused "$SCRATCH/payload" "a payload with no file bases on the Debian base" \
+    "written for the default base only" WL_INSTANCE_DIST=debian
+refused "$SCRATCH/payload-ubuntu" "a payload written for the default base alone, on the Debian base" \
+    "and not for debian" WL_INSTANCE_DIST=debian
+refused "$SCRATCH/payload-debian" "a payload written for the Debian base alone, on the default base" \
+    "and not for ubuntu"
+refused "$SCRATCH/payload-debian" "a Debian-base run on a prepared disk made from the default base's image" \
+    "does not belong to the base debian" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE=$NAME-wrong
+refused "$SCRATCH/payload" "a default-base run on a prepared disk made from the Debian image" \
+    "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-wrong
+refused "$SCRATCH/payload" "a prepared disk made from no image at all" \
+    "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-alone
+refused "$SCRATCH/payload" "a base it does not know" "ubuntu or debian, not fedora" WL_INSTANCE_DIST=fedora
+CASE_PAYLOAD=$SCRATCH/payload-debian
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+instance pass "a payload for the Debian base on it" WL_INSTANCE_DIST=debian
+grep -q '^run-instance: base debian (trixie, ' "$SCRATCH/run.out" && got=named || got="not named"
+expect named "$got" "run-instance names the base it ran on"
+got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
+expect 4 "$got" "run-instance puts the base's name and its two-archive step on a Debian payload disk"
+CASE_PAYLOAD=$SCRATCH/payload-both
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+instance pass "a payload for both bases on the default one"
+grep -q '^run-instance: base ubuntu (26.04, ' "$SCRATCH/run.out" && got=named || got="not named"
+expect named "$got" "run-instance names the default base"
+got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
+expect 1 "$got" "run-instance puts only the base's name on a default-base payload disk"
+# base:<name> reaches the judge, and an entry joined with & applies only where both words do.
+printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
+allow_entry "base:debian" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance pass "a warning an entry names for the Debian base, on it" WL_INSTANCE_DIST=debian
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "the same on the default base"
+allow_entry "payload:payload-both&base:ubuntu" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance pass "a warning an entry names for this payload on the default base, there"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "the same on the Debian base" WL_INSTANCE_DIST=debian
+allow_entry "payload:another&base:ubuntu" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "the same when the entry is for another payload on this base"
+allow_entry "payload:payload-both&" 4 "$REASON"
+instance_case "$SCRATCH/none" "$SCRATCH/lines"
+instance fail "the same when the entry's joined word has an empty part"
+cp "$SCRATCH/real.allow" "$WL/tools/kernel-log.allow"
+CASE_PAYLOAD=
 
 # The other way to end: the normal shutdown, judged. Asked for, or implied by keeping the disk.
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"

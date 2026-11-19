@@ -462,6 +462,27 @@ c m-nul; { printf 'WAYPREVIEW01\nversion alp\000ha1\n'; printf '%s\n' "form qcow
 run_fail "verify: a NUL byte in a line (a shell's read would drop it)" "not printable ASCII" sh "$P/verify" "$SCRATCH/m-nul/MANIFEST" "$S"
 c m-utf8; { printf 'WAYPREVIEW01\nversion alpha\303\251\n'; printf '%s\n' "form qcow2" "$REC" "groups 2" "group image" "assets 1" "$A_IMG" "group vars" "assets 1" "$A_VARS"; } > "$SCRATCH/m-utf8/MANIFEST"; signraw m-utf8
 run_fail "verify: a byte that is not ASCII" "not printable ASCII" sh "$P/verify" "$SCRATCH/m-utf8/MANIFEST" "$S"
+c m-hashmagic; { printf 'WAYPREVIEW01#garbage\n'; printf '%s\n' "version alpha1" "form qcow2" "$REC" "groups 2" "group image" "assets 1" "$A_IMG" "group vars" "assets 1" "$A_VARS"; } > "$SCRATCH/m-hashmagic/MANIFEST"; signraw m-hashmagic
+run_fail "verify: a first line of the magic word followed by '#' and more" "is not a preview manifest" \
+    sh "$P/verify" "$SCRATCH/m-hashmagic/MANIFEST" "$S"
+c m-big; { printf 'WAYPREVIEW01\n'; head -c 1048576 /dev/zero | tr '\000' a; printf '\n'; } > "$SCRATCH/m-big/MANIFEST"
+run_fail "verify: a manifest larger than 1 MiB" "larger than a preview manifest can be" \
+    sh "$P/verify" "$SCRATCH/m-big/MANIFEST" "$S"
+if [ "$(id -u)" -ne 0 ]; then
+    c m-noread; chmod 000 "$SCRATCH/m-noread/MANIFEST"
+    run_fail "verify: a manifest that cannot be read" "cannot be read" sh "$P/verify" "$SCRATCH/m-noread/MANIFEST" "$S"
+    chmod 644 "$SCRATCH/m-noread/MANIFEST"
+fi
+# The manifest is replaced right after its signature verified (a stand-in ssh-keygen
+# does it): verify goes on with the private copy it verified, not with the new file.
+c m-swap
+printf 'WAYPREVIEW01\nthis is not the manifest that was signed\n' > "$SCRATCH/swap-manifest"
+standin bin-sk-swap ssh-keygen 'case " $* " in *" -Y verify "*) "$REALSK" "$@"; st=$?; cp "$SWAP" "$SWAPTARGET"; exit $st ;; esac; exec "$REALSK" "$@"'
+run_ok "verify: a manifest replaced after its signature verified; the verified copy is read" \
+    env REALSK="$REALSK" SWAP="$SCRATCH/swap-manifest" SWAPTARGET="$SCRATCH/m-swap/MANIFEST" PATH="$SCRATCH/bin-sk-swap:$PATH" \
+    sh "$P/verify" "$SCRATCH/m-swap/MANIFEST" "$S"
+expect replaced "$(if cmp -s "$SCRATCH/swap-manifest" "$SCRATCH/m-swap/MANIFEST"; then echo replaced; else echo "not replaced"; fi)" \
+    "verify: (the stand-in did replace the manifest file)"
 fresh out1 tamper-record
 sed -i "s/^image way-preview-alpha1.qcow2 /image way-preview-alpha1.qcow2.broken /" "$SCRATCH/tamper-record/MANIFEST"
 signraw tamper-record
@@ -627,6 +648,27 @@ fresh out1 dash/-signme
 run_ok "sign: a manifest path that begins with a dash" \
     sh -c 'cd "$1" && exec sh "$2" -signme/MANIFEST "$3"' _ "$SCRATCH/dash" "$P/sign" "$KEYS/custodian"
 run_ok "verify: the manifest signed through that path" sh "$P/verify" "$SCRATCH/dash/-signme/MANIFEST" "$S"
+fresh out1 s-hashmagic
+printf 'WAYPREVIEW01#garbage\nversion alpha1\n' > "$SCRATCH/s-hashmagic/MANIFEST"
+run_fail "sign: a first line of the magic word followed by '#' and more" "not a preview manifest" \
+    sh "$P/sign" "$SCRATCH/s-hashmagic/MANIFEST" "$KEYS/custodian"
+fresh out1 s-hashlast
+printf 'WAYPREVIEW01\nversion alpha1#' > "$SCRATCH/s-hashlast/MANIFEST"
+run_fail "sign: a manifest ending in '#' with no line end" "has no line end" \
+    sh "$P/sign" "$SCRATCH/s-hashlast/MANIFEST" "$KEYS/custodian"
+NLDIR="$SCRATCH/nl
+sign: PASS forged"
+mkdir -p "$NLDIR"
+cp "$SCRATCH/out1/MANIFEST" "$NLDIR/MANIFEST"
+run_ok "sign: a manifest path with a line end in it; ssh-keygen's own lines stay folded" \
+    sh "$P/sign" "$NLDIR/MANIFEST" "$KEYS/custodian"
+expect yes "$(says "sign: ssh-keygen: Signing file")" "sign: ssh-keygen's message is shown, folded into one line"
+rm -rf "${NLDIR:?}"
+cp -- "$KEYS/custodian" "$KEYS/-dashkey"
+fresh out1 s-dashkey
+run_ok "sign: a key path that begins with a dash" \
+    sh -c 'cd "$1" && exec sh "$2" "$3" -dashkey' _ "$KEYS" "$P/sign" "$SCRATCH/s-dashkey/MANIFEST"
+rm -f "$KEYS/-dashkey"
 run_fail "sign: a key path with a line end in it; the FAIL line stays one line" "is not there" \
     sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/absent
 sign: PASS forged"
@@ -716,6 +758,9 @@ cp -- "$P/sign" "$F/linked/tools/preview/sign"
 cp -- "$KEYS/custodian" "$F/main/key"
 run_fail "sign: run from a linked worktree, a key inside the main worktree" "inside the repository" \
     sh "$F/linked/tools/preview/sign" "$SCRATCH/out1/MANIFEST" "$F/main/key"
+$G init -q "$F/other"
+run_fail "sign: run from a linked worktree with the caller's GIT_DIR naming another repository, a key inside the main worktree" "inside the repository" \
+    env GIT_DIR="$F/other/.git" sh "$F/linked/tools/preview/sign" "$SCRATCH/out1/MANIFEST" "$F/main/key"
 $G init -q --separate-git-dir="$F/sep.git" "$F/sep"
 mkdir -p "$F/sep/tools/preview"
 cp -- "$P/sign" "$F/sep/tools/preview/sign"

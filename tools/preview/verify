@@ -72,7 +72,7 @@ OUT=${3-}
 case "$MANIFEST" in -*) MANIFEST=./$MANIFEST ;; esac
 case "$SIGNERS" in -*) SIGNERS=./$SIGNERS ;; esac
 case "$OUT" in -*) OUT=./$OUT ;; esac
-for tool in ssh-keygen sha256sum awk wc tr cut head cat mktemp dirname basename chmod mv rm; do
+for tool in ssh-keygen sha256sum awk wc tr cut head cat cp mktemp dirname basename chmod mv rm; do
     command -v "$tool" > /dev/null || die "$tool is needed to verify a preview"
 done
 
@@ -82,13 +82,22 @@ size_of() { wc -c < "$1" | tr -d ' \t'; }
 stage="reading the manifest's first line"
 [ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
 [ -f "$SIGNERS" ] || die "the public key file '$SIGNERS' is not there"
-# Only the first 13 bytes are read here: the magic line and its line end.
-[ "$(head -c 13 < "$MANIFEST" | tr '\n' '#')" = 'WAYPREVIEW01#' ] ||
-    die "'$MANIFEST' is not a preview manifest"
+[ -r "$MANIFEST" ] || die "the manifest '$MANIFEST' cannot be read"
+[ "$(size_of "$MANIFEST")" -le 1048576 ] ||
+    die "'$MANIFEST' is larger than a preview manifest can be (1 MiB)"
 
 stage="making a private work folder"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/way-preview-verify.XXXXXX") ||
     die "no private work folder could be made under '${TMPDIR:-/tmp}'"
+# One private copy of the manifest is what the signature is checked on and what is then
+# read: the file cannot change between the two. Copying is not reading: nothing of it is
+# parsed before the signature has verified.
+M=$WORK/MANIFEST
+cp -- "$MANIFEST" "$M"
+# Only the first 13 bytes are read here: the magic line and its line end. The
+# translation maps a line end, and only a line end, to '#' (a '#' itself becomes 'x').
+[ "$(head -c 13 < "$M" | tr '#\n' 'x#')" = 'WAYPREVIEW01#' ] ||
+    die "'$MANIFEST' is not a preview manifest"
 
 # A bare public key file (one key, no principal) is wrapped as a one-line allowed_signers
 # file with the role principal; any other file is taken to be allowed_signers already.
@@ -122,11 +131,11 @@ awk -v types="$KEYTYPES" '
 ssh-keygen -lf "$WORK/keys" 2>/dev/null ||
     say "verify: (their fingerprints could not be listed; compare the published one yourself)"
 
-# The signature, before anything more of the manifest is read: a fixed principal, a
-# fixed namespace, and ssh-keygen's own exit status.
+# The signature, on the private copy, before anything more of it is read: a fixed
+# principal, a fixed namespace, and ssh-keygen's own exit status.
 stage="verifying the manifest's signature"
 [ -f "$MANIFEST.sig" ] || die "the signature file '$MANIFEST.sig' is not there"
-if message=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" 2>&1); then
+if message=$(ssh-keygen -Y verify -f "$signers" -I way-preview -n way-preview -s "$MANIFEST.sig" < "$M" 2>&1); then
     say "verify: $message"
 else
     die "the manifest signature does not verify under the public key(s) of '$SIGNERS' (altered bytes, or a signature by another key, principal or namespace)"
@@ -138,7 +147,7 @@ fi
 # understood stops the verification instead of being skipped. Character sets are
 # spelled out, never ranges, so that no locale can widen them.
 stage="reading the manifest"
-[ "$(tr -d '\n -~' < "$MANIFEST" | wc -c | tr -d ' \t')" = 0 ] ||
+[ "$(tr -d '\n -~' < "$M" | wc -c | tr -d ' \t')" = 0 ] ||
     die "the manifest holds a byte that is not printable ASCII or a line end"
 ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 name_ok() {
@@ -175,7 +184,7 @@ while IFS= read -r line; do
         die "manifest line $lineno is not in the manifest's form (fields apart by single spaces, none before the first or after the last)"
     case "$section" in
     magic)
-        # The first line was checked before the signature, byte for byte.
+        [ "$line" = WAYPREVIEW01 ] || die "manifest line $lineno is not the WAYPREVIEW01 first line"
         section=version ;;
     version)
         [ $# -eq 2 ] && [ "$1" = version ] || die "manifest line $lineno is not a version line: $line"
@@ -241,7 +250,7 @@ while IFS= read -r line; do
     last)
         die "manifest line $lineno stands after the manifest's last asset: $line" ;;
     esac
-done < "$MANIFEST"
+done < "$M"
 # read leaves a last line that has no line end in $line.
 [ -z "$line" ] || die "the manifest's last line has no line end"
 [ "$section" = last ] || die "the manifest ends before its last asset"

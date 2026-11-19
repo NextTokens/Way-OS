@@ -76,12 +76,13 @@ done
 
 stage="reading the manifest"
 [ -f "$MANIFEST" ] || die "the manifest '$MANIFEST' is not there"
-# Only the first 13 bytes are read for the magic line and its line end.
-[ "$(head -c 13 < "$MANIFEST" | tr '\n' '#')" = 'WAYPREVIEW01#' ] ||
+# Only the first 13 bytes are read for the magic line and its line end. The translation
+# maps a line end, and only a line end, to '#' (a '#' itself becomes 'x').
+[ "$(head -c 13 < "$MANIFEST" | tr '#\n' 'x#')" = 'WAYPREVIEW01#' ] ||
     die "'$MANIFEST' is not a preview manifest; this key signs preview downloads only"
 [ "$(tr -d '\n -~' < "$MANIFEST" | wc -c | tr -d ' \t')" = 0 ] ||
     die "'$MANIFEST' holds a byte that is not printable ASCII or a line end; a preview manifest holds none"
-[ "$(tail -c 1 < "$MANIFEST" | tr '\n' '#')" = '#' ] ||
+[ "$(tail -c 1 < "$MANIFEST" | tr '#\n' 'x#')" = '#' ] ||
     die "the last line of '$MANIFEST' has no line end; a preview manifest ends with one"
 
 # Both sides physically: the key with every link resolved, and every place the
@@ -143,8 +144,13 @@ fi
 if [ -e "$MANIFEST.sig" ] || [ -L "$MANIFEST.sig" ]; then
     rm -f -- "${MANIFEST:?}.sig"
 fi
-ssh-keygen -Y sign -f "$keyreal" -n way-preview "$MANIFEST" < /dev/null ||
-    die "ssh-keygen could not sign with '$KEY' (not a private key, or a passphrase it did not get)"
+# What ssh-keygen prints ("Signing file <path>", "Write signature to <path>.sig", or why
+# it could not) is taken and printed as one folded line, so that a path with a line end
+# in it cannot put a line of its own before the verdict. The passphrase prompt and its
+# answer do not pass through here: ssh-keygen reads them on the terminal (/dev/tty).
+said=$(ssh-keygen -Y sign -f "$keyreal" -n way-preview "$MANIFEST" < /dev/null 2>&1) ||
+    die "ssh-keygen could not sign with '$KEY' (not a private key, or a passphrase it did not get): $said"
+say "sign: ssh-keygen: $said"
 [ -f "$MANIFEST.sig" ] || die "ssh-keygen wrote no signature file"
 ssh-keygen -Y check-novalidate -n way-preview -s "$MANIFEST.sig" < "$MANIFEST" > /dev/null 2>&1 ||
     die "the signature ssh-keygen wrote does not cover the manifest's bytes"

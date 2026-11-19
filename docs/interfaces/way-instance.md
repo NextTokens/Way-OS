@@ -4,8 +4,9 @@ Scripts in `tools/instance/`, kernel fragment `kernel/configs/instance.config`. 
 what the next units use to run services, the desktop and acceptance tests on our kernel.
 Where it and the scripts differ, the scripts are right.
 
-The instance is Ubuntu 26.04 LTS user space, unmodified, booted in a virtual machine with the
-kernel built from `linux/`. The hosting machine is not touched: every step is an ordinary
+The instance is a distribution's user space, unmodified, booted in a virtual machine with the
+kernel built from `linux/`: Ubuntu 26.04 LTS by default, or Debian 13 with
+`WL_INSTANCE_DIST=debian` (see "Bases" below). The hosting machine is not touched: every step is an ordinary
 user process, nothing is mounted or installed, and guests are QEMU/KVM processes bounded in
 memory, CPU and time, named `waylinux-instance-*`.
 
@@ -23,7 +24,9 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 
 | File | What it does |
 |---|---|
-| `image.env` | The pinned image: release, build serial, SHA-256, signing key, root partition id |
+| `base.sh` | The base selector (`WL_INSTANCE_DIST`): sourced by every script below; see "Bases" |
+| `image.env` | The default base's pinned image: release, build serial, SHA-256, signing key, root partition id |
+| `debian/` | The Debian base: `image.env` (pin, root partition, account, archives), `seed/`, the two-archive step `apt-snapshot.sh` and its `keyring.py` |
 | `fetch-image.sh` | Downloads the image and checks the signature on the published hash list, the image against the list and against the pin, and the root partition id |
 | `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
 | `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
@@ -175,7 +178,93 @@ judge prints:
 A run ended by the outer time limit has its serial log, but the results disk then holds only
 what had reached the disk.
 
-## Disks and layers
+## Bases
+
+Two distributions' cloud images can serve as the instance's base side by side. One variable
+chooses, `WL_INSTANCE_DIST` (`tools/instance/base.sh`), read by `fetch-image.sh`,
+`prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`:
+
+| | `ubuntu` (the default) | `debian` |
+|---|---|---|
+| Environment file | `tools/instance/image.env` | `tools/instance/debian/image.env` |
+| Image | Ubuntu 26.04 server cloud image 20261016 | Debian 13 genericcloud amd64 20261116-2664 |
+| Seed | `tools/instance/seed/` | `tools/instance/debian/seed/` |
+| Prepared disks | `local/build/instance/` | `local/build/instance-debian/` |
+| Scratch, run folders | `local/tmp/way-instance/` | `local/tmp/way-instance-debian/` |
+| Root partition | named `cloudimg-rootfs` | partition 1, type Linux root (x86-64), no name |
+| Account (`WL_INSTANCE_USER`) | `ubuntu` | `debian` |
+| Package sources for payloads | as the image has them | Debian's archive and security archive on the snapshot service, each under its own key |
+
+With the variable unset every path, file and command line is what it was before bases
+existed. Disks of kernel modules belong to a kernel build and are shared
+(`local/build/instance/modules-*.img`). The guest folder (`guest/`) is the same for both.
+
+A run cannot use the wrong base silently. `run-instance.sh` refuses, before anything is built
+or booted, a payload that does not list the chosen base in a file named `bases` (one name a
+line; a payload without that file runs on the default base only), and a prepared disk whose
+chain of backing files does not end at the chosen base's pinned image (so a disk of the other
+base, or of none, is never booted under this base's root partition and allow-list scopes).
+`console.sh` checks the disk the same way. A run's report names its base (`run-instance: base
+debian (trixie, <image>)`, and the file `base` in its run folder), and the kernel-log judge is
+given the scope word `base:<name>`. An allow-list entry that holds for one base only joins its
+words with `&` (`payload:desktop&base:ubuntu`: that payload, on that base). Host cases:
+`tests/way-tools/run.sh`, section 3.
+
+Every payload disk carries `.way-base` (`WL_INSTANCE_DIST`, `WL_INSTANCE_USER`), so a payload
+written for both bases reads the account name there. On the Debian base it also carries
+`.way-archive`, `.way-apt-snapshot.sh` and `.way-apt-keyring.py`: a payload that installs
+packages runs `sh /way/payload/.way-apt-snapshot.sh` first (with `WL_INSTANCE_NET=1`).
+
+### The Debian base
+
+**What the image pin rests on.** Debian publishes, beside each dated cloud image build on
+`cloud.debian.org/images/cloud/trixie/<serial>/`, a `SHA512SUMS` file and a JSON manifest per
+image (package list and the image's SHA-512), and **no signature**: there is no
+`SHA512SUMS.sign`, `.gpg` or `.asc` (checked on 2026-11-19: all three are 404). So the pinned
+SHA-512 and SHA-256 in `debian/image.env` fix the bytes, and who supplied them rests on the
+TLS certificate of `cloud.debian.org` at the moment of the first fetch, and on nothing else.
+`fetch-image.sh` checks the image against `SHA512SUMS` and both pins and finds the root
+partition by type; it says that no signature exists. The hash-only pin is for internal use.
+A route with a signature is a proposal for a later unit, not built: make the builder disk from
+Debian's signed installation media (the `SHA512SUMS` of `cdimage.debian.org`, signed with
+Debian's CD signing key, which can be checked against Debian's published key list and the
+keyring packages), or check every file of the cloud image that a package owns against that
+package as the signed archive serves it (`dpkg` checksums from `.deb` files fetched through
+the signed indexes), leaving only the generated files to review. Dated builds stayed on the
+site from 20250806 (41 builds on 2026-11-19); the fetched copy is kept under
+`local/downloads/instance-debian-<serial>/` all the same.
+
+**Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
+Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`
+only, both at the snapshot `WL_ARCHIVE_SNAPSHOT` of `snapshot.debian.org`, each with a
+`Signed-By` keyring that holds exactly one certificate, cut out of the image's keyrings by
+fingerprint (`keyring.py`): `WL_ARCHIVE_KEY` for the archive, `WL_ARCHIVE_SECURITY_KEY` for
+the security archive. After `apt-get update` it checks once more with `sqv` that each accepted
+`InRelease` is signed by its own archive's key, and prints file, SHA-256, `Date` and signer of
+each (`WAY-ARCHIVE index ...`, and `archive-indexes.txt` in the results). A missing suite fails.
+`Check-Valid-Until: no` is needed for a snapshot; the freshness it gave up is the project's to
+watch. The fingerprints were read from the image's `debian-archive-keyring` 2025.1 and are not
+yet authenticated independently of it. **The seam for the full pin**: `WL_ARCHIVE_INDEX_PINS`
+(`<file>=<sha256>` words, empty today); when set, every accepted index must be pinned and every
+pinned one accepted. Accepted on 2026-11-19 for snapshot `20261118T000000Z`:
+
+| Index | SHA-256 | Date |
+|---|---|---|
+| `trixie` | `0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675` | Sat, 12 Sep 2026 07:55:41 UTC |
+| `trixie-updates` | `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294` | Tue, 17 Nov 2026 20:11:06 UTC |
+| `trixie-security` | `619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab` | Tue, 17 Nov 2026 22:33:40 UTC |
+
+**What differs from the default base, and what does not.** cloud-init 25.1 reads the same
+NoCloud seed; the network is rendered by netplan for systemd-networkd as on Ubuntu; the root
+partition is grown on the first boot by cloud-init's growpart (`cloud-guest-utils`), so the
+GPT warning (`GPT:Primary header thinks Alt. header is not at the end of the disk.`, priority 4)
+is printed by `prepare.sh`'s boot only, which is not judged, and by no later boot. The image
+carries AppArmor 4.1 (`aa-enabled`; 106 profiles load), kmod 34, systemd 257, Python 3.13 and
+`sqv` (no gpg). The clock service is masked as well (`WL_INSTANCE_MASKED`), as it would ask
+public time servers whenever the instance has a network card. The gate passes unchanged; its
+judged boot prints no kernel record of priority 0 to 4, and 109 audit records (at most 106 in
+any second) against the limiter's 400.
+
 
 ```
 local/downloads/instance-<serial>/<image>     pinned, read-only, never booted
@@ -366,7 +455,7 @@ What the distribution still says on our kernel, none of it a failure:
 
 ## Limits
 
-- x86-64 with KVM, one pinned image. A new image means a new pin (hash and root partition
+- x86-64 with KVM, one pinned image per base. A new image means a new pin (hash and root partition
   id; `fetch-image.sh` prints both when a pin is empty) and a new `prepare.sh`.
 - No initramfs: a root on LVM or an encrypted disk cannot be found. The image's own kernel
   never runs; its packages still rebuild their initramfs when asked, which only costs time.

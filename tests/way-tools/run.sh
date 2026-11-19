@@ -41,7 +41,9 @@
 #     manifest that must fail, sign's key refusal, and one verdict line as the last line
 #     of every tool run, with throwaway keys made in scratch and deleted after.
 #
-# Every case runs; the last line says how many did not give the expected verdict.
+# Every case runs; the last line says how many did not give the expected verdict. The verdict is
+# read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
+# this shell is in it too, and the suite checks that its lines and its own count agree.
 #
 # The runners are run from a copy of tools/ under the scratch folder, so that everything they
 # make (run folders, the stand-ins for a kernel, an initramfs and a prepared disk) stays there:
@@ -246,18 +248,9 @@ COMMIT=$(printf %s "$SECRET" | sha256sum | cut -c1-64)
 # The hand-over's own record of priority 4, as the console shows it once it is open.
 PROOF="WAY-HANDOVER console open $(printf %s "$COMMIT" | cut -c1-16)"
 
-cases=0
-wrong=0
-# expect <want> <got> <name>
-expect() {
-    cases=$((cases + 1))
-    if [ "$1" = "$2" ]; then
-        echo "way-tools: ok $3 ($2)"
-    else
-        wrong=$((wrong + 1))
-        echo "way-tools: WRONG $3: $2, expected $1" >&2
-    fi
-}
+# expect <want> <got> <name>, and the verdict from every case (tests/way-tools/verdict.sh).
+. "$HERE/tests/way-tools/verdict.sh"
+verdict_start "$SCRATCH/verdicts"
 : > "$SCRATCH/none"
 # texts <table>: the lines of a table without their names.
 texts() { cut -d' ' -f2- "$1"; }
@@ -1491,6 +1484,12 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/probe_contract_test.py" > "$SCRATCH/probe-contract.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/probe-contract.out" | sed 's/^/way-tools:   probe contract: /'
 expect 0 "$status" "every on_walk caller uses the combined installer (probe_contract_test.py, exit status)"
+# The suite's own verdict: a case run in a subshell, a pipeline or a command substitution, or a
+# verdict line lost, fails the suite (tests/way-tools/verdict-test.sh).
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/verdict-test.sh" > "$SCRATCH/verdict-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/verdict-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the suite's verdict depends on every case, and checks its own count (verdict-test.sh, exit status)"
 # A warning that reaches the journal while a live walk fetches it is in the export and fails
 # the walk (journal-race.py; with --old <commit> it also shows that the code of that commit
 # passed the same boot).
@@ -1553,8 +1552,4 @@ WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/preview.sh" > "$SCRAT
 grep '^preview-test: ' "$SCRATCH/preview-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the preview download tools: package, sign, verify (preview.sh, exit status)"
 
-if [ "$wrong" -ne 0 ]; then
-    echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2
-    exit 1
-fi
-echo "way-tools: PASS ($cases cases)"
+verdict_end || exit 1

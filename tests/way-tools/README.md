@@ -276,7 +276,18 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   one that never ends; a journal exported without priorities or with a record too few; the
   stub's words above and below each boundary, a machine that started twice, a console that
   begins in the middle of the boot, a second hand-over after the judged one.
-  Every case runs; the last line says how many gave another verdict than expected.
+  Every case runs; the last line says how many gave another verdict than expected. Each case is
+  one call of `expect` (`verdict.sh`), which prints one verdict line, `way-tools: ok …` or
+  `way-tools: WRONG …`, and appends the same line to a ledger file in the scratch. The verdict
+  is read from that ledger, so a case that ran in a subshell, a pipeline or a command
+  substitution counts too; and the suite checks itself: the verdict lines printed must be the
+  cases its own shell counted, and their WRONG lines the ones it counted, or the suite fails
+  and says so (`way-tools: self-check: …`). A program the suite runs (`walks_test.py`,
+  `handover-test.sh` and the others) is one case, by its exit status; its own lines carry its
+  own prefix (`walks: ok …`), so the `way-tools: ok` lines of the output are the suite's cases.
+- `verdict-test.sh` (run by `run.sh`) holds the host cases of that verdict: a wrong case in the
+  suite's shell, an ok or wrong case in a subshell, a pipeline and a command substitution, a
+  file-fed loop, a got of two lines, a lost ledger line, a program's look-alike line.
 - `handover-test.sh` (run by `run.sh`) builds the hand-over program for the host and feeds it
   a kernel log that grows while it prints: every record once and in order, whatever the
   burst, and the end line's fields. A payload's output is passed on byte for byte: a failure

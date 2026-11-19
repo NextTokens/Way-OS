@@ -1215,9 +1215,19 @@ def ai_setup_prompt(boot, password):
     print('AI setup authorised once: ' + ('polkitd one-shot line' if POLKIT_ONE_SHOT.search(journal)
                                           else 'pkexec ran the helper (polkitd logged no one-shot line)'),
           flush=True)
+    time.sleep(2)
+    boot.shot('10-ai-setup-authorised')
     # The helper wrote its prepare records before its first prompt.
-    audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.prepare.outcome', 'none', 'ready'),
-               'the helper\'s first prompt')
+    try:
+        audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.prepare.outcome', 'none', 'ready'),
+                   'the helper\'s first prompt')
+    except AssertionError:
+        # What the helper printed is on the terminal (the screenshot); what the system logged of it
+        # and of the Way rights of its process is in the journal.
+        boot.shot('10-ai-setup-no-prompt')
+        boot.command('pgrep -a -x way-ai-setup; journalctl -b --no-pager -o short-monotonic '
+                     '-t way-ai-setup -t pkexec | tail -n 20', expected=None)
+        raise
     boot.type('https://example.invalid/v1\n')
     boot.type('walk-model\n')
     time.sleep(2)

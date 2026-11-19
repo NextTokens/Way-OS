@@ -13,6 +13,7 @@ home-path | services/auditlog/Makefile | /home/build | builds remap the builder'
 home-path | services/broker/Makefile | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | services/kernel.mk | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | tools/build-kernel.sh | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
+home-path | tests/way-reprobuild/selftest.py | /home/build | builds remap the builder's home folder to this neutral name so that their output is reproducible; it is no one's home
 home-path | hosttests/way-consent/tests/transitions.rs | /home/user | a sample file path inside a consent request of a unit test; no account exists
 home-path | tests/way-agentic/user-test.sh | /home/waytestretry | home of a disposable account that the test creates inside a test guest
 home-path | tests/way-image/walk.py | /home/wayuser | home of the synthetic account of the test image, inside the guest

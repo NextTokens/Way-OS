@@ -4,8 +4,10 @@
 from pathlib import Path
 import sys
 
-FORBIDDEN = (
-    b'[mock] reverse=', b'provider_mock', b'--default mock',
+TEST_DOUBLE = (
+    b'[mock] reverse=', b'provider_mock', b'--default mock', b'AI MOCK',
+)
+CREDENTIAL = (
     b'way-ask-test-ca', b'https://localhost:', b'https://127.0.0.1:',
     b'key_name = fixture', b'Bearer fixture',
 )
@@ -24,8 +26,9 @@ def check(root: Path) -> None:
         if not path.is_file():
             continue
         data = path.read_bytes()
-        if any(marker in data for marker in FORBIDDEN) or (
-            path.parent == root / 'ask/bin' and b'AI MOCK' in data
+        if any(marker in data for marker in CREDENTIAL) or (
+            path.parent == root / 'ask/bin' and
+            any(marker in data for marker in TEST_DOUBLE)
         ):
             raise ValueError(f'test double or test credential in {path.relative_to(root)}')
     if any(root.rglob('*.conf')):

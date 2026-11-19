@@ -1078,6 +1078,8 @@ def on_walk(boot, password, probe):
     answer = boot.command('ai hello kernel', expected=3)
     assert '[AI ERROR] AI not configured.' in answer
     assert '[AI ERROR] AI not configured.' in boot.command('ai --provider mock hello kernel', expected=3)
+    code = "import socket,struct;s=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET);s.connect('/run/way-ask/wayllm-broker.sock');s.send(struct.pack('<HHIQIIII16s48s',3,17,1,0,32,0,0,5,b'',b'')+b'hello');r=s.recv(4096);print('direct-broker-status='+str(struct.unpack_from('<i',r,8)[0]));assert struct.unpack_from('<i',r,8)[0]==-21"
+    assert 'direct-broker-status=-21' in boot.command('python3 -c ' + shlex.quote(code))
     assert re.search(r'^active$', boot.command('systemctl is-active way-sak.service'), re.M)
     boot.qmp.keys('ctrl', 'alt', 'f10')
     deadline = time.monotonic() + 4

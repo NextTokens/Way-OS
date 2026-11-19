@@ -49,6 +49,16 @@ chmod 755 /usr/lib/way-w1/* /usr/lib/way-image/way-* /usr/lib/way-image/session 
 printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\ng way-requesters 61111\nu way-agent 61111:61111 "Confined Way agent" /nonexistent\ng way-system-agent 61112\nu way-system-agent 61112:61112 "Confined Way system agent" /nonexistent\n' > /etc/sysusers.d/way-image.conf
 systemd-sysusers /etc/sysusers.d/way-image.conf
 install -d -m 0700 -o way-ask -g way-ask /etc/wayllm/keys
+for binary in /opt/way-ask/bin/*; do
+    if grep -Fqa '[mock] reverse=' "$binary" || grep -Fqa 'provider_mock' "$binary" ||
+       grep -Fqa 'AI MOCK' "$binary"; then
+        fail 'mock answer code in installed product binary'
+    fi
+done
+[ -z "$(find /etc/wayllm/providers.d -mindepth 1 -maxdepth 1 -print -quit)" ] ||
+    fail 'provider configuration preloaded in product image'
+[ -z "$(find /etc/wayllm/keys -mindepth 1 -maxdepth 1 -print -quit)" ] ||
+    fail 'provider credential preloaded in product image'
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
 systemd-sysusers /etc/sysusers.d/way-auditlog.conf
 cp guest/70-way-auditlog.rules /etc/udev/rules.d/
@@ -152,7 +162,7 @@ cp -R "/lib/modules/$release" /var/tmp/way-image-modules
 # Detach it in this builder's namespace; those references die with the guest.
 umount -l "/lib/modules/$release"
 cp -R /var/tmp/way-image-modules/. "/lib/modules/$release/"
-rm -rf /var/tmp/way-image-modules "/lib/modules/$release/kernel/samples"
+rm -rf /var/tmp/way-image-modules "/lib/modules/${release:?}/kernel/samples"
 sed -i '/^kernel\/samples\//d' "/lib/modules/$release/modules.order"
 depmod "$release"
 install -m 644 kernel/bzImage "/boot/vmlinuz-$release"

@@ -43,7 +43,7 @@ fi
 if grep -Eq '^CONFIG_(SAMPLES|KUNIT)=[ym]$' "$WL_KERNEL_OUT/.config"; then
     echo 'way-image: refusing a kernel with sample or KUnit code' >&2; exit 1
 fi
-rm -rf "$PAYLOAD"
+rm -rf "${PAYLOAD:?}"
 mkdir -p "$PAYLOAD/bin" "$PAYLOAD/packages" "$PAYLOAD/ask-src" "$OUT/helper" "$PAYLOAD/kernel"
 cp "$WL_KERNEL_OUT/arch/x86/boot/bzImage" "$PAYLOAD/kernel/"
 cp "$WL_KERNEL_OUT/.config" "$PAYLOAD/kernel/config"
@@ -171,8 +171,8 @@ WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=409
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
 python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
-rm "$WL/local/build/instance/$name.qcow2"
-rm -f "$TMPDIR/active-builder-disk"
+rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+rm -f "${TMPDIR:?}/active-builder-disk"
 set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
 old_root_uuid=$1 old_boot_uuid=$2
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
@@ -183,17 +183,17 @@ python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
     "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
     "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$PAYLOAD/archive-excludes"
-rm -f "$TMPDIR/image.raw"
+rm -f "${TMPDIR:?}/image.raw"
 python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
-rm "$TMPDIR/canonical.raw"
+rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
 python3 image/packages/check.py "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
 python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub \
     --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
-mv "$OUT/way-test.new.qcow2" "$OUT/way-test.qcow2"
+mv "${OUT:?}/way-test.new.qcow2" "${OUT:?}/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)
 echo "way-image: built $OUT/way-test.qcow2"

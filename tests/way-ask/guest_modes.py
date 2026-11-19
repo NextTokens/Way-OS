@@ -16,6 +16,7 @@ import time
 RESULTS = Path('/way/results')
 PAYLOAD = Path('/way/payload')
 token = secrets.token_hex(24)
+wrong = secrets.token_hex(24)
 requests = []
 
 
@@ -55,7 +56,8 @@ def setup(operation, answers):
             if marker == b'Provider key (input hidden):':
                 assert resource.prlimit(pid, resource.RLIMIT_CORE) == (0, 0)
                 proc = Path('/proc') / str(pid)
-                assert token.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
+                metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
+                assert token.encode() not in metadata and wrong.encode() not in metadata
             os.write(tty, answer.encode() + b'\n')
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -64,7 +66,7 @@ def setup(operation, answers):
                 try:
                     transcript += os.read(tty, 4096)
                 except OSError:
-                    break
+                    pass
             ended, status = os.waitpid(pid, os.WNOHANG)
             if ended:
                 reaped = True
@@ -72,7 +74,7 @@ def setup(operation, answers):
                 break
         else:
             raise AssertionError('setup did not finish')
-        assert token.encode() not in transcript, 'key echoed on terminal'
+        assert token.encode() not in transcript and wrong.encode() not in transcript, 'key echoed on terminal'
         (RESULTS / f'setup-{operation}.log').write_bytes(transcript)
     finally:
         os.close(tty)
@@ -104,27 +106,45 @@ try:
     assert key.parent.stat().st_mode & 0o777 == 0o700
     assert cmd('runuser', '-u', 'nobody', '--', 'cat', str(key)).returncode != 0
     assert cmd('runuser', '-u', 'way-ask-route', '-g', 'way-ask', '--', 'cat', str(key)).returncode != 0
+    assert cmd('runuser', '-u', 'nobody', '--', 'sh', '-c',
+               'printf denied > /etc/wayllm/providers.d/primary.conf').returncode != 0
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert answer.returncode == 0 and b'[AI MODEL/UNVALIDATED] Local test double answer.' in answer.stdout, answer
     assert requests and requests[-1][0] == 'Bearer ' + token
+    setup('replace', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
+                      (b'Provider model name:', 'test-model'),
+                      (b'Provider key (input hidden):', wrong)])
+    refused = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
+    assert refused.returncode == 1 and b'provider authentication refused' in refused.stdout, refused
+    setup('replace', [(b'HTTPS provider endpoint:', f'https://localhost:{server.server_port}/answer'),
+                      (b'Provider model name:', 'test-model'),
+                      (b'Provider key (input hidden):', token)])
+    assert key.read_text() == token, 'replacement did not restore credential bytes'
+    restored = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
+    assert restored.returncode == 0, restored
     pid = int(cmd('systemctl', 'show', 'wayllm-broker.service', '-p', 'MainPID', '--value').stdout)
     proc = Path('/proc') / str(pid)
-    assert token.encode() not in (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
+    metadata = (proc / 'cmdline').read_bytes() + (proc / 'environ').read_bytes()
+    assert token.encode() not in metadata and wrong.encode() not in metadata
     journal = cmd('journalctl', '-b', '-o', 'export')
-    assert journal.returncode == 0 and token.encode() not in journal.stdout
+    assert journal.returncode == 0 and token.encode() not in journal.stdout and wrong.encode() not in journal.stdout
     (RESULTS / 'journal-export').write_bytes(journal.stdout)
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.set' in audit.stdout and token.encode() not in audit.stdout, audit
+    assert audit.returncode in (0, 2) and b'provider.key.set' in audit.stdout and \
+        b'provider.key.replace' in audit.stdout and token.encode() not in audit.stdout and \
+        wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-set.log').write_bytes(audit.stdout)
     for path in Path('/etc/wayllm').rglob('*'):
         if path.is_file() and path.stat().st_mode & 0o004:
-            assert token.encode() not in path.read_bytes(), path
-    assert token.encode() not in answer.stdout + answer.stderr
-    print('WAY-ASK guest local TLS test double, private key, journal and process leak checks: PASS', flush=True)
+            assert token.encode() not in path.read_bytes() and wrong.encode() not in path.read_bytes(), path
+    assert token.encode() not in answer.stdout + answer.stderr + refused.stdout + refused.stderr
+    assert wrong.encode() not in answer.stdout + answer.stderr + refused.stdout + refused.stderr
+    print('WAY-ASK guest local TLS test double, replacement, refusal, private key, journal and process leak checks: PASS', flush=True)
     setup('remove', [])
     assert not key.exists()
     audit = cmd('/opt/way-ask/bin/way-audit-verify', '--dump')
-    assert audit.returncode in (0, 2) and b'provider.key.remove' in audit.stdout and token.encode() not in audit.stdout, audit
+    assert audit.returncode in (0, 2) and b'provider.key.remove' in audit.stdout and \
+        token.encode() not in audit.stdout and wrong.encode() not in audit.stdout, audit
     (RESULTS / 'audit-remove.log').write_bytes(audit.stdout)
     answer = cmd('runuser', '-u', 'nobody', '--', 'ai', 'hello')
     assert answer.returncode == 3 and b'AI not configured' in answer.stdout

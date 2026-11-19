@@ -158,7 +158,16 @@ fn owner(path: &Path) -> io::Result<()> {
 fn restart() -> io::Result<()> {
     #[cfg(not(way_ai_setup_test))]
     {
-        let status = Command::new("/usr/bin/systemctl").args(["restart", "wayllm-broker.service"])
+        // A deliberate sequence of key rotations must not consume the daemon's
+        // crash-loop start budget. Only this authenticated helper resets it.
+        let reset = Command::new("/usr/bin/systemctl").args([
+            "reset-failed", "wayllm-broker.service", "way-ask.service"
+        ])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if !reset.success() { return Err(io::Error::other("broker start limit could not be cleared")); }
+        let status = Command::new("/usr/bin/systemctl").args([
+            "restart", "wayllm-broker.service", "way-ask.service"
+        ])
             .stdout(Stdio::null()).stderr(Stdio::null()).status()?;
         if !status.success() { return Err(io::Error::other("broker restart failed")); }
     }

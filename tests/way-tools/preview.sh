@@ -160,6 +160,14 @@ bin() {
         [ "$skip" = yes ] || ln -sf "$(command -v "$t")" "$d/$t"
     done
 }
+# shorten <bytes> <file>: cut bytes off the end (no relative truncate -s, which not
+# every truncate has).
+shorten() { truncate -s "$(($(wc -c < "$2") - $1))" "$2"; }
+# applet <tool>: true when the sh that runs the tools carries the tool itself (BusyBox
+# ash runs its own applets first), so that a PATH without it, or with a stand-in for
+# it, does not reach the tool. The cases that need that are skipped there.
+applet() { env PATH=/nonexistent sh -c "command -v $1" > /dev/null 2>&1; }
+skipped() { echo "preview-test: (not run with this sh, which carries its own $1: $2)"; }
 # standin <folder> <tool> <script>: a stand-in for one tool, first on PATH.
 standin() {
     mkdir -p "$SCRATCH/$1"
@@ -309,12 +317,20 @@ run_ok "verify: a manifest path that begins with a dash" \
     sh -c 'cd "$1" && exec sh "$2" -bundle/MANIFEST "$3"' _ "$SCRATCH/dash" "$P/verify" "$S"
 run_fail "verify: a work folder that cannot be made" "no private work folder" \
     env TMPDIR="$SCRATCH/no-such-folder" sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
-bin bin-nosha sha256sum
-run_fail "verify: a tool it needs is missing (sha256sum)" "sha256sum is needed" \
-    env PATH="$SCRATCH/bin-nosha" sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
-standin bin-brokenawk awk 'exit 3'
-run_fail "verify: a command under it breaks; the last line is still FAIL" "stopped unexpectedly while reading the public key file" \
-    env PATH="$SCRATCH/bin-brokenawk:$PATH" sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
+if applet sha256sum; then
+    skipped sha256sum "verify: a tool it needs is missing (sha256sum)"
+else
+    bin bin-nosha sha256sum
+    run_fail "verify: a tool it needs is missing (sha256sum)" "sha256sum is needed" \
+        env PATH="$SCRATCH/bin-nosha" sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
+fi
+if applet awk; then
+    skipped awk "verify: a command under it breaks; the last line is still FAIL"
+else
+    standin bin-brokenawk awk 'exit 3'
+    run_fail "verify: a command under it breaks; the last line is still FAIL" "stopped unexpectedly while reading the public key file" \
+        env PATH="$SCRATCH/bin-brokenawk:$PATH" sh "$P/verify" "$SCRATCH/out1/MANIFEST" "$S"
+fi
 
 # --- tampering with the default form ---------------------------------------------------------
 fresh out1 d-altered
@@ -326,7 +342,7 @@ printf 'X' | dd of="$SCRATCH/d-varsaltered/way-preview-alpha1-vars.fd" bs=1 seek
 run_fail "verify: an altered firmware variable file" "asset 'way-preview-alpha1-vars.fd' has SHA-256" \
     sh "$P/verify" "$SCRATCH/d-varsaltered/MANIFEST" "$S"
 fresh out1 d-varstrunc
-truncate -s -1 "$SCRATCH/d-varstrunc/way-preview-alpha1-vars.fd"
+shorten 1 "$SCRATCH/d-varstrunc/way-preview-alpha1-vars.fd"
 run_fail "verify: a truncated firmware variable file" "bytes; the manifest says" \
     sh "$P/verify" "$SCRATCH/d-varstrunc/MANIFEST" "$S"
 fresh out1 d-varsmissing
@@ -492,7 +508,7 @@ printf 'X' | dd of="$SCRATCH/tamper-altered/way-preview-alpha2.qcow2.zst.part002
 run_fail "verify: an altered part" "part002" \
     sh "$P/verify" "$SCRATCH/tamper-altered/MANIFEST" "$S" "$SCRATCH/t1.qcow2"
 fresh sout1 tamper-truncated
-truncate -s -100 "$SCRATCH/tamper-truncated/way-preview-alpha2.qcow2.zst.part003"
+shorten 100 "$SCRATCH/tamper-truncated/way-preview-alpha2.qcow2.zst.part003"
 run_fail "verify: a truncated part" "part003" \
     sh "$P/verify" "$SCRATCH/tamper-truncated/MANIFEST" "$S" "$SCRATCH/t2.qcow2"
 fresh sout1 tamper-missing
@@ -651,9 +667,13 @@ standin bin-sk-signal ssh-keygen 'case " $* " in *" -Y sign "*) kill -TERM "$PPI
 fresh out1 s-signal
 run_fail "sign: a signal while signing" "stopped by a signal while signing" \
     env REALSK="$REALSK" PATH="$SCRATCH/bin-sk-signal:$PATH" sh "$P/sign" "$SCRATCH/s-signal/MANIFEST" "$KEYS/custodian"
-standin bin-brokendirname dirname 'exit 3'
-run_fail "sign: a command under it breaks; the last line is still FAIL" "stopped unexpectedly while deciding where the key lies" \
-    env PATH="$SCRATCH/bin-brokendirname:$PATH" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
+if applet dirname; then
+    skipped dirname "sign: a command under it breaks; the last line is still FAIL"
+else
+    standin bin-brokendirname dirname 'exit 3'
+    run_fail "sign: a command under it breaks; the last line is still FAIL" "stopped unexpectedly while deciding where the key lies" \
+        env PATH="$SCRATCH/bin-brokendirname:$PATH" sh "$P/sign" "$SCRATCH/out1/MANIFEST" "$KEYS/custodian"
+fi
 
 # The key refusal. Every key here is a copy of a throwaway key.
 cp -- "$KEYS/custodian" "$TOP/key"

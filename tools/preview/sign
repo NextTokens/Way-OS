@@ -88,9 +88,10 @@ stage="reading the manifest"
 # repository has.
 stage="deciding where the key lies"
 [ -f "$KEY" ] || die "the key file '$KEY' is not there"
-keyreal=$(realpath -- "$KEY")
+# realpath gets no "--" (BusyBox's takes none); no argument it gets begins with a dash.
+keyreal=$(realpath "$KEY")
 [ -f "$0" ] || die "run this tool by its path (sh tools/preview/sign ...)"
-self=$(realpath -- "$0")
+self=$(realpath "$0")
 toolroot=$(dirname -- "$(dirname -- "$(dirname -- "$self")")")
 places=$toolroot
 if command -v git > /dev/null && git -C "$toolroot" rev-parse --show-toplevel > /dev/null 2>&1; then
@@ -110,7 +111,9 @@ fi
 # This switch is for the host cases only; a real key is kept outside the repository.
 testdir=
 if [ -n "${WL_PREVIEW_TEST_KEYDIR-}" ]; then
-    testdir=$(realpath -- "$WL_PREVIEW_TEST_KEYDIR") && [ -d "$testdir" ] ||
+    testdir=$WL_PREVIEW_TEST_KEYDIR
+    case "$testdir" in -*) testdir=./$testdir ;; esac
+    testdir=$(realpath "$testdir") && [ -d "$testdir" ] ||
         die "WL_PREVIEW_TEST_KEYDIR '$WL_PREVIEW_TEST_KEYDIR' is not a folder"
 fi
 under() { case "$1/" in "$2"/*) return 0 ;; esac; return 1; }

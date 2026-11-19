@@ -62,6 +62,7 @@ KNOWN = {
     'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
     'tests/way-tools/publish_check_test.py': ('host', "the publish check's host test; its \"build.sh\" is a file it plants in a scratch repository; boots nothing"),
+    'tools/sanitize-dryrun.py': ('host', "the export's gated dry run; runs tests/way-tools/run.sh (the host row above) in a checkout of the published tip"),
     'tests/way-agentic/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
     'tests/way-auditlog/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),
     'tests/way-w1/regressions.sh': ('same-names', 'runs unchanged copies of way-lsm, way-audit and way-consent from a stage'),

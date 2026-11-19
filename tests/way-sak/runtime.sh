@@ -10,6 +10,11 @@ finish() {
     journalctl -b -u way-prompt.service -u way-prompt-kiosk.service -u way-sak-kiosk.service \
         --no-pager > "$WAY_RESULTS/runtime-journal.log" || :
     cp /run/way-prompt/presenter.log "$WAY_RESULTS/runtime-presenter.log" 2>/dev/null || :
+    # The base system's failed units are judged outside (units.sh) from this list, taken here
+    # at the payload's end: the instance's own service writes its list only after a judged
+    # shutdown, and this suite keeps the default ending (the payload's leftovers are stopped and
+    # the instance is powered off without returning to that service).
+    systemctl list-units --failed --no-pager > "$WAY_RESULTS/failed-units.log" 2>&1 || :
     exit "$rc"
 }
 trap finish EXIT

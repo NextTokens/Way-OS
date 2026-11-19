@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Repeat the fourth-leg splat-head scan on the retained final evidence."""
+"""Scan retained kernel logs and journals for splat heads.
+
+Usage: scan-kernel-logs.py MANIFEST [--root DIR]
+
+MANIFEST names the evidence of one run, one file per line: `kernel <path>` or
+`journal <path>`, each path relative to the repository root (or to --root) and
+under local/tmp/. Lines starting with # are comments. A manifest names files of
+one run on one machine, so it is kept with that run's evidence under local/,
+never in the tracked tree.
+"""
 from pathlib import Path
+import argparse
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-MANIFEST = ROOT / "tests/way-redteam3/kernel-scan-files.txt"
 # Heads, including the six later additions to tools/judge-log.sh. This scan is
 # independent of that runner, so its source and complete file set are printed.
 HEADS = (
@@ -52,21 +61,27 @@ def kernel_lines(kind, path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="scan retained kernel logs for splat heads")
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args()
     entries = []
-    for line in MANIFEST.read_text().splitlines():
+    for line in args.manifest.read_text().splitlines():
         if line and not line.startswith("#"):
             kind, name = line.split(" ", 1)
-            assert kind in ("kernel", "journal") and name.startswith("local/tmp/")
+            assert kind in ("kernel", "journal") and name.startswith("local/tmp/"), line
+            assert ".." not in Path(name).parts, line
             entries.append((kind, name))
-    assert len(entries) == 50 and len(set(entries)) == 50
-    assert sum(kind == "kernel" for kind, _ in entries) == 39
-    assert sum(kind == "journal" for kind, _ in entries) == 11
-    print("manifest=tests/way-redteam3/kernel-scan-files.txt")
+    assert entries, "the manifest names no file"
+    assert len(set(entries)) == len(entries), "the manifest names a file twice"
+    kernels = sum(kind == "kernel" for kind, _ in entries)
+    journals = len(entries) - kernels
+    print(f"manifest={args.manifest.name}")
     for pattern in HEADS:
         print("pattern=" + pattern)
     hits = 0
     for kind, name in entries:
-        path = ROOT / name
+        path = args.root / name
         assert path.is_file(), name
         lines, state = kernel_lines(kind, path)
         print(f"{kind} {name} lines={len(lines)} state={state}")
@@ -74,7 +89,7 @@ def main():
             if HEAD.search(line):
                 print(f"SPLAT {name}:{number}:{line}")
                 hits += 1
-    print(f"kernel_logs=39 journals=11 splat_heads={hits}")
+    print(f"kernel_logs={kernels} journals={journals} splat_heads={hits}")
     return bool(hits)
 
 

@@ -1,0 +1,29 @@
+WayLinux notices
+
+Licences by component are in COPYING and docs/LICENSING.md; the origin of
+carried material is in docs/PROVENANCE.md. This file holds the notices that
+the terms of included material require.
+
+1. Public interface headers of the earlier WayOS project (Apache-2.0)
+
+   WayOS
+   Copyright 2026 The WayOS Authors
+   This product includes software developed by The WayOS Authors.
+
+   Portions of the files below come from public interface headers of the
+   earlier WayOS project at its commit a581659e, which that project licensed
+   under the Apache License, Version 2.0 (text: LICENSES/other/Apache-2.0):
+
+     services/gate/wayagent.h      from userland/libc/include/wayos/wayagent.h
+     services/compat/way_audit.h   from userland/libc/include/wayos/audit.h
+     services/broker/protocol.h    from userland/libc/include/wayos/wayllm_broker.h
+     services/broker/protocol.c    from userland/libc/include/wayos/wayllm_broker.h
+
+   Each file's origin note says how it was changed. Those portions keep
+   their Apache-2.0 terms; the files as a whole carry the GPL-3.0-or-later
+   line they state.
+
+2. Linux sched_ext example scheduler (GPL-2.0)
+
+   kernel/bpf/sched/scx_way.bpf.c adapts the fair-vtime queue of Linux
+   tools/sched_ext/scx_simple.bpf.c and keeps its three copyright lines.

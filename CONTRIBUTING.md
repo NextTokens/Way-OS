@@ -86,8 +86,12 @@ shapes, large files). It does **not** find: run identifiers (dates, times, proce
 random suffixes in paths); host names, user names and paths of machines other than the one it
 runs on; time zones and identities in commit records beyond e-mail addresses; personal names;
 secrets in shapes it does not know; what images and archives hold beyond their printable
-strings; rights, licences and provenance. Read your diff and your commit messages before you
-push.
+strings; rights, licences and provenance. Of private keys it does not find: a JWK; a PuTTY key
+whose marker line was removed; base64 with comment lines between its lines; a key that starts
+inside a token (glued after other base64); a key split across files; a PKCS#12 file; a key in a
+compressed or encrypted container. It reads annotated tags and notes only where they point at
+the commits it checks, and no other refs. Read your diff, your commit messages, and the tags
+and notes you push.
 
 **Security problems are not reported in public.** Do not put the details of a weakness that is
 not yet fixed in an issue, a pull request, a commit message or a test name. A security policy

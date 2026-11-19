@@ -14,8 +14,10 @@ Usage:
                       entry (never in a public log)
 
 No network; reads the repository through git only, one object at a time and framed by the
-size git states for it (blobs, and in --history the raw commit objects with their identities
-and messages). Each finding is printed as `<class> <where>:<line>: <text>`, the text
+size git states for it: blobs; in --history the raw commit objects with their identities and
+messages; and the annotated tags and notes that belong to what is checked (a tag whose target
+is the checked commit, or in --history any commit of the history, and the notes of those
+commits with the commits of their notes refs), since pushing them publishes their text. Each finding is printed as `<class> <where>:<line>: <text>`, the text
 abbreviated for printing and the local part of every e-mail address masked. Exit 1 on a
 finding, a stale allow entry, a cap reached or an object git cannot give; 2 on a wrong
 command or allow-list; 0 otherwise.
@@ -27,22 +29,32 @@ Classes:
   host-name     this machine's host name
   session       an agent session identifier or its private folder
   email         an e-mail address that is not a reserved, example or no-reply address
-  private-key   a private-key marker, or private-key material found by parsing (PKCS#8,
-                PKCS#1, SEC1, encrypted PKCS#8, OpenSSH): raw DER, or base64 found by what it
-                decodes to, whatever its wrapping (spaces, newlines, escaped newlines), in
-                text and in binary blobs; the smallest such key, Ed25519 in PKCS#8, is 48 bytes
+  private-key   a private-key marker, or private-key material found by parsing: PKCS#8,
+                PKCS#8 encrypted under PBES2 or a PBES1 algorithm, PKCS#1 RSA, SEC1 EC,
+                traditional DSA, OpenSSH. Found as raw DER, as hex (pairs, optionally
+                separated by spaces or colons), and as base64 or base64url found by what it
+                decodes to when its lines are joined only by spaces, newlines or escaped
+                newlines and it starts at the start of a token; in text and in binary blobs.
+                The smallest such key, Ed25519 in PKCS#8, is 48 bytes.
   credential    a token or password shape (cloud, forge and API tokens, credentials in a URL,
                 an assigned password, secret or API key)
   large-file    a blob above 1,000,000 bytes (above the scan limit: not scanned, and said so)
-  unscanned     an object git does not give (missing), or a commit record above the scan
-                limit; never allowed
-  finding-cap   an object or the whole run had more findings than the caps keep; never allowed
+  unscanned     an object git does not give (missing), a commit, tag or note record above the
+                scan limit, or a base64 run with more candidate keys than the search takes
+                (a bound on work); never allowed
+  finding-cap   an object had more findings that no entry allows than the cap keeps, or the
+                whole run had more than the total cap; never allowed
 
 What it does NOT cover: run identifiers (dates, times, process numbers and random suffixes in
 paths); host names, user names and paths of machines other than the one it runs on; the time
 zones and identities in commit records beyond e-mail addresses; personal names; secrets in
 shapes it does not know (an arbitrary random string); data inside images and archives beyond
-their printable strings; rights, licences and provenance of what is published. Read the diff.
+their printable strings; rights, licences and provenance of what is published. Key forms it
+does not find: a JWK; a PuTTY key whose marker line was removed; base64 with comment lines
+between its lines; a key that starts inside a token (glued after other base64 that does not
+end on a 3-byte boundary); a key split across files; a PKCS#12 file; a key inside a compressed
+or encrypted container; tags that point at no checked commit and refs other than tags and
+notes. Read the diff.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
   <class> | <path> | <exact finding> | <reason>
@@ -53,6 +65,7 @@ and fails the check. Key material found by parsing is never allowed. A finding i
 allow-list itself is covered when an entry there names exactly its text.
 """
 import argparse
+import bisect
 import base64
 import binascii
 import getpass
@@ -63,6 +76,7 @@ import socket
 import subprocess
 import sys
 import threading
+from array import array
 from pathlib import Path
 
 LARGE = 1_000_000
@@ -73,6 +87,10 @@ TOTAL_FINDINGS = 5000
 SMALLEST_KEY = 48      # bytes of DER: an Ed25519 or X25519 key in PKCS#8
 LARGEST_KEY = 16384    # bytes of DER decoded for one candidate (an RSA-16384 key fits)
 RUN_DECODE = 1 << 20   # base64 characters of one run decoded whole
+WINDOW = 1 << 20       # base64 characters of one run searched at a time
+OVERLAP = -(-LARGEST_KEY // 3) * 4 + 8  # carried into the next window: a whole candidate
+CANDIDATES = 4096      # keys decoded in full per window, at most (a bound on work)
+HEX_DECODE = 1 << 20   # hex characters of one run decoded
 CLASSES = ("machine-path", "home-path", "host-name", "session", "email",
            "private-key", "credential", "large-file", "unscanned", "finding-cap")
 NEVER_ALLOWED = ("unscanned", "finding-cap")
@@ -110,6 +128,8 @@ KEY_OIDS = {
     bytes.fromhex("2b6570"), bytes.fromhex("2b6571"),  # Ed25519, Ed448
 }
 PBES2 = bytes.fromhex("2a864886f70d01050d")
+# PBES1: PKCS#5 (1.2.840.113549.1.5.x, PBES2 among them) and PKCS#12 (1.2.840.113549.1.12.1.x).
+PBE_ARCS = (bytes.fromhex("2a864886f70d0105"), bytes.fromhex("2a864886f70d010c01"))
 
 
 def tlv(buf, i, end):
@@ -171,8 +191,13 @@ def der_private_key(buf, i):
     if len(parts) >= 3 and small_int(buf, parts[0], (1,)) and parts[1][0] == 0x04:
         if 20 <= parts[1][2] - parts[1][1] <= 66 and all(p[0] in (0xA0, 0xA1) for p in parts[2:]):
             return "SEC1 EC"
-    if len(parts) == 2 and parts[1][0] == 0x04 and oid_of(buf, parts[0]) == PBES2:
-        return "encrypted PKCS#8"
+    if len(parts) == 6 and small_int(buf, parts[0], (0,)) and all(p[0] == 0x02 for p in parts):
+        if parts[1][2] - parts[1][1] >= 64 and 20 <= parts[2][2] - parts[2][1] <= 33:
+            return "traditional DSA"
+    if len(parts) == 2 and parts[1][0] == 0x04:
+        oid = oid_of(buf, parts[0])
+        if oid and any(oid.startswith(arc) and len(oid) == len(arc) + 1 for arc in PBE_ARCS):
+            return "encrypted PKCS#8"
     return None
 
 
@@ -191,12 +216,16 @@ def parsed_keys(data):
     return found
 
 
-# Base64 is found by what it decodes to. A token is a run of base64 characters; tokens joined
-# by whitespace (or by escaped newlines in a string) form one run, however the lines are cut.
-TOKEN = re.compile(rb"[A-Za-z0-9+/]+={0,2}")
+# Base64 is found by what it decodes to. A token is a run of base64 or base64url characters;
+# tokens joined by whitespace (or by escaped newlines in a string) form one run, however the
+# lines are cut. A run is searched in windows of WINDOW characters held as one string, so the
+# work is linear in its length and bounded per window.
+TOKEN = re.compile(rb"[A-Za-z0-9+/_-]+={0,2}")
 GAP = re.compile(rb"[ \t\r\n]*")
 ESCAPED = re.compile(rb"\\[nrt]")
+URLSAFE = bytes.maketrans(b"-_", b"+/")
 OPENSSH_B64 = b"b3BlbnNzaC1rZXktdjE"  # "openssh-key-v1" in base64
+HEX_RUN = re.compile(rb"(?:[0-9a-fA-F]{2}[ \t:]?(?:\r?\n)?){48,}")
 
 
 def b64(chars):
@@ -209,70 +238,109 @@ def b64(chars):
         return b""
 
 
-def runs(data):
-    """Runs of base64 tokens joined only by whitespace: (offset of each token, token)."""
+class Window:
+    """Part of a base64 run: its characters joined, where each token starts in them, and the
+    blob offset of each token."""
+
+    def __init__(self):
+        self.chars, self.starts, self.offsets = bytearray(), array("l"), array("l")
+
+    def add(self, offset, token):
+        self.starts.append(len(self.chars))
+        self.offsets.append(offset)
+        self.chars += token
+
+    def tail(self, keep_from):
+        """A new window holding the tokens that start at or after character keep_from."""
+        out = Window()
+        k = bisect.bisect_left(self.starts, keep_from)
+        base = self.starts[k] if k < len(self.starts) else len(self.chars)
+        out.chars = self.chars[base:]
+        out.starts = array("l", (x - base for x in self.starts[k:]))
+        out.offsets = self.offsets[k:]
+        return out
+
+
+def windows(data):
+    """(window, number of tokens whose candidates belong to it, first window of its run?)."""
     norm = ESCAPED.sub(b"  ", data)  # same length: offsets stay
-    run, end = [], -1
+    window, first, end, closed = Window(), True, -1, False
     for m in TOKEN.finditer(norm):
-        if run and not (GAP.fullmatch(norm, end, m.start()) and not run[-1][1].endswith(b"=")):
-            yield run
-            run = []
-        run.append((m.start(), m.group()))
-        end = m.end()
-    if run:
-        yield run
+        joined_by_space = GAP.fullmatch(norm, end, m.start()) is not None
+        if window.starts and (closed or not joined_by_space):
+            yield window, len(window.starts), first
+            window, first = Window(), True
+        window.add(m.start(), m.group().translate(URLSAFE))
+        end, closed = m.end(), m.group().endswith(b"=")
+        if len(window.chars) >= WINDOW + OVERLAP:
+            keep_from = len(window.chars) - OVERLAP
+            owned = bisect.bisect_left(window.starts, keep_from)
+            yield window, owned, first
+            window, first = window.tail(keep_from), False
+    if window.starts:
+        yield window, len(window.starts), first
 
 
-def joined(run, i, need):
-    """At least `need` base64 characters from token i on (fewer if the run ends or pads)."""
-    out = bytearray()
-    for _, token in run[i:]:
-        out += token
-        if len(out) >= need or token.endswith(b"="):
-            break
-    return bytes(out)
-
-
-def candidate_key(run, i):
-    """The kind of key whose base64 starts at token i of a run, or None."""
-    token = run[i][1]
-    if token.startswith(OPENSSH_B64[:4]):
-        head = b64(joined(run, i, 20)[:20])
-        if head.startswith(b"openssh-key-v1"):
-            return "OpenSSH"
-        return None
-    if not token.startswith(b"M"):
-        return None  # the base64 of a DER SEQUENCE (0x30) starts with M
-    head = b64(joined(run, i, 8)[:8])
+def candidate_key(chars, at):
+    """The kind of key whose base64 starts at chars[at], or None; True when its DER header
+    was plausible and the key was decoded in full (the work the window bounds)."""
+    if chars.startswith(OPENSSH_B64[:4], at):
+        return ("OpenSSH" if b64(bytes(chars[at:at + 20])).startswith(b"openssh-key-v1") else None), False
+    if chars[at:at + 1] != b"M":
+        return None, False  # the base64 of a DER SEQUENCE (0x30) starts with M
+    head = b64(bytes(chars[at:at + 8]))
     outer = tlv(head + bytes(LARGEST_KEY), 0, len(head) + LARGEST_KEY) if len(head) >= 2 else None
     if outer is None or outer[0] != 0x30 or not SMALLEST_KEY <= outer[2] <= LARGEST_KEY:
-        return None
+        return None, False
     need = -(-outer[2] // 3) * 4
-    raw = b64(joined(run, i, need)[:need])
-    return der_private_key(raw, 0) if len(raw) >= outer[2] else None
+    raw = b64(bytes(chars[at:at + need]))
+    return (der_private_key(raw, 0) if len(raw) >= outer[2] else None), True
+
+
+def hex_keys(data):
+    """(offset, kind) of DER keys written as hex."""
+    for m in HEX_RUN.finditer(data):
+        digits = re.sub(rb"[^0-9a-fA-F]", b"", m.group()[:HEX_DECODE])
+        try:
+            raw = bytes.fromhex(digits[:len(digits) - len(digits) % 2].decode())
+        except ValueError:
+            continue
+        for _, kind in parsed_keys(raw)[:1]:
+            yield m.start(), kind
 
 
 def key_findings(data):
     """(offset, text) of private-key material in a blob: raw DER where the blob holds NUL
-    bytes, and base64 found by what it decodes to."""
+    bytes, hex-encoded DER, and base64 found by what it decodes to."""
     seen = set()
     if b"\0" in data:
         for offset, kind in parsed_keys(data):
             seen.add(offset)
             yield offset, f"{kind} material at byte {offset} (parsed)"
-    for run in runs(data):
-        if sum(len(t) for _, t in run) * 3 // 4 < SMALLEST_KEY:
+    for offset, kind in hex_keys(data):
+        if offset not in seen:
+            seen.add(offset)
+            yield offset, f"{kind} material in hex at byte {offset} (parsed)"
+    for window, owned, first in windows(data):
+        if first and len(window.chars) * 3 // 4 < SMALLEST_KEY:
             continue
-        for i, (offset, _) in enumerate(run):
-            kind = candidate_key(run, i)
-            if kind and offset not in seen:
-                seen.add(offset)
-                yield offset, f"{kind} material in base64 at byte {offset} (parsed)"
-        whole = b64(joined(run, 0, RUN_DECODE)[:RUN_DECODE])  # a key inside a larger encoded file
-        for at, kind in parsed_keys(whole)[:1]:
-            if run[0][0] not in seen:
-                seen.add(run[0][0])
-                yield run[0][0], f"{kind} material in base64 (byte {at} of the run decoded) (parsed)"
+        chars, decoded = window.chars, 0
+        for k in range(owned):
+            kind, full = candidate_key(chars, window.starts[k])
+            decoded += full
+            if kind and window.offsets[k] not in seen:
+                seen.add(window.offsets[k])
+                yield window.offsets[k], f"{kind} material in base64 at byte {window.offsets[k]} (parsed)"
+            if decoded >= CANDIDATES:
+                yield window.offsets[k], (f"key search stopped: more than {CANDIDATES} candidate keys in one "
+                                          "base64 run window (unscanned)")
+                break
+        if first:  # a key inside a larger encoded file
+            whole = b64(bytes(chars[:RUN_DECODE]))
+            for at, kind in parsed_keys(whole)[:1]:
+                if window.offsets[0] not in seen:
+                    seen.add(window.offsets[0])
+                    yield window.offsets[0], f"{kind} material in base64 (byte {at} of the run decoded) (parsed)"
 
 
 def strings(data, least=6):
@@ -345,7 +413,10 @@ def blob_findings(data, machine):
         return 0 if binary else data.count(b"\n", 0, offset) + 1
 
     for offset, text in key_findings(data):
-        yield "private-key", line_of(offset), text
+        if text.endswith("(unscanned)"):
+            yield "unscanned", line_of(offset), text[:-len(" (unscanned)")]
+        else:
+            yield "private-key", line_of(offset), text
     if binary:
         for _, run in strings(data):
             for cls, _, match in text_findings(run, machine):
@@ -453,6 +524,36 @@ def pairs_of_history(repo, rev):
         yield path, oid, commit
 
 
+def tags_and_notes(repo, commits):
+    """(label, oid) of the annotated tags whose target is one of `commits` (each tag object of a
+    chain of tags), the note blobs of those commits, and the commits of each notes ref that
+    holds one of them."""
+    out = []
+    listing = git(repo, "for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", "refs/tags")
+    for line in listing.decode().splitlines():
+        oid, kind, ref = line.split(" ", 2)
+        chain = []
+        while kind == "tag" and len(chain) < 16:
+            chain.append(oid)
+            record = git(repo, "cat-file", "tag", oid).split(b"\n\n", 1)[0].split(b"\n")
+            fields = dict(l.split(b" ", 1) for l in record if b" " in l)
+            oid, kind = fields[b"object"].decode(), fields[b"type"].decode()
+        if kind == "commit" and oid in commits:
+            out += [(f"tag:{ref[len('refs/tags/'):]}", tag) for tag in chain]
+    listing = git(repo, "for-each-ref", "--format=%(refname)", "refs/notes")
+    for ref in listing.decode().split():
+        held = False
+        for line in git(repo, "notes", "--ref", ref, "list").decode().splitlines():
+            note, target = line.split()
+            if target in commits:
+                held = True
+                out.append((f"note:{ref[len('refs/notes/'):]}:{target[:12]}", note))
+        if held:
+            out += [(f"notes-commit:{ref[len('refs/notes/'):]}:{c[:12]}", c)
+                    for c in git(repo, "rev-list", ref).decode().split()]
+    return out
+
+
 def objects(repo, oids, limit):
     """(oid, kind, size, bytes or None) through one `git cat-file --batch`, one object at a time:
     the size in the header decides first, and no object above the limit is held. kind is None
@@ -504,28 +605,42 @@ class Report:
         self.kept, self.dropped, self.allowed = set(), 0, 0
 
     def add(self, cls, path, where, line, text):
+        """True when the finding counts against its object (no entry allows it)."""
         if cls not in NEVER_ALLOWED and self.allow.covers(cls, path, text):
             self.allowed += 1
-            return
+            return False
         extra = f" ({sha(text)})" if self.digests else ""
         finding = f"{cls} {where}:{line}: {shown(cls, text)}{extra}"
-        if finding in self.kept:
-            return
-        if len(self.kept) < self.total:
-            self.kept.add(finding)
-        else:
-            self.dropped += 1
+        if finding not in self.kept:
+            if len(self.kept) < self.total:
+                self.kept.add(finding)
+            else:
+                self.dropped += 1
+        return True
 
 
-def capped(findings, cap):
-    """At most `cap` findings of one object, then a failing finding that says so."""
-    out = []
-    for finding in findings:
-        if len(out) == cap:
-            out.append(("finding-cap", 0, f"more than {cap} findings in this object; the rest are not listed"))
+def judge(report, findings, places, cap):
+    """Judge one object's findings at each of its places as they come, without keeping them.
+    Only findings that no entry allows count toward the cap of a place; past the cap, one
+    failing finding says so and that place takes no more."""
+    counts = [0] * len(places)
+    for cls, line, text in findings:
+        open_places = 0
+        for k, (path, where) in enumerate(places):
+            if counts[k] > cap:
+                continue
+            open_places += 1
+            if counts[k] == cap:
+                if cls in NEVER_ALLOWED or not report.allow.covers(cls, path, text):
+                    report.add("finding-cap", path, where, 0,
+                               f"more than {cap} findings that no entry allows in this object; the rest are not listed")
+                    counts[k] += 1
+                else:
+                    report.allowed += 1
+                continue
+            counts[k] += report.add(cls, path, where, line, text)
+        if not open_places:
             break
-        out.append(finding)
-    return out
 
 
 def main(argv=None):
@@ -570,27 +685,28 @@ def main(argv=None):
             skipped += 1
             found = [("large-file", 0, f"{size} bytes, not scanned: above the scan limit of {args.scan_limit} bytes")]
         else:
-            found = capped(blob_findings(data, machine), args.object_findings)
-        for path, where in places[oid]:
-            for cls, line, text in found:
-                report.add(cls, path, where, line, text)
+            found = blob_findings(data, machine)
+        judge(report, found, places[oid], args.object_findings)
     pairs = sum(len(v) for v in places.values())
     blobs = len(places)
     places = None
-    commits = 0
-    if args.history:
-        ids = git(repo, "rev-list", rev).decode().split()
-        for oid, kind, size, data in objects(repo, ids, args.scan_limit):
-            commits += 1
-            where = f"commit:{oid[:12]}"
-            if kind is None:
-                found = [("unscanned", 0, f"commit {oid} missing from the repository: not scanned")]
-            elif data is None:
-                found = [("unscanned", 0, f"commit record of {size} bytes above the scan limit: not scanned")]
-            else:
-                found = capped(blob_findings(data, machine), args.object_findings)
-            for cls, line, text in found:
-                report.add(cls, "commit", where, line, text)
+    ids = git(repo, "rev-list", rev).decode().split() if args.history else [git(repo, "rev-parse", rev + "^{commit}").decode().strip()]
+    records = [(f"commit:{oid[:12]}", oid) for oid in ids] if args.history else []
+    extra = tags_and_notes(repo, set(ids))
+    records += extra
+    labels = {}
+    for label, oid in records:
+        labels.setdefault(oid, []).append(label)
+    commits = len(ids) if args.history else 0
+    for oid, kind, size, data in objects(repo, list(labels), args.scan_limit):
+        if kind is None:
+            found = [("unscanned", 0, f"object {oid} missing from the repository: not scanned")]
+        elif data is None:
+            found = [("unscanned", 0, f"{kind} record of {size} bytes above the scan limit: not scanned")]
+        else:
+            found = blob_findings(data, machine)
+        where = labels[oid]
+        judge(report, found, [(label.split(":", 1)[0], label) for label in where], args.object_findings)
     stale = [e for e in allow.entries if not e["used"]]
     for finding in sorted(report.kept):
         print(finding)
@@ -604,6 +720,7 @@ def main(argv=None):
             print(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
     what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
             if args.history else f"tree of {rev}: {pairs} files")
+    what += f", {len(extra)} tag and note records"
     if skipped:
         what += f"; {skipped} blobs above the scan limit not scanned"
     stale_failing = 0 if args.history else len(stale)

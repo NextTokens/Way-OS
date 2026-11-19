@@ -14,8 +14,12 @@ also one that holds the byte 0x1e. Real private keys made at test time (Ed25519,
 RSA; PKCS#8, traditional and OpenSSH forms) are found without their markers on one line and
 wrapped at 12, 16, 64 and 76 characters, in a text file and in a blob with NUL bytes, and
 public keys are not; the per-object and total finding caps fail the check and say so; an
-object git cannot give fails the check. The keys live only in the scratch, which is removed
-however the test ends.
+object git cannot give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in
+base64url and keys in hex are found too. A crafted file of over a megabyte of one-letter tokens,
+and one of plausible key headers, are searched within a time bound (the second fails closed).
+An address in an annotated tag's message or in a note is found. Only findings no entry allows
+count toward the per-object cap: one real finding after 200 allowed ones fails as itself. The
+keys live only in the scratch, which is removed however the test ends.
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -26,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,6 +122,12 @@ def real_keys(folder):
     keys["p256-sec1"] = body(openssl("pkey", "-in", str(folder / "p256-pkcs8"), "-traditional"))
     keys["rsa-pkcs1"] = body(openssl("pkey", "-in", str(folder / "rsa-pkcs8"), "-traditional"))
     keys["p256-public"] = body(openssl("pkey", "-in", str(folder / "p256-pkcs8"), "-pubout"))
+    keys["rsa-pbes1"] = body(openssl("pkcs8", "-topk8", "-in", str(folder / "rsa-pkcs8"), "-v1", "PBE-SHA1-3DES",
+                                     "-passout", "pass:test-only"))
+    openssl("genpkey", "-genparam", "-algorithm", "DSA", "-pkeyopt", "dsa_paramgen_bits:2048",
+            "-out", str(folder / "dsa-params"))
+    openssl("genpkey", "-paramfile", str(folder / "dsa-params"), "-out", str(folder / "dsa-pkcs8"))
+    keys["dsa-traditional"] = body(openssl("pkey", "-in", str(folder / "dsa-pkcs8"), "-traditional"))
     for name, kind in (("ed25519-openssh", ["-t", "ed25519"]), ("p256-openssh", ["-t", "ecdsa", "-b", "256"]),
                        ("rsa-openssh", ["-t", "rsa", "-b", "2048"])):
         subprocess.run(["ssh-keygen", "-q", *kind, "-N", "", "-C", "", "-f", str(folder / name)],
@@ -142,6 +153,13 @@ def key_cases():
                                        for i in range(0, len(keys["rsa-pkcs8"]), 64)) + '"}\n')
     (repo / "spaced.txt").write_text("key: " + " ".join(keys["ed25519-pkcs8"][i:i + 16]
                                      for i in range(0, len(keys["ed25519-pkcs8"]), 16)) + "\n")
+    urlsafe = base64.urlsafe_b64encode(base64.b64decode(keys["p256-pkcs8"])).rstrip(b"=").decode()
+    (repo / "urlsafe.json").write_text('{"k": "' + urlsafe + '"}\n')
+    der = base64.b64decode(keys["rsa-pkcs8"]).hex()
+    (repo / "plain.hex").write_text("\n".join(der[i:i + 60] for i in range(0, len(der), 60)) + "\n")
+    ed = base64.b64decode(keys["ed25519-pkcs8"]).hex()
+    (repo / "spaced.hex").write_text("dump: " + " ".join(ed[i:i + 2] for i in range(0, len(ed), 2)) + "\n")
+    (repo / "colons.hex").write_text(":".join(ed[i:i + 2] for i in range(0, len(ed), 2)) + "\n")
     commit(repo)
     status, out, err = check(repo)
     parsed = {l.split()[1].split(":")[0] for l in out.splitlines()
@@ -153,6 +171,14 @@ def key_cases():
     expect("a key with its PEM markers is also found by parsing", "marked.pem" in parsed)
     expect("a key in a JSON string with escaped newlines is found", "escaped.json" in parsed)
     expect("a key split by spaces on one line is found", "spaced.txt" in parsed)
+    expect("a key in base64url without padding is found", "urlsafe.json" in parsed)
+    expect("a key in hex lines is found", "plain.hex" in parsed)
+    expect("a key in spaced hex pairs is found", "spaced.hex" in parsed)
+    expect("a key in colon-separated hex is found", "colons.hex" in parsed)
+    expect("a PBES1-encrypted key is found as encrypted PKCS#8",
+           any(l.startswith("private-key rsa-pbes1-64.txt:2: encrypted PKCS#8") for l in out.splitlines()))
+    expect("a traditional DSA key is found as such",
+           any(l.startswith("private-key dsa-traditional-0.bin:0: traditional DSA") for l in out.splitlines()))
     expect("a text key is reported at the line its base64 starts",
            "private-key ed25519-pkcs8-64.txt:2: " in out and "private-key rsa-openssh-12.txt:2: " in out)
 
@@ -166,7 +192,7 @@ def cap_and_missing_cases():
     status, out, err = check(many, "--object-findings", "10")
     lines = out.splitlines()
     expect("the per-object cap fails the check and says so",
-           status == 1 and "finding-cap many.txt:0: more than 10 findings in this object; the rest are not listed" in lines
+           status == 1 and "finding-cap many.txt:0: more than 10 findings that no entry allows in this object; the rest are not listed" in lines
            and sum(l.startswith("email many.txt:") for l in lines) == 10)
     status, out, err = check(many, "--total-findings", "5")
     lines = out.splitlines()
@@ -186,6 +212,57 @@ def cap_and_missing_cases():
            status == 1 and f"unscanned lost.txt:0: object {oid} missing from the repository: not scanned" in out)
 
 
+def bound_cases():
+    """The key search is linear and bounded: crafted files finish within a time bound."""
+    repo = new_repo("bound")
+    keys = real_keys(SCRATCH / "made-bound")
+    (repo / "letters.txt").write_bytes(b"M " * 1_300_000 + keys["ed25519-pkcs8"].encode() + b"\n")
+    header = base64.b64encode(bytes.fromhex("30823ff0020100")).decode()[:8]
+    (repo / "headers.txt").write_bytes((" ".join(header) + " ").encode() * 40_000 + b"\n")
+    commit(repo)
+    start = time.monotonic()
+    status, out, err = check(repo)
+    took = time.monotonic() - start
+    expect(f"two crafted multi-megabyte runs are searched in seconds (took {took:.1f} s)", took < 30)
+    expect("a real key after 1.3 million one-letter tokens is found (second window)",
+           any(l.startswith("private-key letters.txt:1: ") and l.endswith("(parsed)") for l in out.splitlines()))
+    expect("a run with more plausible headers than the search decodes fails closed",
+           any(l.startswith("unscanned headers.txt:1: key search stopped") for l in out.splitlines()))
+
+
+def tag_and_note_cases():
+    repo = new_repo("tags")
+    (repo / "a.txt").write_text("one\n")
+    commit(repo)
+    git(repo, "tag", "-a", "v0", "-m", "First release\n\nquestions to " + ADDRESS)
+    git(repo, "notes", "add", "-m", "reviewed with " + ADDRESS.replace("jane", "john"), "HEAD")
+    (repo / "a.txt").write_text("two\n")
+    commit(repo)
+    git(repo, "tag", "-a", "v1", "-m", "Second\n\nby " + ADDRESS.replace("jane", "joan"))
+    status, out, err = check(repo, "--history", "main")
+    lines = out.splitlines()
+    expect("an address in an annotated tag on an older commit is found in --history",
+           any(l.startswith("email tag:v0:") for l in lines))
+    expect("an address in a note on an older commit is found in --history",
+           any(l.startswith("email note:commits:") for l in lines))
+    status, out, err = check(repo)
+    lines = out.splitlines()
+    expect(f"an address in a tag on the checked commit is found by the tip check (exit {status})",
+           status == 1 and any(l.startswith("email tag:v1:") for l in lines)
+           and not any(l.startswith("email tag:v0:") for l in lines))
+
+
+def allowed_cap_case():
+    repo = new_repo("allowedcap")
+    (repo / "fixture.txt").write_text("use " + HOME_BUILD + "\n" * 1 + ("use " + HOME_BUILD + "\n") * 199
+                                      + "real " + SLASH + "ho" + "me" + SLASH + "someone\n")
+    commit(repo)
+    status, out, err = check(repo, allow_text=f"home-path | fixture.txt | {HOME_BUILD} | 200 allowed lines of this case\n")
+    lines = out.splitlines()
+    expect("one real finding after 200 allowed ones fails as itself, with no cap finding",
+           status == 1 and lines == ["home-path fixture.txt:201: " + SLASH + "home" + SLASH + "someone"])
+
+
 def separator_case():
     repo = new_repo("separator")
     (repo / "a.txt").write_text("fine\n")
@@ -196,7 +273,8 @@ def separator_case():
 
 
 def main():
-    SCRATCH.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
+    SCRATCH.mkdir(parents=True)
     try:
         return all_cases()
     finally:
@@ -315,6 +393,9 @@ def all_cases():
     key_cases()
     cap_and_missing_cases()
     separator_case()
+    bound_cases()
+    tag_and_note_cases()
+    allowed_cap_case()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

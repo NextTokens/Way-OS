@@ -26,6 +26,9 @@
 #     itself, built for the host (handover-test.sh).
 #  5. The walks' own judges (walks_test.py): each walk judges the kernel log of every boot
 #     and fails on a splat in it.
+#  6. The LSM order every tracked file states (tests/way-lsmorder/order-check.py): what a boot
+#     is given on its command line and what a document says agrees with
+#     tests/way-lsmorder/lsm-order.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -1276,6 +1279,14 @@ expect 0 "$status" "every on_walk caller uses the combined installer (probe_cont
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-tools/journal-race.py" || status=$?
 expect 0 "$status" "a warning that arrives while a live walk fetches its journal fails the walk (journal-race.py, exit status)"
+
+# --- 6. the LSM order ------------------------------------------------------------------------
+# Every lsm= list, CONFIG_LSM value and stated order in the tracked files keeps bpf after
+# apparmor and agrees with tests/way-lsmorder/lsm-order.
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-lsmorder/order-check.py" > "$SCRATCH/order-check.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/order-check.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every LSM order in the tracked files agrees with lsm-order (order-check.py, exit status)"
 
 if [ "$wrong" -ne 0 ]; then
     echo "way-tools: FAIL ($wrong of $cases cases gave another verdict than expected)" >&2

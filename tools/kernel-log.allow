@@ -73,7 +73,7 @@ reason: An upstream KUnit case of the Rust workqueue binding queues its work on 
 entry: hook-oom-kill
 scope: vm:way-hook*
 priority: 4
-from: hook_guest invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=-?[0-9]+
+from: hook_guest invoked oom-killer: gfp_mask=(0xcc0\(GFP_KERNEL\)|0x440dc0\(GFP_KERNEL_ACCOUNT\|__GFP_ZERO\|__GFP_COMP\)), order=0, oom_score_adj=-?[0-9]+
 to: Memory cgroup out of memory: Killed process [0-9]+ \(hook_guest\) total-vm:[0-9]+kB, anon-rss:[0-9]+kB, file-rss:[0-9]+kB, shmem-rss:[0-9]+kB, UID:0 pgtables:[0-9]+kB oom_score_adj:-?[0-9]+
 within: CPU: [0-9]+ UID: 0 PID: [0-9]+ Comm: hook_guest Not tainted [0-9A-Za-z.+-]+ #[0-9]+ PREEMPT\([a-z]+\) 
 within: Hardware name: QEMU Standard PC \(Q35 \+ ICH9, 2009\), BIOS [0-9A-Za-z.+-]+ [0-9/]+
@@ -92,7 +92,16 @@ reason: The hook suite fills a memory control group on purpose, to see the shado
   it was asked for: who asked, that task's stack and registers, the group's protection, the
   kill (another hook_guest of the same group may be the one killed). A kill of any other
   task, a second reporting task, a line of another form among these, or a report of more
-  than 160 lines is not excused.
+  than 160 lines is not excused. The head names the charge that found the group full. The group
+  fills only while the second child touches its mapping page by page (hook.c, child), so the
+  report is raised in a page fault with one of two masks and no other: the data page's charge,
+  GFP_KERNEL (mm/memory.c:1296, folio_prealloc; this kernel has no THP), or, about once in 513
+  kills, the charge of the page-table page made in the same fault, GFP_PGTABLE_USER
+  (include/asm-generic/pgalloc.h:7-8, arch/x86/mm/pgtable.c:18) with the __GFP_COMP that
+  pagetable_alloc_noprof adds (include/linux/mm.h:3794), 0x440dc0, the same for every level of
+  page table (pgalloc.h:136-143). Seen once in 270 reports (wave 13). An explicit list, not a
+  pattern of flag names, because no other combination is reached here. A report raised in a
+  system call (its RSP line carries ORIG_RAX) is not excused.
 
 entry: hook-oom-kill-unreported
 scope: vm:way-hook*
@@ -125,11 +134,15 @@ reason: The controls of tests/way-tools build their test module (late-warn/) out
   such a module taints it.
 
 entry: decide-test-module
-scope: vm:way-decide*
+scope: vm:way-decide vm:way-store-decide
 priority: 4
 pattern: decide_probe: loading out-of-tree module taints kernel\.
 reason: The decide suite builds its probe module outside the kernel tree and loads it
-  (tests/way-decide/test.sh); the kernel says once that such a module taints it.
+  (tests/way-decide/test.sh); the kernel says once that such a module taints it. Its boot is
+  way-decide (tests/way-decide/run.sh); the store suite runs the same guest test again on its
+  own kernel as way-store-decide (tests/way-store/regressions.sh, the rewrite of the decide
+  run script and the loop over way-decide:normal). Only those two names: the other way-decide-
+  and way-store- boots run other suites' tests, which load no probe.
 
 entry: engine-test-switch
 scope: vm:way-redteam*

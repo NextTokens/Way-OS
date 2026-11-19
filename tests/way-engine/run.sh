@@ -58,7 +58,7 @@ LOG="$WL/local/tmp/way-engine/$MODE-latest.log"
 mkdir -p "$(dirname "$LOG")"
 status=0
 sh "$WL/tools/run-vm.sh" "$NAME" > "$LOG" 2>&1 || status=$?
-grep -E '^(WAY-|FAIL|run-vm)' "$LOG" || true
+grep -E '^(WAY-|FAIL|run-vm|judge-boot:)' "$LOG" || true
 tail -n 1 "$LOG"
 if [ "$MODE" = measure ] && [ "$status" -eq 0 ]; then
     python3 "$HERE/summarize.py" "$LOG"

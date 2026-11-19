@@ -232,6 +232,16 @@ A message nobody has looked into gets no entry and fails its runs until somebody
 table of what the saved logs held when the rule began, with a proposal for each message, was
 made before the first entry (wave 13, round 7); the rows without an entry are open findings.
 
+A scope by a small guest's name (`vm:<name>`) fits only boots of that name, and some suites run
+other suites' guest tests again under names of their own (`tests/way-store/regressions.sh`,
+`tests/way-ask/regressions.sh`, `tests/way-decide/regressions.sh` rewrite the boot names in
+their copies). `tests/way-tools/boot-names.py` derives those names from the scripts (it runs
+each harness's rewrite on a scratch copy and dry-runs the original and the copied run script
+with a stub that records the name tools/run-vm.sh is given) and fails when an entry whose
+`vm:` scope fits a test's own boot does not also fit the harness's boot of the same test (wave
+13: `decide-test-module` and `way-store-decide`). Names an entry gives are exact names or a
+prefix that only that suite's boots begin with.
+
 The splats have a list of exceptions of their own in `tools/judge-log.sh`. It is empty and is
 meant to stay so (its one entry was UBSAN's alignment report, which the debug variant printed
 over a hundred times a boot on x86; `kernel/configs/way-debug.config` no longer sets

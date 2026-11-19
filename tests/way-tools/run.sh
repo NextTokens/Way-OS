@@ -29,6 +29,8 @@
 #  6. The LSM order every tracked file states (tests/way-lsmorder/order-check.py): what a boot
 #     is given on its command line and what a document says agrees with
 #     tests/way-lsmorder/lsm-order.
+#  7. The allow-list's scopes by boot name (boot-names.py): every name under which a harness
+#     runs another suite's guest test again is covered by the entries meant for that test.
 #
 # Every case runs; the last line says how many did not give the expected verdict.
 #
@@ -484,6 +486,132 @@ expect found "$got" "judge-log allow-list: backtrace lines after a gap in an eje
 { cat "$SCRATCH/sched"; echo '<4>[   33.000000] sched_ext: way: watchdog timeout 1000ms <= rescue overload threshold 4096ms'; } > "$SCRATCH/sched-other"
 # shellcheck disable=SC2086
 expect found "$(found --kernel "$SCRATCH/sched-other" $SCHED)" "judge-log allow-list: another sched_ext record of priority 4 in the sched suite"
+# The hook suite's deliberate kills of hook_guest at its memory group's limit
+# (tools/kernel-log.allow, hook-oom-kill and hook-oom-kill-unreported), as the kernel recorded
+# them in wave 13: a report headed by the charge of the data page of a fault, and one headed by
+# the charge of the page-table page made in the same fault (its own mask). The second fails
+# with the entry as it was before (its head named GFP_KERNEL only), which NARROW_FROM restores.
+# hook_report <pid> <mask> <data|table> [syscall]: one report, in kernel record form.
+hook_report() {
+    echo "<4>[    1.111543] hook_guest invoked oom-killer: gfp_mask=$2, order=0, oom_score_adj=800"
+    echo "<4>[    1.111555] CPU: 2 UID: 0 PID: $1 Comm: hook_guest Not tainted 7.3.4-way+ #1 PREEMPT(lazy) "
+    echo "<4>[    1.111558] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.17.0-debian-1.17.0-1ubuntu1 04/01/2014"
+    echo "<4>[    1.111560] Call Trace:"
+    echo "<4>[    1.111563]  <TASK>"
+    frames="dump_stack_lvl+0x4d/0x80 dump_header+0x43/0x1c9 oom_kill_process.cold+0xa/0xa3 out_of_memory+0x24b/0x5c0 mem_cgroup_out_of_memory+0xcb/0xe0 ?_cgroup_file_notify+0xbc/0xf0 try_charge_memcg+0x3d9/0x6c0"
+    if [ "$3" = table ]; then
+        frames="$frames obj_cgroup_charge_pages+0x3f/0x110 __memcg_kmem_charge_page+0x8b/0x190 __alloc_frozen_pages_noprof+0x325/0x1920 alloc_pages_mpol+0x4b/0x110 alloc_pages_noprof+0x49/0xe0 pte_alloc_one+0x1d/0x80 __pte_alloc+0x2a/0xe0 __handle_mm_fault+0x115e/0x1350"
+    else
+        frames="$frames charge_memcg+0x63/0xe0 __mem_cgroup_charge+0x30/0xa0 __handle_mm_fault+0xc27/0x1350"
+    fi
+    if [ "${4:-}" = syscall ]; then
+        frames="$frames do_syscall_64+0x7f/0x2d0 entry_SYSCALL_64_after_hwframe+0x76/0x7e"
+    else
+        frames="$frames handle_mm_fault+0xe4/0x320 do_user_addr_fault+0x2ae/0x7b0 exc_page_fault+0x65/0x160 asm_exc_page_fault+0x26/0x30"
+    fi
+    for frame in $frames; do
+        echo "<4>[    1.111565]  $frame" | sed 's/?_/? /'
+    done
+    echo "<4>[    1.111631] RIP: 0033:0x40241b"
+    echo "<4>[    1.111633] Code: 00 48 c1 e3 14 41 b8 ff ff ff ff 31 ff 48 89 de e8 2a 73 02 00 48 89 c2 31 c0 48 83 fa ff 74 56 48 8d 0c 02 48 05 00 10 00 00 <c6> 01 01 48 39 d8 72 ee ba 01 00 00 00 48 8d 35 45 63 0a 00 44 89"
+    if [ "${4:-}" = syscall ]; then
+        echo "<4>[    1.111634] RSP: 002b:00007fffc396b430 EFLAGS: 00000246 ORIG_RAX: 0000000000000009"
+    else
+        echo "<4>[    1.111634] RSP: 002b:00007fffc396b430 EFLAGS: 00010206"
+    fi
+    echo "<4>[    1.111637] RAX: 0000000001bd1000 RBX: 0000000002800000 RCX: 00007f784c600000"
+    echo "<4>[    1.111638] RDX: 00007f784aa30000 RSI: 0000000002800000 RDI: 0000000000000000"
+    echo "<4>[    1.111638] RBP: 0000000000000003 R08: 00000000ffffffff R09: 0000000000000000"
+    echo "<4>[    1.111639] R10: 0000000000000022 R11: 0000000000000246 R12: 0000000000000008"
+    echo "<4>[    1.111640] R13: 00007fffc396b7b0 R14: 0000000000000028 R15: 0000000000000320"
+    echo "<4>[    1.111641]  </TASK>"
+    echo "<6>[    1.111642] memory: usage 81920kB, limit 81920kB, failcnt 31"
+    echo "<6>[    1.111644] Memory cgroup stats for /way-hook:"
+    echo "<6>[    1.111657] anon 83709952"
+    echo "<4>[    1.111673] Memory cgroup min protection 0kB -- low protection 0kB"
+    echo "<6>[    1.111680] oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=/,mems_allowed=0,oom_memcg=/way-hook,task_memcg=/way-hook,task=hook_guest,pid=$1,uid=0"
+    echo "<3>[    1.111689] Memory cgroup out of memory: Killed process $1 (hook_guest) total-vm:42388kB, anon-rss:28528kB, file-rss:0kB, shmem-rss:520kB, UID:0 pgtables:96kB oom_score_adj:800"
+}
+HOOK_DATA='0xcc0(GFP_KERNEL)'
+HOOK_TABLE='0x440dc0(GFP_KERNEL_ACCOUNT|__GFP_ZERO|__GFP_COMP)'
+HOOK="--allow $HERE/tools/kernel-log.allow --scope guest:small --scope vm:way-hook"
+NARROW_FROM='from: hook_guest invoked oom-killer: gfp_mask=0x[0-9a-f]+\(GFP_KERNEL\), order=0, oom_score_adj=-?[0-9]+'
+NARROW_FROM="$NARROW_FROM" awk '/^entry: / { entry = $2 } entry == "hook-oom-kill" && /^from: / { print ENVIRON["NARROW_FROM"]; next } { print }' \
+    "$HERE/tools/kernel-log.allow" > "$SCRATCH/narrow.allow"
+NARROW="--allow $SCRATCH/narrow.allow --scope guest:small --scope vm:way-hook"
+cmp -s "$HERE/tools/kernel-log.allow" "$SCRATCH/narrow.allow" && expect "a narrower list" "the same list" "judge-log allow-list: the hook entry as it was before, made from today's"
+hook_report 115 "$HOOK_TABLE" table > "$SCRATCH/hook-table"
+hook_report 123 "$HOOK_DATA" data > "$SCRATCH/hook-data"
+# shellcheck disable=SC2086  # the words of HOOK and NARROW are single words
+expect clean "$(found --kernel "$SCRATCH/hook-data" $HOOK)" "judge-log allow-list: the hook suite's kill headed by the data page's charge"
+# shellcheck disable=SC2086
+expect clean "$(found --kernel "$SCRATCH/hook-data" $NARROW)" "judge-log allow-list: the same kill under the hook entry as it was before"
+# shellcheck disable=SC2086
+expect clean "$(found --kernel "$SCRATCH/hook-table" $HOOK)" "judge-log allow-list: the hook suite's kill headed by the charge of a page-table page"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/hook-table" $NARROW)
+[ "$got" != found ] || grep -q -F "warning: <4> [    1.111543] hook_guest invoked oom-killer: gfp_mask=$HOOK_TABLE" "$SCRATCH/judge.out" || got="found, but not its head"
+expect found "$got" "judge-log allow-list: the kill headed by a page-table page's charge under the hook entry as it was before"
+# A boot of ten reports, the first of them the page-table one, and four lone kill lines after
+# them (the kernel's ten reports in five seconds): the follower entry counts the ten.
+{
+    echo "<5>[    0.000000] $FIRST"
+    cat "$SCRATCH/hook-table"
+    for pid in 123 128 135 140 144 145 150 155 161; do sed "s/123/$pid/g" "$SCRATCH/hook-data"; done
+    for pid in 170 172 174 176; do
+        echo "<3>[    2.015484] Memory cgroup out of memory: Killed process $pid (hook_guest) total-vm:42388kB, anon-rss:28536kB, file-rss:4kB, shmem-rss:520kB, UID:0 pgtables:100kB oom_score_adj:800"
+    done
+} > "$SCRATCH/hook-boot"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/hook-boot" $HOOK)
+[ "$got" != clean ] || grep -q "hook-oom-kill-unreported (4)" "$SCRATCH/judge.out" || got="clean, but not by the follower entry's four"
+expect clean "$got" "judge-log allow-list: the hook suite's ten reports, one by a page-table page, and four kills past them"
+# shellcheck disable=SC2086
+got=$(found --kernel "$SCRATCH/hook-boot" $NARROW)
+[ "$got" != found ] || ! grep -q "hook-oom-kill-unreported (" "$SCRATCH/judge.out" || got="found, but the follower entry passed records"
+expect found "$got" "judge-log allow-list: the same boot under the hook entry as it was before (nine reports, so the four kills are not the follower's)"
+# Still not excused: the page-table mask for another task, a kill outside the memory group, a
+# mask the entry does not name, the names without their number, a report raised in a system
+# call, and another suite's boot.
+sed 's/hook_guest/hook_other/g' "$SCRATCH/hook-table" > "$SCRATCH/hook-x"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/hook-x" $HOOK)" "judge-log allow-list: a kill headed by a page-table page's charge for another task"
+sed 's/Memory cgroup out of memory: Killed process/Out of memory: Killed process/; s/CONSTRAINT_MEMCG/CONSTRAINT_NONE/' "$SCRATCH/hook-table" > "$SCRATCH/hook-x"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/hook-x" $HOOK)" "judge-log allow-list: a kill of hook_guest outside its memory group"
+for mask in '0x400cc0(GFP_KERNEL_ACCOUNT)' '0x440dc0(GFP_KERNEL_ACCOUNT|__GFP_ZERO|__GFP_COMP|__GFP_NOFAIL)' \
+    '0xcc0(GFP_KERNEL_ACCOUNT|__GFP_ZERO|__GFP_COMP)' '0x440dc0(anything at all)'; do
+    hook_report 115 "$mask" table > "$SCRATCH/hook-x"
+    # shellcheck disable=SC2086
+    expect found "$(found --kernel "$SCRATCH/hook-x" $HOOK)" "judge-log allow-list: a kill of hook_guest with the mask $mask"
+done
+hook_report 115 "$HOOK_TABLE" table syscall > "$SCRATCH/hook-x"
+# shellcheck disable=SC2086
+expect found "$(found --kernel "$SCRATCH/hook-x" $HOOK)" "judge-log allow-list: a kill of hook_guest raised in a system call"
+expect found "$(found --kernel "$SCRATCH/hook-table" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope vm:way-lsm)" "judge-log allow-list: the hook suite's kill in another suite's boot"
+# The decide probe's taint notice (tools/kernel-log.allow, decide-test-module) in the two boots
+# that run the decide suite's guest test, its own and the store suite's run of it again
+# (tests/way-store/regressions.sh), and in no boot that runs another suite's test.
+printf '%s\n' "<5>[    0.000000] $FIRST" '<4>[    1.021876] decide_probe: loading out-of-tree module taints kernel.' > "$SCRATCH/decide-taint"
+for boot in way-decide way-store-decide; do
+    expect clean "$(found --kernel "$SCRATCH/decide-taint" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope "vm:$boot")" "judge-log allow-list: the decide probe's taint notice in $boot"
+done
+for boot in way-decide-way-lsm way-store-way-lsm way-store-engine-test way-decided; do
+    expect found "$(found --kernel "$SCRATCH/decide-taint" --allow "$HERE/tools/kernel-log.allow" --scope guest:small --scope "vm:$boot")" "judge-log allow-list: the decide probe's taint notice in $boot, which runs no decide test"
+done
+# Every name under which a harness runs another suite's guest test again is covered by the
+# entries meant for that test (boot-names.py derives the names from the scripts); with the
+# decide entry as it was before (vm:way-decide* only), the store's run of it is not.
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/boot-names.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every boot name a harness gives another suite's test is covered by that test's entries (boot-names.py, exit status)"
+sed 's/^scope: vm:way-decide vm:way-store-decide$/scope: vm:way-decide*/' "$HERE/tools/kernel-log.allow" > "$SCRATCH/decide-before.allow"
+cmp -s "$HERE/tools/kernel-log.allow" "$SCRATCH/decide-before.allow" && expect "a changed list" "the same list" "boot-names.py: the decide entry as it was before, made from today's"
+status=0
+python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" "$SCRATCH/decide-before.allow" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
+[ "$status" != 1 ] || grep -q "entry decide-test-module does not apply to vm:way-store-decide" "$SCRATCH/boot-names.out" || status="1, but not for way-store-decide"
+expect 1 "$status" "boot-names.py: the decide entry as it was before misses the store's run of the decide test (exit status)"
 expect error "$(found --console "$SCRATCH/no-such-file")" "judge-log a file that is not there"
 expect error "$(found "$SCRATCH/one")" "judge-log a file without its kind"
 

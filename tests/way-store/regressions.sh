@@ -70,6 +70,7 @@ for entry in way-lsm:normal way-audit:notpm way-consent:normal way-decide:normal
     log="$TMPDIR/regressions/$unit.log"
     status=0
     sh "$TMPDIR/regressions/$unit/run.sh" "$mode" > "$log" 2>&1 || status=$?
-    grep -E '^(WAY-|FAIL|run-vm:)' "$log" || true
+    # judge-boot: the judge's own lines, so that a failing boot says which record failed it.
+    grep -E '^(WAY-|FAIL|run-vm:|judge-boot:)' "$log" || true
     [ "$status" -eq 0 ] || exit "$status"
 done

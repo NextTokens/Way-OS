@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! SHA-256, for the tests only: in the kernel the table is given the
 //! kernel's. Checked against the FIPS 180-4 examples in `tests/transitions.rs`.

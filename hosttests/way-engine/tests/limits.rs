@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The engine's argument checks, its row limit, stopping, and the bound on
 //! the work done between two pauses.

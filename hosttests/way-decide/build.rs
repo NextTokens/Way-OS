@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 use std::{env, fs, path::PathBuf};
 fn main() {
     let top = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");

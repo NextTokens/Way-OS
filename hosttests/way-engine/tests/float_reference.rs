@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The engine against a floating-point forward pass. Floating point exists
 //! only here, in test code: it is how a model is computed before it is

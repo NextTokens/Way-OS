@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Every sequence of up to [`DEPTH`] calls on one ticket, from every call
 //! that can be made to it, run beside the reference model.

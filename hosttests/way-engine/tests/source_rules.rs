@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Rules the engine's logic files must keep, checked on their text: no
 //! floating point, nothing from the kernel or an allocator, no `unsafe`, and

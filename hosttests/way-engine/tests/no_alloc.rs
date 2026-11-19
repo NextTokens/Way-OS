@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! An inference allocates nothing. This file holds a single test because it
 //! replaces the allocator of its test program with one that counts.

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-2.0-only
 # Host tests for the Way small-model engine. They compile the same Rust source
 # files as the kernel module (drivers/way/engine/{fixed,format,infer}.rs in the
 # kernel tree) and need nothing beyond the standard library.
@@ -6,7 +6,7 @@
 name = "way-engine-hosttests"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "GPL-2.0-only"
 publish = false
 build = "build.rs"
 

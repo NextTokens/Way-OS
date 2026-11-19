@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 use way_decide_hosttests::{
     format::Model,
     infer::{self, Pacer, RunError},

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Every model the tests use, with its inputs, and the malformed files the
 //! validator must refuse. Host only.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Shared by the integration tests: the parties, a second writing of the
 //! canonical bytes, a random generator, a harness that checks the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The limits carried from the old WayOS tree: one waiting ticket per user,
 //! four waiting in all, eight in the table, three per user and minute, a

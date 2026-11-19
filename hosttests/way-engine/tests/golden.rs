@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The engine against the golden vectors of every model in the catalog, and
 //! the tracked files in `models/small` against what the catalog generates.

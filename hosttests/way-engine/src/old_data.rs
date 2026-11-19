@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The old project's kernel scorers: weights, held-out scenario sets and the
 //! scores the old tree recorded for them.

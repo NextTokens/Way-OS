@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! The old project's scorers, re-expressed as engine models, against the old
 //! code itself: its integer scorer, its floating-point scorer and the

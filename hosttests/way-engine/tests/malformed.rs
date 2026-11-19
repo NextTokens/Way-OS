@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Malformed model files: every one is refused with the right error, and no
 //! byte string of any kind makes the validator or the engine panic.

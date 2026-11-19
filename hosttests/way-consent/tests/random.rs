@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Many fixed-seed random sequences of calls by several requesters, run
 //! beside the reference model in `common`.

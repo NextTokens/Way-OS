@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-only
 
 //! Finds the consent logic files in the kernel tree and writes the `mod`
 //! lines that pull them into this crate, so the host tests and the kernel are

@@ -256,12 +256,19 @@ fi
 # whole message, and the priority must be the entry's own, unless the record's
 # is known only as "0 to 4".
 awk -F '\t' -v scopes="$scopes" -v entries="$work/entries" -v account="$work/account" '
-    function applies(list,   i, k, word) {
+    function scoped(word) {
+        if (word ~ /\*$/) return index(scopes, " " substr(word, 1, length(word) - 1)) > 0
+        return index(scopes, " " word " ") > 0
+    }
+    # Any word of the list will do; a word of parts joined by & needs every part.
+    function applies(list,   i, j, k, m, word, part, all) {
         k = split(list, word, " ")
         for (i = 1; i <= k; i++) {
             if (word[i] == "all") return 1
-            if (word[i] ~ /\*$/) { if (index(scopes, " " substr(word[i], 1, length(word[i]) - 1)) > 0) return 1 }
-            else if (index(scopes, " " word[i] " ") > 0) return 1
+            m = split(word[i], part, "&")
+            all = 1
+            for (j = 1; j <= m; j++) if (part[j] == "" || !scoped(part[j])) all = 0
+            if (all) return 1
         }
         return 0
     }

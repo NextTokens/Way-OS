@@ -10,10 +10,13 @@
 # An entry is a paragraph, a blank line after it:
 #   entry:    its name (small letters, digits, -)
 #   scope:    where it applies: "all", or words of the boot being judged, any of which will
-#             do (a word ending in * fits every word that begins so). The runners give:
+#             do (a word ending in * fits every word that begins so; words joined by & fit
+#             only a boot that has each of them: payload:desktop&base:ubuntu). The runners give:
 #               guest:small | guest:instance | guest:image   the kind of guest
 #               vm:<name>            the small guest's name (tools/run-vm.sh)
 #               payload:<folder>     the instance's payload folder (run-instance.sh)
+#               base:<name>          the distribution the instance is made from, ubuntu or
+#                                    debian (run-instance.sh, tools/instance/base.sh)
 #               walk:<boot>          the walk's name for the boot (tests/way-image/walk.py)
 #               config:<fragment>    each configuration fragment the kernel was built from,
 #                                    without ".config" (config:way-lsm-test)
@@ -265,7 +268,7 @@ reason: The same test scheduler, loaded with "stall", loses every task it is giv
 
 
 entry: desktop-layer-sysctl-restart
-scope: payload:desktop
+scope: payload:desktop&base:ubuntu
 priority: 4
 pattern: coredump: [0-9]+\(systemd-sysctl\): Unsafe core_pattern used with fs\.suid_dumpable=2: pipe handler or fully qualified core dump path required\. Set kernel\.core_pattern before fs\.suid_dumpable\.
 reason: Only the run that makes the desktop layer (tools/instance/payloads/desktop). In an ordinary
@@ -276,3 +279,4 @@ reason: Only the run that makes the desktop layer (tools/instance/payloads/deskt
   systemd-sysctl, which writes core_pattern=core under apport's suid_dumpable=2, and the kernel
   says so (wave 13, round 10 diagnostic: the change at 61.2 s, then this line). The pair stays
   unsafe in that guest until it powers off; the layer's next boot applies the safe order again.
+  The default base only: apport is Ubuntu's, and the Debian base does not install it.

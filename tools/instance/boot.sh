@@ -7,9 +7,10 @@
 # ordinary user process, bounded in memory, CPU and time. The kernel is given
 # to QEMU directly, so the image's own kernel and boot loader are not used and
 # not changed, and there is no initramfs: the root file system is found by the
-# partition identifier pinned in image.env.
+# partition identifier pinned in the base's environment file (tools/instance/base.sh).
 #
 # Usage: sh tools/instance/boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]
+#   WL_INSTANCE_DIST     the base the disk was made from (tools/instance/base.sh)
 #   WL_KERNEL_OUT        kernel build directory (default local/build/kernel-instance)
 #   WL_VM_MEMORY         guest memory in MiB (default 2048)
 #   WL_VM_CPUS           guest CPUs (default 4)
@@ -30,7 +31,7 @@
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
-. "$WL/tools/instance/image.env"
+. "$WL/tools/instance/base.sh"
 [ $# -ge 3 ] || { echo "usage: boot.sh <name> <disk.qcow2> <serial.log> [qemu arguments...]" >&2; exit 2; }
 NAME="$1"; DISK="$2"; LOG="$3"
 shift 3
@@ -56,7 +57,8 @@ fi
 # installs something, or fetch news nobody reads.
 MASKED="snapd.service snapd.socket snapd.seeded.service
     apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
-    motd-news.timer update-notifier-download.timer fwupd-refresh.timer"
+    motd-news.timer update-notifier-download.timer fwupd-refresh.timer
+    ${WL_INSTANCE_MASKED:-}"
 # No audit daemon runs in the guest, so the kernel log is the only place Linux-audit records
 # go, copied under printk's rate limiter (by default ten in five seconds). A boot makes about
 # 185 of them within a second; the limiter stays on, with room for 400 a second

@@ -136,7 +136,10 @@ def entries(allow):
 
 
 def fits(word, value):
-    """Does the scope word fit the boot's word (tools/judge-log.sh, applies)."""
+    """Does the scope word fit the boot's word (tools/judge-log.sh, applies). A word of parts
+    joined by & fits when one part does: the others name what the boot is besides that word."""
+    if '&' in word:
+        return any(fits(part, value) for part in word.split('&'))
     if word.endswith('*'):
         return value.startswith(word[:-1])
     return word == value

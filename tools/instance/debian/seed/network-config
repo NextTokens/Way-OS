@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian base's network (tools/instance/base.sh). Debian's cloud image renders it with
+# netplan and systemd-networkd, as the default base does: a network card, when the instance is
+# given one, gets its address by DHCP from QEMU's user-mode network. It is optional, so a boot
+# with no card does not wait for the network.
+version: 2
+ethernets:
+  uplink:
+    match:
+      name: "en*"
+    dhcp4: true
+    optional: true

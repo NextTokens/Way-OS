@@ -1,0 +1,27 @@
+#cloud-config
+# SPDX-License-Identifier: GPL-3.0-or-later
+# First boot of the waylinux instance on the Debian base (tools/instance/base.sh).
+# tools/instance/mk-seed.sh puts this file on the seed disk as it is. It holds no secret: the
+# only login is on the serial console, which belongs to whoever runs the virtual machine. The
+# account is the image's own default (WL_INSTANCE_USER in tools/instance/debian/image.env).
+
+hostname: way-instance
+manage_etc_hosts: localhost
+
+# First boot needs no network and must not wait for one; the package sources stay as the
+# image has them until a payload runs tools/instance/debian/apt-snapshot.sh.
+package_update: false
+package_upgrade: false
+ssh_genkeytypes: [ed25519]
+ssh:
+  emit_keys_to_console: false
+
+# The rest of the setup is a script on the seed disk, next to this file.
+runcmd:
+  - mount -o ro LABEL=CIDATA /mnt
+  - sh /mnt/way/install.sh
+  - umount /mnt
+
+power_state:
+  mode: poweroff
+  condition: true

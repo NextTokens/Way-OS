@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Make the prepared instance disk: the first boot of the distribution image.
 #
-# Creates local/build/instance/base.qcow2 as a copy-on-write overlay of the
+# Creates base.qcow2 in the base's folder of prepared disks (tools/instance/base.sh:
+# local/build/instance for the default base) as a copy-on-write overlay of the
 # pinned cloud image (which is never written), boots it once with the seed
 # disk under this project's kernel, and lets cloud-init do its first-boot work
 # and install the payload runner. The instance powers itself off; the disk is
@@ -11,16 +12,17 @@
 # Usage: sh tools/instance/prepare.sh
 #   WL_INSTANCE_DISK_SIZE   size of the instance's disk (default 12G; the
 #                           overlay only takes the space that is written)
+#   WL_INSTANCE_DIST        the base (tools/instance/base.sh)
 #   and what tools/instance/boot.sh reads
 set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tools/instance"
-. "$HERE/image.env"
-IMAGE="$WL/local/downloads/instance-$WL_INSTANCE_SERIAL/$WL_INSTANCE_IMAGE"
-OUT="$WL/local/build/instance"
+. "$HERE/base.sh"
+IMAGE="$INSTANCE_IMAGE"
+OUT="$INSTANCE_OUT"
 BASE="$OUT/base.qcow2"
-RUN="$WL/local/tmp/way-instance/prepare-$(date +%Y%m%d-%H%M%S)-$$"
+RUN="$INSTANCE_SCRATCH/prepare-$(date +%Y%m%d-%H%M%S)-$$"
 LOG="$RUN/serial.log"
 
 fail() { echo "prepare: $*" >&2; exit 1; }
@@ -33,7 +35,7 @@ sh "$HERE/mk-modules.sh"
 # The backing file is named relative to the overlay, so the folder can move.
 rm -f "$BASE.new"
 (cd "$OUT" && qemu-img create -q -f qcow2 -F qcow2 \
-    -b "../../downloads/instance-$WL_INSTANCE_SERIAL/$WL_INSTANCE_IMAGE" \
+    -b "$INSTANCE_IMAGE_REL" \
     "$(basename "$BASE").new" "${WL_INSTANCE_DISK_SIZE:-12G}")
 
 status=0
@@ -54,7 +56,7 @@ if [ "$status" -eq 0 ] && grep -q '^WAY-PREPARED' "$RUN/serial.txt" &&
     for layer in "$OUT"/*.qcow2; do
         [ "$layer" = "$BASE" ] || echo "prepare: note: $(basename "$layer") was made from the previous base; make it again" >&2
     done
-    echo "prepare: PASS, $BASE ($LOG)"
+    echo "prepare: PASS, $BASE ($LOG), base $INSTANCE_DIST $WL_INSTANCE_RELEASE $WL_INSTANCE_SERIAL"
     exit 0
 fi
 rm -f "$BASE.new"

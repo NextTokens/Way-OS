@@ -13,8 +13,24 @@
 # directory.
 #
 # Usage: sh tools/instance/run-instance.sh <payload directory>
-#   WL_INSTANCE_BASE      prepared disk to start from, a name under
-#                         local/build/instance (default base)
+#   WL_INSTANCE_DIST      the base, the distribution the instance is made from
+#                         (tools/instance/base.sh; default ubuntu). A payload
+#                         runs on the default base only, unless a file named
+#                         "bases" in it lists the bases it is written for (one
+#                         name a line); the prepared disk must be made from the
+#                         chosen base's pinned image. Either mismatch fails the
+#                         run before the instance starts. The run's report and
+#                         its run folder (file "base") name the base, and
+#                         the kernel-log judge is given the scope base:<name>.
+#                         Each payload disk carries .way-base (WL_INSTANCE_DIST,
+#                         WL_INSTANCE_USER: the account cloud-init made); on a
+#                         base whose environment file names package archives,
+#                         also .way-archive, .way-apt-snapshot.sh and
+#                         .way-apt-keyring.py, the step that makes those
+#                         archives the only package source
+#   WL_INSTANCE_BASE      prepared disk to start from, a name in the base's
+#                         folder of prepared disks, local/build/instance for
+#                         the default base (default base)
 #   WL_INSTANCE_COMMIT    keep the disk of a passing run as a prepared disk of
 #                         this name (how a layer with more packages is made)
 #   WL_INSTANCE_RESULTS_SIZE  size of the results disk (default 64M)
@@ -43,12 +59,13 @@ set -eu
 
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$WL/tools/instance"
-OUT="$WL/local/build/instance"
+. "$HERE/base.sh"
+OUT="$INSTANCE_OUT"
 BASE="$OUT/${WL_INSTANCE_BASE:-base}.qcow2"
 SECONDS_LIMIT="${WL_VM_SECONDS:-300}"
 ID="run-$(date +%Y%m%d-%H%M%S)-$$"
 DISKS="$OUT/$ID"
-RUN="$WL/local/tmp/way-instance/$ID"
+RUN="$INSTANCE_SCRATCH/$ID"
 LOG="$RUN/serial.log"
 
 fail() { echo "run-instance: $*" >&2; exit 2; }
@@ -58,12 +75,21 @@ PAYLOAD=$(cd "$1" 2>/dev/null && pwd) || fail "payload directory $1 does not exi
 [ -f "$PAYLOAD/run.sh" ] || fail "$PAYLOAD has no run.sh"
 [ -f "$BASE" ] || fail "no prepared disk at $BASE. tools/instance/prepare.sh makes the base disk; a layer over it is made by running the payload that installs it with WL_INSTANCE_COMMIT=<its name> (desktop: tools/instance/payloads/desktop/run.sh says how; way-prompt: docs/interfaces/way-prompt.md)"
 [ "${WL_INSTANCE_COMMIT:-}" != "${WL_INSTANCE_BASE:-base}" ] || fail "a disk cannot be kept under the name of the disk it is made from"
+# A payload is not run on a base it was not written for, nor a disk under another base's
+# root partition and scopes: both are refused here, before anything is built or booted.
+if [ -f "$PAYLOAD/bases" ]; then
+    grep -qx "$INSTANCE_DIST" "$PAYLOAD/bases" ||
+        fail "$PAYLOAD is written for the bases $(tr '\n' ' ' < "$PAYLOAD/bases")and not for $INSTANCE_DIST (its file bases)"
+elif [ "$INSTANCE_DIST" != ubuntu ]; then
+    fail "$PAYLOAD is written for the default base only (it has no file bases), not for $INSTANCE_DIST"
+fi
+instance_disk_base "$BASE" || fail "the prepared disk $BASE does not belong to the base $INSTANCE_DIST"
 # Without WL_KERNEL_OUT, the instance variant of kernel/variants.conf, built when absent.
 . "$WL/tools/kernel-out.sh"
 kernel_out instance
 export WL_KERNEL_OUT
 KERNEL_OUT=$WL_KERNEL_OUT
-MODULES="$OUT/modules-$(basename "$KERNEL_OUT").img"
+MODULES="$WL/local/build/instance/modules-$(basename "$KERNEL_OUT").img"
 if [ ! -f "$MODULES" ] || [ "$KERNEL_OUT/arch/x86/boot/bzImage" -nt "$MODULES" ]; then
     sh "$HERE/mk-modules.sh"
 fi
@@ -119,6 +145,15 @@ judged) HANDOVER=shutdown; ENDS=" way.shutdown=judged" ;;
 esac
 [ ! -e "$DISKS/payload/.way-run.sh" ] || fail "$PAYLOAD has a file named .way-run.sh"
 mv "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
+for name in .way-base .way-archive .way-apt-snapshot.sh .way-apt-keyring.py; do
+    [ ! -e "$DISKS/payload/$name" ] || fail "$PAYLOAD has a file named $name"
+done
+printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "${WL_INSTANCE_USER:-ubuntu}" > "$DISKS/payload/.way-base"
+if [ -n "${WL_ARCHIVE_URL:-}" ]; then
+    set | grep '^WL_ARCHIVE_[A-Z_]*=' > "$DISKS/payload/.way-archive"
+    cp "$HERE/$INSTANCE_DIST/apt-snapshot.sh" "$DISKS/payload/.way-apt-snapshot.sh"
+    cp "$HERE/$INSTANCE_DIST/keyring.py" "$DISKS/payload/.way-apt-keyring.py"
+fi
 cc -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
@@ -183,7 +218,7 @@ fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
 # these configuration fragments; and what WL_INSTANCE_SCOPE adds, a word or
 # several.
 word() { printf %s "$1" | tr -c 'A-Za-z0-9._+-' '_'; }
-scopes="--scope guest:instance --scope payload:$(word "$(basename "$PAYLOAD")") --scope suite:$(word "$(basename "$(dirname "$PAYLOAD")")")"
+scopes="--scope guest:instance --scope base:$INSTANCE_DIST --scope payload:$(word "$(basename "$PAYLOAD")") --scope suite:$(word "$(basename "$(dirname "$PAYLOAD")")")"
 for extra in ${WL_INSTANCE_SCOPE:-}; do
     scopes="$scopes --scope $(word "$extra")"
 done
@@ -197,6 +232,8 @@ TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" $scopes --console "$RUN/
     fault "the logs did not pass tools/judge-boot.sh"
 verdict=FAIL
 [ "$faults" -ne 0 ] || verdict=PASS
+printf '%s %s %s %s\n' "$INSTANCE_DIST" "$WL_INSTANCE_RELEASE" "$WL_INSTANCE_SERIAL" "$WL_INSTANCE_IMAGE" > "$RUN/base"
+echo "run-instance: base $INSTANCE_DIST ($WL_INSTANCE_RELEASE, $WL_INSTANCE_IMAGE)"
 
 if [ "$verdict" = PASS ] && [ -n "${WL_INSTANCE_COMMIT:-}" ]; then
     # The new disk names its backing disk relative to itself, like base.qcow2.

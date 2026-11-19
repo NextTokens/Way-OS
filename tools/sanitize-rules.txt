@@ -42,3 +42,4 @@ foreign-id | all | a581659e | - | the commit of the earlier project tree that po
 # private file with the original.
 # Words of a run-name shape that are no run identifiers (the report would list them otherwise).
 run-name-ok | all | kernel-fake-abcd1234 | - | a made-up kernel output name in the kernel-variant selftest, not a run of any machine
+run-name-ok | all | ssh-ed25519 | - | the OpenSSH key-type name (also inside sk-ssh-ed25519) in the preview tools, whose "ed25519" reads as a hexadecimal suffix; no run

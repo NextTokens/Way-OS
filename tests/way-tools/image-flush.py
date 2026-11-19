@@ -17,10 +17,14 @@ Then the shutdown, and the journal read from the disk and judged.
   current code   the judged flush comes after the burst (round 13: the shutdown unit of the walk's
                  private disk, after every service, session and the display manager have stopped):
                  the kernel's notice of the dropped copies is in the journal, and the walk must FAIL,
-                 for that reason alone (burst_reason): the judge's one fault is the record of
-                 priority 0 to 4, every finding it names is a "kauditd_printk_skb: N callbacks
-                 suppressed" notice, the serials missing from the export are exactly the copies the
-                 notices say were dropped, at least 100 of them, the first after the burst's first
+                 for that reason alone (burst_reason): (i) the burst completed: its own marker,
+                 "way-burst-done-<token> ran=200", logged by the burst after its 200 runs, is in
+                 the journal on the disk; (ii) the walk failed in the kernel-log judge, whose one
+                 fault is the record of
+                 priority 0 to 4, every finding it names (its own lines, not a text anywhere) is a
+                 "kauditd_printk_skb: N callbacks suppressed" notice with N > 0; (iii) the serials
+                 missing from the export are exactly the copies the notices say were dropped, at
+                 least 100 of them, the first after the burst's first
                  `who` denial, and the burst's printed `who` denials and the missing serials add up
                  to its about 600 records (within 100).
   --old <commit> (line and confirm only) that commit's walk, whose flush came before the burst:
@@ -56,7 +60,10 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.environ.get('WL_TOOLS_TEST_SCRATCH', ROOT / 'local/tmp/way-tools-test')) / 'image-flush'
 MEDIUM = Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
-BURST = "seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1'\n"
+BURST_TOKEN = secrets.token_hex(8)
+# The burst, then its marker in the user's journal (the journal on the disk is read after the walk).
+BURST = ("ran=$(seq 200 | xargs -P 20 -I@ sh -c 'who > /dev/null 2>&1; echo @' | wc -l)\n"
+         f"logger -t way-burst \"way-burst-done-{BURST_TOKEN} ran=$ran\"\n")
 # The scripts the modes start from the power-off line (written through the serial login).
 STAGED = {
     '/tmp/way-burst.sh': BURST,
@@ -72,22 +79,35 @@ AUDIT = re.compile(r'audit: type=\d+ audit\([0-9.]+:(\d+)\): (.*)')
 NOTICE = re.compile(r'kauditd_printk_skb: (\d+) callbacks suppressed')
 
 
-def burst_reason(detail, export_text):
-    """None when the walk failed for the burst's reason alone (see the module's text), else why not."""
+def burst_reason(detail, export_text, marker):
+    """None when the walk failed for the burst's reason alone (see the module's text), else which
+    condition was not met. marker: the burst's completion line found in the disk's journal, or None."""
+    if not marker:
+        return '(i) not met: the burst\'s completion marker is not in the journal on the disk'
+    if not marker.endswith(' ran=200'):
+        return f'(i) not met: the burst did not complete its 200 runs ({marker!r})'
     if not detail:
-        return 'the walk passed'
+        return '(ii) not met: the walk passed'
     if not detail.startswith('kernel log of boot '):
-        return 'the walk failed before its kernel log was judged: ' + detail.splitlines()[0][:200]
+        return '(ii) not met: the walk failed outside the kernel-log judge: ' + detail.splitlines()[0][:200]
     faults = re.findall(r'^judge-boot: [^:]+: FAIL \((\d+) faults?\)$', detail, re.M)
     if faults != ['1']:
-        return f'the judge did not fail with exactly one fault: {faults or "no FAIL line"}'
+        return f'(ii) not met: the judge did not fail with exactly one fault: {faults or "no FAIL line"}'
     if not re.search(r'^judge-boot: [^:]+: a failure marker on the console, a splat in the kernel log, or a kernel record of priority 0 to 4', detail, re.M):
-        return 'the judge\'s fault is not the one of a record of priority 0 to 4'
+        return '(ii) not met: the judge\'s fault is not the one of a record of priority 0 to 4'
     findings = [line for line in re.findall(r'^judge-boot: [^:]+:   (.*)$', detail, re.M)
                 if not line.startswith('judge-log: ')]
-    if not findings or not all(NOTICE.search(line) for line in findings):
-        return 'the judge names findings other than the notice of dropped copies: ' + \
-            '; '.join(line[:160] for line in findings if not NOTICE.search(line))[:400]
+    # The judge's own line for a record of priority 0 to 4 (tools/judge-log.sh, report warning).
+    notice = re.compile(r'^warning: <[0-4]> (\[ *[0-9.]+\] )?kauditd_printk_skb: ([0-9]+) callbacks suppressed$')
+    if not findings:
+        return '(ii) not met: the judge names no finding'
+    others = [line for line in findings if not notice.match(line)]
+    if others:
+        return '(ii) not met: the judge names findings other than the notice of dropped copies: ' + \
+            '; '.join(line[:160] for line in others)[:400]
+    if not all(int(notice.match(line).group(2)) > 0 for line in findings):
+        return '(ii) not met: a notice says no copy was dropped'
+
     serials, who = {}, []
     for match in AUDIT.finditer(export_text):
         serials[int(match.group(1))] = match.group(2)
@@ -95,16 +115,16 @@ def burst_reason(detail, export_text):
             who.append(int(match.group(1)))
     dropped = sum(int(n) for n in NOTICE.findall(export_text))
     if not serials or not who:
-        return 'the export holds no audit record of the burst (no `who` denial)'
+        return '(iii) not met: the export holds no audit record of the burst (no `who` denial)'
     missing = [n for n in range(1, max(serials) + 1) if n not in serials]
     if len(missing) != dropped:
-        return f'{len(missing)} serials are missing but the notices say {dropped} copies were dropped'
+        return f'(iii) not met: {len(missing)} serials are missing but the notices say {dropped} copies were dropped'
     if len(missing) < 100:
-        return f'only {len(missing)} serials are missing: not the burst'
+        return f'(iii) not met: only {len(missing)} serials are missing: not the burst'
     if missing[0] < min(who):
-        return f'the first missing serial ({missing[0]}) comes before the burst\'s first `who` denial ({min(who)})'
+        return f'(iii) not met: the first missing serial ({missing[0]}) comes before the burst\'s first `who` denial ({min(who)})'
     if abs(len(set(who)) + len(missing) - BURST_RECORDS) > 100:
-        return f'the burst\'s printed `who` denials ({len(set(who))}) and the missing serials ({len(missing)}) do not add up to its {BURST_RECORDS} records'
+        return f'(iii) not met: the burst\'s printed `who` denials ({len(set(who))}) and the missing serials ({len(missing)}) do not add up to its {BURST_RECORDS} records'
     return None
 
 
@@ -177,11 +197,38 @@ def walk_once(label, source_root, mode):
         verdict, detail = 'FAIL', str(error)
     finally:
         boot.close()
-        disk.unlink(missing_ok=True)
+        try:
+            marker = burst_marker(module, disk, run)
+        finally:
+            disk.unlink(missing_ok=True)
     export = run / 'boot' / 'kernel.log'
     serials = subprocess.run([sys.executable, str(ROOT / 'tests/way-tools/audit-serials.py'), str(export)],
                              capture_output=True, text=True).stdout.strip()
-    return verdict, detail, serials, export
+    return verdict, detail, serials, export, marker
+
+
+def burst_marker(module, disk, run):
+    """The burst's completion line in the journal on the disk (debugfs, no mount), or None."""
+    if not disk.exists():
+        return None
+    work = run / 'journal-read'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    try:
+        raw = work / 'disk.raw'
+        subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
+        offset, _ = module.partitions(raw)['root']
+        subprocess.run([str(ROOT / 'local/toolroot/usr/sbin/debugfs'), '-R', f'rdump /var/log/journal {work}',
+                        f'{raw}?offset={offset}'], check=True, capture_output=True)
+        raw.unlink()
+        wanted = re.compile(rb'way-burst-done-' + BURST_TOKEN.encode() + rb' ran=\d+')
+        for path in sorted(work.rglob('*.journal')):
+            found = wanted.search(path.read_bytes())
+            if found:
+                return found.group(0).decode()
+        return None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def main():
@@ -196,16 +243,16 @@ def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     good = True
     if args.old:
-        verdict, detail, serials, _ = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
+        verdict, detail, serials, _, marker = walk_once(f'old-{args.mode}', old_root(args.old), args.mode)
         print(f'image-flush: {args.mode}: code of {args.old}: walk {verdict} (wanted PASS: the hole this control closes)')
-        print(f'image-flush:   {serials}')
-        good &= verdict == 'PASS'
-    verdict, detail, serials, export = walk_once(f'new-{args.mode}', ROOT, args.mode)
+        print(f'image-flush:   {serials}; burst marker: {marker or "NOT FOUND"}')
+        good &= verdict == 'PASS' and bool(marker) and marker.endswith(' ran=200')
+    verdict, detail, serials, export, marker = walk_once(f'new-{args.mode}', ROOT, args.mode)
     text = export.read_text(errors='replace') if export.exists() else ''
-    reason = burst_reason(detail if verdict == 'FAIL' else '', text)
+    reason = burst_reason(detail if verdict == 'FAIL' else '', text, marker)
     print(f'image-flush: {args.mode}: current code: walk {verdict} (wanted FAIL for the burst\'s reason alone): '
           + ('it did' if reason is None else 'NOT: ' + reason))
-    print(f'image-flush:   {serials}')
+    print(f'image-flush:   {serials}; burst marker: {marker or "NOT FOUND"}')
     for line in detail.splitlines():
         if 'kauditd_printk_skb' in line or 'flush' in line:
             print('image-flush:   ' + line.strip()[:240])

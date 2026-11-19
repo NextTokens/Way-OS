@@ -11,6 +11,16 @@ token=$(cat /var/lib/way-image-test/flush-token) || exit 0
 window=$(cat /proc/sys/kernel/printk_ratelimit)
 sleep "$window.3"
 printf %s "way-walk-flush-$token" > /sys/kernel/security/apparmor/.remove 2>/dev/null
-# Until kauditd has copied it to the kernel log, from where journald, still running, takes it.
+# Until kauditd has copied it to the kernel log, from where journald, still running (this unit
+# stops before it), takes it; then until the journal holds it, and the journal is on the disk:
+# the walk reads it from there after the power-off. Bounded (the unit's TimeoutStopSec=30); a
+# record that never arrives is not made up here: the walk then finds none and fails.
 timeout 3 grep -m 1 -F -q "way-walk-flush-$token" /dev/kmsg
+n=0
+until journalctl -k -b -q -o cat --no-pager 2>/dev/null | grep -F -q "way-walk-flush-$token"; do
+    n=$((n + 1))
+    [ "$n" -lt 40 ] || break
+    sleep 0.25
+done
+journalctl --sync 2>/dev/null
 exit 0

@@ -170,9 +170,10 @@ class Boot:
 
     def watch_input(self):
         """Note how long the console was when this walk first gave the guest
-        input: a line typed on the serial port, a key or the pointer. An
-        installed image holds no test code, so nothing of a test can stand on
-        the console above that point; tools/judge-boot.sh looks there, and
+        input: a line typed on the serial port, a key or the pointer. The
+        installed image holds no test code that runs before it (the walk's
+        test-only shutdown unit, install_flush_at_stop, runs only as the guest
+        goes down), so nothing of a test can stand on the console above that point; tools/judge-boot.sh looks there, and
         only there, for the firmware's word that it failed to measure the boot
         (--before-test). Looking at the screen is no input. Every Boot calls
         this once its process and its QMP connection exist."""
@@ -733,16 +734,17 @@ class Boot:
         daemon, so the kernel copies every Linux-audit record to its log under that limiter,
         and says how many it dropped only when the limiter is called again after its window
         has turned over (lib/ratelimit.c): a walk whose last act dropped copies would leave that
-        unsaid. An installed image holds no test code and the walk's user is not root, so the
-        flush is a record the user can make for certain: after waiting out the window, the
+        unsaid. The walk's user is not root, so the flush through the login is a
+        record the user can make for certain: after waiting out the window, the
         distribution's `who` is asked to read /tmp/way-flush-<token>, a file its AppArmor profile
         does not allow; the denial is a Linux-audit record that kauditd copies through the same
         printk_ratelimit() call (file denials are not cached by AppArmor, only capability ones
         are, security/apparmor/capability.c), and it names the token, which ties it to this
-        flush; the export must hold it, or the walk fails. Through the serial login here; the
-        desktop power-off runs the same script from its terminal, in the line that asks for
-        the power-off (desktop_poweroff). Cost: one window (a second on the image) and the
-        command, at every ending of every boot."""
+        flush; the export must hold it, or the walk fails. Through the serial login, at every
+        ending through it. The desktop power-off does not use it: its last interaction is the
+        click that confirms it, so its flush is the test-only shutdown unit the walk writes into
+        its private disk (install_flush_at_stop), as the guest goes down. Cost: one window (a
+        second on the image) and the command."""
         path = self.prepare_flush()
         data = self.command(f'sh {path}')
         assert re.search(r'(?m)^WAY-FLUSH window=\d+\s*$', data), f'the flush of the rate limiter did not run: {data!r}'

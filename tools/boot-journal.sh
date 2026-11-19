@@ -3,7 +3,8 @@
 # Read the kernel's records of the last boot out of the journal on a disk that
 # an installed system has just powered off from, for tools/judge-boot.sh.
 #
-# A walk of an installed image has no test code in the guest and logs in as an
+# A walk of an installed image runs no test code in the guest before its shutdown (the
+# desktop power-off's flush is a test-only shutdown unit of the walk's disk) and logs in as an
 # ordinary user, so it cannot have the guest hand its kernel log over as the
 # small guest does. But the installed system keeps its journal on its disk, and
 # the journal takes the kernel's messages from the boot's first record until

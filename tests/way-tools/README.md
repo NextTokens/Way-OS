@@ -184,7 +184,8 @@ What root in a guest can still do, exactly:
   line it printed with a kernel-shaped time stamp would be taken for the kernel's. The
   kernel's own notice of the power-off is required on that console, so one that stays closed
   fails the run.
-- **A walk** has no test code in the guest and its user is not root. Its journal is the
+- **A walk** runs no test code in the guest but one test-only shutdown unit (the desktop
+  power-off's flush, written into the walk's private disk) and its user is not root. Its journal is the
   system's own: the judge sees what journald recorded, fetched by ONE query whose records
   carry their priorities (`tools/journal-export.py` puts them in form, `journal-race.py` is
   the control: a warning that reaches the journal while the walk fetches it is in the export

@@ -271,7 +271,8 @@ agentic full image walks use the same enabled-boot contract. The agentic image
 action (`tests/way-agentic/image-action.py`), which reaches the approval card by
 its own path (the extension, the polkit bridge and a confined requester), installs
 through the same combined installer and asserts both `WAY-KIOSK PASS` lines too:
-the attention kiosk's after its graphical login, the card's after the approval.
+the attention kiosk's once the phrase is set through the secure attention screen, the
+card's after the approval.
 
 It supplies a generated test password from memory. No test payload is attached
 and no test entry point is installed in the product. Commands run as the local
@@ -448,10 +449,10 @@ The walk's flush records carry a token: through the login a fresh one for each e
 asked to read /tmp/way-flush-<token>, which its AppArmor profile denies), at shutdown one fresh
 for each installed disk (AppArmor refuses to remove the profile way-walk-flush-<token>, which
 only a process with CAP_MAC_ADMIN can ask); each boot's export is its own, so no earlier boot's
-record can satisfy another ending. The walk does not hold against a hostile program of the
-image's user: the login's script and token live in /tmp as that user, and such a program could
-read the token, make the matching denial early or replace the script (the walks run no such
-program; the hand-over's flush, bound to its secret, is the one for hostile payloads). The first window: the command-line setting takes effect before
+record can satisfy another ending. Scope: the walk's flush through the login is checked for
+the programs the walks themselves run, as the image's ordinary user; it is not a guarantee
+against a hostile program of that user. For hostile payloads the hand-over's flush, bound to its
+secret, is the one that holds. The first window: the command-line setting takes effect before
 user space, but the audit start record has already opened a window with the default burst of
 ten; the one-second interval lets it run out before the profile loads on every boot measured,
 which is timing, not a guarantee: a boot fast enough to lose copies in that window is

@@ -320,9 +320,10 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
     burst, as measured in round 13, because the shutdown's own audit records come after the
     limiter's window has turned over and have the kernel say the drop. The judges' host cases
     (`run.sh`, `walks_test.py`) require the flush record at every ending, and `walks_test.py`
-    checks where each walk ending flushes. The walk's flush does not hold against a hostile
-    program of the image's user: its script and token live in /tmp as that user (each boot has
-    a fresh token and its own export, so an earlier boot's record cannot satisfy another).
+    checks where each walk ending flushes. The walk's flush through the login is checked for
+    the programs the walks run as the image's user, not as a guarantee against a hostile
+    program of that user (each boot has a fresh token and its own export, so an earlier boot's
+    record cannot satisfy another).
   - `long-record.sh` (the dev variant's kernel): a valid kernel-log record longer than 1023
     bytes before the ending; the hand-over reads it whole and the run passes.
 

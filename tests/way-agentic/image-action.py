@@ -14,9 +14,9 @@ assert probe.disk==b.disk.resolve()
 try:
     password='walk'+secrets.token_hex(8)
     b.setup(password,'yes','yes');b.login(password);b.graphical_login(password)
-    # graphical_login passes the secure attention screen over the greeter: its live isolation.
-    walk.kiosk_probe_result(b,'attention','way-sak-kiosk')
     b.phrase=walk.fresh_phrase();b.set_phrase(password,b.phrase)
+    # set_phrase passes the secure attention screen (its key, then the phrase form): its live isolation.
+    walk.kiosk_probe_result(b,'attention','way-sak-kiosk')
     assert 'active' in b.command('systemctl is-active way-loop way-agentic-watch')
     initial=b.command('systemctl show way-w1-harmless -p InvocationID --value')
     # The actual installed extension launches the ordinary ai client. The fixed

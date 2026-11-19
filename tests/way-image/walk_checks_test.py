@@ -99,7 +99,56 @@ def main():
     expect_pass('both answer units healthy', lambda: healthy.answer_units('first boot'))
     assert any('is-system-running --wait' in c for c in healthy.commands), \
         'the unit check must wait for the boot to settle'
+    ai_setup_cases()
     print('walk-checks: PASS')
+
+
+# The AI setup case (walk.ai_setup_prompt): its readers on lines of the forms the guest prints.
+# The audit dump line is the form tests/way-ask/guest_modes.py reads in its own guest proof.
+CANCELLED = '  "provider.key.set.outcome........" "actor_uid=1000 host=none result=unchanged......"'
+READY = '  "provider.key.prepare.outcome...." "actor_uid=1000 host=none result=ready........"'
+BY_ROOT = '  "provider.key.set.outcome........" "actor_uid=0 host=none result=unchanged......"'
+ONE_SHOT = ('Operator of unix-session:3 successfully authenticated as unix-user:wayuser to gain '
+            'ONE-SHOT authorization for action org.freedesktop.policykit.exec for '
+            'unix-process:2210:9087 [pkexec /usr/lib/way-image/way-ai-setup set] (owned by unix-user:wayuser)')
+WRONG = ('pam_unix(polkit-1:auth): authentication failure; logname=wayuser uid=1000 euid=0 tty= '
+         'ruser=wayuser rhost=  user=wayuser')
+LISTING = ('/2/040755/0/0/./4096/\n/1/040755/0/0/../4096/\n'
+           '/1835/100600/995/995/k-1a2b/40/\n')
+
+
+def ai_setup_cases():
+    def check(name, condition):
+        if not condition:
+            raise SystemExit(f'walk-checks: FAIL {name}')
+        print(f'walk-checks: PASS {name}')
+    check('AI setup: the cancelled record is found', walk.setup_record(CANCELLED, 'provider.key.set.outcome', 'none', 'unchanged'))
+    check('AI setup: the prepare record is found', walk.setup_record(READY, 'provider.key.prepare.outcome', 'none', 'ready'))
+    check('AI setup: a record by root is not the owner\'s', not walk.setup_record(BY_ROOT, 'provider.key.set.outcome', 'none', 'unchanged'))
+    check('AI setup: another result is not the cancel', not walk.setup_record(CANCELLED, 'provider.key.set.outcome', 'none', 'activated'))
+    check('AI setup: a key prefix is not the record', not walk.setup_record(CANCELLED, 'provider.key.set', 'none', 'unchanged'))
+    check('AI setup: the one-shot authorisation line', bool(walk.POLKIT_ONE_SHOT.search(ONE_SHOT)))
+    check('AI setup: another action is not it', not walk.POLKIT_ONE_SHOT.search(ONE_SHOT.replace('policykit.exec', 'login1.power-off')))
+    check('AI setup: the wrong password line', bool(walk.POLKIT_AUTH_FAILED.search(WRONG)))
+    check('AI setup: another user\'s failure is not it', not walk.POLKIT_AUTH_FAILED.search(WRONG.replace('user=wayuser', 'user=waysecond')))
+    check('AI setup: the text agent is a prompt', bool(walk.TEXT_AGENT.search('==== AUTHENTICATING FOR org.freedesktop.policykit.exec ====\nPassword: ')))
+    check('AI setup: pkexec\'s refusal is no prompt', not walk.TEXT_AGENT.search('Error executing command as another user: Not authorized\n\nThis incident has been reported.\n'))
+    check('AI setup: an empty folder lists no name', walk.debugfs_names(LISTING.split('/1835/')[0]) == [])
+    check('AI setup: a key file is listed', walk.debugfs_names(LISTING) == ['k-1a2b'])
+    # The walk's structure: the case runs in the first boot before its power-off, and the key
+    # folder is read from the disk after that boot and before the returning one.
+    import inspect  # pylint: disable=import-outside-toplevel
+    on_walk = inspect.getsource(walk.on_walk)
+    check('AI setup: the first boot runs it before its power-off',
+          0 < on_walk.find('ai_setup_prompt(boot, password)') < on_walk.find('boot.desktop_poweroff()'))
+    main = inspect.getsource(walk.main)
+    check('AI setup: the disk is read between the first and the returning boot',
+          main.find('on_walk(boot, password, probe)') < main.find('ai_configuration_on_disk(disk, run)')
+          < main.find('returning_walk(boot, password)'))
+    case = inspect.getsource(walk.ai_setup_prompt)
+    check('AI setup: a wrong password comes before the owner\'s',
+          case.find("boot.type('wrong'") < case.find("boot.type(password + '\\n')"))
+    check('AI setup: the cancel is Ctrl+C after the model', case.find("'walk-model\\n'") < case.find("keys('ctrl', 'c')"))
 
 
 if __name__ == '__main__':

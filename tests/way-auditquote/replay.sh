@@ -19,7 +19,7 @@ printf 'replay-source\n' > "$payload/mode"
 WL_INSTANCE_COMMIT=$source_disk sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'replay-forge\n' > "$payload/mode"
 WL_INSTANCE_BASE=$source_disk WL_INSTANCE_COMMIT=$forged_disk \
-    WL_VM_APPEND='lsm=capability,landlock,yama,ipe,bpf,apparmor,ima' \
+    WL_VM_APPEND='lsm=capability,landlock,yama,ipe,apparmor,bpf,ima' \
     sh "$WL/tools/instance/run-instance.sh" "$payload"
 printf 'replay-verify\n' > "$payload/mode"
 WL_INSTANCE_BASE=$forged_disk sh "$WL/tools/instance/run-instance.sh" "$payload"

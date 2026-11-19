@@ -9,6 +9,15 @@ registered the hook: `/proc/<pid>/attr/current` (and `exec`, `prev`), and the au
 object when one module provides contexts. With bpf ahead of apparmor those got BPF's
 "not supported" (docs/interfaces/way-instance.md, kernel/configs/way-dev.config).
 
+## Host check (no guest)
+
+    python3 tests/way-lsmorder/order-check.py
+
+Finds every `lsm=` list and `CONFIG_LSM` value in the tracked files and fails on one with bpf
+ahead of apparmor, or with modules of `lsm-order` in another relative order. The bpffirst list of
+`run.sh` is its one exception, named by file, line and text; an exception that stops matching
+fails too.
+
 ## Small guest (no lock)
 
     sh tests/way-lsmorder/run.sh [product|default|bpffirst|all]

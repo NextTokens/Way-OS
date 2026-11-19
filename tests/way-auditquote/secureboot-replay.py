@@ -54,7 +54,7 @@ disks = {'source': source_disk, 'middle': middle_disk, 'return': source_disk}
 for mode, disk in [('source', source_disk)] + ([] if CONTROL else [('middle', middle_disk)]):
     cmdline = 'console=ttyS0,115200 panic=-1 way.audit-replay=' + ('control' if CONTROL else mode)
     if mode == 'middle':
-        cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
+        cmdline += ' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
     unsigned = run / (mode + '.unsigned.efi')
     signed = run / (mode + '.signed.efi')
     command('python3', TOOLS / 'usr/lib/systemd/ukify', 'build',

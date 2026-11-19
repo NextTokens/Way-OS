@@ -69,7 +69,7 @@ def main():
         manifest = run / (mode + '.manifest')
         cmdline = 'console=ttyS0,115200 panic=-1 way.release-permissive=' + mode
         if mode == 'middle':
-            cmdline += ' lsm=capability,landlock,yama,ipe,bpf,apparmor,ima'
+            cmdline += ' lsm=capability,landlock,yama,ipe,apparmor,bpf,ima'
         command('python3', ROOT / 'local/toolroot/usr/lib/systemd/ukify', 'build',
                 '--stub=' + str(ROOT / 'local/toolroot/usr/lib/systemd/boot/efi/linuxx64.efi.stub'),
                 '--linux=' + str(KERNEL / 'arch/x86/boot/bzImage'),

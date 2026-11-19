@@ -21,6 +21,9 @@ What it proves, over every commit of the export (not only the tip):
              is at least as long and a prefix of that commit's published id
   ids        no word of the export names a source commit that is not published; every
              rewritten word names exactly one object of the export and none of an --other-repo
+  leftovers  no text blob or message of the export holds a literal of the text rules, a word of
+             a run-name shape (tools/sanitize-export.py RUN_SHAPES, less run-name-ok words),
+             or this machine's host or user name
 It also prints the tip's diff summary: each changed path with its replaced and rewritten words.
 The rules' own semantics come from tools/sanitize-export.py; the id check does not.
 Exit 0 when every check holds, 1 otherwise, 2 on a wrong command.
@@ -38,6 +41,7 @@ sx = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sx)
 TOKEN = sx.TOKEN
 SIGNATURES = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
+NEWLINE = b"\n"
 
 
 class Check:
@@ -45,11 +49,14 @@ class Check:
         self.args = args
         self.src, self.out = sx.Reader(args.source), sx.Reader(args.export)
         rules, _ = sx.load_rules(Path(args.rules), args.private)
-        self.edits = [r for r in rules if r.kind in ("text", "pattern")]
+        self.edits = [r for r in rules if r.kind in sx.EDITS]
         self.keep_ids = [r for r in rules if r.kind == "keep-ids"]
         self.drops = [r for r in rules if r.kind == "drop-path"]
         self.replaces = [r for r in rules if r.kind == "replace-path"]
         self.pinned = {r.match: r.replacement for r in rules if r.kind == "alias"}
+        self.literals = [r.match.encode() for r in rules if r.kind == "text"]
+        self.run_ok = [r.match.encode() for r in rules if r.kind == "run-name-ok"]
+        self.machine = machine_words()
         self.source_ids, self.source_commits = sx.all_objects(args.source)
         self.export_ids, self.export_commits = sx.all_objects(args.export)
         self.export_set = set(self.export_ids)
@@ -184,7 +191,7 @@ class Check:
             if after != Path(repl.replacement).read_bytes():
                 self.fail(f"{path}: not the content its replace-path rule names")
             return
-        if b"\0" in before[:8000]:
+        if sx.binary(before):
             self.count("binary blob versions")
             if before != after:
                 self.fail(f"{path}: a binary blob changed")
@@ -288,16 +295,32 @@ class Check:
         for pub in published:
             head, msg = self.record(self.out, pub)
             self.classify(msg or b"", f"message of {pub[:12]}", pub_commits, kinds, False)
+            self.leftovers(msg or b"", f"message of {pub[:12]}")
         for path, old, new in self.seen:
             if (new, path) in blobs:
                 continue
             blobs.add((new, path))
             data = self.out.read(new)[1]
-            if b"\0" not in data[:8000]:
+            if not sx.binary(data):
                 self.classify(data, path, pub_commits, kinds, self.scope(path)[1])
+                self.leftovers(data, f"{path} ({new[:12]})")
         for kind, places in sorted(kinds.items()):
             self.count(f"words naming {kind}", len(places))
         self.word_kinds = kinds
+
+    def leftovers(self, data, where):
+        """What the export must not hold: a literal of the private rules, a word of a run-name
+        shape (less the run-name-ok words), this machine's host or user name."""
+        for literal in self.literals:
+            if literal in data:
+                self.fail(f"{where}: still holds a literal of the rules ({len(literal)} bytes)")
+        for shape, line, word in sx.run_names(data, self.run_ok):
+            self.fail(f"{where}:{line}: a {shape} run name is left: {word}")
+        for name, rx in self.machine:
+            m = rx.search(data)
+            if m:
+                line = data.count(NEWLINE, 0, m.start()) + 1
+                self.fail(f"{where}:{line}: this machine's {name}")
 
     def classify(self, data, where, pub_commits, kinds, keep):
         for m in TOKEN.finditer(data):
@@ -322,6 +345,22 @@ class Check:
                 for n in range(7, 41):
                     self._rewritten.add(pub[:n])
         return self._rewritten
+
+
+def machine_words():
+    """This machine's host name and user name, as words (read at run time; never written down)."""
+    import getpass
+    import socket
+    out = []
+    host = socket.gethostname().split(".")[0]
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = ""
+    for name, word in (("host name", host), ("user name", user)):
+        if len(word) >= 4 and word.lower() not in ("localhost", "ubuntu", "runner", "root", "user"):
+            out.append((name, re.compile(rb"(?i)(?<![\w-])" + re.escape(word.encode()) + rb"(?![\w-])")))
+    return out
 
 
 def main(argv=None):

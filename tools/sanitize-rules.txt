@@ -13,6 +13,17 @@ private | all | local/sanitize/rules.private | - | the literal strings that leav
 # the run part as <id>, as the tip does. Code that FORMATS such a name holds no digits of a
 # date and is untouched; so are dates alone (results/20261114-*.log) and times alone.
 pattern | all | (?<![0-9A-Za-z])20[0-9]{6}-[0-9]{6}-(?:[0-9]{3,8}|[0-9a-f]{6})(?![0-9A-Za-z]) | <id> | a run identifier names one run on the development machine by its date, time and process number
+# Run and walk folders named with a random hexadecimal suffix (secrets.token_hex(3) or (4)) by the
+# suites: replay-run-, run-, quote-run-, permissive-run-, release-run-, fw- (Secure Boot and
+# release scratch), walk- (the seats walk), change- (way-phrase), image-action- (way-agentic). The
+# suffix is 6 or 8 hexadecimal digits with at least one letter, so dates and numbers stay.
+pattern | all | (?<![0-9A-Za-z_.-])((?:replay-run|quote-run|permissive-run|release-run|run|walk|fw|change|image-action)-)(?=[0-9a-f]{6}(?![0-9A-Za-z_-])|[0-9a-f]{8}(?![0-9A-Za-z_-]))(?=[0-9]*[a-f])[0-9a-f]{6,8} | \1<id> | a run folder named by a random suffix names one run on the development machine
+# The Secure Boot suite's scratch folders w- (walk) and r- (refusals), cited by its evidence file.
+pattern | all | (local/tmp/way-secureboot/[wr]-)[0-9a-f]{8}(?![0-9A-Za-z_]) | \1<id> | a scratch folder of one Secure Boot run on the development machine
+# The kernel patch series (git format-patch output) wrote the author's local time-zone offset
+# into each patch's Date: header; the export writes the same instant in UTC, as it does for the
+# commits. The headers are not part of the tree the series rebuilds.
+patch-date-utc | path:kernel/series/*.patch | - | - | the patch headers record the development machine's time zone like the commit times did
 # No keep-ids rule: the kernel patch series cites objects of the kernel repository (its From
 # and index lines), which the export tells apart by looking them up there (--other-repo) and
 # leaves alone; an outer commit that a kernel commit message cites as test evidence is
@@ -25,3 +36,5 @@ foreign-id | all | a581659e | - | the commit of the earlier project tree that po
 # alias rules that pin the same answer for when a garbage collection has pruned them name ids
 # of the original history, which the published history does not have; they are kept in the
 # private file with the original.
+# Words of a run-name shape that are no run identifiers (the report would list them otherwise).
+run-name-ok | all | kernel-fake-abcd1234 | - | a made-up kernel output name in the kernel-variant selftest, not a run of any machine

@@ -11,7 +11,11 @@ symbolic link, a binary blob holding the planted path (byte for byte), a renamed
 that exists only in the past. The export keeps the structure, writes UTC times for the same
 instants (or keeps the offsets), gives the same ids twice, passes the verifier, and the verifier
 refuses a tampered map and an export made with other rules. Path rules drop and replace a file
-through the whole history. Wrong rules files and a dangling citation under --strict are refused;
+through the whole history. New forms: hexadecimal run folders in a record and in a message, a
+blob that is binary only after its first 8000 bytes, a format-patch Date: header written in UTC
+(the patch still applies to the same tree), the report's list of rewritten words with path and
+line, and a run name of an unknown form listed by the report and refused by --strict and by the
+verifier. Wrong rules files and a dangling citation under --strict are refused;
 an alias rule pins the rebased copy of a commit whose old object was pruned from the store.
 
 Every planted string is put together at run time, so this file itself holds none of them.
@@ -32,6 +36,11 @@ SLASH = "/"
 MOUNT = SLASH + "da" + "ta"  # the kind of path the private rules replace
 RUN_ID = "vm-way-lsm-" + "2026" + "1117-103318-" + "2185544"
 FORMATTED = "name = f\"vm-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}\"\n"
+FORMATTED_HEX = "run = SCRATCH / ('replay-run-' + secrets.token_hex(4))\n"
+REPLAY = "replay-run-" + "54f4" + "17e9"      # a hexadecimal run folder, in a record
+REPLAY_MSG = "replay-run-" + "8384" + "16fe"  # the same form, in a commit message
+SB_WALK = "w-" + "0ad0" + "f5ad"             # the Secure Boot suite's walk folder
+LATE_NUL = b"a" * 9000 + b"\0" + MOUNT.encode() + b"\n"  # binary only after 8000 bytes
 ENV = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, TZ="UTC")
 cases = wrong = 0
 
@@ -87,8 +96,19 @@ def build():
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     (repo / "docs").mkdir()
-    (repo / "docs/record.md").write_text(f"Disk use was 17% of `{MOUNT}`.\nRun dir local/tmp/{RUN_ID}/serial.log\n")
-    (repo / "run.py").write_text("import os, time\n" + FORMATTED)
+    (repo / "docs/record.md").write_text(f"Disk use was 17% of `{MOUNT}`.\nRun dir local/tmp/{RUN_ID}/serial.log\n"
+                                         f"Replay local/tmp/way-auditquote/{REPLAY}/serial.log\n"
+                                         f"Evidence local/tmp/way-secureboot/{SB_WALK}\n")
+    (repo / "run.py").write_text("import os, time\n" + FORMATTED + FORMATTED_HEX)
+    (repo / "late.bin").write_bytes(LATE_NUL)
+    # A kernel patch as git format-patch writes it, with the author's local offset in Date:.
+    git(other, "checkout", "-q", "-b", "work")
+    (other / "k.c").write_text("int k;\nint l;\n")
+    git(other, "commit", "-q", "-am", "kernel change", date="2026-11-14 21:08:06 -0500")
+    kernel_change = git(other, "rev-parse", "HEAD")
+    (repo / "kernel/series").mkdir(parents=True)
+    git(other, "format-patch", "-q", "-o", str(repo / "kernel/series"), "main..work")
+    git(other, "checkout", "-q", "main")
     (repo / "tool.sh").write_text("#!/bin/sh\necho ok\n")
     os.chmod(repo / "tool.sh", 0o755)
     os.symlink("tool.sh", repo / "link.sh")
@@ -104,7 +124,7 @@ def build():
     side = h.commit(repo, "Side work")
     git(repo, "checkout", "-q", "main")
     (repo / "main.txt").write_text("main\n")
-    h.commit(repo, "Main work")
+    h.commit(repo, f"Main work; the control's runs ({REPLAY_MSG}) stopped")
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side", date="2026-11-19 10:00:00 -0500")
     merge = git(repo, "rev-parse", "HEAD")
     # A commit made on a branch that was then rebased away: only its rebased copy is in main.
@@ -122,7 +142,7 @@ def build():
     private.write_text(f"text | all | `{MOUNT}` | the drive that holds the repository | the data mount of a machine in a record\n"
                        f"text | all | {MOUNT} | the drive | the data mount of a machine, anywhere else\n")
     return repo, other, private, dict(first=first, second=second, merge=merge, gone=gone, picked=picked,
-                                      kernel=kernel_id, cite=cite, side=side)
+                                      kernel=kernel_id, cite=cite, side=side, kernel_change=kernel_change)
 
 
 def export(repo, other, private, name, *extra, rules=RULES):
@@ -157,7 +177,35 @@ def main():
     expect("the planted machine path is replaced by its private literal rule",
            MOUNT not in record and "17% of the drive that holds the repository" in record)
     expect("the run identifier is written <id>", "local/tmp/vm-way-lsm-<id>/serial.log" in record and RUN_ID not in record)
-    expect("code that formats a run name is untouched", show(tip, "runner.py").endswith(FORMATTED.rstrip("\n")))
+    expect("code that formats a run name is untouched",
+           show(tip, "runner.py").endswith((FORMATTED + FORMATTED_HEX).rstrip("\n")))
+    expect("a hexadecimal run folder in a record is written <id>",
+           "local/tmp/way-auditquote/replay-run-<id>/serial.log" in record and REPLAY not in record)
+    expect("the Secure Boot suite's walk folder is written <id>",
+           "local/tmp/way-secureboot/w-<id>" in record and SB_WALK not in record)
+    expect("a hexadecimal run folder in a commit message is written <id>",
+           "(replay-run-<id>) stopped" in git(pub, "log", "--format=%B", "main") and REPLAY_MSG not in git(pub, "log", "--format=%B", "main"))
+    expect("a blob that is binary only after its first 8000 bytes passes byte for byte",
+           git(pub, "rev-parse", f"{tip}:late.bin") == git(repo, "rev-parse", f"{ids['cite']}:late.bin"))
+    import email.utils
+    patch_name = git(repo, "ls-tree", "--name-only", f"{ids['cite']}:kernel/series")
+    before = git(repo, "show", f"{ids['cite']}:kernel/series/{patch_name}").split("\n")
+    after = git(pub, "show", f"{tip}:kernel/series/{patch_name}").split("\n")
+    changed = [(a, b) for a, b in zip(before, after) if a != b]
+    expect("a patch's Date: header is the same instant in UTC, and nothing else in the patch changed",
+           len(before) == len(after) and len(changed) == 1 and changed[0][1].endswith("+0000")
+           and email.utils.parsedate_to_datetime(changed[0][0][6:]) == email.utils.parsedate_to_datetime(changed[0][1][6:]))
+    applied = SCRATCH / "applied"
+    git(SCRATCH, "clone", "-q", str(other), str(applied))
+    patch_file = SCRATCH / "published.patch"
+    patch_file.write_text("\n".join(after) + ("" if after[-1] == "" else "\n"))
+    git(applied, "am", "-q", str(patch_file))
+    expect("the patch with its UTC date still applies and gives the same tree",
+           git(applied, "rev-parse", "HEAD^{tree}") == git(other, "rev-parse", f"{ids['kernel_change']}^{{tree}}"))
+    expect("the report lists every rewritten word with its path and line",
+           f"rewritten docs/ids.md (blob " in out and f":1: {ids['second'][:7]} -> {m[ids['second']][:7]}" in out
+           and f"rewritten commit:{ids['cite'][:12]}:1: {ids['second'][:7]} -> " in out)
+    expect("the report lists no run-name shape left", "run-name shapes left in the export: 0" in out)
     first_pub = m[ids["first"]]
     expect("a file that exists only in the past is cleaned in its past version",
            show(first_pub, "past.txt") == "old note on the drive" and "past.txt" not in git(pub, "ls-tree", "--name-only", tip))
@@ -195,7 +243,7 @@ def main():
                                                "--rules", RULES, "--private", private, "--other-repo", other, *extra)
     status, out, err = verify(pub, mapping)
     expect(f"the verifier passes the export (exit {status}: {out}{err})", status == 0 and "sanitize-verify: PASS" in out)
-    expect("the verifier shows the tip's changed paths", "docs/record.md: 2 lines by rules" in out and "docs/ids.md:" in out)
+    expect("the verifier shows the tip's changed paths", "docs/record.md: 4 lines by rules" in out and "docs/ids.md:" in out)
     status, out, err = verify(keep, keep_map, "--timezone", "keep")
     expect(f"the verifier passes the export with kept offsets (exit {status})", status == 0)
     status, out, err = verify(keep, keep_map)
@@ -229,6 +277,27 @@ def main():
     status, out, err = tool(VERIFY, "--source", repo, "--export", paths, "--map", paths_map, "--rules", path_rules,
                             "--private", private, "--other-repo", other)
     expect(f"the verifier passes the path-rule export (exit {status}: {out}{err})", status == 0)
+
+    # A run-name form the rules do not know shows up in the report, and --strict stops on it.
+    novel = SCRATCH / "novel"
+    novel.mkdir()
+    git(novel, "init", "-q", "-b", "main")
+    novel_tmp = "local/tmp/way-x/novel." + "Ab3d" + "E9qZ"
+    novel_hex = "case-" + "1a2b" + "3c4d"
+    (novel / "record.md").write_text(f"see {novel_tmp}/log\n")
+    History().commit(novel, f"Runs in local/tmp/way-x/{novel_hex}")
+    status, out, *_ = export(novel, other, private, "novel", "--strict")
+    expect(f"a run name of an unknown form is listed with path and line, and --strict stops (exit {status})",
+           status == 1 and f"run-name mktemp-suffix record.md (blob " in out and novel_tmp in out
+           and f"run-name hex-suffix commit:" in out and novel_hex in out)
+    status, out, err = tool(VERIFY, "--source", novel, "--export", SCRATCH / "novel.git", "--map", SCRATCH / "novel.map",
+                            "--rules", RULES, "--private", private, "--other-repo", other)
+    expect("the verifier refuses an export with a run name left", status == 1 and "run name is left" in out)
+    ok_rules = SCRATCH / "ok-rules.txt"
+    ok_rules.write_text(RULES.read_text() + f"run-name-ok | all | {novel_tmp} | - | a made-up folder name of a test\n"
+                        f"run-name-ok | all | {novel_hex} | - | a made-up case name of a test\n")
+    status, out, *_ = export(novel, other, private, "novel-ok", "--strict", rules=ok_rules)
+    expect(f"run-name-ok rules explain such words (exit {status})", status == 0 and "run-name shapes left in the export: 0" in out)
 
     # Refusals.
     short = SCRATCH / "short-rules.txt"

@@ -14,7 +14,7 @@ to the published history: it stays private, with the original. No network; nothi
 
 What changes, and nothing else:
   - text blobs and commit messages: the replacements of the rules file, in their order; a blob
-    with a NUL byte in its first 8000 bytes is binary and passes byte for byte;
+    with a NUL byte anywhere is binary and passes byte for byte;
   - commit-id references: a hexadecimal word of 7 to 40 characters that names exactly one
     commit of the source (any object of its store, reachable or not) is rewritten into the id
     of that commit's published copy, at the same length, longer where it would not name one
@@ -43,6 +43,10 @@ rule has a written reason (four words or more). Kinds:
   alias         <match> (a full id) is a commit outside the export, cited by its old id, and
                 <replacement> (a full id) the exported commit that stands for it: a rebased
                 copy pinned by hand, which holds even when the old object is gone from the store
+  patch-date-utc  the `Date:` header of each mail-format patch (`git format-patch` output) in
+                the blobs of the scope is written as the same instant in UTC (+0000)
+  run-name-ok   <match> is a word of a run-name shape that is no run identifier (a fixture, a
+                placeholder): the report does not list it among the run names left
   drop-path     the paths of the scope leave every tree
   replace-path  the blobs at the paths of the scope get the content of the file <replacement>
                 (relative to the rules file)
@@ -50,8 +54,13 @@ Scopes: `all` (text blobs and messages), `blobs`, `messages`, `path:<glob>` (tex
 path matches the glob, fnmatch over the whole path). Fields are separated by ` | `; the
 replacement `-` is the empty text for text and pattern rules.
 
-Exit status: 0 done; 1 with --strict when a cited commit stays dangling or a word is ambiguous;
-2 on a wrong command, rules file or repository.
+The report also lists every rewritten commit-id word with its path (or commit) and line, and
+every word of the export, in text blobs and messages, that still has the shape of a run-specific
+name (a date and time, a random hexadecimal or mktemp-style suffix or a process number in a
+scratch path): a form the rules missed shows up there.
+
+Exit status: 0 done; 1 with --strict when a cited commit stays dangling, a word is ambiguous or a
+run-name shape is left; 2 on a wrong command, rules file or repository.
 """
 import argparse
 import bisect
@@ -66,7 +75,24 @@ import zlib
 from pathlib import Path
 
 TOKEN = re.compile(rb"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
-KINDS = ("text", "pattern", "private", "keep-ids", "foreign-id", "alias", "drop-path", "replace-path")
+KINDS = ("text", "pattern", "patch-date-utc", "run-name-ok", "private", "keep-ids", "foreign-id", "alias",
+         "drop-path", "replace-path")
+EDITS = ("text", "pattern", "patch-date-utc")
+# Shapes of run-specific names, looked for in the export (see the report). A date and time; a
+# name with a random hexadecimal suffix; a process number or a mktemp-style suffix in a scratch
+# or build path. Each found word is listed unless a run-name-ok rule names it.
+RUN_SHAPES = (
+    ("date-time", re.compile(rb"(?<![0-9])20[0-9]{6}[-T_]?[0-2][0-9][0-5][0-9][0-5][0-9](?![0-9])")),
+    ("hex-suffix", re.compile(rb"(?<![0-9A-Za-z_.-])[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-"
+                              rb"(?=[0-9a-f]{6,8}(?![0-9A-Za-z_]))(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{6,8}")),
+    ("pid-suffix", re.compile(rb"local/(?:tmp|build)/[\w./{},-]*?[A-Za-z][\w]*-[0-9]{4,8}(?![\w])")),
+    ("mktemp-suffix", re.compile(rb"(?:local/(?:tmp|build)/|/tmp/)[\w./{},-]*?[A-Za-z][\w-]*(?:"
+                                 rb"\.(?=[A-Za-z0-9]{6,10}(?![\w]))(?=[A-Za-z]*[0-9]|[a-z0-9]*[A-Z])(?=[0-9]*[A-Za-z])"
+                                 rb"[A-Za-z0-9]{6,10}|-(?=[A-Za-z0-9]{8}(?![\w]))(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])"
+                                 rb"[A-Za-z0-9]{8})")),
+)
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 PERSON = re.compile(rb"^(author|committer) (.*) (\d+) ([+-]\d{4})$")
 MAX_PASSES = 6
 
@@ -75,8 +101,11 @@ class Fail(Exception):
     pass
 
 
+ENV = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")  # replace refs never change what is read
+
+
 def git(repo, *args, data=None):
-    run = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    run = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, env=ENV)
     if run.returncode:
         raise Fail(f"git {' '.join(args[:3])}: {run.stderr.decode(errors='replace').strip()}")
     return run.stdout
@@ -87,7 +116,7 @@ class Reader:
 
     def __init__(self, repo):
         self.proc = subprocess.Popen(["git", "-C", str(repo), "cat-file", "--batch"],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV)
         self.cache = {}
 
     def read(self, oid):
@@ -153,7 +182,9 @@ class Rule:
         return path is not None and fnmatch.fnmatchcase(path, self.scope[5:])
 
     def apply(self, data):
-        if self.kind == "text":
+        if self.kind == "patch-date-utc":
+            data, count = utc_patch_dates(data)
+        elif self.kind == "text":
             needle = self.match.encode()
             count = data.count(needle)
             if count:
@@ -162,6 +193,56 @@ class Rule:
             data, count = self.regex.subn(self.replacement.encode(), data)
         self.hits += count
         return data
+
+
+def binary(data):
+    """Binary when a NUL byte is anywhere in the blob, not only near its start."""
+    return b"\0" in data
+
+
+def utc_date(value):
+    """An RFC 2822 date as git format-patch writes it, the same instant in UTC."""
+    import datetime
+    import email.utils
+    try:
+        when = email.utils.parsedate_to_datetime(value.decode("ascii").strip())
+    except (TypeError, ValueError, UnicodeDecodeError):
+        raise Fail(f"a Date: header it cannot read: {value[:60]!r}")
+    if when.tzinfo is None:
+        raise Fail(f"a Date: header without an offset: {value[:60]!r}")
+    u = when.astimezone(datetime.timezone.utc)
+    return (f"{DAYS[u.weekday()]}, {u.day} {MONTHS[u.month - 1]} {u.year} "
+            f"{u.hour:02d}:{u.minute:02d}:{u.second:02d} +0000").encode()
+
+
+def utc_patch_dates(data):
+    """The Date: header of every mail in a format-patch file (between its `From <id>` line and the
+    first empty line) in UTC; nothing else is touched. Returns (data, headers rewritten)."""
+    lines = data.split(b"\n")
+    header, count = False, 0
+    for i, line in enumerate(lines):
+        if re.match(rb"From [0-9a-f]{40} ", line):
+            header = True
+        elif header and line in (b"", b"\r"):
+            header = False
+        elif header and line.startswith(b"Date: "):
+            new = b"Date: " + utc_date(line[6:].rstrip(b"\r")) + (b"\r" if line.endswith(b"\r") else b"")
+            if new != line:
+                lines[i] = new
+                count += 1
+    return b"\n".join(lines), count
+
+
+def run_names(data, allowed):
+    """(shape, line, word) of every word of a run-name shape in a text, less the allowed words."""
+    out = []
+    for shape, rx in RUN_SHAPES:
+        for m in rx.finditer(data):
+            word = m.group()
+            if any(a in word for a in allowed):
+                continue
+            out.append((shape, data.count(b"\n", 0, m.start()) + 1, word.decode("latin-1")))
+    return out
 
 
 def checkout_root(path):
@@ -202,7 +283,7 @@ def load_rules(path, private_override, depth=0, seen=None):
             rules += sub
             files += sub_files
             continue
-        if kind in ("keep-ids", "drop-path", "replace-path") and not scope.startswith("path:"):
+        if kind in ("keep-ids", "drop-path", "replace-path", "patch-date-utc") and not scope.startswith("path:"):
             raise Fail(f"{origin}: a {kind} rule has a path: scope")
         if kind == "alias" and not (re.fullmatch(r"[0-9a-f]{40}", match) and re.fullmatch(r"[0-9a-f]{40}", replacement)):
             raise Fail(f"{origin}: an alias names two full commit ids")
@@ -222,7 +303,9 @@ class Export:
         self.args = args
         self.source = Path(args.source)
         self.rules, self.rule_files = load_rules(Path(args.rules), args.private)
-        self.edits = [r for r in self.rules if r.kind in ("text", "pattern")]
+        self.edits = [r for r in self.rules if r.kind in EDITS]
+        self.run_ok = [r.match.encode() for r in self.rules if r.kind == "run-name-ok"]
+        self.left = []
         self.keep_ids = [r for r in self.rules if r.kind == "keep-ids"]
         self.drops = [r for r in self.rules if r.kind == "drop-path"]
         self.replaces = [r for r in self.rules if r.kind == "replace-path"]
@@ -327,7 +410,7 @@ class Export:
         return self.scope_cache[path]
 
     def edited(self, data, edits):
-        if b"\0" in data[:8000]:
+        if binary(data):
             return data, True
         for i in edits:
             data = self.edits[i].apply(data)
@@ -339,7 +422,8 @@ class Export:
             target = self.resolve(token, where)
             if not target:
                 return match.group()
-            return self.abbrev(self.published[target], len(token), token, where).encode()
+            line = data.count(b"\n", 0, match.start()) + 1
+            return self.abbrev(self.published[target], len(token), token, f"{where}:{line}").encode()
         return TOKEN.sub(one, data)
 
     def abbrev(self, published, length, token, where):
@@ -349,6 +433,10 @@ class Export:
             n += 1
         self.written.append((published[:n], published, token, where))
         return published[:n]
+
+    def look_for_run_names(self, data, where):
+        for shape, line, word in run_names(data, self.run_ok):
+            self.left.append((where, line, shape, word))
 
     def scan_tree(self, oid, prefix):
         """First pass: the commits a tree's text blobs cite, after the replacements."""
@@ -405,7 +493,8 @@ class Export:
             else:
                 data, binary, _ = self.blob_text[(oid, edits)]
             if not binary:
-                data = self.rewrite_ids(data, path)
+                data = self.rewrite_ids(data, f"{path} (blob {oid[:12]})")
+                self.look_for_run_names(data, f"{path} (blob {oid[:12]})")
             self.blob_out[key] = self.put("blob", data)
         return self.blob_out[key]
 
@@ -517,10 +606,12 @@ class Export:
         if message is None:
             return self.put("commit", b"\n".join(out) + b"\n")
         message = self.rewrite_ids(message, f"commit:{oid[:12]}")
+        self.look_for_run_names(message, f"commit:{oid[:12]}")
         return self.put("commit", b"\n".join(out) + b"\n\n" + message)
 
     def one_pass(self):
         self.objects, self.published, self.published_sorted, self.written = {}, {}, [], []
+        self.left = []
         self.blob_out, self.tree_out, self.dropped_signatures = {}, {}, 0
         for rule in self.drops + self.replaces + self.keep_ids:
             rule.hits = 0  # counted again in each pass; replacements are counted once, at the scan
@@ -581,15 +672,19 @@ class Export:
         for rule in self.rules:
             unit = {"text": "occurrences in distinct blob versions and messages",
                     "pattern": "occurrences in distinct blob versions and messages",
+                    "patch-date-utc": "Date: headers written in UTC in distinct blob versions",
                     "drop-path": "paths dropped", "replace-path": "blobs replaced",
                     "keep-ids": "blob versions kept without id rewriting"}.get(rule.kind, "")
             lines.append(f"rule {rule.origin} {rule.kind} {rule.scope}: {rule.hits} {unit}".rstrip())
-        rewritten = {}
-        for prefix, full, token, where in self.written:
-            rewritten.setdefault(where, set()).add(f"{token}->{prefix}")
-        lines.append(f"commit-id words rewritten: {len(self.written)} in {len(rewritten)} places")
-        for where in sorted(rewritten):
-            lines.append(f"  rewritten {where}: {' '.join(sorted(rewritten[where]))}")
+        words = sorted(set(self.written), key=lambda w: (w[3], w[2]))
+        lines.append(f"commit-id words rewritten: {len(words)} (each with its path or original commit, "
+                     "and line; read every one: a digest prefix that names a commit would be here too)")
+        for prefix, full, token, where in words:
+            lines.append(f"  rewritten {where}: {token} -> {prefix}")
+        left = sorted(set(self.left))
+        lines.append(f"run-name shapes left in the export: {len(left)}")
+        for where, line, shape, word in left:
+            lines.append(f"  run-name {shape} {where}:{line}: {word}")
         for (kind, token), where in sorted(self.findings.items()):
             lines.append(f"  {kind} {token}: {' '.join(sorted(where)[:6])}")
         for old in self.inactive:
@@ -601,7 +696,8 @@ class Export:
 
     def failed(self):
         return sorted(k for k in self.findings if k[0] in
-                      ("dangling", "ambiguous-in-source", "ambiguous-with-other-repo", "cites-itself"))
+                      ("dangling", "ambiguous-in-source", "ambiguous-with-other-repo", "cites-itself")) \
+            + sorted(set(self.left))
 
 
 def main(argv=None):
@@ -639,7 +735,8 @@ def main(argv=None):
     print(text, end="")
     bad = export.failed()
     if bad:
-        print(f"sanitize-export: {len(bad)} cited words dangle or are ambiguous (see above)", file=sys.stderr)
+        print(f"sanitize-export: {len(bad)} cited words dangle or are ambiguous, or run-name shapes are left (see above)",
+              file=sys.stderr)
         if args.strict:
             return 1
     print(f"sanitize-export: done; map {map_file}")

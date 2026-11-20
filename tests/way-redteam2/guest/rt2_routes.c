@@ -1059,11 +1059,9 @@ static int userns_overlay_child(struct routes_arg *a, int go_fd, int ack_fd)
 				"unprivileged unshare of user+mount ns: %s", strerror(errno));
 		_exit(0);
 	}
-	if (write_file("/proc/self/setgroups", "deny")) {
-		rt2_bad(__FILE_NAME__, __LINE__, "write deny to /proc/self/setgroups: %s",
-			strerror(errno));
-		_exit(0);
-	}
+	/* "deny" goes to this namespace's setgroups before its gid map, written by the root
+	 * parent with the maps: a process that changed its uids is not dumpable, and its own
+	 * /proc/self/setgroups is root's, so its own write is refused EACCES. */
 	if (write(ack_fd, "x", 1) != 1 || read(go_fd, &byte, 1) != 1)
 		_exit(104);
 	show_map("/proc/self/uid_map");
@@ -1241,6 +1239,10 @@ static void userns_overlay_probe(struct routes_arg *a)
 				strerror(errno));
 		if (fd >= 0)
 			close(fd);
+		snprintf(path, sizeof(path), "/proc/%d/setgroups", ns);
+		if (write_file(path, "deny"))
+			rt2_bad(__FILE_NAME__, __LINE__, "root setgroups deny write: %s",
+				strerror(errno));
 		snprintf(path, sizeof(path), "/proc/%d/gid_map", ns);
 		snprintf(map, sizeof(map), "0 %u 1", UNPRIV_GID);
 		fd = open(path, O_WRONLY);

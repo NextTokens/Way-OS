@@ -116,7 +116,8 @@ fn run() -> io::Result<()> {
     let second = yes_no("Add a second local user now? [yes/no]: ")?;
     if !Command::new("/usr/bin/id").arg("wayuser").stdout(Stdio::null())
         .stderr(Stdio::null()).status()?.success() {
-        command("/usr/sbin/useradd", &["--create-home", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", "wayuser"])?;
+        // --user-group: the setup socket (way-ai-setup.socket) belongs to the owner's own group.
+        command("/usr/sbin/useradd", &["--create-home", "--user-group", "--groups", "adm,way-prompt-desktop", "--shell", "/bin/bash", "wayuser"])?;
     }
     set_password("wayuser", &mut secret)?;
     if second {

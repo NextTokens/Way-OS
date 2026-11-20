@@ -104,7 +104,64 @@ for name in ('wayllm-broker.service', 'way-ask.service'):
     if name == 'wayllm-broker.service' and \
        (data.get(('Service', 'RuntimeDirectoryMode')) or [''])[-1] != '1775':
         failures.append('wayllm-broker.service: runtime directory is not sticky')
+# The AI setup service (docs/interfaces/way-ai-modes.md, "The setup service"). This reads the
+# units' text; that systemd starts them so, and what each line does, only a guest shows.
+def one(data, section, key):
+    return (data.get((section, key)) or [None])[-1]
+setup_socket = root / 'image/guest/way-ai-setup.socket'
+setup_service = root / 'image/guest/way-ai-setup@.service'
+if not setup_socket.exists() or not setup_service.exists():
+    failures.append('the AI setup socket or service unit is missing')
+else:
+    sock = parse(setup_socket)
+    serv = parse(setup_service)
+    wanted = {('Socket', 'ListenSequentialPacket'): '/run/way-ai-setup.sock',
+              ('Socket', 'SocketUser'): 'root', ('Socket', 'SocketGroup'): 'wayuser',
+              ('Socket', 'SocketMode'): '0660', ('Socket', 'Accept'): 'yes',
+              ('Socket', 'TriggerLimitIntervalSec'): '0', ('Unit', 'DefaultDependencies'): 'no',
+              ('Unit', 'ConditionPathExists'): '/etc/way/setup'}
+    for key, value in wanted.items():
+        if one(sock, *key) != value:
+            failures.append(f'way-ai-setup.socket: {key[1]} is {one(sock, *key)}, not {value}')
+    for key in ('After', 'Requires'):
+        if 'way-firstboot.service' not in words(sock, 'Unit', key):
+            failures.append(f'way-ai-setup.socket: not {key}= way-firstboot.service (the owner account)')
+    if not (one(sock, 'Socket', 'MaxConnections') or '').isdigit() or int(one(sock, 'Socket', 'MaxConnections')) < 2:
+        failures.append('way-ai-setup.socket: one connection could reserve the only instance')
+    wanted = {('Service', 'StandardInput'): 'socket', ('Service', 'StandardOutput'): 'journal',
+              ('Service', 'StandardError'): 'journal', ('Service', 'User'): 'root',
+              ('Service', 'NoNewPrivileges'): 'yes', ('Service', 'PrivateNetwork'): 'yes',
+              ('Service', 'RestrictAddressFamilies'): 'AF_UNIX', ('Service', 'ProtectSystem'): 'strict',
+              ('Service', 'PrivateTmp'): 'yes', ('Service', 'ProtectHome'): 'yes',
+              ('Service', 'RestrictNamespaces'): 'yes', ('Service', 'DevicePolicy'): 'closed',
+              ('Service', 'LimitCORE'): '0', ('Service', 'UMask'): '0022',
+              ('Service', 'ExecStart'): '/usr/lib/way-w1/way-launch monitor /usr/lib/way-image/way-ai-setup serve'}
+    for key, value in wanted.items():
+        if one(serv, *key) != value:
+            failures.append(f'way-ai-setup@.service: {key[1]} is {one(serv, *key)}, not {value}')
+    caps = set(words(serv, 'Service', 'CapabilityBoundingSet'))
+    if caps != {'CAP_CHOWN', 'CAP_DAC_OVERRIDE', 'CAP_FOWNER', 'CAP_AUDIT_WRITE'}:
+        failures.append(f'way-ai-setup@.service: capability bounding set {sorted(caps)}')
+    if serv.get(('Service', 'AmbientCapabilities')):
+        failures.append('way-ai-setup@.service: ambient capabilities would reach its children')
+    if set(words(serv, 'Service', 'ReadWritePaths')) != {'/etc/wayllm/providers.d', '/etc/wayllm/keys',
+                                                         '/run/way-ai-setup'}:
+        failures.append('way-ai-setup@.service: writable paths beyond the provider, key and lock folders')
+    for key in ('RuntimeMaxSec', 'MemoryMax', 'TasksMax'):
+        if not one(serv, 'Service', key):
+            failures.append(f'way-ai-setup@.service: no {key} bound')
+    if words(serv, 'Service', 'DeviceAllow') != ['/dev/way', 'rw']:
+        failures.append('way-ai-setup@.service: devices beyond /dev/way')
 builder = root / 'image/builder.sh'
+if builder.exists():
+    text = builder.read_text()
+    enable = re.search(r'^systemctl enable (.*?)(?<!\\)$', text.replace('\\\n', ' '), re.M)
+    if not enable or 'way-ai-setup.socket' not in enable.group(1).split():
+        failures.append('image/builder.sh: the AI setup socket is not enabled')
+    if not re.search(r"^! command -v pkexec >/dev/null \|\| fail", text, re.M):
+        failures.append('image/builder.sh: the build does not refuse an installed pkexec')
+    if 'd /run/way-ai-setup 0700 root root -' not in text:
+        failures.append('image/builder.sh: no root-only lock folder for the setup service')
 if builder.exists():
     for block in re.findall(r'image\.conf" <<\'UNIT\'\n(.*?)\nUNIT', builder.read_text(), re.S):
         if re.search(r'^Type=', block, re.M):

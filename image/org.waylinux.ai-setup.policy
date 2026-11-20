@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The setup service asks this of the requesting process (way-ai-setup@.service,
+     docs/interfaces/way-ai-modes.md). 49-way-ai-setup.rules narrows it to the owner. -->
+<policyconfig>
+  <action id="org.waylinux.ai-setup">
+    <description>Configure the AI provider and its key</description>
+    <message>Authentication is required to configure the AI provider and its key.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

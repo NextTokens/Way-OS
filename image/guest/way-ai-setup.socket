@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The machine owner's AI setup requests (docs/interfaces/way-ai-modes.md, "The setup service").
+# One service instance per connection, outside every login session: way-ai-setup@.service.
+[Unit]
+Description=Way AI provider setup requests (machine owner only)
+# The socket's group is the owner's own group, which first boot creates with the owner.
+# DefaultDependencies=no: a socket ordered after first boot cannot also be before
+# sockets.target (first boot comes after basic.target).
+DefaultDependencies=no
+Requires=way-firstboot.service
+After=way-firstboot.service
+ConditionPathExists=/etc/way/setup
+Before=shutdown.target
+Conflicts=shutdown.target
+[Socket]
+ListenSequentialPacket=/run/way-ai-setup.sock
+SocketUser=root
+SocketGroup=wayuser
+SocketMode=0660
+Accept=yes
+# One held connection never reserves the only instance; each ends after its own bounds.
+MaxConnections=8
+Backlog=8
+# A burst of refused requests must not put the socket into the failed state (the trigger
+# limit would); the poll limit only pauses accepting for a moment.
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=40
+[Install]
+WantedBy=multi-user.target

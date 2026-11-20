@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# One owner request, accepted by way-ai-setup.socket. The helper binds the connection to the
+# requesting process and its terminal, asks polkit about that process, reads the endpoint,
+# model and key from that terminal itself, and writes the provider records as itself
+# (docs/interfaces/way-ai-modes.md, "The setup service").
+[Unit]
+Description=Way AI provider setup for one owner request
+CollectMode=inactive-or-failed
+[Service]
+Type=simple
+# The connection is fd 0: way-launch closes every descriptor from 3 up, and keeps of the
+# Way rights only AUDIT_WRITE (services/tools/way_launch.c "monitor").
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/lib/way-w1/way-launch monitor /usr/lib/way-image/way-ai-setup serve
+User=root
+# chown, chmod and write in the broker's key folder (owned by way-ask, 0700), and the audit
+# record; nothing else. The helper's children (pkcheck, the validator, systemctl) run with
+# no capability and no Way right (image/ai_setup_peer.c way_ai_child_strip).
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_AUDIT_WRITE
+NoNewPrivileges=yes
+UMask=0022
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ReadWritePaths=/etc/wayllm/providers.d /etc/wayllm/keys /run/way-ai-setup
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+KeyringMode=private
+DevicePolicy=closed
+DeviceAllow=/dev/way rw
+LimitCORE=0
+MemoryMax=64M
+TasksMax=8
+RuntimeMaxSec=600
+TimeoutStopSec=5

@@ -123,8 +123,13 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
     image/firstboot.rs -o "$PAYLOAD/bin/way-firstboot"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     -c services/compat/way_audit_kernel.c -o "$OUT/helper/ai_setup_audit.o"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
+    -c image/ai_setup_peer.c -o "$OUT/helper/ai_setup_peer.o"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \
-    -C link-arg="$OUT/helper/ai_setup_audit.o" image/ai_setup.rs -o "$PAYLOAD/bin/way-ai-setup"
+    -C link-arg="$OUT/helper/ai_setup_audit.o" -C link-arg="$OUT/helper/ai_setup_peer.o" \
+    image/ai_setup.rs -o "$PAYLOAD/bin/way-ai-setup"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags \
+    image/ai_setup_client.c -o "$PAYLOAD/bin/way-ai-setup-client"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Werror $repro_cflags -I "$OUT/w1/include" \
     -o "$PAYLOAD/bin/way-audit-verify" tests/way-audit/verify/*.c
 # Nothing of the build machine's own system goes into an image. The Ask programs link
@@ -146,7 +151,7 @@ printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nW
     > "$PAYLOAD/packages/archive.env"
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
-cp image/49-way-ai-setup.rules image/way-ai-setup-wrapper.sh "$PAYLOAD/guest/"
+cp image/49-way-ai-setup.rules image/org.waylinux.ai-setup.policy "$PAYLOAD/guest/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
     services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"
 cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"

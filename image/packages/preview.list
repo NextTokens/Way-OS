@@ -922,7 +922,6 @@ pipewire-alsa
 pipewire-audio
 pipewire-bin
 pipewire-pulse
-pkexec
 plymouth
 pnp.ids
 polkitd

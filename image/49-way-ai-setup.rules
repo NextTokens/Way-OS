@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// The setup service (way-ai-setup@.service) asks this action about the process that
+// connected to it: the machine owner, in a local and active session, with their own password,
+// once (AUTH_SELF is never kept). Everyone and everything else: no, and no prompt.
 polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.policykit.exec" &&
-        action.lookup("program") == "/usr/lib/way-image/way-ai-setup") {
+    if (action.id == "org.waylinux.ai-setup") {
         if (subject.user == "wayuser" && subject.local && subject.active)
             return polkit.Result.AUTH_SELF;
         return polkit.Result.NO;

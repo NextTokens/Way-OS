@@ -137,3 +137,7 @@ ubuntu-settings                 artwork             refused
 yaru-*                          trade-dress         refused
 ubuntu-session                  trade-dress         refused
 gnome-shell-ubuntu-extensions   trade-dress         refused
+
+# A setuid-root elevation program that nothing in the image needs: the owner configures AI
+# through the setup service, which asks polkit with pkcheck (docs/interfaces/way-ai-modes.md).
+pkexec                          setuid-elevation    refused

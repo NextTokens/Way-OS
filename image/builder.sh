@@ -27,9 +27,11 @@ sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
 python3 -I packages/guest.py sync make gcc libc6-dev libcurl4-openssl-dev
 sh ./ask-build.sh
 python3 -I packages/guest.py enforce
-# The owner configures AI through pkexec (49-way-ai-setup.rules): a list without it
-# fails the build here (from way-aimode; the package is one line of preview.list).
-command -v pkexec >/dev/null || fail 'pkexec missing after package install'
+# The owner configures AI through the setup service (way-ai-setup.socket), which asks polkit
+# itself with pkcheck (polkitd's): pkexec, a setuid-root program, is neither needed nor shipped
+# (refused.list), and the service cannot work without pkcheck.
+! command -v pkexec >/dev/null || fail 'pkexec installed'
+command -v pkcheck >/dev/null || fail 'pkcheck missing after package install'
 # The root file system is this project's, not the cloud image's (its label and fstab;
 # image/reproducible.py names the partitions).
 e2label /dev/vda1 waylinux-root
@@ -40,7 +42,8 @@ systemctl stop gdm3 || :
 loginctl terminate-user ubuntu || :
 install -d /usr/lib/way-w1 /usr/lib/way-image /usr/lib/way-desktop /usr/lib/way-auditlog /opt/way-ask \
     /etc/way /etc/wayllm/providers.d /etc/sysusers.d /etc/tmpfiles.d /etc/modules-load.d \
-    /usr/local/bin /etc/polkit-1/rules.d /usr/share/gnome-shell/extensions/way-desktop@waylinux
+    /usr/local/bin /etc/polkit-1/rules.d /usr/share/polkit-1/actions \
+    /usr/share/gnome-shell/extensions/way-desktop@waylinux
 cp bin/agentd bin/wayconsent bin/wayagent bin/wayagent-cli bin/way-session bin/way-launch \
     bin/way-quota-record bin/way-agent-run bin/way-desktop-presenter /usr/lib/way-w1/
 cp bin/way-firstboot bin/way-ai-setup bin/way-audit-verify /usr/lib/way-image/
@@ -65,8 +68,8 @@ done
 cp guest/way-auditlog.sysusers /etc/sysusers.d/way-auditlog.conf
 systemd-sysusers /etc/sysusers.d/way-auditlog.conf
 cp guest/70-way-auditlog.rules /etc/udev/rules.d/
-printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\n' > /etc/tmpfiles.d/way-image.conf
-cp guest/*.service /etc/systemd/system/
+printf 'd /run/way-w1 0755 root root -\nd /run/way-image 0755 root root -\nd /run/way-ai-setup 0700 root root -\n' > /etc/tmpfiles.d/way-image.conf
+cp guest/*.service guest/way-ai-setup.socket /etc/systemd/system/
 if [ "$(cat packages/kind)" = standard ]; then
     # The standard test image's in-guest TPM is the distribution's swtpm (preview.list);
     # its AppArmor profile admits the service's state folder and the proxy device's
@@ -93,9 +96,10 @@ cat > /usr/lib/way-desktop/ask <<'WRAPPER'
 exec /usr/local/bin/ai "$@"
 WRAPPER
 chmod 755 /usr/lib/way-desktop/ask
-cp guest/way-ai-setup-wrapper.sh /usr/local/bin/way-ai-setup
-chmod 755 /usr/local/bin/way-ai-setup
-cp guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules
+# The owner's client of the setup service; the service itself is the helper in serve mode.
+install -m 755 bin/way-ai-setup-client /usr/local/bin/way-ai-setup
+install -m 644 guest/49-way-ai-setup.rules /etc/polkit-1/rules.d/49-way-ai-setup.rules
+install -m 644 guest/org.waylinux.ai-setup.policy /usr/share/polkit-1/actions/org.waylinux.ai-setup.policy
 cat > /usr/local/bin/way-restart-demo <<'WRAPPER'
 #!/bin/sh
 echo 'Requesting permission to restart way-w1-harmless. Answer the desktop consent card.'
@@ -200,7 +204,8 @@ systemctl disable ssh.service ssh.socket 2>/dev/null || :
 # The store, the unattended upgrader and the update notifier are not installed (refused.list).
 systemctl mask apt-daily.timer apt-daily-upgrade.timer motd-news.timer fwupd-refresh.timer
 systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service wayllm-broker.service \
-    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service way-sak.service
+    way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service way-sak.service \
+    way-ai-setup.socket
 systemctl set-default graphical.target
 printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest

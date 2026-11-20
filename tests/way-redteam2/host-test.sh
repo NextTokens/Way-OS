@@ -254,14 +254,25 @@ int main(void)
 C
 gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-loop" "$SCRATCH/retry-loop.c" && "$SCRATCH/retry-loop" ||
     fail "rt2_retry.h in the caller's loop: a completed request was made again"
-[ "$(grep -c -F 'rt2_next(end != URING_SILENT, 0, i, URING_TRIES)' "$HERE/guest/rt2_routes.c")" = 1 ] &&
+[ "$(grep -c -F 'rt2_next(end != URING_SILENT, 0, i, URING_TRIES) != RT2_AGAIN' "$HERE/guest/rt2_routes.c")" = 1 ] &&
     [ "$(grep -c 'rt2_next(' "$HERE/guest/rt2_routes.c")" = 1 ] ||
     fail "rt2_routes.c no longer decides the io_uring retry by rt2_retry.h at its one site"
 # The instance profile's boot name is fixed: another one is refused before anything is built.
+# Each case names a kernel tree that does not exist: a run.sh without the refusal stops at its
+# build, never at a guest.
 st=0
-WL_RT2_VARIANT=instance WL_RT2_NAME=way-redteam2-other sh "$HERE/run.sh" normal > "$SCRATCH/name.out" 2>&1 || st=$?
+WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_RT2_VARIANT=instance WL_RT2_NAME=way-redteam2-other \
+    sh "$HERE/run.sh" normal > "$SCRATCH/name.out" 2>&1 || st=$?
 [ "$st" = 2 ] && grep -q 'WL_RT2_NAME=way-redteam2-other is refused' "$SCRATCH/name.out" ||
     fail "run.sh let WL_RT2_NAME rename the instance profile's boot ($st): $(cat "$SCRATCH/name.out")"
+# ... nor may another profile's boot take the instance profile's name (and its allow-list scope).
+for mode in normal debug; do
+    st=0
+    WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_RT2_NAME=way-redteam2-instance \
+        sh "$HERE/run.sh" "$mode" > "$SCRATCH/name.out" 2>&1 || st=$?
+    [ "$st" = 2 ] && grep -q "WL_RT2_NAME=way-redteam2-instance is refused for the $mode profile" "$SCRATCH/name.out" ||
+        fail "run.sh let the $mode profile's boot take the instance profile's name ($st): $(cat "$SCRATCH/name.out")"
+done
 ok "the io_uring retry never replaces a completed request (rt2_retry.h)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the

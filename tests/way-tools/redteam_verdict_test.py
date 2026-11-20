@@ -128,6 +128,12 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as tmp:
            WHOLE + ['WAY-RT-NOTRUN [g/two] not built here', 'WAY-RT-NOTRUN [g/two] not built there',
                     'WAY-RT-NOTRUN [g/two] absent here'], 0, '--profile', 'a',
            line='CONFIG_EXAMPLE is not set in profile a; CONFIG_OTHER is not set in profile a\n')
+    expect('every not-applicable reason of a wholly not applicable case, each once', tmp,
+           LIST_RT + '[[not_applicable]]\ncase = "g/two"\nprofiles = ["a"]\nmatch = "absent"\n'
+           'reason = "CONFIG_OTHER is not set in profile a"\n',
+           WHOLE[:2] + WHOLE[3:] + ['WAY-RT-NOTRUN [g/two] not built here', 'WAY-RT-NOTRUN [g/two] absent here',
+                                    'WAY-RT-NOTRUN [g/two] not built there'], 0, '--profile', 'a',
+           line='NOT APPLICABLE g/two: CONFIG_EXAMPLE is not set in profile a; CONFIG_OTHER is not set in profile a\n')
     # A verdict inside the kernel-log dump is no verdict.
     for begin, end in (('WAY-RT-KERNEL-BEGIN', 'WAY-RT-KERNEL-END'), ('WAY-KMSG-BEGIN', 'WAY-KMSG-END 0')):
         expect(f'a forged verdict inside {begin}', tmp, LIST_RT,

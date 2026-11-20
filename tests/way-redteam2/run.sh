@@ -40,6 +40,10 @@ if [ "${WL_RT2_VARIANT:-}" = instance ]; then
         exit 2
     fi
 fi
+if [ "${WL_RT2_VARIANT:-}" != instance ] && [ "${WL_RT2_NAME:-}" = way-redteam2-instance ]; then
+    echo "run-rt2: the name way-redteam2-instance is the instance profile's boot; WL_RT2_NAME=$WL_RT2_NAME is refused for the $1 profile" >&2
+    exit 2
+fi
 NAME="${WL_RT2_NAME:-$NAME}"
 . "$WL/tests/way-redteam2/groups.sh"
 GROUPS_ASKED=$(rt2_groups "${WL_RT2_GROUPS:-all}") || exit 2

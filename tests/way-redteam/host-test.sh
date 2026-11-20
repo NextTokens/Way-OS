@@ -451,9 +451,12 @@ for site in 'rt_try_next(mine->refused > 0, flood != 0 || read < 0 || mine->othe
             'rt_try_next(during > 0, churn || churn_late || bad || !mine->taken, attempt, 3) == RT_TRY_AGAIN'; do
     [ "$(grep -c -F "$site" "$HERE/guest/redteam.c")" = 1 ] || fail "redteam.c: the retry is no longer decided as: $site"
 done
+# rt_audit.c's second site spans two lines: the sites are read with each run of white space,
+# line ends included, as one space.
 for site in 'rt_try_next(ok > 0, !again || other || ok > 110, attempt, 3) != RT_TRY_AGAIN' \
-            'rt_try_next(h->emits && h->reads && h->records, started != 6 || h->errors,'; do
-    [ "$(grep -c -F "$site" "$HERE/guest/rt_audit.c")" = 1 ] || fail "rt_audit.c: the retry is no longer decided as: $site"
+            'rt_try_next(h->emits && h->reads && h->records, started != 6 || h->errors, attempt, 3) != RT_TRY_AGAIN'; do
+    [ "$(tr -s ' \t\n' '   ' < "$HERE/guest/rt_audit.c" | grep -o -F "$site" | wc -l)" = 1 ] ||
+        fail "rt_audit.c: the retry is no longer decided as: $site"
 done
 [ "$(grep -c 'rt_try_next(' "$HERE/guest/redteam.c")" = 2 ] && [ "$(grep -c 'rt_try_next(' "$HERE/guest/rt_audit.c")" = 2 ] ||
     fail "rt_try_next is called at other sites than the four checked here"

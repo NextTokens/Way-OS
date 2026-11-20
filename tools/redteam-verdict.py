@@ -456,7 +456,7 @@ def outcome(cases, profile, case, seen, parts):
     if na:
         parts['na'].pop(case)
         parts['nc'].pop(case, None)
-        return 'NA', na[0]
+        return 'NA', '; '.join(dict.fromkeys(na))
     if nc:
         # Every line of the case was a "not run" the list puts out of the claims: in this run
         # the case is not covered, counted apart, never as a verdict.

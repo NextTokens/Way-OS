@@ -236,10 +236,10 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
 - **Facts for publication and the preview.** The choices are made (`DECISIONS.md`); what is
   still needed are facts only the owner has: the role address for security reports and who
   monitors it; the two holders of the preview download key; sign-off lines on the kernel
-  patches; the result of the name search on the target public name (decision 13); and the
+  patches; the result of the name search on the target public name (decision 13); the
   brand's logo, palette, asset terms and home address, for which the files in `brand/` carry
-  proposals; and confirmation of the response times in `SECURITY.md` and of its sentence on
-  good-faith research, which are written with proposed figures. The two statements about the origin of carried-over material were given on
+  proposals; and confirmation of the proposed response times in `SECURITY.md` and of its
+  sentence on good-faith research. The two statements about the origin of carried-over material were given on
   2026-11-19 (`PROVENANCE.md`).
 
 ## Notes that are not yet anyone's task

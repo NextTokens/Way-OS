@@ -2747,6 +2747,17 @@ status=0
 PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/screens_test.py" > "$SCRATCH/screens-test.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/screens-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the Debian image's desktop detector and its controls (screens_test.py, exit status)"
+# The Debian image's wait before AppArmor loads its profiles, anchored on the first audit record
+# (image/debian/ratelimit-window --deadline; its control, a late first record, fails the earlier bound).
+status=0
+sh "$HERE/tests/way-image/ratelimit_window_test.sh" > "$SCRATCH/ratelimit-window-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/ratelimit-window-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the Debian image's rate-limiter wait (ratelimit_window_test.sh, exit status)"
+# The walk's check of the shipped image's timer set (tests/way-image/timer_set_test.py).
+status=0
+PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/tests/way-image/timer_set_test.py" > "$SCRATCH/timer-set-test.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/timer-set-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the walk's check of the shipped timer set (timer_set_test.py, exit status)"
 # The suite's own verdict: a case run in a subshell, a pipeline or a command substitution, or a
 # verdict line lost, fails the suite (tests/way-tools/verdict-test.sh).
 status=0

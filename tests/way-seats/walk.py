@@ -104,23 +104,8 @@ def wait_password_prompt(boot, name, label):
         # own interface font only: with the DejaVu Sans fallback at another size, 'New password'
         # also fits 'Current password' (0.835 against 0.851); in Cantarell only the right label
         # fits (0.839 at size 14, every other label 0).
-        ready = lambda im: ui_text_score(im, label, (516, 475, 740, 502), 15, 120) > .8
+        ready = lambda im: walk.ui_text_score(im, label, (516, 475, 740, 502), 15, 120) > .8
     boot.wait_screen(name, ready)
-
-
-def ui_text_score(image, label, region, size, threshold):
-    """text_score in the walked image's interface font alone (walk.guest_ui_font), without the
-    DejaVu Sans fallback; 0 when the image named no interface font."""
-    fonts = walk.phrase_image.FONTS
-    own = [font for font in fonts if not font.endswith('DejaVuSans.ttf')]
-    if not own:
-        return 0.0
-    saved = fonts[:]
-    try:
-        fonts[:] = own
-        return text_score(image, label, region, size, threshold)
-    finally:
-        fonts[:] = saved
 
 
 def wait_armed(boot, name, noun=None):

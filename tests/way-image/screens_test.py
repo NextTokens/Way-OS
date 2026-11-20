@@ -70,6 +70,31 @@ def main():
         print(f"screens test: {'ok' if got == expected else 'FAIL'} Overview detector: {name} (overview={got})")
         if got != expected:
             FAILED.append(f'Overview detector: {name}')
+    # The walk's reference colour is pinned, and the guest's answer must equal it (walk.py,
+    # desktop_colour): a stand-in guest that names another colour is refused.
+    import os  # pylint: disable=import-outside-toplevel
+    os.environ['WL_INSTANCE_DIST'] = 'debian'
+    walk_spec = importlib.util.spec_from_file_location('image_walk', ROOT / 'tests/way-image/walk.py')
+    walk = importlib.util.module_from_spec(walk_spec)
+    walk_spec.loader.exec_module(walk)
+
+    class Guest:  # pylint: disable=too-few-public-methods
+        def __init__(self, colour, options="'none'"):
+            self.answers = {'picture-options': options, 'primary-color': f"'{colour}'"}
+
+        def command(self, command):
+            return self.answers[command.rsplit(' ', 1)[1]] + '\n'
+    for name, guest, good in (('the pinned colour', Guest('#023c88'), True),
+                              ('another colour named by the guest', Guest('#112233'), False),
+                              ('a picture drawn', Guest('#023c88', "'zoom'"), False)):
+        walk.DESKTOP_COLOUR.clear()
+        try:
+            got = walk.Boot.desktop_colour(guest) == COLOUR
+        except AssertionError:
+            got = False
+        print(f"screens test: {'ok' if got == good else 'FAIL'} the walk's desktop colour: {name} (taken={got})")
+        if got != good:
+            FAILED.append(f'desktop colour: {name}')
     try:
         screens.parse_colour("'not a colour'")
         FAILED.append('a malformed colour is refused')

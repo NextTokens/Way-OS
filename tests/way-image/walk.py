@@ -45,6 +45,28 @@ if BASE not in ('ubuntu', 'debian'):
 HAS_BOOT = BASE == 'ubuntu'
 
 
+def ui_text_score(image, label, region, size, threshold):
+    """text_score in the walked image's interface font alone (guest_ui_font), without the DejaVu
+    Sans fallback (at another size the fallback let one GDM placeholder fit another's place); 0
+    when the image named no interface font."""
+    fonts = phrase_image.FONTS
+    own = [font for font in fonts if not font.endswith('DejaVuSans.ttf')]
+    if not own:
+        return 0.0
+    saved = fonts[:]
+    try:
+        fonts[:] = own
+        return text_score(image, label, region, size, threshold)
+    finally:
+        fonts[:] = saved
+
+
+def greeter_score(image, label, region, size, threshold):
+    """The greeter's glyphs: on the Debian image in its interface font alone (ui_text_score); on the
+    default base as before."""
+    return (ui_text_score if BASE == 'debian' else text_score)(image, label, region, size, threshold)
+
+
 def disk_layout(raw):
     """The walked disk's partitions (reproducible.partitions) in its base's layout."""
     return partitions(raw, HAS_BOOT)
@@ -57,6 +79,11 @@ PROTECTED = ('boot', 'esp') if HAS_BOOT else ('esp',)
 # the image's own settings over the serial login (desktop_colour), then shared by every boot of the
 # walk, which all boot the same image.
 DESKTOP_COLOUR = []
+# The colour itself is pinned here, not taken from the guest under test: GNOME 48's default
+# background colour (gsettings-desktop-schemas' primary-color), which the Debian image shows with no
+# picture. The guest's own setting must equal it (desktop_colour); a guest that named another
+# colour could otherwise have another screen taken for its desktop.
+DEBIAN_DESKTOP_COLOUR = '#023c88'
 
 
 def trusted_notice(image):
@@ -414,13 +441,16 @@ class Boot:
         raise AssertionError(f'{name} did not reach its expected screen; see {self.run}')
 
     def desktop_colour(self):
-        """The Debian image's desktop colour, as its settings give it to the logged-in user:
-        picture-options must be 'none' (no picture is drawn), and primary-color is the colour."""
+        """The Debian image's desktop colour: DEBIAN_DESKTOP_COLOUR, which the image's settings must
+        give the logged-in user (picture-options 'none': no picture is drawn; primary-color that
+        colour)."""
         if not DESKTOP_COLOUR:
             options = self.command('gsettings get org.gnome.desktop.background picture-options')
             assert re.search(r"^'none'$", options, re.M), f'the desktop draws a picture: {options}'
             colour = screens.parse_colour(self.command('gsettings get org.gnome.desktop.background primary-color'))
-            print(f'walk: the Debian image\'s desktop is the plain colour {colour} (no picture until the brand)',
+            pinned = screens.parse_colour(f"'{DEBIAN_DESKTOP_COLOUR}'")
+            assert colour == pinned, f'the desktop colour is {colour}, not the pinned {pinned}'
+            print(f'walk: the Debian image\'s desktop is the plain colour {colour}, as pinned (no picture until the brand)',
                   flush=True)
             DESKTOP_COLOUR.append(colour)
         return DESKTOP_COLOUR[0]
@@ -599,10 +629,10 @@ class Boot:
 
     def graphical_login(self, password):
         # The first-boot account can appear in GDM after its greeter starts.
-        self.wait_screen('01-login', lambda im: text_score(
+        self.wait_screen('01-login', lambda im: greeter_score(
             im, 'wayuser', (550, 337, 650, 365), 20, 160) > .9, timeout=40)
         self.qmp.keys('ret')
-        self.wait_screen('01-password-entry', lambda im: text_score(
+        self.wait_screen('01-password-entry', lambda im: greeter_score(
             im, 'wayuser', (575, 414, 705, 448), 27, 160) > .9)
         self.type_gdm_password(password, 'gdm-password')
         self.qmp.keys('ret')
@@ -1197,6 +1227,50 @@ KERNEL_EXPOSURE = {
 }
 
 
+# The shipped image's own timer set (the builder guest masks every timer and scheduler for the
+# build only, image/guest/scheduler.sh; none of that may reach the image). Active on the booted
+# image: the base's daily jobs that keep it in order (the trim timer, the cleaning of temporary
+# files, the backup of dpkg's status, the manual pages' index, the file systems' scrub; on the
+# default base also anacron and log rotation). Masked: exactly what the image itself masks on
+# purpose (automatic package updates: no archive is enabled; on the default base also the
+# distributor's news and firmware refresh), and no scheduler. Neither base turns automatic security
+# updates on (unattended-upgrades is refused on both).
+SHIPPED_TIMERS = {
+    'ubuntu': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
+                'systemd-tmpfiles-clean.timer', 'anacron.timer', 'logrotate.timer'},
+               {'apt-daily.timer', 'apt-daily-upgrade.timer', 'motd-news.timer', 'fwupd-refresh.timer'}),
+    'debian': ({'dpkg-db-backup.timer', 'e2scrub_all.timer', 'fstrim.timer', 'man-db.timer',
+                'systemd-tmpfiles-clean.timer'},
+               {'apt-daily.timer', 'apt-daily-upgrade.timer'}),
+}
+SCHEDULERS = {'cron.service', 'anacron.service', 'atd.service', 'sysstat.service'}
+
+
+def shipped_timer_problems(base, masked_output, timers_output):
+    """What is wrong with the booted image's timer set: `systemctl list-unit-files --state=masked
+    --no-legend --plain` and `systemctl list-timers --no-legend --plain` (the active timers)."""
+    required, intended = SHIPPED_TIMERS[base]
+    masked = {line.split()[0] for line in masked_output.splitlines() if line.split()}
+    active = {word for line in timers_output.splitlines() for word in line.split() if word.endswith('.timer')}
+    jobs = {name[:-len('.timer')] + '.service' for name in required}
+    problems = []
+    scheduled = {name for name in masked if name.endswith('.timer') or name in SCHEDULERS | jobs}
+    if scheduled != intended:
+        problems.append(f'masked timers, jobs or schedulers {sorted(scheduled)}, not {sorted(intended)}')
+    if required - active:
+        problems.append(f'timers not active: {sorted(required - active)}')
+    return problems
+
+
+def assert_shipped_timers(boot):
+    masked = boot.command('systemctl list-unit-files --state=masked --no-legend --plain', expected=None)
+    timers = boot.command('systemctl list-timers --no-legend --plain', expected=None)
+    problems = shipped_timer_problems(BASE, masked, timers)
+    assert not problems, f'the shipped timer set: {"; ".join(problems)}'
+    print(f'shipped timers: {" ".join(sorted(SHIPPED_TIMERS[BASE][0]))} active; masked only '
+          f'{" ".join(sorted(SHIPPED_TIMERS[BASE][1]))}: PASS', flush=True)
+
+
 def assert_kernel_exposure(boot):
     """Read the settings in the guest, as the logged-in user, and fail on a weaker one."""
     paths = ' '.join(f'/proc/sys/{key}' for key in KERNEL_EXPOSURE)
@@ -1511,6 +1585,7 @@ def on_walk(boot, password, probe):
     assert '7.3.4-way' in boot.command('uname -r')
     boot.answer_units('first boot')
     assert 'running' in boot.command('systemctl is-system-running --wait')
+    assert_shipped_timers(boot)
     assert 'ai=enabled' in boot.command('cat /etc/way/setup')
     boot.command('test -c /dev/way -a -c /dev/way-consent -a -c /dev/way-store -a -c /dev/way-engine -a -c /dev/way-decide')
     boot.command('test ! -r /dev/way-consent -a ! -w /dev/way -a ! -x /run/way-prompt')

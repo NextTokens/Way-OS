@@ -369,18 +369,21 @@ def configure(root, operation, key, name, endpoint=ENDPOINT, **extra):
     """The owner's whole interaction: client, dialog (stand-in), endpoint, model, key."""
     term = client(operation)
     service = start_service(root, name, **extra)
-    if operation != 'remove':
-        term.wait_for(b'HTTPS provider endpoint: ')
-        term.type(endpoint.encode() + b'\n')
-        term.wait_for(b'Provider model name: ')
-        term.type(b'test-model\n')
-        term.wait_for(b'Provider key (input hidden): ')
-        echo_hidden = not term.echo_on()
-        term.type(key.encode() + b'\n')
-    else:
-        echo_hidden = True
-    status = term.finish()
-    rc = wait_service(service)
+    try:
+        if operation != 'remove':
+            term.wait_for(b'HTTPS provider endpoint: ')
+            term.type(endpoint.encode() + b'\n')
+            term.wait_for(b'Provider model name: ')
+            term.type(b'test-model\n')
+            term.wait_for(b'Provider key (input hidden): ')
+            echo_hidden = not term.echo_on()
+            term.type(key.encode() + b'\n')
+        else:
+            echo_hidden = True
+        status = term.finish()
+        rc = wait_service(service)
+    except AssertionError as error:
+        raise AssertionError(f"{name}: the owner's interaction did not complete: {error}") from None
     return term, status, rc, echo_hidden
 
 
@@ -451,8 +454,11 @@ try:
     root = fresh_root('raw-control')
     term, result = raw('ok', 'control')
     service = start_service(root, 'raw-control')
-    term.finish(timeout=30)
-    wait_service(service)
+    try:
+        term.finish(timeout=20)
+        wait_service(service)
+    except AssertionError as error:  # not refused by polkit's answer: it went on to the prompts
+        check(False, 'control: the hand-made client, well formed, reaches polkit and is refused there only', error)
     check(result.read_bytes() == b'R1way-ai-setup: not authorized' and len(pkcheck_calls()) == calls + 1
           and untouched(root),
           'control: the hand-made client, well formed, reaches polkit and is refused there only')

@@ -43,14 +43,17 @@ MUTATIONS = [
     # serial-console case proves it (tests/way-image/walk.py ai_setup_refusals).
     ('foreground', PEER, '    if (now.tpgid <= 0 || now.tpgid != now.pgrp)\n        return E_FOREGROUND;\n', '',
      'terminal-background: refused'),
-    ('connection-watch', PEER, '        { .fd = b->sock, .events = POLLIN | POLLRDHUP },',
-     '        { .fd = -1, .events = POLLIN | POLLRDHUP },',
+    # The connection is watched twice during a prompt: in the wait, and by the re-check on each
+    # tick; either alone stops the service, so both go.
+    ('connection-watch', PEER, ['        { .fd = b->sock, .events = POLLIN | POLLRDHUP },',
+                                '    int rc = connection_open(b->sock);\n    return rc ? rc : check_live(b);'],
+     ['        { .fd = -1, .events = POLLIN | POLLRDHUP },', '    return check_live(b);'],
      'a live requester that closes its connection at a prompt'),
     ('foreground-each-tick', RS, '            if ready == 0 { peer_check(bound)?; continue; }',
      '            if ready == 0 { continue; }',
      "a requester that leaves its terminal's foreground at a prompt"),
     ('polkit-exit-0-only', RS, '        Some(0) => (),\n        Some(2)', '        Some(_) if true => (),\n        Some(2)',
-     'polkit answer 1: refused'),
+     'control: the hand-made client, well formed, reaches polkit'),
     ('recheck-after-dialog', RS, '        _ => return Err(io::Error::other("not authorized")),\n    }\n    peer_check(bound)',
      '        _ => return Err(io::Error::other("not authorized")),\n    }\n    Ok(())',
      'becomes an agent during the dialog'),
@@ -69,9 +72,9 @@ MUTATIONS = [
      'the polkit check runs with no new privileges'),
     ('client-guardian', CLIENT, '    if (tty >= 0)\n        tcsetattr(tty, TCSANOW, &saved);', '',
      'the service killed with echo off'),
-    ('client-reads-terminal', CLIENT, '    if (sendmsg(s, &msg, MSG_NOSIGNAL) != len)',
-     '    { char c; if (read(tty, &c, 1) < 0) return 1; }\n    if (sendmsg(s, &msg, MSG_NOSIGNAL) != len)',
-     'the owner, bound to the connecting process'),
+    ('client-reads-terminal', CLIENT, '    for (;;) {\n        n = recv(s, buf, sizeof buf, 0);',
+     '    { char c; if (read(tty, &c, 1) < 0) return 1; }\n    for (;;) {\n        n = recv(s, buf, sizeof buf, 0);',
+     "owner-set: the owner's interaction did not complete"),
 ]
 
 
@@ -112,11 +115,14 @@ for name, source, old, new, expected in MUTATIONS:
         continue
     folder = prepare(name)
     text = (folder / source).read_text()
-    if text.count(old) != 1:
+    pairs = list(zip(old, new)) if isinstance(old, list) else [(old, new)]
+    if any(text.count(o) != 1 for o, _ in pairs):
         failures.append(f'{name}: the guarded source is not there exactly once')
         print(f'serve-mutations: FAIL {name}: source not found', flush=True)
         continue
-    (folder / source).write_text(text.replace(old, new))
+    for o, n in pairs:
+        text = text.replace(o, n)
+    (folder / source).write_text(text)
     build(folder)
     result = serve(folder)
     seen = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else ''

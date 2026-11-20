@@ -38,6 +38,13 @@ else
     echo "== product setup helper and client: NOT COMPILED (no kernel uapi; set WL_KERNEL_SRC)"
 fi
 for variant in $builds; do
+    if [ "$variant" = mutations ]; then
+        # Each guard of the setup service removed must fail its own check (minutes; not a default).
+        make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror \
+            > "$work/mutations-build.log" 2>&1 || { cat "$work/mutations-build.log"; exit 1; }
+        python3 -B "$root/tests/way-ask/serve_mutations.py" "$root/local/build/way-ask/product/bin" "$work/mutations"
+        continue
+    fi
     case "$variant" in plain) san=0 ;; san) san=1 ;; *) exit 2 ;; esac
     mkdir -p "$work/$variant"
     echo "== way-ask $variant"

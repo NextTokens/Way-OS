@@ -241,7 +241,7 @@ for record in rust-installer-version components "manifest-rustc-$host" \
     [ -f "$rustlib/$record" ] && [ -s "$rustlib/$record" ] ||
         fail "the Rust toolchain $name: refused: lib/rustlib/$record is missing or empty, so rustup may not take it as installed and install it again"
 done
-grep -qx "rustc-$host" "$rustlib/components" ||
+grep -Fqx -- "rustc-$host" "$rustlib/components" ||
     fail "the Rust toolchain $name: refused: its lib/rustlib/components does not list rustc-$host"
 resolve "the Rust toolchain" "$toolchain"
 toolchain=$resolved

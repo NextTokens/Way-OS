@@ -1418,6 +1418,13 @@ def refusal_test(work):
     # An empty quoted host is not a triple: refused, not taken as no host named.
     stub_rustup_home(fixtures / 'rustup-empty-host-double', settings='default_host_triple = ""\n')
     stub_rustup_home(fixtures / 'rustup-empty-host-single', settings="default_host_triple = ''\n")
+    # A '.' in the triple matches itself only: a components list naming a look-alike that only a
+    # regular expression would take for rustc-<host> does not make the toolchain installed.
+    lookalike = stub_rustup_home(fixtures / 'rustup-lookalike-component',
+                                 settings='default_host_triple = "x86_64-unknown-linux.gnu"\n',
+                                 host='x86_64-unknown-linux.gnu')
+    (lookalike / 'lib/rustlib/components').write_text(
+        'rustc-x86_64-unknown-linuxXgnu\nrust-std-x86_64-unknown-linux.gnu\nrust-src\n')
     chars = ["'", '"', '\\', '$', '`', '*', '?', '[', ']', ';', '&', '|', '<', '>', '(', ')',
              '{', '}', '#', '~', '!', '%', ':', '=', ' ', '\t', '\n', 'é']
     cases = []
@@ -1467,6 +1474,8 @@ def refusal_test(work):
          {'RUSTUP_HOME': f'{fixtures}/rustup-empty-host-double'}, ()),
         ('settings whose host is empty in single quotes',
          {'RUSTUP_HOME': f'{fixtures}/rustup-empty-host-single'}, ()),
+        ('a components list naming only a look-alike of rustc-<host>',
+         {'RUSTUP_HOME': f'{fixtures}/rustup-lookalike-component'}, ()),
         ('settings that name no host on a machine that is not x86_64', {'uname': 'aarch64'}, ()),
     ]
     for record in TOOLCHAIN_RECORDS + ('components without rustc',):

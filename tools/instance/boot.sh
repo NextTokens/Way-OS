@@ -24,7 +24,7 @@
 #                        vnc.sock for a viewer and qmp.sock for screenshots
 #                        and input events
 #   WL_INSTANCE_UNMASK=1 let the units listed in MASKED below start
-#   WL_INSTANCE_NO_SCHEDULER=1 also mask the timers' target, cron, anacron and atd (image builders)
+#   WL_INSTANCE_NO_SCHEDULER=1 also mask the timers' target, cron, anacron, atd and sysstat (image builders)
 #   WL_INSTANCE_CONSOLE=1  serial console on this terminal (Ctrl-a x ends it)
 #   WL_INSTANCE_DISK_BOOT=1 boot the disk's installed bootloader/kernel; no
 #                        external kernel, modules disk or command line

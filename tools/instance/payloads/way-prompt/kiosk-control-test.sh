@@ -63,6 +63,7 @@ if [ "$class" = user ]; then
     systemctl daemon-reload
     refused 'a drop-in without the check'
 else
+    mkdir -p /run/systemd/system/way-sak-kiosk.service.d
     printf '[Service]\nEnvironment=XDG_SESSION_CLASS=user\n' > /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
     systemctl daemon-reload
     refused 'a drop-in with the class user'

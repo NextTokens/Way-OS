@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 from PIL import Image, ImageChops, ImageDraw, ImageFont
-from phrase_image import assert_phrase, assert_text, assert_text_in_band, text_score, use_font
+from phrase_image import assert_phrase, assert_text, assert_text_in_band, text_score
 
 sys.dont_write_bytecode = True
 ROOT = Path(os.path.abspath(__file__)).parents[2]   # as invoked: a short link keeps socket paths short
@@ -89,18 +89,12 @@ assert set(images) == {'01-desktop', '02-no-card', '03-restored', '04-stale',
                        '11-attention-notice'}
 phrase = (run / 'results/expected-phrase').read_text().strip()
 assert 8 <= len(phrase) <= 40
-# The kiosk's own face where the base's interface font is not DejaVu Sans (tests/way-sak/test.sh
-# copies it from the guest); the glyphs are compared in it, and the counterfeits drawn in it.
-KIOSK_FONT = next(iter(sorted((run / 'results').glob('kiosk-font.*'))), None)
-if KIOSK_FONT:
-    use_font(KIOSK_FONT)
-    print(f'kiosk font from the guest: {KIOSK_FONT.name}', flush=True)
 
 
 def replace_line(image, region, original, substitute, size, threshold):
     # Keep the real screen and change only its ink. A same-width counterfeit
     # must be rejected even when it has the correct background and placement.
-    font = ImageFont.truetype(str(KIOSK_FONT) if KIOSK_FONT else 'DejaVuSans.ttf', size)
+    font = ImageFont.truetype('DejaVuSans.ttf', size)
     assert len(original) == len(substitute)
     assert abs(font.getlength(original) - font.getlength(substitute)) < 1
     ink = image.crop(region).getchannel('R').point(lambda value: 255 if value > threshold else 0)

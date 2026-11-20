@@ -44,16 +44,6 @@ session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid 
 # (tests/way-prompt/provision-layer.sh) and shows the mask predates this boot.
 sh /way/payload/prompt/kiosk-session origin || fail 'kiosk mask not laid down before this boot'
 sh /way/payload/prompt/install-guest.sh "$session"
-# The face the kiosk screens' GTK draws in: the base's interface font (org.gnome.desktop.interface
-# font-name; the kiosk sets no family). The outside judge assumes DejaVu Sans, the default base's;
-# another base's face goes to the results for it (tests/way-sak/phrase_image.py use_font).
-family=$(gsettings get org.gnome.desktop.interface font-name | sed "s/^'\(.*\) [0-9.]*'\$/\1/")
-font=$(fc-match -f '%{file}' "$family")
-echo "WAY-SAK kiosk font family=$family file=$font"
-case "$(basename "$font")" in
-DejaVuSans.ttf) ;;
-*) cp "$font" "$WAY_RESULTS/kiosk-font.${font##*.}" ;;
-esac
 # Each run uses a fresh, readable-by-root-only phrase. Both glyphs must be
 # present so the same-width swapped-glyph negative always exists.
 glyphs=MO$(od -An -tx1 -N9 /dev/urandom | tr -d ' \n' | tr '0123456789abcdef' 'MOMOMOMOMOMOMOMO')

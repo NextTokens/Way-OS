@@ -20,7 +20,8 @@ function send(action, extra = '') {
     if (current) output.write_all(new TextEncoder().encode(`${action} ${current[1]} ${current[2]}${extra}\n`), null);
 }
 const css = new Gtk.CssProvider();
-css.load_from_string('window { background: #152638; color: #ffffff; } .title { font-size: 30px; font-weight: bold; } .closing { font-size: 30px; } .card { font-size: 23px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; }');
+// One face on every base: GTK would take the base's interface font (Debian: Cantarell).
+css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } .title { font-size: 30px; font-weight: bold; } .closing { font-size: 30px; } .card { font-size: 23px; } .risk { color: #ffca72; font-size: 21px; } .advice { font-size: 18px; } button { font-size: 21px; padding: 14px; } entry { font-size: 23px; } .armed { background: #236b49; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way consent — separate session', decorated: false});
 const overlay = new Gtk.Overlay();

@@ -14,7 +14,8 @@ const noUser = GLib.file_test('/run/way-prompt/no-active-user', GLib.FileTest.EX
 const noPhrase = GLib.file_test('/run/way-prompt/no-phrase', GLib.FileTest.EXISTS);
 const editorUnavailable = GLib.file_test('/run/way-prompt/phrase-helper-unavailable', GLib.FileTest.EXISTS);
 const css = new Gtk.CssProvider();
-css.load_from_string('window { background: #152638; color: #ffffff; } label { font-size: 30px; } .advice { font-size: 18px; }');
+// One face on every base: GTK would take the base's interface font (Debian: Cantarell).
+css.load_from_string('window { background: #152638; color: #ffffff; font-family: "DejaVu Sans"; } label { font-size: 30px; } .advice { font-size: 18px; }');
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
 const win = new Gtk.Window({title: 'Way secure attention', decorated: false});
 const overlay = new Gtk.Overlay();

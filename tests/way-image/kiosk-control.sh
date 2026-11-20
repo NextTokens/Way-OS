@@ -30,8 +30,11 @@ status=0
 WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_RESULTS_SIZE=1024M \
     WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$scratch/builder" > "$log" 2>&1 || status=$?
-grep -E '^kiosk-session|^WAY-IMAGE|^run-instance:' "$log" | sed 's/^/kiosk control: /'
-if [ "$status" -ne 0 ] && grep -q '^kiosk-session: FAIL .*not masked' "$log" && ! grep -q '^WAY-IMAGE installed' "$log"; then
+# The guest's own lines are in the run's serial log (the runner prints only its WAY- lines).
+serial=$(sed -n 's/^run-instance: .*see \(.*serial\.log\)$/\1/p; s/^run-instance: PASS .*(\(.*serial\.log\),.*/\1/p' "$log" | tail -n 1)
+[ -n "$serial" ] && [ -f "$serial" ] || { echo "kiosk control: ERROR no serial log of the run in $log"; exit 2; }
+grep -aE '^kiosk-session|^WAY-IMAGE|^run-instance:' "$log" "$serial" | sed 's/^[^:]*://; s/^/kiosk control: /'
+if [ "$status" -ne 0 ] && grep -aq '^kiosk-session: FAIL .*not masked' "$serial" && ! grep -aq '^WAY-IMAGE installed' "$serial"; then
     echo 'kiosk control: PASS (the Debian image build fails at provisioning when the kiosk account can get a user manager)'
     exit 0
 fi

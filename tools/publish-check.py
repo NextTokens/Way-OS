@@ -28,7 +28,8 @@ Classes:
   home-path     a home folder (of Linux, macOS or Windows, and this user's own)
   host-name     this machine's host name
   session       an agent session identifier or its private folder
-  email         an e-mail address that is not a reserved, example or no-reply address
+  email         an e-mail address that is not a reserved, example or no-reply address, except
+                the one form admitted below (SIGN-OFF)
   private-key   a private-key marker, or private-key material found by parsing: PKCS#8,
                 PKCS#8 encrypted under PBES2 or a PBES1 algorithm, PKCS#1 RSA, SEC1 EC,
                 traditional DSA, OpenSSH. Found as raw DER, as hex (pairs, optionally
@@ -47,14 +48,27 @@ Classes:
 
 What it does NOT cover: run identifiers (dates, times, process numbers and random suffixes in
 paths); host names, user names and paths of machines other than the one it runs on; the time
-zones and identities in commit records beyond e-mail addresses; personal names; secrets in
-shapes it does not know (an arbitrary random string); data inside images and archives beyond
+zones and identities in commit records beyond e-mail addresses; personal names (there is no
+names rule: a name in a file, a message or an identity is never found, and the name on an
+admitted sign-off line is not judged either; nothing can tell a real name from an invented one,
+so names are left to review); secrets in shapes it does not know (an arbitrary random string); data inside images and archives beyond
 their printable strings; rights, licences and provenance of what is published. Key forms it
 does not find: a JWK; a PuTTY key whose marker line was removed; base64 with comment lines
 between its lines; a key that starts inside a token (glued after other base64 that does not
 end on a 3-byte boundary); a key split across files; a PKCS#12 file; a key inside a compressed
 or encrypted container; tags that point at no checked commit and refs other than tags and
 notes. Read the diff.
+
+SIGN-OFF. One thing is admitted without an entry: the address of a Developer Certificate of
+Origin sign-off in a commit message, read by --history. It is the address between the angle
+brackets of a line that is exactly `Signed-off-by: <name> <address>` (that spelling of the
+token, one address that is the whole bracketed text, nothing after it), standing in the
+message's closing trailer block: its last paragraph, not its first, every line of which is a
+trailer (`Token: value`). Nothing else is admitted: the same address in the message body, on
+another trailer, on a sign-off line outside that block, in the name part of the line, in the
+author or committer line, in a file, a tag or a note is found as before; and every other class
+applies to the sign-off line as to any text (a path, a host name or a secret in it is found).
+The run's last line counts the sign-off addresses admitted.
 
 The allow-list (default tools/publish-allow.txt) has one entry per line:
   <class> | <path> | <exact finding> | <reason>
@@ -399,6 +413,39 @@ def text_findings(text, machine):
             yield cls, m.start(), m.group()
 
 
+# The closing trailer block of a commit message and the one line in it that may carry an
+# address (SIGN-OFF in the module text).
+TRAILER = re.compile(rb"[A-Za-z0-9][A-Za-z0-9-]*: \S[^\n]*")
+SIGNOFF = re.compile(rb"Signed-off-by: [^<>\n]*[^<>\s] <([^<>\s]+)>")
+
+
+def signoff_addresses(record):
+    """{(start, end)} of the address on each sign-off line of a raw commit record's closing
+    trailer block, as offsets into the record; empty when the message has none."""
+    head = record.find(b"\n\n")
+    if head < 0:
+        return set()
+    start = head + 2
+    message = record[start:].rstrip(b"\n")
+    cut = message.rfind(b"\n\n")
+    if cut < 0:
+        return set()  # the message is one paragraph: its first, which holds no trailers
+    block_start = start + cut + 2
+    lines = record[block_start:start + len(message)].split(b"\n")
+    if not all(TRAILER.fullmatch(line) for line in lines):
+        return set()
+    spans, offset = set(), block_start
+    for line in lines:
+        m = SIGNOFF.fullmatch(line)
+        if m:
+            address = m.group(1).decode("latin-1")
+            e = EMAIL.fullmatch(address)
+            if e:
+                spans.add((offset + m.start(1), offset + m.end(1)))
+        offset += len(line) + 1
+    return spans
+
+
 def mask_emails(text):
     return EMAIL.sub(lambda m: "***@" + m.group(2), text)
 
@@ -412,9 +459,11 @@ def shown(cls, text):
     return text if len(text) <= 120 else text[:117] + "..."
 
 
-def blob_findings(data, machine):
+def blob_findings(data, machine, admitted=None, counted=None):
     """(class, line, full text) of one blob that was read whole, as a generator: the caller
-    caps how many it takes. Line 0 for a binary blob or a whole-blob finding."""
+    caps how many it takes. Line 0 for a binary blob or a whole-blob finding. `admitted`: the
+    (start, end) spans of the sign-off addresses of a commit record (signoff_addresses), whose
+    e-mail findings are not given; each one skipped is counted in counted[0]."""
     if len(data) > LARGE:
         yield "large-file", 0, f"{len(data)} bytes"
     binary = b"\0" in data[:8192]
@@ -434,6 +483,9 @@ def blob_findings(data, machine):
         return
     text = data.decode("latin-1")  # one character per byte: offsets stay byte offsets
     for cls, offset, match in text_findings(text, machine):
+        if admitted and cls == "email" and (offset, offset + len(match)) in admitted:
+            counted[0] += 1
+            continue
         yield cls, line_of(offset), match
 
 
@@ -758,13 +810,16 @@ def main(argv=None):
     for label, oid in records:
         labels.setdefault(oid, []).append(label)
     commits = len(ids) if args.history else 0
+    signed = [0]
     for oid, kind, size, data in objects(repo, list(labels), args.scan_limit):
         if kind is None:
             found = [("unscanned", 0, f"object {oid} missing from the repository: not scanned")]
         elif data is None:
             found = [("unscanned", 0, f"{kind} record of {size} bytes above the scan limit: not scanned")]
         else:
-            found = blob_findings(data, machine)
+            # SIGN-OFF: only a record that is a commit of the history and nothing else.
+            own = kind == "commit" and all(label.startswith("commit:") for label in labels[oid])
+            found = blob_findings(data, machine, signoff_addresses(data) if own else None, signed)
         where = labels[oid]
         judge(report, found, [(label.split(":", 1)[0], label,
                                oid if label.startswith("commit:") and oid != tip else None)
@@ -786,7 +841,7 @@ def main(argv=None):
             print(f"stale-allow {own or allow_path.name}:{entry['line']}: {message}")
     what = (f"history of {rev}: {pairs} path and blob pairs, {blobs} blobs, {commits} commits"
             if args.history else f"tree of {rev}: {pairs} files")
-    what += f", {len(extra)} tag and note records"
+    what += f", {len(extra)} tag and note records, {signed[0]} sign-off addresses admitted"
     if skipped:
         what += f"; {skipped} blobs above the scan limit not scanned"
     stale_failing = 0 if args.history else len(stale)

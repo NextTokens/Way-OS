@@ -24,8 +24,54 @@ tests are held to.
   repositories.
   In-kernel code is GPL-2.0-only with an SPDX line and keeps changes to existing upstream
   files minimal, each with its reason.
-- How contributions are licensed and signed off is not settled yet; it will be stated here
-  before outside changes are merged.
+- Every commit is licensed and signed off as the next three sections say.
+
+## How contributions are licensed
+
+waylinux has no single licence: each file carries a licence line, and `docs/LICENSING.md` says
+which component has which. These are the inbound terms of decision 11 of `docs/DECISIONS.md`;
+decision 12 there is why the interface headers are Apache-2.0.
+
+- **Project-owned code.** You license your contribution under **GPL-2.0-or-later**. The project
+  distributes it under the licence line of the file it lands in: GPL-2.0-only in the kernel tree
+  and in code compiled together with kernel files, GPL-3.0-or-later for the programs beside the
+  kernel. GPL-2.0-or-later permits both, so code the project owns and that was contributed
+  under these terms can be distributed under either licence line without asking each
+  contributor again. That does **not** hold for files of upstream Linux, for code adapted from
+  them, or for material carried from the earlier projects under other terms
+  (`docs/PROVENANCE.md`): each keeps the terms it came with, and none of it moves to the other
+  licence line on the strength of this section.
+- **The kernel's user-space interface headers** (`include/uapi/linux/way*.h`): the same, with
+  the Linux syscall note.
+- **Interface headers of the services** (the files `docs/LICENSING.md` lists as interface):
+  **Apache-2.0**, so that agents and providers under any licence can use them. A contribution
+  to one of them is licensed under Apache-2.0.
+- **Files the project does not own** (files of upstream Linux that a patch changes, and code
+  adapted from them): the file's own licence, unchanged.
+
+Do not add code you did not write unless its licence allows it under the terms above; say where
+it comes from in the commit message and keep every licence and copyright notice it carries.
+
+## Sign-off
+
+Every commit ends with a line
+
+    Signed-off-by: Name <address>
+
+by which you certify the Developer Certificate of Origin, version 1.1
+(<https://developercertificate.org>): that you wrote the change or have the right to submit it
+under the terms above. Use an identity you can be reached at. This line is your own statement.
+The publish check admits a name and an address in it, and only there: on a `Signed-off-by:`
+line of the trailer block that ends a commit message. The same address anywhere else (the body
+of a message, another trailer, a file, a tag, a note, the author and committer lines) is still
+a finding, and the line is still checked for paths, host names and secrets.
+
+## Work done with AI tools
+
+A tool cannot certify anything, so a tool never signs off. If an AI assistant helped with a
+change, say so with an `Assisted-by:` line, review everything it produced, and sign off
+yourself: the responsibility is yours. Patches for the kernel tree follow the kernel's own rule
+(`Documentation/process/coding-assistants.rst`).
 
 ## Every change is reviewed independently of its author
 
@@ -76,7 +122,8 @@ scratch stay under `local/`, which is not tracked.
 The repository is public. Before you push, make sure your change and its commit messages hold:
 
 - no personal data: no names of people who did not ask to be named, no e-mail addresses
-  other than reserved or no-reply ones, no account names;
+  other than reserved or no-reply ones (the one exception is your own `Signed-off-by:` line,
+  above), no account names;
 - no machine details: no home or mount paths, host names, addresses or identifiers of the
   machine you work on, and no run-specific paths (write paths relative to the repository root);
 - no secrets: no keys, tokens or passwords, not even for tests (tests make their keys in
@@ -87,8 +134,10 @@ The repository is public. Before you push, make sure your change and its commit 
 machine's host name, agent session identifiers, e-mail addresses, private keys, credential
 shapes, large files). It does **not** find: run identifiers (dates, times, process numbers and
 random suffixes in paths); host names, user names and paths of machines other than the one it
-runs on; time zones and identities in commit records beyond e-mail addresses; personal names;
-secrets in shapes it does not know; what images and archives hold beyond their printable
+runs on; time zones and identities in commit records beyond e-mail addresses; personal names
+(it has no rule for names at all: a name in a file, a message or an identity is not found, and
+the name on a sign-off line is not judged; only review keeps names out); secrets in shapes it
+does not know; what images and archives hold beyond their printable
 strings; rights, licences and provenance. Of private keys it does not find: a JWK; a PuTTY key
 whose marker line was removed; base64 with comment lines between its lines; a key that starts
 inside a token (glued after other base64); a key split across files; a PKCS#12 file; a key in a

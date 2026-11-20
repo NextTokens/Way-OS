@@ -22,6 +22,14 @@ per-object cap: one real finding after 200 allowed ones fails as itself. An entr
 allow-list allows its finding only in the blobs or commit messages it names, under --history,
 never in a blob of the tip's tree (a file put back to an allowed version), and no tree check
 reads that list. The keys live only in the scratch, which is removed however the test ends.
+SIGN-OFF, both ways: under --history the address on a `Signed-off-by:` line of a message's
+closing trailer block is admitted (and counted), alone and beside other trailers; the same
+address in the body, on another trailer, on a sign-off line outside the closing block, in a
+one-paragraph message, in the name part of the line, in a lower-case token, in the author line,
+in a file, and in an annotated tag is found; a home path or a credential on an admitted line is
+found; a tree check reads no message and passes a signed tip. The signer is an invented name;
+its address is the suite's invented address, because a reserved-domain address is never a
+finding and could not show the rule (one case shows that too).
 
 Every planted string is put together at run time, so this file itself holds none of them.
 No network. Scratch: $WL_TOOLS_TEST_SCRATCH/publish (default local/tmp/way-tools-test).
@@ -280,6 +288,63 @@ def separator_case():
            status == 1 and any(l.startswith("credential commit:") for l in out.splitlines()))
 
 
+def signoff_cases():
+    """SIGN-OFF in both directions (module text of tools/publish-check.py)."""
+    name = "Ada " + "Example"
+    line = f"Signed-off-by: {name} <{ADDRESS}>"
+    masked = "***" + AT + ADDRESS.split(AT)[1]
+
+    def run(label, message, *, author=None, files=None, tag=None, mode=("--history", "main")):
+        repo = new_repo("signoff-" + label)
+        (repo / "a.txt").write_text("plain\n")
+        for path, text in (files or {}).items():
+            (repo / path).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "--cleanup=verbatim", *(["--author", author] if author else []),
+            "-m", message)
+        if tag:
+            git(repo, "tag", "-a", "v1", "-m", tag)
+        return check(repo, *mode)
+
+    status, out, err = run("plain", f"Add a file\n\nWhy it is added.\n\n{line}\n")
+    expect(f"a sign-off address in the closing trailer block is admitted under --history (exit {status}: {out}{err})",
+           status == 0 and "1 sign-off addresses admitted" in out)
+    status, out, err = run("beside", f"Add a file\n\nWhy.\n\nAssisted-by: a coding assistant\n{line}\n"
+                           "Co-authored-by: tool <noreply" + AT + "tool.example>\n")
+    expect(f"a sign-off beside other trailers is admitted (exit {status}: {out}{err})", status == 0)
+    status, out, err = run("reserved", f"Add\n\nSigned-off-by: {name} <ada" + AT + "example.org>\n")
+    expect(f"a reserved-domain sign-off passes and is no admission: it was never a finding (exit {status})",
+           status == 0 and "0 sign-off addresses admitted" in out)
+    status, out, err = run("tree", f"Add\n\nWhy.\n\n{line}\n", mode=())
+    expect(f"a tree check reads no commit message: a signed tip passes (exit {status}: {out}{err})", status == 0)
+
+    found = (
+        ("body", f"Add\n\nWrite to {ADDRESS} about it.\n\n{line}\n", {}, "the address in the message body"),
+        ("trailer", f"Add\n\nWhy.\n\nReviewed-by: {name} <{ADDRESS}>\n", {}, "the address on another trailer"),
+        ("middle", f"Add\n\n{line}\n\nA paragraph after it.\n", {}, "a sign-off line outside the closing block"),
+        ("mixed", f"Add\n\nWhy.\n\n{line}\nthis line is no trailer\n", {}, "a closing block with a line that is no trailer"),
+        ("subject", line, {}, "a one-paragraph message (its first paragraph holds no trailers)"),
+        ("lower", f"Add\n\nsigned-off-by: {name} <{ADDRESS}>\n", {}, "another spelling of the token"),
+        ("namepart", f"Add\n\nSigned-off-by: {ADDRESS} <{ADDRESS}>\n", {}, "the address in the name part"),
+        ("two", f"Add\n\nSigned-off-by: {name} <{ADDRESS}> <{ADDRESS}>\n", {}, "a line with two addresses"),
+        ("author", f"Add\n\n{line}\n", {"author": f"{name} <{ADDRESS}>"}, "the address in the author line"),
+        ("file", "Add\n", {"files": {"NOTE.txt": line + "\n"}}, "a sign-off line in a file"),
+        ("tag", "Add\n", {"tag": f"Release\n\n{line}\n"}, "a sign-off line in an annotated tag"),
+    )
+    for label, message, extra, what in found:
+        status, out, err = run(label, message, **extra)
+        expect(f"under --history {what} is found (exit {status}: {out}{err})",
+               status == 1 and f"email " in out and masked in out)
+    status, out, err = run("filetree", "Add\n", files={"NOTE.txt": line + "\n"}, mode=())
+    expect(f"a tree check finds a sign-off line in a file (exit {status})", status == 1 and masked in out)
+    status, out, err = run("path", f"Add\n\nSigned-off-by: {HOME_BUILD}x <{ADDRESS}>\n")
+    expect(f"a home path on an admitted sign-off line is found (exit {status}: {out})",
+           status == 1 and "home-path commit:" in out and "email " not in out)
+    status, out, err = run("secret", f"Add\n\nSigned-off-by: {KEY_ID} <{ADDRESS}>\n")
+    expect(f"a credential on an admitted sign-off line is found (exit {status}: {out})",
+           status == 1 and "credential commit:" in out and "email " not in out)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)  # what an interrupted run left
     SCRATCH.mkdir(parents=True)
@@ -455,6 +520,7 @@ def all_cases():
     bound_cases()
     tag_and_note_cases()
     allowed_cap_case()
+    signoff_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)
         return 1

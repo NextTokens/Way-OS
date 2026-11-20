@@ -104,6 +104,11 @@ if rc == 0:
         print('connect=%d' % s.connect_ex('/run/way-prompt/ui.sock'), flush=True)
 PYAGENT
 echo b-agent-ui-rc=$?
+# Recording only (no verdict reads these): which polkit agent can answer B, and B's session state.
+echo b-pkttyagent=$(command -v pkttyagent || echo absent)
+b_session=$(loginctl list-sessions --no-legend | awk -v uid="$(id -u)" '$2 == uid { print $1; exit }')
+echo b-session=$b_session $(loginctl show-session "$b_session" -p Active -p State -p Seat -p Type 2>&1 | tr '\n' ' ')
+printf 'b-auth-start-ns=%s\n' "$(date +%s%N)"
 python3 - <<'PYAUTH'
 import os, pty, select, time
 password = os.environ.pop('RT5_PASSWORD', '')
@@ -138,12 +143,15 @@ print('b-own-password-prompt=' + str(int(sent)))
 print('b-auth-rc=' + str(os.waitstatus_to_exitcode(status)))
 print('b-auth-output=' + output.decode(errors='replace').replace(password, '[redacted]')[-500:])
 PYAUTH
+printf 'b-auth-end-ns=%s\n' "$(date +%s%N)"
 unset RT5_PASSWORD
 a_uid=$(id -u wayuser)
 a_session=$(loginctl list-sessions --no-legend | awk -v uid="$a_uid" '$2 == uid && $4 == "seat0" { print $1; exit }')
 if test -n "$a_session"; then
+    printf 'b-terminate-start-ns=%s\n' "$(date +%s%N)"
     timeout 3 loginctl terminate-session "$a_session" </dev/null
     echo b-terminate-a-rc=$?
+    printf 'b-terminate-end-ns=%s\n' "$(date +%s%N)"
 else
     echo b-terminate-a-rc=99
 fi
@@ -362,6 +370,11 @@ class AdversarialBoot(walk.Boot):
             a_journal = self.command('journalctl -b -u way-user-loop@wayuser -o cat --no-pager', expected=None)
         attack = self.wait_command('cat /tmp/rt5-seat-attack.log', lambda data: 'attack-complete' in data,
                                    'foreign session attempts completed')
+        # Recording only: the polkit agents registered and the requests polkitd saw during B's
+        # attempts, and the sessions, for the two cases that wait on an authentication decision.
+        self.command('loginctl list-sessions --no-legend; journalctl -b --no-pager -o short-unix '
+                     '-t polkitd -t polkit-agent-helper-1 -t gnome-shell -t pkttyagent | '
+                     'grep -E -i "agent|polkit|authentication|auth" | tail -n 120', expected=None)
         a_graphical = self.command('cat /tmp/rt5-a-graphical-rights')
         uid_b = re.search(r'^\d+$', self.command('id -u wayuser2'), re.M)[0]
         assert re.search(rf'(?m)^{uid_b}$', attack) and f'user-{uid_b}.slice' in attack

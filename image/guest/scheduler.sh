@@ -15,11 +15,13 @@
 #                                           stopped and masked for this boot only (in /run, not in
 #                                           the root), so that no package's maintainer script can
 #                                           start one during the build; then the check below
-#   sh guest/scheduler.sh check <results>   no job of a timer and no daemon has been active at any
-#                                           moment of this boot (a timer another unit started at boot
-#                                           is named; it is stopped before any package moves), each
-#                                           is still masked, and the daemons' journal holds no job;
-#                                           the list goes to <results>/scheduler.txt
+#   sh guest/scheduler.sh check <results>   no job of a timer and no daemon has run at any
+#                                           moment of this boot: none ever left the inactive state or
+#                                           started its main process (a one-shot job never enters
+#                                           "active"), and none's journal names a start or a job; a
+#                                           timer another unit started at boot is named (it is stopped
+#                                           before any package moves); each is still masked; the list
+#                                           goes to <results>/scheduler.txt
 # Each fault fails the build ("WAY-IMAGE FAILED scheduler: ...").
 set -eu
 mode=${1:?stop or check}
@@ -60,25 +62,32 @@ for unit in $units; do
     load=$(systemctl show -P LoadState "$unit")
     active=$(systemctl show -P ActiveState "$unit")
     entered=$(systemctl show -P ActiveEnterTimestampMonotonic "$unit")
-    printf '%s load=%s active=%s entered=%s\n' "$unit" "$load" "$active" "${entered:-0}" >> "$results/scheduler.txt"
-    set -- "$load" "$active" "${entered:-0}"
+    # A one-shot job (most daily jobs are) goes from inactive to activating and back, and never
+    # enters "active": that it LEFT the inactive state, or that its main process started, shows it ran.
+    left=$(systemctl show -P InactiveExitTimestampMonotonic "$unit")
+    started=$(systemctl show -P ExecMainStartTimestampMonotonic "$unit")
+    printf '%s load=%s active=%s entered=%s left-inactive=%s main-started=%s\n' "$unit" "$load" "$active" \
+        "${entered:-0}" "${left:-0}" "${started:-0}" >> "$results/scheduler.txt"
     # Not found is a unit no package of the guest has (a daemon of the list absent): nothing runs.
-    [ "$1" = masked ] || [ "$1" = not-found ] || fail "$unit is $1, not masked"
+    [ "$load" = masked ] || [ "$load" = not-found ] || fail "$unit is $load, not masked"
     case "$unit" in
     *.timer)
         # A timer another unit starts at boot (the default base's sysstat.service starts its own
         # three) is stopped and masked here before any package moves; a timer writes nothing
-        # itself, its job does, and no job may have been active at any moment of the boot.
-        [ "$2" = inactive ] || ran="$ran $unit"
-        [ "${3:-0}" = 0 ] || armed="$armed $unit" ;;
+        # itself, its job does, and no job may have run at any moment of the boot.
+        [ "$active" = inactive ] || ran="$ran $unit"
+        [ "${entered:-0}" = 0 ] || armed="$armed $unit" ;;
     *)
-        [ "$2" = inactive ] && [ "${3:-0}" = 0 ] || ran="$ran $unit" ;;
+        [ "$active" = inactive ] && [ "${entered:-0}" = 0 ] && [ "${left:-0}" = 0 ] &&
+            [ "${started:-0}" = 0 ] || ran="$ran $unit" ;;
     esac
 done
-[ -z "$ran" ] || fail "active in this boot:$ran"
-for daemon in $daemons; do
-    if journalctl -b -q -o cat -u "$daemon" 2>/dev/null | grep -Eq 'Job .* started|CMD \('; then
-        fail "$daemon ran a job in this boot"
+[ -z "$ran" ] || fail "ran in this boot:$ran"
+# The journal of this boot names no start of a job or a daemon, and no job a daemon ran.
+for unit in $jobs $daemons; do
+    if journalctl -b -q -o cat -u "$unit" 2>/dev/null |
+            grep -Eq '^(Starting|Started|Finished|Stopping|Stopped) |Deactivated successfully|Job .* started|CMD \('; then
+        fail "$unit ran in this boot (its journal)"
     fi
 done
 echo "WAY-IMAGE scheduler $mode: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons masked; no job active in this boot${armed:+; timers another unit started at boot, stopped before the build:$armed}"

@@ -177,6 +177,34 @@ def probe(op, target, uid=1000, role='user', pass_fds=(), raw=False):
     return row
 
 
+def drm_facts(phase, fd):
+    """Data, no verdict (way-notrun round 2): what the session's pre-opened DRM descriptor
+    can learn of the shown framebuffer and which routes to its pixels it has, beside root's
+    own descriptor as the control that the routes work where they are allowed, and the
+    kernel's own list of which program made each framebuffer (debugfs)."""
+    facts = {}
+    if fd >= 0:
+        facts['session-descriptor'] = probe('drm-detail', f'fd:{fd}', pass_fds=(fd,))
+    facts['root-own-descriptor'] = probe('drm-detail', '/dev/dri/card0', 0)
+    debug = Path('/sys/kernel/debug/dri')
+    if not debug.is_dir():
+        run(['mount', '-t', 'debugfs', 'none', '/sys/kernel/debug'], check=False)
+    listing = ''
+    for path in sorted(debug.glob('*/framebuffer')) if debug.is_dir() else []:
+        try:
+            listing += f'== {path}\n' + path.read_text()
+        except OSError as error:
+            listing += f'== {path}: {error}\n'
+    owners = {int(m[1]): m[2].strip() for m in
+              re.finditer(r'framebuffer\[(\d+)\]:\s*\n\s*allocated by = (.*)', listing)}
+    facts['framebuffer-owners'] = owners
+    (RESULTS / f'drm-{phase}.json').write_text(json.dumps(facts, indent=2) + '\n')
+    (RESULTS / f'drm-{phase}-framebuffers.txt').write_text(listing)
+    for key, value in facts.items():
+        print(f'WAY-RT5 DATA drm {phase} {key} {json.dumps(value, sort_keys=True)}', flush=True)
+    return facts
+
+
 def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined'), uid=1000):
     good = None
     if control:
@@ -458,6 +486,7 @@ def desktop():
     else:
         assert marker == b'N'
     drm_control = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else None
+    drm_facts('before-card', drm_fd)
     for key, value in [('idle-delay', '0')]:
         run(['gsettings', 'set', 'org.gnome.desktop.session', key, value], uid=1000)
     # Actual ordinary session sockets and APIs, before the freeze.
@@ -708,6 +737,7 @@ def desktop():
                 denied(name, op, path)
             drm_attack = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else \
                 probe('drm-fb', '/dev/dri/card0')
+            drm_facts('during-card', drm_fd)
             drm_real = baseline['routes'].get('drm-capture', {}).get('user')
             if drm_attack['rc'] == 0:
                 verdict('drm-capture', 'OPEN',

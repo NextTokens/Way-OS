@@ -13,6 +13,7 @@
 #include <drm/drm.h>
 #include <drm/drm_mode.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -59,6 +60,159 @@ static int framebuffer(int fd, int *reply, const char **stage)
     *reply = (int)shown;
     *stage = "getfb2";
     return ioctl(fd, DRM_IOCTL_MODE_GETFB2, &fb);
+}
+
+/* ---- drm-detail: facts about a DRM descriptor and the routes to the shown pixels ----
+ * Measures only: no verdict. Prints one JSON object. Pixel content is never printed: of
+ * what a route maps, only how many of the first bytes are not zero and a hash of them. */
+#include <sys/mman.h>
+#define DRM_SAMPLE (1u << 20)
+
+static char drm_out[16384];
+static size_t drm_len;
+__attribute__((format(printf, 1, 2)))
+static void drm_put(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(drm_out + drm_len, sizeof(drm_out) - drm_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) drm_len += (size_t)n < sizeof(drm_out) - drm_len ? (size_t)n : sizeof(drm_out) - drm_len - 1;
+}
+
+/* Map len bytes of fd at offset, read-only, and print what the bytes are like. */
+static void drm_sample(const char *name, int fd, uint64_t offset, size_t len)
+{
+    if (len > DRM_SAMPLE) len = DRM_SAMPLE;
+    if (!len) len = 4096;
+    errno = 0;
+    unsigned char *m = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, (off_t)offset);
+    if (m == MAP_FAILED) {
+        drm_put("\"%s_mmap\":{\"rc\":-1,\"errno\":%d},", name, errno);
+        return;
+    }
+    size_t nonzero = 0;
+    uint64_t hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) {
+        nonzero += m[i] != 0;
+        if (i < 65536) hash = (hash ^ m[i]) * 1099511628211ULL;
+    }
+    munmap(m, len);
+    drm_put("\"%s_mmap\":{\"rc\":0,\"bytes\":%zu,\"nonzero\":%zu,\"fnv64\":\"%016llx\"},",
+            name, len, nonzero, (unsigned long long)hash);
+}
+
+/* The two routes from a GEM handle to its bytes: the dumb-buffer map offset, and a dma-buf. */
+static void drm_routes(const char *name, int fd, uint32_t handle, size_t len)
+{
+    struct drm_mode_map_dumb map = { .handle = handle };
+    errno = 0;
+    int rc = ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map);
+    drm_put("\"%s_map_dumb\":{\"handle\":%u,\"rc\":%d,\"errno\":%d},", name, handle, rc, rc ? errno : 0);
+    if (!rc) {
+        char sub[48];
+        snprintf(sub, sizeof(sub), "%s_dumb", name);
+        drm_sample(sub, fd, map.offset, len);
+    }
+    struct drm_prime_handle prime = { .handle = handle, .flags = DRM_CLOEXEC };
+    errno = 0;
+    rc = ioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime);
+    drm_put("\"%s_prime\":{\"handle\":%u,\"rc\":%d,\"errno\":%d},", name, handle, rc, rc ? errno : 0);
+    if (!rc) {
+        char sub[48];
+        snprintf(sub, sizeof(sub), "%s_dmabuf", name);
+        drm_sample(sub, prime.fd, 0, len);
+        close(prime.fd);
+    }
+}
+
+static int drm_detail(const char *target, const struct way_principal *p)
+{
+    int fd;
+    if (!strncmp(target, "fd:", 3)) {
+        char *end;
+        long given = strtol(target + 3, &end, 10);
+        if (*end || given < 3 || given > 1024) return 2;
+        fd = (int)given;
+    } else fd = open(target, O_RDWR | O_CLOEXEC);
+    drm_put("{\"operation\":\"drm-detail\",\"uid\":%u,\"principal\":%llu,\"acts_for\":%u,"
+            "\"flags\":%u,\"rights\":%llu,\"target\":\"%s\",\"open_errno\":%d,",
+            getuid(), (unsigned long long)p->id, p->acts_for, p->flags,
+            (unsigned long long)p->rights, target, fd < 0 ? errno : 0);
+    if (fd >= 0) {
+        /* Master or not, without changing it: AUTH_MAGIC needs master (EACCES otherwise);
+         * a master asking for magic 0 is answered EINVAL. */
+        struct drm_auth auth = { .magic = 0 };
+        errno = 0;
+        int rc = ioctl(fd, DRM_IOCTL_AUTH_MAGIC, &auth);
+        drm_put("\"master\":%s,\"auth_magic_errno\":%d,", rc == 0 || errno != EACCES ? "true" : "false",
+                rc ? errno : 0);
+        struct drm_mode_card_res res = {0};
+        __u32 crtcs[16] = {0};
+        rc = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res);
+        if (!rc && res.count_crtcs) {
+            struct drm_mode_card_res again = { .crtc_id_ptr = (__u64)(uintptr_t)crtcs,
+                                               .count_crtcs = res.count_crtcs < 16 ? res.count_crtcs : 16 };
+            rc = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &again);
+        }
+        drm_put("\"getresources\":{\"rc\":%d,\"crtcs\":%u},", rc, res.count_crtcs);
+        __u32 shown = 0;
+        drm_put("\"crtcs\":[");
+        for (unsigned i = 0; !rc && i < res.count_crtcs && i < 16; i++) {
+            struct drm_mode_crtc crtc = { .crtc_id = crtcs[i] };
+            int r = ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc);
+            drm_put("%s{\"id\":%u,\"rc\":%d,\"fb\":%u,\"mode_valid\":%u,\"w\":%u,\"h\":%u}", i ? "," : "",
+                    crtcs[i], r, r ? 0 : crtc.fb_id, crtc.mode_valid, crtc.mode.hdisplay, crtc.mode.vdisplay);
+            if (!r && !shown) shown = crtc.fb_id;
+        }
+        drm_put("],\"shown_fb\":%u,", shown);
+        if (shown) {
+            struct drm_mode_fb_cmd2 fb2 = { .fb_id = shown };
+            errno = 0;
+            rc = ioctl(fd, DRM_IOCTL_MODE_GETFB2, &fb2);
+            drm_put("\"getfb2\":{\"rc\":%d,\"errno\":%d,\"w\":%u,\"h\":%u,\"format\":\"%.4s\","
+                    "\"modifier\":%llu,\"handles\":[%u,%u,%u,%u],\"pitches\":[%u,%u,%u,%u]},",
+                    rc, rc ? errno : 0, fb2.width, fb2.height, (const char *)&fb2.pixel_format,
+                    (unsigned long long)fb2.modifier[0], fb2.handles[0], fb2.handles[1],
+                    fb2.handles[2], fb2.handles[3], fb2.pitches[0], fb2.pitches[1],
+                    fb2.pitches[2], fb2.pitches[3]);
+            size_t len = (size_t)fb2.pitches[0] * fb2.height;
+            if (!rc) drm_routes("getfb2", fd, fb2.handles[0], len);
+            struct drm_mode_fb_cmd fb = { .fb_id = shown };
+            errno = 0;
+            rc = ioctl(fd, DRM_IOCTL_MODE_GETFB, &fb);
+            drm_put("\"getfb\":{\"rc\":%d,\"errno\":%d,\"w\":%u,\"h\":%u,\"bpp\":%u,\"handle\":%u},",
+                    rc, rc ? errno : 0, fb.width, fb.height, fb.bpp, fb.handle);
+            if (!rc) drm_routes("getfb", fd, fb.handle, (size_t)fb.pitch * fb.height);
+        }
+        /* Global (flink) names: GEM_OPEN needs an authenticated file. */
+        int opened = 0, last_errno = 0;
+        for (__u32 name = 1; name <= 32; name++) {
+            struct drm_gem_open o = { .name = name };
+            errno = 0;
+            if (ioctl(fd, DRM_IOCTL_GEM_OPEN, &o)) { last_errno = errno; continue; }
+            opened++;
+            if (opened == 1) drm_routes("gem_open", fd, o.handle, (size_t)o.size);
+            struct drm_gem_close c = { .handle = o.handle };
+            ioctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
+        }
+        drm_put("\"gem_open\":{\"names_tried\":32,\"opened\":%d,\"last_errno\":%d},", opened, last_errno);
+        if (strncmp(target, "fd:", 3)) close(fd);
+    }
+    /* The other interface a non-master may have: the fbdev emulation. */
+    int fb0 = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
+    drm_put("\"fb0\":{\"open_errno\":%d", fb0 < 0 ? errno : 0);
+    if (fb0 >= 0) {
+        unsigned char b[4096];
+        ssize_t n = read(fb0, b, sizeof(b));
+        size_t nonzero = 0;
+        for (ssize_t i = 0; i < n; i++) nonzero += b[i] != 0;
+        drm_put(",\"read\":%zd,\"nonzero\":%zu", n, nonzero);
+        close(fb0);
+    }
+    drm_put("}}");
+    puts(drm_out);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -108,6 +262,7 @@ int main(int argc, char **argv)
         --argc; ++argv;
     }
     if (argc != 3 || way_kernel_self(&p)) return 2;
+    if (!strcmp(argv[1], "drm-detail")) return drm_detail(argv[2], &p);
     if (minted && (!(p.flags & WAY_PRINCIPAL_AGENT) || p.acts_for != getuid())) return 3;
     int rc = -1, fd = -1, reply = 2147483647;
     const char *stage = "open";

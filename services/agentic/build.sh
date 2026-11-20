@@ -21,6 +21,8 @@ flags="$flags -ffile-prefix-map=$WL=/waylinux"
 rustflags="$rustflags --remap-path-prefix=$WL=/waylinux"
 case $mode in
  plain|san)
+ # The host stand-ins: the gate client (wayagent_cli.c, through platform.c) speaks their wire.
+ flags="$flags -DWAY_STANDIN_WIRE"
  backend='services/compat/way_rights_stub.c services/compat/way_audit_file.c services/compat/way_ticket_stub.c'
  if [ "$mode" = san ]; then
    flags="$flags -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"

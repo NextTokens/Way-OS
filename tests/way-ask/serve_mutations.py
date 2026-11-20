@@ -72,9 +72,18 @@ MUTATIONS = [
      'the polkit check runs with no new privileges'),
     ('client-guardian', CLIENT, '    if (tty >= 0)\n        tcsetattr(tty, TCSANOW, &saved);', '',
      'the service killed with echo off'),
+    # A read that takes nothing: only the system call witness can see it.
     ('client-reads-terminal', CLIENT, '    for (;;) {\n        n = recv(s, buf, sizeof buf, 0);',
-     '    { char c; if (read(tty, &c, 1) < 0) return 1; }\n    for (;;) {\n        n = recv(s, buf, sizeof buf, 0);',
-     "owner-set: the owner's interaction did not complete"),
+     '    { char c; if (read(tty, &c, 0) < 0) return 1; }\n    for (;;) {\n        n = recv(s, buf, sizeof buf, 0);',
+     'the client never reads its terminal'),
+    ('connected-at-request', PEER, '    /* Also still connected, with nothing more sent after the request. */\n    return way_ai_recheck(out);',
+     '    return check_live(out);',
+     'extra-message: refused'),
+    ('read-write-terminal', PEER, '    if (access < 0 || (access & O_ACCMODE) != O_RDWR)\n        return E_TERMINAL;\n', '',
+     'terminal-wronly: refused'),
+    ('recheck-after-lock', RS, '    if let Some(bound) = &context.served { peer_check(bound)?; }\n    audit(base, context, "prepare", "intent"',
+     '    audit(base, context, "prepare", "intent"',
+     'a requester that turns agent while waiting for the lock'),
 ]
 
 

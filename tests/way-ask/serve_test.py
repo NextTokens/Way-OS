@@ -89,6 +89,8 @@ def raw_client(mode, path, result):
         fds = [os.open(result + '.plain', os.O_RDWR | os.O_CREAT, 0o600)]
     elif mode == 'ptmx':
         fds = [os.open('/dev/ptmx', os.O_RDWR | os.O_NOCTTY)]
+    elif mode == 'wronly':
+        fds = [os.open(f'/proc/self/fd/{tty}', os.O_WRONLY | os.O_NOCTTY)]  # its own terminal, write-only
     elif mode == 'foreign':
         _master, other = os.openpty()  # a terminal of this user that is not its own
         fds = [other]
@@ -184,7 +186,7 @@ from pathlib import Path
 status = {{line.split(':')[0]: line.split(':', 1)[1].strip()
           for line in Path('/proc/self/status').read_text().splitlines() if ':' in line}}
 with open({str(PKCHECK_LOG)!r}, 'a') as log:
-    log.write(json.dumps({{'argv': sys.argv[1:], 'pid': os.getpid(),
+    log.write(json.dumps({{'argv': sys.argv[1:], 'pid': os.getpid(), 'environ': dict(os.environ),
                           'NoNewPrivs': status['NoNewPrivs'], 'CapEff': status['CapEff'],
                           'CapPrm': status['CapPrm'], 'CapAmb': status['CapAmb']}}) + '\\n')
 mode = Path({str(PKCHECK_MODE)!r}).read_text().strip()
@@ -201,6 +203,8 @@ PKCHECK.chmod(0o700)
 VALIDATOR.write_text(f'''#!/bin/sh
 grep -E '^(NoNewPrivs|CapEff|CapPrm|CapAmb):' /proc/self/status | tr '\\n\\t' '  ' >> {VALIDATOR_LOG}
 echo >> {VALIDATOR_LOG}
+# Its arguments and environment, after the key was typed: for the leak check.
+{{ printf 'ARGV'; printf ' %s' "$@"; echo; env; echo END; }} >> {VALIDATOR_LOG}.environ
 exec {BIN / 'wayllm-broker'} "$@"
 ''')
 VALIDATOR.chmod(0o700)
@@ -467,6 +471,7 @@ try:
     refused_before_anything('nofd', 'a request carries exactly one terminal', 'no-descriptor')
     refused_before_anything('twofds', 'a request carries exactly one terminal', 'two-descriptors')
     refused_before_anything('two-messages', 'a request carries exactly one terminal', 'two-rights-messages')
+    refused_before_anything('extra', 'malformed request', 'extra-message')
     refused_before_anything('badop', 'malformed request', 'unknown-operation')
     refused_before_anything('trailing', 'malformed request', 'forged-trailing-field')
     refused_before_anything('oversize', 'malformed request', 'oversize-request')
@@ -564,6 +569,7 @@ try:
                            ('file', "the descriptor is not the requester's own controlling terminal"),
                            ('ptmx', "the descriptor is not the requester's own controlling terminal"),
                            ('foreign', "the descriptor is not the requester's own controlling terminal"),
+                           ('wronly', "the descriptor is not the requester's own controlling terminal"),
                            ('noctty', "the descriptor is not the requester's own controlling terminal"),
                            ('background', 'the requester is not in the foreground of its terminal')):
         refused_before_anything(mode, expected, f'terminal-{mode}')
@@ -633,7 +639,10 @@ try:
         check(any(f'read({fd},' in line for line in probe_trace.splitlines() for fd in fds),
               'control: the witness sees a reader of the terminal')
     else:
-        print('  NOT RUN the client system call witness (no strace on this host)', flush=True)
+        check(False, 'the client system call witness needs strace on this host')
+    children = Path(str(VALIDATOR_LOG) + '.environ').read_text() + json.dumps(pkcheck_calls())
+    check('ARGV --check-config-file' in children and not any(key in children for key in keys),
+          'no key in the arguments or environment of the service\'s children, after the key was typed')
     logs = b''.join(path.read_bytes() for path in WORK.glob('*.log'))
     check(keys[0].encode() not in logs and keys[1].encode() not in logs and
           keys[0].encode() not in (root / 'audit.log').read_bytes(),
@@ -710,6 +719,31 @@ try:
           rows.index('replace.outcome localhost activated', len(rows) - 8) < len(rows) - 4 and
           key_files(root) == [],
           'a second request waits for the first under the lock, then runs', rows[-8:])
+    # A second request waits for the lock; its requester becomes an agent meanwhile: refused
+    # once it has the lock, before any record of its own.
+    before_rows = len(records(root))
+    first = client('set')  # the root is unconfigured again after the removal above
+    first_service = start_service(root, 'lock-wait-first')
+    first.wait_for(b'HTTPS provider endpoint: ')
+    second = client('remove')
+    second_service = start_service(root, 'lock-wait-second')
+    second.wait_for(b'another setup is in progress; waiting')
+    PRINCIPAL.write_text(f'0 0 {UID}\npid={second.pid} 11 1 {UID}\n')
+    first.type(ENDPOINT.encode() + b'\n')
+    first.wait_for(b'Provider model name: ')
+    first.type(b'test-model\n')
+    first.wait_for(b'Provider key (input hidden): ')
+    first.type(keys[3].encode() + b'\n')
+    first.finish()
+    wait_service(first_service)
+    second.finish()
+    wait_service(second_service)
+    principal(f'0 0 {UID}')
+    rows = sequence(root)[before_rows:]
+    check(os.waitstatus_to_exitcode(second.status) == 1 and b'an agent cannot configure AI' in second.transcript and
+          rows == ['prepare.intent none pending', 'prepare.outcome none ready',
+                   'set.intent localhost pending', 'set.outcome localhost activated'],
+          'a requester that turns agent while waiting for the lock is refused before any record of its own', rows)
     root = fresh_root('actor')
     term, status, rc, _ = configure(root, 'set', keys[0], 'actor', PKEXEC_UID=4242)
     check(rc == 0 and all(actor == str(UID) for _, actor, _, _ in records(root)),
@@ -965,7 +999,10 @@ try:
             ('world-writable socket', 'image/guest/way-ai-setup.socket', 'SocketMode=0660', 'SocketMode=0666'),
             ('one connection only', 'image/guest/way-ai-setup.socket', 'MaxConnections=8', 'MaxConnections=1'),
             ('trigger limit back', 'image/guest/way-ai-setup.socket', 'TriggerLimitIntervalSec=0\n', ''),
-            ('socket not enabled', 'image/builder.sh', '    way-ai-setup.socket\n', '\n')):
+            ('socket not enabled', 'image/builder.sh', '    way-ai-setup.socket\n', '\n'),
+            ('the validator not the broker\'s launcher', 'image/ai_setup.rs',
+             'const BROKER: &str = "/usr/local/bin/wayllm-broker";',
+             'const BROKER: &str = "/opt/way-ask/lib/ld-linux-x86-64.so.2";')):
         copy = WORK / 'units-copy'
         shutil.rmtree(copy, ignore_errors=True)
         for part in ('image', 'desktop', 'services', 'tools/instance'):

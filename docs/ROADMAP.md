@@ -222,9 +222,9 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | A test that did not run is not a pass | 9 | Done |  |
 | Kernel builds that do not depend on where the folders are | 5 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
-| Byte-identical builds of both image kinds | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
 | Decided: the system is built from Debian 13 | 8 | Done |  |
+| A record of what held on the earlier base, case by case | 9 | Done |  |
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
 | The Debian package source pinned by what it serves | 5 | Done |  |
 | Desktop, consent card and the trusted screens on the Debian desktop | 3 | Done |  |
@@ -237,6 +237,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
+| Byte-identical builds of both image kinds | 5 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | The consent card says clearly who asks and what state it is in | 3 | Todo |  |
@@ -247,7 +248,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | The security model and its stated limits | 8 | Todo |  |
 | State the preview's update story plainly | 6 | Todo |  |
 | Alpha exit: an outside tester completes the walk from the guide alone | 9 | Todo |  |
-| A record of what held on the earlier base, case by case | 9 | Todo |  |
 | The image pipeline on the Debian base | 3 | Todo |  |
 | The published root installed fresh from the pinned list | 3 | Todo |  |
 | Every program of ours in the image is compiled in the builder guest | 5 | Todo |  |

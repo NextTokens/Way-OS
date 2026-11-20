@@ -119,17 +119,8 @@ variant 'a later privileged start step' 'ExecStartPre=+/bin/true'
 variant 'another PAM service' 'PAMName=login'
 variant 'another user' 'User=nobody'
 variant 'a dynamic user' 'DynamicUser=yes'
-mkdir -p /run/systemd/system/way-sak-kiosk.service.d
-printf '[Service]\nEnvironment=WAY_CONTROL=1\n' > /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
-refused 'a new drop-in not yet loaded'
-rm /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
-systemctl daemon-reload
-cp /run/systemd/system/way-prompt-kiosk.service.d/devices.conf /run/kiosk-control-devices.conf
-printf '# edited\n' >> /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
-refused 'an edited drop-in not yet reloaded'
-cp /run/kiosk-control-devices.conf /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
-rm /run/kiosk-control-devices.conf
-systemctl daemon-reload
+# (A new drop-in of an inactive unit: systemd 257 loads it at once, without a reload, so the check
+# judges it as in effect; the variants above are that case. A running unit's below.)
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the drop-in controls'
 cp /etc/way-prompt/desktop /run/kiosk-control-desktop
 printf 'one\n' > /etc/way-prompt/desktop
@@ -330,6 +321,13 @@ until pgrep -u 61200 -x gjs > /dev/null; do n=$((n+1)); [ "$n" -lt 1000 ] || fai
 echo "WAY-KIOSK-CONTROL watcher window: card program running when the socket appeared: $gjs_then; started $(( ($(date +%s%N) - socket_at) / 1000000 )) ms after it"
 python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/live-baseline.log" 2>&1 ||
     { tail -n 3 "$WAY_RESULTS/live-baseline.log"; fail 'live: the probe failed the kiosk as installed'; }
+# A drop-in written while the kiosk runs is not loaded until a reload: the check must refuse the
+# drift (on disk against loaded, or a reload pending).
+mkdir -p /run/systemd/system/way-sak-kiosk.service.d
+printf '[Service]\nEnvironment=WAY_CONTROL=1\n' > /run/systemd/system/way-sak-kiosk.service.d/zz-running.conf
+echo "WAY-KIOSK-CONTROL running kiosk with a new drop-in: $(systemctl show way-sak-kiosk.service -p NeedDaemonReload -p DropInPaths | tr '\n' ' ')"
+refused 'a drop-in written while the kiosk runs'
+rm /run/systemd/system/way-sak-kiosk.service.d/zz-running.conf
 kgid=$(id -g way-prompt)
 setpriv --euid=61200 --egid="$kgid" --clear-groups sleep 60 &
 euid=$!
@@ -375,6 +373,7 @@ if [ "$class" = user ]; then
     systemctl daemon-reload
 fi
 systemctl stop way-sak-kiosk.service
+systemctl daemon-reload
 n=0
 while [ -n "$(kiosk_left)" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: kiosk account processes outlived the stop'; sleep .05; done
 busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > /dev/null

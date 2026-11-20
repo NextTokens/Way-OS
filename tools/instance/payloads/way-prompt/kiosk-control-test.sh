@@ -128,15 +128,23 @@ refused 'a malformed desktop record'
 cp /run/kiosk-control-desktop /etc/way-prompt/desktop
 rm /run/kiosk-control-desktop
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the record control'
-# Review r2, note 2: the cost of one check (programs started, from the kernel's last pid, and the
-# most tasks at once, from the cgroup of a scope that runs it), now and before the fix.
+# Review r2, note 2: the cost of one check (processes started, from the kernel's count of forks
+# since boot, read by the shell itself; and the most tasks at once, from the cgroup of a scope that
+# runs it), now and before the fix. The fewest of three runs (other activity only adds).
+forks() {
+    while read -r key value rest; do
+        [ "$key" != processes ] || { echo "$value"; return; }
+    done < /proc/stat
+}
 cost() {  # <label> <script>
     best=
     for i in 1 2 3; do
-        a=$(cat /proc/sys/kernel/ns_last_pid)
+        forks > /run/kiosk-cost.a
         sh "$2" check > /dev/null 2>&1 || :
-        b=$(cat /proc/sys/kernel/ns_last_pid)
-        n=$((b - a - 1))
+        forks > /run/kiosk-cost.b
+        read -r a < /run/kiosk-cost.a
+        read -r b < /run/kiosk-cost.b
+        n=$((b - a))
         [ -n "$best" ] && [ "$best" -le "$n" ] || best=$n
     done
     peak=$(systemd-run --quiet --scope --unit="kiosk-cost-$1-$$" sh -c \

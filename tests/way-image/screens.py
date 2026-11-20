@@ -65,10 +65,11 @@ def solid_desktop_visible(image, colour, minimum=0.98):
 
 def overview_visible(image, colour, minimum=0.98):
     """Whether the Overview shows (Shell 48 starts a session in it): the colour over the centre
-    (its workspace view), not over the side strips (darkened around it)."""
+    (its workspace view), not over a side strip (darkened around it; the next workspace's edge
+    may show in the right one)."""
     image = image.convert('RGB')
     return solid_share(image, DESKTOP_REGION, colour) >= minimum and \
-        all(solid_share(image, region, colour) < .5 for region in SIDE_REGIONS)
+        any(solid_share(image, region, colour) < .5 for region in SIDE_REGIONS)
 
 
 def parse_colour(text):

@@ -50,7 +50,10 @@ def main():
     case('another colour, 10 off', screen((12, 70, 146)), False)
     # Shell 48's Overview: the workspace view in the colour, its surround darkened.
     overview = screen((34, 34, 38), [((179, 108, 1101, 660), DRAWN)])
+    # As the Debian image's walk shows it: the next workspace's edge at the right.
+    overview_peek = screen((34, 34, 38), [((179, 108, 1101, 660), DRAWN), ((1192, 125, 1279, 643), DRAWN)])
     case('the Overview (same colour over the centre)', overview, False)
+    case('the Overview with the next workspace at the right', overview_peek, False)
     case('a terminal over the centre', screen(boxes=[((300, 150, 980, 650), (36, 31, 49))]), False)
     case('a light terminal over the centre', screen(boxes=[((300, 150, 980, 650), (250, 250, 250))]), False)
     case('the Ask Bar', screen(boxes=[((100, 433, 1180, 780), (24, 33, 43))]), False)
@@ -58,7 +61,8 @@ def main():
     case('the greeter', screen((34, 34, 38)), False)
     case('a trusted screen', Image.new('RGB', (1280, 800), (21, 38, 56)), False)
     # The Overview detector (the walk leaves the Overview with Esc only at a session's start).
-    for name, image, expected in (('the Overview', overview, True), ('the plain desktop', screen(), False),
+    for name, image, expected in (('the Overview', overview, True), ('the Overview with the next workspace', overview_peek, True),
+                                  ('the plain desktop', screen(), False),
                                   ('the greeter', screen((34, 34, 38)), False),
                                   ('a terminal over the Overview', screen((34, 34, 38), [
                                       ((179, 108, 1101, 660), DRAWN), ((300, 150, 980, 650), (36, 31, 49))]), False)):

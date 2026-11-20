@@ -118,8 +118,15 @@ wait_prompt_session() {
         sleep .05
     done
 }
+# Before any trusted screen: the kiosk account cannot get a user service manager and no desktop
+# account the prompt serves holds a static device group (kiosk-session check, on every base; on
+# a logind without user-light the kiosk units run it again as their first step).
+kiosk_ready() {
+    /usr/lib/way-prompt/kiosk-session check >&2
+}
 case "$1" in
 start)
+    kiosk_ready
     # A second start must not replace an earlier kiosk's return record.
     for unit in way-prompt-kiosk.service way-sak-kiosk.service; do
         case "$(systemctl show "$unit" -p ActiveState --value)" in
@@ -173,6 +180,7 @@ start)
     echo "prompt active session=$session desktop=$desktop frozen=yes"
     ;;
 attention)
+    kiosk_ready
     stale=0
     if [ -f "$state/session" ]; then
         session=

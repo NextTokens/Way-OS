@@ -79,7 +79,9 @@ both payloads carry a `bases` file).
 network-manager`, from Debian's `main` through the base's pinned snapshot only), no
 recommended packages. The account is the base's own: `account.sh` reads `.way-base`
 (`WL_INSTANCE_USER`), or, on the default base, which has none, the default user of the image's
-own cloud-init configuration; no payload or test names an account. GDM's file is the one that
+own cloud-init configuration; no payload or test of the desktop layer, the way-desktop and
+way-prompt suites and the SAK walk names an account (other suites still do: `image/builder.sh`,
+`tests/way-auditload`, `tests/way-phrase`, `tests/way-redteam5`). GDM's file is the one that
 base's GDM reads: Debian's `/etc/gdm3/daemon.conf`, Ubuntu's (patched) `/etc/gdm3/custom.conf`.
 It sets automatic login, `WaylandEnable=true` and `XorgEnable=false`.
 
@@ -99,7 +101,10 @@ disk under test, and `payloads/desktop-check` refuses an X11 session or offered 
 Xwayland is installed on both bases and is not an X server of that kind: the compositor
 starts it for X clients of the session it belongs to (below).
 
-**What changed in the code for 48.** Two things, both in the extension:
+**What changed in the extension for 48.** Two things (the trusted screens' changes for the
+older stack are in [way-prompt.md](way-prompt.md), "Processes and authority": the session
+class, `desktop/prompt/kiosk-session`, the device-group check, and the face `card.js` and
+`no-card.js` name):
 
 | Change | Why |
 |---|---|
@@ -114,10 +119,11 @@ cover window, and the prompt and attention walks need an ordinary window to show
 as an Overview preview. That is fixture state, not part of the security behaviour; the card
 itself is the same `ModalDialog` either way.
 
-Nothing else changed: `St.BoxLayout`'s `vertical` is deprecated in 48 in favour of
+Nothing else changed in the extension: `St.BoxLayout`'s `vertical` is deprecated in 48 in favour of
 `orientation` and still works on both. The arming delay starts at the first `after-paint`
 after `opened` on both Shells; the walk's early click is refused on both (the judge requires
-the refusal inside 600 ms).
+the refusal inside 600 ms). The card over the Shell's Overview is reasoned from its modal grab,
+not walked: the walks leave the Overview before the card steps.
 
 **Interfaces the desktop code uses, and the versions they were seen working on** (default
 base: Ubuntu 26.04; Debian base: Debian 13, snapshot 20261118T000000Z):
@@ -144,9 +150,11 @@ clients. Our in-desktop pieces are not X windows: the Ask Bar and the consent ca
 actors drawn by the compositor, so such a client cannot list them, cannot read their pixels
 (`GetImage` of the root window over the card is refused: rootless Xwayland holds no Wayland
 surface), and its XTEST keys and clicks go to X clients only. `tests/way-desktop/x_probe.py`
-shows it on both bases while the card waits: the probe's own X window receives the key it
-fakes (the positive control), then three Returns (Return denies) and a click on APPROVE leave
-the card untouched. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
+shows it on the Debian base (Shell 48) while the card waits: the probe's own X window receives
+the key it fakes (the positive control), then three Returns (Return denies) and a click on
+APPROVE leave the card untouched. On the default base (Shell 50) the positive control does not
+hold (below), and the walk prints `WAY-DESKTOP NOTSHOWN XTEST` and its judge records
+`xtest_card_case: not shown` instead of a pass. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
 Xorg" the Shell itself is an X client and any X client of the user could watch and inject into
 the card. That session is what the layer refuses. The kiosk card and attention screen run on
 VT 8 in their own compositor, without any X listener (the interposer), on both bases.

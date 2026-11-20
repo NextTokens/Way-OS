@@ -13,6 +13,13 @@ payload=$(sh "$WL/tests/way-prompt/build.sh")
 control=$(mktemp -d "$TMPDIR/kiosk-control-XXXXXX")
 cp -R "$payload/." "$control/"
 cp "$WL/tools/instance/payloads/way-prompt/kiosk-control-test.sh" "$control/test.sh"
+# Optional: a folder with earlier versions of kiosk-session, kiosk_isolation.py and wayland-only.sh;
+# each control then also records what that code said of the same state (that a fix is needed).
+if [ -n "${WL_KIOSK_CONTROL_BEFORE:-}" ]; then
+    mkdir -p "$control/before"
+    cp "$WL_KIOSK_CONTROL_BEFORE/kiosk-session" "$WL_KIOSK_CONTROL_BEFORE/kiosk_isolation.py" \
+        "$WL_KIOSK_CONTROL_BEFORE/wayland-only.sh" "$control/before/"
+fi
 status=0
 WL_INSTANCE_BASE=way-prompt WL_INSTANCE_DISPLAY=1 WL_VM_MEMORY=2048 WL_VM_SECONDS=240 \
     sh "$WL/tools/instance/run-instance.sh" "$control" || status=$?

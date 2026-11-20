@@ -31,7 +31,8 @@ for session in $(loginctl list-sessions --no-legend | awk '{ print $1 }'); do
     case "$facts" in *" x11 "*) echo "WAY-DESKTOP FAILED an X11 session: $facts"; exit 1 ;; esac
 done
 [ "$kind" = wayland ] || { echo "WAY-DESKTOP FAILED no active Wayland session of the default user"; exit 1; }
-for dir in /usr/share/xsessions /etc/X11/sessions; do
+# Every folder GDM reads X sessions from (as tools/instance/payloads/desktop/wayland-only.sh).
+for dir in /usr/share/xsessions /usr/local/share/xsessions /etc/X11/sessions /usr/share/gdm/BuiltInSessions; do
     ! ls "$dir"/*.desktop > /dev/null 2>&1 || { echo "WAY-DESKTOP FAILED X sessions offered in $dir"; exit 1; }
 done
 
@@ -43,8 +44,8 @@ sleep 5
 free -m | awk '$1 == "Mem:" { print "WAY-DESKTOP memory-mib total=" $2 " used=" $3 " available=" $7 }'
 ps -eo rss,comm --sort=-rss | awk 'NR > 1 && NR < 5 { printf "WAY-DESKTOP rss-mib %d %s\n", $1 / 1024, $2 }'
 system=$(systemctl list-units --failed --plain --no-legend | cut -d' ' -f1)
-user=$(sudo -u "$user" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user list-units --failed --plain --no-legend | cut -d' ' -f1)
-echo "WAY-DESKTOP failed-units system=$(echo $system | wc -w) user=$(echo $user | wc -w) $system $user"
+user_failed=$(sudo -u "$user" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user list-units --failed --plain --no-legend | cut -d' ' -f1)
+echo "WAY-DESKTOP failed-units system=$(echo $system | wc -w) user=$(echo $user_failed | wc -w) $system $user_failed"
 sudo -u "$user" XDG_RUNTIME_DIR=/run/user/$uid systemctl --user is-system-running | sed 's/^/WAY-DESKTOP user-manager /'
 journalctl -b --no-pager -p warning _COMM=gnome-shell > "$WAY_RESULTS/gnome-shell-warnings.log" 2>&1
 exit 0

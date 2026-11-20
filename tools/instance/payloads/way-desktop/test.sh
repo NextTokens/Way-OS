@@ -175,7 +175,13 @@ sleep 1
     [ "$(grep -c 'action=APPROVE' /run/way-desktop/presenter.log || :)" = "$approves" ] ||
     fail 'X client input reached the card'
 [ "$(wc -l < /run/way-desktop/starts)" = 1 ] || fail 'X client approved'
-echo 'WAY-DESKTOP PASS XTEST input of an X client of the user did not reach the card'
+# The case shows something only where XTEST reaches X clients at all: the probe's own window
+# received the key it faked (its positive control). Otherwise it is not shown on this base.
+if grep -Eq "^WAY-XPROBE positive control: XTEST key delivered to the probe's own X window [1-9][0-9]* time" "$WAY_RESULTS/x-probe.log"; then
+    echo 'WAY-DESKTOP PASS XTEST input of an X client of the user did not reach the card'
+else
+    echo 'WAY-DESKTOP NOTSHOWN XTEST: the positive control failed (the probe'"'"'s own X window received nothing), so the card case shows nothing on this base'
+fi
 as_user env WAYLAND_DISPLAY=wayland-0 gjs -m /way/payload/cover.js > "$WAY_RESULTS/cover.log" 2>&1 &
 cover_pid=$!
 sleep 1

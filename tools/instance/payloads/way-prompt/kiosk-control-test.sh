@@ -38,9 +38,21 @@ for u in way-prompt-kiosk way-sak-kiosk; do
     fi
 done
 "$kiosk" check || fail 'the provisioning check failed as installed'
+# The code before the review's fixes, when the run carries it (tests/way-prompt/kiosk-control.sh,
+# WL_KIOSK_CONTROL_BEFORE): each control also records what that code said of the same state.
+before=/way/payload/before
+before_check() {
+    [ -f "$before/kiosk-session" ] || return 0
+    if sh "$before/kiosk-session" check > "$WAY_RESULTS/before-check-$1.log" 2>&1; then
+        echo "WAY-KIOSK-CONTROL before the fix, the check passed with $1"
+    else
+        echo "WAY-KIOSK-CONTROL before the fix, the check also failed with $1: $(tail -n 1 "$WAY_RESULTS/before-check-$1.log")"
+    fi
+}
 refused() {  # <what> : the provisioning check must fail now
     if "$kiosk" check > "$WAY_RESULTS/check-$1.log" 2>&1; then fail "the check passed with $1"; fi
     echo "WAY-KIOSK-CONTROL PASS check refused $1: $(tail -n 1 "$WAY_RESULTS/check-$1.log")"
+    before_check "$1"
 }
 mkdir -p /var/lib/systemd/linger
 touch /var/lib/systemd/linger/way-prompt
@@ -71,6 +83,94 @@ fi
 rm /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
 systemctl daemon-reload
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass again'
+# Ways around the check through the kiosk unit's own configuration: each drop-in must make the
+# check fail (review r1, finding 1).
+variant() {  # <what> <drop-in lines>
+    mkdir -p /run/systemd/system/way-sak-kiosk.service.d
+    printf '[Service]\n%s\n' "$2" > /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
+    systemctl daemon-reload
+    refused "$1"
+    rm /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
+    systemctl daemon-reload
+}
+printf 'XDG_SESSION_CLASS=%s\n' "$class" > /run/kiosk-control.env
+variant 'a condition step' 'ExecCondition=/bin/true'
+variant 'an environment file' 'EnvironmentFile=/run/kiosk-control.env'
+variant 'an unset of the class' 'UnsetEnvironment=XDG_SESSION_CLASS'
+variant 'a passed-through class' 'PassEnvironment=XDG_SESSION_CLASS'
+variant 'an environment entry with a space' 'Environment="WAY_CONTROL=a b"'
+if [ "$class" = user ]; then
+    variant 'the check with its failure ignored' "ExecStartPre=
+ExecStartPre=-+$kiosk check"
+    variant 'the class command first' "ExecStartPre=
+ExecStartPre=+$kiosk class"
+    variant 'the check unprivileged' "ExecStartPre=
+ExecStartPre=$kiosk check"
+fi
+rm /run/kiosk-control.env
+"$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the drop-in controls'
+# A desktop account in a static device group (review r1, finding 5): the check fails, the card is
+# refused before anything is shown, and without user-light the kiosk unit refuses to start.
+usermod -a -G video "$WAY_USER"
+refused "$WAY_USER in video"
+if /usr/lib/way-prompt/session-control start > "$WAY_RESULTS/start-video.log" 2>&1; then fail 'a card was shown with the desktop account in video'; fi
+grep -q 'static device group' "$WAY_RESULTS/start-video.log" || fail 'the card was refused for another reason'
+[ "$(systemctl show -p ActiveState --value way-prompt-kiosk.service)" != active ] || fail 'the card kiosk started'
+echo "WAY-KIOSK-CONTROL PASS session-control refused the card: $(grep -m 1 'static device group' "$WAY_RESULTS/start-video.log")"
+if [ "$class" = user ]; then
+    if systemctl start way-sak-kiosk.service > /dev/null 2>&1; then fail 'the attention kiosk started with the desktop account in video'; fi
+    echo 'WAY-KIOSK-CONTROL PASS the attention kiosk refused to start with the desktop account in video'
+    systemctl reset-failed way-sak-kiosk.service 2>/dev/null || :
+fi
+gpasswd -d "$WAY_USER" video > /dev/null
+rm -f /run/way-prompt/session /run/way-prompt/return
+"$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the group control'
+# The Wayland-only check's branches, offline (review r1, finding 6): stand-in packages built here,
+# an X server program, and the login manager's file.
+wl=/way/payload/wayland-only.sh
+wl_refused() {  # <what> <reason text>
+    if sh "$wl" > "$WAY_RESULTS/wayland-only-$1.log" 2>&1; then fail "wayland-only passed with $1"; fi
+    grep -q -- "$2" "$WAY_RESULTS/wayland-only-$1.log" || fail "wayland-only failed $1 for another reason"
+    echo "WAY-KIOSK-CONTROL PASS wayland-only refused $1: $(grep -m 1 -- "$2" "$WAY_RESULTS/wayland-only-$1.log")"
+    if [ -f "$before/wayland-only.sh" ]; then
+        if sh "$before/wayland-only.sh" > "$WAY_RESULTS/before-wayland-only-$1.log" 2>&1; then
+            echo "WAY-KIOSK-CONTROL before the fix, wayland-only passed with $1"
+        else
+            echo "WAY-KIOSK-CONTROL before the fix, wayland-only also failed with $1"
+        fi
+    fi
+}
+sh "$wl" > /dev/null || fail 'wayland-only failed on the disk as it is'
+stand_in() {  # <package> [<provides>]
+    d=/var/tmp/kiosk-control-deb/$1
+    mkdir -p "$d/DEBIAN"
+    { echo "Package: $1"; echo "Version: 99:0"; echo "Architecture: all"; echo "Maintainer: control <none>"
+      [ -z "${2:-}" ] || echo "Provides: $2"; echo "Description: stand-in for a control"; } > "$d/DEBIAN/control"
+    dpkg-deb --build "$d" "$d.deb" > /dev/null
+    dpkg -i "$d.deb" > /dev/null
+}
+stand_in xserver-xorg-core
+wl_refused 'an installed X server package' 'X server or X session packages installed: xserver-xorg-core'
+echo 'xserver-xorg-core hold' | dpkg --set-selections
+wl_refused 'a held X server package' 'X server or X session packages installed: xserver-xorg-core'
+echo 'xserver-xorg-core install' | dpkg --set-selections
+dpkg --purge xserver-xorg-core > /dev/null
+stand_in way-control-x xserver
+wl_refused 'a package providing xserver' 'packages providing an X server: way-control-x'
+dpkg --purge way-control-x > /dev/null
+rm -r /var/tmp/kiosk-control-deb
+install -m 755 /dev/null /usr/bin/Xorg
+wl_refused 'an X server program' 'X server program /usr/bin/Xorg'
+rm /usr/bin/Xorg
+cp "$WAY_GDM_CONF" /run/kiosk-control-gdm.conf
+printf 'XorgEnable=true\n' >> "$WAY_GDM_CONF"
+wl_refused 'a later line that turns Xorg on' 'sets XorgEnable to something but false'
+cp /run/kiosk-control-gdm.conf "$WAY_GDM_CONF"
+mv "$WAY_GDM_CONF" /run/kiosk-control-gdm.moved
+wl_refused 'no login manager file' 'cannot be read'
+mv /run/kiosk-control-gdm.moved "$WAY_GDM_CONF"
+rm /run/kiosk-control-gdm.conf
+sh "$wl" > /dev/null || fail 'wayland-only failed after its controls'
 unit=/run/systemd/system/way-sak-kiosk.service
 command=$(sed -n 's/^ExecStart=//p' "$unit")
 bare=$(printf '%s\n' "$command" | sed 's| LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so | |')
@@ -99,6 +199,10 @@ probe() {
     done
     rc=0
     python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/kiosk-$1.log" 2>&1 || rc=$?
+    if [ -f "$before/kiosk_isolation.py" ]; then
+        python3 "$before/kiosk_isolation.py" way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/kiosk-$1-before.log" 2>&1 || :
+        grep -m 1 'X-displays=' "$WAY_RESULTS/kiosk-$1-before.log" | sed "s/^/WAY-KIOSK-CONTROL $1, the probe before the fix: /"
+    fi
     sed "s/^/WAY-KIOSK-CONTROL $1: /" "$WAY_RESULTS/kiosk-$1.log" | grep -E 'X=|AssertionError|WAY-KIOSK PASS|WAY-KIOSK account|WAY-KIOSK session|WAY-KIOSK environment' || :
     systemctl stop way-sak-kiosk.service
     # Stopping the unit ends every process of the kiosk account, in its session scope too.
@@ -123,12 +227,82 @@ if probe without-interposer; then fail 'the probe passed a kiosk without the int
 grep -q 'AssertionError: kiosk exposed an X server' "$WAY_RESULTS/kiosk-without-interposer.log" ||
     fail 'the probe failed the kiosk without the interposer for another reason'
 grep -Eq "X=\[.*X11-unix" "$WAY_RESULTS/kiosk-without-interposer.log" || fail 'no X socket seen without the interposer'
+# The card program is inspected too (review r1, finding 2): it holds the X display cage gave it.
+grep -Eq "X-displays=\['DISPLAY=:" "$WAY_RESULTS/kiosk-without-interposer.log" || fail 'no X display seen without the interposer'
 echo 'WAY-KIOSK-CONTROL PASS without the interposer the probe sees an X server and fails'
 rm "$dropin/control.conf"
 systemctl daemon-reload
 systemctl reset-failed way-sak-kiosk.service || :
 probe with-interposer || fail 'the probe failed the kiosk as installed'
 echo 'WAY-KIOSK-CONTROL PASS with the interposer: no X display, socket or process'
+# The live probe's account rules (review r1, finding 2), with the kiosk up as installed: a process
+# with the kiosk uid as its effective uid only, a second session of the account running a program
+# named like the compositor, and (without user-light) the manager unit not masked though not
+# running. The probe must fail each; the probe before the fix is recorded beside it.
+live_refused() {  # <what> <assertion text>
+    if python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/live-$1.log" 2>&1; then
+        fail "the probe passed $1"
+    fi
+    grep -q -- "$2" "$WAY_RESULTS/live-$1.log" || { tail -n 3 "$WAY_RESULTS/live-$1.log"; fail "the probe failed $1 for another reason"; }
+    echo "WAY-KIOSK-CONTROL PASS the probe refused $1: $(grep -m 1 'AssertionError' "$WAY_RESULTS/live-$1.log")"
+    if [ -f "$before/kiosk_isolation.py" ]; then
+        if python3 "$before/kiosk_isolation.py" way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/live-$1-before.log" 2>&1; then
+            echo "WAY-KIOSK-CONTROL before the fix, the probe passed $1"
+        else
+            echo "WAY-KIOSK-CONTROL before the fix, the probe also failed $1: $(grep -m 1 'AssertionError' "$WAY_RESULTS/live-$1-before.log")"
+        fi
+    fi
+}
+systemctl start way-sak-kiosk.service
+n=0
+until ks=$(loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }') && [ -n "$ks" ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: no kiosk session'; sleep .05
+done
+busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$ks" > /dev/null
+# The window the image watcher waited through before the fix (review r1, finding 3): cage's
+# socket is there before its client has started.
+n=0
+until find /run/way-prompt-attention -maxdepth 1 -type s -name 'wayland-*' 2>/dev/null | grep -q .; do
+    n=$((n+1)); [ "$n" -lt 1000 ] || fail 'live: no kiosk socket'; sleep .01
+done
+socket_at=$(date +%s%N)
+gjs_then=$(pgrep -u 61200 -x gjs > /dev/null && echo yes || echo no)
+n=0
+until pgrep -u 61200 -x gjs > /dev/null; do n=$((n+1)); [ "$n" -lt 1000 ] || fail 'live: kiosk did not come up'; sleep .01; done
+echo "WAY-KIOSK-CONTROL watcher window: card program running when the socket appeared: $gjs_then; started $(( ($(date +%s%N) - socket_at) / 1000000 )) ms after it"
+python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/live-baseline.log" 2>&1 ||
+    { tail -n 3 "$WAY_RESULTS/live-baseline.log"; fail 'live: the probe failed the kiosk as installed'; }
+kgid=$(id -g way-prompt)
+setpriv --euid=61200 --egid="$kgid" --clear-groups sleep 60 &
+euid=$!
+sleep .3
+live_refused 'an effective-uid process outside the kiosk' 'kiosk account process outside the unit and its session scope'
+kill "$euid"; wait "$euid" 2>/dev/null || :
+mkdir -p /var/tmp/kiosk-control-bin
+cp /usr/bin/sleep /var/tmp/kiosk-control-bin/cage
+chmod 755 /var/tmp/kiosk-control-bin /var/tmp/kiosk-control-bin/cage
+systemd-run --quiet --unit=kiosk-control-second -p User=way-prompt -p PAMName=way-prompt \
+    -E XDG_SESSION_CLASS="$class" /var/tmp/kiosk-control-bin/cage 60
+n=0
+until [ "$(loginctl list-sessions --no-legend | awk '$2 == 61200' | wc -l)" -ge 2 ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: no second session of the kiosk account'; sleep .05
+done
+live_refused 'a second session running a program named cage' 'not exactly one'
+systemctl stop kiosk-control-second.service
+rm -r /var/tmp/kiosk-control-bin
+if [ "$class" = user ]; then
+    rm "$mask"
+    systemctl daemon-reload
+    live_refused 'the manager unit not masked (and not running)' 'not masked'
+    ln -s /dev/null "$mask"
+    systemctl daemon-reload
+fi
+systemctl stop way-sak-kiosk.service
+n=0
+while [ -n "$(kiosk_left)" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: kiosk account processes outlived the stop'; sleep .05; done
+busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > /dev/null
+systemctl reset-failed way-sak-kiosk.service 2>/dev/null || :
+"$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the live controls'
 # What else the session class brings, with the kiosk up as installed: its runtime directory,
 # idle handling, and a later change of the session's class by the kiosk account itself (the
 # session's owner; logind's SetClass) or by root. Without user-light the user manager must stay

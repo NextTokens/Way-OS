@@ -146,9 +146,25 @@ configuration instead of by the class, and checked when provisioning and live:
 - `kiosk-session check` fails unless the account cannot get a user manager: the units' effective
   class is this logind's; without `user-light` the manager unit is masked by a link to
   `/dev/null` in `/etc`, both units run the check first, there is no lingering and the manager
-  is not running. Provisioning fails on it (the layer or the image is not kept), and every kiosk
+  is not running. Provisioning fails on it (the instance layer is not kept; the image build is meant to
+  fail the same way, not shown here, below), and every kiosk
   start runs it: with the configuration changed, the kiosk refuses to start and the card fails
-  closed (denied, nothing runs), before any session of the account exists.
+  closed (denied, nothing runs), before any session of the account exists. It also refuses,
+  on both kiosk units: a first start step that is not exactly `+kiosk-session check` (no
+  ignored failure, no other argument, privileged), a condition step (`ExecCondition` runs
+  before every start step), an environment file, an unset or a passed-through variable (each
+  could change the class `pam_systemd` sees), and an environment entry it cannot read exactly.
+  It runs with a fixed locale and search path and stops on its first failed command; on a
+  logind that has `user-light`, `install` removes a class drop-in an earlier installation left.
+- **The display device groups.** The desktop account reaches the display and input devices
+  only through logind's seat ACL, which follows the active session (the kiosk's while a card
+  or the attention screen is up). `kiosk-session check` fails when any account the prompt
+  serves (a member of `way-prompt-desktop`, or the account of `/etc/way-prompt/desktop`) is in
+  `video`, `input` or `render`; `session-control` runs the whole check before it shows a card
+  or the attention screen, on every base, so such an account means no trusted screen (the
+  card fails closed). `install-guest.sh` takes the instance's desktop account out of those
+  groups (Debian's cloud-init puts its default user in `video`); the image's accounts are in
+  none of them today and rest on the same check once the image path is shown (below).
 - The instance's kiosk layer for such a base is provisioned in a boot of its own and kept after
   a judged normal shutdown (`tests/way-prompt/provision-layer.sh`), so the walks run after a
   reboot; they call `kiosk-session origin`, which fails unless the mask predates their boot.
@@ -159,7 +175,19 @@ configuration instead of by the class, and checked when provisioning and live:
   check failing: lingering on, the mask removed (the check fails and both units refuse to
   start), a drop-in without the check, and a kiosk whose account may start a manager (the live
   probe fails); `provision-layer.sh control` shows the layer's build failing with the mask
-  removed.
+  removed. The probe takes every process of the unit's control group and of the kiosk
+  session's scope (the card program is not a child the compositor's main thread lists),
+  matches the kiosk uid among all four uids of each process, names programs by their
+  executable file, requires exactly one session of the account, led by the unit's main
+  process, and, where the class is `user`, the manager unit masked (not merely stopped).
+- **Not shown here:** the image build path (`image/guest/provision-prompt.sh` running
+  `kiosk-session install` and `check`, `image/build.sh` shipping the script) and
+  `kiosk_isolation.py --watch` on a built image have NOT been run in this unit. They are shown
+  with the image units of the move. The watcher waits, within its deadline, for the card
+  program as well as the compositor's socket, which comes first.
+- **The time limits.** The walks exercise the kiosks' time limits through a short drop-in
+  (8 s); the shipped limits (180 s for the card, 60 s for the attention screen) are unchanged,
+  and `tests/way-sak/runtime.sh` asserts them before it overrides them.
 
 What class `user` changes for the compositor's session, observed on logind 257 (class `user`,
 manager masked) against 259 (`user-light`): only `XDG_SESSION_CLASS` in its environment and how

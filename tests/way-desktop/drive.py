@@ -111,7 +111,10 @@ def verify(run):
     confined = (results / 'confinement.log').read_text()
     assert confined.count('DENIED socket=') == 4 and 'DENIED /dev/uinput errno=13' in confined
     assert 'refused non-Shell peer' in (results / 'auth.log').read_text()
-    evidence = {'screenshots': 10, 'visible_labelled_rows': len(rows), 'early_click_ms': int(early[1]),
+    probe = (results / 'x-probe.log').read_text()
+    xtest = 'shown' if re.search(r"own X window [1-9][0-9]* time", probe) else 'not shown (positive control failed)'
+    evidence = {'xtest_card_case': xtest,
+                'screenshots': 10, 'visible_labelled_rows': len(rows), 'early_click_ms': int(early[1]),
                 'successful_approvals': 1, 'service_restarts': 1, 'repeat_polls': 2,
                 'input_paths_denied': 5, 'modal_survived_cover_attempt': True}
     (results / 'outside-judge.json').write_text(json.dumps(evidence, indent=2) + '\n')

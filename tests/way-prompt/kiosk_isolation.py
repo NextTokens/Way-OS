@@ -21,22 +21,6 @@ def property_of(unit, name):
         ['systemctl', 'show', unit, '-p', name, '--value'], text=True).strip()
 
 
-def descendants(pid):
-    found = set()
-    pending = [pid]
-    while pending:
-        child = pending.pop()
-        if child in found:
-            continue
-        found.add(child)
-        try:
-            pending.extend(int(item) for item in
-                           Path(f'/proc/{child}/task/{child}/children').read_text().split())
-        except OSError:
-            pass
-    return found
-
-
 def owned_sockets(pids, table):
     inodes = set()
     for pid in pids:
@@ -122,53 +106,96 @@ def kiosk_principal(pid):
 
 
 KIOSK_UID = 61200
-# What runs as the kiosk account while a kiosk is up: the compositor, its one client and the
-# PAM session holder systemd keeps for the unit. Nothing of a user service manager.
-KIOSK_PROCESSES = {'cage', 'gjs', '(sd-pam)'}
 
 
-def real_uid(pid):
+def uids(pid):
+    """The real, effective, saved and file-system uids of a process."""
     for line in Path(f'/proc/{pid}/status').read_text().splitlines():
         if line.startswith('Uid:'):
-            return int(line.split()[1])
-    return -1
+            return [int(value) for value in line.split()[1:5]]
+    return []
+
+
+def cgroup_processes(group):
+    """Every process of a control group and the groups below it."""
+    found = set()
+    for procs in (Path('/sys/fs/cgroup') / group.lstrip('/')).rglob('cgroup.procs'):
+        try:
+            found.update(int(value) for value in procs.read_text().split())
+        except OSError:
+            pass
+    return found
+
+
+def kiosk_session(unit):
+    """The kiosk's one logind session: the account has exactly one session, the unit's main
+    process leads it. Returns its id, class and the control group of its scope (or None)."""
+    sessions = subprocess.check_output(['loginctl', 'list-sessions', '--no-legend'], text=True)
+    ids = [line.split()[0] for line in sessions.splitlines()
+           if len(line.split()) > 1 and line.split()[1] == str(KIOSK_UID)]
+    assert len(ids) == 1, f'kiosk account sessions {ids}, not exactly one'
+    facts = dict(line.split('=', 1) for line in subprocess.check_output(
+        ['loginctl', 'show-session', ids[0], '-p', 'Leader', '-p', 'Scope', '-p', 'Class'],
+        text=True).splitlines() if '=' in line)
+    assert facts.get('Leader') == property_of(unit, 'MainPID'), \
+        f'kiosk session {ids[0]} led by {facts.get("Leader")}, not the unit\'s main process'
+    scope = facts.get('Scope') or None
+    return ids[0], facts.get('Class'), (f'/user.slice/user-{KIOSK_UID}.slice/{scope}' if scope else None)
+
+
+def kiosk_processes(unit):
+    """Every process of the unit's control group and of the kiosk session's scope."""
+    group = property_of(unit, 'ControlGroup')
+    session, session_class, scope = kiosk_session(unit)
+    pids = cgroup_processes(group) | (cgroup_processes(scope) if scope else set())
+    return pids, group, session, session_class, scope
+
+
+def program(pid):
+    try:
+        return os.path.realpath(f'/proc/{pid}/exe')
+    except OSError:
+        return '?'
 
 
 def kiosk_account(unit):
     """The kiosk account has no user service manager, session bus, accessibility bus or portal:
-    every process of it is in the unit's control group or in a logind session scope of the
-    account (where pam_systemd moves a session that gets a scope, as class user does on
-    logind 257) and is one of KIOSK_PROCESSES; its manager unit is not running; its runtime
-    directory under /run/user holds nothing; it does not linger."""
-    group = property_of(unit, 'ControlGroup')
-    scope = re.compile(r'/user\.slice/user-%d\.slice/session-[^/]+\.scope' % KIOSK_UID)
-    processes = {}
+    every process with the kiosk uid among its four uids is in the unit's control group or its
+    one session's scope and is, by its executable file, the compositor (once), the card program
+    (once) or systemd's PAM session holder (at most once); its manager unit is not running, and
+    masked where the session class is user; its runtime directory under /run/user holds
+    nothing; it does not linger."""
+    pids, group, session, session_class, scope = kiosk_processes(unit)
+    holders = {os.path.realpath(path) for path in ('/usr/lib/systemd/systemd-executor',
+                                                   '/usr/lib/systemd/systemd') if os.path.exists(path)}
+    cage, gjs = os.path.realpath('/usr/bin/cage'), os.path.realpath('/usr/bin/gjs')
+    account = {}
     for entry in Path('/proc').iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            if real_uid(entry.name) != KIOSK_UID:
-                continue
-            processes[int(entry.name)] = ((entry / 'comm').read_text().strip(),
-                                          (entry / 'cgroup').read_text().strip().split('::', 1)[-1])
-        except OSError:
-            pass
-    names = sorted(name for name, _ in processes.values())
-    outside = {pid: value for pid, value in processes.items()
-               if not (value[1] == group or value[1].startswith(group + '/') or scope.fullmatch(value[1]))}
-    groups = sorted({value[1] for value in processes.values()})
+        if entry.name.isdigit():
+            try:
+                if KIOSK_UID in uids(entry.name):
+                    account[int(entry.name)] = program(entry.name)
+            except OSError:
+                pass
+    outside = {pid: exe for pid, exe in account.items() if pid not in pids}
+    programs = sorted(account.values())
+    unknown = [exe for exe in programs if exe not in (cage, gjs) and exe not in holders]
     manager = 'user@%d.service' % KIOSK_UID
     manager_state = (property_of(manager, 'LoadState'), property_of(manager, 'ActiveState'))
     runtime = Path('/run/user/%d' % KIOSK_UID)
     runtime_entries = sorted(path.name for path in runtime.iterdir()) if runtime.is_dir() else None
     linger = Path('/var/lib/systemd/linger/way-prompt').exists()
-    print(f'WAY-KIOSK account {unit}: uid={KIOSK_UID} processes={names} cgroups={groups} outside={outside} '
+    print(f'WAY-KIOSK account {unit}: uid={KIOSK_UID} session={session} class={session_class} '
+          f'scope={scope} programs={programs} outside={outside} '
           f'{manager}={manager_state[0]}/{manager_state[1]} /run/user/{KIOSK_UID}={runtime_entries} '
           f'linger={linger}', flush=True)
     assert not outside, f'kiosk account process outside the unit and its session scope: {outside}'
-    assert set(names) <= KIOSK_PROCESSES and {'cage', 'gjs'} <= set(names), \
-        f'kiosk account processes {names}, not {sorted(KIOSK_PROCESSES)}'
+    assert not unknown and programs.count(cage) == 1 and programs.count(gjs) == 1 and \
+        sum(programs.count(holder) for holder in holders) <= 1, \
+        f'kiosk account programs {programs}, not one {cage}, one {gjs} and at most one PAM holder'
     assert manager_state[1] in ('inactive', 'failed'), f'kiosk account user manager {manager_state}'
+    if session_class == 'user':
+        assert manager_state[0] == 'masked', f'kiosk session of class user, its manager {manager_state[0]}, not masked'
     assert not runtime_entries, f'kiosk account runtime directory holds {runtime_entries}'
     assert not linger, 'kiosk account lingers'
     session_record(unit, group)
@@ -205,7 +232,9 @@ def check(unit, runtime_name):
     pid = int(property_of(unit, 'MainPID'))
     assert pid > 1 and property_of(unit, 'ActiveState') == 'active', unit
     kiosk_principal(pid)
-    pids = descendants(pid)
+    # Every process of the unit and of its session's scope: the card program is not a child
+    # cage's main thread lists, and a scope may hold what a unit's tree does not.
+    pids = kiosk_processes(unit)[0]
     unix_table = Path(f'/proc/{pid}/net/unix').read_text()
     sockets = owned_sockets(pids, unix_table)
     for line in unix_table.splitlines():
@@ -330,14 +359,17 @@ def watch_installed_image():
     ):
         deadline = time.monotonic() + 280
         while time.monotonic() < deadline:
+            # The card program too: cage makes its socket before its client has started.
             if (property_of(unit, 'ActiveState') == 'active' and
-                any(path.is_socket() for path in (Path('/run') / runtime).glob('wayland-*'))):
+                any(path.is_socket() for path in (Path('/run') / runtime).glob('wayland-*')) and
+                subprocess.run(['pgrep', '-u', str(KIOSK_UID), '-x', 'gjs'],
+                               stdout=subprocess.DEVNULL).returncode == 0):
                 break
             time.sleep(.05)
         log = io.StringIO()
         with contextlib.redirect_stdout(log):
             if time.monotonic() >= deadline:
-                print(f'WAY-KIOSK FAIL {unit}: live Wayland listener did not appear')
+                print(f'WAY-KIOSK FAIL {unit}: live Wayland listener and card program did not appear')
             else:
                 try:
                     check(unit, runtime)

@@ -72,6 +72,13 @@ done
 sleep 1
 echo 'WAY-SAK RUNTIME begin'
 mkdir -p /run/systemd/system/way-prompt-kiosk.service.d /run/systemd/system/way-sak-kiosk.service.d
+# The shipped limits first (180 s for the card, 60 s for the attention screen): the walk shortens
+# them below, and a changed limit must not hide behind that.
+[ "$(systemctl show -p RuntimeMaxUSec --value way-prompt-kiosk.service)" = 3min ] ||
+    fail "the card kiosk's shipped limit is $(systemctl show -p RuntimeMaxUSec --value way-prompt-kiosk.service), not 3min"
+[ "$(systemctl show -p RuntimeMaxUSec --value way-sak-kiosk.service)" = 1min ] ||
+    fail "the attention kiosk's shipped limit is $(systemctl show -p RuntimeMaxUSec --value way-sak-kiosk.service), not 1min"
+echo 'WAY-SAK RUNTIME shipped limits: card 3min, attention 1min'
 printf '[Service]\nRuntimeMaxSec=8\n' > /run/systemd/system/way-prompt-kiosk.service.d/runtime-test.conf
 systemctl daemon-reload
 export WAY_RUNTIME_DIR=/run/way-w1

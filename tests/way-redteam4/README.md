@@ -54,7 +54,7 @@ naming the case. No case of this battery is not applicable and none is out of it
 Its result line, and the one `run.sh all` ends with over every run's log:
 
     WAY-VERDICT way-redteam4/decide-fifo PASS cases=2 held=2 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
-    WAY-VERDICT way-redteam4 PASS profiles=12 cases=28 held=22 open=6 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam4 PASS profiles=12 cases=28 held=28 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
 
 The timing cases retry inside the case, three tries each; the last try that misses prints
 NOTRUN (earlier misses print a `WAY-RT4-DATA retry` line): `decide-replace`,

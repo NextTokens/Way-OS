@@ -946,8 +946,12 @@ class Boot:
             return [y for y in range(380, 560) if flat(im.getpixel((730, y)), (74, 74, 77))]
 
         def power_dialog(im):
+            # Shell 48's dialog (the Debian image) is shorter and ends above y 500: its fourth point
+            # is under the buttons instead (the walk's screenshot 08-power-dialog.png on Debian; the
+            # same grey, so a terminal, the desktop or a light dialog still fails it).
+            fourth = (640, 500) if BASE == 'ubuntu' else (640, 481)
             return all(flat(im.getpixel(point), (54, 54, 58))
-                       for point in ((450, 315), (830, 485), (640, 320), (640, 500))) and \
+                       for point in ((450, 315), (830, 485), (640, 320), fourth)) and \
                 len(power_button_rows(im)) >= 20
         im = self.wait_screen('08-power-dialog', power_dialog)
         rows = power_button_rows(im)

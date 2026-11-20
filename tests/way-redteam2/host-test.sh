@@ -167,7 +167,7 @@ inject() {
     { tr -d '\r' < "$1" | awk -v line="$3" '$0 == "stub routes" { print line; next } { print }' | sed 's/$/\r/'; } > "$2"
 }
 rule pass "a whole run" "$SCRATCH/all.log" all normal \
-    'WAY-VERDICT way-redteam2/normal PASS cases=14 held=14 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=host kernel=host image=-'
+    'WAY-VERDICT way-redteam2/normal PASS cases=14 held=14 open=0 failed=0 not_applicable=0 not_run=0 not_covered=0 partly_not_applicable=0 partly_not_covered=0 outer=host kernel=host image=-'
 # An unlisted not run: the io_uring request that stayed silent in every try.
 tr -d '\r' < "$SCRATCH/all.log" | grep -v '^WAY-RT2 ok \[routes/io_uring-open\]' | sed 's/$/\r/' > "$SCRATCH/rule-base.log"
 inject "$SCRATCH/rule-base.log" "$SCRATCH/rule-notrun.log" \
@@ -214,6 +214,26 @@ for bad in both required everywhere; do
     rules=$((rules + 1))
 done
 ok "the one rule: an unlisted not run, a missing case, not applicable on another profile or for another reason, an untagged not run and a stale not-covered entry fail; a listed not applicable and a case out of the claims pass, counted apart; three bad lists are refused ($rules checks)"
+
+# 4c. The io_uring retry (guest/rt2_retry.h): a completion, a fixture failure or a kernel
+# without io_uring is final; only a silence is tried again.
+cat > "$SCRATCH/retry-test.c" <<'C'
+#include "rt2_retry.h"
+int main(void)
+{
+	int bad = 0;
+	bad |= rt2_next(0, 1, 1, 3) != RT2_JUDGE;
+	bad |= rt2_next(1, 0, 1, 3) != RT2_JUDGE;
+	bad |= rt2_next(0, 0, 1, 3) != RT2_AGAIN;
+	bad |= rt2_next(0, 0, 3, 3) != RT2_NOTRUN;
+	return bad;
+}
+C
+gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-test" "$SCRATCH/retry-test.c" && "$SCRATCH/retry-test" ||
+    fail "rt2_retry.h: an attempt that decided something can be tried again"
+grep -q 'rt2_next(end != URING_SILENT, 0, i, URING_TRIES)' "$HERE/guest/rt2_routes.c" ||
+    fail "rt2_routes.c no longer decides the io_uring retry by rt2_retry.h"
+ok "the io_uring retry never replaces a completed request (rt2_retry.h)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the
 # groups run.sh packed into the payload, as the guest's test.sh would run it.

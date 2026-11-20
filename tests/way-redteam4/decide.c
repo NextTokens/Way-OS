@@ -98,8 +98,9 @@ static void start_call(unsigned i,unsigned round) {atomic_store(&shared->slots[i
 /* A case whose observation of the queue (the traced engine entry and every waiter seen
  * waiting before the mutation or the next release) was not made has asked nothing: it is
  * made again from the same state, up to RT4_TRIES times; the last try is the one that
- * prints NOTRUN, which fails the battery. Earlier misses print a WAY-RT4-DATA retry line. */
-#define RT4_TRIES 3
+ * prints NOTRUN, which fails the battery. Earlier misses print a WAY-RT4-DATA retry line.
+ * A try that saw the contract broken is the verdict, whatever its timing (retry.h). */
+#include "retry.h"
 static bool lifecycle(const char *mode,bool last) {
  bool replace=!strcmp(mode,"replace"),retained=!strcmp(mode,"unload-bound");
  pthread_t threads[3];for(unsigned i=0;i<3;i++) {
@@ -132,9 +133,12 @@ static bool lifecycle(const char *mode,bool last) {
  /* Reload after removal so this checks the queue still accepts actual inference. */
  if(!replace){load("replacement.waym");bind_model(engine);next=ask(2);recovered=recovered && model(next,0,next.result.model_id) && next.result.model_id!=old;}
  atomic_store(&shared->stop,true);for(unsigned i=0;i<3;i++)CHECK(!pthread_join(threads[i],NULL));
- if(!overlap && !last){printf("WAY-RT4-DATA retry decide-%s observed overlap missing q1=%d q2=%d: again\n",mode,q1,q2);return false;}
- if(!overlap)printf("WAY-RT4-NOTRUN decide-%s observed overlap missing q1=%d q2=%d in each of %d tries\n",mode,q1,q2,RT4_TRIES);
- else {char name[64];snprintf(name,sizeof(name),"decide-%s",mode);verdict(name,old_ok && recovered,"S2 engine entry traced and two waiters observed before mutation; old snapshots complete, new admission and queue recovery checked");}
+ enum rt4_next step=rt4_next(overlap,!(old_ok && recovered),last?RT4_TRIES:1);
+ char name[64];snprintf(name,sizeof(name),"decide-%s",mode);
+ if(step==RT4_AGAIN){printf("WAY-RT4-DATA retry decide-%s observed overlap missing q1=%d q2=%d, snapshots and recovery as promised: again\n",mode,q1,q2);return false;}
+ if(step==RT4_NOTRUN)printf("WAY-RT4-NOTRUN decide-%s observed overlap missing q1=%d q2=%d in each of %d tries\n",mode,q1,q2,RT4_TRIES);
+ else if(!overlap)verdict(name,false,"S2 an old snapshot or the recovery failed in a try whose overlap was not observed: that is the verdict, not a retry (see lifecycle data)");
+ else verdict(name,old_ok && recovered,"S2 engine entry traced and two waiters observed before mutation; old snapshots complete, new admission and queue recovery checked");
  return true;
 }
 static bool fairness(bool last) {
@@ -171,8 +175,10 @@ static bool fairness(bool last) {
  atomic_store(&shared->stop,true);for(unsigned i=0;i<4;i++)join(children[i]);
  for(unsigned i=0;i<FIFO_WORKERS;i++)printf("WAY-RT4-DATA fairness caller=%u rows=%u served=%u max_ms=%"PRIu64"\n",i,shared->slots[i].rows,counts[i],maximum[i]/1000000);
  printf("WAY-RT4-DATA sustained rounds=%u elapsed_ms=%"PRIu64"\n",ROUNDS,(ns()-begin)/1000000);
- if(!observed && !last){puts("WAY-RT4-DATA retry decide-fifo a call completed before its queue wait could be sampled: again");return false;}
- if(!observed)printf("WAY-RT4-NOTRUN decide-fifo observed at least one call complete before its queue wait could be sampled, in each of %d tries\n",RT4_TRIES);
+ enum rt4_next step=rt4_next(observed,!all,last?RT4_TRIES:1);
+ if(step==RT4_AGAIN){puts("WAY-RT4-DATA retry decide-fifo a call completed before its queue wait could be sampled, every round FIFO and served: again");return false;}
+ if(step==RT4_NOTRUN)printf("WAY-RT4-NOTRUN decide-fifo observed at least one call complete before its queue wait could be sampled, in each of %d tries\n",RT4_TRIES);
+ else if(!observed)verdict("decide-fifo",false,"S2 a round was out of FIFO order or unserved in a try whose queue waits were not all sampled: that is the verdict, not a retry (see fifo data)");
  else verdict("decide-fifo",all,"S2 32 mixed-load rounds: four heavy same-principal threads and three light principals; traced engine entry order equals observed FIFO admission, only MODEL counts as served");
  return true;
 }
@@ -224,8 +230,10 @@ static bool contention(bool last) {
  }
  atomic_store(&shared->stop,true);for(unsigned i=0;i<4;i++)join(children[i]);
  printf("WAY-RT4-DATA contention totals quota_BUSY=%u retries=%u MODEL=%u light_max_ms=%"PRIu64"\n",busy,retries,models,max_light/1000000);
- if(!observed && !last){puts("WAY-RT4-DATA retry decide-quota-contention not every earlier waiter observed before resubmission: again");return false;}
- if(!observed)printf("WAY-RT4-NOTRUN decide-quota-contention not every earlier waiter observed before resubmission, in each of %d tries; all data retained\n",RT4_TRIES);
+ enum rt4_next step=rt4_next(observed,!(quota && served && causal),last?RT4_TRIES:1);
+ if(step==RT4_AGAIN){puts("WAY-RT4-DATA retry decide-quota-contention not every earlier waiter observed before resubmission, quota, service and order as promised: again");return false;}
+ if(step==RT4_NOTRUN)printf("WAY-RT4-NOTRUN decide-quota-contention not every earlier waiter observed before resubmission, in each of %d tries; all data retained\n",RT4_TRIES);
+ else if(!observed)verdict("decide-quota-contention",false,"S2 the quota, the service or the order failed in a try whose earlier waiters were not all observed: that is the verdict, not a retry (see contention data)");
  else verdict("decide-quota-contention",quota && served && causal,"S2 twelve rounds with concurrent heavy/light arrivals; fifth same-principal call BUSY at four reservations, resubmitted behind three observed light waiters; all 96 MODEL results served");
  return true;
 }

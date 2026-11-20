@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "rt2_common.h"
+#include "rt2_retry.h"
 
 #define CAP_UID 1740
 #define CAP_GID 1740
@@ -337,11 +338,15 @@ static enum uring_end uring_once(enum uring_what what, int async,
 static enum uring_end uring_supervised(enum uring_what what, int async,
 					const char *who, int *res)
 {
-	enum uring_end end = URING_SILENT;
+	enum uring_end end;
 
-	for (int i = 1; i <= URING_TRIES && end == URING_SILENT; i++)
+	/* A completion, a fixture failure or a kernel without io_uring is final; only a
+	 * silence (the question not reached) is tried again (rt2_retry.h). */
+	for (int i = 1;; i++) {
 		end = uring_once(what, async, who, res, i == URING_TRIES);
-	return end;
+		if (rt2_next(end != URING_SILENT, 0, i, URING_TRIES) != RT2_AGAIN)
+			return end;
+	}
 }
 
 static enum uring_end uring_once(enum uring_what what, int async,

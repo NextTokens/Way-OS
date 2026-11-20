@@ -53,8 +53,11 @@ verdict; a NOTRUN, or a case that printed nothing, is NOT RUN and fails the run 
 naming the case. No case of this battery is not applicable and none is out of its claims.
 Its result line, and the one `run.sh all` ends with over every run's log:
 
-    WAY-VERDICT way-redteam4/decide-fifo PASS cases=2 held=2 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
-    WAY-VERDICT way-redteam4 PASS profiles=12 cases=28 held=28 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam4/decide-fifo PASS cases=2 held=2 open=0 failed=0 not_applicable=0 not_run=0 not_covered=0 partly_not_applicable=0 partly_not_covered=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam4 PASS profiles=12 cases=28 held=28 open=0 failed=0 not_applicable=0 not_run=0 not_covered=0 partly_not_applicable=0 partly_not_covered=0 outer=<commit> kernel=<commit> image=-
+
+A run enters the total only once its own judge passed (a failed run's cases are NOT RUN in
+the total). Each case prints one verdict line: two fail the run.
 
 The timing cases retry inside the case, three tries each; the last try that misses prints
 NOTRUN (earlier misses print a `WAY-RT4-DATA retry` line): `decide-replace`,
@@ -62,7 +65,10 @@ NOTRUN (earlier misses print a `WAY-RT4-DATA retry` line): `decide-replace`,
 `decide-fifo` and `decide-quota-contention` (all rounds again), `audit-cross-user` (the attack
 measure again after the accounts refill, 12 s), `consent-withdraw-expiry-race` (the five races
 again by the same five users, one ticket each a try, inside the three a minute each is
-given). The guest is given 300 s for that. No earlier battery or product source is modified.
+given). A retry may only replace a try that neither met its timing nor saw the contract
+broken: a try that saw an invariant fail is the verdict, OPEN, whatever its timing
+(`retry.h`; `judge-test.py` compiles it and refuses the old rule, which retried on the timing
+alone). The guest is given 300 s for that (its program 280 s). No earlier battery or product source is modified.
 
 Limits: these are finite scheduling samples; no claim of general memory safety,
 real-time response, universal fairness, or every rolling audit-rate window. The

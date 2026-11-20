@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "rt_common.h"
+#include "rt_retry.h"
 
 static int way_fd;
 
@@ -188,7 +189,7 @@ static int flood_one(void *arg)
 			else
 				other++;
 		}
-		if (ok || !again || other || attempt == 3)
+		if (rt_try_next(ok > 0, !again || other || ok > 110, attempt, 3) != RT_TRY_AGAIN)
 			break;
 		dprintf(1, "WAY-RT note [%s] flood %d of 3 found the account empty (%d EAGAIN): again in 2 s\n",
 			rt_test, attempt, again);
@@ -737,7 +738,8 @@ static int concurrent_hammer(void *arg)
 		h->stop = 1;
 		for (int i = 0; i < started; i++)
 			pthread_join(th[i], NULL);
-		if (started != 6 || h->errors || (h->emits && h->reads && h->records) || attempt == 3)
+		if (rt_try_next(h->emits && h->reads && h->records, started != 6 || h->errors,
+			    attempt, 3) != RT_TRY_AGAIN)
 			break;
 		dprintf(1, "WAY-RT note [%s] hammer %d of 3 did not both write and read (%d emits, %d reads, %d records): again in 2 s\n",
 			rt_test, attempt, h->emits, h->reads, h->records);

@@ -107,6 +107,7 @@ static inline void verdict(const char *id,bool ok,const char *detail) {
 }
 static inline void guest_only(void) {
  CHECK(!access("/way/test.sh",R_OK)); CHECK(!access("/dev/way",R_OK));
- setbuf(stdout,NULL); alarm(150);
+ /* 280 s, inside the guest's 300 (run.sh): the timing cases may try three times. */
+ setbuf(stdout,NULL); alarm(280);
 }
 #endif

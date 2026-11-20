@@ -102,17 +102,17 @@ reason = "CONFIG_EXAMPLE is not set in the variant of profile a"
 
     def rule(profile, lines, expected, what):
         global checks
-        results, nc, unexpected = RULE.judge(cases, profile, lines)
+        results, nc, unexpected, partly = RULE.judge(cases, profile, lines)
         out = io.StringIO()
-        ok = RULE.report(cases, profile, results, nc, unexpected, ident, out)
+        ok = RULE.report(cases, profile, results, nc, unexpected, ident, out, partly)
         checks += 1
         assert ok == expected, (what, out.getvalue())
         return out.getvalue()
 
     na = ['WAY-RT4-HELD one control', 'WAY-RT4-NOTRUN two not built in this variant']
     out = rule('a', na, True, 'a listed not applicable')
-    assert 'PASS cases=2 held=1 open=0 failed=0 not_applicable=1(two) not_covered=0 not_run=0 ' \
-        'outer=host kernel=host image=-' in out, out
+    assert 'PASS cases=2 held=1 open=0 failed=0 not_applicable=1(two) not_run=0 not_covered=0 ' \
+        'partly_not_applicable=0 partly_not_covered=0 outer=host kernel=host image=-' in out, out
     assert 'NOT APPLICABLE two: CONFIG_EXAMPLE is not set' in out, out
     out = rule('b', na, False, 'not applicable on a profile the list does not name')
     assert 'NOT RUN two: not built in this variant' in out, out
@@ -134,6 +134,41 @@ reason = "CONFIG_EXAMPLE is not set in the variant of profile a"
             checks += 1
             continue
         raise AssertionError(f'the list with {name} was accepted')
+
+# The retries of the seven timing cases (retry.h, compiled here): an attempt that saw the
+# contract broken is the verdict, whatever its timing; only an attempt that neither reached
+# its question nor saw a violation is tried again. The rule of fa49633 retried on the timing
+# alone (`retry = not reached and not last`), which this table refuses.
+import shutil
+import subprocess
+with tempfile.TemporaryDirectory() as tmp:
+    pathlib.Path(tmp, 't.c').write_text('''#include "retry.h"
+#include <stdio.h>
+int main(void) {
+    for (int r = 0; r < 2; r++) for (int b = 0; b < 2; b++) for (unsigned a = 1; a <= 3; a++)
+        printf("%d %d %u %d\\n", r, b, a, (int)rt4_next(r, b, a));
+    return 0;
+}
+''')
+    cc = shutil.which('gcc') or shutil.which('cc')
+    subprocess.run([cc, '-Wall', '-Wextra', '-Werror', '-I', str(HERE), '-o', f'{tmp}/t', f'{tmp}/t.c'],
+                   check=True)
+    decisions = [tuple(int(x) for x in line.split())
+             for line in subprocess.run([f'{tmp}/t'], capture_output=True, text=True,
+                                        check=True).stdout.splitlines()]
+JUDGE_, AGAIN_, NOTRUN_ = 0, 1, 2
+for reached, broken, attempt, step in decisions:
+    want = JUDGE_ if reached or broken else (AGAIN_ if attempt < 3 else NOTRUN_)
+    checks += 1
+    assert step == want, (reached, broken, attempt, step)
+    old = AGAIN_ if not reached and attempt < 3 else (NOTRUN_ if not reached else JUDGE_)
+    if broken and not reached:
+        assert old != want, 'the old rule must be the one this table refuses'
+for name in ('consent.c', 'cross.c', 'decide.c'):
+    source = (HERE / name).read_text()
+    checks += 1
+    assert 'retry.h' in source and 'rt4_next(' in source, f'{name} does not decide its retries by retry.h'
+    assert 'that is the verdict, not a retry' in source, f'{name} has no verdict for a broken missed try'
 
 # This battery's own list is consistent.
 RULE.Cases(str(HERE / 'cases.toml'))

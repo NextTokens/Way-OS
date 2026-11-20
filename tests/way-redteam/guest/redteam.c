@@ -48,6 +48,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "rt_retry.h"
+
 #ifndef SYS_lsm_get_self_attr
 #define SYS_lsm_get_self_attr 436
 #endif
@@ -2877,7 +2879,7 @@ static void at_audit(void)
 		     attempt, mine->taken, mine->refused, mine->other,
 		     (unsigned long long)before.dropped, (unsigned long long)after.dropped,
 		     (unsigned long long)after.dropped_unstated);
-		if (flood == 0 && read >= 0 && !mine->other && !mine->refused && attempt < 3)
+		if (rt_try_next(mine->refused > 0, flood != 0 || read < 0 || mine->other, attempt, 3) == RT_TRY_AGAIN)
 			continue;
 		{
 			if (flood != 0 || read < 0 || mine->other)
@@ -3065,7 +3067,7 @@ static void at_audit(void)
 		churn = child_exit(fl);
 		note("read_under_churn attempt=%d mints_taken=%d mints_refused=%d reads=%d reads_returning_records_across_a_mint=%d records=%d",
 		     attempt, mine->taken, mine->refused, reads, during, records);
-		if (!churn && !churn_late && !bad && mine->taken && !during && attempt < 3)
+		if (rt_try_next(during > 0, churn || churn_late || bad || !mine->taken, attempt, 3) == RT_TRY_AGAIN)
 			continue;
 		if (churn != 0)
 			FAILED("audit_read_under_churn", "fixture: churn exit %d (13: its count of mints and the minters' own differ)", churn);

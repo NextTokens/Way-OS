@@ -60,8 +60,9 @@ static struct victim start_victim(unsigned index) {
 }
 /* The attack measure needs producers that ran across the whole victim interval; one that
  * did not has asked nothing and is made again once the accounts have refilled, up to
- * RT4_TRIES times; the last try prints NOTRUN, which fails the battery. */
-#define RT4_TRIES 3
+ * RT4_TRIES times; the last try prints NOTRUN, which fails the battery. A try that saw a
+ * victim's work interfered with is the verdict, whatever its timing (retry.h). */
+#include "retry.h"
 static uint64_t measure(int way,bool attack,bool last,bool *judged) {
  *judged=true;
  uint64_t first=head(way)+1,begin=ns();struct counts attackers={0};
@@ -126,8 +127,10 @@ static uint64_t measure(int way,bool attack,bool last,bool *judged) {
  }
  CHECK(attacker_records==attackers.admitted && all_drops==attackers.refused+victim_lost && shared_drops>=blurred);
  printf("WAY-RT4-DATA cross totals attack=%d attacker_admitted=%u attacker_refused=%u all_gap_events=%"PRIu64" victim_lost=%"PRIu64" victim_anonymous=%"PRIu64" shared_drops=%"PRIu64" victim_EAGAIN=%u flood_us=%"PRIu64" victims_us=%"PRIu64" overlapping_producers=%u\n",attack,attackers.admitted,attackers.refused,all_drops,victim_lost,blurred,shared_drops,eagain,(flooded-begin)/1000,(completed-flooded)/1000,overlapping);
- if(attack && !overlapping && !last){puts("WAY-RT4-DATA retry audit-cross-user continuous production did not span the entire victim interval: again after the accounts refill");*judged=false;}
- else if(attack && !overlapping)printf("WAY-RT4-NOTRUN audit-cross-user continuous production did not span the entire victim interval in each of %d tries\n",RT4_TRIES);
+ enum rt4_next next=attack?rt4_next(overlapping,victim_lost || blurred || eagain,last?RT4_TRIES:1):RT4_JUDGE;
+ if(next==RT4_AGAIN){puts("WAY-RT4-DATA retry audit-cross-user continuous production did not span the entire victim interval, no victim interfered with: again after the accounts refill");*judged=false;}
+ else if(next==RT4_NOTRUN)printf("WAY-RT4-NOTRUN audit-cross-user continuous production did not span the entire victim interval in each of %d tries\n",RT4_TRIES);
+ else if(attack && !overlapping)verdict("audit-cross-user",false,"S2 a victim's work was interfered with in a measure whose production did not span the whole victim interval: that is the verdict, not a retry (see per-uid counts)");
  /* Held only when every victim's work went exactly as in the control. */
  else if(attack)verdict("audit-cross-user",!victim_lost && !blurred && !eagain,"S2 one ordinary attacker uid; four different victim uids each below its own 100-event burst; missing victim records counted anonymously and/or audited calls EAGAIN are cross-user interference (see per-uid counts)");
  return victim_lost;

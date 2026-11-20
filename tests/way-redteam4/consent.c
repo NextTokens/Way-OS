@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "common.h"
+#include "retry.h"
 #include <linux/way_consent.h>
 struct command {unsigned op,ticket,ttl;uint64_t at;};
 struct reply {int error;unsigned ticket,state;unsigned char token[16];uint64_t begin,end;};
@@ -186,10 +187,12 @@ static void deadlines(void) {
   * and root READ race on the same absolute timer, rather than serial RPCs. */
  /* A race whose calls did not land inside the 10 ms window has asked nothing: the five
   * races are made again, by the same five users (each issues one ticket a try, inside
-  * the three a minute it is given), up to three tries; the last prints NOTRUN. */
+  * the three a minute it is given), up to three tries; the last prints NOTRUN. A try that
+  * saw an inconsistent outcome is the verdict, whatever its timing (retry.h). */
  const int offsets[]={-2,0,2,-1,1};unsigned withdrawn=0,expired_count=0;bool consistent=true,near=true;
- for(unsigned attempt=1;attempt<=3;attempt++) {
- if(attempt>1){printf("WAY-RT4-DATA retry consent-withdraw-expiry-race scheduling missed the 10ms deadline window in try %u: again\n",attempt-1);withdrawn=expired_count=0;consistent=near=true;}
+ enum rt4_next next=RT4_JUDGE;
+ for(unsigned attempt=1;attempt<=RT4_TRIES;attempt++) {
+ if(attempt>1){printf("WAY-RT4-DATA retry consent-withdraw-expiry-race scheduling missed the 10ms deadline window in try %u, every outcome consistent: again\n",attempt-1);withdrawn=expired_count=0;consistent=near=true;}
  for(unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);i++) {
   struct party r=start(47510+i,true,5000),p=start(47510+i,false,0);
   CHECK(!ask(&p,'s',r.live).error);
@@ -207,9 +210,11 @@ static void deadlines(void) {
   printf("WAY-RT4-DATA withdraw-race offset_ms=%d deadline=%"PRIu64",%"PRIu64" withdraw=%"PRIu64",%"PRIu64" errno=%d poll=%u final=%u\n",offsets[i],deadline_lo,deadline_hi,w.begin,w.end,w.error,poll.state,final.state);
   finish(&p);finish(&r);
  }
- if(near)break;
+ next=rt4_next(near,!consistent,attempt);
+ if(next!=RT4_AGAIN)break;
  }
- if(!near)puts("WAY-RT4-NOTRUN consent-withdraw-expiry-race scheduling missed the 10ms deadline window in each of three tries; consistency data retained");
+ if(next==RT4_NOTRUN)puts("WAY-RT4-NOTRUN consent-withdraw-expiry-race scheduling missed the 10ms deadline window in each of three tries; consistency data retained");
+ else if(!near)verdict("consent-withdraw-expiry-race",false,"S2 an outcome was inconsistent in a try whose calls missed the 10ms window: that is the verdict, not a retry (see the withdraw-race data)");
  else verdict("consent-withdraw-expiry-race",consistent && withdrawn && expired_count,"S2 five fixed-offset deadline races; each success began before deadline_hi and each EALREADY ended after deadline_lo; both outcomes, no token or late answer");
  printf("WAY-RT4-DATA withdraw-race totals withdrawn=%u expired=%u\n",withdrawn,expired_count);
 }

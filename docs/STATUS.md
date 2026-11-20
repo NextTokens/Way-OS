@@ -26,9 +26,9 @@ runs in the ordinary class with its service manager masked, checked at provision
 every trusted screen and live. This is shown on instance guests on both bases and, for the
 check in the card's path, on an old-base image; no Debian image exists yet, so it is not
 shown on one. The old-base preview is the baseline the
-Debian-based build will be compared against (decision 15); what held on it, case by case, and
-which suites have no record on it, is in
-[`review/baseline-earlier-base.md`](review/baseline-earlier-base.md). `waylinux`, and "WayLinux" in the brand, are the working name; the public
+Debian-based build will be compared against (decision 15); what held on it, case by case, is in
+[`review/baseline-earlier-base.md`](review/baseline-earlier-base.md): every suite and mode has a
+run on it, and the six that fail are named there. `waylinux`, and "WayLinux" in the brand, are the working name; the public
 name is not chosen (decision 13).
 
 | Goal | State 2026-11-20 |

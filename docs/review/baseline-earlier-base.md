@@ -8,50 +8,46 @@ move, "everything proved again on the Debian-based build" (`docs/ROADMAP.md`), i
 against it.
 
 The record is the table `baseline-earlier-base.tsv` beside this file: one row per case or
-check, 744 rows. This document explains the table. Nothing was run to make it: every row is
-read from the logs and reports that earlier work left. Where no record exists, the row says
-so. No gap is filled and no verdict is guessed.
+check, 745 rows. This document explains the table. It was made in two rounds. The first read
+the logs and reports that earlier work left and listed what had no run on the earlier base.
+The second ran each of those once, on the earlier base, at this record's own commit, and wrote
+down what it gave. No verdict is guessed and no failure was tuned away.
 
-## Start here: what has no record
+## Start here: what failed, and what had no record
 
-57 suites and modes have **no run of the preview on the earlier base** (verdict `NO RECORD`,
-source `none`). They are the gaps the move has to close first, because for them there is
-nothing to compare against. The note of each row says what is known from before the preview
-reached `main`: the preview's own pass on its branch, or the wave 13 integration run (see
-`docs/STATUS.md`). Those earlier results are not baseline results: the tree they ran on did
-not hold the preview as merged.
+No suite or mode is left without a run. The first round found 57 suites and modes with no run
+of the preview on the earlier base. The second round ran each of them once (`note` begins
+"run of round 2"), and three of them, the prompt's regressions, its desktop regression and the
+image guard, ran unchanged inside the sak suite's regressions. 51 passed and 6 rows read FAIL. Each FAIL is a result of
+the suite on this tree, not of how it was run. None was run again or tuned:
 
-- **Image walks and image checks (20):** the recovery walks (`tests/way-recovery`, `uki` and
-  `grub`); the Secure Boot refusals and regressions, and the Secure Boot walks with two CPUs
-  (`bios`, `uefi`); the image's regressions, services and the three flush modes (`line`,
-  `confirm`, `dialog`); two builds of the standard and of the Secure Boot image compared byte
-  for byte; the reproducible-build checks of both images (`tests/way-reprobuild`); the release
-  sequence (`tests/way-release/all.sh`); the brand detectors on the walks' screenshots; the
-  quoted audit on the Secure Boot image (`tests/way-auditquote/secureboot.sh`) and its
-  unmeasured-boot control (`secureboot-unmeasured.sh`); the whole shutdown of an installed image
-  (`tests/way-tools/image-shutdown.py`).
-- **Instance suites (15):** `tests/way-auditquote` (`run`, `replay`, `race`),
-  `tests/way-auditload`, the audit log's regressions, `tests/way-agentic` (the instance suite,
-  its regressions, `w1.sh`), `tests/way-sak` (the instance suite, its regressions, the image
-  guard), the desktop layer's check (`payloads/desktop-check`), `tests/way-seats/admin-run.sh`
-  and `system-run.sh`, and `tests/way-prompt/desktop-regression.sh`.
-- **Small guests (20):** `tests/way-lsmorder` over every order; `tests/way-lsm` `off`, `kunit`
-  and `routes`; `tests/way-audit` `normal` and `tamper`; `tests/way-consent` `off` and `audit`;
-  `tests/way-decide` and `tests/way-store` (each suite and its regressions); `tests/way-hook`;
-  `tests/way-engine`; `tests/way-sched`; the regression legs of `tests/way-ask`,
-  `tests/way-desktop`, `tests/way-prompt` and `tests/way-w1`; the default small guest of
-  `tools/run-vm.sh`.
-- **The runner's own controls (2):** `tests/way-tools/long-record.sh` and
-  `tests/way-tools/guest-controls.sh`.
+- **`image build`, standard and Secure Boot, each built twice and compared:** not byte-identical.
+  In both pairs the builds differ in one file only: anacron's daily time stamp, written in one
+  of the two builder guests (`/var/spool/anacron/cron.daily`). The packages and versions are the
+  same, and so is every other path. Neither image is reproducible byte for byte while that file
+  can differ.
+- **`way-image` services:** a fault of the test on this tree. Its W1 part passed. Its copy of the
+  AI suite's script moves the build by a line that script no longer has, so the broker is built
+  where the copied scenarios do not look.
+- **`way-seats` system:** the guest test passed. The boot failed its kernel-log judge on one
+  warning the allow-list does not name: the audit chain could not read the emulated TPM's
+  register.
+- **`way-desktop` regressions:** its first part, a host suite, got a connection reset where one
+  case of the AI setup service's host contract expects the refusal. The same contract passed
+  earlier in the round.
+- **`way-store` regressions:** its decide leg stopped before a guest. The harness names a cargo
+  home under its scratch that nothing creates, and the kernel build refuses one that does not
+  exist. The lsm, audit and consent legs passed.
 
 The small guests, and most suites' regression legs, boot this project's kernel with no
 distribution user space, so the base does not change what they test. They are listed so that
 the move can show them unchanged.
 
-Rows with a record differ in strength. Two columns tell them apart without this document:
+Rows differ in strength. Two columns tell them apart without this document:
 
-- `main` says whether the run's commit is on `main` (`yes`), or is a commit of a branch that
-  reached `main` later by a rebase, and which commit it became there (`as <commit>`). The
+- `main` says whether the run's commit is on `main` (`yes`), is a commit of a branch that
+  reached `main` later by a rebase, and which commit it became there (`as <commit>`), or is this
+  record's own branch (`branch`, the second round's runs at `80e8b2a`). The
   first, third and fourth red-team batteries, the second battery's normal, debug and groups
   runs, the fifth battery's automation mode and regressions, the engine-fail check, and
   `tests/way-lsm` `normal`, `tests/way-audit` `notpm` and `tests/way-consent` `normal` ran on
@@ -66,7 +62,7 @@ A tab-separated file with one header line. Columns:
 
 | Column | What it holds |
 |---|---|
-| `row` | the row's number, 1 to 744 |
+| `row` | the row's number, 1 to 745 |
 | `kind` | `redteam` (one case of one battery mode), `suite` (one guest suite or walk and mode), `allow` (one entry of `tools/kernel-log.allow`), `limit` (one item of `docs/LIMITATIONS.md`), `image` (one baseline image) |
 | `suite` | the battery (`way-redteam` to `way-redteam5`), the suite, `tools/kernel-log.allow`, `docs/LIMITATIONS.md` or `baseline images` |
 | `mode` | the battery's profile or leg as it was run, the suite's mode, the section of `docs/LIMITATIONS.md` |
@@ -75,9 +71,9 @@ A tab-separated file with one header line. Columns:
 | `source` | `log`: the verdict line itself was read in a log; `doc`: the row points at a tracked document and its rows, with no run of its own; `report`: from a unit's account only; `none`: no record |
 | `preview` | `yes` when the run's tree holds the preview and the AI setup service as they reached `main` (at `6920505`, or at `5918202` or `28ad88f` just before it, which differ from it in tests only); `stack` when it holds the preview stack without the AI setup service; `-` where no run is meant |
 | `commit` | the outer repository's commit of the run |
-| `main` | `yes` when that commit is on `main`; `as <commit>` for a commit of a branch that reached `main` by a rebase, with the commit it became there (from the units' range-diffs); `-` where no run is meant |
+| `main` | `yes` when that commit is on `main`; `as <commit>` for a commit of a branch that reached `main` by a rebase, with the commit it became there (from the units' range-diffs); `branch` for this record's own branch; `-` where no run is meant |
 | `kernel` | the kernel repository's commit (`0d3c4405f` for every run) |
-| `image` | the image's sha256 where a baseline image was used, else `-` |
+| `image` | the sha256 of the image the run used, else `-`: a baseline image for the first round's rows, an image of the second round for its rows (see "The images") |
 | `note` | what the reader needs: a changed verdict and why, the listed reason of a case that is not applicable or not covered, counts the suite printed |
 
 Where `source` is `log`, the verdict line was read. The commit, the kernel and the image of the
@@ -88,6 +84,8 @@ row are not always in that log:
 - The AI setup unit's step logs print the commit (`tip=`) but not the kernel.
 - The lead's gates and the Debian base unit's runs print neither: their commit is from the gate's
   own note or the unit's step table, and the kernel from the unit's report.
+- The second round's step logs print the commit (`tip=`); the kernel is the one this round built
+  from `0d3c4405f`.
 - No walk prints its image's digest: that rests on the kept folder's note (see "The images").
 
 ### Verdict words
@@ -101,8 +99,10 @@ row are not always in that log:
 - **NOT COVERED**: the case cannot reach its question in the battery as built. It is out of the
   battery's claims and counted apart. The note is the list's reason.
 - **NOT RUN**: a case that gave no verdict. It fails its battery. No row of the record ends so.
-- **PASS** / **FAIL**: a suite's or walk's own verdict line. No row of the record ends in FAIL.
-- **NO RECORD**: no run of the preview on the earlier base was found.
+- **PASS** / **FAIL**: a suite's or walk's own verdict, by its exit status; the row's log line is
+  the line the verdict rests on.
+- **NO RECORD**: no run of the preview on the earlier base was found. No row of the record ends
+  so after the second round.
 - **USED** / **NOT USED**: whether a judged boot of the record names the allow-list entry.
 - **KNOWN LIMIT**: an item of `docs/LIMITATIONS.md` that a reader needs to tell a regression
   from a known state.
@@ -113,11 +113,11 @@ row are not always in that log:
 | Kind | Rows | Verdicts | Source |
 |---|---|---|---|
 | redteam | 621 | 561 HELD, 2 OPEN, 23 NOT APPLICABLE, 35 NOT COVERED, 0 NOT RUN, 0 FAILED | 621 log |
-| suite | 93 | 36 PASS, 0 FAIL, 57 NO RECORD | 36 log, 57 none |
-| allow | 17 | 6 USED, 11 NOT USED | 6 log, 11 none |
-| limit | 10 | 10 KNOWN LIMIT | 10 doc |
+| suite | 93 | 87 PASS, 6 FAIL, 0 NO RECORD | 93 log |
+| allow | 17 | 17 USED, 0 NOT USED | 17 log |
+| limit | 11 | 11 KNOWN LIMIT | 11 doc |
 | image | 3 | 3 KEPT | 3 report |
-| **all** | **744** | | **663 log, 10 doc, 3 report, 68 none** |
+| **all** | **745** | | **731 log, 11 doc, 3 report** |
 
 ### The red-team batteries, run by run
 
@@ -188,6 +188,27 @@ The table keeps the final verdict; its note says what it was before and why.
   normal, the second's instance, the third's answer-restarts, the fourth's twelve profiles,
   and the fifth's desktop and image.
 
+- **The second round.** At `80e8b2a`, this record's own branch (on `main` at `dee635e`, with the
+  first round's two documents commits), on the default base, one heavy command at a time in the
+  shared lane, each with the command its script or README gives:
+  - Its own disks: a base disk prepared from the pinned cloud image, the desktop layer and the
+    prompt layer, made in this round.
+  - Its own kernels: every variant a suite needs, built once from `0d3c4405f`, each deleted when
+    its suites were done.
+  - Its own images: the standard and the Secure Boot image, each built twice. The second build
+    of each is the image of every later row. Their digests are in those rows. They are not the
+    kept baseline images (those were built at `28ad88f` and `6920505`).
+  - No package was fetched for the host. The Secure Boot preparation and probes take five host
+    packages from the distribution's archive unless their scratch already has them; copies kept
+    from earlier runs were checked against the digests recorded when they were fetched and
+    unpacked into this round's scratch.
+  - Three setup slips of the round were fixed and the suites run again, keeping the first logs:
+    a scratch folder not yet made (the engine suite), a `linux/` folder in the tree that one
+    script takes its kernel headers from (the seats system suite: a link to the kernel tree for
+    that one run), and an `--old` comparison whose old walk cannot walk an image of the preview
+    (the flush modes).
+  - While the second round ran, this table was rewritten once in the worktree. That is the only
+    tracked change its step lines record as "dirty"; no product or test file was changed.
 - **Which run a row takes.** The latest run whose commit is on `main`. Failing that, the latest
   run on a branch that later reached `main`. Runs of branches that have not reached `main` are
   not taken; two such units, still open at the time of writing, had run some suites on this
@@ -213,32 +234,33 @@ suites whose boots named it. The boots counted are those named in the logs the r
 They include the logs those runs kept in their evidence folders: a folder or file the job's
 log names, or a kept log that names one of its runs. Each boot is counted once.
 
-- **Named by boots of the record (6):**
-  - `power-down`: 67 judged boots. Every boot whose kernel log is judged must end with it. The
-    base disk's preparing boot judges only its console markers, and its judge says that no
-    record met the entry.
-  - `engine-test-switch`: the first battery's four non-engine modes.
-  - `redteam-kexec-image`: the first battery's rt normal and rt debug modes, and the second
-    battery's normal and debug modes.
-  - `userns-overlay-xattr`: the second battery's instance mode and the third battery's
-    user-namespace leg, 2 boots and 6 records.
-  - `w1-quota-kill`: `tests/way-w1`, 30 records in one boot.
-  - `desktop-layer-sysctl-restart`: the making of the desktop layer.
-- **Named by none (11):** `kunit-rust-workqueue`, `hook-oom-kill`, `hook-oom-kill-unreported`,
-  `hook-needs-decide`, `tools-test-module`, `decide-test-module`, `store-tampered-fixtures`,
-  `audit-foreign-extension`, `auditquote-hierarchy-disabled`, `sched-broken-error`,
-  `sched-broken-stall`. Ten of them belong to suites that have no record on this base (the hook,
-  decide, store, audit, quoted-audit and sched suites, the `kunit` mode of `tests/way-lsm`). The
-  eleventh, `tools-test-module`, scopes the hostile-instance and power-off warning controls.
-  Both ran and passed, and their logs print no entry names.
-- **What the judge lines do not show.** The walks' boots and the boots of the runner's controls
-  print no entry names in the logs kept. Their boots are not counted above. For its walks, the
-  AI setup unit reports `power-down` as the only allowed record. So NOT USED means that no
-  judge line of the record names the entry, not that no boot needed it.
-- In the logs the rows rest on, the only boots that failed their kernel-log judge are the
-  runner's controls, which make a boot fail on purpose and pass when it does.
-- `engine-test-switch` and `redteam-kexec-image` are in scope for every red-team small guest.
-  For each of the two, 28 more judged boots of the record had it in scope and no record of it.
+Every entry is named by at least one judged boot of the record (each row names the suites):
+
+- `power-down`: 153 judged boots. Every boot whose kernel log is judged must end with it. The
+  base disk's preparing boot judges only its console markers, and its judge says that no record
+  met the entry.
+- `engine-test-switch`: the first battery's four non-engine modes. `redteam-kexec-image`: the
+  first battery's rt normal and rt debug modes, and the second battery's normal and debug
+  modes. Both are in scope for every red-team small guest; for each, 28 more judged boots had
+  it in scope and no record of it.
+- `userns-overlay-xattr`: the second battery's instance mode and the third battery's
+  user-namespace leg. `w1-quota-kill`: `tests/way-w1`, the agentic suite's `w1.sh` and the W1
+  part of the image's services suite. `desktop-layer-sysctl-restart`: the making of the desktop
+  layer.
+- The second round's runs named the other eleven: `kunit-rust-workqueue` (`tests/way-lsm`
+  `kunit`); `hook-oom-kill`, `hook-oom-kill-unreported` and `hook-needs-decide`
+  (`tests/way-hook`); `tools-test-module` (the guest controls); `decide-test-module`
+  (`tests/way-decide`); `store-tampered-fixtures` (`tests/way-store` and the Secure Boot
+  refusals); `audit-foreign-extension` (`tests/way-audit` `normal` and `tamper`, the quoted
+  audit); `auditquote-hierarchy-disabled` (the quoted audit); `sched-broken-error` and
+  `sched-broken-stall` (`tests/way-sched`).
+- **What the judge lines do not show.** The walks' boots and some boots of the runner's
+  controls print no entry names in the logs kept, and are not counted. For its walks, the AI
+  setup unit reports `power-down` as the only allowed record.
+- In the logs the rows rest on, the boots that failed their kernel-log judge are those of the
+  runner's controls and of the flush modes, which make a boot fail on purpose and pass when it
+  does, and one more: the seats system suite's boot in the second round, on a kernel record the
+  allow-list does not name (see "Start here"). No entry was added for it.
 
 ## Known limits that show in the record
 
@@ -255,6 +277,8 @@ ones a reader meets first:
   freeze of the active desktop user's slice (`session-remote-input`, `image-b-agent-cross-card`).
 - In "The test evidence, and what it does not cover": the cases that are not applicable and the
   cases out of the batteries' claims (every NOT APPLICABLE and NOT COVERED row).
+- In "The audit chain": the quoted audit's replay, which ends by naming its known gap (the item
+  "An audit-only quote does not prove which kernel wrote the history.").
 - In "What runs only in virtual machines": every row. In "Keys and updates": the Secure Boot
   image and its walks in the three modes use test keys. In "Configuring AI (the setup
   service)": what the AI setup cases of the walks and of `tests/way-ask` show.
@@ -274,6 +298,17 @@ image mode prints the digest of the image it walked; it is the standard image's.
 print no digest: that they walked these builds rests on the kept folder's own note, which
 names the builds.
 
+The second round built its own images at `80e8b2a`, each twice. They are not kept as baseline
+images, and are no rows of their own. Its rows name the second build of each:
+
+| Image | First build | Second build (the rows' image) |
+|---|---|---|
+| standard | `fb1ccf21ea7054be80cf3176a7c6ea4ff6145df71b070a42ad431c24e561c7ad` | `e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077` |
+| Secure Boot | `ce148a2313afc83628417f16c9ff98c217612ac8aaf6a696f43d79f216fcbe44` | `0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34` |
+
+Their digests differ from the baseline images': they are builds of another commit, and the
+two builds of each differ from each other (see "Start here").
+
 ## Which scripts are rows
 
 A script is a row when it boots a guest itself and gives a verdict. The search went through
@@ -292,13 +327,15 @@ check added `tests/way-ask/regressions.sh`. These boot guests but are no rows of
 
 ## What is not in this record
 
-- **No new run.** This record runs no guest and builds nothing.
+- **More than one run of a suite.** A row takes one run. The second round ran each gap once and
+  did not run again what passed or failed.
 - **Host checks.** Host-only suites and self-tests boot no guest and are not rows. The checks
   the image builds ran on the built disks (brand, packages, kernels) are in the image build rows.
 - **Runs on Debian 13.** The Debian base's own runs are the move's, not the baseline's. The
   package pin suite's `gate` case is a row because it runs on the default base as it is.
 - **Runs from before the preview.** The wave 13 integration run and the preview's own pass on
-  its branch show only in the notes of `NO RECORD` rows.
+  its branch are not in the table. The first round's notes named them for the rows that had no
+  run; the second round's runs replaced those rows.
 - **The evidence files.** Logs, serial consoles, verdict files and screenshots stay on the
   machine that made them, as `README.md` in this folder says of all review records. Each row's
   log and line are kept in an index beside the work, outside the repository.

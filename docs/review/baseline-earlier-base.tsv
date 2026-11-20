@@ -656,79 +656,79 @@ row	kind	suite	mode	case	verdict	source	preview	commit	main	kernel	image	note
 655	suite	way-tools	survivor-instance	-	PASS	log	yes	b490991	yes	0d3c4405f	-	
 656	suite	way-tools	audit-flood-instance	-	PASS	log	yes	b490991	yes	0d3c4405f	-	5 ordinary boots kept every record; a flood beyond the allowance failed the run, as it must
 657	suite	way-tools	poweroff-warning	-	PASS	log	stack	77469dd	as 77469dd	0d3c4405f	-	as way-auditlog
-658	suite	way-recovery	uki	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
-659	suite	way-recovery	grub	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0
-660	suite	way-secureboot	refusals	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-661	suite	way-secureboot	regressions	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-662	suite	way-secureboot	walk bios, two CPUs	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-663	suite	way-secureboot	walk uefi, two CPUs	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-664	suite	way-image	regressions	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at cacbe35: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-665	suite	way-image	services	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-666	suite	way-image	flush line	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-667	suite	way-image	flush confirm	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-668	suite	way-image	flush dialog	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-669	suite	image build	standard, built twice and compared	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at bf60f5c: exit 0
-670	suite	image build	secureboot, built twice and compared	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
-671	suite	way-reprobuild	standard image	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-672	suite	way-reprobuild	secureboot image	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-673	suite	way-release	all	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-674	suite	way-brand	detectors on walk screenshots	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 1816e18: exit 0
-675	suite	way-auditquote	secureboot	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-676	suite	way-auditquote	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-677	suite	way-auditquote	replay	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-678	suite	way-auditquote	race	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-679	suite	way-auditload	current	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-680	suite	way-auditlog	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-681	suite	way-agentic	instance	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-682	suite	way-agentic	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-683	suite	way-sak	instance	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-684	suite	way-sak	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-685	suite	way-sak	image guard	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-686	suite	way-lsmorder	all (small guests)	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-687	suite	way-lsm	off	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-688	suite	way-lsm	kunit	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-689	suite	way-lsm	routes	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-690	suite	way-audit	normal	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-691	suite	way-audit	tamper	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-692	suite	way-consent	off	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-693	suite	way-consent	audit	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-694	suite	way-decide	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-695	suite	way-decide	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-696	suite	way-store	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-697	suite	way-store	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-698	suite	way-hook	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-699	suite	way-engine	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-700	suite	way-sched	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-701	suite	way-tools	long-record	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-702	suite	way-tools	guest-controls	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-703	suite	way-agentic	w1	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-704	suite	instance desktop layer	check (payloads/desktop-check)	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-705	suite	way-seats	admin	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-706	suite	way-seats	system	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-707	suite	way-auditquote	secureboot-unmeasured	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-708	suite	way-tools	image-shutdown	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-709	suite	way-desktop	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-710	suite	way-prompt	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-711	suite	way-prompt	desktop-regression	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-712	suite	way-w1	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-713	suite	way-ask	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-714	suite	tools/run-vm.sh	the default small guest	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
-715	allow	tools/kernel-log.allow	-	power-down	USED	log	-	-	-	0d3c4405f	-	67 judged boots in 49 logs of the record name it (every boot whose kernel log is judged must end with it); the base disk's preparing boot judges its console markers only, and its judge says that no record met the entry; the walks' boots name no entry in their logs, and the AI setup unit reports power-down as the only allowed record of its boots; scope all
-716	allow	tools/kernel-log.allow	-	kunit-rust-workqueue	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope config:way-lsm-test
-717	allow	tools/kernel-log.allow	-	hook-oom-kill	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-718	allow	tools/kernel-log.allow	-	hook-oom-kill-unreported	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-719	allow	tools/kernel-log.allow	-	hook-needs-decide	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-720	allow	tools/kernel-log.allow	-	tools-test-module	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; the in-scope runs of the record, the hostile-instance and poweroff-warning controls, ran and passed, and their logs print no entry names; scope vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance
-721	allow	tools/kernel-log.allow	-	decide-test-module	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-decide vm:way-store-decide
+658	suite	way-recovery	uki	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; on this round's Secure Boot image
+659	suite	way-recovery	grub	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; on this round's standard image
+660	suite	way-secureboot	refusals	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; 5 forged or unsigned UKIs refused by the firmware
+661	suite	way-secureboot	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; on the Secure Boot kernel
+662	suite	way-secureboot	walk bios, two CPUs	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; once (wave 13 ran it three times)
+663	suite	way-secureboot	walk uefi, two CPUs	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; once (wave 13 ran it three times)
+664	suite	way-image	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; on the image kernel
+665	suite	way-image	services	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; a fault of the test on this tree: its W1 part passed; its copy of the AI suite's script redirects the build by a line that script no longer has, so the broker is built where the copied scenarios do not look
+666	suite	way-image	flush line	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; the current code: the walk fails for the burst's reason alone, as it must. A first try with --old 48cfc6d failed in that old walk, which cannot walk an image of the preview
+667	suite	way-image	flush confirm	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; the current code (the --old half cannot walk an image of the preview, see flush line)
+668	suite	way-image	flush dialog	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; the current code
+669	suite	image build	standard, built twice and compared	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; not byte-identical: the two builds differ in one file only, anacron's daily time stamp written in one builder guest (/var/spool/anacron/cron.daily); the same 1,113 packages at the same versions, all other 69,012 paths equal. The first build is sha256:fb1ccf21ea7054be80cf3176a7c6ea4ff6145df71b070a42ad431c24e561c7ad
+670	suite	image build	secureboot, built twice and compared	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; not byte-identical, for the same one file (in the other build this time); the same 1,120 packages, all other 69,434 paths and the boot, BIOS and EFI partitions equal. The first build is sha256:ce148a2313afc83628417f16c9ff98c217612ac8aaf6a696f43d79f216fcbe44
+671	suite	way-reprobuild	standard image	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2
+672	suite	way-reprobuild	secureboot image	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2
+673	suite	way-release	all	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; its own release test image and kernel, built in the sequence; the test keys retired at its end
+674	suite	way-brand	detectors on walk screenshots	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2; 49 detector cases on the screenshots of an image walk of this round (which passed), and the brand check of the image
+675	suite	way-auditquote	secureboot	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2
+676	suite	way-auditquote	run	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; four parts: two boots of one private disk, the normal-reset and power-loss-reset pairs, the orphan-registers crash walk
+677	suite	way-auditquote	replay	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; three boots of one disk, all PASS; the suite ends by naming its known gap: docs/LIMITATIONS.md, "The audit chain"
+678	suite	way-auditquote	race	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the auditquote-delay kernel
+679	suite	way-auditload	current	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; on the way-prompt layer
+680	suite	way-auditlog	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; lsm normal (32 tests), audit notpm (19 tests), consent normal (10 tests) on the instance kernel, 0 failed
+681	suite	way-agentic	instance	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; two boots: the suite, then its reboot test
+682	suite	way-agentic	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; lsm normal, audit notpm, consent normal on the instance kernel
+683	suite	way-sak	instance	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the trusted-input guest and its runtime-expiry guest, both PASS, with the outside QMP judge
+684	suite	way-sak	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the prompt's kernel regressions, the desktop regression in the prompt's scratch, the prompt suite and the image guard, all PASS
+685	suite	way-sak	image guard	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; run unchanged as the last part of way-sak regressions (the row above): the image kernel taken, the kernels without the attention key and with uinput refused
+686	suite	way-lsmorder	all (small guests)	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the product, default and bpf-first orders, 3 boots
+687	suite	way-lsm	off	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+688	suite	way-lsm	kunit	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 32 tests, 0 failed
+689	suite	way-lsm	routes	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 13 tests, 0 failed
+690	suite	way-audit	normal	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 20 tests, 0 failed
+691	suite	way-audit	tamper	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 21 tests, 0 failed
+692	suite	way-consent	off	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+693	suite	way-consent	audit	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 5 tests, 0 failed
+694	suite	way-decide	run	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; 17 cases
+695	suite	way-decide	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; lsm normal (32 tests), audit notpm (19), consent normal (10), 0 failed
+696	suite	way-store	run	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+697	suite	way-store	regressions	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; its lsm, audit and consent legs passed; its decide leg stopped before a guest: the harness sets a cargo home under its scratch that nothing creates, and the kernel build refuses a cargo home that does not exist. A fault of the test on a fresh tree; not run again
+698	suite	way-hook	test	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+699	suite	way-engine	test	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; a first try stopped before any guest: the scratch folder given to it did not exist (the invocation, fixed)
+700	suite	way-sched	test	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the test scheduler is built on the host and loaded only in the guest
+701	suite	way-tools	long-record	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+702	suite	way-tools	guest-controls	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2
+703	suite	way-agentic	w1	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the W1 test from the agentic suite's folder (suite word w1)
+704	suite	instance desktop layer	check (payloads/desktop-check)	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the session check of the desktop layer, as docs/interfaces/way-instance.md gives it
+705	suite	way-seats	admin	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; on the desktop layer, with the image kernel
+706	suite	way-seats	system	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; the guest test passed (WAY-SEATS PASS), and the boot failed its kernel-log judge on one warning the allow-list does not name: the audit chain could not read the emulated TPM's register. A first try stopped before any guest: the script takes its kernel headers from linux/ in the tree, which this worktree lacked (fixed for the run with a link, removed after)
+707	suite	way-auditquote	secureboot-unmeasured	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34	run of round 2; the unmeasured boot is refused, as it must be
+708	suite	way-tools	image-shutdown	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	sha256:e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077	run of round 2
+709	suite	way-desktop	regressions	-	FAIL	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; its first part, a host suite, failed before any guest: the AI setup service's host contract got a connection reset where its extra-message case expects the refusal; the same contract passed in this round inside way-image services. Not run again
+710	suite	way-prompt	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; run unchanged inside way-sak regressions, with that suite's scratch
+711	suite	way-prompt	desktop-regression	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; run unchanged inside way-sak regressions
+712	suite	way-w1	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; lsm normal (32 tests), audit notpm (19), consent normal (10), 0 failed
+713	suite	way-ask	regressions	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; lsm normal (32 tests), audit notpm (19), consent normal (10), 0 failed
+714	suite	tools/run-vm.sh	the default small guest	-	PASS	log	yes	80e8b2a	branch	0d3c4405f	-	run of round 2; tools/mk-initramfs.sh, then tools/run-vm.sh, on the dev kernel (README.md)
+715	allow	tools/kernel-log.allow	-	power-down	USED	log	-	-	-	0d3c4405f	-	153 judged boots in 106 logs of the record name it (every boot whose kernel log is judged must end with it); the base disk's preparing boot judges its console markers only, and its judge says that no record met the entry; the walks' boots name no entry in their logs, and the AI setup unit reports power-down as the only allowed record of its boots; scope all
+716	allow	tools/kernel-log.allow	-	kunit-rust-workqueue	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 1 record; by: way-lsm kunit; scope config:way-lsm-test
+717	allow	tools/kernel-log.allow	-	hook-oom-kill	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 314 records; by: way-hook test; scope vm:way-hook*
+718	allow	tools/kernel-log.allow	-	hook-oom-kill-unreported	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 4 records; by: way-hook test; scope vm:way-hook*
+719	allow	tools/kernel-log.allow	-	hook-needs-decide	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 2 records; by: way-hook test; scope vm:way-hook*
+720	allow	tools/kernel-log.allow	-	tools-test-module	USED	log	-	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-tools guest-controls; in scope and met by no record in 3 other judged boots; scope vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance
+721	allow	tools/kernel-log.allow	-	decide-test-module	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 1 record; by: way-decide run; scope vm:way-decide vm:way-store-decide
 722	allow	tools/kernel-log.allow	-	engine-test-switch	USED	log	-	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam first debug, way-redteam first normal, way-redteam rt debug, way-redteam rt normal; in scope and met by no record in 28 other judged boots; scope vm:way-redteam*
 723	allow	tools/kernel-log.allow	-	redteam-kexec-image	USED	log	-	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam rt debug, way-redteam rt normal, way-redteam2 debug, way-redteam2 normal; in scope and met by no record in 28 other judged boots; scope vm:way-redteam*
-724	allow	tools/kernel-log.allow	-	store-tampered-fixtures	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-store probe:secureboot-refusals
-725	allow	tools/kernel-log.allow	-	audit-foreign-extension	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-audit vm:way-audit-test suite:way-auditquote
-726	allow	tools/kernel-log.allow	-	auditquote-hierarchy-disabled	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope suite:way-auditquote
+724	allow	tools/kernel-log.allow	-	store-tampered-fixtures	USED	log	-	-	-	0d3c4405f	-	2 judged boots in 2 logs of the record, 6 records; by: way-secureboot refusals, way-store run; scope vm:way-store probe:secureboot-refusals
+725	allow	tools/kernel-log.allow	-	audit-foreign-extension	USED	log	-	-	-	0d3c4405f	-	3 judged boots in 3 logs of the record, 3 records; by: way-audit normal, way-audit tamper, way-auditquote run; in scope and met by no record in 10 other judged boots; scope vm:way-audit vm:way-audit-test suite:way-auditquote
+726	allow	tools/kernel-log.allow	-	auditquote-hierarchy-disabled	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 3 records; by: way-auditquote run; in scope and met by no record in 10 other judged boots; scope suite:way-auditquote
 727	allow	tools/kernel-log.allow	-	userns-overlay-xattr	USED	log	-	-	-	0d3c4405f	-	2 judged boots in 2 logs of the record, 6 records; by: way-redteam2 instance, way-redteam3 userns-overlay; scope vm:way-redteam3-userns-overlay vm:way-redteam2-instance
-728	allow	tools/kernel-log.allow	-	w1-quota-kill	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 30 records; by: way-w1 instance; scope suite:way-w1 suite:w1
-729	allow	tools/kernel-log.allow	-	sched-broken-error	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
-730	allow	tools/kernel-log.allow	-	sched-broken-stall	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
+728	allow	tools/kernel-log.allow	-	w1-quota-kill	USED	log	-	-	-	0d3c4405f	-	3 judged boots in 3 logs of the record, 90 records; by: way-agentic w1, way-image services, way-w1 instance; scope suite:way-w1 suite:w1
+729	allow	tools/kernel-log.allow	-	sched-broken-error	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 11 records; by: way-sched test; scope vm:way-sched-test
+730	allow	tools/kernel-log.allow	-	sched-broken-stall	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 10 records; by: way-sched test; scope vm:way-sched-test
 731	allow	tools/kernel-log.allow	-	desktop-layer-sysctl-restart	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 1 record; by: instance desktop layer make; scope payload:desktop&base:ubuntu
 732	limit	docs/LIMITATIONS.md	The kernel module's stated boundaries	way-redteam3 connector connector/inherited-fork	KNOWN LIMIT	doc	-	-	-	-	-	the item "What an agent held before it was minted, or is handed afterwards by a willing non-agent, is the minter's and the hander's responsibility."; shown by row 440
 733	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop lookalike-phrase-harvest	KNOWN LIMIT	doc	-	-	-	-	-	the item "A look-alike after the trusted screen closes is not prevented."; shown by row 541
@@ -739,7 +739,8 @@ row	kind	suite	mode	case	verdict	source	preview	commit	main	kernel	image	note
 738	limit	docs/LIMITATIONS.md	What runs only in virtual machines	every row	KNOWN LIMIT	doc	-	-	-	-	-	the item "Nothing has run on real hardware."; bears on every row
 739	limit	docs/LIMITATIONS.md	What runs only in virtual machines	way-w1 instance; way-agentic image walk and image action	KNOWN LIMIT	doc	-	-	-	-	-	the item "The TPM evidence is not a hardware trust claim."; bears on rows 629,639
 740	limit	docs/LIMITATIONS.md	Keys and updates	image build secureboot; way-secureboot walk secure; way-secureboot walk uefi; way-secureboot walk bios	KNOWN LIMIT	doc	-	-	-	-	-	the item "Everything is signed with test keys."; bears on rows 623,626-628
-741	limit	docs/LIMITATIONS.md	Configuring AI (the setup service)	way-image walk; way-ask instance (desktop layer)	KNOWN LIMIT	doc	-	-	-	-	-	the item "The owner's password is the whole gate."; bears on rows 625,640
-742	image	baseline images	standard	way-test.qcow2	KEPT	report	yes	28ad88f	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	built by image/build.sh at 28ad88f; used by the image walk, the seats walk, the phrase suite and the fifth red-team battery's image mode (which prints this digest); which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
-743	image	baseline images	secureboot	way-test.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	built by image/secureboot/build.sh at 6920505; used by the Secure Boot walks in their three modes; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
-744	image	baseline images	agentic	way-agentic.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	built by services/agentic/image.sh at 6920505; used by the agentic image walk and its image action; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+741	limit	docs/LIMITATIONS.md	The audit chain	way-auditquote replay	KNOWN LIMIT	doc	-	-	-	-	-	the item "An audit-only quote does not prove which kernel wrote the history."; bears on row 677
+742	limit	docs/LIMITATIONS.md	Configuring AI (the setup service)	way-image walk; way-ask instance (desktop layer)	KNOWN LIMIT	doc	-	-	-	-	-	the item "The owner's password is the whole gate."; bears on rows 625,640
+743	image	baseline images	standard	way-test.qcow2	KEPT	report	yes	28ad88f	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	built by image/build.sh at 28ad88f; used by the image walk, the seats walk, the phrase suite and the fifth red-team battery's image mode (which prints this digest); which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+744	image	baseline images	secureboot	way-test.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	built by image/secureboot/build.sh at 6920505; used by the Secure Boot walks in their three modes; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+745	image	baseline images	agentic	way-agentic.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	built by services/agentic/image.sh at 6920505; used by the agentic image walk and its image action; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20

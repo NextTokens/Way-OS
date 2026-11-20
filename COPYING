@@ -1,5 +1,8 @@
 WayLinux has no single repository-wide licence.
 
+Copyright 2026 The WayLinux Authors (the notice for the project as a whole;
+every notice a file carries stands beside it).
+
 The Linux kernel as a whole is GPL-2.0-only. This project's contributions to
 it use GPL-2.0-compatible terms; each exported file's SPDX line controls.
 The scheduler BPF programs and loader in kernel/bpf/sched/ are GPL-2.0-only.

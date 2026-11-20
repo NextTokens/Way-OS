@@ -16,7 +16,9 @@ at 12, 16, 64 and 76 characters, in a text file and in a blob with NUL bytes, an
 are not; the per-object and total finding caps fail the check and say so; an object git cannot
 give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in base64url and keys
 in hex are found too. A crafted file of over a megabyte of one-letter tokens, and one of
-plausible key headers, are searched within a time bound (the second fails closed). An address in
+plausible key headers, are searched within a time bound (the second fails closed); a key
+whose wrapped lines cross character 1 << 20 of their run is found (the window overlap), and a
+hex run longer than the hex decode limit, in an allowed large file, fails closed. An address in
 an annotated tag's message or in a note is found. Only findings no entry allows count toward the
 per-object cap: one real finding after 200 allowed ones fails as itself. An entry of the history
 allow-list allows its finding only in the blobs or commit messages it names, under --history,
@@ -52,6 +54,7 @@ ADDRESS = "jane.roe" + AT + "mail-provider.net"
 HOME_BUILD = SLASH + "ho" + "me" + SLASH + "build"
 KEY_ID = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
 KEY_ID2 = "AK" + "IA" + "QRSTUVWXYZ234567"
+HEX_DECODE = 1 << 20  # tools/publish-check.py: hex characters of one run decoded
 
 
 def expect(what, good):
@@ -244,6 +247,28 @@ def bound_cases():
            any(l.startswith("private-key letters.txt:1: ") and l.endswith("(parsed)") for l in out.splitlines()))
     expect("a run with more plausible headers than the search decodes fails closed",
            any(l.startswith("unscanned headers.txt:1: key search stopped") for l in out.splitlines()))
+
+    # A key whose tokens cross character 1 << 20 of its run: the first window ends inside it,
+    # so only the overlap carried into the next window keeps it whole.
+    edge = new_repo("edge")
+    lines = keys["ed25519-pkcs8"]
+    wrapped = "\n".join(lines[i:i + 16] for i in range(0, len(lines), 16))
+    prefix = (1 << 20) - 16
+    (edge / "straddle.txt").write_bytes(b"a " * prefix + wrapped.encode() + b"\n")
+    commit(edge)
+    status, out, err = check(edge)
+    expect("a key whose tokens straddle the 1 MiB window edge is found (the overlap holds it)",
+           any(l.startswith("private-key straddle.txt:") and l.endswith("(parsed)") for l in out.splitlines()))
+
+    # A hex run longer than the hex decode limit can only be in a blob above the large-file
+    # bound, so only an allowed large file could hide one: such a run ends in a failing finding.
+    hexrun = new_repo("hexrun")
+    data = b"00" * (HEX_DECODE // 2 + 64) + base64.b64decode(keys["ed25519-pkcs8"]).hex().encode() + b"\n"
+    (hexrun / "dump.hex").write_bytes(data)
+    commit(hexrun)
+    status, out, err = check(hexrun, allow_text=f"large-file | dump.hex | {len(data)} bytes | a test of the hex limit\n")
+    expect(f"a hex run longer than the decode limit fails closed, never a silent pass (exit {status}: {out})",
+           status == 1 and any(l.startswith("unscanned dump.hex:1: hex run") for l in out.splitlines()))
 
 
 def tag_and_note_cases():

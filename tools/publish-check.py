@@ -41,8 +41,8 @@ Classes:
                 an assigned password, secret or API key)
   large-file    a blob above 1,000,000 bytes (above the scan limit: not scanned, and said so)
   unscanned     an object git does not give (missing), a commit, tag or note record above the
-                scan limit, or a base64 run with more candidate keys than the search takes
-                (a bound on work); never allowed
+                scan limit, a base64 run with more candidate keys than the search takes, or a
+                hex run longer than the hex decode limit (bounds on work); never allowed
   finding-cap   an object had more findings that no entry allows than the cap keeps, or the
                 whole run had more than the total cap; never allowed
 
@@ -322,8 +322,11 @@ def candidate_key(chars, at):
 
 
 def hex_keys(data):
-    """(offset, kind) of DER keys written as hex."""
+    """(offset, kind) of DER keys written as hex; kind None for a run longer than HEX_DECODE,
+    which is searched in its first HEX_DECODE characters only and so is a failing finding."""
     for m in HEX_RUN.finditer(data):
+        if len(m.group()) > HEX_DECODE:
+            yield m.start(), None
         digits = re.sub(rb"[^0-9a-fA-F]", b"", m.group()[:HEX_DECODE])
         try:
             raw = bytes.fromhex(digits[:len(digits) - len(digits) % 2].decode())
@@ -342,7 +345,10 @@ def key_findings(data):
             seen.add(offset)
             yield offset, f"{kind} material at byte {offset} (parsed)"
     for offset, kind in hex_keys(data):
-        if offset not in seen:
+        if kind is None:
+            yield offset, (f"hex run longer than {HEX_DECODE} characters: searched in its first "
+                           f"{HEX_DECODE} only (unscanned)")
+        elif offset not in seen:
             seen.add(offset)
             yield offset, f"{kind} material in hex at byte {offset} (parsed)"
     for window, owned, first in windows(data):

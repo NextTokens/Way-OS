@@ -194,13 +194,15 @@ reason: way-auditquote disables the emulated TPM's endorsement hierarchy on purp
   EFAULT (its journal: "TPM command 0x00000158 write failed: 14"), three times a boot.
 
 entry: userns-overlay-xattr
-scope: vm:way-redteam3-userns-overlay
+scope: vm:way-redteam3-userns-overlay vm:way-redteam2-instance
 priority: 4
 pattern: overlayfs: (failed to set xattr on upper|\.\.\.falling back to redirect_dir=nofollow\.|\.\.\.falling back to uuid=null\.)
 reason: The probe mounts an overlay as a mapped ordinary user inside a user namespace of its
   own, on a tmpfs made there (tests/way-redteam3/userns_overlay.c:47-60); without the rights
   for trusted extended attributes overlayfs says it cannot set them on the upper layer and
   falls back. Mounting it so, then having the user's agent read it, is the test.
+  vm:way-redteam2-instance: the second battery's instance profile, whose routes/userns-overlay
+  probe (tests/way-redteam2/guest/rt2_routes.c, userns_overlay_child) mounts the same overlay.
 
 entry: w1-quota-kill
 scope: suite:way-w1 suite:w1

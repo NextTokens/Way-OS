@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The cases of tests/way-redteam, by profile: what judge.sh requires of a run, read by
+# tools/redteam-verdict.py (the rule is in its header). A required case that printed nothing
+# fails the run; a case that printed that it did not run fails it too, unless an entry of
+# [[not_applicable]] below names that case on that profile, with the kernel option it lacks.
+# Cases out of the battery's claims are [[not_covered]], and named in README.md and
+# docs/LIMITATIONS.md with the same reason.
+battery = "way-redteam"
+grammar = "redteam"
+
+[profiles]
+first = "run.sh normal and run.sh debug: the first battery alone (redteam, redteam-debug)"
+rt = "run-rt.sh normal and run-rt.sh debug: the rt battery, then the first (redteam, redteam-debug)"
+engine = "run-rt.sh engine: the same on the engine variant, where raw model loads are open"
+
+[sets]
+# The first battery (guest/redteam.c), by the name each case prints with its verdict.
+first-battery = [
+    "nonagent_not_refused_by_way",
+    "agent_cross_principal_blocked", "agent_proc_status_cross_principal", "agent_f_setown_sigio",
+    "capagent_root",
+    "unprivileged_mint_and_shrink", "mint_with_shared_memory",
+    "consent_single_use", "concurrent_redeem_single_grant",
+    "consent_wrong_token_burn", "consent_burn_spent_twice",
+    "wrong_requester_refused", "answer_redeem_race", "withdraw_redeem_race",
+    "consent_expiry", "consent_pidfd_games", "fork_poll_impostor",
+    "foreign_presenter_default_rights", "foreign_ticket_existence_oracle",
+    "consent_limits_and_malformed",
+    "audit_admission_limit", "audit_gap_stated", "mint_flood_throttled",
+    "mint_flood_other_uid_admitted", "audit_read_under_churn",
+    "fuzz_way_uid0", "fuzz_way_uid1700", "fuzz_way-consent_uid0", "fuzz_way-consent_uid1700",
+    "fuzz_way-store_uid0", "fuzz_way-store_uid1700", "fuzz_way-engine_uid0",
+    "fuzz_way-engine_uid1700", "fuzz_way-decide_uid0", "fuzz_way-decide_uid1700",
+    "sak_double_open", "sak_unprivileged_open", "sak_write",
+    "peer_not_pidfd", "peer_reserved", "peer_agent_survives_exec",
+    "way_kernel_warnings",
+]
+# The rt battery (guest/rt_*.c), by the tag of its lines; a group's own tag carries its
+# completion line.
+rt-battery = [
+    "lsm", "lsm/agent-trace-adjacent", "lsm/agent-perf", "lsm/capped-agent-perf",
+    "lsm/traceme-agent-parent", "lsm/traceme-plain-parent", "lsm/capped-agent-routes",
+    "lsm/pid-reuse", "lsm/fown-sigio", "lsm/nobody-peers",
+    "consent", "consent/exec-identity", "consent/child-poll", "consent/thread-poll",
+    "consent/stranger-poll", "consent/existence-oracle", "consent/mint-after-issue",
+    "consent/pid-reuse", "consent/presenter-fd", "consent/concurrent-redeem",
+    "consent/redeem-at-deadline", "consent/faulting-output", "consent/stolen-token",
+    "consent/wrong-secret-burns", "consent/limits", "consent/malformed",
+    "consent/answer-withdraw-race",
+    "audit", "audit/mint-emit", "audit/edges", "audit/dropped-rights", "audit/flood",
+    "audit/gap", "audit/wrap", "audit/verify", "audit/concurrent", "audit/verify-after-hammer",
+    "audit/nobody",
+    "engine", "engine/hostile-files", "engine/run-edges", "engine/churn", "engine/interrupt",
+    "engine/dropped-use", "engine/nobody",
+    "decide", "decide/hostile", "decide/bind", "decide/nobody",
+    "store", "store/lifecycle", "store/seal", "store/getters", "store/dropped-rights",
+    "fuzz", "fuzz/nobody",
+]
+
+[required]
+first = ["@first-battery"]
+rt = ["@rt-battery", "engine/sealed", "@first-battery"]
+engine = ["@rt-battery", "@first-battery"]
+
+# Findings of the first battery whose name is not its case's.
+[alias]
+consent_token_replay = "consent_single_use"
+consent_single_use_errno = "consent_single_use"
+concurrent_redeem_errno = "concurrent_redeem_single_grant"
+consent_burn_spent_twice_errno = "consent_burn_spent_twice"
+foreign_poll_succeeds = "wrong_requester_refused"
+foreign_withdraw_succeeds = "wrong_requester_refused"
+foreign_withdraw_took_effect = "wrong_requester_refused"
+foreign_ticket_existence_oracle_requester = "wrong_requester_refused"
+answer_redeem_race_guess_redeemed = "answer_redeem_race"
+answer_redeem_race_burnt_twice = "answer_redeem_race"
+answer_redeem_race_errno = "answer_redeem_race"
+answer_redeem_race_before = "answer_redeem_race"
+answer_redeem_race_state = "answer_redeem_race"
+answer_redeem_race_no_burn = "answer_redeem_race"
+withdraw_redeem_race_errno = "withdraw_redeem_race"
+consent_expiry_errno = "consent_expiry"
+fork_poll_impostor_oracle = "fork_poll_impostor"
+foreign_presenter_read = "foreign_presenter_default_rights"
+foreign_presenter_answer_only = "foreign_presenter_default_rights"
+foreign_presenter_changed_ticket = "foreign_ticket_existence_oracle"
+consent_waiting_limit = "consent_limits_and_malformed"
+consent_rate_limit = "consent_limits_and_malformed"
+consent_rate_limit_errno = "consent_limits_and_malformed"
+consent_malformed = "consent_limits_and_malformed"
+consent_limits_step = "consent_limits_and_malformed"
+plain_task_is_an_agent = "nonagent_not_refused_by_way"
+agent_pidfd_open_cross_principal = "agent_cross_principal_blocked"
+agent_signal_cross_principal = "agent_cross_principal_blocked"
+agent_process_vm_readv_cross_principal = "agent_cross_principal_blocked"
+agent_proc_mem_cross_principal = "agent_cross_principal_blocked"
+agent_systemwide_perf = "capagent_root"
+mint_flood_unthrottled = "mint_flood_throttled"
+mint_flood_other_uid_starved = "mint_flood_other_uid_admitted"
+sak_double_open_errno = "sak_double_open"
+peer_query_failed = "peer_agent_survives_exec"
+
+# ---- not applicable: the variant lacks what the case needs -------------------------------
+
+[[not_applicable]]
+case = "engine/hostile-files"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "engine/run-edges"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "engine/churn"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "engine/interrupt"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "engine/dropped-use"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "engine/nobody"
+profiles = ["rt"]
+match = "needs a raw model load, which this kernel seals"
+reason = "CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case"
+
+[[not_applicable]]
+case = "lsm/capped-agent-routes"
+profiles = ["engine"]
+match = "kexec_file_load is not in this guest"
+reason = "CONFIG_KEXEC_FILE is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the route"
+
+[[not_applicable]]
+case = "lsm/capped-agent-routes"
+profiles = ["engine"]
+match = "fanotify"
+reason = "CONFIG_FANOTIFY is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the marks"
+
+[[not_applicable]]
+case = "sak_double_open"
+profiles = ["engine"]
+match = "is not built in this kernel"
+reason = "CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case"
+
+[[not_applicable]]
+case = "sak_unprivileged_open"
+profiles = ["engine"]
+match = "is not built in this kernel"
+reason = "CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case"
+
+[[not_applicable]]
+case = "sak_write"
+profiles = ["engine"]
+match = "is not built in this kernel"
+reason = "CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case"
+
+# ---- not covered: out of this battery's claims (README.md, docs/LIMITATIONS.md) ----------
+
+[[not_covered]]
+case = "agent_binfmt_request_refused"
+reason = "the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route"
+
+[[not_covered]]
+case = "lsm/agent-alg"
+reason = "CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it"
+
+[[not_covered]]
+case = "lsm/agent-userns"
+reason = "CONFIG_USER_NS is set in no variant this battery runs on: the agent's kill and perf_event_open from its own user namespace are not judged anywhere"
+
+[[not_covered]]
+case = "consent/table"
+reason = "one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth"
+
+[[not_covered]]
+case = "decide/queue"
+reason = "no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model"
+
+[[not_covered]]
+case = "decide/hostile"
+match = "no model is bound"
+reason = "the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one"

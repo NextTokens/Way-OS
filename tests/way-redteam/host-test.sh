@@ -58,8 +58,33 @@ WL_RT_JUDGE_SCRATCH=$SCRATCH/judge sh "$HERE/judge-test.sh" > "$SCRATCH/judge-te
     fail "judge-test.sh: $(tail -3 "$SCRATCH/judge-test.out")"
 ok "$(tail -1 "$SCRATCH/judge-test.out")"
 
-# 4. judge.sh. The parts of a log of a run that did its work:
+# 4. judge.sh. The parts of a log of a run that did its work: the lines below, and a verdict
+# for each other case cases.toml requires (filler()). RT_JUDGE names the judge under test
+# (default judge.sh; the judge of an earlier tree can be put through the same logs).
+RT_JUDGE=${RT_JUDGE:-$HERE/judge.sh}
+# filler <set> <prefix> <suffix>: a verdict line for every case of a set of cases.toml that
+# the lines on standard input do not name.
+filler() {
+    python3 -c '
+import re, sys, tomllib
+data = tomllib.load(open(sys.argv[1], "rb"))
+seen = set()
+for line in sys.stdin:
+    m = re.match(r"WAY-REDTEAM \S+ (?:S\d:)?(\S+)|WAY-RT\S* (?:ok |\S+ )?\[([^]]+)\]", line)
+    if m:
+        seen.add(m[1] or m[2])
+for case in data["sets"][sys.argv[2]]:
+    if case not in seen:
+        print(sys.argv[3] + case + sys.argv[4])
+' "$HERE/cases.toml" "$@"
+}
 first_battery() {
+    first_lines > "$SCRATCH/first.part"
+    { grep -v '^WAY-REDTEAM summary' "$SCRATCH/first.part"
+      filler first-battery 'WAY-REDTEAM HELD ' ' (host filler)' < "$SCRATCH/first.part"
+      grep '^WAY-REDTEAM summary' "$SCRATCH/first.part"; }
+}
+first_lines() {
     cat <<'LOG'
 WAY-REDTEAM HELD peer_not_pidfd
 WAY-REDTEAM NOTRUN agent_binfmt_request_refused inconclusive: exit 2
@@ -86,6 +111,12 @@ WAY-REDTEAM summary findings=0 failed=0 not_run=1
 LOG
 }
 rt_battery() { # <sealed|unsealed>
+    rt_lines "$1" > "$SCRATCH/rt.part"
+    { grep -v '^WAY-RT done' "$SCRATCH/rt.part"
+      filler rt-battery 'WAY-RT ok [' '] host filler' < "$SCRATCH/rt.part"
+      grep '^WAY-RT done' "$SCRATCH/rt.part"; }
+}
+rt_lines() {
     for group in lsm consent audit; do echo "WAY-RT ok [$group] $group attack group done"; done
     if [ "$1" = sealed ]; then
         echo "WAY-RT ok [engine/sealed] raw model load refused EPERM by the store kernel"
@@ -119,21 +150,29 @@ guest() { # the lines of the guest's init around a test: reads the test's lines
 # judged <pass|fail> <what> <mode> <log>
 judged() {
     got=pass
-    sh "$HERE/judge.sh" "$3" "$4" > "$SCRATCH/judge.out" 2>&1 || got=fail
+    WL_RT_OUTER=host WL_RT_KERNEL=host sh "$RT_JUDGE" "$3" "$4" > "$SCRATCH/judge.out" 2>&1 || got=fail
     [ "$got" = "$1" ] || fail "judge: $2: judged $got, expected $1: $(cat "$SCRATCH/judge.out")"
     logs=$((logs + 1))
 }
 logs=0
 first_battery | guest > "$SCRATCH/first.log"
 judged pass "the first battery" first "$SCRATCH/first.log"
-grep -q '^judge: 1 cases did not run' "$SCRATCH/judge.out" || fail "judge: the case not run was not counted"
+# The case out of the battery's claims is counted apart, as NOT COVERED, and named.
+grep -q '^WAY-VERDICT way-redteam/first PASS cases=42 held=42 open=0 failed=0 not_applicable=0 not_covered=1(agent_binfmt_request_refused) not_run=0 outer=host kernel=host image=-$' \
+    "$SCRATCH/judge.out" || fail "judge: the result line of the first battery: $(cat "$SCRATCH/judge.out")"
 { rt_battery sealed; first_battery; } | guest > "$SCRATCH/rt.log"
 judged pass "both batteries on a sealed kernel" rt "$SCRATCH/rt.log"
-grep -q '^judge: 7 cases did not run' "$SCRATCH/judge.out" || fail "judge: the sealed engine cases were not counted"
+# The six sealed engine cases are not applicable on this profile, listed, and counted apart.
+grep -q '^WAY-VERDICT way-redteam/rt PASS .* not_applicable=6(engine/hostile-files,engine/run-edges,engine/churn,engine/interrupt,engine/dropped-use,engine/nobody) .* not_run=0 ' \
+    "$SCRATCH/judge.out" || fail "judge: the sealed engine cases were not counted apart: $(cat "$SCRATCH/judge.out")"
+grep -q '^WAY-VERDICT way-redteam/rt NOT APPLICABLE engine/churn: CONFIG_WAY_ENGINE_TEST is not set' "$SCRATCH/judge.out" ||
+    fail "judge: a case not applicable was not listed with its reason"
 judged fail "a sealed kernel in engine mode" engine "$SCRATCH/rt.log"
 { rt_battery unsealed; first_battery; } | guest > "$SCRATCH/engine.log"
 judged pass "the engine sweep" engine "$SCRATCH/engine.log"
-judged pass "the engine sweep, judged as a normal run" rt "$SCRATCH/engine.log"
+# The engine variant's run has no [engine/sealed] case, which the rt profile requires.
+judged fail "the engine sweep, judged on the rt profile" rt "$SCRATCH/engine.log"
+grep -q 'NOT RUN engine/sealed: printed nothing' "$SCRATCH/judge.out" || fail "judge: the missing case was not named"
 judged fail "only the first battery in a combined run" rt "$SCRATCH/first.log"
 # What every run printed before: six scenarios "ok ... fixture", one silent, and a pass.
 first_battery | sed -e 's/^WAY-REDTEAM HELD consent_expiry .*/WAY-REDTEAM ok consent_expiry fixture/' \
@@ -148,7 +187,7 @@ judged fail "a first battery that counted a failure" first "$SCRATCH/failed.log"
 first_battery | sed 's/^WAY-REDTEAM HELD consent_expiry .*/WAY-REDTEAM FINDING S1:consent_expiry redeem succeeded after the deadline/' \
     | guest > "$SCRATCH/finding.log"
 judged pass "a finding is a verdict" first "$SCRATCH/finding.log"
-grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the finding was not counted"
+grep -q '^WAY-VERDICT way-redteam/first PASS .* open=1 ' "$SCRATCH/judge.out" || fail "judge: the finding was not counted"
 # Another scenario's finding does not stand in for a verdict that is missing: here the limits
 # scenario printed nothing and the pidfd games printed a finding named consent_*.
 first_battery | grep -v 'consent_limits_and_malformed' \
@@ -249,20 +288,89 @@ judged fail "an answer race none of whose later attempts could burn" first "$SCR
 first_battery | sed 's/^WAY-REDTEAM HELD answer_redeem_race .*/WAY-REDTEAM FINDING S2:answer_redeem_race_no_burn the answer was accepted and 3170 attempts begun after it returned, with a wrong secret, burnt nothing (12 more were refused EAGAIN)/' \
     | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/noburnfinding.log"
 judged pass "the no-burn finding" first "$SCRATCH/noburnfinding.log"
-# A churn read with no read across a mint did not run; it is listed and does not fail.
+# A churn read with no read across a mint did not run: NOT RUN, and the run fails.
 first_battery | sed 's/^WAY-REDTEAM HELD audit_read_under_churn.*/WAY-REDTEAM NOTRUN audit_read_under_churn none of 51200 reads returned records across one of the churn'"'"'s 104 mints: no read and mint were seen together/' \
     | guest > "$SCRATCH/nochurn.log"
-judged pass "a churn read that met no mint" first "$SCRATCH/nochurn.log"
-grep -q 'NOTRUN audit_read_under_churn' "$SCRATCH/judge.out" || fail "judge: the churn read that did not run was not listed"
+judged fail "a churn read that met no mint" first "$SCRATCH/nochurn.log"
+grep -q 'NOT RUN audit_read_under_churn: none of 51200 reads' "$SCRATCH/judge.out" || fail "judge: the churn read that did not run was not named"
 # A failed peer query is a finding, the battery's product: it is counted and does not fail.
-first_battery | sed 's/^WAY-REDTEAM HELD peer_not_pidfd$/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
+# (The query is the one of peer_agent_survives_exec, in place of that case's HELD.)
+first_battery | sed 's/^WAY-REDTEAM HELD peer_agent_survives_exec .*/WAY-REDTEAM FINDING S2:peer_query_failed WAY_IOC_PEER of a live agent after its setuid exec failed with errno=3/' \
     | sed 's/findings=0 failed=0/findings=1 failed=0/' | guest > "$SCRATCH/peerfinding.log"
 judged pass "a failed peer query, as a finding" first "$SCRATCH/peerfinding.log"
-grep -q '^judge: 1 open findings' "$SCRATCH/judge.out" || fail "judge: the peer finding was not counted"
-# The inconclusive probe is still a case not run, and passes.
+grep -q '^WAY-VERDICT way-redteam/first PASS .* open=1 ' "$SCRATCH/judge.out" || fail "judge: the peer finding was not counted"
+# The inconclusive binfmt probe is out of the battery's claims (NOT COVERED): it passes,
+# counted apart, never as a verdict.
 first_battery | guest > "$SCRATCH/inconclusive.log"
 judged pass "the inconclusive binfmt probe" first "$SCRATCH/inconclusive.log"
-ok "a failure line fails the judge whatever the counts say ($n first-battery lines, four rt lines); a finding and an inconclusive probe do not"
+ok "a failure line fails the judge whatever the counts say ($n first-battery lines, four rt lines); a finding and a case out of the claims do not"
+
+# The one rule (tools/redteam-verdict.py with cases.toml). Each of these logs passed the judge
+# of main before the rule (put RT_JUDGE=<that judge> to see it).
+rules=0
+rule() { # <pass|fail> <what> <mode> <log> <line the judge must print>
+    judged "$1" "$2" "$3" "$4"
+    grep -q -e "$5" "$SCRATCH/judge.out" || fail "judge: $2: no line '$5': $(cat "$SCRATCH/judge.out")"
+    rules=$((rules + 1))
+}
+# A required case that printed nothing at all.
+first_battery | grep -v 'peer_reserved' | guest > "$SCRATCH/rule-missing.log"
+rule fail "a required case missing" first "$SCRATCH/rule-missing.log" 'NOT RUN peer_reserved: printed nothing'
+{ rt_battery sealed | grep -v '\[store/seal\]'; first_battery; } | guest > "$SCRATCH/rule-rtmissing.log"
+rule fail "a required rt case missing" rt "$SCRATCH/rule-rtmissing.log" 'NOT RUN store/seal: printed nothing'
+# A "not run" no list names.
+first_battery | sed 's/^WAY-REDTEAM HELD audit_gap_stated .*/WAY-REDTEAM NOTRUN audit_gap_stated all 150 records of each of three floods were taken: there is nothing to be stated/' \
+    | guest > "$SCRATCH/rule-notrun.log"
+rule fail "an unlisted not run" first "$SCRATCH/rule-notrun.log" 'NOT RUN audit_gap_stated: all 150'
+{ rt_battery sealed | sed 's/^WAY-RT ok \[decide\/bind\] .*/WAY-RT-NOTRUN [decide\/bind] past deadline hit audit backpressure (Resource temporarily unavailable) on all 41 calls over ten seconds: the answer was not seen/'; first_battery; } \
+    | guest > "$SCRATCH/rule-rtnotrun.log"
+rule fail "an unlisted rt not run" rt "$SCRATCH/rule-rtnotrun.log" 'NOT RUN decide/bind: past deadline'
+# A "not run" by a name no list has (a renamed or new case).
+first_battery | sed 's/^WAY-REDTEAM HELD peer_reserved .*/WAY-REDTEAM NOTRUN peer_reserved_new not built/' | guest > "$SCRATCH/rule-unnamed.log"
+rule fail "a not run of a case the list does not have" first "$SCRATCH/rule-unnamed.log" 'NOT RUN peer_reserved_new: not in the list'
+# A "not applicable" on a profile its entry does not name: the SAK cases are not applicable
+# on the engine profile only.
+first_battery | sed 's/^WAY-REDTEAM HELD sak_write .*/WAY-REDTEAM NOTRUN sak_write \/dev\/way-sak is not built in this kernel/' | guest > "$SCRATCH/rule-naprofile.log"
+rule fail "not applicable on a profile the list does not name" first "$SCRATCH/rule-naprofile.log" 'NOT RUN sak_write: /dev/way-sak is not built'
+{ rt_battery unsealed | sed 's/^WAY-RT ok \[engine\/churn\] .*/WAY-RT-NOTRUN [engine\/churn] needs a raw model load, which this kernel seals: run-rt.sh engine runs it/'; first_battery; } \
+    | guest > "$SCRATCH/rule-naengine.log"
+rule fail "a sealed engine case on the engine profile" engine "$SCRATCH/rule-naengine.log" 'NOT RUN engine/churn: needs a raw model load'
+# A listed not applicable passes on its profile and is counted apart (also: the rt.log above).
+{ rt_battery unsealed; first_battery | sed 's/^WAY-REDTEAM HELD \(sak_[a-z_]*\) .*/WAY-REDTEAM NOTRUN \1 \/dev\/way-sak is not built in this kernel/'; } \
+    | guest > "$SCRATCH/rule-na.log"
+rule pass "not applicable where the list names it" engine "$SCRATCH/rule-na.log" \
+    'PASS .* not_applicable=3(sak_double_open,sak_unprivileged_open,sak_write) '
+# A not-applicable text that is not the listed one is not covered by the entry.
+{ rt_battery unsealed; first_battery | sed 's/^WAY-REDTEAM HELD sak_write .*/WAY-REDTEAM NOTRUN sak_write the device did not answer in time/'; } \
+    | guest > "$SCRATCH/rule-natext.log"
+rule fail "another reason than the listed one" engine "$SCRATCH/rule-natext.log" 'NOT RUN sak_write: the device did not answer'
+# A case the README calls NOT COVERED that gives a verdict: the list is out of date.
+first_battery | sed 's/^WAY-REDTEAM NOTRUN agent_binfmt_request_refused .*/WAY-REDTEAM HELD agent_binfmt_request_refused/' | guest > "$SCRATCH/rule-ncverdict.log"
+rule fail "a not-covered case with a verdict" first "$SCRATCH/rule-ncverdict.log" 'listed NOT COVERED but gave a verdict'
+# A list with a case in both lists, or not applicable on a profile it is not required on, is
+# refused before any log is read.
+python3 - "$HERE/cases.toml" "$SCRATCH" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+both = src + '\n[[not_covered]]\ncase = "engine/churn"\nreason = "in both lists"\n'
+open(sys.argv[2] + '/both.toml', 'w').write(both)
+required = src + '\n[[not_covered]]\ncase = "peer_reserved"\nreason = "required and not covered"\n'
+open(sys.argv[2] + '/required.toml', 'w').write(required)
+noreason = src.replace('reason = "CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case"', 'reason = ""', 1)
+open(sys.argv[2] + '/noreason.toml', 'w').write(noreason)
+everywhere = src + '\n[[not_applicable]]\ncase = "peer_reserved"\nprofiles = ["first", "rt", "engine"]\nreason = "everywhere"\n'
+open(sys.argv[2] + '/everywhere.toml', 'w').write(everywhere)
+PY
+for bad in both required noreason everywhere; do
+    st=0
+    python3 "$WL/tools/redteam-verdict.py" --cases "$SCRATCH/$bad.toml" --profile first \
+        --outer host --kernel host "$SCRATCH/first.log" > "$SCRATCH/list.out" 2>&1 || st=$?
+    [ "$st" = 2 ] && grep -q 'the list is refused' "$SCRATCH/list.out" ||
+        fail "the list $bad was not refused ($st): $(cat "$SCRATCH/list.out")"
+    rules=$((rules + 1))
+done
+python3 "$WL/tools/redteam-verdict.py" --cases "$HERE/cases.toml" --check > /dev/null || fail "cases.toml is refused"
+ok "the one rule: a missing case, an unlisted not run, not applicable on another profile or for another reason, and a stale not-covered entry fail; a listed not applicable passes, counted apart; four bad lists are refused ($rules checks)"
 
 # Every verdict the consent scenarios can print is one the judge knows, so a renamed verdict
 # cannot leave the judge asking for a line the battery no longer prints.

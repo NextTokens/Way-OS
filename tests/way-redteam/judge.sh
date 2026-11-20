@@ -18,10 +18,15 @@
 #   - the rt battery's last line with failed=0 and the completion line of each of its groups;
 #   - in engine mode, the hostile-model sweep on an unsealed engine, a run that was really
 #     interrupted, and no engine case left unrun.
-# Cases that did not run (WAY-RT-NOTRUN, WAY-REDTEAM NOTRUN) are counted and listed. They do
-# not fail a run, except the engine's in engine mode: a battery says NOTRUN only for a result
-# it observed (a kernel built without the thing, an inconclusive probe, calls that did not
-# overlap); a fixture that broke or a call that failed is a failure line, which fails here.
+#   - then the one rule of the red-team batteries (tools/redteam-verdict.py) with this
+#     battery's list, cases.toml, on the profile of the mode (first, rt or engine): every
+#     case the list requires on that profile ends in a verdict, or in NOT APPLICABLE where
+#     the list names the case, the profile and the kernel option it lacks. A case that says
+#     it did not run (WAY-RT-NOTRUN, WAY-REDTEAM NOTRUN) anywhere else, and a required case
+#     that printed nothing, is NOT RUN and fails the run. Cases out of the battery's claims
+#     (NOT COVERED in README.md) are counted apart. Its result line is the run's result.
+# Usage: the profile defaults to the mode; WL_RT_OUTER and WL_RT_KERNEL name the commits on
+# the result line (default: this checkout's HEAD and WL_KERNEL_SRC's).
 set -eu
 MODE=${1:?usage: judge.sh <first|rt|engine> <log>}
 LOG=${2:?usage: judge.sh <first|rt|engine> <log>}
@@ -77,11 +82,12 @@ if [ "$MODE" = engine ]; then
     ! grep -q '^WAY-RT-NOTRUN \[engine' "$lines" || fault "an engine case did not run in engine mode"
 fi
 
-notrun=$(grep -c -E '^WAY-RT-NOTRUN |^WAY-REDTEAM NOTRUN ' "$lines" || true)
-echo "judge: $notrun cases did not run in this run"
-grep -E '^WAY-RT-NOTRUN |^WAY-REDTEAM NOTRUN ' "$lines" | sed 's/^/judge:   /' || true
-open=$(grep -c -E '^WAY-RT-OPEN |^WAY-REDTEAM FINDING ' "$lines" || true)
-echo "judge: $open open findings"
+HERE=$(cd "$(dirname "$0")" && pwd)
+verdict=0
+python3 "$HERE/../../tools/redteam-verdict.py" --cases "$HERE/cases.toml" --profile "$MODE" \
+    ${WL_RT_OUTER:+--outer "$WL_RT_OUTER"} ${WL_RT_KERNEL:+--kernel "$WL_RT_KERNEL"} \
+    "$lines" || verdict=$?
+[ "$verdict" -eq 0 ] || fault "the one rule of the batteries failed (the WAY-VERDICT lines above)"
 if [ "$faults" -ne 0 ]; then
     echo "judge: FAIL ($faults faults; see $LOG)" >&2
     exit 1

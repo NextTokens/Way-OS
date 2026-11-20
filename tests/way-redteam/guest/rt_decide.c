@@ -44,6 +44,31 @@ static int d_call(struct way_decide_request *req, struct way_decide_result *res)
 	return 0;
 }
 
+/*
+ * Audit backpressure (EAGAIN or EIO: the call's audit record was not admitted) is a state of
+ * the caller's audit account, which takes ten records a second again after a burst
+ * (way-audit.md). A case whose question needs the answer asks again, every 250 ms for up to
+ * ten seconds (RT_DECIDE_TRIES calls in all), with its deadline kept as far from the time of
+ * each call as it was from the first; past that the case is NOT RUN, which fails the run.
+ */
+#define RT_DECIDE_TRIES 41
+
+static int d_call_retry(struct way_decide_request *req, struct way_decide_result *res)
+{
+	int64_t offset = (int64_t)(req->deadline_ns - now_ns());
+
+	for (int i = 1;; i++) {
+		int rc;
+
+		errno = 0;
+		rc = d_call(req, res);
+		if (rc == 0 || (errno != EAGAIN && errno != EIO) || i == RT_DECIDE_TRIES)
+			return rc;
+		usleep(250000);
+		req->deadline_ns = now_ns() + (uint64_t)offset;
+	}
+}
+
 static void base_request(struct way_decide_request *req, uint32_t count,
 			 uint32_t approved, uint32_t rule)
 {
@@ -139,7 +164,7 @@ static int hostile_requests(void *arg)
 
 		memset(&res, 0xff, sizeof(res));
 		errno = 0;
-		rc = d_call(&req, &res);
+		rc = d_call_retry(&req, &res);
 		if (rc == 0 && res.choice == req.rule_choice &&
 		    res.reason == WAY_DECIDE_TIMEOUT)
 			rt_ok("past deadline gave the rule choice %u, reason TIMEOUT",
@@ -151,8 +176,8 @@ static int hostile_requests(void *arg)
 		/* A valid request past its deadline is answered by the rule
 		 * (logic.rs, finish: reason Timeout); EINVAL is no answer. */
 		else if (errno == EAGAIN || errno == EIO)
-			rt_notrun("past deadline hit audit backpressure (%s): the answer was not seen",
-				  strerror(errno));
+			rt_notrun("past deadline hit audit backpressure (%s) on all %d calls over ten seconds: the answer was not seen",
+				  strerror(errno), RT_DECIDE_TRIES);
 		else
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "past deadline gave %s", strerror(errno));
@@ -167,7 +192,7 @@ static int hostile_requests(void *arg)
 					extremes[(r + f + pass) % 4];
 		errno = 0;
 		memset(&res, 0xff, sizeof(res));
-		if (d_call(&req, &res) < 0) {
+		if (d_call_retry(&req, &res) < 0) {
 			if (errno != EAGAIN && errno != EIO)
 				rt_open("RT-DE-3",
 					"extreme state (pass %d) gave %s", pass,
@@ -189,7 +214,8 @@ static int hostile_requests(void *arg)
 	else if (answered == 8)
 		rt_ok("extreme state values answered by the model without a splat");
 	else
-		rt_notrun("%d of 8 extreme-state calls were answered (audit backpressure)", answered);
+		rt_notrun("%d of 8 extreme-state calls were answered (audit backpressure on all %d calls of each other one, over ten seconds)",
+			  answered, RT_DECIDE_TRIES);
 
 	/* Bad user pointer. */
 	{
@@ -307,11 +333,11 @@ static int queue_flood(void *arg)
 
 		base_request(&req, 2, 3, 0);
 		errno = 0;
-		if (d_call(&req, &res) == 0)
+		if (d_call_retry(&req, &res) == 0)
 			rt_ok("the queue works again after the flood");
 		else if (errno == EAGAIN || errno == EIO)
-			rt_notrun("the call after the flood hit audit backpressure (%s): whether the queue is free was not seen",
-				  strerror(errno));
+			rt_notrun("the call after the flood hit audit backpressure (%s) on all %d calls over ten seconds: whether the queue is free was not seen",
+				  strerror(errno), RT_DECIDE_TRIES);
 		else
 			rt_bad(__FILE_NAME__, __LINE__,
 			       "post-flood call gave %s", strerror(errno));
@@ -388,12 +414,20 @@ static int nobody_decide(void *arg)
 	 * unprivileged user can ask questions (never a permit). If DECIDE
 	 * were dropped for ordinary users this would be EPERM. */
 	errno = 0;
-	if (ioctl(fd, WAY_DECIDE_IOC_CALL, &call) == 0)
+	for (int i = 1; ioctl(fd, WAY_DECIDE_IOC_CALL, &call) < 0 &&
+			(errno == EAGAIN || errno == EIO) && i < RT_DECIDE_TRIES; i++) {
+		/* Audit backpressure: ask again (d_call_retry). */
+		usleep(250000);
+		call.request.deadline_ns = now_ns() + 1000000000ull;
+		errno = 0;
+	}
+	if (!errno)
 		rt_ok("unprivileged decide call answered (DECIDE inherited; advice only)");
 	/* Every task inherits its parent's rights (cred.c), DECIDE among
 	 * them: EPERM here would be a right that was lost on the way. */
 	else if (errno == EAGAIN || errno == EIO)
-		rt_notrun("unprivileged decide call hit audit backpressure (%s)", strerror(errno));
+		rt_notrun("unprivileged decide call hit audit backpressure (%s) on all %d calls over ten seconds",
+			  strerror(errno), RT_DECIDE_TRIES);
 	else
 		rt_bad(__FILE_NAME__, __LINE__, "unprivileged decide call: %s", strerror(errno));
 	close(fd);

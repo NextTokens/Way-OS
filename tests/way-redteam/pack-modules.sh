@@ -10,7 +10,7 @@
 #   warning-level record that fails the run. A payload folder is reused from run to run and
 #   from mode to mode, so every listed module is first removed from it: a copy made for
 #   another variant is never loaded either.
-#   A module the booted build does not make is reported in one line, WAY-RT-NOTRUN, with
+#   A module the booted build does not make is reported in one line, WAY-RT-MODULE not packed, with
 #   the reason; test.sh loads only what is packed.
 pack_modules() {
     _pm_out=$1 _pm_payload=$2
@@ -21,10 +21,10 @@ pack_modules() {
         if grep -qx "${_pm_module%.ko}.o" "$_pm_out/modules.order" 2>/dev/null && [ -f "$_pm_out/$_pm_module" ]; then
             cp "$_pm_out/$_pm_module" "$_pm_payload/"
         elif [ -f "$_pm_out/$_pm_module" ]; then
-            echo "WAY-RT-NOTRUN loading ${_pm_name%.ko}: not built by the booted kernel's configuration" \
+            echo "WAY-RT-MODULE not packed ${_pm_name%.ko}: not built by the booted kernel's configuration" \
                  "($_pm_out/modules.order does not name it; the file there is left from an earlier build and is not packed)"
         else
-            echo "WAY-RT-NOTRUN loading ${_pm_name%.ko}: not built by the booted kernel's configuration"
+            echo "WAY-RT-MODULE not packed ${_pm_name%.ko}: not built by the booted kernel's configuration"
         fi
     done
 }

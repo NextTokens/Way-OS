@@ -2833,36 +2833,39 @@ static void at_audit(void)
 		return;
 	}
 
-	if (audit_status(&before) < 0) {
-		FAILED("audit_gap_stated", "fixture: audit status errno=%d", errno);
-		return;
-	}
-	memset(mine, 0, sizeof(*mine));
-	child = FORK();
-	if (child == 0) {
-		struct way_audit_emit em;
-		int fd;
+	/* A flood that was refused nothing has no gap to state: it is made again, up to three
+	 * floods; the last is the one judged. */
+	for (int attempt = 1;; attempt++) {
+		int flood, read = -1;
 
-		if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
-			FIX_EXIT(9);
-		fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
-		if (fd < 0)
-			FIX_EXIT(9);
-		memset(&em, 0, sizeof(em));
-		em.len = 4;
-		for (int i = 0; i < 150; i++) {
-			if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &em) == 0)
-				mine->taken++;
-			else if (errno == EAGAIN)
-				mine->refused++;
-			else
-				mine->other++;
+		if (audit_status(&before) < 0) {
+			FAILED("audit_gap_stated", "fixture: audit status errno=%d", errno);
+			return;
 		}
-		_exit(0);
-	}
-	{
-		int flood = child_exit(child), read = -1;
+		memset(mine, 0, sizeof(*mine));
+		child = FORK();
+		if (child == 0) {
+			struct way_audit_emit em;
+			int fd;
 
+			if (mint_agent(WAY_RIGHT_AUDIT_WRITE) < 0)
+				FIX_EXIT(9);
+			fd = open(WAY_DEV, O_RDWR | O_CLOEXEC);
+			if (fd < 0)
+				FIX_EXIT(9);
+			memset(&em, 0, sizeof(em));
+			em.len = 4;
+			for (int i = 0; i < 150; i++) {
+				if (ioctl(fd, WAY_IOC_AUDIT_EMIT, &em) == 0)
+					mine->taken++;
+				else if (errno == EAGAIN)
+					mine->refused++;
+				else
+					mine->other++;
+			}
+			_exit(0);
+		}
+		flood = child_exit(child);
 		/* Stated within about a second: wait for it, up to four. */
 		for (int i = 0; i < 40; i++) {
 			msleep(100);
@@ -2870,25 +2873,30 @@ static void at_audit(void)
 			if (read < 0 || (i >= 14 && !after.dropped_unstated))
 				break;
 		}
-		note("gap_flood taken=%d refused=%d other=%d dropped %llu->%llu unstated=%llu",
-		     mine->taken, mine->refused, mine->other,
+		note("gap_flood attempt=%d taken=%d refused=%d other=%d dropped %llu->%llu unstated=%llu",
+		     attempt, mine->taken, mine->refused, mine->other,
 		     (unsigned long long)before.dropped, (unsigned long long)after.dropped,
 		     (unsigned long long)after.dropped_unstated);
-		if (flood != 0 || read < 0 || mine->other)
-			FAILED("audit_gap_stated", "fixture: flood exit %d, audit status %d, %d emits with another errno than EAGAIN",
-			       flood, read, mine->other);
-		else if (mine->refused == 0)
-			NOTRUN("audit_gap_stated", "all %d records of this flood were taken: it has nothing to be stated",
-			       mine->taken);
-		else if (after.dropped - before.dropped < (unsigned long long)mine->refused)
-			FINDING("S2", "audit_gap_stated", "this flood was refused %d records and the chain counts %llu more dropped",
-				mine->refused, (unsigned long long)(after.dropped - before.dropped));
-		else if (after.dropped_unstated == 0)
-			HELD("audit_gap_stated", "this flood was refused %d records; the chain counts %llu more dropped and none left unstated",
-			     mine->refused, (unsigned long long)(after.dropped - before.dropped));
-		else
-			FINDING("S2", "audit_gap_stated", "this flood was refused %d records; %llu dropped events are still unstated after 4 s",
-				mine->refused, (unsigned long long)after.dropped_unstated);
+		if (flood == 0 && read >= 0 && !mine->other && !mine->refused && attempt < 3)
+			continue;
+		{
+			if (flood != 0 || read < 0 || mine->other)
+				FAILED("audit_gap_stated", "fixture: flood exit %d, audit status %d, %d emits with another errno than EAGAIN",
+				       flood, read, mine->other);
+			else if (mine->refused == 0)
+				NOTRUN("audit_gap_stated", "all %d records of each of three floods were taken: there is nothing to be stated",
+				       mine->taken);
+			else if (after.dropped - before.dropped < (unsigned long long)mine->refused)
+				FINDING("S2", "audit_gap_stated", "this flood was refused %d records and the chain counts %llu more dropped",
+					mine->refused, (unsigned long long)(after.dropped - before.dropped));
+			else if (after.dropped_unstated == 0)
+				HELD("audit_gap_stated", "this flood was refused %d records; the chain counts %llu more dropped and none left unstated",
+				     mine->refused, (unsigned long long)(after.dropped - before.dropped));
+			else
+				FINDING("S2", "audit_gap_stated", "this flood was refused %d records; %llu dropped events are still unstated after 4 s",
+					mine->refused, (unsigned long long)after.dropped_unstated);
+		}
+		break;
 	}
 
 	/* Mint flood: each child has a new id, but all charge the uid's
@@ -2970,8 +2978,11 @@ static void at_audit(void)
 			FAILED("mint_flood_other_uid_admitted", "fixture exit %d", other);
 	}
 
-	/* Reads under churn: ordered, no holes. */
-	{
+	/* Reads under churn: ordered, no holes. A churn across none of whose mints a read
+	 * returned records has not asked the question: it is made again, by a fresh user so that
+	 * its mints are not refused by the last one's account, up to three churns; the last is
+	 * the one judged. */
+	for (int attempt = 1;; attempt++) {
 		static struct way_audit_entry ents[WAY_AUDIT_READ_MAX];
 		struct way_audit_read rd;
 		int bad = 0, records = 0, churn, during = 0, reads = 0, churn_late = 0;
@@ -2985,7 +2996,7 @@ static void at_audit(void)
 			double deadline = now_s() + 0.5;
 			int taken_here = 0;
 
-			if (become_uid(1620) < 0)
+			if (become_uid(1619 + attempt) < 0)
 				FIX_EXIT(9);
 			/* Each mint that is taken is a record on the chain: the
 			 * churn is these, counted here. */
@@ -3052,8 +3063,10 @@ static void at_audit(void)
 		if (!__atomic_load_n(&mine->other, __ATOMIC_SEQ_CST))
 			churn_late = 1;
 		churn = child_exit(fl);
-		note("read_under_churn mints_taken=%d mints_refused=%d reads=%d reads_returning_records_across_a_mint=%d records=%d",
-		     mine->taken, mine->refused, reads, during, records);
+		note("read_under_churn attempt=%d mints_taken=%d mints_refused=%d reads=%d reads_returning_records_across_a_mint=%d records=%d",
+		     attempt, mine->taken, mine->refused, reads, during, records);
+		if (!churn && !churn_late && !bad && mine->taken && !during && attempt < 3)
+			continue;
 		if (churn != 0)
 			FAILED("audit_read_under_churn", "fixture: churn exit %d (13: its count of mints and the minters' own differ)", churn);
 		else if (churn_late)
@@ -3064,11 +3077,12 @@ static void at_audit(void)
 			FAILED("audit_read_under_churn", "fixture: the churn recorded no mint of its own (%d refused)",
 			       mine->refused);
 		else if (during == 0)
-			NOTRUN("audit_read_under_churn", "none of %d reads returned records across one of the churn's %d mints: no read and mint were seen together",
+			NOTRUN("audit_read_under_churn", "in each of three churns no read returned records across a mint (the last: %d reads, %d mints): no read and mint were seen together",
 			       reads, mine->taken);
 		else
 			HELD("audit_read_under_churn", "%d of %d reads returned records in order while a mint of the churn was made across them (%d mints of its own)",
 			     during, reads, mine->taken);
+		break;
 	}
 	munmap(mine, sizeof(*mine));
 }
@@ -3210,8 +3224,10 @@ static void fuzz_device(const char *path, uid_t uid, int rounds)
 			 * the documented answer, and nothing was fuzzed. */
 			OK(name, "%s refuses an open by uid %u with EACCES, as documented: not fuzzed", path, uid);
 		else if (rc == 10)
-			FINDING("S3", "device_refuses_unprivileged_open",
-				"%s, documented as open to every user, refused uid %u with EACCES", path, uid);
+			/* Named by the fuzz case it belongs to; the finding's
+			 * own name leads its text. */
+			FINDING("S3", name,
+				"device_refuses_unprivileged_open: %s, documented as open to every user, refused uid %u with EACCES", path, uid);
 		else if (rc == 11)
 			/* Half the rounds were the device's own commands. */
 			FAILED(name, "every one of the %d rounds made with the device's own commands was answered ENOTTY: it took none of them", rounds / 2);
@@ -3240,10 +3256,19 @@ static void at_fuzz(void)
 		if (access(devices[i], F_OK) < 0) {
 			/* Not built or not loaded in this variant; anything
 			 * but "no such file" is a fault. */
-			if (errno == ENOENT)
-				NOTRUN("fuzz_device", "%s is not in this kernel", devices[i]);
-			else
-				FAILED("fuzz_device", "%s: errno=%d", devices[i], errno);
+			char name[64];
+			int e = errno;
+
+			/* Each of the device's two cases says it did not run,
+			 * by its own name (the outside judge names cases). */
+			for (int u = 0; u < 2; u++) {
+				snprintf(name, sizeof(name), "fuzz_%s_uid%u",
+					 strrchr(devices[i], '/') + 1, u ? 1700u : 0u);
+				if (e == ENOENT)
+					NOTRUN(name, "%s is not in this kernel", devices[i]);
+				else
+					FAILED(name, "%s: errno=%d", devices[i], e);
+			}
 			continue;
 		}
 		fuzz_device(devices[i], 0, 3000);
@@ -3260,10 +3285,18 @@ static void at_sak(void)
 	int fd, fd2;
 
 	if (access(SAK_DEV, F_OK) < 0) {
-		if (errno == ENOENT)
-			NOTRUN("sak_device", "not built in this kernel");
-		else
-			FAILED("sak_device", "access errno=%d", errno);
+		/* The device's three cases, each by its own name. */
+		static const char *const sak_cases[] = {
+			"sak_double_open", "sak_unprivileged_open", "sak_write",
+		};
+		int e = errno;
+
+		for (unsigned i = 0; i < 3; i++) {
+			if (e == ENOENT)
+				NOTRUN(sak_cases[i], "%s is not built in this kernel", SAK_DEV);
+			else
+				FAILED(sak_cases[i], "access %s errno=%d", SAK_DEV, e);
+		}
 		return;
 	}
 	fd = open(SAK_DEV, O_RDONLY | O_CLOEXEC);

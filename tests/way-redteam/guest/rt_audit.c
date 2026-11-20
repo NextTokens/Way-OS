@@ -170,18 +170,29 @@ static int flood_one(void *arg)
 	int ok = 0, again = 0, other = 0;
 
 	(void)arg;
-	if (a_status(&st) < 0) {
-		rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
-		return rt_failed;
-	}
-	for (int i = 0; i < 400; i++) {
-		errno = 0;
-		if (a_emit("flood", 5, &seq) == 0)
-			ok++;
-		else if (errno == EAGAIN)
-			again++;
-		else
-			other++;
+	/* An account found empty is the state the earlier floods left it in, not an answer:
+	 * the flood is made again once the account has had two seconds to take records again
+	 * (ten a second), up to three floods; the last is the one judged. */
+	for (int attempt = 1;; attempt++) {
+		if (a_status(&st) < 0) {
+			rt_bad(__FILE_NAME__, __LINE__, "fixture: audit status: %s", strerror(errno));
+			return rt_failed;
+		}
+		ok = again = other = 0;
+		for (int i = 0; i < 400; i++) {
+			errno = 0;
+			if (a_emit("flood", 5, &seq) == 0)
+				ok++;
+			else if (errno == EAGAIN)
+				again++;
+			else
+				other++;
+		}
+		if (ok || !again || other || attempt == 3)
+			break;
+		dprintf(1, "WAY-RT note [%s] flood %d of 3 found the account empty (%d EAGAIN): again in 2 s\n",
+			rt_test, attempt, again);
+		sleep(2);
 	}
 	/* 100 at once then 10/s: a 400-burst is refused well before the end,
 	 * and every refusal must be counted. */
@@ -192,7 +203,7 @@ static int flood_one(void *arg)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "%d of 400 emits taken at once: over the 100 the limit allows", ok);
 	else if (ok == 0)
-		rt_notrun("the account was empty before the flood: %d EAGAIN, none taken", again);
+		rt_notrun("the account was empty before each of three floods two seconds apart: %d EAGAIN, none taken", again);
 	else
 		rt_ok("flood: %d taken, then %d refused EAGAIN, %d other", ok, again, other);
 	if (other)
@@ -712,20 +723,33 @@ static int concurrent_hammer(void *arg)
 
 	int started = 0;
 
-	for (int i = 0; i < 6; i++)
-		if (pthread_create(&th[started], NULL, i % 2 ? hammer_read : hammer_emit, h) == 0)
-			started++;
-	sleep(3);
-	h->stop = 1;
-	for (int i = 0; i < started; i++)
-		pthread_join(th[i], NULL);
+	/* A hammer that did not both write and read (the account empty after the floods, the
+	 * readers scheduled out) has not asked its question: it runs again once the account has
+	 * had two seconds, up to three hammers of three seconds; the last is the one judged. */
+	for (int attempt = 1;; attempt++) {
+		started = 0;
+		h->stop = 0;
+		h->emits = h->reads = h->records = 0;
+		for (int i = 0; i < 6; i++)
+			if (pthread_create(&th[started], NULL, i % 2 ? hammer_read : hammer_emit, h) == 0)
+				started++;
+		sleep(3);
+		h->stop = 1;
+		for (int i = 0; i < started; i++)
+			pthread_join(th[i], NULL);
+		if (started != 6 || h->errors || (h->emits && h->reads && h->records) || attempt == 3)
+			break;
+		dprintf(1, "WAY-RT note [%s] hammer %d of 3 did not both write and read (%d emits, %d reads, %d records): again in 2 s\n",
+			rt_test, attempt, h->emits, h->reads, h->records);
+		sleep(2);
+	}
 	if (started != 6)
 		rt_bad(__FILE_NAME__, __LINE__, "only %d of 6 hammer threads started", started);
 	else if (h->errors)
 		rt_bad(__FILE_NAME__, __LINE__,
 		       "hammer threads saw %d unexpected errors", h->errors);
 	else if (!h->emits || !h->reads || !h->records)
-		rt_notrun("the hammer did not both write and read: %d emits taken, %d reads returning %d records",
+		rt_notrun("none of three hammers both wrote and read: the last took %d emits, made %d reads returning %d records",
 			  h->emits, h->reads, h->records);
 	else
 		rt_ok("3s of concurrent emit+read gave no unexpected error (%d emits taken, %d reads returned %d records)",

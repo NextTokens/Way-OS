@@ -366,9 +366,17 @@ static int presenter_fd_shapes(void *arg)
 		       strerror(errno));
 		return rt_failed;
 	}
-	if (c_show(*ticket) < 0) {
+	/* The one card slot taken by an earlier case's card is a state, not an answer: ask
+	 * again every half second for twenty seconds, past one card's fifteen-second turn
+	 * (way-consent.md, "One card, shared by turns"). */
+	r = c_show(*ticket);
+	for (int i = 1; r < 0 && errno == EBUSY && i < 41; i++) {
+		usleep(500000);
+		r = c_show(*ticket);
+	}
+	if (r < 0) {
 		if (errno == EBUSY)
-			rt_notrun("the card slot is taken: the descriptor shapes were not tried");
+			rt_notrun("the card slot was taken for all 41 tries over twenty seconds: the descriptor shapes were not tried");
 		else
 			rt_bad(__FILE_NAME__, __LINE__, "show: %s", strerror(errno));
 		return rt_failed;
@@ -702,10 +710,18 @@ static int limits_push(void *arg)
 	int waits = 0;
 
 	(void)arg;
-	/* One waiting ticket per user, and a Shown ticket still waits. */
-	if (c_issue("svc.restart", 2, "a", 30000, &a) < 0) {
+	/* One waiting ticket per user, and a Shown ticket still waits. A first issue refused
+	 * EAGAIN meets the sliding minute of the earlier groups' issues: ask again every five
+	 * seconds for 65 s, past that minute. */
+	int first = c_issue("svc.restart", 2, "a", 30000, &a);
+
+	for (int i = 1; first < 0 && errno == EAGAIN && i < 14; i++) {
+		sleep(5);
+		first = c_issue("svc.restart", 2, "a", 30000, &a);
+	}
+	if (first < 0) {
 		if (errno == EAGAIN)
-			rt_notrun("first issue refused EAGAIN: the sliding minute of the earlier groups is still full, the limits were not tried");
+			rt_notrun("first issue refused EAGAIN for all 14 tries over 65 s: the sliding minute stayed full, the limits were not tried");
 		else
 			rt_bad(__FILE_NAME__, __LINE__, "first issue: %s", strerror(errno));
 		return rt_failed;

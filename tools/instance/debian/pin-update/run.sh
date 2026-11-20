@@ -5,8 +5,10 @@
 # folder. In the instance:
 #  1. the pinned snapshot, compared with its pins as in every run (sh .way-apt-snapshot.sh);
 #     if that fails, nothing else is done: the old pins must hold for "old" to mean anything;
-#  2. the candidate version of every package of the installed set: what the base disk has
-#     installed, and the named packages with what they would pull in (old-versions.txt);
+#  2. for every package of the installed set (what the base disk has installed, and the named
+#     packages with what they would pull in) the highest version the snapshot's sources offer,
+#     "(none)" when they offer none; not APT's candidate, which stays the installed version when
+#     that is newer (old-versions.txt);
 #  3. the new time, fetched and checked as the step checks every snapshot, and compared with no
 #     pin (.way-apt-snapshot.sh --unpinned, its record under new/ in the results);
 #  4. the same set's candidate versions there (new-versions.txt).
@@ -17,7 +19,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 new=$(cat "$here/new-snapshot")
 packages=$(cat "$here/packages")
 results=${WAY_RESULTS:-/way/results}
-# versions <file>: "<package> <candidate version>" lines for the installed set, sorted.
+# versions <file>: "<package> <version>" lines for the installed set, sorted: the first version
+# of apt-cache policy's table (highest first) that one of the snapshot's sources offers.
 versions() {
     {
         dpkg-query -W -f '${Package}\n'
@@ -28,8 +31,12 @@ versions() {
             sed -n 's/^Inst \([^ ]*\) .*/\1/p' /run/way-simulated
         fi
     } | LC_ALL=C sort -u > /run/way-set
-    xargs apt-cache policy < /run/way-set |
-        awk '/^[^ ].*:$/ { name = substr($0, 1, length($0) - 1) } /^  Candidate: / { print name, $2 }' | LC_ALL=C sort > "$1"
+    xargs apt-cache policy < /run/way-set | awk '
+        function flush() { if (name != "" && !done) print name, "(none)" }
+        /^[^ ].*:$/ { flush(); name = substr($0, 1, length($0) - 1); done = 0; version = ""; next }
+        /^ \*\*\* / || /^     [^ ]/ { version = $(NF - 1); next }
+        /^        [0-9-]+ / { if (!done && version != "" && $2 ~ /^https:/) { print name, version; done = 1 } }
+        END { flush() }' | LC_ALL=C sort > "$1"
 }
 sh "$here/.way-apt-snapshot.sh"
 versions "$results/old-versions.txt"

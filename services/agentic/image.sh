@@ -4,6 +4,12 @@
 # No edits to another unit's recipe or installed development host.
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
+# The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
+# its builder disk, package lists (image/packages/), sources file and keyring are that base's.
+[ "${WL_INSTANCE_DIST:-ubuntu}" = ubuntu ] || {
+    echo "services/agentic/image.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST" >&2
+    exit 2
+}
 cd "$WL"
 export TMPDIR=${WL_AGENTIC_IMAGE_SCRATCH:-$WL/local/tmp/way-agentic/image}
 export WL_IMAGE_SCRATCH=$TMPDIR WL_IMAGE_OUT=${WL_AGENTIC_IMAGE_OUT:-$WL/local/build/way-agentic/image}

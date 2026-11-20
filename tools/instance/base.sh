@@ -18,6 +18,14 @@
 #   INSTANCE_SCRATCH   its scratch folder (run folders, seed staging)
 #   INSTANCE_IMAGE     the pinned image, under local/downloads
 #   INSTANCE_IMAGE_REL the same, relative to INSTANCE_OUT (how a prepared disk names it)
+# and the base's package-source step, the one contract every payload has for packages ("make the
+# pinned snapshot the only package source": sh /way/payload/.way-apt-snapshot.sh, which prints
+# WAY-ARCHIVE snapshot=<id> or WAY-ARCHIVE FAILED ...), served by each base's own script:
+#   INSTANCE_ARCHIVE_STEP       the script run-instance.sh puts on the payload disk as
+#                               .way-apt-snapshot.sh
+#   INSTANCE_ARCHIVE_TOOL       a helper it needs beside it (.way-apt-keyring.py), or empty
+#   INSTANCE_ARCHIVE_VARIABLES  the environment file's values the step reads, in the order its
+#                               record (.way-archive) carries them
 # Disks of kernel modules (tools/instance/mk-modules.sh) belong to a kernel build, not to a
 # base: both bases use the ones in local/build/instance.
 # instance_image_verified <file>
@@ -29,10 +37,9 @@
 #   chosen base's pinned image: a disk of another base (or of none) is never booted under
 #   this base's root partition, scopes and report.
 
-# The package-source values a base's environment file may set, in the order the record on a
-# payload disk (.way-archive, tools/instance/run-instance.sh) carries them.
-INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_URL WL_ARCHIVE_SUITES WL_ARCHIVE_KEY
-    WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY WL_ARCHIVE_COMPONENTS
+# Every package-source value an environment file of any base may set.
+INSTANCE_ARCHIVE_ALL="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS
+    WL_ARCHIVE_KEY WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY
     WL_ARCHIVE_INDEX_PINS"
 
 case "${WL_INSTANCE_DIST:-ubuntu}" in
@@ -43,6 +50,10 @@ ubuntu)
     INSTANCE_GUEST="$WL/tools/instance/guest"
     INSTANCE_OUT="$WL/local/build/instance"
     INSTANCE_SCRATCH="$WL/local/tmp/way-instance"
+    # One archive, signed by the keyring the image carries (tools/instance/guest/apt-snapshot.sh).
+    INSTANCE_ARCHIVE_STEP="$WL/tools/instance/guest/apt-snapshot.sh"
+    INSTANCE_ARCHIVE_TOOL=""
+    INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS"
     ;;
 debian)
     INSTANCE_DIST=debian
@@ -51,6 +62,12 @@ debian)
     INSTANCE_GUEST="$WL/tools/instance/guest"
     INSTANCE_OUT="$WL/local/build/instance-debian"
     INSTANCE_SCRATCH="$WL/local/tmp/way-instance-debian"
+    # Two archives, each under its one key (tools/instance/debian/apt-snapshot.sh).
+    INSTANCE_ARCHIVE_STEP="$WL/tools/instance/debian/apt-snapshot.sh"
+    INSTANCE_ARCHIVE_TOOL="$WL/tools/instance/debian/keyring.py"
+    INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS
+    WL_ARCHIVE_KEY WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY
+    WL_ARCHIVE_INDEX_PINS"
     ;;
 *)
     echo "base: WL_INSTANCE_DIST is ubuntu or debian, not ${WL_INSTANCE_DIST:-}" >&2
@@ -62,7 +79,7 @@ esac
 # download folder, account, masked units or package sources).
 unset WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE_FOLDER WL_INSTANCE_SITE \
     WL_INSTANCE_SHA512 WL_INSTANCE_SHA256 WL_INSTANCE_SIGNER WL_INSTANCE_ROOT_TYPE \
-    WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED $INSTANCE_ARCHIVE_VARIABLES
+    WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED $INSTANCE_ARCHIVE_ALL
 . "$INSTANCE_ENV"
 # The Ubuntu file predates bases and names its download folder by the serial alone.
 INSTANCE_IMAGE_DIR="${WL_INSTANCE_FOLDER:-instance-$WL_INSTANCE_SERIAL}"

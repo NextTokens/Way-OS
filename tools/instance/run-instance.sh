@@ -22,12 +22,12 @@
 #                         run before the instance starts. The run's report and
 #                         its run folder (file "base") name the base, and
 #                         the kernel-log judge is given the scope base:<name>.
-#                         Each payload disk carries .way-base (WL_INSTANCE_DIST,
-#                         WL_INSTANCE_USER: the account cloud-init made); on a
-#                         base whose environment file names package archives,
-#                         also .way-archive, .way-apt-snapshot.sh and
-#                         .way-apt-keyring.py, the step that makes those
-#                         archives the only package source
+#                         Every payload disk carries the base's package-source
+#                         step (.way-apt-snapshot.sh, its record .way-archive,
+#                         on Debian .way-apt-keyring.py); a payload disk of
+#                         another base than the default also .way-base
+#                         (WL_INSTANCE_DIST, WL_INSTANCE_USER: the account
+#                         cloud-init made)
 #   WL_INSTANCE_BASE      prepared disk to start from, a name in the base's
 #                         folder of prepared disks, local/build/instance for
 #                         the default base (default base)
@@ -105,16 +105,6 @@ trap 'rm -rf "$DISKS"; if [ -n "${WL_PEAK_OVERLAY_MARKER:-}" ]; then rm -f "$WL_
 # from a copy in which run.sh is executable: a checkout that does not keep
 # file modes must not turn a test into one that silently does not run.
 cp -R "$PAYLOAD" "$DISKS/payload"
-# Packages come from one dated snapshot of the archive (tools/instance/image.env): every
-# payload disk carries the values and the script that makes it the guest's only source.
-[ ! -e "$DISKS/payload/.way-archive" ] && [ ! -e "$DISKS/payload/.way-apt-snapshot.sh" ] ||
-    fail "$PAYLOAD has a file named .way-archive or .way-apt-snapshot.sh"
-(
-    . "$HERE/image.env"
-    printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
-        "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS"
-) > "$DISKS/payload/.way-archive"
-cp "$HERE/guest/apt-snapshot.sh" "$DISKS/payload/.way-apt-snapshot.sh"
 # The kernel log is part of the verdict, and nothing the payload can change may
 # take part in handing it over. So the payload disk, which the instance gets
 # read-only, has a run.sh of this script's: the static program
@@ -148,17 +138,21 @@ mv "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 for name in .way-base .way-archive .way-apt-snapshot.sh .way-apt-keyring.py; do
     [ ! -e "$DISKS/payload/$name" ] || fail "$PAYLOAD has a file named $name"
 done
-printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "${WL_INSTANCE_USER:-ubuntu}" > "$DISKS/payload/.way-base"
-if [ -n "${WL_ARCHIVE_URL:-}" ]; then
-    # The named values of the base's environment file and no others, each quoted whole, so a
-    # value of several lines (index pins) is read back as it was.
-    for name in $INSTANCE_ARCHIVE_VARIABLES; do
-        eval "value=\${$name:-}"
-        printf "%s='%s'\n" "$name" "$(printf '%s' "$value" | sed "s/'/'\\\\''/g")"
-    done > "$DISKS/payload/.way-archive"
-    cp "$HERE/$INSTANCE_DIST/apt-snapshot.sh" "$DISKS/payload/.way-apt-snapshot.sh"
-    cp "$HERE/$INSTANCE_DIST/keyring.py" "$DISKS/payload/.way-apt-keyring.py"
-fi
+# Packages come from one dated snapshot of the base's archives (its environment file): every
+# payload disk carries the base's step for it as .way-apt-snapshot.sh and the values it reads
+# as .way-archive (tools/instance/base.sh: one contract, each base's own script). The record
+# holds the named values and no others, each double-quoted whole (a value of several lines reads
+# back as it was); for the default base it is, byte for byte, what it was before bases existed.
+for name in $INSTANCE_ARCHIVE_VARIABLES; do
+    eval "value=\${$name:-}"
+    printf '%s="%s"\n' "$name" "$(printf '%s' "$value" | sed 's/[\\"$`]/\\&/g')"
+done > "$DISKS/payload/.way-archive"
+cp "$INSTANCE_ARCHIVE_STEP" "$DISKS/payload/.way-apt-snapshot.sh"
+[ -z "$INSTANCE_ARCHIVE_TOOL" ] || cp "$INSTANCE_ARCHIVE_TOOL" "$DISKS/payload/.way-apt-keyring.py"
+# Another base than the default names itself and its account (absent: the default base, whose
+# account is ubuntu), so a payload written for several bases knows where it is.
+[ "$INSTANCE_DIST" = ubuntu ] ||
+    printf 'WL_INSTANCE_DIST=%s\nWL_INSTANCE_USER=%s\n' "$INSTANCE_DIST" "$WL_INSTANCE_USER" > "$DISKS/payload/.way-base"
 cc -static -O2 -Wall -Wextra -Werror -o "$DISKS/payload/run.sh" "$WL/tools/guest/handover.c" ||
     fail "tools/guest/handover.c did not build as a static program"
 chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"

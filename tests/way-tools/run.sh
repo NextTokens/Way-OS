@@ -136,6 +136,7 @@ if [ -n "$payload" ]; then
     debugfs -R 'ls /' "$payload" 2>/dev/null | tr -s ' ' '\n' > "$WL_TOOLS_CASE/payload-files"
     debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
+    debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
 fi
 if [ -z "$log" ]; then
     # tools/run-vm.sh: the serial console is this program's output.
@@ -1320,13 +1321,26 @@ grep -q '^run-instance: base debian (trixie, ' "$SCRATCH/run.out" && got=named |
 expect named "$got" "run-instance names the base it ran on"
 got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
 expect 4 "$got" "run-instance puts the base's name and its two-archive step on a Debian payload disk"
+cmp -s "$SCRATCH/case/payload-way-step" "$HERE/tools/instance/debian/apt-snapshot.sh" && got=its || got=another
+expect its "$got" "run-instance puts the Debian base's own package-source step on its payload disk"
 CASE_PAYLOAD=$SCRATCH/payload-both
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a payload for both bases on the default one"
 grep -q '^run-instance: base ubuntu (26.04, ' "$SCRATCH/run.out" && got=named || got="not named"
 expect named "$got" "run-instance names the default base"
 got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
-expect 1 "$got" "run-instance puts only the base's name on a default-base payload disk"
+expect 2 "$got" "run-instance puts the default base's package-source step and its record, and no base name, on its payload disk"
+# Byte for byte what the runner put there before bases existed (the preview stack's 05d6a5e:
+# these four values from tools/instance/image.env in this form, and tools/instance/guest/apt-snapshot.sh).
+(
+    . "$HERE/tools/instance/image.env"
+    printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
+        "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS"
+) > "$SCRATCH/archive-before"
+cmp -s "$SCRATCH/case/payload-way-archive" "$SCRATCH/archive-before" && got=same || got=changed
+expect same "$got" "run-instance's package-source record on a default-base payload disk is byte for byte the one before bases"
+cmp -s "$SCRATCH/case/payload-way-step" "$HERE/tools/instance/guest/apt-snapshot.sh" && got=same || got=changed
+expect same "$got" "run-instance's package-source step on a default-base payload disk is the default base's own, byte for byte"
 # base:<name> reaches the judge, and an entry joined with & applies only where both words do.
 printf '%s\n' "@4 test: a harmless warning 17 of this guest" > "$SCRATCH/lines"
 allow_entry "base:debian" 4 "$REASON"
@@ -1379,23 +1393,25 @@ for dist in ubuntu debian; do
 done
 CASE_PAYLOAD=$SCRATCH/payload-both
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive"
+rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive" "$SCRATCH/case/payload-way-step"
 # shellcheck disable=SC2086
 instance pass "a payload for both bases on the default one, under a hostile environment" $HOSTILE
 got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" 2>&1) ||
     [ -f "$SCRATCH/case/payload-files" ] || got="no payload disk"
-expect 1 "$got" "run-instance puts only the base's name on a default-base payload disk, whatever the caller's environment says"
-got=$(tr '\n' '|' < "$SCRATCH/case/payload-way-base" 2>/dev/null) || got="no payload disk"
-expect "WL_INSTANCE_DIST=ubuntu|WL_INSTANCE_USER=ubuntu|" "$got" \
-    "run-instance names the default base's own account on its payload disk, whatever the caller's environment says"
+expect 2 "$got" "run-instance puts the default base's step and record and no base name on its payload disk, whatever the caller's environment says"
+cmp -s "$SCRATCH/case/payload-way-archive" "$SCRATCH/archive-before" && got=same || got=changed
+expect same "$got" "the default base's package-source record is byte for byte the one before bases, whatever the caller's environment says"
 CASE_PAYLOAD=$SCRATCH/payload-debian
 printf '%s\n' "WL_ARCHIVE_INDEX_PINS=\"a_InRelease=$(printf '%064d' 1)" "b_InRelease=it's\"" >> "$WL/tools/instance/debian/image.env"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
-rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive"
+rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive" "$SCRATCH/case/payload-way-step"
 # shellcheck disable=SC2086
 instance pass "a payload for the Debian base, under a hostile environment" WL_INSTANCE_DIST=debian $HOSTILE
+got=$(tr '\n' '|' < "$SCRATCH/case/payload-way-base" 2>/dev/null) || got="no payload disk"
+expect "WL_INSTANCE_DIST=debian|WL_INSTANCE_USER=debian|" "$got" \
+    "run-instance names the Debian base and its own account on its payload disk, whatever the caller's environment says"
 cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
-want=$(env WL="$WL" sh -c '. "$WL/tools/instance/base.sh"; for name in $INSTANCE_ARCHIVE_VARIABLES; do echo "$name"; done' | sort | tr '\n' ' ')
+want=$(env WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh"; for name in $INSTANCE_ARCHIVE_VARIABLES; do echo "$name"; done' | sort | tr '\n' ' ')
 got=$(sed -n 's/^\(WL_[A-Z_]*\)=.*/\1/p' "$SCRATCH/case/payload-way-archive" 2>/dev/null | sort | tr '\n' ' ')
 expect "$want" "$got" "run-instance records the Debian base's named package-source values on its payload disk and no others"
 got=$(env -i sh -c '. "$1"; printf "%s|%s|%s" "$WL_ARCHIVE_URL" "$WL_ARCHIVE_KEY" "$WL_ARCHIVE_INDEX_PINS"' sh "$SCRATCH/case/payload-way-archive" 2>&1 | tr '\n' '/')
@@ -1481,6 +1497,17 @@ sed -e "s/^WL_INSTANCE_SHA512=.*/WL_INSTANCE_SHA512=\"$(sha512sum < "$SCRATCH/cu
 fetched debian "a Debian download that passes every check is moved into place, read-only" kept
 cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
 rm -f "$SCRATCH/fake.raw"
+
+# The image builders are the default base's alone: under the Debian selector each refuses before
+# it does anything (round 2, after the preview stack's builders came in).
+for builder in image/build.sh image/secureboot/build.sh services/agentic/image.sh; do
+    status=0
+    (cd "$SCRATCH" && env WL_INSTANCE_DIST=debian sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
+    got=refused
+    [ "$status" -eq 2 ] || got="exit status $status"
+    grep -q -F "builds on the default base only" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+    expect refused "$got" "$builder refuses the Debian base before it does anything"
+done
 
 # The index pins of the Debian base's package-source step (review F3): each a <file>=<sha256>,
 # no index twice, and the accepted indexes exactly the pinned pairs, compared as text.

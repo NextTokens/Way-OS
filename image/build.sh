@@ -3,6 +3,12 @@
 # Rootless staging; installation and bootloader work happen in the builder guest.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
+# The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
+# its builder disk, package lists (image/packages/), sources file and keyring are that base's.
+[ "${WL_INSTANCE_DIST:-ubuntu}" = ubuntu ] || {
+    echo "image/build.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST" >&2
+    exit 2
+}
 cd "$WL"
 export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus

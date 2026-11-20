@@ -112,13 +112,18 @@ marks `run.sh` executable on the payload disk itself, because a checkout with `c
 false does not keep file modes: there `git commit -- <path>` records a new script as not
 executable whatever `chmod` or `git update-index --chmod=+x` said.
 
-Packages come from one place. Every payload disk also carries `.way-apt-snapshot.sh` and
-its values `.way-archive` (from `WL_ARCHIVE_*` in `tools/instance/image.env`): a payload
-that installs packages runs `sh /way/payload/.way-apt-snapshot.sh` first, which makes the
-dated archive snapshot the instance's only package source and fetches its indexes, and
-prints `WAY-ARCHIVE FAILED ...` when the snapshot service cannot be used. A payload must
-not name these two files itself. `tests/way-packages/run.sh` fails when a guest script
-installs packages without it.
+Packages come from one place, on every base, by one contract. Every payload disk also
+carries `.way-apt-snapshot.sh`, the base's own step, and its values `.way-archive` (the
+`WL_ARCHIVE_*` of the base's environment file: `tools/instance/image.env` for the default
+base, `tools/instance/debian/image.env` for Debian; see "Bases"): a payload that installs
+packages runs `sh /way/payload/.way-apt-snapshot.sh` first (with `WL_INSTANCE_NET=1`), which
+makes the base's dated archive snapshot the instance's only package source and fetches its
+indexes, prints `WAY-ARCHIVE snapshot=<id>` when it has, and `WAY-ARCHIVE FAILED ...` (exit 1)
+when the snapshot service cannot be used. The default base's step is
+`tools/instance/guest/apt-snapshot.sh` (one archive, the image's keyring); Debian's is
+`tools/instance/debian/apt-snapshot.sh` (two archives, each under its one key, with
+`.way-apt-keyring.py` beside it). A payload must not name these files, nor `.way-base`,
+itself. `tests/way-packages/run.sh` fails when a guest script installs packages without it.
 
 - Exit 0 for success. Print facts as `WAY-<TAG> ...` lines. A run fails, even if the exit
   status is 0, on a failure marker at the start of a line (`WAY-<TAG> FAILED ...` or
@@ -215,16 +220,20 @@ may set before it reads the file, so a value it does not set is empty, never one
 caller's environment (host case: a hostile environment changes neither base's pin, folders,
 account, masked units nor package sources).
 
-**Only the gate payload runs on both bases today.** The image pipeline (`image/build.sh` and
-what it calls) and every other suite read the default base's disks and files and give their
-payloads no `bases` file, so under `WL_INSTANCE_DIST=debian` they are refused, never run on
-the wrong base: they are default-base-only until a unit moves them.
+**Only the gate payload runs on both bases today.** The image builders (`image/build.sh`,
+`image/secureboot/build.sh`, `services/agentic/image.sh`: their builder disk, the package
+lists of `image/packages/`, the image's sources file and keyring are the default base's)
+refuse `WL_INSTANCE_DIST=debian` before they do anything; every other suite reads the default
+base's disks and files and gives its payloads no `bases` file, so the runner refuses it there:
+they are default-base-only until a unit moves them.
 
-Every payload disk carries `.way-base` (`WL_INSTANCE_DIST`, `WL_INSTANCE_USER`), so a payload
-written for both bases reads the account name there. On the Debian base it also carries
-`.way-archive` (the environment file's named package-source values, each quoted whole),
-`.way-apt-snapshot.sh` and `.way-apt-keyring.py`: a payload that installs
-packages runs `sh /way/payload/.way-apt-snapshot.sh` first (with `WL_INSTANCE_NET=1`).
+A payload disk of another base than the default also carries `.way-base` (`WL_INSTANCE_DIST`,
+`WL_INSTANCE_USER`), so a payload written for several bases reads where it is and the account
+name there; no `.way-base` means the default base (account `ubuntu`). The default base's payload
+disk is, file for file and byte for byte, what it was before bases existed (host cases). Each
+base's package-source step (above): `INSTANCE_ARCHIVE_STEP`, `INSTANCE_ARCHIVE_TOOL` and
+`INSTANCE_ARCHIVE_VARIABLES` in `tools/instance/base.sh`; the record holds those values and
+no others, each double-quoted whole.
 
 ### The Debian base
 

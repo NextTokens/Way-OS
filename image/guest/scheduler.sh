@@ -10,18 +10,21 @@
 # The builder guest boots with the timers' target, cron, anacron, atd and sysstat (which starts
 # its own timers) masked on its command line (tools/instance/boot.sh, WL_INSTANCE_NO_SCHEDULER=1, which the image builders set), so none
 # of them starts. This script makes it hold for the whole build and shows that it did:
-#   sh guest/scheduler.sh stop <results>    every timer the system knows (loaded or only installed),
-#                                           the unit each one starts, and the scheduler daemons are
-#                                           stopped and masked for this boot only (in /run, not in
-#                                           the root), so that no package's maintainer script can
-#                                           start one during the build; then the check below
-#   sh guest/scheduler.sh check <results>   no job of a timer and no daemon has run at any
-#                                           moment of this boot: none ever left the inactive state or
-#                                           started its main process (a one-shot job never enters
-#                                           "active"), and none's journal names a start or a job; a
-#                                           timer another unit started at boot is named (it is stopped
-#                                           before any package moves); each is still masked; the list
-#                                           goes to <results>/scheduler.txt
+#   sh guest/scheduler.sh stop <results>    first, from each unit's history in this boot (read before
+#                                           anything is masked: a mask drops a unit's timestamps), no
+#                                           job of a timer and no daemon has run: none ever left the
+#                                           inactive state or started its main process (a one-shot
+#                                           job never enters "active"), and none's journal names a
+#                                           start or a job; then every timer the system knows (loaded
+#                                           or only installed), the unit each one starts, and the
+#                                           scheduler daemons are stopped and masked for this boot
+#                                           only (in /run, not in the root), so that no package's
+#                                           maintainer script can start one during the build
+#   sh guest/scheduler.sh check <results>   before the archive: each is still masked and inactive
+#                                           (a masked unit cannot start, so none ran since the stop),
+#                                           and the journal names no start of a job or a daemon; a
+#                                           timer another unit started at boot is named (stop and
+#                                           check); the list goes to <results>/scheduler.txt
 # Each fault fails the build ("WAY-IMAGE FAILED scheduler: ...").
 set -eu
 mode=${1:?stop or check}
@@ -48,16 +51,12 @@ for timer in $timers; do
     jobs="$jobs ${job:-${timer%.timer}.service}"
 done
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
-if [ "$mode" = stop ]; then
-    for unit in $units; do
-        [ "$(systemctl show -P LoadState "$unit")" = masked ] || systemctl mask --runtime --quiet "$unit"
-        systemctl stop "$unit" 2> /dev/null || :
-    done
-elif [ "$mode" != check ]; then
-    fail "usage: scheduler.sh stop|check <results>"
-fi
+[ "$mode" = stop ] || [ "$mode" = check ] || fail "usage: scheduler.sh stop|check <results>"
 : > "$results/scheduler.txt"
 ran='' armed=''
+# Each unit's history in this boot, read BEFORE this step masks any: masking replaces a unit by a
+# masked stub and drops its timestamps (so at the archive, after the stop, the masks themselves and
+# the journal are what show that nothing ran since: a masked unit cannot start).
 for unit in $units; do
     load=$(systemctl show -P LoadState "$unit")
     active=$(systemctl show -P ActiveState "$unit")
@@ -66,16 +65,14 @@ for unit in $units; do
     # enters "active": that it LEFT the inactive state, or that its main process started, shows it ran.
     left=$(systemctl show -P InactiveExitTimestampMonotonic "$unit")
     started=$(systemctl show -P ExecMainStartTimestampMonotonic "$unit")
-    printf '%s load=%s active=%s entered=%s left-inactive=%s main-started=%s\n' "$unit" "$load" "$active" \
-        "${entered:-0}" "${left:-0}" "${started:-0}" >> "$results/scheduler.txt"
-    # Not found is a unit no package of the guest has (a daemon of the list absent): nothing runs.
-    [ "$load" = masked ] || [ "$load" = not-found ] || fail "$unit is $load, not masked"
+    printf '%s %s load=%s active=%s entered=%s left-inactive=%s main-started=%s\n' "$mode" "$unit" "$load" \
+        "$active" "${entered:-0}" "${left:-0}" "${started:-0}" >> "$results/scheduler.txt"
     case "$unit" in
     *.timer)
         # A timer another unit starts at boot (the default base's sysstat.service starts its own
         # three) is stopped and masked here before any package moves; a timer writes nothing
         # itself, its job does, and no job may have run at any moment of the boot.
-        [ "$active" = inactive ] || ran="$ran $unit"
+        [ "$active" = inactive ] || [ "$mode" = stop ] || ran="$ran $unit"
         [ "${entered:-0}" = 0 ] || armed="$armed $unit" ;;
     *)
         [ "$active" = inactive ] && [ "${entered:-0}" = 0 ] && [ "${left:-0}" = 0 ] &&
@@ -90,4 +87,16 @@ for unit in $jobs $daemons; do
         fail "$unit ran in this boot (its journal)"
     fi
 done
-echo "WAY-IMAGE scheduler $mode: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons masked; no job active in this boot${armed:+; timers another unit started at boot, stopped before the build:$armed}"
+if [ "$mode" = stop ]; then
+    for unit in $units; do
+        [ "$(systemctl show -P LoadState "$unit")" = masked ] || systemctl mask --runtime --quiet "$unit"
+        systemctl stop "$unit" 2> /dev/null || :
+    done
+fi
+for unit in $units; do
+    load=$(systemctl show -P LoadState "$unit")
+    # Not found is a unit no package of the guest has (a daemon of the list absent): nothing runs.
+    [ "$load" = masked ] || [ "$load" = not-found ] || fail "$unit is $load, not masked"
+    [ "$(systemctl show -P ActiveState "$unit")" = inactive ] || fail "$unit is still $(systemctl show -P ActiveState "$unit")"
+done
+echo "WAY-IMAGE scheduler $mode: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons masked; no job ran in this boot${armed:+; timers another unit started at boot, stopped before the build:$armed}"

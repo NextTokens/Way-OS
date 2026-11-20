@@ -33,7 +33,7 @@ serial=$(sed -n 's/^run-instance: .*see \(.*serial\.log\)$/\1/p; s/^run-instance
 [ -n "$serial" ] && [ -f "$serial" ] || { echo "scheduler control: ERROR no serial log of the run in $log"; exit 2; }
 record=$(dirname "$serial")/results/scheduler.txt
 grep -aE '^WAY-IMAGE (scheduler|FAILED)|^run-instance:' "$log" "$serial" | sed 's/^[^:]*://; s/^/scheduler control: /'
-line=$(grep '^dpkg-db-backup.service ' "$record" 2>/dev/null || :)
+line=$(grep '^stop dpkg-db-backup.service ' "$record" 2>/dev/null || :)
 echo "scheduler control: the guard's record: $line"
 # The earlier rule: ActiveState inactive and ActiveEnterTimestampMonotonic 0 meant "never ran".
 case "$line" in

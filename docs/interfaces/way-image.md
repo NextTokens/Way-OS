@@ -964,11 +964,13 @@ its own three timers, not through `timers.target`) masked on its command line
 `image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
 `image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
 the job each starts (read from the timer's file) and those daemons, before any package moves, so
-that no maintainer script can start one; and the archive step checks that no job and no daemon
-ran at any moment of the boot: none ever left the inactive state or started its main process (most
-daily jobs are one-shot: they never enter the active state), and none's journal names a start or a
-job (a timer another unit started at boot is named, and stopped before the build); it lists them
-all in the build's results (`scheduler.txt`). The control `tests/way-image/scheduler-control.sh`
+that no maintainer script can start one. Before it masks any, it reads each unit's history in the
+boot (a mask replaces a unit by a stub and drops its timestamps): no job and no daemon may have
+left the inactive state or started its main process (most daily jobs are one-shot: they never enter
+the active state), and none's journal may name a start or a job (a timer another unit started at
+boot is named, and stopped before the build). The archive step checks again that every one is
+still masked and inactive (a masked unit cannot start) and that the journal names no start; both
+list them in the build's results (`scheduler.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
 must stop at the guard naming it; the earlier rule (active state and entry into it) let it pass.
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer

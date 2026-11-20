@@ -1,21 +1,66 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The Debian image's wait for the kernel log limiter's first window (way-ratelimit-window.service,
-# before AppArmor loads its profiles; docs/interfaces/way-image.md, "The Debian base").
+# before AppArmor loads its profiles; docs/interfaces/way-image.md, "The Debian base"). A STOP-GAP
+# of the Debian preview: the real fix is the kernel's (its limiter keeps the burst a window opened
+# with, so the boot-time sysctl values reach the limiter only at its next window; a kernel unit
+# re-arms the limiter when they are written, or applies them before the first window), and this
+# unit goes then.
+#
 # The image's command line raises the limiter to 400 copies in a one-second window, but a window
-# keeps the burst it opened with (lib/ratelimit.c), and the first one opens with the audit start
-# record, before the command line's sysctl values apply: ten copies. On the Debian image AppArmor
-# loads its profiles about a second into the boot, inside that window, and the kernel dropped the
-# copies of their audit records. That window opened before user space began, so before PID 1 was
-# started; this waits until PID 1's start plus the limiter's interval has passed, after which the
-# next record opens a window with the raised burst.
+# keeps the burst it opened with (lib/ratelimit.c), and the first one opens with the first audit
+# record, printed during the kernel's initcalls, before the command line's sysctl values apply:
+# ten copies. On the Debian image AppArmor loads its profiles about a second into the boot, inside
+# that window, and the kernel dropped the copies of their audit records.
+#
+# The deadline: the kernel log's own time of the first audit record (the window's start: the
+# limiter's first call prints it; it is assumed that no other caller of printk_ratelimit opened a
+# window earlier) plus the limiter's interval plus MARGIN_MS. Bounded: never later than now plus
+# the interval plus the margin, so a boot waits no longer than that whatever the log says. When the
+# anchor cannot be read, the wait is that whole bound from now (the safe side), and the journal
+# says so.
+#     ratelimit-window                         wait (the unit)
+#     ratelimit-window --deadline NOW_MS INTERVAL_S < KERNEL_LOG
+#         print "<deadline_ms> <anchor_ms|none>" for a kernel log in `dmesg -r` form, without
+#         waiting (the host case, tests/way-image/ratelimit_window_test.sh)
 set -eu
-tick=$(getconf CLK_TCK)
-# Field 22 of /proc/1/stat: PID 1's start, in clock ticks since boot (its name, systemd, has no space).
-start=$(cut -d' ' -f22 /proc/1/stat)
+MARGIN_MS=50
+
+# deadline NOW_MS INTERVAL_S: reads the kernel log on stdin, prints "<deadline_ms> <anchor_ms|none>".
+deadline() {
+    awk -v now="$1" -v interval="$2" -v margin="$MARGIN_MS" '
+        anchor == "" && /\] audit: type=[0-9]+ audit\(/ {
+            if (match($0, /\[ *[0-9]+\.[0-9]+\]/)) {
+                t = substr($0, RSTART + 1, RLENGTH - 2)
+                gsub(/ /, "", t)
+                anchor = int(t * 1000)
+            }
+        }
+        END {
+            bound = now + interval * 1000 + margin
+            if (anchor == "") { print bound, "none"; exit }
+            d = anchor + interval * 1000 + margin
+            if (d > bound) d = bound
+            print d, anchor
+        }'
+}
+
+if [ "${1:-}" = --deadline ]; then
+    case "${2:-}" in ''|*[!0-9]*) echo 'usage: ratelimit-window --deadline NOW_MS INTERVAL_S' >&2; exit 2 ;; esac
+    case "${3:-}" in ''|*[!0-9]*) echo 'usage: ratelimit-window --deadline NOW_MS INTERVAL_S' >&2; exit 2 ;; esac
+    deadline "$2" "$3"
+    exit 0
+fi
 interval=$(cat /proc/sys/kernel/printk_ratelimit)
-case "$tick$start$interval" in ''|*[!0-9]*) echo 'ratelimit-window: cannot read the limiter or the boot' >&2; exit 1 ;; esac
-deadline=$((start * 1000 / tick + interval * 1000 + 20))
-while [ "$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" -lt "$deadline" ]; do
+case "$interval" in ''|*[!0-9]*) echo 'ratelimit-window: cannot read the limiter' >&2; exit 1 ;; esac
+now=$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)
+set -- $(dmesg -r 2>/dev/null | deadline "$now" "$interval")
+target=$1 anchor=$2
+if [ "$anchor" = none ]; then
+    echo "ratelimit-window: no audit record in the kernel log to anchor on; waiting the whole bound from now (until ${target} ms of uptime)"
+else
+    echo "ratelimit-window: first audit record at ${anchor} ms of uptime; waiting until ${target} ms (now ${now} ms)"
+fi
+while [ "$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" -lt "$target" ]; do
     sleep 0.02
 done

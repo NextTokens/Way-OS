@@ -9,23 +9,28 @@ The stage in progress is **1 Alpha: a VM preview**, with stage 0 (public source)
 has been published and nothing has run on real hardware yet. The owner's decisions about
 publication, the preview and the base distribution are in `DECISIONS.md`.
 
-**The base distribution is in transition.** The tree still builds and tests on the old base,
-Ubuntu 26.04 LTS user space, and the preview on `main` is built on it. The published system will be
-built from Debian 13 (decision 10); no Debian-based image exists yet. The migration to Debian 13
-has begun and none of it is on `main` yet; the old-base preview is the baseline it will be compared
-against (decision 15). `waylinux`, and "WayLinux" in the brand, are the working name; the public
+**The base distribution is in transition.** The tree still builds its images and runs its suites
+on the old base, Ubuntu 26.04 LTS user space, and the preview on `main` is built on it. The
+published system will be built from Debian 13 (decision 10); no Debian-based image exists yet. The
+first part of the migration is on `main`: a base selector and a Debian 13 base for the test
+instance beside the Ubuntu one (`tools/instance/base.sh`, `tools/instance/debian/`;
+`docs/interfaces/way-instance.md`, "Bases"). Only the gate payload runs on it so far, and the image
+builders refuse it. Its packages come from Debian's archive and security archive at one dated
+snapshot, each under its own key; the pin of their indexes is a seam that is empty today. The
+desktop and the images on Debian are not on `main`. The old-base preview is the baseline the
+Debian-based build will be compared against (decision 15). `waylinux`, and "WayLinux" in the brand, are the working name; the public
 name is not chosen (decision 13).
 
 | Goal | State 2026-11-20 |
 |---|---|
 | 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use, run by hand (nothing boots a guest on push); the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); in the wave's final integration run no failure was the product's. Known gap in the tests: in the red-team batteries a case that did not run could still count as a pass; it is tracked in `ROADMAP.md` ("A test that did not run is not a pass"), and its fix is not on `main` yet |
-| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs; the module order and two small audit patches that keep the context of Linux audit records are merged, with a suite that asserts them |
+| 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks passed in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs, in the wave 13 integration run on the old base (not tracked); the module order and two small audit patches that keep the context of Linux audit records are merged, with a suite that asserts them |
 | 3 An installable system that people can use | The old-base preview is on `main` (decision 15): this project's kernels only, with a recovery tool (`tools/preview-kernels.py`, `tools/preview-recover.py`, `docs/preview-recovery.md`); a root built from a pinned package list (`image/packages/`); the brand (`brand/`, every choice there marked proposed) and its build-time check (`image/brand-check.py`). Per the unit's report, the image, Secure Boot and agentic walks passed with the AI setup fix; the image walk's evidence in the tree is from before that fix and records its failure on that step alone (`tests/way-image/evidence/README.md`). No Debian-based image exists yet. No way onto a real machine yet; first-boot setup is on the serial console only |
 | 4 AI that ships | Decided: with no provider or key the system is explicitly in an "AI not configured" mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. On `main`: that mode, and the AI setup service with which the owner configures a provider from the desktop session (`docs/interfaces/way-ai-modes.md`). Product builds contain no mock provider. No real provider is contacted in the tests; the owner's acceptance with a real provider is still to come, and the model set is open |
-| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; the release test image packs to 1.29 GiB, which fits one release asset (`docs/preview-signing.md`); the tools to package, sign and verify a download (`tools/preview/`) and kernel builds that do not depend on where the folders are (`tools/build-kernel.sh`) are on `main`; no release keys, versioning or hosting yet |
+| 5 Release engineering | Byte-identical builds; signing, rotation and revocation tooling tested with test keys; an earlier release test image on the old base packed to 1.29 GiB, which fits one release asset (`docs/preview-signing.md`), and the size is not yet measured on Debian 13; the tools to package, sign and verify a download (`tools/preview/`) and kernel builds that do not depend on where the folders are (`tools/build-kernel.sh`) are on `main`; no release keys, versioning or hosting yet |
 | 6 Updates after installation | Not started |
 | 7 It runs on real hardware | Not started; needs machines |
-| 8 Ready to be public | A publish-safety audit was done, per its unit's report. Decided: a sanitized history with a private map to the original, the licence split drawn by component, the reviews and known limitations published, source first (decision 14). On `main`: the licence texts and notices (`LICENSES/`, `COPYING`, `NOTICE`); the component table and the provenance inventory, with the owner's two answers of 2026-11-19 recorded (`docs/LICENSING.md`, `docs/PROVENANCE.md`); the licence-line check and its two further rules (every identifier used has its text; no GPL-2.0-only file takes in an Apache-2.0 or a GPL-3.0 file) in `tests/way-tools/spdx_check.py`; the publish check (`tools/publish-check.sh`); the history export tools (`tools/sanitize-export.py`, `sanitize-dryrun.py`, `sanitize-verify.py`); the security policy and the known limitations (`SECURITY.md`, `docs/LIMITATIONS.md`, `docs/review/`); the download-signing tools; the contribution terms (`CONTRIBUTING.md`) and the Apache-2.0 interface headers of the services (decision 12). Before the source export: the screenshots taken on the old base leave the tip and the exported history (decision 14), the name search is done (decision 13), and the owner facts below. Nothing is pushed yet |
+| 8 Ready to be public | A publish-safety audit was done, per its unit's report. Decided: a sanitized history with a private map to the original, the licence split drawn by component, the reviews and known limitations published, source first (decision 14). On `main`: the licence texts and notices (`LICENSES/`, `COPYING`, `NOTICE`); the component table and the provenance inventory, with the owner's two answers of 2026-11-19 recorded (`docs/LICENSING.md`, `docs/PROVENANCE.md`); the licence-line check and its two further rules (every identifier used has its text; no GPL-2.0-only file takes in an Apache-2.0 or a GPL-3.0 file) in `tests/way-tools/spdx_check.py`; the publish check (`tools/publish-check.sh`); the history export tools (`tools/sanitize-export.py`, `sanitize-dryrun.py`, `sanitize-verify.py`); the security policy and the known limitations (`SECURITY.md`, `docs/LIMITATIONS.md`, `docs/review/`); the download-signing tools; the contribution terms (`CONTRIBUTING.md`) and the Apache-2.0 interface headers of the services (decision 12). Before the source export: the screenshots taken on the old base leave the tip and the exported history (decision 14), the name search is done and the public-facing identifiers that change from the codename are settled (decision 13), and the owner facts below. Nothing is pushed yet |
 | 9 Independent assurance, and keeping up with upstream | Independent review of every change and the batteries are routine; a workflow for host checks on every push and pull request is on `main` (`.github/workflows/host.yml`; it boots no guest), but nothing is pushed, so it has not run there; no outside review and no rebase onto a newer kernel base yet |
 
 ## Work packages
@@ -214,8 +219,9 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   contribution terms, the Apache-2.0 interface headers of the services, and the two further rules
   of the licence-line check. The guest results of the preview stack and of the AI setup rest on
   the units' reports and the lead's runs, which are not tracked; each evidence folder's README in the
-  tree says where its screenshots come from. The migration to
-  Debian 13 has begun; none of it is on `main` yet.
+  tree says where its screenshots come from. Then the first part of the migration to Debian 13:
+  the base selector and the Debian 13 base of the test instance, on which only the gate payload
+  runs so far (see "Toward the first release").
 
 ## Waiting on the owner
 
@@ -232,7 +238,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   monitors it; the two holders of the preview download key; sign-off lines on the kernel
   patches; the result of the name search on the target public name (decision 13); and the
   brand's logo, palette, asset terms and home address, for which the files in `brand/` carry
-  proposals. The two statements about the origin of carried-over material were given on
+  proposals; and confirmation of the response times in `SECURITY.md` and of its sentence on
+  good-faith research, which are written with proposed figures. The two statements about the origin of carried-over material were given on
   2026-11-19 (`PROVENANCE.md`).
 
 ## Notes that are not yet anyone's task

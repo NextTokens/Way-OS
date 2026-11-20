@@ -8,8 +8,9 @@ where a limit is also a goal being worked on, the goal of `docs/ROADMAP.md` is n
 says only that, and the details are published when the fix is merged.
 
 The short version: everything is proven in virtual machines, the images are signed with test
-keys, there is no update mechanism, the AI answers come from a mock, and the kernel module
-governs agent principals only — what a supervisor does not confine, and what the interface
+keys, there is no update mechanism, no real AI provider has been tried (product builds hold no
+mock, and until the owner configures a provider the system says AI is not configured), and the
+kernel module governs agent principals only — what a supervisor does not confine, and what the interface
 documents leave to other layers, is not protected by the kernel here. And the system rests
 on trusted components (distribution root, the supervisor and launcher, the prompt account,
 the login manager): their compromise is outside the threat model, by design.
@@ -442,13 +443,16 @@ the login manager): their compromise is outside the threat model, by design.
 
 ## AI answers
 
-- **Today's answers come from a mock.** The `ai` command and the Ask Bar answer from the
-  built-in mock provider; no remote or paid provider has been contacted, and the model set
-  and the provider are open owner decisions.
+- **No real provider has been tried.** Product builds contain no mock provider: the `ai`
+  command and the Ask Bar answer only from a provider the owner has configured, and with none
+  configured they say AI is not configured. No real provider is contacted in the tests, the
+  owner's acceptance with a real provider is still to come, and the model set is an open owner
+  decision.
   *Why:* a real provider key is an owner decision. *Lift:* goal 4 (the provider path with
   the person's own key).
   *Roadmap:* goal 4. *Traced to:* `README.md` ("What it is not yet"), `docs/STATUS.md`
-  (goal 4), `docs/interfaces/way-ask.md` ("Tests, guest integration and omitted parts").
+  (goal 4), `docs/interfaces/way-ai-modes.md` ("State and authority"),
+  `docs/interfaces/way-ask.md` ("Tests, guest integration and omitted parts").
 
 - **The provider allow-list is by hostname.** A configured provider is restricted to named
   hostnames; the allowance identifies hostnames, not the addresses they resolve to.

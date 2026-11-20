@@ -4,7 +4,8 @@ The WayLinux name, mark and artwork, and the files they put into an image. **Eve
 PROPOSED** (the release plan's brand investigation, section 4): the owner accepts or corrects
 them, and a correction is a change to `brand.conf` or to one drawing, then a rebuild. "WayLinux"
 itself is the project's working name, not its settled public name (decision 13 of
-`../docs/DECISIONS.md`); the public name is chosen after a name search.
+`../docs/DECISIONS.md`); the owner's target for the public name is "Way-OS", and the name search
+has not been done yet.
 
 ## Terms (NOT SETTLED; the proposal is investigation 4.6 option 2, awaiting the owner)
 

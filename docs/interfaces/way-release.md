@@ -36,7 +36,9 @@ verify recovery media under the new policy, then apply an authenticated `dbx` up
 and remove old boot measurements from enrolment. Never remove the only working
 recovery path first.
 
-The current image uses the distribution's shim and signed GRUB. A project signature
+The current image uses the distribution's shim and signed GRUB (superseded for the VM
+preview, whose image carries neither: see "Closing the vendor-trust boot path" under
+"What a real release still needs" below). A project signature
 on shim permits OVMF to launch it, while shim's embedded vendor certificate still
 permits vendor-signed second stages. Therefore this image cannot claim that every
 allowed boot runs Way governance. To remove that vendor trust, either ship an own

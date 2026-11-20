@@ -17,11 +17,12 @@ chmod 0710 /run/way-prompt
 printf '%s %s\n' "$session" "$uid" > /etc/way-prompt/desktop
 chmod 600 /etc/way-prompt/desktop
 cp /way/payload/prompt/card.js /way/payload/prompt/no-card.js /way/payload/prompt/session-control \
-    /way/payload/prompt/restore-session /usr/lib/way-prompt/
+    /way/payload/prompt/restore-session /way/payload/prompt/kiosk-session /usr/lib/way-prompt/
 cp /way/payload/bin/way-prompt /way/payload/bin/way-prompt-failure /way/payload/bin/way-sak-listener /usr/lib/way-prompt/
 cp /way/payload/bin/no-xwayland.so /usr/lib/way-prompt/
 chmod 644 /usr/lib/way-prompt/no-xwayland.so
 chmod 755 /usr/lib/way-prompt/session-control /usr/lib/way-prompt/restore-session /usr/lib/way-prompt/way-prompt*
+chmod 755 /usr/lib/way-prompt/kiosk-session
 mkdir -p /usr/lib/security
 install -m 755 /way/payload/prompt/pam_way_rights.so /usr/lib/security/pam_way_rights.so
 for stack in common-session common-session-noninteractive; do
@@ -35,6 +36,9 @@ chmod 640 /etc/way-prompt/indicator
 cp /way/payload/prompt/way-prompt-kiosk.service /way/payload/prompt/way-sak-kiosk.service /way/payload/prompt/way-sak.service /run/systemd/system/
 mkdir -p /run/systemd/system/way-prompt-kiosk.service.d
 printf '[Service]\nSupplementaryGroups=way-requesters\n' > /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
+# The kiosk sessions' class as this base's logind supports it, and on a logind without
+# user-light the kiosk account's user service manager masked (desktop/prompt/kiosk-session).
+/usr/lib/way-prompt/kiosk-session install /run/systemd/system
 cat > /etc/pam.d/way-prompt <<'PAM'
 auth required pam_permit.so
 account required pam_permit.so
@@ -86,4 +90,6 @@ chmod 660 /dev/way /dev/way-consent
 if [ -e /dev/uinput ]; then chown root:root /dev/uinput; chmod 600 /dev/uinput; fi
 systemctl reload dbus
 systemctl daemon-reload
+# Provisioning fails here if the kiosk account could get a user service manager.
+/usr/lib/way-prompt/kiosk-session check
 [ ! -c /dev/way-sak ] || systemctl start way-sak.service

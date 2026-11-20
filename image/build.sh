@@ -122,7 +122,7 @@ rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $r
 cc -std=gnu11 -O2 -Wall -Wextra -Werror $repro_cflags -I "$WL/local/toolroot/usr/include" \
     desktop/prompt/phrase.c -Wl,-l:libpam.so.0 -o "$PAYLOAD/bin/way-phrase"
 cp desktop/prompt/card.js desktop/prompt/no-card.js desktop/prompt/session-control \
-    desktop/prompt/restore-session \
+    desktop/prompt/restore-session desktop/prompt/kiosk-session \
     desktop/prompt/way-prompt-kiosk.service desktop/prompt/way-sak-kiosk.service \
     desktop/prompt/way-sak.service desktop/prompt/way-phrase.service "$PAYLOAD/prompt/"
 rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static $repro_rustflags \

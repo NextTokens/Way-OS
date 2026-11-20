@@ -1,0 +1,115 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The logind session class of the two kiosk units (way-prompt-kiosk, way-sak-kiosk) and the
+# guarantee that the kiosk account never has a user service manager. Root only; installed as
+# /usr/lib/way-prompt/kiosk-session by the script that installs the kiosk units
+# (desktop/prompt/install-guest.sh, image/guest/provision-prompt.sh).
+#
+# The units ask for the class user-light: a session on the seat and its VT that may take the
+# display and input devices and starts no user service manager (so no session bus, accessibility
+# bus, portal or other user unit for the account). logind has that class since systemd 258. On
+# an older logind (Debian 13: 257) pam_systemd refuses it, and of the classes that logind knows
+# only those that start a user service manager (user, greeter, lock-screen) may take devices
+# (user-incomplete and background-light may not). There the units get the class user, and the
+# kiosk account's user service manager is switched off by configuration, and checked:
+#
+#   kiosk-session class            prints the class this base's logind gets: user-light or user
+#   kiosk-session install <dir>    <dir>: where the kiosk units were installed. On a logind
+#                                  without user-light: a drop-in session-class.conf for each
+#                                  kiosk unit (class user; this check as the unit's first
+#                                  ExecStartPre, before any command that opens a PAM session),
+#                                  user@<uid>.service of the kiosk account masked in
+#                                  /etc/systemd/system, lingering off. With user-light: nothing
+#                                  but lingering off; the units stay as shipped.
+#   kiosk-session check            fails unless the kiosk account cannot get a user manager:
+#                                  the units' effective class is this logind's, and without
+#                                  user-light the manager unit is masked, both units run this
+#                                  check first, and lingering is off; with user-light no drop-in
+#                                  changes the class. The units run it before every start on a
+#                                  logind without user-light, so a kiosk refuses to start (the
+#                                  card is refused) when the configuration has changed.
+#
+# The decision rests on the installed systemd, never a distribution's name: its version (the
+# class came in 258) and logind's own table of class names must agree, or nothing is decided.
+set -u
+UNITS="way-prompt-kiosk way-sak-kiosk"
+ACCOUNT=way-prompt
+LOGIND=/usr/lib/systemd/systemd-logind
+SELF=/usr/lib/way-prompt/kiosk-session
+fail() { echo "kiosk-session: FAIL $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail "run as root"
+
+class() {
+    version=$(systemctl --version | sed -n '1s/^systemd \([0-9][0-9]*\).*/\1/p')
+    [ -n "$version" ] || fail "no systemd version"
+    [ -r "$LOGIND" ] || fail "no $LOGIND"
+    if tr '\0' '\n' < "$LOGIND" | grep -qx 'user-light'; then known=yes; else known=no; fi
+    if [ "$version" -ge 258 ] && [ "$known" = yes ]; then echo user-light
+    elif [ "$version" -lt 258 ] && [ "$known" = no ]; then echo user
+    else fail "systemd $version and its logind (user-light listed: $known) disagree"
+    fi
+}
+
+# The last XDG_SESSION_CLASS a unit's environment sets (drop-ins are read after the unit).
+unit_class() {
+    systemctl show -p Environment --value "$1.service" | tr ' ' '\n' |
+        sed -n 's/^XDG_SESSION_CLASS=//p' | tail -n 1
+}
+
+case "${1:-}" in
+class)
+    class
+    ;;
+install)
+    dir=${2:?usage: kiosk-session install <unit directory>}
+    chosen=$(class) || exit 1
+    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    rm -f "/var/lib/systemd/linger/$ACCOUNT"
+    if [ "$chosen" = user ]; then
+        for unit in $UNITS; do
+            [ -f "$dir/$unit.service" ] || fail "no $dir/$unit.service"
+            mkdir -p "$dir/$unit.service.d"
+            {
+                echo "# kiosk-session: this logind has no session class user-light (systemd < 258)."
+                echo "# Class user, whose user service manager is masked; the check runs first."
+                echo "[Service]"
+                echo "Environment=XDG_SESSION_CLASS=user"
+                echo "ExecStartPre="
+                echo "ExecStartPre=+$SELF check"
+                sed -n 's/^ExecStartPre=./&/p' "$dir/$unit.service"
+            } > "$dir/$unit.service.d/session-class.conf"
+        done
+        mkdir -p /etc/systemd/system
+        ln -sfn /dev/null "/etc/systemd/system/user@$uid.service"
+    fi
+    systemctl daemon-reload
+    echo "kiosk-session: installed class=$chosen ($(systemctl --version | head -n 1))"
+    ;;
+check)
+    chosen=$(class) || exit 1
+    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    [ ! -e "/var/lib/systemd/linger/$ACCOUNT" ] || fail "lingering is on for $ACCOUNT"
+    for unit in $UNITS; do
+        got=$(unit_class "$unit")
+        [ "$got" = "$chosen" ] || fail "$unit.service has the class '$got', not $chosen"
+    done
+    manager="user@$uid.service"
+    if [ "$chosen" = user ]; then
+        state=$(systemctl show -p LoadState --value "$manager")
+        [ "$state" = masked ] || fail "$manager is $state, not masked"
+        [ "$(readlink "/etc/systemd/system/$manager")" = /dev/null ] ||
+            fail "/etc/systemd/system/$manager is not a mask"
+        for unit in $UNITS; do
+            first=$(systemctl show -p ExecStartPre --value "$unit.service" | sed -n '1s/^{ path=\([^ ;]*\).*/\1/p')
+            [ "$first" = "$SELF" ] || fail "$unit.service does not run this check first ($first)"
+        done
+    fi
+    active=$(systemctl show -p ActiveState --value "$manager")
+    [ "$active" = inactive ] || [ "$active" = failed ] || fail "$manager is $active"
+    echo "kiosk-session: PASS class=$chosen, $manager $(systemctl show -p LoadState --value "$manager") and $active, lingering off"
+    ;;
+*)
+    echo "usage: kiosk-session class | install <unit directory> | check" >&2
+    exit 2
+    ;;
+esac

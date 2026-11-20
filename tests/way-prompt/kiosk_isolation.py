@@ -121,6 +121,81 @@ def kiosk_principal(pid):
           'id=0 rights=0 flags=0 acts-for=61200', flush=True)
 
 
+KIOSK_UID = 61200
+# What runs as the kiosk account while a kiosk is up: the compositor, its one client and the
+# PAM session holder systemd keeps for the unit. Nothing of a user service manager.
+KIOSK_PROCESSES = {'cage', 'gjs', '(sd-pam)'}
+
+
+def real_uid(pid):
+    for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+        if line.startswith('Uid:'):
+            return int(line.split()[1])
+    return -1
+
+
+def kiosk_account(unit):
+    """The kiosk account has no user service manager, session bus, accessibility bus or portal:
+    every process of it is the unit's own and one of KIOSK_PROCESSES; its manager unit is not
+    running; its runtime directory under /run/user holds nothing; it does not linger."""
+    group = property_of(unit, 'ControlGroup')
+    processes = {}
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if real_uid(entry.name) != KIOSK_UID:
+                continue
+            processes[int(entry.name)] = ((entry / 'comm').read_text().strip(),
+                                          (entry / 'cgroup').read_text().strip().split('::', 1)[-1])
+        except OSError:
+            pass
+    names = sorted(name for name, _ in processes.values())
+    outside = {pid: value for pid, value in processes.items() if not value[1].startswith(group)}
+    manager = 'user@%d.service' % KIOSK_UID
+    manager_state = (property_of(manager, 'LoadState'), property_of(manager, 'ActiveState'))
+    runtime = Path('/run/user/%d' % KIOSK_UID)
+    runtime_entries = sorted(path.name for path in runtime.iterdir()) if runtime.is_dir() else None
+    linger = Path('/var/lib/systemd/linger/way-prompt').exists()
+    print(f'WAY-KIOSK account {unit}: uid={KIOSK_UID} processes={names} outside-unit={outside} '
+          f'{manager}={manager_state[0]}/{manager_state[1]} /run/user/{KIOSK_UID}={runtime_entries} '
+          f'linger={linger}', flush=True)
+    assert not outside, f'kiosk account process outside the unit: {outside}'
+    assert set(names) <= KIOSK_PROCESSES and {'cage', 'gjs'} <= set(names), \
+        f'kiosk account processes {names}, not {sorted(KIOSK_PROCESSES)}'
+    assert manager_state[1] in ('inactive', 'failed'), f'kiosk account user manager {manager_state}'
+    assert not runtime_entries, f'kiosk account runtime directory holds {runtime_entries}'
+    assert not linger, 'kiosk account lingers'
+    session_record(unit, group)
+
+
+def session_record(unit, group):
+    """What logind gives the compositor's session, for comparing the bases (not a verdict)."""
+    sessions = subprocess.check_output(['loginctl', 'list-sessions', '--no-legend'], text=True)
+    ids = [line.split()[0] for line in sessions.splitlines()
+           if len(line.split()) > 1 and line.split()[1] == str(KIOSK_UID)]
+    cage = int(property_of(unit, 'MainPID'))
+    environment = sorted(entry.decode(errors='replace') for entry in
+                         Path(f'/proc/{cage}/environ').read_bytes().split(b'\0')
+                         if entry.startswith((b'XDG_', b'DBUS_', b'WAYLAND', b'DISPLAY', b'LD_PRELOAD')))
+    for session in ids:
+        facts = subprocess.check_output(['loginctl', 'show-session', session, '-p', 'Class', '-p', 'Type',
+                                         '-p', 'Seat', '-p', 'VTNr', '-p', 'Active', '-p', 'State',
+                                         '-p', 'Service', '-p', 'Scope', '-p', 'Remote', '-p', 'Leader'],
+                                        text=True).split()
+        print(f'WAY-KIOSK session {unit} {session}: {" ".join(facts)}', flush=True)
+    print(f'WAY-KIOSK environment {unit} cage: {" ".join(environment)}', flush=True)
+    results = os.environ.get('WAY_RESULTS')
+    if results and Path(results).is_dir():
+        with open(Path(results) / f'kiosk-session-{unit}.txt', 'a') as out:
+            for session in ids:
+                out.write(subprocess.check_output(['loginctl', 'show-session', session], text=True) + '\n')
+            out.write(subprocess.check_output(['systemctl', 'show', unit, '-p', 'Environment',
+                                               '-p', 'ExecStartPre', '-p', 'DropInPaths',
+                                               '-p', 'ControlGroup'], text=True))
+            out.write(f'cgroup {group}\n' + '\n'.join(environment) + '\n')
+
+
 def check(unit, runtime_name):
     pid = int(property_of(unit, 'MainPID'))
     assert pid > 1 and property_of(unit, 'ActiveState') == 'active', unit
@@ -169,6 +244,8 @@ def check(unit, runtime_name):
     print(f'WAY-KIOSK {unit} pids={sorted(pids)} sockets={sockets} X={x_sockets} '
           f'X-processes={x_processes} X-displays={sorted(x_displays)}', flush=True)
     assert not x_sockets and not x_processes and not x_displays, 'kiosk exposed an X server'
+
+    kiosk_account(unit)
 
     expected = Path('/run') / runtime_name
     assert property_of(unit, 'RuntimeDirectory') == runtime_name

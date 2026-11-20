@@ -16,7 +16,7 @@ cc -shared -fPIC -std=gnu11 -O2 -Wall -Wextra -Werror \
     "$WL/desktop/prompt/pam_way_rights.c" -o "$PAYLOAD/prompt/pam_way_rights.so" \
     -L "$WL/local/toolroot/usr/lib/x86_64-linux-gnu" -Wl,-z,defs -lpam
 cp "$WL/desktop/prompt/"*.js "$WL/desktop/prompt/"*.sh "$WL/desktop/prompt/session-control" \
-    "$WL/desktop/prompt/restore-session" "$WL/desktop/prompt/"*.service "$PAYLOAD/prompt/"
+    "$WL/desktop/prompt/restore-session" "$WL/desktop/prompt/kiosk-session" "$WL/desktop/prompt/"*.service "$PAYLOAD/prompt/"
 cp "$WL/services/systemd/way-w1-plane.service" "$WL/services/systemd/way-w1-gate.service" "$PAYLOAD/systemd/"
 cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/tests/way-prompt/probe.c" -o "$PAYLOAD/bin/prompt-probe"
 cc -static -O2 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -I "$OUT/include" -I "$WL/tests/way-audit/verify" "$WL/tests/way-audit/verify/"*.c -o "$PAYLOAD/bin/way-audit-verify"

@@ -582,6 +582,3 @@ the login manager): their compromise is outside the threat model, by design.
 
 The public record of the security reviews, and what it omits, is indexed in
 `docs/review/README.md`. To report a weakness, see `SECURITY.md`.
-7d28b02 Limitations: what a user's own bpf-first lsm= list still loses for Linux audit
-c39e923 Security documents: round 3 - the gate's display decision read from the code
-207258f Security documents: the follow-up-list audit points (round 2, part 2)

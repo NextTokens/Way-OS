@@ -1,0 +1,56 @@
+# tests/way-apparmor: AppArmor policy loads on this kernel
+
+## Run
+
+    sh tests/way-apparmor/run.sh
+
+Boots the `apparmor-test` variant (`kernel/variants.conf`: the dev variant, the hardening, and
+`kernel.config` here: AppArmor and the kernel's page-allocation fault injection) in the small guest
+of `tools/run-vm.sh`. Takes `WL_KERNEL_SRC`, or `WL_KERNEL_OUT` for a build that exists. Passes
+when the runner prints `run-vm: PASS`: every check passed, and the kernel log holds no splat and
+no record of priority 0 to 4 (this suite has no entry in `tools/kernel-log.allow`). One line
+`WAY-APPARMOR ok|FAILED <check>` per check.
+
+| Case | What it shows |
+|---|---|
+| large permission table without a contiguous block | A profile whose file rules carry a 30000-entry permission table (1.56 MB in the kernel, an order-9 request if it must be contiguous) loads, is replaced by one with 30001 entries, and is removed, while every page request of order 4 or more of the loading task fails (`fail_page_alloc`: `task-filter`, `min-order=4`, `probability=100`, `ignore-gfp-wait=N`; `guest/aa_perms.c` marks itself through `/proc/self/make-it-fail` for the one write). A control first loads the same profile without injection. Each load must have met the injection (`aa_perms injected=N`, N > 0, read from the injection's own counter); the kernel's records of the profile must be a load, a replacement and a removal with no `error=` |
+
+Why it is deterministic: the injection fails every request at or above the order for that task,
+whatever memory holds, so the load meets "no free contiguous block" on every run; what memory
+looks like, and what other processes do, changes nothing. Kernel `main` before patch 0054 fails
+both loads with `errno=12` and the record `info="failed to unpack - perms" error=-12`, with the
+injection's stack through `__kmalloc_large_node` and `unpack_pdb`; with it both loads pass and the
+log is clean. That patch is the fix of a profile set refused in a 2 GiB guest installing a Debian
+desktop because memory was fragmented (the `/usr/bin/evince` profile ran unconfined for that
+boot).
+
+The fragment never reaches a product kernel: no product variant merges it, and
+`kernel/configs/way-product.config` names `CONFIG_FAULT_INJECTION` off, so `tools/build-kernel.sh`
+refuses the fragment after that one (`kernel.config changes CONFIG_FAULT_INJECTION from off (set by
+way-product.config) to y without an override line`) and `tools/product-kernel.py` refuses a kernel
+built with it (`python3 tests/way-image/product_kernel_test.py`, case "fault injection on").
+
+## The layer guard's control (heavy lane)
+
+    flock local/locks/lane-heavy.lock sh tests/way-apparmor/guard.sh    # WL_INSTANCE_DIST=ubuntu|debian
+
+One instance run of `guard/run.sh` on the instance kernel and the base's prepared disk, for the
+guard of the desktop layer's package install
+(`tools/instance/payloads/desktop/apparmor-loads.sh`, which fails the layer when the kernel
+refused a profile during the install, naming it). Around a load the kernel accepts, the guard
+passes and counts it (`accepted=1 refused=0`); around a profile that ends in the middle of its
+permission table, which the kernel refuses with `-EPROTO`, the guard fails with
+`FAILED apparmor refused "way-aaguard-broken": ...` and counts it. The guard's lines are shown
+with the prefix `WAY-AAGUARD guard said:`, so the refusal it reports is not taken for this
+payload's failure.
+
+## Files
+
+| File | What |
+|---|---|
+| `run.sh` | Host: payload, initramfs, small guest |
+| `build.sh` | Host: builds `guest/aa_perms.c` as a static program and gathers the payload |
+| `test.sh` | Guest: the case above |
+| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), a broken one (`broken`), removes one (`remove`), or prints one (`dump`) |
+| `kernel.config` | The test-only fragment of the `apparmor-test` variant |
+| `guard.sh`, `guard/` | The layer guard's control, an instance payload for both bases |

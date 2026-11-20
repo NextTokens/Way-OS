@@ -1,7 +1,7 @@
 From 3c5e89711e73d08c442b7bbc2df3c58eade5018a Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 22:33:50 +0000
-Subject: [PATCH 43/53] way: an agent takes no mark away from a fanotify group
+Subject: [PATCH 43/54] way: an agent takes no mark away from a fanotify group
  made privileged
 
 dfae45da7 asked the new hook for FAN_MARK_FLUSH only, leaving

@@ -1,7 +1,7 @@
 From a8de10ac02e8bc9b5efecf6206e78c33a0ddea87 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Sat, 14 Nov 2026 16:08:06 +0000
-Subject: [PATCH 05/53] way: add the small-model engine
+Subject: [PATCH 05/54] way: add the small-model engine
 
 Co-authored-by: omnigent <noreply@omnigent.ai>
 ---

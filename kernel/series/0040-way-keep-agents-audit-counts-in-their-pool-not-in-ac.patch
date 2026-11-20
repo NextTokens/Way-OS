@@ -1,7 +1,7 @@
 From efd4f212bb3e6f27c965450a9c16c831d94112fb Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Tue, 17 Nov 2026 22:22:14 +0000
-Subject: [PATCH 40/53] way: keep agents' audit counts in their pool, not in
+Subject: [PATCH 40/54] way: keep agents' audit counts in their pool, not in
  accounts of their own
 
 The audit admission table has 256 accounts, each looked for in 8 places

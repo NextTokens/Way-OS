@@ -37,7 +37,7 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 | `screenshot.sh` | Takes a picture of a running instance's display from outside |
 | `guest/` | What the first boot installs in the instance: the payload runner, its unit, the modules unit |
 | `payloads/gate` | The gate payload |
-| `payloads/desktop`, `payloads/desktop-check` | Make the GNOME desktop disk; check its session |
+| `payloads/desktop`, `payloads/desktop-check` | Make the GNOME desktop disk (a profile the kernel refused to load during its install fails it: `apparmor-loads.sh`, control in `tests/way-apparmor`); check its session |
 
 ## How a run works
 

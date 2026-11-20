@@ -1,7 +1,7 @@
 From 016fa3191f2a3453bd579bb20cd9c92a598460ac Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 00:16:16 +0000
-Subject: [PATCH 41/53] way: warn if the shared account ever holds an agent's
+Subject: [PATCH 41/54] way: warn if the shared account ever holds an agent's
  audit count
 
 The shared account stands in for many users' pools, so it must keep no

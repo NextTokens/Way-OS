@@ -1,7 +1,7 @@
 From 0b7d9bc7e85aa02731fcc8b7805df42ab4ad6e76 Mon Sep 17 00:00:00 2001
 From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
 Date: Wed, 18 Nov 2026 00:15:18 +0000
-Subject: [PATCH 44/53] fanotify: use no-file sentinels for a reduced reader
+Subject: [PATCH 44/54] fanotify: use no-file sentinels for a reduced reader
 
 When a reduced reader skips file and pidfd creation, report FAN_NOFD and FAN_NOPIDFD even for FAN_REPORT_FD_ERROR groups. The new handed-group guest case failed on the old tip and routes passed after this change.
 

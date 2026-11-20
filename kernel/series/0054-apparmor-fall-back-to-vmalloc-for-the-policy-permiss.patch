@@ -1,0 +1,67 @@
+From b6c5e03ee075c059ad99d19cd9becb9d024e1856 Mon Sep 17 00:00:00 2001
+From: NextTokens <197686855+cloudlinqed@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 15:10:58 +0000
+Subject: [PATCH 54/54] apparmor: fall back to vmalloc for the policy permission
+ table
+
+unpack_perms_table() allocates the permission table of a policy DFA
+with kzalloc(). The table holds one struct aa_perms (52 bytes) per
+entry, and its count comes from the policy, up to 65535 entries, so a
+large profile asks the page allocator for a physically contiguous
+block of up to 3.4 MiB. Above 32 KiB that is a costly order, which
+the page allocator gives up on after one failed compaction.
+
+When memory is free but fragmented, the allocation fails, the whole
+policy blob is refused with -ENOMEM and none of its profiles is
+replaced. It shows as a page allocation failure warning for an
+order-9 request from unpack_pdb(), the audit record
+'info="failed to unpack - perms" error=-12', and apparmor_parser
+reporting "Out of memory" while most of memory is page cache. The
+program the profile was meant to confine runs unconfined until the
+policy is loaded again. Package installation does not fail on it, so
+it is easy to miss.
+
+The same table is already allocated with kvzalloc_objs() when it is
+computed from an older policy format (policy_compat.c), and
+aa_free_pdb() already frees it with kvfree(). Use kvzalloc_objs() here
+too, and kvfree() on the error path. The table is only read by index,
+so it does not need to be physically contiguous.
+
+Seen in a 2 GiB QEMU guest installing a Debian desktop, on the
+/usr/bin/evince profile (a policy blob of about 2.2 MB). A test that
+makes every allocation of order 4 or more of the loading task fail
+(fail_page_alloc with task-filter) refuses a profile with a 30000-entry
+table before this change and loads it after (outer repository,
+tests/way-apparmor).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: omnigent <noreply@omnigent.ai>
+---
+ security/apparmor/policy_unpack.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/security/apparmor/policy_unpack.c b/security/apparmor/policy_unpack.c
+index 99dd61e3b..57c5ee633 100644
+--- a/security/apparmor/policy_unpack.c
++++ b/security/apparmor/policy_unpack.c
+@@ -939,7 +939,7 @@ static ssize_t unpack_perms_table(struct aa_ext *e, struct aa_perms **perms)
+ 			goto fail_reset;
+ 		if (!aa_unpack_array(e, NULL, &size))
+ 			goto fail_reset;
+-		*perms = kzalloc_objs(struct aa_perms, size);
++		*perms = kvzalloc_objs(struct aa_perms, size);
+ 		if (!*perms) {
+ 			e->pos = pos;
+ 			return -ENOMEM;
+@@ -958,7 +958,7 @@ static ssize_t unpack_perms_table(struct aa_ext *e, struct aa_perms **perms)
+ 	return size;
+ 
+ fail:
+-	kfree(*perms);
++	kvfree(*perms);
+ fail_reset:
+ 	e->pos = pos;
+ 	return -EPROTO;
+-- 
+2.53.0
+

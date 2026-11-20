@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Boots the apparmor-test kernel (kernel/variants.conf: the dev variant with AppArmor and the
+# kernel's page-allocation fault injection, tests/way-apparmor/kernel.config) in the small guest
+# of tools/run-vm.sh and runs test.sh there. Passes when tools/run-vm.sh prints PASS: every
+# check of test.sh passed and the kernel log holds no splat and no record of priority 0 to 4
+# (this suite has no entry in tools/kernel-log.allow).
+#
+# Usage: sh tests/way-apparmor/run.sh
+# Takes WL_KERNEL_SRC, or WL_KERNEL_OUT for a build that exists (see tools/kernel-out.sh);
+# without them it builds the apparmor-test variant of linux/.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+. "$WL/tools/kernel-out.sh"
+kernel_out apparmor-test
+export WL_KERNEL_OUT
+payload=$(sh "$WL/tests/way-apparmor/build.sh")
+WL_GUEST_PAYLOAD="$payload" WL_GUEST_MODULES=none sh "$WL/tools/mk-initramfs.sh" way-apparmor
+sh "$WL/tools/run-vm.sh" way-apparmor

@@ -12,7 +12,8 @@
 # office or printing tools, no snap packages), plus the network service the
 # desktop expects in place of the server image's: packages.<base> in this
 # folder. The layer is Wayland-only and its build fails otherwise
-# (wayland-only.sh, after the install).
+# (wayland-only.sh, after the install). A profile the kernel refused to load
+# during the install fails the layer (apparmor-loads.sh), on both bases.
 DEBIAN_FRONTEND=noninteractive
 export DEBIAN_FRONTEND
 . /way/payload/account.sh
@@ -26,11 +27,16 @@ packages=$(grep -v '^#' "/way/payload/packages.$WAY_DIST") ||
 start=$(date +%s)
 # The archive snapshot of the base's environment file is the only source (and fetched).
 sh /way/payload/.way-apt-snapshot.sh || { echo "WAY-DESKTOP FAILED archive snapshot"; exit 1; }
+# A profile the kernel refuses during the install fails the layer (apparmor-loads.sh).
+mark=$(mktemp)
+sh /way/payload/apparmor-loads.sh mark "$mark" || { echo "WAY-DESKTOP FAILED apparmor guard: no journal mark"; exit 1; }
 # One package name a word.
 apt-get install -y --no-install-recommends $packages > "$WAY_RESULTS/apt-install.log" 2>&1
 status=$?
 echo "WAY-DESKTOP install exit=$status seconds=$(( $(date +%s) - start ))"
 grep -E '^Need to get|^After this operation|newly installed' "$WAY_RESULTS/apt-install.log" | sed 's/^/WAY-DESKTOP apt: /'
+sh /way/payload/apparmor-loads.sh check "$mark" WAY-DESKTOP || status=1
+rm -f "$mark"
 if [ $status -ne 0 ]; then
     tail -25 "$WAY_RESULTS/apt-install.log"
     exit 1

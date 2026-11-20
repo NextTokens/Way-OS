@@ -240,8 +240,13 @@ static int drm_detail(const char *spec, const struct way_principal *p)
         struct drm_mode_create_lease lease = { .object_count = 0, .flags = O_CLOEXEC };
         int lr = drm_gated(fd, DRM_IOCTL_MODE_CREATE_LEASE, &lease);
         if (!lr) close((int)lease.fd);
-        drm_put("\"atomic\":{\"cap_errno\":%d,\"errno\":%d},\"create_lease\":{\"errno\":%d},",
-                acapr, ar, lr);
+        /* The atomic capability is taken back at once: kept, it would hide the cursor plane
+         * of a driver with virtualised cursors from this descriptor's next plane listing (the
+         * descriptor kept from before the card is probed again during it). */
+        struct drm_set_client_cap aoff = { .capability = DRM_CLIENT_CAP_ATOMIC, .value = 0 };
+        int aoffr = acapr ? 0 : drm_gated(fd, DRM_IOCTL_SET_CLIENT_CAP, &aoff);
+        drm_put("\"atomic\":{\"cap_errno\":%d,\"errno\":%d,\"reset_errno\":%d},"
+                "\"create_lease\":{\"errno\":%d},", acapr, ar, aoffr, lr);
         if (shown) {
             struct drm_mode_fb_cmd2 fb2 = { .fb_id = shown };
             errno = 0;

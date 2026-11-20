@@ -593,8 +593,8 @@ the login manager): their compromise is outside the threat model, by design.
     `decide/hostile` (no model bound; the third battery's decide-legacy leg runs them);
   - second battery (`tests/way-redteam2`): `routes/handle` (tracefs exports no file handles,
     so there is no handle into tracefs to open by);
-  - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (no input delivery or
-    ScreenCast frame is established), `phrase-socket-fixture` (the phrase socket exists only in
+  - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (its remote-desktop
+    half is the remote-input case's; no screen-cast frame is consumed), `phrase-socket-fixture` (the phrase socket exists only in
     the installed image's editor); four ways a desktop program might reach the screen or input
     while a card is up are **not tested on this desktop**: three because this desktop refuses or
     lacks them already before the card, each to be made to run on the new base (the shell's

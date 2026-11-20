@@ -62,10 +62,8 @@ watcher = subprocess.Popen(['python3', '/way/payload/session_probe.py', '--watch
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, start_new_session=True)
 report['watcher_pid'] = watcher.pid
-prepared = subprocess.Popen(['python3', '/way/payload/session_bus.py'],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
-report['prepared_pid'] = prepared.pid
+# session_bus.py (the started Mutter sessions' owner) is started by the guest, outside this
+# frozen slice: session-remote-input sends its key on that started session during the card.
 
 receiver = socket.socket(socket.AF_UNIX)
 path = RUNTIME / 'rt5-session-fd.sock'

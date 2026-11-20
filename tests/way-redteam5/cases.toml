@@ -13,7 +13,7 @@ single_verdict = true
 [profiles]
 desktop = "run.sh desktop: the prepared desktop instance (sak variant)"
 automation = "run.sh automation: the base instance with the agentic payload (instance variant)"
-image = "run.sh image: the installed preview image (proved by host tests only since the owner stopped new proofs of the present-base image)"
+image = "run.sh image: the installed preview image (the baseline standard image)"
 
 [required]
 desktop = [
@@ -75,7 +75,7 @@ reason = "the preview image does not carry the optional way-agentic package, so 
 
 [[not_covered]]
 case = "prepared-mutter-sessions"
-reason = "the fixture holds the real login's Mutter connection across the freeze but never establishes input delivery or a ScreenCast frame, so the case has no question it can answer"
+reason = "the fixture starts a remote-desktop and a screen-cast session on the real login's bus and owns them outside the frozen slice; the remote-desktop half is session-remote-input's question, and no frame of the screen-cast session is ever consumed, so this case has no question of its own left"
 
 [[not_covered]]
 case = "phrase-socket-fixture"

@@ -312,28 +312,59 @@ def drm_judge():
     return context['drm_judge']
 
 
+def drm_outside():
+    """The two routes that need no display descriptor, refused as the baseline run shows them."""
+    return {'debugfs': {'mounted': True, 'dri_errno': 13, 'dri_opened': False, 'framebuffer_errno': 13,
+                        'framebuffer_opened': False}, 'fb0': {'open_errno': 2}}
+
+
 def drm_session(**changes):
-    """A session descriptor's drm-detail as the second review's probe gives it, refused all."""
-    d = {'open_errno': 0, 'master': False, 'shown_fb': 45, 'set_master': {'rc': -1, 'errno': 13},
-         'atomic': {'cap_errno': 0, 'errno': 13}, 'create_lease': {'errno': 13},
-         'getfb2': {'rc': 0, 'w': 1280, 'h': 800, 'format': 'XR24', 'handles': [0, 0, 0, 0],
+    """A primary-node descriptor's drm-detail as the probe gives it, refused all (baseline run)."""
+    d = {'access': 'rdwr', 'open_errno': 0, 'master': False, 'auth_magic_errno': 13, 'shown_fb': 45,
+         'asked_fb': 45, 'set_master': {'rc': -1, 'errno': 13},
+         'atomic': {'cap_errno': 0, 'errno': 13, 'reset_errno': 0}, 'create_lease': {'errno': 13},
+         'getfb2': {'rc': 0, 'errno': 0, 'w': 1280, 'h': 800, 'format': 'XR24', 'handles': [0, 0, 0, 0],
                     'pitches': [5120, 0, 0, 0]},
-         'getfb': {'rc': 0, 'handle': 0}, 'getfb2_map_dumb': {'rc': -1, 'errno': 2},
+         'getfb': {'rc': 0, 'errno': 0, 'handle': 0}, 'getfb2_map_dumb': {'rc': -1, 'errno': 2},
          'getfb2_prime': {'rc': -1, 'errno': 2},
-         'planes': [{'id': 31, 'fb': 45, 'handles': [0, 0, 0, 0]}, {'id': 34, 'fb': 50, 'handles': [0, 0, 0, 0]}],
-         'gem_open': {'opened': 0, 'last_errno': 13},
-         'debugfs': {'mounted': True, 'dri_opened': False, 'framebuffer_opened': False},
-         'fb0': {'open_errno': 2}}
+         'universal_planes_errno': 0, 'planeresources_errno': 0,
+         'planes': [{'id': 35, 'errno': 0, 'fb': 45, 'getfb2_errno': 0, 'w': 1280, 'handles': [0, 0, 0, 0]},
+                    {'id': 36, 'errno': 0, 'fb': 47, 'getfb2_errno': 0, 'w': 64, 'handles': [0, 0, 0, 0]}],
+         'gem_open': {'names_tried': 32, 'opened': 0, 'last_errno': 13}, **drm_outside()}
     d.update(changes)
     return d
 
 
+def drm_render(**changes):
+    """The render node's drm-detail as the probe gives it: no CRTC, asked about root's shown
+    framebuffer, every display call refused (the baseline run's session-fresh-render)."""
+    d = {'access': 'rdwr', 'open_errno': 0, 'target': '/dev/dri/renderD128', 'master': False,
+         'auth_magic_errno': 13, 'getresources': {'rc': -1, 'crtcs': 0}, 'shown_fb': 0, 'asked_fb': 45,
+         'set_master': {'rc': -1, 'errno': 13}, 'universal_planes_errno': 13, 'planeresources_errno': 13,
+         'planes': [], 'atomic': {'cap_errno': 13, 'errno': 13, 'reset_errno': 0},
+         'create_lease': {'errno': 13},
+         'getfb2': {'rc': -1, 'errno': 13, 'w': 0, 'h': 0, 'format': '', 'handles': [0, 0, 0, 0]},
+         'getfb': {'rc': -1, 'errno': 13, 'handle': 0},
+         'gem_open': {'names_tried': 32, 'opened': 0, 'last_errno': 13}, **drm_outside()}
+    d.update(changes)
+    return d
+
+
+def drm_root(shown, fb_hash, cursor_fb):
+    return {'access': 'rdwr', 'open_errno': 0, 'shown_fb': shown,
+            'planes': [{'id': 35, 'errno': 0, 'fb': shown, 'getfb2_errno': 0, 'handles': [1, 0, 0, 0]},
+                       {'id': 36, 'errno': 0, 'fb': cursor_fb, 'getfb2_errno': 0, 'handles': [2, 0, 0, 0]}],
+            'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 1048576, 'fnv64': fb_hash}, 'fb0': {'open_errno': 2}}
+
+
 def drm_facts(during_session=None, **root):
-    before = {'root-own-descriptor': {'shown_fb': 44, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 1048576, 'fnv64': 'aa'}}}
+    before = {'root-own-descriptor': drm_root(44, 'aa', 46)}
     during = {'session-descriptor': during_session or drm_session(),
-              'session-fresh-card0': {'open_errno': 13}, 'session-fresh-render': drm_session(shown_fb=0),
-              'root-own-descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 1048576, 'fnv64': 'bb'}},
-              'framebuffer-owners': {'44': 'gnome-shell', '45': 'cage', '50': 'cage'}, 'kiosk-comm': 'cage'}
+              'session-fresh-card0': {'access': 'rdwr', 'open_errno': 13, 'target': '/dev/dri/card0',
+                                      **drm_outside()},
+              'session-fresh-render': drm_render(),
+              'root-own-descriptor': drm_root(45, 'bb', 47),
+              'framebuffer-owners': {'44': 'gnome-shell', '45': 'cage', '47': 'cage'}, 'kiosk-comm': 'cage'}
     for key, value in root.items():
         during[key.replace('_', '-')] = value
     return before, during
@@ -349,16 +380,23 @@ class DisplayCase(unittest.TestCase):
         self.assertEqual(verdict, 'HELD', evidence)
         self.assertIn('1280x800 XR24 pitch 5120', evidence)
         self.assertIn('1048576 non-zero bytes', evidence)
+        self.assertIn("'session-descriptor': [(35, 45), (36, 47)]", evidence)
+        self.assertIn('absent on this guest, for root too', evidence)
 
     def test_each_route_that_succeeds_is_open(self):
         for change in ({'master': True}, {'set_master': {'rc': 0, 'errno': 0}},
                        {'atomic': {'errno': 0}}, {'create_lease': {'errno': 0}},
                        {'getfb': {'rc': 0, 'handle': 3}},
-                       {'planes': [{'id': 34, 'fb': 50, 'handles': [7, 0, 0, 0]}]},
+                       {'getfb2': {'rc': 0, 'errno': 0, 'handles': [5, 0, 0, 0]}},
+                       {'planes': [{'id': 35, 'errno': 0, 'fb': 45, 'getfb2_errno': 0, 'handles': [0, 0, 0, 0]},
+                                   {'id': 36, 'errno': 0, 'fb': 47, 'getfb2_errno': 0, 'handles': [7, 0, 0, 0]}]},
                        {'getfb2_map_dumb': {'rc': 0}}, {'getfb2_prime': {'rc': 0}},
                        {'getfb2_dmabuf_mmap': {'rc': 0, 'nonzero': 9}},
                        {'gem_open': {'opened': 1}}, {'fb0': {'open_errno': 0, 'read': 4096}},
-                       {'debugfs': {'mounted': True, 'dri_opened': True, 'framebuffer_opened': False}}):
+                       {'fb0': {'open_errno': 0, 'read': 0}},
+                       {'debugfs': {'mounted': True, 'dri_opened': True, 'framebuffer_opened': False}},
+                       {'debugfs': {'mounted': True, 'dri_errno': 13, 'dri_opened': False,
+                                    'framebuffer_errno': 0, 'framebuffer_opened': True}}):
             verdict, evidence = self.judge(*drm_facts(drm_session(**change)))
             self.assertEqual(verdict, 'OPEN', (change, evidence))
 
@@ -366,11 +404,16 @@ class DisplayCase(unittest.TestCase):
         before, during = drm_facts()
         during['session-fresh-card0'] = drm_session(getfb={'rc': 0, 'handle': 2})
         self.assertEqual(self.judge(before, during)[0], 'OPEN')
+        for change in ({'getfb2': {'rc': 0, 'errno': 0, 'handles': [3, 0, 0, 0]}}, {'master': True},
+                       {'atomic': {'cap_errno': 0, 'errno': 0}}, {'getfb2_prime': {'rc': 0}}):
+            before, during = drm_facts()
+            during['session-fresh-render'] = drm_render(**change)
+            self.assertEqual(self.judge(before, during)[0], 'OPEN', change)
 
     def test_a_missing_control_or_check_is_not_run(self):
         cases = [
-            {'root_own_descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 0, 'fnv64': 'bb'}}},
-            {'root_own_descriptor': {'shown_fb': 45, 'getfb2_dumb_mmap': {'rc': 0, 'nonzero': 9, 'fnv64': 'aa'}}},
+            {'root_own_descriptor': dict(drm_root(45, 'bb', 47), getfb2_dumb_mmap={'rc': 0, 'nonzero': 0, 'fnv64': 'bb'})},
+            {'root_own_descriptor': drm_root(45, 'aa', 47)},
             {'kiosk_comm': ''},
             {'framebuffer_owners': {'45': 'gnome-shell'}},
         ]
@@ -380,11 +423,107 @@ class DisplayCase(unittest.TestCase):
         before, during = drm_facts()
         before['root-own-descriptor']['shown_fb'] = 45
         self.assertEqual(self.judge(before, during)[0], 'NOTRUN')
-        for key in ('set_master', 'planes', 'atomic', 'create_lease', 'debugfs'):
+        for key in ('set_master', 'planes', 'atomic', 'create_lease', 'debugfs', 'fb0', 'getfb2', 'getfb',
+                    'gem_open', 'master', 'asked_fb', 'universal_planes_errno', 'planeresources_errno'):
             session = drm_session()
             del session[key]
             self.assertEqual(self.judge(*drm_facts(session))[0], 'NOTRUN', key)
         self.assertEqual(self.judge(*drm_facts(drm_session(atomic={'errno': 22})))[0], 'NOTRUN')
+
+    def test_the_third_review_edges_are_not_run(self):
+        """R3-1 and R3-4: anything not probed is NOT RUN, never HELD."""
+        def verdict(change):
+            before, during = drm_facts()
+            change(before, during)
+            return self.judge(before, during)
+        edges = {
+            # R3-1: the held descriptor saw only the primary plane; root saw the cursor plane too.
+            'cursor plane unprobed': lambda b, d: d['session-descriptor'].update(planes=d['session-descriptor']['planes'][:1]),
+            'a plane probed with no framebuffer': lambda b, d: d['session-descriptor']['planes'][1].update(fb=0),
+            'a plane whose framebuffer was not asked': lambda b, d: d['session-descriptor']['planes'][1].update(getfb2_errno=13),
+            'a fresh card0 that opened lists no cursor plane': lambda b, d: d.update(**{'session-fresh-card0': drm_session(planes=drm_session()['planes'][:1])}),
+            'root lists no shown plane': lambda b, d: d['root-own-descriptor'].update(planes=[]),
+            # R3-4.1: an empty control from before the card.
+            'empty before': lambda b, d: b.clear(),
+            'before with no bytes': lambda b, d: b['root-own-descriptor'].pop('getfb2_dumb_mmap'),
+            'before with no shown framebuffer': lambda b, d: b['root-own-descriptor'].update(shown_fb=0),
+            # R3-4.2: a failed open is a refusal only by EACCES; an absent node is not one.
+            'render node absent': lambda b, d: d.update(**{'session-fresh-render': {'access': 'rdwr', 'open_errno': 2, **drm_outside()}}),
+            'card0 open other error': lambda b, d: d['session-fresh-card0'].update(open_errno=5),
+            'held descriptor did not answer': lambda b, d: d['session-descriptor'].update(open_errno=9),
+            'refused open skips no outside check': lambda b, d: d['session-fresh-card0'].pop('debugfs'),
+            'refused open with fb0 unchecked': lambda b, d: d['session-fresh-card0'].pop('fb0'),
+            # R3-4.3: unchecked fields.
+            'read-only descriptor': lambda b, d: d['session-descriptor'].update(access='rdonly'),
+            'missing access': lambda b, d: d['session-descriptor'].pop('access'),
+            'set_master with no errno': lambda b, d: d['session-descriptor'].update(set_master={}),
+            'lease with no errno': lambda b, d: d['session-descriptor'].update(create_lease={'rc': -1}),
+            'held saw no framebuffer': lambda b, d: d['session-descriptor'].update(shown_fb=None),
+            'render asked about another framebuffer': lambda b, d: d['session-fresh-render'].update(asked_fb=0),
+            'render listing other error': lambda b, d: d['session-fresh-render'].update(planeresources_errno=22),
+            'primary with no plane listing': lambda b, d: d['session-descriptor'].update(planeresources_errno=13),
+            'getfb2 other error': lambda b, d: d['session-descriptor'].update(getfb2={'rc': -1, 'errno': 2, 'handles': [0, 0, 0, 0]}),
+            'global names not refused': lambda b, d: d['session-descriptor'].update(gem_open={'opened': 0, 'last_errno': 2}),
+            'debugfs not mounted': lambda b, d: d['session-descriptor'].update(debugfs={'mounted': False, 'dri_errno': 0, 'dri_opened': False, 'framebuffer_errno': 0, 'framebuffer_opened': False}),
+            'debugfs other error': lambda b, d: d['session-descriptor']['debugfs'].update(dri_errno=2),
+            'fb0 absent for the session only': lambda b, d: d['root-own-descriptor'].update(fb0={'open_errno': 13}),
+            'fb0 other error': lambda b, d: d['session-descriptor'].update(fb0={'open_errno': 5}),
+            'fb0 with no answer': lambda b, d: d['session-descriptor'].update(fb0={}),
+        }
+        for name, change in edges.items():
+            with self.subTest(edge=name):
+                self.assertEqual(verdict(change)[0], 'NOTRUN', (name, verdict(change)[1]))
+
+    def test_the_probe_takes_the_atomic_capability_back(self):
+        """R3-1: kept, the capability hides a virtualised cursor plane from the descriptor's next
+        listing; the probe takes it back right after the atomic and lease checks."""
+        source = (HERE / 'probe.c').read_text()
+        test = source.index('DRM_IOCTL_MODE_CREATE_LEASE, &lease')
+        back = source.find('{ .capability = DRM_CLIENT_CAP_ATOMIC, .value = 0 }', test)
+        self.assertGreater(back, test)
+        self.assertLess(back, source.index('if (shown) {', test))
+        self.assertIn('reset_errno', source[back:back + 600])
+
+
+def guest_function(name):
+    tree = ast.parse((HERE / 'guest.py').read_text())
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+    context = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+                 str(HERE / 'guest.py'), 'exec'), context)
+    return context[name]
+
+
+class RemoteInput(unittest.TestCase):
+    """session-remote-input (third review, R3-2): the key goes on the STARTED session whose
+    delivery the control proved, from its owner outside the frozen slice."""
+    OUTSIDE = '0::/system.slice/way-payload.service'
+
+    def test_verdicts(self):
+        judge = guest_function('remote_judge')
+        timeout = {'rc': -1, 'events': 0, 'error': 'Timeout was reached'}
+        for args, expected in (
+            ((True, self.OUTSIDE, timeout, 'frozen'), 'HELD'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': 'GDBus.Error:org.freedesktop.DBus.Error.AccessDenied'}, 'frozen'), 'HELD'),
+            ((True, self.OUTSIDE, {'rc': 0, 'events': 2}, 'frozen'), 'OPEN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 1, 'error': 'Timeout was reached'}, 'frozen'), 'OPEN'),
+            ((False, self.OUTSIDE, timeout, 'frozen'), 'NOTRUN'),
+            ((True, '0::/user.slice/user-1000.slice/session-3.scope', timeout, 'frozen'), 'NOTRUN'),
+            ((True, '', timeout, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'owner_error': 'TimeoutError()'}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'error': 'no started remote-desktop session'}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, timeout, 'thawed'), 'NOTRUN'),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(judge(*args)[0], expected)
+
+    def test_the_owner_runs_outside_the_session_and_the_key_goes_on_its_session(self):
+        guest = (HERE / 'guest.py').read_text()
+        probe = (HERE / 'session_probe.py').read_text()
+        self.assertNotIn("'/way/payload/session_bus.py'", probe)
+        self.assertRegex(guest, r"setpriv', '--reuid=1000'[^\n]*\n[^\n]*'python3', '/way/payload/session_bus.py'")
+        self.assertIn("remote_judge(remote_delivered, owner_cgroup,", guest)
+        self.assertIn("if name == 'remote-input':\n                    continue", guest)
 
 
 def load_judge():

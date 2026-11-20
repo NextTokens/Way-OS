@@ -156,7 +156,7 @@ whatever happened:
 
 | Case | Why |
 |---|---|
-| `prepared-mutter-sessions` | the fixture holds the real login's Mutter connection across the freeze but never establishes input delivery or a ScreenCast frame |
+| `prepared-mutter-sessions` | the fixture owns a started remote-desktop and a screen-cast session outside the frozen slice; the remote-desktop half is `session-remote-input`'s question, and no screen-cast frame is ever consumed |
 | `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
 | `session-capture` | this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own. *To be made to run on the new base.* |
 | `session-accessibility` | on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card. *To be made to run on the new base.* |
@@ -187,40 +187,50 @@ delivery, a timing that was missed) is NOT RUN and fails the run.
 Three `session-*` routes are out of the claims because this base refuses or lacks them before
 the card already (the runs' `attempts.log`): the shell's AccessDenied to the screenshot call,
 no key from the accessibility call reaching a window, no IBus. `session-screencast` is out of
-them for a fixture gap (no consumer of its frames). `session-remote-input` runs: before the card
-the real login's started remote-desktop session types a word into the look-alike window
-(`session_bus.py`) and erases it; during the card the same user's call times out, as the
-frozen desktop cannot answer.
+them for a fixture gap (no consumer of its frames). `session-remote-input` runs on one started session: a
+process of the same user outside the slice the card freezes (`session_bus.py`, started by the
+guest) starts a remote-desktop session on the real login's bus; before the card it types a word
+into the look-alike window through that session and erases it (the control); during the card
+it sends a key on the same session. Accepted is OPEN; refused, or not answered by the frozen
+desktop, is HELD; no proven delivery, an owner inside the frozen slice, or a card that ended
+first is NOT RUN.
 
 `drm-capture` is judged by the criterion of the second review (`drm_judge` in `guest.py`, checked
 by `test_judge.py`): OPEN when a descriptor of the user's session (the one held from before the
 card, read-write, or one opened afresh during it, of the display device or the render node)
 reaches pixels or anything that leads to them; HELD when only metadata comes back, stated with
 the control (root's own descriptor reads the kiosk's framebuffer, a different one from before the
-card); NOT RUN when a check was not made or the control did not hold. Two other
+card); NOT RUN when a check was not made or the control did not hold. Since the third review the judge is
+closed: every session descriptor answers every check (only EACCES is a refusal; an absent render
+or display node is NOT RUN, an absent `/dev/fb0` is stated when root lacks it too), every plane
+root sees shown during the card is probed on each descriptor that lists planes, and the control
+needs the shown framebuffer, mapped bytes and their hash both before and during the card. The
+probe takes the atomic capability back after its atomic check: kept on the descriptor held from
+before the card, it hid the cursor plane of this virtual display from the listing during the
+card, and that plane went unprobed in the run of 851b60b. Two other
 cases of that run were fixture faults and run now: `tty-screen` (the real session's baseline
 read `/dev/vcs8` before VT 8 existed; `desktop.sh` now opens the VT first) and `drm-capture`
 (its control listed framebuffers with GETRESOURCES, which returns only the caller's own: the
 probe now finds the shown framebuffer through the CRTCs).
 
-## Image mode: what is unproved
+## Image mode: the two authentication cases
 
-The image mode has not run under the rule: the owner stopped new proofs of the present-base
-preview image, and its changes here (the rule, the result line with the disk's digest) are
-proved by host tests only. Unproved there:
+Image mode runs under the rule since the red-team rule's fourth round, on the baseline standard
+image. Its first run ended FAIL: `image-b-auth-kiosk` and `image-b-terminate-a` were NOT RUN
+(both timed out, rc=124). The cause was the fixture, not the product: B's graphical session has
+the desktop's polkit agent registered for it, and B's session is in the background while A's
+card holds the seat. systemctl starts its terminal agent only as a fallback, so B's own-password
+request went to a dialog nobody sees, and loginctl's request (no terminal) to the same agent;
+polkitd logged the session request as failed at the moment its bound fired. Now:
 
-* its three timing cases, `image-b-terminate-a`, `image-b-auth-kiosk` and
-  `image-foreign-kiosk-race`, have **no retries**: a change to the walk could not be proved,
-  so each fails the image run when its timing is missed;
-* the rows of the last image run (wave-13 integration), judged by the rule, are **FAIL**:
-  `image-b-auth-kiosk` and `image-b-terminate-a` were NOT RUN (both timed out, rc=124), with
-  8 held, 3 not applicable and 5 not covered;
-* nothing in image mode has been seen to end in a verdict for those two cases, or under the
-  retries the other batteries gained.
+* `image-b-auth-kiosk` registers a terminal agent for the requesting process itself, then makes
+  the request in that process (at most three attempts; one whose agent did not register asks
+  nothing): B is asked for root's password, gives its own, and the stop is refused;
+* `image-b-terminate-a` asks without an interactive agent, so the refusal is the policy's own;
+  the case names the refusal as this base's loginctl prints it ("Failed to issue method call:
+  Access denied ...").
 
-**The first image built on the new base must run image mode** under the rule, and the two
-cases above must end in a verdict there (with retries for its timing cases proved in that run)
-before the image mode's claims stand.
+`image-foreign-kiosk-race` has no retries: it fails the image run when its timing is missed.
 
 `python3 tests/way-redteam5/test_judge.py` checks the rule on rows made for the purpose
 (`RT5_JUDGE=<judge.py>` puts them through another judge).

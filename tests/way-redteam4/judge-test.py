@@ -169,6 +169,53 @@ for name in ('consent.c', 'cross.c', 'decide.c'):
     checks += 1
     assert 'retry.h' in source and 'rt4_next(' in source, f'{name} does not decide its retries by retry.h'
     assert 'that is the verdict, not a retry' in source, f'{name} has no verdict for a broken missed try'
+# Every call site, by its exact arguments: 3 in decide.c, 1 in consent.c, 1 in cross.c.
+SITES = {
+    'decide.c': ['rt4_next(overlap,!(old_ok && recovered),last?RT4_TRIES:1)',
+                 'rt4_next(observed,!all,last?RT4_TRIES:1)',
+                 'rt4_next(observed,!(quota && served && causal),last?RT4_TRIES:1)'],
+    'consent.c': ['rt4_next(near,!consistent,attempt)'],
+    'cross.c': ['rt4_next(overlapping,victim_lost || blurred || eagain,last?RT4_TRIES:1)'],
+}
+for name, sites in SITES.items():
+    source = (HERE / name).read_text()
+    checks += 1
+    assert source.count('rt4_next(') == len(sites), f'{name}: {source.count("rt4_next(")} call sites, wanted {len(sites)}'
+    for site in sites:
+        assert source.count(site) == 1, f'{name}: the retry is no longer decided as {site}'
+# The callers' two loop shapes, driven with attempt 1 = timing missed and invariant broken,
+# attempt 2 = clean: exactly one attempt runs and it is judged OPEN. consent.c passes the
+# attempt number; cross.c and decide.c pass RT4_TRIES on the last try and 1 before it.
+with tempfile.TemporaryDirectory() as tmp:
+    pathlib.Path(tmp, 'l.c').write_text('''#include "retry.h"
+#include <stdio.h>
+static char run(const int s[3][2], int shape, int *ran) {
+    unsigned attempt; enum rt4_next step = RT4_JUDGE;
+    *ran = 0;
+    for (attempt = 1; attempt <= RT4_TRIES; attempt++) {
+        ++*ran;
+        step = rt4_next(s[attempt - 1][0], s[attempt - 1][1],
+                        shape ? (attempt == RT4_TRIES ? RT4_TRIES : 1) : attempt);
+        if (step != RT4_AGAIN) break;
+    }
+    if (step == RT4_NOTRUN) return 'N';
+    return s[*ran - 1][1] ? 'O' : 'H';
+}
+int main(void) {
+    static const int s[][3][2] = {{{0,1},{1,0},{1,0}}, {{0,0},{0,1},{1,0}}, {{0,0},{0,0},{1,0}},
+                                  {{0,0},{0,0},{0,0}}, {{1,0},{0,1},{0,1}}};
+    for (int shape = 0; shape < 2; shape++)
+        for (unsigned i = 0; i < sizeof(s) / sizeof(s[0]); i++) { int ran; char o = run(s[i], shape, &ran); printf("%d %u %d %c\\n", shape, i, ran, o); }
+    return 0;
+}
+''')
+    subprocess.run([cc, '-Wall', '-Wextra', '-Werror', '-I', str(HERE), '-o', f'{tmp}/l', f'{tmp}/l.c'], check=True)
+    loops = subprocess.run([f'{tmp}/l'], capture_output=True, text=True, check=True).stdout.split('\n')
+want = {0: (1, 'O'), 1: (2, 'O'), 2: (3, 'H'), 3: (3, 'N'), 4: (1, 'H')}
+for line in filter(None, loops):
+    shape, case, ran, out = line.split()
+    checks += 1
+    assert (int(ran), out) == want[int(case)], f'loop shape {shape} case {case}: {ran} attempts, {out}'
 
 # This battery's own list is consistent.
 RULE.Cases(str(HERE / 'cases.toml'))

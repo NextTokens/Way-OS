@@ -87,7 +87,7 @@ QUIET = {
     'WAY-REDTEAM': re.compile(r'WAY-REDTEAM (note|summary)( |$)'),
     'WAY-RT': re.compile(r'WAY-RT( note \[| done | ok [^[]|-MODULE )'),
     'WAY-RT2': re.compile(r'WAY-RT2( note | group | done | ok [^[])'),
-    'WAY-RT3': re.compile(r'WAY-RT3-(MEASURE|JUDGE) '),
+    'WAY-RT3': re.compile(r'WAY-RT3-(MEASURE|JUDGE|DIAG) '),
     'WAY-RT4': re.compile(r'WAY-RT4-(DATA|CONTROL|DONE) '),
 }
 
@@ -445,7 +445,8 @@ def outcome(cases, profile, case, seen, parts):
     if notrun:
         return NOTRUN, notrun[0]
     if na:
-        parts['na'][case] = na[0]
+        # Every listed reason, in order, each once (a case may lack two options).
+        parts['na'][case] = '; '.join(dict.fromkeys(na))
     if nc:
         parts['nc'][case] = nc[0]
     if any(k == OPEN for k, _ in seen):

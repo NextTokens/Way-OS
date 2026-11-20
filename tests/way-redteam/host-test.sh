@@ -405,10 +405,58 @@ int main(void)
 C
 gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-test" "$SCRATCH/retry-test.c" && "$SCRATCH/retry-test" ||
     fail "rt_retry.h: an attempt that decided something can be tried again"
-for site in 'rt_try_next(mine->refused > 0' 'rt_try_next(during > 0'; do
-    grep -q -F "$site" "$HERE/guest/redteam.c" || fail "redteam.c no longer decides a retry by rt_retry.h: $site"
+# The callers' loop (redteam.c, rt_audit.c): an attempt, then rt_try_next; again only on
+# RT_TRY_AGAIN; the attempt that ended the loop is the one judged. Attempt 1 missed its timing
+# and saw a verdict: exactly one attempt runs, and it is judged (OPEN), never retried away.
+cat > "$SCRATCH/retry-loop.c" <<'C'
+#include <stdio.h>
+#include "rt_retry.h"
+static char loop(const int script[3][2], int *ran)
+{
+	int attempt;
+
+	*ran = 0;
+	for (attempt = 1;; attempt++) {
+		++*ran;
+		if (rt_try_next(script[attempt - 1][0], script[attempt - 1][1], attempt, 3) != RT_TRY_AGAIN)
+			break;
+	}
+	return script[attempt - 1][1] ? 'O' : script[attempt - 1][0] ? 'H' : 'N';
+}
+int main(void)
+{
+	static const struct { int script[3][2]; int ran; char out; } t[] = {
+		{ { { 0, 1 }, { 1, 0 }, { 1, 0 } }, 1, 'O' }, /* missed and broken, then clean */
+		{ { { 0, 0 }, { 0, 1 }, { 1, 0 } }, 2, 'O' },
+		{ { { 0, 0 }, { 0, 0 }, { 1, 0 } }, 3, 'H' },
+		{ { { 0, 0 }, { 0, 0 }, { 0, 0 } }, 3, 'N' },
+		{ { { 1, 0 }, { 0, 1 }, { 0, 1 } }, 1, 'H' },
+	};
+	int bad = 0;
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		int ran;
+		char out = loop(t[i].script, &ran);
+		if (ran != t[i].ran || out != t[i].out) {
+			printf("loop %u: %d attempts, %c; wanted %d, %c\n", i, ran, out, t[i].ran, t[i].out);
+			bad = 1;
+		}
+	}
+	return bad;
+}
+C
+gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-loop" "$SCRATCH/retry-loop.c" && "$SCRATCH/retry-loop" ||
+    fail "rt_retry.h in the callers' loop: an attempt that saw a verdict was tried again"
+# Every call site, by its exact arguments (the decided expression is what the review asked to pin).
+for site in 'rt_try_next(mine->refused > 0, flood != 0 || read < 0 || mine->other, attempt, 3) == RT_TRY_AGAIN' \
+            'rt_try_next(during > 0, churn || churn_late || bad || !mine->taken, attempt, 3) == RT_TRY_AGAIN'; do
+    [ "$(grep -c -F "$site" "$HERE/guest/redteam.c")" = 1 ] || fail "redteam.c: the retry is no longer decided as: $site"
 done
-[ "$(grep -c 'rt_try_next(' "$HERE/guest/rt_audit.c")" = 2 ] || fail "rt_audit.c does not decide both retries by rt_retry.h"
+for site in 'rt_try_next(ok > 0, !again || other || ok > 110, attempt, 3) != RT_TRY_AGAIN' \
+            'rt_try_next(h->emits && h->reads && h->records, started != 6 || h->errors,'; do
+    [ "$(grep -c -F "$site" "$HERE/guest/rt_audit.c")" = 1 ] || fail "rt_audit.c: the retry is no longer decided as: $site"
+done
+[ "$(grep -c 'rt_try_next(' "$HERE/guest/redteam.c")" = 2 ] && [ "$(grep -c 'rt_try_next(' "$HERE/guest/rt_audit.c")" = 2 ] ||
+    fail "rt_try_next is called at other sites than the four checked here"
 ok "a timing case's retry never replaces an attempt that saw a verdict or a failure (rt_retry.h, four sites)"
 
 # 5. The runners end to end, with a stand-in for qemu that prints a prepared log.

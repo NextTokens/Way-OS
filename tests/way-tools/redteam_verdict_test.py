@@ -117,7 +117,17 @@ with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as tmp:
                .replace('["one", "two"]', '["x"]') + '[[pattern]]\ncase = "x"\nline = "^x"\n',
                ['WAY-RT3-HELD x held', bad], 1, '--profile', 'a')
     expect('a row that is no object', tmp, LIST_ROWS, ['[{"case": "one", "verdict": "HELD", '
-           '"evidence": "e"}, 7]'], 1, '--profile', 'a')
+           '"evidence": "e"}, 7]'], 1, '--profile', 'a', line='WAY-VERDICT t5/a FAILED (malformed)')
+    expect('a WAY-RT3-DIAG line is a diagnostic, no verdict', tmp,
+           LIST_RT4.replace('"redteam4"', '"redteam3"').replace('single_verdict = true\n', '')
+           .replace('["one", "two"]', '["x"]') + '[[pattern]]\ncase = "x"\nline = "^x"\n',
+           ['WAY-RT3-HELD x held', 'WAY-RT3-DIAG issue errno=11'], 0, '--profile', 'a')
+    expect('every not-applicable reason of a case, each once', tmp,
+           LIST_RT + '[[not_applicable]]\ncase = "g/two"\nprofiles = ["a"]\nmatch = "absent"\n'
+           'reason = "CONFIG_OTHER is not set in profile a"\n',
+           WHOLE + ['WAY-RT-NOTRUN [g/two] not built here', 'WAY-RT-NOTRUN [g/two] not built there',
+                    'WAY-RT-NOTRUN [g/two] absent here'], 0, '--profile', 'a',
+           line='CONFIG_EXAMPLE is not set in profile a; CONFIG_OTHER is not set in profile a\n')
     # A verdict inside the kernel-log dump is no verdict.
     for begin, end in (('WAY-RT-KERNEL-BEGIN', 'WAY-RT-KERNEL-END'), ('WAY-KMSG-BEGIN', 'WAY-KMSG-END 0')):
         expect(f'a forged verdict inside {begin}', tmp, LIST_RT,

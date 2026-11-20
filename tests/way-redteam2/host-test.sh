@@ -231,8 +231,37 @@ int main(void)
 C
 gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-test" "$SCRATCH/retry-test.c" && "$SCRATCH/retry-test" ||
     fail "rt2_retry.h: an attempt that decided something can be tried again"
-grep -q 'rt2_next(end != URING_SILENT, 0, i, URING_TRIES)' "$HERE/guest/rt2_routes.c" ||
-    fail "rt2_routes.c no longer decides the io_uring retry by rt2_retry.h"
+# The caller's loop (uring_supervised): a request, then rt2_next; again only on a silence. A
+# completion (whatever its result: the verdict is the caller's) ends the loop at once.
+cat > "$SCRATCH/retry-loop.c" <<'C'
+#include "rt2_retry.h"
+enum end { SILENT, COMPLETED };
+static int loop(const enum end *script)
+{
+	int i;
+
+	for (i = 1;; i++)
+		if (rt2_next(script[i - 1] != SILENT, 0, i, 3) != RT2_AGAIN)
+			return i;
+}
+int main(void)
+{
+	static const enum end broken_first[3] = { COMPLETED, COMPLETED, COMPLETED };
+	static const enum end silent_first[3] = { SILENT, COMPLETED, COMPLETED };
+	static const enum end silent[3] = { SILENT, SILENT, SILENT };
+	return loop(broken_first) != 1 || loop(silent_first) != 2 || loop(silent) != 3;
+}
+C
+gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-loop" "$SCRATCH/retry-loop.c" && "$SCRATCH/retry-loop" ||
+    fail "rt2_retry.h in the caller's loop: a completed request was made again"
+[ "$(grep -c -F 'rt2_next(end != URING_SILENT, 0, i, URING_TRIES)' "$HERE/guest/rt2_routes.c")" = 1 ] &&
+    [ "$(grep -c 'rt2_next(' "$HERE/guest/rt2_routes.c")" = 1 ] ||
+    fail "rt2_routes.c no longer decides the io_uring retry by rt2_retry.h at its one site"
+# The instance profile's boot name is fixed: another one is refused before anything is built.
+st=0
+WL_RT2_VARIANT=instance WL_RT2_NAME=way-redteam2-other sh "$HERE/run.sh" normal > "$SCRATCH/name.out" 2>&1 || st=$?
+[ "$st" = 2 ] && grep -q 'WL_RT2_NAME=way-redteam2-other is refused' "$SCRATCH/name.out" ||
+    fail "run.sh let WL_RT2_NAME rename the instance profile's boot ($st): $(cat "$SCRATCH/name.out")"
 ok "the io_uring retry never replaces a completed request (rt2_retry.h)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the

@@ -32,7 +32,14 @@ debug)  NAME=way-redteam2-debug;  VARIANT=redteam-debug ;;
 esac
 # The instance profile's boot has a name of its own (the allow-list scopes the overlay
 # records its user-namespace probe provokes to it: tools/kernel-log.allow).
-[ "${WL_RT2_VARIANT:-}" != instance ] || NAME=way-redteam2-instance
+# No other name may stand in for it there.
+if [ "${WL_RT2_VARIANT:-}" = instance ]; then
+    NAME=way-redteam2-instance
+    if [ -n "${WL_RT2_NAME:-}" ] && [ "$WL_RT2_NAME" != "$NAME" ]; then
+        echo "run-rt2: the instance profile's boot is named $NAME; WL_RT2_NAME=$WL_RT2_NAME is refused" >&2
+        exit 2
+    fi
+fi
 NAME="${WL_RT2_NAME:-$NAME}"
 . "$WL/tests/way-redteam2/groups.sh"
 GROUPS_ASKED=$(rt2_groups "${WL_RT2_GROUPS:-all}") || exit 2

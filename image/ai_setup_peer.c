@@ -179,17 +179,36 @@ static int proc_uids(int32_t pid, uint32_t uid)
 static int principal_of(int pidfd, uint64_t *id, uint32_t *flags, uint32_t *acts_for)
 {
 #ifdef WAY_AI_SETUP_TEST
-    /* Stand-in for WAY_IOC_PEER: "id flags acts_for" from the fixture file. */
-    char buf[128];
-    unsigned long long pid_id;
-    unsigned long f, a;
-    (void)pidfd;
+    /* Stand-in for WAY_IOC_PEER: "id flags acts_for" from the fixture file's first line, or
+     * from a later line "pid=<pid> id flags acts_for" for that one process. */
+    char buf[1024], *save = NULL;
+    unsigned long long line_id, use_id = 0;
+    unsigned long line_flags, line_for, use_flags = 0, use_for = 0, for_pid;
+    uint64_t ino;
+    int32_t pid;
+    int found = 0;
     const char *path = getenv("WAY_AI_SETUP_TEST_PRINCIPAL");
-    if (!path || read_small(path, buf, sizeof buf) || sscanf(buf, "%llu %lu %lu", &pid_id, &f, &a) != 3)
+    if (!path || read_small(path, buf, sizeof buf) || pidfd_identity(pidfd, &ino, &pid))
         return E_PRINCIPAL;
-    *id = pid_id;
-    *flags = (uint32_t)f;
-    *acts_for = (uint32_t)a;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (sscanf(line, "pid=%lu %llu %lu %lu", &for_pid, &line_id, &line_flags, &line_for) == 4) {
+            if ((int32_t)for_pid != pid)
+                continue;
+            found = 2;
+        } else if (!found && sscanf(line, "%llu %lu %lu", &line_id, &line_flags, &line_for) == 3) {
+            found = 1;
+        } else {
+            continue;
+        }
+        use_id = line_id, use_flags = line_flags, use_for = line_for;
+        if (found == 2)
+            break;
+    }
+    if (!found)
+        return E_PRINCIPAL;
+    *id = use_id;
+    *flags = (uint32_t)use_flags;
+    *acts_for = (uint32_t)use_for;
     return 0;
 #else
     struct way_peer peer = { .pidfd = pidfd };
@@ -400,11 +419,16 @@ int way_ai_accept(int sock, uint32_t owner, int timeout_ms, struct way_ai_bound 
     if ((rc = proc_facts(peer.pid, &facts)))
         return rc;
     out->start = facts.start;
+    int access = fcntl(out->tty, F_GETFL);
+    /* Read and written by the service: a write-only or read-only open of the terminal is refused. */
+    if (access < 0 || (access & O_ACCMODE) != O_RDWR)
+        return E_TERMINAL;
     if (fstat(out->tty, &st) || !S_ISCHR(st.st_mode) || tcgetattr(out->tty, &t) ||
         !terminal_kind(st.st_rdev) || st.st_uid != peer.uid || !same_device(facts.tty_nr, st.st_rdev))
         return E_TERMINAL;
     out->rdev = (uint64_t)st.st_rdev;
-    return check_live(out);
+    /* Also still connected, with nothing more sent after the request. */
+    return way_ai_recheck(out);
 }
 
 /* Wait until fd is readable (1), the timeout passes (0), or the request ends (<0): the

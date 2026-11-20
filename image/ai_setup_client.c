@@ -59,8 +59,10 @@ static int own_terminal(void)
     unsigned int ma = (tty_nr >> 8) & 0xfff, mi = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
     for (int candidate = 0; candidate < 3; candidate++) {
         struct stat st;
+        int access = fcntl(candidate, F_GETFL);
         if (!fstat(candidate, &st) && S_ISCHR(st.st_mode) && major(st.st_rdev) == ma &&
-            minor(st.st_rdev) == mi && isatty(candidate))
+            minor(st.st_rdev) == mi && isatty(candidate) && access >= 0 &&
+            (access & O_ACCMODE) == O_RDWR)
             return fcntl(candidate, F_DUPFD_CLOEXEC, 3);
     }
     return -1;

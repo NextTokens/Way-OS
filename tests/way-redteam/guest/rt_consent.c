@@ -371,6 +371,7 @@ static int presenter_fd_shapes(void *arg)
 	 * (way-consent.md, "One card, shared by turns"). */
 	r = c_show(*ticket);
 	for (int i = 1; r < 0 && errno == EBUSY && i < 41; i++) {
+		dprintf(1, "WAY-RT note [%s] the card slot is taken (try %d): again in 0.5 s\n", rt_test, i);
 		usleep(500000);
 		r = c_show(*ticket);
 	}
@@ -716,6 +717,7 @@ static int limits_push(void *arg)
 	int first = c_issue("svc.restart", 2, "a", 30000, &a);
 
 	for (int i = 1; first < 0 && errno == EAGAIN && i < 14; i++) {
+		dprintf(1, "WAY-RT note [%s] first issue refused EAGAIN (try %d): again in 5 s\n", rt_test, i);
 		sleep(5);
 		first = c_issue("svc.restart", 2, "a", 30000, &a);
 	}

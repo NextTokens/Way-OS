@@ -62,8 +62,16 @@ static int d_call_retry(struct way_decide_request *req, struct way_decide_result
 
 		errno = 0;
 		rc = d_call(req, res);
-		if (rc == 0 || (errno != EAGAIN && errno != EIO) || i == RT_DECIDE_TRIES)
+		if (rc == 0 || (errno != EAGAIN && errno != EIO) || i == RT_DECIDE_TRIES) {
+			int e = errno;
+
+			/* How often the case missed, for the report: a note, no verdict. */
+			if (i > 1)
+				dprintf(1, "WAY-RT note [%s] decide call: audit backpressure on %d of %d calls\n",
+					rt_test, rc == 0 ? i - 1 : i, i);
+			errno = e;
 			return rc;
+		}
 		usleep(250000);
 		req->deadline_ns = now_ns() + (uint64_t)offset;
 	}
@@ -419,6 +427,8 @@ static int nobody_decide(void *arg)
 		/* Audit backpressure: ask again (d_call_retry). */
 		usleep(250000);
 		call.request.deadline_ns = now_ns() + 1000000000ull;
+		dprintf(1, "WAY-RT note [%s] unprivileged decide call: audit backpressure on try %d: again\n",
+			rt_test, i);
 		errno = 0;
 	}
 	if (!errno)

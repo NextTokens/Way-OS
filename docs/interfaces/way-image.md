@@ -768,8 +768,8 @@ allows internal modifications; for redistribution with its marks it calls for
 approval/certification, otherwise replacement of the marks and recompilation
 into one's own binaries, without reducing rights in individual open-source
 components. The owner has since decided the route: the published system is built from
-Debian 13, and nothing taken directly from Canonical's archives, images or sites may be in a
-published artifact (decision 10 in [../DECISIONS.md](../DECISIONS.md)); package, source and
+Debian 13, with the aim that nothing taken directly from Canonical's archives, images or sites
+is in a published artifact (decision 10 in [../DECISIONS.md](../DECISIONS.md)); package, source and
 licence obligations, branding, update delivery and signing are still to be reviewed before any
 publication.
 

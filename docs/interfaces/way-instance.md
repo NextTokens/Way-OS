@@ -287,23 +287,37 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   must be one of the two forms exactly (one space between fields, lowercase digest, a time of the
   service's form, names of lowercase letters, digits, `.`, `+` and `-` not beginning with `-` or
   `.` and without `..`), the snapshot pinned once and for the time asked, at least one index, no
-  index twice; APT must read its sources from the usual places only and accept no unsigned or
-  weakly signed archive. After the update and `sqv`: every index the sources ask for is there
-  and no other, no `Release` or `Release.gpg`, and every other list APT keeps belongs to one of
-  those indexes; the service is asked
+  index twice; APT must read its sources and keep its lists and caches in the usual places only,
+  and every setting that would accept an unsigned or weakly signed archive
+  (`AllowInsecureRepositories`, `AllowWeakRepositories`, `AllowDowngradeToInsecureRepositories`,
+  `AllowUnauthenticated`, `Trusted`, `TrustCDROM`, wherever in APT's tree) must be plainly false
+  (`0`, `no`, `false`, `without`, `off`, `disable`: anything else is refused, as APT takes `with`,
+  `enable` or `0x1` for true). After the update and `sqv`: every index the sources ask for is
+  there and no other, no `Release` or `Release.gpg`, and every other list APT keeps is a regular
+  file (no folder, no link) of one of those indexes and of a component the sources ask for
+  (`main`); the service is asked
   which import the time resolves to (it answers a dated folder, `<archive>/<time>/dists/`, with a
   redirect to `<archive>/<import>/dists/`) and, for that import, which `InRelease` it serves
   (its redirect names the file by SHA-1), which must be the bytes APT accepted; then every pinned
   index fetched with its digest and import (compared as text), and every fetched index pinned.
   Each fault is a line `WAY-ARCHIVE FAILED index <archive>/<suite>: ...` (or `... pin line
   '<line>' ...`), and the step exits 1. **On every exit that is not the end of a completed pinned
-  run** (a fault before or after the sources are written, a step stopped under `set -e`, the end
-  of `--unpinned`) the step withdraws every package source (all of `sources.list.d` and
-  `sources.list`, the image's own too, and a kept layer's earlier ones), every list APT fetched
-  (partial ones too), APT's caches and the downloaded packages, and says so (`WAY-ARCHIVE
-  withdrawn: ...`); a step stopped before its end also says that (`WAY-ARCHIVE FAILED the step
-  stopped before its end (exit status <n>)`). Shown in instances: after each kind of failure,
-  `apt-get update` and then an install fail (below). The service's answers are read whole,
+  run** (a fault before or after the sources are written, a usage fault, a step stopped under
+  `set -e`, the end of `--unpinned`, a `HUP`, `INT`, `QUIT`, `PIPE` or `TERM`) the step withdraws
+  every package source (all of `sources.list.d` and `sources.list`, the image's own too, a kept
+  layer's earlier ones, and what APT would read in any other place it is configured to use),
+  every list APT fetched (partial ones too), APT's caches and the downloaded packages, and then
+  says so (`WAY-ARCHIVE withdrawn: ...`); a step stopped before its end also says that
+  (`WAY-ARCHIVE FAILED the step stopped before its end (exit status <n>)`). The exit handler is
+  set before the first exit that could leave a source behind, withdraws before it writes
+  anything, and does not depend on any write succeeding (a full or closed output); the command of
+  `--unpinned` runs as a program of its own, so no shell builtin given as that command reaches
+  the handler. What no handler can catch: the step killed outright (`SIGKILL`) or the instance
+  stopped in the middle; only the payload that runs the step, or the machine, can do that, and a
+  kept layer is not committed from a run that fails. Shown in instances: after each kind of
+  failure, `apt-get update` and then an install fail (below); and on the host, by the step's own
+  code played in a folder of the test's with stand-ins for APT, `sqv` and the service
+  (`tests/way-tools/run.sh`). The service's answers are read whole,
   never split into words or globbed, and bounded. It prints `WAY-ARCHIVE index <archive>/<suite> import=<import>
   sha256=<digest> date=<Date of the signed text> signer=<key>` per index, `WAY-ARCHIVE pin
   snapshot=<time> age-days=<days>` and `WAY-ARCHIVE snapshot=<time>`, and keeps the record
@@ -320,8 +334,14 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   (`apt-snapshot.sh --check-pins`). Any fault fails the run (`run-instance: the package indexes
   of this run are not the pinned ones`), with lines `archive-pins: index <archive>/<suite>:
   ...`. What the guest brought back is read only as regular files of its own (no
-  links), within a bound of size, and nothing of
-  it is split into words or globbed on the host. A guest that says its indexes matched while it
+  links), in folders of its own (once `results/`
+  or `results/archive-indexes/` is a link or another kind of file, nothing below it is opened,
+  hashed or told of), within a bound of size; the record is read once, line by line (its last
+  line too when it has no newline), into lines of one form (six fields, one space apart, no byte
+  but letters, digits, spaces and `. _ + : , / -`) that every later reading takes, and an entry
+  whose file name is not the pinned time's is not opened; nothing of it is split into words or
+  globbed on the host, no value of the guest's reaches `awk` as program text or as a variable
+  with escapes, and a console whose index lines differ from the record never passes. A guest that says its indexes matched while it
   used others is caught by the digests it brought back. `--unpinned` leaves its mark on the
   step's output, as a record of the kernel log (passed on whole by the hand-over) and as
   `.way-archive-unpinned` on the results disk whatever `WAY_RESULTS` says, so a run that used it
@@ -339,12 +359,16 @@ heavy lane). In an instance it checks the current pins as every run does, takes 
 package of an installed set (what the base disk has installed, and the named packages with what
 they would pull in) the highest version the snapshot's sources offer (not APT's candidate, which
 stays the installed version when that is newer), fetches the new time with the step's
-`--unpinned` mode (steps as above, no pin compared, its record under `new/`), takes the same
-set's versions there as the command that mode runs, and then the step withdraws everything. A
-package only one side's sources pull in is shown as `(not-in-the-set)` on the other. The host's
-check fails that run by design; the command reads its results all the same (after checking
-that QEMU, the kernel log's judge and the current pins were content, and hashing each new copy
-itself against the record), prints
+`--unpinned` mode (steps as above, no pin compared, its record under `new/`), takes the
+installed set's versions there (what the base disk has installed, and the named packages with
+what they would pull in under the new sources) as the command that mode runs, and then the step
+withdraws everything. A package only one side's sources pull in is shown as `(not-in-the-set)`
+on the other. Package names are lowercase letters, digits, `.`, `+` and `-`, not beginning with
+`-` or `.`, and reach APT after `--`. The host's check fails that run by design; the command
+reads its results all the same (after checking that QEMU, the kernel log's judge and the
+current pins were content; its folders before any file in them, each a folder of the run's own;
+the new record read as the host's check reads every record, `check-run.sh --record`; and each
+new copy hashed itself against that reading), prints
 the old and new import and digest of each index and every version that changes, and writes the
 new pin file (the tracked file by default, `WL_PIN_OUT` for another path) for review with `git
 diff`. It commits nothing; no build calls it and nothing else writes the pin file, so a pin never
@@ -407,8 +431,14 @@ the main archive's key), `security-missing` (the security index not fetched; sim
 record that does not ask for it, as the service cannot be made to withhold it: what it shows is
 the pin and host check catching the missing index, not APT's handling of a refused one, which
 `other-key` shows), `no-match`, `malformed`, `duplicate`, `abort` (the step stopped under
-`set -e` by a copy that does not fit its results); after each, `apt-get update` and an install
-of a package the disk does not have fail, on the base disk and (`malformed`) on a kept layer.
+`set -e` by a copy that does not fit its results), `full-output` (the step's output on
+`/dev/full`, so every write it makes fails, its handler's too), `hangup` (a `SIGHUP` once its
+sources are written), `pipe` (its output into a pipe whose reader has gone: `SIGPIPE`),
+`unpinned-exec` (`--unpinned` given the builtin `exec true` as its command), `insecure-config`
+(`Acquire::AllowInsecureRepositories "enable";` in APT's configuration), `stray-release` and
+`stray-component` (a `Release` file, and a list of `non-free` under a pinned suite, put among
+APT's lists during the update by an APT hook); after each, `apt-get update` and an install of a
+package the disk does not have fail, on the base disk and (`malformed`) on a kept layer.
 Runs only the host can fail: `no-step` (a run with the network that installs from the image's
 own sources without the step) and `hidden-unpinned` (`--unpinned` with its output and results
 sent elsewhere). And on the host the same and more as host cases (above).

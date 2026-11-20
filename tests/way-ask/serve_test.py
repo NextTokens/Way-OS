@@ -421,8 +421,10 @@ def refused_before_anything(mode, expected, name, before_calls=None, **extra):
     except AssertionError as error:  # not refused at once: it went on to a prompt
         check(False, f'{name}: refused before polkit, lock, prompt or record ({expected})', error)
     reply = result.read_bytes() if result.exists() else b''
+    # Before polkit: no question logged, and the dialog notice (written just before pkcheck is
+    # started) never reached the requester's terminal: a pkcheck killed before it could log counts.
     check(reply.startswith(b'R1') and expected.encode() in reply and untouched(root) and
-          len(pkcheck_calls()) == calls,
+          len(pkcheck_calls()) == calls and b'confirm with your password' not in term.transcript,
           f'{name}: refused before polkit, lock, prompt or record ({expected})', reply)
     return reply
 

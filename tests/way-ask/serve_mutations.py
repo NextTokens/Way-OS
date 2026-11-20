@@ -48,7 +48,7 @@ MUTATIONS = [
     ('connection-watch', PEER, ['        { .fd = b->sock, .events = POLLIN | POLLRDHUP },',
                                 '    int rc = connection_open(b->sock);\n    return rc ? rc : check_live(b);'],
      ['        { .fd = -1, .events = POLLIN | POLLRDHUP },', '    return check_live(b);'],
-     'a live requester that closes its connection at a prompt'),
+     'extra-message: refused'),
     ('foreground-each-tick', RS, '            if ready == 0 { peer_check(bound)?; continue; }',
      '            if ready == 0 { continue; }',
      "a requester that leaves its terminal's foreground at a prompt"),

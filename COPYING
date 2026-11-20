@@ -4,6 +4,7 @@ The Linux kernel as a whole is GPL-2.0-only. This project's contributions to
 it use GPL-2.0-compatible terms; each exported file's SPDX line controls.
 The scheduler BPF programs and loader in kernel/bpf/sched/ are GPL-2.0-only.
 Separate project-owned user-space code is GPL-3.0-or-later where eligible.
+The interface headers of the services are Apache-2.0 (docs/LICENSING.md).
 Third-party material retains its own terms.
 
 See docs/LICENSING.md for the component and ownership boundary, notices, and

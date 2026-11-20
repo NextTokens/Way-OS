@@ -18,10 +18,12 @@ the terms of included material require.
      services/compat/way_audit.h   from userland/libc/include/wayos/audit.h
      services/broker/protocol.h    from userland/libc/include/wayos/wayllm_broker.h
 
-   Each file's header comment says how it was changed from the original and
-   which portions keep their Apache-2.0 origin. Those portions keep their
-   Apache-2.0 terms; the files as a whole carry the GPL-3.0-or-later line
-   they state. services/broker/protocol.c is not in this list: it is new
+   Each file's header comment says how it was changed from the original.
+   services/gate/wayagent.h and services/broker/protocol.h are interface
+   headers of this project and are Apache-2.0 as a whole (section 3).
+   services/compat/way_audit.h is not: the portions it holds keep their
+   Apache-2.0 terms, and the file as a whole carries the GPL-3.0-or-later
+   line it states. services/broker/protocol.c is not in this list: it is new
    code that takes no lines from wayllm_broker.h and uses its typed errors
    only through protocol.h.
 
@@ -29,3 +31,21 @@ the terms of included material require.
 
    kernel/bpf/sched/scx_way.bpf.c adapts the fair-vtime queue of Linux
    tools/sched_ext/scx_simple.bpf.c and keeps its three copyright lines.
+
+3. Interface headers of the services (Apache-2.0)
+
+   Copyright 2026 The WayLinux Authors
+
+   These files are licensed under the Apache License, Version 2.0 (text:
+   LICENSES/other/Apache-2.0), so that agents and model providers under any
+   licence may use them (decision 12 of docs/DECISIONS.md; docs/LICENSING.md
+   says what is interface and what is not):
+
+     services/gate/wayagent.h
+     services/consent/agentd_consent.h
+     services/consent/consent_card.h
+     services/broker/protocol.h
+     tests/way-interface/client/ (an independent client, test code)
+
+   The first and the fourth keep the notice of section 1 for their portions
+   of the earlier project's public interface headers.

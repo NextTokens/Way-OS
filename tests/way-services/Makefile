@@ -22,7 +22,7 @@ OUT := $(SVC)/tests
 
 CC      ?= cc
 CFLAGS  ?= -O2 -g
-ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS)
+ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -DWAY_STANDIN_WIRE
 
 COMPAT := $(SVC)/lib/libwaycompat.a
 STUB   := $(SVC)/lib/libwaystub.a

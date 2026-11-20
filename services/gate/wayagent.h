@@ -1,28 +1,28 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
- * wayagent wire protocol: the agent action gate.
+ * wayagent wire protocol: the agent action gate.  An interface header:
+ * Apache-2.0 (decision 12 of docs/DECISIONS.md), so that agents under any
+ * licence may include it; the gate itself stays GPL-3.0-or-later.
  *
  * Origin: userland/libc/include/wayos/wayagent.h of the old WayOS tree at
- * commit a581659e.  Request and reply numbers, status codes, risk classes
- * and the 240-byte frames are the old ones.  Those names, numbers, bounds and
- * the frame layout are the portions that keep their Apache-2.0 origin (see
- * NOTICE); the comments and the changes listed below are this project's.
+ * commit a581659e (Apache-2.0 there; NOTICE).  Request and reply numbers,
+ * status codes, risk classes and the 240-byte frames are the old ones; the
+ * comments and the changes listed below are this project's.
  *
- * The gate is the boundary between a proposed action and the system.  Callers
- * speak verbs from a fixed registry; the gate checks its own rights, the
- * caller's risk budget, who is asking, policy, and consent where the verb's
- * risk class calls for it, then runs the handler and records every decision.
- * A finite set of verbs with declared effects is what lets policy be read by
- * people and lets the audit chain say "agent X restarted service Y".
+ * The gate checks its own rights, the caller's risk budget, who is asking,
+ * policy, and consent where the verb's risk class calls for it, then runs
+ * the handler and records every decision.  Transport: way-services.md.
  *
  * Changed in the port:
- *   - Output longer than the frame's 79 inline bytes follows the frame in the
- *     same message (WAYAGENT_REPLY_OUTPUT_FOLLOWS) instead of being spilled
- *     to a file whose path was returned; the 256-byte message that forced
- *     the file was the old kernel's.  The `output_file` bytes are reserved.
- *   - Request types that belong to parts not carried yet (runbooks, tools,
- *     the natural-language route, reload, shutdown) keep their numbers and
- *     are answered with WAYAGENT_ERR_BAD_REQUEST.
+ *   - Output longer than the frame's 79 inline bytes follows the frame
+ *     (WAYAGENT_REPLY_OUTPUT_FOLLOWS) instead of a file whose path was
+ *     returned.  The `output_file` bytes are reserved.
+ *   - Request types of parts not carried yet keep their numbers and are
+ *     answered with WAYAGENT_ERR_BAD_REQUEST.
+ *   - Wire version 2 is the shipping gate's and the default here: DISPATCH's
+ *     _pad[0] carries the requester's consent ticket (0: none) and
+ *     CONSENT_POLL the kernel's 16-byte token.  Only the project's host
+ *     stand-in build defines WAY_STANDIN_WIRE, and speaks version 1.
  */
 #ifndef WAY_WAYAGENT_H
 #define WAY_WAYAGENT_H
@@ -30,10 +30,10 @@
 #include <stdint.h>
 
 #define WAYAGENT_ENDPOINT         "wayagent"
-#ifdef WAY_KERNEL
+#ifndef WAY_STANDIN_WIRE
 #define WAYAGENT_VERSION          2u /* DISPATCH._pad[0] = ticket; POLL has token */
 #else
-#define WAYAGENT_VERSION          1u
+#define WAYAGENT_VERSION          1u /* the host stand-in build only */
 #endif
 
 #define WAYAGENT_VERB_MAX         32     /* verb name length cap */
@@ -136,7 +136,7 @@ typedef struct {
     wayagent_hdr_t hdr;
     uint32_t task_id;
     uint32_t corr;
-#ifdef WAY_KERNEL
+#ifndef WAY_STANDIN_WIRE
     uint8_t token[16];
 #endif
 } wayagent_consent_poll_req_t;

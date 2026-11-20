@@ -48,7 +48,8 @@ The real gate uses protocol version 2; the host stand-in retains version 1. DISP
 240 bytes and uses `_pad[0]` for the requester-issued ticket. Its consent POLL adds 16 token
 bytes. The real plane's RAISE is message 31, with the formerly reserved field holding the
 kernel ticket. The stand-in retains message 25 with that field zero. Mixed binaries fail
-closed. Other plane messages and fixed-size replies retain their layouts.
+closed. The interface headers (`wayagent.h`, `agentd_consent.h`) give the real numbers by default;
+only the stand-in build defines `WAY_STANDIN_WIRE` for the old ones (`docs/LICENSING.md`). Other plane messages and fixed-size replies retain their layouts.
 
 Consent uses one exact argument of 1–52 printable bytes. Larger arguments are rejected,
 never truncated or silently split. The restart registry already limits its service name to

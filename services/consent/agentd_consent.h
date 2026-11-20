@@ -1,22 +1,22 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
- * The consent plane's wire protocol.
+ * The consent plane's wire protocol.  An interface header: Apache-2.0
+ * (decision 12 of docs/DECISIONS.md); the plane stays GPL-3.0-or-later.
  *
  * Origin: userland/lib/agentd_consent.h of the old WayOS tree at commit
- * a581659e, with the message numbers that lived in agentd.c and wayconsent.c
- * (the task verbs and CONSENT_NOMINATE) gathered here.
+ * a581659e (the owner's own work, GPL-3.0-or-later there; docs/PROVENANCE.md),
+ * with the message numbers of agentd.c and wayconsent.c gathered here.
  *
- * Changed in the port: a process is no longer named to the consent plane by
- * a port number or a pid inside a message.  Where the old request carried a
- * port number the field is now reserved and must be zero, and the thing it
- * named rides with the message as an attached descriptor (way_ipc.h):
- *
+ * Changed in the port: a process is no longer named by a port number or a
+ * pid inside a message; the field is reserved and the thing it named rides
+ * with the message as an attached descriptor (docs/interfaces/way-services.md):
  *   CONSENT_RAISE, CONSENT_BEGIN   the asker's reply handle
  *   SESSION_UPDATE (active)        a descriptor of the session leader
  *   CONSENT_NOMINATE (nominee)     a descriptor of the prompt process
- *
- * The pid fields that remain are a cross-check and a label for people: the
- * kernel's word about the attached descriptor decides.
+ * The pid fields that remain are a cross-check and a label for people.
+ * CONSENT_RAISE is 31, the shipping plane's: its reserved field carries the
+ * requester's kernel ticket.  Only the project's host stand-in build defines
+ * WAY_STANDIN_WIRE, and uses 25 with that field zero.
  */
 #ifndef WAY_AGENTD_CONSENT_H
 #define WAY_AGENTD_CONSENT_H
@@ -32,10 +32,10 @@
 #define AGENTD_TASK_APPROVE     14
 #define AGENTD_TASK_REJECT      15
 #define AGENTD_CONSENT_NOMINATE 24
-#ifdef WAY_KERNEL
+#ifndef WAY_STANDIN_WIRE
 #define AGENTD_CONSENT_RAISE    31 /* v2: reserved carries the requester ticket */
 #else
-#define AGENTD_CONSENT_RAISE    25
+#define AGENTD_CONSENT_RAISE    25 /* the host stand-in build only */
 #endif
 #define AGENTD_CONSENT_NEXT     26
 #define AGENTD_CONSENT_POLL     27

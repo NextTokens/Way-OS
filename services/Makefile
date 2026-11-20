@@ -34,7 +34,7 @@ REPRO_HOME_CFLAGS := -ffile-prefix-map=$(HOME)=/home/build
 endif
 endif
 override REPRO_CFLAGS := $(REPRO_HOME_CFLAGS) -ffile-prefix-map=$(abspath ..)=/waylinux -ffile-prefix-map=$(abspath $(OUT_ROOT))=/build/services
-ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP
+ALL_CFLAGS := -std=gnu11 -Wall -Wextra $(CFLAGS) $(REPRO_CFLAGS) $(SANFLAGS) $(EXTRA_CFLAGS) -MMD -MP -DWAY_STANDIN_WIRE
 
 COMPAT  := compat/way_ipc.o compat/way_proc.o
 # What answers for the kernel until the kernel does (see docs/interfaces).

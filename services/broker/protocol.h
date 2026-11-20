@@ -1,12 +1,12 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Linux adaptation of userland/libc/include/wayos/wayllm_broker.h,
  * userland/servers/wayagent/planner.c and waysh/waysh.c at a581659e.
  * Version 3 deliberately cannot be mistaken for the old port-message ABI.
- * Changed from the original: the old port messages are replaced by a new
- * version-3 request and response for one synchronous answer; the WAYLLM_*
- * names and values (the typed errors and the temperature bound) are the
- * portions taken from wayllm_broker.h and keep their Apache-2.0 origin (see
- * NOTICE); everything else here is new. */
+ * Interface header, Apache-2.0 (decision 12 of docs/DECISIONS.md): the WAYLLM_*
+ * names and values come from the Apache-2.0 wayllm_broker.h (NOTICE), the rest
+ * is new.  The four functions declared at the end are not interface: they are
+ * implemented in the GPL-3.0-or-later protocol.c; a client writes its own call
+ * (the transport is in docs/interfaces/way-services.md). */
 #ifndef WAY_ASK_PROTOCOL_H
 #define WAY_ASK_PROTOCOL_H
 #include <stdint.h>

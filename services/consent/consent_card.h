@@ -1,8 +1,8 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * Origin: userland/lib/consent_card.h of the old WayOS tree at commit
- * a581659e.  The code is unchanged, wire magic included; only this note was
- * added.
+ * a581659e (the owner's own work, GPL-3.0-or-later there).  The code is
+ * unchanged, wire magic included.  Interface: Apache-2.0 (decision 12).
  */
 #ifndef WAYOS_CONSENT_CARD_H
 #define WAYOS_CONSENT_CARD_H

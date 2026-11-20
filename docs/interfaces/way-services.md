@@ -199,7 +199,7 @@ signed 4-byte status and, on success, a payload. Every message fits the old 256-
 | `TASK_APPROVE` | 14 | task id | | the nominated prompt | 0 |
 | `TASK_REJECT` | 15 | task id | | the nominated prompt | 0 |
 | `CONSENT_NOMINATE` | 24 | pid, or 0 to revoke | the nominee's pidfd | holder of the nominate right; not itself | 0 |
-| `CONSENT_RAISE` | 25 | `consent_raise_req_t` | the asker's reply handle | holder of the agent right | task id, `consent_raise_extra_t` |
+| `CONSENT_RAISE` | 31 (shipping; `reserved` holds the kernel ticket), 25 in the host stand-in build | `consent_raise_req_t` | the asker's reply handle | holder of the agent right | task id, `consent_raise_extra_t` |
 | `CONSENT_NEXT` | 26 | task id to look after | | the nominated prompt | 0 and `consent_next_extra_t`; 1: none waits |
 | `CONSENT_POLL` | 27 | task id | | the card's raiser | 0, `consent_poll_extra_t` |
 | `CONSENT_DONE` | 28 | `consent_done_req_t` | | the card's raiser | 0 |

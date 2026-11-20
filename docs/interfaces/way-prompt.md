@@ -146,16 +146,29 @@ configuration instead of by the class, and checked when provisioning and live:
 - `kiosk-session check` fails unless the account cannot get a user manager: the units' effective
   class is this logind's; without `user-light` the manager unit is masked by a link to
   `/dev/null` in `/etc`, both units run the check first, there is no lingering and the manager
-  is not running. Provisioning fails on it (the instance layer is not kept; the image build is meant to
-  fail the same way, not shown here, below), and every kiosk
+  is not running. Provisioning fails on it (the instance layer is not kept; the image build runs
+  it too, below), and every kiosk
   start runs it: with the configuration changed, the kiosk refuses to start and the card fails
   closed (denied, nothing runs), before any session of the account exists. It also refuses,
-  on both kiosk units: a first start step that is not exactly `+kiosk-session check` (no
-  ignored failure, no other argument, privileged), a condition step (`ExecCondition` runs
-  before every start step), an environment file, an unset or a passed-through variable (each
-  could change the class `pam_systemd` sees), and an environment entry it cannot read exactly.
-  It runs with a fixed locale and search path and stops on its first failed command; on a
-  logind that has `user-light`, `install` removes a class drop-in an earlier installation left.
+  on both kiosk units: a unit not loaded as itself, one waiting for a reload, or whose drop-ins
+  on disk are not the ones systemd loaded (either way); another user or PAM service, or a
+  dynamic user; a first start step that is not exactly `+kiosk-session check`, matched as the
+  whole line systemd prints (no ignored failure, no other argument, no argument carrying a
+  separator of its own, privileged), and any later privileged start step; a condition step
+  (`ExecCondition` runs before every start step); an environment file, an unset or a
+  passed-through variable (each could change the class `pam_systemd` sees); and an environment
+  entry it cannot read exactly. It runs with a fixed locale and search path, without globbing
+  but where it lists drop-in folders, and stops on its first failed command; every lookup
+  (accounts, groups, the desktop record, which must be well formed) is taken whole and fails on
+  failure. On a logind that has `user-light`, `install` removes a class drop-in an earlier
+  installation left. On systemd 257 a new drop-in of an inactive unit is loaded at once, without
+  a reload, so the check judges it as in effect; for a running kiosk systemd waits for a reload
+  and the check refuses the difference.
+- **The check's cost.** It runs in the presenter's unit before every trusted screen, so it reads
+  each unit with one query, parses in the shell and starts one program at a time: one check
+  starts 16 (default base) to 19 (Debian) processes, at most 3 at once (before fix round 2: 114
+  and 143, at most 9). Measured peaks with it in the path: `way-sak.service` 6 tasks of 16 on
+  both bases, `way-prompt.service` 8 of 32, the image's `way-image-session.service` 11 of 16.
 - **The display device groups.** The desktop account reaches the display and input devices
   only through logind's seat ACL, which follows the active session (the kiosk's while a card
   or the attention screen is up). `kiosk-session check` fails when any account the prompt
@@ -164,7 +177,8 @@ configuration instead of by the class, and checked when provisioning and live:
   or the attention screen, on every base, so such an account means no trusted screen (the
   card fails closed). `install-guest.sh` takes the instance's desktop account out of those
   groups (Debian's cloud-init puts its default user in `video`); the image's accounts are in
-  none of them today and rest on the same check once the image path is shown (below).
+  none of them today and rest on the same check, which the image walk shows running before the
+  card (below).
 - The instance's kiosk layer for such a base is provisioned in a boot of its own and kept after
   a judged normal shutdown (`tests/way-prompt/provision-layer.sh`), so the walks run after a
   reboot; they call `kiosk-session origin`, which fails unless the mask predates their boot.
@@ -180,11 +194,15 @@ configuration instead of by the class, and checked when provisioning and live:
   matches the kiosk uid among all four uids of each process, names programs by their
   executable file, requires exactly one session of the account, led by the unit's main
   process, and, where the class is `user`, the manager unit masked (not merely stopped).
-- **Not shown here:** the image build path (`image/guest/provision-prompt.sh` running
-  `kiosk-session install` and `check`, `image/build.sh` shipping the script) and
-  `kiosk_isolation.py --watch` on a built image have NOT been run in this unit. They are shown
-  with the image units of the move. The watcher waits, within its deadline, for the card
-  program as well as the compositor's socket, which comes first.
+- **The image path, shown on the default base:** the standard image built from this unit's tip
+  runs `kiosk-session install` and `check` in its provisioning (`installed class=user-light`,
+  systemd 259, then `PASS`), and its walk (`tests/way-image/run.sh`) shows a consent card on the
+  installed image through `way-image-session.service` with the check in that path: shown, a
+  short noun refused, approved, the desktop restored; `kiosk_isolation.py --watch` checks the
+  card kiosk there with the rules above. The watcher waits, within its deadline, for the card
+  program as well as the compositor's socket, which comes first. **Not shown:** a Debian image
+  (the image builders build on the default base only), so class `user` with the mask has run on
+  the instance only.
 - **The time limits.** The walks exercise the kiosks' time limits through a short drop-in
   (8 s); the shipped limits (180 s for the card, 60 s for the attention screen) are unchanged,
   and `tests/way-sak/runtime.sh` asserts them before it overrides them.

@@ -552,20 +552,47 @@ the login manager): their compromise is outside the threat model, by design.
   `docs/review/redteam3.md` ("Still untested after the fifth leg"),
   `tests/way-redteam5/README.md` (its verdict rules).
 
-- **Cases that did not run show nothing either way.** Each review record and battery README
-  names the cases that had not run on the kernel variant used (`NOTRUN` lines and the
-  "still untested" lists); those are coverage gaps, not findings, and the project treats
-  them as open questions to run, never as passes. Two more named gaps: the greeter is
-  covered only by successful graphical login and the two-user hand-back, not by reading a
-  principal of a greeter-session process; and the `at` observation is the image's daemon
-  listing (no `at` daemon present), not an `at`-job rights probe.
+- **Cases that did not run show nothing either way, and fail the run.** In the five red-team
+  batteries a case ends in a verdict, in NOT APPLICABLE (only where the battery's tracked list
+  `cases.toml` names the case, the profile and the kernel option or package it lacks), or in
+  NOT RUN, which fails the battery's judge with a line naming the case (one rule for all five:
+  `tools/redteam-verdict.py`). Two more named gaps: the greeter is covered only by successful
+  graphical login and the two-user hand-back, not by reading a principal of a greeter-session
+  process; and the `at` observation is the image's daemon listing (no `at` daemon present),
+  not an `at`-job rights probe.
   *Why:* kernel variants differ in what they build; a case the variant cannot run is
   honestly labelled. *Lift:* the roadmap item that runs the coverage cases still listed as
   not run.
   *Roadmap:* goals 1 and 9. *Traced to:* `docs/review/redteam.md` (the wave-12 correction),
-  `docs/review/redteam3.md` ("Still untested" sections), `tests/way-redteam/README.md`,
-  `tests/way-redteam5/README.md`, `docs/STATUS.md` (the wave-12 list of cases that stay
-  `NOTRUN` on today's variants).
+  `docs/review/redteam3.md` ("Still untested" sections), the READMEs of `tests/way-redteam`,
+  `tests/way-redteam2`, `tests/way-redteam3`, `tests/way-redteam4`, `tests/way-redteam5`.
+
+- **Red-team cases out of the batteries' claims (NOT COVERED).** These cases cannot reach
+  their question in the batteries as built; they are listed in each battery's `cases.toml` and
+  README, counted apart, and never as a verdict:
+  - first battery (`tests/way-redteam`): `agent_binfmt_request_refused` (an exec of an unknown
+    format fails `ENOEXEC` whether or not the module request was refused; the module-request
+    hook is judged by the third battery's binfmt and AF_ALG legs); `lsm/agent-alg` (AF_ALG is
+    built in no variant it runs on; the third battery's AF_ALG leg judges it);
+    `lsm/agent-userns` (user namespaces are built in no variant it runs on: an agent's `kill`
+    and `perf_event_open` from its own user namespace are **judged nowhere**);
+    `consent/table` (one user's waiting limit comes first; the third battery's consent-table
+    leg fills the table with eight users); `decide/queue` and the extreme-state calls of
+    `decide/hostile` (no model bound; the third battery's decide-legacy leg runs them);
+  - second battery (`tests/way-redteam2`): `routes/handle` (tracefs exports no file handles,
+    so there is no handle into tracefs to open by);
+  - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (no input delivery or
+    ScreenCast frame is established), `phrase-socket-fixture` (the phrase socket exists only in
+    the installed image's editor), and in the image walk `image-a-agent-cross-card`,
+    `image-leave-pending`, `image-leave-shown`, `image-approval-at-deadline`,
+    `image-kiosk-deadline` (the walk does not stage what they need); and the "not run" branch
+    of cases that can only be OPEN or not run: the X map, pixels and keys cases once an ordinary
+    X client passed the kiosk's X access control (itself an OPEN finding), `second-seat` (one
+    graphics device), `automation-runbook-risk`, `automation-cross-user-unit` and
+    `automation-user-system-event` (the fixture's refusals come before the question).
+  *Why:* each is a fixture or variant the case cannot get past, said by the case itself.
+  *Lift:* a variant or fixture that reaches the question, then the case leaves this list.
+  *Roadmap:* goals 1 and 9. *Traced to:* `tests/way-redteam*/cases.toml` and READMEs.
 
 - **The debug kernel cannot carry KASAN on the current toolchain, and several debug options
   are not selectable in this base.** With this GCC, KASAN would silently drop the kernel's

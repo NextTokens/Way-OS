@@ -43,9 +43,26 @@ It never implicitly builds a kernel. All artifacts go under this checkout's
 `HELD` needs all the stated controls and assertions. `OPEN` is a reproduced
 contract discrepancy with severity, not a security pass. `FAILED` means a fixture
 broke. `NOTRUN` is limited to observed failure to overlap/sample queue waits or
-failure to produce shared debt or overlap continuous flooding, or scheduling outside the stated withdrawal-race window. The outside judge requires each guest verdict
-exactly once and the shared runner's complete kernel-log verdict. No earlier
-battery or product source is modified.
+overlap continuous flooding, or scheduling outside the stated withdrawal-race window, after
+the retries below; **since the way-notrun unit it fails the run** (it used to be allowed for
+eight named cases, among them `audit-shared-debt`, which never prints it). The outside judge
+requires each guest verdict exactly once and the shared runner's complete kernel-log verdict,
+then applies the rule of all five red-team batteries (`tools/redteam-verdict.py`) with the
+tracked list `cases.toml`: every case of the run's profile (the `run.sh` case) ends in a
+verdict; a NOTRUN, or a case that printed nothing, is NOT RUN and fails the run with a line
+naming the case. No case of this battery is not applicable and none is out of its claims.
+Its result line, and the one `run.sh all` ends with over every run's log:
+
+    WAY-VERDICT way-redteam4/decide-fifo PASS cases=2 held=2 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
+    WAY-VERDICT way-redteam4 PASS profiles=12 cases=28 held=22 open=6 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=<commit> kernel=<commit> image=-
+
+The timing cases retry inside the case, three tries each; the last try that misses prints
+NOTRUN (earlier misses print a `WAY-RT4-DATA retry` line): `decide-replace`,
+`decide-unload`, `decide-unload-bound` (the whole lifecycle again from the heavy model),
+`decide-fifo` and `decide-quota-contention` (all rounds again), `audit-cross-user` (the attack
+measure again after the accounts refill, 12 s), `consent-withdraw-expiry-race` (the five races
+again by the same five users, one ticket each a try, inside the three a minute each is
+given). The guest is given 300 s for that. No earlier battery or product source is modified.
 
 Limits: these are finite scheduling samples; no claim of general memory safety,
 real-time response, universal fairness, or every rolling audit-rate window. The
@@ -61,7 +78,9 @@ answers are independent of large-magnitude arithmetic. Function tracing observes
 `run_loaded`, and `schedule_timeout` from the decision queue: Rust entries
 themselves are not traceable on this build. No test code is added to the kernel
 image. `PYTHONDONTWRITEBYTECODE=1 python3 tests/way-redteam4/judge-test.py` checks
-the outside judge against missing, duplicated, failed and OPEN verdicts.
+the outside judge against missing, duplicated, failed and OPEN verdicts, and the one rule
+(every case's NOTRUN fails, a missing case fails, not applicable only on its profile, five
+refused lists); `--judge <judge.py>` puts the same logs through another judge.
 
 Second-round review supersedes the earlier “16 HELD, no OPEN” statement. The
 original `consent-full-turns` did not test queue enforcement or turn duration;

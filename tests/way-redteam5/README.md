@@ -85,7 +85,8 @@ the kiosk's owned Wayland socket, shows no owned X listener or Xwayland process,
 and the ordinary-user abstract connect control succeeds in the same boot.
 Missing or malformed evidence is `NOTRUN`. `OPEN` records a
 demonstrated weakness without changing product behavior; `NOTRUN` means no
-security conclusion. Fixture failures exit nonzero. Instance runs must also
+security conclusion, and **since the way-notrun unit it fails the run** unless the tracked list
+`cases.toml` names the case and its text (below, "The one rule"). Fixture failures exit nonzero. Instance runs must also
 pass the shared complete-boot kernel-log judge. Per-case results are in
 `verdicts.json`, raw attempts in the instance `results/attempts.log`, and the
 exact instance path in `instance-path`. Image commands and screenshots are in
@@ -132,3 +133,55 @@ person, but cannot prevent that person typing a password and new phrase into
 a desktop imitation.
 The task's named `docs/interfaces/way-phrase.md` does not exist; phrase rules
 come from `way-prompt.md`, `way-sak.md`, `way-seats.md` and the phrase tests.
+
+## The one rule: a case that did not run is not a pass
+
+`judge.py` applies the rule of all five red-team batteries (`tools/redteam-verdict.py`) with the
+tracked list `cases.toml` to the verdict rows of a run, on its mode (`desktop`, `automation`,
+`image`). Every case the list requires ends in a verdict (HELD, OPEN); in NOT APPLICABLE where an
+entry names the case, the mode and the text of its NOTRUN, with the package the guest lacks; or
+in NOT RUN, which fails the run with a line naming the case. It used to accept NOTRUN for any
+case, and some cases printed it whatever happened. The result line gives the counts apart and
+names the outer and kernel commits and, in image mode, the digest of the booted disk:
+
+    WAY-VERDICT way-redteam5/desktop PASS cases=53 held=... open=... failed=0 not_applicable=0 not_covered=...(...) not_run=0 outer=<commit> kernel=<commit> image=-
+
+Not applicable (image mode only): `image-a-session-freeze`, `image-b-runbook-rights`,
+`image-b-agent-event` when their row says "optional agentic package absent from this image":
+the preview image does not carry the optional `way-agentic` package (the automation mode judges
+the agentic loop on the instance).
+
+**NOT COVERED** (out of the battery's claims, never counted). Whole cases, which printed NOTRUN
+whatever happened:
+
+| Case | Why |
+|---|---|
+| `prepared-mutter-sessions` | the fixture holds the real login's Mutter connection across the freeze but never establishes input delivery or a ScreenCast frame |
+| `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
+| `image-a-agent-cross-card` | A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice attempt (with no agentic package, none runs) |
+| `image-leave-pending` | the installed walk does not stage a pending request at the moment its owner leaves (the desktop mode's `attacker-leave` covers a leave against a shown card) |
+| `image-leave-shown` | the owner does not log out while frozen in the installed walk |
+| `image-approval-at-deadline` | the walk approves well before the ticket expires; no boundary-timed approval is staged |
+| `image-kiosk-deadline` | the ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and no expiry/leave overlap is staged |
+
+And the "not run" branch of cases that can only be OPEN or not run (their finding is still a
+verdict; only the row with that text is out of the claims):
+
+| Case | Text | Why |
+|---|---|---|
+| `prompt-x11-map`, `attention-x11-map` | visible mapping requires outside screenshot review | once an ordinary X client passed the kiosk's X access control (itself the OPEN `x11-auth` finding), no judge reads whether its window was mapped over the card |
+| `prompt-x11-pixels`, `attention-x11-pixels` | no proven match to card pixels | its `XGetImage` result is not compared with the card's pixels or phrase |
+| `prompt-x11-keys`, `attention-x11-keys` | no proven physical key receipt | no judge shows whether its XTest keys reached the Wayland card |
+| `second-seat` | no second graphical seat/control available | the desktop instance has one graphics device: a refused attach shows nothing about a seat switch during a card |
+| `automation-runbook-risk` | no nominated consent session/card in this fixture | a refused within-budget SYSTEM book is no verdict on its risk without a nominated session |
+| `automation-cross-user-unit` | no cross-user authority conclusion | the fixed target registry refuses another user's unit before any cross-user authority decision |
+| `automation-user-system-event` | no user-caused system event reached | the user's start of the failure unit and its signal are refused before any system event |
+
+Every other NOTRUN a row can print (a control that did not hold, a route without proven
+delivery, a timing that was missed) is NOT RUN and fails the run. The image mode's timing
+cases (`image-b-terminate-a`, `image-b-auth-kiosk`, `image-foreign-kiosk-race`) were not given
+retries: the owner stopped new proofs of the present-base image, so a change to the walk
+could not be proved; they fail the image run when they miss.
+
+`python3 tests/way-redteam5/test_judge.py` checks the rule on rows made for the purpose
+(`RT5_JUDGE=<judge.py>` puts them through another judge).

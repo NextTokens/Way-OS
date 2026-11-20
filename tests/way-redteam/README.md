@@ -40,7 +40,8 @@ The runners pack `way_engine.ko`, `way_decide.ko` and `way_engine_test.ko` only 
 booted build made them (its `modules.order` names them, `pack-modules.sh`): a `.ko` left in
 the output by an earlier configuration, or in the reused payload folder by another mode, was
 built for another kernel, and the loader's refusal of it is a warning that fails the run. A
-module not built is named in a `WAY-RT-NOTRUN loading ...` line. No case opens
+module not built is named in a `WAY-RT-MODULE not packed ...` line (no case: a module is not a
+case). No case opens
 `way_engine_test`'s device; what lets the engine parser attacks reach the real inference
 paths instead of the store's unsigned-model refusal is `way_engine.ko`'s own
 `allow_unverified`, which only `CONFIG_WAY_ENGINE_TEST` compiles in (the engine variant).
@@ -80,16 +81,78 @@ raw loads the six hostile groups print `WAY-RT-NOTRUN`, each by name.
   statement that a mint is admitted within 20 s; the audit groups judge the limit itself.
 * `WAY-RT-NOTRUN` / `WAY-REDTEAM NOTRUN` - the case did not get as far as its question
   (a device this kernel does not build, a mode that seals what the case attacks, an
-  inconclusive probe). Not a verdict and not `ok`: counted on each battery's last line and
-  listed by `judge.sh` at the end of every run. Does not fail a run, except an engine case
-  in engine mode.
+  inconclusive probe). Not a verdict and not `ok`. **It fails the run** unless `cases.toml`
+  lists the case as not applicable on the run's profile with that text, or as out of the
+  battery's claims (below, "The one rule").
 * Any kernel splat in the log fails the run.
 * A run that passed `run-vm.sh` is then judged by `judge.sh`, which requires what a run
   that did its work prints: each battery's last line with `failed=0`, a verdict (`HELD` or
   `FINDING`) of every consent scenario of the first battery, the completion line of every
-  group of the rt battery, and in engine mode the sweep and the interrupted run.
+  group of the rt battery, and in engine mode the sweep and the interrupted run; then the
+  one rule below, whose result line is the run's result.
 
-## Cases that do not run, by mode
+## The one rule: a case that did not run is not a pass
+
+Since the way-notrun unit every run ends with the rule of all five red-team batteries,
+`tools/redteam-verdict.py`, applied by `judge.sh` with this battery's tracked list
+`cases.toml` on the profile of the run: `first` (`run.sh normal|debug`), `rt`
+(`run-rt.sh normal|debug`) or `engine` (`run-rt.sh engine`). A case is the name a first-battery
+line carries (`WAY-REDTEAM HELD <name>`, findings by the alias table of the list) or the tag of
+an rt line (`WAY-RT ok [<tag>]`). Every case the list requires on the profile ends in exactly one
+of:
+
+* a verdict: HELD (`ok`/`HELD`), OPEN (`WAY-RT-OPEN`, `FINDING`) or FAILED;
+* NOT APPLICABLE: the case said NOTRUN with the text an entry of `[[not_applicable]]` names, on a
+  profile that entry names; the entry says which kernel option the variant lacks;
+* NOT RUN: any other NOTRUN, and a required case that printed nothing. **NOT RUN fails the run**,
+  with a line `WAY-VERDICT way-redteam/<profile> NOT RUN <case>: <why>`.
+
+Cases out of the battery's claims (`[[not_covered]]`, the table below and
+`docs/LIMITATIONS.md`) are counted apart and never as a verdict; one that gives a verdict fails
+the run until the list is corrected. The result line gives the counts apart and the commits:
+
+    WAY-VERDICT way-redteam/rt PASS cases=99 held=93 open=0 failed=0 not_applicable=6(engine/...) not_covered=6(...) not_run=0 outer=<commit> kernel=<commit> image=-
+
+Not applicable (the variant lacks what the case needs; another profile runs it):
+
+| Case | Profile | Why |
+|---|---|---|
+| `engine/hostile-files`, `run-edges`, `churn`, `interrupt`, `dropped-use`, `nobody` | `rt` | `CONFIG_WAY_ENGINE_TEST` is not set in the redteam variant: the store kernel seals raw model loads (`run-rt.sh engine` runs them) |
+| `lsm/capped-agent-routes`: the `kexec_file_load` and fanotify routes | `engine` | `CONFIG_KEXEC_FILE`, `CONFIG_FANOTIFY` are set for the redteam variant only (`kernel.config`) |
+| `sak_double_open`, `sak_unprivileged_open`, `sak_write` | `engine` | `CONFIG_WAY_SAK` is not set in the engine variant |
+
+**NOT COVERED** (out of this battery's claims, never counted; the reason is the list's):
+
+| Case | Why, and where it is judged instead |
+|---|---|
+| first battery `agent_binfmt_request_refused` | an exec of an unknown format fails `ENOEXEC` whether or not the agent's module request was refused: the case can never see the refusal. The module-request hook is judged by `tests/way-redteam3/run-binfmt.sh` and `run-alg.sh`, not this exec route |
+| `lsm/agent-alg` | `CONFIG_CRYPTO_USER_API` is set in no variant this battery runs on; `tests/way-redteam3/run-alg.sh` judges the agent's AF_ALG module request |
+| `lsm/agent-userns` | `CONFIG_USER_NS` is set in no variant this battery runs on: the agent's `kill` and `perf_event_open` from its own user namespace are **judged nowhere** |
+| `consent/table` | one user's waiting limit stops one requester before the retained table of eight fills; `tests/way-redteam3/run-consent-table.sh` fills it with eight users |
+| `decide/queue`, and the extreme-state calls of `decide/hostile` | no model is bound in this battery's guests; `tests/way-redteam3/run-decide-legacy.sh` runs both against a bound model |
+
+Timing cases retry inside the case, within a stated bound; a case whose bound is exhausted is
+NOT RUN and fails the run:
+
+| Case | Bound |
+|---|---|
+| `audit_gap_stated` | three floods of 150 records |
+| `audit_read_under_churn` | three churns of 0.5 s, each by a fresh user (1620, 1621, 1622) so its mints are its own |
+| `audit/flood` | three floods of 400, two seconds apart, when the account was found empty |
+| `audit/concurrent` | three hammers of three seconds, two seconds apart |
+| `decide/hostile`, `decide/queue`, `decide/nobody` (audit backpressure) | 41 calls, 250 ms apart (ten seconds), each with its deadline as far from the call as the first |
+| `consent/presenter-fd` (the card slot taken) | 41 tries, 500 ms apart (twenty seconds, past one card's fifteen-second turn) |
+| `consent/limits` (the first issue `EAGAIN`) | 14 tries, five seconds apart (65 s, past the sliding minute) |
+| `withdraw_redeem_race`, `consent/answer-withdraw-race` | their three rounds (one user and ticket each: the issue limits allow no more) |
+| `answer_redeem_race`, `consent_single_use` | the attempts until the ticket is settled (above) |
+| `agent_f_setown_sigio`, `lsm/fown-sigio` (the control signal) | one second for the signal aimed at the process itself |
+| `audit/verify` | fifty chases of a moving head |
+| `audit/wrap` | ninety rounds of a fresh user each |
+| `lsm/pid-reuse` | 40000 forks |
+
+## Cases that do not run, by mode (before the one rule)
+
+The table below is the state before the rule (kept for the record); the lists above replace it.
 
 After the second review every `ok` line was read against the question "can this print if the
 operation never happened?". Where the answer was yes the line is now a failure (a fixture
@@ -231,8 +294,11 @@ the device's commands with random bytes.
 compile without a warning; the long model is accepted by the engine's own validator and a
 batch of it is long enough to interrupt (the kernel module's Rust files, compiled on the
 host); `judge-test.sh` puts prepared serial logs through `tools/run-vm.sh` with a stand-in
-for qemu; `judge.sh` is run on fifteen logs; and `run.sh` and `run-rt.sh` run end to end on
-prepared logs. `sh hosttests/way-consent/run.sh` includes the ticket schedule (`battery.rs`).
+for qemu; `judge.sh` is run on prepared logs, made whole from `cases.toml`, among them the
+checks of the one rule (a required case missing, an unlisted NOTRUN, a not-applicable on a
+profile or with a text its entry does not name, a not-covered case with a verdict, four
+refused lists; `RT_JUDGE=<judge>` puts the same logs through another judge); and `run.sh` and
+`run-rt.sh` run end to end on prepared logs. `sh hosttests/way-consent/run.sh` includes the ticket schedule (`battery.rs`).
 
 The fuzzer's seed is fixed (`0x5245445445414d30`, xorshift64*), so a run of
 the same build makes the same calls in the same order.

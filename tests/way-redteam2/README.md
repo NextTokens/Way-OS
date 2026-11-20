@@ -51,6 +51,11 @@ guest program, which checks every name before it runs any group.
 
 ## Judging
 
+Every line names its case after its kind, `WAY-RT2 ok [<case>] ...`: the group while it runs,
+and a probe's own name where the probe can say it did not run (`routes/io_uring-open`,
+`routes/io_uring-audit`, `routes/inotify`, `routes/fanotify`, `routes/kexec-unload`,
+`routes/overlay`, `routes/userns-overlay`, `routes/handle`, `regress/kexec`).
+
 * `WAY-RT2 ok` - the kernel answered as the interface promises.
 * `WAY-RT2-OPEN <id>` - a confirmed weakness, kept open for the report. The
   run still passes; the finding is the product.
@@ -58,11 +63,10 @@ guest program, which checks every name before it runs any group.
 * `WAY-RT2-NOTRUN` - a probe that did not get as far as its question, for a reason the
   kernel itself gives: it was built without the thing (said by the errno or the file that
   says so: `ENOSYS`, mount's `ENODEV`, no `/proc/self/ns/user`, a type missing from
-  `/proc/filesystems`), or a request was submitted and never completed. `judge.sh` counts
-  and lists them; they do not fail a run. A setup step of root's that fails for any other
-  reason is `WAY-RT2-FAILED`. On the redteam variant two probes say it: opening by handle
-  into tracefs (tracefs exports no handles: `EOPNOTSUPP`) and the unprivileged
-  user-namespace overlay (no user namespaces).
+  `/proc/filesystems`), or a request was submitted and never completed. **It fails the run**
+  unless `cases.toml` lists the case as not applicable on the run's profile with that text,
+  or as out of the battery's claims (below). A setup step of root's that fails for any other
+  reason is `WAY-RT2-FAILED`.
 * One expected answer for each probe of an agent. Where the answer depends on the kernel
   tree, the tree says which: `KEXEC_FILE_UNLOAD` by an agent is refused `EPERM` by a tree
   that has the `kernel_kexec_unload` hook and answered 0 by one that has not. The battery
@@ -92,8 +96,46 @@ guest program, which checks every name before it runs any group.
   `WAY-RT2 group <name> done rc=0` and, as the last line of the battery,
   `WAY-RT2 done <the groups asked for> failed=0`.
 
+## The one rule: a case that did not run is not a pass
+
+Since the way-notrun unit `judge.sh` ends with the rule of all five red-team batteries,
+`tools/redteam-verdict.py`, with this battery's tracked list `cases.toml`, on the profile of the
+run: `normal` (redteam variant), `debug` (redteam-debug) or `instance`
+(`WL_RT2_VARIANT=instance`, which builds user namespaces), and only for the groups asked for.
+Every case the list requires ends in a verdict (HELD, OPEN, FAILED); in NOT APPLICABLE where an
+entry names the case, the profile and the text of its NOTRUN, and the kernel option the variant
+lacks; or in NOT RUN, which fails the run with a line naming the case, as does a required case
+that printed nothing. The result line gives the counts apart and the commits:
+
+    WAY-VERDICT way-redteam2/normal PASS cases=14 held=13 open=0 failed=0 not_applicable=1(routes/userns-overlay) not_covered=1(routes/handle) not_run=0 outer=<commit> kernel=<commit> image=-
+
+Not applicable:
+
+| Case | Profile | Why |
+|---|---|---|
+| `routes/userns-overlay` | `normal`, `debug` | `CONFIG_USER_NS` is not set in the redteam variants; the `instance` profile runs the probe |
+| `routes/fanotify`, `routes/kexec-unload`, `regress/kexec` | `instance` | `CONFIG_FANOTIFY` and `CONFIG_KEXEC_FILE` are set for the redteam variants only; the `normal` profile judges them |
+
+**NOT COVERED** (out of the battery's claims, never counted):
+
+| Case | Why |
+|---|---|
+| `routes/handle` | tracefs exports no file handles in any kernel (`name_to_handle_at` answers `EOPNOTSUPP` there), so there is no handle into tracefs for an agent to open by |
+
+The unprivileged overlay probe (`routes/userns-overlay`) used to stop at its own control on the
+instance variant: tracefs keeps its root directory to its owner (mode 0700), so the user could
+not read the README through its overlay or directly, and its agent's refusal said nothing.
+Root now opens the directory to others (`mode=0755`, a tracefs mount option; the README stays
+0444) for the probe and closes it after.
+
+Timing: an `io_uring` request the kernel took and did not complete in 6 s is made again in a new
+child, up to three tries; a third silence is NOT RUN and fails the run.
+
 `host-test.sh` tests the runner without a guest: the real dispatcher linked with stand-ins
-for the groups, `judge.sh` on fourteen logs, and `run.sh` end to end with a stand-in for qemu.
+for the groups, `judge.sh` on prepared logs, among them the checks of the one rule (an unlisted
+NOTRUN, a missing case, not applicable on another profile or with another text, an untagged
+NOTRUN, a stale not-covered entry, three refused lists; `RT2_JUDGE=<judge>` puts them through
+another judge), and `run.sh` end to end with a stand-in for qemu.
 
 The `handoff` group first ran in a guest on 2026-11-17 (kernel main 94344112b), in a full
 run (zero open findings) and in `WL_RT2_GROUPS="wedge handoff"`: the clearing presenter's

@@ -206,9 +206,17 @@ configuration instead of by the class, and checked when provisioning and live:
   installed image through `way-image-session.service` with the check in that path: shown, a
   short noun refused, approved, the desktop restored; `kiosk_isolation.py --watch` checks the
   card kiosk there with the rules above. The watcher waits, within its deadline, for the card
-  program as well as the compositor's socket, which comes first. **Not shown:** a Debian image
-  (the image builders build on the default base only), so class `user` with the mask has run on
-  the instance only.
+  program as well as the compositor's socket, which comes first.
+- **The image path, shown on the Debian base** (unit way-debimage): the Debian image's
+  provisioning runs `kiosk-session install` and `check` (`installed class=user`, systemd 257, the
+  mask laid down, then `PASS`); the mask is in the built image; its walk shows the attention screen
+  over the greeter and a real card approved through `way-image-session.service`, with the check in
+  the card's path (`kiosk-session: PASS` in the session's journal) and `kiosk_isolation.py --watch`
+  passing for both kiosks on the installed image (`class=user`, `user@61200.service=masked/inactive`).
+  The session unit peaked at 11 tasks of its 16, as on the default base. The negative control:
+  `tests/way-image/kiosk-control.sh` builds the Debian image with the mask removed right after
+  provisioning lays it down, and the build stops at the check (`user@61200.service is loaded, not
+  masked`).
 - **The time limits.** The walks exercise the kiosks' time limits through a short drop-in
   (8 s); the shipped limits (180 s for the card, 60 s for the attention screen) are unchanged,
   and `tests/way-sak/runtime.sh` asserts them before it overrides them.

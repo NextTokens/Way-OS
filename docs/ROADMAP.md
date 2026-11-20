@@ -105,7 +105,7 @@ Exit condition for the first release:
 - Nothing that exists only for testing ships in the image.
 - The open product decisions are closed (which kernels the image carries, the audit daemon, console and log settings).
 
-Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below, and no Debian-based image exists yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
+Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below; the standard test image builds on Debian 13 and passes its walk there, without the brand yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
 
 ### Goal 4: AI that ships
 

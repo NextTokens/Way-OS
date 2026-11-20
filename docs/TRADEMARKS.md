@@ -36,8 +36,8 @@ get covers the files, not the right to present something as WayLinux.
 ## Other marks
 
 Today's test images combine this project's own kernel and programs with Ubuntu packages; the
-published system is to be built from Debian 13 instead (decision 10), and no Debian-based image
-exists yet. Ubuntu is a registered trademark of Canonical Ltd.; WayLinux is not affiliated with or
+published system is to be built from Debian 13 instead (decision 10); a test image built on Debian
+13 exists and, until the brand is re-aimed at Debian, shows Debian's own marks. Ubuntu is a registered trademark of Canonical Ltd.; WayLinux is not affiliated with or
 endorsed by Canonical. Linux® is the registered trademark of Linus Torvalds in the U.S. and other
 countries; by project policy, this project will not publish an identifier containing "Linux"
 without the mark holder's sublicence (decision 13). Debian is a registered trademark owned by

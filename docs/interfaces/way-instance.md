@@ -98,6 +98,7 @@ so that no login prompt lands in the log.
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |
 | `WL_INSTANCE_DISPLAY=1` | off | A display, keyboard and pointer, reachable only through sockets in the run directory |
 | `WL_INSTANCE_UNMASK=1` | off | Let snapd and the timers above start |
+| `WL_INSTANCE_NO_SCHEDULER=1` | off | Also mask `timers.target`, `cron`, `anacron` and `atd`: no timer or scheduled job starts. The image builders set it for their builder guest, so that no daily job writes into the root being built ([way-image.md](way-image.md), "No scheduled job in a builder guest") |
 | `WL_INSTANCE_VERBOSE=1` | off | Show the whole console, not only `WAY-` lines |
 | `WL_VM_MEMORY`, `WL_VM_CPUS` | 2048 MiB, 4 | Guest size; the process is capped at memory + 1 GiB |
 | `WL_VM_SECONDS` | 300 | Limit for the whole run. Above 120, `run.sh` itself is stopped 60 s earlier (`WAY-TEST exit=124`) so that a hung payload still reports and powers off |
@@ -236,10 +237,12 @@ may set before it reads the file, so a value it does not set is empty, never one
 caller's environment (host case: a hostile environment changes neither base's pin, folders,
 account, masked units nor package sources).
 
-**Only the gate payload runs on both bases today.** The image builders (`image/build.sh`,
-`image/secureboot/build.sh`, `services/agentic/image.sh`: their builder disk, the package
-lists of `image/packages/`, the image's sources file and keyring are the default base's)
-refuse `WL_INSTANCE_DIST=debian` before they do anything; every other suite reads the default
+**Which suites run on both bases.** The gate payload, the desktop layer and the desktop suites
+run on both. The standard image builds on both (`image/build.sh`: on Debian with that base's
+builder disk, package lists, sources and steps, [way-image.md](way-image.md), "The Debian base"),
+and its walk runs on both; the Secure Boot and agentic image builders
+(`image/secureboot/build.sh`, `services/agentic/image.sh`) refuse `WL_INSTANCE_DIST=debian`
+before they do anything and say which later unit moves them. Every other suite reads the default
 base's disks and files and gives its payloads no `bases` file, so the runner refuses it there:
 they are default-base-only until a unit moves them.
 

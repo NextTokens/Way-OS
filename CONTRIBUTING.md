@@ -46,6 +46,8 @@ decision 12 there is why the interface headers are Apache-2.0.
 - **Interface headers of the services** (the files `docs/LICENSING.md` lists as interface):
   **Apache-2.0**, so that agents and providers under any licence can use them. A contribution
   to one of them is licensed under Apache-2.0.
+- **The brand's artwork and marks** (the files `brand/README.md` lists under its terms): their
+  terms are not settled; for now, all rights are reserved.
 - **Files the project does not own** (files of upstream Linux that a patch changes, and code
   adapted from them): the file's own licence, unchanged.
 

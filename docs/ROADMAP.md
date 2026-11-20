@@ -80,7 +80,7 @@ Exit condition for the first release:
 - Every test guest's kernel log is clean under the log judge (any unexplained kernel warning fails the run).
 - The published patch series rebuilds the kernel tree exactly from the upstream tarball.
 
-Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use, run by hand. The stricter test runner is merged: an unexplained kernel warning fails a run. Known gap in the tests: in the batteries a case that did not run could still count as a pass; the rule that ends this is built and in its last review round.
+Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use, run by hand. The stricter test runner is merged: an unexplained kernel warning fails a run. Since 2026-11-20 the batteries follow one rule: a case that did not run fails its battery; on the earlier base every battery passes under it, with two open cases that are stated limits.
 
 ### Goal 2: a hardened kernel whose contents can be verified
 
@@ -219,6 +219,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Audit records keep their context under the shipped module order | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
+| A test that did not run is not a pass | 9 | Done |  |
 | Kernel builds that do not depend on where the folders are | 5 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Byte-identical builds of both image kinds | 5 | Done |  |
@@ -227,7 +228,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
 | The Debian package source pinned by what it serves | 5 | Done |  |
 | Evidence pictures that match the current build | 9 | In Progress |  |
-| A test that did not run is not a pass | 9 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Build the preview image from the signed kernel line | 3 | In Progress |  |
 | Nothing test-only in a shipped image | 3 | In Progress |  |

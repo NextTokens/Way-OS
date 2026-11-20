@@ -25,7 +25,7 @@ name is not chosen (decision 13).
 
 | Goal | State 2026-11-20 |
 |---|---|
-| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use, run by hand (nothing boots a guest on push); the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); in the wave's final integration run no failure was the product's. Known gap in the tests: in the red-team batteries a case that did not run could still count as a pass; it is tracked in `ROADMAP.md` ("A test that did not run is not a pass"), and its fix is not on `main` yet |
+| 1 The kernel governs agents and models, and holds under attack | Built and merged; five red-team batteries in routine use, run by hand (nothing boots a guest on push); the stricter test runner is merged (an unexplained kernel warning fails a run, every judged ending flushes the kernel's rate limiter, the image walks check that audit serials are whole); in the wave's final integration run no failure was the product's. The five red-team batteries follow one rule since 2026-11-20 (`tools/redteam-verdict.py`, each battery's `cases.toml`): a case ends with a verdict, or not applicable with a listed reason, or not covered (counted apart), or not run, which fails the battery. Per the unit's runs on the old base (not tracked) every battery passes under the rule, with two open cases, both stated limits in `LIMITATIONS.md` |
 | 2 A hardened kernel whose contents can be verified | Hardening configuration and artifact checks merged; Secure Boot walks passed in secure, UEFI and BIOS modes on the hardened kernel in guests, with whole audit serials and clean kernel logs, in the wave 13 integration run on the old base (not tracked); the module order and two small audit patches that keep the context of Linux audit records are merged, with a suite that asserts them |
 | 3 An installable system that people can use | The old-base preview is on `main` (decision 15): this project's kernels only, with a recovery tool (`tools/preview-kernels.py`, `tools/preview-recover.py`, `docs/preview-recovery.md`); a root built from a pinned package list (`image/packages/`); the brand (`brand/`, every choice there marked proposed) and its build-time check (`image/brand-check.py`). Per the unit's report, the image, Secure Boot and agentic walks passed with the AI setup fix; the image walk's evidence in the tree is from before that fix and records its failure on that step alone (`tests/way-image/evidence/README.md`). No Debian-based image exists yet. No way onto a real machine yet; first-boot setup is on the serial console only |
 | 4 AI that ships | Decided: with no provider or key the system is explicitly in an "AI not configured" mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. On `main`: that mode, and the AI setup service with which the owner configures a provider from the desktop session (`docs/interfaces/way-ai-modes.md`). Product builds contain no mock provider. No real provider is contacted in the tests; the owner's acceptance with a real provider is still to come, and the model set is open |
@@ -205,8 +205,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   mode, with the probes that do not apply to the variant not run; the third, 13 legs held and 3
   not run; the fourth, 28 held; the fifth on the image, 8 held and 10 not run; no open finding
   and none failed. In several batteries a case that prints "not run" because its timing or setup
-  did not come about is still counted as a pass; that is fixed for the two audit-lag tests and
-  listed for the rest in `ROADMAP.md`, and the fix for the rest is not on `main` yet. After the
+  did not come about was still counted as a pass at that time; that was fixed for the two audit-lag
+  tests then, and for all five batteries on 2026-11-20 (goal 1 above). After the
   merge, per the lead's run on `main` (not tracked): the host self-tests, the dev kernel with
   `way-lsm` and `way-consent`, `tests/way-lsmorder` and the first-workload rebuild harness pass.
   Open items are kept in the project's follow-up list, which is not tracked.
@@ -224,7 +224,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   tree says where its screenshots come from. Then the first part of the migration to Debian 13:
   the base selector and the Debian 13 base of the test instance, and the pin of its package
   indexes; only the gate payload and the pin's own test payloads run on that base so far (see
-  "Toward the first release").
+  "Toward the first release"). And the one rule of the red-team batteries: a case that did
+  not run fails its battery.
 
 ## Waiting on the owner
 

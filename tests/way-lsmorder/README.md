@@ -21,13 +21,14 @@ fails too. It holds every bare order string of four or more module names in the 
 that names apparmor must be `lsm-order` itself. `--file <path>` checks given files instead, for
 instance an old document taken with `git show`.
 
-It is a tripwire over literal spellings on one line, not an enforcement. A list split across a
-line continuation, held in a variable (`lsm=$LIST`) or assembled at run time escapes it, and
-outside a git checkout it cannot run at all. A built-in list that does not name apparmor (main's
-old `CONFIG_LSM="landlock,yama,ipe,way,bpf"`) passes its rules, because such a list cannot put
-bpf ahead of apparmor; only a boot shows that `security=apparmor` then appends AppArmor after bpf.
-What cannot be spelled around is the guest: the `lsm_order` check of the small modes and of the
-instance case reads the order the kernel actually runs.
+It is a tripwire over literal spellings on one line, not an enforcement. A list split across a line
+continuation, held in a variable (`lsm=$LIST`) or assembled at run time escapes it. Without `--file`
+it asks git for the tracked files, so outside a git checkout it stops with git's error; with
+`--file` it needs no git and checks only the files given. A built-in list that does not name
+apparmor (main's old `CONFIG_LSM="landlock,yama,ipe,way,bpf"`) passes its rules, because such a list
+cannot put bpf ahead of apparmor; only a boot shows that `security=apparmor` then appends AppArmor
+after bpf. What cannot be spelled around is the guest: the `lsm_order` check of the small modes and
+of the instance case reads the order the kernel actually runs.
 
 ## Small guest (no lock)
 

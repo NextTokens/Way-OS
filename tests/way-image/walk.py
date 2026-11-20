@@ -1008,16 +1008,35 @@ def guest_ui_font(medium, run):
                 except readback.Absent:
                     return ''
             match = UI_FONT_DEFAULT.search(read('/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml'))
-            if not match:
-                return None
-            family, wanted = match[1], match[1].replace(' ', '') + '-Regular.ttf'
-            for name in sorted(n for n in image.listing('/var/lib/dpkg/info') if n.startswith('fonts-') and n.endswith('.list')):
-                for line in read(f'/var/lib/dpkg/info/{name}').splitlines():
-                    if line.endswith('/' + wanted):
-                        target = run / wanted
-                        image.save(line, target)
-                        print(f'walk glyphs: also in the image\'s UI font {family} ({line})', flush=True)
-                        return target
+            families = [match[1]] if match else []
+            # Where the schema's family has no file in the image, the family a schema override of
+            # the distribution sets (the last one read wins, as glib-compile-schemas reads them):
+            # Debian 13 sets Cantarell, as it has no Adwaita Sans, GNOME 48's default.
+            overridden = None
+            for name in sorted(n for n in image.listing('/usr/share/glib-2.0/schemas') if n.endswith('.gschema.override')):
+                section = None
+                for line in read(f'/usr/share/glib-2.0/schemas/{name}').splitlines():
+                    line = line.strip()
+                    if line.startswith('['):
+                        section = line.strip('[]')
+                    elif section == 'org.gnome.desktop.interface' and re.match(r'font-name\s*=', line):
+                        found = re.search(r"'([A-Za-z ]+) [0-9.]+'", line)
+                        overridden = found[1] if found else overridden
+            if overridden and overridden not in families:
+                families.append(overridden)
+            lists = sorted(n for n in image.listing('/var/lib/dpkg/info') if n.startswith('fonts-') and n.endswith('.list'))
+            for family in families:
+                # Its Regular file, or, where the family ships only a variable font (Debian 13's
+                # Cantarell: Cantarell-VF.otf), that font at its default instance.
+                stem = family.replace(' ', '')
+                for wanted in (f'{stem}-Regular.ttf', f'{stem}-Regular.otf', f'{stem}-VF.otf', f'{stem}-VF.ttf'):
+                    for name in lists:
+                        for line in read(f'/var/lib/dpkg/info/{name}').splitlines():
+                            if line.endswith('/' + wanted):
+                                target = run / wanted
+                                image.save(line, target)
+                                print(f'walk glyphs: also in the image\'s UI font {family} ({line})', flush=True)
+                                return target
         return None
     finally:
         raw.unlink(missing_ok=True)

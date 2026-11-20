@@ -278,11 +278,16 @@ euid=$!
 sleep .3
 live_refused 'an effective-uid process outside the kiosk' 'kiosk account process outside the unit and its session scope'
 kill "$euid"; wait "$euid" 2>/dev/null || :
+# A script named cage (its process keeps that name) that blocks on a pipe without a child: the
+# probe before the fix judged by that name. A copy of sleep would not do: where sleep is a
+# multi-call binary it dispatches on its own name and exits.
 mkdir -p /var/tmp/kiosk-control-bin
-cp /usr/bin/sleep /var/tmp/kiosk-control-bin/cage
+mkfifo -m 600 /var/tmp/kiosk-control-bin/pipe
+chown way-prompt /var/tmp/kiosk-control-bin/pipe
+printf '#!/bin/sh\nexec 3<> /var/tmp/kiosk-control-bin/pipe\nread -r _ <&3\n' > /var/tmp/kiosk-control-bin/cage
 chmod 755 /var/tmp/kiosk-control-bin /var/tmp/kiosk-control-bin/cage
 systemd-run --quiet --unit=kiosk-control-second -p User=way-prompt -p PAMName=way-prompt \
-    -E XDG_SESSION_CLASS="$class" /var/tmp/kiosk-control-bin/cage 60
+    -E XDG_SESSION_CLASS="$class" /var/tmp/kiosk-control-bin/cage
 n=0
 until [ "$(loginctl list-sessions --no-legend | awk '$2 == 61200' | wc -l)" -ge 2 ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'live: no second session of the kiosk account'; sleep .05

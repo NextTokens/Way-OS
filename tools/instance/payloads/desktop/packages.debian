@@ -3,3 +3,5 @@
 # fails the layer if one is here or comes in as a dependency.
 gnome-core
 network-manager
+# The trusted screens (desktop/prompt/card.js, no-card.js) name this face.
+fonts-dejavu-core

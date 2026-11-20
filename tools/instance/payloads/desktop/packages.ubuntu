@@ -2,3 +2,5 @@
 ubuntu-desktop-minimal
 network-manager
 polkitd
+# The trusted screens (desktop/prompt/card.js, no-card.js) name this face.
+fonts-dejavu-core

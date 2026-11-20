@@ -30,9 +30,18 @@ timers=$({
     systemctl list-units --all --type=timer --plain --no-legend --no-pager | awk '{print $1}'
     systemctl list-unit-files --type=timer --no-legend --no-pager | awk '{print $1}'
 } | grep -v '@\.timer$' | LC_ALL=C sort -u)
+# The unit each timer starts: its unit file's Unit=, or the service of the same name (read from the
+# file: a masked timer is not loaded, and systemd names no unit it would trigger).
 jobs=''
 for timer in $timers; do
-    jobs="$jobs $(systemctl show -P Triggers "$timer")"
+    job=''
+    for dir in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+        if [ -f "$dir/$timer" ]; then
+            job=$(sed -n 's/^[[:space:]]*Unit[[:space:]]*=[[:space:]]*\([^[:space:]]*\).*/\1/p' "$dir/$timer" | tail -n 1)
+            break
+        fi
+    done
+    jobs="$jobs ${job:-${timer%.timer}.service}"
 done
 units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
 if [ "$mode" = stop ]; then

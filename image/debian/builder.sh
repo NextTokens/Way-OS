@@ -35,6 +35,16 @@ sh /way/payload/.way-apt-snapshot.sh || fail 'the archive snapshot could not be 
 # First, with the pin it installs, so that the package step's solver never sees one: the list
 # names none, and enforce would otherwise purge them without the plan check of purge-plan.sh.
 sh guest/boot-purge.sh "$release" "$WAY_RESULTS"
+# The EFI partition holds nothing now (the loaders are purged) and a BIOS image boots without it.
+# Debian's cloud image made it FAT16; it is made again as FAT32, the layout of the default base's
+# image, which the build's normaliser (image/reproducible.py) and the readers of the built disk
+# (tools/preview-kernels.py, tests/way-reprobuild/check.py) read; it is no longer mounted.
+esp_dev=$(lsblk -nrpo NAME,PARTTYPE /dev/vda | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}')
+[ -b "$esp_dev" ] || fail 'no EFI partition'
+[ -z "$(find /boot/efi -mindepth 1 ! -name EFI ! -path /boot/efi/EFI -print -quit 2>/dev/null)" ] &&
+    [ -z "$(find /boot/efi/EFI -mindepth 1 -print -quit 2>/dev/null)" ] || fail 'the EFI partition is not empty after the purge'
+umount /boot/efi
+mkfs.vfat -F 32 "$esp_dev" > "$WAY_RESULTS/esp-mkfs.log" 2>&1 || fail 'EFI partition not made'
 # One solver run: the list and the Ask build tools (no own packages on this base yet).
 python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev
 sh ./ask-build.sh
@@ -47,17 +57,13 @@ command -v pkcheck >/dev/null || fail 'pkcheck missing after package install'
 # The root file system is this project's, not the cloud image's (its label and fstab;
 # image/reproducible.py names the partitions).
 # The cloud image names the root and EFI partitions by their partition ids, which the build
-# replaces with this project's (image/reproducible.py): the root by its label, the EFI partition
-# by its file system's id (the build fixes it as well).
+# replaces with this project's (image/reproducible.py): the root by its label; the EFI partition,
+# made again above, is not mounted.
 e2label /dev/vda1 waylinux-root
 root_part=$(blkid -s PARTUUID -o value /dev/vda1)
-esp_dev=$(lsblk -nrpo NAME,PARTTYPE /dev/vda | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b" {print $1}')
-esp_part=$(blkid -s PARTUUID -o value "$esp_dev")
-esp_fs=$(blkid -s UUID -o value "$esp_dev")
-sed -i -e "s/^PARTUUID=$root_part\([[:space:]]\)/LABEL=waylinux-root\1/" \
-    -e "s/^PARTUUID=$esp_part\([[:space:]]\)/UUID=$esp_fs\1/" /etc/fstab
-grep -q '^LABEL=waylinux-root[[:space:]]\+/[[:space:]]' /etc/fstab && ! grep -qi 'PARTUUID' /etc/fstab ||
-    fail 'root or EFI file system entry not renamed'
+sed -i -e "s/^PARTUUID=$root_part\([[:space:]]\)/LABEL=waylinux-root\1/" -e '/[[:space:]]\/boot\/efi[[:space:]]/d' /etc/fstab
+grep -q '^LABEL=waylinux-root[[:space:]]\+/[[:space:]]' /etc/fstab && ! grep -qi 'PARTUUID' /etc/fstab &&
+    ! grep -q '/boot/efi' /etc/fstab || fail 'root file system entry not renamed, or the EFI one left'
 . /way/payload/.way-base
 systemctl stop gdm3 || :
 loginctl terminate-user "$WL_INSTANCE_USER" || :

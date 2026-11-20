@@ -285,41 +285,66 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
 
 - **In the guest, on every run** (`apt-snapshot.sh`): before any network use, every pin line
   must be one of the two forms exactly (one space between fields, lowercase digest, a time of the
-  service's form), the snapshot pinned once and for the time asked, no index twice. After the
-  update and `sqv`: every index the sources ask for is there and no other; the service is asked
+  service's form, names of lowercase letters, digits, `.`, `+` and `-` not beginning with `-` or
+  `.` and without `..`), the snapshot pinned once and for the time asked, at least one index, no
+  index twice; APT must read its sources from the usual places only and accept no unsigned or
+  weakly signed archive. After the update and `sqv`: every index the sources ask for is there
+  and no other, no `Release` or `Release.gpg`, and every other list APT keeps belongs to one of
+  those indexes; the service is asked
   which import the time resolves to (it answers a dated folder, `<archive>/<time>/dists/`, with a
   redirect to `<archive>/<import>/dists/`) and, for that import, which `InRelease` it serves
   (its redirect names the file by SHA-1), which must be the bytes APT accepted; then every pinned
-  index fetched with its digest and import, and every fetched index pinned. Each fault is a line
-  `WAY-ARCHIVE FAILED index <archive>/<suite>: ...` (or `... pin line '<line>' ...`); on any
-  fault the sources and indexes it wrote are removed again, so nothing can be installed from
-  them, and the step exits 1. It prints `WAY-ARCHIVE index <archive>/<suite> import=<import>
+  index fetched with its digest and import (compared as text), and every fetched index pinned.
+  Each fault is a line `WAY-ARCHIVE FAILED index <archive>/<suite>: ...` (or `... pin line
+  '<line>' ...`), and the step exits 1. **On every exit that is not the end of a completed pinned
+  run** (a fault before or after the sources are written, a step stopped under `set -e`, the end
+  of `--unpinned`) the step withdraws every package source (all of `sources.list.d` and
+  `sources.list`, the image's own too, and a kept layer's earlier ones), every list APT fetched
+  (partial ones too), APT's caches and the downloaded packages, and says so (`WAY-ARCHIVE
+  withdrawn: ...`); a step stopped before its end also says that (`WAY-ARCHIVE FAILED the step
+  stopped before its end (exit status <n>)`). Shown in instances: after each kind of failure,
+  `apt-get update` and then an install fail (below). The service's answers are read whole,
+  never split into words or globbed, and bounded. It prints `WAY-ARCHIVE index <archive>/<suite> import=<import>
   sha256=<digest> date=<Date of the signed text> signer=<key>` per index, `WAY-ARCHIVE pin
   snapshot=<time> age-days=<days>` and `WAY-ARCHIVE snapshot=<time>`, and keeps the record
   (`archive-indexes.txt`) and a copy of each index (`archive-indexes/`) in the results.
 - **On the host, from the run's record** (`tools/instance/debian/check-run.sh`, which
-  `run-instance.sh` calls for every run of this base whose console shows a `WAY-ARCHIVE` line or
-  whose results hold the record; `INSTANCE_ARCHIVE_CHECK` in `base.sh`, empty on the default
-  base): the record is there; the console's index lines are exactly its lines; each index was
+  `run-instance.sh` calls for every run of this base that had the network (`WL_INSTANCE_NET=1`:
+  such a run must have used the step, as the network of this base is for the package archives
+  alone), and for every other run whose console shows a `WAY-ARCHIVE` line or the unpinned mark
+  or whose results hold the record or the mark; `INSTANCE_ARCHIVE_CHECK` in `base.sh`, empty on
+  the default base): no mark of an unpinned snapshot anywhere; the record is there; the
+  console's index lines are exactly its lines; each index was
   fetched for the pinned time (APT's file name holds it); each copy brought back has the recorded
   SHA-256; and the record against the tracked pin file by the step's own comparison
   (`apt-snapshot.sh --check-pins`). Any fault fails the run (`run-instance: the package indexes
   of this run are not the pinned ones`), with lines `archive-pins: index <archive>/<suite>:
-  ...`. A guest that says its indexes matched while it used others is caught by the digests it
-  brought back; a run that used `--unpinned` (below) never passes. Not claimed: a payload with
-  root that sets out to forge the record and the copies as well as the console (as for the
-  instance's other judgements, "How a run works").
+  ...`. What the guest brought back is read only as regular files of its own (no
+  links), within a bound of size, and nothing of
+  it is split into words or globbed on the host. A guest that says its indexes matched while it
+  used others is caught by the digests it brought back. `--unpinned` leaves its mark on the
+  step's output, as a record of the kernel log (passed on whole by the hand-over) and as
+  `.way-archive-unpinned` on the results disk whatever `WAY_RESULTS` says, so a run that used it
+  fails even when its output is sent elsewhere. Not claimed: a payload with root that sets out
+  to forge the record and the copies as well as the console, or that brings back genuine copies
+  of the pinned indexes and then installs from elsewhere (an image built on this base must check
+  its installed packages against the pinned indexes itself), as for the instance's other
+  judgements ("How a run works").
 - Host cases: `tests/way-tools/run.sh`, section 3 (the pin file's reading, the comparison, the
-  host check on made-up run folders, the runner's call of it and its absence on the default base).
+  host check on made-up run folders, links, pipes and globs among them, the runner's call of it
+  and its absence on the default base).
 
 **Moving the pin.** Only by `tools/instance/debian/pin-update.sh <time> [package...]` (under the
 heavy lane). In an instance it checks the current pins as every run does, takes for every
 package of an installed set (what the base disk has installed, and the named packages with what
 they would pull in) the highest version the snapshot's sources offer (not APT's candidate, which
-stays the installed version when that is newer), fetches the new time with the step's `--unpinned` mode
-(steps as above, no pin compared, its record under `new/`), and takes the same set's versions
-there. The host's check fails that run by design; the command reads its results all the same
-(after checking that QEMU, the kernel log's judge and the current pins were content), prints
+stays the installed version when that is newer), fetches the new time with the step's
+`--unpinned` mode (steps as above, no pin compared, its record under `new/`), takes the same
+set's versions there as the command that mode runs, and then the step withdraws everything. A
+package only one side's sources pull in is shown as `(not-in-the-set)` on the other. The host's
+check fails that run by design; the command reads its results all the same (after checking
+that QEMU, the kernel log's judge and the current pins were content, and hashing each new copy
+itself against the record), prints
 the old and new import and digest of each index and every version that changes, and writes the
 new pin file (the tracked file by default, `WL_PIN_OUT` for another path) for review with `git
 diff`. It commits nothing; no build calls it and nothing else writes the pin file, so a pin never
@@ -343,7 +368,7 @@ here.
 Automatic Signing Key (13/trixie)) and `WL_ARCHIVE_SECURITY_KEY`
 (`5E04A1E3223A19A20706E20F9904613D4CCE68C6`, Debian Security Archive Automatic Signing Key
 (13/trixie)) were first read from the image's `debian-archive-keyring` 2025.1, whose bytes rest
-on `cloud.debian.org`'s TLS alone. On 2026-11-19, from the host, over HTTPS from Debian's own
+on `cloud.debian.org`'s TLS alone. On 2026-11-20, 03:48 to 03:51 UTC, from the host, over HTTPS from Debian's own
 sites only (every fetch with its SHA-256 in the unit's report), four sources that do not pass
 through the image agreed, each key's primary key packet byte for byte (SHA-256 of the packet
 body `0a5adec3207421e86bdf451a5733ef862a645d6758b2b50a7457a49f96d3a69f` for the archive key, `a7457ac0425e1763a997a5f235184f4e458ba4980e237fa2d080566085c74c61` for the security key):
@@ -362,9 +387,12 @@ image's own `/usr/share/keyrings/debian-archive-keyring.pgp`, read in an instanc
 `506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017`, package 2025.1 on both
 sides), and `dpkg --verify debian-archive-keyring` there is clean.
 
-So the pinned fingerprints rest on four Debian hosts, each over its own TLS certificate, having
-served the same keys to this host on one day, with a signed announcement and a signed index
-among them, and they no longer rest on the cloud image. **Not established:** the announcement's
+So the pinned fingerprints rest on four Debian hosts having served the same keys to this host
+within three minutes, over HTTPS (the certificates were checked by `curl` against the host's
+certificate authorities, not recorded), and they no longer rest on the cloud image alone. The
+four are not independent roots of trust: the announcement's signature was not checked (it
+counts as a fourth host's copy of the text, nothing more), and the snapshot's index was verified
+with the key from ftp-master, which shows the four consistent, not a second root. **Not established:** the announcement's
 own signature (it needs the FTP master's key from Debian's developer keyring; not checked); the
 keys' certifications by the FTP masters and by the bookworm keys (not checked); anything beyond
 what the WebPKI and Debian's hosts served on that day (all four are reached over the same
@@ -375,8 +403,15 @@ own bytes, which still rest on `cloud.debian.org`'s TLS alone (a later unit).
 each must fail with the line that names the index; the step itself unchanged, its record changed
 as the control says): `other-snapshot` (another time served under these pins), `other-key` (the
 security archive's source answered with the main archive's `trixie-updates`, validly signed by
-the main archive's key), `security-missing` (the security index not fetched), `no-match`,
-`malformed`, `duplicate`; and on the host the same and more as host cases (above).
+the main archive's key), `security-missing` (the security index not fetched; simulated by a
+record that does not ask for it, as the service cannot be made to withhold it: what it shows is
+the pin and host check catching the missing index, not APT's handling of a refused one, which
+`other-key` shows), `no-match`, `malformed`, `duplicate`, `abort` (the step stopped under
+`set -e` by a copy that does not fit its results); after each, `apt-get update` and an install
+of a package the disk does not have fail, on the base disk and (`malformed`) on a kept layer.
+Runs only the host can fail: `no-step` (a run with the network that installs from the image's
+own sources without the step) and `hidden-unpinned` (`--unpinned` with its output and results
+sent elsewhere). And on the host the same and more as host cases (above).
 
 The step accepted the same three indexes, with the dates below, in every networked run of the
 unit that made this base and of this one:

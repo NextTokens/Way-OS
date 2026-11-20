@@ -13,9 +13,12 @@
 #   layer <n>         the gate payload on the layer debpin-<n>
 #   gate              the gate payload on the base WL_INSTANCE_DIST names (default: the default
 #                     base), as it is
-#   control <name>    one negative control (payloads/control: other-snapshot, other-key,
-#                     security-missing, no-match, malformed, duplicate): the run must fail, with
-#                     the step's line that names the index
+#   control <name> [<layer>]
+#                     one negative control (payloads/control: other-snapshot, other-key,
+#                     security-missing, no-match, malformed, duplicate, abort: the run must fail
+#                     with the step's line, and nothing may be installable afterwards; no-step,
+#                     hidden-unpinned: the host's check must fail a run the guest calls clean),
+#                     on the base disk or on a kept layer (debpin-<n>)
 # Each case prints "way-debpin: <case>: PASS|FAIL ..." and adds it to <scratch>/summary.txt.
 #   WL_DEBPIN_SCRATCH  scratch (default local/tmp/way-debpin-test); its folder name is the
 #                      runs' suite word
@@ -24,7 +27,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 HERE=$WL/tests/way-debpin
 S=${WL_DEBPIN_SCRATCH:-$WL/local/tmp/way-debpin-test}
 mkdir -p "$S"
-[ $# -ge 1 ] || { sed -n '3,22p' "$0" >&2; exit 2; }
+[ $# -ge 1 ] || { sed -n '3,26p' "$0" >&2; exit 2; }
 case=$*
 verdict() {
     echo "way-debpin: $case: $*"
@@ -91,7 +94,9 @@ gate)
     verdict PASS "$(grep -h -e 'judge-log: records' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out" | tr '\n' ' ')"
     ;;
 control)
-    name=${2:?control <name>}
+    name=${2:?control <name> [<layer>]}
+    layer=${3:-}
+    kind=step
     case "$name" in
     other-snapshot) want='^WAY-ARCHIVE FAILED index debian-security/trixie-security: fetched sha256 [0-9a-f]*, which matches no pin' ;;
     other-key) want='^WAY-ARCHIVE FAILED index debian/trixie-updates (under the key 5E04A1E3223A19A20706E20F9904613D4CCE68C6): APT refused it' ;;
@@ -99,28 +104,46 @@ control)
     no-match) want='^WAY-ARCHIVE FAILED index debian/trixie: fetched sha256 0584fba3[0-9a-f]*, which matches no pin (pinned f584fba3' ;;
     malformed) want="^WAY-ARCHIVE FAILED pin line 'index debian/trixie-updates [0-9a-f]*' is not 'index <archive>/<suite> <import time> <sha256>'" ;;
     duplicate) want='^WAY-ARCHIVE FAILED index debian/trixie is pinned twice' ;;
+    abort) want='^WAY-ARCHIVE FAILED the step stopped before its end (exit status [1-9][0-9]*)' ;;
+    no-step) kind=host want='archive-pins: the run brought back no record of its indexes' ;;
+    hidden-unpinned) kind=host want='archive-pins: the run used an unpinned snapshot (snapshot=20261101T000000Z)' ;;
     *) echo "way-debpin: no control named $name" >&2; exit 2 ;;
+    esac
+    case "$layer" in
+    "") label=$name base=base ;;
+    *[!a-z0-9-]*) echo "way-debpin: bad layer name $layer" >&2; exit 2 ;;
+    *) label=$name-on-$layer base=$layer ;;
     esac
     fresh control
     cp "$HERE/payloads/control/run.sh" "$HERE/payloads/control/bases" "$S/control/"
     printf '%s\n' "$name" > "$S/control/control"
-    fresh "control-$name"
-    instance "$S/control" "$S/control-$name/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1
-    [ -n "$run" ] && [ -f "$run/results/output.log" ] || verdict FAIL "no run folder or output (see $S/control-$name/run.out)"
-    cp "$run/results/output.log" "$S/control-$name/"
-    printf '%s\n' "$run" > "$S/control-$name/run"
+    fresh "control-$label"
+    out=$S/control-$label/run.out
+    instance "$S/control" "$out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_BASE="$base"
+    [ -n "$run" ] && [ -f "$run/results/output.log" ] && [ ! -L "$run/results/output.log" ] ||
+        verdict FAIL "no run folder or output (see $out)"
+    cp "$run/results/output.log" "$S/control-$label/"
+    printf '%s\n' "$run" > "$S/control-$label/run"
     [ "$status" -ne 0 ] || verdict FAIL "the run passed"
-    line=$(grep -m 1 -e "$want" "$run/results/output.log") || verdict FAIL "the run failed without the line it must fail with ($want)"
-    # Nothing but the step's own faults failed it: QEMU ended well, the hand-over came, the
-    # kernel log's judge found no splat and no warning, and every marker it found is the step's
-    # (or the exit status the step gave the payload).
-    out=$S/control-$name/run.out
+    # Nothing but the fault under test failed it: QEMU ended well, the kernel log's judge found
+    # no splat and no warning, and no marker of the payload's own says something was left.
     ! grep -q -e 'QEMU ended with status' -e 'judge-log: [0-9]* splat lines' -e 'judge-log: [0-9]* warning lines' "$out" ||
         verdict FAIL "the run failed for another reason as well (see $out)"
-    grep -q '^WAY-KMSG-END .* status=1 ' "$out" || verdict FAIL "the hand-over did not report the step's status (see $out)"
-    others=$(sed -n 's/^judge-boot: [^ ]*   marker: //p' "$out" | grep -v -e '^WAY-ARCHIVE FAILED ' -e '^WAY-TEST exit=1$' || true)
-    [ -z "$others" ] || verdict FAIL "markers that are not the step's: $others"
-    verdict PASS "failed with: $line"
+    if [ "$kind" = step ]; then
+        line=$(grep -m 1 -e "$want" "$run/results/output.log") || verdict FAIL "the run failed without the line it must fail with ($want)"
+        grep -q '^WAY-KMSG-END .* status=[1-9][0-9]* ' "$out" || verdict FAIL "the hand-over did not report the step's status (see $out)"
+        others=$(sed -n 's/^judge-boot: [^ ]*   marker: //p' "$out" | grep -v -e '^WAY-ARCHIVE FAILED ' -e '^WAY-TEST exit=[1-9][0-9]*$' || true)
+        [ -z "$others" ] || verdict FAIL "markers that are not the step's: $others"
+        gone=$(grep -m 1 '^WAY-DEBPIN withdrawn: ' "$run/results/output.log") ||
+            verdict FAIL "the payload did not find everything withdrawn after the failure (see $run/results/output.log)"
+        verdict PASS "failed with: $line; then $gone"
+    fi
+    # The host's check alone fails it: the guest's run was clean, its judge content.
+    ! grep -q 'did not pass tools/judge-boot.sh' "$out" || verdict FAIL "the kernel log's judge failed the run too (see $out)"
+    grep -q '^run-instance: the package indexes of this run are not the pinned ones' "$out" ||
+        verdict FAIL "the host's check did not fail the run (see $out)"
+    line=$(grep -m 1 -e "$want" "$out") || verdict FAIL "the host's check failed without the line it must fail with ($want)"
+    verdict PASS "failed by the host with: $line"
     ;;
 *)
     echo "way-debpin: no case named $1" >&2

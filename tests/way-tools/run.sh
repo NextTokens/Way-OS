@@ -140,19 +140,33 @@ if [ -n "$payload" ]; then
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
 fi
-# What the payload wrote to the results disk, when the case has any: results-files/ (a file
-# archive-indexes.txt and a folder archive-indexes/, as the Debian base's step writes them).
+# What the payload wrote to the results disk, when the case has any: results-files/, its files,
+# links and pipes, and those of its folders one level down (as a guest could place on its
+# results disk).
 if [ -n "$results" ] && [ -d "$WL_TOOLS_CASE/results-files" ]; then
     files=$WL_TOOLS_CASE/results-files
-    {
-        [ ! -f "$files/archive-indexes.txt" ] || echo "write $files/archive-indexes.txt archive-indexes.txt"
-        if [ -d "$files/archive-indexes" ]; then
-            echo "mkdir archive-indexes"
-            echo "cd archive-indexes"
-            for file in "$files"/archive-indexes/*; do
-                [ ! -f "$file" ] || echo "write $file ${file##*/}"
-            done
+    # entry <path> <name>: the debugfs command that makes it in the current folder.
+    entry() {
+        if [ -L "$1" ]; then echo "symlink $2 $(readlink "$1")"
+        elif [ -p "$1" ]; then echo "mknod $2 p"
+        elif [ -f "$1" ]; then echo "write $1 $2"
         fi
+    }
+    {
+        for file in "$files"/* "$files"/.[!.]*; do
+            [ -e "$file" ] || [ -L "$file" ] || continue
+            if [ -d "$file" ] && [ ! -L "$file" ]; then
+                echo "mkdir ${file##*/}"
+                echo "cd ${file##*/}"
+                for inner in "$file"/*; do
+                    [ -e "$inner" ] || [ -L "$inner" ] || continue
+                    entry "$inner" "${inner##*/}"
+                done
+                echo "cd /"
+            else
+                entry "$file" "${file##*/}"
+            fi
+        done
     } > "$WL_TOOLS_CASE/debugfs-commands"
     debugfs -w -f "$WL_TOOLS_CASE/debugfs-commands" "$results" > /dev/null 2>&1
 fi
@@ -1173,8 +1187,12 @@ instance() {
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         run=$(dirname "$log")
         rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base" "$run/archive-pin" \
-            "$run/results/archive-indexes.txt"
-        [ ! -d "$run/results/archive-indexes" ] || rm -r "${run:?}/results/archive-indexes"
+            "$run/results/archive-indexes.txt" "$run/results/.way-archive-unpinned"
+        if [ -L "$run/results/archive-indexes" ]; then
+            rm -f "$run/results/archive-indexes"
+        elif [ -d "$run/results/archive-indexes" ]; then
+            rm -r "${run:?}/results/archive-indexes"
+        fi
         rmdir "$run/results" "$run" 2>/dev/null || got="$got, and files left in the run folder"
     fi
     expect "$want" "$got" "run-instance $what"
@@ -1652,7 +1670,9 @@ changed "$SCRATCH/pins" "\$a index $P1 $TA $S9"
 pins refused "an index pinned twice with two digests" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED index $P1 is pinned twice"
 for bad in "index $P2 $S2" "index $P2 $TA $S2 extra" "$F2=$S2" "index debian/trixie* $TA $S1" "index ${P1}/x $TA $S1" \
     "index $P2 $TA $(printf '%064d' 2 | sed 's/0/A/')" "index $P2 $TA ${S2%2}" "index  $P2 $TA $S2" "index $P2 $TA $S2 " \
-    "index $P2 2026-11-17 $S2" "Index $P2 $TA $S2" "snapshot $T0 again" "snapshot 20261118"; do
+    "index $P2 2026-11-17 $S2" "Index $P2 $TA $S2" "snapshot $T0 again" "snapshot 20261118" \
+    "index -f/x $TA $S2" "index debian/-e $TA $S2" "index ../x $TA $S2" "index debian/.. $TA $S2" \
+    "index .debian/trixie $TA $S2" "index debian/trixie..x $TA $S2"; do
     printf '%s\n' "$bad" > "$SCRATCH/bad-line"
     awk -v bad="$bad" '/^index debian\/trixie-updates / { print bad; next } { print }' "$SCRATCH/pins" > "$SCRATCH/changed"
     pins refused "a malformed pin line, '$bad'" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED pin line '$bad'"
@@ -1665,6 +1685,29 @@ printf '# nothing but a comment\n' > "$SCRATCH/changed"
 pins refused "a pin file of no pins" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED no index pins"
 pins refused "no pin file" "$SCRATCH/no-such-pins" "$SCRATCH/record" "WAY-ARCHIVE FAILED no index pins"
 pins refused "no record" "$SCRATCH/pins" "$SCRATCH/no-such-record" "WAY-ARCHIVE FAILED no record of the indexes"
+# Review r1, F3: a pin file of a snapshot line and no index pins nothing, against any record.
+printf 'snapshot %s\n' "$T0" > "$SCRATCH/changed"
+: > "$SCRATCH/empty-record"
+pins refused "a snapshot line and no index, against an empty record" "$SCRATCH/changed" "$SCRATCH/empty-record" \
+    "WAY-ARCHIVE FAILED the pins name no index"
+# ... and a name that grep would take for its options cannot hide a duplicate: such a name is
+# refused, each of its lines named.
+printf 'snapshot %s\nindex -f/x %s %s\nindex -f/x %s %s\n' "$T0" "$TA" "$S1" "$TA" "$S1" > "$SCRATCH/changed"
+printf -- '-f/x %s %s Date %s f\n' "$TA" "$S1" "$AK" > "$SCRATCH/dash-record"
+pins refused "an index named like an option of grep, pinned twice" "$SCRATCH/changed" "$SCRATCH/dash-record" \
+    "WAY-ARCHIVE FAILED pin line 'index -f/x $TA $S1' is not"
+grep -q 'grep:' "$SCRATCH/run.out" && got="grep took it for an option" || got="no option"
+expect "no option" "$got" "the Debian base's index pins: no index name reaches grep as an option"
+# Review r1, F5: digests are compared as text: two all-decimal digests that differ only past a
+# double's precision differ, and the same one matches.
+D1=1$(printf '%063d' 1) D2=1$(printf '%063d' 2)
+printf 'snapshot %s\nindex %s %s %s\n' "$T0" "$P1" "$TA" "$D1" > "$SCRATCH/changed"
+printf '%s %s %s Date %s %s\n' "$P1" "$TA" "$D2" "$AK" "$F1" > "$SCRATCH/decimal-record"
+pins refused "two all-decimal digests that a number would not tell apart" "$SCRATCH/changed" "$SCRATCH/decimal-record" \
+    "WAY-ARCHIVE FAILED index $P1: fetched sha256 $D2, which matches no pin (pinned $D1)"
+printf '%s %s %s Date %s %s\n' "$P1" "$TA" "$D1" "$AK" "$F1" > "$SCRATCH/decimal-record"
+pins match "the same all-decimal digest on both sides" "$SCRATCH/changed" "$SCRATCH/decimal-record"
+rm -f "$SCRATCH/empty-record" "$SCRATCH/dash-record" "$SCRATCH/decimal-record"
 # The tracked pin file reads as pins, of the three indexes the base's sources ask for.
 awk '$1 == "index" { print $2, $3, $4, "Date", "KEY", "file" }' "$HERE/tools/instance/debian/archive-pins" > "$SCRATCH/changed"
 pins match "the tracked pin file, against a record of its own lines" "$HERE/tools/instance/debian/archive-pins" "$SCRATCH/changed"
@@ -1763,6 +1806,54 @@ checked fail "a pin file with a malformed line" "archive-pins: pin line 'index $
 arun
 sed -i "\|^index $P3 |d" "$SCRATCH/arun-pins"
 checked fail "an index the run fetched that no pin names" "archive-pins: index $P3: fetched and not pinned"
+# Review r1, F1: what the guest brought back is read only as its own regular files, bounded, and
+# nothing of it is split into words or globbed on the host.
+arun
+mv "$SCRATCH/arun/results/archive-indexes/$F3" "$SCRATCH/host-copy"
+ln -s "$SCRATCH/host-copy" "$SCRATCH/arun/results/archive-indexes/$F3"
+checked fail "a copy that is a link to a host file with the pinned bytes" \
+    "archive-pins: index $P3: the copy the run brought back is not a regular file of at most 16 MiB"
+arun
+rm "$SCRATCH/arun/results/archive-indexes/$F2"
+mkfifo "$SCRATCH/arun/results/archive-indexes/$F2"
+checked fail "a copy that is a pipe (the check does not wait on it)" \
+    "archive-pins: index $P2: the copy the run brought back is not a regular file of at most 16 MiB"
+arun
+head -c 16777217 /dev/zero > "$SCRATCH/arun/results/archive-indexes/$F1"
+checked fail "a copy over 16 MiB" "archive-pins: index $P1: the copy the run brought back is not a regular file of at most 16 MiB"
+arun
+mv "$SCRATCH/arun/results/archive-indexes.txt" "$SCRATCH/host-record"
+ln -s "$SCRATCH/host-record" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record that is a link to a host file" \
+    "archive-pins: the record of the indexes (results/archive-indexes.txt) is not a regular file of at most 64 KiB"
+arun
+for n in $(seq 1 70); do printf 'debian/x%s %s %s D %s f\n' "$n" "$TA" "$S1" "$AK"; done >> "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record of more than 64 lines" "archive-pins: the record of the indexes holds more than 64 lines"
+arun
+mv "$SCRATCH/arun/results/archive-indexes" "$SCRATCH/host-folder"
+ln -s "$SCRATCH/host-folder" "$SCRATCH/arun/results/archive-indexes"
+checked fail "a folder of copies that is a link to a host folder" \
+    "archive-pins: results/archive-indexes is not a folder of the run's own (a link or another kind of file)"
+rm -rf "${SCRATCH:?}/host-folder" "${SCRATCH:?}/host-copy" "${SCRATCH:?}/host-record"
+arun
+mkdir -p "$SCRATCH/glob"
+: > "$SCRATCH/glob/A-HOST-FILE"
+printf 'WAY-ARCHIVE index %s/glob/* import=%s sha256=%s date=D signer=%s\n' "$SCRATCH" "$TA" "$A1" "$AK" >> "$SCRATCH/arun/serial.txt"
+checked fail "a console line whose index name is a glob that matches a host file" \
+    "archive-pins: index $SCRATCH/glob/*: the console says "
+grep -q 'A-HOST-FILE' "$SCRATCH/run.out" && got=globbed || got="not globbed"
+expect "not globbed" "$got" "the host's check of a Debian run: no name from the guest is globbed on the host"
+rm -rf "${SCRATCH:?}/glob"
+# Review r1, F4: the mark of an unpinned snapshot is seen wherever it is left: the file on the
+# results disk, and the record the step writes to the kernel log (in the hand-over's dump).
+arun
+printf 'snapshot=%s\n' "$TX" > "$SCRATCH/arun/results/.way-archive-unpinned"
+checked fail "a run that left the unpinned mark on the results disk alone" \
+    "archive-pins: the run left the mark of an unpinned snapshot (results/.way-archive-unpinned)"
+arun
+printf '14,612,4211000,-;WAY-ARCHIVE unpinned snapshot=%s\n' "$TX" >> "$SCRATCH/arun/serial.txt"
+checked fail "a run whose kernel log's dump holds the unpinned record alone" \
+    "archive-pins: the run used an unpinned snapshot (snapshot=$TX)"
 
 # The runner calls that check for a Debian run that used the step, and its fault fails the run;
 # on the default base (no pins) nothing is checked. The prepared runs carry the console lines and
@@ -1797,6 +1888,31 @@ arun
 rm "$SCRATCH/arun/results/archive-indexes.txt"
 archive_case
 instance fail "a Debian run that printed the step's lines and brought back no record" WL_INSTANCE_DIST=debian
+# Review r1, F4: a Debian run with the network is checked whether or not it shows the step, and
+# the unpinned mark on the results disk is seen though the console says nothing.
+arun
+rm -r "${SCRATCH:?}/arun/results"
+mkdir -p "$SCRATCH/arun/results"
+: > "$SCRATCH/arun/serial.txt"
+archive_case
+instance fail "a Debian run with the network that never ran the step" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1
+grep -q -F "archive-pins: the run brought back no record of its indexes" "$SCRATCH/run.out" && got=said || got="not said"
+expect said "$got" "run-instance says why a Debian run with the network and no step fails"
+arun
+printf 'snapshot=%s\n' "$TX" > "$SCRATCH/arun/results/.way-archive-unpinned"
+sed -i '/WAY-ARCHIVE/d' "$SCRATCH/arun/serial.txt"
+rm -r "${SCRATCH:?}/arun/results/archive-indexes" "$SCRATCH/arun/results/archive-indexes.txt"
+archive_case
+instance fail "a Debian run without the network whose only trace is the unpinned mark on the results disk" WL_INSTANCE_DIST=debian
+# Review r1, F1: a link the guest made on its results disk comes back as a link, and is refused.
+arun
+mv "$SCRATCH/arun/results/archive-indexes/$F3" "$SCRATCH/host-copy"
+ln -s "$SCRATCH/host-copy" "$SCRATCH/arun/results/archive-indexes/$F3"
+archive_case
+instance fail "a Debian run whose copy of an index is a link on its results disk to a host file with the pinned bytes" WL_INSTANCE_DIST=debian
+grep -q -F "archive-pins: index $P3: the copy the run brought back is not a regular file" "$SCRATCH/run.out" && got=refused || got="not refused"
+expect refused "$got" "run-instance refuses a link the guest left among its copies"
+rm -f "$SCRATCH/host-copy"
 arun
 rm -r "${SCRATCH:?}/arun/results"
 mkdir -p "$SCRATCH/arun/results"

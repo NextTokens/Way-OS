@@ -64,6 +64,12 @@ run=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)\/serial\.lo
 [ -n "$run" ] && [ -d "$run/results" ] || { tail -n 20 "$scratch/run.out" >&2; fail "the instance gave no run folder (see $scratch/run.out)"; }
 results=$run/results
 echo "pin-update: run $run"
+# What the instance brought back is read only as regular files, no links, of a bounded size.
+regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le "$2" ]; }
+for file in output.log old-versions.txt new-versions.txt new/archive-indexes.txt; do
+    regular "$results/$file" 16777216 || fail "results/$file is not a regular file of at most 16 MiB"
+done
+[ ! -L "$results/new" ] && [ ! -L "$results/new/archive-indexes" ] || fail "results/new is a link, not the run's own folder"
 # The run fails by design (an unpinned snapshot was used); nothing else may have failed.
 ! grep -q -e 'QEMU ended with status' -e 'did not pass tools/judge-boot.sh' "$scratch/run.out" ||
     fail "the run failed for another reason than the unpinned snapshot (see $scratch/run.out)"
@@ -80,6 +86,14 @@ for index in $wanted; do
 done
 [ "$(wc -l < "$results/new/archive-indexes.txt")" -eq "$(printf '%s\n' $wanted | wc -l)" ] ||
     fail "the new record holds indexes the current pins do not name"
+# The copies of the new indexes, hashed here: the proposal pins what was brought back, not what
+# the guest's record says of it.
+while read -r index import sum date signer file rest; do
+    case "$file" in ""|*/*|.*) fail "the new record names no file for $index" ;; esac
+    regular "$results/new/archive-indexes/$file" 16777216 || fail "no regular copy of the new index $index"
+    have=$(sha256sum < "$results/new/archive-indexes/$file" | cut -d' ' -f1)
+    [ "$have" = "$sum" ] || fail "the copy of the new index $index has sha256 $have, the record says $sum"
+done < "$results/new/archive-indexes.txt"
 
 echo
 echo "Index digests, $WL_ARCHIVE_SNAPSHOT -> $new:"
@@ -88,8 +102,9 @@ for index in $wanted; do
     awk -v i="$index" '$1 == i { print "    new import " $2 " sha256 " $3 " (signed text dated " $4 ")" }' "$results/new/archive-indexes.txt"
 done
 echo
-echo "Versions that change for the installed set ($(wc -l < "$results/old-versions.txt") packages before, $(wc -l < "$results/new-versions.txt") after):"
-LC_ALL=C join -a 1 -a 2 -e '(none)' -o 0,1.2,2.2 "$results/old-versions.txt" "$results/new-versions.txt" |
+echo "Versions that change for the installed set ($(wc -l < "$results/old-versions.txt") packages before, $(wc -l < "$results/new-versions.txt") after;"
+echo "(none): the sources offer none; (not-in-the-set): only the other side's sources pull it in):"
+LC_ALL=C join -a 1 -a 2 -e '(not-in-the-set)' -o 0,1.2,2.2 "$results/old-versions.txt" "$results/new-versions.txt" |
     awk '$2 != $3 { print "  " $1 " " $2 " -> " $3; n++ } END { if (!n) print "  none" }' | tee "$scratch/changes.txt"
 
 {

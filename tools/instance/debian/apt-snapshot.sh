@@ -9,14 +9,16 @@
 # WL_ARCHIVE_INDEX_PINS from the pin file) and the keyring tool (.way-apt-keyring.py); a payload
 # that installs packages runs it first:
 #     sh /way/payload/.way-apt-snapshot.sh
-# In order, failing closed at each step ("WAY-ARCHIVE FAILED ...", exit 1, the sources it wrote
-# and the indexes it fetched removed again, so nothing can be installed from them):
+# In order, failing closed at each step ("WAY-ARCHIVE FAILED ...", exit 1):
 #  1. the pins: every line "snapshot <time>" (once, the time asked for) or
-#     "index <archive>/<suite> <import> <sha256>", no index twice; a fault names the line;
-#  2. the sources: each archive with a keyring of its one key (keyring.py), `main` only;
+#     "index <archive>/<suite> <import> <sha256>", at least one index, no index twice; a fault
+#     names the line;
+#  2. the sources: each archive with a keyring of its one key (keyring.py), `main` only, and no
+#     APT setting that reads sources from elsewhere or accepts an unsigned or weakly signed one;
 #  3. apt-get update; an index APT refused is named with APT's own line;
-#  4. every index that the sources ask for is there and no other, and sqv finds it signed by its
-#     own archive's key;
+#  4. every index that the sources ask for is there and no other, sqv finds it signed by its own
+#     archive's key, and every list APT keeps belongs to one of them (no Release, Release.gpg or
+#     any other file);
 #  5. the import the service resolved the time to, for each archive (the service answers a
 #     dated folder with a redirect to the import), and for each index that the service, asked
 #     for that import, names the very bytes APT accepted (its redirect carries their SHA-1);
@@ -28,26 +30,59 @@
 # pins again: tools/instance/debian/check-run.sh), then "WAY-ARCHIVE pin snapshot=<time>
 # age-days=<days>" and "WAY-ARCHIVE snapshot=<time>".
 #
-#     sh .way-apt-snapshot.sh --unpinned <time>
+# Every exit in an instance that is not the end of a completed pinned run (a fault, a step that
+# stopped under set -e, the end of --unpinned) withdraws every package source (all of
+# /etc/apt/sources.list.d and sources.list, the image's own too), every list APT fetched
+# (partial ones too), APT's caches and the downloaded packages, and says so ("WAY-ARCHIVE
+# withdrawn ..."): after it, no package can be installed until the step has run again and passed.
+#
+#     sh .way-apt-snapshot.sh --unpinned <time> <command>...
 #   For tools/instance/debian/pin-update.sh only: steps 2 to 5 for another time, no pin compared;
-#   it ends with "WAY-ARCHIVE unpinned snapshot=<time>", and the host fails every run that
-#   prints that line: a run that used an unpinned snapshot never passes.
+#   the command runs with those sources, then everything is withdrawn. It leaves the mark of an
+#   unpinned snapshot where the host always looks: the line "WAY-ARCHIVE unpinned
+#   snapshot=<time>" on its output and as a record of the kernel log (written to /dev/kmsg, which
+#   the hand-over passes on whole), and the file .way-archive-unpinned on the results disk
+#   (/way/results, whatever WAY_RESULTS says). The host fails every run with any of them: a run
+#   that used an unpinned snapshot never passes.
 #     sh apt-snapshot.sh --check-pins <pin file> <record> <scratch folder>
 #   On the host: steps 1 and 6 alone, on a pin file and a record (archive-indexes.txt); it
 #   changes nothing.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 faults=0
-written=""
-# Nothing fetched under sources this step wrote is left to install from once it has failed.
+completed=""
+reported=""
+# clear_lists: every list APT keeps, partial ones too (not its lock and the folder partial/).
+clear_lists() {
+    find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial -exec rm -rf {} + 2>/dev/null || true
+    find /var/lib/apt/lists/partial -mindepth 1 -exec rm -rf {} + 2>/dev/null || true
+}
+# withdraw: no package source, list, cache or downloaded package is left to install from.
 withdraw() {
-    rm -f /etc/apt/sources.list.d/way-snapshot.sources
-    find /var/lib/apt/lists -mindepth 1 -maxdepth 1 -type f ! -name lock -delete 2>/dev/null || true
+    find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
+    printf '# No package source: the package-source step withdrew every one.\n' > /etc/apt/sources.list 2>/dev/null || true
+    clear_lists
+    rm -f /var/cache/apt/*.bin 2>/dev/null || true
+    find /var/cache/apt/archives -mindepth 1 \( -name '*.deb' -o -path '*/partial/*' \) -exec rm -rf {} + 2>/dev/null || true
 }
 failed() {
     echo "WAY-ARCHIVE FAILED $*"
-    [ -z "$written" ] || withdraw
+    reported=1
     exit 1
+}
+# finish: the trap of every exit in an instance (installed once the instance is known).
+finish() {
+    status=$?
+    if [ "$completed" = pinned ]; then
+        exit 0
+    fi
+    if [ "$completed" != unpinned ] && [ -z "$reported" ]; then
+        echo "WAY-ARCHIVE FAILED the step stopped before its end (exit status $status)"
+    fi
+    withdraw
+    echo "WAY-ARCHIVE withdrawn: no package source, list, cache or downloaded package is left"
+    [ "$completed" = unpinned ] || [ "$status" -ne 0 ] || status=1
+    exit "$status"
 }
 fault() { echo "WAY-ARCHIVE FAILED $*"; faults=$((faults + 1)); }
 settle() { [ "$faults" -eq 0 ] || failed "$*"; }
@@ -61,8 +96,10 @@ is_sha256() {
     case "$1" in *[!0-9a-f]*|"") return 1 ;; esac
     [ ${#1} -eq 64 ]
 }
+# A name of an archive or a suite: lowercase letters, digits, ".", "+" and "-", not beginning
+# with "-" or "." and without "..".
 is_name() {
-    case "$1" in ""|*[!a-z0-9.+-]*) return 1 ;; esac
+    case "$1" in ""|-*|.*|*..*|*[!a-z0-9.+-]*) return 1 ;; esac
 }
 
 # 1. parse_pins <scratch>: WL_ARCHIVE_INDEX_PINS into <scratch>/way-pins, one
@@ -100,7 +137,7 @@ parse_pins() {
                 fault "pin line '$line' is not 'index <archive>/<suite> <import time> <sha256>'"
                 continue
             fi
-            if cut -d' ' -f1 "$scratch/way-pins" | grep -qx -F "$2"; then
+            if cut -d' ' -f1 "$scratch/way-pins" | grep -qx -F -e "$2"; then
                 fault "index $2 is pinned twice (pin line '$line')"
                 continue
             fi
@@ -112,6 +149,7 @@ parse_pins() {
         esac
     done < "$scratch/way-pins.lines"
     [ "$snapshots" -ne 0 ] || fault "the pins name no snapshot time"
+    [ -s "$scratch/way-pins" ] || fault "the pins name no index"
 }
 
 # 6. compare_pins <record> <scratch>: the record ("<archive>/<suite> <import> <sha256> ..." lines)
@@ -132,14 +170,14 @@ compare_pins() {
             for (k = 1; k <= n; k++) {
                 x = order[k]
                 if (!(x in seen)) { print "WAY-ARCHIVE FAILED index " x ": pinned and not fetched"; bad++; continue }
-                if (got_sum[x] != pin_sum[x]) {
+                if ((got_sum[x] "") != (pin_sum[x] "")) {
                     if (got_sum[x] in owner)
                         print "WAY-ARCHIVE FAILED index " x ": fetched sha256 " got_sum[x] ", the pin of " owner[got_sum[x]] ", not its own " pin_sum[x]
                     else
                         print "WAY-ARCHIVE FAILED index " x ": fetched sha256 " got_sum[x] ", which matches no pin (pinned " pin_sum[x] ")"
                     bad++
                 }
-                if (got_import[x] != pin_import[x]) {
+                if ((got_import[x] "") != (pin_import[x] "")) {
                     print "WAY-ARCHIVE FAILED index " x ": the service resolved the time to the import " got_import[x] ", not the pinned " pin_import[x]
                     bad++
                 }
@@ -167,15 +205,22 @@ if [ "${1:-}" = --check-pins ]; then
 fi
 unpinned=""
 if [ "${1:-}" = --unpinned ]; then
-    { [ $# -eq 2 ] && is_time "$2"; } || failed "usage: .way-apt-snapshot.sh --unpinned <time>"
+    { [ $# -ge 3 ] && is_time "$2"; } || failed "usage: .way-apt-snapshot.sh --unpinned <time> <command>..."
     unpinned=$2
+    shift 2
+    # "$@" is now the command, run with the unpinned sources (nothing below sets the positionals).
 fi
 [ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
     echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
 }
+trap finish EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 . "$here/.way-archive"
 [ -z "$unpinned" ] || WL_ARCHIVE_SNAPSHOT=$unpinned
 is_time "$WL_ARCHIVE_SNAPSHOT" || failed 'no valid snapshot identifier'
+when=$(printf '%s' "$WL_ARCHIVE_SNAPSHOT" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/')
+snapshot_seconds=$(date -u -d "$when" +%s 2>/dev/null) || failed "the snapshot time $WL_ARCHIVE_SNAPSHOT is no date"
 for url in "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SECURITY_URL"; do
     case "$url" in
     *[!a-zA-Z0-9:./_-]*|*..*|*/) failed "invalid archive address $url" ;;
@@ -222,9 +267,16 @@ python3 -I "$here/.way-apt-keyring.py" "$WL_ARCHIVE_KEY" /etc/apt/keyrings/way-a
 python3 -I "$here/.way-apt-keyring.py" "$WL_ARCHIVE_SECURITY_KEY" /etc/apt/keyrings/way-security.pgp \
     /usr/share/keyrings/debian-archive-keyring.pgp /usr/share/keyrings/debian-archive-keyring.gpg \
     /etc/apt/trusted.gpg.d/* >> "$out/archive-keys.txt" 2>&1 || failed "no keyring of the image holds the security key $WL_ARCHIVE_SECURITY_KEY"
+# APT reads its sources from the usual places only, and accepts no unsigned or weakly signed
+# archive (a setting of the base disk's apt.conf.d could otherwise add or loosen one).
+eval "$(apt-config shell way_parts Dir::Etc::sourceparts/d way_list Dir::Etc::sourcelist/f)"
+[ "${way_parts:-}" = /etc/apt/sources.list.d/ ] && [ "${way_list:-}" = /etc/apt/sources.list ] ||
+    failed "APT reads its sources from ${way_list:-nowhere} and ${way_parts:-nowhere}, not from /etc/apt/sources.list and /etc/apt/sources.list.d/"
+if apt-config dump | grep -Eiq '(AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories|AllowUnauthenticated|Trusted) "(1|yes|true|on)"'; then
+    failed "an APT setting accepts unsigned or weakly signed archives: $(apt-config dump | grep -Ei '(AllowInsecure|AllowWeak|AllowDowngrade|AllowUnauthenticated|Trusted) ' | head -n 3 | tr '\n' ' ')"
+fi
 # Every other source goes: nothing the base disk configured may add versions.
-written=1
-find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -f {} +
+find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > /etc/apt/sources.list
 {
     printf "# Debian's archives as they were at %s, each under its own key.\n" "$WL_ARCHIVE_SNAPSHOT"
@@ -240,7 +292,8 @@ printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\
     fi
 } > /etc/apt/sources.list.d/way-snapshot.sources
 printf '%s\n' 'Acquire::Languages "none";' 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/50way-snapshot
-find /var/lib/apt/lists -mindepth 1 -maxdepth 1 -type f ! -name lock -delete
+clear_lists
+rm -f /var/cache/apt/*.bin
 n=0
 until ip route | grep -q '^default' || [ $n -ge 30 ]; do sleep 1; n=$((n + 1)); done
 started=$(date +%s)
@@ -256,11 +309,29 @@ if ! apt-get update > "$log" 2>&1 || grep -Eq '^(W|E): ' "$log"; then
 fi
 echo "WAY-ARCHIVE update seconds=$(( $(date +%s) - started ))"
 
-# 4. Every index asked for, no other, each signed by its own archive's key.
-for index in /var/lib/apt/lists/*_InRelease; do
-    [ -f "$index" ] || continue
-    awk -v f="$(basename "$index")" '$NF == f { found = 1 } END { exit !found }' "$work/wanted" || fault "index file $(basename "$index") was fetched and no source asks for it"
-done
+# 4. Every index asked for, no other, each signed by its own archive's key; every list APT keeps
+# belongs to an index asked for (its name begins as that index's does), and none is a Release
+# or Release.gpg (an index signed apart from its text).
+find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial > "$work/lists"
+find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
+while IFS= read -r list; do
+    name=${list##*/}
+    if [ -d "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
+        continue
+    fi
+    case "$list" in
+    */partial/*) fault "list $name: a partial download was left by APT"; continue ;;
+    esac
+    case "$name" in
+    *_Release|*_Release.gpg) fault "list $name: a Release file, not a signed index, was fetched"; continue ;;
+    *_InRelease)
+        awk -v f="$name" '$NF == f { found = 1 } END { exit !found }' "$work/wanted" ||
+            fault "index file $name was fetched and no source asks for it"
+        continue ;;
+    esac
+    awk -v f="$name" '{ p = $NF; sub(/InRelease$/, "", p) } index(f, p) == 1 { found = 1 } END { exit !found }' "$work/wanted" ||
+        fault "list $name was fetched and belongs to no index the sources ask for"
+done < "$work/lists"
 : > "$work/accepted"
 while read -r index address suite keyring key file; do
     if [ ! -f "/var/lib/apt/lists/$file" ]; then
@@ -285,10 +356,12 @@ settle "the snapshot $WL_ARCHIVE_SNAPSHOT is not served as its sources ask"
 
 # 5. The import each archive's time resolves to, and that import's index is the accepted one.
 # probe <address>: "<status> <Location>" of one request, redirects not followed; for a
-# response with a body and no Location, "<status> sha256:<hash of the body>".
+# response with a body and no Location, "<status> sha256:<hash of the body>"; "error <reason>"
+# when there is no answer. A Location that is not a plain path of the service, a body over
+# 16 MiB and any malformed answer are errors too: what the service says is data, read whole.
 probe() {
     python3 -I -c '
-import hashlib, http.client, sys, time, urllib.parse
+import hashlib, http.client, re, sys, time, urllib.parse
 u = urllib.parse.urlsplit(sys.argv[1])
 reason = "no attempt"
 for attempt in range(3):
@@ -297,14 +370,22 @@ for attempt in range(3):
         c.request("GET", u.path, headers={"User-Agent": "way-archive-check"})
         r = c.getresponse()
         location = r.getheader("Location")
-        body = r.read()
-        print(r.status, location if location else "sha256:" + hashlib.sha256(body).hexdigest())
+        body = r.read(16 * 1024 * 1024 + 1)
+        if location is not None:
+            if not re.fullmatch(r"/[A-Za-z0-9/._+-]{1,500}", location):
+                print("error a-location-that-is-not-a-plain-path")
+                sys.exit(0)
+            print(r.status, location)
+        elif len(body) > 16 * 1024 * 1024:
+            print("error a-body-over-16-MiB")
+        else:
+            print(r.status, "sha256:" + hashlib.sha256(body).hexdigest())
         sys.exit(0)
-    except OSError as error:
-        reason = error
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        reason = type(error).__name__
         time.sleep(2)
-print("error", str(reason).replace(" ", "_"))
-' "$1"
+print("error", reason)
+' "$1" || echo "error the-probe-did-not-run"
 }
 : > "$work/imports"
 : > "$out/archive-indexes.txt"
@@ -314,26 +395,26 @@ while read -r index address suite date key file; do
     archive=${index%%/*}
     import=$(sed -n "s|^$archive ||p" "$work/imports")
     if [ -z "$import" ]; then
-        # shellcheck disable=SC2046  # status and location, two words
-        set -- $(probe "$address/$WL_ARCHIVE_SNAPSHOT/dists/")
-        case "${1:-}:${2:-}" in
-        30[1278]:/archive/"$archive"/*/dists/) import=${2#/archive/"$archive"/}; import=${import%/dists/} ;;
+        reply=$(probe "$address/$WL_ARCHIVE_SNAPSHOT/dists/")
+        code=${reply%% *} where=${reply#* }
+        case "$code:$where" in
+        30[1278]:/archive/"$archive"/*/dists/) import=${where#/archive/"$archive"/}; import=${import%/dists/} ;;
         200:*) import=$WL_ARCHIVE_SNAPSHOT ;;
         *) import="" ;;
         esac
         if ! is_time "$import"; then
-            fault "index $index: the service did not say which import $WL_ARCHIVE_SNAPSHOT is (it answered ${1:-nothing} ${2:-})"
+            fault "index $index: the service did not say which import $WL_ARCHIVE_SNAPSHOT is (it answered $(printf '%s' "$reply" | cut -c1-200))"
             continue
         fi
         printf '%s %s\n' "$archive" "$import" >> "$work/imports"
     fi
     sha1=$(sha1sum "/var/lib/apt/lists/$file" | cut -d' ' -f1)
     sum=$(sha256sum "/var/lib/apt/lists/$file" | cut -d' ' -f1)
-    # shellcheck disable=SC2046  # status and location, two words
-    set -- $(probe "$address/$import/dists/$suite/InRelease")
-    case "${1:-}:${2:-}" in
+    reply=$(probe "$address/$import/dists/$suite/InRelease")
+    code=${reply%% *} where=${reply#* }
+    case "$code:$where" in
     30[1278]:/file/"$sha1"/*|200:sha256:"$sum") ;;
-    *) fault "index $index: the import $import serves another index ($*) than the one APT accepted (sha1 $sha1)"; continue ;;
+    *) fault "index $index: the import $import serves another index ($(printf '%s' "$reply" | cut -c1-200)) than the one APT accepted (sha1 $sha1)"; continue ;;
     esac
     echo "WAY-ARCHIVE index $index import=$import sha256=$sum date=$date signer=$key"
     printf '%s %s %s %s %s %s\n' "$index" "$import" "$sum" "$date" "$key" "$file" >> "$out/archive-indexes.txt"
@@ -342,12 +423,19 @@ done < "$work/accepted"
 settle "the imports of the snapshot $WL_ARCHIVE_SNAPSHOT do not serve what APT accepted"
 
 if [ -n "$unpinned" ]; then
+    # The mark the host always sees, whatever becomes of this output; no mark, no unpinned use.
     echo "WAY-ARCHIVE unpinned snapshot=$WL_ARCHIVE_SNAPSHOT: compared with no pin, so this run does not pass"
-    exit 0
+    printf '<14>WAY-ARCHIVE unpinned snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT" > /dev/kmsg ||
+        failed "the mark of the unpinned snapshot could not be written to the kernel log"
+    printf 'snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT" >> /way/results/.way-archive-unpinned ||
+        failed "the mark of the unpinned snapshot could not be written to the results disk"
+    completed=unpinned
+    "$@"
+    exit $?
 fi
 # 6. Against the pins.
 compare_pins "$out/archive-indexes.txt" "$work" || failed "the indexes of the snapshot $WL_ARCHIVE_SNAPSHOT are not the pinned ones"
 # The expiry check is off for a snapshot (Check-Valid-Until: no): the age of the pin is shown.
-when=$(printf '%s' "$WL_ARCHIVE_SNAPSHOT" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/')
-echo "WAY-ARCHIVE pin snapshot=$WL_ARCHIVE_SNAPSHOT age-days=$(( ($(date -u +%s) - $(date -u -d "$when" +%s)) / 86400 ))"
+echo "WAY-ARCHIVE pin snapshot=$WL_ARCHIVE_SNAPSHOT age-days=$(( ($(date -u +%s) - snapshot_seconds) / 86400 ))"
 echo "WAY-ARCHIVE snapshot=$WL_ARCHIVE_SNAPSHOT"
+completed=pinned

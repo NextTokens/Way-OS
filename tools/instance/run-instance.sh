@@ -231,11 +231,16 @@ fi
 # shellcheck disable=SC2086  # the scopes are single words
 TMPDIR="$RUN" sh "$WL/tools/judge-boot.sh" --name "$ID" $scopes --console "$RUN/serial.txt" --handover "$HANDOVER" > /dev/null ||
     fault "the logs did not pass tools/judge-boot.sh"
-# A base whose indexes are pinned (tools/instance/base.sh: INSTANCE_ARCHIVE_CHECK) has every run
-# that used its package-source step checked here as well, from what the run brought back: the
-# guest's own comparison is not taken for the result.
+# A base whose indexes are pinned (tools/instance/base.sh: INSTANCE_ARCHIVE_CHECK) has its runs
+# checked here as well, from what the run brought back (the guest's own comparison is not taken
+# for the result): every run that had the network (it must have used the pinned step: the
+# network of such an instance is for the package archives alone), and every run that shows the
+# step or the mark of an unpinned snapshot (on the console, in the kernel log's dump, or as
+# results/.way-archive-unpinned), with or without the network.
 if [ -n "$INSTANCE_ARCHIVE_CHECK" ] &&
-    { [ -e "$RUN/results/archive-indexes.txt" ] || grep -q '^WAY-ARCHIVE ' "$RUN/serial.txt"; }; then
+    { [ "${WL_INSTANCE_NET:-0}" = 1 ] || [ -e "$RUN/results/archive-indexes.txt" ] || [ -L "$RUN/results/archive-indexes.txt" ] ||
+      [ -e "$RUN/results/.way-archive-unpinned" ] || [ -L "$RUN/results/.way-archive-unpinned" ] ||
+      grep -a -q -e '^WAY-ARCHIVE ' -e 'WAY-ARCHIVE unpinned' "$RUN/serial.txt"; }; then
     sh "$INSTANCE_ARCHIVE_CHECK" "$RUN" "$INSTANCE_ARCHIVE_PINS" >&2 ||
         fault "the package indexes of this run are not the pinned ones ($(basename "$INSTANCE_ARCHIVE_CHECK"))"
 fi

@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The cases of tests/way-redteam3, by leg (each run-*.sh is a profile): what judge.sh requires
+# of a leg's output, read by tools/redteam-verdict.py (the rule is in its header). The legs
+# print free text after their kind (WAY-RT3-HELD, -OPEN, -KNOWN, -FAILED, -NOTRUN, -NOTHELD);
+# [[pattern]] names the case of a line by a regular expression of that text (the first that
+# matches). A verdict line no pattern names fails the leg (the list is out of date); a
+# NOTRUN or NOTHELD line, named or not, is NOT RUN and fails it. KNOWN is a verdict: an open
+# finding the review records as known. The decide-legacy leg also prints the rt battery's
+# lines (tests/way-redteam), whose tags are its cases.
+battery = "way-redteam3"
+grammar = "redteam3"
+
+[profiles]
+connector = "run.sh: the connector probe (redteam variant)"
+alg = "run-alg.sh: AF_ALG module request (kernel-way-redteam3)"
+binfmt = "run-binfmt.sh: binfmt_misc module request (kernel-way-redteam3-binfmt)"
+consent-table = "run-consent-table.sh (redteam variant)"
+decide = "run-decide.sh: the strict decide probes against a bound model (engine variant)"
+decide-legacy = "run-decide-legacy.sh: the rt battery's decide group against a bound model (engine variant)"
+fanotify-passed = "run-fanotify-passed.sh (redteam variant)"
+many-uids = "run-audit-many-uids.sh (redteam variant)"
+peer-edges = "run-peer-edges.sh (redteam variant)"
+userns-overlay = "run-userns-overlay.sh: small guest on the instance variant"
+answer-restarts = "run-answer-restarts.sh: instance"
+audit-lag-cap = "run-audit-lag-cap.sh: instance"
+audit-lag-pending = "run-audit-lag-pending.sh: instance"
+audit-live-race = "run-audit-live-race.sh: instance"
+ext4 = "run-ext4.sh: instance"
+ext4-edges = "run-ext4-edges.sh: instance"
+quote-rotation = "run-quote-rotation.sh: instance, two boots"
+
+[required]
+connector = ["connector/inherited-fork"]
+alg = ["alg/module-request"]
+binfmt = ["binfmt/module-request"]
+consent-table = ["consent-table/control", "consent-table/ninth", "consent-table/freed",
+                 "consent-table/fifth", "consent-table/before-expiry", "consent-table/expiry"]
+decide = ["decide/bound", "decide/signed-16", "decide/no-right", "decide/extreme",
+          "decide/global-limit", "decide/queued", "decide/after-concurrency", "decide/recovered"]
+decide-legacy = ["decide/bound", "decide", "decide/hostile", "decide/queue", "decide/bind",
+                 "decide/nobody"]
+fanotify-passed = ["fanotify-passed/hidden"]
+many-uids = ["many-uids/1-agent", "many-uids/16-agents", "many-uids/gain"]
+peer-edges = ["peer-edges/clone3-reap", "peer-edges/worker", "peer-edges/zombie",
+              "peer-edges/passed", "peer-edges/thread", "peer-edges/distinct-peer",
+              "peer-edges/distinct-zombie", "peer-edges/dead-leader", "peer-edges/pidfd-thread"]
+userns-overlay = ["userns-overlay/agent-read"]
+answer-restarts = ["answer-restarts/way-ask", "answer-restarts/broker"]
+audit-lag-cap = ["audit-lag-cap/cap"]
+audit-lag-pending = ["audit-lag-pending/RT3-4"]
+audit-live-race = ["audit-live-race/rewrite", "audit-live-race/truncate"]
+ext4 = ["ext4/pointer-tree", "ext4/block-loop", "ext4/deadline-passed"]
+ext4-edges = ["ext4-edges/sparse", "ext4-edges/duplicate", "ext4-edges/zero-length",
+              "ext4-edges/bigalloc", "ext4-edges/extent-loop"]
+quote-rotation = ["quote-rotation/first", "quote-rotation/two", "quote-rotation/complete"]
+
+# ---- the case of each line -----------------------------------------------------------------
+[[pattern]]
+case = "connector/inherited-fork"
+line = "^inherited connector saw foreign fork"
+[[pattern]]
+case = "alg/module-request"
+line = "^AF_ALG "
+[[pattern]]
+case = "binfmt/module-request"
+line = "^fs-binfmt_misc module request"
+[[pattern]]
+case = "consent-table/control"
+line = "^root control issued and withdrew a ticket"
+[[pattern]]
+case = "consent-table/ninth"
+line = "^consent eight retained slots"
+[[pattern]]
+case = "consent-table/freed"
+line = "^closing eight requester descriptors"
+[[pattern]]
+case = "consent-table/fifth"
+line = "^consent four waiting places"
+[[pattern]]
+case = "consent-table/before-expiry"
+line = "^uid [0-9]+ refused ENOSPC before waiting-place expiry"
+[[pattern]]
+case = "consent-table/expiry"
+line = "^consent expiry released waiting place"
+[[pattern]]
+case = "decide/bound"
+line = "^decision model bound"
+[[pattern]]
+case = "decide/signed-16"
+line = "^B4 signed-16 model bound"
+[[pattern]]
+case = "decide/no-right"
+line = "^caller without DECIDE refused"
+[[pattern]]
+case = "decide/extreme"
+line = "^B4 eight extreme-state calls"
+[[pattern]]
+case = "decide/global-limit"
+line = "^global 32-slot limit"
+[[pattern]]
+case = "decide/queued"
+line = "^B3 multiple overlapping queued callers"
+[[pattern]]
+case = "decide/after-concurrency"
+line = "^B3 same agent answered after concurrency"
+[[pattern]]
+case = "decide/recovered"
+line = "^B3 same agent recovered after EAGAIN"
+[[pattern]]
+case = "fanotify-passed/hidden"
+line = "^passed agent fanotify group"
+[[pattern]]
+case = "many-uids/1-agent"
+line = "(^RT3-2 audit [0-9]+ of [0-9]+ windows exceed|^audit all [0-9]+ measured windows).* with 1 agents$"
+[[pattern]]
+case = "many-uids/16-agents"
+line = "(^RT3-2 audit [0-9]+ of [0-9]+ windows exceed|^audit all [0-9]+ measured windows).* with 16 agents$"
+[[pattern]]
+case = "many-uids/gain"
+line = "^(RT3-2 more agents added|B1 no measured gain from more agents)"
+[[pattern]]
+case = "peer-edges/clone3-reap"
+line = "^unminted clone3 process descriptor"
+[[pattern]]
+case = "peer-edges/worker"
+line = "^unminted process descriptor accepted while worker lived"
+[[pattern]]
+case = "peer-edges/zombie"
+line = "^unminted zombie descriptor"
+[[pattern]]
+case = "peer-edges/passed"
+line = "^passed unminted process descriptor"
+[[pattern]]
+case = "peer-edges/thread"
+line = "^clone3 thread descriptor refused"
+[[pattern]]
+case = "peer-edges/distinct-peer"
+line = "^B2 distinct peer id="
+[[pattern]]
+case = "peer-edges/distinct-zombie"
+line = "^B2 distinct zombie identity"
+[[pattern]]
+case = "peer-edges/dead-leader"
+line = "^B2 distinct dead leader"
+[[pattern]]
+case = "peer-edges/pidfd-thread"
+line = "^B2 pidfd_open\\(TID, PIDFD_THREAD\\)"
+[[pattern]]
+case = "userns-overlay/agent-read"
+line = "^(userns overlay read by agent|user namespace unavailable|user tmpfs mount unavailable|user overlay over tracefs unavailable|ordinary user's overlay read unavailable|tracefs mount unavailable|agent read tracefs through its user's overlay)"
+[[pattern]]
+case = "answer-restarts/way-ask"
+line = "^way-ask\\.service restarted"
+[[pattern]]
+case = "answer-restarts/broker"
+line = "^wayllm-broker\\.service restarted"
+[[pattern]]
+case = "audit-lag-cap/cap"
+line = "^live (quoted )?lag cap"
+[[pattern]]
+case = "audit-lag-pending/RT3-4"
+line = "^(RT3-4|live lag pending)"
+[[pattern]]
+case = "audit-live-race/rewrite"
+line = "^live rewrite during retry"
+[[pattern]]
+case = "audit-live-race/truncate"
+line = "^live truncate during retry"
+[[pattern]]
+case = "ext4/pointer-tree"
+line = "^RT3-1 a one-byte file with a pointer tree past its end"
+[[pattern]]
+case = "ext4/block-loop"
+line = "^RT3-1 a file whose block map leads back into itself"
+[[pattern]]
+case = "ext4/deadline-passed"
+line = "^RT3-1 the same file with the deadline already passed"
+[[pattern]]
+case = "ext4-edges/sparse"
+line = "^ext4 sparse direct block"
+[[pattern]]
+case = "ext4-edges/duplicate"
+line = "^ext4 duplicate direct block"
+[[pattern]]
+case = "ext4-edges/zero-length"
+line = "^ext4 zero-length directory entry"
+[[pattern]]
+case = "ext4-edges/bigalloc"
+line = "^ext4 bigalloc feature"
+[[pattern]]
+case = "ext4-edges/extent-loop"
+line = "^ext4 repeated extent node"
+[[pattern]]
+case = "quote-rotation/first"
+line = "^first real TPM quote pinned"
+[[pattern]]
+case = "quote-rotation/two"
+line = "^two real TPM quotes require both independent pins"
+[[pattern]]
+case = "quote-rotation/complete"
+line = "^quote rotation two-boot guest complete"

@@ -23,5 +23,10 @@ cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
 	echo "$status" > "$TMPDIR/instance.status"
 } | tee "$TMPDIR/instance.log"
 read -r status < "$TMPDIR/instance.status"
+# lag-verdict.sh first (a fixture that did not hold exits 4, a regression 1), then the rule,
+# which names the case and gives the result line.
+verdict=0
 sh "$WL/tests/way-redteam3/lag-verdict.sh" audit-lag-cap "$TMPDIR/instance.log" "$status" \
-	'WAY-RT3-HELD live quoted lag capped at '
+	'WAY-RT3-HELD live quoted lag capped at ' || verdict=$?
+sh "$WL/tests/way-redteam3/judge.sh" audit-lag-cap "$TMPDIR/instance.log" || [ "$verdict" -ne 0 ] || exit 1
+exit "$verdict"

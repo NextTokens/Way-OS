@@ -11,5 +11,8 @@ mkdir -p "$TMPDIR/payload"
 cp "$WL/tools/release/ext4.py" "$TMPDIR/payload/"
 cp "$WL/tests/way-redteam3/ext4_edges.py" "$TMPDIR/payload/"
 cp "$WL/tests/way-redteam3/ext4-edges-instance.sh" "$TMPDIR/payload/run.sh"
-flock "$WL/local/locks/lane-heavy.lock" \
-	sh "$WL/tools/instance/run-instance.sh" "$TMPDIR/payload"
+{ flock "$WL/local/locks/lane-heavy.lock" \
+	sh "$WL/tools/instance/run-instance.sh" "$TMPDIR/payload" 2>&1 || echo $? > "$TMPDIR/instance.status"; } |
+	tee "$TMPDIR/instance.log"
+[ ! -s "$TMPDIR/instance.status" ] || exit "$(cat "$TMPDIR/instance.status")"
+sh "$WL/tests/way-redteam3/judge.sh" ext4-edges "$TMPDIR/instance.log"

@@ -32,3 +32,4 @@ WL_VM_SECONDS=180 WL_GUEST_MODULES=none \
 	}
 cat "$TMPDIR/decide.log"
 sh "$WL/tests/way-redteam3/judge-decide.sh" "$TMPDIR/decide.log"
+sh "$WL/tests/way-redteam3/judge.sh" decide "$TMPDIR/decide.log"

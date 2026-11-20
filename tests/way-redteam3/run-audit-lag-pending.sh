@@ -25,5 +25,8 @@ cp "$WL/tests/way-redteam3/audit-lag-fixture.sh" "$payload/"
 	echo "$status" > "$TMPDIR/instance.status"
 } | tee "$TMPDIR/instance.log"
 read -r status < "$TMPDIR/instance.status"
+verdict=0
 sh "$WL/tests/way-redteam3/lag-verdict.sh" audit-lag-pending "$TMPDIR/instance.log" "$status" \
-	--fixed RT3-4 'WAY-RT3-OPEN RT3-4 ' 'WAY-RT3-HELD RT3-4 '
+	--fixed RT3-4 'WAY-RT3-OPEN RT3-4 ' 'WAY-RT3-HELD RT3-4 ' || verdict=$?
+sh "$WL/tests/way-redteam3/judge.sh" audit-lag-pending "$TMPDIR/instance.log" || [ "$verdict" -ne 0 ] || exit 1
+exit "$verdict"

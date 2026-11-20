@@ -28,3 +28,4 @@ grep -q '^WAY-RT3-HELD consent expiry released waiting place' "$TMPDIR/consent-t
 grep -q '^WAY-RT3-HELD root control issued and withdrew' "$TMPDIR/consent-table.log"
 grep -q '^WAY-RT3-HELD closing eight requester descriptors freed' "$TMPDIR/consent-table.log"
 grep -q '^WAY-RT3-HELD uid 62014 refused ENOSPC before' "$TMPDIR/consent-table.log"
+sh "$WL/tests/way-redteam3/judge.sh" consent-table "$TMPDIR/consent-table.log"

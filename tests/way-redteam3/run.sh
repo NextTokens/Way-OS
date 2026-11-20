@@ -24,3 +24,4 @@ WL_VM_SECONDS=90 sh "$WL/tools/run-vm.sh" way-redteam3 > "$TMPDIR/connector.log"
 }
 cat "$TMPDIR/connector.log"
 grep -q '^WAY-RT3-KNOWN inherited connector saw foreign fork pid=' "$TMPDIR/connector.log"
+sh "$WL/tests/way-redteam3/judge.sh" connector "$TMPDIR/connector.log"

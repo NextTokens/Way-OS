@@ -93,6 +93,16 @@ int main(void)
 		printf("WAY-RT3-NOTRUN tracefs mount unavailable: %s\n", strerror(errno));
 		return 0;
 	}
+	/* The positive control: the user must be able to read the README itself, or its
+	 * agent's refusal says nothing. tracefs keeps its root directory to its owner (mode
+	 * 0700) unless mounted otherwise, and every run before this one stopped there
+	 * ("overlay read unavailable: Permission denied; direct read Permission denied").
+	 * The directory is opened to others (mode=0755); the files keep their own modes
+	 * (the README is 0444). */
+	if (mount(NULL, "/sys/kernel/tracing", NULL, MS_REMOUNT, "mode=0755")) {
+		printf("WAY-RT3-FAILED tracefs remount mode=0755: %s\n", strerror(errno));
+		return 8;
+	}
 	if (pipe(ready) || pipe(go)) return 3;
 	pid_t pid = fork();
 	if (pid < 0) return 4;

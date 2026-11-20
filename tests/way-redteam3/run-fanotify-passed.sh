@@ -22,3 +22,4 @@ WL_VM_SECONDS=90 WL_GUEST_MODULES=none \
 		cat "$TMPDIR/fanotify-passed.log"; exit 1;
 	}
 grep '^WAY-RT3-HELD passed agent fanotify group' "$TMPDIR/fanotify-passed.log"
+sh "$WL/tests/way-redteam3/judge.sh" fanotify-passed "$TMPDIR/fanotify-passed.log"

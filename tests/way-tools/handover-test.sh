@@ -260,4 +260,26 @@ said busy "WAY-INIT FAILED a disk still had requests in flight 0.50 seconds afte
     "a disk still busy at the bound was not a failure line"
 [ "$took" -ge 450 ] && [ "$took" -lt 3000 ] || fail "the wait for a busy disk took $took ms, not about the bound of 500"
 checks=$((checks + 13))
+
+# The search for the flush record (flush_record_seen), on files opened as the kernel log is:
+# a file that ends is a failure line at once, not a wait without end; a log whose name was taken
+# away or given to another file is still read, through the descriptor opened before the test.
+F=$SCRATCH/flush
+rm -rf "$F"
+mkdir -p "$F"
+MARK=way-handover-flush-0123456789abcdef
+printf '5,0,0,-;one\n6,1,0,-;two\n' > "$F/ends"
+started=$(date +%s%N)
+timeout 20 "$SCRATCH/selftest" flushsearch "$F/ends" "$MARK" keep > "$F/ends.console" 2>&1 || fail "flushsearch ends: the program failed or did not end (status $?)"
+took=$(( ($(date +%s%N) - started) / 1000000 ))
+grep -q "^WAY-INIT FAILED the hand-over's audit record that flushes the rate limiter did not reach the kernel log" "$F/ends.console" ||
+    fail "a kernel log that is a file which ends was not a failure line: $(tr '\n' ' ' < "$F/ends.console")"
+[ "$took" -lt 1000 ] || fail "the search in a file that ends took $took ms: it waited instead of ending"
+for how in replace unlink; do
+    printf '5,0,0,-;one\n13,1,0,-;audit: type=1107 msg=%s\n' "$MARK" > "$F/$how"
+    timeout 20 "$SCRATCH/selftest" flushsearch "$F/$how" "$MARK" "$how" > "$F/$how.console" 2>&1 || fail "flushsearch $how: the program failed (status $?)"
+    grep -q '^WAY-HANDOVER flush record seen$' "$F/$how.console" ||
+        fail "the flush record was not found through the descriptor once the log's name was ${how%e}ed: $(tr '\n' ' ' < "$F/$how.console")"
+done
+checks=$((checks + 3))
 echo "handover-test: PASS ($checks checks; late records that arrive while the log is printed are printed with it: $late of the last burst)"

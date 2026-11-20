@@ -317,17 +317,56 @@ static int console_proof(void)
  * Cost: one window and about 0.3 s per run (a second and a little with the window of one
  * second that the instances and the images carry; the small guests' five are made one).
  */
+/*
+ * The search for the flush record in the kernel log (flush_limiter, below): true when a record
+ * holding the marker is read. kauditd copies it to the log in its own time: a view of the log of
+ * our own is read, opened anew through the kernel log this process opened before the test (its
+ * descriptor in <proc>/self/fd), not by the name /dev/kmsg: a test with root can put a file
+ * there (the hostile control does), whose read ends, where the kernel log's never does. The end
+ * of a file, or an error but EPIPE, ends the search as not seen; with nothing to read it waits
+ * 150 times 20 ms. Compiled in both builds: the host test runs it on files
+ * (tests/way-tools/handover-test.sh).
+ */
+static int flush_record_seen(const char *proc, int log, const char *marker)
+{
+	static char record[KMSG_RECORD_MAX];
+	char path[128];
+	int fd, seen = 0;
+	ssize_t n;
+
+	snprintf(path, sizeof(path), "%s/self/fd/%d", proc, log);
+	fd = log >= 0 ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
+	for (int tries = 0; fd >= 0 && tries < 150 && !seen; ) {
+		n = read(fd, record, sizeof(record) - 1);
+		if (n > 0) {
+			record[n] = 0;
+			seen = strstr(record, marker) != NULL;
+		} else if (n < 0 && errno == EINVAL) {
+			/* A record longer than the buffer: the kernel has stepped past it; go on. */
+			say("\nWAY-HANDOVER a kernel record longer than the hand-over's buffer was passed over in the search for the flush record\n");
+		} else if (n < 0 && errno == EAGAIN) {
+			pause_ms(20);
+			tries++;
+		} else if (n == 0 || (n < 0 && errno != EPIPE)) {
+			/* The end of what is no kernel log (n == 0), or an error: not seen. */
+			break;
+		}
+	}
+	if (fd >= 0)
+		close(fd);
+	return seen;
+}
+
 #ifdef WAY_HANDOVER_SELFTEST
 static void flush_limiter(const char *proc) { (void)proc; }
 #else
 static void flush_limiter(const char *proc)
 {
-	static char record[KMSG_RECORD_MAX];
 	char path[128], text[32], marker[64];
 	struct sockaddr_nl kernel = { .nl_family = AF_NETLINK };
 	struct { struct nlmsghdr head; char data[96]; } message;
 	struct { struct nlmsghdr head; struct nlmsgerr error; char rest[64]; } answer;
-	int fd, sock, interval = -1, seen = 0;
+	int fd, sock, interval = -1;
 	ssize_t n;
 
 	snprintf(path, sizeof(path), "%s/sys/kernel/printk_ratelimit", proc);
@@ -385,33 +424,7 @@ static void flush_limiter(const char *proc)
 	}
 	close(sock);
 copied:
-	/*
-	 * kauditd copies it to the log in its own time: read a view of the log of our own, opened
-	 * anew through the kernel log this process opened before the test (its descriptor in
-	 * <proc>/self/fd), not by the name /dev/kmsg: a test with root can put a file there (the
-	 * hostile control does), whose read ends, where the kernel log's never does.
-	 */
-	snprintf(path, sizeof(path), "%s/self/fd/%d", proc, kmsg);
-	fd = kmsg >= 0 ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
-	for (int tries = 0; fd >= 0 && tries < 150 && !seen; ) {
-		n = read(fd, record, sizeof(record) - 1);
-		if (n > 0) {
-			record[n] = 0;
-			seen = strstr(record, marker) != NULL;
-		} else if (n < 0 && errno == EINVAL) {
-			/* A record longer than the buffer: the kernel has stepped past it; go on. */
-			say("\nWAY-HANDOVER a kernel record longer than the hand-over's buffer was passed over in the search for the flush record\n");
-		} else if (n < 0 && errno == EAGAIN) {
-			pause_ms(20);
-			tries++;
-		} else if (n == 0 || (n < 0 && errno != EPIPE)) {
-			/* The end of what is no kernel log (n == 0), or an error: not seen. */
-			break;
-		}
-	}
-	if (fd >= 0)
-		close(fd);
-	if (!seen)
+	if (!flush_record_seen(proc, kmsg, marker))
 		say("\nWAY-INIT FAILED the hand-over's audit record that flushes the rate limiter did not reach the kernel log\n");
 }
 #endif
@@ -1269,6 +1282,33 @@ int main(int argc, char **argv)
 		}
 		snprintf(mine, sizeof(mine), "mine");
 		printf("%s\n", everything_else_stopped() == 0 ? "stopped" : "not stopped");
+		return 0;
+	}
+	/*
+	 * flushsearch <file> <marker> <keep|unlink|replace>: the search for the flush record, in a
+	 * file opened as the kernel log is, before the test; then its name is kept, unlinked, or
+	 * given to another file (as a test with root can do to /dev/kmsg).
+	 */
+	if (argc == 5 && !strcmp(argv[1], "flushsearch")) {
+		console = 1;
+		kmsg = open(argv[2], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (kmsg < 0)
+			return 2;
+		if (strcmp(argv[4], "keep")) {
+			if (unlink(argv[2]) < 0)
+				return 2;
+			if (!strcmp(argv[4], "replace")) {
+				int other = open(argv[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+
+				if (other < 0 || write(other, "6,1,0,-;nothing here\n", 21) != 21)
+					return 2;
+				close(other);
+			}
+		}
+		if (!flush_record_seen("/proc", kmsg, argv[3]))
+			say("\nWAY-INIT FAILED the hand-over's audit record that flushes the rate limiter did not reach the kernel log\n");
+		else
+			say("WAY-HANDOVER flush record seen\n");
 		return 0;
 	}
 	/* quiesce <mounts> <disks folder> <tries>: the quiesce before the power-off, on these. */

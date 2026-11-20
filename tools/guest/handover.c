@@ -385,8 +385,14 @@ static void flush_limiter(const char *proc)
 	}
 	close(sock);
 copied:
-	/* kauditd copies it to the log in its own time: read a view of the log of our own. */
-	fd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	/*
+	 * kauditd copies it to the log in its own time: read a view of the log of our own, opened
+	 * anew through the kernel log this process opened before the test (its descriptor in
+	 * <proc>/self/fd), not by the name /dev/kmsg: a test with root can put a file there (the
+	 * hostile control does), whose read ends, where the kernel log's never does.
+	 */
+	snprintf(path, sizeof(path), "%s/self/fd/%d", proc, kmsg);
+	fd = kmsg >= 0 ? open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC) : -1;
 	for (int tries = 0; fd >= 0 && tries < 150 && !seen; ) {
 		n = read(fd, record, sizeof(record) - 1);
 		if (n > 0) {
@@ -398,7 +404,8 @@ copied:
 		} else if (n < 0 && errno == EAGAIN) {
 			pause_ms(20);
 			tries++;
-		} else if (n < 0 && errno != EPIPE) {
+		} else if (n == 0 || (n < 0 && errno != EPIPE)) {
+			/* The end of what is no kernel log (n == 0), or an error: not seen. */
 			break;
 		}
 	}

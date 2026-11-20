@@ -50,7 +50,8 @@ struct way_ai_cap_data { uint32_t effective, permitted, inheritable; };
 
 /* The request protocol: the service sends HELLO once its socket options are set, the client
  * answers with exactly one request text and one descriptor, the service ends with one reply
- * ('R', a status digit, a fixed text). Nothing else is ever read from the client. */
+ * ('R', a status digit, a fixed text). Nothing else from the client is ever used: what it sends
+ * after its request is read only to be dropped unread (way_ai_reply). */
 static const char HELLO[] = "WAYAI1 ready";
 static const char *const REQUEST[] = { NULL, "WAYAI1 set", "WAYAI1 replace", "WAYAI1 remove" };
 
@@ -459,7 +460,9 @@ int way_ai_wait(const struct way_ai_bound *b, int fd, int timeout_ms)
  * socket with unread data makes the kernel mark the peer with ECONNRESET, which the peer's next
  * read returns before the reply it has not read yet (net/unix/af_unix.c, unix_release_sock). So
  * what is queued is read and discarded first, without waiting: at most WAY_AI_DRAIN messages;
- * descriptors in them are closed by the kernel, never received. */
+ * descriptors in them are closed by the kernel, never received. What this does not cover can
+ * still end in a reset: more than WAY_AI_DRAIN messages, a message sent after the drain, and
+ * what follows a message of no bytes (its read returns 0, as at the end of the connection). */
 #define WAY_AI_DRAIN 64
 int way_ai_reply(int sock, int status, const char *text, size_t len)
 {

@@ -16,9 +16,21 @@ mkdir -p "$TMPDIR/probes"
 case "$TMPDIR" in "$WL"/local/tmp/*) ;; *) echo 'private scratch must be under local/tmp' >&2; exit 2 ;; esac
 # Preserve the store suite's assertions, but relocate all generated material.
 store_scratch=${TMPDIR#"$WL"/}/store
-sed -e 's|WL=$(cd "$(dirname "$0")/../.." && pwd)|WL="'"$WL"'"|' \
-    -e "s|local/tmp/way-store|$store_scratch|g" \
-    tests/way-store/build.sh > "$TMPDIR/probes/store-build.sh"
+# Through tools/rewrite.py: a line of the store build that no longer matches fails here, where a
+# stale rewrite would have built into the store suite's own scratch in silence.
+python3 - "$WL" "$store_scratch" "$TMPDIR/probes/store-build.sh" <<'PY'
+from pathlib import Path
+import sys
+wl, scratch, out = sys.argv[1:]
+sys.path.insert(0, wl + '/tools')
+from rewrite import Rewrites
+rw = Rewrites('tests/way-secureboot/build-probes.sh')
+text = (Path(wl) / 'tests/way-store/build.sh').read_text()
+text = rw.line(text, 'WL=$(cd ', f'WL="{wl}"', key='tests/way-store/build.sh: root')
+text = rw.sub(text, 'local/tmp/way-store', scratch, key='tests/way-store/build.sh: scratch')
+rw.check()
+Path(out).write_text(text)
+PY
 sh "$TMPDIR/probes/store-build.sh" > "$TMPDIR/probes/store-build.log" 2>&1
 payload=$TMPDIR/store/payload
 mv "$payload/test.sh" "$payload/store-test.sh"

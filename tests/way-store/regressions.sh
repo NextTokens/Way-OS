@@ -27,31 +27,34 @@ for unit in ['way-lsm','way-audit','way-consent','way-decide','way-engine']:
     dest=base/unit
     dest.mkdir(parents=True,exist_ok=True)
     for name in ['build.sh','run.sh']:
+        # Each key names its file: a line meant in both files must match in each, or a stale
+        # copy writes into the other suite's scratch (tools/rewrite.py). required=False: a line
+        # the file lacks today (the scratch of lsm, audit and consent is named in build.sh only).
         text=(root/'tests'/unit/name).read_text()
-        lines=['WL="$WL_PROJECT_ROOT"' if line.startswith('WL=$(cd ') else line for line in text.splitlines()]
-        text='\n'.join(lines)+'\n'
-        text=rw.sub(text,f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-store/regressions/{unit}',key=f'{unit}: scratch')
+        text=rw.line(text,'WL=$(cd ','WL="$WL_PROJECT_ROOT"',key=f'{unit}/{name}: root')
+        text=rw.sub(text,f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-store/regressions/{unit}',key=f'{unit}/{name}: scratch',
+                    required=name=='build.sh' or unit in ['way-decide','way-engine'])
         if name=='run.sh':
-            text=rw.sub(text,f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-store/regressions/{unit}/build.sh',key=f'{unit}: build.sh call')
-            text=rw.sub(text,'"$HERE/build.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/build.sh"',key=f'{unit}: build.sh call')
+            text=rw.sub(text,f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-store/regressions/{unit}/build.sh',key=f'{unit}/run.sh: build.sh call')
+            text=rw.sub(text,'"$HERE/build.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/build.sh"',key=f'{unit}/run.sh: build.sh call')
             if unit in ['way-lsm','way-audit']:
-                text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-store-$NAME"\nexport WL_KERNEL_OUT',key=f'{unit}: boot name')
-            if unit=='way-engine': text=rw.sub(text,'NAME="way-engine-$MODE"','NAME="way-store-engine-$MODE"',key=f'{unit}: boot name')
-            if unit=='way-consent': text=rw.sub(text,'"way-consent-$MODE"','"way-store-consent-$MODE"',key=f'{unit}: boot name')
-            if unit=='way-decide': text=rw.sub(text,'" way-decide\n','" way-store-decide\n',key=f'{unit}: boot name')
+                text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-store-$NAME"\nexport WL_KERNEL_OUT',key=f'{unit}/run.sh: boot name',count=1)
+            if unit=='way-engine': text=rw.sub(text,'NAME="way-engine-$MODE"','NAME="way-store-engine-$MODE"',key=f'{unit}/run.sh: boot name',count=1)
+            if unit=='way-consent': text=rw.sub(text,'"way-consent-$MODE"','"way-store-consent-$MODE"',key=f'{unit}/run.sh: boot name')
+            if unit=='way-decide': text=rw.sub(text,'" way-decide\n','" way-store-decide\n',key=f'{unit}/run.sh: boot name')
         if name=='build.sh' and unit in ['way-engine','way-decide']:
             # The guest test and compiled test sources remain unchanged, except
             # for opting its module load into unsigned fixtures in a test build.
             guest=(root/'tests'/unit/'test.sh').read_text()
-            guest=rw.sub(guest,'insmod ./way_engine.ko','insmod ./way_engine.ko allow_unverified=1',key=f'{unit}: insmod')
-            guest=rw.sub(guest,'insmod /lib/modules/way_engine.ko','insmod /lib/modules/way_engine.ko allow_unverified=1',key=f'{unit}: insmod')
+            guest=rw.sub(guest,'insmod ./way_engine.ko','insmod ./way_engine.ko allow_unverified=1',key=f'{unit}/test.sh: insmod')
+            guest=rw.sub(guest,'insmod /lib/modules/way_engine.ko','insmod /lib/modules/way_engine.ko allow_unverified=1',key=f'{unit}/test.sh: insmod')
             if unit=='way-engine':
                 # Init preloads these modules before test.sh; reload once so
                 # the initial functional pass gets the same explicit opt-in.
-                guest=rw.sub(guest,'test) run_tests', 'test) reload 4096 || exit 1; run_tests')
+                guest=rw.sub(guest,'test) run_tests', 'test) reload 4096 || exit 1; run_tests',count=1)
             (dest/'test.sh').write_text(guest)
-            text=rw.sub(text,'"$HERE/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"',key=f'{unit}: test.sh copy')
-            text=rw.sub(text,f'"$WL/tests/{unit}/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"',key=f'{unit}: test.sh copy')
+            text=rw.sub(text,'"$HERE/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"',key=f'{unit}/build.sh: test.sh copy')
+            text=rw.sub(text,f'"$WL/tests/{unit}/test.sh"',f'"$WL/local/tmp/way-store/regressions/{unit}/test.sh"',key=f'{unit}/build.sh: test.sh copy')
         # The decide leg's kernel is the store variant this harness exports (WL_KERNEL_OUT);
         # tests/way-decide/build.sh names no configuration to rewrite any more.
         if unit=='way-engine' and name=='build.sh':
@@ -61,7 +64,7 @@ for unit in ['way-lsm','way-audit','way-consent','way-decide','way-engine']:
 # Run existing model generator with private outputs and Cargo scratch. Never
 # rewrite another unit's tracked golden fixtures or shared host build cache.
 s=(root/'hosttests/way-engine/run.sh').read_text()
-s=rw.sub(s,'WL=$(cd "$(dirname "$0")/../.." && pwd)','WL="$WL_PROJECT_ROOT"')
+s=rw.line(s,'WL=$(cd ','WL="$WL_PROJECT_ROOT"',key='hosttests/way-engine/run.sh: root')
 s=rw.sub(s,'$WL/local/build/hosttests-way-engine', '$WL/local/tmp/way-store/regressions/engine-target')
 s=rw.sub(s,'$WL/models/small', '$WL/local/tmp/way-store/regressions/small')
 s=rw.sub(s,'$WL/local/build/way-engine/models', '$WL/local/tmp/way-store/regressions/models')

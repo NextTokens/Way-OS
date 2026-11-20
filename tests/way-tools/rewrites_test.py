@@ -15,7 +15,18 @@ started), so a rewrite that went stale fails on every host run:
   3. The same steps, with every rewrite counted as a miss, must fail in check(): each harness
      really checks its rewrites (a control; the scripts are read and rewritten as they are).
   4. A stale rewrite as it happens: tests/way-w1/build.sh with one of its rewritten lines changed
-     (as read, in memory) fails both harnesses that rewrite it, naming that line.
+     (as read, in memory) fails both harnesses that rewrite it, naming that line; a copied
+     script's root line changed fails each harness that swaps it, by name.
+  5. No harness swaps a copied script's root line (`WL=$(cd ...`) outside the helper: every line
+     of a tracked script that names that line in code is a call of the helper, or stands in
+     NOT_A_REWRITE with its reason.
+
+What it cannot find: a harness that copies another suite's script and rewrites it with plain
+str.replace or sed on lines other than the root line. A reading of the code cannot tell such an
+edit from a script editing its own data (a search for scripts that read a file, edit its text
+and write it elsewhere names 19 scripts at this commit, almost all of them editing their own
+fixtures), and the step is not run unless the script uses the helper. The root line is the one
+mark every copied shell script carries, so 5 looks for that.
 
 Usage: python3 tests/way-tools/rewrites_test.py [<repository>]
 """
@@ -78,6 +89,28 @@ rw.sub('t', 'two', 'x')
 message = stale_exit(rw.check) or ''
 case(rw.stale() == ['one', 'two'] and '2 stale' in message, 'check() names every stale key')
 case(Rewrites('s').sub('aXbX', 'X', '-') == 'a-b-', 'sub() replaces as str.replace does')
+rw = Rewrites('count')
+rw.sub('a X b', 'X', '-', count=1)
+case(stale_exit(rw.check) is None, 'count=1 passes on one match')
+rw = Rewrites('count')
+rw.sub('a X b X', 'X', '-', count=1)
+case('1 miscounted' in (stale_exit(rw.check) or ''), 'count=1 fails on two matches')
+rw = Rewrites('optional')
+case(rw.sub('nothing here', 'X', '-', required=False) == 'nothing here' and stale_exit(rw.check) is None,
+     'required=False applies the rewrite and claims nothing')
+rw = Rewrites('per-file')
+rw.sub('build: $WL/local/tmp/s', '$WL/local/tmp/s', 'z', key='build.sh: scratch')
+rw.sub('run: ${WL}/local/tmp/s', '$WL/local/tmp/s', 'z', key='run.sh: scratch')
+case(rw.stale() == ['run.sh: scratch'], 'a key per file: stale in one file while it matches in the other fails')
+rw = Rewrites('line')
+got = rw.line('#!/bin/sh\nWL=$(cd "$(dirname "$0")/../.." && pwd)\necho $WL\n', 'WL=$(cd ', 'WL=/r')
+case(got == '#!/bin/sh\nWL=/r\necho $WL\n' and stale_exit(rw.check) is None, 'line() swaps the one whole line')
+rw = Rewrites('line')
+rw.line('WL=/elsewhere\n', 'WL=$(cd ', 'WL=/r')
+case(stale_exit(rw.check) is not None, 'line() fails when no line starts so')
+rw = Rewrites('line')
+rw.line('WL=$(cd a)\nWL=$(cd b)\n', 'WL=$(cd ', 'WL=/r')
+case('miscounted' in (stale_exit(rw.check) or ''), 'line() fails on two such lines (count=1)')
 
 
 # 2 and 3. The harnesses' rewrite steps.
@@ -109,12 +142,18 @@ def steps(rel, text):
 
 import rewrite  # noqa: E402
 real_sub = rewrite.Rewrites.sub
+real_line = rewrite.Rewrites.line
 
 
-def missing_sub(self, text, old, new, key=None):
+def missing_sub(self, text, old, new, key=None, count=None, required=True):
     # The control: the rewrite is made as usual, but counted as if old were not in the text.
-    real_sub(self, '', old, new, key)
+    real_sub(self, '', old, new, key, None, required)
     return text.replace(old, new)
+
+
+def missing_line(self, text, prefix, new, key=None, count=1):
+    real_line(self, '', prefix, new, key, None)
+    return real_line(rewrite.Rewrites('control'), text, prefix, new, key, None)
 
 
 MUTATE = {}
@@ -130,6 +169,7 @@ def run_step(rel, code, args, empty):
                        'WL_PROMPT_SOURCE_ROOT': str(REPO), 'WAY_IMAGE_WORK': str(scratch / 'work'),
                        'TMPDIR': str(scratch / 'tmp'), 'WL': str(REPO)})
     rewrite.Rewrites.sub = missing_sub if empty else real_sub
+    rewrite.Rewrites.line = missing_line if empty else real_line
     real_read = saved['read_text']
 
     def read_text(self, *a, **k):
@@ -168,6 +208,7 @@ def run_step(rel, code, args, empty):
         return None
     finally:
         rewrite.Rewrites.sub = real_sub
+        rewrite.Rewrites.line = real_line
         for name, value in saved.items():
             setattr(pathlib.Path, name, value)
         subprocess.run = saved_run
@@ -178,7 +219,7 @@ def run_step(rel, code, args, empty):
 
 
 found = list(harnesses())
-case(len(found) >= 8, f'the scripts that rewrite other suites\' scripts are found ({len(found)})')
+case(len(found) >= 9, f'the scripts that rewrite other suites\' scripts are found ({len(found)})')
 for rel, text in found:
     code_args = list(steps(rel, text))
     case(bool(code_args), f'{rel}: its rewrite step is found')
@@ -198,6 +239,40 @@ for rel, text in w1_users:
     got = run_step(rel, code, args, empty=False) or ''
     case('1 stale rewrite' in got, f'{rel}: a changed line of tests/way-w1/build.sh fails its step')
 MUTATE.clear()
+# The root line of a copied suite's script, changed as a later commit might change it.
+ROOT_LINE = 'WL=$(cd "$(dirname "$0")/../.." && pwd)'
+ROOT_USERS = {
+    'tests/way-lsm/build.sh': ['tests/way-ask/regressions.sh', 'tests/way-decide/regressions.sh',
+                               'tests/way-store/regressions.sh', 'tests/way-redteam5/regressions.py'],
+    'tests/way-store/build.sh': ['tests/way-secureboot/build-probes.sh'],
+}
+for suite_script, names in ROOT_USERS.items():
+    MUTATE[suite_script] = (ROOT_LINE, 'WL=$(realpath "$(dirname "$0")/../..")')
+    users = [(rel, text) for rel, text in found if rel in names]
+    case(len(users) == len(names), f'the harnesses that copy {suite_script} are found ({len(users)})')
+    for rel, text in users:
+        for code, args in steps(rel, text):
+            got = run_step(rel, code, args, empty=False) or ''
+            case('stale rewrite' in got, f'{rel}: a changed root line of {suite_script} fails its step')
+    MUTATE.clear()
+
+# 5. The root line is swapped through the helper only.
+NOT_A_REWRITE = {
+    'tests/way-tools/run.sh': 'writes a made-up script for a case of its own; rewrites nothing',
+}
+listed = subprocess.run(['git', '-C', str(REPO), 'ls-files', 'tests', 'tools', 'hosttests'],
+                        capture_output=True, text=True, check=True).stdout.split()
+outside = []
+for rel in listed:
+    if not rel.endswith(('.sh', '.py')) or rel in ('tools/rewrite.py', 'tests/way-tools/rewrites_test.py'):
+        continue
+    for n, line in enumerate((REPO / rel).read_text(errors='replace').splitlines(), 1):
+        if 'WL=$(cd ' in line and not line.lstrip().startswith('WL=$(cd ') \
+                and not re.search(r'\brw\.(line|sub)\(', line) and rel not in NOT_A_REWRITE:
+            outside.append(f'{rel}:{n}')
+case(not outside, 'no script swaps a copied script\'s root line outside the helper'
+     + (f' (found: {", ".join(outside)})' if outside else ''))
+case(all(rel in listed for rel in NOT_A_REWRITE), 'every script NOT_A_REWRITE names is tracked')
 
 print(f'rewrites-test: {"PASS" if not failures else "FAIL"} ({count} cases, {len(failures)} failed)')
 sys.exit(1 if failures else 0)

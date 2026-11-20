@@ -81,6 +81,10 @@ MUTATIONS = [
      'extra-message: refused'),
     ('read-write-terminal', PEER, '    if (access < 0 || (access & O_ACCMODE) != O_RDWR)\n        return E_TERMINAL;\n', '',
      'terminal-wronly: refused'),
+    ('drain', PEER, '    for (int i = 0; i < WAY_AI_DRAIN; i++) {\n'
+     '        ssize_t got = recv(sock, buf, sizeof buf, MSG_DONTWAIT);\n', '    for (int i = 0; i < 0; i++) {\n'
+     '        ssize_t got = recv(sock, buf, sizeof buf, MSG_DONTWAIT);\n',
+     'extra-message-read-late-0: refused'),
     ('recheck-after-lock', RS, '    if let Some(bound) = &context.served { peer_check(bound)?; }\n    audit(base, context, "prepare", "intent"',
      '    audit(base, context, "prepare", "intent"',
      'a requester that turns agent while waiting for the lock'),

@@ -25,15 +25,19 @@ for unit in ('way-lsm', 'way-audit', 'way-consent'):
     out = work/unit
     out.mkdir()
     for name in ('build.sh','run.sh'):
+        # Each key names its file: a line meant in one file must match there (tools/rewrite.py).
+        # A rewrite of a line the file lacks today is applied with no claim (required=False).
+        run = name == 'run.sh'
         text = (root/'tests'/unit/name).read_text()
-        lines = text.splitlines()
-        lines = ['WL=$WAY_ASK_ROOT' if x.startswith('WL=$(cd ') else x for x in lines]
-        text = '\n'.join(lines)+'\n'
-        text = rw.sub(text, '$WL/local/tmp/'+unit, str(out))
-        text = rw.sub(text, '$WL/tests/'+unit+'/build.sh', str(out/'build.sh'))
-        text = rw.sub(text, 'NAME='+unit, 'NAME=way-ask-'+unit, key=unit+': boot name')
+        text = rw.line(text, 'WL=$(cd ', 'WL=$WAY_ASK_ROOT', key=f'{unit}/{name}: root')
+        text = rw.sub(text, '$WL/local/tmp/'+unit, str(out), key=f'{unit}/{name}: scratch', required=not run)
+        text = rw.sub(text, '$WL/tests/'+unit+'/build.sh', str(out/'build.sh'),
+                      key=f'{unit}/{name}: build.sh call', count=1 if run else None, required=run)
+        text = rw.sub(text, 'NAME='+unit, 'NAME=way-ask-'+unit, key=f'{unit}/{name}: boot name',
+                      required=run and unit != 'way-consent')
         if unit == 'way-consent':
-            text = rw.sub(text, '"way-consent-$MODE"', '"way-ask-consent-$MODE"', key=unit+': boot name')
+            text = rw.sub(text, '"way-consent-$MODE"', '"way-ask-consent-$MODE"',
+                          key=f'{unit}/{name}: boot name', required=run)
         (out/name).write_text(text)
 rw.check()
 PY

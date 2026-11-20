@@ -203,8 +203,11 @@ STUB_REWRITE = """class Rewrites:
     def __init__(self, where):
         pass
 
-    def sub(self, text, old, new, key=None):
+    def sub(self, text, old, new, key=None, count=None, required=True):
         return text.replace(old, new)
+
+    def line(self, text, prefix, new, key=None, count=1):
+        return '\\n'.join(new if line.startswith(prefix) else line for line in text.splitlines()) + '\\n'
 
     def check(self):
         pass
@@ -348,13 +351,27 @@ def payload_words(at, text, place, env):
 
 
 def boots_nothing(at, line):
-    """A line that runs another suite's run.sh as it is ("$WL/tests/<suite>/run.sh"), where that
-    script starts neither runner: it boots no guest, so it gives no boot a name."""
+    """A line that runs another suite's run.sh as it is ("$WL/tests/<suite>/run.sh"), where neither
+    that script nor any script or Python file it names, at any depth ("$WL/...", "$root/...",
+    "$here/..." or "$HERE/..."), starts a runner: it boots no guest, so it gives no boot a name."""
     m = re.search(r'\bsh "\$WL/tests/(way-[a-z0-9-]+)/run\.sh"', line)
     if not m:
         return False
-    script = at / 'tests' / m.group(1) / 'run.sh'
-    return script.is_file() and not re.search(r'run-vm\.sh|run-instance\.sh|walk\.py', script.read_text())
+    first = at / 'tests' / m.group(1) / 'run.sh'
+    seen, todo = set(), [first]
+    while todo:
+        script = todo.pop()
+        if script in seen or not script.is_file():
+            continue
+        seen.add(script)
+        # Comments boot nothing: only the other lines are read.
+        text = '\n'.join(line for line in script.read_text(errors='replace').splitlines()
+                         if not line.lstrip().startswith('#'))
+        if re.search(r'run-vm\.sh|run-instance\.sh|walk\.py', text):
+            return False
+        for var, rel in re.findall(r'\$\{?(WL|root|here|HERE)\}?/([\w./-]+\.(?:sh|py))', text):
+            todo.append((at if var in ('WL', 'root') else script.parent) / rel)
+    return first.is_file()
 
 
 def kind_c(at, rel, text, env):

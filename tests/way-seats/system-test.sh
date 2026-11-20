@@ -19,6 +19,12 @@ finish() {
         if /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --quiet --wait 5000 \
             >"$WAY_RESULTS/system-final-chain.log" 2>&1; then verified=0; else verified=$?; fi
         echo "way-audit-verify exit=$verified" >>"$WAY_RESULTS/system-final-chain.log"
+        # Judged: records still waiting for the TPM (or a chain not whole) at the end fail the
+        # test, unless it failed already.
+        if [ "$verified" != 0 ] && [ "$rc" = 0 ]; then
+            echo "WAY-SEATS FAILED the audit chain at the end: way-audit-verify exit $verified"
+            rc=1
+        fi
         kill "$tpm_pid" 2>/dev/null || :
         wait "$tpm_pid" 2>/dev/null || :
     fi

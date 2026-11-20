@@ -24,17 +24,19 @@ for unit in ['way-lsm','way-audit','way-consent']:
     dest=root/'local/tmp/way-decide/regressions'/unit
     dest.mkdir(parents=True,exist_ok=True)
     for script in ['build.sh','run.sh']:
+        # Each key names its file (tools/rewrite.py); required=False: a line the file lacks today.
         text=(root/'tests'/unit/script).read_text()
-        lines=text.splitlines()
-        lines=['WL="$WL_PROJECT_ROOT"' if line.startswith('WL=$(cd ') else line for line in lines]
-        text='\n'.join(lines)+'\n'
-        text=rw.sub(text,f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-decide/regressions/{unit}')
+        text=rw.line(text,'WL=$(cd ','WL="$WL_PROJECT_ROOT"',key=f'{unit}/{script}: root')
+        text=rw.sub(text,f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-decide/regressions/{unit}',
+                    key=f'{unit}/{script}: scratch',required=script=='build.sh')
         if script=='run.sh':
-            text=rw.sub(text,f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-decide/regressions/{unit}/build.sh')
+            text=rw.sub(text,f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-decide/regressions/{unit}/build.sh',
+                        key=f'{unit}/run.sh: build.sh call',count=1)
             if unit=='way-consent':
-                text=rw.sub(text,'"way-consent-$MODE"','"way-decide-consent-$MODE"')
+                text=rw.sub(text,'"way-consent-$MODE"','"way-decide-consent-$MODE"',key=f'{unit}/run.sh: boot name')
             else:
-                text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-decide-$NAME"\nexport WL_KERNEL_OUT',key=f'{unit}: boot name')
+                text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-decide-$NAME"\nexport WL_KERNEL_OUT',
+                            key=f'{unit}/run.sh: boot name',count=1)
         (dest/script).write_text(text)
 rw.check()
 PY

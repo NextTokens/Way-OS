@@ -17,12 +17,8 @@ builders = []
 for suite, mode in (('lsm', 'normal'), ('audit', 'notpm'), ('consent', 'normal')):
     source = ROOT / f'tests/way-{suite}/build.sh'
     text = source.read_text()
-    lines = text.splitlines()
-    roots = [i for i, line in enumerate(lines) if line.startswith('WL=$(cd ')]
-    assert len(roots) == 1
-    lines[roots[0]] = 'WL=' + shlex.quote(str(ROOT))
-    text = '\n'.join(lines) + '\n'
-    text = rw.sub(text, f'$WL/local/tmp/way-{suite}', str(run / suite))
+    text = rw.line(text, 'WL=$(cd ', 'WL=' + shlex.quote(str(ROOT)), key=f'tests/way-{suite}/build.sh: root')
+    text = rw.sub(text, f'$WL/local/tmp/way-{suite}', str(run / suite), key=f'tests/way-{suite}/build.sh: scratch')
     builder = run / f'build-{suite}.sh'
     builder.write_text(text)
     builders.append((suite, mode, builder))

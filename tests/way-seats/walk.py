@@ -237,7 +237,11 @@ def main():
         # A's serial login is still alive, but cannot nominate or answer B's card.
         boot.command('test ! -r /dev/way-consent -a ! -w /dev/way')
         denied_unit = boot.command('systemctl --no-ask-password start way-seats-restart@wayuser2.service; rc=$?; printf "unit_rc=%s\\n" "$rc"; test "$rc" -ne 0')
-        assert 'Access denied as the requested operation requires interactive authentication' in denied_unit
+        # systemd's words for the same refusal (polkit asks for interactive authentication, which
+        # --no-ask-password forbids): 259 on the default base, 257 on the Debian base.
+        assert ('Access denied as the requested operation requires interactive authentication' in denied_unit or
+                'Failed to start way-seats-restart@wayuser2.service: Interactive authentication required.' in denied_unit), \
+            denied_unit
         boot.command('test -z "$(systemctl show way-seats-restart@wayuser2.service -p InvocationID --value)"')
         denied_uid = boot.command(f'/usr/lib/way-w1/way-launch agent --uid {uid_b} /usr/bin/true; rc=$?; printf "agent_rc=%s\\n" "$rc"; test "$rc" -eq 2')
         assert 'invalid agent uid' in denied_uid and 'agent_rc=2' in denied_uid

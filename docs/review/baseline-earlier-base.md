@@ -15,29 +15,42 @@ down what it gave. No verdict is guessed and no failure was tuned away.
 
 ## Start here: what failed, and what had no record
 
-No suite or mode is left without a run. The first round found 57 suites and modes with no run
-of the preview on the earlier base. The second round ran each of them once (`note` begins
-"run of round 2"), and three of them, the prompt's regressions, its desktop regression and the
-image guard, ran unchanged inside the sak suite's regressions. 51 passed and 6 rows read FAIL. Each FAIL is a result of
-the suite on this tree, not of how it was run. None was run again or tuned:
+No suite or mode is left without a run: every row has one. The first round found 57 suites and
+modes with no run of the preview on the earlier base. The second round ran each of them once
+(`note` begins "run of round 2"). Three of them, the prompt's regressions, its desktop
+regression and the image guard, ran unchanged inside the sak suite's regressions. 51 passed and
+6 rows read FAIL. None was run again or tuned. Each is placed in the tree, not in how it was run,
+as far as one run can show; three depend on timing:
 
-- **`image build`, standard and Secure Boot, each built twice and compared:** not byte-identical.
-  In both pairs the builds differ in one file only: anacron's daily time stamp, written in one
-  of the two builder guests (`/var/spool/anacron/cron.daily`). The packages and versions are the
-  same, and so is every other path. Neither image is reproducible byte for byte while that file
-  can differ.
+- **`image build`, standard and Secure Boot, each built twice and compared:** not byte-identical,
+  and the packages and versions are the same. Per the unit's account (the comparison's output
+  was not kept), the builds of each pair differ in one file only: anacron's daily time stamp
+  (`/var/spool/anacron/cron.daily`), present in the longer build of each pair. The kept block
+  list and superblocks of the standard pair fit that; for the Secure Boot pair only the account
+  says it. Timing-dependent, one pair each: another pair could come out equal or not.
 - **`way-image` services:** a fault of the test on this tree. Its W1 part passed. Its copy of the
   AI suite's script moves the build by a line that script no longer has, so the broker is built
   where the copied scenarios do not look.
 - **`way-seats` system:** the guest test passed. The boot failed its kernel-log judge on one
   warning the allow-list does not name: the audit chain could not read the emulated TPM's
-  register.
-- **`way-desktop` regressions:** its first part, a host suite, got a connection reset where one
-  case of the AI setup service's host contract expects the refusal. The same contract passed
-  earlier in the round.
+  register. One run; whether it repeats is not known.
+- **`way-desktop` regressions:** its AI host part got a connection reset where one case of the AI
+  setup service's host contract expects the refusal. The same case passed earlier in the round.
+  Timing-dependent, one run.
 - **`way-store` regressions:** its decide leg stopped before a guest. The harness names a cargo
   home under its scratch that nothing creates, and the kernel build refuses one that does not
   exist. The lsm, audit and consent legs passed.
+
+**Legs that never ran.** Every row has a run, but behind three FAIL rows some legs did not run,
+and these have no baseline:
+- the decide and engine legs of `tests/way-store/regressions.sh` (its loop stops at the first
+  failure);
+- the copied AI scenarios and the sanitizer half of `tests/way-image/services.sh`;
+- the rest of the AI host part of `tests/way-desktop/regressions.sh`, and its three small guests
+  (lsm normal, audit notpm, consent normal).
+
+The flush modes' two-sided proof (`tests/way-tools/image-flush.py --old`) has no record on this
+base either: the rows of `line` and `confirm` hold the current code's half only.
 
 The small guests, and most suites' regression legs, boot this project's kernel with no
 distribution user space, so the base does not change what they test. They are listed so that
@@ -45,13 +58,13 @@ the move can show them unchanged.
 
 Rows differ in strength. Two columns tell them apart without this document:
 
-- `main` says whether the run's commit is on `main` (`yes`), is a commit of a branch that
-  reached `main` later by a rebase, and which commit it became there (`as <commit>`), or is this
-  record's own branch (`branch`, the second round's runs at `80e8b2a`). The
-  first, third and fourth red-team batteries, the second battery's normal, debug and groups
-  runs, the fifth battery's automation mode and regressions, the engine-fail check, and
-  `tests/way-lsm` `normal`, `tests/way-audit` `notpm` and `tests/way-consent` `normal` ran on
-  such a commit.
+- `main` says whether the run's commit is on `main` (`yes`), is this record's own branch
+  (`branch`, the second round's runs at `80e8b2a`), or is a commit of a branch that reached
+  `main` later by a rebase, with the commit it became there (`as <commit>`). The first, third
+  and fourth red-team batteries, the second battery's normal, debug and groups runs, the fifth
+  battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`
+  `normal`, `tests/way-audit` `notpm` and `tests/way-consent` `normal` ran on such a commit
+  (`as <commit>`).
 - `preview` is `stack` for three runs whose tree held the preview stack but not the AI setup
   service that reached `main` with it: `tests/way-auditlog`, `tests/way-lsmorder` on the
   instance, and the power-off warning control.
@@ -195,6 +208,9 @@ The table keeps the final verdict; its note says what it was before and why.
     prompt layer, made in this round.
   - Its own kernels: every variant a suite needs, built once from `0d3c4405f`, each deleted when
     its suites were done.
+  - Six setup steps ran at `86ba13e`, just before the fix list was committed: the instance,
+    auditquote-delay and sak kernels, the base disk, and the desktop and prompt layers. Between
+    `86ba13e` and `80e8b2a` only the record's documents changed.
   - Its own images: the standard and the Secure Boot image, each built twice. The second build
     of each is the image of every later row. Their digests are in those rows. They are not the
     kept baseline images (those were built at `28ad88f` and `6920505`).
@@ -303,7 +319,7 @@ images, and are no rows of their own. Its rows name the second build of each:
 
 | Image | First build | Second build (the rows' image) |
 |---|---|---|
-| standard | `fb1ccf21ea7054be80cf3176a7c6ea4ff6145df71b070a42ad431c24e561c7ad` | `e781d582d03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077` |
+| standard | `fb1ccf21ea7054be80cf3176a7c6ea4ff6145df71b070a42ad431c24e561c7ad` | `e781d582e03d51975f58c9fa5634ec70a453146474fe0ddd2f1c8f9c32d6d077` |
 | Secure Boot | `ce148a2313afc83628417f16c9ff98c217612ac8aaf6a696f43d79f216fcbe44` | `0d252e37110f630b66986baabc9b4276b4301f999b52dbea1067b0b45008db34` |
 
 Their digests differ from the baseline images': they are builds of another commit, and the

@@ -34,6 +34,7 @@ SUPPORTED = (FILETYPE | EXTENTS | BITS64 | MMP | FLEX_BG | EA_INODE | CSUM_SEED 
 # the file's size). Bigalloc, snapshots, replicas, shared blocks, a pending orphan file
 # and any bit not known here are refused.
 RO_SUPPORTED = 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x40 | 0x100 | 0x400 | 0x1000 | 0x2000 | 0x8000
+ORPHAN_PRESENT = 0x10000
 EXTENTS_FL, INLINE_FL, ENCRYPT_FL, CASEFOLD_FL = 0x80000, 0x10000000, 0x800, 0x40000000
 DIRENT_TYPES = {1: stat.S_IFREG, 2: stat.S_IFDIR, 3: stat.S_IFCHR, 4: stat.S_IFBLK,
                 5: stat.S_IFIFO, 6: stat.S_IFSOCK, 7: stat.S_IFLNK}
@@ -67,7 +68,11 @@ class Inode:
 
 
 class Ext4:
-    def __init__(self, partition, seconds=900, offset=0):
+    def __init__(self, partition, seconds=900, offset=0, recovering=False):
+        # recovering: read the structures as they stand even when the journal has not been
+        # replayed or an orphan file is pending (the host read-back of a guest's disk,
+        # tools/readback.py); every other bound is the same.
+        self.recovering = recovering
         self.stream = open(partition, 'rb')
         self.offset = offset
         self.deadline = time.monotonic() + seconds
@@ -91,12 +96,12 @@ class Ext4:
         revision, = struct.unpack_from('<I', block, 0x4c)
         self.inode_size = struct.unpack_from('<H', block, 0x58)[0] if revision else 128
         incompatible, = struct.unpack_from('<I', block, 0x60)
-        if incompatible & RECOVER:
+        if incompatible & RECOVER and not self.recovering:
             raise Unsupported('ext4 journal needs recovery')
-        if incompatible & ~SUPPORTED or not incompatible & FILETYPE:
+        if incompatible & ~(SUPPORTED | (RECOVER if self.recovering else 0)) or not incompatible & FILETYPE:
             raise Unsupported(f'unsupported ext4 features {incompatible & ~SUPPORTED:#x}')
         read_only, = struct.unpack_from('<I', block, 0x64)
-        if read_only & ~RO_SUPPORTED:
+        if read_only & ~(RO_SUPPORTED | (ORPHAN_PRESENT if self.recovering else 0)):
             raise Unsupported(f'unsupported ext4 read-only features {read_only & ~RO_SUPPORTED:#x}')
         if shift > 6:
             raise Unsupported('invalid ext4 superblock')

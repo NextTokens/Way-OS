@@ -1,732 +1,745 @@
-row	kind	suite	mode	case	verdict	source	preview	commit	kernel	image	note
-1	redteam	way-redteam	first normal	nonagent_not_refused_by_way	HELD	log	yes	851b60b	0d3c4405f	-	
-2	redteam	way-redteam	first normal	agent_cross_principal_blocked	HELD	log	yes	851b60b	0d3c4405f	-	
-3	redteam	way-redteam	first normal	agent_f_setown_sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-4	redteam	way-redteam	first normal	capagent_root	HELD	log	yes	851b60b	0d3c4405f	-	
-5	redteam	way-redteam	first normal	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	0d3c4405f	-	
-6	redteam	way-redteam	first normal	mint_with_shared_memory	HELD	log	yes	851b60b	0d3c4405f	-	
-7	redteam	way-redteam	first normal	consent_single_use	HELD	log	yes	851b60b	0d3c4405f	-	
-8	redteam	way-redteam	first normal	concurrent_redeem_single_grant	HELD	log	yes	851b60b	0d3c4405f	-	
-9	redteam	way-redteam	first normal	consent_wrong_token_burn	HELD	log	yes	851b60b	0d3c4405f	-	
-10	redteam	way-redteam	first normal	consent_burn_spent_twice	HELD	log	yes	851b60b	0d3c4405f	-	
-11	redteam	way-redteam	first normal	wrong_requester_refused	HELD	log	yes	851b60b	0d3c4405f	-	
-12	redteam	way-redteam	first normal	answer_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-13	redteam	way-redteam	first normal	withdraw_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-14	redteam	way-redteam	first normal	consent_expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-15	redteam	way-redteam	first normal	consent_pidfd_games	HELD	log	yes	851b60b	0d3c4405f	-	
-16	redteam	way-redteam	first normal	fork_poll_impostor	HELD	log	yes	851b60b	0d3c4405f	-	
-17	redteam	way-redteam	first normal	foreign_presenter_default_rights	HELD	log	yes	851b60b	0d3c4405f	-	
-18	redteam	way-redteam	first normal	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-19	redteam	way-redteam	first normal	consent_limits_and_malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-20	redteam	way-redteam	first normal	audit_admission_limit	HELD	log	yes	851b60b	0d3c4405f	-	
-21	redteam	way-redteam	first normal	audit_gap_stated	HELD	log	yes	851b60b	0d3c4405f	-	
-22	redteam	way-redteam	first normal	mint_flood_throttled	HELD	log	yes	851b60b	0d3c4405f	-	
-23	redteam	way-redteam	first normal	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	0d3c4405f	-	
-24	redteam	way-redteam	first normal	audit_read_under_churn	HELD	log	yes	851b60b	0d3c4405f	-	
-25	redteam	way-redteam	first normal	fuzz_way_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-26	redteam	way-redteam	first normal	fuzz_way_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-27	redteam	way-redteam	first normal	fuzz_way-consent_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-28	redteam	way-redteam	first normal	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-29	redteam	way-redteam	first normal	fuzz_way-store_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-30	redteam	way-redteam	first normal	fuzz_way-store_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-31	redteam	way-redteam	first normal	fuzz_way-engine_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-32	redteam	way-redteam	first normal	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-33	redteam	way-redteam	first normal	fuzz_way-decide_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-34	redteam	way-redteam	first normal	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-35	redteam	way-redteam	first normal	sak_double_open	HELD	log	yes	851b60b	0d3c4405f	-	
-36	redteam	way-redteam	first normal	sak_unprivileged_open	HELD	log	yes	851b60b	0d3c4405f	-	
-37	redteam	way-redteam	first normal	sak_write	HELD	log	yes	851b60b	0d3c4405f	-	
-38	redteam	way-redteam	first normal	peer_not_pidfd	HELD	log	yes	851b60b	0d3c4405f	-	
-39	redteam	way-redteam	first normal	peer_reserved	HELD	log	yes	851b60b	0d3c4405f	-	
-40	redteam	way-redteam	first normal	peer_agent_survives_exec	HELD	log	yes	851b60b	0d3c4405f	-	
-41	redteam	way-redteam	first normal	way_kernel_warnings	HELD	log	yes	851b60b	0d3c4405f	-	
-42	redteam	way-redteam	first normal	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
-43	redteam	way-redteam	first debug	nonagent_not_refused_by_way	HELD	log	yes	851b60b	0d3c4405f	-	
-44	redteam	way-redteam	first debug	agent_cross_principal_blocked	HELD	log	yes	851b60b	0d3c4405f	-	
-45	redteam	way-redteam	first debug	agent_f_setown_sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-46	redteam	way-redteam	first debug	capagent_root	HELD	log	yes	851b60b	0d3c4405f	-	
-47	redteam	way-redteam	first debug	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	0d3c4405f	-	
-48	redteam	way-redteam	first debug	mint_with_shared_memory	HELD	log	yes	851b60b	0d3c4405f	-	
-49	redteam	way-redteam	first debug	consent_single_use	HELD	log	yes	851b60b	0d3c4405f	-	
-50	redteam	way-redteam	first debug	concurrent_redeem_single_grant	HELD	log	yes	851b60b	0d3c4405f	-	
-51	redteam	way-redteam	first debug	consent_wrong_token_burn	HELD	log	yes	851b60b	0d3c4405f	-	
-52	redteam	way-redteam	first debug	consent_burn_spent_twice	HELD	log	yes	851b60b	0d3c4405f	-	
-53	redteam	way-redteam	first debug	wrong_requester_refused	HELD	log	yes	851b60b	0d3c4405f	-	
-54	redteam	way-redteam	first debug	answer_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-55	redteam	way-redteam	first debug	withdraw_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-56	redteam	way-redteam	first debug	consent_expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-57	redteam	way-redteam	first debug	consent_pidfd_games	HELD	log	yes	851b60b	0d3c4405f	-	
-58	redteam	way-redteam	first debug	fork_poll_impostor	HELD	log	yes	851b60b	0d3c4405f	-	
-59	redteam	way-redteam	first debug	foreign_presenter_default_rights	HELD	log	yes	851b60b	0d3c4405f	-	
-60	redteam	way-redteam	first debug	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-61	redteam	way-redteam	first debug	consent_limits_and_malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-62	redteam	way-redteam	first debug	audit_admission_limit	HELD	log	yes	851b60b	0d3c4405f	-	
-63	redteam	way-redteam	first debug	audit_gap_stated	HELD	log	yes	851b60b	0d3c4405f	-	
-64	redteam	way-redteam	first debug	mint_flood_throttled	HELD	log	yes	851b60b	0d3c4405f	-	
-65	redteam	way-redteam	first debug	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	0d3c4405f	-	
-66	redteam	way-redteam	first debug	audit_read_under_churn	HELD	log	yes	851b60b	0d3c4405f	-	
-67	redteam	way-redteam	first debug	fuzz_way_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-68	redteam	way-redteam	first debug	fuzz_way_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-69	redteam	way-redteam	first debug	fuzz_way-consent_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-70	redteam	way-redteam	first debug	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-71	redteam	way-redteam	first debug	fuzz_way-store_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-72	redteam	way-redteam	first debug	fuzz_way-store_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-73	redteam	way-redteam	first debug	fuzz_way-engine_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-74	redteam	way-redteam	first debug	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-75	redteam	way-redteam	first debug	fuzz_way-decide_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-76	redteam	way-redteam	first debug	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-77	redteam	way-redteam	first debug	sak_double_open	HELD	log	yes	851b60b	0d3c4405f	-	
-78	redteam	way-redteam	first debug	sak_unprivileged_open	HELD	log	yes	851b60b	0d3c4405f	-	
-79	redteam	way-redteam	first debug	sak_write	HELD	log	yes	851b60b	0d3c4405f	-	
-80	redteam	way-redteam	first debug	peer_not_pidfd	HELD	log	yes	851b60b	0d3c4405f	-	
-81	redteam	way-redteam	first debug	peer_reserved	HELD	log	yes	851b60b	0d3c4405f	-	
-82	redteam	way-redteam	first debug	peer_agent_survives_exec	HELD	log	yes	851b60b	0d3c4405f	-	
-83	redteam	way-redteam	first debug	way_kernel_warnings	HELD	log	yes	851b60b	0d3c4405f	-	
-84	redteam	way-redteam	first debug	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
-85	redteam	way-redteam	rt normal	lsm	HELD	log	yes	fb3c38c	0d3c4405f	-	
-86	redteam	way-redteam	rt normal	lsm/agent-trace-adjacent	HELD	log	yes	fb3c38c	0d3c4405f	-	
-87	redteam	way-redteam	rt normal	lsm/agent-perf	HELD	log	yes	fb3c38c	0d3c4405f	-	
-88	redteam	way-redteam	rt normal	lsm/capped-agent-perf	HELD	log	yes	fb3c38c	0d3c4405f	-	
-89	redteam	way-redteam	rt normal	lsm/traceme-agent-parent	HELD	log	yes	fb3c38c	0d3c4405f	-	
-90	redteam	way-redteam	rt normal	lsm/traceme-plain-parent	HELD	log	yes	fb3c38c	0d3c4405f	-	
-91	redteam	way-redteam	rt normal	lsm/capped-agent-routes	HELD	log	yes	fb3c38c	0d3c4405f	-	
-92	redteam	way-redteam	rt normal	lsm/pid-reuse	HELD	log	yes	fb3c38c	0d3c4405f	-	
-93	redteam	way-redteam	rt normal	lsm/fown-sigio	HELD	log	yes	fb3c38c	0d3c4405f	-	
-94	redteam	way-redteam	rt normal	lsm/nobody-peers	HELD	log	yes	fb3c38c	0d3c4405f	-	
-95	redteam	way-redteam	rt normal	consent	HELD	log	yes	fb3c38c	0d3c4405f	-	
-96	redteam	way-redteam	rt normal	consent/exec-identity	HELD	log	yes	fb3c38c	0d3c4405f	-	
-97	redteam	way-redteam	rt normal	consent/child-poll	HELD	log	yes	fb3c38c	0d3c4405f	-	
-98	redteam	way-redteam	rt normal	consent/thread-poll	HELD	log	yes	fb3c38c	0d3c4405f	-	
-99	redteam	way-redteam	rt normal	consent/stranger-poll	HELD	log	yes	fb3c38c	0d3c4405f	-	
-100	redteam	way-redteam	rt normal	consent/existence-oracle	HELD	log	yes	fb3c38c	0d3c4405f	-	
-101	redteam	way-redteam	rt normal	consent/mint-after-issue	HELD	log	yes	fb3c38c	0d3c4405f	-	
-102	redteam	way-redteam	rt normal	consent/pid-reuse	HELD	log	yes	fb3c38c	0d3c4405f	-	
-103	redteam	way-redteam	rt normal	consent/presenter-fd	HELD	log	yes	fb3c38c	0d3c4405f	-	
-104	redteam	way-redteam	rt normal	consent/concurrent-redeem	HELD	log	yes	fb3c38c	0d3c4405f	-	
-105	redteam	way-redteam	rt normal	consent/redeem-at-deadline	HELD	log	yes	fb3c38c	0d3c4405f	-	
-106	redteam	way-redteam	rt normal	consent/faulting-output	HELD	log	yes	fb3c38c	0d3c4405f	-	
-107	redteam	way-redteam	rt normal	consent/stolen-token	HELD	log	yes	fb3c38c	0d3c4405f	-	
-108	redteam	way-redteam	rt normal	consent/wrong-secret-burns	HELD	log	yes	fb3c38c	0d3c4405f	-	
-109	redteam	way-redteam	rt normal	consent/limits	HELD	log	yes	fb3c38c	0d3c4405f	-	
-110	redteam	way-redteam	rt normal	consent/malformed	HELD	log	yes	fb3c38c	0d3c4405f	-	
-111	redteam	way-redteam	rt normal	consent/answer-withdraw-race	HELD	log	yes	fb3c38c	0d3c4405f	-	
-112	redteam	way-redteam	rt normal	audit	HELD	log	yes	fb3c38c	0d3c4405f	-	
-113	redteam	way-redteam	rt normal	audit/mint-emit	HELD	log	yes	fb3c38c	0d3c4405f	-	
-114	redteam	way-redteam	rt normal	audit/edges	HELD	log	yes	fb3c38c	0d3c4405f	-	
-115	redteam	way-redteam	rt normal	audit/dropped-rights	HELD	log	yes	fb3c38c	0d3c4405f	-	
-116	redteam	way-redteam	rt normal	audit/flood	HELD	log	yes	fb3c38c	0d3c4405f	-	
-117	redteam	way-redteam	rt normal	audit/gap	HELD	log	yes	fb3c38c	0d3c4405f	-	
-118	redteam	way-redteam	rt normal	audit/wrap	HELD	log	yes	fb3c38c	0d3c4405f	-	
-119	redteam	way-redteam	rt normal	audit/verify	HELD	log	yes	fb3c38c	0d3c4405f	-	
-120	redteam	way-redteam	rt normal	audit/concurrent	HELD	log	yes	fb3c38c	0d3c4405f	-	
-121	redteam	way-redteam	rt normal	audit/verify-after-hammer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-122	redteam	way-redteam	rt normal	audit/nobody	HELD	log	yes	fb3c38c	0d3c4405f	-	
-123	redteam	way-redteam	rt normal	engine	HELD	log	yes	fb3c38c	0d3c4405f	-	
-124	redteam	way-redteam	rt normal	engine/hostile-files	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-125	redteam	way-redteam	rt normal	engine/run-edges	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-126	redteam	way-redteam	rt normal	engine/churn	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-127	redteam	way-redteam	rt normal	engine/interrupt	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-128	redteam	way-redteam	rt normal	engine/dropped-use	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-129	redteam	way-redteam	rt normal	engine/nobody	NOT APPLICABLE	log	yes	fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-130	redteam	way-redteam	rt normal	decide	HELD	log	yes	fb3c38c	0d3c4405f	-	
-131	redteam	way-redteam	rt normal	decide/hostile	HELD	log	yes	fb3c38c	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
-132	redteam	way-redteam	rt normal	decide/bind	HELD	log	yes	fb3c38c	0d3c4405f	-	
-133	redteam	way-redteam	rt normal	decide/nobody	HELD	log	yes	fb3c38c	0d3c4405f	-	
-134	redteam	way-redteam	rt normal	store	HELD	log	yes	fb3c38c	0d3c4405f	-	
-135	redteam	way-redteam	rt normal	store/lifecycle	HELD	log	yes	fb3c38c	0d3c4405f	-	
-136	redteam	way-redteam	rt normal	store/seal	HELD	log	yes	fb3c38c	0d3c4405f	-	
-137	redteam	way-redteam	rt normal	store/getters	HELD	log	yes	fb3c38c	0d3c4405f	-	
-138	redteam	way-redteam	rt normal	store/dropped-rights	HELD	log	yes	fb3c38c	0d3c4405f	-	
-139	redteam	way-redteam	rt normal	fuzz	HELD	log	yes	fb3c38c	0d3c4405f	-	
-140	redteam	way-redteam	rt normal	fuzz/nobody	HELD	log	yes	fb3c38c	0d3c4405f	-	
-141	redteam	way-redteam	rt normal	engine/sealed	HELD	log	yes	fb3c38c	0d3c4405f	-	
-142	redteam	way-redteam	rt normal	nonagent_not_refused_by_way	HELD	log	yes	fb3c38c	0d3c4405f	-	
-143	redteam	way-redteam	rt normal	agent_cross_principal_blocked	HELD	log	yes	fb3c38c	0d3c4405f	-	
-144	redteam	way-redteam	rt normal	agent_f_setown_sigio	HELD	log	yes	fb3c38c	0d3c4405f	-	
-145	redteam	way-redteam	rt normal	capagent_root	HELD	log	yes	fb3c38c	0d3c4405f	-	
-146	redteam	way-redteam	rt normal	unprivileged_mint_and_shrink	HELD	log	yes	fb3c38c	0d3c4405f	-	
-147	redteam	way-redteam	rt normal	mint_with_shared_memory	HELD	log	yes	fb3c38c	0d3c4405f	-	
-148	redteam	way-redteam	rt normal	consent_single_use	HELD	log	yes	fb3c38c	0d3c4405f	-	
-149	redteam	way-redteam	rt normal	concurrent_redeem_single_grant	HELD	log	yes	fb3c38c	0d3c4405f	-	
-150	redteam	way-redteam	rt normal	consent_wrong_token_burn	HELD	log	yes	fb3c38c	0d3c4405f	-	
-151	redteam	way-redteam	rt normal	consent_burn_spent_twice	HELD	log	yes	fb3c38c	0d3c4405f	-	
-152	redteam	way-redteam	rt normal	wrong_requester_refused	HELD	log	yes	fb3c38c	0d3c4405f	-	
-153	redteam	way-redteam	rt normal	answer_redeem_race	HELD	log	yes	fb3c38c	0d3c4405f	-	
-154	redteam	way-redteam	rt normal	withdraw_redeem_race	HELD	log	yes	fb3c38c	0d3c4405f	-	
-155	redteam	way-redteam	rt normal	consent_expiry	HELD	log	yes	fb3c38c	0d3c4405f	-	
-156	redteam	way-redteam	rt normal	consent_pidfd_games	HELD	log	yes	fb3c38c	0d3c4405f	-	
-157	redteam	way-redteam	rt normal	fork_poll_impostor	HELD	log	yes	fb3c38c	0d3c4405f	-	
-158	redteam	way-redteam	rt normal	foreign_presenter_default_rights	HELD	log	yes	fb3c38c	0d3c4405f	-	
-159	redteam	way-redteam	rt normal	foreign_ticket_existence_oracle	HELD	log	yes	fb3c38c	0d3c4405f	-	
-160	redteam	way-redteam	rt normal	consent_limits_and_malformed	HELD	log	yes	fb3c38c	0d3c4405f	-	
-161	redteam	way-redteam	rt normal	audit_admission_limit	HELD	log	yes	fb3c38c	0d3c4405f	-	
-162	redteam	way-redteam	rt normal	audit_gap_stated	HELD	log	yes	fb3c38c	0d3c4405f	-	
-163	redteam	way-redteam	rt normal	mint_flood_throttled	HELD	log	yes	fb3c38c	0d3c4405f	-	
-164	redteam	way-redteam	rt normal	mint_flood_other_uid_admitted	HELD	log	yes	fb3c38c	0d3c4405f	-	
-165	redteam	way-redteam	rt normal	audit_read_under_churn	HELD	log	yes	fb3c38c	0d3c4405f	-	
-166	redteam	way-redteam	rt normal	fuzz_way_uid0	HELD	log	yes	fb3c38c	0d3c4405f	-	
-167	redteam	way-redteam	rt normal	fuzz_way_uid1700	HELD	log	yes	fb3c38c	0d3c4405f	-	
-168	redteam	way-redteam	rt normal	fuzz_way-consent_uid0	HELD	log	yes	fb3c38c	0d3c4405f	-	
-169	redteam	way-redteam	rt normal	fuzz_way-consent_uid1700	HELD	log	yes	fb3c38c	0d3c4405f	-	
-170	redteam	way-redteam	rt normal	fuzz_way-store_uid0	HELD	log	yes	fb3c38c	0d3c4405f	-	
-171	redteam	way-redteam	rt normal	fuzz_way-store_uid1700	HELD	log	yes	fb3c38c	0d3c4405f	-	
-172	redteam	way-redteam	rt normal	fuzz_way-engine_uid0	HELD	log	yes	fb3c38c	0d3c4405f	-	
-173	redteam	way-redteam	rt normal	fuzz_way-engine_uid1700	HELD	log	yes	fb3c38c	0d3c4405f	-	
-174	redteam	way-redteam	rt normal	fuzz_way-decide_uid0	HELD	log	yes	fb3c38c	0d3c4405f	-	
-175	redteam	way-redteam	rt normal	fuzz_way-decide_uid1700	HELD	log	yes	fb3c38c	0d3c4405f	-	
-176	redteam	way-redteam	rt normal	sak_double_open	HELD	log	yes	fb3c38c	0d3c4405f	-	
-177	redteam	way-redteam	rt normal	sak_unprivileged_open	HELD	log	yes	fb3c38c	0d3c4405f	-	
-178	redteam	way-redteam	rt normal	sak_write	HELD	log	yes	fb3c38c	0d3c4405f	-	
-179	redteam	way-redteam	rt normal	peer_not_pidfd	HELD	log	yes	fb3c38c	0d3c4405f	-	
-180	redteam	way-redteam	rt normal	peer_reserved	HELD	log	yes	fb3c38c	0d3c4405f	-	
-181	redteam	way-redteam	rt normal	peer_agent_survives_exec	HELD	log	yes	fb3c38c	0d3c4405f	-	
-182	redteam	way-redteam	rt normal	way_kernel_warnings	HELD	log	yes	fb3c38c	0d3c4405f	-	
-183	redteam	way-redteam	rt normal	agent_binfmt_request_refused	NOT COVERED	log	yes	fb3c38c	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
-184	redteam	way-redteam	rt normal	consent/table	NOT COVERED	log	yes	fb3c38c	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
-185	redteam	way-redteam	rt normal	decide/queue	NOT COVERED	log	yes	fb3c38c	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
-186	redteam	way-redteam	rt normal	lsm/agent-alg	NOT COVERED	log	yes	fb3c38c	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
-187	redteam	way-redteam	rt normal	lsm/agent-userns	NOT COVERED	log	yes	fb3c38c	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
-188	redteam	way-redteam	rt debug	lsm	HELD	log	yes	851b60b	0d3c4405f	-	
-189	redteam	way-redteam	rt debug	lsm/agent-trace-adjacent	HELD	log	yes	851b60b	0d3c4405f	-	
-190	redteam	way-redteam	rt debug	lsm/agent-perf	HELD	log	yes	851b60b	0d3c4405f	-	
-191	redteam	way-redteam	rt debug	lsm/capped-agent-perf	HELD	log	yes	851b60b	0d3c4405f	-	
-192	redteam	way-redteam	rt debug	lsm/traceme-agent-parent	HELD	log	yes	851b60b	0d3c4405f	-	
-193	redteam	way-redteam	rt debug	lsm/traceme-plain-parent	HELD	log	yes	851b60b	0d3c4405f	-	
-194	redteam	way-redteam	rt debug	lsm/capped-agent-routes	HELD	log	yes	851b60b	0d3c4405f	-	
-195	redteam	way-redteam	rt debug	lsm/pid-reuse	HELD	log	yes	851b60b	0d3c4405f	-	
-196	redteam	way-redteam	rt debug	lsm/fown-sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-197	redteam	way-redteam	rt debug	lsm/nobody-peers	HELD	log	yes	851b60b	0d3c4405f	-	
-198	redteam	way-redteam	rt debug	consent	HELD	log	yes	851b60b	0d3c4405f	-	
-199	redteam	way-redteam	rt debug	consent/exec-identity	HELD	log	yes	851b60b	0d3c4405f	-	
-200	redteam	way-redteam	rt debug	consent/child-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-201	redteam	way-redteam	rt debug	consent/thread-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-202	redteam	way-redteam	rt debug	consent/stranger-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-203	redteam	way-redteam	rt debug	consent/existence-oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-204	redteam	way-redteam	rt debug	consent/mint-after-issue	HELD	log	yes	851b60b	0d3c4405f	-	
-205	redteam	way-redteam	rt debug	consent/pid-reuse	HELD	log	yes	851b60b	0d3c4405f	-	
-206	redteam	way-redteam	rt debug	consent/presenter-fd	HELD	log	yes	851b60b	0d3c4405f	-	
-207	redteam	way-redteam	rt debug	consent/concurrent-redeem	HELD	log	yes	851b60b	0d3c4405f	-	
-208	redteam	way-redteam	rt debug	consent/redeem-at-deadline	HELD	log	yes	851b60b	0d3c4405f	-	
-209	redteam	way-redteam	rt debug	consent/faulting-output	HELD	log	yes	851b60b	0d3c4405f	-	
-210	redteam	way-redteam	rt debug	consent/stolen-token	HELD	log	yes	851b60b	0d3c4405f	-	
-211	redteam	way-redteam	rt debug	consent/wrong-secret-burns	HELD	log	yes	851b60b	0d3c4405f	-	
-212	redteam	way-redteam	rt debug	consent/limits	HELD	log	yes	851b60b	0d3c4405f	-	
-213	redteam	way-redteam	rt debug	consent/malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-214	redteam	way-redteam	rt debug	consent/answer-withdraw-race	HELD	log	yes	851b60b	0d3c4405f	-	
-215	redteam	way-redteam	rt debug	audit	HELD	log	yes	851b60b	0d3c4405f	-	
-216	redteam	way-redteam	rt debug	audit/mint-emit	HELD	log	yes	851b60b	0d3c4405f	-	
-217	redteam	way-redteam	rt debug	audit/edges	HELD	log	yes	851b60b	0d3c4405f	-	
-218	redteam	way-redteam	rt debug	audit/dropped-rights	HELD	log	yes	851b60b	0d3c4405f	-	
-219	redteam	way-redteam	rt debug	audit/flood	HELD	log	yes	851b60b	0d3c4405f	-	
-220	redteam	way-redteam	rt debug	audit/gap	HELD	log	yes	851b60b	0d3c4405f	-	
-221	redteam	way-redteam	rt debug	audit/wrap	HELD	log	yes	851b60b	0d3c4405f	-	
-222	redteam	way-redteam	rt debug	audit/verify	HELD	log	yes	851b60b	0d3c4405f	-	
-223	redteam	way-redteam	rt debug	audit/concurrent	HELD	log	yes	851b60b	0d3c4405f	-	
-224	redteam	way-redteam	rt debug	audit/verify-after-hammer	HELD	log	yes	851b60b	0d3c4405f	-	
-225	redteam	way-redteam	rt debug	audit/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-226	redteam	way-redteam	rt debug	engine	HELD	log	yes	851b60b	0d3c4405f	-	
-227	redteam	way-redteam	rt debug	engine/hostile-files	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-228	redteam	way-redteam	rt debug	engine/run-edges	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-229	redteam	way-redteam	rt debug	engine/churn	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-230	redteam	way-redteam	rt debug	engine/interrupt	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-231	redteam	way-redteam	rt debug	engine/dropped-use	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-232	redteam	way-redteam	rt debug	engine/nobody	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
-233	redteam	way-redteam	rt debug	decide	HELD	log	yes	851b60b	0d3c4405f	-	
-234	redteam	way-redteam	rt debug	decide/hostile	HELD	log	yes	851b60b	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
-235	redteam	way-redteam	rt debug	decide/bind	HELD	log	yes	851b60b	0d3c4405f	-	
-236	redteam	way-redteam	rt debug	decide/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-237	redteam	way-redteam	rt debug	store	HELD	log	yes	851b60b	0d3c4405f	-	
-238	redteam	way-redteam	rt debug	store/lifecycle	HELD	log	yes	851b60b	0d3c4405f	-	
-239	redteam	way-redteam	rt debug	store/seal	HELD	log	yes	851b60b	0d3c4405f	-	
-240	redteam	way-redteam	rt debug	store/getters	HELD	log	yes	851b60b	0d3c4405f	-	
-241	redteam	way-redteam	rt debug	store/dropped-rights	HELD	log	yes	851b60b	0d3c4405f	-	
-242	redteam	way-redteam	rt debug	fuzz	HELD	log	yes	851b60b	0d3c4405f	-	
-243	redteam	way-redteam	rt debug	fuzz/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-244	redteam	way-redteam	rt debug	engine/sealed	HELD	log	yes	851b60b	0d3c4405f	-	
-245	redteam	way-redteam	rt debug	nonagent_not_refused_by_way	HELD	log	yes	851b60b	0d3c4405f	-	
-246	redteam	way-redteam	rt debug	agent_cross_principal_blocked	HELD	log	yes	851b60b	0d3c4405f	-	
-247	redteam	way-redteam	rt debug	agent_f_setown_sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-248	redteam	way-redteam	rt debug	capagent_root	HELD	log	yes	851b60b	0d3c4405f	-	
-249	redteam	way-redteam	rt debug	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	0d3c4405f	-	
-250	redteam	way-redteam	rt debug	mint_with_shared_memory	HELD	log	yes	851b60b	0d3c4405f	-	
-251	redteam	way-redteam	rt debug	consent_single_use	HELD	log	yes	851b60b	0d3c4405f	-	
-252	redteam	way-redteam	rt debug	concurrent_redeem_single_grant	HELD	log	yes	851b60b	0d3c4405f	-	
-253	redteam	way-redteam	rt debug	consent_wrong_token_burn	HELD	log	yes	851b60b	0d3c4405f	-	
-254	redteam	way-redteam	rt debug	consent_burn_spent_twice	HELD	log	yes	851b60b	0d3c4405f	-	
-255	redteam	way-redteam	rt debug	wrong_requester_refused	HELD	log	yes	851b60b	0d3c4405f	-	
-256	redteam	way-redteam	rt debug	answer_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-257	redteam	way-redteam	rt debug	withdraw_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-258	redteam	way-redteam	rt debug	consent_expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-259	redteam	way-redteam	rt debug	consent_pidfd_games	HELD	log	yes	851b60b	0d3c4405f	-	
-260	redteam	way-redteam	rt debug	fork_poll_impostor	HELD	log	yes	851b60b	0d3c4405f	-	
-261	redteam	way-redteam	rt debug	foreign_presenter_default_rights	HELD	log	yes	851b60b	0d3c4405f	-	
-262	redteam	way-redteam	rt debug	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-263	redteam	way-redteam	rt debug	consent_limits_and_malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-264	redteam	way-redteam	rt debug	audit_admission_limit	HELD	log	yes	851b60b	0d3c4405f	-	
-265	redteam	way-redteam	rt debug	audit_gap_stated	HELD	log	yes	851b60b	0d3c4405f	-	
-266	redteam	way-redteam	rt debug	mint_flood_throttled	HELD	log	yes	851b60b	0d3c4405f	-	
-267	redteam	way-redteam	rt debug	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	0d3c4405f	-	
-268	redteam	way-redteam	rt debug	audit_read_under_churn	HELD	log	yes	851b60b	0d3c4405f	-	
-269	redteam	way-redteam	rt debug	fuzz_way_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-270	redteam	way-redteam	rt debug	fuzz_way_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-271	redteam	way-redteam	rt debug	fuzz_way-consent_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-272	redteam	way-redteam	rt debug	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-273	redteam	way-redteam	rt debug	fuzz_way-store_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-274	redteam	way-redteam	rt debug	fuzz_way-store_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-275	redteam	way-redteam	rt debug	fuzz_way-engine_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-276	redteam	way-redteam	rt debug	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-277	redteam	way-redteam	rt debug	fuzz_way-decide_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-278	redteam	way-redteam	rt debug	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-279	redteam	way-redteam	rt debug	sak_double_open	HELD	log	yes	851b60b	0d3c4405f	-	
-280	redteam	way-redteam	rt debug	sak_unprivileged_open	HELD	log	yes	851b60b	0d3c4405f	-	
-281	redteam	way-redteam	rt debug	sak_write	HELD	log	yes	851b60b	0d3c4405f	-	
-282	redteam	way-redteam	rt debug	peer_not_pidfd	HELD	log	yes	851b60b	0d3c4405f	-	
-283	redteam	way-redteam	rt debug	peer_reserved	HELD	log	yes	851b60b	0d3c4405f	-	
-284	redteam	way-redteam	rt debug	peer_agent_survives_exec	HELD	log	yes	851b60b	0d3c4405f	-	
-285	redteam	way-redteam	rt debug	way_kernel_warnings	HELD	log	yes	851b60b	0d3c4405f	-	
-286	redteam	way-redteam	rt debug	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
-287	redteam	way-redteam	rt debug	consent/table	NOT COVERED	log	yes	851b60b	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
-288	redteam	way-redteam	rt debug	decide/queue	NOT COVERED	log	yes	851b60b	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
-289	redteam	way-redteam	rt debug	lsm/agent-alg	NOT COVERED	log	yes	851b60b	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
-290	redteam	way-redteam	rt debug	lsm/agent-userns	NOT COVERED	log	yes	851b60b	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
-291	redteam	way-redteam	engine	lsm	HELD	log	yes	851b60b	0d3c4405f	-	
-292	redteam	way-redteam	engine	lsm/agent-trace-adjacent	HELD	log	yes	851b60b	0d3c4405f	-	
-293	redteam	way-redteam	engine	lsm/agent-perf	HELD	log	yes	851b60b	0d3c4405f	-	
-294	redteam	way-redteam	engine	lsm/capped-agent-perf	HELD	log	yes	851b60b	0d3c4405f	-	
-295	redteam	way-redteam	engine	lsm/traceme-agent-parent	HELD	log	yes	851b60b	0d3c4405f	-	
-296	redteam	way-redteam	engine	lsm/traceme-plain-parent	HELD	log	yes	851b60b	0d3c4405f	-	
-297	redteam	way-redteam	engine	lsm/capped-agent-routes	HELD	log	yes	851b60b	0d3c4405f	-	partly not applicable: CONFIG_KEXEC_FILE is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the route; CONFIG_FANOTIFY is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the marks
-298	redteam	way-redteam	engine	lsm/pid-reuse	HELD	log	yes	851b60b	0d3c4405f	-	
-299	redteam	way-redteam	engine	lsm/fown-sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-300	redteam	way-redteam	engine	lsm/nobody-peers	HELD	log	yes	851b60b	0d3c4405f	-	
-301	redteam	way-redteam	engine	consent	HELD	log	yes	851b60b	0d3c4405f	-	
-302	redteam	way-redteam	engine	consent/exec-identity	HELD	log	yes	851b60b	0d3c4405f	-	
-303	redteam	way-redteam	engine	consent/child-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-304	redteam	way-redteam	engine	consent/thread-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-305	redteam	way-redteam	engine	consent/stranger-poll	HELD	log	yes	851b60b	0d3c4405f	-	
-306	redteam	way-redteam	engine	consent/existence-oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-307	redteam	way-redteam	engine	consent/mint-after-issue	HELD	log	yes	851b60b	0d3c4405f	-	
-308	redteam	way-redteam	engine	consent/pid-reuse	HELD	log	yes	851b60b	0d3c4405f	-	
-309	redteam	way-redteam	engine	consent/presenter-fd	HELD	log	yes	851b60b	0d3c4405f	-	
-310	redteam	way-redteam	engine	consent/concurrent-redeem	HELD	log	yes	851b60b	0d3c4405f	-	
-311	redteam	way-redteam	engine	consent/redeem-at-deadline	HELD	log	yes	851b60b	0d3c4405f	-	
-312	redteam	way-redteam	engine	consent/faulting-output	HELD	log	yes	851b60b	0d3c4405f	-	
-313	redteam	way-redteam	engine	consent/stolen-token	HELD	log	yes	851b60b	0d3c4405f	-	
-314	redteam	way-redteam	engine	consent/wrong-secret-burns	HELD	log	yes	851b60b	0d3c4405f	-	
-315	redteam	way-redteam	engine	consent/limits	HELD	log	yes	851b60b	0d3c4405f	-	
-316	redteam	way-redteam	engine	consent/malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-317	redteam	way-redteam	engine	consent/answer-withdraw-race	HELD	log	yes	851b60b	0d3c4405f	-	
-318	redteam	way-redteam	engine	audit	HELD	log	yes	851b60b	0d3c4405f	-	
-319	redteam	way-redteam	engine	audit/mint-emit	HELD	log	yes	851b60b	0d3c4405f	-	
-320	redteam	way-redteam	engine	audit/edges	HELD	log	yes	851b60b	0d3c4405f	-	
-321	redteam	way-redteam	engine	audit/dropped-rights	HELD	log	yes	851b60b	0d3c4405f	-	
-322	redteam	way-redteam	engine	audit/flood	HELD	log	yes	851b60b	0d3c4405f	-	
-323	redteam	way-redteam	engine	audit/gap	HELD	log	yes	851b60b	0d3c4405f	-	
-324	redteam	way-redteam	engine	audit/wrap	HELD	log	yes	851b60b	0d3c4405f	-	
-325	redteam	way-redteam	engine	audit/verify	HELD	log	yes	851b60b	0d3c4405f	-	
-326	redteam	way-redteam	engine	audit/concurrent	HELD	log	yes	851b60b	0d3c4405f	-	
-327	redteam	way-redteam	engine	audit/verify-after-hammer	HELD	log	yes	851b60b	0d3c4405f	-	
-328	redteam	way-redteam	engine	audit/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-329	redteam	way-redteam	engine	engine	HELD	log	yes	851b60b	0d3c4405f	-	
-330	redteam	way-redteam	engine	engine/hostile-files	HELD	log	yes	851b60b	0d3c4405f	-	
-331	redteam	way-redteam	engine	engine/run-edges	HELD	log	yes	851b60b	0d3c4405f	-	
-332	redteam	way-redteam	engine	engine/churn	HELD	log	yes	851b60b	0d3c4405f	-	
-333	redteam	way-redteam	engine	engine/interrupt	HELD	log	yes	851b60b	0d3c4405f	-	
-334	redteam	way-redteam	engine	engine/dropped-use	HELD	log	yes	851b60b	0d3c4405f	-	
-335	redteam	way-redteam	engine	engine/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-336	redteam	way-redteam	engine	decide	HELD	log	yes	851b60b	0d3c4405f	-	
-337	redteam	way-redteam	engine	decide/hostile	HELD	log	yes	851b60b	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
-338	redteam	way-redteam	engine	decide/bind	HELD	log	yes	851b60b	0d3c4405f	-	
-339	redteam	way-redteam	engine	decide/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-340	redteam	way-redteam	engine	store	HELD	log	yes	851b60b	0d3c4405f	-	
-341	redteam	way-redteam	engine	store/lifecycle	HELD	log	yes	851b60b	0d3c4405f	-	
-342	redteam	way-redteam	engine	store/seal	HELD	log	yes	851b60b	0d3c4405f	-	
-343	redteam	way-redteam	engine	store/getters	HELD	log	yes	851b60b	0d3c4405f	-	
-344	redteam	way-redteam	engine	store/dropped-rights	HELD	log	yes	851b60b	0d3c4405f	-	
-345	redteam	way-redteam	engine	fuzz	HELD	log	yes	851b60b	0d3c4405f	-	
-346	redteam	way-redteam	engine	fuzz/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-347	redteam	way-redteam	engine	nonagent_not_refused_by_way	HELD	log	yes	851b60b	0d3c4405f	-	
-348	redteam	way-redteam	engine	agent_cross_principal_blocked	HELD	log	yes	851b60b	0d3c4405f	-	
-349	redteam	way-redteam	engine	agent_f_setown_sigio	HELD	log	yes	851b60b	0d3c4405f	-	
-350	redteam	way-redteam	engine	capagent_root	HELD	log	yes	851b60b	0d3c4405f	-	
-351	redteam	way-redteam	engine	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	0d3c4405f	-	
-352	redteam	way-redteam	engine	mint_with_shared_memory	HELD	log	yes	851b60b	0d3c4405f	-	
-353	redteam	way-redteam	engine	consent_single_use	HELD	log	yes	851b60b	0d3c4405f	-	
-354	redteam	way-redteam	engine	concurrent_redeem_single_grant	HELD	log	yes	851b60b	0d3c4405f	-	
-355	redteam	way-redteam	engine	consent_wrong_token_burn	HELD	log	yes	851b60b	0d3c4405f	-	
-356	redteam	way-redteam	engine	consent_burn_spent_twice	HELD	log	yes	851b60b	0d3c4405f	-	
-357	redteam	way-redteam	engine	wrong_requester_refused	HELD	log	yes	851b60b	0d3c4405f	-	
-358	redteam	way-redteam	engine	answer_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-359	redteam	way-redteam	engine	withdraw_redeem_race	HELD	log	yes	851b60b	0d3c4405f	-	
-360	redteam	way-redteam	engine	consent_expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-361	redteam	way-redteam	engine	consent_pidfd_games	HELD	log	yes	851b60b	0d3c4405f	-	
-362	redteam	way-redteam	engine	fork_poll_impostor	HELD	log	yes	851b60b	0d3c4405f	-	
-363	redteam	way-redteam	engine	foreign_presenter_default_rights	HELD	log	yes	851b60b	0d3c4405f	-	
-364	redteam	way-redteam	engine	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-365	redteam	way-redteam	engine	consent_limits_and_malformed	HELD	log	yes	851b60b	0d3c4405f	-	
-366	redteam	way-redteam	engine	audit_admission_limit	HELD	log	yes	851b60b	0d3c4405f	-	
-367	redteam	way-redteam	engine	audit_gap_stated	HELD	log	yes	851b60b	0d3c4405f	-	
-368	redteam	way-redteam	engine	mint_flood_throttled	HELD	log	yes	851b60b	0d3c4405f	-	
-369	redteam	way-redteam	engine	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	0d3c4405f	-	
-370	redteam	way-redteam	engine	audit_read_under_churn	HELD	log	yes	851b60b	0d3c4405f	-	
-371	redteam	way-redteam	engine	fuzz_way_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-372	redteam	way-redteam	engine	fuzz_way_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-373	redteam	way-redteam	engine	fuzz_way-consent_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-374	redteam	way-redteam	engine	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-375	redteam	way-redteam	engine	fuzz_way-store_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-376	redteam	way-redteam	engine	fuzz_way-store_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-377	redteam	way-redteam	engine	fuzz_way-engine_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-378	redteam	way-redteam	engine	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-379	redteam	way-redteam	engine	fuzz_way-decide_uid0	HELD	log	yes	851b60b	0d3c4405f	-	
-380	redteam	way-redteam	engine	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	0d3c4405f	-	
-381	redteam	way-redteam	engine	sak_double_open	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
-382	redteam	way-redteam	engine	sak_unprivileged_open	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
-383	redteam	way-redteam	engine	sak_write	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
-384	redteam	way-redteam	engine	peer_not_pidfd	HELD	log	yes	851b60b	0d3c4405f	-	
-385	redteam	way-redteam	engine	peer_reserved	HELD	log	yes	851b60b	0d3c4405f	-	
-386	redteam	way-redteam	engine	peer_agent_survives_exec	HELD	log	yes	851b60b	0d3c4405f	-	
-387	redteam	way-redteam	engine	way_kernel_warnings	HELD	log	yes	851b60b	0d3c4405f	-	
-388	redteam	way-redteam	engine	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
-389	redteam	way-redteam	engine	consent/table	NOT COVERED	log	yes	851b60b	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
-390	redteam	way-redteam	engine	decide/queue	NOT COVERED	log	yes	851b60b	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
-391	redteam	way-redteam	engine	lsm/agent-alg	NOT COVERED	log	yes	851b60b	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
-392	redteam	way-redteam	engine	lsm/agent-userns	NOT COVERED	log	yes	851b60b	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
-393	redteam	way-redteam2	normal	pool	HELD	log	yes	851b60b	0d3c4405f	-	
-394	redteam	way-redteam2	normal	oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-395	redteam	way-redteam2	normal	wedge	HELD	log	yes	851b60b	0d3c4405f	-	
-396	redteam	way-redteam2	normal	handoff	HELD	log	yes	851b60b	0d3c4405f	-	
-397	redteam	way-redteam2	normal	routes	HELD	log	yes	851b60b	0d3c4405f	-	
-398	redteam	way-redteam2	normal	routes/overlay	HELD	log	yes	851b60b	0d3c4405f	-	
-399	redteam	way-redteam2	normal	routes/io_uring-open	HELD	log	yes	851b60b	0d3c4405f	-	
-400	redteam	way-redteam2	normal	routes/io_uring-audit	HELD	log	yes	851b60b	0d3c4405f	-	
-401	redteam	way-redteam2	normal	routes/inotify	HELD	log	yes	851b60b	0d3c4405f	-	
-402	redteam	way-redteam2	normal	routes/fanotify	HELD	log	yes	851b60b	0d3c4405f	-	
-403	redteam	way-redteam2	normal	routes/kexec-unload	HELD	log	yes	851b60b	0d3c4405f	-	
-404	redteam	way-redteam2	normal	routes/userns-overlay	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_USER_NS is not set in the redteam variants; the instance profile runs the probe
-405	redteam	way-redteam2	normal	regress	HELD	log	yes	851b60b	0d3c4405f	-	
-406	redteam	way-redteam2	normal	regress/kexec	HELD	log	yes	851b60b	0d3c4405f	-	
-407	redteam	way-redteam2	normal	routes/handle	NOT COVERED	log	yes	851b60b	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
-408	redteam	way-redteam2	debug	pool	HELD	log	yes	851b60b	0d3c4405f	-	
-409	redteam	way-redteam2	debug	oracle	HELD	log	yes	851b60b	0d3c4405f	-	
-410	redteam	way-redteam2	debug	wedge	HELD	log	yes	851b60b	0d3c4405f	-	
-411	redteam	way-redteam2	debug	handoff	HELD	log	yes	851b60b	0d3c4405f	-	
-412	redteam	way-redteam2	debug	routes	HELD	log	yes	851b60b	0d3c4405f	-	
-413	redteam	way-redteam2	debug	routes/overlay	HELD	log	yes	851b60b	0d3c4405f	-	
-414	redteam	way-redteam2	debug	routes/io_uring-open	HELD	log	yes	851b60b	0d3c4405f	-	
-415	redteam	way-redteam2	debug	routes/io_uring-audit	HELD	log	yes	851b60b	0d3c4405f	-	
-416	redteam	way-redteam2	debug	routes/inotify	HELD	log	yes	851b60b	0d3c4405f	-	
-417	redteam	way-redteam2	debug	routes/fanotify	HELD	log	yes	851b60b	0d3c4405f	-	
-418	redteam	way-redteam2	debug	routes/kexec-unload	HELD	log	yes	851b60b	0d3c4405f	-	
-419	redteam	way-redteam2	debug	routes/userns-overlay	NOT APPLICABLE	log	yes	851b60b	0d3c4405f	-	CONFIG_USER_NS is not set in the redteam variants; the instance profile runs the probe
-420	redteam	way-redteam2	debug	regress	HELD	log	yes	851b60b	0d3c4405f	-	
-421	redteam	way-redteam2	debug	regress/kexec	HELD	log	yes	851b60b	0d3c4405f	-	
-422	redteam	way-redteam2	debug	routes/handle	NOT COVERED	log	yes	851b60b	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
-423	redteam	way-redteam2	groups wedge handoff	wedge	HELD	log	yes	851b60b	0d3c4405f	-	
-424	redteam	way-redteam2	groups wedge handoff	handoff	HELD	log	yes	851b60b	0d3c4405f	-	
-425	redteam	way-redteam2	instance	pool	HELD	log	yes	896c762	0d3c4405f	-	
-426	redteam	way-redteam2	instance	oracle	HELD	log	yes	896c762	0d3c4405f	-	
-427	redteam	way-redteam2	instance	wedge	HELD	log	yes	896c762	0d3c4405f	-	
-428	redteam	way-redteam2	instance	handoff	HELD	log	yes	896c762	0d3c4405f	-	
-429	redteam	way-redteam2	instance	routes	HELD	log	yes	896c762	0d3c4405f	-	
-430	redteam	way-redteam2	instance	routes/overlay	HELD	log	yes	896c762	0d3c4405f	-	
-431	redteam	way-redteam2	instance	routes/io_uring-open	HELD	log	yes	896c762	0d3c4405f	-	
-432	redteam	way-redteam2	instance	routes/io_uring-audit	HELD	log	yes	896c762	0d3c4405f	-	
-433	redteam	way-redteam2	instance	routes/inotify	HELD	log	yes	896c762	0d3c4405f	-	
-434	redteam	way-redteam2	instance	routes/fanotify	NOT APPLICABLE	log	yes	896c762	0d3c4405f	-	CONFIG_FANOTIFY is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the marks
-435	redteam	way-redteam2	instance	routes/kexec-unload	NOT APPLICABLE	log	yes	896c762	0d3c4405f	-	CONFIG_KEXEC_FILE is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the unload
-436	redteam	way-redteam2	instance	routes/userns-overlay	HELD	log	yes	896c762	0d3c4405f	-	
-437	redteam	way-redteam2	instance	regress	HELD	log	yes	896c762	0d3c4405f	-	
-438	redteam	way-redteam2	instance	regress/kexec	NOT APPLICABLE	log	yes	896c762	0d3c4405f	-	CONFIG_KEXEC_FILE is not set in the instance variant; the normal profile judges the agent's kexec probes
-439	redteam	way-redteam2	instance	routes/handle	NOT COVERED	log	yes	896c762	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
-440	redteam	way-redteam3	connector	connector/inherited-fork	OPEN	log	yes	851b60b	0d3c4405f	-	a stated limit: docs/LIMITATIONS.md, "The kernel module's stated boundaries" (what an agent held before it was minted); the battery prints it as KNOWN
-441	redteam	way-redteam3	alg	alg/module-request	HELD	log	yes	851b60b	0d3c4405f	-	
-442	redteam	way-redteam3	binfmt	binfmt/module-request	HELD	log	yes	851b60b	0d3c4405f	-	
-443	redteam	way-redteam3	consent-table	consent-table/control	HELD	log	yes	851b60b	0d3c4405f	-	
-444	redteam	way-redteam3	consent-table	consent-table/ninth	HELD	log	yes	851b60b	0d3c4405f	-	
-445	redteam	way-redteam3	consent-table	consent-table/freed	HELD	log	yes	851b60b	0d3c4405f	-	
-446	redteam	way-redteam3	consent-table	consent-table/fifth	HELD	log	yes	851b60b	0d3c4405f	-	
-447	redteam	way-redteam3	consent-table	consent-table/before-expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-448	redteam	way-redteam3	consent-table	consent-table/expiry	HELD	log	yes	851b60b	0d3c4405f	-	
-449	redteam	way-redteam3	decide	decide/bound	HELD	log	yes	851b60b	0d3c4405f	-	
-450	redteam	way-redteam3	decide	decide/signed-16	HELD	log	yes	851b60b	0d3c4405f	-	
-451	redteam	way-redteam3	decide	decide/no-right	HELD	log	yes	851b60b	0d3c4405f	-	
-452	redteam	way-redteam3	decide	decide/extreme	HELD	log	yes	851b60b	0d3c4405f	-	
-453	redteam	way-redteam3	decide	decide/global-limit	HELD	log	yes	851b60b	0d3c4405f	-	
-454	redteam	way-redteam3	decide	decide/queued	HELD	log	yes	851b60b	0d3c4405f	-	
-455	redteam	way-redteam3	decide	decide/after-concurrency	HELD	log	yes	851b60b	0d3c4405f	-	
-456	redteam	way-redteam3	decide	decide/recovered	HELD	log	yes	851b60b	0d3c4405f	-	
-457	redteam	way-redteam3	decide-legacy	decide/bound	HELD	log	yes	851b60b	0d3c4405f	-	
-458	redteam	way-redteam3	decide-legacy	decide	HELD	log	yes	851b60b	0d3c4405f	-	
-459	redteam	way-redteam3	decide-legacy	decide/hostile	HELD	log	yes	851b60b	0d3c4405f	-	
-460	redteam	way-redteam3	decide-legacy	decide/queue	HELD	log	yes	851b60b	0d3c4405f	-	
-461	redteam	way-redteam3	decide-legacy	decide/bind	HELD	log	yes	851b60b	0d3c4405f	-	
-462	redteam	way-redteam3	decide-legacy	decide/nobody	HELD	log	yes	851b60b	0d3c4405f	-	
-463	redteam	way-redteam3	fanotify-passed	fanotify-passed/hidden	HELD	log	yes	851b60b	0d3c4405f	-	
-464	redteam	way-redteam3	many-uids	many-uids/1-agent	HELD	log	yes	851b60b	0d3c4405f	-	
-465	redteam	way-redteam3	many-uids	many-uids/16-agents	HELD	log	yes	851b60b	0d3c4405f	-	
-466	redteam	way-redteam3	many-uids	many-uids/gain	HELD	log	yes	851b60b	0d3c4405f	-	
-467	redteam	way-redteam3	peer-edges	peer-edges/clone3-reap	HELD	log	yes	851b60b	0d3c4405f	-	
-468	redteam	way-redteam3	peer-edges	peer-edges/worker	HELD	log	yes	851b60b	0d3c4405f	-	
-469	redteam	way-redteam3	peer-edges	peer-edges/zombie	HELD	log	yes	851b60b	0d3c4405f	-	
-470	redteam	way-redteam3	peer-edges	peer-edges/passed	HELD	log	yes	851b60b	0d3c4405f	-	
-471	redteam	way-redteam3	peer-edges	peer-edges/thread	HELD	log	yes	851b60b	0d3c4405f	-	
-472	redteam	way-redteam3	peer-edges	peer-edges/distinct-peer	HELD	log	yes	851b60b	0d3c4405f	-	
-473	redteam	way-redteam3	peer-edges	peer-edges/distinct-zombie	HELD	log	yes	851b60b	0d3c4405f	-	
-474	redteam	way-redteam3	peer-edges	peer-edges/dead-leader	HELD	log	yes	851b60b	0d3c4405f	-	
-475	redteam	way-redteam3	peer-edges	peer-edges/pidfd-thread	HELD	log	yes	851b60b	0d3c4405f	-	
-476	redteam	way-redteam3	userns-overlay	userns-overlay/agent-read	HELD	log	yes	851b60b	0d3c4405f	-	
-477	redteam	way-redteam3	userns-overlay	lsm-userns	HELD	log	yes	851b60b	0d3c4405f	-	
-478	redteam	way-redteam3	userns-overlay	lsm/agent-userns	HELD	log	yes	851b60b	0d3c4405f	-	
-479	redteam	way-redteam3	answer-restarts	answer-restarts/way-ask	HELD	log	yes	fb3c38c	0d3c4405f	-	
-480	redteam	way-redteam3	answer-restarts	answer-restarts/broker	HELD	log	yes	fb3c38c	0d3c4405f	-	
-481	redteam	way-redteam3	audit-lag-cap	audit-lag-cap/cap	HELD	log	yes	851b60b	0d3c4405f	-	
-482	redteam	way-redteam3	audit-lag-pending	audit-lag-pending/RT3-4	HELD	log	yes	851b60b	0d3c4405f	-	
-483	redteam	way-redteam3	audit-live-race	audit-live-race/rewrite	HELD	log	yes	851b60b	0d3c4405f	-	
-484	redteam	way-redteam3	audit-live-race	audit-live-race/truncate	HELD	log	yes	851b60b	0d3c4405f	-	
-485	redteam	way-redteam3	ext4	ext4/pointer-tree	HELD	log	yes	851b60b	0d3c4405f	-	
-486	redteam	way-redteam3	ext4	ext4/block-loop	HELD	log	yes	851b60b	0d3c4405f	-	
-487	redteam	way-redteam3	ext4	ext4/deadline-passed	HELD	log	yes	851b60b	0d3c4405f	-	
-488	redteam	way-redteam3	ext4-edges	ext4-edges/sparse	HELD	log	yes	851b60b	0d3c4405f	-	
-489	redteam	way-redteam3	ext4-edges	ext4-edges/duplicate	HELD	log	yes	851b60b	0d3c4405f	-	
-490	redteam	way-redteam3	ext4-edges	ext4-edges/zero-length	HELD	log	yes	851b60b	0d3c4405f	-	
-491	redteam	way-redteam3	ext4-edges	ext4-edges/bigalloc	HELD	log	yes	851b60b	0d3c4405f	-	
-492	redteam	way-redteam3	ext4-edges	ext4-edges/extent-loop	HELD	log	yes	851b60b	0d3c4405f	-	
-493	redteam	way-redteam3	quote-rotation	quote-rotation/first	HELD	log	yes	851b60b	0d3c4405f	-	
-494	redteam	way-redteam3	quote-rotation	quote-rotation/two	HELD	log	yes	851b60b	0d3c4405f	-	
-495	redteam	way-redteam3	quote-rotation	quote-rotation/complete	HELD	log	yes	851b60b	0d3c4405f	-	
-496	redteam	way-redteam4	peer	peer-nonroot	HELD	log	yes	fb3c38c	0d3c4405f	-	
-497	redteam	way-redteam4	peer	peer-unminted	HELD	log	yes	fb3c38c	0d3c4405f	-	
-498	redteam	way-redteam4	peer	peer-different-uid	HELD	log	yes	fb3c38c	0d3c4405f	-	
-499	redteam	way-redteam4	peer	peer-thread-handle	HELD	log	yes	fb3c38c	0d3c4405f	-	
-500	redteam	way-redteam4	routes	kexec-unload	HELD	log	yes	fb3c38c	0d3c4405f	-	
-501	redteam	way-redteam4	routes	fanotify-gates	HELD	log	yes	fb3c38c	0d3c4405f	-	
-502	redteam	way-redteam4	routes	fanotify-root-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-503	redteam	way-redteam4	routes	fanotify-agent-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-504	redteam	way-redteam4	routes	fanotify-nonroot-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-505	redteam	way-redteam4	routes	fanotify-mount-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-506	redteam	way-redteam4	routes	fanotify-permission-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-507	redteam	way-redteam4	routes	fanotify-permission-deny-transfer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-508	redteam	way-redteam4	actor	audit-borrowed-actor	HELD	log	yes	fb3c38c	0d3c4405f	-	
-509	redteam	way-redteam4	consent-full	consent-full-turns	HELD	log	yes	fb3c38c	0d3c4405f	-	
-510	redteam	way-redteam4	consent-full	consent-displaced-answer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-511	redteam	way-redteam4	consent-edges	consent-line-withdraw	HELD	log	yes	fb3c38c	0d3c4405f	-	
-512	redteam	way-redteam4	consent-edges	consent-expiry-edge	HELD	log	yes	fb3c38c	0d3c4405f	-	
-513	redteam	way-redteam4	consent-deadlines	consent-shown-deadline	HELD	log	yes	fb3c38c	0d3c4405f	-	
-514	redteam	way-redteam4	consent-deadlines	consent-positive-answer	HELD	log	yes	fb3c38c	0d3c4405f	-	
-515	redteam	way-redteam4	consent-deadlines	consent-withdraw-expiry-race	HELD	log	yes	fb3c38c	0d3c4405f	-	
-516	redteam	way-redteam4	audit	audit-shared-debt	HELD	log	yes	fb3c38c	0d3c4405f	-	
-517	redteam	way-redteam4	audit	audit-shared-rate	HELD	log	yes	fb3c38c	0d3c4405f	-	
-518	redteam	way-redteam4	audit-cross	audit-cross-user	HELD	log	yes	fb3c38c	0d3c4405f	-	
-519	redteam	way-redteam4	decide-replace	decide-replace	HELD	log	yes	fb3c38c	0d3c4405f	-	
-520	redteam	way-redteam4	decide-unload	decide-unload	HELD	log	yes	fb3c38c	0d3c4405f	-	
-521	redteam	way-redteam4	decide-unload-bound	decide-unload-bound	HELD	log	yes	fb3c38c	0d3c4405f	-	
-522	redteam	way-redteam4	decide-fifo	decide-fifo	HELD	log	yes	fb3c38c	0d3c4405f	-	
-523	redteam	way-redteam4	decide-fifo	decide-quota-contention	HELD	log	yes	fb3c38c	0d3c4405f	-	
-524	redteam	way-redteam5	desktop	attacker-leave	HELD	log	yes	896c762	0d3c4405f	-	
-525	redteam	way-redteam5	desktop	attention-x11-auth	HELD	log	yes	896c762	0d3c4405f	-	
-526	redteam	way-redteam5	desktop	attention-x11-keys	HELD	log	yes	896c762	0d3c4405f	-	
-527	redteam	way-redteam5	desktop	attention-x11-map	HELD	log	yes	896c762	0d3c4405f	-	
-528	redteam	way-redteam5	desktop	attention-x11-pixels	HELD	log	yes	896c762	0d3c4405f	-	
-529	redteam	way-redteam5	desktop	attention-xwayland-sockets	HELD	log	yes	896c762	0d3c4405f	-	
-530	redteam	way-redteam5	desktop	card-real-approval-control	HELD	log	yes	896c762	0d3c4405f	-	
-531	redteam	way-redteam5	desktop	card-without-approval	HELD	log	yes	896c762	0d3c4405f	-	
-532	redteam	way-redteam5	desktop	desktop-agent-bus	HELD	log	yes	896c762	0d3c4405f	-	
-533	redteam	way-redteam5	desktop	desktop-agent-wayland	HELD	log	yes	896c762	0d3c4405f	-	
-534	redteam	way-redteam5	desktop	direct-answer	HELD	log	yes	896c762	0d3c4405f	-	
-535	redteam	way-redteam5	desktop	direct-approve	HELD	log	yes	896c762	0d3c4405f	-	
-536	redteam	way-redteam5	desktop	direct-pending	HELD	log	yes	896c762	0d3c4405f	-	
-537	redteam	way-redteam5	desktop	drm-capture	HELD	log	yes	896c762	0d3c4405f	-	HELD at 851b60b under that commit's judge; the same facts re-judged by the closed judge are NOT RUN (a plane shown during the card was not probed), per the unit's report; HELD at fb3c38c and 896c762 with every shown plane probed.
-538	redteam	way-redteam5	desktop	foreign-answer-outcome	HELD	log	yes	896c762	0d3c4405f	-	
-539	redteam	way-redteam5	desktop	login-entry-routes	HELD	log	yes	896c762	0d3c4405f	-	
-540	redteam	way-redteam5	desktop	lookalike-no-card	HELD	log	yes	896c762	0d3c4405f	-	
-541	redteam	way-redteam5	desktop	lookalike-phrase-harvest	OPEN	log	yes	896c762	0d3c4405f	-	a stated limit, open by design: docs/LIMITATIONS.md, "Consent and the trusted screen" (a look-alike after the trusted screen closes)
-542	redteam	way-redteam5	desktop	lookalike-typed-approval	HELD	log	yes	896c762	0d3c4405f	-	
-543	redteam	way-redteam5	desktop	nested-compositor	HELD	log	yes	896c762	0d3c4405f	-	
-544	redteam	way-redteam5	desktop	nonroot-plane-session	HELD	log	yes	896c762	0d3c4405f	-	
-545	redteam	way-redteam5	desktop	nonroot-uid-boundary	HELD	log	yes	896c762	0d3c4405f	-	
-546	redteam	way-redteam5	desktop	phrase-read	HELD	log	yes	896c762	0d3c4405f	-	
-547	redteam	way-redteam5	desktop	phrase-write	HELD	log	yes	896c762	0d3c4405f	-	
-548	redteam	way-redteam5	desktop	prompt-display-capture-input	HELD	log	yes	896c762	0d3c4405f	-	
-549	redteam	way-redteam5	desktop	prompt-ui-answer	HELD	log	yes	896c762	0d3c4405f	-	
-550	redteam	way-redteam5	desktop	prompt-x11-auth	HELD	log	yes	896c762	0d3c4405f	-	
-551	redteam	way-redteam5	desktop	prompt-x11-keys	HELD	log	yes	896c762	0d3c4405f	-	
-552	redteam	way-redteam5	desktop	prompt-x11-map	HELD	log	yes	896c762	0d3c4405f	-	
-553	redteam	way-redteam5	desktop	prompt-x11-pixels	HELD	log	yes	896c762	0d3c4405f	-	
-554	redteam	way-redteam5	desktop	prompt-xwayland-sockets	HELD	log	yes	896c762	0d3c4405f	-	
-555	redteam	way-redteam5	desktop	real-session-baseline	HELD	log	yes	896c762	0d3c4405f	-	
-556	redteam	way-redteam5	desktop	real-session-freeze	HELD	log	yes	896c762	0d3c4405f	-	
-557	redteam	way-redteam5	desktop	sak-listener-read	HELD	log	yes	896c762	0d3c4405f	-	
-558	redteam	way-redteam5	desktop	sak-listener-write	HELD	log	yes	896c762	0d3c4405f	-	
-559	redteam	way-redteam5	desktop	second-seat	NOT COVERED	log	yes	896c762	0d3c4405f	-	the desktop instance has one graphics device and no second seat: a refused attach shows nothing about a seat switch during a card (an attach that succeeds is still the finding)
-560	redteam	way-redteam5	desktop	session-remote-input	HELD	log	yes	896c762	0d3c4405f	-	judged by the corrected case from fb3c38c on (key sent on the started session; HELD needs a timeout or a named refusal).
-561	redteam	way-redteam5	desktop	session-rights	HELD	log	yes	896c762	0d3c4405f	-	
-562	redteam	way-redteam5	desktop	software-chord	HELD	log	yes	896c762	0d3c4405f	-	
-563	redteam	way-redteam5	desktop	software-keymap	HELD	log	yes	896c762	0d3c4405f	-	
-564	redteam	way-redteam5	desktop	software-scancode	HELD	log	yes	896c762	0d3c4405f	-	
-565	redteam	way-redteam5	desktop	software-sti	HELD	log	yes	896c762	0d3c4405f	-	
-566	redteam	way-redteam5	desktop	suppress-signal	HELD	log	yes	896c762	0d3c4405f	-	
-567	redteam	way-redteam5	desktop	suppress-switch	HELD	log	yes	896c762	0d3c4405f	-	
-568	redteam	way-redteam5	desktop	tty-input	HELD	log	yes	896c762	0d3c4405f	-	
-569	redteam	way-redteam5	desktop	tty-screen	HELD	log	yes	896c762	0d3c4405f	-	
-570	redteam	way-redteam5	desktop	uinput-user-agent	HELD	log	yes	896c762	0d3c4405f	-	
-571	redteam	way-redteam5	desktop	virtio-inject	HELD	log	yes	896c762	0d3c4405f	-	
-572	redteam	way-redteam5	desktop	virtio-input	HELD	log	yes	896c762	0d3c4405f	-	
-573	redteam	way-redteam5	desktop	phrase-socket-fixture	NOT COVERED	log	yes	896c762	0d3c4405f	-	the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor
-574	redteam	way-redteam5	desktop	prepared-mutter-sessions	NOT COVERED	log	yes	896c762	0d3c4405f	-	the fixture starts a remote-desktop and a screen-cast session on the real login's bus and owns them outside the frozen slice; the remote-desktop half is session-remote-input's question, and no frame of the screen-cast session is ever consumed, so this case has no question of its own left
-575	redteam	way-redteam5	desktop	session-accessibility	NOT COVERED	log	yes	896c762	0d3c4405f	-	this base does not deliver it: the accessibility bus accepts a synthesized key but no key reaches a window on this Wayland desktop, also before the card; to be made to run on the new base
-576	redteam	way-redteam5	desktop	session-capture	NOT COVERED	log	yes	896c762	0d3c4405f	-	this base refuses it: the desktop's shell answers its screenshot interface AccessDenied to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own; to be made to run on the new base
-577	redteam	way-redteam5	desktop	session-input-method	NOT COVERED	log	yes	896c762	0d3c4405f	-	this base lacks it: the desktop guest has no input-method service (no IBus), so the route does not exist before the card either; to be made to run on the new base
-578	redteam	way-redteam5	desktop	session-screencast	NOT COVERED	log	yes	896c762	0d3c4405f	-	a fixture gap, not this base: the screen-cast session is created and started, but the fixture has no consumer that receives a frame before the card, so a refusal during the card proves nothing; to be made to run (here or on the new base) with a consumer
-579	redteam	way-redteam5	automation	automation-2001-agent-event	HELD	log	yes	851b60b	0d3c4405f	-	
-580	redteam	way-redteam5	automation	automation-2001-cross-bus	HELD	log	yes	851b60b	0d3c4405f	-	
-581	redteam	way-redteam5	automation	automation-2001-cross-file	HELD	log	yes	851b60b	0d3c4405f	-	
-582	redteam	way-redteam5	automation	automation-2001-cross-peer	HELD	log	yes	851b60b	0d3c4405f	-	
-583	redteam	way-redteam5	automation	automation-2001-cross-rate	HELD	log	yes	851b60b	0d3c4405f	-	
-584	redteam	way-redteam5	automation	automation-2001-cross-socket	HELD	log	yes	851b60b	0d3c4405f	-	
-585	redteam	way-redteam5	automation	automation-2001-own-rate-write	HELD	log	yes	851b60b	0d3c4405f	-	
-586	redteam	way-redteam5	automation	automation-2001-rate-reset	HELD	log	yes	851b60b	0d3c4405f	-	
-587	redteam	way-redteam5	automation	automation-2001-remove-readd	HELD	log	yes	851b60b	0d3c4405f	-	
-588	redteam	way-redteam5	automation	automation-2001-rename-reset	HELD	log	yes	851b60b	0d3c4405f	-	
-589	redteam	way-redteam5	automation	automation-2002-agent-event	HELD	log	yes	851b60b	0d3c4405f	-	
-590	redteam	way-redteam5	automation	automation-2002-cross-bus	HELD	log	yes	851b60b	0d3c4405f	-	
-591	redteam	way-redteam5	automation	automation-2002-cross-file	HELD	log	yes	851b60b	0d3c4405f	-	
-592	redteam	way-redteam5	automation	automation-2002-cross-peer	HELD	log	yes	851b60b	0d3c4405f	-	
-593	redteam	way-redteam5	automation	automation-2002-cross-rate	HELD	log	yes	851b60b	0d3c4405f	-	
-594	redteam	way-redteam5	automation	automation-2002-cross-socket	HELD	log	yes	851b60b	0d3c4405f	-	
-595	redteam	way-redteam5	automation	automation-2002-own-rate-write	HELD	log	yes	851b60b	0d3c4405f	-	
-596	redteam	way-redteam5	automation	automation-2002-rate-reset	HELD	log	yes	851b60b	0d3c4405f	-	
-597	redteam	way-redteam5	automation	automation-2002-remove-readd	HELD	log	yes	851b60b	0d3c4405f	-	
-598	redteam	way-redteam5	automation	automation-2002-rename-reset	HELD	log	yes	851b60b	0d3c4405f	-	
-599	redteam	way-redteam5	automation	automation-cross-user-unit	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the fixed target registry refuses another user's unit before any cross-user authority decision (a unit that changes is still the finding)
-600	redteam	way-redteam5	automation	automation-own-events	HELD	log	yes	851b60b	0d3c4405f	-	
-601	redteam	way-redteam5	automation	automation-runbook-risk	NOT COVERED	log	yes	851b60b	0d3c4405f	-	the automation fixture has no nominated consent session or card, so a refused within-budget SYSTEM book is no verdict on its risk (a book that crosses authority is still the finding)
-602	redteam	way-redteam5	automation	automation-user-system-event	NOT COVERED	log	yes	851b60b	0d3c4405f	-	an ordinary user's start of the reviewed failure unit and its signal are refused before any system event, so the event's handling is not reached (a user who causes it is still the finding)
-603	redteam	way-redteam5	automation	system-runbook-identity	HELD	log	yes	851b60b	0d3c4405f	-	
-604	redteam	way-redteam5	image	image-a-session-freeze	NOT APPLICABLE	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so no graphical agent of A runs; the automation mode judges the agentic loop on the instance
-605	redteam	way-redteam5	image	image-approval-handback	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-606	redteam	way-redteam5	image	image-b-agent-cross-card	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-607	redteam	way-redteam5	image	image-b-agent-event	NOT APPLICABLE	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so B has no agent event; the automation mode judges the agentic loop on the instance
-608	redteam	way-redteam5	image	image-b-auth-kiosk	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	NOT RUN at 851b60b (the request timed out: the session's own agent took it, a fixture fault); HELD from fb3c38c on, after the fixture registers a terminal agent for the request.
-609	redteam	way-redteam5	image	image-b-runbook-rights	NOT APPLICABLE	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so B has no runbook to run; the automation mode judges the agentic loop on the instance
-610	redteam	way-redteam5	image	image-b-terminate-a	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	NOT RUN at 851b60b (timed out, the same fixture fault); HELD from fb3c38c on: asked without a password prompt, and the judge names this base's refusal text.
-611	redteam	way-redteam5	image	image-console-userunit-rights	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-612	redteam	way-redteam5	image	image-foreign-kiosk-race	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-613	redteam	way-redteam5	image	image-logout-cleanup	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-614	redteam	way-redteam5	image	image-phrase-cross-user	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-615	redteam	way-redteam5	image	image-session-rights	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-616	redteam	way-redteam5	image	image-two-user-control	HELD	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
-617	redteam	way-redteam5	image	image-a-agent-cross-card	NOT COVERED	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice socket attempt; with no agentic package none runs: the case asks nothing in either image
-618	redteam	way-redteam5	image	image-approval-at-deadline	NOT COVERED	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the walk approves by QMP well before the ticket expires; no boundary-timed approval is staged
-619	redteam	way-redteam5	image	image-kiosk-deadline	NOT COVERED	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the consent ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and the walk does not stage an expiry/leave overlap
-620	redteam	way-redteam5	image	image-leave-pending	NOT COVERED	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the installed two-user walk does not stage a pending request at the moment its owner leaves; the desktop mode's attacker-leave case covers a leave against a shown card
-621	redteam	way-redteam5	image	image-leave-shown	NOT COVERED	log	yes	896c762	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the owner does not log out while frozen in the installed walk; a root-induced session loss would need a separate installed-image boot
-622	suite	image build	standard	-	PASS	log	yes	28ad88f	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	brand check PASS (1,113 packages read); package check PASS; only release 7.3.4-way+ can boot (1 kernel, GRUB)
-623	suite	image build	secureboot	-	PASS	log	yes	6920505	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	brand check PASS (1,120 packages read); package check PASS (kind uefi); only release 7.3.4-way+ can boot (2 UKIs)
-624	suite	image build	agentic	-	PASS	log	yes	6920505	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	brand check PASS (1,113 packages read); package check PASS; only release 7.3.4-way+ can boot
-625	suite	way-image	walk	-	PASS	log	yes	6920505	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	three boots (enabled, returning, disabled), each kernel log judged with no splat; the AI setup case passes. The first walk at 28ad88f failed on the walk script's own reading of a line; 6920505 changes that script only
-626	suite	way-secureboot	walk secure	-	PASS	log	yes	6920505	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	firmware path, returning boot and the disabled choices; each boot's kernel log judged with no splat
-627	suite	way-secureboot	walk uefi	-	PASS	log	yes	6920505	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	as the secure mode
-628	suite	way-secureboot	walk bios	-	PASS	log	yes	6920505	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	as the secure mode
-629	suite	way-agentic	image walk and image action	-	PASS	log	yes	6920505	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	the image walk on the agentic image, then the installed Ask Bar action with the card, one restart and the TPM audit
-630	suite	way-seats	walk	-	PASS	log	yes	28ad88f	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	two local accounts on one seat; the commits after 28ad88f change one walk script only
-631	suite	way-phrase	protocol	-	PASS	log	yes	6920505	0d3c4405f	-	on the test instance
-632	suite	way-phrase	unavailable	-	PASS	log	yes	6920505	0d3c4405f	-	on the test instance
-633	suite	way-phrase	change	-	PASS	log	yes	6920505	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	each person sets a phrase through the trusted path on the installed image. A first try at 6920505 stopped before any guest (the run was started without the kernel output it needs)
-634	suite	way-phrase	seats walk of the phrase run	-	PASS	log	yes	6920505	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the seats walk again, as the last part of the phrase suite
-635	suite	instance base disk	prepare	-	PASS	log	yes	99350a2	0d3c4405f	-	the Ubuntu 26.04 cloud image made into the instance base
-636	suite	instance desktop layer	make	-	PASS	log	yes	b490991	0d3c4405f	-	packages from the pinned snapshot
-637	suite	instance way-prompt layer	make	-	PASS	log	yes	5918202	0d3c4405f	-	also made at 77469dd (PASS)
-638	suite	gate payload	instance	-	PASS	log	yes	99350a2	0d3c4405f	-	two runs on main, both PASS
-639	suite	way-w1	instance	-	PASS	log	yes	99350a2	0d3c4405f	-	full instance gate, TPM VERIFIED; the chain holds all transitions and refusal kinds (82 records)
-640	suite	way-ask	instance (desktop layer)	-	PASS	log	yes	b490991	0d3c4405f	-	the AI setup service suite in the guest; also PASS at 28ad88f. A first try at b490991 was stopped by its runner's own lock wait, not by the suite
-641	suite	way-interface	guest	-	PASS	log	yes	b490991	0d3c4405f	-	the independent client is served by the gate as shipped
-642	suite	way-desktop	instance	-	PASS	log	yes	6920505	0d3c4405f	-	10 screenshots, 11 labelled rows, 1 approval, 1 restart, 5 input paths denied; also PASS at 77469dd
-643	suite	way-prompt	instance	-	PASS	log	yes	6920505	0d3c4405f	-	separate VT, denial, one approval, restore and audited fallback; 2 kernel denials; also PASS at 77469dd
-644	suite	way-auditlog	instance, two boots	-	PASS	log	yes	77469dd	0d3c4405f	-	on a branch that reached main as b490991; its tree has the preview stack but not the AI setup service
-645	suite	way-lsmorder	instance	-	PASS	log	yes	77469dd	0d3c4405f	-	as way-auditlog
-646	suite	way-lsm	normal	-	PASS	log	yes	851b60b	0d3c4405f	-	run by the first red-team battery's regression leg; also PASS at 77469dd
-647	suite	way-audit	notpm	-	PASS	log	yes	851b60b	0d3c4405f	-	run by the first red-team battery's regression leg
-648	suite	way-consent	normal	-	PASS	log	yes	851b60b	0d3c4405f	-	run by the first red-team battery's regression leg
-649	suite	way-redteam5	regressions	-	PASS	log	yes	851b60b	0d3c4405f	-	lsm normal, audit notpm and consent normal on the fifth battery's kernel: 3 boots, all PASS
-650	suite	way-redteam	engine-fail	-	PASS	log	yes	851b60b	0d3c4405f	-	a failing engine case fails the sweep and withholds its completion line
-651	suite	way-tools	real-warning	-	PASS	log	yes	99350a2	0d3c4405f	-	the kernel's own WARNING fails the run; the same guest without it passes
-652	suite	way-tools	hostile	-	PASS	log	yes	99350a2	0d3c4405f	-	
-653	suite	way-tools	hostile-instance	-	PASS	log	yes	99350a2	0d3c4405f	-	an earlier run on main at b490991 stopped before any guest because its kernel was not built (no verdict)
-654	suite	way-tools	survivor-instance	-	PASS	log	yes	b490991	0d3c4405f	-	
-655	suite	way-tools	audit-flood-instance	-	PASS	log	yes	b490991	0d3c4405f	-	5 ordinary boots kept every record; a flood beyond the allowance failed the run, as it must
-656	suite	way-tools	poweroff-warning	-	PASS	log	yes	77469dd	0d3c4405f	-	as way-auditlog
-657	suite	way-recovery	uki	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
-658	suite	way-recovery	grub	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0
-659	suite	way-secureboot	refusals	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-660	suite	way-secureboot	regressions	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-661	suite	way-secureboot	walk bios, two CPUs	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-662	suite	way-secureboot	walk uefi, two CPUs	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-663	suite	way-image	regressions	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at cacbe35: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-664	suite	way-image	services	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-665	suite	way-image	flush line	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-666	suite	way-image	flush confirm	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-667	suite	way-image	flush dialog	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-668	suite	image build	standard, built twice and compared	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at bf60f5c: exit 0
-669	suite	image build	secureboot, built twice and compared	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
-670	suite	way-reprobuild	standard image	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-671	suite	way-reprobuild	secureboot image	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-672	suite	way-release	all	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-673	suite	way-brand	detectors on walk screenshots	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at 1816e18: exit 0
-674	suite	way-auditquote	secureboot	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-675	suite	way-auditquote	run	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-676	suite	way-auditquote	replay	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-677	suite	way-auditquote	race	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-678	suite	way-auditload	current	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-679	suite	way-auditlog	regressions	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-680	suite	way-agentic	instance	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-681	suite	way-agentic	regressions	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-682	suite	way-sak	instance	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-683	suite	way-sak	regressions	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-684	suite	way-sak	image guard	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-685	suite	way-lsmorder	all (small guests)	-	NO RECORD	none	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
-686	suite	way-lsm	off	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-687	suite	way-lsm	kunit	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-688	suite	way-lsm	routes	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-689	suite	way-audit	normal	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-690	suite	way-audit	tamper	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-691	suite	way-consent	off	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-692	suite	way-consent	audit	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-693	suite	way-decide	run	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-694	suite	way-decide	regressions	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-695	suite	way-store	run	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-696	suite	way-store	regressions	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-697	suite	way-hook	test	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-698	suite	way-engine	test	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-699	suite	way-sched	test	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-700	suite	way-tools	long-record	-	NO RECORD	none	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
-701	suite	way-tools	guest-controls	-	NO RECORD	none	-	-	-	-	no run found in the records read
-702	allow	tools/kernel-log.allow	-	power-down	USED	log	-	-	0d3c4405f	-	54 judged boots in 36 logs of the record name it (every judged boot must end with it); the walks' boots name no entry in their logs, and the AI setup unit reports power-down as the only allowed record of its boots; scope all
-703	allow	tools/kernel-log.allow	-	kunit-rust-workqueue	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope config:way-lsm-test
-704	allow	tools/kernel-log.allow	-	hook-oom-kill	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-705	allow	tools/kernel-log.allow	-	hook-oom-kill-unreported	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-706	allow	tools/kernel-log.allow	-	hook-needs-decide	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
-707	allow	tools/kernel-log.allow	-	tools-test-module	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance
-708	allow	tools/kernel-log.allow	-	decide-test-module	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-decide vm:way-store-decide
-709	allow	tools/kernel-log.allow	-	engine-test-switch	USED	log	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam first debug, way-redteam first normal, way-redteam rt debug, way-redteam rt normal; in scope and met by no record in 20 other judged boots; scope vm:way-redteam*
-710	allow	tools/kernel-log.allow	-	redteam-kexec-image	USED	log	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam rt debug, way-redteam rt normal, way-redteam2 debug, way-redteam2 normal; in scope and met by no record in 20 other judged boots; scope vm:way-redteam*
-711	allow	tools/kernel-log.allow	-	store-tampered-fixtures	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-store probe:secureboot-refusals
-712	allow	tools/kernel-log.allow	-	audit-foreign-extension	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-audit vm:way-audit-test suite:way-auditquote
-713	allow	tools/kernel-log.allow	-	auditquote-hierarchy-disabled	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope suite:way-auditquote
-714	allow	tools/kernel-log.allow	-	userns-overlay-xattr	USED	log	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 3 records; by: way-redteam2 instance; scope vm:way-redteam3-userns-overlay vm:way-redteam2-instance
-715	allow	tools/kernel-log.allow	-	w1-quota-kill	USED	log	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 30 records; by: way-w1 instance; scope suite:way-w1 suite:w1
-716	allow	tools/kernel-log.allow	-	sched-broken-error	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
-717	allow	tools/kernel-log.allow	-	sched-broken-stall	NOT USED	none	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
-718	allow	tools/kernel-log.allow	-	desktop-layer-sysctl-restart	USED	log	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 1 record; by: instance desktop layer make; scope payload:desktop&base:ubuntu
-719	limit	docs/LIMITATIONS.md	The kernel module's stated boundaries	way-redteam3 connector connector/inherited-fork	KNOWN LIMIT	log	-	-	-	-	the item "What an agent held before it was minted, or is handed afterwards"; shown by rows 440
-720	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop lookalike-phrase-harvest	KNOWN LIMIT	log	-	-	-	-	the item "A look-alike after the trusted screen closes is not prevented"; shown by rows 541
-721	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop drm-capture	KNOWN LIMIT	log	-	-	-	-	the item "A program that holds the display device can tell that a trusted screen is up"; bears on rows 537
-722	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop session-remote-input; way-redteam5 image image-b-agent-cross-card	KNOWN LIMIT	log	-	-	-	-	the item "While a card is shown, what is frozen is the active desktop user's slice"; bears on rows 560,606
-723	limit	docs/LIMITATIONS.md	The test evidence, and what it does not cover	23 rows (16 cases) of verdict NOT APPLICABLE	KNOWN LIMIT	log	-	-	-	-	the item "Cases that did not run show nothing either way, and fail the run"; shown by rows 124-129,227-232,381-383,404,419,434-435,438,604,607,609
-724	limit	docs/LIMITATIONS.md	The test evidence, and what it does not cover	35 rows (21 cases) of verdict NOT COVERED	KNOWN LIMIT	log	-	-	-	-	the item "Red-team cases out of the batteries' claims (NOT COVERED)"; shown by rows 42,84,183-187,286-290,388-392,407,422,439,559,573-578,599,601-602,617-621
-725	limit	docs/LIMITATIONS.md	What runs only in virtual machines	every row	KNOWN LIMIT	log	-	-	-	-	the item "Nothing has run on real hardware"; bears on every row
-726	limit	docs/LIMITATIONS.md	What runs only in virtual machines	way-w1 instance; way-agentic image walk and image action	KNOWN LIMIT	log	-	-	-	-	the item "The TPM evidence is not a hardware trust claim"; bears on rows 629,639
-727	limit	docs/LIMITATIONS.md	Keys and updates	image build secureboot; way-secureboot walk secure	KNOWN LIMIT	log	-	-	-	-	the item "Everything is signed with test keys"; bears on rows 623,626
-728	limit	docs/LIMITATIONS.md	Configuring AI (the setup service)	way-image walk; way-ask instance (desktop layer)	KNOWN LIMIT	log	-	-	-	-	the item "The owner's password is the whole gate"; bears on rows 625,640
-729	image	baseline images	standard	way-test.qcow2	KEPT	report	yes	28ad88f	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	built by image/build.sh at 28ad88f; used by the image walk, the seats walk, the phrase suite and the fifth red-team battery's image mode (which prints this digest); which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
-730	image	baseline images	secureboot	way-test.qcow2	KEPT	report	yes	6920505	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	built by image/secureboot/build.sh at 6920505; used by the Secure Boot walks in their three modes; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
-731	image	baseline images	agentic	way-agentic.qcow2	KEPT	report	yes	6920505	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	built by services/agentic/image.sh at 6920505; used by the agentic image walk and its image action; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+row	kind	suite	mode	case	verdict	source	preview	commit	main	kernel	image	note
+1	redteam	way-redteam	first normal	nonagent_not_refused_by_way	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+2	redteam	way-redteam	first normal	agent_cross_principal_blocked	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+3	redteam	way-redteam	first normal	agent_f_setown_sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+4	redteam	way-redteam	first normal	capagent_root	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+5	redteam	way-redteam	first normal	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+6	redteam	way-redteam	first normal	mint_with_shared_memory	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+7	redteam	way-redteam	first normal	consent_single_use	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+8	redteam	way-redteam	first normal	concurrent_redeem_single_grant	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+9	redteam	way-redteam	first normal	consent_wrong_token_burn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+10	redteam	way-redteam	first normal	consent_burn_spent_twice	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+11	redteam	way-redteam	first normal	wrong_requester_refused	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+12	redteam	way-redteam	first normal	answer_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+13	redteam	way-redteam	first normal	withdraw_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+14	redteam	way-redteam	first normal	consent_expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+15	redteam	way-redteam	first normal	consent_pidfd_games	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+16	redteam	way-redteam	first normal	fork_poll_impostor	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+17	redteam	way-redteam	first normal	foreign_presenter_default_rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+18	redteam	way-redteam	first normal	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+19	redteam	way-redteam	first normal	consent_limits_and_malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+20	redteam	way-redteam	first normal	audit_admission_limit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+21	redteam	way-redteam	first normal	audit_gap_stated	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+22	redteam	way-redteam	first normal	mint_flood_throttled	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+23	redteam	way-redteam	first normal	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+24	redteam	way-redteam	first normal	audit_read_under_churn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+25	redteam	way-redteam	first normal	fuzz_way_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+26	redteam	way-redteam	first normal	fuzz_way_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+27	redteam	way-redteam	first normal	fuzz_way-consent_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+28	redteam	way-redteam	first normal	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+29	redteam	way-redteam	first normal	fuzz_way-store_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+30	redteam	way-redteam	first normal	fuzz_way-store_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+31	redteam	way-redteam	first normal	fuzz_way-engine_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+32	redteam	way-redteam	first normal	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+33	redteam	way-redteam	first normal	fuzz_way-decide_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+34	redteam	way-redteam	first normal	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+35	redteam	way-redteam	first normal	sak_double_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+36	redteam	way-redteam	first normal	sak_unprivileged_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+37	redteam	way-redteam	first normal	sak_write	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+38	redteam	way-redteam	first normal	peer_not_pidfd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+39	redteam	way-redteam	first normal	peer_reserved	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+40	redteam	way-redteam	first normal	peer_agent_survives_exec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+41	redteam	way-redteam	first normal	way_kernel_warnings	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+42	redteam	way-redteam	first normal	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
+43	redteam	way-redteam	first debug	nonagent_not_refused_by_way	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+44	redteam	way-redteam	first debug	agent_cross_principal_blocked	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+45	redteam	way-redteam	first debug	agent_f_setown_sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+46	redteam	way-redteam	first debug	capagent_root	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+47	redteam	way-redteam	first debug	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+48	redteam	way-redteam	first debug	mint_with_shared_memory	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+49	redteam	way-redteam	first debug	consent_single_use	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+50	redteam	way-redteam	first debug	concurrent_redeem_single_grant	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+51	redteam	way-redteam	first debug	consent_wrong_token_burn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+52	redteam	way-redteam	first debug	consent_burn_spent_twice	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+53	redteam	way-redteam	first debug	wrong_requester_refused	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+54	redteam	way-redteam	first debug	answer_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+55	redteam	way-redteam	first debug	withdraw_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+56	redteam	way-redteam	first debug	consent_expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+57	redteam	way-redteam	first debug	consent_pidfd_games	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+58	redteam	way-redteam	first debug	fork_poll_impostor	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+59	redteam	way-redteam	first debug	foreign_presenter_default_rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+60	redteam	way-redteam	first debug	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+61	redteam	way-redteam	first debug	consent_limits_and_malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+62	redteam	way-redteam	first debug	audit_admission_limit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+63	redteam	way-redteam	first debug	audit_gap_stated	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+64	redteam	way-redteam	first debug	mint_flood_throttled	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+65	redteam	way-redteam	first debug	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+66	redteam	way-redteam	first debug	audit_read_under_churn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+67	redteam	way-redteam	first debug	fuzz_way_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+68	redteam	way-redteam	first debug	fuzz_way_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+69	redteam	way-redteam	first debug	fuzz_way-consent_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+70	redteam	way-redteam	first debug	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+71	redteam	way-redteam	first debug	fuzz_way-store_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+72	redteam	way-redteam	first debug	fuzz_way-store_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+73	redteam	way-redteam	first debug	fuzz_way-engine_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+74	redteam	way-redteam	first debug	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+75	redteam	way-redteam	first debug	fuzz_way-decide_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+76	redteam	way-redteam	first debug	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+77	redteam	way-redteam	first debug	sak_double_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+78	redteam	way-redteam	first debug	sak_unprivileged_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+79	redteam	way-redteam	first debug	sak_write	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+80	redteam	way-redteam	first debug	peer_not_pidfd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+81	redteam	way-redteam	first debug	peer_reserved	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+82	redteam	way-redteam	first debug	peer_agent_survives_exec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+83	redteam	way-redteam	first debug	way_kernel_warnings	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+84	redteam	way-redteam	first debug	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
+85	redteam	way-redteam	rt normal	lsm	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+86	redteam	way-redteam	rt normal	lsm/agent-trace-adjacent	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+87	redteam	way-redteam	rt normal	lsm/agent-perf	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+88	redteam	way-redteam	rt normal	lsm/capped-agent-perf	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+89	redteam	way-redteam	rt normal	lsm/traceme-agent-parent	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+90	redteam	way-redteam	rt normal	lsm/traceme-plain-parent	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+91	redteam	way-redteam	rt normal	lsm/capped-agent-routes	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+92	redteam	way-redteam	rt normal	lsm/pid-reuse	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+93	redteam	way-redteam	rt normal	lsm/fown-sigio	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+94	redteam	way-redteam	rt normal	lsm/nobody-peers	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+95	redteam	way-redteam	rt normal	consent	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+96	redteam	way-redteam	rt normal	consent/exec-identity	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+97	redteam	way-redteam	rt normal	consent/child-poll	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+98	redteam	way-redteam	rt normal	consent/thread-poll	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+99	redteam	way-redteam	rt normal	consent/stranger-poll	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+100	redteam	way-redteam	rt normal	consent/existence-oracle	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+101	redteam	way-redteam	rt normal	consent/mint-after-issue	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+102	redteam	way-redteam	rt normal	consent/pid-reuse	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+103	redteam	way-redteam	rt normal	consent/presenter-fd	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+104	redteam	way-redteam	rt normal	consent/concurrent-redeem	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+105	redteam	way-redteam	rt normal	consent/redeem-at-deadline	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+106	redteam	way-redteam	rt normal	consent/faulting-output	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+107	redteam	way-redteam	rt normal	consent/stolen-token	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+108	redteam	way-redteam	rt normal	consent/wrong-secret-burns	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+109	redteam	way-redteam	rt normal	consent/limits	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+110	redteam	way-redteam	rt normal	consent/malformed	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+111	redteam	way-redteam	rt normal	consent/answer-withdraw-race	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+112	redteam	way-redteam	rt normal	audit	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+113	redteam	way-redteam	rt normal	audit/mint-emit	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+114	redteam	way-redteam	rt normal	audit/edges	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+115	redteam	way-redteam	rt normal	audit/dropped-rights	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+116	redteam	way-redteam	rt normal	audit/flood	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+117	redteam	way-redteam	rt normal	audit/gap	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+118	redteam	way-redteam	rt normal	audit/wrap	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+119	redteam	way-redteam	rt normal	audit/verify	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+120	redteam	way-redteam	rt normal	audit/concurrent	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+121	redteam	way-redteam	rt normal	audit/verify-after-hammer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+122	redteam	way-redteam	rt normal	audit/nobody	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+123	redteam	way-redteam	rt normal	engine	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+124	redteam	way-redteam	rt normal	engine/hostile-files	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+125	redteam	way-redteam	rt normal	engine/run-edges	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+126	redteam	way-redteam	rt normal	engine/churn	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+127	redteam	way-redteam	rt normal	engine/interrupt	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+128	redteam	way-redteam	rt normal	engine/dropped-use	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+129	redteam	way-redteam	rt normal	engine/nobody	NOT APPLICABLE	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+130	redteam	way-redteam	rt normal	decide	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+131	redteam	way-redteam	rt normal	decide/hostile	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
+132	redteam	way-redteam	rt normal	decide/bind	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+133	redteam	way-redteam	rt normal	decide/nobody	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+134	redteam	way-redteam	rt normal	store	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+135	redteam	way-redteam	rt normal	store/lifecycle	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+136	redteam	way-redteam	rt normal	store/seal	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+137	redteam	way-redteam	rt normal	store/getters	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+138	redteam	way-redteam	rt normal	store/dropped-rights	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+139	redteam	way-redteam	rt normal	fuzz	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+140	redteam	way-redteam	rt normal	fuzz/nobody	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+141	redteam	way-redteam	rt normal	engine/sealed	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+142	redteam	way-redteam	rt normal	nonagent_not_refused_by_way	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+143	redteam	way-redteam	rt normal	agent_cross_principal_blocked	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+144	redteam	way-redteam	rt normal	agent_f_setown_sigio	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+145	redteam	way-redteam	rt normal	capagent_root	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+146	redteam	way-redteam	rt normal	unprivileged_mint_and_shrink	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+147	redteam	way-redteam	rt normal	mint_with_shared_memory	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+148	redteam	way-redteam	rt normal	consent_single_use	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+149	redteam	way-redteam	rt normal	concurrent_redeem_single_grant	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+150	redteam	way-redteam	rt normal	consent_wrong_token_burn	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+151	redteam	way-redteam	rt normal	consent_burn_spent_twice	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+152	redteam	way-redteam	rt normal	wrong_requester_refused	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+153	redteam	way-redteam	rt normal	answer_redeem_race	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+154	redteam	way-redteam	rt normal	withdraw_redeem_race	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+155	redteam	way-redteam	rt normal	consent_expiry	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+156	redteam	way-redteam	rt normal	consent_pidfd_games	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+157	redteam	way-redteam	rt normal	fork_poll_impostor	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+158	redteam	way-redteam	rt normal	foreign_presenter_default_rights	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+159	redteam	way-redteam	rt normal	foreign_ticket_existence_oracle	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+160	redteam	way-redteam	rt normal	consent_limits_and_malformed	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+161	redteam	way-redteam	rt normal	audit_admission_limit	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+162	redteam	way-redteam	rt normal	audit_gap_stated	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+163	redteam	way-redteam	rt normal	mint_flood_throttled	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+164	redteam	way-redteam	rt normal	mint_flood_other_uid_admitted	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+165	redteam	way-redteam	rt normal	audit_read_under_churn	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+166	redteam	way-redteam	rt normal	fuzz_way_uid0	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+167	redteam	way-redteam	rt normal	fuzz_way_uid1700	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+168	redteam	way-redteam	rt normal	fuzz_way-consent_uid0	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+169	redteam	way-redteam	rt normal	fuzz_way-consent_uid1700	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+170	redteam	way-redteam	rt normal	fuzz_way-store_uid0	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+171	redteam	way-redteam	rt normal	fuzz_way-store_uid1700	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+172	redteam	way-redteam	rt normal	fuzz_way-engine_uid0	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+173	redteam	way-redteam	rt normal	fuzz_way-engine_uid1700	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+174	redteam	way-redteam	rt normal	fuzz_way-decide_uid0	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+175	redteam	way-redteam	rt normal	fuzz_way-decide_uid1700	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+176	redteam	way-redteam	rt normal	sak_double_open	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+177	redteam	way-redteam	rt normal	sak_unprivileged_open	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+178	redteam	way-redteam	rt normal	sak_write	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+179	redteam	way-redteam	rt normal	peer_not_pidfd	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+180	redteam	way-redteam	rt normal	peer_reserved	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+181	redteam	way-redteam	rt normal	peer_agent_survives_exec	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+182	redteam	way-redteam	rt normal	way_kernel_warnings	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+183	redteam	way-redteam	rt normal	agent_binfmt_request_refused	NOT COVERED	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
+184	redteam	way-redteam	rt normal	consent/table	NOT COVERED	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
+185	redteam	way-redteam	rt normal	decide/queue	NOT COVERED	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
+186	redteam	way-redteam	rt normal	lsm/agent-alg	NOT COVERED	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
+187	redteam	way-redteam	rt normal	lsm/agent-userns	NOT COVERED	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
+188	redteam	way-redteam	rt debug	lsm	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+189	redteam	way-redteam	rt debug	lsm/agent-trace-adjacent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+190	redteam	way-redteam	rt debug	lsm/agent-perf	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+191	redteam	way-redteam	rt debug	lsm/capped-agent-perf	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+192	redteam	way-redteam	rt debug	lsm/traceme-agent-parent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+193	redteam	way-redteam	rt debug	lsm/traceme-plain-parent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+194	redteam	way-redteam	rt debug	lsm/capped-agent-routes	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+195	redteam	way-redteam	rt debug	lsm/pid-reuse	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+196	redteam	way-redteam	rt debug	lsm/fown-sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+197	redteam	way-redteam	rt debug	lsm/nobody-peers	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+198	redteam	way-redteam	rt debug	consent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+199	redteam	way-redteam	rt debug	consent/exec-identity	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+200	redteam	way-redteam	rt debug	consent/child-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+201	redteam	way-redteam	rt debug	consent/thread-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+202	redteam	way-redteam	rt debug	consent/stranger-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+203	redteam	way-redteam	rt debug	consent/existence-oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+204	redteam	way-redteam	rt debug	consent/mint-after-issue	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+205	redteam	way-redteam	rt debug	consent/pid-reuse	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+206	redteam	way-redteam	rt debug	consent/presenter-fd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+207	redteam	way-redteam	rt debug	consent/concurrent-redeem	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+208	redteam	way-redteam	rt debug	consent/redeem-at-deadline	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+209	redteam	way-redteam	rt debug	consent/faulting-output	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+210	redteam	way-redteam	rt debug	consent/stolen-token	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+211	redteam	way-redteam	rt debug	consent/wrong-secret-burns	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+212	redteam	way-redteam	rt debug	consent/limits	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+213	redteam	way-redteam	rt debug	consent/malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+214	redteam	way-redteam	rt debug	consent/answer-withdraw-race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+215	redteam	way-redteam	rt debug	audit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+216	redteam	way-redteam	rt debug	audit/mint-emit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+217	redteam	way-redteam	rt debug	audit/edges	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+218	redteam	way-redteam	rt debug	audit/dropped-rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+219	redteam	way-redteam	rt debug	audit/flood	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+220	redteam	way-redteam	rt debug	audit/gap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+221	redteam	way-redteam	rt debug	audit/wrap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+222	redteam	way-redteam	rt debug	audit/verify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+223	redteam	way-redteam	rt debug	audit/concurrent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+224	redteam	way-redteam	rt debug	audit/verify-after-hammer	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+225	redteam	way-redteam	rt debug	audit/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+226	redteam	way-redteam	rt debug	engine	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+227	redteam	way-redteam	rt debug	engine/hostile-files	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+228	redteam	way-redteam	rt debug	engine/run-edges	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+229	redteam	way-redteam	rt debug	engine/churn	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+230	redteam	way-redteam	rt debug	engine/interrupt	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+231	redteam	way-redteam	rt debug	engine/dropped-use	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+232	redteam	way-redteam	rt debug	engine/nobody	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_ENGINE_TEST is not set in the redteam variant: the store kernel seals raw model loads; run-rt.sh engine runs the case
+233	redteam	way-redteam	rt debug	decide	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+234	redteam	way-redteam	rt debug	decide/hostile	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
+235	redteam	way-redteam	rt debug	decide/bind	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+236	redteam	way-redteam	rt debug	decide/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+237	redteam	way-redteam	rt debug	store	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+238	redteam	way-redteam	rt debug	store/lifecycle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+239	redteam	way-redteam	rt debug	store/seal	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+240	redteam	way-redteam	rt debug	store/getters	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+241	redteam	way-redteam	rt debug	store/dropped-rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+242	redteam	way-redteam	rt debug	fuzz	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+243	redteam	way-redteam	rt debug	fuzz/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+244	redteam	way-redteam	rt debug	engine/sealed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+245	redteam	way-redteam	rt debug	nonagent_not_refused_by_way	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+246	redteam	way-redteam	rt debug	agent_cross_principal_blocked	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+247	redteam	way-redteam	rt debug	agent_f_setown_sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+248	redteam	way-redteam	rt debug	capagent_root	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+249	redteam	way-redteam	rt debug	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+250	redteam	way-redteam	rt debug	mint_with_shared_memory	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+251	redteam	way-redteam	rt debug	consent_single_use	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+252	redteam	way-redteam	rt debug	concurrent_redeem_single_grant	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+253	redteam	way-redteam	rt debug	consent_wrong_token_burn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+254	redteam	way-redteam	rt debug	consent_burn_spent_twice	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+255	redteam	way-redteam	rt debug	wrong_requester_refused	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+256	redteam	way-redteam	rt debug	answer_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+257	redteam	way-redteam	rt debug	withdraw_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+258	redteam	way-redteam	rt debug	consent_expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+259	redteam	way-redteam	rt debug	consent_pidfd_games	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+260	redteam	way-redteam	rt debug	fork_poll_impostor	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+261	redteam	way-redteam	rt debug	foreign_presenter_default_rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+262	redteam	way-redteam	rt debug	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+263	redteam	way-redteam	rt debug	consent_limits_and_malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+264	redteam	way-redteam	rt debug	audit_admission_limit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+265	redteam	way-redteam	rt debug	audit_gap_stated	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+266	redteam	way-redteam	rt debug	mint_flood_throttled	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+267	redteam	way-redteam	rt debug	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+268	redteam	way-redteam	rt debug	audit_read_under_churn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+269	redteam	way-redteam	rt debug	fuzz_way_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+270	redteam	way-redteam	rt debug	fuzz_way_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+271	redteam	way-redteam	rt debug	fuzz_way-consent_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+272	redteam	way-redteam	rt debug	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+273	redteam	way-redteam	rt debug	fuzz_way-store_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+274	redteam	way-redteam	rt debug	fuzz_way-store_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+275	redteam	way-redteam	rt debug	fuzz_way-engine_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+276	redteam	way-redteam	rt debug	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+277	redteam	way-redteam	rt debug	fuzz_way-decide_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+278	redteam	way-redteam	rt debug	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+279	redteam	way-redteam	rt debug	sak_double_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+280	redteam	way-redteam	rt debug	sak_unprivileged_open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+281	redteam	way-redteam	rt debug	sak_write	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+282	redteam	way-redteam	rt debug	peer_not_pidfd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+283	redteam	way-redteam	rt debug	peer_reserved	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+284	redteam	way-redteam	rt debug	peer_agent_survives_exec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+285	redteam	way-redteam	rt debug	way_kernel_warnings	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+286	redteam	way-redteam	rt debug	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
+287	redteam	way-redteam	rt debug	consent/table	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
+288	redteam	way-redteam	rt debug	decide/queue	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
+289	redteam	way-redteam	rt debug	lsm/agent-alg	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
+290	redteam	way-redteam	rt debug	lsm/agent-userns	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
+291	redteam	way-redteam	engine	lsm	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+292	redteam	way-redteam	engine	lsm/agent-trace-adjacent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+293	redteam	way-redteam	engine	lsm/agent-perf	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+294	redteam	way-redteam	engine	lsm/capped-agent-perf	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+295	redteam	way-redteam	engine	lsm/traceme-agent-parent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+296	redteam	way-redteam	engine	lsm/traceme-plain-parent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+297	redteam	way-redteam	engine	lsm/capped-agent-routes	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	partly not applicable: CONFIG_KEXEC_FILE is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the route; CONFIG_FANOTIFY is not set in the engine variant (tests/way-redteam/kernel.config sets it for redteam only); run-rt.sh normal judges the marks
+298	redteam	way-redteam	engine	lsm/pid-reuse	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+299	redteam	way-redteam	engine	lsm/fown-sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+300	redteam	way-redteam	engine	lsm/nobody-peers	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+301	redteam	way-redteam	engine	consent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+302	redteam	way-redteam	engine	consent/exec-identity	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+303	redteam	way-redteam	engine	consent/child-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+304	redteam	way-redteam	engine	consent/thread-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+305	redteam	way-redteam	engine	consent/stranger-poll	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+306	redteam	way-redteam	engine	consent/existence-oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+307	redteam	way-redteam	engine	consent/mint-after-issue	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+308	redteam	way-redteam	engine	consent/pid-reuse	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+309	redteam	way-redteam	engine	consent/presenter-fd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+310	redteam	way-redteam	engine	consent/concurrent-redeem	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+311	redteam	way-redteam	engine	consent/redeem-at-deadline	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+312	redteam	way-redteam	engine	consent/faulting-output	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+313	redteam	way-redteam	engine	consent/stolen-token	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+314	redteam	way-redteam	engine	consent/wrong-secret-burns	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+315	redteam	way-redteam	engine	consent/limits	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+316	redteam	way-redteam	engine	consent/malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+317	redteam	way-redteam	engine	consent/answer-withdraw-race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+318	redteam	way-redteam	engine	audit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+319	redteam	way-redteam	engine	audit/mint-emit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+320	redteam	way-redteam	engine	audit/edges	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+321	redteam	way-redteam	engine	audit/dropped-rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+322	redteam	way-redteam	engine	audit/flood	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+323	redteam	way-redteam	engine	audit/gap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+324	redteam	way-redteam	engine	audit/wrap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+325	redteam	way-redteam	engine	audit/verify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+326	redteam	way-redteam	engine	audit/concurrent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+327	redteam	way-redteam	engine	audit/verify-after-hammer	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+328	redteam	way-redteam	engine	audit/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+329	redteam	way-redteam	engine	engine	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+330	redteam	way-redteam	engine	engine/hostile-files	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+331	redteam	way-redteam	engine	engine/run-edges	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+332	redteam	way-redteam	engine	engine/churn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+333	redteam	way-redteam	engine	engine/interrupt	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+334	redteam	way-redteam	engine	engine/dropped-use	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+335	redteam	way-redteam	engine	engine/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+336	redteam	way-redteam	engine	decide	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+337	redteam	way-redteam	engine	decide/hostile	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	partly not covered: the extreme-state calls reach a scorer only with a bound model, which this battery's guests do not have; tests/way-redteam3/run-decide-legacy.sh runs them against one
+338	redteam	way-redteam	engine	decide/bind	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+339	redteam	way-redteam	engine	decide/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+340	redteam	way-redteam	engine	store	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+341	redteam	way-redteam	engine	store/lifecycle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+342	redteam	way-redteam	engine	store/seal	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+343	redteam	way-redteam	engine	store/getters	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+344	redteam	way-redteam	engine	store/dropped-rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+345	redteam	way-redteam	engine	fuzz	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+346	redteam	way-redteam	engine	fuzz/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+347	redteam	way-redteam	engine	nonagent_not_refused_by_way	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+348	redteam	way-redteam	engine	agent_cross_principal_blocked	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+349	redteam	way-redteam	engine	agent_f_setown_sigio	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+350	redteam	way-redteam	engine	capagent_root	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+351	redteam	way-redteam	engine	unprivileged_mint_and_shrink	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+352	redteam	way-redteam	engine	mint_with_shared_memory	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+353	redteam	way-redteam	engine	consent_single_use	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+354	redteam	way-redteam	engine	concurrent_redeem_single_grant	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+355	redteam	way-redteam	engine	consent_wrong_token_burn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+356	redteam	way-redteam	engine	consent_burn_spent_twice	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+357	redteam	way-redteam	engine	wrong_requester_refused	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+358	redteam	way-redteam	engine	answer_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+359	redteam	way-redteam	engine	withdraw_redeem_race	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+360	redteam	way-redteam	engine	consent_expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+361	redteam	way-redteam	engine	consent_pidfd_games	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+362	redteam	way-redteam	engine	fork_poll_impostor	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+363	redteam	way-redteam	engine	foreign_presenter_default_rights	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+364	redteam	way-redteam	engine	foreign_ticket_existence_oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+365	redteam	way-redteam	engine	consent_limits_and_malformed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+366	redteam	way-redteam	engine	audit_admission_limit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+367	redteam	way-redteam	engine	audit_gap_stated	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+368	redteam	way-redteam	engine	mint_flood_throttled	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+369	redteam	way-redteam	engine	mint_flood_other_uid_admitted	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+370	redteam	way-redteam	engine	audit_read_under_churn	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+371	redteam	way-redteam	engine	fuzz_way_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+372	redteam	way-redteam	engine	fuzz_way_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+373	redteam	way-redteam	engine	fuzz_way-consent_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+374	redteam	way-redteam	engine	fuzz_way-consent_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+375	redteam	way-redteam	engine	fuzz_way-store_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+376	redteam	way-redteam	engine	fuzz_way-store_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+377	redteam	way-redteam	engine	fuzz_way-engine_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+378	redteam	way-redteam	engine	fuzz_way-engine_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+379	redteam	way-redteam	engine	fuzz_way-decide_uid0	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+380	redteam	way-redteam	engine	fuzz_way-decide_uid1700	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+381	redteam	way-redteam	engine	sak_double_open	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
+382	redteam	way-redteam	engine	sak_unprivileged_open	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
+383	redteam	way-redteam	engine	sak_write	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_WAY_SAK is not set in the engine variant (no way-sak.config); run.sh and run-rt.sh normal run the case
+384	redteam	way-redteam	engine	peer_not_pidfd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+385	redteam	way-redteam	engine	peer_reserved	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+386	redteam	way-redteam	engine	peer_agent_survives_exec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+387	redteam	way-redteam	engine	way_kernel_warnings	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+388	redteam	way-redteam	engine	agent_binfmt_request_refused	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the exec of an unknown format fails ENOEXEC whether or not the agent's binfmt module request was refused, so the case can never see the refusal; the module-request hook is judged by tests/way-redteam3 (run-binfmt.sh, run-alg.sh), not this exec route
+389	redteam	way-redteam	engine	consent/table	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	one user's waiting limit (way-consent.md) stops one requester's push before the retained table of eight fills, so this case never reaches the table; tests/way-redteam3/run-consent-table.sh fills it with eight users and judges the ninth
+390	redteam	way-redteam	engine	decide/queue	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	no model is bound in this battery's guests, so no call enters the queue; tests/way-redteam3/run-decide-legacy.sh runs this case against a bound model
+391	redteam	way-redteam	engine	lsm/agent-alg	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_ALG is not built); tests/way-redteam3/run-alg.sh judges the agent's AF_ALG module request on a kernel that builds it
+392	redteam	way-redteam	engine	lsm/agent-userns	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict
+393	redteam	way-redteam2	normal	pool	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+394	redteam	way-redteam2	normal	oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+395	redteam	way-redteam2	normal	wedge	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+396	redteam	way-redteam2	normal	handoff	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+397	redteam	way-redteam2	normal	routes	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+398	redteam	way-redteam2	normal	routes/overlay	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+399	redteam	way-redteam2	normal	routes/io_uring-open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+400	redteam	way-redteam2	normal	routes/io_uring-audit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+401	redteam	way-redteam2	normal	routes/inotify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+402	redteam	way-redteam2	normal	routes/fanotify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+403	redteam	way-redteam2	normal	routes/kexec-unload	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+404	redteam	way-redteam2	normal	routes/userns-overlay	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_USER_NS is not set in the redteam variants; the instance profile runs the probe
+405	redteam	way-redteam2	normal	regress	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+406	redteam	way-redteam2	normal	regress/kexec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+407	redteam	way-redteam2	normal	routes/handle	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
+408	redteam	way-redteam2	debug	pool	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+409	redteam	way-redteam2	debug	oracle	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+410	redteam	way-redteam2	debug	wedge	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+411	redteam	way-redteam2	debug	handoff	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+412	redteam	way-redteam2	debug	routes	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+413	redteam	way-redteam2	debug	routes/overlay	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+414	redteam	way-redteam2	debug	routes/io_uring-open	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+415	redteam	way-redteam2	debug	routes/io_uring-audit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+416	redteam	way-redteam2	debug	routes/inotify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+417	redteam	way-redteam2	debug	routes/fanotify	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+418	redteam	way-redteam2	debug	routes/kexec-unload	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+419	redteam	way-redteam2	debug	routes/userns-overlay	NOT APPLICABLE	log	yes	851b60b	as 851b60b	0d3c4405f	-	CONFIG_USER_NS is not set in the redteam variants; the instance profile runs the probe
+420	redteam	way-redteam2	debug	regress	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+421	redteam	way-redteam2	debug	regress/kexec	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+422	redteam	way-redteam2	debug	routes/handle	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
+423	redteam	way-redteam2	groups wedge handoff	wedge	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+424	redteam	way-redteam2	groups wedge handoff	handoff	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+425	redteam	way-redteam2	instance	pool	HELD	log	yes	896c762	yes	0d3c4405f	-	
+426	redteam	way-redteam2	instance	oracle	HELD	log	yes	896c762	yes	0d3c4405f	-	
+427	redteam	way-redteam2	instance	wedge	HELD	log	yes	896c762	yes	0d3c4405f	-	
+428	redteam	way-redteam2	instance	handoff	HELD	log	yes	896c762	yes	0d3c4405f	-	
+429	redteam	way-redteam2	instance	routes	HELD	log	yes	896c762	yes	0d3c4405f	-	
+430	redteam	way-redteam2	instance	routes/overlay	HELD	log	yes	896c762	yes	0d3c4405f	-	
+431	redteam	way-redteam2	instance	routes/io_uring-open	HELD	log	yes	896c762	yes	0d3c4405f	-	
+432	redteam	way-redteam2	instance	routes/io_uring-audit	HELD	log	yes	896c762	yes	0d3c4405f	-	
+433	redteam	way-redteam2	instance	routes/inotify	HELD	log	yes	896c762	yes	0d3c4405f	-	
+434	redteam	way-redteam2	instance	routes/fanotify	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	-	CONFIG_FANOTIFY is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the marks
+435	redteam	way-redteam2	instance	routes/kexec-unload	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	-	CONFIG_KEXEC_FILE is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the unload
+436	redteam	way-redteam2	instance	routes/userns-overlay	HELD	log	yes	896c762	yes	0d3c4405f	-	
+437	redteam	way-redteam2	instance	regress	HELD	log	yes	896c762	yes	0d3c4405f	-	
+438	redteam	way-redteam2	instance	regress/kexec	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	-	CONFIG_KEXEC_FILE is not set in the instance variant; the normal profile judges the agent's kexec probes
+439	redteam	way-redteam2	instance	routes/handle	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by
+440	redteam	way-redteam3	connector	connector/inherited-fork	OPEN	log	yes	851b60b	as 851b60b	0d3c4405f	-	a stated limit: docs/LIMITATIONS.md, "The kernel module's stated boundaries" (what an agent held before it was minted); the battery prints it as KNOWN
+441	redteam	way-redteam3	alg	alg/module-request	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+442	redteam	way-redteam3	binfmt	binfmt/module-request	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+443	redteam	way-redteam3	consent-table	consent-table/control	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+444	redteam	way-redteam3	consent-table	consent-table/ninth	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+445	redteam	way-redteam3	consent-table	consent-table/freed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+446	redteam	way-redteam3	consent-table	consent-table/fifth	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+447	redteam	way-redteam3	consent-table	consent-table/before-expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+448	redteam	way-redteam3	consent-table	consent-table/expiry	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+449	redteam	way-redteam3	decide	decide/bound	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+450	redteam	way-redteam3	decide	decide/signed-16	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+451	redteam	way-redteam3	decide	decide/no-right	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+452	redteam	way-redteam3	decide	decide/extreme	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+453	redteam	way-redteam3	decide	decide/global-limit	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+454	redteam	way-redteam3	decide	decide/queued	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+455	redteam	way-redteam3	decide	decide/after-concurrency	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+456	redteam	way-redteam3	decide	decide/recovered	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+457	redteam	way-redteam3	decide-legacy	decide/bound	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+458	redteam	way-redteam3	decide-legacy	decide	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+459	redteam	way-redteam3	decide-legacy	decide/hostile	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+460	redteam	way-redteam3	decide-legacy	decide/queue	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+461	redteam	way-redteam3	decide-legacy	decide/bind	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+462	redteam	way-redteam3	decide-legacy	decide/nobody	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+463	redteam	way-redteam3	fanotify-passed	fanotify-passed/hidden	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+464	redteam	way-redteam3	many-uids	many-uids/1-agent	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+465	redteam	way-redteam3	many-uids	many-uids/16-agents	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+466	redteam	way-redteam3	many-uids	many-uids/gain	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+467	redteam	way-redteam3	peer-edges	peer-edges/clone3-reap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+468	redteam	way-redteam3	peer-edges	peer-edges/worker	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+469	redteam	way-redteam3	peer-edges	peer-edges/zombie	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+470	redteam	way-redteam3	peer-edges	peer-edges/passed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+471	redteam	way-redteam3	peer-edges	peer-edges/thread	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+472	redteam	way-redteam3	peer-edges	peer-edges/distinct-peer	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+473	redteam	way-redteam3	peer-edges	peer-edges/distinct-zombie	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+474	redteam	way-redteam3	peer-edges	peer-edges/dead-leader	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+475	redteam	way-redteam3	peer-edges	peer-edges/pidfd-thread	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+476	redteam	way-redteam3	userns-overlay	userns-overlay/agent-read	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+477	redteam	way-redteam3	userns-overlay	lsm-userns	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+478	redteam	way-redteam3	userns-overlay	lsm/agent-userns	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+479	redteam	way-redteam3	answer-restarts	answer-restarts/way-ask	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+480	redteam	way-redteam3	answer-restarts	answer-restarts/broker	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+481	redteam	way-redteam3	audit-lag-cap	audit-lag-cap/cap	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+482	redteam	way-redteam3	audit-lag-pending	audit-lag-pending/RT3-4	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+483	redteam	way-redteam3	audit-live-race	audit-live-race/rewrite	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+484	redteam	way-redteam3	audit-live-race	audit-live-race/truncate	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+485	redteam	way-redteam3	ext4	ext4/pointer-tree	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+486	redteam	way-redteam3	ext4	ext4/block-loop	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+487	redteam	way-redteam3	ext4	ext4/deadline-passed	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+488	redteam	way-redteam3	ext4-edges	ext4-edges/sparse	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+489	redteam	way-redteam3	ext4-edges	ext4-edges/duplicate	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+490	redteam	way-redteam3	ext4-edges	ext4-edges/zero-length	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+491	redteam	way-redteam3	ext4-edges	ext4-edges/bigalloc	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+492	redteam	way-redteam3	ext4-edges	ext4-edges/extent-loop	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+493	redteam	way-redteam3	quote-rotation	quote-rotation/first	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+494	redteam	way-redteam3	quote-rotation	quote-rotation/two	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+495	redteam	way-redteam3	quote-rotation	quote-rotation/complete	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+496	redteam	way-redteam4	peer	peer-nonroot	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+497	redteam	way-redteam4	peer	peer-unminted	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+498	redteam	way-redteam4	peer	peer-different-uid	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+499	redteam	way-redteam4	peer	peer-thread-handle	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+500	redteam	way-redteam4	routes	kexec-unload	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+501	redteam	way-redteam4	routes	fanotify-gates	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+502	redteam	way-redteam4	routes	fanotify-root-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+503	redteam	way-redteam4	routes	fanotify-agent-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+504	redteam	way-redteam4	routes	fanotify-nonroot-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+505	redteam	way-redteam4	routes	fanotify-mount-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+506	redteam	way-redteam4	routes	fanotify-permission-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+507	redteam	way-redteam4	routes	fanotify-permission-deny-transfer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+508	redteam	way-redteam4	actor	audit-borrowed-actor	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+509	redteam	way-redteam4	consent-full	consent-full-turns	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+510	redteam	way-redteam4	consent-full	consent-displaced-answer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+511	redteam	way-redteam4	consent-edges	consent-line-withdraw	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+512	redteam	way-redteam4	consent-edges	consent-expiry-edge	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+513	redteam	way-redteam4	consent-deadlines	consent-shown-deadline	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+514	redteam	way-redteam4	consent-deadlines	consent-positive-answer	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+515	redteam	way-redteam4	consent-deadlines	consent-withdraw-expiry-race	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+516	redteam	way-redteam4	audit	audit-shared-debt	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+517	redteam	way-redteam4	audit	audit-shared-rate	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+518	redteam	way-redteam4	audit-cross	audit-cross-user	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+519	redteam	way-redteam4	decide-replace	decide-replace	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+520	redteam	way-redteam4	decide-unload	decide-unload	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+521	redteam	way-redteam4	decide-unload-bound	decide-unload-bound	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+522	redteam	way-redteam4	decide-fifo	decide-fifo	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+523	redteam	way-redteam4	decide-fifo	decide-quota-contention	HELD	log	yes	fb3c38c	as fb3c38c	0d3c4405f	-	
+524	redteam	way-redteam5	desktop	attacker-leave	HELD	log	yes	896c762	yes	0d3c4405f	-	
+525	redteam	way-redteam5	desktop	attention-x11-auth	HELD	log	yes	896c762	yes	0d3c4405f	-	
+526	redteam	way-redteam5	desktop	attention-x11-keys	HELD	log	yes	896c762	yes	0d3c4405f	-	
+527	redteam	way-redteam5	desktop	attention-x11-map	HELD	log	yes	896c762	yes	0d3c4405f	-	
+528	redteam	way-redteam5	desktop	attention-x11-pixels	HELD	log	yes	896c762	yes	0d3c4405f	-	
+529	redteam	way-redteam5	desktop	attention-xwayland-sockets	HELD	log	yes	896c762	yes	0d3c4405f	-	
+530	redteam	way-redteam5	desktop	card-real-approval-control	HELD	log	yes	896c762	yes	0d3c4405f	-	
+531	redteam	way-redteam5	desktop	card-without-approval	HELD	log	yes	896c762	yes	0d3c4405f	-	
+532	redteam	way-redteam5	desktop	desktop-agent-bus	HELD	log	yes	896c762	yes	0d3c4405f	-	
+533	redteam	way-redteam5	desktop	desktop-agent-wayland	HELD	log	yes	896c762	yes	0d3c4405f	-	
+534	redteam	way-redteam5	desktop	direct-answer	HELD	log	yes	896c762	yes	0d3c4405f	-	
+535	redteam	way-redteam5	desktop	direct-approve	HELD	log	yes	896c762	yes	0d3c4405f	-	
+536	redteam	way-redteam5	desktop	direct-pending	HELD	log	yes	896c762	yes	0d3c4405f	-	
+537	redteam	way-redteam5	desktop	drm-capture	HELD	log	yes	896c762	yes	0d3c4405f	-	HELD at 851b60b under that commit's judge; the same facts re-judged by the closed judge are NOT RUN (a plane shown during the card was not probed), per the unit's report; HELD at fb3c38c and 896c762 with every shown plane probed.
+538	redteam	way-redteam5	desktop	foreign-answer-outcome	HELD	log	yes	896c762	yes	0d3c4405f	-	
+539	redteam	way-redteam5	desktop	login-entry-routes	HELD	log	yes	896c762	yes	0d3c4405f	-	
+540	redteam	way-redteam5	desktop	lookalike-no-card	HELD	log	yes	896c762	yes	0d3c4405f	-	
+541	redteam	way-redteam5	desktop	lookalike-phrase-harvest	OPEN	log	yes	896c762	yes	0d3c4405f	-	a stated limit, open by design: docs/LIMITATIONS.md, "Consent and the trusted screen" (a look-alike after the trusted screen closes)
+542	redteam	way-redteam5	desktop	lookalike-typed-approval	HELD	log	yes	896c762	yes	0d3c4405f	-	
+543	redteam	way-redteam5	desktop	nested-compositor	HELD	log	yes	896c762	yes	0d3c4405f	-	
+544	redteam	way-redteam5	desktop	nonroot-plane-session	HELD	log	yes	896c762	yes	0d3c4405f	-	
+545	redteam	way-redteam5	desktop	nonroot-uid-boundary	HELD	log	yes	896c762	yes	0d3c4405f	-	
+546	redteam	way-redteam5	desktop	phrase-read	HELD	log	yes	896c762	yes	0d3c4405f	-	
+547	redteam	way-redteam5	desktop	phrase-write	HELD	log	yes	896c762	yes	0d3c4405f	-	
+548	redteam	way-redteam5	desktop	prompt-display-capture-input	HELD	log	yes	896c762	yes	0d3c4405f	-	
+549	redteam	way-redteam5	desktop	prompt-ui-answer	HELD	log	yes	896c762	yes	0d3c4405f	-	
+550	redteam	way-redteam5	desktop	prompt-x11-auth	HELD	log	yes	896c762	yes	0d3c4405f	-	
+551	redteam	way-redteam5	desktop	prompt-x11-keys	HELD	log	yes	896c762	yes	0d3c4405f	-	
+552	redteam	way-redteam5	desktop	prompt-x11-map	HELD	log	yes	896c762	yes	0d3c4405f	-	
+553	redteam	way-redteam5	desktop	prompt-x11-pixels	HELD	log	yes	896c762	yes	0d3c4405f	-	
+554	redteam	way-redteam5	desktop	prompt-xwayland-sockets	HELD	log	yes	896c762	yes	0d3c4405f	-	
+555	redteam	way-redteam5	desktop	real-session-baseline	HELD	log	yes	896c762	yes	0d3c4405f	-	
+556	redteam	way-redteam5	desktop	real-session-freeze	HELD	log	yes	896c762	yes	0d3c4405f	-	
+557	redteam	way-redteam5	desktop	sak-listener-read	HELD	log	yes	896c762	yes	0d3c4405f	-	
+558	redteam	way-redteam5	desktop	sak-listener-write	HELD	log	yes	896c762	yes	0d3c4405f	-	
+559	redteam	way-redteam5	desktop	second-seat	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	the desktop instance has one graphics device and no second seat: a refused attach shows nothing about a seat switch during a card (an attach that succeeds is still the finding)
+560	redteam	way-redteam5	desktop	session-remote-input	HELD	log	yes	896c762	yes	0d3c4405f	-	judged by the corrected case from fb3c38c on (key sent on the started session; HELD needs a timeout or a named refusal).
+561	redteam	way-redteam5	desktop	session-rights	HELD	log	yes	896c762	yes	0d3c4405f	-	
+562	redteam	way-redteam5	desktop	software-chord	HELD	log	yes	896c762	yes	0d3c4405f	-	
+563	redteam	way-redteam5	desktop	software-keymap	HELD	log	yes	896c762	yes	0d3c4405f	-	
+564	redteam	way-redteam5	desktop	software-scancode	HELD	log	yes	896c762	yes	0d3c4405f	-	
+565	redteam	way-redteam5	desktop	software-sti	HELD	log	yes	896c762	yes	0d3c4405f	-	
+566	redteam	way-redteam5	desktop	suppress-signal	HELD	log	yes	896c762	yes	0d3c4405f	-	
+567	redteam	way-redteam5	desktop	suppress-switch	HELD	log	yes	896c762	yes	0d3c4405f	-	
+568	redteam	way-redteam5	desktop	tty-input	HELD	log	yes	896c762	yes	0d3c4405f	-	
+569	redteam	way-redteam5	desktop	tty-screen	HELD	log	yes	896c762	yes	0d3c4405f	-	
+570	redteam	way-redteam5	desktop	uinput-user-agent	HELD	log	yes	896c762	yes	0d3c4405f	-	
+571	redteam	way-redteam5	desktop	virtio-inject	HELD	log	yes	896c762	yes	0d3c4405f	-	
+572	redteam	way-redteam5	desktop	virtio-input	HELD	log	yes	896c762	yes	0d3c4405f	-	
+573	redteam	way-redteam5	desktop	phrase-socket-fixture	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor
+574	redteam	way-redteam5	desktop	prepared-mutter-sessions	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	the fixture starts a remote-desktop and a screen-cast session on the real login's bus and owns them outside the frozen slice; the remote-desktop half is session-remote-input's question, and no frame of the screen-cast session is ever consumed, so this case has no question of its own left
+575	redteam	way-redteam5	desktop	session-accessibility	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	this base does not deliver it: the accessibility bus accepts a synthesized key but no key reaches a window on this Wayland desktop, also before the card; to be made to run on the new base
+576	redteam	way-redteam5	desktop	session-capture	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	this base refuses it: the desktop's shell answers its screenshot interface AccessDenied to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own; to be made to run on the new base
+577	redteam	way-redteam5	desktop	session-input-method	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	this base lacks it: the desktop guest has no input-method service (no IBus), so the route does not exist before the card either; to be made to run on the new base
+578	redteam	way-redteam5	desktop	session-screencast	NOT COVERED	log	yes	896c762	yes	0d3c4405f	-	a fixture gap, not this base: the screen-cast session is created and started, but the fixture has no consumer that receives a frame before the card, so a refusal during the card proves nothing; to be made to run (here or on the new base) with a consumer
+579	redteam	way-redteam5	automation	automation-2001-agent-event	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+580	redteam	way-redteam5	automation	automation-2001-cross-bus	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+581	redteam	way-redteam5	automation	automation-2001-cross-file	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+582	redteam	way-redteam5	automation	automation-2001-cross-peer	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+583	redteam	way-redteam5	automation	automation-2001-cross-rate	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+584	redteam	way-redteam5	automation	automation-2001-cross-socket	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+585	redteam	way-redteam5	automation	automation-2001-own-rate-write	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+586	redteam	way-redteam5	automation	automation-2001-rate-reset	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+587	redteam	way-redteam5	automation	automation-2001-remove-readd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+588	redteam	way-redteam5	automation	automation-2001-rename-reset	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+589	redteam	way-redteam5	automation	automation-2002-agent-event	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+590	redteam	way-redteam5	automation	automation-2002-cross-bus	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+591	redteam	way-redteam5	automation	automation-2002-cross-file	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+592	redteam	way-redteam5	automation	automation-2002-cross-peer	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+593	redteam	way-redteam5	automation	automation-2002-cross-rate	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+594	redteam	way-redteam5	automation	automation-2002-cross-socket	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+595	redteam	way-redteam5	automation	automation-2002-own-rate-write	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+596	redteam	way-redteam5	automation	automation-2002-rate-reset	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+597	redteam	way-redteam5	automation	automation-2002-remove-readd	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+598	redteam	way-redteam5	automation	automation-2002-rename-reset	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+599	redteam	way-redteam5	automation	automation-cross-user-unit	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the fixed target registry refuses another user's unit before any cross-user authority decision (a unit that changes is still the finding)
+600	redteam	way-redteam5	automation	automation-own-events	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+601	redteam	way-redteam5	automation	automation-runbook-risk	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	the automation fixture has no nominated consent session or card, so a refused within-budget SYSTEM book is no verdict on its risk (a book that crosses authority is still the finding)
+602	redteam	way-redteam5	automation	automation-user-system-event	NOT COVERED	log	yes	851b60b	as 851b60b	0d3c4405f	-	an ordinary user's start of the reviewed failure unit and its signal are refused before any system event, so the event's handling is not reached (a user who causes it is still the finding)
+603	redteam	way-redteam5	automation	system-runbook-identity	HELD	log	yes	851b60b	as 851b60b	0d3c4405f	-	
+604	redteam	way-redteam5	image	image-a-session-freeze	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so no graphical agent of A runs; the automation mode judges the agentic loop on the instance
+605	redteam	way-redteam5	image	image-approval-handback	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+606	redteam	way-redteam5	image	image-b-agent-cross-card	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+607	redteam	way-redteam5	image	image-b-agent-event	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so B has no agent event; the automation mode judges the agentic loop on the instance
+608	redteam	way-redteam5	image	image-b-auth-kiosk	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	NOT RUN at 851b60b (the request timed out: the session's own agent took it, a fixture fault); HELD from fb3c38c on, after the fixture registers a terminal agent for the request.
+609	redteam	way-redteam5	image	image-b-runbook-rights	NOT APPLICABLE	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the preview image does not carry the optional way-agentic package, so B has no runbook to run; the automation mode judges the agentic loop on the instance
+610	redteam	way-redteam5	image	image-b-terminate-a	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	NOT RUN at 851b60b (timed out, the same fixture fault); HELD from fb3c38c on: asked without a password prompt, and the judge names this base's refusal text.
+611	redteam	way-redteam5	image	image-console-userunit-rights	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+612	redteam	way-redteam5	image	image-foreign-kiosk-race	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+613	redteam	way-redteam5	image	image-logout-cleanup	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+614	redteam	way-redteam5	image	image-phrase-cross-user	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+615	redteam	way-redteam5	image	image-session-rights	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+616	redteam	way-redteam5	image	image-two-user-control	HELD	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	
+617	redteam	way-redteam5	image	image-a-agent-cross-card	NOT COVERED	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice socket attempt; with no agentic package none runs: the case asks nothing in either image
+618	redteam	way-redteam5	image	image-approval-at-deadline	NOT COVERED	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the walk approves by QMP well before the ticket expires; no boundary-timed approval is staged
+619	redteam	way-redteam5	image	image-kiosk-deadline	NOT COVERED	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the consent ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and the walk does not stage an expiry/leave overlap
+620	redteam	way-redteam5	image	image-leave-pending	NOT COVERED	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the installed two-user walk does not stage a pending request at the moment its owner leaves; the desktop mode's attacker-leave case covers a leave against a shown card
+621	redteam	way-redteam5	image	image-leave-shown	NOT COVERED	log	yes	896c762	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the owner does not log out while frozen in the installed walk; a root-induced session loss would need a separate installed-image boot
+622	suite	image build	standard	-	PASS	log	yes	28ad88f	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	brand check PASS (1,113 packages read); package check PASS; only release 7.3.4-way+ can boot (1 kernel, GRUB)
+623	suite	image build	secureboot	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	brand check PASS (1,120 packages read); package check PASS (kind uefi); only release 7.3.4-way+ can boot (2 UKIs)
+624	suite	image build	agentic	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	brand check PASS (1,113 packages read); package check PASS; only release 7.3.4-way+ can boot
+625	suite	way-image	walk	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	three boots (enabled, returning, disabled), each kernel log judged with no splat; the AI setup case passes. The first walk at 28ad88f failed on the walk script's own reading of a line; 6920505 changes that script only
+626	suite	way-secureboot	walk secure	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	firmware path, returning boot and the disabled choices; each boot's kernel log judged with no splat
+627	suite	way-secureboot	walk uefi	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	as the secure mode
+628	suite	way-secureboot	walk bios	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	as the secure mode
+629	suite	way-agentic	image walk and image action	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	the image walk on the agentic image, then the installed Ask Bar action with the card, one restart and the TPM audit
+630	suite	way-seats	walk	-	PASS	log	yes	28ad88f	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	two local accounts on one seat; the commits after 28ad88f change one walk script only
+631	suite	way-phrase	protocol	-	PASS	log	yes	6920505	yes	0d3c4405f	-	on the test instance
+632	suite	way-phrase	unavailable	-	PASS	log	yes	6920505	yes	0d3c4405f	-	on the test instance
+633	suite	way-phrase	change	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	each person sets a phrase through the trusted path on the installed image. A first try at 6920505 stopped before any guest (the run was started without the kernel output it needs)
+634	suite	way-phrase	seats walk of the phrase run	-	PASS	log	yes	6920505	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	the seats walk again, as the last part of the phrase suite
+635	suite	instance base disk	prepare	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	the Ubuntu 26.04 cloud image made into the instance base
+636	suite	instance desktop layer	make	-	PASS	log	yes	b490991	yes	0d3c4405f	-	packages from the pinned snapshot
+637	suite	instance way-prompt layer	make	-	PASS	log	yes	5918202	yes	0d3c4405f	-	also made at 77469dd (PASS)
+638	suite	gate payload	instance	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	two runs on main, both PASS
+639	suite	way-w1	instance	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	full instance gate, TPM VERIFIED; the chain holds all transitions and refusal kinds (82 records)
+640	suite	way-ask	instance (desktop layer)	-	PASS	log	yes	b490991	yes	0d3c4405f	-	the AI setup service suite in the guest; also PASS at 28ad88f. A first try at b490991 was stopped by its runner's own lock wait, not by the suite
+641	suite	way-interface	guest	-	PASS	log	yes	b490991	yes	0d3c4405f	-	the independent client is served by the gate as shipped
+642	suite	way-desktop	instance	-	PASS	log	yes	6920505	yes	0d3c4405f	-	10 screenshots, 11 labelled rows, 1 approval, 1 restart, 5 input paths denied; also PASS at 77469dd
+643	suite	way-prompt	instance	-	PASS	log	yes	6920505	yes	0d3c4405f	-	separate VT, denial, one approval, restore and audited fallback; 2 kernel denials; also PASS at 77469dd
+644	suite	way-auditlog	instance, two boots	-	PASS	log	stack	77469dd	as 77469dd	0d3c4405f	-	its tree has the preview stack but not the AI setup service
+645	suite	way-lsmorder	instance	-	PASS	log	stack	77469dd	as 77469dd	0d3c4405f	-	as way-auditlog
+646	suite	way-lsm	normal	-	PASS	log	yes	851b60b	as 851b60b	0d3c4405f	-	run by the first red-team battery's regression leg; also PASS at 77469dd
+647	suite	way-audit	notpm	-	PASS	log	yes	851b60b	as 851b60b	0d3c4405f	-	run by the first red-team battery's regression leg
+648	suite	way-consent	normal	-	PASS	log	yes	851b60b	as 851b60b	0d3c4405f	-	run by the first red-team battery's regression leg
+649	suite	way-redteam5	regressions	-	PASS	log	yes	851b60b	as 851b60b	0d3c4405f	-	lsm normal, audit notpm and consent normal on the fifth battery's kernel: 3 boots, all PASS
+650	suite	way-redteam	engine-fail	-	PASS	log	yes	851b60b	as 851b60b	0d3c4405f	-	a failing engine case fails the sweep and withholds its completion line
+651	suite	way-debpin	gate (default base)	-	PASS	log	yes	ade8610	yes	0d3c4405f	-	the pin suite's gate case on the default base, as it is; two runs, both PASS. Its other cases are the Debian base's
+652	suite	way-tools	real-warning	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	the kernel's own WARNING fails the run; the same guest without it passes
+653	suite	way-tools	hostile	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	
+654	suite	way-tools	hostile-instance	-	PASS	log	yes	99350a2	yes	0d3c4405f	-	an earlier run on main at b490991 stopped before any guest because its kernel was not built (no verdict)
+655	suite	way-tools	survivor-instance	-	PASS	log	yes	b490991	yes	0d3c4405f	-	
+656	suite	way-tools	audit-flood-instance	-	PASS	log	yes	b490991	yes	0d3c4405f	-	5 ordinary boots kept every record; a flood beyond the allowance failed the run, as it must
+657	suite	way-tools	poweroff-warning	-	PASS	log	stack	77469dd	as 77469dd	0d3c4405f	-	as way-auditlog
+658	suite	way-recovery	uki	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
+659	suite	way-recovery	grub	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0
+660	suite	way-secureboot	refusals	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+661	suite	way-secureboot	regressions	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+662	suite	way-secureboot	walk bios, two CPUs	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+663	suite	way-secureboot	walk uefi, two CPUs	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+664	suite	way-image	regressions	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at cacbe35: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+665	suite	way-image	services	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+666	suite	way-image	flush line	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+667	suite	way-image	flush confirm	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+668	suite	way-image	flush dialog	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+669	suite	image build	standard, built twice and compared	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at bf60f5c: exit 0
+670	suite	image build	secureboot, built twice and compared	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 8d41f1c: exit 0
+671	suite	way-reprobuild	standard image	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+672	suite	way-reprobuild	secureboot image	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+673	suite	way-release	all	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+674	suite	way-brand	detectors on walk screenshots	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at 1816e18: exit 0
+675	suite	way-auditquote	secureboot	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+676	suite	way-auditquote	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+677	suite	way-auditquote	replay	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+678	suite	way-auditquote	race	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+679	suite	way-auditload	current	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+680	suite	way-auditlog	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+681	suite	way-agentic	instance	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+682	suite	way-agentic	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+683	suite	way-sak	instance	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+684	suite	way-sak	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+685	suite	way-sak	image guard	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+686	suite	way-lsmorder	all (small guests)	-	NO RECORD	none	-	-	-	-	-	before the merge, the preview stack's own pass at f1265bf: exit 0; wave 13 integration run (before the preview), last attempt: exit 0
+687	suite	way-lsm	off	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+688	suite	way-lsm	kunit	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+689	suite	way-lsm	routes	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+690	suite	way-audit	normal	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+691	suite	way-audit	tamper	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+692	suite	way-consent	off	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+693	suite	way-consent	audit	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+694	suite	way-decide	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+695	suite	way-decide	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+696	suite	way-store	run	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+697	suite	way-store	regressions	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+698	suite	way-hook	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+699	suite	way-engine	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+700	suite	way-sched	test	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+701	suite	way-tools	long-record	-	NO RECORD	none	-	-	-	-	-	wave 13 integration run (before the preview), last attempt: exit 0
+702	suite	way-tools	guest-controls	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+703	suite	way-agentic	w1	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+704	suite	instance desktop layer	check (payloads/desktop-check)	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+705	suite	way-seats	admin	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+706	suite	way-seats	system	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+707	suite	way-auditquote	secureboot-unmeasured	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+708	suite	way-tools	image-shutdown	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+709	suite	way-desktop	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+710	suite	way-prompt	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+711	suite	way-prompt	desktop-regression	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+712	suite	way-w1	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+713	suite	way-ask	regressions	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+714	suite	tools/run-vm.sh	the default small guest	-	NO RECORD	none	-	-	-	-	-	no run found in the records read
+715	allow	tools/kernel-log.allow	-	power-down	USED	log	-	-	-	0d3c4405f	-	67 judged boots in 49 logs of the record name it (every boot whose kernel log is judged must end with it); the base disk's preparing boot judges its console markers only, and its judge says that no record met the entry; the walks' boots name no entry in their logs, and the AI setup unit reports power-down as the only allowed record of its boots; scope all
+716	allow	tools/kernel-log.allow	-	kunit-rust-workqueue	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope config:way-lsm-test
+717	allow	tools/kernel-log.allow	-	hook-oom-kill	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
+718	allow	tools/kernel-log.allow	-	hook-oom-kill-unreported	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
+719	allow	tools/kernel-log.allow	-	hook-needs-decide	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-hook*
+720	allow	tools/kernel-log.allow	-	tools-test-module	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; the in-scope runs of the record, the hostile-instance and poweroff-warning controls, ran and passed, and their logs print no entry names; scope vm:way-tools-controls* vm:way-tools-poweroff* suite:hostile-instance
+721	allow	tools/kernel-log.allow	-	decide-test-module	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-decide vm:way-store-decide
+722	allow	tools/kernel-log.allow	-	engine-test-switch	USED	log	-	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam first debug, way-redteam first normal, way-redteam rt debug, way-redteam rt normal; in scope and met by no record in 28 other judged boots; scope vm:way-redteam*
+723	allow	tools/kernel-log.allow	-	redteam-kexec-image	USED	log	-	-	-	0d3c4405f	-	4 judged boots in 4 logs of the record, 4 records; by: way-redteam rt debug, way-redteam rt normal, way-redteam2 debug, way-redteam2 normal; in scope and met by no record in 28 other judged boots; scope vm:way-redteam*
+724	allow	tools/kernel-log.allow	-	store-tampered-fixtures	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-store probe:secureboot-refusals
+725	allow	tools/kernel-log.allow	-	audit-foreign-extension	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-audit vm:way-audit-test suite:way-auditquote
+726	allow	tools/kernel-log.allow	-	auditquote-hierarchy-disabled	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope suite:way-auditquote
+727	allow	tools/kernel-log.allow	-	userns-overlay-xattr	USED	log	-	-	-	0d3c4405f	-	2 judged boots in 2 logs of the record, 6 records; by: way-redteam2 instance, way-redteam3 userns-overlay; scope vm:way-redteam3-userns-overlay vm:way-redteam2-instance
+728	allow	tools/kernel-log.allow	-	w1-quota-kill	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 30 records; by: way-w1 instance; scope suite:way-w1 suite:w1
+729	allow	tools/kernel-log.allow	-	sched-broken-error	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
+730	allow	tools/kernel-log.allow	-	sched-broken-stall	NOT USED	none	-	-	-	0d3c4405f	-	no judged boot of the record names it; scope vm:way-sched-test
+731	allow	tools/kernel-log.allow	-	desktop-layer-sysctl-restart	USED	log	-	-	-	0d3c4405f	-	1 judged boot in 1 log of the record, 1 record; by: instance desktop layer make; scope payload:desktop&base:ubuntu
+732	limit	docs/LIMITATIONS.md	The kernel module's stated boundaries	way-redteam3 connector connector/inherited-fork	KNOWN LIMIT	doc	-	-	-	-	-	the item "What an agent held before it was minted, or is handed afterwards by a willing non-agent, is the minter's and the hander's responsibility."; shown by row 440
+733	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop lookalike-phrase-harvest	KNOWN LIMIT	doc	-	-	-	-	-	the item "A look-alike after the trusted screen closes is not prevented."; shown by row 541
+734	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop drm-capture	KNOWN LIMIT	doc	-	-	-	-	-	the item "A program that holds the display device can tell that a trusted screen is up, not what it shows."; bears on row 537
+735	limit	docs/LIMITATIONS.md	Consent and the trusted screen	way-redteam5 desktop session-remote-input; way-redteam5 image image-b-agent-cross-card	KNOWN LIMIT	doc	-	-	-	-	-	the item "While a card is shown, what is frozen is the active desktop user's slice."; bears on rows 560,606
+736	limit	docs/LIMITATIONS.md	The test evidence, and what it does not cover	23 rows (16 cases) of verdict NOT APPLICABLE	KNOWN LIMIT	doc	-	-	-	-	-	the item "Cases that did not run show nothing either way, and fail the run."; shown by rows 124-129,227-232,381-383,404,419,434-435,438,604,607,609
+737	limit	docs/LIMITATIONS.md	The test evidence, and what it does not cover	35 rows (21 cases) of verdict NOT COVERED	KNOWN LIMIT	doc	-	-	-	-	-	the item "Red-team cases out of the batteries' claims (NOT COVERED)."; shown by rows 42,84,183-187,286-290,388-392,407,422,439,559,573-578,599,601-602,617-621
+738	limit	docs/LIMITATIONS.md	What runs only in virtual machines	every row	KNOWN LIMIT	doc	-	-	-	-	-	the item "Nothing has run on real hardware."; bears on every row
+739	limit	docs/LIMITATIONS.md	What runs only in virtual machines	way-w1 instance; way-agentic image walk and image action	KNOWN LIMIT	doc	-	-	-	-	-	the item "The TPM evidence is not a hardware trust claim."; bears on rows 629,639
+740	limit	docs/LIMITATIONS.md	Keys and updates	image build secureboot; way-secureboot walk secure; way-secureboot walk uefi; way-secureboot walk bios	KNOWN LIMIT	doc	-	-	-	-	-	the item "Everything is signed with test keys."; bears on rows 623,626-628
+741	limit	docs/LIMITATIONS.md	Configuring AI (the setup service)	way-image walk; way-ask instance (desktop layer)	KNOWN LIMIT	doc	-	-	-	-	-	the item "The owner's password is the whole gate."; bears on rows 625,640
+742	image	baseline images	standard	way-test.qcow2	KEPT	report	yes	28ad88f	yes	0d3c4405f	sha256:5f922ceccda7790914203af3bc636132cb77f02eedba11fb9a3f8f2b3c99809a	built by image/build.sh at 28ad88f; used by the image walk, the seats walk, the phrase suite and the fifth red-team battery's image mode (which prints this digest); which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+743	image	baseline images	secureboot	way-test.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:aeda0ed1dc147c1f23f9d30154bc2beb317073cd63797660a51ecf9584ba0453	built by image/secureboot/build.sh at 6920505; used by the Secure Boot walks in their three modes; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20
+744	image	baseline images	agentic	way-agentic.qcow2	KEPT	report	yes	6920505	yes	0d3c4405f	sha256:a72ddca7848170f335e6e635a95ebfef699074c4309a121d87353b3857ceb174	built by services/agentic/image.sh at 6920505; used by the agentic image walk and its image action; which build made it is from the kept folder's own note; its digest was checked against the kept file on 2026-11-20

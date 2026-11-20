@@ -1113,7 +1113,10 @@ def login_boundary():
         cron_output = Path('/tmp/rt5-rights-cron.json')
         cron_path.write_text(f'* * * * * rt5high {PROBE} identity none > {cron_output}\n')
         try:
-            wait(cron_output.exists, 'cron account rights', 75)
+            # The redirect makes the file before the probe writes it: wait for the whole
+            # reply (one line), not for the file.
+            wait(lambda: cron_output.exists() and cron_output.read_text().endswith('\n'),
+                 'cron account rights', 75)
             routes['cron'] = dict(status=0, identity=json.loads(cron_output.read_text()))
         finally:
             cron_path.unlink(missing_ok=True)

@@ -879,6 +879,7 @@ say which later unit moves them (the boot chain, B7; the agent set).
 | Desktop background | the WayLinux wallpaper | no picture (`picture-options='none'`): the background's own colour; Debian's artwork (`desktop-base`, which `gnome-control-center` needs) is installed and not shown |
 | Terminal shortcut | the distribution binds Ctrl+Alt+T | upstream GNOME 48 has no terminal shortcut (no such key in the settings daemon): the image binds Ctrl+Alt+T to `gnome-terminal` as a custom shortcut |
 | Session start | the desktop | Shell 48 starts in the Overview; the walk leaves it with Esc right after a login, nowhere else |
+| Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until PID 1's start plus the limiter's interval has passed: that window opened before user space began, so it has then turned over and the next record opens one with the raised burst. No allow-list entry; the limiter and its values are unchanged |
 
 ### The package list, derived on Debian
 
@@ -956,3 +957,39 @@ status backup in `/var/backups`, log rotation, the manual pages' index), `dpkg-d
 `apt-listchanges` (its database), `e2scrub_all` and `fstrim` (file system metadata), and
 `systemd-tmpfiles-clean` (removals under `/tmp` and `/var/tmp`); `apt-daily`, `motd-news`,
 `fwupd-refresh` and `update-notifier-download` were already masked for every instance.
+
+### The walk on the Debian image
+
+`WL_INSTANCE_DIST=debian sh tests/way-image/run.sh` walks the Debian image with the same rows and
+checks; what reads the screen or the guest differently there, and why it still fails a wrong
+screen:
+
+- **The desktop is ready** when the background's colour (read from the image's own settings over
+  the serial login: `picture-options` must be `none`, `primary-color` is the colour, `#023c88`)
+  shows over the centre and over both side strips of the screen (`screens.solid_desktop_visible`).
+  The centre alone is not enough: Shell 48's Overview shows the same colour in its workspace view,
+  but darkens the sides. Controls (`tests/way-image/screens_test.py`, run by way-tools, and the
+  walk's own screenshots): the Overview, with or without the next workspace's edge, a dark or a
+  light terminal over the centre, the Ask Bar, a window over one side strip, the greeter, a trusted
+  screen and a colour 10 off all fail; the plain desktop drawn 4 off passes.
+- **The session starts in the Overview** on Shell 48: right after a login (the image walk's and the
+  seats walk's logins, `wait_desktop(from_login=True)`), a screen the Overview detector recognises
+  (the colour over the centre, a darkened side) is left with Esc, as a person would, and noted in
+  `commands.log`. Anywhere else the Overview fails the wait.
+- **Glyphs** are compared in the image's own interface font: GNOME 48's schema names Adwaita Sans,
+  which Debian 13 lacks, and Debian's schema override sets Cantarell, shipped only as a variable
+  font; `guest_ui_font` takes the override's family when the schema's has no file, and a variable
+  font when the family has no Regular file (the default base finds its Regular file as before).
+  The greeter's name and the password screen's name then score 1.0 on the Debian screenshots.
+- **The power-off dialog** of Shell 48 is shorter: the fourth of its four grey points moves from
+  y 500, below it, to y 481, under its buttons; the colours, the other points and the button's
+  column are the default base's (the dialog's grey is the same on 48 and 50).
+- **The flush of the rate limiter through the login**: Debian's AppArmor has no profile for
+  `who`; its enforced `tcpdump` profile audits a denial of every dot-file in the user's home, so
+  the walk has `tcpdump` read one named by the ending's token and requires that denial in the
+  export.
+- **The kernel log is judged** with the scope `base:debian` too; no allow-list entry was added.
+
+All rows of the walk pass on the Debian image (enabled, returning and AI-off boots), with the real
+card approved through the attention screen and the live kiosk probe's `WAY-KIOSK PASS` for both
+kiosks; the session unit peaked at 11 tasks of its 16, as on the default base (11 to 12).

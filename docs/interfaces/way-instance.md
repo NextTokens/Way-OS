@@ -262,9 +262,11 @@ is printed by `prepare.sh`'s boot only, which is not judged, and by no later boo
 carries AppArmor 4.1 (`aa-enabled`; 106 profiles load), kmod 34, systemd 257, Python 3.13 and
 `sqv` (no gpg). The clock service is masked as well (`WL_INSTANCE_MASKED`), as it would ask
 public time servers whenever the instance has a network card. The gate passes unchanged; its
-judged boot prints no kernel record of priority 0 to 4, and 109 audit records (at most 106 in
+judged boot prints no kernel record of priority 0 to 4 (see "Nothing in flight at the
+power-off" below for the one that did, on both bases), and 109 audit records (at most 106 in
 any second) against the limiter's 400.
 
+## Disks and layers
 
 ```
 local/downloads/instance-<serial>/<image>     pinned, read-only, never booted
@@ -278,11 +280,38 @@ Backing files are named relative to the overlay, so the folder can move. `prepar
 a new `base.qcow2`; every layer made from the old one must then be made again (it says so).
 
 What the first boot does, from the seed: cloud-init sets the host name, makes the default
-user (`ubuntu`, no password), grows the root partition to the disk (12 GiB by default,
-`WL_INSTANCE_DISK_SIZE`), then runs `guest/install.sh` from the seed disk. That installs the
-two units, gives the serial console a root login without a password (the console belongs to
-whoever runs the virtual machine; nothing in the instance has a password and no secret is in
-this repository), and turns cloud-init off for later boots. The seed needs no network.
+user (`WL_INSTANCE_USER`: `ubuntu` or `debian`, no password), grows the root partition to the
+disk (12 GiB by default, `WL_INSTANCE_DISK_SIZE`), then runs `guest/install.sh` from the seed
+disk. That installs the two units, gives the serial console a root login without a password
+(the console belongs to whoever runs the virtual machine; nothing in the instance has a
+password and no secret is in this repository), zeroes every inode table of the disk's ext4
+file systems (below), and turns cloud-init off for later boots. The seed needs no network.
+
+### Nothing in flight at the power-off
+
+ext4 zeroes in the background the inode tables a file system has not zeroed yet (the kernel
+thread `ext4lazyinit`, one group at a time, from a few seconds after each mount). Both bases'
+prepared disks had most groups not zeroed (the default base 68 of 88, Debian 72 of 95: the
+images' own groups and those the first boot's grow added), and the results disk had its one
+group's not zeroed either. Every run starts from the prepared disk again, so before this was
+found every boot zeroed the same groups anew, and a request of it in flight when the hand-over
+powered the instance off failed: `I/O error, dev vda, sector ... op 0x9:(WRITE_ZEROES)`,
+priority 3, on the console's tail, which fails the judge (way-debbase fix round 1: 9 of 143
+gate runs before the fix, 2 of them on the default base). The changes:
+
+- The results disk, made new for every run, is made with its inode tables zeroed
+  (`mkfs.ext4 -E lazy_itable_init=0`); before, the instance zeroed them during the payload.
+- `guest/install.sh` zeroes them on the first boot, once, at full speed (`init_itable=0`), and
+  checks that every group of every writable ext4 file system says `ITABLE_ZEROED`
+  (`WAY-PREPARE inode tables ...`); a prepared disk without that is not kept. Later boots have
+  nothing to zero. A prepared disk made before this change must be made again.
+- The hand-over (`tools/guest/handover.c`), after everything else is stopped and synced,
+  freezes every file system on a block device (writers drained, journal written out; ext4's
+  thread leaves a frozen file system alone) and then waits until no disk has a request in
+  flight, reads ahead included, before its end line. A failure of either is a `WAY-INIT
+  FAILED` line. What the payload wrote was already safe before: the hand-over syncs after the
+  stop, the failed requests were the kernel's own zeroing of unused inode tables, and a disk
+  that is kept is shut down in the normal way, whose kernel messages are judged.
 
 ## The kernel
 

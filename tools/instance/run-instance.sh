@@ -160,7 +160,9 @@ chmod 755 "$DISKS/payload/run.sh" "$DISKS/payload/.way-run.sh"
 size=$(( $(du -sm "$DISKS/payload" | cut -f1) * 5 / 4 + 8 ))
 tar --owner=0 --group=0 --numeric-owner -cf - -C "$DISKS/payload" . |
     mkfs.ext4 -q -F -d - -L way-payload -O ^has_journal "$DISKS/payload.img" "${size}M"
-mkfs.ext4 -q -F -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"
+# Its inode tables are zeroed here, not by the instance's kernel in the background while the
+# payload runs (docs/interfaces/way-instance.md, "Nothing in flight at the power-off").
+mkfs.ext4 -q -F -E lazy_itable_init=0 -L way-results "$DISKS/results.img" "${WL_INSTANCE_RESULTS_SIZE:-64M}"
 qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$DISKS/disk.qcow2"
 
 inner=""

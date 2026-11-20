@@ -93,6 +93,7 @@
 #include <sys/socket.h>
 #include <linux/audit.h>
 #include <linux/netlink.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/random.h>
 #include <sys/reboot.h>
@@ -855,6 +856,136 @@ static void kill_payload_group(void)
 
 static int still_alone(void) { return everything_else_stopped(); }
 
+/*
+ * Nothing may still be on its way to a disk when the instance is powered off. Once everything
+ * else is stopped and synced, the kernel's own threads still read and write: ext4's background
+ * thread zeroes the inode tables a file system has not zeroed yet and reads its block bitmaps
+ * ahead, a few seconds after each mount, and a journal can still commit. A request in flight
+ * at the power-off fails ("I/O error, dev vda, sector ... op 0x9:(WRITE_ZEROES)", a kernel
+ * record of priority 3 on the console's tail: the way-debbase fix round). So, before the end
+ * line, every file system on a block device is frozen, the newest mount first (as an unmount
+ * would go): its writers are waited for, its journal is written out, and ext4's thread leaves
+ * a frozen file system alone; a read-only one is marked frozen at once. One that cannot be
+ * frozen at all (no freeze in its type, such as vfat) has nothing of the kernel's own to write
+ * after the sync. Then every disk must be idle: no request in flight, reads ahead included,
+ * within two seconds. Either failure is a failure line, so the run cannot pass on it.
+ * Nothing in the instance is thawed: the power-off follows.
+ */
+#ifndef FIFREEZE
+#define FIFREEZE _IOWR('X', 119, int)
+#endif
+#ifdef WAY_HANDOVER_SELFTEST
+static void quiesce_disks(void) { }
+#else
+/* The octal escapes of a path in /proc/self/mounts (a space is "\040"), undone in place. */
+static void unescape(char *path)
+{
+	char *in = path, *out = path;
+
+	while (*in) {
+		if (in[0] == '\\' && in[1] >= '0' && in[1] <= '3' && in[2] >= '0' && in[2] <= '7' &&
+		    in[3] >= '0' && in[3] <= '7') {
+			*out++ = (char)((in[1] - '0') * 64 + (in[2] - '0') * 8 + (in[3] - '0'));
+			in += 4;
+		} else {
+			*out++ = *in++;
+		}
+	}
+	*out = 0;
+}
+
+/* Requests in flight on all disks together, or -1 when that cannot be read. */
+static long disks_in_flight(void)
+{
+	DIR *dir = opendir("/sys/block");
+	struct dirent *entry;
+	long total = 0;
+
+	if (!dir)
+		return -1;
+	while ((entry = readdir(dir))) {
+		char path[300];
+		unsigned long reads, writes;
+		FILE *file;
+
+		if (entry->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "/sys/block/%s/inflight", entry->d_name);
+		file = fopen(path, "r");
+		if (!file)
+			continue;
+		if (fscanf(file, "%lu %lu", &reads, &writes) == 2)
+			total += (long)(reads + writes);
+		else
+			total = -1;
+		fclose(file);
+		if (total < 0)
+			break;
+	}
+	closedir(dir);
+	return total;
+}
+
+static void quiesce_disks(void)
+{
+	static char *targets[512];
+	char line[640], *buffer = NULL;
+	size_t size = 0;
+	int count = 0, listed = 1;
+	long busy = -1;
+	FILE *mounts = fopen("/proc/self/mounts", "r");
+
+	if (!mounts) {
+		say("\nWAY-INIT FAILED the mounts of the instance could not be read to freeze its file systems before the power-off\n");
+		return;
+	}
+	while (getline(&buffer, &size, mounts) > 0) {
+		char *source = strtok(buffer, " "), *target = strtok(NULL, " ");
+
+		if (!source || !target || strncmp(source, "/dev/", 5))
+			continue;
+		if (count == (int)(sizeof(targets) / sizeof(targets[0]))) {
+			listed = 0;
+			break;
+		}
+		unescape(target);
+		targets[count] = strdup(target);
+		if (targets[count])
+			count++;
+		else
+			listed = 0;
+	}
+	free(buffer);
+	fclose(mounts);
+	if (!listed)
+		say("\nWAY-INIT FAILED not every file system of the instance could be listed to be frozen before the power-off\n");
+	for (int i = count - 1; i >= 0; i--) {
+		int fd = open(targets[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+		/* EBUSY: frozen already, through another mount of it. */
+		if (fd < 0 || (ioctl(fd, FIFREEZE, 0) < 0 && errno != EBUSY && errno != EOPNOTSUPP)) {
+			snprintf(line, sizeof(line), "\nWAY-INIT FAILED the file system at %.400s could not be frozen before the power-off: %s\n",
+				 targets[i], strerror(errno));
+			say(line);
+		}
+		if (fd >= 0)
+			close(fd);
+		free(targets[i]);
+	}
+	for (int tries = 0; tries < 200; tries++) {
+		busy = disks_in_flight();
+		if (busy == 0)
+			break;
+		pause_ms(10);
+	}
+	if (busy != 0) {
+		snprintf(line, sizeof(line), "\nWAY-INIT FAILED %s two seconds after the file systems were frozen\n",
+			 busy < 0 ? "the disks' requests in flight could not be read" : "a disk still had requests in flight");
+		say(line);
+	}
+}
+#endif
+
 /* The instance: this is the payload disk's run.sh; the payload's own is beside it. */
 static int payload_wrapper(void)
 {
@@ -1008,6 +1139,7 @@ static int payload_wrapper(void)
 	if (copy >= 0)
 		fsync(copy);
 	sync();
+	quiesce_disks();
 	flush_limiter("/proc");
 	hand_over("\n", ended, "console", still_alone);
 	reboot(RB_POWER_OFF);

@@ -119,9 +119,16 @@ variant 'a later privileged start step' 'ExecStartPre=+/bin/true'
 variant 'another PAM service' 'PAMName=login'
 variant 'another user' 'User=nobody'
 variant 'a dynamic user' 'DynamicUser=yes'
+mkdir -p /run/systemd/system/way-sak-kiosk.service.d
 printf '[Service]\nEnvironment=WAY_CONTROL=1\n' > /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
-refused 'a drop-in not yet reloaded'
+refused 'a new drop-in not yet loaded'
 rm /run/systemd/system/way-sak-kiosk.service.d/zz-control.conf
+systemctl daemon-reload
+cp /run/systemd/system/way-prompt-kiosk.service.d/devices.conf /run/kiosk-control-devices.conf
+printf '# edited\n' >> /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
+refused 'an edited drop-in not yet reloaded'
+cp /run/kiosk-control-devices.conf /run/systemd/system/way-prompt-kiosk.service.d/devices.conf
+rm /run/kiosk-control-devices.conf
 systemctl daemon-reload
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the drop-in controls'
 cp /etc/way-prompt/desktop /run/kiosk-control-desktop

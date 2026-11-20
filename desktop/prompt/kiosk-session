@@ -101,13 +101,41 @@ separators() {
     echo "$count"
 }
 
+# Every drop-in file of a unit on disk, wherever systemd would look for one: the unit's own folder,
+# the folders of each dash prefix of its name and service.d, in every folder of the system search
+# path (set-property's and transient ones included). Globbing is on for this alone.
+DROPIN_BASES="/etc/systemd/system.control /run/systemd/system.control /run/systemd/transient
+/run/systemd/generator.early /etc/systemd/system /etc/systemd/system.attached /run/systemd/system
+/run/systemd/system.attached /run/systemd/generator /usr/local/lib/systemd/system
+/usr/lib/systemd/system /run/systemd/generator.late"
+dropins_on_disk() {
+    names="$1.service.d service.d" prefix= rest=$1
+    while :; do
+        case "$rest" in
+        *-*) prefix="$prefix${rest%%-*}-"; rest=${rest#*-}; names="$names $prefix.service.d" ;;
+        *) break ;;
+        esac
+    done
+    found=
+    for base in $DROPIN_BASES; do
+        for name in $names; do
+            set +f
+            for file in "$base/$name"/*.conf; do
+                [ ! -e "$file" ] || found="$found $file"
+            done
+            set -f
+        done
+    done
+    echo "$found"
+}
+
 # One unit, read with one query and judged in the shell. $1: unit name; $2: this logind's class.
 check_unit() {
     unit=$1 chosen=$2
     out=$(systemctl show "$unit.service" -p Id -p LoadState -p NeedDaemonReload -p User -p PAMName \
         -p DynamicUser -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment \
-        -p ExecCondition -p ExecConditionEx -p ExecStartPreEx) || fail "cannot read $unit.service"
-    id= load= reload= user= pam= dynamic= environment= steps=0
+        -p ExecCondition -p ExecConditionEx -p ExecStartPreEx -p DropInPaths) || fail "cannot read $unit.service"
+    id= load= reload= user= pam= dynamic= environment= dropins= steps=0
     while IFS= read -r line; do
         case "$line" in
         Id=*) id=${line#Id=} ;;
@@ -117,6 +145,7 @@ check_unit() {
         PAMName=*) pam=${line#PAMName=} ;;
         DynamicUser=*) dynamic=${line#DynamicUser=} ;;
         Environment=*) environment=${line#Environment=} ;;
+        DropInPaths=*) dropins=${line#DropInPaths=} ;;
         EnvironmentFiles=?*|UnsetEnvironment=?*|PassEnvironment=?*|ExecCondition=?*|ExecConditionEx=?*)
             fail "$unit.service has ${line%%=*}: ${line#*=}" ;;
         EnvironmentFiles=|UnsetEnvironment=|PassEnvironment=|ExecCondition=|ExecConditionEx=) ;;
@@ -148,6 +177,15 @@ EOF
     [ "$id" = "$unit.service" ] || fail "$unit.service is loaded as '$id'"
     [ "$load" = loaded ] || fail "$unit.service is $load, not loaded"
     [ "$reload" = no ] || fail "$unit.service waits for a reload of its configuration"
+    # systemd 257 flags an edited drop-in (above), not a new one: the files on disk must be the ones
+    # it loaded, both ways.
+    on_disk=$(dropins_on_disk "$unit")
+    for file in $on_disk; do
+        case " $dropins " in *" $file "*) ;; *) fail "$unit.service has a drop-in systemd has not loaded: $file" ;; esac
+    done
+    for file in $dropins; do
+        case " $on_disk " in *" $file "*) ;; *) fail "$unit.service runs with a drop-in no longer on disk: $file" ;; esac
+    done
     [ "$user" = "$ACCOUNT" ] || fail "$unit.service runs as '$user', not $ACCOUNT"
     [ "$pam" = "$ACCOUNT" ] || fail "$unit.service uses the PAM service '$pam', not $ACCOUNT"
     [ "$dynamic" = no ] || fail "$unit.service has DynamicUser=$dynamic"

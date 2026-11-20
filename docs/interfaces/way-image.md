@@ -964,15 +964,18 @@ its own three timers, not through `timers.target`) masked on its command line
 `image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
 `image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
 the job each starts (read from the timer's file) and those daemons, before any package moves, so
-that no maintainer script can start one. Before it masks any, it reads each unit's history in the
-boot (a mask replaces a unit by a stub and drops its timestamps): no job and no daemon may have
-left the inactive state or started its main process (most daily jobs are one-shot: they never enter
-the active state), and none's journal may name a start or a job (a timer another unit started at
-boot is named, and stopped before the build). The archive step checks again that every one is
+that no maintainer script can start one. Before it masks any, it requires that no job and no
+daemon ran in the boot: the boot's journal of each may name no start and no job, and none still
+loaded may ever have left the inactive state or started its main process. The journal is the record
+that holds: most daily jobs are one-shot and never enter the active state, and systemd unloads a
+finished unit nothing refers to, after which its timestamps read as never started (a mask drops
+them too); the unit's control showed both (a timer another unit started at boot is named, and
+stopped before the build). The archive step checks again that every one is
 still masked and inactive (a masked unit cannot start) and that the journal names no start; both
 list them in the build's results (`scheduler.txt`). The control `tests/way-image/scheduler-control.sh`
 runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
-must stop at the guard naming it; the earlier rule (active state and entry into it) let it pass.
+must stop at the guard naming it (it does, from the journal); the earlier rule (active state and
+entry into it, with the journal of the daemons only) let it pass.
 The shipped image is not touched by any of it: the image walk checks the booted image's own timer
 set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
 cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'

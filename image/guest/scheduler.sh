@@ -10,12 +10,13 @@
 # The builder guest boots with the timers' target, cron, anacron, atd and sysstat (which starts
 # its own timers) masked on its command line (tools/instance/boot.sh, WL_INSTANCE_NO_SCHEDULER=1, which the image builders set), so none
 # of them starts. This script makes it hold for the whole build and shows that it did:
-#   sh guest/scheduler.sh stop <results>    first, from each unit's history in this boot (read before
-#                                           anything is masked: a mask drops a unit's timestamps), no
-#                                           job of a timer and no daemon has run: none ever left the
-#                                           inactive state or started its main process (a one-shot
-#                                           job never enters "active"), and none's journal names a
-#                                           start or a job; then every timer the system knows (loaded
+#   sh guest/scheduler.sh stop <results>    first, no job of a timer and no daemon has run in this
+#                                           boot: none's journal names a start or a job (the record
+#                                           that holds: a one-shot job never enters "active", and
+#                                           systemd unloads a finished unit nothing refers to, which
+#                                           drops its timestamps; a mask drops them too), and none
+#                                           still loaded ever left the inactive state or started its
+#                                           main process; then every timer the system knows (loaded
 #                                           or only installed), the unit each one starts, and the
 #                                           scheduler daemons are stopped and masked for this boot
 #                                           only (in /run, not in the root), so that no package's
@@ -55,8 +56,10 @@ units=$(printf '%s\n' $timers $jobs $daemons | grep . | LC_ALL=C sort -u)
 : > "$results/scheduler.txt"
 ran='' armed=''
 # Each unit's history in this boot, read BEFORE this step masks any: masking replaces a unit by a
-# masked stub and drops its timestamps (so at the archive, after the stop, the masks themselves and
-# the journal are what show that nothing ran since: a masked unit cannot start).
+# masked stub and drops its timestamps, and so does systemd's unloading of a finished unit that
+# nothing refers to (a one-shot job that ran and finished reads as never started then: the
+# journal below is the record that holds). At the archive, after the stop, the masks themselves and
+# the journal show that nothing ran since: a masked unit cannot start.
 for unit in $units; do
     load=$(systemctl show -P LoadState "$unit")
     active=$(systemctl show -P ActiveState "$unit")

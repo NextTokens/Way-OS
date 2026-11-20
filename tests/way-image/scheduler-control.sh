@@ -4,10 +4,12 @@
 # builder guest in which one daily job runs and finishes before the guard looks must fail the
 # build. The job is dpkg-db-backup.service, a one-shot job (it writes a backup of dpkg's status into
 # /var/backups) of both bases: it goes from inactive to activating and back, and never enters the
-# active state, which is all the earlier guard asked about. This control stages the image's builder,
-# starts that job by hand right before the guard, and requires the build to stop at the guard
-# naming it; from the guard's own record it also shows that the earlier rule (active state and
-# entry into it) would have let it pass. A heavy command (one builder guest).
+# active state, which is all the earlier guard asked about; and once it has finished, systemd unloads
+# it and its timestamps read as never started. This control stages the image's builder, starts that
+# job by hand right before the guard, and requires the build to stop at the guard naming it (from
+# the boot's journal, which holds the start); from the guard's own record it also shows that the
+# earlier rule (active state and entry into it) would have let it pass. A heavy command (one builder
+# guest).
 #     WL_INSTANCE_DIST=debian sh tests/way-image/scheduler-control.sh     (the default: debian)
 set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -40,8 +42,8 @@ case "$line" in
 *' active=inactive entered=0 '*) earlier='the earlier rule would have passed it' ;;
 *) earlier='the earlier rule would have caught it too' ;;
 esac
-if [ "$status" -ne 0 ] && grep -aq '^WAY-IMAGE FAILED scheduler: ran in this boot:.* dpkg-db-backup\.service' "$serial" &&
-        ! grep -aq '^WAY-IMAGE installed' "$serial" && ! printf '%s' "$line" | grep -q 'main-started=0$'; then
+if [ "$status" -ne 0 ] && grep -aqE '^WAY-IMAGE FAILED scheduler: (ran in this boot:.* dpkg-db-backup\.service|dpkg-db-backup\.service ran in this boot)' "$serial" &&
+        ! grep -aq '^WAY-IMAGE installed' "$serial"; then
     echo "scheduler control: PASS (a daily job that ran and finished before the guard fails the build; $earlier)"
     exit 0
 fi

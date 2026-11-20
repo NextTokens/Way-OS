@@ -282,4 +282,8 @@ fi
 mv "${OUT:?}/way-test.new.qcow2" "${OUT:?}/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)
-echo "way-image: built $OUT/way-test.qcow2"
+if [ "$DIST" = ubuntu ]; then
+    echo "way-image: built $OUT/way-test.qcow2"
+else
+    echo "way-image: built $OUT/way-test.qcow2 (base debian; brand: NOT RUN, unit B6)"
+fi

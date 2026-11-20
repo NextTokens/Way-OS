@@ -1,0 +1,56 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Two builds of the standard image from one commit, and their comparison (docs/interfaces/
+# way-reprobuild.md, "Two builds, one image"). For either base:
+#     WL_INSTANCE_DIST=ubuntu|debian sh tests/way-reprobuild/two-builds.sh
+#         builds the image twice, each in its own scratch and output folder
+#         (local/tmp/way-repro-<base>-a|b, local/build/way-repro-<base>-a|b), then compares them
+#     sh tests/way-reprobuild/two-builds.sh --compare FIRST.qcow2 SECOND.qcow2 STAGE
+#         compares two images already built; STAGE is the first build's payload folder
+# The comparison, with nothing excluded: the SHA-256 of both images, cmp of their bytes, qemu-img
+# compare of their contents, the packages and versions of both (tests/way-reprobuild/packages.py)
+# and the path scan of the first (tests/way-reprobuild/run.sh). It prints "two-builds: PASS <sha256>"
+# only when every one agrees. Each build and the comparison take the shared lane's lock
+# (local/locks/lane-heavy.lock) themselves, one at a time; run the driver itself without it.
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$WL"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+LOCK=$WL/local/locks/lane-heavy.lock
+fail() { echo "two-builds: FAIL $*"; exit 1; }
+
+compare() {
+    first=$1 second=$2 stage=$3
+    [ -f "$first" ] && [ -f "$second" ] && [ -d "$stage" ] || { echo "two-builds: ERROR missing image or stage" >&2; exit 2; }
+    a=$(sha256sum "$first" | cut -d' ' -f1)
+    b=$(sha256sum "$second" | cut -d' ' -f1)
+    echo "two-builds: sha256 first=$a second=$b"
+    cmp "$first" "$second" || fail "the images' bytes differ"
+    qemu-img compare -U "$first" "$second" || fail 'qemu-img compare finds a difference'
+    mkdir -p "$WL/local/tmp/way-reprobuild"
+    TMPDIR=$WL/local/tmp/way-reprobuild python3 -B tests/way-reprobuild/packages.py "$first" "$second" ||
+        fail 'the packages differ'
+    TMPDIR=$WL/local/tmp/way-reprobuild WL_IMAGE_SCRATCH=$(dirname "$stage") WL_REPRO_IMAGE=$first \
+        sh tests/way-reprobuild/run.sh || fail 'the path scan of the first image'
+    echo "two-builds: PASS $a (cmp, qemu-img compare, packages, path scan; nothing excluded)"
+}
+
+if [ "${1:-}" = --compare ]; then
+    [ $# -eq 4 ] || { echo 'usage: two-builds.sh --compare FIRST SECOND STAGE' >&2; exit 2; }
+    compare "$2" "$3" "$4"
+    exit 0
+fi
+[ $# -eq 0 ] || { echo 'usage: two-builds.sh | two-builds.sh --compare FIRST SECOND STAGE' >&2; exit 2; }
+base=${WL_INSTANCE_DIST:-ubuntu}
+case "$base" in ubuntu|debian) ;; *) echo "two-builds: WL_INSTANCE_DIST is ubuntu or debian, not $base" >&2; exit 2 ;; esac
+for side in a b; do
+    scratch=$WL/local/tmp/way-repro-$base-$side
+    out=$WL/local/build/way-repro-$base-$side
+    mkdir -p "$scratch"
+    echo "two-builds: build $side of the $base image ($out)"
+    WL_IMAGE_SCRATCH=$scratch WL_IMAGE_OUT=$out flock "$LOCK" sh image/build.sh > "$scratch/build.log" 2>&1 ||
+        { tail -n 20 "$scratch/build.log"; fail "build $side failed (see $scratch/build.log)"; }
+    grep '^way-image: built ' "$scratch/build.log" | sed 's/^/two-builds: /'
+done
+flock "$LOCK" sh "$0" --compare "$WL/local/build/way-repro-$base-a/way-test.qcow2" \
+    "$WL/local/build/way-repro-$base-b/way-test.qcow2" "$WL/local/tmp/way-repro-$base-a/builder"

@@ -213,7 +213,7 @@ configuration instead of by the class, and checked when provisioning and live:
   over the greeter and a real card approved through `way-image-session.service`, with the check in
   the card's path (`kiosk-session: PASS` in the session's journal) and `kiosk_isolation.py --watch`
   passing for both kiosks on the installed image (`class=user`, `user@61200.service=masked/inactive`).
-  The session unit peaked at 11 tasks of its 16, as on the default base. The negative control:
+  The session unit peaked at 11 tasks of its 16 (the default base: 11 to 13). The negative control:
   `tests/way-image/kiosk-control.sh` builds the Debian image with the mask removed right after
   provisioning lays it down, and the build stops at the check (`user@61200.service is loaded, not
   masked`).

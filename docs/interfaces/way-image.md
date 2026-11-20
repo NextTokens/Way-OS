@@ -879,11 +879,18 @@ say which later unit moves them (the boot chain, B7; the agent set).
 | Desktop background | the WayLinux wallpaper | no picture (`picture-options='none'`): the background's own colour; Debian's artwork (`desktop-base`, which `gnome-control-center` needs) is installed and not shown |
 | Terminal shortcut | the distribution binds Ctrl+Alt+T | upstream GNOME 48 has no terminal shortcut (no such key in the settings daemon): the image binds Ctrl+Alt+T to `gnome-terminal` as a custom shortcut |
 | Session start | the desktop | Shell 48 starts in the Overview; the walk leaves it with Esc right after a login, nowhere else |
-| Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until PID 1's start plus the limiter's interval has passed: that window opened before user space began, so it has then turned over and the next record opens one with the raised burst. No allow-list entry; the limiter and its values are unchanged |
+| Kernel log limiter's first window | AppArmor loads its profiles 3 to 4.4 s into the boot, after the first window | Debian loads them about a second in, inside the first window, which keeps the default burst it opened with (ten; `lib/ratelimit.c`): the walk's judge failed on `kauditd_printk_skb: 24 callbacks suppressed` at 1.07 s. `way-ratelimit-window.service` (`image/debian/ratelimit-window`), ordered before `apparmor.service`, waits until the kernel log's own time of the first audit record (the window's start: the limiter's first call prints it) plus the limiter's interval plus 50 ms has passed, so that the next record opens a window with the raised burst; bounded (never longer than the interval plus 50 ms from when it starts), and when no record can be read it waits that whole bound and says so in the journal. Host case: `tests/way-image/ratelimit_window_test.sh` (a late first record, at 2.5 s, which the earlier bound, PID 1's start plus the interval, ended two seconds too soon). No allow-list entry; the limiter and its values are unchanged. **A stop-gap of the Debian preview:** the real fix is the kernel's (its limiter keeps the burst a window opened with, so the boot-time `sysctl.` values reach it only at its next window: re-arm the limiter when they are written, or apply them before the first window), a kernel unit's work; this unit goes then |
+| Firewall, scheduler, log daemon | `ufw` and `nftables` installed (no rule set loaded, the product turns neither on); `cron`, `anacron`, `logrotate`, `rsyslog` | none of them: the product turns no firewall on and listens on no network port (no remote-login server); its daily work runs as systemd timers (below); journald keeps and rotates the system log itself, and the audit chain is the project's own collector. No security property of the product rests on any of them |
+
+**The boot layout is provisional** for the boot-chain unit (B7): an empty, unmounted FAT32 EFI
+partition, no `grub-pc` package, Debian's unsigned BIOS GRUB (`grub-pc-bin`, installed by
+`grub-install --target=i386-pc`), the root named by its file system's UUID. What boots the Debian
+image today: BIOS, then that GRUB from Debian's `main` (signed by no one), then this project's
+kernel, the only one on the disk (`tools/preview-kernels.py`).
 
 ### The package list, derived on Debian
 
-`image/packages/debian/preview.list` (814 packages, `swtpm` and `swtpm-libs` limited to the
+`image/packages/debian/preview.list` (812 packages, `swtpm` and `swtpm-libs` limited to the
 standard kind) was derived on the Debian desktop disk, not translated from the default base's
 list: the closure, over `Depends` and `Pre-Depends` (no `Recommends`; an alternative already taken
 wins, otherwise the first one installed), of these roots:
@@ -919,13 +926,15 @@ cloud provisioning (`cloud-init`, `cloud-guest-utils`, `cloud-initramfs-growroot
 statistics; the package store (`gnome-software` and its plugins, `flatpak`); the cloud image's
 network layer (`netplan.io` and its generator; NetworkManager manages the network); the
 metapackages (`gnome-core`, `gnome`, `task-*`); remote login (`openssh-server`,
-`openssh-sftp-server`, `ssh-import-id`); tracing and BPF tools; the binary tools; `pkexec`; an X
+`openssh-sftp-server`, `ssh-import-id`); the cloud image's operator tools the product does not use
+(`socat`, a general network relay, and `traceroute`, a route tracer; root A had taken them, and
+the default base's image ships neither); tracing and BPF tools; the binary tools; `pkexec`; an X
 session or X server. Not taken, by the rule of C: the 31 `gnome-core` members the default base's
 image does not ship (its applications: calendar, contacts, maps, weather, clocks, calculator,
 characters, connections, disk utility, font viewer, logs, system monitor, text editor, image
 viewer, camera, scanner, video player, document viewer, disk usage, the screen reader, the help
 pages, printing, the address book's server and the rest); with them went what only they needed
-(327 packages of the desktop disk in all, the cloud provisioning and the distribution kernel
+(329 packages of the desktop disk in all, the cloud provisioning and the distribution kernel
 among them). The Debian kernels and Secure Boot loaders are not in the list: the boot purge and
 the pin keep them out. No package is held: every installed package, GRUB too, is at the
 snapshot's version (`image/packages/debian/held.list` is empty), and no own package is installed
@@ -937,7 +946,12 @@ debian` reads the built disk (the list, install states, refusals, both archive e
 and at the snapshot, the Debian pin, this base's partition layout, and that every program file
 belongs to a package or to this project). Its host cases are in `tests/way-packages/selftest.py`
 (a good Debian disk passes; a missing security entry, an enabled entry, the default base's pin, a
-refused package, a boot partition, and an image of the default base each fail).
+refused package, a file of the cloud image left in `/etc`, a boot partition, and an image of the
+default base each fail). The check attributes program files only: a script, a configuration or a
+data file is not judged by its origin (as on the default base, "The root's packages"). On the
+Debian base it also fails a file of `/etc` whose path names the cloud image (its release note
+`/etc/cloud-release` and an empty GRUB fragment `/etc/grub.d/enable_cloud`, which no package owns,
+were left in the first builds; the builder removes them and fails if such an entry remains).
 
 ### No scheduled job in a builder guest (both bases)
 
@@ -950,9 +964,23 @@ its own three timers, not through `timers.target`) masked on its command line
 `image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
 `image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
 the job each starts (read from the timer's file) and those daemons, before any package moves, so
-that no maintainer script can start one; and the archive step checks that no job and no daemon was
-active at any moment of the boot (a timer another unit started at boot is named, and stopped
-before the build), and lists them all in the build's results (`scheduler.txt`). The guard found
+that no maintainer script can start one; and the archive step checks that no job and no daemon
+ran at any moment of the boot: none ever left the inactive state or started its main process (most
+daily jobs are one-shot: they never enter the active state), and none's journal names a start or a
+job (a timer another unit started at boot is named, and stopped before the build); it lists them
+all in the build's results (`scheduler.txt`). The control `tests/way-image/scheduler-control.sh`
+runs one daily job (`dpkg-db-backup.service`) in a builder guest before the guard, and the build
+must stop at the guard naming it; the earlier rule (active state and entry into it) let it pass.
+The shipped image is not touched by any of it: the image walk checks the booted image's own timer
+set (`assert_shipped_timers`; host cases `tests/way-image/timer_set_test.py`): the trim timer, the
+cleaning of temporary files, dpkg's status backup, the manual pages' index and the file systems'
+scrub active (on the default base also anacron and log rotation), and masked only what the image
+masks on purpose (automatic package updates, no archive being enabled; on the default base also
+the distributor's news and firmware refresh). Neither base turns automatic security updates on.
+Two builds are compared by `tests/way-reprobuild/two-builds.sh` ([way-reprobuild.md](way-reprobuild.md)).
+The Secure Boot and agentic builders carry the same fix (the variable, and `image/builder.sh` in
+their guests) but were not built in the unit that made it: that their extra steps pass the guard
+and their two builds agree is not shown. The guard found
 the default base's `sysstat` timers armed by `sysstat.service` in the first build with it, before
 that unit joined the boot mask. What they
 would have written into the root: anacron's stamps and its daily jobs (`cron.daily`: the dpkg
@@ -996,4 +1024,19 @@ screen:
 
 All rows of the walk pass on the Debian image (enabled, returning and AI-off boots), with the real
 card approved through the attention screen and the live kiosk probe's `WAY-KIOSK PASS` for both
-kiosks; the session unit peaked at 11 tasks of its 16, as on the default base (11 to 12).
+kiosks; the session unit peaked at 11 tasks of its 16 (the default base: 11 to 13).
+
+Rules of the walks that accept more on BOTH bases since this unit, and why each is specific
+enough: the fifth battery's foreign-kiosk race also reads systemd 257's `Failed to <start|stop>
+way-prompt-kiosk.service: Interactive authentication required.` as a refusal (the verb and unit
+named, the line anchored at its end; rc 0 stays OPEN, any other wording stays NOT RUN); the seats
+walk also reads the exact line `Failed to start way-seats-restart@wayuser2.service: Interactive
+authentication required.`, and still requires that the unit never started; `guest_ui_font` also
+takes a schema override's family and a variable font when the schema's family has no Regular file
+(the default base finds its Regular file as before). Where the image names its interface font the
+greeter's name, the password screen's name and GDM's password-change prompts are compared in that
+font alone on the Debian image (`ui_text_score`: with the DejaVu Sans fallback at another size one
+placeholder fitted another's place). Glyph checks that still allow the fallback, for a later unit:
+the Ask Bar's caption and the terminal's title on both bases, the default base's greeter and
+password-change prompts, and the seats walk's `Switch User…`; the trusted screens' checks compare
+in DejaVu Sans, which is those screens' own face.

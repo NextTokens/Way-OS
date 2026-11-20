@@ -603,3 +603,16 @@ work files are deleted at their last use. The two standard proof runs observed
 69.3% and 66.9% shared-volume peaks; other units' allocations affect these
 figures. A three-attempt 10 GiB sparse-file probe on the NTFS3 volume consumed
 the full 10 GiB each time, so sparse targets did not reduce its allocation.
+
+## Two builds, one image
+
+`tests/way-reprobuild/two-builds.sh` builds the standard image twice from one commit, on the base
+`WL_INSTANCE_DIST` names (`ubuntu`, the default, or `debian`), each build in its own scratch and
+output folder (`local/tmp/way-repro-<base>-a|b`, `local/build/way-repro-<base>-a|b`), and compares
+the two with nothing excluded: their SHA-256, `cmp` of the bytes, `qemu-img compare` of the
+contents, the packages and versions (`packages.py`) and the path scan of the first (`run.sh`). It
+prints `two-builds: PASS <sha256>` only when all agree. `--compare FIRST SECOND STAGE` compares two
+images already built. Each build and the comparison take the shared lane's lock themselves, one at
+a time (`WL_KERNEL_SRC` names the kernel tree, as for `image/build.sh`). Since the builder guests run
+no timer or scheduled job ([way-image.md](way-image.md), "No scheduled job in a builder guest"), two
+builds of the standard image are byte-identical on both bases.

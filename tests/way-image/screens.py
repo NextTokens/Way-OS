@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Screen detectors of the image walks, on markers of our own (brand/marker.py, our host name).
+"""Screen detectors of the image walks, on markers of our own (brand/marker.py, our host name),
+and on the Debian image, which has no brand yet, on the background's plain colour.
 
 The desktop is ready when the WayLinux wallpaper shows unobscured over the centre of the
 screen: an open terminal, the Ask Bar (its lower half), the overview, a dialog or the greeter
@@ -31,6 +32,53 @@ def host_name():
 
 def desktop_visible(image):
     return marker.visible(image, DESKTOP_REGION)
+
+
+# The Debian image has no wallpaper picture until the brand (unit B6): GNOME draws the background's
+# own colour (picture-options 'none'; the walk reads the colour from the image's settings). The
+# centre alone cannot tell the desktop from the Overview, which Shell 48 starts the session in:
+# its workspace view shows the same colour over the centre, but what is around it is darkened. So
+# the colour must show over the centre and over both side strips: the Overview (sides dark), an
+# open terminal or the Ask Bar (centre covered), the greeter and the trusted screens (no colour)
+# all fail it (tests/way-image/screens_test.py, and the walk's own screenshots).
+SIDE_REGIONS = ((0, 200, 150, 600), (1130, 200, 1280, 600))
+
+
+def solid_share(image, region, colour, tolerance=6, step=6):
+    """The share of a grid of points in the region whose pixel is the colour."""
+    total = good = 0
+    for y in range(region[1], region[3], step):
+        for x in range(region[0], region[2], step):
+            pixel = image.getpixel((x, y))
+            total += 1
+            good += max(abs(a - b) for a, b in zip(pixel, colour)) <= tolerance
+    return good / max(1, total)
+
+
+def solid_desktop_visible(image, colour, minimum=0.98):
+    """Whether the plain desktop of the given colour shows, unobscured, over the centre and both
+    side strips (the Debian image, before the brand)."""
+    image = image.convert('RGB')
+    return all(solid_share(image, region, colour) >= minimum
+               for region in (DESKTOP_REGION, *SIDE_REGIONS))
+
+
+def overview_visible(image, colour, minimum=0.98):
+    """Whether the Overview shows (Shell 48 starts a session in it): the colour over the centre
+    (its workspace view), not over the side strips (darkened around it)."""
+    image = image.convert('RGB')
+    return solid_share(image, DESKTOP_REGION, colour) >= minimum and \
+        all(solid_share(image, region, colour) < .5 for region in SIDE_REGIONS)
+
+
+def parse_colour(text):
+    """'#rrggbb' (as gsettings prints it, quoted) -> (r, g, b)."""
+    import re  # pylint: disable=import-outside-toplevel
+    match = re.search(r"'#([0-9a-fA-F]{6})'", text)
+    if not match:
+        raise ValueError(f'no colour in {text!r}')
+    value = match[1]
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
 
 
 def _clusters(ink, gap):

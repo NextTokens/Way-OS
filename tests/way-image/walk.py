@@ -53,6 +53,10 @@ def disk_layout(raw):
 # The partitions a test probe written into the root must leave as they were: the boot (where
 # there is one) and EFI partitions.
 PROTECTED = ('boot', 'esp') if HAS_BOOT else ('esp',)
+# The Debian image's desktop colour (it has no wallpaper picture until the brand): read once from
+# the image's own settings over the serial login (desktop_colour), then shared by every boot of the
+# walk, which all boot the same image.
+DESKTOP_COLOUR = []
 
 
 def trusted_notice(image):
@@ -409,14 +413,48 @@ class Boot:
             time.sleep(.2)
         raise AssertionError(f'{name} did not reach its expected screen; see {self.run}')
 
-    @staticmethod
-    def desktop_visible(image):
+    def desktop_colour(self):
+        """The Debian image's desktop colour, as its settings give it to the logged-in user:
+        picture-options must be 'none' (no picture is drawn), and primary-color is the colour."""
+        if not DESKTOP_COLOUR:
+            options = self.command('gsettings get org.gnome.desktop.background picture-options')
+            assert re.search(r"^'none'$", options, re.M), f'the desktop draws a picture: {options}'
+            colour = screens.parse_colour(self.command('gsettings get org.gnome.desktop.background primary-color'))
+            print(f'walk: the Debian image\'s desktop is the plain colour {colour} (no picture until the brand)',
+                  flush=True)
+            DESKTOP_COLOUR.append(colour)
+        return DESKTOP_COLOUR[0]
+
+    def desktop_visible(self, image):
         # Our own wallpaper, unobscured over the centre, distinguishes the ready
-        # desktop from an open terminal, the Ask Bar or the overview (screens.py).
+        # desktop from an open terminal, the Ask Bar or the overview (screens.py). The Debian
+        # image has no wallpaper yet: its plain colour over the centre and both sides.
+        if BASE == 'debian':
+            return screens.solid_desktop_visible(image, self.desktop_colour())
         return screens.desktop_visible(image)
 
-    def wait_desktop(self, name='desktop-ready', timeout=20):
-        return self.wait_screen(name, self.desktop_visible, timeout)
+    def wait_desktop(self, name='desktop-ready', timeout=20, from_login=False):
+        """The desktop, ready. from_login: the session has just started, and Shell 48 (the Debian
+        image) starts it in the Overview: Esc leaves it, as a person would, once it shows (each
+        Esc is noted in commands.log). Anywhere else the Overview fails the wait."""
+        if BASE != 'debian' or not from_login:
+            return self.wait_screen(name, self.desktop_visible, timeout)
+        colour = self.desktop_colour()
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            image = desktop.Image.open(self.shot(name)).convert('RGB')
+            if screens.solid_desktop_visible(image, colour):
+                return image
+            if screens.overview_visible(image, colour):
+                with (self.run / 'commands.log').open('a') as file:
+                    file.write(f'{name}: the session started in the Overview; Esc leaves it\n')
+                self.qmp.keys('esc')
+                time.sleep(1)
+                continue
+            if self.process.poll() is not None:
+                break
+            time.sleep(.2)
+        raise AssertionError(f'{name} did not reach its expected screen; see {self.run}')
 
     def wait_terminal(self, user='wayuser', name='terminal-ready', timeout=12):
         deadline = time.monotonic() + timeout
@@ -572,7 +610,7 @@ class Boot:
         while time.monotonic() < deadline:
             text = self.command('pgrep -u wayuser -x gnome-shell', expected=None)
             if re.search(r'^\d+$', text, re.M):
-                self.wait_desktop('02-desktop')
+                self.wait_desktop('02-desktop', from_login=True)
                 uid = re.search(r'^\d+$', self.command('id -u wayuser'), re.M)[0]
                 self.wait_journal('way-image-session', lambda data: f'session uid={uid}' in data,
                                   'nominated graphical session')

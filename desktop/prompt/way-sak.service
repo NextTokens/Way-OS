@@ -11,8 +11,10 @@ NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths=/run/way-prompt
-# Guest peaks: 7 tasks in the SAK fixture; 11,120,640 bytes while a real
-# phrase editor is open. Leave 9 task slots and 5,656,576 bytes of headroom.
+# Guest peaks: 6 tasks and 3.9 to 5.3 MB in the SAK walk on both bases, with
+# session-control's kiosk check (at most 3 tasks at once of its own) in the
+# path; 11,120,640 bytes while a real phrase editor is open (earlier walk).
+# Leave 10 task slots and 5,656,576 bytes of headroom.
 MemoryMax=16M
 TasksMax=16
 [Install]

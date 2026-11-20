@@ -41,9 +41,9 @@ BIOS_BOOT = uuid.UUID('21686148-6449-6e6f-744e-656564454649')
 ROOT_X86_64 = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
 BOOT_CODE = 440
 CHUNK = 4 * 1024 * 1024
-# What save-home copies at most; the byte bounds are the root filesystem's size. An installed
-# disk of record holds 1037 files and 310 folders in /home, /etc and /var/log together, 6 deep;
-# these leave room for a tester's long use of the preview.
+# What save-home copies at most; the byte bounds are the root filesystem's size. The recovery
+# walk's /home holds 7 files in 6 folders; a walked disk's /home, /etc and /var/log together
+# 1155 files and 398 folders, 10 deep. These leave room for a tester's long use of the preview.
 SAVE_BOUNDS = readback.Bounds(entries=1_000_000, depth=64, directory=16 * 1024 ** 2,
                               metadata=2 * 1024 ** 3, seconds=3600, path=3072)
 

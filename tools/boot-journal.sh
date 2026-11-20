@@ -40,7 +40,8 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "boot-journal: $*" >&2; exit 1; }
 qemu-img convert -O raw "$disk" "$work/disk.raw" || fail "cannot read $disk"
 # The file system that holds /var/log/journal, by trying each partition. The
-# bounds: journald keeps at most 4 GiB by default, in files of an eighth of that.
+# bounds: journald keeps at most 4 GiB by default, in files of an eighth of that;
+# a walked image's journal of record holds 2 files of 8 MiB in one folder.
 found=""
 for start in $(sfdisk -d "$work/disk.raw" 2>/dev/null | sed -n 's/.*start= *\([0-9]*\),.*/\1/p'); do
     rm -rf "$work/journal"

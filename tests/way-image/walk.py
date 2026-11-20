@@ -926,8 +926,8 @@ IMAGE_READ = readback.Bounds(entries=100_000, depth=32, file_bytes=64 * 1024 ** 
                              directory=16 * 1024 ** 2, metadata=256 * 1024 ** 2, seconds=300, path=1024)
 FILE_READ = 16 * 1024 ** 2
 # What the key scan copies of /var/log, /home and /etc (--skip-special); the byte bounds are the
-# root filesystem's size, the journal included. An installed disk of record: 1037 files and 310
-# folders, 2.0 MB, 653 links (not copied), 6 folders deep.
+# root filesystem's size, the journal included. A walked disk of record: 1155 files and 398
+# folders, 31.8 MB, 655 links (not copied), 10 folders deep, paths of at most 105 bytes.
 DISK_COPY = readback.Bounds(entries=200_000, depth=32, directory=16 * 1024 ** 2, metadata=1024 ** 3,
                             seconds=1800, path=2048)
 UI_FONT_DEFAULT = re.compile(r'<key name="font-name" type="s">\s*<default>\'([A-Za-z ]+) [0-9.]+\'</default>')

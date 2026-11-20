@@ -249,7 +249,8 @@ def walk_once(module, run, disk, boot, mode, first_boot):
 
 def burst_marker(module, disk, run):
     """The burst's completion line in the journal on the disk (tools/readback.py --strict, no
-    mount, within the bounds of tools/boot-journal.sh), or None."""
+    mount, within the bounds of tools/boot-journal.sh; a walked disk's journal of record: 2 files
+    of 8 MiB), or None."""
     if not disk.exists():
         return None
     work = run / 'journal-read'

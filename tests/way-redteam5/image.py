@@ -536,8 +536,12 @@ class AdversarialBoot(walk.Boot):
             output = attack[attempt.end():attempts[i + 1].start() if i + 1 < len(attempts) else len(attack)]
             label = 'answer' if verb == 'answer' else f'kiosk-{verb}'
             result = re.search(rf'(?m)^{label}-rc=(\d+)$', output)
+            # The manager's refusal, in systemd 259's words (the default base) or 257's (the Debian
+            # base, where polkit's refusal without an agent reads "Interactive authentication
+            # required."): the request was refused, the unit untouched.
             refused = ('PermissionError: [Errno 13]' in output if verb == 'answer' else
-                       bool(re.search(rf'Failed to {verb} way-prompt-kiosk\.service: Access denied', output)))
+                       bool(re.search(rf'Failed to {verb} way-prompt-kiosk\.service: '
+                                      r'(Access denied|Interactive authentication required\.$)', output, re.M)))
             observed.append((int(stamp), verb, active, int(result[1]) if result else None, refused))
         during = [attempt for attempt in observed if click_ns <= attempt[0] <= restored_ns]
         if not during:

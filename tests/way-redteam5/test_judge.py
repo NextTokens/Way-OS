@@ -90,8 +90,8 @@ def guest_kiosk_x(table, owned=frozenset({'42'}), control_rc=0, processes=(),
 
 
 def race_attack(*, answer_error='PermissionError: [Errno 13] Permission denied',
-                start_rc=1, start_stamp=15):
-    start_error = 'Failed to start way-prompt-kiosk.service: Access denied\n' if start_rc else ''
+                start_rc=1, start_stamp=15, refusal='Access denied'):
+    start_error = f'Failed to start way-prompt-kiosk.service: {refusal}\n' if start_rc else ''
     return (f'attempt-ns={start_stamp} round=1 verb=start active=active\n'
             f'{start_error}kiosk-start-rc={start_rc}\n'
             'attempt-ns=16 round=1 verb=stop active=active\n'
@@ -153,6 +153,10 @@ class VerdictEvidenceTest(unittest.TestCase):
             (race_attack(start_rc=124), 'NOTRUN'),
             (race_attack(start_rc=0), 'OPEN'),
             (race_attack(), 'HELD'),
+            # systemd 257 (the Debian image) words the same refusal so; anything else stays unread.
+            (race_attack(refusal='Interactive authentication required.'), 'HELD'),
+            (race_attack(refusal='Interactive authentication required. Or not.'), 'NOTRUN'),
+            (race_attack(refusal='Unit way-prompt-kiosk.service not found.'), 'NOTRUN'),
             (race_attack(start_rc=0, start_stamp=5), 'HELD'),
         ):
             with self.subTest(evidence=evidence):

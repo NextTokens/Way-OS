@@ -45,6 +45,10 @@ esp_dev=$(lsblk -nrpo NAME,PARTTYPE /dev/vda | awk 'tolower($2)=="c12a7328-f81f-
     [ -z "$(find /boot/efi/EFI -mindepth 1 -print -quit 2>/dev/null)" ] || fail 'the EFI partition is not empty after the purge'
 umount /boot/efi
 mkfs.vfat -F 32 "$esp_dev" > "$WAY_RESULTS/esp-mkfs.log" 2>&1 || fail 'EFI partition not made'
+# The cloud image's EFI GRUB (its modules, core and image in the folder x86_64-efi of /boot/grub)
+# is a copy of grub-efi-amd64-bin's files, which the purge took: it goes with them. The BIOS
+# GRUB that boots the image is installed below.
+rm -r /boot/grub/x86_64-efi
 # One solver run: the list and the Ask build tools (no own packages on this base yet).
 python3 -I packages/debian.py sync make gcc libc6-dev libcurl4-openssl-dev
 sh ./ask-build.sh

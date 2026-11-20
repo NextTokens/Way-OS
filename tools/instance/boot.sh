@@ -62,9 +62,10 @@ MASKED="snapd.service snapd.socket snapd.seeded.service
     ${WL_INSTANCE_MASKED:-}"
 # An image builder's guest (image/build.sh and the other image builders set
 # WL_INSTANCE_NO_SCHEDULER=1): no timer, cron, anacron or at job starts, so no daily job writes
-# into the root being built (image/guest/scheduler.sh keeps it so and shows it).
+# into the root being built (image/guest/scheduler.sh keeps it so and shows it). sysstat.service
+# starts its own three timers, not through timers.target.
 if [ "${WL_INSTANCE_NO_SCHEDULER:-0}" = 1 ]; then
-    MASKED="$MASKED timers.target cron.service anacron.service atd.service"
+    MASKED="$MASKED timers.target cron.service anacron.service atd.service sysstat.service"
 fi
 # No audit daemon runs in the guest, so the kernel log is the only place Linux-audit records
 # go, copied under printk's rate limiter (by default ten in five seconds). A boot makes about

@@ -7,17 +7,19 @@
 # commits. A daily or weekly job writes state into the root (stamps, a backup of dpkg's status,
 # the manual pages' index, rotated logs, a trimmed file system), at a time no build controls.
 #
-# The builder guest boots with the timers' target, cron, anacron and atd masked on its command
-# line (tools/instance/boot.sh, WL_INSTANCE_NO_SCHEDULER=1, which the image builders set), so none
+# The builder guest boots with the timers' target, cron, anacron, atd and sysstat (which starts
+# its own timers) masked on its command line (tools/instance/boot.sh, WL_INSTANCE_NO_SCHEDULER=1, which the image builders set), so none
 # of them starts. This script makes it hold for the whole build and shows that it did:
 #   sh guest/scheduler.sh stop <results>    every timer the system knows (loaded or only installed),
 #                                           the unit each one starts, and the scheduler daemons are
 #                                           stopped and masked for this boot only (in /run, not in
 #                                           the root), so that no package's maintainer script can
 #                                           start one during the build; then the check below
-#   sh guest/scheduler.sh check <results>   none of those units has been active at any moment of
-#                                           this boot, each is still masked, and the daemons' journal
-#                                           holds no job; the list goes to <results>/scheduler.txt
+#   sh guest/scheduler.sh check <results>   no job of a timer and no daemon has been active at any
+#                                           moment of this boot (a timer another unit started at boot
+#                                           is named; it is stopped before any package moves), each
+#                                           is still masked, and the daemons' journal holds no job;
+#                                           the list goes to <results>/scheduler.txt
 # Each fault fails the build ("WAY-IMAGE FAILED scheduler: ...").
 set -eu
 mode=${1:?stop or check}
@@ -53,7 +55,7 @@ elif [ "$mode" != check ]; then
     fail "usage: scheduler.sh stop|check <results>"
 fi
 : > "$results/scheduler.txt"
-ran=''
+ran='' armed=''
 for unit in $units; do
     load=$(systemctl show -P LoadState "$unit")
     active=$(systemctl show -P ActiveState "$unit")
@@ -62,7 +64,16 @@ for unit in $units; do
     set -- "$load" "$active" "${entered:-0}"
     # Not found is a unit no package of the guest has (a daemon of the list absent): nothing runs.
     [ "$1" = masked ] || [ "$1" = not-found ] || fail "$unit is $1, not masked"
-    [ "$2" = inactive ] && [ "${3:-0}" = 0 ] || ran="$ran $unit"
+    case "$unit" in
+    *.timer)
+        # A timer another unit starts at boot (the default base's sysstat.service starts its own
+        # three) is stopped and masked here before any package moves; a timer writes nothing
+        # itself, its job does, and no job may have been active at any moment of the boot.
+        [ "$2" = inactive ] || ran="$ran $unit"
+        [ "${3:-0}" = 0 ] || armed="$armed $unit" ;;
+    *)
+        [ "$2" = inactive ] && [ "${3:-0}" = 0 ] || ran="$ran $unit" ;;
+    esac
 done
 [ -z "$ran" ] || fail "active in this boot:$ran"
 for daemon in $daemons; do
@@ -70,4 +81,4 @@ for daemon in $daemons; do
         fail "$daemon ran a job in this boot"
     fi
 done
-echo "WAY-IMAGE scheduler $mode: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons masked; none active in this boot"
+echo "WAY-IMAGE scheduler $mode: $(printf '%s\n' $timers | grep -c .) timers, their jobs and $daemons masked; no job active in this boot${armed:+; timers another unit started at boot, stopped before the build:$armed}"

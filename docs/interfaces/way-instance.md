@@ -98,7 +98,7 @@ so that no login prompt lands in the log.
 | `WL_INSTANCE_NET=1` | off | A network card on QEMU's user-mode network: outbound only, address by DHCP, no host configuration |
 | `WL_INSTANCE_DISPLAY=1` | off | A display, keyboard and pointer, reachable only through sockets in the run directory |
 | `WL_INSTANCE_UNMASK=1` | off | Let snapd and the timers above start |
-| `WL_INSTANCE_NO_SCHEDULER=1` | off | Also mask `timers.target`, `cron`, `anacron` and `atd`: no timer or scheduled job starts. The image builders set it for their builder guest, so that no daily job writes into the root being built ([way-image.md](way-image.md), "No scheduled job in a builder guest") |
+| `WL_INSTANCE_NO_SCHEDULER=1` | off | Also mask `timers.target`, `cron`, `anacron`, `atd` and `sysstat` (which starts its own timers): no timer or scheduled job starts. The image builders set it for their builder guest, so that no daily job writes into the root being built ([way-image.md](way-image.md), "No scheduled job in a builder guest") |
 | `WL_INSTANCE_VERBOSE=1` | off | Show the whole console, not only `WAY-` lines |
 | `WL_VM_MEMORY`, `WL_VM_CPUS` | 2048 MiB, 4 | Guest size; the process is capped at memory + 1 GiB |
 | `WL_VM_SECONDS` | 300 | Limit for the whole run. Above 120, `run.sh` itself is stopped 60 s earlier (`WAY-TEST exit=124`) so that a hung payload still reports and powers off |

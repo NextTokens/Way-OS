@@ -944,13 +944,17 @@ refused package, a boot partition, and an image of the default base each fail).
 Two builds of the same commits on the default base differed in one file: anacron's daily stamp
 (`/var/spool/anacron/cron.daily`), written in one builder guest, where the daily job happened to
 run during the build, and not in the other. Fixed at the cause, for every image builder: the
-builder guest boots with `timers.target`, `cron`, `anacron` and `atd` masked on its command line
+builder guest boots with `timers.target`, `cron`, `anacron`, `atd` and `sysstat` (which starts
+its own three timers, not through `timers.target`) masked on its command line
 (`tools/instance/boot.sh`, `WL_INSTANCE_NO_SCHEDULER=1`, set by `image/build.sh`,
 `image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
 `image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
 the job each starts (read from the timer's file) and those daemons, before any package moves, so
-that no maintainer script can start one; and the archive step checks that none of them was active
-at any moment of the boot, and lists them in the build's results (`scheduler.txt`). What they
+that no maintainer script can start one; and the archive step checks that no job and no daemon was
+active at any moment of the boot (a timer another unit started at boot is named, and stopped
+before the build), and lists them all in the build's results (`scheduler.txt`). The guard found
+the default base's `sysstat` timers armed by `sysstat.service` in the first build with it, before
+that unit joined the boot mask. What they
 would have written into the root: anacron's stamps and its daily jobs (`cron.daily`: the dpkg
 status backup in `/var/backups`, log rotation, the manual pages' index), `dpkg-db-backup`
 (`/var/backups`), `man-db` (`/var/cache/man`), `logrotate` (`/var/lib/logrotate`, rotated logs),

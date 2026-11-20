@@ -1106,44 +1106,67 @@ def assert_kernel_exposure(boot):
           ' '.join(f'{key.rsplit("/", 1)[-1]}={value}' for key, value in values.items()), flush=True)
 
 
-# The owner's AI setup (docs/interfaces/way-ai-modes.md, "Bring your own key"): pkexec runs
-# the helper for wayuser in an active local session after the owner's own password
-# (image/49-way-ai-setup.rules, AUTH_SELF), and refuses it everywhere else.
+# The owner's AI setup (docs/interfaces/way-ai-modes.md, "The setup service"): the client in the
+# owner's terminal hands that terminal to the setup service (way-ai-setup.socket), which runs
+# outside the session, asks polkit about the client's own process (the desktop's dialog, the
+# owner's own password, AUTH_SELF, never kept), then reads the endpoint, model and key on that
+# terminal itself. Everything else is refused before any prompt and leaves no provider record.
 AI_SETUP_HELPER = '/usr/lib/way-image/way-ai-setup'
-# polkitd's journal line for the owner's one-shot authorisation, and PAM's for a wrong password.
-POLKIT_ONE_SHOT = re.compile(r'successfully authenticated as unix-user:wayuser to gain ONE-SHOT '
-                             r'authorization for action org\.freedesktop\.policykit\.exec\b')
+# PAM's line for a wrong password in the dialog.
 POLKIT_AUTH_FAILED = re.compile(r'pam_unix\(polkit-1:auth\): authentication failure;.*\buser=wayuser\b')
-# pkexec's own journal line when it runs the program it was authorised for (the auth facility).
-PKEXEC_RAN = re.compile(r'wayuser: Executing command \[USER=root\] .*\[COMMAND=/usr/lib/way-image/way-ai-setup set\]')
-# pkexec's refusal, and the text agent it starts when it would ask on a terminal instead.
-NOT_AUTHORIZED = 'Not authorized'
-TEXT_AGENT = re.compile(r'AUTHENTICATING FOR|^Password:', re.M)
-POLKIT_JOURNAL = ("journalctl -b --no-pager -o cat | grep -E "
-                  "'polkit-1:auth|ONE-SHOT authorization for action org.freedesktop.policykit.exec|"
-                  "Executing command .*way-ai-setup' || true")
-# What the walk saves when the authorisation does not come: polkitd's, pkexec's and the shell's lines.
-POLKIT_EVIDENCE = ("journalctl -b --no-pager -o short-monotonic -t polkitd -t pkexec "
-                   "-t polkit-agent-helper-1 -t gnome-shell | tail -n 80")
+POLKIT_JOURNAL = ("journalctl -b --no-pager -o cat | grep -E 'polkit-1:auth|org\\.waylinux\\.ai-setup' || true")
+# What the walk saves when a request does not go on: polkitd's, the dialog's and the service's lines.
+POLKIT_EVIDENCE = ("journalctl -b --no-pager -o short-monotonic -t polkitd -t polkit-agent-helper-1 "
+                   "-t gnome-shell -u 'way-ai-setup@*' | tail -n 80")
+SERVICE_JOURNAL = "journalctl -b --no-pager -o cat -u 'way-ai-setup@*' | tail -n 20"
+# A USER record as way-audit-verify --dump prints it (tests/way-audit/verify/wa_dump.c): the
+# subject, the actor fields, then the 236-byte payload (version, category, severity, key[64],
+# value[160]) as ONE quoted string with zero bytes as dots.
+SETUP_ROW = re.compile(
+    r'^(?P<seq>\d+) \S+ user subject=(?P<id>\d+)/(?P<acts>\d+)(?P<agent>/agent)? pid=(?P<pid>\d+) '
+    r'tid=\d+ uid=(?P<uid>\d+) euid=(?P<euid>\d+) result=-?\d+ "\.{12}provider\.key\.'
+    r'(?P<name>[a-z]+\.[a-z]+)\.+actor_uid=(?P<actor>\d+) host=(?P<host>[a-zA-Z0-9.-]+) '
+    r'result=(?P<result>[a-z-]+)\.*"$')
+# The throwaway key the walk typed, kept for the disk scan after the first boot (never printed).
+AI_SETUP_KEY = []
 
 
-def authorisations(journal):
-    """How many times the owner was authorised for the helper, by polkitd's one-shot line or, where
-    polkitd says nothing of it, by pkexec's own line for the helper."""
-    return max(len(POLKIT_ONE_SHOT.findall(journal)), len(PKEXEC_RAN.findall(journal)))
+def setup_rows(output, after=0):
+    """The provider records of an audit dump after sequence number `after`, as dicts."""
+    return [match.groupdict() for line in output.splitlines()
+            if (match := SETUP_ROW.match(line.strip())) and int(match['seq']) > after]
 
 
-def setup_record(output, name, host, result):
-    """A provider.key record of the audit dump (way-audit-check) with this host and result, by a
-    person (pkexec's PKEXEC_UID, never 0). The dump pads the key and the value with dots, as
-    tests/way-ask/guest_modes.py reads them."""
-    fields = re.compile(r'actor_uid=([0-9]+) host=([a-zA-Z0-9.-]+) result=([a-z-]+)\.*"$')
-    key = re.compile(rf'"{re.escape(name)}\.*"')  # the whole key, then only its padding
-    for line in output.splitlines():
-        match = fields.search(line)
-        if match and key.search(line) and match[2] == host and match[3] == result and match[1] != '0':
-            return True
-    return False
+def audit_last_seq(output):
+    seqs = [int(line.split(' ', 1)[0]) for line in output.splitlines() if re.match(r'^\d+ \d', line)]
+    return max(seqs, default=0)
+
+
+def setup_record(output, name, host, result, owner=None, after=0):
+    """A provider record (name like 'provider.key.set.outcome') with exactly this host and result,
+    written by the setup service (subject 0/0, no agent, uid and euid 0) for a person (the
+    owner's uid when given; never 0)."""
+    short = name.removeprefix('provider.key.')
+    return any(row['name'] == short and row['host'] == host and row['result'] == result and
+               row['id'] == '0' and row['acts'] == '0' and not row['agent'] and row['uid'] == '0' and
+               row['euid'] == '0' and row['actor'] != '0' and (owner is None or row['actor'] == str(owner))
+               for row in setup_rows(output, after))
+
+
+def setup_transaction(output, after, expected, owner):
+    """The provider records after `after` are exactly `expected` ('name host result'), in order,
+    all of one service process, each by the service (subject 0/0, uid and euid 0) for the owner;
+    and no device request was refused between the first and the last (a refused record emit)."""
+    rows = setup_rows(output, after)
+    got = [f"{row['name']} {row['host']} {row['result']}" for row in rows]
+    assert got == expected, f'provider records {got}, expected {expected}'
+    assert len({row['pid'] for row in rows}) == 1, f'records of more than one process: {rows}'
+    assert all(row['id'] == '0' and row['acts'] == '0' and not row['agent'] and row['uid'] == '0' and
+               row['euid'] == '0' and row['actor'] == str(owner) for row in rows), rows
+    first, last = int(rows[0]['seq']), int(rows[-1]['seq'])
+    span = [line for line in output.splitlines() if re.match(r'^\d+ \d', line.strip()) and
+            first <= int(line.strip().split(' ', 1)[0]) <= last]
+    assert not any(' refuse-device ' in line for line in span), f'a refused device request: {span}'
 
 
 def debugfs_names(listing):
@@ -1156,10 +1179,12 @@ def debugfs_names(listing):
     return names
 
 
-def ai_configuration_on_disk(disk, run):
+def ai_configuration_on_disk(disk, run, key=None):
     """(keys, provider files) the powered-off disk holds: the key folder is the broker's 0700
-    folder, which no login can list, so it is read from the disk itself."""
+    folder, which no login can list, so it is read from the disk itself. With a key: also that
+    no file under the journal, /home, /var/log or /etc holds it (freed blocks are not read)."""
     raw = run / 'ai-configuration.raw'
+    copy = run / 'ai-configuration-files'
     debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
@@ -1173,9 +1198,21 @@ def ai_configuration_on_disk(disk, run):
             listing = subprocess.run([str(debugfs), '-R', f'ls -p {folder}', volume],
                                      capture_output=True, text=True, check=True)
             found.append(debugfs_names(listing.stdout))
+        if key:
+            copy.mkdir()
+            subprocess.run([str(debugfs), '-R', f'rdump /var/log /home /etc {copy}', volume],
+                           capture_output=True, check=True)
+            files = [path for path in copy.rglob('*') if path.is_file() and not path.is_symlink()]
+            assert any(path.parent.name == 'journal' or 'journal' in path.parts for path in files), \
+                'the journal was not read from the disk'
+            holders = [str(path.relative_to(copy)) for path in files if key.encode() in path.read_bytes()]
+            assert not holders, f'the throwaway key is in {holders}'
+            print(f'AI setup: the throwaway key is in none of {len(files)} files of the journal, /var/log, '
+                  '/home and /etc on the disk: PASS', flush=True)
         return tuple(found)
     finally:
         raw.unlink(missing_ok=True)
+        shutil.rmtree(copy, ignore_errors=True)
 
 
 def audit_dump(boot, ready, description, timeout=60):
@@ -1196,16 +1233,17 @@ AI_SETUP_FAILURES = []
 
 
 def ai_setup_prompt(boot, password):
-    """The owner's own password prompt for the setup helper, and its refusals. The password is
-    the walk's throwaway owner password. Nothing is configured: the helper is cancelled with
-    Ctrl+C at its key prompt; main() then reads the key folder from the powered-off disk. Both
-    parts run; a failure of either raises at the end with both named."""
+    """The owner's AI setup end to end and its refusals. The password is the walk's throwaway owner
+    password; the key is a throwaway generated here. Set, Ctrl+C at a replacement's key prompt,
+    remove; main() then reads the key and provider folders and scans the journal on the powered-off
+    disk. Both parts run; a failure of either raises at the end with both named."""
     failures = []
     try:
         ai_setup_active(boot, password)
     except AssertionError as error:
         failures.append(f'active session: {error}')
         boot.shot('10-ai-setup-failed')
+        boot.command(POLKIT_EVIDENCE, expected=None)
         boot.qmp.keys('ctrl', 'c')
         boot.type('exit\n')
         try:
@@ -1220,84 +1258,133 @@ def ai_setup_prompt(boot, password):
         raise AssertionError('AI setup: ' + '; '.join(failures))
 
 
+def ai_authorise(boot, password, after, name, wrong_first=False):
+    """The service asks polkit; the desktop shows its dialog; the owner answers. The prepare
+    records come only once that is done."""
+    boot.wait_command('pgrep -x pkcheck', lambda data: re.search(r'^[0-9]+$', data, re.M),
+                      'the setup service asking polkit', timeout=20)
+    time.sleep(2)
+    boot.shot(f'10-ai-{name}-dialog')
+    if wrong_first:
+        boot.type('wrong' + secrets.token_hex(4) + '\n')
+        journal = boot.wait_command(POLKIT_JOURNAL, lambda data: POLKIT_AUTH_FAILED.search(data),
+                                    'the refusal of a wrong password', timeout=20)
+        dump = boot.command('way-audit-check', expected=None, timeout=120)
+        assert not setup_rows(dump, after), 'a provider record before the owner\'s password'
+        # GNOME's dialog says "Sorry, that didn't work" and starts a new authentication; give it time.
+        time.sleep(5)
+        boot.shot(f'10-ai-{name}-dialog-again')
+    boot.type(password)
+    boot.qmp.keys('ret')
+    try:
+        return audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.prepare.outcome', 'none', 'ready',
+                                                          after=after),
+                          f'the service\'s first prompt ({name})')
+    except AssertionError:
+        boot.shot(f'10-ai-{name}-no-prompt')
+        boot.command(POLKIT_EVIDENCE, expected=None)
+        raise
+
+
 def ai_setup_active(boot, password):
-    """In the active session on seat0: the dialog, a wrong password, the owner's, the helper's
-    key prompt, Ctrl+C, the cancelled record."""
-    journal = boot.command(POLKIT_JOURNAL)
-    assert not POLKIT_ONE_SHOT.search(journal), 'an authorisation was granted before the walk asked'
-    # Active local session on seat0: the terminal, the helper, the shell's authorisation dialog.
+    """In the active session on seat0: set a throwaway key (a wrong password first), exact records;
+    a replacement cancelled with Ctrl+C at its key prompt; removal. Each request asks again."""
+    owner = int(re.search(r'^(\d+)$', boot.command('id -u wayuser'), re.M)[1])
+    assert boot.command('command -v pkexec || echo no-pkexec').strip().endswith('no-pkexec'), 'pkexec is installed'
+    assert re.search(r'^active$', boot.command('systemctl is-active way-ai-setup.socket'), re.M)
+    assert 'root wayuser 660' in boot.command("stat -c '%U %G %a' /run/way-ai-setup.sock")
+    start = audit_last_seq(boot.command('way-audit-check', expected=None, timeout=120))
     boot.wait_desktop('10-before-ai-setup')
     boot.qmp.keys('ctrl', 'alt', 't')
     boot.wait_terminal(name='10-ai-setup-terminal')
+    # Set, end to end.
+    key = secrets.token_hex(16)  # throwaway; typed once, never printed or recorded
+    AI_SETUP_KEY[:] = [key]
     boot.type('way-ai-setup set\n')
-    boot.wait_command('pgrep -x pkexec', lambda data: re.search(r'^[0-9]+$', data, re.M),
-                      'pkexec waiting for the authorisation', timeout=15)
-    time.sleep(2)
-    boot.shot('10-ai-setup-dialog')
-    # A wrong password is refused, and the dialog asks again.
-    boot.type('wrong' + secrets.token_hex(4) + '\n')
-    journal = boot.wait_command(POLKIT_JOURNAL, lambda data: POLKIT_AUTH_FAILED.search(data),
-                                'the refusal of a wrong password', timeout=20)
-    assert not POLKIT_ONE_SHOT.search(journal), 'a wrong password was accepted'
-    # GNOME's dialog says "Sorry, that didn't work" and starts a new authentication; give it time.
-    time.sleep(5)
-    boot.shot('10-ai-setup-dialog-again')
-    boot.type(password)
-    boot.shot('10-ai-setup-password-typed')
-    boot.qmp.keys('ret')
-    try:
-        journal = boot.wait_command(POLKIT_JOURNAL, lambda data: authorisations(data) >= 1,
-                                    'the owner\'s one-shot authorisation', timeout=30)
-    except AssertionError:
-        boot.shot('10-ai-setup-no-authorisation')
-        boot.command(POLKIT_EVIDENCE, expected=None)
-        raise
-    print('AI setup authorised once: ' + ('polkitd one-shot line' if POLKIT_ONE_SHOT.search(journal)
-                                          else 'pkexec ran the helper (polkitd logged no one-shot line)'),
-          flush=True)
-    time.sleep(2)
-    boot.shot('10-ai-setup-authorised')
-    # The helper wrote its prepare records before its first prompt.
-    try:
-        audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.prepare.outcome', 'none', 'ready'),
-                   'the helper\'s first prompt')
-    except AssertionError:
-        # What the helper printed is on the terminal (the screenshot); what the system logged of it
-        # and of the Way rights of its process is in the journal.
-        boot.shot('10-ai-setup-no-prompt')
-        boot.command('pgrep -a -x way-ai-setup; journalctl -b --no-pager -o short-monotonic '
-                     '-t way-ai-setup -t pkexec | tail -n 20', expected=None)
-        raise
+    ai_authorise(boot, password, start, 'set', wrong_first=True)
     boot.type('https://example.invalid/v1\n')
     boot.type('walk-model\n')
-    time.sleep(2)
-    boot.shot('10-ai-setup-key-prompt')
+    time.sleep(3)
+    boot.shot('10-ai-set-key-prompt')
+    boot.type(key + '\n')
+    dump = audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.set.outcome', 'example.invalid',
+                                                      'activated', after=start),
+                      'the activated record', timeout=90)
+    setup_transaction(dump, start, ['prepare.intent none pending', 'prepare.outcome none ready',
+                                    'set.intent example.invalid pending', 'set.outcome example.invalid activated'],
+                      owner)
+    time.sleep(1)
+    boot.shot('10-ai-set-configured')
+    config = boot.command('cat /etc/wayllm/providers.d/primary.conf')
+    assert 'base_url = https://example.invalid/v1' in config and 'allowed_hosts = example.invalid' in config \
+        and re.search(r'^key_name = primary-[0-9a-f]{16}\s*$', config, re.M) and key not in config, config
+    modes = boot.command("stat -c '%n %U:%G %a' /etc/wayllm/keys /etc/wayllm/providers.d/primary.conf")
+    assert '/etc/wayllm/keys way-ask:way-ask 700' in modes and \
+        '/etc/wayllm/providers.d/primary.conf root:root 644' in modes, modes
+    assert boot.command('ls /etc/wayllm/keys', expected=None).count('Permission denied') == 1
+    assert key not in boot.text(), 'the key reached the serial console'
+    print('AI setup: the owner set a throwaway key through the setup service in the active session '
+          '(a wrong password refused first): records exact, the service as subject, the owner as actor: PASS',
+          flush=True)
+    # A replacement cancelled with Ctrl+C at its key prompt.
+    start = audit_last_seq(dump)
+    boot.type('way-ai-setup replace\n')
+    ai_authorise(boot, password, start, 'replace')
+    boot.type('https://example.invalid/v2\n')
+    boot.type('walk-model\n')
+    time.sleep(3)
+    boot.shot('10-ai-replace-key-prompt')
     boot.qmp.keys('ctrl', 'c')
-    dump = audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.set.outcome', 'none', 'unchanged'),
-                      'the helper\'s cancelled record')
-    assert not setup_record(dump, 'provider.key.set.intent', 'example.invalid', 'pending') and \
-        not setup_record(dump, 'provider.key.set.outcome', 'example.invalid', 'activated'), \
-        'the cancelled setup changed the provider'
-    boot.wait_command('pgrep -x way-ai-setup || echo helper-gone', lambda data: 'helper-gone' in data,
-                      'the helper to end', timeout=10)
+    dump = audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.replace.outcome', 'none', 'unchanged',
+                                                      after=start), 'the cancelled record')
+    setup_transaction(dump, start, ['prepare.intent none pending', 'prepare.outcome none ready',
+                                    'replace.outcome none unchanged'], owner)
+    boot.wait_command("pgrep -f '^/usr/lib/way-image/way-ai-setup serve$' || echo service-gone",
+                      lambda data: 'service-gone' in data, 'the setup service to end', timeout=10)
+    assert 'base_url = https://example.invalid/v1' in boot.command('cat /etc/wayllm/providers.d/primary.conf')
+    boot.type('echo way-ai-echo-back\n')
+    time.sleep(1)
+    boot.shot('10-ai-replace-cancelled')  # the typed line is visible again: echo is back
+    print('AI setup: Ctrl+C at a replacement\'s key prompt: unchanged, the active pair kept: PASS', flush=True)
+    # Removal, back to "AI not configured".
+    start = audit_last_seq(dump)
+    boot.type('way-ai-setup remove\n')
+    ai_authorise(boot, password, start, 'remove')
+    dump = audit_dump(boot, lambda dump: setup_record(dump, 'provider.key.remove.outcome', 'example.invalid',
+                                                      'removed', after=start), 'the removal record')
+    setup_transaction(dump, start, ['prepare.intent none pending', 'prepare.outcome none ready',
+                                    'remove.intent example.invalid pending', 'remove.outcome example.invalid removed'],
+                      owner)
+    boot.command('test ! -e /etc/wayllm/providers.d/primary.conf')
+    assert '[AI ERROR] AI not configured.' in boot.command('ai hello kernel', expected=3)
     boot.type('exit\n')
     boot.wait_desktop('10-after-ai-setup')
-    print('AI setup: owner password prompt in the active session, wrong password refused, '
-          'key prompt reached and cancelled: PASS', flush=True)
+    print('AI setup: removal through the service: records exact, AI not configured again: PASS', flush=True)
 
 
 def ai_setup_refusals(boot):
-    """Outside the active session: refused, and no prompt. (A process of the owner's user manager,
-    which has no session, is not a case here: polkit counts it to the owner's display session and
-    raises the desktop's dialog, asking the owner's password: the stack's Part 2 walk, tip cb8ac05.)"""
-    # The serial login of the owner: the lead's expectation is a refusal without a prompt.
-    out = boot.command(f'timeout 20 pkexec {AI_SETUP_HELPER} set < /dev/null', expected=None, timeout=60)
-    print(f'AI setup from the serial login: {"refused" if NOT_AUTHORIZED in out else "not refused"}, '
-          f'{"a text prompt" if TEXT_AGENT.search(out) else "no prompt"}', flush=True)
-    assert NOT_AUTHORIZED in out and not TEXT_AGENT.search(out), f'pkexec from the serial login: {out}'
-    journal = boot.command(POLKIT_JOURNAL)
-    assert authorisations(journal) <= 1, 'a refused request was authorised'
-    print('AI setup refused outside the active session (no session; serial login): PASS', flush=True)
+    """Outside the active session's terminal: refused before any prompt, and no provider record.
+    (A process of the owner's user manager, which has no session, is not a case here: polkit counts
+    it to the owner's display session and the desktop asks the owner's password; that is a stated
+    limit, docs/LIMITATIONS.md.)"""
+    start = audit_last_seq(boot.command('way-audit-check', expected=None, timeout=120))
+    # The owner on the serial console: its terminal is a serial line, refused by the service.
+    out = boot.command('timeout 20 way-ai-setup set < /dev/null', expected=None, timeout=60)
+    assert "the descriptor is not the requester's own controlling terminal" in out and \
+        'confirm with your password' not in out and 'HTTPS provider endpoint' not in out, \
+        f'the setup client from the serial login: {out}'
+    assert "the descriptor is not the requester's own controlling terminal" in boot.command(SERVICE_JOURNAL)
+    print('AI setup from the serial login: refused before any prompt', flush=True)
+    # The helper itself, started by the owner: it is no setuid program.
+    out = boot.command(f'{AI_SETUP_HELPER} remove', expected=1)
+    assert 'run as administrator inside an installed Way guest' in out, out
+    # The client in the background of its terminal: it refuses before it connects.
+    out = boot.command('way-ai-setup remove & wait $!', expected=None)
+    assert 'run it in the foreground of its terminal' in out or 'run it on the terminal of a login session' in out, out
+    dump = boot.command('way-audit-check', expected=None, timeout=120)
+    assert not setup_rows(dump, start), f'a refused request wrote a provider record: {setup_rows(dump, start)}'
+    print('AI setup refused outside the active session\'s terminal (serial login, the helper itself, a '
+          'background job), no provider record: PASS', flush=True)
 
 
 def on_walk(boot, password, probe):
@@ -1498,9 +1585,10 @@ def main():
         raise
     finally:
         boot.close()
-    keys, providers = ai_configuration_on_disk(disk, run)
-    assert keys == [] and providers == [], f'the cancelled AI setup left keys {keys} providers {providers}'
-    print('AI setup cancelled: the key folder and the provider folder are empty on the disk: PASS', flush=True)
+    keys, providers = ai_configuration_on_disk(disk, run, AI_SETUP_KEY[0] if AI_SETUP_KEY else None)
+    assert keys == [] and providers == [], f'the AI setup left keys {keys} providers {providers}'
+    print('AI setup: after set, a cancelled replacement and removal, the key folder and the provider folder '
+          'are empty on the disk: PASS', flush=True)
     boot = Boot(disk, run / 'returning')
     try:
         returning_walk(boot, password)

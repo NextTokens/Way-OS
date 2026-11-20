@@ -129,18 +129,28 @@ def font_cases():
     check('fonts: another key is not it', not walk.UI_FONT_DEFAULT.search(schema.replace('font-name', 'document-font-name')))
 
 
-# The AI setup case (walk.ai_setup_prompt): its readers on lines of the forms the guest prints.
-# The audit dump line is the form tests/way-ask/guest_modes.py reads in its own guest proof.
-CANCELLED = '  "provider.key.set.outcome........" "actor_uid=1000 host=none result=unchanged......"'
-READY = '  "provider.key.prepare.outcome...." "actor_uid=1000 host=none result=ready........"'
-BY_ROOT = '  "provider.key.set.outcome........" "actor_uid=0 host=none result=unchanged......"'
-ONE_SHOT = ('Operator of unix-session:3 successfully authenticated as unix-user:wayuser to gain '
-            'ONE-SHOT authorization for action org.freedesktop.policykit.exec for '
-            'unix-process:2210:9087 [pkexec /usr/lib/way-image/way-ai-setup set] (owned by unix-user:wayuser)')
-WRONG = ('pam_unix(polkit-1:auth): authentication failure; logname=wayuser uid=1000 euid=0 tty= '
-         'ruser=wayuser rhost=  user=wayuser')
+# The AI setup case (walk.ai_setup_prompt): its readers on lines built exactly as the guest's
+# verifier prints a USER record (tests/way-audit/verify/wa_dump.c: the header fields, then the
+# 236-byte payload, version 1, category 1, severity 0, key[64], value[160], through print_bytes).
+def dump_line(seq, name, host, result, actor=1000, subject='0/0', agent=False, uid=0, euid=0, pid=2210):
+    import struct  # pylint: disable=import-outside-toplevel
+    payload = struct.pack('<III', 1, 1, 0) + name.encode().ljust(64, b'\0') + \
+        f'actor_uid={actor} host={host} result={result}'.encode().ljust(160, b'\0')
+    shown = ''.join(chr(b) if 0x20 <= b < 0x7f and b != 0x22 else '.' for b in payload)
+    return (f'{seq} 12.000001 user subject={subject}{"/agent" if agent else ""} pid={pid} tid={pid} '
+            f'uid={uid} euid={euid} result=0 "{shown}"')
+
+
+SET_RECORDS = '\n'.join([
+    dump_line(40, 'provider.key.prepare.intent', 'none', 'pending'),
+    dump_line(41, 'provider.key.prepare.outcome', 'none', 'ready'),
+    '42 12.100000 drop subject=0/1000 pid=77 tid=77 uid=1000 euid=1000 result=0 rights=0x3ff->0x11',
+    dump_line(43, 'provider.key.set.intent', 'example.invalid', 'pending'),
+    dump_line(44, 'provider.key.set.outcome', 'example.invalid', 'activated')])
 LISTING = ('/2/040755/0/0/./4096/\n/1/040755/0/0/../4096/\n'
            '/1835/100600/995/995/k-1a2b/40/\n')
+EXPECTED_SET = ['prepare.intent none pending', 'prepare.outcome none ready',
+                'set.intent example.invalid pending', 'set.outcome example.invalid activated']
 
 
 def ai_setup_cases():
@@ -148,25 +158,60 @@ def ai_setup_cases():
         if not condition:
             raise SystemExit(f'walk-checks: FAIL {name}')
         print(f'walk-checks: PASS {name}')
-    check('AI setup: the cancelled record is found', walk.setup_record(CANCELLED, 'provider.key.set.outcome', 'none', 'unchanged'))
-    check('AI setup: the prepare record is found', walk.setup_record(READY, 'provider.key.prepare.outcome', 'none', 'ready'))
-    check('AI setup: a record by root is not the owner\'s', not walk.setup_record(BY_ROOT, 'provider.key.set.outcome', 'none', 'unchanged'))
-    check('AI setup: another result is not the cancel', not walk.setup_record(CANCELLED, 'provider.key.set.outcome', 'none', 'activated'))
-    check('AI setup: a key prefix is not the record', not walk.setup_record(CANCELLED, 'provider.key.set', 'none', 'unchanged'))
-    check('AI setup: the one-shot authorisation line', bool(walk.POLKIT_ONE_SHOT.search(ONE_SHOT)))
-    check('AI setup: another action is not it', not walk.POLKIT_ONE_SHOT.search(ONE_SHOT.replace('policykit.exec', 'login1.power-off')))
-    check('AI setup: the wrong password line', bool(walk.POLKIT_AUTH_FAILED.search(WRONG)))
-    ran = ('wayuser: Executing command [USER=root] [TTY=/dev/pts/0] [CWD=/home/wayuser] '
-           '[COMMAND=/usr/lib/way-image/way-ai-setup set]')
-    check('AI setup: pkexec ran the helper', bool(walk.PKEXEC_RAN.search(ran)))
-    check('AI setup: pkexec running another program is not it',
-          not walk.PKEXEC_RAN.search(ran.replace('way-ai-setup set', 'way-audit-verify')))
-    check('AI setup: one authorisation by either line', walk.authorisations(ONE_SHOT + '\n' + ran) == 1
-          and walk.authorisations(ran) == 1 and walk.authorisations(ONE_SHOT) == 1
-          and walk.authorisations(ran + '\n' + ran) == 2 and walk.authorisations('') == 0)
-    check('AI setup: another user\'s failure is not it', not walk.POLKIT_AUTH_FAILED.search(WRONG.replace('user=wayuser', 'user=waysecond')))
-    check('AI setup: the text agent is a prompt', bool(walk.TEXT_AGENT.search('==== AUTHENTICATING FOR org.freedesktop.policykit.exec ====\nPassword: ')))
-    check('AI setup: pkexec\'s refusal is no prompt', not walk.TEXT_AGENT.search('Error executing command as another user: Not authorized\n\nThis incident has been reported.\n'))
+
+    def refused(call):
+        try:
+            call()
+        except AssertionError:
+            return True
+        return False
+    rows = walk.setup_rows(SET_RECORDS)
+    check('AI setup: the dump\'s real USER line is read field by field',
+          [(r['name'], r['host'], r['result'], r['actor'], r['id'], r['uid']) for r in rows][0] ==
+          ('prepare.intent', 'none', 'pending', '1000', '0', '0') and len(rows) == 4)
+    check('AI setup: the activated record is found', walk.setup_record(SET_RECORDS, 'provider.key.set.outcome',
+                                                                      'example.invalid', 'activated', owner=1000))
+    check('AI setup: another result is not it', not walk.setup_record(SET_RECORDS, 'provider.key.set.outcome',
+                                                                      'example.invalid', 'activated-restart-failed'))
+    check('AI setup: a longer result is not the record', not walk.setup_record(
+        dump_line(9, 'provider.key.set.outcome', 'example.invalid', 'activated-restart-failed'),
+        'provider.key.set.outcome', 'example.invalid', 'activated'))
+    check('AI setup: a key prefix is not the record', not walk.setup_record(SET_RECORDS, 'provider.key.set',
+                                                                           'example.invalid', 'activated'))
+    check('AI setup: a record with actor 0 is not the owner\'s', not walk.setup_record(
+        dump_line(9, 'provider.key.set.outcome', 'none', 'unchanged', actor=0), 'provider.key.set.outcome',
+        'none', 'unchanged'))
+    check('AI setup: another owner uid is not it', not walk.setup_record(SET_RECORDS, 'provider.key.set.outcome',
+                                                                         'example.invalid', 'activated', owner=1001))
+    for label, line in (('a session process as subject', dump_line(9, 'provider.key.set.outcome', 'none', 'unchanged',
+                                                                   subject='0/1000', uid=1000, euid=0)),
+                        ('an agent as subject', dump_line(9, 'provider.key.set.outcome', 'none', 'unchanged',
+                                                          subject='12/1000', agent=True, uid=1000, euid=1000)),
+                        ('a non-root writer', dump_line(9, 'provider.key.set.outcome', 'none', 'unchanged', euid=1000))):
+        check(f'AI setup: {label} is not the setup service', not walk.setup_record(
+            line, 'provider.key.set.outcome', 'none', 'unchanged'))
+    check('AI setup: records before the start are not counted',
+          not walk.setup_rows(SET_RECORDS, after=44) and len(walk.setup_rows(SET_RECORDS, after=41)) == 2)
+    check('AI setup: the last sequence number of a dump', walk.audit_last_seq(SET_RECORDS) == 44)
+    check('AI setup: the exact transaction passes',
+          not refused(lambda: walk.setup_transaction(SET_RECORDS, 39, EXPECTED_SET, 1000)))
+    check('AI setup: a missing intent fails the transaction', refused(lambda: walk.setup_transaction(
+        SET_RECORDS.replace(dump_line(43, 'provider.key.set.intent', 'example.invalid', 'pending') + '\n', ''),
+        39, EXPECTED_SET, 1000)))
+    check('AI setup: records out of order fail it', refused(lambda: walk.setup_transaction(
+        '\n'.join(SET_RECORDS.splitlines()[::-1]), 39, EXPECTED_SET, 1000)))
+    check('AI setup: two writing processes fail it', refused(lambda: walk.setup_transaction(
+        SET_RECORDS.replace(dump_line(44, 'provider.key.set.outcome', 'example.invalid', 'activated'),
+                            dump_line(44, 'provider.key.set.outcome', 'example.invalid', 'activated', pid=2211)),
+        39, EXPECTED_SET, 1000)))
+    check('AI setup: a refused device request inside the transaction fails it', refused(lambda: walk.setup_transaction(
+        SET_RECORDS.replace('42 12.100000 drop', '42 12.100000 refuse-device'), 39, EXPECTED_SET, 1000)))
+    check('AI setup: another actor fails it', refused(lambda: walk.setup_transaction(SET_RECORDS, 39, EXPECTED_SET, 0)))
+    wrong = ('pam_unix(polkit-1:auth): authentication failure; logname=wayuser uid=1000 euid=0 tty= '
+             'ruser=wayuser rhost=  user=wayuser')
+    check('AI setup: the wrong password line', bool(walk.POLKIT_AUTH_FAILED.search(wrong)))
+    check('AI setup: another user\'s failure is not it',
+          not walk.POLKIT_AUTH_FAILED.search(wrong.replace('user=wayuser', 'user=waysecond')))
     check('AI setup: an empty folder lists no name', walk.debugfs_names(LISTING.split('/1835/')[0]) == [])
     check('AI setup: a key file is listed', walk.debugfs_names(LISTING) == ['k-1a2b'])
     # The walk's structure: the case runs in the first boot before its power-off, and the key
@@ -182,7 +227,7 @@ def ai_setup_cases():
           0 < first_boot.find('ai_setup_prompt(boot, password)') < first_boot.find('boot.desktop_poweroff()'))
     main = inspect.getsource(walk.main)
     check('AI setup: the disk is read between the first and the returning boot',
-          main.find('on_walk(boot, password, probe)') < main.find('ai_configuration_on_disk(disk, run)')
+          main.find('on_walk(boot, password, probe)') < main.find('ai_configuration_on_disk(disk, run, ')
           < main.find('returning_walk(boot, password)'))
     check('AI setup: a recorded failure fails the walk before its PASS verdict',
           0 < main.find('if AI_SETUP_FAILURES:') < main.find("'verdict': 'PASS'"))
@@ -194,10 +239,14 @@ def ai_setup_cases():
           whole.find('ai_setup_active(boot, password)') < whole.find('ai_setup_refusals(boot)')
           and 'raise AssertionError' in whole)
     case = inspect.getsource(walk.ai_setup_active)
-    check('AI setup: a wrong password comes before the owner\'s',
-          0 <= case.find("boot.type('wrong'") < case.find("boot.type(password)"))
-    check('AI setup: the cancel is Ctrl+C after the model', case.find("'walk-model\\n'") < case.find("keys('ctrl', 'c')"))
-
+    check('AI setup: a wrong password comes before the owner\'s, in the first request',
+          'wrong_first=True' in case and case.find("'way-ai-setup set\\n'") < case.find('wrong_first=True'))
+    check('AI setup: set, then the cancelled replacement, then removal',
+          0 < case.find("'way-ai-setup set\\n'") < case.find("'way-ai-setup replace\\n'") <
+          case.find("keys('ctrl', 'c')") < case.find("'way-ai-setup remove\\n'"))
+    check('AI setup: each request is checked as one exact transaction', case.count('setup_transaction(') == 3)
+    check('AI setup: the disk scan gets the throwaway key',
+          'ai_configuration_on_disk(disk, run, AI_SETUP_KEY[0]' in main)
 
 if __name__ == '__main__':
     main()

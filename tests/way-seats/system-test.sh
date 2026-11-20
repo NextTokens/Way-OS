@@ -16,8 +16,9 @@ finish() {
     # TPM shutdown waited out its 120 s on the stopped emulator ("Operation Timed out").
     systemctl stop way-loop way-w1-session way-w1-gate way-w1-plane way-w1-harmless >/dev/null 2>&1 || :
     if [ -n "$tpm_pid" ]; then
-        /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --quiet --wait 5000 \
-            >"$WAY_RESULTS/system-final-chain.log" 2>&1 || :
+        if /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --quiet --wait 5000 \
+            >"$WAY_RESULTS/system-final-chain.log" 2>&1; then verified=0; else verified=$?; fi
+        echo "way-audit-verify exit=$verified" >>"$WAY_RESULTS/system-final-chain.log"
         kill "$tpm_pid" 2>/dev/null || :
         wait "$tpm_pid" 2>/dev/null || :
     fi

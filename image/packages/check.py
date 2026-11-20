@@ -22,6 +22,7 @@ image fails when
   - the archive entry is not the snapshot of tools/instance/image.env, disabled, the
     refusing APT preference is missing, package indexes are shipped, or the image's
     records of the snapshot disagree;
+  - on the Debian base, a file of /etc whose path names the cloud image is left;
   - the kernel exposure settings of image/guest/99-way-kernel-exposure.conf are not
     shipped as they are, or a sysctl file read after them sets one of their keys;
   - a program file (an ELF object, anywhere in the root or boot file system) is neither
@@ -325,6 +326,15 @@ class Judge:
         if f'kind={self.kind}' not in tree.text('etc/way/archive-snapshot').splitlines():
             self.fail('the image records another kind')
 
+    def cloud_leftovers(self, tree):
+        """The Debian base: no file of /etc whose path names the cloud image (its release note, a
+        loader fragment: files no package owns, which the rule on program files does not see)."""
+        if BASE == 'ubuntu':
+            return
+        left = sorted(path for path in tree.files if path.startswith('etc/') and 'cloud' in path.lower())
+        if left:
+            self.fail(f'files of the cloud image remain in /etc: {left[:5]}')
+
     def exposure(self, tree):
         ours = (ROOT / 'image/guest' / Path(EXPOSURE).name).read_bytes()
         if EXPOSURE not in tree.files or tree.read(EXPOSURE) != ours:
@@ -442,6 +452,7 @@ def main():
         status = judge.packages(trees[0])
         judge.sources(trees[0])
         judge.exposure(trees[0])
+        judge.cloud_leftovers(trees[0])
         counts = judge.programs(trees)
         for tree in trees:
             tree.system.close()

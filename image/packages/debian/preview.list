@@ -784,7 +784,6 @@ sed
 sensible-utils
 sgml-base
 shared-mime-info
-socat
 sound-theme-freedesktop
 sqv
 sudo
@@ -797,7 +796,6 @@ tar
 tcpdump
 tecla
 tinysparql
-traceroute
 tracker-extract
 tzdata
 ucf

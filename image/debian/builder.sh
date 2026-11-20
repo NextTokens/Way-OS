@@ -246,6 +246,12 @@ SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY
 rm -f /etc/default/grub.d/10_cloud.cfg /etc/default/grub.d/15_timeout.cfg
 [ -z "$(find /etc/default/grub.d -mindepth 1 ! -name 99-way-image.cfg -print -quit 2>/dev/null)" ] ||
     fail "GRUB settings of no owner: $(ls /etc/default/grub.d)"
+# The cloud image's release note and its empty GRUB fragment, which no package owns, go too; no
+# entry of /etc named after the cloud image may remain (image/packages/check.py --base debian
+# requires the same of the built disk).
+rm -f /etc/cloud-release /etc/grub.d/enable_cloud
+cloudy=$(find /etc -iname '*cloud*' 2>/dev/null | head -n 5 | tr '\n' ' ')
+[ -z "$cloudy" ] || fail "entries of the cloud image remain in /etc: $cloudy"
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
 GRUB_DEFAULT=0

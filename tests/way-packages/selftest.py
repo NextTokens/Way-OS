@@ -267,6 +267,8 @@ def debian_cases(work, ubuntu_good):
         ('Debian: an archive entry enabled', sources, text_of.replace('Enabled: no\n', '', 1), 'entry is enabled'),
         ('Debian: the default base\'s kernel pin', image_check.BOOT_PIN,
          (ROOT / 'image/guest/way-boot.pref').read_text(), 'image/debian/way-boot.pref'),
+        ('Debian: a file of the cloud image left in /etc', 'etc/cloud-release', 'ID=genericcloud\n',
+         'files of the cloud image remain in /etc'),
         ('Debian: a refused package installed', 'var/lib/dpkg/status',
          files['var/lib/dpkg/status'].decode() + 'Package: cloud-init\nStatus: install ok installed\nVersion: 1\n\n',
          'refused packages installed'),

@@ -36,6 +36,11 @@ netplan-generator               network-layer       refused
 python3-netplan                 network-layer       refused
 ifupdown                        network-layer       refused
 
+# The cloud image's operator tools that the product does not use: a general network relay and a
+# route tracer (the default base's image ships neither).
+socat                           network-tools       refused
+traceroute                      network-tools       refused
+
 # The metapackages: their members are named in debian/preview.list instead.
 gnome-core                      metapackage         refused
 gnome                           metapackage         refused

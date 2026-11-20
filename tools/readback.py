@@ -23,6 +23,8 @@ mounted and no file-system tool is run on it), and what is copied is held to thi
   descriptors, with exclusive creation that follows no link; only a tree read to its end is moved
   into place. On a refusal nothing of it is left, and one line says why, made of this program's
   words and numbers only (never a name from the image).
+- Memory: one folder's bytes at a time (a folder is read to its end before a folder in it is
+  entered), the names of the folders still to enter, and one piece of a file.
 - Modes: the inode's permission bits, with the owner's read and write (and search, for a folder)
   added; set-id and sticky bits and owners are not kept. Access and modification times (seconds)
   are kept.
@@ -289,12 +291,16 @@ class Copy:
                 os.close(fd)
         self.files += 1
 
-    def folder(self, node, fd, length, depth):
-        """Copy a folder's entries into the open host folder `fd`; `length` is the path's length
-        below the destination so far, `depth` the folders above."""
+    def enter(self, node):
         if node.number in self.seen:
             raise Refused(f'folder inode {node.number} is met under a second name')
         self.seen.add(node.number)
+
+    def folder(self, node, fd, length, depth):
+        """Copy a folder's entries into the open host folder `fd`; `length` is the path's length
+        below the destination so far, `depth` the folders above. The folder is read to its end
+        before any folder in it is entered, so one folder's bytes are held at a time."""
+        inside = []
         for raw, child in self.image.children(node):
             name = os.fsdecode(raw)
             below = length + bool(length) + len(raw)
@@ -305,19 +311,23 @@ class Copy:
             elif stat.S_ISDIR(child.mode):
                 if depth + 1 > self.image.bounds.depth:
                     raise Refused(f'the folders pass the bound of {self.image.bounds.depth} deep')
+                self.enter(child)
                 os.mkdir(name, 0o700, dir_fd=fd)
-                inner = os.open(name, FOLDER, dir_fd=fd)
-                try:
-                    self.folder(child, inner, below, depth + 1)
-                    self.finish(child, inner)
-                finally:
-                    os.close(inner)
-                self.folders += 1
+                inside.append((name, child.number, below))
             elif self.strict:
                 raise Refused(f'inode {child.number} is a {KINDS.get(stat.S_IFMT(child.mode), "special file")}, '
                               'not a regular file or a folder')
             else:
                 self.skipped += 1
+        for name, number, below in inside:
+            child = self.image.inode(number)
+            inner = os.open(name, FOLDER, dir_fd=fd)
+            try:
+                self.folder(child, inner, below, depth + 1)
+                self.finish(child, inner)
+            finally:
+                os.close(inner)
+            self.folders += 1
 
     @staticmethod
     def finish(node, fd):
@@ -403,6 +413,7 @@ def copy_one(copy, node, tree, parts):
     if not parts:
         if not stat.S_ISDIR(node.mode):
             raise Refused('`.` as a target takes a folder')
+        copy.enter(node)
         copy.folder(node, tree, 0, 0)
         copy.finish(node, tree)
         return
@@ -421,6 +432,7 @@ def copy_one(copy, node, tree, parts):
         if stat.S_ISREG(node.mode):
             copy.file(node, fd, parts[-1])
             return
+        copy.enter(node)
         os.mkdir(parts[-1], 0o700, dir_fd=fd)
         inner = os.open(parts[-1], FOLDER, dir_fd=fd)
         try:

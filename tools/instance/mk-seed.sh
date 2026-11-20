@@ -5,9 +5,9 @@
 # The seed is a small FAT image labelled CIDATA, which cloud-init reads as its
 # "NoCloud" source: no network and no metadata service are involved. It holds
 # the base's seed folder as it is (tools/instance/seed/ for the default base),
-# and its guest folders under way/, which the first boot installs (the base's
-# own files added to, or replacing, those of tools/instance/guest/; see
-# tools/instance/base.sh). Built with mkfs.vfat and mtools, so no root and no
+# and the guest folder (tools/instance/guest/, one for both bases; see
+# tools/instance/base.sh) under way/, which the first boot installs. Built
+# with mkfs.vfat and mtools, so no root and no
 # mounting. Run: sh tools/instance/mk-seed.sh (WL_INSTANCE_DIST: the base)
 set -eu
 

@@ -30,29 +30,10 @@ EOF
 # left for cloud-init, so it does not run again.
 touch /etc/cloud/cloud-init.disabled
 
-# ext4 zeroes in the background the inode tables a file system has not zeroed yet (the kernel
-# thread ext4lazyinit), one group at a time with a pause of ten times as long after each, from
-# a few seconds after the mount on. Both bases' images come with most groups not zeroed, and
-# the groups the first boot's grow added are not either. Every later boot starts from this
-# disk again, so on a disk left like that every boot did the same zeroing anew, and a request
-# of it in flight at an instance's power-off failed ("I/O error, dev vda, sector ...
-# op 0x9:(WRITE_ZEROES)"). So it is done here, once, without the pause, and checked: every
-# group of every writable ext4 file system must say ITABLE_ZEROED before the disk is kept.
-not_zeroed() { dumpe2fs "$1" 2>/dev/null | grep '^Group [0-9]' | grep -vc 'ITABLE_ZEROED' || true; }
+# Every inode table of every writable ext4 file system zeroed now, once (itables.sh says why).
+. "$here/itables.sh"
 findmnt -rn -t ext4 -O rw -o TARGET,SOURCE > /run/way-ext4-mounts
-while read -r target source; do
-    groups=$(dumpe2fs "$source" 2>/dev/null | grep -c '^Group [0-9]' || true)
-    [ "$groups" -gt 0 ] || { say "PREPARE FAILED no group descriptors read from $source"; exit 1; }
-    before=$(not_zeroed "$source")
-    mount -o remount,init_itable=0 "$target"
-    waited=0
-    while [ "$(not_zeroed "$source")" -gt 0 ]; do
-        [ "$waited" -lt 600 ] || { say "PREPARE FAILED the inode tables of $target are not all zeroed after 600 s"; exit 1; }
-        sleep 1
-        waited=$((waited + 1))
-    done
-    say "PREPARE inode tables $target ($source): $groups groups, $before zeroed now, in ${waited}s"
-done < /run/way-ext4-mounts
+zero_inode_tables /run/way-ext4-mounts 600 || exit 1
 sync
 
 # What the first boot cost, for the record in the serial log.

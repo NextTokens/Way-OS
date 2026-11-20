@@ -19,9 +19,12 @@ SCRATCH=${WL_TOOLS_TEST_SCRATCH:-$WL/local/tmp/way-tools-test}/handover
 mkdir -p "$SCRATCH"
 export TMPDIR="$SCRATCH"
 fail() { echo "handover-test: FAIL $*" >&2; exit 1; }
-cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -o "$SCRATCH/selftest" "$WL/tools/guest/handover.c" ||
+# WL_HANDOVER_SOURCE: another copy of the program to test (a case shown to fail with its guard
+# taken out of a copy); the checks of the program's own text read tools/guest/handover.c.
+SOURCE=${WL_HANDOVER_SOURCE:-$WL/tools/guest/handover.c}
+cc -O2 -Wall -Wextra -Werror -DWAY_HANDOVER_SELFTEST -o "$SCRATCH/selftest" "$SOURCE" ||
     fail "tools/guest/handover.c does not build for the host"
-cc -static -O2 -Wall -Wextra -Werror -o "$SCRATCH/handover" "$WL/tools/guest/handover.c" ||
+cc -static -O2 -Wall -Wextra -Werror -o "$SCRATCH/handover" "$SOURCE" ||
     fail "tools/guest/handover.c does not build as the guest's static program"
 # The kernel limits writes into /dev/kmsg to ten in five seconds a descriptor: the hand-over
 # writes one record, its proof that the console is open, and nothing else.
@@ -178,4 +181,83 @@ rmdir "$SCRATCH/tree/mine"
 grep -q '^WAY-HANDOVER everything else stopped after [0-9]* ms$' "$SCRATCH/stop.console" || fail "the time the stop took is not said"
 grep -q '^1$' "$SCRATCH/tree/init.scope/cgroup.freeze" || fail "the system manager's group was not asked to freeze"
 checks=$((checks + 8))
+
+# The quiesce before the power-off (quiesce_in): every file system on a disk is frozen, the
+# newest mount first, and then every disk must be idle. Here on a mounts list and a folder of
+# disks planted in scratch; the self-test's freeze says "WAY-FREEZE <target>" and fails with the
+# errno WAY_SELFTEST_FREEZE names for that target's last part.
+Q=$SCRATCH/quiesce
+rm -rf "$Q"
+mkdir -p "$Q/m/root" "$Q/m/with space" "$Q/m/efi" "$Q/m/results" "$Q/disks/vda" "$Q/disks/vdb"
+: > "$Q/m/hosts"
+printf '0 0\n' > "$Q/disks/vda/inflight"
+printf '       0        0\n' > "$Q/disks/vdb/inflight"
+printf '%s\n' "/dev/vda1 $Q/m/root ext4 rw 0 0" "proc /proc proc rw 0 0" "/dev/vda15 $Q/m/efi vfat rw 0 0" \
+    "tmpfs $Q/m/tmp tmpfs rw 0 0" "/dev/vdb $Q/m/with\040space ext4 rw 0 0" "/dev/vda1 $Q/m/hosts ext4 rw 0 0" \
+    "/dev/vdc $Q/m/results ext4 rw 0 0" > "$Q/mounts"
+# quiesce <name> <tries> [mounts] [disks]: the console of one quiesce, in $Q/<name>.console.
+quiesce() {
+    "$SCRATCH/selftest" quiesce "${3:-$Q/mounts}" "${4:-$Q/disks}" "$2" > "$Q/$1.console" 2>&1 || fail "quiesce $1: the program failed"
+}
+quiet() { ! grep -q '^WAY-INIT FAILED' "$Q/$1.console" || fail "$2: $(grep '^WAY-INIT FAILED' "$Q/$1.console" | head -n 1)"; }
+said() { grep -q -F -- "$2" "$Q/$1.console" || fail "$3 (it said: $(grep -v '^WAY-FREEZE' "$Q/$1.console" | tr '\n' ' '))"; }
+quiesce plain 200
+quiet plain "a quiesce of healthy disks failed"
+# Newest mount first (as an unmount goes), octal escapes undone, only sources on a disk, and a
+# single file bind-mounted from a disk's file system skipped (it cannot be opened as a folder;
+# its file system is frozen through its own mount).
+printf 'WAY-FREEZE %s\n' "$Q/m/results" "$Q/m/with space" "$Q/m/efi" "$Q/m/root" > "$Q/plain.want"
+grep '^WAY-FREEZE ' "$Q/plain.console" | cmp -s - "$Q/plain.want" ||
+    fail "the file systems were not frozen newest first, by their unescaped names, those on disks alone: $(grep '^WAY-FREEZE ' "$Q/plain.console" | tr '\n' '|')"
+# Refusals: EBUSY (frozen already through another mount) and EOPNOTSUPP (no freeze in the type)
+# are accepted; any other is a failure line naming the file system.
+WAY_SELFTEST_FREEZE="root=EBUSY efi=EOPNOTSUPP" quiesce accepted 200
+quiet accepted "a file system frozen already, or one whose type has no freeze, failed the quiesce"
+WAY_SELFTEST_FREEZE="results=EPERM" quiesce refused 200
+said refused "WAY-INIT FAILED the file system at $Q/m/results could not be frozen before the power-off: Operation not permitted" \
+    "a freeze refused for another reason than the two accepted ones was not a failure line"
+[ "$(grep -c '^WAY-INIT FAILED' "$Q/refused.console")" = 1 ] || fail "a refused freeze failed more than its own file system"
+printf '%s\n' "/dev/vdd $Q/m/gone ext4 rw 0 0" > "$Q/mounts-gone"
+quiesce gone 200 "$Q/mounts-gone"
+said gone "WAY-INIT FAILED the file system at $Q/m/gone could not be frozen" "a mount point that cannot be opened (no such folder) was not a failure line"
+# The mounts list unreadable, or longer than the quiesce can hold.
+quiesce unread 200 "$Q/no-such-mounts"
+said unread "WAY-INIT FAILED the mounts of the instance could not be read" "a mounts list that cannot be read was not a failure line"
+i=0
+while [ $i -lt 513 ]; do echo "/dev/vda1 $Q/m/root ext4 rw 0 0"; i=$((i + 1)); done > "$Q/mounts-long"
+quiesce long 200 "$Q/mounts-long"
+said long "WAY-INIT FAILED not every file system of the instance could be listed" "a mounts list longer than the quiesce holds was not a failure line"
+# The counts in flight: a disk gone away (no count) is skipped; a count that cannot be read, or
+# does not read as two numbers, and a folder of disks that cannot be read are failure lines.
+mkdir -p "$Q/disks/vdz"
+quiesce away 200
+quiet away "a disk that went away failed the quiesce"
+rmdir "$Q/disks/vdz"
+printf 'x\n' > "$Q/disks/vdb/inflight"
+quiesce malformed 200
+said malformed "WAY-INIT FAILED the disks' requests in flight could not be read" "a count in flight that is not two numbers was taken for an idle disk"
+printf '0 0\n' > "$Q/disks/vdb/inflight"
+if [ "$(id -u)" != 0 ]; then
+    chmod 000 "$Q/disks/vdb/inflight"
+    quiesce unreadable 200
+    chmod 644 "$Q/disks/vdb/inflight"
+    said unreadable "WAY-INIT FAILED the disks' requests in flight could not be read" "a count in flight that cannot be opened was taken for an idle disk"
+    checks=$((checks + 1))
+fi
+quiesce nodisks 200 "$Q/mounts" "$Q/no-such-disks"
+said nodisks "WAY-INIT FAILED the disks' requests in flight could not be read" "a folder of disks that cannot be read was taken for idle disks"
+# A busy disk: waited for, within the bound; and one that stays busy fails at the bound.
+printf '1 0\n' > "$Q/disks/vda/inflight"
+(sleep 0.3; printf '0 0\n' > "$Q/disks/vda/inflight") &
+quiesce settles 200
+wait
+quiet settles "a disk that went idle within the bound failed the quiesce"
+printf '0 1\n' > "$Q/disks/vda/inflight"
+started=$(date +%s%N)
+quiesce busy 50
+took=$(( ($(date +%s%N) - started) / 1000000 ))
+said busy "WAY-INIT FAILED a disk still had requests in flight 0.50 seconds after the file systems were frozen" \
+    "a disk still busy at the bound was not a failure line"
+[ "$took" -ge 450 ] && [ "$took" -lt 3000 ] || fail "the wait for a busy disk took $took ms, not about the bound of 500"
+checks=$((checks + 13))
 echo "handover-test: PASS ($checks checks; late records that arrive while the log is printed are printed with it: $late of the last burst)"

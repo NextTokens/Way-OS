@@ -867,16 +867,16 @@ static int still_alone(void) { return everything_else_stopped(); }
  * would go): its writers are waited for, its journal is written out, and ext4's thread leaves
  * a frozen file system alone; a read-only one is marked frozen at once. One that cannot be
  * frozen at all (no freeze in its type, such as vfat) has nothing of the kernel's own to write
- * after the sync. Then every disk must be idle: no request in flight, reads ahead included,
- * within two seconds. Either failure is a failure line, so the run cannot pass on it.
- * Nothing in the instance is thawed: the power-off follows.
+ * after the sync, and a single file bind-mounted from a disk's file system is skipped (its file
+ * system is frozen through its own mount). Then every disk must be idle: no request in flight,
+ * reads ahead included, within two seconds; a disk that went away is skipped, a count that
+ * cannot be read is not taken for an idle disk. Either failure is a failure line, so the run
+ * cannot pass on it. Nothing in the instance is thawed: the power-off follows. The host test
+ * (tests/way-tools/handover-test.sh) runs quiesce_in() on planted files.
  */
 #ifndef FIFREEZE
 #define FIFREEZE _IOWR('X', 119, int)
 #endif
-#ifdef WAY_HANDOVER_SELFTEST
-static void quiesce_disks(void) { }
-#else
 /* The octal escapes of a path in /proc/self/mounts (a space is "\040"), undone in place. */
 static void unescape(char *path)
 {
@@ -894,26 +894,35 @@ static void unescape(char *path)
 	*out = 0;
 }
 
-/* Requests in flight on all disks together, or -1 when that cannot be read. */
-static long disks_in_flight(void)
+/*
+ * Requests in flight on the disks of that folder (/sys/block) together, or -1 when that cannot
+ * be read. A disk whose count is gone (ENOENT: it went away between the listing and the read)
+ * is skipped; a count that cannot be opened for any other reason, or does not read as two
+ * numbers, cannot be taken for an idle disk.
+ */
+static long disks_in_flight(const char *blocks)
 {
-	DIR *dir = opendir("/sys/block");
+	DIR *dir = opendir(blocks);
 	struct dirent *entry;
 	long total = 0;
 
 	if (!dir)
 		return -1;
 	while ((entry = readdir(dir))) {
-		char path[300];
+		char path[600];
 		unsigned long reads, writes;
 		FILE *file;
 
 		if (entry->d_name[0] == '.')
 			continue;
-		snprintf(path, sizeof(path), "/sys/block/%s/inflight", entry->d_name);
+		snprintf(path, sizeof(path), "%s/%s/inflight", blocks, entry->d_name);
 		file = fopen(path, "r");
-		if (!file)
-			continue;
+		if (!file) {
+			if (errno == ENOENT)
+				continue;
+			total = -1;
+			break;
+		}
 		if (fscanf(file, "%lu %lu", &reads, &writes) == 2)
 			total += (long)(reads + writes);
 		else
@@ -926,14 +935,19 @@ static long disks_in_flight(void)
 	return total;
 }
 
-static void quiesce_disks(void)
+/*
+ * The quiesce, given what it works on: the mounts list, the folder of disks, the freeze call
+ * and the bound in tries of 10 ms (the instance: /proc/self/mounts, /sys/block, FIFREEZE, 200;
+ * the host test, -DWAY_HANDOVER_SELFTEST: files in scratch and a freeze that only records).
+ */
+static void quiesce_in(const char *mounts_path, const char *blocks, int (*freeze)(int fd, const char *target), int tries)
 {
 	static char *targets[512];
 	char line[640], *buffer = NULL;
 	size_t size = 0;
 	int count = 0, listed = 1;
 	long busy = -1;
-	FILE *mounts = fopen("/proc/self/mounts", "r");
+	FILE *mounts = fopen(mounts_path, "r");
 
 	if (!mounts) {
 		say("\nWAY-INIT FAILED the mounts of the instance could not be read to freeze its file systems before the power-off\n");
@@ -962,8 +976,16 @@ static void quiesce_disks(void)
 	for (int i = count - 1; i >= 0; i--) {
 		int fd = open(targets[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
-		/* EBUSY: frozen already, through another mount of it. */
-		if (fd < 0 || (ioctl(fd, FIFREEZE, 0) < 0 && errno != EBUSY && errno != EOPNOTSUPP)) {
+		/*
+		 * Accepted: a single file bind-mounted from a file system on a disk (ENOTDIR: the file
+		 * system is frozen through its own mount on a folder), one frozen already through another
+		 * mount of it (EBUSY), and one whose type has no freeze (EOPNOTSUPP). Nothing else.
+		 */
+		if (fd < 0 && errno == ENOTDIR) {
+			free(targets[i]);
+			continue;
+		}
+		if (fd < 0 || (freeze(fd, targets[i]) < 0 && errno != EBUSY && errno != EOPNOTSUPP)) {
 			snprintf(line, sizeof(line), "\nWAY-INIT FAILED the file system at %.400s could not be frozen before the power-off: %s\n",
 				 targets[i], strerror(errno));
 			say(line);
@@ -972,19 +994,56 @@ static void quiesce_disks(void)
 			close(fd);
 		free(targets[i]);
 	}
-	for (int tries = 0; tries < 200; tries++) {
-		busy = disks_in_flight();
+	for (int n = 0; n < tries; n++) {
+		busy = disks_in_flight(blocks);
 		if (busy == 0)
 			break;
 		pause_ms(10);
 	}
 	if (busy != 0) {
-		snprintf(line, sizeof(line), "\nWAY-INIT FAILED %s two seconds after the file systems were frozen\n",
-			 busy < 0 ? "the disks' requests in flight could not be read" : "a disk still had requests in flight");
+		snprintf(line, sizeof(line), "\nWAY-INIT FAILED %s %d.%02d seconds after the file systems were frozen\n",
+			 busy < 0 ? "the disks' requests in flight could not be read" : "a disk still had requests in flight",
+			 tries / 100, tries % 100);
 		say(line);
 	}
 }
+
+#ifdef WAY_HANDOVER_SELFTEST
+/*
+ * The host test's freeze: says "WAY-FREEZE <target>", and fails with the errno that
+ * WAY_SELFTEST_FREEZE names for the target's last part ("<name>=EBUSY <name>=EPERM ...").
+ */
+static int freeze_call(int fd, const char *target)
+{
+	const char *base = strrchr(target, '/'), *rules = getenv("WAY_SELFTEST_FREEZE");
+	static const struct { const char *name; int value; } errnos[] = {
+		{ "EBUSY", EBUSY }, { "EOPNOTSUPP", EOPNOTSUPP }, { "EPERM", EPERM }, { "EINVAL", EINVAL },
+	};
+	char line[600], want[300];
+
+	(void)fd;
+	base = base ? base + 1 : target;
+	snprintf(line, sizeof(line), "WAY-FREEZE %.500s\n", target);
+	say(line);
+	for (size_t i = 0; rules && i < sizeof(errnos) / sizeof(errnos[0]); i++) {
+		snprintf(want, sizeof(want), "%.250s=%s", base, errnos[i].name);
+		for (const char *at = strstr(rules, want); at; at = strstr(at + 1, want))
+			if ((at == rules || at[-1] == ' ') && (at[strlen(want)] == ' ' || !at[strlen(want)])) {
+				errno = errnos[i].value;
+				return -1;
+			}
+	}
+	return 0;
+}
+#else
+static int freeze_call(int fd, const char *target)
+{
+	(void)target;
+	return ioctl(fd, FIFREEZE, 0);
+}
 #endif
+
+static void quiesce_disks(void) { quiesce_in("/proc/self/mounts", "/sys/block", freeze_call, 200); }
 
 /* The instance: this is the payload disk's run.sh; the payload's own is beside it. */
 static int payload_wrapper(void)
@@ -1203,6 +1262,12 @@ int main(int argc, char **argv)
 		}
 		snprintf(mine, sizeof(mine), "mine");
 		printf("%s\n", everything_else_stopped() == 0 ? "stopped" : "not stopped");
+		return 0;
+	}
+	/* quiesce <mounts> <disks folder> <tries>: the quiesce before the power-off, on these. */
+	if (argc == 5 && !strcmp(argv[1], "quiesce")) {
+		console = 1;
+		quiesce_in(argv[2], argv[3], freeze_call, atoi(argv[4]));
 		return 0;
 	}
 	/* stop <tree>: freeze the groups of that tree (no process is signalled here) and wait. */

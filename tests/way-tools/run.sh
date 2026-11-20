@@ -1498,6 +1498,54 @@ fetched debian "a Debian download that passes every check is moved into place, r
 cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
 rm -f "$SCRATCH/fake.raw"
 
+# The first boot's zeroing of inode tables (tools/instance/guest/itables.sh, review round 2:
+# R2-4), with stand-ins: dumpe2fs gives the n-th of the planted answers on its n-th call (and
+# the last one after them), mount and sleep do nothing. An answer without group lines is never
+# taken for "nothing left to zero".
+IT=$SCRATCH/itables
+rm -rf "$IT"
+mkdir -p "$IT/bin"
+cat > "$IT/bin/dumpe2fs" <<'EOF'
+#!/bin/sh
+n=$(($(cat "$WL_IT/calls" 2>/dev/null || echo 0) + 1))
+echo "$n" > "$WL_IT/calls"
+answer=$WL_IT/answer.$n
+[ -f "$answer" ] || answer=$WL_IT/answer.last
+cat "$answer"
+exit "$(cat "$answer.status" 2>/dev/null || echo 0)"
+EOF
+printf '#!/bin/sh\necho "$*" >> "$WL_IT/mounts-done"\n' > "$IT/bin/mount"
+printf '#!/bin/sh\nexit 0\n' > "$IT/bin/sleep"
+chmod +x "$IT/bin/dumpe2fs" "$IT/bin/mount" "$IT/bin/sleep"
+echo "/ /dev/vda1" > "$IT/list"
+planted_groups() { i=0; for flags in "$@"; do echo "Group $i: (Blocks 0-32767) csum 0x0000 [$flags]"; i=$((i + 1)); done; }
+# itables <want: done|failed> <name> <text the console must hold>
+itables() {
+    status=0
+    env PATH="$IT/bin:$PATH" WL_IT="$IT" sh -c '
+        say() { printf "\nWAY-%s\n" "$*"; }
+        . "$1"; zero_inode_tables "$2" 3' sh "$HERE/tools/instance/guest/itables.sh" "$IT/list" > "$IT/console" 2>&1 || status=$?
+    case "$status" in 0) got=done ;; 1) got=failed ;; *) got="exit status $status" ;; esac
+    grep -q -F -- "$3" "$IT/console" || got="$got, without \"$3\": $(grep '^WAY-' "$IT/console" | tr '\n' ' ')"
+    expect "$1" "$got" "the first boot's zeroing of inode tables: $2"
+    rm -f "$IT"/answer.* "$IT/calls" "$IT/mounts-done"
+}
+planted_groups ITABLE_ZEROED INODE_UNINIT INODE_UNINIT > "$IT/answer.1"
+planted_groups ITABLE_ZEROED ITABLE_ZEROED INODE_UNINIT > "$IT/answer.2"
+planted_groups ITABLE_ZEROED ITABLE_ZEROED ITABLE_ZEROED > "$IT/answer.last"
+itables done "waited for until every group is zeroed" "WAY-PREPARE inode tables / (/dev/vda1): 3 groups, 2 zeroed now, in 1s"
+planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.1"
+: > "$IT/answer.last"
+echo 8 > "$IT/answer.last.status"
+itables failed "a dumpe2fs that fails while it is waited for" "WAY-PREPARE FAILED no group descriptors read from /dev/vda1 after 0s of zeroing"
+planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.1"
+echo "dumpe2fs: Bad magic number in super-block" > "$IT/answer.last"
+itables failed "a dumpe2fs that answers without a group" "WAY-PREPARE FAILED no group descriptors read from /dev/vda1 after 0s of zeroing"
+: > "$IT/answer.last"
+itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no group descriptors read from /dev/vda1"
+planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
+itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
+
 # The image builders are the default base's alone: under the Debian selector each refuses before
 # it does anything (round 2, after the preview stack's builders came in).
 for builder in image/build.sh image/secureboot/build.sh services/agentic/image.sh; do
@@ -1546,18 +1594,19 @@ armour = lambda b: b'-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n' + base64.encodeby
 open(d + '/two.asc', 'wb').write(armour(bytes([0xc6, len(body)]) + body + bytes([0xcd, 4]) + b'test') + armour(bytes([0xcd, 1]) + b'x'))
 open(d + '/empty.gpg', 'wb').write(bytes([0xc6, 0]))
 open(d + '/short.gpg', 'wb').write(bytes([0xc6, 40]) + body[:10])
+open(d + '/cut.gpg', 'wb').write(bytes([0xc6, 0xc0]))
 open(d + '/two.fpr', 'w').write(hashlib.sha1(b'\x99' + len(body).to_bytes(2, 'big') + body).hexdigest().upper())
 EOF
 got=$(python3 -I "$HERE/tools/instance/debian/keyring.py" --list "$SCRATCH/two.asc" 2>&1 | awk '{ print $2, $3 }')
 expect "$(cat "$SCRATCH/two.fpr") test" "$got" "keyring.py reads a keyring of two armoured blocks"
-for kind in empty short; do
+for kind in empty short cut; do
     status=0
     python3 -I "$HERE/tools/instance/debian/keyring.py" --list "$SCRATCH/$kind.gpg" > "$SCRATCH/run.out" 2>&1 || status=$?
     got="status $status"
     grep -q -e 'no body' -e 'truncated' "$SCRATCH/run.out" && ! grep -q Traceback "$SCRATCH/run.out" || got="$got: $(tail -n 1 "$SCRATCH/run.out")"
     expect "status 0" "$got" "keyring.py names the fault of a $kind key packet and goes on"
 done
-rm -f "$SCRATCH/two.asc" "$SCRATCH/empty.gpg" "$SCRATCH/short.gpg" "$SCRATCH/two.fpr" "$SCRATCH/accepted" "$SCRATCH/accepted-other"
+rm -f "$SCRATCH/two.asc" "$SCRATCH/empty.gpg" "$SCRATCH/short.gpg" "$SCRATCH/cut.gpg" "$SCRATCH/two.fpr" "$SCRATCH/accepted" "$SCRATCH/accepted-other"
 
 # The other way to end: the normal shutdown, judged. Asked for, or implied by keeping the disk.
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"

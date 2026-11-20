@@ -55,6 +55,8 @@ def packets(data):
             if o < 192:
                 n, i = o, i + 2
             elif o < 224:
+                if i + 2 >= len(data):
+                    raise ValueError(f'a truncated packet at offset {i}')
                 n, i = ((o - 192) << 8) + data[i + 2] + 192, i + 3
             elif o == 255:
                 n, i = int.from_bytes(data[i + 2:i + 6], 'big'), i + 6

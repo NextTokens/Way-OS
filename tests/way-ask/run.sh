@@ -10,8 +10,33 @@ export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export ASAN_OPTIONS=detect_leaks=1:exitcode=97 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=97
 builds=${*:-plain san}
-rustc --edition=2024 -D warnings --cfg way_ai_setup_test "$root/image/ai_setup.rs" \
-    -o "$work/way-ai-setup-test"
+# The setup helper and its client, test builds: fixture paths, a principal fixture instead of
+# the kernel's, a stand-in polkit check (tests/way-ask/serve_test.py).
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST -c "$root/image/ai_setup_peer.c" \
+    -o "$work/ai_setup_peer-test.o"
+rustc --edition=2024 -D warnings --cfg way_ai_setup_test -C link-arg="$work/ai_setup_peer-test.o" \
+    "$root/image/ai_setup.rs" -o "$work/way-ai-setup-test"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST "$root/image/ai_setup_client.c" \
+    -o "$work/way-ai-setup-client-test"
+# The product builds compile as image/build.sh compiles them (they run only in a guest).
+uapi="${WL_KERNEL_SRC:-$root/linux}/include/uapi"
+if [ -f "$uapi/linux/way.h" ]; then
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$uapi" -c "$root/services/compat/way_audit_kernel.c" \
+        -o "$work/ai_setup_audit.o"
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$uapi" -c "$root/image/ai_setup_peer.c" \
+        -o "$work/ai_setup_peer.o"
+    rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+        -C link-arg="$work/ai_setup_audit.o" -C link-arg="$work/ai_setup_peer.o" \
+        "$root/image/ai_setup.rs" -o "$work/way-ai-setup-product"
+    cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$root/image/ai_setup_client.c" \
+        -o "$work/way-ai-setup-client-product"
+    if grep -Fqa WAY_AI_SETUP_TEST "$work/way-ai-setup-product" "$work/way-ai-setup-client-product"; then
+        echo "FAIL a product setup build carries test code"; exit 1
+    fi
+    echo "== product setup helper and client compiled (no test code)"
+else
+    echo "== product setup helper and client: NOT COMPILED (no kernel uapi; set WL_KERNEL_SRC)"
+fi
 for variant in $builds; do
     case "$variant" in plain) san=0 ;; san) san=1 ;; *) exit 2 ;; esac
     mkdir -p "$work/$variant"
@@ -25,6 +50,8 @@ for variant in $builds; do
     [ "$san" = 0 ] || product=product-san
     python3 "$root/tests/way-ask/modes.py" "$root/local/build/way-ask/$product/bin" \
         "$work/way-ai-setup-test" "$work/$variant/modes"
+    python3 "$root/tests/way-ask/serve_test.py" "$root/local/build/way-ask/$product/bin" \
+        "$work/way-ai-setup-test" "$work/way-ai-setup-client-test" "$work/$variant/serve"
     if ! make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror \
         > "$work/$variant/build.log" 2>&1; then
         cat "$work/$variant/build.log"

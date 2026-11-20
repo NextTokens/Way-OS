@@ -15,7 +15,9 @@ targets, and requires equal virtual sizes. It never accepts `/dev/*`.
 This document describes the image built on the old base, Ubuntu 26.04 LTS user space (the
 instance's base, [way-instance.md](way-instance.md)), which decision 15 of
 [../DECISIONS.md](../DECISIONS.md) keeps as the baseline; the published system is to be built from
-Debian 13 (decision 10), and no Debian-based image exists yet.
+Debian 13 (decision 10). The standard image now also builds on Debian 13 by the same pipeline
+("The Debian base", the last section); the Secure Boot and agentic images build on the old base
+only.
 
 ## Build, install and run
 
@@ -836,3 +838,121 @@ terminal is ready when `user@waylinux: ~` is read in its header band wherever th
 ## Two local accounts on seat0
 
 First boot now offers a second account with an initial password after the two AI/agent consent questions. GDM requires that account to change its password at first login. Neither account receives a phrase from the wizard. Each holder sets one with Ctrl+Alt+F10 in the trusted prompt session; consent cards are denied until then. GDM Switch User retains both desktops; the trusted supervisor nominates only the active one. The first account can still use the original demo unit; each account has its own fixed restart unit. The greeter attention screen is generic and reveals no user phrase. The outside walk and boundary are in [way-seats.md](way-seats.md), and phrase rotation is in [way-sak.md](way-sak.md). The earlier single-user descriptions above record the original image build.
+
+## The Debian base
+
+The standard image builds on Debian 13 by the same in-place pipeline: the builder guest's own
+pinned cloud image (the Debian base's `desktop` disk, `tools/instance/payloads/desktop`) is the
+root that is modified, then cleaned, archived, rebuilt and checked on the host. One selector
+chooses the base, as for the instance ([way-instance.md](way-instance.md), "Bases"):
+
+```sh
+export WL_INSTANCE_DIST=debian
+sh image/build.sh            # local/build/way-image-debian/way-test.qcow2
+sh tests/way-image/run.sh    # the walk, scratch local/tmp/way-image-debian
+```
+
+With the selector unset, every file the build stages for the default base is what it was before
+(a staged payload of `main` and one of this change differ only in the three files the commit id
+makes: the manifest's `outer_commit` line, `kernel/repro-ids` and the `BUILD_ID` in
+`waylinux-base-files.deb`). The Secure Boot and agentic builders still refuse the selector and
+say which later unit moves them (the boot chain, B7; the agent set).
+
+### What differs, and why
+
+| | Default base | Debian base |
+|---|---|---|
+| Builder disk | Ubuntu 26.04 cloud image + `desktop` layer | Debian 13 genericcloud image + `desktop` layer (`gnome-core`, no recommends) |
+| Guest steps | `image/builder.sh`, `image/archive.sh` | `image/debian/builder.sh`, `image/debian/archive.sh` (the same steps; the differences below) |
+| Package step | `image/packages/guest.py` | the same file, through `image/packages/debian/debian.py`, which replaces only what names the sources |
+| Lists | `image/packages/*.list` | `image/packages/debian/*.list` (below) |
+| Package sources | one archive at the snapshot | Debian's archive and security archive at the pinned snapshot (`tools/instance/debian/archive-pins`), the host's check of the indexes passing for the build run; the image ships both entries disabled (`debian.sources`) |
+| Kernel and loader purge, APT pin | `image/guest/boot-purge.sh`, `way-boot.pref` | `image/debian/boot-purge.sh`, `image/debian/way-boot.pref` (`linux-image-*`, `linux-headers-*`, `linux-kbuild-*`; Debian's shim, signed GRUB and helpers; `grub-cloud-amd64`, which depends on them, goes with them); `check.py --base debian` and `preview-kernels.py --pin` require that pin |
+| Partitions | root, boot, BIOS, EFI | root, BIOS, EFI: `/boot` is a folder of the root file system (`reproducible.py` reads both layouts; `uuids --no-boot`, `normalize` with `-` for the boot archive) |
+| EFI partition | the cloud image's, FAT32 | Debian's is FAT16; after the purge it holds nothing, and a BIOS image does not use it, so the builder makes it again as FAT32 (what the normaliser and the readers of the built disk read) and does not mount it |
+| Root in `fstab` and GRUB | by label | the cloud image names root and EFI by partition id (`root=PARTUUID=`, from its GRUB settings), which the build replaces: root by its label in `fstab`, by its file system UUID in GRUB's entries (checked); the cloud image's GRUB settings and its EFI GRUB copy in `/boot/grub/x86_64-efi` go |
+| Initrd | dracut (the base's default) | initramfs-tools, Debian's own and the cloud image's, chosen explicitly: generic (`MODULES=most`, no resume device), reproducible under `SOURCE_DATE_EPOCH`; the build fails if dracut is there |
+| Login manager's file | `/etc/gdm3/custom.conf` | `/etc/gdm3/daemon.conf`, with `WaylandEnable=true` and `XorgEnable=false`; the desktop layer's Wayland-only check runs on the image as built |
+| GDM's unit | `gdm3.service` | `gdm.service` (`gdm3` is its alias); the first-boot drop-in goes to that name |
+| Software TPM | `swtpm` with a local AppArmor rule | Debian's `swtpm` 0.7 ships no AppArmor profile: none is added (the build fails if one appears) |
+| Brand | the WayLinux packages, strict brand check | none yet (unit B6): the image shows Debian's own marks (`os-release`, GRUB's menu, the login screen's logo); the build says so in one line, and the brand check's verdict is `NOT RUN` with the reason (exit 3, never a pass; `brand-check.json` `"verdict": "not-run"`). Only the host name is taken from `brand/brand.conf` |
+| Desktop background | the WayLinux wallpaper | no picture (`picture-options='none'`): the background's own colour; Debian's artwork (`desktop-base`, which `gnome-control-center` needs) is installed and not shown |
+| Terminal shortcut | the distribution binds Ctrl+Alt+T | upstream GNOME 48 has no terminal shortcut (no such key in the settings daemon): the image binds Ctrl+Alt+T to `gnome-terminal` as a custom shortcut |
+| Session start | the desktop | Shell 48 starts in the Overview; the walk leaves it with Esc right after a login, nowhere else |
+
+### The package list, derived on Debian
+
+`image/packages/debian/preview.list` (814 packages, `swtpm` and `swtpm-libs` limited to the
+standard kind) was derived on the Debian desktop disk, not translated from the default base's
+list: the closure, over `Depends` and `Pre-Depends` (no `Recommends`; an alternative already taken
+wins, otherwise the first one installed), of these roots:
+
+- **A. The cloud image's own set**: every package it installs explicitly (`apt-mark showmanual`),
+  less the left-out ones below.
+- **B. Debian's base system**: every installed package of priority `required` or `important`,
+  and dpkg's essential and protected packages.
+- **C. GNOME from Debian's `gnome-core`**, without the metapackage: those of its 55 members the
+  default base's image ships by the same name (`gdm3`, `gnome-shell`, `gnome-session`,
+  `gnome-settings-daemon`, `gnome-control-center`, `gnome-menus`, `nautilus`, `yelp`,
+  `gnome-terminal`, `tecla`, `zenity`, `adwaita-icon-theme`, `gsettings-desktop-schemas`,
+  `glib-networking`, `gvfs-backends`, `libatk-adaptor`, `libglib2.0-bin`, `pipewire-audio`,
+  `gstreamer1.0-packagekit`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`), and
+  `fonts-cantarell`, GNOME 48's interface font (Debian 13 has neither of the default base's
+  Adwaita fonts).
+- **D. The desktop layer's** `network-manager` and `fonts-dejavu-core`, the face the trusted
+  screens name.
+- **E. The product's own needs**: `gnome-terminal` (the walk's terminal rows), `cage` and
+  `wayland-utils` (the trusted screens' kiosk), `swtpm` (the standard image's TPM), `polkitd`
+  (`pkcheck` for the AI setup service), `grub-pc-bin` and `grub2-common` (the BIOS GRUB the builder
+  installs), `dconf-cli`, `openssh-client` (`ssh-keygen` for each clone's host keys), `libcurl4t64`
+  (the Ask programs), `initramfs-tools` (the initrd tool), `gjs` and `gir1.2-gtk-4.0` (the
+  trusted screens' card), `python3` (the package step runs on it until the seal; the walk's kiosk
+  probe runs on it).
+- **F. Found by the image walk on Debian**: `gnome-keyring` with `libpam-gnome-keyring`: Debian's GDM PAM stack names `pam_gnome_keyring`, and without it every
+  login logged a faulty module.
+
+Left out, with the reason (`image/packages/debian/refused.list` refuses them by category):
+cloud provisioning (`cloud-init`, `cloud-guest-utils`, `cloud-initramfs-growroot`,
+`cloud-image-utils`, `cloud-utils`, `grub-cloud-amd64`); the automatic updater
+(`unattended-upgrades`); the bug reporter that sends reports to Debian (`reportbug`) and usage
+statistics; the package store (`gnome-software` and its plugins, `flatpak`); the cloud image's
+network layer (`netplan.io` and its generator; NetworkManager manages the network); the
+metapackages (`gnome-core`, `gnome`, `task-*`); remote login (`openssh-server`,
+`openssh-sftp-server`, `ssh-import-id`); tracing and BPF tools; the binary tools; `pkexec`; an X
+session or X server. Not taken, by the rule of C: the 31 `gnome-core` members the default base's
+image does not ship (its applications: calendar, contacts, maps, weather, clocks, calculator,
+characters, connections, disk utility, font viewer, logs, system monitor, text editor, image
+viewer, camera, scanner, video player, document viewer, disk usage, the screen reader, the help
+pages, printing, the address book's server and the rest); with them went what only they needed
+(327 packages of the desktop disk in all, the cloud provisioning and the distribution kernel
+among them). The Debian kernels and Secure Boot loaders are not in the list: the boot purge and
+the pin keep them out. No package is held: every installed package, GRUB too, is at the
+snapshot's version (`image/packages/debian/held.list` is empty), and no own package is installed
+yet (`own.list`, unit B6).
+
+What the build shows of it, as on the default base: in the guest, the installed set equals the
+list and every version is in the pinned indexes; on the host, `image/packages/check.py --base
+debian` reads the built disk (the list, install states, refusals, both archive entries disabled
+and at the snapshot, the Debian pin, this base's partition layout, and that every program file
+belongs to a package or to this project). Its host cases are in `tests/way-packages/selftest.py`
+(a good Debian disk passes; a missing security entry, an enabled entry, the default base's pin, a
+refused package, a boot partition, and an image of the default base each fail).
+
+### No scheduled job in a builder guest (both bases)
+
+Two builds of the same commits on the default base differed in one file: anacron's daily stamp
+(`/var/spool/anacron/cron.daily`), written in one builder guest, where the daily job happened to
+run during the build, and not in the other. Fixed at the cause, for every image builder: the
+builder guest boots with `timers.target`, `cron`, `anacron` and `atd` masked on its command line
+(`tools/instance/boot.sh`, `WL_INSTANCE_NO_SCHEDULER=1`, set by `image/build.sh`,
+`image/secureboot/build.sh` and `services/agentic/image.sh`), so no timer starts;
+`image/guest/scheduler.sh` then masks, for that boot only (in `/run`), every timer the system knows,
+the job each starts (read from the timer's file) and those daemons, before any package moves, so
+that no maintainer script can start one; and the archive step checks that none of them was active
+at any moment of the boot, and lists them in the build's results (`scheduler.txt`). What they
+would have written into the root: anacron's stamps and its daily jobs (`cron.daily`: the dpkg
+status backup in `/var/backups`, log rotation, the manual pages' index), `dpkg-db-backup`
+(`/var/backups`), `man-db` (`/var/cache/man`), `logrotate` (`/var/lib/logrotate`, rotated logs),
+`apt-listchanges` (its database), `e2scrub_all` and `fstrim` (file system metadata), and
+`systemd-tmpfiles-clean` (removals under `/tmp` and `/var/tmp`); `apt-daily`, `motd-news`,
+`fwupd-refresh` and `update-notifier-download` were already masked for every instance.

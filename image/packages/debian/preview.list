@@ -19,8 +19,7 @@
 #   E. the product's own needs: gnome-terminal, cage, wayland-utils, swtpm, polkitd,
 #      grub-pc-bin, grub2-common, dconf-cli, openssh-client, libcurl4t64, initramfs-tools, gjs,
 #      gir1.2-gtk-4.0, python3;
-#   F. found in the image walk on Debian: xdg-terminal-exec (GNOME 48 starts the terminal of the
-#      desktop shortcut through it) and gnome-keyring with libpam-gnome-keyring (Debian's GDM
+#   F. found in the image walk on Debian: gnome-keyring with libpam-gnome-keyring (Debian's GDM
 #      PAM stack names pam_gnome_keyring).
 # Refused packages are in debian/refused.list; Debian's kernels and Secure Boot loaders are
 # refused by image/debian/way-boot.pref.
@@ -823,7 +822,6 @@ xdg-dbus-proxy
 xdg-desktop-portal
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
-xdg-terminal-exec
 xdg-user-dirs
 xdg-user-dirs-gtk
 xkb-data

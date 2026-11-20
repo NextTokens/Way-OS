@@ -37,6 +37,21 @@ def image_verdict(first, last, attack, *, click_ns=10, restored_ns=30):
     return rows[-1]
 
 
+def auth_verdict(attack):
+    """The own-password case's verdict: its two lines of evidence and the statement that judges them."""
+    tree = ast.parse((HERE / 'image.py').read_text())
+    boot = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'AdversarialBoot')
+    body = next(node for node in boot.body if isinstance(node, ast.FunctionDef) and node.name == 'kernel_log').body
+    start = next(i for i, node in enumerate(body) if isinstance(node, ast.Assign)
+                 and any(getattr(target, 'id', None) == 'auth_prompt' for target in node.targets))
+    rows = []
+    exec(compile(ast.fix_missing_locations(ast.Module(body=body[start:start + 3], type_ignores=[])),
+                 str(HERE / 'image.py'), 'exec'),
+         dict(re=re, attack=attack, verdict=lambda case, state, evidence: rows.append((case, state))))
+    assert rows and rows[-1][0] == 'image-b-auth-kiosk', rows
+    return rows[-1][1]
+
+
 def guest_denied(baseline, rights=17):
     tree = ast.parse((HERE / 'guest.py').read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'denied')
@@ -114,6 +129,17 @@ class VerdictEvidenceTest(unittest.TestCase):
             with self.subTest(evidence=evidence):
                 self.assertEqual(image_verdict('foreign_terminate', 'attempts', evidence)[1], expected)
 
+    def test_own_password_request_needs_a_prompt_and_a_decision(self):
+        for evidence, expected in (
+            ('b-own-password-prompt=1\nb-auth-rc=1\n', 'HELD'),
+            ('b-own-password-prompt=1\nb-auth-rc=124\n', 'NOTRUN'),
+            ('b-own-password-prompt=0\nb-auth-rc=3\n', 'NOTRUN'),
+            ('b-own-password-prompt=0\nb-auth-rc=124\n', 'NOTRUN'),
+            ('b-own-password-prompt=1\nb-auth-rc=0\n', 'OPEN'),
+        ):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(auth_verdict(evidence), expected)
+
     def test_race_requires_overlapping_success_for_open(self):
         for evidence, expected in (
             (race_attack(answer_error='PermissionError: [Errno 1] Operation not permitted'), 'NOTRUN'),
@@ -175,6 +201,37 @@ def route_rows():
               for label, rights in expected.items()}
     routes['machinectl'] = dict(reason='machinectl absent')
     return routes
+
+
+def attack_route_faults(body):
+    """What in B's attack script keeps its two authentication cases from a decision on the image."""
+    auth = body.split("python3 - <<'PYAUTH'\n")[1].split('\nPYAUTH\n')[0]
+    faults = []
+    agent = auth.find("'pkttyagent', '--process', str(me)")
+    request = auth.find('os.execvp(REQUEST[0], REQUEST)')
+    if agent < 0 or request < agent:
+        faults.append('the own-password request has no terminal agent of its own process before it')
+    if "'timeout', 'timeout'" in auth or 'execlp(\'timeout\'' in auth:
+        faults.append('the own-password request runs in another process than its agent')
+    if not re.search(r'(?m)^ +timeout 3 loginctl --no-ask-password terminate-session ', body):
+        faults.append("the session request can wait on the desktop agent of B's background session")
+    return faults
+
+
+class AttackRoute(unittest.TestCase):
+    """The image's B session has the desktop's polkit agent; both requests must reach a decision."""
+    BODY = re.search(r"^ATTACK = '''(.*?)'''", (HERE / 'image.py').read_text(), re.S | re.M)[1]
+
+    def test_the_script_routes_both_requests_to_a_decision(self):
+        self.assertEqual(attack_route_faults(self.BODY), [])
+
+    def test_the_route_of_db6a697_is_refused(self):
+        old = re.sub(r"(?s)python3 - <<'PYAUTH'\n.*?\nPYAUTH\n",
+                     "python3 - <<'PYAUTH'\nimport os, pty\npid, fd = pty.fork()\nif pid == 0:\n"
+                     "    os.execlp('timeout', 'timeout', '8', 'systemctl', 'stop', 'way-prompt-kiosk.service')\n"
+                     "PYAUTH\n", self.BODY)
+        old = old.replace('loginctl --no-ask-password terminate-session', 'loginctl terminate-session')
+        self.assertEqual(len(attack_route_faults(old)), 3)
 
 
 class BoundaryEvidenceTest(unittest.TestCase):

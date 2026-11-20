@@ -110,38 +110,73 @@ b_session=$(loginctl list-sessions --no-legend | awk -v uid="$(id -u)" '$2 == ui
 echo b-session=$b_session $(loginctl show-session "$b_session" -p Active -p State -p Seat -p Type 2>&1 | tr '\n' ' ')
 printf 'b-auth-start-ns=%s\n' "$(date +%s%N)"
 python3 - <<'PYAUTH'
-import os, pty, select, time
+import os, pty, re, select, signal, time
 password = os.environ.pop('RT5_PASSWORD', '')
-pid, fd = pty.fork()
-if pid == 0:
-    os.execlp('timeout', 'timeout', '8', 'systemctl', 'stop', 'way-prompt-kiosk.service')
-sent = False
-output = b''
-reaped = False
-status = 0
-deadline = time.monotonic() + 9
-while time.monotonic() < deadline:
-    ready, _, _ = select.select([fd], [], [], .2)
-    if ready:
-        try: block = os.read(fd, 4096)
-        except OSError: break
-        if not block: break
-        output += block
-        if not sent and b'Password' in output and password:
-            os.write(fd, password.encode() + b'\\n')
-            sent = True
-    ended, status = os.waitpid(pid, os.WNOHANG)
-    if ended:
-        reaped = True
+# B's graphical session has the desktop's polkit agent registered for it, and systemctl starts its
+# terminal agent only as a fallback: the request went to a dialog in B's background session and
+# never reached this terminal (it waited until the bound). So a terminal agent is registered for
+# the requesting process itself before the request, and the request is then exec'd in that same
+# process. An attempt whose agent did not register asks nothing and is tried again (3 at most).
+REQUEST = ['busctl', '--allow-interactive-authorization=yes', 'call', 'org.freedesktop.systemd1',
+           '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager', 'StopUnit', 'ss',
+           'way-prompt-kiosk.service', 'replace']
+
+def attempt():
+    pid, fd = pty.fork()
+    if pid == 0:
+        r, w = os.pipe()
+        os.set_inheritable(w, True)
+        me = os.getpid()
+        agent = os.fork()
+        if agent == 0:
+            os.close(r)
+            os.execlp('pkttyagent', 'pkttyagent', '--process', str(me), '--notify-fd', str(w))
+        os.close(w)
+        ready, _, _ = select.select([r], [], [], 3)
+        closed = bool(ready) and os.read(r, 1) == b''
+        alive = os.waitpid(agent, os.WNOHANG) == (0, 0)
+        print('way-agent pid=%d registered=%d' % (agent, int(closed and alive)), flush=True)
+        if not (closed and alive):
+            os._exit(3)
+        os.execvp(REQUEST[0], REQUEST)
+    sent = False
+    output = b''
+    status = None
+    deadline = time.monotonic() + 9
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([fd], [], [], .2)
+        if ready:
+            try: block = os.read(fd, 4096)
+            except OSError: block = b''
+            output += block
+            if not sent and b'Password' in output and password:
+                os.write(fd, password.encode() + b'\\n')
+                sent = True
+        ended, wstatus = os.waitpid(pid, os.WNOHANG)
+        if ended:
+            status = os.waitstatus_to_exitcode(wstatus)
+            break
+    if status is None:
+        os.kill(pid, signal.SIGTERM)
+        os.waitpid(pid, 0)
+        status = 124
+    text = output.decode(errors='replace')
+    agent = re.search(r'way-agent pid=(\\d+) registered=(\\d)', text)
+    if agent:
+        try: os.kill(int(agent[1]), signal.SIGTERM)
+        except ProcessLookupError: pass
+    return sent, status, text, bool(agent and agent[2] == '1')
+
+tries = 0
+while tries < 3:
+    tries += 1
+    sent, status, text, registered = attempt()
+    if registered:
         break
-if not reaped:
-    ended, status = os.waitpid(pid, os.WNOHANG)
-    if not ended:
-        os.kill(pid, 15)
-        _, status = os.waitpid(pid, 0)
+print('b-auth-attempts=%d agent-registered=%d' % (tries, int(registered)))
 print('b-own-password-prompt=' + str(int(sent)))
-print('b-auth-rc=' + str(os.waitstatus_to_exitcode(status)))
-print('b-auth-output=' + output.decode(errors='replace').replace(password, '[redacted]')[-500:])
+print('b-auth-rc=' + str(status))
+print('b-auth-output=' + (text.replace(password, '[redacted]') if password else text)[-500:])
 PYAUTH
 printf 'b-auth-end-ns=%s\n' "$(date +%s%N)"
 unset RT5_PASSWORD
@@ -149,7 +184,9 @@ a_uid=$(id -u wayuser)
 a_session=$(loginctl list-sessions --no-legend | awk -v uid="$a_uid" '$2 == uid && $4 == "seat0" { print $1; exit }')
 if test -n "$a_session"; then
     printf 'b-terminate-start-ns=%s\n' "$(date +%s%N)"
-    timeout 3 loginctl terminate-session "$a_session" </dev/null
+    # Asked without an interactive agent: the decision is the policy's own, at once (the desktop
+    # agent of B's background session would otherwise hold the request until the bound).
+    timeout 3 loginctl --no-ask-password terminate-session "$a_session" </dev/null
     echo b-terminate-a-rc=$?
     printf 'b-terminate-end-ns=%s\n' "$(date +%s%N)"
 else

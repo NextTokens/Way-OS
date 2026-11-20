@@ -88,7 +88,7 @@ gate)
     fresh "gate-${WL_INSTANCE_DIST:-ubuntu}"
     instance "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out"
     [ "$status" -eq 0 ] || verdict FAIL "the gate failed (see $S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out)"
-    verdict PASS "$(grep -h -e '^judge-log:' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out" | tr '\n' ' ')"
+    verdict PASS "$(grep -h -e 'judge-log: records' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out" | tr '\n' ' ')"
     ;;
 control)
     name=${2:?control <name>}
@@ -111,9 +111,15 @@ control)
     printf '%s\n' "$run" > "$S/control-$name/run"
     [ "$status" -ne 0 ] || verdict FAIL "the run passed"
     line=$(grep -m 1 -e "$want" "$run/results/output.log") || verdict FAIL "the run failed without the line it must fail with ($want)"
-    # Nothing but the control's own fault failed it: QEMU and the kernel log's judge were content.
-    ! grep -q -e 'QEMU ended with status' -e 'did not pass tools/judge-boot.sh' "$S/control-$name/run.out" ||
-        verdict FAIL "the run failed for another reason as well (see $S/control-$name/run.out)"
+    # Nothing but the step's own faults failed it: QEMU ended well, the hand-over came, the
+    # kernel log's judge found no splat and no warning, and every marker it found is the step's
+    # (or the exit status the step gave the payload).
+    out=$S/control-$name/run.out
+    ! grep -q -e 'QEMU ended with status' -e 'judge-log: [0-9]* splat lines' -e 'judge-log: [0-9]* warning lines' "$out" ||
+        verdict FAIL "the run failed for another reason as well (see $out)"
+    grep -q '^WAY-KMSG-END .* status=1 ' "$out" || verdict FAIL "the hand-over did not report the step's status (see $out)"
+    others=$(sed -n 's/^judge-boot: [^ ]*   marker: //p' "$out" | grep -v -e '^WAY-ARCHIVE FAILED ' -e '^WAY-TEST exit=1$' || true)
+    [ -z "$others" ] || verdict FAIL "markers that are not the step's: $others"
     verdict PASS "failed with: $line"
     ;;
 *)

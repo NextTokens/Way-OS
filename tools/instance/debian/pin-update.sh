@@ -7,7 +7,12 @@
 # run compares against it. No build calls this, and nothing else writes the pin file.
 #
 # Usage: flock local/locks/lane-heavy.lock sh tools/instance/debian/pin-update.sh <time> [package...]
-#   <time>      the new snapshot time, as the service names it: YYYYMMDDTHHMMSSZ
+#   <time>      the new snapshot time, as the service names it: YYYYMMDDTHHMMSSZ, at least two
+#               days old. The service resolves a time to the latest import at or before it and
+#               caches its answers for up to a day, so its answer for a recent time can still
+#               change, and can differ between two requests of one run (the step then fails:
+#               an import that does not serve what APT accepted). Two days leaves the imports of
+#               both archives after the time a day to reach every cache.
 #   package...  names whose versions to compare besides what the base disk has installed (with
 #               what they would pull in; the base's own set is always compared)
 #   WL_PIN_OUT  where to write the new pin file (default: the tracked file, so that git diff
@@ -36,6 +41,13 @@ esac
 for name in "$@"; do
     case "$name" in ""|*[!a-z0-9.+-]*) echo "pin-update: $name is not a package name" >&2; exit 2 ;; esac
 done
+when=$(printf '%s' "$new" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/')
+then=$(date -u -d "$when" +%s 2>/dev/null) || usage
+if [ $(( $(date -u +%s) - then )) -lt $((2 * 86400)) ]; then
+    echo "pin-update: $new is less than two days old: the service's answer for it may still change" \
+        "(it resolves a time to the latest import at or before it and caches answers for up to a day); choose an older time" >&2
+    exit 2
+fi
 old=$INSTANCE_ARCHIVE_PINS
 out=${WL_PIN_OUT:-$old}
 fail() { echo "pin-update: $*" >&2; exit 1; }

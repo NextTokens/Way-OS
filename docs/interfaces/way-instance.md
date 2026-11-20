@@ -322,7 +322,13 @@ there. The host's check fails that run by design; the command reads its results 
 the old and new import and digest of each index and every version that changes, and writes the
 new pin file (the tracked file by default, `WL_PIN_OUT` for another path) for review with `git
 diff`. It commits nothing; no build calls it and nothing else writes the pin file, so a pin never
-changes silently.
+changes silently. It refuses a time less than two days old: the service resolves a time to the
+latest import at or before it and caches its answers for up to a day (`max-age=86400`), so its
+answer for a recent time can still change and can differ between two requests of one run. That
+was seen on 2026-11-20 for `20261120T000000Z`: APT got one `trixie-updates` and one
+`trixie-security` for the dated request, while the import the service then named for the dated
+folder (`20261119T203050Z`, `20261119T235312Z`) served others; the step failed on both indexes,
+naming each (`the import ... serves another index ... than the one APT accepted`).
 
 **Freshness.** With the expiry check off, nothing in APT warns that the pinned security index is
 old. Every run of this base that uses the step prints the pin's age: in the guest (`WAY-ARCHIVE
@@ -350,8 +356,10 @@ body `0a5adec3207421e86bdf451a5733ef862a645d6758b2b50a7457a49f96d3a69f` for the 
 
 The host's fetches of the three pinned `InRelease` files have the pinned digests, and each
 verifies (`gpgv`) under its own archive's ftp-master key and not under the other's. The
-image's own `debian-archive-keyring.pgp` was compared in an instance with the package's
-(SHA-256 `506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017`): the unit's report says the result.
+image's own `/usr/share/keyrings/debian-archive-keyring.pgp`, read in an instance
+(`tests/way-debpin` install payload), is the package's byte for byte (SHA-256
+`506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017`, package 2025.1 on both
+sides), and `dpkg --verify debian-archive-keyring` there is clean.
 
 So the pinned fingerprints rest on four Debian hosts, each over its own TLS certificate, having
 served the same keys to this host on one day, with a signed announcement and a signed index

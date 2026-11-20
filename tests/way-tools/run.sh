@@ -85,7 +85,8 @@ mkdir -p "$WL/tools/instance/debian"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
-    instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/screenshot.sh \
+    instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
+    instance/screenshot.sh \
     instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
@@ -1627,16 +1628,16 @@ pins match "the same with the record's lines in another order" "$SCRATCH/pins" "
 changed "$SCRATCH/record" "/^debian-security/d"
 pins refused "the security index missing from the record" "$SCRATCH/pins" "$SCRATCH/changed" \
     "WAY-ARCHIVE FAILED index $P3: pinned and not fetched"
-changed "$SCRATCH/record" "s/^$P3 $TS $S3/$P3 $TX $S9/;s/^$P2 $TA $S2/$P2 $TX $S9/;s/^$P1 $TA/$P1 $TX/"
+changed "$SCRATCH/record" "s|^$P3 $TS $S3|$P3 $TX $S9|;s|^$P2 $TA $S2|$P2 $TX $S9|;s|^$P1 $TA|$P1 $TX|"
 pins refused "the indexes of another snapshot time: other digests, another import" "$SCRATCH/pins" "$SCRATCH/changed" \
     "WAY-ARCHIVE FAILED index $P3: fetched sha256 $S9, which matches no pin (pinned $S3)"
 grep -q -F "WAY-ARCHIVE FAILED index $P1: the service resolved the time to the import $TX, not the pinned $TA" "$SCRATCH/run.out" &&
     grep -q -F "WAY-ARCHIVE FAILED index $P2: fetched sha256 $S9" "$SCRATCH/run.out" && got="each named" || got="not each named"
 expect "each named" "$got" "the Debian base's index pins: another snapshot time names each index that differs, by digest or import"
-changed "$SCRATCH/record" "s/^$P1 $TA $S1/$P1 $TA $S9/"
+changed "$SCRATCH/record" "s|^$P1 $TA $S1|$P1 $TA $S9|"
 pins refused "a fetched index that matches no pin" "$SCRATCH/pins" "$SCRATCH/changed" \
     "WAY-ARCHIVE FAILED index $P1: fetched sha256 $S9, which matches no pin (pinned $S1)"
-changed "$SCRATCH/record" "s/^$P2 $TA $S2/$P2 $TA $S3/"
+changed "$SCRATCH/record" "s|^$P2 $TA $S2|$P2 $TA $S3|"
 pins refused "a fetched index with the digest pinned for the other archive's index" "$SCRATCH/pins" "$SCRATCH/changed" \
     "WAY-ARCHIVE FAILED index $P2: fetched sha256 $S3, the pin of $P3, not its own $S2"
 changed "$SCRATCH/record" "\$a debian/trixie-backports $TA $S9 Date $AK x_InRelease"
@@ -1667,8 +1668,8 @@ pins refused "no record" "$SCRATCH/pins" "$SCRATCH/no-such-record" "WAY-ARCHIVE 
 # The tracked pin file reads as pins, of the three indexes the base's sources ask for.
 awk '$1 == "index" { print $2, $3, $4, "Date", "KEY", "file" }' "$HERE/tools/instance/debian/archive-pins" > "$SCRATCH/changed"
 pins match "the tracked pin file, against a record of its own lines" "$HERE/tools/instance/debian/archive-pins" "$SCRATCH/changed"
-got=$(awk '$1 == "index" { print $2 }' "$HERE/tools/instance/debian/archive-pins" | sort | tr '\n' ' ')
-expect "$P1 $P2 $P3 " "$got" "the tracked pin file pins exactly the base's three indexes"
+got=$(awk '$1 == "index" { print $2 }' "$HERE/tools/instance/debian/archive-pins" | LC_ALL=C sort | tr '\n' ' ')
+expect "$P3 $P1 $P2 " "$got" "the tracked pin file pins exactly the base's three indexes"
 got=$(env WL="$HERE" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh"; printf "%s" "$WL_ARCHIVE_SNAPSHOT"')
 expect "$(sed -n 's/^snapshot //p' "$HERE/tools/instance/debian/archive-pins")" "$got" \
     "base.sh takes the Debian base's snapshot time from the pin file"
@@ -1725,7 +1726,7 @@ arun
 sed -i "s/sha256=$A2/sha256=$A1/" "$SCRATCH/arun/serial.txt"
 checked fail "a console that names another digest than the record" "archive-pins: index $P2: the console says "
 arun
-sed -i "/index $P2 /d" "$SCRATCH/arun/serial.txt"
+sed -i "\|index $P2 |d" "$SCRATCH/arun/serial.txt"
 checked fail "a console that leaves out an index of the record" "archive-pins: index $P2: the console says 'nothing'"
 arun
 printf 'signed text of another trixie-updates\n' > "$SCRATCH/arun/results/archive-indexes/$F2"
@@ -1757,10 +1758,10 @@ arun
 printf 'index %s %s %s\n' "$P1" "$TA" "$A1" >> "$SCRATCH/arun-pins"
 checked fail "a pin file with a duplicate line" "archive-pins: index $P1 is pinned twice"
 arun
-sed -i "s/^index $P2 $TA /index $P2 /" "$SCRATCH/arun-pins"
+sed -i "s|^index $P2 $TA |index $P2 |" "$SCRATCH/arun-pins"
 checked fail "a pin file with a malformed line" "archive-pins: pin line 'index $P2 $A2' is not"
 arun
-sed -i "/^index $P3 /d" "$SCRATCH/arun-pins"
+sed -i "\|^index $P3 |d" "$SCRATCH/arun-pins"
 checked fail "an index the run fetched that no pin names" "archive-pins: index $P3: fetched and not pinned"
 
 # The runner calls that check for a Debian run that used the step, and its fault fails the run;
@@ -1813,6 +1814,24 @@ grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
 expect "not checked" "$got" "run-instance checks no pinned indexes on the default base"
 CASE_PAYLOAD=
 cp "$SCRATCH/archive-pins-copy" "$WL/tools/instance/debian/archive-pins"
+# The pin update refuses, before it boots anything, a time the service may still answer
+# otherwise, and what is not a time or a package name; it leaves the pin file alone.
+# updated <name> <text the refusal must hold> <argument...>
+updated() {
+    name=$1 text=$2
+    shift 2
+    status=0
+    sh "$WL/tools/instance/debian/pin-update.sh" "$@" > "$SCRATCH/run.out" 2>&1 || status=$?
+    got="status $status"
+    grep -q -F -e "$text" "$SCRATCH/run.out" || got="$got, without '$text': $(head -n 1 "$SCRATCH/run.out")"
+    cmp -s "$WL/tools/instance/debian/archive-pins" "$SCRATCH/archive-pins-copy" || got="$got, and the pin file changed"
+    expect "status 2" "$got" "pin-update.sh refuses $name"
+}
+updated "a time of today" "is less than two days old" "$(date -u +%Y%m%dT%H%M%SZ)"
+updated "a time of yesterday" "is less than two days old" "$(date -u -d '-1 day' +%Y%m%dT%H%M%SZ)"
+updated "a time not of the service's form" "usage: pin-update.sh" 2026-11-01
+updated "a time that is no date" "usage: pin-update.sh" 20261399T000000Z
+updated "a package name with a space or a sign" "is not a package name" 20261101T000000Z 'hello;x'
 rm -rf "${SCRATCH:?}/case/results-files" "${SCRATCH:?}/arun"
 rm -f "$SCRATCH/arun-pins" "$SCRATCH/archive-pins-copy" "$SCRATCH/pins" "$SCRATCH/pins-reversed" "$SCRATCH/record" \
     "$SCRATCH/changed" "$SCRATCH/bad-line"

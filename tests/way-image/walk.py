@@ -1290,7 +1290,8 @@ def ai_setup_active(boot, password):
     """In the active session on seat0: set a throwaway key (a wrong password first), exact records;
     a replacement cancelled with Ctrl+C at its key prompt; removal. Each request asks again."""
     owner = int(re.search(r'^(\d+)$', boot.command('id -u wayuser'), re.M)[1])
-    assert boot.command('command -v pkexec || echo no-pkexec').strip().endswith('no-pkexec'), 'pkexec is installed'
+    # boot.command's output ends with its own status marker: the answer is a line of it.
+    assert re.search(r'^no-pkexec$', boot.command('command -v pkexec || echo no-pkexec'), re.M), 'pkexec is installed'
     assert re.search(r'^active$', boot.command('systemctl is-active way-ai-setup.socket'), re.M)
     assert 'root wayuser 660' in boot.command("stat -c '%U %G %a' /run/way-ai-setup.sock")
     start = audit_last_seq(boot.command('way-audit-check', expected=None, timeout=120))

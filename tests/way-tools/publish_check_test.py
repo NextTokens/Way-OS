@@ -17,7 +17,8 @@ are not; the per-object and total finding caps fail the check and say so; an obj
 give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in base64url and keys
 in hex are found too. A crafted file of over a megabyte of one-letter tokens, and one of
 plausible key headers, are searched within a time bound (the second fails closed); a key
-whose wrapped lines cross character 1 << 20 of their run is found (the window overlap), and a
+whose wrapped lines cross character 1 << 20 of their run is found (the window overlap), so is
+one whose opening reaches the second window only through the carried tail, and a
 hex run longer than the hex decode limit, in an allowed large file, fails closed. Exactly as
 many candidates as the cap fail closed with a text that says so; a chain of 15 nested tags is
 followed to its innermost message, one of 17 and a tag record above the scan limit fail closed. An address in
@@ -58,6 +59,8 @@ KEY_ID = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
 KEY_ID2 = "AK" + "IA" + "QRSTUVWXYZ234567"
 HEX_DECODE = 1 << 20  # tools/publish-check.py: hex characters of one run decoded
 CANDIDATES = 4096     # tools/publish-check.py: keys decoded in full per window, at most
+WINDOW = 1 << 20      # tools/publish-check.py: base64 characters of one run searched at a time
+OVERLAP = -(-16384 // 3) * 4 + 8  # tools/publish-check.py: carried into the next window
 
 
 def expect(what, good):
@@ -262,6 +265,16 @@ def bound_cases():
     status, out, err = check(edge)
     expect("a key whose tokens straddle the 1 MiB window edge is found (the overlap holds it)",
            any(l.startswith("private-key straddle.txt:") and l.endswith("(parsed)") for l in out.splitlines()))
+    # The same key where the first window is cut at its real length, WINDOW + OVERLAP: its first
+    # line ends at the cut and starts after the point from which the window's tail is kept, so
+    # the first window does not own it and only the tail carried into the second window brings
+    # the key's opening there.
+    carry = new_repo("carry")
+    (carry / "carried.txt").write_bytes(b"a " * (WINDOW + OVERLAP - 16) + wrapped.encode() + b"\n")
+    commit(carry)
+    status, out, err = check(carry)
+    expect("a key whose opening reaches the second window only through the carried tail is found",
+           any(l.startswith("private-key carried.txt:") and l.endswith("(parsed)") for l in out.splitlines()))
 
     # A hex run longer than the hex decode limit can only be in a blob above the large-file
     # bound, so only an allowed large file could hide one: such a run ends in a failing finding.

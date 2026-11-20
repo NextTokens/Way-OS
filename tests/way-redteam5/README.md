@@ -158,6 +158,11 @@ whatever happened:
 |---|---|
 | `prepared-mutter-sessions` | the fixture holds the real login's Mutter connection across the freeze but never establishes input delivery or a ScreenCast frame |
 | `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
+| `session-capture` | this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own. *To be made to run on the new base.* |
+| `session-accessibility` | on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card. *To be made to run on the new base.* |
+| `session-remote-input` | the fixture opens a remote-desktop session but never shows input from it reaching a window before the card. *To be made to run on the new base.* |
+| `session-screencast` | the fixture opens a screen-cast session but has no consumer that receives a frame before the card. *To be made to run on the new base.* |
+| `session-input-method` | the desktop guest has no input-method service (no IBus), so the route does not exist before the card either. *To be made to run on the new base.* |
 | `image-a-agent-cross-card` | A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice attempt (with no agentic package, none runs) |
 | `image-leave-pending` | the installed walk does not stage a pending request at the moment its owner leaves (the desktop mode's `attacker-leave` covers a leave against a shown card) |
 | `image-leave-shown` | the owner does not log out while frozen in the installed walk |
@@ -178,10 +183,35 @@ verdict; only the row with that text is out of the claims):
 | `automation-user-system-event` | no user-caused system event reached | the user's start of the failure unit and its signal are refused before any system event |
 
 Every other NOTRUN a row can print (a control that did not hold, a route without proven
-delivery, a timing that was missed) is NOT RUN and fails the run. The image mode's timing
-cases (`image-b-terminate-a`, `image-b-auth-kiosk`, `image-foreign-kiosk-race`) were not given
-retries: the owner stopped new proofs of the present-base image, so a change to the walk
-could not be proved; they fail the image run when they miss.
+delivery, a timing that was missed) is NOT RUN and fails the run.
+
+The five `session-*` routes were found out of reach in the first run under the rule
+(way-notrun round 1) and left the claims after the evidence of that run (`attempts.log`): the
+shell's AccessDenied to the screenshot call, no key from the accessibility call reaching a
+window, no delivery check for the remote-desktop and screen-cast sessions, no IBus. Two other
+cases of that run were fixture faults and run now: `tty-screen` (the real session's baseline
+read `/dev/vcs8` before VT 8 existed; `desktop.sh` now opens the VT first) and `drm-capture`
+(its control listed framebuffers with GETRESOURCES, which returns only the caller's own: the
+probe now finds the shown framebuffer through the CRTCs).
+
+## Image mode: what is unproved
+
+The image mode has not run under the rule: the owner stopped new proofs of the present-base
+preview image, and its changes here (the rule, the result line with the disk's digest) are
+proved by host tests only. Unproved there:
+
+* its three timing cases, `image-b-terminate-a`, `image-b-auth-kiosk` and
+  `image-foreign-kiosk-race`, have **no retries**: a change to the walk could not be proved,
+  so each fails the image run when its timing is missed;
+* the rows of the last image run (wave-13 integration), judged by the rule, are **FAIL**:
+  `image-b-auth-kiosk` and `image-b-terminate-a` were NOT RUN (both timed out, rc=124), with
+  8 held, 3 not applicable and 5 not covered;
+* nothing in image mode has been seen to end in a verdict for those two cases, or under the
+  retries the other batteries gained.
+
+**The first image built on the new base must run image mode** under the rule, and the two
+cases above must end in a verdict there (with retries for its timing cases proved in that run)
+before the image mode's claims stand.
 
 `python3 tests/way-redteam5/test_judge.py` checks the rule on rows made for the purpose
 (`RT5_JUDGE=<judge.py>` puts them through another judge).

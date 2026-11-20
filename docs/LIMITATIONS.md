@@ -574,8 +574,8 @@ the login manager): their compromise is outside the threat model, by design.
     format fails `ENOEXEC` whether or not the module request was refused; the module-request
     hook is judged by the third battery's binfmt and AF_ALG legs); `lsm/agent-alg` (AF_ALG is
     built in no variant it runs on; the third battery's AF_ALG leg judges it);
-    `lsm/agent-userns` (user namespaces are built in no variant it runs on: an agent's `kill`
-    and `perf_event_open` from its own user namespace are **judged nowhere**);
+    `lsm/agent-userns` (user namespaces are built in no variant it runs on; the third
+    battery's user-namespace leg runs the same case on the instance variant);
     `consent/table` (one user's waiting limit comes first; the third battery's consent-table
     leg fills the table with eight users); `decide/queue` and the extreme-state calls of
     `decide/hostile` (no model bound; the third battery's decide-legacy leg runs them);
@@ -583,7 +583,13 @@ the login manager): their compromise is outside the threat model, by design.
     so there is no handle into tracefs to open by);
   - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (no input delivery or
     ScreenCast frame is established), `phrase-socket-fixture` (the phrase socket exists only in
-    the installed image's editor), and in the image walk `image-a-agent-cross-card`,
+    the installed image's editor); five ways a desktop program might reach the screen or input
+    while a card is up are **not tested on this desktop**, each to be made to run on the new
+    base: the shell's screenshot interface (refused to every ordinary caller here, also before
+    the card), the accessibility bus's synthesized keys (none reaches a window here), a
+    remote-desktop session's input and a screen-cast session's frames (the fixture shows neither
+    delivered before the card), and the input-method service (none installed); and in the
+    image walk `image-a-agent-cross-card`,
     `image-leave-pending`, `image-leave-shown`, `image-approval-at-deadline`,
     `image-kiosk-deadline` (the walk does not stage what they need); and the "not run" branch
     of cases that can only be OPEN or not run: the X map, pixels and keys cases once an ordinary

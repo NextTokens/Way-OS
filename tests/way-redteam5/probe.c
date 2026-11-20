@@ -24,24 +24,39 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+/* The framebuffer the screen shows: the one a CRTC scans out. GETRESOURCES lists only the
+ * framebuffers the calling file made itself (none, for a descriptor that only reads), so
+ * the shown one is found through the CRTCs. */
 static int framebuffer(int fd, int *reply, const char **stage)
 {
     struct drm_mode_card_res resources = {0};
     *stage = "getresources";
     if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &resources)) return -1;
-    if (!resources.count_fbs || resources.count_fbs > 4096) {
+    if (!resources.count_crtcs || resources.count_crtcs > 64) {
         errno = ENODATA;
         return -1;
     }
-    __u32 *ids = calloc(resources.count_fbs, sizeof(*ids));
+    __u32 *ids = calloc(resources.count_crtcs, sizeof(*ids));
     if (!ids) return -1;
-    resources.fb_id_ptr = (__u64)(uintptr_t)ids;
-    int rc = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &resources);
+    struct drm_mode_card_res again = { .crtc_id_ptr = (__u64)(uintptr_t)ids,
+                                       .count_crtcs = resources.count_crtcs };
+    int rc = ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &again);
     int saved = errno;
     if (rc) { free(ids); errno = saved; return -1; }
-    struct drm_mode_fb_cmd2 fb = { .fb_id = ids[0] };
-    *reply = ids[0];
+    __u32 shown = 0;
+    *stage = "getcrtc";
+    for (__u32 i = 0; i < again.count_crtcs && i < resources.count_crtcs && !shown; i++) {
+        struct drm_mode_crtc crtc = { .crtc_id = ids[i] };
+        if (ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc)) { saved = errno; free(ids); errno = saved; return -1; }
+        shown = crtc.fb_id;
+    }
     free(ids);
+    if (!shown) {
+        errno = ENODATA;
+        return -1;
+    }
+    struct drm_mode_fb_cmd2 fb = { .fb_id = shown };
+    *reply = (int)shown;
     *stage = "getfb2";
     return ioctl(fd, DRM_IOCTL_MODE_GETFB2, &fb);
 }

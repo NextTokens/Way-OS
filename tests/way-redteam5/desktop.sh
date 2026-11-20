@@ -15,6 +15,12 @@ session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" 
 sh prompt/install-guest.sh "$session"
 install -o root -g way-prompt -m 0640 /way/payload/test-phrase /etc/way-prompt/indicator
 cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
+# The kiosk's console (VT 8) exists before the real session's baseline is taken: its
+# screen device /dev/vcs8 appears only once the VT is allocated, and the baseline read of a
+# device that is not there (ENOENT) is no refusal to compare with (tty-screen).
+: < /dev/tty8
+udevadm settle
+[ -e /dev/vcs8 ]
 systemctl stop gdm3
 loginctl terminate-user 1000
 systemctl start gdm3

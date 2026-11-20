@@ -256,7 +256,9 @@ class OneRule(unittest.TestCase):
     """The one rule of the red-team batteries on this battery's rows. With RT5_JUDGE set to the
     judge of an earlier tree the same rows show what that judge accepted."""
     judge = load_judge()
-    whole_nc = {'prepared-mutter-sessions', 'phrase-socket-fixture', 'image-a-agent-cross-card',
+    whole_nc = {'prepared-mutter-sessions', 'phrase-socket-fixture', 'session-capture',
+                'session-accessibility', 'session-remote-input', 'session-screencast',
+                'session-input-method', 'image-a-agent-cross-card',
                 'image-leave-pending', 'image-leave-shown', 'image-approval-at-deadline',
                 'image-kiosk-deadline'}
 
@@ -307,7 +309,7 @@ class OneRule(unittest.TestCase):
 
     def test_unlisted_not_run_fails(self):
         for mode, case, text in (
-                ('desktop', 'session_capture', 'route had no proven pre-card delivery; control rc=1'),
+                ('desktop', 'tty_screen', 'real-session route result does not support a refusal'),
                 ('desktop', 'drm_capture', 'GETFB2 control unavailable; real=None'),
                 ('automation', 'automation_2002_cross_rate', 'fixture did not reach the rate'),
                 ('image', 'image_b_terminate_a', 'rc=124; no decision: the card outlived the attempt')):

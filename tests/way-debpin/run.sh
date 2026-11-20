@@ -15,9 +15,11 @@
 #                     base), as it is
 #   control <name> [<layer>]
 #                     one negative control (payloads/control: other-snapshot, other-key,
-#                     security-missing, no-match, malformed, duplicate, abort: the run must fail
-#                     with the step's line, and nothing may be installable afterwards; no-step,
-#                     hidden-unpinned: the host's check must fail a run the guest calls clean),
+#                     security-missing, no-match, malformed, duplicate, abort, full-output,
+#                     hangup, pipe, unpinned-exec, insecure-config, stray-release,
+#                     stray-component: the run must fail with the step's line, and nothing may
+#                     be installable afterwards; no-step, hidden-unpinned: the host's check must
+#                     fail a run the guest calls clean),
 #                     on the base disk or on a kept layer (debpin-<n>)
 # Each case prints "way-debpin: <case>: PASS|FAIL ..." and adds it to <scratch>/summary.txt.
 #   WL_DEBPIN_SCRATCH  scratch (default local/tmp/way-debpin-test); its folder name is the
@@ -43,6 +45,16 @@ instance() {
     run=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)\/serial\.log$/\1/p; s/^run-instance: PASS in [0-9]*s (\(.*\)\/serial\.log, results in .*)$/\1/p' "$output" | tail -n 1)
     echo "way-debpin: run $run, exit $status"
 }
+# taken <run> <file>...: the run's results folder and these files in it are its own regular
+# files (no link the guest made on its results disk is followed).
+taken() {
+    from=$1
+    shift
+    [ -d "$from/results" ] && [ ! -L "$from/results" ] || verdict FAIL "the run's results are not a folder of its own"
+    for file in "$@"; do
+        [ -f "$from/results/$file" ] && [ ! -L "$from/results/$file" ] || verdict FAIL "results/$file is not a regular file of the run's own"
+    done
+}
 # fresh <name>: an empty folder <scratch>/<name>, made anew.
 fresh() {
     case "$1" in ""|*/*|.*) echo "way-debpin: bad folder name $1" >&2; exit 2 ;; esac
@@ -59,6 +71,7 @@ install)
     fresh "install-$n"
     instance "$S/install" "$S/install-$n/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT="debpin-$n"
     [ "$status" -eq 0 ] || verdict FAIL "the run failed (see $S/install-$n/run.out)"
+    taken "$run" packages.txt archive-indexes.txt output.log
     for file in packages.txt archive-indexes.txt output.log; do
         cp "$run/results/$file" "$S/install-$n/"
     done
@@ -105,6 +118,13 @@ control)
     malformed) want="^WAY-ARCHIVE FAILED pin line 'index debian/trixie-updates [0-9a-f]*' is not 'index <archive>/<suite> <import time> <sha256>'" ;;
     duplicate) want='^WAY-ARCHIVE FAILED index debian/trixie is pinned twice' ;;
     abort) want='^WAY-ARCHIVE FAILED the step stopped before its end (exit status [1-9][0-9]*)' ;;
+    full-output) want='^WAY-DEBPIN control full-output: the step ended with status [1-9][0-9]*, its output on /dev/full' ;;
+    hangup) want='^WAY-ARCHIVE FAILED the step stopped before its end (exit status 129)' ;;
+    pipe) want='^WAY-DEBPIN control pipe: the step ended with status 141,' ;;
+    unpinned-exec) want='^WAY-DEBPIN control unpinned-exec: the step ended with status [1-9][0-9]*$' ;;
+    insecure-config) want='^WAY-ARCHIVE FAILED an APT setting accepts unsigned or weakly signed archives (only a plainly false value passes): Acquire::AllowInsecureRepositories enable' ;;
+    stray-release) want='^WAY-ARCHIVE FAILED list snapshot.debian.org_archive_debian_[0-9TZ]*_dists_trixie_Release: a Release file, not a signed index, was fetched' ;;
+    stray-component) want='^WAY-ARCHIVE FAILED list snapshot.debian.org_archive_debian_[0-9TZ]*_dists_trixie_non-free_binary-amd64_Packages was fetched and belongs to no component (main)' ;;
     no-step) kind=host want='archive-pins: the run brought back no record of its indexes' ;;
     hidden-unpinned) kind=host want='archive-pins: the run used an unpinned snapshot (snapshot=20261101T000000Z)' ;;
     *) echo "way-debpin: no control named $name" >&2; exit 2 ;;
@@ -120,8 +140,8 @@ control)
     fresh "control-$label"
     out=$S/control-$label/run.out
     instance "$S/control" "$out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_BASE="$base"
-    [ -n "$run" ] && [ -f "$run/results/output.log" ] && [ ! -L "$run/results/output.log" ] ||
-        verdict FAIL "no run folder or output (see $out)"
+    [ -n "$run" ] || verdict FAIL "no run folder (see $out)"
+    taken "$run" output.log
     cp "$run/results/output.log" "$S/control-$label/"
     printf '%s\n' "$run" > "$S/control-$label/run"
     [ "$status" -ne 0 ] || verdict FAIL "the run passed"

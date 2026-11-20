@@ -20,6 +20,16 @@
 #   duplicate        an index pinned twice (fails before any network use)
 #   abort            the step stopped under set -e: its results go to a file system too small
 #                    for the first index's copy, so the copy fails
+#   full-output      the step's standard output a full device (/dev/full): every write it makes
+#                    fails, its exit handler's too
+#   hangup           a SIGHUP to the step once its sources are written
+#   pipe             the step's output into a pipe whose reader has gone (head -n 1): SIGPIPE
+#   unpinned-exec    --unpinned with a shell builtin as its command (exec true)
+#   insecure-config  an APT setting that loosens signatures (AllowInsecureRepositories "enable",
+#                    a spelling of true that a check for 1, yes, true and on alone would miss)
+#   stray-release    a Release file in APT's lists after the update (an APT hook made it)
+#   stray-component  a list of a component the sources do not ask for (non-free) under a pinned
+#                    suite, after the update (an APT hook made it)
 # Runs the host must fail although the guest prints no fault:
 #   no-step          packages installed from the image's own sources, the step never run
 #   hidden-unpinned  the pinned step, then the step's --unpinned mode with its output and its
@@ -87,6 +97,15 @@ abort)
     mount -t tmpfs -o size=96k way-small /run/way-small
     results=/run/way-small
     set -- ;;
+full-output|hangup|pipe|unpinned-exec) set -- ;;
+insecure-config)
+    printf '%s\n' 'Acquire::AllowInsecureRepositories "enable";' > /etc/apt/apt.conf.d/99way-control
+    set -- ;;
+stray-release|stray-component)
+    lists=snapshot.debian.org_archive_debian_${WL_ARCHIVE_SNAPSHOT}_dists_trixie_
+    case "$control" in stray-release) stray=${lists}Release ;; *) stray=${lists}non-free_binary-amd64_Packages ;; esac
+    printf 'APT::Update::Post-Invoke { "touch /var/lib/apt/lists/%s"; };\n' "$stray" > /etc/apt/apt.conf.d/99way-control
+    set -- ;;
 *) echo "WAY-DEBPIN FAILED no control named $control"; exit 2 ;;
 esac
 for assignment in "$@"; do
@@ -97,7 +116,31 @@ for assignment in "$@"; do
     printf '%s\n' "$assignment" | sed 's/^/WAY-DEBPIN   /'
 done
 status=0
-WAY_RESULTS=$results sh /run/way-control/.way-apt-snapshot.sh || status=$?
+step=/run/way-control/.way-apt-snapshot.sh
+case "$control" in
+full-output)
+    WAY_RESULTS=$results sh "$step" > /dev/full 2> /run/way-step.err || status=$?
+    echo "WAY-DEBPIN control full-output: the step ended with status $status, its output on /dev/full" ;;
+hangup)
+    WAY_RESULTS=$results sh "$step" &
+    pid=$!
+    n=0
+    until [ -f /etc/apt/sources.list.d/way-snapshot.sources ] || [ "$n" -ge 600 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -HUP "$pid" || echo "WAY-DEBPIN FAILED the step had ended before the SIGHUP"
+    echo "WAY-DEBPIN control hangup: SIGHUP sent to the step once its sources were written"
+    wait "$pid" || status=$? ;;
+pipe)
+    { piped=0; WAY_RESULTS=$results sh "$step" || piped=$?; echo "$piped" > /run/way-step.status; } | head -n 1
+    read -r status < /run/way-step.status
+    echo "WAY-DEBPIN control pipe: the step ended with status $status, its output into a pipe closed after one line" ;;
+unpinned-exec)
+    WAY_RESULTS=$results sh "$step" --unpinned 20261101T000000Z exec true || status=$?
+    echo "WAY-DEBPIN control unpinned-exec: the step ended with status $status" ;;
+*)
+    WAY_RESULTS=$results sh "$step" || status=$? ;;
+esac
+# The control's own APT setting is its input, not something the step left.
+rm -f /etc/apt/apt.conf.d/99way-control
 if [ "$status" -eq 0 ]; then
     echo "WAY-DEBPIN FAILED the step passed under the control $control"
     exit 1

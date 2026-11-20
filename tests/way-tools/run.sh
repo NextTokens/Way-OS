@@ -2011,13 +2011,15 @@ sed -i '/WAY-ARCHIVE/d' "$SCRATCH/arun/serial.txt"
 rm -r "${SCRATCH:?}/arun/results/archive-indexes" "$SCRATCH/arun/results/archive-indexes.txt"
 archive_case
 instance fail "a Debian run without the network whose only trace is the unpinned mark on the results disk" WL_INSTANCE_DIST=debian
-# Review r1, F1: a link the guest made on its results disk comes back as a link, and is refused.
+# Review r1, F1: a link the guest made on its results disk: the reader refuses the disk
+# (tools/readback.py --strict makes no link), so nothing of it comes back and the run fails with
+# the reader's line.
 arun
 mv "$SCRATCH/arun/results/archive-indexes/$F3" "$SCRATCH/host-copy"
 ln -s "$SCRATCH/host-copy" "$SCRATCH/arun/results/archive-indexes/$F3"
 archive_case
 instance fail "a Debian run whose copy of an index is a link on its results disk to a host file with the pinned bytes" WL_INSTANCE_DIST=debian
-grep -q -F "archive-pins: index $P3: the copy the run brought back is not a regular file" "$SCRATCH/run.out" && got=refused || got="not refused"
+grep -q '^run-instance: the results disk was not read back: refused: inode [0-9]* is a link, not a regular file or a folder$' "$SCRATCH/run.out" && got=refused || got="not refused"
 expect refused "$got" "run-instance refuses a link the guest left among its copies"
 rm -f "$SCRATCH/host-copy"
 arun

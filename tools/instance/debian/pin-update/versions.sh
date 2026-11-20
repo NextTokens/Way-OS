@@ -21,12 +21,12 @@ fi
 {
     dpkg-query -W -f '${Package}\n'
     if [ $# -gt 0 ]; then
-        apt-get -s install --no-install-recommends "$@" > /run/way-simulated 2>&1 ||
+        apt-get -s install --no-install-recommends -- "$@" > /run/way-simulated 2>&1 ||
             echo "WAY-PINUPDATE note: the named packages cannot all be installed here: $(tail -n 1 /run/way-simulated)" >&2
         sed -n 's/^Inst \([^ ]*\) .*/\1/p' /run/way-simulated
     fi
 } | LC_ALL=C sort -u > /run/way-set
-xargs apt-cache policy < /run/way-set | awk '
+xargs apt-cache policy -- < /run/way-set | awk '
     function flush() { if (name != "" && !done) print name, "(none)" }
     /^[^ ].*:$/ { flush(); name = substr($0, 1, length($0) - 1); done = 0; version = ""; next }
     /^ \*\*\* / || /^     [^ ]/ { version = $(NF - 1); next }

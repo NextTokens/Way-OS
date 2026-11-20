@@ -39,7 +39,7 @@ case "$new" in
 *) usage ;;
 esac
 for name in "$@"; do
-    case "$name" in ""|*[!a-z0-9.+-]*) echo "pin-update: $name is not a package name" >&2; exit 2 ;; esac
+    case "$name" in ""|-*|.*|*[!a-z0-9.+-]*) echo "pin-update: $name is not a package name" >&2; exit 2 ;; esac
 done
 when=$(printf '%s' "$new" | sed 's/^\(....\)\(..\)\(..\)T\(..\)\(..\)\(..\)Z$/\1-\2-\3 \4:\5:\6 UTC/')
 then=$(date -u -d "$when" +%s 2>/dev/null) || usage
@@ -64,12 +64,15 @@ run=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)\/serial\.lo
 [ -n "$run" ] && [ -d "$run/results" ] || { tail -n 20 "$scratch/run.out" >&2; fail "the instance gave no run folder (see $scratch/run.out)"; }
 results=$run/results
 echo "pin-update: run $run"
-# What the instance brought back is read only as regular files, no links, of a bounded size.
+# What the instance brought back is read only as regular files, no links, of a bounded size,
+# in folders of the run's own: the folders first, before any file below them is looked at.
 regular() { [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %s "$1")" -le "$2" ]; }
+for folder in "$results" "$results/new" "$results/new/archive-indexes"; do
+    [ -d "$folder" ] && [ ! -L "$folder" ] || fail "${folder#"$run"/} is not a folder of the run's own (a link, another kind of file or missing)"
+done
 for file in output.log old-versions.txt new-versions.txt new/archive-indexes.txt; do
     regular "$results/$file" 16777216 || fail "results/$file is not a regular file of at most 16 MiB"
 done
-[ ! -L "$results/new" ] && [ ! -L "$results/new/archive-indexes" ] || fail "results/new is a link, not the run's own folder"
 # The run fails by design (an unpinned snapshot was used); nothing else may have failed.
 ! grep -q -e 'QEMU ended with status' -e 'did not pass tools/judge-boot.sh' "$scratch/run.out" ||
     fail "the run failed for another reason than the unpinned snapshot (see $scratch/run.out)"
@@ -77,29 +80,33 @@ grep -q '^WAY-ARCHIVE snapshot=' "$results/output.log" 2>/dev/null ||
     fail "the current pins did not hold in the instance: fix that first (see $results/output.log)"
 grep -q '^WAY-PINUPDATE done' "$results/output.log" || fail "the instance did not finish (see $results/output.log)"
 [ "$status" -ne 0 ] || fail "the run passed, which a run that used an unpinned snapshot must not: the host's check did not run"
-[ -s "$results/new/archive-indexes.txt" ] || fail "no record of the new indexes"
+# The new record, read once as the host's check reads every record (check-run.sh --record: an
+# unterminated last line too, one form of line); everything below reads that reading alone.
+record=$scratch/new-record
+sh "$WL/tools/instance/debian/check-run.sh" --record "$results/new/archive-indexes.txt" "$record" >&2 ||
+    fail "the new record is not a record of indexes (see the lines above)"
+[ -s "$record" ] || fail "no record of the new indexes"
 # Every index the base asks for is in the new record, once, in the order of the current pins.
 wanted=$(sed -n 's/^index \([^ ]*\) .*/\1/p' "$old")
 for index in $wanted; do
-    [ "$(awk -v i="$index" '$1 == i' "$results/new/archive-indexes.txt" | wc -l)" -eq 1 ] ||
+    [ "$(awk -v i="$index" '$1 == i' "$record" | wc -l)" -eq 1 ] ||
         fail "the new record does not hold the index $index once"
 done
-[ "$(wc -l < "$results/new/archive-indexes.txt")" -eq "$(printf '%s\n' $wanted | wc -l)" ] ||
+[ "$(wc -l < "$record")" -eq "$(printf '%s\n' $wanted | wc -l)" ] ||
     fail "the new record holds indexes the current pins do not name"
 # The copies of the new indexes, hashed here: the proposal pins what was brought back, not what
 # the guest's record says of it.
-while read -r index import sum date signer file rest; do
-    case "$file" in ""|*/*|.*) fail "the new record names no file for $index" ;; esac
+while IFS=' ' read -r index import sum date signer file || [ -n "$index" ]; do
     regular "$results/new/archive-indexes/$file" 16777216 || fail "no regular copy of the new index $index"
     have=$(sha256sum < "$results/new/archive-indexes/$file" | cut -d' ' -f1)
     [ "$have" = "$sum" ] || fail "the copy of the new index $index has sha256 $have, the record says $sum"
-done < "$results/new/archive-indexes.txt"
+done < "$record"
 
 echo
 echo "Index digests, $WL_ARCHIVE_SNAPSHOT -> $new:"
 for index in $wanted; do
     awk -v i="$index" '$1 == "index" && $2 == i { print "  " i; print "    old import " $3 " sha256 " $4 }' "$old"
-    awk -v i="$index" '$1 == i { print "    new import " $2 " sha256 " $3 " (signed text dated " $4 ")" }' "$results/new/archive-indexes.txt"
+    awk -v i="$index" '$1 == i { print "    new import " $2 " sha256 " $3 " (signed text dated " $4 ")" }' "$record"
 done
 echo
 echo "Versions that change for the installed set ($(wc -l < "$results/old-versions.txt") packages before, $(wc -l < "$results/new-versions.txt") after;"
@@ -111,11 +118,11 @@ LC_ALL=C join -a 1 -a 2 -e '(not-in-the-set)' -o 0,1.2,2.2 "$results/old-version
     sed -n '/^#/p; /^[^#]/q' "$old"
     printf 'snapshot %s\n' "$new"
     for index in $wanted; do
-        awk -v i="$index" '$1 == i { print "index " $1 " " $2 " " $3 }' "$results/new/archive-indexes.txt"
+        awk -v i="$index" '$1 == i { print "index " $1 " " $2 " " $3 }' "$record"
     done
 } > "$scratch/archive-pins"
 # The proposal must pass the step's own reading of a pin file before it is written.
-sh "$WL/tools/instance/debian/apt-snapshot.sh" --check-pins "$scratch/archive-pins" "$results/new/archive-indexes.txt" "$scratch" > /dev/null ||
+sh "$WL/tools/instance/debian/apt-snapshot.sh" --check-pins "$scratch/archive-pins" "$record" "$scratch" > /dev/null ||
     fail "the proposal does not read back as pins of the new record (see $scratch/archive-pins)"
 cp "$scratch/archive-pins" "$out"
 echo

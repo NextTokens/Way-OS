@@ -90,6 +90,7 @@ for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh 
     instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
+[ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"
 : > "$KERNEL/arch/x86/boot/bzImage"
 : > "$INITRD"
 # Stand-ins for each base's pinned image, where tools/instance/base.sh looks for it, and prepared
@@ -141,8 +142,8 @@ if [ -n "$payload" ]; then
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
 fi
 # What the payload wrote to the results disk, when the case has any: results-files/, its files,
-# links and pipes, and those of its folders one level down (as a guest could place on its
-# results disk).
+# links and pipes, and those of its folders at any depth (as a guest could place on its results
+# disk).
 if [ -n "$results" ] && [ -d "$WL_TOOLS_CASE/results-files" ]; then
     files=$WL_TOOLS_CASE/results-files
     # entry <path> <name>: the debugfs command that makes it in the current folder.
@@ -152,22 +153,21 @@ if [ -n "$results" ] && [ -d "$WL_TOOLS_CASE/results-files" ]; then
         elif [ -f "$1" ]; then echo "write $1 $2"
         fi
     }
-    {
-        for file in "$files"/* "$files"/.[!.]*; do
+    # folder <path>: the commands that make its entries in the current folder, folders whole.
+    folder() {
+        for file in "$1"/* "$1"/.[!.]*; do
             [ -e "$file" ] || [ -L "$file" ] || continue
             if [ -d "$file" ] && [ ! -L "$file" ]; then
                 echo "mkdir ${file##*/}"
                 echo "cd ${file##*/}"
-                for inner in "$file"/*; do
-                    [ -e "$inner" ] || [ -L "$inner" ] || continue
-                    entry "$inner" "${inner##*/}"
-                done
-                echo "cd /"
+                folder "$file"
+                echo "cd .."
             else
                 entry "$file" "${file##*/}"
             fi
         done
-    } > "$WL_TOOLS_CASE/debugfs-commands"
+    }
+    folder "$files" > "$WL_TOOLS_CASE/debugfs-commands"
     debugfs -w -f "$WL_TOOLS_CASE/debugfs-commands" "$results" > /dev/null 2>&1
 fi
 if [ -z "$log" ]; then
@@ -1854,6 +1854,63 @@ arun
 printf '14,612,4211000,-;WAY-ARCHIVE unpinned snapshot=%s\n' "$TX" >> "$SCRATCH/arun/serial.txt"
 checked fail "a run whose kernel log's dump holds the unpinned record alone" \
     "archive-pins: the run used an unpinned snapshot (snapshot=$TX)"
+# Review r2, R2-1: the record is read once, its last line too when it has no newline, and every
+# later reading takes that reading.
+arun
+printf 'other bytes\n' > "$SCRATCH/arun/results/archive-indexes/$F3"
+head -c -1 "$SCRATCH/arun/results/archive-indexes.txt" > "$SCRATCH/unterminated"
+mv "$SCRATCH/unterminated" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record whose last line has no newline, its copy holding other bytes" \
+    "archive-pins: index $P3: the copy the run brought back has sha256 "
+arun
+head -c -1 "$SCRATCH/arun/results/archive-indexes.txt" > "$SCRATCH/unterminated"
+mv "$SCRATCH/unterminated" "$SCRATCH/arun/results/archive-indexes.txt"
+checked pass "a record whose last line has no newline, all else as pinned: three indexes" "archive-pins: 3 indexes as pinned"
+sh "$HERE/tools/instance/debian/check-run.sh" --record "$SCRATCH/arun/results/archive-indexes.txt" "$SCRATCH/read-record" > "$SCRATCH/run.out" 2>&1 &&
+    got="$(wc -l < "$SCRATCH/read-record") lines, $(tail -c 1 "$SCRATCH/read-record" | od -An -c | tr -d ' ')" || got="refused: $(head -n 1 "$SCRATCH/run.out")"
+expect '3 lines, \n' "$got" "check-run.sh --record reads an unterminated last line into a line of the one form"
+rm -f "$SCRATCH/read-record"
+arun
+sed -i "2s/ /$(printf '\t')/" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record with a tab in a line" "archive-pins: the record of the indexes holds bytes other than"
+arun
+sed -i '2s/$/ extra/' "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record line of seven fields" "archive-pins: the record's line 2 is not '<archive>/<suite> <import> <sha256> <date> <key> <file>'"
+arun
+sed -i "2s/ $TA / 2026-11-17 /" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a record line whose import is not a time" "archive-pins: the record's line 2 is not"
+# Review r2, R2-2: below a folder that is a link nothing is opened, so no host file's digest or
+# existence is told; an entry whose file name is not the pinned time's is not opened either.
+arun
+mkdir -p "$SCRATCH/host-folder"
+printf 'a host file\n' > "$SCRATCH/host-folder/$F1"
+HOSTSUM=$(sha256sum < "$SCRATCH/host-folder/$F1" | cut -d' ' -f1)
+rm -r "${SCRATCH:?}/arun/results/archive-indexes"
+ln -s "$SCRATCH/host-folder" "$SCRATCH/arun/results/archive-indexes"
+checked fail "a folder of copies that is a link to a host folder holding a file of a copy's name" \
+    "archive-pins: results/archive-indexes is not a folder of the run's own"
+grep -q -e "$HOSTSUM" -e 'brought back no copy' -e 'the copy the run brought back' "$SCRATCH/run.out" && got="read below the link" || got="nothing below the link"
+expect "nothing below the link" "$got" "the host's check of a Debian run: no file below a linked folder is opened, hashed or told of"
+rm -rf "${SCRATCH:?}/host-folder"
+arun
+O1=snapshot.debian.org_archive_debian_${TX}_dists_trixie_InRelease
+printf 'other bytes\n' > "$SCRATCH/arun/results/archive-indexes/$O1"
+sed -i "s/$F1/$O1/" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "an index whose file name is another time's" "archive-pins: index $P1: fetched as $O1, not as $F1"
+grep -q -F "archive-pins: index $P1: the copy the run brought back" "$SCRATCH/run.out" && got=opened || got="not opened"
+expect "not opened" "$got" "the host's check of a Debian run: the copy of an entry whose file name is not the pinned time's is not opened"
+# Review r2, R2-4: an index name from the console is data to awk (no escapes, a field ends at a
+# space only), and a console that differs from the record never passes.
+for name in 'a\nb' "a$(printf '\t')b" 'a\\b'; do
+    arun
+    printf 'WAY-ARCHIVE index %s import=%s sha256=%s date=D signer=%s\n' "$name" "$TA" "$A1" "$AK" >> "$SCRATCH/arun/serial.txt"
+    checked fail "a console line of an index named with a backslash or a tab ($(printf '%s' "$name" | od -An -c | tr -s ' ' | sed 's/^ //'))" \
+        "the console says '"
+done
+# Review r2, R2-6: a pin file whose snapshot time is no date is a fault of its own.
+arun
+sed -i 's/^snapshot .*/snapshot 20261399T000000Z/' "$SCRATCH/arun-pins"
+checked fail "a pin file whose snapshot time is no date" "archive-pins: the pin file's snapshot time 20261399T000000Z is no date"
 
 # The runner calls that check for a Debian run that used the step, and its fault fails the run;
 # on the default base (no pins) nothing is checked. The prepared runs carry the console lines and
@@ -1930,6 +1987,285 @@ grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
 expect "not checked" "$got" "run-instance checks no pinned indexes on the default base"
 CASE_PAYLOAD=
 cp "$SCRATCH/archive-pins-copy" "$WL/tools/instance/debian/archive-pins"
+# The step in its guest mode, played on the host (review r2, R2-3 and R2-5): a copy of
+# tools/instance/debian/apt-snapshot.sh in which every absolute path of the instance is moved
+# under a folder of this test's own ($WAY_STEP_ROOT), run with stand-ins for what the instance
+# has (apt-config, apt-get, sqv, python3 for the keyring tool and the snapshot service, ip, id)
+# first on PATH for the step alone. The copy is not run when any other absolute path is left in
+# its code, so nothing outside that folder is touched. The stand-ins' apt-get writes, for each
+# suite of the step's sources, its InRelease and the Packages of each component, then runs the
+# case's hook (apt-get-hook: a stray list, a signal to the step); the service resolves each
+# archive's time to the import in imports and names the bytes APT holds.
+SR=$SCRATCH/step-root SB=$SCRATCH/step-bin
+rm -rf "${SB:?}"
+mkdir -p "$SB"
+cat > "$SB/id" <<'STANDIN'
+#!/bin/sh
+echo 0
+STANDIN
+cat > "$SB/ip" <<'STANDIN'
+#!/bin/sh
+echo 'default via 10.0.2.2 dev eth0'
+STANDIN
+cat > "$SB/apt-config" <<'STANDIN'
+#!/bin/sh
+# dump: $WAY_STEP_ROOT/apt-dump; shell: the places in $WAY_STEP_ROOT/apt-dirs ("<key> <value>"),
+# else the usual ones under $WAY_STEP_ROOT.
+R=$WAY_STEP_ROOT
+case "$1" in
+dump) cat "$R/apt-dump" ;;
+shell)
+    shift
+    while [ $# -ge 2 ]; do
+        var=$1 key=$2
+        shift 2
+        value=$(awk -v k="$key" '$1 == k { print $2 }' "$R/apt-dirs" | tail -n 1)
+        if [ -z "$value" ]; then
+            case "$key" in
+            Dir::Etc::sourceparts/d) value=$R/etc/apt/sources.list.d/ ;;
+            Dir::Etc::sourcelist/f) value=$R/etc/apt/sources.list ;;
+            Dir::State::lists/d) value=$R/var/lib/apt/lists/ ;;
+            Dir::Cache/d) value=$R/var/cache/apt/ ;;
+            Dir::Cache::archives/d) value=$R/var/cache/apt/archives/ ;;
+            Dir::Cache::pkgcache/f) value=$R/var/cache/apt/pkgcache.bin ;;
+            Dir::Cache::srcpkgcache/f) value=$R/var/cache/apt/srcpkgcache.bin ;;
+            *) echo "apt-config stand-in: no $key" >&2; exit 100 ;;
+            esac
+        fi
+        printf "%s='%s'\n" "$var" "$value"
+    done ;;
+*) exit 100 ;;
+esac
+STANDIN
+cat > "$SB/apt-get" <<'STANDIN'
+#!/bin/sh
+R=$WAY_STEP_ROOT
+[ "$1" = update ] || exit 100
+awk '/^URIs: / { uri = $2 } /^Suites: / { n = split(substr($0, 9), s, " ") } /^Components: / { c = substr($0, 13) }
+     /^Signed-By: / { for (i = 1; i <= n; i++) print uri, s[i], c }' "$R/etc/apt/sources.list.d/way-snapshot.sources" |
+while read -r uri suite components; do
+    prefix=$(printf '%s' "${uri#https://}" | sed 's|/$||' | tr / _)_dists_${suite}_
+    printf 'signed index %s\n' "${prefix}InRelease" > "$R/var/lib/apt/lists/${prefix}InRelease"
+    for component in $components; do
+        printf 'packages\n' > "$R/var/lib/apt/lists/${prefix}${component}_binary-amd64_Packages"
+    done
+done
+[ ! -f "$R/apt-get-hook" ] || STEP_PID=$PPID sh "$R/apt-get-hook"
+echo "Reading package lists..."
+STANDIN
+cat > "$SB/sqv" <<'STANDIN'
+#!/bin/sh
+# The signer is the one key in the keyring the keyring tool's stand-in wrote.
+for argument in "$@"; do
+    case "$argument" in --keyring=*) keyring=${argument#--keyring=} ;; --output=*) output=${argument#--output=} ;; esac
+    last=$argument
+done
+[ -f "$last" ] || exit 1
+printf 'Date: Tue, 17 Nov 2026 20:11:06 UTC\n' > "$output"
+cat "$keyring"
+STANDIN
+cat > "$SB/python3" <<'STANDIN'
+#!/bin/sh
+# -I <tool> <key> <keyring> ...: the keyring holds the key. -I -c <code> <address>: the service.
+R=$WAY_STEP_ROOT
+[ "$1" = -I ] || exit 100
+if [ "$2" != -c ]; then
+    printf '%s\n' "$3" > "$4"
+    exit 0
+fi
+path=${4#https://snapshot.debian.org}
+archive=${path#/archive/}
+archive=${archive%%/*}
+case "$path" in
+/archive/*/*/dists/) echo "302 /archive/$archive/$(awk -v a="$archive" '$1 == a { print $2 }' "$R/imports")/dists/" ;;
+/archive/*/dists/*/InRelease)
+    suite=${path%/InRelease}
+    suite=${suite##*/}
+    for file in "$R/var/lib/apt/lists/snapshot.debian.org_archive_${archive}_"*"_dists_${suite}_InRelease"; do
+        echo "302 /file/$(sha1sum < "$file" | cut -d' ' -f1)/InRelease"
+        break
+    done ;;
+*) echo "error unknown" ;;
+esac
+STANDIN
+chmod 755 "$SB/id" "$SB/ip" "$SB/apt-config" "$SB/apt-get" "$SB/sqv" "$SB/python3"
+# step_copy <step>: the step with the instance's paths under $SR, written out whole (so that
+# a path in a quoted string moves too).
+step_copy() {
+    sed -e "s#/etc/apt#$SR/etc/apt#g" -e "s#/var/lib/apt#$SR/var/lib/apt#g" -e "s#/var/cache/apt#$SR/var/cache/apt#g" \
+        -e "s#/usr/share/keyrings#$SR/usr/share/keyrings#g" -e "s#/proc/cmdline#$SR/proc/cmdline#g" \
+        -e "s#/dev/kmsg#$SR/dev/kmsg#g" -e "s#/way/results#$SR/way/results#g" -e "s#/run/way-archive#$SR/run/way-archive#g" \
+        -e "s#:-/run}#:-$SR/run}#g" "$1"
+}
+step_copy "$HERE/tools/instance/debian/apt-snapshot.sh" > "$SCRATCH/step-copy"
+left=$(grep -v '^[[:space:]]*#' "$SCRATCH/step-copy" | sed "s#$SR/##g" |
+    grep -n -E '(^|[^A-Za-z0-9_.$}])/(etc|var|usr|proc|run|way|tmp|home|root|boot|lib|bin|sbin|srv|opt|mnt|media|data)([/ "]|$)' || true)
+[ -z "$left" ] && got="no path outside" || got="paths outside the test's folder: $(printf '%s' "$left" | head -n 3 | tr '\n' ' ')"
+expect "no path outside" "$got" "the step played on the host: every instance path of its copy is under the test's folder"
+# step_root: the instance as the step finds it: the image's own source and an old list, a
+# cache and a downloaded package; the payload disk with the step's copy and its record.
+step_root() {
+    rm -rf "${SR:?}"
+    mkdir -p "$SR/etc/apt/sources.list.d" "$SR/etc/apt/apt.conf.d" "$SR/etc/apt/trusted.gpg.d" \
+        "$SR/var/lib/apt/lists/partial" "$SR/var/lib/apt/lists/auxfiles" "$SR/var/cache/apt/archives/partial" \
+        "$SR/usr/share/keyrings" "$SR/proc" "$SR/dev" "$SR/way/results" "$SR/run" "$SR/payload" "$SR/results"
+    printf 'Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie\nComponents: main\n' > "$SR/etc/apt/sources.list.d/debian.sources"
+    : > "$SR/etc/apt/sources.list"
+    : > "$SR/var/lib/apt/lists/lock"
+    printf 'old\n' > "$SR/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_InRelease"
+    : > "$SR/var/cache/apt/pkgcache.bin"
+    : > "$SR/var/cache/apt/archives/old_1.0_all.deb"
+    : > "$SR/usr/share/keyrings/debian-archive-keyring.pgp"
+    echo 'console=ttyS0 way.payload=1' > "$SR/proc/cmdline"
+    : > "$SR/dev/kmsg"
+    : > "$SR/apt-dump"
+    : > "$SR/apt-dirs"
+    printf 'debian %s\ndebian-security %s\n' "$TA" "$TS" > "$SR/imports"
+    cp "$SCRATCH/step-copy" "$SR/payload/.way-apt-snapshot.sh"
+    : > "$SR/payload/.way-apt-keyring.py"
+    pin=""
+    for name in snapshot.debian.org_archive_debian_${T0}_dists_trixie_ snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_ \
+        snapshot.debian.org_archive_debian-security_${T0}_dists_trixie-security_; do
+        sum=$(printf 'signed index %sInRelease\n' "$name" | sha256sum | cut -d' ' -f1)
+        case "$name" in
+        *debian-security*) pin="${pin}index debian-security/trixie-security $TS $sum
+" ;;
+        *trixie-updates*) pin="${pin}index debian/trixie-updates $TA $sum
+" ;;
+        *) pin="${pin}index debian/trixie $TA $sum
+" ;;
+        esac
+    done
+    {
+        printf 'WL_ARCHIVE_URL="https://snapshot.debian.org/archive/debian"\nWL_ARCHIVE_SNAPSHOT="%s"\n' "$T0"
+        printf 'WL_ARCHIVE_SUITES="trixie trixie-updates"\nWL_ARCHIVE_COMPONENTS="main"\nWL_ARCHIVE_KEY="%s"\n' "$AK"
+        printf 'WL_ARCHIVE_SECURITY_URL="https://snapshot.debian.org/archive/debian-security"\n'
+        printf 'WL_ARCHIVE_SECURITY_SUITES="trixie-security"\nWL_ARCHIVE_SECURITY_KEY="%s"\n' "$SK"
+        printf 'WL_ARCHIVE_INDEX_PINS="snapshot %s\n%s"\n' "$T0" "${pin%
+}"
+    } > "$SR/payload/.way-archive"
+}
+# stepped [<stdout>] -- [argument...]: the step's copy run in that instance; status and its
+# output in $SCRATCH/step.out (its standard output goes to <stdout> when one is named).
+stepped() {
+    target=$SCRATCH/step.out
+    [ "$1" = -- ] || target=$1
+    shift
+    [ "${1:-}" != -- ] || shift
+    status=0
+    # The signals the step traps at their default, whatever this suite was started with (a
+    # shell cannot trap a signal it was started with ignored, as a job in the background is).
+    env --default-signal=HUP,INT,QUIT,PIPE,TERM PATH="$SB:$PATH" WAY_STEP_ROOT="$SR" WAY_RESULTS="$SR/results" \
+        sh "$SR/payload/.way-apt-snapshot.sh" "$@" > "$target" 2> "$SCRATCH/step.err" || status=$?
+    [ "$target" = "$SCRATCH/step.out" ] || : > "$SCRATCH/step.out"
+    cat "$SCRATCH/step.err" >> "$SCRATCH/step.out"
+}
+# left: what is left to install from (package sources, lists, caches, packages), or "nothing".
+left() {
+    what=$({
+        find "$SR/etc/apt/sources.list.d" -mindepth 1
+        grep -l -v -e '^#' -e '^[[:space:]]*$' "$SR/etc/apt/sources.list" 2>/dev/null || true
+        find "$SR/var/lib/apt/lists" -mindepth 1 ! -name lock ! -name partial ! -name auxfiles
+        find "$SR/var/lib/apt/lists/partial" "$SR/var/lib/apt/lists/auxfiles" -mindepth 1
+        find "$SR/var/cache/apt" \( -name '*.bin' -o -name '*.deb' \)
+    } 2>/dev/null | sed "s#^$SR/##" | head -n 3 | tr '\n' ' ')
+    printf '%s' "${what:-nothing}"
+}
+# withdrawn_step <name> <status> [<text the output must hold>]: the step ended with that status
+# (any but 0 for "fail") and left nothing to install from.
+withdrawn_step() {
+    got="status $status, left $(left)"
+    case "$2" in fail) [ "$status" -ne 0 ] && want="status $status, left nothing" || want="a failure, left nothing" ;; *) want="status $2, left nothing" ;; esac
+    if [ -n "${3:-}" ] && ! grep -q -F -e "$3" "$SCRATCH/step.out"; then
+        got="$got, without '$3': $(grep -m 1 'WAY-ARCHIVE FAILED' "$SCRATCH/step.out" || tail -n 1 "$SCRATCH/step.out")"
+    fi
+    expect "$want" "$got" "the step played on the host: $1"
+}
+step_root
+stepped --
+got="status $status, $(grep -c '^WAY-ARCHIVE index ' "$SCRATCH/step.out" || true) indexes"
+grep -q "^WAY-ARCHIVE snapshot=$T0\$" "$SCRATCH/step.out" || got="$got, no snapshot line: $(grep -m 1 'FAILED' "$SCRATCH/step.out")"
+[ -f "$SR/etc/apt/sources.list.d/way-snapshot.sources" ] && [ ! -f "$SR/etc/apt/sources.list.d/debian.sources" ] || got="$got, sources: $(left)"
+expect "status 0, 3 indexes" "$got" "the step played on the host: the pinned indexes pass, its sources the only ones and kept"
+step_root
+sed -i 's|^WL_ARCHIVE_URL=.*|WL_ARCHIVE_URL="http://snapshot.debian.org/archive/debian"|' "$SR/payload/.way-archive"
+stepped --
+withdrawn_step "a fault before any source is written withdraws the image's own" 1 "is not https"
+# R2-3 (1): no write the handler makes can keep it from withdrawing.
+step_root
+stepped /dev/full --
+withdrawn_step "a full standard output (every write fails) still withdraws" fail
+# R2-3 (2): the command of --unpinned runs as its own program, so no builtin reaches the handler.
+step_root
+stepped -- --unpinned "$TX" sh -c '[ -f "$WAY_STEP_ROOT/etc/apt/sources.list.d/way-snapshot.sources" ]'
+withdrawn_step "--unpinned runs its command under the sources, then withdraws" 0 "WAY-ARCHIVE unpinned snapshot=$TX"
+for command in "exec true" "trap - EXIT" "eval completed=pinned"; do
+    step_root
+    # shellcheck disable=SC2086  # the words of the command
+    stepped -- --unpinned "$TX" $command
+    withdrawn_step "--unpinned given the shell builtin '$command' still withdraws" fail
+done
+# R2-3 (3): a usage fault of --unpinned is an exit of the step like any other.
+step_root
+stepped -- --unpinned not-a-time true
+withdrawn_step "--unpinned with a bad time withdraws" 1 "usage: .way-apt-snapshot.sh --unpinned"
+step_root
+stepped -- --unpinned "$TX"
+withdrawn_step "--unpinned with no command withdraws" 1 "usage: .way-apt-snapshot.sh --unpinned"
+# R2-3 (4): a signal in the middle of the update (sent from apt-get's hook) withdraws.
+for signal in HUP:129 INT:130 QUIT:131 PIPE:141 TERM:143; do
+    step_root
+    printf 'kill -%s "$STEP_PID"\n' "${signal%:*}" > "$SR/apt-get-hook"
+    stepped --
+    withdrawn_step "SIG${signal%:*} during the update withdraws" "${signal#*:}"
+done
+# R2-5: the places APT uses, and its switches for unsigned or weak archives.
+for setting in 'Acquire::AllowInsecureRepositories "enable";' 'APT::Get::AllowUnauthenticated "0x1";' \
+    'APT::Authentication::TrustCDROM "true";' 'Acquire::AllowWeakRepositories "with";' \
+    'Acquire::AllowDowngradeToInsecureRepositories "1";' 'Acquire::https::snapshot.debian.org::AllowInsecureRepositories "yes";'; do
+    step_root
+    printf '%s\n' "$setting" > "$SR/apt-dump"
+    stepped --
+    withdrawn_step "APT's setting $setting is refused" 1 "an APT setting accepts unsigned or weakly signed archives"
+done
+for setting in 'Acquire::AllowInsecureRepositories "false";' 'APT::Get::AllowUnauthenticated "0";' 'Acquire::AllowWeakRepositories "Disable";'; do
+    step_root
+    printf 'APT::Architecture "amd64";\n%s\n' "$setting" > "$SR/apt-dump"
+    stepped --
+    grep -q "^WAY-ARCHIVE snapshot=$T0\$" "$SCRATCH/step.out" && got="status $status" || got="status $status: $(grep -m 1 FAILED "$SCRATCH/step.out")"
+    expect "status 0" "$got" "the step played on the host: APT's setting $setting (plainly false) passes"
+done
+for place in "Dir::State::lists/d $SR/var/lib/apt/other-lists/" "Dir::Cache::archives/d $SR/var/cache/other/" \
+    "Dir::Cache/d $SR/var/cache/other/" "Dir::Cache::pkgcache/f $SR/var/cache/other.bin"; do
+    step_root
+    printf '%s\n' "$place" > "$SR/apt-dirs"
+    stepped --
+    withdrawn_step "APT configured to keep its lists or caches elsewhere (${place% *}) is refused" 1 "APT keeps its lists in"
+done
+step_root
+mkdir -p "$SR/etc/apt/other.d"
+printf 'Types: deb\nURIs: https://example.invalid/debian\n' > "$SR/etc/apt/other.d/other.sources"
+printf 'Dir::Etc::sourceparts/d %s/etc/apt/other.d/\n' "$SR" > "$SR/apt-dirs"
+stepped --
+[ ! -e "$SR/etc/apt/other.d/other.sources" ] && gone=withdrawn || gone="left in other.d"
+withdrawn_step "APT configured to read its sources elsewhere is refused" 1 "APT reads its sources from"
+expect withdrawn "$gone" "the step played on the host: the sources of the place APT was configured to read are withdrawn too"
+# R2-5: every list a regular file of a pinned suite's component; no Release file.
+LP=snapshot.debian.org_archive_debian_${T0}_dists_trixie_
+for stray in "${LP}non-free_binary-amd64_Packages:belongs to no component (main)" "${LP}Release:a Release file, not a signed index" \
+    "${LP}main_dir/:not a regular file" "${LP}main_link@:not a regular file"; do
+    step_root
+    name=${stray%%:*}
+    case "$name" in
+    */) printf 'mkdir "$WAY_STEP_ROOT/var/lib/apt/lists/%s"\n' "${name%/}" > "$SR/apt-get-hook" ;;
+    *@) printf 'ln -s "$WAY_STEP_ROOT/apt-dump" "$WAY_STEP_ROOT/var/lib/apt/lists/%s"\n' "${name%@}" > "$SR/apt-get-hook" ;;
+    *) printf 'printf "stray\\n" > "$WAY_STEP_ROOT/var/lib/apt/lists/%s"\n' "$name" > "$SR/apt-get-hook" ;;
+    esac
+    stepped --
+    withdrawn_step "a stray list after the update (${name#"$LP"}) is refused" 1 "${stray#*:}"
+done
+rm -rf "${SR:?}" "${SB:?}" "$SCRATCH/step-copy" "$SCRATCH/step.out" "$SCRATCH/step.err"
+
 # The pin update refuses, before it boots anything, a time the service may still answer
 # otherwise, and what is not a time or a package name; it leaves the pin file alone.
 # updated <name> <text the refusal must hold> <argument...>
@@ -1948,6 +2284,68 @@ updated "a time of yesterday" "is less than two days old" "$(date -u -d '-1 day'
 updated "a time not of the service's form" "usage: pin-update.sh" 2026-11-01
 updated "a time that is no date" "usage: pin-update.sh" 20261399T000000Z
 updated "a package name with a space or a sign" "is not a package name" 20261101T000000Z 'hello;x'
+updated "a package name beginning with - (an option to apt-get)" "is not a package name" "$(date -u +%Y%m%dT%H%M%SZ)" -x
+# The pin update's reading of what its instance brought back (review r2, R2-1 and R2-2), on runs
+# played by the stand-in: the instance as tools/instance/debian/pin-update/run.sh leaves it, the
+# current pins having held and the new time's three indexes fetched.
+TN=20261101T000000Z
+# pinrun: that run in $SCRATCH/case (results-files/ and the console).
+pinrun() {
+    rm -rf "${SCRATCH:?}/case/results-files"
+    mkdir -p "$SCRATCH/case/results-files/new/archive-indexes"
+    PR=$SCRATCH/case/results-files
+    printf 'WAY-ARCHIVE snapshot=%s\nWAY-PINUPDATE old set=1\nWAY-PINUPDATE new set=1\nWAY-PINUPDATE done\n' "$T0" > "$PR/output.log"
+    printf 'hello 2.10-3\n' > "$PR/old-versions.txt"
+    printf 'hello 2.10-5\n' > "$PR/new-versions.txt"
+    : > "$PR/new/archive-indexes.txt"
+    while read -r index archive suite import key; do
+        file=snapshot.debian.org_archive_${archive}_${TN}_dists_${suite}_InRelease
+        printf 'new text of %s\n' "$index" > "$PR/new/archive-indexes/$file"
+        printf '%s %s %s Sun,_01_Nov_2026 %s %s\n' "$index" "$import" "$(sha256sum < "$PR/new/archive-indexes/$file" | cut -d' ' -f1)" \
+            "$key" "$file" >> "$PR/new/archive-indexes.txt"
+    done <<PINRUN
+$P1 debian trixie 20261031T211000Z $AK
+$P2 debian trixie-updates 20261031T211000Z $AK
+$P3 debian-security trixie-security 20261031T221500Z $SK
+PINRUN
+    instance_case "$SCRATCH/none" "$SCRATCH/none"
+}
+# pin_updated <want: wrote|refused> <name> <text the output must hold> [<text it must not hold>]
+pin_updated() {
+    rm -f "$SCRATCH/proposal"
+    status=0
+    env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+        WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M WL_PIN_OUT="$SCRATCH/proposal" \
+        sh "$WL/tools/instance/debian/pin-update.sh" "$TN" > "$SCRATCH/run.out" 2>&1 || status=$?
+    case "$status" in 0) got=wrote ;; 1) got=refused ;; *) got="exit status $status" ;; esac
+    grep -q -F -e "$3" "$SCRATCH/run.out" || got="$got, without '$3': $(grep '^pin-update: ' "$SCRATCH/run.out" | tail -n 1)"
+    if [ -n "${4:-}" ] && grep -q -F -e "$4" "$SCRATCH/run.out"; then got="$got, with '$4'"; fi
+    cmp -s "$WL/tools/instance/debian/archive-pins" "$SCRATCH/archive-pins-copy" || got="$got, and the pin file changed"
+    pinned_run=$(sed -n 's/^pin-update: run //p' "$SCRATCH/run.out")
+    case "$pinned_run" in "$WL"/local/*) rm -rf "${pinned_run:?}" ;; esac
+    expect "$1" "$got" "pin-update.sh, on a run played here: $2"
+}
+pinrun
+pin_updated wrote "its instance's record and copies as they should be" "pin-update: wrote $SCRATCH/proposal"
+got=$(grep -c '^index ' "$SCRATCH/proposal" 2>&1 || true)
+grep -q "^snapshot $TN\$" "$SCRATCH/proposal" 2>/dev/null && got="snapshot and $got indexes" || got="no snapshot line ($got)"
+expect "snapshot and 3 indexes" "$got" "pin-update.sh, on a run played here: the proposal pins the new time and its three indexes"
+pinrun
+printf 'other bytes\n' > "$PR/new/archive-indexes/snapshot.debian.org_archive_debian-security_${TN}_dists_trixie-security_InRelease"
+head -c -1 "$PR/new/archive-indexes.txt" > "$SCRATCH/unterminated"
+mv "$SCRATCH/unterminated" "$PR/new/archive-indexes.txt"
+pin_updated refused "a new record whose last line has no newline, its copy holding other bytes" \
+    "pin-update: the copy of the new index $P3 has sha256 "
+pinrun
+mkdir -p "$SCRATCH/host-folder"
+printf 'hello 1\n' > "$SCRATCH/host-folder/new-versions.txt"
+rm -r "${PR:?}/new"
+ln -s "$SCRATCH/host-folder" "$PR/new"
+pin_updated refused "a results folder new/ that is a link to a host folder" \
+    "pin-update: results/new is not a folder of the run's own" "archive-indexes.txt is not a regular file"
+rm -rf "${SCRATCH:?}/host-folder" "${SCRATCH:?}/case/results-files" "$SCRATCH/proposal"
+PIN_SCRATCH=$(env WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh"; printf "%s" "$INSTANCE_SCRATCH"')
+case "$PIN_SCRATCH" in "$WL"/local/*) rm -rf "${PIN_SCRATCH:?}"/pin-update-* ;; esac
 rm -rf "${SCRATCH:?}/case/results-files" "${SCRATCH:?}/arun"
 rm -f "$SCRATCH/arun-pins" "$SCRATCH/archive-pins-copy" "$SCRATCH/pins" "$SCRATCH/pins-reversed" "$SCRATCH/record" \
     "$SCRATCH/changed" "$SCRATCH/bad-line"

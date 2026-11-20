@@ -13,12 +13,13 @@
 #  1. the pins: every line "snapshot <time>" (once, the time asked for) or
 #     "index <archive>/<suite> <import> <sha256>", at least one index, no index twice; a fault
 #     names the line;
-#  2. the sources: each archive with a keyring of its one key (keyring.py), `main` only, and no
-#     APT setting that reads sources from elsewhere or accepts an unsigned or weakly signed one;
+#  2. the sources: each archive with a keyring of its one key (keyring.py), `main` only; APT
+#     reads its sources and keeps its lists and caches in the usual places only, and no setting
+#     that would accept an unsigned or weakly signed archive is anything but plainly false;
 #  3. apt-get update; an index APT refused is named with APT's own line;
 #  4. every index that the sources ask for is there and no other, sqv finds it signed by its own
-#     archive's key, and every list APT keeps belongs to one of them (no Release, Release.gpg or
-#     any other file);
+#     archive's key, and every list APT keeps is a regular file of one of them and of a component
+#     the sources ask for (no Release, Release.gpg, folder, link or any other file);
 #  5. the import the service resolved the time to, for each archive (the service answers a
 #     dated folder with a redirect to the import), and for each index that the service, asked
 #     for that import, names the very bytes APT accepted (its redirect carries their SHA-1);
@@ -31,14 +32,19 @@
 # age-days=<days>" and "WAY-ARCHIVE snapshot=<time>".
 #
 # Every exit in an instance that is not the end of a completed pinned run (a fault, a step that
-# stopped under set -e, the end of --unpinned) withdraws every package source (all of
-# /etc/apt/sources.list.d and sources.list, the image's own too), every list APT fetched
-# (partial ones too), APT's caches and the downloaded packages, and says so ("WAY-ARCHIVE
+# stopped under set -e, a usage fault, the end of --unpinned, a HUP, INT, QUIT, PIPE or TERM)
+# withdraws every package source (all of /etc/apt/sources.list.d and sources.list, the image's
+# own too, and those of any other place APT is configured to read), every list APT fetched
+# (partial ones too), APT's caches and the downloaded packages, and then says so ("WAY-ARCHIVE
 # withdrawn ..."): after it, no package can be installed until the step has run again and passed.
+# The withdrawal comes first in the exit's handler and depends on no write succeeding (a full or
+# closed output). What no handler can catch: the step killed outright (SIGKILL), or the machine
+# stopped, in the middle; the payload that runs the step is the one that could do that.
 #
 #     sh .way-apt-snapshot.sh --unpinned <time> <command>...
 #   For tools/instance/debian/pin-update.sh only: steps 2 to 5 for another time, no pin compared;
-#   the command runs with those sources, then everything is withdrawn. It leaves the mark of an
+#   the command runs with those sources, as a program of its own (not in this shell, so no
+#   builtin of it can undo the handler), then everything is withdrawn. It leaves the mark of an
 #   unpinned snapshot where the host always looks: the line "WAY-ARCHIVE unpinned
 #   snapshot=<time>" on its output and as a record of the kernel log (written to /dev/kmsg, which
 #   the hand-over passes on whole), and the file .way-archive-unpinned on the results disk
@@ -57,29 +63,63 @@ clear_lists() {
     find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial -exec rm -rf {} + 2>/dev/null || true
     find /var/lib/apt/lists/partial -mindepth 1 -exec rm -rf {} + 2>/dev/null || true
 }
-# withdraw: no package source, list, cache or downloaded package is left to install from.
+# apt_dirs: the places APT is configured to read its sources from and keep its lists and caches
+# in (way_parts, way_list, way_lists, way_cache, way_archives, way_pkgcache, way_srcpkgcache);
+# the usual ones, and status 1, when apt-config cannot say.
+apt_dirs() {
+    way_parts=/etc/apt/sources.list.d/ way_list=/etc/apt/sources.list way_lists=/var/lib/apt/lists/
+    way_cache=/var/cache/apt/ way_archives=/var/cache/apt/archives/
+    way_pkgcache=/var/cache/apt/pkgcache.bin way_srcpkgcache=/var/cache/apt/srcpkgcache.bin
+    way_dirs=$(apt-config shell way_parts Dir::Etc::sourceparts/d way_list Dir::Etc::sourcelist/f \
+        way_lists Dir::State::lists/d way_cache Dir::Cache/d way_archives Dir::Cache::archives/d \
+        way_pkgcache Dir::Cache::pkgcache/f way_srcpkgcache Dir::Cache::srcpkgcache/f 2>/dev/null) || return 1
+    eval "$way_dirs"
+}
+# withdraw: no package source, list, cache or downloaded package is left to install from: the
+# usual places whole, and in any other place APT is configured to use, what APT would read
+# there (sources *.list and *.sources, lists *_*, caches *.bin, packages *.deb).
 withdraw() {
     find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
     printf '# No package source: the package-source step withdrew every one.\n' > /etc/apt/sources.list 2>/dev/null || true
     clear_lists
     rm -f /var/cache/apt/*.bin 2>/dev/null || true
     find /var/cache/apt/archives -mindepth 1 \( -name '*.deb' -o -path '*/partial/*' \) -exec rm -rf {} + 2>/dev/null || true
+    apt_dirs || return 0
+    [ "$way_parts" = /etc/apt/sources.list.d/ ] ||
+        find "$way_parts" -mindepth 1 -maxdepth 1 \( -name '*.list' -o -name '*.sources' \) -exec rm -rf {} + 2>/dev/null || true
+    if [ "$way_list" != /etc/apt/sources.list ] && [ -f "$way_list" ]; then
+        printf '# No package source: the package-source step withdrew every one.\n' > "$way_list" 2>/dev/null || true
+    fi
+    if [ "$way_lists" != /var/lib/apt/lists/ ]; then
+        find "$way_lists" -mindepth 1 -maxdepth 1 -name '*_*' ! -type d -exec rm -f {} + 2>/dev/null || true
+        find "$way_lists/partial" "$way_lists/auxfiles" -mindepth 1 -maxdepth 1 ! -type d -exec rm -f {} + 2>/dev/null || true
+    fi
+    [ "$way_cache" = /var/cache/apt/ ] || find "$way_cache" -mindepth 1 -maxdepth 1 -name '*.bin' ! -type d -exec rm -f {} + 2>/dev/null || true
+    for cache in "$way_pkgcache" "$way_srcpkgcache"; do
+        [ ! -f "$cache" ] || rm -f "$cache" 2>/dev/null || true
+    done
+    [ "$way_archives" = /var/cache/apt/archives/ ] ||
+        find "$way_archives" "$way_archives/partial" -mindepth 1 -maxdepth 1 -name '*.deb' ! -type d -exec rm -f {} + 2>/dev/null || true
 }
 failed() {
     echo "WAY-ARCHIVE FAILED $*"
     reported=1
     exit 1
 }
-# finish: the trap of every exit in an instance (installed once the instance is known).
+# finish: the trap of every exit in an instance (installed once the instance is known, before
+# anything else can end the step). The withdrawal first, whatever happens to the output after
+# it: no set -e here, and no signal stops it half-way.
 finish() {
     status=$?
+    set +e
+    trap '' HUP INT QUIT PIPE TERM
     if [ "$completed" = pinned ]; then
         exit 0
     fi
+    withdraw
     if [ "$completed" != unpinned ] && [ -z "$reported" ]; then
         echo "WAY-ARCHIVE FAILED the step stopped before its end (exit status $status)"
     fi
-    withdraw
     echo "WAY-ARCHIVE withdrawn: no package source, list, cache or downloaded package is left"
     [ "$completed" = unpinned ] || [ "$status" -ne 0 ] || status=1
     exit "$status"
@@ -203,6 +243,16 @@ if [ "${1:-}" = --check-pins ]; then
     echo "WAY-ARCHIVE pins match"
     exit 0
 fi
+[ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
+    echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
+}
+# From here on every exit withdraws (finish), a usage fault too.
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 141' PIPE
+trap 'exit 143' TERM
 unpinned=""
 if [ "${1:-}" = --unpinned ]; then
     { [ $# -ge 3 ] && is_time "$2"; } || failed "usage: .way-apt-snapshot.sh --unpinned <time> <command>..."
@@ -210,12 +260,6 @@ if [ "${1:-}" = --unpinned ]; then
     shift 2
     # "$@" is now the command, run with the unpinned sources (nothing below sets the positionals).
 fi
-[ "$(id -u)" = 0 ] && grep -q 'way.payload' /proc/cmdline || {
-    echo 'WAY-ARCHIVE FAILED refusing to change package sources outside an instance'; exit 2;
-}
-trap finish EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
 . "$here/.way-archive"
 [ -z "$unpinned" ] || WL_ARCHIVE_SNAPSHOT=$unpinned
 is_time "$WL_ARCHIVE_SNAPSHOT" || failed 'no valid snapshot identifier'
@@ -267,14 +311,29 @@ python3 -I "$here/.way-apt-keyring.py" "$WL_ARCHIVE_KEY" /etc/apt/keyrings/way-a
 python3 -I "$here/.way-apt-keyring.py" "$WL_ARCHIVE_SECURITY_KEY" /etc/apt/keyrings/way-security.pgp \
     /usr/share/keyrings/debian-archive-keyring.pgp /usr/share/keyrings/debian-archive-keyring.gpg \
     /etc/apt/trusted.gpg.d/* >> "$out/archive-keys.txt" 2>&1 || failed "no keyring of the image holds the security key $WL_ARCHIVE_SECURITY_KEY"
-# APT reads its sources from the usual places only, and accepts no unsigned or weakly signed
-# archive (a setting of the base disk's apt.conf.d could otherwise add or loosen one).
-eval "$(apt-config shell way_parts Dir::Etc::sourceparts/d way_list Dir::Etc::sourcelist/f)"
-[ "${way_parts:-}" = /etc/apt/sources.list.d/ ] && [ "${way_list:-}" = /etc/apt/sources.list ] ||
-    failed "APT reads its sources from ${way_list:-nowhere} and ${way_parts:-nowhere}, not from /etc/apt/sources.list and /etc/apt/sources.list.d/"
-if apt-config dump | grep -Eiq '(AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories|AllowUnauthenticated|Trusted) "(1|yes|true|on)"'; then
-    failed "an APT setting accepts unsigned or weakly signed archives: $(apt-config dump | grep -Ei '(AllowInsecure|AllowWeak|AllowDowngrade|AllowUnauthenticated|Trusted) ' | head -n 3 | tr '\n' ' ')"
-fi
+# APT reads its sources and keeps its lists and caches in the usual places only (what the step
+# clears and checks), and accepts no unsigned or weakly signed archive (a setting of the base
+# disk's apt.conf.d could otherwise add, keep or loosen one).
+apt_dirs || failed "apt-config cannot say where APT reads its sources and keeps its lists"
+[ "$way_parts" = /etc/apt/sources.list.d/ ] && [ "$way_list" = /etc/apt/sources.list ] ||
+    failed "APT reads its sources from $way_list and $way_parts, not from /etc/apt/sources.list and /etc/apt/sources.list.d/"
+[ "$way_lists" = /var/lib/apt/lists/ ] && [ "$way_cache" = /var/cache/apt/ ] && [ "$way_archives" = /var/cache/apt/archives/ ] &&
+    [ "$way_pkgcache" = /var/cache/apt/pkgcache.bin ] && [ "$way_srcpkgcache" = /var/cache/apt/srcpkgcache.bin ] ||
+    failed "APT keeps its lists in $way_lists and its caches in $way_cache ($way_archives, $way_pkgcache, $way_srcpkgcache), not in /var/lib/apt/lists/ and /var/cache/apt/"
+# Every setting whose last name is one of these switches, wherever in the tree: only a plainly
+# false value passes (APT takes 1, yes, true, with, on, enable and numbers such as 0x1 for true).
+apt-config dump > "$work/apt-config" 2>&1 || failed "apt-config cannot show APT's configuration"
+loose=$(awk '
+    BEGIN { split("allowinsecurerepositories allowweakrepositories allowdowngradetoinsecurerepositories allowunauthenticated trusted trustcdrom", k, " ")
+            for (i in k) switch_name[k[i]] = 1
+            split("0 no false without off disable", f, " "); for (i in f) plainly_false[f[i]] = 1 }
+    {
+        key = $1; value = $0; sub(/^[^ ]* */, "", value); sub(/;$/, "", value); gsub(/^"|"$/, "", value)
+        last = key; sub(/::$/, "", last); sub(/.*::/, "", last)
+        if (tolower(last) in switch_name && !(tolower(value) in plainly_false)) print key " " value
+    }' "$work/apt-config")
+[ -z "$loose" ] ||
+    failed "an APT setting accepts unsigned or weakly signed archives (only a plainly false value passes): $(printf '%s\n' "$loose" | head -n 3 | tr '\n' ' ')"
 # Every other source goes: nothing the base disk configured may add versions.
 find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 printf '# The package sources of this instance are in /etc/apt/sources.list.d/.\n' > /etc/apt/sources.list
@@ -310,27 +369,36 @@ fi
 echo "WAY-ARCHIVE update seconds=$(( $(date +%s) - started ))"
 
 # 4. Every index asked for, no other, each signed by its own archive's key; every list APT keeps
-# belongs to an index asked for (its name begins as that index's does), and none is a Release
-# or Release.gpg (an index signed apart from its text).
+# is a regular file (no folder but an empty auxfiles/, no link) of an index asked for and of a
+# component the sources ask for (its name begins as that index's does, then the component), and
+# none is a Release or Release.gpg (an index signed apart from its text). Names reach awk as
+# data (ENVIRON), never as program text.
 find /var/lib/apt/lists -mindepth 1 -maxdepth 1 ! -name lock ! -name partial > "$work/lists"
 find /var/lib/apt/lists/partial -mindepth 1 >> "$work/lists" 2>/dev/null || true
 while IFS= read -r list; do
     name=${list##*/}
-    if [ -d "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
+    if [ -d "$list" ] && [ ! -L "$list" ] && [ "$name" = auxfiles ] && [ -z "$(find "$list" -mindepth 1 | head -n 1)" ]; then
         continue
     fi
     case "$list" in
     */partial/*) fault "list $name: a partial download was left by APT"; continue ;;
     esac
+    if [ ! -f "$list" ] || [ -L "$list" ]; then
+        fault "list $name: not a regular file (a folder, a link or another kind of file)"
+        continue
+    fi
     case "$name" in
     *_Release|*_Release.gpg) fault "list $name: a Release file, not a signed index, was fetched"; continue ;;
     *_InRelease)
-        awk -v f="$name" '$NF == f { found = 1 } END { exit !found }' "$work/wanted" ||
+        way_f=$name awk '$NF == ENVIRON["way_f"] { found = 1 } END { exit !found }' "$work/wanted" ||
             fault "index file $name was fetched and no source asks for it"
         continue ;;
     esac
-    awk -v f="$name" '{ p = $NF; sub(/InRelease$/, "", p) } index(f, p) == 1 { found = 1 } END { exit !found }' "$work/wanted" ||
-        fault "list $name was fetched and belongs to no index the sources ask for"
+    way_f=$name way_c=$WL_ARCHIVE_COMPONENTS awk '
+        BEGIN { n = split(ENVIRON["way_c"], component, " ") }
+        { p = $NF; sub(/InRelease$/, "", p); for (k = 1; k <= n; k++) if (index(ENVIRON["way_f"], p component[k] "_") == 1) found = 1 }
+        END { exit !found }' "$work/wanted" ||
+        fault "list $name was fetched and belongs to no component ($WL_ARCHIVE_COMPONENTS) of an index the sources ask for"
 done < "$work/lists"
 : > "$work/accepted"
 while read -r index address suite keyring key file; do
@@ -430,8 +498,10 @@ if [ -n "$unpinned" ]; then
     printf 'snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT" >> /way/results/.way-archive-unpinned ||
         failed "the mark of the unpinned snapshot could not be written to the results disk"
     completed=unpinned
-    "$@"
-    exit $?
+    # The command as a program of its own: a builtin (exec, eval, trap) cannot reach this shell.
+    status=0
+    env -- "$@" || status=$?
+    exit "$status"
 fi
 # 6. Against the pins.
 compare_pins "$out/archive-indexes.txt" "$work" || failed "the indexes of the snapshot $WL_ARCHIVE_SNAPSHOT are not the pinned ones"

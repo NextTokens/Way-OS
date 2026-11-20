@@ -25,14 +25,24 @@ head names (Valid-License-Identifier:, SPDX-Exception-Identifier:); for the GNU 
 -only, -or-later and + forms of its name too. Exceptions (after WITH) are looked for in
 LICENSES/exceptions/ only. An expression that cannot be read is a failure.
 
-APACHE. A GPL-2.0-only file (its expression is GPL-2.0-only or the kernel's GPL-2.0, with or
-without an exception, and offers no other licence) never includes an Apache-2.0-only file,
-directly or through other files. Includes are #include lines of C and of the files a kernel
-patch adds (every file of a patch is kernel code: GPL-2.0-only unless its own added licence
-line says otherwise), and include!/include_str!/include_bytes!/#[path] of Rust. An include is
-resolved against the including file's folder, and failing that against every tracked file
-whose path ends in it (as an -I option could make it), so an include that might reach an
-Apache-2.0 file is taken to: a false failure is in the safe direction.
+FORBIDDEN. A GPL-2.0-only file never takes in an Apache-2.0 or a GPL-3.0 file, directly or
+through other files. Licences are read as SPDX expressions (AND, OR, WITH, parentheses): a file
+is GPL-2.0-only when every way of meeting its expression includes GPL-2.0-only (or the kernel's
+GPL-2.0), and a header carries Apache-2.0 (or GPL-3.0) when every way includes it; so
+"X AND Apache-2.0" carries Apache's terms and "GPL-2.0-only OR Apache-2.0" does not. A file
+takes in another by C #include (read as the preprocessor reads it: comments removed,
+backslash-newlines joined, an include in a comment not counted) and by Rust include!,
+include_str!, include_bytes! (any delimiter, raw strings) and #[path] (comments and strings
+skipped). Every file a kernel patch adds is kernel code, GPL-2.0-only unless its own added
+licence line says otherwise, and is read the same way. Resolution as the compiler would find a
+file, as far as this tree tells: a quoted name beside the includer first, then (like an -I
+option) every tracked file whose path ends in it; an angle name only the second way. What is
+found nowhere: an angle name is a system or kernel header (outside this tree, allowed); an
+include of a kernel file that no patch adds is an upstream kernel file (allowed); a quoted
+name, a macro include or a computed Rust path of any other file FAILS, unless it is named,
+exactly and with a reason, in INCLUDE_EXCEPTIONS (a stale entry fails). Not followed: the
+implicit module files of Rust's `mod name;` (they are the crate's own files, labelled each on
+its own).
 """
 
 import argparse
@@ -80,6 +90,27 @@ EXCEPTIONS = {name: _STAMPED for name in (
 )}
 
 
+# (file or patch:file, include as written) -> reason: includes of GPL-2.0-only files that name
+# no file of this tree and are not system or kernel headers. Each is exact and must still be
+# met (a stale one fails), like EXCEPTIONS.
+_KERNEL_SOURCES = ("the include!(concat!(env!(\"OUT_DIR\"), ...)) file is written by the package's own "
+                   "GPL-2.0-only build.rs, and holds only #[path] modules naming files of the kernel "
+                   "tree (GPL-2.0-only, outside this repository); see docs/LICENSING.md")
+_SKELETON = ("a BPF skeleton that bpftool generates at build time from the GPL-2.0-only .bpf.c "
+             "beside it (kernel/bpf/sched/Makefile); it is never tracked")
+INCLUDE_EXCEPTIONS = {
+    ("hosttests/way-consent/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
+    ("hosttests/way-decide/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
+    ("hosttests/way-engine/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
+    ("hosttests/way-store/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
+    ("tests/way-redteam/host/long_model.rs", "include!(...)"):
+        "include!(env!(\"RT_ENGINE_SRC\")): tests/way-redteam/host-test.sh points it at a file it "
+        "assembles from the kernel tree's engine sources (GPL-2.0-only, outside this repository)",
+    ("kernel/bpf/sched/scx_way.c", "scx_way.bpf.skel.h"): _SKELETON,
+    ("tests/way-sched/scx_broken.c", "scx_broken.bpf.skel.h"): _SKELETON,
+}
+
+
 def is_source(root: Path, name: str) -> bool:
     path = Path(name)
     if (path.suffix in SOURCE_SUFFIXES or path.name.startswith("Makefile")
@@ -99,10 +130,13 @@ def labelled(root: Path, name: str) -> bool:
 
 GNU_FAMILY = re.compile(r"(?:GPL|LGPL|AGPL|GFDL)-\d+\.\d+")
 ID = re.compile(r"(?:LicenseRef-)?[A-Za-z0-9][A-Za-z0-9.-]*\+?")
-INCLUDE_C = re.compile(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", re.M)
-INCLUDE_RS = re.compile(r"\b(?:include|include_str|include_bytes)!\s*\(\s*\"([^\"]+)\"\s*\)"
-                        r"|#\[\s*path\s*=\s*\"([^\"]+)\"\s*\]")
 C_SUFFIXES = {".c", ".h"}
+OPERATORS = ("AND", "OR", "WITH")
+GPL2_ONLY = {"GPL-2.0-only", "GPL-2.0"}
+APACHE = {"Apache-2.0"}
+GPL3 = {"GPL-3.0-only", "GPL-3.0-or-later", "GPL-3.0", "GPL-3.0+"}
+# The licences a GPL-2.0-only file must not take in (FORBIDDEN rule, module text): name -> ids.
+FORBIDDEN = {"Apache-2.0": APACHE, "GPL-3.0": GPL3}
 
 
 def expression(line: str):
@@ -114,23 +148,69 @@ def expression(line: str):
 
 
 def parse(expr: str):
-    """(licences, exceptions, offers_choice) of an expression; None when it cannot be read."""
+    """(licences, exceptions, alternatives) of an SPDX expression, or None when it is not one.
+    alternatives: the sets of licences one of which a user must all meet (OR of ANDs); WITH
+    binds an exception to one licence, AND binds tighter than OR, parentheses group."""
     tokens = re.findall(r"[()]|[^\s()]+", expr)
-    licences, exceptions, choice, after_with, expect_id = set(), set(), False, False, True
-    for token in tokens:
-        if token in "()":
-            continue
-        if token in ("AND", "OR", "WITH"):
-            if expect_id:
-                return None
-            choice |= token == "OR"
-            after_with, expect_id = token == "WITH", True
-            continue
-        if not expect_id or not ID.fullmatch(token):
-            return None
-        (exceptions if after_with else licences).add(token)
-        after_with, expect_id = False, False
-    return (licences, exceptions, choice) if tokens and not expect_id else None
+    licences, exceptions, pos = set(), set(), 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else None
+
+    def atom():
+        nonlocal pos
+        tok = peek()
+        if tok == "(":
+            pos += 1
+            node = any_of()
+            if peek() != ")":
+                raise ValueError
+            pos += 1
+            return node
+        if tok is None or tok in OPERATORS or tok == ")" or not ID.fullmatch(tok):
+            raise ValueError
+        pos += 1
+        licences.add(tok)
+        if peek() == "WITH":
+            pos += 1
+            exc = peek()
+            if exc is None or exc in OPERATORS or exc in "()" or not ID.fullmatch(exc):
+                raise ValueError
+            pos += 1
+            exceptions.add(exc)
+        return [frozenset({tok})]
+
+    def all_of():
+        nonlocal pos
+        left = atom()
+        while peek() == "AND":
+            pos += 1
+            right = atom()
+            left = [a | b for a in left for b in right]
+        return left
+
+    def any_of():
+        nonlocal pos
+        left = all_of()
+        while peek() == "OR":
+            pos += 1
+            left = left + all_of()
+        return left
+
+    try:
+        alternatives = any_of()
+    except ValueError:
+        return None
+    return (licences, exceptions, alternatives) if pos == len(tokens) else None
+
+
+def requires(parsed, ids) -> bool:
+    """Every way of meeting the expression meets one of `ids`."""
+    return bool(parsed) and all(alt & ids for alt in parsed[2])
+
+
+def gpl2_only(parsed) -> bool:
+    return requires(parsed, GPL2_ONLY)
 
 
 def known_texts(root: Path, paths):
@@ -167,20 +247,139 @@ def patch_files(text: str):
     return files
 
 
-def gpl2_only(parsed) -> bool:
-    return bool(parsed) and not parsed[2] and parsed[0] in ({"GPL-2.0-only"}, {"GPL-2.0"})
+def c_includes(text: str):
+    """[(form, name)] of the #include directives of C text as the preprocessor sees them:
+    backslash-newlines joined, comments replaced by a space, string and character literals
+    kept whole. form: "q" for "name", "a" for <name>, "m" for anything else (a macro)."""
+    text = text.replace("\\\r\n", "").replace("\\\n", "")
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            out.append(" ")
+            i = n if j < 0 else j + 2
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif c in "\"'":
+            j = i + 1
+            while j < n and text[j] not in (c, "\n"):
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    found = []
+    for line in "".join(out).split("\n"):
+        m = re.match(r"\s*#\s*include(?:_next)?\b\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        rest = m.group(1)
+        q = re.match(r"\"([^\"]+)\"", rest)
+        a = re.match(r"<([^>]+)>", rest)
+        found.append(("q", q.group(1)) if q else ("a", a.group(1)) if a else ("m", rest))
+    return found
 
 
-def apache_only(parsed) -> bool:
-    return bool(parsed) and not parsed[2] and parsed[0] == {"Apache-2.0"}
+def rust_tokens(text: str):
+    """(kind, value) tokens of Rust text: comments dropped (nested block comments too),
+    strings (plain, raw, byte) as ("str", content), identifiers, single punctuation."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif (m := re.match(r"b?r(#*)\"", text[i:i + 300])):
+            close = "\"" + m.group(1)
+            start = i + m.end()
+            j = text.find(close, start)
+            j = n if j < 0 else j
+            out.append(("str", text[start:j]))
+            i = j + len(close)
+        elif c == "\"" or text.startswith("b\"", i):
+            j = i + (2 if c == "b" else 1)
+            value = []
+            while j < n and text[j] != "\"":
+                if text[j] == "\\" and j + 1 < n:
+                    value.append(text[j + 1] if text[j + 1] in "\"\\'" else text[j:j + 2])
+                    j += 2
+                else:
+                    value.append(text[j])
+                    j += 1
+            out.append(("str", "".join(value)))
+            i = j + 1
+        elif c == "'":
+            m = re.match(r"'(?:\\.[^']*|[^\\'])'", text[i:i + 16])
+            if m:
+                i += m.end()  # a character literal
+            else:
+                m = re.match(r"'[A-Za-z_][A-Za-z0-9_]*", text[i:])
+                i += m.end() if m else 1  # a lifetime
+        elif c.isalpha() or c == "_":
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", text[i:])
+            out.append(("ident", m.group()))
+            i += m.end()
+        else:
+            out.append(("punct", c))
+            i += 1
+    return out
 
 
-def licence_rules(root: Path, paths) -> list:
-    """The TEXTS and APACHE rules of the module text; their failure lines."""
+def rust_includes(text: str):
+    """[(form, name)] of what Rust text takes in by path: include!, include_str! and
+    include_bytes! with any delimiters, and #[path = ...]. form "q" for a literal path
+    (relative to the file's folder), "m" for a computed one."""
+    toks = rust_tokens(text)
+    found = []
+    for k, (kind, value) in enumerate(toks):
+        if kind == "ident" and value in ("include", "include_str", "include_bytes") \
+                and toks[k + 1:k + 2] == [("punct", "!")] and k + 2 < len(toks) \
+                and toks[k + 2] in (("punct", "("), ("punct", "["), ("punct", "{")):
+            close = {"(": ")", "[": "]", "{": "}"}[toks[k + 2][1]]
+            arg = toks[k + 3:k + 5]
+            if len(arg) == 2 and arg[0][0] == "str" and arg[1] == ("punct", close):
+                found.append(("q", arg[0][1]))
+            else:
+                found.append(("m", f"{value}!(...)"))
+        elif kind == "ident" and value == "path" and k >= 1 and toks[k - 1] == ("punct", "[") \
+                and toks[k + 1:k + 2] == [("punct", "=")]:
+            arg = toks[k + 2:k + 4]
+            if len(arg) == 2 and arg[0][0] == "str" and arg[1] == ("punct", "]"):
+                found.append(("q", arg[0][1]))
+            else:
+                found.append(("m", "#[path = ...]"))
+    return found
+
+
+def includes_of(name: str, text: str):
+    suffix = Path(name).suffix
+    if suffix in C_SUFFIXES:
+        return c_includes(text)
+    if suffix == ".rs":
+        return rust_includes(text)
+    return []
+
+
+def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDDEN) -> list:
+    """The TEXTS and FORBIDDEN rules of the module text; their failure lines."""
     failures = []
     have, have_exc = known_texts(root, paths)
     tracked = [n for n in paths if n and not n.startswith("LICENSES/")]
-    labels, includes = {}, {}   # node -> parsed expression; node -> include names (with its folder)
+    labels, includes = {}, {}  # node -> parsed expression; node -> (folder, [(form, name)], kernel)
 
     def note_use(where, expr):
         parsed = parse(expr)
@@ -193,6 +392,7 @@ def licence_rules(root: Path, paths) -> list:
             failures.append(f"exception {ident} used in {where} has no text under LICENSES/exceptions/")
         return parsed
 
+    kernel_nodes = {}  # path in the kernel tree -> node, for the files the patches add
     for name in tracked:
         try:
             text = (root / name).read_text(errors="replace")
@@ -201,25 +401,20 @@ def licence_rules(root: Path, paths) -> list:
         if name.endswith(".patch"):
             for inner, added in patch_files(text).items():
                 node = f"{name}:{inner}"
+                kernel_nodes.setdefault(inner, node)
                 parsed = None
                 for line in added:
                     if "SPDX-License-Identifier:" in line:
                         got = note_use(node, expression(line))
                         parsed = parsed or got
-                labels[node] = parsed or ({"GPL-2.0-only"}, set(), False)
-                if Path(inner).suffix in C_SUFFIXES:
-                    includes[node] = (os.path.dirname(inner), INCLUDE_C.findall("\n".join(added)), True)
+                labels[node] = parsed or ({"GPL-2.0-only"}, set(), [frozenset({"GPL-2.0-only"})])
+                includes[node] = (os.path.dirname(inner), includes_of(inner, "\n".join(added)), True)
             continue
         for line in text.splitlines()[:HEAD_LINES]:
             if "SPDX-License-Identifier:" in line:
                 labels[name] = note_use(name, expression(line))
                 break
-        suffix = Path(name).suffix
-        if suffix in C_SUFFIXES:
-            includes[name] = (os.path.dirname(name), INCLUDE_C.findall(text), False)
-        elif suffix == ".rs":
-            includes[name] = (os.path.dirname(name),
-                              [a or b for a, b in INCLUDE_RS.findall(text)], False)
+        includes[name] = (os.path.dirname(name), includes_of(name, text), False)
 
     tracked_set = set(tracked)
     by_tail = {}
@@ -227,44 +422,78 @@ def licence_rules(root: Path, paths) -> list:
         parts = n.split("/")
         for i in range(len(parts)):
             by_tail.setdefault("/".join(parts[i:]), []).append(n)
+    kernel_tail = {}
+    for k, node in kernel_nodes.items():
+        parts = k.split("/")
+        for i in range(len(parts)):
+            kernel_tail.setdefault("/".join(parts[i:]), []).append(node)
 
-    def resolve(folder, inc, foreign):
-        if not foreign:
-            here = os.path.normpath(os.path.join(folder, inc))
-            if here in tracked_set:
-                return [here]
+    def resolve(folder, form, inc, kernel):
+        """(targets, resolved?) of one include, as the compiler would find it as far as this
+        tree tells: a quoted name beside the includer first, then everywhere an -I option
+        could point (every tracked file whose path ends in it); an angle name only the
+        second way. A kernel file's includes are also looked for among the files the patches
+        add; one found nowhere is an upstream kernel file, outside this tree."""
+        if form == "m":
+            return [], False
+        here = os.path.normpath(os.path.join(folder, inc))
+        if form == "q":
+            if kernel and here in kernel_nodes:
+                return [kernel_nodes[here]], True
+            if not kernel and here in tracked_set:
+                return [here], True
         tail = os.path.normpath(inc).lstrip("/")
         while tail.startswith("../"):
             tail = tail[3:]
-        return by_tail.get(tail, [])
+        found = by_tail.get(tail, []) + (kernel_tail.get(tail, []) if kernel else [])
+        if found:
+            return found, True
+        # Not in this tree: an angle name is a system or kernel header; so is anything a kernel
+        # file includes. A quoted or computed name of a file outside the kernel is unknown.
+        return [], form == "a" or kernel
 
-    edges = {}
-    for node, (folder, names, foreign) in includes.items():
-        edges[node] = [t for inc in names for t in resolve(folder, inc, foreign)]
+    edges, unresolved = {}, {}
+    for node, (folder, incs, kernel) in includes.items():
+        for form, inc in incs:
+            targets, ok = resolve(folder, form, inc, kernel)
+            edges.setdefault(node, []).extend(targets)
+            if not ok:
+                unresolved.setdefault(node, []).append(inc)
+    used_exceptions = set()
     for root_node, parsed in sorted(labels.items()):
         if not gpl2_only(parsed):
             continue
         seen, stack = {root_node}, [(root_node, [root_node])]
         while stack:
             node, chain = stack.pop()
+            for inc in unresolved.get(node, []):
+                if (node, inc) in include_exceptions:
+                    used_exceptions.add((node, inc))
+                    continue
+                failures.append(f"GPL-2.0-only {root_node} reaches an include that cannot be resolved: "
+                                f"{node}: {inc}")
             for nxt in edges.get(node, []):
                 if nxt in seen:
                     continue
                 seen.add(nxt)
-                if apache_only(labels.get(nxt)):
-                    failures.append(f"GPL-2.0-only {root_node} includes Apache-2.0 {nxt}"
+                hit = [name for name, ids in forbidden.items() if requires(labels.get(nxt), ids)]
+                if hit:
+                    failures.append(f"GPL-2.0-only {root_node} includes {hit[0]} {nxt}"
                                     + (f" through {' -> '.join(chain[1:])}" if len(chain) > 1 else ""))
                     continue
                 stack.append((nxt, chain + [nxt]))
+    for key, reason in include_exceptions.items():
+        if key not in used_exceptions or not reason.strip():
+            failures.append(f"stale or unexplained include exception: {key[0]}: {key[1]}")
     return failures
 
 
-def check(root: Path, exceptions: dict) -> int:
+def check(root: Path, exceptions: dict, include_exceptions: dict) -> int:
     paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
     source = [name for name in paths if name and is_source(root, name)]
     failures = [f"missing SPDX header: {name}" for name in source
                 if name not in exceptions and not labelled(root, name)]
-    failures += licence_rules(root, paths)
+    failures += licence_rules(root, paths, include_exceptions)
     for name, reason in exceptions.items():
         if name not in source or not reason.strip():
             failures.append(f"stale or unexplained SPDX exception: {name}")
@@ -281,4 +510,5 @@ if __name__ == "__main__":
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--no-exceptions", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(check(args.repo, {} if args.no_exceptions else EXCEPTIONS))
+    raise SystemExit(check(args.repo, {} if args.no_exceptions else EXCEPTIONS,
+                           {} if args.no_exceptions else INCLUDE_EXCEPTIONS))

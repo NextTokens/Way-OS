@@ -37,7 +37,7 @@
 #     cases on synthetic repositories (sanitize_export_test.py).
 #  10. SPDX coverage of tracked source files (spdx_check.py) and the checker's own host cases;
 #      its two licence rules (every identifier has its text under LICENSES/; no GPL-2.0-only
-#      file includes an Apache-2.0 header, directly or through others): spdx_check_test.py.
+#      file takes in an Apache-2.0 or GPL-3.0 file, directly or through others): spdx_check_test.py.
 #  11. The preview download tools (preview.sh): package, sign and verify, the round trip
 #     on a synthetic image in both forms, determinism, every tampering and malformed
 #     manifest that must fail, sign's key refusal, and one verdict line as the last line
@@ -1550,11 +1550,11 @@ spdx_case 0 .github/workflows/host.yml "a YAML file with its line passes" '# SPD
 spdx_case 1 services/Makefile "a Makefile without a line fails" 'all:\n\ttrue\n'
 spdx_case 0 notes/README "an extension-less text file is not source" 'Plain notes.\n'
 spdx_case 1 tools/instance/seed/user-data "a cloud-init seed file without a line fails" '#cloud-config\nusers: []\n'
-# The TEXTS and APACHE rules (spdx_check_test.py): their failing and passing cases.
+# The TEXTS and FORBIDDEN rules (spdx_check_test.py): their failing and passing cases.
 status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/spdx_check_test.py" > "$SCRATCH/spdx-test.out" 2>&1 || status=$?
 grep '^spdx-check-test: ' "$SCRATCH/spdx-test.out" | sed 's/^/way-tools:   /'
-expect 0 "$status" "the licence check's TEXTS and APACHE rules (spdx_check_test.py, exit status)"
+expect 0 "$status" "the licence check's TEXTS and FORBIDDEN rules (spdx_check_test.py, exit status)"
 
 # --- 11. the preview download tools ----------------------------------------------------------
 status=0

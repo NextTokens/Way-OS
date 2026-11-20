@@ -399,6 +399,10 @@ def main(argv):
     parser.add_argument('--outer')
     parser.add_argument('--kernel')
     parser.add_argument('--image', default='-')
+    parser.add_argument('--total', action='store_true',
+                        help='after the result line of each profile, one line for them all')
+    parser.add_argument('--all-profiles', action='store_true',
+                        help='every profile of the list must have a log: one without is NOT RUN')
     parser.add_argument('logs', nargs='*')
     args = parser.parse_args(argv)
     try:
@@ -426,6 +430,17 @@ def main(argv):
                                                                   'linux')),
                  'image': args.image}
         ok = True
+        totals = {'cases': 0, HELD: 0, OPEN: 0, FAILED: 0, 'NA': 0, 'NC': 0, NOTRUN: 0}
+        if args.all_profiles:
+            given = {p for p, _ in runs}
+            for profile in cases.profiles:
+                if profile not in given:
+                    ok = False
+                    n = len(cases.required[profile])
+                    totals['cases'] += n
+                    totals[NOTRUN] += n
+                    print(f'WAY-VERDICT {cases.battery}/{profile} FAIL cases={n} no log: '
+                          f'every case of the profile is NOT RUN')
         for profile, log in runs:
             try:
                 with open(log, encoding='utf-8', errors='replace') as f:
@@ -435,6 +450,18 @@ def main(argv):
                 return 2
             results, nc, unexpected = judge(cases, profile, lines)
             ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout)
+            totals['cases'] += len(cases.required[profile])
+            for status, _ in results.values():
+                totals[status] += 1
+            totals[FAILED] += len(unexpected)
+            totals['NC'] += len(nc)
+        if args.total:
+            print(f'WAY-VERDICT {cases.battery} {"PASS" if ok else "FAIL"} '
+                  f'profiles={len(runs)} cases={totals["cases"]} held={totals[HELD]} '
+                  f'open={totals[OPEN]} failed={totals[FAILED]} '
+                  f'not_applicable={totals["NA"]} not_covered={totals["NC"]} '
+                  f'not_run={totals[NOTRUN]} outer={ident["outer"]} kernel={ident["kernel"]} '
+                  f'image={ident["image"]}')
         return 0 if ok else 1
     except ListError as error:
         print(f'redteam-verdict: the list is refused: {error}', file=sys.stderr)

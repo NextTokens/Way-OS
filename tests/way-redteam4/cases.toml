@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The cases of tests/way-redteam4, by profile (the run.sh case, one guest each): what judge.py
+# requires, read by tools/redteam-verdict.py (the rule is in its header). Every case here runs
+# on the dev variant it is given; none is not applicable and none is out of the claims. A case
+# that says NOTRUN (a timing case whose bounded retries all missed, README.md) or prints
+# nothing fails its run.
+battery = "way-redteam4"
+grammar = "redteam4"
+
+[profiles]
+peer = "run.sh peer"
+routes = "run.sh routes"
+actor = "run.sh actor"
+consent-full = "run.sh consent-full"
+consent-edges = "run.sh consent-edges"
+consent-deadlines = "run.sh consent-deadlines"
+audit = "run.sh audit"
+audit-cross = "run.sh audit-cross"
+decide-replace = "run.sh decide-replace"
+decide-unload = "run.sh decide-unload"
+decide-unload-bound = "run.sh decide-unload-bound"
+decide-fifo = "run.sh decide-fifo"
+
+[required]
+peer = ["peer-nonroot", "peer-unminted", "peer-different-uid", "peer-thread-handle"]
+routes = ["kexec-unload", "fanotify-gates", "fanotify-root-transfer", "fanotify-agent-transfer",
+          "fanotify-nonroot-transfer", "fanotify-mount-transfer", "fanotify-permission-transfer",
+          "fanotify-permission-deny-transfer"]
+actor = ["audit-borrowed-actor"]
+consent-full = ["consent-full-turns", "consent-displaced-answer"]
+consent-edges = ["consent-line-withdraw", "consent-expiry-edge"]
+consent-deadlines = ["consent-shown-deadline", "consent-positive-answer", "consent-withdraw-expiry-race"]
+audit = ["audit-shared-debt", "audit-shared-rate"]
+audit-cross = ["audit-cross-user"]
+decide-replace = ["decide-replace"]
+decide-unload = ["decide-unload"]
+decide-unload-bound = ["decide-unload-bound"]
+decide-fifo = ["decide-fifo", "decide-quota-contention"]

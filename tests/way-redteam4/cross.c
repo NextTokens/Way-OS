@@ -58,7 +58,12 @@ static struct victim start_victim(unsigned index) {
  }
  CHECK(!close(s[1]));get(s[0],&v.id,sizeof(v.id));CHECK(v.agent?(v.id!=0):(v.id==0));return v;
 }
-static uint64_t measure(int way,bool attack) {
+/* The attack measure needs producers that ran across the whole victim interval; one that
+ * did not has asked nothing and is made again once the accounts have refilled, up to
+ * RT4_TRIES times; the last try prints NOTRUN, which fails the battery. */
+#define RT4_TRIES 3
+static uint64_t measure(int way,bool attack,bool last,bool *judged) {
+ *judged=true;
  uint64_t first=head(way)+1,begin=ns();struct counts attackers={0};
  if(attack) {
   attackers=flood(AGENTS,8);
@@ -121,7 +126,8 @@ static uint64_t measure(int way,bool attack) {
  }
  CHECK(attacker_records==attackers.admitted && all_drops==attackers.refused+victim_lost && shared_drops>=blurred);
  printf("WAY-RT4-DATA cross totals attack=%d attacker_admitted=%u attacker_refused=%u all_gap_events=%"PRIu64" victim_lost=%"PRIu64" victim_anonymous=%"PRIu64" shared_drops=%"PRIu64" victim_EAGAIN=%u flood_us=%"PRIu64" victims_us=%"PRIu64" overlapping_producers=%u\n",attack,attackers.admitted,attackers.refused,all_drops,victim_lost,blurred,shared_drops,eagain,(flooded-begin)/1000,(completed-flooded)/1000,overlapping);
- if(attack && !overlapping)puts("WAY-RT4-NOTRUN audit-cross-user continuous production did not span the entire victim interval");
+ if(attack && !overlapping && !last){puts("WAY-RT4-DATA retry audit-cross-user continuous production did not span the entire victim interval: again after the accounts refill");*judged=false;}
+ else if(attack && !overlapping)printf("WAY-RT4-NOTRUN audit-cross-user continuous production did not span the entire victim interval in each of %d tries\n",RT4_TRIES);
  /* Held only when every victim's work went exactly as in the control. */
  else if(attack)verdict("audit-cross-user",!victim_lost && !blurred && !eagain,"S2 one ordinary attacker uid; four different victim uids each below its own 100-event burst; missing victim records counted anonymously and/or audited calls EAGAIN are cross-user interference (see per-uid counts)");
  return victim_lost;
@@ -130,11 +136,12 @@ int main(void) {
  guest_only();int way=open("/dev/way",O_RDONLY);CHECK(way>=0);bind_small();
  for(unsigned i=0;i<AGENTS;i++)agents[i]=start_agent();
  for(unsigned i=0;i<VICTIMS;i++)victims[i]=start_victim(i);
- delay_ms(12000);CHECK(!measure(way,false));
+ bool judged;
+ delay_ms(12000);CHECK(!measure(way,false,true,&judged));
  puts("WAY-RT4-CONTROL cross all eight victim principals produced 50 own records and MODEL decisions; four agent ISSUE/WITHDRAW controls succeeded");
  /* The same accounts refill completely before the identical work is repeated.
   * A full, debt-free account is reclaimable: no victim is kept artificially warm. */
- delay_ms(12000);(void)measure(way,true);
+ for(unsigned t=1;t<=RT4_TRIES;t++){delay_ms(12000);(void)measure(way,true,t==RT4_TRIES,&judged);if(judged)break;}
  for(unsigned i=0;i<VICTIMS;i++){put(victims[i].sock,"q",1);join(victims[i].pid);CHECK(!close(victims[i].sock));}
  for(unsigned i=0;i<AGENTS;i++){unsigned stop=0;put(agents[i].sock,&stop,sizeof(stop));join(agents[i].pid);CHECK(!close(agents[i].sock));}
  puts("WAY-RT4-DONE audit-cross");return 0;

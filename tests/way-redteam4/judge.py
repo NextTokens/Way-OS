@@ -1,32 +1,37 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Require exactly one guest verdict for every case and the guest's completion."""
+"""Require exactly one guest verdict for every case and the guest's completion; then the one
+rule of the red-team batteries (tools/redteam-verdict.py, with cases.toml): a case that says
+NOTRUN, or that printed nothing, fails the run. NOTRUN is no longer allowed for any case."""
+import importlib.util
+import io
+import os
 import pathlib
 import re
 import sys
 
-CASES = {
-    'peer': ['peer-nonroot', 'peer-unminted', 'peer-different-uid', 'peer-thread-handle'],
-    'routes': ['kexec-unload', 'fanotify-gates', 'fanotify-root-transfer',
-               'fanotify-agent-transfer', 'fanotify-nonroot-transfer',
-               'fanotify-mount-transfer', 'fanotify-permission-transfer',
-               'fanotify-permission-deny-transfer'],
-    'actor': ['audit-borrowed-actor'],
-    'consent-full': ['consent-full-turns', 'consent-displaced-answer'],
-    'consent-edges': ['consent-line-withdraw', 'consent-expiry-edge'],
-    'consent-deadlines': ['consent-shown-deadline', 'consent-positive-answer',
-                          'consent-withdraw-expiry-race'],
-    'audit-cross': ['audit-cross-user'],
-    'audit': ['audit-shared-debt', 'audit-shared-rate'],
-    'decide-replace': ['decide-replace'],
-    'decide-unload': ['decide-unload'],
-    'decide-unload-bound': ['decide-unload-bound'],
-    'decide-fifo': ['decide-fifo', 'decide-quota-contention'],
-}
+HERE = pathlib.Path(__file__).resolve().parent
 
 
-def judge(case, data):
+def engine():
+    """The rule: a copy beside this file (run.sh hashes one into its sources), else the tree's."""
+    for path in (HERE / 'redteam-verdict.py', HERE.parents[1] / 'tools' / 'redteam-verdict.py'):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location('redteam_verdict', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise ValueError('no tools/redteam-verdict.py')
+
+
+RULE = engine()
+CASES = RULE.Cases(str(HERE / 'cases.toml')).required
+
+
+def judge(case, data, ident=None, out=None):
     lines = data.replace('\r', '').splitlines()
+    if case not in CASES:
+        raise KeyError(case)
     if any('WAY-RT4-FAILED' in line for line in lines):
         raise ValueError('guest fixture failed')
     if lines.count(f'WAY-RT4-DONE {case}') != 1:
@@ -38,20 +43,28 @@ def judge(case, data):
         match = re.fullmatch(r'WAY-RT4-(HELD|OPEN|NOTRUN) (\S+) (.+)', line)
         if match:
             actual.append((match[2], match[1], match[3]))
-    if sorted(item[0] for item in actual) != sorted(CASES[case]):
-        raise ValueError('missing, repeated or unexpected case verdict')
+    names = [item[0] for item in actual]
+    if len(set(names)) != len(names):
+        raise ValueError('repeated case verdict')
     for name, result, evidence in actual:
-        if result == 'NOTRUN' and name not in ('audit-shared-debt', 'audit-cross-user', 'decide-replace',
-                                             'decide-unload', 'decide-unload-bound',
-                                             'decide-fifo', 'decide-quota-contention',
-                                             'consent-withdraw-expiry-race'):
-            raise ValueError('unexpected unavailable case')
-        print(f'judge: {result} {name}: {evidence}')
+        print(f'judge: {result} {name}: {evidence}', file=out or sys.stdout)
+    cases = RULE.Cases(str(HERE / 'cases.toml'))
+    results, not_covered, unexpected = RULE.judge(cases, case, lines)
+    ident = ident or {'outer': os.environ.get('WL_RT4_OUTER') or RULE.git_commit(str(HERE.parents[1])),
+                      'kernel': os.environ.get('WL_RT4_KERNEL') or
+                      RULE.git_commit(os.environ.get('WL_KERNEL_SRC')),
+                      'image': '-'}
+    report = io.StringIO()
+    ok = RULE.report(cases, case, results, not_covered, unexpected, ident, report)
+    print(report.getvalue(), end='', file=out or sys.stdout)
+    if not ok:
+        raise ValueError('a case gave no verdict (NOT RUN) or an unexpected one: '
+                         + report.getvalue().splitlines()[0])
     return actual
 
 
 if __name__ == '__main__':
     try:
         judge(sys.argv[1], pathlib.Path(sys.argv[2]).read_text())
-    except (ValueError, KeyError) as error:
+    except (ValueError, KeyError, RULE.ListError) as error:
         raise SystemExit(f'judge: FAILED: {error}')

@@ -1,28 +1,62 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Outside-judge checks; no governance ioctl or guest payload runs on the host."""
+"""Outside-judge checks; no governance ioctl or guest payload runs on the host.
+
+Usage: judge-test.py [--judge <judge.py>]
+  --judge  put the same logs through another judge (the judge of an earlier tree): the
+           checks of the one rule then report which of them that judge gets wrong.
+"""
 import contextlib
+import importlib.util
 import io
-from judge import CASES, judge
+import pathlib
+import sys
+import tempfile
 
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(f'judge_{abs(hash(str(path)))}', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+OTHER = sys.argv[2] if len(sys.argv) == 3 and sys.argv[1] == '--judge' else None
+JUDGE = load(OTHER or HERE / 'judge.py')
+CASES = JUDGE.CASES
+RULE = load(HERE.parents[1] / 'tools' / 'redteam-verdict.py')
 checks = 0
+wrong = []
 
 
-def accepts(case, text, expected):
+def accepts(case, text, expected, what='table'):
     global checks
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            judge(case, text)
+            JUDGE.judge(case, text)
         accepted = True
-    except ValueError:
+    except (ValueError, KeyError, RULE.ListError):
         accepted = False
-    assert accepted == expected, (case, text)
     checks += 1
+    if accepted != expected:
+        if OTHER:
+            wrong.append(f'{what}: {case}: accepted={accepted}, the rule says {expected}')
+        else:
+            raise AssertionError((case, what, text))
+
+
+def rows_of(case, verdict='HELD'):
+    return [f'WAY-RT4-{verdict} {name} checked control' for name in CASES[case]]
+
+
+def run(rows, case):
+    return '\n'.join(rows + [f'WAY-RT4-DONE {case}', 'run-vm: PASS (serial.log)'])
 
 
 for case, names in CASES.items():
-    rows = [f'WAY-RT4-HELD {name} checked control' for name in names]
-    rows += [f'WAY-RT4-DONE {case}', 'run-vm: PASS (serial.log)']
+    rows = rows_of(case) + [f'WAY-RT4-DONE {case}', 'run-vm: PASS (serial.log)']
     text = '\n'.join(rows)
     accepts(case, text, True)
     accepts(case, text.replace('\n', '\r\n'), True)
@@ -32,4 +66,81 @@ for case, names in CASES.items():
         accepts(case, '\n'.join(rows[:index] + rows[index+1:]), False)
     accepts(case, text + '\n' + rows[0], False)
     accepts(case, text + '\nWAY-RT4-HELD unrelated invented', False)
-print(f'judge-test: PASS ({checks} table-driven assertions; no guest cases run)')
+table = checks
+
+# The one rule. Every case of every profile that says NOTRUN fails its run, whatever the case:
+# the old judge let eight named cases say it (seven timing cases and audit-shared-debt, which
+# never prints it), so a run could end PASS with no verdict on them.
+for case, names in CASES.items():
+    for i, name in enumerate(names):
+        rows = rows_of(case)
+        rows[i] = f'WAY-RT4-NOTRUN {name} scheduling missed the window in each of 3 tries'
+        accepts(case, run(rows, case), False, 'an unlisted not run')
+# A required case that printed nothing, in a run whose other cases all held: fails.
+for case, names in CASES.items():
+    if len(names) > 1:
+        accepts(case, run(rows_of(case)[1:], case), False, 'a required case missing')
+
+# The rule's lists, on a list made for the purpose: one case not applicable on one profile.
+with tempfile.TemporaryDirectory() as tmp:
+    good = pathlib.Path(tmp, 'cases.toml')
+    good.write_text('''battery = "rt4-test"
+grammar = "redteam4"
+[profiles]
+a = "profile a"
+b = "profile b"
+[required]
+a = ["one", "two"]
+b = ["one", "two"]
+[[not_applicable]]
+case = "two"
+profiles = ["a"]
+reason = "CONFIG_EXAMPLE is not set in the variant of profile a"
+''')
+    cases = RULE.Cases(str(good))
+    ident = {'outer': 'host', 'kernel': 'host', 'image': '-'}
+
+    def rule(profile, lines, expected, what):
+        global checks
+        results, nc, unexpected = RULE.judge(cases, profile, lines)
+        out = io.StringIO()
+        ok = RULE.report(cases, profile, results, nc, unexpected, ident, out)
+        checks += 1
+        assert ok == expected, (what, out.getvalue())
+        return out.getvalue()
+
+    na = ['WAY-RT4-HELD one control', 'WAY-RT4-NOTRUN two not built in this variant']
+    out = rule('a', na, True, 'a listed not applicable')
+    assert 'PASS cases=2 held=1 open=0 failed=0 not_applicable=1(two) not_covered=0 not_run=0 ' \
+        'outer=host kernel=host image=-' in out, out
+    assert 'NOT APPLICABLE two: CONFIG_EXAMPLE is not set' in out, out
+    out = rule('b', na, False, 'not applicable on a profile the list does not name')
+    assert 'NOT RUN two: not built in this variant' in out, out
+    out = rule('a', ['WAY-RT4-HELD one control'], False, 'a required case missing')
+    assert 'NOT RUN two: printed nothing' in out, out
+    for name, extra in (
+            ('both lists', '[[not_covered]]\ncase = "two"\nreason = "out of the claims"\n'),
+            ('required and not covered', '[[not_covered]]\ncase = "one"\nreason = "x"\n'),
+            ('not applicable where not required',
+             '[[not_applicable]]\ncase = "three"\nprofiles = ["a"]\nreason = "x"\n'),
+            ('no reason', '[[not_applicable]]\ncase = "one"\nprofiles = ["b"]\nreason = ""\n'),
+            ('not applicable everywhere',
+             '[[not_applicable]]\ncase = "two"\nprofiles = ["b"]\nreason = "x"\n')):
+        bad = pathlib.Path(tmp, 'bad.toml')
+        bad.write_text(good.read_text() + extra)
+        try:
+            RULE.Cases(str(bad))
+        except RULE.ListError:
+            checks += 1
+            continue
+        raise AssertionError(f'the list with {name} was accepted')
+
+# This battery's own list is consistent.
+RULE.Cases(str(HERE / 'cases.toml'))
+if OTHER:
+    print(f'judge-test: {len(wrong)} checks are judged otherwise than the rule says by {OTHER}:')
+    for line in wrong:
+        print(f'  {line}')
+    sys.exit(1 if wrong else 0)
+print(f'judge-test: PASS ({checks} assertions: {table} of the table, {checks - table} of the '
+      f'one rule; no guest cases run)')

@@ -12,13 +12,22 @@ export WL_KERNEL_OUT=${WL_KERNEL_OUT:-$WL/local/build/kernel-way-coverage}
 kernel_out dev
 if [ "${1:-all}" = all ]; then
     failed=
+    mkdir -p "$WL/local/tmp/way-coverage/runs"
+    WL_RT4_RUNS=$(mktemp "$WL/local/tmp/way-coverage/runs/all.XXXXXXXX")
+    export WL_RT4_RUNS
     for case in peer routes actor consent-full consent-edges consent-deadlines audit audit-cross decide-replace decide-unload decide-unload-bound decide-fifo; do
         if ! sh "$0" "$case"; then
             failed="${failed:+$failed }$case"
         fi
     done
-    if [ -n "$failed" ]; then
-        echo "way-redteam4 failed cases: $failed" >&2
+    # The battery's result line: the one rule over every run's log (a run that never reached
+    # its judge has no log in the list, and its cases are NOT RUN there).
+    total=0
+    # shellcheck disable=SC2046
+    python3 tools/redteam-verdict.py --cases tests/way-redteam4/cases.toml --total --all-profiles \
+        $(cat "$WL_RT4_RUNS") || total=$?
+    if [ -n "$failed" ] || [ "$total" -ne 0 ]; then
+        echo "way-redteam4 failed cases: ${failed:-none by its own judge; the rule failed}" >&2
         exit 1
     fi
     exit 0
@@ -38,7 +47,7 @@ mkdir -p "$WL/local/tmp/way-coverage/runs"
 export TMPDIR=$(mktemp -d "$WL/local/tmp/way-coverage/runs/$case.XXXXXXXX")
 echo "way-redteam4 run: $TMPDIR"
 mkdir "$TMPDIR/include" "$TMPDIR/include/linux" "$TMPDIR/payload" "$TMPDIR/sources"
-cp tests/way-redteam4/* "$TMPDIR/sources/"
+cp tests/way-redteam4/* tools/redteam-verdict.py "$TMPDIR/sources/"
 for header in way.h lsm.h way_consent.h way_engine.h way_decide.h; do
     cp "$WL_KERNEL_SRC/include/uapi/linux/$header" "$TMPDIR/include/linux/"
 done
@@ -63,10 +72,13 @@ cp "$TMPDIR/sources/test.sh" "$TMPDIR/payload/test.sh"
 printf '%s\n' "$case" > "$TMPDIR/payload/case"
 name=way-redteam4-$case-$(date +%Y%m%d-%H%M%S)-$$
 WL_GUEST_MODULES=none WL_GUEST_PAYLOAD="$TMPDIR/payload" sh tools/mk-initramfs.sh "$name"
-export WL_VM_CPUS=2 WL_VM_MEMORY=1024 WL_VM_SECONDS=180
+# 300 s: the timing cases may retry (decide.c, cross.c, consent.c: up to three tries each).
+export WL_VM_CPUS=2 WL_VM_MEMORY=1024 WL_VM_SECONDS=300
 if ! nice -n 10 sh tools/run-vm.sh "$name" > "$TMPDIR/run.log" 2>&1; then
     cat "$TMPDIR/run.log"
     exit 1
 fi
 cat "$TMPDIR/run.log"
-python3 "$TMPDIR/sources/judge.py" "$case" "$TMPDIR/run.log"
+[ -z "${WL_RT4_RUNS:-}" ] || printf '%s=%s\n' "$case" "$TMPDIR/run.log" >> "$WL_RT4_RUNS"
+WL_RT4_OUTER=$(cat "$TMPDIR/outer-commit") WL_RT4_KERNEL=$(cat "$TMPDIR/kernel-commit") \
+    python3 "$TMPDIR/sources/judge.py" "$case" "$TMPDIR/run.log"

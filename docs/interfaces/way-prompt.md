@@ -80,7 +80,10 @@ sh tests/way-prompt/regressions.sh
 
 The preparation installs Ubuntu's `cage` and `wayland-utils`, with no recommended
 packages. Tested versions: Cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 and
-wayland-utils 1.3.0-1. Cage was chosen because it runs one kiosk client, uses logind
+wayland-utils 1.3.0-1 (default base). On the Debian base (`WL_INSTANCE_DIST=debian`) the same
+payload installs Cage 0.2.0-2, wlroots 0.18.2-3, libseat 0.9.1-1 and wayland-utils 1.2.0-2, and
+the kiosk units do not start yet: systemd 257's logind has no `user-light` session class
+([way-desktop.md](way-desktop.md), "Both shells"; OPEN). Cage was chosen because it runs one kiosk client, uses logind
 through libseat, and needs no desktop shell or extensions. Its default disables VT
 shortcuts; the service deliberately omits `-s`. See [Cage's distribution manual](https://manpages.debian.org/unstable/cage/cage.1.en.html).
 No third-party source or Rust crates are fetched. Rust handles the presenter lifecycle

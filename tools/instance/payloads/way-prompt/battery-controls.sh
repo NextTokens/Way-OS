@@ -40,3 +40,10 @@ if [ -e /dev/vcs8 ]; then
 else
     echo 'WAY-RT5-CONTROL tty-screen /dev/vcs8 does not exist before a card (VT 8 not allocated)'
 fi
+# Report only: the action modes the Shell binds its own Overview keys in (its source, from the
+# library's resources), the pattern the extension's toggle-ask follows.
+lib=$(find /usr/lib -name 'libshell-*.so' 2>/dev/null | head -n 1)
+if [ -n "$lib" ]; then
+    gresource extract "$lib" /org/gnome/shell/ui/overviewControls.js 2>/dev/null |
+        grep -A 4 "'toggle-application-view'" | tr -s ' \n' ' ' | sed 's/^/WAY-SHELL-SOURCE /; s/$/\n/'
+fi

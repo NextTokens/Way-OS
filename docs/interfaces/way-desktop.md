@@ -1,4 +1,4 @@
-# Way Desktop: Ask Bar and graphical consent on GNOME 50
+# Way Desktop: Ask Bar and graphical consent on GNOME 48 and 50
 
 The card and attention kiosk show plain trust guidance: the real screen shows
 the holder's set private phrase; the documented attention key brings the real
@@ -66,6 +66,95 @@ are unchanged. The service suite's scratch override is used; a private copy of t
 driver substitutes only its root lookup and scratch path. The kernel drivers run in a
 private copied fixture, as W1's regressions do. This keeps sockets, temporary credentials,
 initramfs images and logs under this unit's scratch instead of overwriting other sessions.
+
+## Both shells: GNOME 48 (Debian base) and GNOME 50 (default base)
+
+While both bases exist (`docs/interfaces/way-instance.md`, "Bases"), the desktop code runs
+unchanged on both. Each suite runs on the base `WL_INSTANCE_DIST` chooses, on that base's
+`desktop` and `way-prompt` disks (`tools/instance/payloads/desktop`, `way-prompt-prepare`;
+both payloads carry a `bases` file).
+
+**The desktop layer.** One payload, one package list per base (`packages.ubuntu`:
+`ubuntu-desktop-minimal network-manager pkexec`; `packages.debian`: `gnome-core
+network-manager`, from Debian's `main` through the base's pinned snapshot only), no
+recommended packages. The account is the base's own: `account.sh` reads `.way-base`
+(`WL_INSTANCE_USER`), or, on the default base, which has none, the default user of the image's
+own cloud-init configuration; no payload or test names an account. GDM's file is the one that
+base's GDM reads: Debian's `/etc/gdm3/daemon.conf`, Ubuntu's (patched) `/etc/gdm3/custom.conf`.
+It sets automatic login, `WaylandEnable=true` and `XorgEnable=false`.
+
+**Wayland only, and it cannot be otherwise.** GNOME 48 still has an X11 session (Debian's
+`gnome-session-xsession`, "GNOME on Xorg") and GDM 48 starts Xorg when an X server is
+installed and Wayland fails or is not chosen; GNOME 50 has neither. `wayland-only.sh` runs at
+the end of the layer's build and fails it (no disk is kept) when an X server package (Xorg's,
+Xvfb, Xnest, Xephyr, a VNC X server, or a package providing `xserver`) or
+`gnome-session-xsession` is installed, an X server program is on the system's paths, GDM would
+find a session file where it looks for X sessions (`/usr/share/xsessions`,
+`/usr/local/share/xsessions`, `/etc/X11/sessions`, `/usr/share/gdm/BuiltInSessions`), no
+Wayland session exists, or GDM's file turns Wayland off or does not turn Xorg off. Every
+reason is printed. `tests/way-desktop/layer-control.sh` is its negative control: the same
+layer with `gnome-session-xsession` added must fail on the check. The way-desktop and
+way-prompt payloads run the same check (without the GDM key, which older disks lack) on the
+disk under test, and `payloads/desktop-check` refuses an X11 session or offered X session.
+Xwayland is installed on both bases and is not an X server of that kind: the compositor
+starts it for X clients of the session it belongs to (below).
+
+**What changed in the code for 48.** Two things, both in the extension:
+
+| Change | Why |
+|---|---|
+| `metadata.json` declares `"shell-version": ["48", "50"]` | Shell 48 refuses an extension that does not name it (state OUT OF DATE). Never `disable-extension-version-validation`, which would admit any user extension of any version. |
+| `toggle-ask` is bound in `Shell.ActionMode.NORMAL \| Shell.ActionMode.OVERVIEW` | Debian's Shell 48 starts the session in the Overview (upstream's default; Ubuntu's 50 does not), and the Shell filters a binding outside the current action mode before it fires: Super+/ went to the Overview's search. The Shell's own Overview bindings use the same pair on 48 and 50. Not a timer, not closing the Overview: the shortcut works in the state the session is in. Never a modal mode: while the card holds its SYSTEM_MODAL grab the bar cannot open (and `_openAsk` refuses while a card exists). |
+
+The payloads record the start state from the Shell's own D-Bus property
+(`org.gnome.Shell` `OverviewActive`: `true` on Debian, `false` on Ubuntu) and run the Ask Bar
+step in it. Before the card steps they hide the Overview through the same property and wait
+until the Shell reports it hidden: the card steps compare the desktop around the card with a
+cover window, and the prompt and attention walks need an ordinary window to show as one, not
+as an Overview preview. That is fixture state, not part of the security behaviour; the card
+itself is the same `ModalDialog` either way.
+
+Nothing else changed: `St.BoxLayout`'s `vertical` is deprecated in 48 in favour of
+`orientation` and still works on both. The arming delay starts at the first `after-paint`
+after `opened` on both Shells; the walk's early click is refused on both (the judge requires
+the refusal inside 600 ms).
+
+**Interfaces the desktop code uses, and the versions they were seen working on** (default
+base: Ubuntu 26.04; Debian base: Debian 13, snapshot 20261118T000000Z):
+
+| Interface | Used by | Default base | Debian base |
+|---|---|---|---|
+| GNOME Shell extension API: `Extension`, `getSettings`, `Main.wm.addKeybinding`/`removeKeybinding` (`Meta.KeyBindingFlags.IGNORE_AUTOREPEAT`, `Shell.ActionMode`), `Main.layoutManager.addChrome`/`removeChrome`/`primaryMonitor`, `ModalDialog` (`contentLayout`, `setInitialKeyFocus`, `open`, `close`, `opened`, `captured-event`), `global.stage` `captured-event`/`after-paint`/`set_key_focus` | `desktop/extension` | gnome-shell 50.1-0ubuntu1.5 | gnome-shell 48.7-0+deb13u2 |
+| Mutter/Clutter/St (via the Shell): `Clutter.EventType`, `KEY_*`, `EVENT_STOP`, `ActorAlign`, `St.BoxLayout`/`Label`/`Entry`/`ScrollView`/`Button` | `desktop/extension` | libmutter-18-0 50.1-0ubuntu2.5 | libmutter-16-0 48.7-0+deb13u1 |
+| GIO: `SocketClient`, `UnixSocketAddress`, `DataInputStream`, `SubprocessLauncher` | extension | GLib 2.88.0 | GLib 2.84.4 |
+| `org.gnome.Shell` `OverviewActive` (D-Bus property, read and set) | the payloads | 50.1 | 48.7 |
+| `gnome-extensions info`, `gsettings`, `glib-compile-schemas`, `dconf update` | the payloads | as the Shell | as the Shell |
+| GDM: automatic login, `WaylandEnable`, `XorgEnable` | desktop layer | gdm3 50.1 (`custom.conf`) | gdm3 48.0-2 (`daemon.conf`) |
+| GTK 4 through `gjs -m`: `Application`, `ApplicationWindow`, `fullscreen`, `present`; for the kiosk card `CssProvider.load_from_string`, `StyleContext.add_provider_for_display`, `Window({decorated:false})`, `Overlay`, `Box`, `Entry`, `Button({focusable:false})`, `EventControllerKey` (capture phase), the frame clock's `after-paint`, `close-request` | `tests/way-desktop/cover.js`, `desktop/prompt/card.js`, `no-card.js` | GTK 4.22.4, libadwaita 1.9.1, gjs 1.88.0 | GTK 4.18.6, libadwaita 1.7.6, gjs 1.82.3 |
+| Kiosk compositor: `cage --` with `WLR_BACKENDS=drm,libinput`, `WLR_RENDERER=pixman`, `LIBSEAT_BACKEND=logind`; `wlr_xwayland_create` interposed | `desktop/prompt/*.service` | cage 0.2.1-1, wlroots 0.19.2-1, libseat 0.9.2-2 | cage 0.2.0-2, wlroots 0.18.2-3, libseat 0.9.1-1: **the kiosk units do not start** (next row); in probes with another session class, cage reported "Cannot create XWayland server" under the interposer |
+| logind and the service manager: `PAMName`, `TTYPath=/dev/tty8`, `XDG_SESSION_CLASS=user-light`, `ActivateSession`, `systemctl freeze`/`thaw`, `FreezerState`, `RuntimeMaxSec`, `InvocationID` | `desktop/prompt/session-control`, `restore-session`, the kiosk units | systemd 259.5 | systemd 257.13: **OPEN**. Its logind has no `user-light` class (added in 258): `pam_systemd` refuses the session, both kiosk units fail at PAM and the card fails closed (denied, nothing runs). Of 257's classes, `user-incomplete` and `background-light` give a seat0/VT 8 session without a user manager but may not take devices ("Session class doesn't support taking device control"); `user`, `greeter` and `lock-screen` take devices and start `user@61200.service` (session bus, PipeWire and the rest). A choice for the lead, not made here |
+| PAM: `pam_unix`, `pam_systemd`, `pam_permit`; `common-session` and `common-session-noninteractive` | `desktop/prompt/install-guest.sh`, `pam_way_rights.c` | as the base | as the base |
+| Xwayland (not used by our code; present for the user's X clients) | | 24.1.10 | 24.1.6 |
+
+**X clients in the user's session (Xwayland), 48 against 50.** Both Shells listen on `:0` and
+start Xwayland for X clients of the session (on Debian's 48 it was already running for
+`gsd-xsettings`). An X client of the desktop user, unconfined, can connect with the session's
+cookie (`XAUTHORITY` in the user's manager environment) and use XTEST to fake input to other X
+clients. Our in-desktop pieces are not X windows: the Ask Bar and the consent card are Shell
+actors drawn by the compositor, so such a client cannot list them, cannot read their pixels
+(`GetImage` of the root window over the card is refused: rootless Xwayland holds no Wayland
+surface), and its XTEST keys and clicks go to X clients only. `tests/way-desktop/x_probe.py`
+shows it on both bases while the card waits: the probe's own X window receives the key it
+fakes (the positive control), then three Returns (Return denies) and a click on APPROVE leave
+the card untouched. What differs on 48 is not Xwayland but the X11 session: under "GNOME on
+Xorg" the Shell itself is an X client and any X client of the user could watch and inject into
+the card. That session is what the layer refuses. The kiosk card and attention screen run on
+VT 8 in their own compositor, without any X listener (the interposer): on the default base; on
+the Debian base they do not start yet (the session-class row above).
+On Shell 50 the probe's positive control did not hold: its own X window did not receive the key
+XTEST faked (on 48 it did), so there the card result shows nothing about XTEST; why (Xwayland
+24.1.10 routing XTEST elsewhere, or the window manager not giving the probe focus) was not
+determined.
 
 ## Ask Bar
 

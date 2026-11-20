@@ -187,7 +187,8 @@ The guest writes the results disk, so the host reads it back within fixed bounds
 (`tools/readback.py --strict`): it parses the file system itself, with no tool run on it, and
 copies only regular files and folders, at most 10000 entries, 16 folders deep, no file and no
 sum of files larger than the disk (64 MiB by default, `WL_INSTANCE_RESULTS_SIZE`), every name a
-single component without control characters. Files are streamed into folders the host makes
+single component without control characters, every entry an inode in use past the reserved ones;
+nothing it makes is group- or world-writable. Files are streamed into folders the host makes
 new, beside `results/`, and moved into it only when the whole disk was read. Otherwise nothing
 is kept in `results/` and the run fails: `run-instance: the results disk was not read back:
 refused: <why>`. The largest results folder on record holds 39 entries and 1.38 GB (an image

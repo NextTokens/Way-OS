@@ -115,11 +115,20 @@ python3 image/install.py way-preview.qcow2 fresh.qcow2
 
 `saved-home/home` holds the home folders and `saved-home/etc-way/setup` the setup record. Only
 regular files and folders are copied, within fixed bounds (the byte bounds are the root
-filesystem's size); links, pipes, sockets and devices are not, and the last line says how many
-there were. If the filesystem is refused, nothing is copied and one line says why. Owners and
-set-id bits are not kept. The fresh disk asks for the account and the two consent questions
-again at first boot. Plain equivalent, on the raw copy made as in level 2, with the tool's own
-reader and bounds:
+filesystem's size). If the filesystem is refused, nothing is copied and one line says why.
+Three things to know about the copy:
+- Links, pipes, sockets and devices are not copied, and only their number is reported, in the
+  last line (nothing is said when there are none): a setting kept in your home folder as a link (a
+  linked configuration file, say) does not come back, and you are not told which one it was.
+- The disk is read as it stands: a journal the broken VM did not finish writing is not replayed,
+  so the last changes made before a crash can be missing from the copy.
+- Every copied file and folder gets its owner's read and write (and a folder its search)
+  permission, and loses group and world write: nothing in the copy is writable by others.
+  Owners and set-id bits are not kept.
+
+The fresh disk asks for the account and the two consent questions again at first boot. Plain
+equivalent, on the raw copy made as in level 2, with the tool's own reader and bounds (the tool
+also checks first that `/home` is a folder and `/etc/way/setup` a regular file):
 
 ```sh
 python3 tools/readback.py --skip-special --offset <root partition byte offset> \

@@ -47,14 +47,14 @@ for start in $(sfdisk -d "$work/disk.raw" 2>/dev/null | sed -n 's/.*start= *\([0
     rm -rf "$work/journal"
     status=0
     refusal=$(python3 -I "$(dirname "$0")/readback.py" --strict --offset "$((start * 512))" \
-        --entries 10000 --depth 8 --file-bytes 1073741824 --bytes 4294967296 \
+        --entries 10000 --depth 8 --file-bytes 536870912 --bytes 4294967296 \
         "$work/disk.raw" "$work/journal" /var/log/journal journal 2>&1 >/dev/null) || status=$?
     case $status in
     0) ;;
     3) continue ;;
     *) fail "the journal of $disk was not read back: $(printf '%s\n' "${refusal#readback: }" | tail -n 1)" ;;
     esac
-    if [ -n "$(find "$work/journal" -name '*.journal' 2>/dev/null | head -n 1)" ]; then
+    if [ -n "$(find "$work/journal" -type f -name '*.journal' 2>/dev/null | head -n 1)" ]; then
         found=$start
         break
     fi
@@ -62,7 +62,7 @@ done
 rm -f "$work/disk.raw"
 [ -n "$found" ] || fail "no journal on $disk (/var/log/journal on none of its partitions)"
 # The journal directory is the one named after the machine.
-dir=$(dirname "$(find "$work/journal" -name '*.journal' | head -n 1)")
+dir=$(dirname "$(find "$work/journal" -type f -name '*.journal' | head -n 1)")
 status=0
 echo WAY-JOURNAL-BEGIN > "$work/records"
 journalctl -D "$dir" -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP \

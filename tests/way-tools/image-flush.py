@@ -249,8 +249,8 @@ def walk_once(module, run, disk, boot, mode, first_boot):
 
 def burst_marker(module, disk, run):
     """The burst's completion line in the journal on the disk (tools/readback.py --strict, no
-    mount, within the bounds of tools/boot-journal.sh; a walked disk's journal of record: 2 files
-    of 8 MiB), or None."""
+    mount, within the bounds of tools/boot-journal.sh: 512 MiB a file, 4 GiB in all; a walked
+    disk's journal of record: 2 files of 8 MiB), or None."""
     if not disk.exists():
         return None
     work = run / 'journal-read'
@@ -264,16 +264,18 @@ def burst_marker(module, disk, run):
         import readback  # pylint: disable=import-outside-toplevel
         try:
             readback.extract(raw, work / 'copy', [('/var/log/journal', 'journal')], strict=True, offset=offset,
-                             bounds=readback.Bounds(entries=10000, depth=8, file_bytes=1024 ** 3,
+                             bounds=readback.Bounds(entries=10000, depth=8, file_bytes=512 * 1024 ** 2,
                                                     total_bytes=4 * 1024 ** 3))
         except readback.Absent:
             return None
         raw.unlink()
-        wanted = re.compile(rb'way-burst-done-' + BURST_TOKEN.encode() + rb' ran=\d+ executed=\d+ statuses=[0-9:,]*')
-        for path in sorted((work / 'copy').rglob('*.journal')):
-            found = wanted.search(path.read_bytes())
+        # Searched in pieces (readback.search), never read whole: a match of at most 1 KiB.
+        wanted = re.compile(rb'way-burst-done-' + BURST_TOKEN.encode() +
+                            rb' ran=\d{1,9} executed=\d{1,9} statuses=[0-9:,]{0,900}')
+        for path in sorted(path for path in (work / 'copy').rglob('*.journal') if path.is_file()):
+            found = readback.search(path, wanted, 1024)
             if found:
-                return found.group(0).decode()
+                return found.decode()
         return None
     finally:
         shutil.rmtree(work, ignore_errors=True)

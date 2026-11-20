@@ -10,6 +10,9 @@ mounted and no file-system tool is run on it), and what is copied is held to thi
 - Names: one component each, never empty, `.` or `..`, no `/`, no NUL, valid UTF-8 without a
   control character, no two alike in one folder; the path below the destination at most
   --path bytes.
+- Inodes: an entry must name an inode in use (with links and no deletion time) past the
+  reserved ones (the root among them), never one flagged as compressed, and never a folder met
+  before: not the root, not a folder on the way down to a source, not one under a second name.
 - Kinds and sizes come from the inode, and the folder entry's type must agree with it.
   --strict refuses anything but regular files and folders; --skip-special neither creates nor
   follows links, pipes, sockets and devices, and says how many it left out. A folder met under a
@@ -25,9 +28,14 @@ mounted and no file-system tool is run on it), and what is copied is held to thi
   words and numbers only (never a name from the image).
 - Memory: one folder's bytes at a time (a folder is read to its end before a folder in it is
   entered), the names of the folders still to enter, and one piece of a file.
-- Modes: the inode's permission bits, with the owner's read and write (and search, for a folder)
-  added; set-id and sticky bits and owners are not kept. Access and modification times (seconds)
-  are kept.
+- Modes: the inode's permission bits with the owner's read and write (and search, for a folder)
+  added and group and world write removed: nothing is made group- or world-writable on the host,
+  whatever the image says. Set-id and sticky bits and owners are not kept. Access and
+  modification times (seconds) are kept.
+- A termination, hang-up, quit or interrupt signal ends the read as a refusal, and the staging
+  folder is removed; a stop that no handler sees (SIGKILL, a power loss) can leave it behind,
+  beside the destination and named .readback-<hex>, never in the destination.
+- Files that were copied are read back by callers in pieces (search(), small()), never whole.
 
   readback.py [--offset BYTES] (--strict | --skip-special) [--into-empty] [bounds]
               IMAGE DESTINATION SOURCE TARGET [SOURCE TARGET ...]
@@ -39,10 +47,13 @@ copied (one line on standard output says what), 1 refused, 2 usage, 3 nothing to
 file system at the offset, or a SOURCE that is not there).
 """
 import argparse
+import contextlib
 import os
 import re
 import secrets
+import signal
 import stat
+import threading
 import struct
 import sys
 import time
@@ -64,6 +75,35 @@ class Refused(Exception):
 
 class Absent(Refused):
     """Nothing to read: no ext4 file system there, or the path asked for is not in it."""
+
+
+COMPRESSED_FL = 0x4
+FIRST_INODE = 11
+STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGINT)
+
+
+@contextlib.contextmanager
+def stoppable():
+    """While a read runs, a termination, hang-up, quit or interrupt signal raises Refused, so that every
+    finally clause (the staging folder's removal among them) runs; a second signal during that
+    is ignored. Only in the main thread, where Python delivers signals."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    stopping = []
+
+    def stop(number, _):
+        if stopping:
+            return
+        stopping.append(number)
+        raise Refused(f'stopped by signal {number}')
+    before = {number: signal.signal(number, stop) for number in STOPPING}
+    try:
+        yield
+    finally:
+        stopping.append(None)
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 class Bounds:
@@ -93,6 +133,11 @@ class Image(ext4.Ext4):
         self.allowed = self.fetched + bounds.metadata + self.total_bytes
         self.charged = 0
         self.entries_met = 0
+        # The first inode that is not reserved (the superblock's, never below ext4's own 11).
+        block = self.at(1024, 1024)
+        revision, = struct.unpack_from('<I', block, 0x4c)
+        self.first_inode = max(FIRST_INODE, struct.unpack_from('<I', block, 0x54)[0] if revision else 0)
+        self.ancestors = set()
 
     def at(self, offset, size):
         self.metadata += size
@@ -111,6 +156,20 @@ class Image(ext4.Ext4):
         node = ext4.Inode(number, raw)
         node.atime, = struct.unpack_from('<I', raw, 8)
         node.mtime, = struct.unpack_from('<I', raw, 16)
+        node.dtime, = struct.unpack_from('<I', raw, 20)
+        return node
+
+    def entry_inode(self, number, kind):
+        """The inode a folder entry names, held to what an entry may name."""
+        if number < self.first_inode:
+            raise Refused(f'an entry names the reserved inode {number}')
+        node = self.inode(number)
+        if not node.links or node.dtime:
+            raise Refused(f'an entry names the freed inode {number}')
+        if stat.S_IFMT(node.mode) != kind:
+            raise Refused(f'the entry type of inode {number} disagrees with the inode')
+        if node.flags & COMPRESSED_FL:
+            raise Refused(f'inode {number} is flagged as compressed')
         return node
 
     def tick(self):
@@ -123,6 +182,8 @@ class Image(ext4.Ext4):
             raise Refused(f'inode {node.number} is not a folder')
         if node.size > self.bounds.directory:
             raise Refused(f'folder inode {node.number} passes the folder bound of {self.bounds.directory} bytes')
+        if node.flags & COMPRESSED_FL:
+            raise Refused(f'inode {node.number} is flagged as compressed')
         return self.entries(node)
 
     def children(self, node):
@@ -140,10 +201,7 @@ class Image(ext4.Ext4):
             if not raw or raw in (b'.', b'..') or '/' in text or \
                     any(ord(c) < 32 or 127 <= ord(c) < 160 for c in text):
                 raise Refused(f'a name in folder inode {node.number} is not a plain single component')
-            child = self.inode(number)
-            if stat.S_IFMT(child.mode) != kind:
-                raise Refused(f'the entry type of inode {number} disagrees with the inode')
-            yield raw, child
+            yield raw, self.entry_inode(number, kind)
 
     def lookup(self, path):
         """The inode at an absolute path; no link is followed. Only the entry named is read."""
@@ -151,36 +209,53 @@ class Image(ext4.Ext4):
         if parts[0] or any(part in ('.', '..') for part in parts):
             raise Refused('a source is not an absolute path of plain components')
         node = self.inode(2)
+        on_the_way = []
         for part in filter(None, parts):
             if not stat.S_ISDIR(node.mode):
                 raise Absent('a source is not in the file system')
+            on_the_way.append(node.number)
             for number, kind, name in self.folder_entries(node):
                 self.tick()
                 if name == part:
-                    node = self.inode(number)
-                    if stat.S_IFMT(node.mode) != kind:
-                        raise Refused(f'the entry type of inode {number} disagrees with the inode')
+                    node = self.entry_inode(number, kind)
+                    if node.number in on_the_way:
+                        raise Refused(f'folder inode {number} is met under a second name')
                     break
             else:
                 raise Absent('a source is not in the file system')
+        # The folders on the way down: a copy below them must never enter them again.
+        self.ancestors.update(on_the_way)
         return node
 
-    def runs(self, node):
-        """(offset in the file, bytes) pieces of a regular file's written parts, in order; the
-        file's size is charged whole against the byte bounds first."""
+    def charge(self, node, limit=None):
+        """Hold a regular file to every bound before anything of it is read, allocated or
+        written; its size is then charged whole."""
         size = node.size
         if not stat.S_ISREG(node.mode):
             raise Refused(f'inode {node.number} is not a regular file')
+        if limit is not None and size > limit:
+            raise Refused(f'file inode {node.number} passes the bound of {limit} bytes')
         if size > self.file_bytes:
             raise Refused(f'file inode {node.number} passes the file bound of {self.file_bytes} bytes')
         if self.charged + size > self.total_bytes:
             raise Refused(f'the files pass the bound of {self.total_bytes} bytes in all')
-        self.charged += size
         if node.flags & ext4.ENCRYPT_FL:
             raise Refused(f'file inode {node.number} is encrypted')
+        if node.flags & COMPRESSED_FL:
+            raise Refused(f'inode {node.number} is flagged as compressed')
+        if node.flags & ext4.INLINE_FL and size > 60:
+            raise Refused(f'file inode {node.number} keeps inline data in an attribute')
+        self.charged += size
+
+    def runs(self, node, limit=None):
+        """(offset in the file, bytes) pieces of a regular file's written parts, in order; the
+        file is charged (charge()) when this is called, before the first piece is asked for."""
+        self.charge(node, limit)
+        return self.pieces(node)
+
+    def pieces(self, node):
+        size = node.size
         if node.flags & ext4.INLINE_FL:
-            if size > 60:
-                raise Refused(f'file inode {node.number} keeps inline data in an attribute')
             if size:
                 yield 0, node.block[:size]
             return
@@ -209,10 +284,9 @@ class Image(ext4.Ext4):
         read() is kept as it is."""
         if stat.S_ISDIR(node.mode):
             return super().read(node, limit)
-        if limit is not None and node.size > limit:
-            raise Refused(f'file inode {node.number} passes the bound of {limit} bytes')
+        pieces = self.runs(node, limit)
         data = bytearray(node.size)
-        for offset, piece in self.runs(node):
+        for offset, piece in pieces:
             data[offset:offset + len(piece)] = piece
         return bytes(data)
 
@@ -272,14 +346,15 @@ class Copy:
         self.seen = set()
 
     def file(self, node, folder, name):
+        pieces = self.image.runs(node)
         fd = os.open(name, NEW_FILE, 0o600, dir_fd=folder)
         try:
-            for offset, piece in self.image.runs(node):
+            for offset, piece in pieces:
                 write_all(fd, piece, offset)
             os.ftruncate(fd, node.size)
             if os.fstat(fd).st_size != node.size:
                 raise Refused(f'file inode {node.number} did not come out at its size')
-            os.fchmod(fd, node.mode & 0o777 | 0o600)
+            os.fchmod(fd, node.mode & 0o755 | 0o600)
             os.utime(fd, (node.atime, node.mtime))
         except BaseException:
             os.close(fd)
@@ -331,7 +406,7 @@ class Copy:
 
     @staticmethod
     def finish(node, fd):
-        os.fchmod(fd, node.mode & 0o777 | 0o700)
+        os.fchmod(fd, node.mode & 0o755 | 0o700)
         os.utime(fd, (node.atime, node.mtime))
 
 
@@ -347,7 +422,7 @@ def plain_target(target):
 def extract(image_path, destination, takes, strict, bounds=None, offset=0, into_empty=False):
     """Copy each (source, target) of `takes` into the new folder `destination`; a summary dict.
     Raises Refused (or Absent) with nothing left in `destination`."""
-    with guarded():
+    with guarded(), stoppable():
         return extracted(image_path, destination, takes, strict, bounds or Bounds(), offset, into_empty)
 
 
@@ -357,6 +432,8 @@ def extracted(image_path, destination, takes, strict, bounds, offset, into_empty
         raise Refused('the image is not a regular file')
     destination = os.path.abspath(destination)
     parent_path, leaf = os.path.split(destination)
+    if not leaf:
+        raise Refused('the destination is the root of the host')
     targets = [plain_target(target) for _, target in takes]
     if not takes or ([] in targets and len(takes) > 1):
         raise Refused('`.` as a target stands alone')
@@ -382,13 +459,20 @@ def extracted(image_path, destination, takes, strict, bounds, offset, into_empty
                     raise Refused('the destination is not empty')
             finally:
                 os.close(held)
-        os.mkdir(staging, 0o700, dir_fd=parent)
+        # Marked before it is made, so that a signal right after the mkdir still removes it; never
+        # when the name was already taken.
         made = True
+        try:
+            os.mkdir(staging, 0o700, dir_fd=parent)
+        except FileExistsError:
+            made = False
+            raise
         place = os.open(staging, FOLDER, dir_fd=parent)
         try:
             nodes = [image.lookup(source) for source, _ in takes]
             copy = Copy(image, strict)
-            os.mkdir('tree', 0o777, dir_fd=place)
+            copy.seen.update(image.ancestors)
+            os.mkdir('tree', 0o755, dir_fd=place)
             tree = os.open('tree', FOLDER, dir_fd=place)
             try:
                 for node, parts in zip(nodes, targets):
@@ -423,7 +507,7 @@ def copy_one(copy, node, tree, parts):
     try:
         for part in parts[:-1]:
             try:
-                os.mkdir(part, 0o777, dir_fd=fd)
+                os.mkdir(part, 0o755, dir_fd=fd)
             except FileExistsError:
                 pass
             fd = os.open(part, FOLDER, dir_fd=fd)
@@ -481,8 +565,9 @@ class Reader:
             return self.image.read(self.image.lookup(path), limit)
 
     def save(self, path, target):
-        """Stream one regular file into the new host file `target`; nothing is left on a refusal."""
-        with guarded():
+        """Stream one regular file into the new host file `target`: written under a staging name
+        beside it and linked into place only when whole; nothing is left on a refusal."""
+        with guarded(), stoppable():
             self.saved(path, target)
 
     def saved(self, path, target):
@@ -490,12 +575,60 @@ class Reader:
         if not stat.S_ISREG(node.mode):
             raise Refused(f'inode {node.number} is not a regular file')
         target = os.path.abspath(target)
-        parent = os.open(os.path.dirname(target), FOLDER)
         name = os.path.basename(target)
+        if not name:
+            raise Refused('the destination is the root of the host')
+        parent = os.open(os.path.dirname(target), FOLDER)
+        staging = '.readback-' + secrets.token_hex(6)
         try:
-            Copy(self.image, True).file(node, parent, name)
+            try:
+                os.stat(name, dir_fd=parent, follow_symlinks=False)
+                raise Refused('the destination exists')
+            except FileNotFoundError:
+                pass
+            try:
+                Copy(self.image, True).file(node, parent, staging)
+                # A link, not a rename: it never replaces what appeared at the name meanwhile.
+                os.link(staging, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            finally:
+                remove(parent, staging)
         finally:
             os.close(parent)
+
+
+def search(path, pattern, longest, piece=PIECE):
+    """The first match of the bytes regular expression `pattern` in a regular file the reader
+    copied, read in pieces with an overlap of `longest` bytes (a match is found whole when it is
+    at most that long); None when there is none. Memory is a piece and the overlap, whatever the
+    file's size; the file is opened without following a link."""
+    pattern = re.compile(pattern) if isinstance(pattern, bytes) else pattern
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise Refused('a copied file to search is not a regular file')
+        tail = b''
+        while True:
+            data = stream.read(piece)
+            window = tail + data
+            found = pattern.search(window)
+            if found and (found.end() < len(window) or not data):
+                return found.group(0)
+            if not data:
+                return None
+            tail = window[-longest:] if longest else b''
+
+
+def small(path, limit):
+    """The bytes of a regular file the reader copied, refused when it is larger than `limit`
+    (read through one descriptor, no link followed, never more than `limit` + 1 bytes)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise Refused('a copied file to read is not a regular file')
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise Refused(f'a copied file passes the bound of {limit} bytes')
+    return data
 
 
 def decimal(text):

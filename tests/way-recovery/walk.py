@@ -35,6 +35,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'image/secureboot'))
 from disk import copy_in, copy_out  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools'))
+import readback  # noqa: E402
 
 DEBUGFS = ROOT / 'local/toolroot/usr/sbin/debugfs'
 RECOVER = ROOT / 'tools/preview-recover.py'
@@ -276,8 +278,9 @@ def main():
     result = subprocess.run([sys.executable, str(RECOVER), 'save-home', str(disk), str(saved)],
                             capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    assert (saved / 'home/wayuser/recovery-marker').read_text() == token
-    assert 'recorded=1' in (saved / 'etc-way/setup').read_text()
+    # What save-home copied is the guest's: read with a bound (readback.small), never whole.
+    assert readback.small(saved / 'home/wayuser/recovery-marker', 4096).decode(errors='replace') == token
+    assert b'recorded=1' in readback.small(saved / 'etc-way/setup', 65536)
     print('level 3: /home and the setup record copied out of the disk from outside: PASS', flush=True)
     # Refusals of the tool itself: another image's boot chain, an existing output.
     other = run / 'other.qcow2'

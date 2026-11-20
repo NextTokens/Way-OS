@@ -332,7 +332,11 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   component, kinds that disagree with their inode, `--strict` and `--skip-special`, every bound
   one past and at its limit, holes kept, block maps and extent trees that repeat a block, a folder
   under two names, one file under many names, the one-line refusal, an honest tree byte for
-  byte, exit statuses; and that nothing of a refused read is left. `run.sh` adds the instance
+  byte, exit statuses; and that nothing of a refused read is left. Also: entries naming freed,
+  reserved or already entered inodes, or compressed ones; bounds held before anything is
+  allocated, and copied files searched or read in pieces under a memory limit smaller than they
+  are (with checks that the callers do so); a termination, hang-up, quit or interrupt signal
+  during a read or a save leaves nothing; nothing is made group- or world-writable. `run.sh` adds the instance
   runner's use of it: a results disk read back file by file, and one refused failing the run.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
   fragment `warn.config`):

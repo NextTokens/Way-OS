@@ -27,13 +27,26 @@ folder beside it.
      image that is a link; a journal not replayed is read as it stands, and ext4.py's default
      still refuses it.
   8. tools/boot-journal.sh on a made-up disk: a journal folder the reader refuses fails the read
-     with the reader's line; a disk without one says so.
+     with the reader's line; a disk without one, or with only a folder named like a journal file,
+     says so.
+  9. inodes: an entry naming a freed inode (no links, or a deletion time), a reserved one (the
+     journal's), the root or a folder on the way down from a sub-folder's read, or an inode
+     flagged as compressed, is refused.
+ 10. memory: a file read through the lookups is held to its bounds before anything is allocated;
+     search() and small() read a copied file in pieces whatever its size (a file of holes larger
+     than the memory the process may use); the callers that look into copied files use them, and
+     no caller reads a copied file whole.
+ 11. stops and modes: a termination, hang-up, quit or interrupt signal during a read, and during
+     a save of one file, leaves no staging folder or file and no destination, in one refusal
+     line; a saved file is never written in place; nothing is made group- or world-writable,
+     whatever the image's modes and the process's umask; the root of the host is no destination.
 
 Usage: python3 tests/way-tools/readback_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
 """
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -332,7 +345,7 @@ def crafted():
     refused('one folder under two names is refused', alias, '--strict', reason='second name')
     back = image('back', {'down/f': b'1', 'down/upAAAAA/g': b'2'})
     rename(back, b'upAAAAA', b'upAAAAA', number=2)
-    refused('a folder that leads back to the root is refused', back, '--strict', reason='second name')
+    refused('a folder that leads back to the root is refused', back, '--strict', reason='reserved inode 2')
     links = {'f': b'h' * 10000, **{f'name{n}': ('hard', 'f') for n in range(30)}}
     hard = image('hard', links)
     refused('the same file under many names counts once per name', hard, '--strict', '--bytes', '300000',
@@ -348,11 +361,10 @@ def line():
                      '--strict', reason='single component')
     expect('  the line holds no word of the name', 'forged' not in result.stderr and 'PASS' not in result.stderr,
            result.stderr)
-    path = image('line2', {'f': b'x', 'linkAAAA': ('link', '/nowhere')})
-    rename(path, b'linkAAAA', b'x\ny\tz')
+    path = image('line2', {'f': b'x', 'linkname': ('link', '/nowhere')})
     result = run('--strict', path, SCRATCH / 'line2.out', '/', '.')
     expect('  a refusal for a kind holds no name either', result.returncode == 1 and
-           len(result.stderr.splitlines()) == 1 and 'x' not in result.stderr.split(': ', 2)[2].replace('regular', ''),
+           len(result.stderr.splitlines()) == 1 and 'is a link' in result.stderr and 'linkname' not in result.stderr,
            result.stderr)
 
 
@@ -365,8 +377,9 @@ def honest():
     expect('an honest tree is read at its offset', result.returncode == 0 and
            result.stdout.startswith('readback: 6 files, ') and not result.stderr, result.stdout + result.stderr)
     expect('  every file, byte and folder of it', same_tree(SCRATCH / 'honest.src', out))
-    expect('  a file keeps its permission bits', stat.S_IMODE((out / 'deep/a/b/c/d').stat().st_mode) ==
-           stat.S_IMODE((SCRATCH / 'honest.src/deep/a/b/c/d').stat().st_mode))
+    expect('  a file keeps its permission bits, without group and world write',
+           stat.S_IMODE((out / 'deep/a/b/c/d').stat().st_mode) ==
+           stat.S_IMODE((SCRATCH / 'honest.src/deep/a/b/c/d').stat().st_mode) & 0o755 | 0o600)
     two = SCRATCH / 'honest-two.out'
     result = run('--strict', '--offset', str(MIB), path, two, '/deep/a', 'x/y', '/empty', 'z')
     expect('sources into targets below the destination',
@@ -422,23 +435,228 @@ def journal():
             ('journal-link', {f'var/log/journal/{machine}/system.journal': b'LPKSHHRH',
                               f'var/log/journal/{machine}/pointer': ('link', '/nowhere')},
              'boot-journal: the journal of {disk} was not read back: refused: inode '),
-            ('journal-none', {'etc/hostname': b'none\n'}, 'boot-journal: no journal on {disk} ')):
+            ('journal-none', {'etc/hostname': b'none\n'}, 'boot-journal: no journal on {disk} '),
+            ('journal-folder', {f'var/log/journal/{machine}/system.journal/inner': b'x'},
+             'boot-journal: no journal on {disk} ')):
         partition = image(name, spec)
         disk = fixtures.disk(SCRATCH / f'{name}.qcow2', [('esp', fixtures.fat_image(SCRATCH / f'{name}.esp', {
             'EFI/BOOT/BOOTX64.EFI': b'x'})), ('root', partition)])
         result = subprocess.run(['sh', str(ROOT / 'tools/boot-journal.sh'), str(disk), str(SCRATCH / f'{name}.export')],
                                 capture_output=True, text=True)
         lines = result.stderr.splitlines()
-        expect(f'boot-journal: {"a journal folder holding a link" if "link" in name else "a disk without a journal"}'
+        what = {'journal-link': 'a journal folder holding a link', 'journal-none': 'a disk without a journal',
+                'journal-folder': 'a disk whose only journal is a folder named like a journal file'}[name]
+        expect(f'boot-journal: {what}'
                ' fails the read, in one line', result.returncode == 1 and len(lines) == 1 and
                lines[0].startswith(want.format(disk=disk)) and not (SCRATCH / f'{name}.export').exists() and
                not list(SCRATCH.glob('boot-journal.*')), result.stderr)
 
 
+def inodes():
+    spec = {'keep': b'k', 'goneAAAA': b'g', 'deadAAAA': b'd'}
+    path = image('freed-links', spec)
+    put(path, inode_place(path, number_of(path, '/goneAAAA')) + 26, struct.pack('<H', 0))
+    refused('an entry naming an inode without links is refused', path, '--strict', reason='freed inode')
+    path = image('freed-dtime', spec)
+    put(path, inode_place(path, number_of(path, '/deadAAAA')) + 20, struct.pack('<I', 1700000000))
+    refused('an entry naming an inode with a deletion time is refused', path, '--strict', reason='freed inode')
+    path = image('reserved', {'keep': b'k', 'jrnlAAAA': b'j'})
+    rename(path, b'jrnlAAAA', b'jrnlAAAA', number=8)
+    refused('an entry naming a reserved inode (the journal\'s) is refused', path, '--strict',
+            reason='reserved inode 8')
+    path = image('to-root', {'a/f': b'1', 'a/upAAAAAA/g': b'2'})
+    rename(path, b'upAAAAAA', b'upAAAAAA', number=2)
+    refused('on a read of a sub-folder, an entry naming the root is refused', path, '--strict',
+            takes=('/a', 'a'), reason='reserved inode 2')
+    path = image('to-ancestor', {'a/b/f': b'1', 'a/b/upAAAAAA/g': b'2'})
+    ancestor = number_of(path, '/a')
+    rename(path, b'upAAAAAA', b'upAAAAAA', number=ancestor)
+    refused('on a read of a sub-folder, an entry naming a folder on the way down is refused', path, '--strict',
+            takes=('/a/b', 'b'), reason=f'folder inode {ancestor} is met under a second name')
+    path = image('compressed', {'keep': b'k', 'packed': b'p' * 5000})
+    place = inode_place(path, number_of(path, '/packed')) + 32
+    flags, = struct.unpack_from('<I', path.read_bytes(), place)
+    put(path, place, struct.pack('<I', flags | 0x4))
+    refused('an inode flagged as compressed is refused', path, '--strict', reason='compressed')
+
+
+LIMITED = """
+import resource, sys
+resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 ** 2, 1536 * 1024 ** 2))
+sys.path.insert(0, sys.argv[1])
+import readback
+"""
+
+
+def limited(code, *args):
+    """Run `code` in a child whose address space is held to 1.5 GiB."""
+    return subprocess.run([sys.executable, '-I', '-c', LIMITED + code, str(ROOT / 'tools'), *map(str, args)],
+                          capture_output=True, text=True, timeout=300)
+
+
+def memory():
+    path = image('read-huge', {'keep': b'k', 'huge': 4 * MIB})
+    number = number_of(path, '/huge')
+    put(path, inode_place(path, number) + 4, struct.pack('<I', 0))
+    put(path, inode_place(path, number) + 108, struct.pack('<I', 16))
+    result = limited("""
+try:
+    with readback.Reader(sys.argv[2]) as image:
+        image.read('/huge', None)
+    print('read')
+except readback.Refused as error:
+    print('refused:', error)
+""", path)
+    expect('a file read through the lookups is held to its bounds before anything is allocated',
+           'refused:' in result.stdout and 'MemoryError' not in result.stdout + result.stderr,
+           result.stdout + result.stderr)
+    big = SCRATCH / 'copied-huge'
+    with big.open('wb') as stream:
+        stream.truncate(4 * 1024 ** 3)
+        stream.seek(3 * 1024 ** 3 - 3)
+        stream.write(b'needle')
+    result = limited("""
+print(readback.search(sys.argv[2], rb'needle', 6, piece=1024 * 1024))
+try:
+    open(sys.argv[2], 'rb').read()
+    print('whole: read')
+except MemoryError:
+    print('whole: MemoryError')
+""", big)
+    expect('search() finds a word in a copied file of holes larger than the memory the process may use',
+           result.stdout.split('\n')[:2] == ["b'needle'", 'whole: MemoryError'], result.stdout + result.stderr)
+    big.unlink()
+    across = SCRATCH / 'across'
+    across.write_bytes(b'x' * 1021 + b'a-key-1' + b'y' * 3000)
+    expect('search() finds a match across two pieces', readback.search(across, rb'a-key-\d', 7, piece=1024) == b'a-key-1')
+    expect('search() says when there is none', readback.search(across, rb'b-key', 5, piece=1024) is None)
+    sparse = SCRATCH / 'small-huge'
+    with sparse.open('wb') as stream:
+        stream.truncate(4 * 1024 ** 3)
+    result = limited("""
+try:
+    readback.small(sys.argv[2], 4096)
+    print('read')
+except readback.Refused as error:
+    print('refused:', error)
+""", sparse)
+    expect('small() refuses a copied file past its bound without reading it whole',
+           'refused: a copied file passes the bound of 4096 bytes' in result.stdout, result.stdout + result.stderr)
+    sparse.unlink()
+    (SCRATCH / 'small-one').write_bytes(b'token')
+    (SCRATCH / 'small-link').symlink_to(SCRATCH / 'small-one')
+    expect('small() reads a small file', readback.small(SCRATCH / 'small-one', 4096) == b'token')
+    try:
+        readback.small(SCRATCH / 'small-link', 4096)
+        expect('small() follows no link', False)
+    except OSError:
+        expect('small() follows no link', True)
+    # The callers that look into what the reader copied: in pieces or with a bound, never whole.
+    import ast  # pylint: disable=import-outside-toplevel
+    for source, function, uses in (('tests/way-image/walk.py', 'ai_configuration_on_disk', 'readback.search('),
+                                   ('tests/way-tools/image-flush.py', 'burst_marker', 'readback.search('),
+                                   ('tests/way-recovery/walk.py', 'main', 'readback.small(')):
+        text = (ROOT / source).read_text()
+        body = next(ast.get_source_segment(text, node) for node in ast.walk(ast.parse(text))
+                    if isinstance(node, ast.FunctionDef) and node.name == function)
+        expect(f'{source} {function}() looks into copied files with {uses[:-1]}, never whole',
+               uses in body and '.read_bytes()' not in body and '.read_text()' not in body)
+    text = (ROOT / 'tests/way-image/walk.py').read_text()
+    expect('tests/way-image/walk.py: the key scan copies at most 256 MiB a file',
+           'DISK_COPY = readback.Bounds(entries=200_000, depth=32, file_bytes=256 * 1024 ** 2' in text)
+
+
+SLOW = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import readback
+marker = sys.argv[2]
+write = readback.write_all
+def slow(fd, data, offset):
+    write(fd, data, offset)
+    open(marker, 'a').close()
+    time.sleep(0.2)
+readback.write_all = slow
+if sys.argv[3] == 'save':
+    with readback.Reader(sys.argv[4]) as image:
+        try:
+            image.save('/big', sys.argv[5])
+        except readback.Refused as error:
+            print('readback: refused:', error, file=sys.stderr)
+            sys.exit(1)
+else:
+    sys.exit(readback.main(sys.argv[3:]))
+"""
+
+
+def stops():
+    path = image('stops', {f'f{n}': os.urandom(64 * 1024) for n in range(40)} | {'big': os.urandom(8 * MIB)})
+    for number, name in ((signal.SIGTERM, 'termination'), (signal.SIGHUP, 'hang-up'), (signal.SIGQUIT, 'quit'),
+                         (signal.SIGINT, 'interrupt')):
+        marker, out = SCRATCH / f'stop-{name}.marker', SCRATCH / f'stop-{name}.out'
+        child = subprocess.Popen([sys.executable, '-I', '-c', SLOW, str(ROOT / 'tools'), str(marker),
+                                  '--strict', str(path), str(out), '/', '.'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(600):
+            if marker.exists() or child.poll() is not None:
+                break
+            time.sleep(0.05)
+        child.send_signal(number)
+        _, errors = child.communicate(timeout=120)
+        expect(f'{"an" if name[0] in "aeiou" else "a"} {name} signal during a read: one refusal line, no staging folder, no destination',
+               child.returncode == 1 and errors.splitlines() == [f'readback: refused: stopped by signal {int(number)}']
+               and left(out) == [], f'status {child.returncode}, {errors!r}, left {left(out)}')
+    marker, target = SCRATCH / 'stop-save.marker', SCRATCH / 'stop-save.file'
+    child = subprocess.Popen([sys.executable, '-I', '-c', SLOW, str(ROOT / 'tools'), str(marker), 'save',
+                              str(path), str(target)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    for _ in range(600):
+        if marker.exists() or child.poll() is not None:
+            break
+        time.sleep(0.05)
+    seen = target.exists()
+    child.send_signal(signal.SIGTERM)
+    _, errors = child.communicate(timeout=120)
+    expect('a save of one file is never written in place; a signal during it leaves nothing',
+           not seen and child.returncode == 1 and 'stopped by signal' in errors and left(target) == [],
+           f'in place {seen}, status {child.returncode}, {errors!r}, left {left(target)}')
+    target.write_bytes(b'mine')
+    with readback.Reader(path) as reader:
+        try:
+            reader.save('/big', target)
+            expect('a save onto an existing file is refused and the file kept', False)
+        except readback.Refused:
+            expect('a save onto an existing file is refused and the file kept', target.read_bytes() == b'mine')
+        whole = SCRATCH / 'saved-whole'
+        reader.save('/big', whole)
+        expect('a save of one file comes out whole, its staging gone', whole.stat().st_size == 8 * MIB and
+               left(whole) == ['saved-whole'])
+
+
+def modes():
+    source = SCRATCH / 'open.src'
+    path = image('open', {'d/f': b'f', 'd/e/g': b'g', 'x': b'x'})
+    path.unlink()
+    for item in (source / 'd', source / 'd/e', source / 'd/f', source / 'd/e/g', source / 'x'):
+        os.chmod(item, 0o777)
+    with open(path, 'wb') as stream:
+        stream.truncate(16 * MIB)
+    subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(source), str(path)], check=True, capture_output=True)
+    out = SCRATCH / 'open.out'
+    result = subprocess.run(['sh', '-c', 'umask 0; exec "$@"', 'sh', sys.executable, '-I', str(TOOL), '--strict',
+                             str(path), str(out), '/d', 'one/two/d', '/x', 'x'], capture_output=True, text=True)
+    writable = [str(item.relative_to(out)) for item in (out, *out.rglob('*')) if item.stat().st_mode & 0o022]
+    expect('nothing is made group- or world-writable, whatever the image\'s modes and the umask',
+           result.returncode == 0 and not writable and stat.S_IMODE((out / 'one/two/d/f').stat().st_mode) == 0o755,
+           f'{result.stderr!r}, writable {writable}')
+    result = run('--strict', path, '/', '/', '.')
+    expect('the root of the host is no destination', result.returncode == 1 and
+           result.stderr == 'readback: refused: the destination is the root of the host\n', result.stderr)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     SCRATCH.mkdir(parents=True)
-    for part in (names, kinds, bounds, crafted, line, honest, usage, journal):
+    for part in (names, kinds, bounds, crafted, line, honest, usage, journal, inodes, memory, stops, modes):
         try:
             part()
         except Exception as error:  # pylint: disable=broad-except

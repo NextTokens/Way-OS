@@ -13,9 +13,11 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/way-release'))
@@ -160,6 +162,37 @@ def main():
               'nothing was copied' in result.stderr and not saved.exists() and
               not list(work.glob('.preview-recover-*')) and not list(work.glob('.readback-*')),
               result.stdout + result.stderr)
+
+        def setup_folder(home):
+            setup = home.parent.parent / 'etc/way/setup'
+            setup.unlink()
+            setup.mkdir()
+            (setup / 'inner').write_bytes(b'recorded=1\n')
+        odd = disk('odd', b'odd', setup_folder)
+        saved = work / 'saved-odd'
+        result = tool('save-home', odd, saved)
+        check('save-home refuses a setup record that is not a regular file, and copies nothing',
+              result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+              'not a regular file' in result.stderr and not saved.exists(), result.stdout + result.stderr)
+
+        # A partition table whose table lies past the end of the disk: one line, nothing copied.
+        far = raw_of(pristine, work / 'far.raw')
+        with far.open('r+b') as image:
+            image.seek(512)
+            header = bytearray(image.read(512))
+            size, = struct.unpack_from('<I', header, 12)
+            struct.pack_into('<Q', header, 72, 1 << 62)
+            struct.pack_into('<I', header, 16, 0)
+            struct.pack_into('<I', header, 16, zlib.crc32(bytes(header[:size])))
+            image.seek(512)
+            image.write(header)
+        subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(far), str(work / 'far.qcow2')], check=True)
+        far.unlink()
+        saved = work / 'saved-far'
+        result = tool('save-home', work / 'far.qcow2', saved)
+        check('save-home refuses a partition table that lies past the disk, in one line',
+              result.returncode == 1 and result.stderr.splitlines() == ['preview-recover: refused: broken.raw: invalid GPT table']
+              and not saved.exists(), result.stdout + result.stderr)
     finally:
         shutil.rmtree(work)
     print('preview-recover test: ' + ('PASS' if not failures else f'FAIL ({len(failures)})'))

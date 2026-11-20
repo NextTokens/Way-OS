@@ -19,7 +19,9 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
       Copies /home and /etc/way/setup out of BROKEN's root filesystem into a new DIRECTORY,
       before the disk is replaced by a fresh installation: regular files and folders only (links,
       pipes, sockets and devices are counted, not copied), within the bounds of SAVE_BOUNDS, and
-      nothing at all if the filesystem is refused. Owners are not kept, nor set-id bits.
+      nothing at all if the filesystem is refused. It is read as it stands: a journal the broken
+      VM did not finish is not replayed. Owners are not kept, nor set-id bits; the owner's read
+      and write are added to every mode and group and world write removed.
 """
 import json
 from pathlib import Path
@@ -41,7 +43,8 @@ BIOS_BOOT = uuid.UUID('21686148-6449-6e6f-744e-656564454649')
 ROOT_X86_64 = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
 BOOT_CODE = 440
 CHUNK = 4 * 1024 * 1024
-# What save-home copies at most; the byte bounds are the root filesystem's size. The recovery
+# What save-home copies at most; the byte bounds are the root filesystem's size (a tester's own
+# files, which nothing here reads: they are copied in pieces, holes kept). The recovery
 # walk's /home holds 7 files in 6 folders; a walked disk's /home, /etc and /var/log together
 # 1155 files and 398 folders, 10 deep. These leave room for a tester's long use of the preview.
 SAVE_BOUNDS = readback.Bounds(entries=1_000_000, depth=64, directory=16 * 1024 ** 2,
@@ -105,7 +108,8 @@ def gpt(raw):
         if not 92 <= size <= 512 or zlib.crc32(copy) != crc:
             raise Refused(f'{raw.name}: damaged GPT header')
         table, count, entry, table_crc = struct.unpack_from('<QIII', header, 72)
-        if not 1 <= count <= 1024 or not 128 <= entry <= 4096:
+        if not 1 <= count <= 1024 or not 128 <= entry <= 4096 or \
+                not 2 <= table or table * 512 + count * entry > raw.stat().st_size:
             raise Refused(f'{raw.name}: invalid GPT table')
         disk.seek(table * 512)
         data = disk.read(count * entry)
@@ -191,6 +195,10 @@ def save_home(broken, directory):
         if len(roots) != 1:
             raise Refused('no single root partition')
         try:
+            with readback.Reader(raw, roots[0][2], SAVE_BOUNDS) as image:
+                kinds = image.kind('/home'), image.kind('/etc/way/setup')
+            if kinds != ('folder', 'file'):
+                raise readback.Refused('/home is not a folder or /etc/way/setup not a regular file')
             done = readback.extract(raw, directory, [('/home', 'home'), ('/etc/way/setup', 'etc-way/setup')],
                                     strict=False, bounds=SAVE_BOUNDS, offset=roots[0][2])
         except readback.Refused as error:

@@ -921,15 +921,16 @@ class Boot:
 UI_FONTS = {}
 # The image's own files the walk reads (tools/readback.py): a schema, the font packages' lists and
 # one font (on the images of record: 0.9 MiB the font, under 10 KB each list, at most 5025
-# entries in /var/lib/dpkg/info).
-IMAGE_READ = readback.Bounds(entries=100_000, depth=32, file_bytes=64 * 1024 ** 2, total_bytes=256 * 1024 ** 2,
+# entries in /var/lib/dpkg/info). A file of 16 MiB at most: the font is loaded whole later.
+IMAGE_READ = readback.Bounds(entries=100_000, depth=32, file_bytes=16 * 1024 ** 2, total_bytes=256 * 1024 ** 2,
                              directory=16 * 1024 ** 2, metadata=256 * 1024 ** 2, seconds=300, path=1024)
 FILE_READ = 16 * 1024 ** 2
-# What the key scan copies of /var/log, /home and /etc (--skip-special); the byte bounds are the
-# root filesystem's size, the journal included. A walked disk of record: 1155 files and 398
-# folders, 31.8 MB, 655 links (not copied), 10 folders deep, paths of at most 105 bytes.
-DISK_COPY = readback.Bounds(entries=200_000, depth=32, directory=16 * 1024 ** 2, metadata=1024 ** 3,
-                            seconds=1800, path=2048)
+# What the key scan copies of /var/log, /home and /etc (--skip-special): 256 MiB a file, 1 GiB in
+# all, the journal included; each copied file is then searched in pieces (readback.search), never
+# read whole. A walked disk of record: 1155 files and 398 folders, 31.8 MB, the largest file
+# 8 MiB (a journal file), 655 links (not copied), 10 folders deep, paths of at most 105 bytes.
+DISK_COPY = readback.Bounds(entries=200_000, depth=32, file_bytes=256 * 1024 ** 2, total_bytes=1024 ** 3,
+                            directory=16 * 1024 ** 2, metadata=1024 ** 3, seconds=1800, path=2048)
 UI_FONT_DEFAULT = re.compile(r'<key name="font-name" type="s">\s*<default>\'([A-Za-z ]+) [0-9.]+\'</default>')
 
 
@@ -1204,7 +1205,8 @@ def ai_configuration_on_disk(disk, run, key=None):
             files = [path for path in copy.rglob('*') if path.is_file() and not path.is_symlink()]
             assert any(path.parent.name == 'journal' or 'journal' in path.parts for path in files), \
                 'the journal was not read from the disk'
-            holders = [str(path.relative_to(copy)) for path in files if key.encode() in path.read_bytes()]
+            needle = re.escape(key.encode())
+            holders = [str(path.relative_to(copy)) for path in files if readback.search(path, needle, len(key))]
             assert not holders, f'the throwaway key is in {holders}'
             print(f'AI setup: the throwaway key is in none of {len(files)} files of the journal, /var/log, '
                   '/home and /etc on the disk: PASS', flush=True)

@@ -50,8 +50,9 @@ def judge(case, data, ident=None, out=None):
         print(f'judge: {result} {name}: {evidence}', file=out or sys.stdout)
     cases = RULE.Cases(str(HERE / 'cases.toml'))
     results, not_covered, unexpected = RULE.judge(cases, case, lines)
-    ident = ident or {'outer': os.environ.get('WL_RT4_OUTER') or RULE.git_commit(str(HERE.parents[1])),
-                      'kernel': os.environ.get('WL_RT4_KERNEL') or
+    ident = ident or {'outer': (os.environ.get('WL_RT4_OUTER') or '')[:9] or
+                      RULE.git_commit(str(HERE.parents[1])),
+                      'kernel': (os.environ.get('WL_RT4_KERNEL') or '')[:9] or
                       RULE.git_commit(os.environ.get('WL_KERNEL_SRC')),
                       'image': '-'}
     report = io.StringIO()

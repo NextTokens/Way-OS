@@ -7,8 +7,10 @@
 #
 #  1. The build: only client/ and copies of the interface headers are read (the compiler's own
 #     dependency list), and no symbol of the project's libraries is in the programs.
-#  2. The broker, as shipped (services/broker/Makefile is the build image/build.sh uses; it
-#     needs no kernel): one answer from the mock provider.
+#  2. The broker, as shipped (services/broker/Makefile with TEST_MOCK=0, the build the image's
+#     image/ask-build.sh uses; it needs no kernel): with no provider set up it answers the
+#     client with its typed "AI not configured" error. Its test build (TEST_MOCK=1, the only
+#     one with the mock provider) answers it through the mock: a whole answer, no network.
 #  3. The consent plane and the gate, as the host stand-ins: the shipping plane and gate need
 #     this project's kernel and are driven in a guest by guest.sh. Here the client built for
 #     the stand-in wire (-DWAY_STANDIN_WIRE, the internal switch the stand-in build uses) raises
@@ -53,12 +55,15 @@ expect "the shipping-wire client builds from the interface headers alone" iface_
 expect "the stand-in-wire client builds from them too" iface_build "" "$S/standin" -DWAY_STANDIN_WIRE
 make -s -C "$WL/services" OUT_ROOT="$S/svc" > "$S/svc.log" 2>&1 ||
     { cat "$S/svc.log"; echo "way-interface: FAIL the stand-in services build"; exit 1; }
-make -s -C "$WL/services" -f broker/Makefile OUT_ROOT="$S/ask" EXTRA_CFLAGS=-Werror > "$S/ask.log" 2>&1 ||
-    { cat "$S/ask.log"; echo "way-interface: FAIL the broker build"; exit 1; }
+for mock in 0 1; do
+    make -s -C "$WL/services" -f broker/Makefile OUT_ROOT="$S/ask" TEST_MOCK=$mock EXTRA_CFLAGS=-Werror \
+        > "$S/ask-$mock.log" 2>&1 ||
+        { cat "$S/ask-$mock.log"; echo "way-interface: FAIL the broker build (TEST_MOCK=$mock)"; exit 1; }
+done
 expect "no client defines a symbol of the project's libraries or of protocol.o" \
-    iface_no_project_symbols "$S/ship" "$S"/svc/plain/lib/*.a "$S/ask/plain/obj/broker/protocol.o"
+    iface_no_project_symbols "$S/ship" "$S"/svc/plain/lib/*.a "$S/ask/product/obj/broker/protocol.o"
 expect "the stand-in-wire clients neither" \
-    iface_no_project_symbols "$S/standin" "$S"/svc/plain/lib/*.a "$S/ask/plain/obj/broker/protocol.o"
+    iface_no_project_symbols "$S/standin" "$S"/svc/plain/lib/*.a "$S/ask/product/obj/broker/protocol.o"
 
 # A service built with both the kernel flag and the stand-in wire flag is refused at compile time.
 both_refused() {
@@ -70,15 +75,23 @@ both_refused() {
 }
 expect "the gate and the plane refuse to build with both wire flags" both_refused
 
-# --- 2. the broker as shipped ----------------------------------------------------------------
-"$S/ask/plain/bin/wayllm-broker" --config "$S/config" --keys "$S/keys" > "$S/broker.log" 2>&1 &
-pids="$pids $!"
-ready "$S/broker.log" ': ready' || { cat "$S/broker.log"; echo "way-interface: FAIL the broker did not start"; }
-"$S/ship/broker_client" mock 'independent client' > "$S/broker.out" 2>&1
-sed 's/^/way-interface:   /' "$S/broker.out"
-expect "the broker serves the independent client (status 0, version 3, mock provenance)" \
-    has "$S/broker.out" 'answer status=0 version=3 provenance=1 '
-stop_all
+# --- 2. the broker as shipped, and its test build ------------------------------------------
+# broker VARIANT PROVIDER: start that build with no provider set up, ask once, stop it.
+broker() {
+    "$S/ask/$1/bin/wayllm-broker" --config "$S/config" --keys "$S/keys" > "$S/broker-$1.log" 2>&1 &
+    pids="$pids $!"
+    ready "$S/broker-$1.log" ': ready' ||
+        { cat "$S/broker-$1.log"; echo "way-interface: FAIL the broker ($1) did not start"; }
+    "$S/ship/broker_client" "$2" 'independent client' > "$S/broker-$1.out" 2>&1
+    sed 's/^/way-interface:   /' "$S/broker-$1.out"
+    stop_all
+}
+broker product ''
+expect "the broker as shipped answers the independent client (version 3, typed error: AI not configured)" \
+    has "$S/broker-product.out" 'answer status=-21 version=3 provenance=0 error="AI not configured.'
+broker plain mock
+expect "its test build serves the independent client through the mock (status 0, version 3, mock provenance)" \
+    has "$S/broker-plain.out" 'answer status=0 version=3 provenance=1 '
 
 # --- 3. the consent plane and the gate, host stand-ins ----------------------------------------
 B=$S/svc/plain/bin

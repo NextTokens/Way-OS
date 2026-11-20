@@ -25,7 +25,7 @@ for source, target in [('desktop/build.sh', 'desktop-build.sh'),
     text = (root / source).read_text()
     text = '\n'.join('WL=$WL_PROMPT_SOURCE_ROOT' if line.startswith('WL=$(cd ') else line
                      for line in text.splitlines()) + '\n'
-    text = text.replace('ROOT = Path(__file__).resolve().parents[2]',
+    text = text.replace('ROOT = Path(os.path.abspath(__file__)).parents[2]',
                         "ROOT = Path(os.environ['WL_PROMPT_SOURCE_ROOT'])")
     text = text.replace('local/tmp/way-desktop', str(relative))
     text = text.replace('local/build/way-desktop', output)

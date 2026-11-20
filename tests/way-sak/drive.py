@@ -13,7 +13,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 from phrase_image import assert_phrase, assert_text, assert_text_in_band, text_score
 
 sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.path.abspath(__file__)).parents[2]   # as invoked: a short link keeps socket paths short
 spec = importlib.util.spec_from_file_location('desktop_qmp', ROOT / 'tests/way-desktop/drive.py')
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)

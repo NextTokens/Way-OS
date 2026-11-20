@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.path.abspath(__file__)).parents[2]   # as invoked: a short link keeps socket paths short
 
 def instance_scratch():
     """The run folders of the chosen base (WL_INSTANCE_DIST), as tools/instance/base.sh names them."""

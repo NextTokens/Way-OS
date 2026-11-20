@@ -4,12 +4,6 @@
 set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] && [ -d /way/payload ] || exit 2
 fail() { echo "WAY-SEATS FAILED $*"; exit 1; }
-pids=
-finish() {
-    for pid in $pids; do kill "$pid" 2>/dev/null || :; done
-    for pid in $pids; do wait "$pid" 2>/dev/null || :; done
-}
-trap finish EXIT
 mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-seats-tpm
 chmod 755 /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
@@ -39,7 +33,10 @@ sed -i 's/--uid 61111/--uid 1001/' /run/systemd/system/way-w1-session.service
 /way/payload/swtpm/lib/ld-linux-x86-64.so.2 --library-path /way/payload/swtpm/lib \
     /way/payload/swtpm/swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=/run/way-seats-tpm \
     --seccomp action=none >"$WAY_RESULTS/tpm.log" 2>&1 &
-pids="$! $pids"
+# The TPM emulator lives until the machine is off, as a chip does. Stopping it when this test
+# ends would take the TPM away while the test's units still write audit records, and the
+# module's next anchoring of the chain fails on the gone chip ("TPM register 13 could not be
+# read"): a TPM that goes away under a running system, which the test is not about.
 n=0; while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail TPM; sleep .1; done
 systemctl daemon-reload
 mkfifo -m 600 /run/way-w1/prompt-input

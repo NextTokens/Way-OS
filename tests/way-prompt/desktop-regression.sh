@@ -14,7 +14,11 @@ mkdir -p "$TMPDIR/desktop"
 python3 - <<'PY'
 from pathlib import Path
 import os
+import sys
 root = Path(os.environ['WL_PROMPT_SOURCE_ROOT'])
+sys.path.insert(0, str(root / 'tools'))
+from rewrite import Rewrites
+rw = Rewrites('tests/way-prompt/desktop-regression.sh')
 stage = Path(os.environ['TMPDIR']) / 'desktop'
 relative = stage.relative_to(root)
 output = os.environ.get('WL_PROMPT_DESKTOP_OUT', 'local/build/way-prompt-desktop')
@@ -25,13 +29,14 @@ for source, target in [('desktop/build.sh', 'desktop-build.sh'),
     text = (root / source).read_text()
     text = '\n'.join('WL=$WL_PROMPT_SOURCE_ROOT' if line.startswith('WL=$(cd ') else line
                      for line in text.splitlines()) + '\n'
-    text = text.replace('ROOT = Path(os.path.abspath(__file__)).parents[2]',
+    text = rw.sub(text, 'ROOT = Path(os.path.abspath(__file__)).parents[2]',
                         "ROOT = Path(os.environ['WL_PROMPT_SOURCE_ROOT'])")
-    text = text.replace('local/tmp/way-desktop', str(relative))
-    text = text.replace('local/build/way-desktop', output)
-    text = text.replace('$WL/desktop/build.sh', '$TMPDIR/desktop-build.sh')
-    text = text.replace('$WL/tests/way-desktop/build.sh', '$TMPDIR/suite-build.sh')
-    text = text.replace('$WL/tests/way-desktop/drive.py', '$TMPDIR/drive.py')
+    text = rw.sub(text, 'local/tmp/way-desktop', str(relative))
+    text = rw.sub(text, 'local/build/way-desktop', output)
+    text = rw.sub(text, '$WL/desktop/build.sh', '$TMPDIR/desktop-build.sh')
+    text = rw.sub(text, '$WL/tests/way-desktop/build.sh', '$TMPDIR/suite-build.sh')
+    text = rw.sub(text, '$WL/tests/way-desktop/drive.py', '$TMPDIR/drive.py')
     (stage / target).write_text(text)
+rw.check()
 PY
 sh "$TMPDIR/desktop/run.sh"

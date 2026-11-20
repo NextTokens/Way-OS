@@ -60,6 +60,7 @@ KNOWN = {
     'tests/way-auditlog/host-regressions.sh': ('host', 'runs the way-services and way-ask host suites with rewritten paths; boots nothing'),
     'tests/way-release/paths.sh': ('host', 'runs tests/way-reprobuild/run.sh, which builds and compares images; boots nothing'),
     'tests/way-tools/walks_test.py': ('host', "the walks' host test; loads tests/way-release/run.py as a module"),
+    'tests/way-tools/rewrites_test.py': ('host', "the rewrites' host test; runs each harness's rewrite step with its writes discarded; boots nothing"),
     'tests/way-secureboot/firmware.py': ('host', 'the firmware wording the Secure Boot tests match; names tests/way-release/run.py, which imports it; boots nothing'),
     'tests/way-tools/run.sh': ('host', "the judges' host test; names other suites' scripts only in the harnesses it plants in scratch copies"),
     'tests/way-tools/publish_check_test.py': ('host', "the publish check's host test; its \"build.sh\" is a file it plants in a scratch repository; boots nothing"),
@@ -178,6 +179,10 @@ def sandbox(repo, at):
     (tools / 'instance').mkdir(parents=True)
     (tools / 'run-vm.sh').write_text(STUB_RUN_VM)
     (tools / 'kernel-out.sh').write_text(STUB_KERNEL_OUT)
+    # The harnesses' rewrites go through tools/rewrite.py. Every build.sh here is a stub, so a
+    # rewrite of a copied build.sh cannot match: the stub rewrites and checks nothing. Whether a
+    # rewrite matches the real scripts is tests/way-tools/rewrites_test.py's question.
+    (tools / 'rewrite.py').write_text(STUB_REWRITE)
     for name in ('mk-initramfs.sh', 'kernel-variant.sh', 'build-kernel.sh', 'instance/run-instance.sh'):
         (tools / name).write_text(STUB_EXIT)
     path = at / 'bin'
@@ -192,6 +197,18 @@ def sandbox(repo, at):
         if suite.is_dir():
             (at / 'local/tmp' / suite.name).mkdir(parents=True, exist_ok=True)
     return at
+
+
+STUB_REWRITE = """class Rewrites:
+    def __init__(self, where):
+        pass
+
+    def sub(self, text, old, new, key=None):
+        return text.replace(old, new)
+
+    def check(self):
+        pass
+"""
 
 
 def stub_builds(at):
@@ -330,6 +347,16 @@ def payload_words(at, text, place, env):
     return 'suite:' + payload.parent.name, 'payload:' + payload.name
 
 
+def boots_nothing(at, line):
+    """A line that runs another suite's run.sh as it is ("$WL/tests/<suite>/run.sh"), where that
+    script starts neither runner: it boots no guest, so it gives no boot a name."""
+    m = re.search(r'\bsh "\$WL/tests/(way-[a-z0-9-]+)/run\.sh"', line)
+    if not m:
+        return False
+    script = at / 'tests' / m.group(1) / 'run.sh'
+    return script.is_file() and not re.search(r'run-vm\.sh|run-instance\.sh|walk\.py', script.read_text())
+
+
 def kind_c(at, rel, text, env):
     """A rebuilt instance payload: (suite, its own words, the harness's words)."""
     step = STEP.search(text)
@@ -344,7 +371,7 @@ def kind_c(at, rel, text, env):
         raise Underived(f'{rel}: it must build one payload with payload=$(sh "...") and boot it once with '
                         f'sh "$WL/tools/instance/run-instance.sh" "$payload"')
     for line in rest:
-        if SCRIPT_RUN.search(line) and 'run-instance' not in line:
+        if SCRIPT_RUN.search(line) and 'run-instance' not in line and not boots_nothing(at, line):
             raise Underived(f'{rel}: a line that runs a script in a form the check does not understand: {line.strip()}')
     _, env, (copy,) = run_prefix(at, rel, text, env, built)
     if not copy.is_file():

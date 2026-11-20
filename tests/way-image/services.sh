@@ -13,24 +13,25 @@ export WL_KERNEL_OUT
 mkdir -p "$TMPDIR"
 python3 - <<'PY'
 import os
+import sys
 from pathlib import Path
 root, work = map(Path, (os.environ['WAY_IMAGE_ROOT'], os.environ['WAY_IMAGE_WORK']))
+sys.path.insert(0, str(root / 'tools'))
+from rewrite import Rewrites
+rw = Rewrites('tests/way-image/services.sh')
 s = (root / 'tests/way-w1/build.sh').read_text()
-s = s.replace('WL=$(cd "$(dirname "$0")/../.." && pwd)', 'WL="$WAY_IMAGE_ROOT"')
-s = s.replace('$WL/local/tmp/way-w1', '$WAY_IMAGE_WORK/w1')
-s = s.replace('BACKEND=kernel KERNEL_SRC=', 'BACKEND=kernel OUT="$WAY_IMAGE_WORK/w1-build" KERNEL_SRC=')
-s = s.replace('"$WL"/local/build/way-services/kernel/bin/*', '"$WAY_IMAGE_WORK"/w1-build/bin/*')
-s = s.replace('HEADERS=$WL/local/build/way-services/kernel/include', 'HEADERS=$WAY_IMAGE_WORK/w1-build/include')
+s = rw.sub(s, 'WL=$(cd "$(dirname "$0")/../.." && pwd)', 'WL="$WAY_IMAGE_ROOT"')
+s = rw.sub(s, '$WL/local/tmp/way-w1', '$WAY_IMAGE_WORK/w1')
+s = rw.sub(s, 'BACKEND=kernel KERNEL_SRC=', 'BACKEND=kernel OUT="$WAY_IMAGE_WORK/w1-build" KERNEL_SRC=')
+s = rw.sub(s, '"$WL"/local/build/way-services/kernel/bin/*', '"$WAY_IMAGE_WORK"/w1-build/bin/*')
+s = rw.sub(s, 'HEADERS=$WL/local/build/way-services/kernel/include', 'HEADERS=$WAY_IMAGE_WORK/w1-build/include')
+rw.check()
 (work / 'w1-build.sh').write_text(s)
-s = (root / 'tests/way-ask/run.sh').read_text()
-s = s.replace('root=$(cd "$(dirname "$0")/../.." && pwd)', 'root="$WAY_IMAGE_ROOT"')
-s = s.replace('$root/local/tmp/way-ask/run-$$', '$WAY_IMAGE_WORK/ask')
-s = s.replace('way-ask SAN="$san"', 'way-ask OUT_ROOT="$WAY_IMAGE_WORK/ask-build" SAN="$san"')
-s = s.replace('$root/local/build/way-ask/$variant/bin', '$WAY_IMAGE_WORK/ask-build/$variant/bin')
-(work / 'ask.sh').write_text(s)
 PY
 payload=$(sh "$TMPDIR/w1-build.sh")
 sh "$WL/tools/instance/run-instance.sh" "$payload" > "$TMPDIR/w1.log" 2>&1 || { cat "$TMPDIR/w1.log"; exit 1; }
-sh "$TMPDIR/ask.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exit 1; }
+# The AI suite runs as it is, with this run's scratch and build folders (no copy to rewrite).
+WAY_ASK_SCRATCH=$WAY_IMAGE_WORK/ask WAY_ASK_OUT_ROOT=$WAY_IMAGE_WORK/ask-build \
+    sh "$WL/tests/way-ask/run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exit 1; }
 grep -E 'PASS|VERIFIED' "$TMPDIR/w1.log" "$TMPDIR/ask.log"
 echo "way-image services: PASS ($TMPDIR)"

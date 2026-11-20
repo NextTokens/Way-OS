@@ -34,6 +34,8 @@
 #     tests/way-lsmorder/lsm-order.
 #  7. The allow-list's scopes by boot name (boot-names.py): every name under which a harness
 #     runs another suite's guest test again is covered by the entries meant for that test.
+#     And every rewrite a harness makes of another suite's script still matches that script
+#     (rewrites_test.py, through tools/rewrite.py): a stale rewrite fails here, not in silence.
 #  8. The publish check (tools/publish-check.sh): its host cases (publish_check_test.py),
 #     then the tree of HEAD, which must hold no machine, personal or secret data.
 #  9. The sanitized export of the history (tools/sanitize-export.py and its verifier): host
@@ -682,6 +684,12 @@ status=0
 python3 -I "$HERE/tests/way-tools/boot-names.py" "$HERE" "$SCRATCH/boot-names" > "$SCRATCH/boot-names.out" 2>&1 || status=$?
 tail -n 1 "$SCRATCH/boot-names.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "every boot name a harness gives another suite's test is covered by that test's entries (boot-names.py, exit status)"
+# Every rewrite a harness makes of another suite's script matches that script today, and each
+# harness checks its rewrites (rewrites_test.py: its steps on the host, writes discarded).
+status=0
+python3 -I "$HERE/tests/way-tools/rewrites_test.py" "$HERE" > "$SCRATCH/rewrites.out" 2>&1 || status=$?
+tail -n 1 "$SCRATCH/rewrites.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "every rewrite of another suite's script matches, and every harness checks its rewrites (rewrites_test.py, exit status)"
 sed 's/^scope: vm:way-decide vm:way-store-decide$/scope: vm:way-decide*/' "$HERE/tools/kernel-log.allow" > "$SCRATCH/decide-before.allow"
 cmp -s "$HERE/tools/kernel-log.allow" "$SCRATCH/decide-before.allow" && expect "a changed list" "the same list" "boot-names.py: the decide entry as it was before, made from today's"
 status=0

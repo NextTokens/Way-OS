@@ -14,8 +14,12 @@ export WL_KERNEL_OUT
 mkdir -p "$TMPDIR/regressions"
 python3 - <<'PY'
 import os
+import sys
 from pathlib import Path
 root=Path(os.environ['WL_PROJECT_ROOT'])
+sys.path.insert(0,str(root/'tools'))
+from rewrite import Rewrites
+rw=Rewrites('tests/way-decide/regressions.sh')
 for unit in ['way-lsm','way-audit','way-consent']:
     dest=root/'local/tmp/way-decide/regressions'/unit
     dest.mkdir(parents=True,exist_ok=True)
@@ -24,14 +28,15 @@ for unit in ['way-lsm','way-audit','way-consent']:
         lines=text.splitlines()
         lines=['WL="$WL_PROJECT_ROOT"' if line.startswith('WL=$(cd ') else line for line in lines]
         text='\n'.join(lines)+'\n'
-        text=text.replace(f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-decide/regressions/{unit}')
+        text=rw.sub(text,f'$WL/local/tmp/{unit}',f'$WL/local/tmp/way-decide/regressions/{unit}')
         if script=='run.sh':
-            text=text.replace(f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-decide/regressions/{unit}/build.sh')
+            text=rw.sub(text,f'$WL/tests/{unit}/build.sh',f'$WL/local/tmp/way-decide/regressions/{unit}/build.sh')
             if unit=='way-consent':
-                text=text.replace('"way-consent-$MODE"','"way-decide-consent-$MODE"')
+                text=rw.sub(text,'"way-consent-$MODE"','"way-decide-consent-$MODE"')
             else:
-                text=text.replace('export WL_KERNEL_OUT','NAME="way-decide-$NAME"\nexport WL_KERNEL_OUT')
+                text=rw.sub(text,'export WL_KERNEL_OUT','NAME="way-decide-$NAME"\nexport WL_KERNEL_OUT',key=f'{unit}: boot name')
         (dest/script).write_text(text)
+rw.check()
 PY
 for entry in way-lsm:normal way-audit:notpm way-consent:normal; do
     unit=${entry%:*}

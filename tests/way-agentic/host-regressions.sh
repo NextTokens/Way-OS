@@ -14,22 +14,22 @@ for unit in way-consent way-engine way-decide way-store; do
  cargo "+$WL_RUST_TOOLCHAIN" test --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml"
  cargo "+$WL_RUST_TOOLCHAIN" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
 done
-# Preserve all assertions; substitute private paths only.
+# Preserve all assertions; substitute private paths only. Every rewrite must match
+# (tools/rewrite.py); the AI suite takes its folders from the environment and is not copied.
 python3 - "$WL" "$TMPDIR" <<'PY'
 from pathlib import Path
 import sys
 r,w=map(Path,sys.argv[1:])
+sys.path.insert(0,str(r/'tools'))
+from rewrite import Rewrites
+rw=Rewrites('tests/way-agentic/host-regressions.sh')
 s=(r/'tests/way-services/run.sh').read_text()
-s=s.replace('here=$(cd "$(dirname "$0")" && pwd)',f'here="{r}/tests/way-services"')
-s=s.replace('make -C "$1"','make -C "$1" OUT_ROOT="$root/local/build/way-agentic/existing-gate"')
-s=s.replace('$root/local/build/way-services/$variant','$root/local/build/way-agentic/existing-gate/$variant')
+s=rw.sub(s,'here=$(cd "$(dirname "$0")" && pwd)',f'here="{r}/tests/way-services"')
+s=rw.sub(s,'make -C "$1"','make -C "$1" OUT_ROOT="$root/local/build/way-agentic/existing-gate"')
+s=rw.sub(s,'$root/local/build/way-services/$variant','$root/local/build/way-agentic/existing-gate/$variant')
+rw.check()
 (w/'services-host.sh').write_text(s)
-s=(r/'tests/way-ask/run.sh').read_text().replace('root=$(cd "$(dirname "$0")/../.." && pwd)',f'root="{r}"')
-s=s.replace('$root/local/tmp/way-ask/run-$$','$root/local/tmp/way-agentic/a-$$')
-s=s.replace('way-ask SAN="$san"','way-ask OUT_ROOT="$root/local/build/way-agentic/existing-ask" SAN="$san"')
-s=s.replace('$root/local/build/way-ask/$variant/bin','$root/local/build/way-agentic/existing-ask/$variant/bin')
-(w/'ask-host.sh').write_text(s)
 PY
 WL_SERVICE_TEST_ROOT=$TMPDIR sh "$TMPDIR/services-host.sh"
-sh "$TMPDIR/ask-host.sh"
+WAY_ASK_SCRATCH=$TMPDIR/ask WAY_ASK_OUT_ROOT=$WL/local/build/way-agentic/existing-ask sh "$WL/tests/way-ask/run.sh"
 echo 'PASS existing host suites and clippy'

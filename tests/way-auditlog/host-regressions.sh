@@ -15,16 +15,6 @@ for unit in way-consent way-engine way-decide way-store; do
     cargo "+$WL_RUST_TOOLCHAIN" clippy --offline --manifest-path "$WL/hosttests/$unit/Cargo.toml" --all-targets -- -D warnings
 done
 WL_SERVICE_TEST_ROOT=$TMPDIR sh "$WL/tests/way-services/run.sh"
-# The ask harness hardcodes its scratch directory; isolate that path in a local
-# copy of the driver only, leaving scenarios and assertions untouched.
-python3 - "$WL" "$TMPDIR" <<'PY'
-from pathlib import Path
-import sys
-root, work = map(Path, sys.argv[1:])
-s = (root/'tests/way-ask/run.sh').read_text()
-s = s.replace('root=$(cd "$(dirname "$0")/../.." && pwd)', 'root=$WL_AUDITLOG_ROOT')
-s = s.replace('$root/local/tmp/way-ask', '$root/local/tmp/way-auditlog/ask')
-(work/'ask-host.sh').write_text(s)
-PY
-WL_AUDITLOG_ROOT=$WL sh "$TMPDIR/ask-host.sh"
+# The AI suite runs as it is, with a scratch folder of this suite's (no copy to rewrite).
+WAY_ASK_SCRATCH=$WL/local/tmp/way-auditlog/ask sh "$WL/tests/way-ask/run.sh"
 echo 'PASS existing host suites and clippy'

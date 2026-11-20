@@ -18,6 +18,9 @@ python3 - "$root" "$work" <<'PY'
 from pathlib import Path
 import sys
 root, work = map(Path, sys.argv[1:])
+sys.path.insert(0, str(root / 'tools'))
+from rewrite import Rewrites
+rw = Rewrites('tests/way-ask/regressions.sh')
 for unit in ('way-lsm', 'way-audit', 'way-consent'):
     out = work/unit
     out.mkdir()
@@ -26,11 +29,13 @@ for unit in ('way-lsm', 'way-audit', 'way-consent'):
         lines = text.splitlines()
         lines = ['WL=$WAY_ASK_ROOT' if x.startswith('WL=$(cd ') else x for x in lines]
         text = '\n'.join(lines)+'\n'
-        text = text.replace('$WL/local/tmp/'+unit, str(out))
-        text = text.replace('$WL/tests/'+unit+'/build.sh', str(out/'build.sh'))
-        text = text.replace('NAME='+unit, 'NAME=way-ask-'+unit)
-        text = text.replace('"way-consent-$MODE"', '"way-ask-consent-$MODE"')
+        text = rw.sub(text, '$WL/local/tmp/'+unit, str(out))
+        text = rw.sub(text, '$WL/tests/'+unit+'/build.sh', str(out/'build.sh'))
+        text = rw.sub(text, 'NAME='+unit, 'NAME=way-ask-'+unit, key=unit+': boot name')
+        if unit == 'way-consent':
+            text = rw.sub(text, '"way-consent-$MODE"', '"way-ask-consent-$MODE"', key=unit+': boot name')
         (out/name).write_text(text)
+rw.check()
 PY
 check_space() {
     df -h "$root"

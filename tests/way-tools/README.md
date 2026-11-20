@@ -232,6 +232,14 @@ A message nobody has looked into gets no entry and fails its runs until somebody
 table of what the saved logs held when the rule began, with a proposal for each message, was
 made before the first entry (wave 13, round 7); the rows without an entry are open findings.
 
+A harness that runs another suite's script from a copy rewrites lines of that copy through
+`tools/rewrite.py`, which fails the harness when a rewrite matches nothing (a stale rewrite, which
+before ran the copy unchanged in silence). `tests/way-tools/rewrites_test.py` runs every such
+harness's rewrite step on the host against today's scripts, so that a stale rewrite fails the host
+suite, with a control that each harness checks its rewrites. Where the other suite takes its
+folders from the environment (`tests/way-ask/run.sh`: `WAY_ASK_SCRATCH`, `WAY_ASK_OUT_ROOT`), the
+harness runs it as it is instead.
+
 A scope by a small guest's name (`vm:<name>`) fits only boots of that name, and some suites run
 other suites' guest tests again under names of their own (`tests/way-store/regressions.sh`,
 `tests/way-ask/regressions.sh`, `tests/way-decide/regressions.sh` rewrite the boot names in

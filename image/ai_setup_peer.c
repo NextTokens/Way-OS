@@ -453,7 +453,14 @@ int way_ai_wait(const struct way_ai_bound *b, int fd, int timeout_ms)
     return fd >= 0 && p[2].revents & POLLIN ? 1 : 0;
 }
 
-/* The one reply: 'R', a status digit, a fixed text. A gone client is no error. */
+/* The one reply: 'R', a status digit, a fixed text. A gone client is no error.
+ * The service ends right after it. A message the client sent after its request (refused as
+ * malformed, and never read) would still be in this socket's queue then, and closing a Unix
+ * socket with unread data makes the kernel mark the peer with ECONNRESET, which the peer's next
+ * read returns before the reply it has not read yet (net/unix/af_unix.c, unix_release_sock). So
+ * what is queued is read and discarded first, without waiting: at most WAY_AI_DRAIN messages;
+ * descriptors in them are closed by the kernel, never received. */
+#define WAY_AI_DRAIN 64
 int way_ai_reply(int sock, int status, const char *text, size_t len)
 {
     char buf[256];
@@ -462,7 +469,14 @@ int way_ai_reply(int sock, int status, const char *text, size_t len)
     buf[0] = 'R';
     buf[1] = (char)('0' + (status < 0 || status > 9 ? 1 : status));
     memcpy(buf + 2, text, len);
-    return send(sock, buf, len + 2, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 ? -errno : 0;
+    int rc = send(sock, buf, len + 2, MSG_NOSIGNAL | MSG_DONTWAIT) < 0 ? -errno : 0;
+    for (int i = 0; i < WAY_AI_DRAIN; i++) {
+        ssize_t got = recv(sock, buf, sizeof buf, MSG_DONTWAIT);
+        if (got > 0 || (got < 0 && errno == EINTR))
+            continue;
+        break;
+    }
+    return rc;
 }
 
 /* In a child between fork and exec (pkcheck, the configuration validator, systemctl): no Way

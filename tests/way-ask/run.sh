@@ -10,6 +10,9 @@ export TMPDIR="$work"
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export ASAN_OPTIONS=detect_leaks=1:exitcode=97 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:exitcode=97
 builds=${*:-plain san}
+# Where the broker builds go (services/broker/Makefile's OUT_ROOT). A harness that runs this suite
+# with outputs of its own sets WAY_ASK_OUT_ROOT (and WAY_ASK_SCRATCH) instead of rewriting a copy.
+out=${WAY_ASK_OUT_ROOT:-$root/local/build/way-ask}
 # The setup helper and its client, test builds: fixture paths, a principal fixture instead of
 # the kernel's, a stand-in polkit check (tests/way-ask/serve_test.py).
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DWAY_AI_SETUP_TEST -c "$root/image/ai_setup_peer.c" \
@@ -40,31 +43,31 @@ fi
 for variant in $builds; do
     if [ "$variant" = mutations ]; then
         # Each guard of the setup service removed must fail its own check (minutes; not a default).
-        make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror \
+        make -C "$root/services" -f broker/Makefile way-ask ${WAY_ASK_OUT_ROOT:+"OUT_ROOT=$out"} TEST_MOCK=0 SAN=0 EXTRA_CFLAGS=-Werror \
             > "$work/mutations-build.log" 2>&1 || { cat "$work/mutations-build.log"; exit 1; }
-        python3 -B "$root/tests/way-ask/serve_mutations.py" "$root/local/build/way-ask/product/bin" "$work/mutations"
+        python3 -B "$root/tests/way-ask/serve_mutations.py" "$out/product/bin" "$work/mutations"
         continue
     fi
     case "$variant" in plain) san=0 ;; san) san=1 ;; *) exit 2 ;; esac
     mkdir -p "$work/$variant"
     echo "== way-ask $variant"
-    if ! make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=0 SAN="$san" EXTRA_CFLAGS=-Werror \
+    if ! make -C "$root/services" -f broker/Makefile way-ask ${WAY_ASK_OUT_ROOT:+"OUT_ROOT=$out"} TEST_MOCK=0 SAN="$san" EXTRA_CFLAGS=-Werror \
         > "$work/$variant/product-build.log" 2>&1; then
         cat "$work/$variant/product-build.log"
         exit 1
     fi
     product=product
     [ "$san" = 0 ] || product=product-san
-    python3 "$root/tests/way-ask/modes.py" "$root/local/build/way-ask/$product/bin" \
+    python3 "$root/tests/way-ask/modes.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/$variant/modes"
-    python3 "$root/tests/way-ask/serve_test.py" "$root/local/build/way-ask/$product/bin" \
+    python3 "$root/tests/way-ask/serve_test.py" "$out/$product/bin" \
         "$work/way-ai-setup-test" "$work/way-ai-setup-client-test" "$work/$variant/serve"
-    if ! make -C "$root/services" -f broker/Makefile way-ask TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror \
+    if ! make -C "$root/services" -f broker/Makefile way-ask ${WAY_ASK_OUT_ROOT:+"OUT_ROOT=$out"} TEST_MOCK=1 SAN="$san" EXTRA_CFLAGS=-Werror \
         > "$work/$variant/build.log" 2>&1; then
         cat "$work/$variant/build.log"
         exit 1
     fi
-    python3 "$root/tests/way-ask/scenarios.py" "$root/local/build/way-ask/$variant/bin" \
+    python3 "$root/tests/way-ask/scenarios.py" "$out/$variant/bin" \
         "$work/$variant/test"
 done
 echo "PASS way-ask (logs: $work)"

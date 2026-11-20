@@ -108,8 +108,19 @@ def raw_client(mode, path, result):
         os.waitpid(child, 0)
     else:
         s.sendmsg([data], ancillary)
-    if mode == 'extra':
+    if mode in ('extra', 'extra-late'):
         s.send(b'more')
+        # Only now may the service read its principal (a FIFO, see gated()): the extra message
+        # is queued before the service's check for one, whatever the scheduling.
+        with open(result + '.principal', 'w') as gate:
+            gate.write(f'0 0 {os.getuid()}\n')
+    if mode == 'extra-late':
+        # Read the reply only once the service has closed its end: a service that ends with the
+        # extra message unread makes the kernel reset the connection, and this read sees that
+        # reset instead of the reply (the window the plain 'extra' read usually beats).
+        hangup = select.poll()
+        hangup.register(s, select.POLLRDHUP)
+        hangup.poll(30000)
     if mode == 'leave-foreground':
         # Alive and connected, but its terminal's foreground moves to another process group (as
         # when a shell takes the terminal back), when told.
@@ -409,6 +420,14 @@ def untouched(root):
         not (root / 'run').exists()
 
 
+def gated(name):
+    """A principal fixture that is a FIFO: the service's read of it (before its check for anything
+    sent after the request) waits until the raw client has written it, after both its messages."""
+    fifo = WORK / f'raw-{name}.reply.principal'
+    os.mkfifo(fifo, 0o600)
+    return fifo
+
+
 def refused_before_anything(mode, expected, name, before_calls=None, **extra):
     """A hand-made request refused with a fixed text, before polkit, lock, prompt or record."""
     root = fresh_root(f'refused-{name}')
@@ -473,7 +492,11 @@ try:
     refused_before_anything('nofd', 'a request carries exactly one terminal', 'no-descriptor')
     refused_before_anything('twofds', 'a request carries exactly one terminal', 'two-descriptors')
     refused_before_anything('two-messages', 'a request carries exactly one terminal', 'two-rights-messages')
-    refused_before_anything('extra', 'malformed request', 'extra-message')
+    refused_before_anything('extra', 'malformed request', 'extra-message',
+                            WAY_AI_SETUP_TEST_PRINCIPAL=gated('extra-message'))
+    for attempt in range(10):
+        late = f'extra-message-read-late-{attempt}'
+        refused_before_anything('extra-late', 'malformed request', late, WAY_AI_SETUP_TEST_PRINCIPAL=gated(late))
     refused_before_anything('badop', 'malformed request', 'unknown-operation')
     refused_before_anything('trailing', 'malformed request', 'forged-trailing-field')
     refused_before_anything('oversize', 'malformed request', 'oversize-request')

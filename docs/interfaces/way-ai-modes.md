@@ -200,6 +200,10 @@ foreground, and a requester that ends. polkit then refuses, again without a prom
 outside a local active session of `wayuser`. A wrong password in the dialog is refused by polkit
 after its prompt. None of these writes a `provider.key.*` record; the service writes one fixed
 line naming the request (operation, pid, uid) and the reason to the journal, never an input.
+Whatever the outcome, the client can read the one reply: before the service closes the
+connection it reads and drops what the client sent after its request (a bounded number of
+messages), since closing a Unix socket with unread data has the kernel reset the connection in
+place of the reply.
 
 Disconnection and crashes: if the requester exits, closes its connection, or its
 terminal hangs up, or it leaves its terminal's foreground (checked every 200 ms during a prompt;

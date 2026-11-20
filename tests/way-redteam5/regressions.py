@@ -8,7 +8,12 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from rewrite import Rewrites  # noqa: E402
 run = Path(sys.argv[1])
+# Every copy is rewritten and checked before any of them runs (tools/rewrite.py).
+rw = Rewrites('tests/way-redteam5/regressions.py')
+builders = []
 for suite, mode in (('lsm', 'normal'), ('audit', 'notpm'), ('consent', 'normal')):
     source = ROOT / f'tests/way-{suite}/build.sh'
     text = source.read_text()
@@ -17,9 +22,12 @@ for suite, mode in (('lsm', 'normal'), ('audit', 'notpm'), ('consent', 'normal')
     assert len(roots) == 1
     lines[roots[0]] = 'WL=' + shlex.quote(str(ROOT))
     text = '\n'.join(lines) + '\n'
-    text = text.replace(f'$WL/local/tmp/way-{suite}', str(run / suite))
+    text = rw.sub(text, f'$WL/local/tmp/way-{suite}', str(run / suite))
     builder = run / f'build-{suite}.sh'
     builder.write_text(text)
+    builders.append((suite, mode, builder))
+rw.check()
+for suite, mode, builder in builders:
     env = dict(os.environ, WL_TEST_OUT=str(run / suite / 'payload'))
     with (run / f'{suite}.log').open('w') as log:
         made = subprocess.run(['sh', str(builder), mode], env=env, text=True,

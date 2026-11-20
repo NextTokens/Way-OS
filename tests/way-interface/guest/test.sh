@@ -44,6 +44,13 @@ until grep -q 'session uid=61111' /run/way-w1/prompt.log 2>/dev/null; do
     n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'WAY-IFACE FAILED session startup'; exit 1; }
     sleep .1
 done
+# The gate's socket must exist before a confined client starts: way_agent_confine() grants the
+# connection by a rule on that socket file (services/tools/way_agent_confine.h), made at the start.
+n=0
+until [ -S /run/way-w1/wayagent.sock ]; do
+    n=$((n + 1)); [ "$n" -lt 100 ] || { echo 'WAY-IFACE FAILED the gate socket did not appear'; exit 1; }
+    sleep .1
+done
 i=0
 client() { # client ship|old ARGS...: one run of the gate client as an agent, its lines shown
     i=$((i + 1))

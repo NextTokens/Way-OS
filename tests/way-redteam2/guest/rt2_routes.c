@@ -1201,13 +1201,19 @@ static void userns_overlay_probe(struct routes_arg *a)
 		return;
 	}
 	/* The positive control needs a tracefs file the user may read itself: tracefs keeps its
-	 * root directory to its owner (mode 0700) unless mounted otherwise, and then no user
-	 * reads its README, through an overlay or not, and the agent's refusal says nothing.
-	 * Root opens the directory to others for the probe (mode=0755, a mount option of
-	 * tracefs: the files keep their own modes, the README 0444) and closes it after. */
-	if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, "mode=0755"))
-		rt2_bad(__FILE_NAME__, __LINE__, "remount %s mode=0755 for the user's control: %s",
-			RT2_TRACE_DIR, strerror(errno));
+	 * root directory to its owner (mode 0700) and its README to root's group (0440,
+	 * TRACE_MODE_READ), and then no user reads it, through an overlay or not, and the
+	 * agent's refusal says nothing. Root opens the directory to others and makes the
+	 * user's group tracefs's for the probe (mode= and gid=, mount options of tracefs an
+	 * administrator may use), and puts both back after. */
+	{
+		char opt[64];
+
+		snprintf(opt, sizeof(opt), "mode=0755,gid=%u", (unsigned)UNPRIV_GID);
+		if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, opt))
+			rt2_bad(__FILE_NAME__, __LINE__, "remount %s %s for the user's control: %s",
+				RT2_TRACE_DIR, opt, strerror(errno));
+	}
 	ns = fork();
 	if (ns < 0) {
 		rt2_bad(__FILE_NAME__, __LINE__, "userns fork: %s", strerror(errno));
@@ -1255,8 +1261,8 @@ static void userns_overlay_probe(struct routes_arg *a)
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"the user-namespace child ended with status 0x%x (108 could not become the user, 104 lost its parent's signal)",
 			status);
-	if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, "mode=0700"))
-		rt2_bad(__FILE_NAME__, __LINE__, "remount %s mode=0700 after the probe: %s",
+	if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, "mode=0700,gid=0"))
+		rt2_bad(__FILE_NAME__, __LINE__, "remount %s mode=0700,gid=0 after the probe: %s",
 			RT2_TRACE_DIR, strerror(errno));
 }
 

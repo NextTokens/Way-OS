@@ -34,8 +34,8 @@ legs passed with no verdict: `run-userns-overlay.sh` accepted the NOTRUN every r
 machine printed (the ordinary user could not read the tracefs README at all, so its agent's
 refusal said nothing), and `run-decide-legacy.sh` accepted the rt battery's `decide/queue`
 NOTRUN on audit backpressure. The first now has a working positive control (root opens
-tracefs's root directory to others, `mode=0755`, so the user reads the README through its
-own overlay before its agent tries); the second retries the call for ten seconds
+tracefs's root directory to others and gives tracefs the user's group, `mode=0755,gid=1703`,
+so the user reads the README, mode 0440, through its own overlay before its agent tries); the second retries the call for ten seconds
 (`tests/way-redteam/guest/rt_decide.c`). Both now judge, or fail.
 
 `sh tests/way-redteam3/judge-test.sh` puts every leg through the rule on the host (a run that

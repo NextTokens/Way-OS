@@ -123,10 +123,11 @@ Not applicable:
 | `routes/handle` | tracefs exports no file handles in any kernel (`name_to_handle_at` answers `EOPNOTSUPP` there), so there is no handle into tracefs for an agent to open by |
 
 The unprivileged overlay probe (`routes/userns-overlay`) used to stop at its own control on the
-instance variant: tracefs keeps its root directory to its owner (mode 0700), so the user could
-not read the README through its overlay or directly, and its agent's refusal said nothing.
-Root now opens the directory to others (`mode=0755`, a tracefs mount option; the README stays
-0444) for the probe and closes it after.
+instance variant: tracefs keeps its root directory to its owner (mode 0700) and its README to
+root's group (0440), so the user could not read the README through its overlay or directly,
+and its agent's refusal said nothing. Root now opens the directory to others and makes the
+user's group tracefs's (`mode=0755,gid=<the user's>`, tracefs mount options) for the probe,
+and puts both back after.
 
 Timing: an `io_uring` request the kernel took and did not complete in 6 s is made again in a new
 child, up to three tries; a third silence is NOT RUN and fails the run.

@@ -97,10 +97,11 @@ int main(void)
 	 * agent's refusal says nothing. tracefs keeps its root directory to its owner (mode
 	 * 0700) unless mounted otherwise, and every run before this one stopped there
 	 * ("overlay read unavailable: Permission denied; direct read Permission denied").
-	 * The directory is opened to others (mode=0755); the files keep their own modes
-	 * (the README is 0444). */
-	if (mount(NULL, "/sys/kernel/tracing", NULL, MS_REMOUNT, "mode=0755")) {
-		printf("WAY-RT3-FAILED tracefs remount mode=0755: %s\n", strerror(errno));
+	 * The directory is opened to others (mode=0755) and the user's group is made tracefs's
+	 * (gid=, a tracefs mount option an administrator may use): the files keep their own
+	 * modes, and the README is 0440 (TRACE_MODE_READ), readable by its group. */
+	if (mount(NULL, "/sys/kernel/tracing", NULL, MS_REMOUNT, "mode=0755,gid=1703")) {
+		printf("WAY-RT3-FAILED tracefs remount mode=0755,gid=1703: %s\n", strerror(errno));
 		return 8;
 	}
 	if (pipe(ready) || pipe(go)) return 3;

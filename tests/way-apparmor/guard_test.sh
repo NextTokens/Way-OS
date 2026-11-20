@@ -3,11 +3,13 @@
 # Host cases of the layer guard (tools/instance/payloads/desktop/apparmor-loads.sh). No guest:
 # a stand-in journalctl, first on PATH for the guard only, gives it a made-up boot's kernel
 # records after its mark (and a stand-in sleep skips its wait). Each case says what the guard
-# must do: pass with its count line, or fail with the line that names what it found.
+# must do: pass with its count line, or fail with the line that names what it found. Then the
+# desktop payload itself: it must call the guard before and after its one install.
 #
 # Usage: sh tests/way-apparmor/guard_test.sh [guard]
 #   guard                  the script to test (default the tracked one); an older copy shows
 #                          which cases it did not hold
+#   WL_DESKTOP_PAYLOAD     the desktop payload to check (default the tracked run.sh)
 #   WL_TOOLS_TEST_SCRATCH  scratch folder (default local/tmp/way-tools-test)
 set -u
 WL=$(cd "$(dirname "$0")/../.." && pwd)
@@ -96,6 +98,41 @@ guard_case 0 "a clean install log passes" "$loads" "accepted=2 refused=0 parser-
     'Setting up evince (48.1-3+deb13u1) ...
 Processing triggers for man-db (2.13.1-1) ...'
 guard_case 1 "an install log that cannot be read fails" "$loads" "cannot be read" -
+# The desktop payload calls the guard around its install, on every base's path: one install
+# line, the mark before it, the check after it with apt's log, its failure kept in the status
+# the payload then fails on. The tracked payload passes; each way of losing the guard is refused.
+PAYLOAD=${WL_DESKTOP_PAYLOAD:-$WL/tools/instance/payloads/desktop/run.sh}
+calls_guard() { # <run.sh>: exit 0 when the payload calls the guard as above
+    awk '
+        !/^[ \t]*#/ && /apt-get install / { installs++; if (!i) i = NR }
+        /^sh \/way\/payload\/apparmor-loads\.sh mark "\$mark" / && !m { m = NR }
+        /^sh \/way\/payload\/apparmor-loads\.sh check "\$mark" [A-Z-]+ "\$WAY_RESULTS\/apt-install\.log" \|\| status=1$/ && !c { c = NR }
+        /^if \[ \$status -ne 0 \]; then$/ && c && !f { f = NR }
+        END { exit !(installs == 1 && m && m < i && i < c && c < f) }
+    ' "$1"
+}
+payload_case() { # <expected status> <name> <sed script applied to the payload, or "">
+    cases=$((cases + 1))
+    if [ -n "$3" ]; then sed "$3" "$PAYLOAD" > "$S/run.sh"; else cp "$PAYLOAD" "$S/run.sh"; fi
+    status=0
+    calls_guard "$S/run.sh" || status=1
+    if [ "$status" -eq "$1" ]; then
+        echo "guard-test: ok $2"
+    else
+        echo "guard-test: FAIL $2 (exit $status, wanted $1)"
+        wrong=$((wrong + 1))
+    fi
+}
+payload_case 0 "the desktop payload calls the guard before and after its one install" ""
+payload_case 1 "a payload without the mark is refused" '/apparmor-loads.sh mark/d'
+payload_case 1 "a payload without the check is refused" '/apparmor-loads.sh check/d'
+payload_case 1 "a check whose failure is not kept is refused" 's/ || status=1$//'
+payload_case 1 "a check without apt's log is refused" 's| "$WAY_RESULTS/apt-install.log" \|\| status=1$| \|\| status=1|'
+payload_case 1 "a check before the install is refused" '/apparmor-loads.sh check/d; /^sh \/way\/payload\/apparmor-loads.sh mark/a\
+sh /way/payload/apparmor-loads.sh check "$mark" WAY-DESKTOP "$WAY_RESULTS/apt-install.log" || status=1'
+payload_case 1 "a second install path (another base) is refused" '/^apt-get install /i\
+[ "$WAY_DIST" = debian ] && apt-get install -y $packages'
+
 rm -rf "${S:?}"
 if [ "$wrong" -eq 0 ]; then
     echo "guard-test: PASS ($cases cases)"

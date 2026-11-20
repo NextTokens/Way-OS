@@ -59,8 +59,12 @@ whichever function it names (kauditd's, another caller of the shared limit, prin
 does a full audit hold queue; an unreadable journal and a missing mark fail; the loader's own
 lines in the install log fail (the refused evince load's `apparmor_parser: Unable to replace
 "/usr/bin/evince".  Out of memory`, and `AppArmor parser error ...`); a clean install log passes
-and an unreadable one fails. Given an older copy of the guard as `guard`, it shows which cases
-that copy did not hold.
+and an unreadable one fails. Then the desktop payload itself (`tools/instance/payloads/desktop/run.sh`,
+or `WL_DESKTOP_PAYLOAD`): its one install line, serving both bases, has the guard's `mark` before
+it and its `check` with apt's log after it, whose failure the payload keeps in the status it fails
+on; copies without the mark, without the check, with the check's failure dropped, without apt's
+log, with the check before the install, or with a second install path are refused. Given an
+older copy of the guard as `guard`, it shows which cases that copy did not hold.
 
 ## Files
 

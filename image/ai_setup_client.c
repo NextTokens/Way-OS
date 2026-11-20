@@ -2,7 +2,8 @@
 /* way-ai-setup set|replace|remove: the machine owner's client of the setup service
  * (way-ai-setup.socket; docs/interfaces/way-ai-modes.md, "The setup service").
  *
- * It hands the service the terminal it was started from and waits for one answer. It never
+ * It hands the service the terminal it was started from (its controlling terminal, found
+ * among its standard descriptors) and waits for one answer. It never
  * reads the terminal: the endpoint, the model and the key go from the terminal straight into
  * the service. It keeps the terminal's settings and puts them back if it is interrupted or
  * the service ends without an answer (the service hides the key's echo while it reads it). */
@@ -15,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <termios.h>
 #include <unistd.h>
@@ -35,6 +38,32 @@ static void on_signal(int number)
     restore();
     signal(number, SIG_DFL);
     raise(number);
+}
+
+/* The controlling terminal itself, as one of the standard descriptors: /dev/tty would name
+ * only the generic device (5,0), which the service refuses. */
+static int own_terminal(void)
+{
+    char buf[1024];
+    int fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, buf, sizeof buf - 1);
+    if (fd >= 0)
+        close(fd);
+    if (n <= 0)
+        return -1;
+    buf[n] = 0;
+    char *rest = strrchr(buf, ')');
+    unsigned long tty_nr = 0;
+    if (!rest || sscanf(rest + 1, " %*c %*d %*d %*d %lu", &tty_nr) != 1 || !tty_nr)
+        return -1;
+    unsigned int ma = (tty_nr >> 8) & 0xfff, mi = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+    for (int candidate = 0; candidate < 3; candidate++) {
+        struct stat st;
+        if (!fstat(candidate, &st) && S_ISCHR(st.st_mode) && major(st.st_rdev) == ma &&
+            minor(st.st_rdev) == mi && isatty(candidate))
+            return fcntl(candidate, F_DUPFD_CLOEXEC, 3);
+    }
+    return -1;
 }
 
 static int say(int status, const char *text)
@@ -74,7 +103,7 @@ int main(int argc, char **argv)
     if (getenv("WAY_AI_SETUP_TEST_SOCKET"))
         path = getenv("WAY_AI_SETUP_TEST_SOCKET");
 #endif
-    tty = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+    tty = own_terminal();
     if (tty < 0 || tcgetattr(tty, &saved)) {
         tty = -1;
         fprintf(stderr, "way-ai-setup: run it on the terminal of a login session\n");
@@ -87,6 +116,10 @@ int main(int argc, char **argv)
     int handled[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGPIPE };
     for (unsigned i = 0; i < sizeof handled / sizeof handled[0]; i++)
         signal(handled[i], on_signal);
+    /* Ctrl+Z must not hand the terminal to the shell while the service reads from it. */
+    signal(SIGTSTP, SIG_IGN);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
 
     struct sockaddr_un address = { .sun_family = AF_UNIX };
     if (strlen(path) >= sizeof address.sun_path)

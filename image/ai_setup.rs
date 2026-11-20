@@ -313,9 +313,11 @@ fn served_line(bound: &Bound, prompt: &str, secret: bool) -> io::Result<String> 
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() { return Err(io::Error::other("input timed out")); }
-            let ready = unsafe { way_ai_wait(bound, bound.tty, left.as_millis().min(500) as i32) };
+            let ready = unsafe { way_ai_wait(bound, bound.tty, left.as_millis().min(200) as i32) };
             if ready < 0 { return Err(refusal(ready)); }
-            if ready == 0 { continue; }
+            // Each tick: still the same requester, still in the foreground of its terminal (a
+            // stopped requester would let its shell read what is typed next).
+            if ready == 0 { peer_check(bound)?; continue; }
             let n = unsafe { read(bound.tty, byte.as_mut_ptr().cast(), 1) };
             if n == 0 { return Err(io::Error::other("input ended")); }
             if n < 0 {

@@ -3,20 +3,27 @@
 # Rootless staging; installation and bootloader work happen in the builder guest.
 set -eu
 WL=$(cd "$(dirname "$0")/.." && pwd)
-# The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
-# its builder disk, package lists (image/packages/), sources file and keyring are that base's.
-[ "${WL_INSTANCE_DIST:-ubuntu}" = ubuntu ] || {
-    echo "image/build.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST" >&2
+# The base (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md): ubuntu, the
+# default, or debian ("The Debian base" in docs/interfaces/way-image.md). Each base has its own
+# builder disk, package lists, builder steps, scratch and output; on the default base every
+# file this script stages is what it was before the Debian base was added.
+DIST=${WL_INSTANCE_DIST:-ubuntu}
+case "$DIST" in
+ubuntu) scratch_default=$WL/local/tmp/way-image out_default=$WL/local/build/way-image ;;
+debian) scratch_default=$WL/local/tmp/way-image-debian out_default=$WL/local/build/way-image-debian ;;
+*)
+    echo "image/build.sh: WL_INSTANCE_DIST is ubuntu or debian, not $DIST" >&2
     exit 2
-}
+    ;;
+esac
 cd "$WL"
-export TMPDIR=${WL_IMAGE_SCRATCH:-$WL/local/tmp/way-image}
+export TMPDIR=${WL_IMAGE_SCRATCH:-$scratch_default}
 export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
 export WL_KERNEL_SRC=${WL_KERNEL_SRC:-$WL/linux}
 . "$WL/tools/kernel-out.sh"
 kernel_out image
 export WL_KERNEL_OUT
-OUT=${WL_IMAGE_OUT:-$WL/local/build/way-image}
+OUT=${WL_IMAGE_OUT:-$out_default}
 export WL_IMAGE_OUT=$OUT WL_PEAK_OVERLAY_MARKER=$TMPDIR/active-instance-disks
 PAYLOAD=$TMPDIR/builder
 repro_cflags=
@@ -147,6 +154,7 @@ cp image/ask-build.sh "$PAYLOAD/ask-build.sh"
 # The product check of the built Ask programs runs in the guest (image/ask-build.sh); it carries
 # the markers it refuses, so it travels with the sources, which never enter the image.
 cp image/product_ai_check.py "$PAYLOAD/ask-src/product_ai_check.py"
+if [ "$DIST" = ubuntu ]; then
 . tools/instance/image.env
 cp image/packages/guest.py image/packages/preview.list image/packages/refused.list \
     image/packages/held.list image/packages/own.list "$PAYLOAD/packages/"
@@ -155,17 +163,46 @@ printf 'standard\n' > "$PAYLOAD/packages/kind"
 printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\n' \
     "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS" \
     > "$PAYLOAD/packages/archive.env"
+else
+# The Debian base: its own lists (image/packages/debian/), the common package step with the
+# base's sources (packages/debian.py over packages/guest.py), its two archives at the pinned
+# snapshot (tools/instance/debian/archive-pins, read by tools/instance/base.sh).
+. tools/instance/base.sh
+cp image/packages/guest.py image/packages/debian/debian.py image/packages/debian/preview.list \
+    image/packages/debian/refused.list image/packages/debian/held.list image/packages/debian/own.list \
+    "$PAYLOAD/packages/"
+printf 'standard\n' > "$PAYLOAD/packages/kind"
+printf 'WL_ARCHIVE_URL="%s"\nWL_ARCHIVE_SNAPSHOT="%s"\nWL_ARCHIVE_SUITES="%s"\nWL_ARCHIVE_COMPONENTS="%s"\nWL_ARCHIVE_SECURITY_URL="%s"\nWL_ARCHIVE_SECURITY_SUITES="%s"\n' \
+    "$WL_ARCHIVE_URL" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_SUITES" "$WL_ARCHIVE_COMPONENTS" \
+    "$WL_ARCHIVE_SECURITY_URL" "$WL_ARCHIVE_SECURITY_SUITES" > "$PAYLOAD/packages/archive.env"
+fi
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
+# The Debian base's own boot purge and APT pin (Debian's kernel and loader package names).
+[ "$DIST" = ubuntu ] || cp image/debian/boot-purge.sh image/debian/way-boot.pref "$PAYLOAD/guest/"
 cp image/49-way-ai-setup.rules image/org.waylinux.ai-setup.policy "$PAYLOAD/guest/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
     services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"
 cp services/systemd/way-w1-plane.service services/systemd/way-w1-gate.service "$PAYLOAD/guest/"
 cp tools/instance/payloads/way-ask/wayllm-broker.service tools/instance/payloads/way-ask/way-ask.service "$PAYLOAD/guest/"
+if [ "$DIST" = ubuntu ]; then
 cp image/builder.sh "$PAYLOAD/test.sh"
 cp image/archive.sh "$PAYLOAD/archive.sh"
 cp image/archive-excludes "$PAYLOAD/archive-excludes"
 sh image/brand-stage.sh "$PAYLOAD"
+else
+cp image/debian/builder.sh "$PAYLOAD/test.sh"
+cp image/debian/archive.sh "$PAYLOAD/archive.sh"
+cp image/archive-excludes "$PAYLOAD/archive-excludes"
+# Not the brand: the WayLinux packages and the brand check are re-aimed at Debian by the next
+# unit (B6 way-debbrand). The builder takes only the host name from the brand's configuration.
+echo 'way-image: the Debian image carries no WayLinux brand yet (unit B6 way-debbrand): it shows Debian'"'"'s own marks; the brand check does not run on it'
+mkdir "$PAYLOAD/brand"
+cp brand/brand.conf "$PAYLOAD/brand/"
+printf 'debian\n' > "$PAYLOAD/bases"
+# The desktop layer's Wayland-only check (and the account file it reads), run on the image.
+cp tools/instance/payloads/desktop/wayland-only.sh tools/instance/payloads/desktop/account.sh "$PAYLOAD/"
+fi
 printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/run.sh"
 {
     printf 'format=1\n'
@@ -173,41 +210,73 @@ printf '#!/bin/sh\nset -eu\ncd /way/payload\nexec sh ./test.sh\n' > "$PAYLOAD/ru
     printf 'kernel_commit=%s\n' "$kernel_commit"
     printf 'kernel_release=%s\n' "$(cat "$PAYLOAD/kernel/kernel.release")"
     printf 'base=desktop\n'
+    [ "$DIST" = ubuntu ] || printf 'dist=%s\n' "$DIST"
     printf 'archive_snapshot=%s\n' "$WL_ARCHIVE_SNAPSHOT"
     (cd "$PAYLOAD" && sha256sum kernel/bzImage kernel/config kernel/source-date-epoch kernel/repro-ids bin/* guest/* prompt/* brand/* archive.sh archive-excludes test.sh)
     (cd "$PAYLOAD" && find packages ask-src ask-build.sh -type f | LC_ALL=C sort | xargs sha256sum)
+    [ "$DIST" = ubuntu ] || (cd "$PAYLOAD" && sha256sum wayland-only.sh account.sh)
 } > "$PAYLOAD/manifest"
 python3 image/product_ai_check.py "$PAYLOAD"
 [ "${1:-}" != --stage-only ] || { echo "way-image: staged $PAYLOAD"; exit 0; }
 name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
-printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"
+# The kept builder disk is in the base's folder of prepared disks (tools/instance/base.sh).
+builder_dir=$WL/local/build/instance
+[ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
+printf '%s\n' "$builder_dir/$name.qcow2" > "$TMPDIR/active-builder-disk"
 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"
-python3 image/reproducible.py convert-raw "$WL/local/build/instance/$name.qcow2" "$TMPDIR/image.raw"
-rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+python3 image/reproducible.py convert-raw "$builder_dir/$name.qcow2" "$TMPDIR/image.raw"
+if [ "$DIST" = ubuntu ]; then
+    rm "${WL:?}/local/build/instance/${name:?}.qcow2"
+else
+    rm "${WL:?}/local/build/instance-debian/${name:?}.qcow2"
+fi
 rm -f "${TMPDIR:?}/active-builder-disk"
-set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+# The Debian base's disk has no boot partition: /boot is in its root file system.
+if [ "$DIST" = ubuntu ]; then
+    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw")
+else
+    set -- $(python3 image/reproducible.py uuids "$TMPDIR/image.raw" --no-boot)
+fi
 old_root_uuid=$1 old_boot_uuid=$2
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)
-[ -f "$results_dir/root.tar.gz" ] && [ -f "$results_dir/boot.tar.gz" ] || {
+boot_archive=$results_dir/boot.tar.gz
+[ "$DIST" = ubuntu ] || boot_archive=-
+[ -f "$results_dir/root.tar.gz" ] && { [ "$boot_archive" = - ] || [ -f "$boot_archive" ]; } || {
     echo 'way-image: deterministic archives missing' >&2; exit 1;
 }
 python3 image/reproducible.py normalize "$TMPDIR/image.raw" \
-    "$results_dir/root.tar.gz" "$results_dir/boot.tar.gz" \
+    "$results_dir/root.tar.gz" "$boot_archive" \
     "$TMPDIR/canonical.raw" "$(cat "$PAYLOAD/kernel/source-date-epoch")" "$outer_commit" "$kernel_commit" \
     "$PAYLOAD/archive-excludes"
 rm -f "${TMPDIR:?}/image.raw"
-python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw"
+# The strict brand check: a pass on the default base; on the Debian image its verdict is "not
+# run" (exit 3, said with the reason), never a pass, until unit B6 re-aims it.
+brand_status=0
+python3 image/brand-check.py --json "$TMPDIR/brand-check.json" "$TMPDIR/canonical.raw" || brand_status=$?
+case "$DIST:$brand_status" in
+ubuntu:0|debian:3) ;;
+*) echo "way-image: the brand check exited $brand_status on the $DIST image" >&2; exit 1 ;;
+esac
 qemu-img convert -O qcow2 -S 4k "$TMPDIR/canonical.raw" "$OUT/way-test.new.qcow2"
 rm "${TMPDIR:?}/canonical.raw"
 qemu-img check "$OUT/way-test.new.qcow2"
+if [ "$DIST" = ubuntu ]; then
 python3 image/packages/check.py "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
+else
+python3 image/packages/check.py --base debian "$OUT/way-test.new.qcow2" standard "$PAYLOAD/manifest"
+fi
 python3 image/reproducible.py scan-expanded "$OUT/way-test.new.qcow2" "$old_root_uuid" "$old_boot_uuid"
 # Owner decision 9, judged on the built disk: only our kernel can boot (tools/preview-kernels.py).
+if [ "$DIST" = ubuntu ]; then
 python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub \
     --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
+else
+python3 tools/preview-kernels.py "$OUT/way-test.new.qcow2" --kind grub --pin image/debian/way-boot.pref \
+    --release "$(cat "$PAYLOAD/kernel/kernel.release")" --kernel "$PAYLOAD/kernel/bzImage"
+fi
 mv "${OUT:?}/way-test.new.qcow2" "${OUT:?}/way-test.qcow2"
 cp "$PAYLOAD/manifest" "$OUT/manifest"
 (cd "$OUT" && sha256sum way-test.qcow2 > way-test.qcow2.sha256)

@@ -1,0 +1,13 @@
+# This image boots this project's kernels only, through no loader signed for Secure Boot by the
+# distribution (owner decision 9; docs/interfaces/way-image.md, "Kernel files, what can boot them"
+# and "The Debian base"). APT must never install a distribution kernel, its headers or build
+# helpers, a kernel meta package, or Debian's Secure Boot loaders and their signed helpers: not
+# when asked, not as a dependency, not in an upgrade. tools/preview-kernels.py --pin and
+# image/packages/check.py --base debian fail the build when this file is missing or differs.
+Package: linux-image-* linux-headers-* linux-kbuild-* linux-signed-*
+Pin: version *
+Pin-Priority: -1
+
+Package: shim shim-signed shim-signed-common shim-unsigned shim-helpers-amd64-signed grub-efi-amd64-signed grub-efi-amd64 fwupd-amd64-signed
+Pin: version *
+Pin-Priority: -1

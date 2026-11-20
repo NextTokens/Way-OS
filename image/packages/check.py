@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Judge a built image's root against image/packages, reading the image itself.
 
-    python3 image/packages/check.py IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
+    python3 image/packages/check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]
+
+--base debian judges an image of the Debian base (image/build.sh with WL_INSTANCE_DIST=debian)
+against that base's own files: the lists of image/packages/debian/, the APT pin of
+image/debian/way-boot.pref, Debian's two archives at the snapshot of
+tools/instance/debian/archive-pins (one disabled entry each, in debian.sources), and the
+partitions of that base's layout (no boot partition: /boot is in the root file system).
 
 Nothing is mounted and nothing the builder guest reported is trusted: the GPT, the file
 systems and the package database are read from the image with the project's readers
@@ -48,8 +54,16 @@ import reproducible  # noqa: E402  pylint: disable=wrong-import-position
 
 PACKAGES = ROOT / 'image/packages'
 KINDS = ('standard', 'uefi')
-ROOT_LABEL = 'waylinux-root'
 SOURCES = 'etc/apt/sources.list.d/ubuntu.sources'
+# What differs on the Debian base (--base debian; main() sets these before anything is read).
+BASES = {
+    'ubuntu': dict(packages=ROOT / 'image/packages', sources=SOURCES,
+                   pin=ROOT / 'image/guest/way-boot.pref', boot=True),
+    'debian': dict(packages=ROOT / 'image/packages/debian', sources='etc/apt/sources.list.d/debian.sources',
+                   pin=ROOT / 'image/debian/way-boot.pref', boot=False),
+}
+BASE = 'ubuntu'
+ROOT_LABEL = 'waylinux-root'
 PREFERENCES = 'etc/apt/preferences.d/waylinux-refused.pref'
 # The kernel unit's pin (image/guest/way-boot.pref, installed by image/guest/boot-purge.sh):
 # no distribution kernel or distributor loader. tools/preview-kernels.py requires it too.
@@ -95,11 +109,25 @@ def own():
 
 def archive():
     values = {}
-    for line in (ROOT / 'tools/instance/image.env').read_text().splitlines():
-        match = re.fullmatch(r'(WL_ARCHIVE_[A-Z]+)="([^"]*)"', line.strip())
+    env = 'tools/instance/image.env' if BASE == 'ubuntu' else 'tools/instance/debian/image.env'
+    for line in (ROOT / env).read_text().splitlines():
+        match = re.fullmatch(r'(WL_ARCHIVE_[A-Z_]+)="([^"]*)"', line.strip())
         if match:
             values[match[1]] = match[2]
+    if BASE != 'ubuntu':
+        # The snapshot time is the pin file's (tools/instance/base.sh reads it so).
+        pins = (ROOT / 'tools/instance/debian/archive-pins').read_text()
+        values['WL_ARCHIVE_SNAPSHOT'] = re.findall(r'^snapshot (\S+)$', pins, re.M)[0]
     return values
+
+
+def archive_urls(values):
+    """The address of each archive the image's entry names, at the snapshot."""
+    snapshot = values['WL_ARCHIVE_SNAPSHOT']
+    urls = [values['WL_ARCHIVE_URL'].rstrip('/') + '/' + snapshot + '/']
+    if BASE != 'ubuntu':
+        urls.append(values['WL_ARCHIVE_SECURITY_URL'].rstrip('/') + '/' + snapshot + '/')
+    return urls
 
 
 def canonical(path):
@@ -211,7 +239,10 @@ class Judge:
 
     def layout(self, partitions, disk_guid, labels):
         names = {kind: name for kind, _, name, _, _ in partitions}
-        for kind, wanted in reproducible.PARTITION_NAMES.items():
+        wanted_names = reproducible.layout_names(BASES[BASE]['boot'])
+        if set(names) != set(wanted_names):
+            self.fail(f'partition types {sorted(map(str, names))} are not this base\'s layout')
+        for kind, wanted in wanted_names.items():
             if names.get(kind) != wanted:
                 self.fail(f'partition {kind} is named {names.get(kind)!r}, not {wanted!r}')
         for text in list(names.values()) + list(labels.values()):
@@ -248,20 +279,25 @@ class Judge:
 
     def sources(self, tree):
         values = self.archive
-        url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+        urls = archive_urls(values)
+        sources_path = BASES[BASE]['sources']
+        pin_file = BASES[BASE]['pin']
         others = sorted(path for path in tree.files
-                        if path.startswith('etc/apt/sources.list.d/') and path != SOURCES)
+                        if path.startswith('etc/apt/sources.list.d/') and path != sources_path)
         if others:
             self.fail(f'other archive entries: {others}')
-        stanzas = [block for block in re.split(r'\n\s*\n', tree.text(SOURCES))
+        stanzas = [block for block in re.split(r'\n\s*\n', tree.text(sources_path))
                    if re.search(r'^Types:', block, re.M)]
         if not stanzas:
             self.fail('no archive entry')
+        named = []
         for block in stanzas:
             if not re.search(r'^Enabled: no$', block, re.M):
                 self.fail('the archive entry is enabled')
-            if re.findall(r'^URIs: (.*)$', block, re.M) != [url]:
-                self.fail(f'the archive entry does not name the snapshot {url}')
+            named.append(re.findall(r'^URIs: (.*)$', block, re.M))
+        # One entry per archive, each naming that archive at the snapshot, in order.
+        if named != [[url] for url in urls]:
+            self.fail(f'the archive entry does not name the snapshot {" ".join(urls)}')
         if any(line.strip() and not line.lstrip().startswith('#')
                for line in tree.text('etc/apt/sources.list').splitlines()):
             self.fail('/etc/apt/sources.list has an entry')
@@ -270,9 +306,8 @@ class Judge:
                            and path not in (PREFERENCES, BOOT_PIN))
         if strangers or tree.text('etc/apt/preferences').strip():
             self.fail(f'APT preferences of no owner: {strangers or ["etc/apt/preferences"]}')
-        if BOOT_PIN not in tree.files or \
-                tree.read(BOOT_PIN) != (ROOT / 'image/guest/way-boot.pref').read_bytes():
-            self.fail(f'{BOOT_PIN} is missing or not the project\'s (image/guest/way-boot.pref)')
+        if BOOT_PIN not in tree.files or tree.read(BOOT_PIN) != pin_file.read_bytes():
+            self.fail(f'{BOOT_PIN} is missing or not the project\'s ({pin_file.relative_to(ROOT)})')
         preference = tree.text(PREFERENCES)
         pinned = set(re.findall(r'^Package: (.*)$', preference, re.M)[0].split()) \
             if 'Package: ' in preference else set()
@@ -372,9 +407,14 @@ class Judge:
 
 
 def main():
-    if len(sys.argv) < 4 or sys.argv[2] not in KINDS:
-        raise SystemExit('usage: check.py IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
-    image, kind, manifests = Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3:]
+    global BASE, PACKAGES  # pylint: disable=global-statement
+    argv = sys.argv[1:]
+    if argv[:2] == ['--base', 'debian']:
+        BASE, argv = 'debian', argv[2:]
+        PACKAGES = BASES[BASE]['packages']
+    if len(argv) < 3 or argv[1] not in KINDS:
+        raise SystemExit('usage: check.py [--base debian] IMAGE.qcow2 standard|uefi MANIFEST [MANIFEST ...]')
+    image, kind, manifests = Path(argv[0]).resolve(), argv[1], argv[2:]
     reader = load_reader()
     scratch = reader.scratch_dir()
     reader.check_disk_space(scratch)
@@ -412,7 +452,7 @@ def main():
             print(f'way-packages: FAIL {failure}', file=sys.stderr)
         print(f'way-packages: FAIL {len(judge.failures)} findings in {image.name}', file=sys.stderr)
         sys.exit(1)
-    print(f'way-packages: PASS {image.name} kind={kind} packages={len(status)} '
+    print(f'way-packages: PASS {image.name} {"" if BASE == "ubuntu" else "base=" + BASE + " "}kind={kind} packages={len(status)} '
           f'snapshot={judge.archive["WL_ARCHIVE_SNAPSHOT"]} elf: ' +
           ' '.join(f'{key}={value}' for key, value in counts.items()))
 

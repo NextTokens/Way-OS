@@ -580,7 +580,7 @@ def guest_scripts_case():
             continue
         # Runs from image/builder.sh after the snapshot helper, in the same builder guest
         # (its apt-get update only when the snapshot's indexes are not there yet).
-        if path == 'image/guest/boot-purge.sh':
+        if path in ('image/guest/boot-purge.sh', 'image/debian/boot-purge.sh'):
             continue
         offenders.append(path)
     result('guest scripts that install packages use the snapshot', not offenders, str(offenders))

@@ -39,7 +39,13 @@ resources (GResource bundles, compiled GSettings schemas, icon caches, message c
 GRUB or Plymouth theme folders; the packages that put the distributor's marks into such files
 are deny-listed instead, so their carrier cannot be installed without a finding.
 
-Enforced groups fail the check (exit 1) on any finding; reported groups are printed only. The
+Enforced groups fail the check (exit 1) on any finding; reported groups are printed only.
+
+The rules name the marks of the default base's distributor (Ubuntu). On an image built on the
+Debian base (its os-release ID is debian, and it has no boot partition) the check does NOT RUN:
+it prints "brand-check: NOT RUN" with the reason and exits 3, never 0, and its JSON says
+"verdict": "not-run". The brand packages and these lists are re-aimed at Debian by the unit
+after the Debian image (B6 way-debbrand); until then such an image may carry Debian's marks. The
 default enforces every group: what a published preview needs, and what the image builders run
 since the preview stack (all five groups landed). A finding names its group, rule and path.
 
@@ -181,16 +187,17 @@ def legal_allowed():
 class Image:
     """Read-only access to one built disk's root, boot and EFI partitions."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, boot=True):
         self.raw = Path(raw)
-        self.layout = partitions(self.raw)
+        self.layout = partitions(self.raw, boot)
         self.root = ext4.Ext4(self.raw, seconds=900, offset=self.layout['root'][0])
-        self.boot = ext4.Ext4(self.raw, seconds=300, offset=self.layout['boot'][0])
+        self.boot = ext4.Ext4(self.raw, seconds=300, offset=self.layout['boot'][0]) if boot else None
         self._esp = None
 
     def close(self):
         self.root.close()
-        self.boot.close()
+        if self.boot:
+            self.boot.close()
 
     def fs(self, name):
         return {'root': self.root, 'boot': self.boot}[name]
@@ -443,6 +450,30 @@ def check(raw):
         image.close()
 
 
+# The bases whose marks these rules do not name yet, by the image's os-release ID: the check does
+# not run on them (exit 3), it never passes them.
+NOT_AIMED = {'debian': 'the image is built on the Debian base; the brand packages and this check\'s '
+                       'lists name the default base\'s distributor and are re-aimed at Debian by unit '
+                       'B6 way-debbrand, so the image may carry Debian\'s own marks until then'}
+
+
+def image_base(raw):
+    """The os-release ID of a disk in the Debian base's layout (no boot partition), or None for
+    any other disk (which check() reads as before)."""
+    try:
+        partitions(Path(raw))
+        return None
+    except ValueError:
+        pass
+    image = Image(raw, boot=False)
+    try:
+        text = image.text('root', '/etc/os-release') or ''
+    finally:
+        image.close()
+    found = re.findall(r'^ID=["\']?([^"\'\n]*)', text, re.M)
+    return found[0] if found else ''
+
+
 def private_raw(disk, scratch):
     """A raw copy of a qcow2 under local/, or the raw itself."""
     with open(disk, 'rb') as stream:
@@ -473,6 +504,17 @@ def main(argv=None):
     scratch = Path(os.environ.get('TMPDIR', ROOT / 'local/tmp'))
     raw, temporary = private_raw(args.disk, scratch)
     try:
+        base = image_base(raw)
+        if base is not None:
+            reason = NOT_AIMED.get(base)
+            if reason is None:
+                raise SystemExit(f'brand-check: a disk without a boot partition whose os-release ID is '
+                                 f'{base!r}: no base this check knows')
+            if args.json:
+                Path(args.json).write_text(json.dumps({'verdict': 'not-run', 'base': base, 'reason': reason},
+                                                      indent=2) + '\n')
+            print(f'brand-check: NOT RUN ({reason})')
+            return 3
         findings, count, kept = check(raw)
     finally:
         if temporary:

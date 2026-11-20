@@ -100,7 +100,10 @@ def convert_raw(qcow2, raw):
         raise
 
 
-def partitions(raw):
+def partitions(raw, boot=True):
+    """The ext4 and EFI partitions of a builder disk: {'root', 'boot', 'esp'} on the default
+    base's disk, {'root', 'esp'} with boot=False (the Debian base's disk keeps /boot in its root
+    file system and has no boot partition, which must then be absent)."""
     result = {}
     with raw.open('rb') as stream:
         stream.seek(512)
@@ -124,15 +127,24 @@ def partitions(raw):
             if label in result:
                 raise ValueError('duplicate ext4 partition')
             result[label] = (first * 512, (last + 1 - first) * 512)
-    if set(result) != {'root', 'boot', 'esp'}:
+    if boot and set(result) != {'root', 'boot', 'esp'}:
         raise ValueError('builder disk lacks root, boot or EFI partition')
+    if not boot and set(result) != {'root', 'esp'}:
+        raise ValueError('builder disk must have a root and an EFI partition and no boot partition')
     return result
 
 
 # This project's names for the four partitions of the image (the builder's base disk is
-# the distribution's cloud image, whose names are not ours).
+# the distribution's cloud image, whose names are not ours). The Debian base's disk has no
+# boot partition: its image carries the other three.
 PARTITION_NAMES = {ROOT_TYPE: 'waylinux-root', BOOT_TYPE: 'waylinux-boot',
                    BIOS_TYPE: 'waylinux-bios', ESP_TYPE: 'waylinux-efi'}
+
+
+def layout_names(boot=True):
+    """The partition names an image of the layout carries (PARTITION_NAMES without the boot
+    partition's for the Debian base's layout)."""
+    return {kind: name for kind, name in PARTITION_NAMES.items() if boot or kind != BOOT_TYPE}
 
 
 def gpt_header(header, sectors, lba):
@@ -153,7 +165,7 @@ def gpt_header(header, sectors, lba):
     return other, entries, count, entries_crc
 
 
-def own_partition_table(raw, outer, kernel):
+def own_partition_table(raw, outer, kernel, boot=True):
     """Give the GPT this project's partition names, partition GUIDs and disk GUID.
 
     Both copies of the table and of the header are rewritten with their checksums; the
@@ -186,14 +198,16 @@ def own_partition_table(raw, outer, kernel):
             if bytes(entry[:16]) == b'\0' * 16:
                 continue
             kind = uuid.UUID(bytes_le=bytes(entry[:16]))
-            if kind not in PARTITION_NAMES or kind in named:
+            names = layout_names(boot)
+            if kind not in names or kind in named:
                 raise ValueError(f'unexpected GPT partition type {kind}')
             named.add(kind)
-            name = PARTITION_NAMES[kind]
+            name = names[kind]
             entry[16:32] = uuid.UUID(identity(outer, kernel, 'partition-' + name)).bytes_le
             entry[56:128] = name.encode('utf-16le').ljust(72, b'\0')
-        if named != set(PARTITION_NAMES):
-            raise ValueError('disk lacks one of the root, boot, BIOS boot and EFI partitions')
+        if named != set(layout_names(boot)):
+            raise ValueError('disk lacks one of the root, boot, BIOS boot and EFI partitions' if boot else
+                             'disk lacks one of the root, BIOS boot and EFI partitions')
         disk_guid = uuid.UUID(identity(outer, kernel, 'disk-guid')).bytes_le
         for header, lba, table_lba in ((primary, 1, entries_lba),
                                        (backup, backup_lba, backup_entries_lba)):
@@ -205,7 +219,7 @@ def own_partition_table(raw, outer, kernel):
             disk.write(table)
             disk.seek(lba * 512)
             disk.write(header)
-    print('way-image: partition table named ' + ', '.join(sorted(PARTITION_NAMES.values())))
+    print('way-image: partition table named ' + ', '.join(sorted(layout_names(boot).values())))
 
 
 def crc32c(data):
@@ -377,12 +391,16 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
         return
     bios_start, bios_size = bios_extent(raw)
     reader, fat = fat_owners(esp, raw.parent)
+    boot_files = {'grub/grub.cfg', 'grub/grubenv', 'grub/i386-pc/core.img',
+                  'grub/x86_64-efi/core.efi', 'grub/x86_64-efi/grub.efi',
+                  'grub/x86_64-efi/load.cfg'}
     allowed_ext4 = {
         'root': {'etc/fstab', 'etc/default/grub', 'etc/kernel/cmdline'},
-        'boot': {'grub/grub.cfg', 'grub/grubenv', 'grub/i386-pc/core.img',
-                 'grub/x86_64-efi/core.efi', 'grub/x86_64-efi/grub.efi',
-                 'grub/x86_64-efi/load.cfg'},
+        'boot': boot_files,
     }
+    if 'boot' not in layout:
+        # No boot partition (the Debian base's layout): GRUB's files are the root's boot/.
+        allowed_ext4['root'] |= {'boot/' + name for name in boot_files}
     allowed_fat = {'efi/ubuntu/grub.cfg', 'efi/ubuntu/grubx64.efi',
                    'efi/boot/grub.cfg', 'efi/boot/grubx64.efi',
                    'efi/boot/bootx64.efi', 'efi/linux/way.efi'}
@@ -394,7 +412,7 @@ def rewrite_uuid_references(raw, layout, parts, esp, old_uuids, new_uuids):
             block_sizes[name] = 1024 << struct.unpack('<I', stream.read(4))[0]
 
     def owner(offset, length):
-        for name in ('root', 'boot'):
+        for name in [name for name in ('root', 'boot') if name in layout]:
             start, size = layout[name]
             if start <= offset and offset + length <= start + size:
                 relative = offset - start
@@ -730,21 +748,25 @@ def copy_sparse(source, target, start, length, destination=None):
 
 
 def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exclusions):
+    """boot_archive '-': the disk has no boot partition (the Debian base's layout) and must not."""
     require_e2fsprogs()
-    raw, root_archive, boot_archive = map(private, (raw, root_archive, boot_archive))
+    boot = boot_archive != '-'
+    raw, root_archive = private(raw), private(root_archive)
+    boot_archive = private(boot_archive) if boot else None
     patterns = load_excludes(private(exclusions))
     output = Path(output).absolute()
     if (output != output.parent.resolve(strict=True) / output.name or
             not output.is_relative_to(ROOT / 'local') or output.exists()):
         raise ValueError('output must be a new path under local/')
-    layout = partitions(raw)
+    layout = partitions(raw, boot)
+    filesystems = ('root', 'boot') if boot else ('root',)
     parts = {name: output.with_name(output.name + '.' + name)
-             for name in ('root', 'boot')}
+             for name in filesystems}
     esp = output.with_name(output.name + '.esp')
     complete = False
     try:
-        old_uuids = (source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
-        for name, archive in (('root', root_archive), ('boot', boot_archive)):
+        old_uuids = tuple(source_uuid(raw, layout[name]) for name in filesystems)
+        for name, archive in (('root', root_archive), ('boot', boot_archive))[:len(filesystems)]:
             rebuild(raw, layout[name], archive, parts[name], epoch,
                     identity(outer, kernel, name + '-uuid'),
                     identity(outer, kernel, name + '-hash'))
@@ -766,8 +788,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         raw.unlink()
         for name, part in parts.items():
             copy_sparse(part, output, 0, layout[name][1], layout[name][0])
-        new_uuids = (identity(outer, kernel, 'root-uuid'),
-                     identity(outer, kernel, 'boot-uuid'))
+        new_uuids = tuple(identity(outer, kernel, name + '-uuid') for name in filesystems)
         canonicalize_fat(output, layout['esp'], epoch, outer, kernel)
         sized_file(esp, layout['esp'][1])
         copy_sparse(output, esp, layout['esp'][0], layout['esp'][1], 0)
@@ -778,7 +799,7 @@ def normalize(raw, root_archive, boot_archive, output, epoch, outer, kernel, exc
         for part in parts.values():
             part.unlink()
         esp.unlink()
-        own_partition_table(output, outer, kernel)
+        own_partition_table(output, outer, kernel, boot)
         reject_old_uuids(output, old_uuids, new_uuids)
         complete = True
     finally:
@@ -808,6 +829,12 @@ if __name__ == '__main__':
         raw = private(sys.argv[2])
         layout = partitions(raw)
         print(source_uuid(raw, layout['root']), source_uuid(raw, layout['boot']))
+    elif len(sys.argv) == 4 and sys.argv[1] == 'uuids' and sys.argv[3] == '--no-boot':
+        # The Debian base's layout: the root file system's UUID, and '-' for the boot partition
+        # it does not have (and must not: partitions refuses one).
+        raw = private(sys.argv[2])
+        layout = partitions(raw, boot=False)
+        print(source_uuid(raw, layout['root']), '-')
     elif len(sys.argv) == 4 and sys.argv[1] == 'convert-raw':
         convert_raw(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 7 and sys.argv[1] == 'scan':
@@ -815,6 +842,7 @@ if __name__ == '__main__':
                          (identity(sys.argv[5], sys.argv[6], 'root-uuid'),
                           identity(sys.argv[5], sys.argv[6], 'boot-uuid')))
     elif len(sys.argv) == 5 and sys.argv[1] == 'scan-expanded':
-        scan_expanded_uuids(sys.argv[2], (sys.argv[3], sys.argv[4]))
+        # '-' for the boot file system's: the Debian base's layout has none.
+        scan_expanded_uuids(sys.argv[2], tuple(value for value in sys.argv[3:5] if value != '-'))
     else:
-        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')
+        raise SystemExit('usage: reproducible.py identities OUTER KERNEL | convert-raw QCOW2 RAW | normalize RAW ROOT_TAR BOOT_TAR|- OUTPUT EPOCH OUTER KERNEL STAGED_EXCLUDES | fat RAW EPOCH OUTER KERNEL | uuids RAW [--no-boot] | scan RAW OLD_ROOT OLD_BOOT OUTER KERNEL')

@@ -36,6 +36,23 @@ import readback
 spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
 screens = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(screens)
+# The base the walked image is built on (image/build.sh, WL_INSTANCE_DIST): ubuntu, the default,
+# or debian, whose disk has no boot partition (/boot is in its root file system) and whose
+# kernel log is judged with that base's scope too.
+BASE = os.environ.get('WL_INSTANCE_DIST', 'ubuntu')
+if BASE not in ('ubuntu', 'debian'):
+    raise SystemExit(f'walk: WL_INSTANCE_DIST is ubuntu or debian, not {BASE}')
+HAS_BOOT = BASE == 'ubuntu'
+
+
+def disk_layout(raw):
+    """The walked disk's partitions (reproducible.partitions) in its base's layout."""
+    return partitions(raw, HAS_BOOT)
+
+
+# The partitions a test probe written into the root must leave as they were: the boot (where
+# there is one) and EFI partitions.
+PROTECTED = ('boot', 'esp') if HAS_BOOT else ('esp',)
 
 
 def trusted_notice(image):
@@ -86,8 +103,8 @@ def install_kiosk_probe(disk, run):
     debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-        layout = partitions(raw)
-        protected = {name: partition_digest(raw, layout[name]) for name in ('boot', 'esp')}
+        layout = disk_layout(raw)
+        protected = {name: partition_digest(raw, layout[name]) for name in PROTECTED}
         root_offset, _ = layout['root']
         volume = f'{raw}?offset={root_offset}'
         for source, target in (
@@ -108,7 +125,7 @@ def install_kiosk_probe(disk, run):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume],
                                     capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout, (path, result)
-        if partitions(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
+        if disk_layout(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
                                              for name in protected):
             raise ValueError('kiosk probe changed a boot or EFI partition')
         subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k',
@@ -678,6 +695,7 @@ class Boot:
         before = self.log.stat().st_size if self.acted is None else self.acted
         judged = subprocess.run(['sh', str(ROOT / 'tools/judge-boot.sh'), '--name', self.run.name, '--measured',
                                  '--scope', 'guest:image', '--scope', 'walk:' + self.run.name,
+                                 *(['--scope', 'base:' + BASE] if BASE != 'ubuntu' else []),
                                  '--before-test', str(before),
                                  '--console', str(self.log), *kernel_log], capture_output=True, text=True)
         if judged.returncode:
@@ -943,7 +961,7 @@ def guest_ui_font(medium, run):
     raw = run / 'ui-font.raw'
     try:
         subprocess.run(['qemu-img', 'convert', '-U', '-O', 'raw', '-S', '4k', str(medium), str(raw)], check=True)
-        root_offset, _ = partitions(raw)['root']
+        root_offset, _ = disk_layout(raw)['root']
         with readback.Reader(raw, root_offset, IMAGE_READ) as image:
 
             def read(path):
@@ -998,8 +1016,8 @@ def install_flush_at_stop(disk):
     try:
         (work / 'flush-token').write_text(token + '\n')
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-        layout = partitions(raw)
-        protected = {name: partition_digest(raw, layout[name]) for name in ('boot', 'esp')}
+        layout = disk_layout(raw)
+        protected = {name: partition_digest(raw, layout[name]) for name in PROTECTED}
         root_offset, _ = layout['root']
         volume = f'{raw}?offset={root_offset}'
         unit = '/etc/systemd/system/way-image-flush-at-stop.service'
@@ -1018,7 +1036,7 @@ def install_flush_at_stop(disk):
         for path in ('/usr/lib/way-image-test/flush-at-stop.sh', unit, link, '/var/lib/way-image-test/flush-token'):
             result = subprocess.run([str(debugfs), '-R', f'stat {path}', volume], capture_output=True, text=True, check=True)
             assert 'Inode:' in result.stdout and ('User:     0' in result.stdout or path == link), (path, result.stdout[:300])
-        if partitions(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
+        if disk_layout(raw) != layout or any(partition_digest(raw, layout[name]) != protected[name]
                                              for name in protected):
             raise ValueError('the shutdown flush unit changed a boot or EFI partition')
         subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', '-S', '4k', str(raw), str(work / 'disk.qcow2')], check=True)
@@ -1192,7 +1210,7 @@ def ai_configuration_on_disk(disk, run, key=None):
     copy = run / 'ai-configuration-files'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
-        root_offset, _ = partitions(raw)['root']
+        root_offset, _ = disk_layout(raw)['root']
         found = []
         with readback.Reader(raw, root_offset, IMAGE_READ) as image:
             for folder in ('/etc/wayllm/keys', '/etc/wayllm/providers.d'):
@@ -1594,8 +1612,9 @@ def returning_walk(boot, password):
     boot.poweroff()
 
 def main():
-    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_IMAGE_OUT', ROOT / 'local/build/way-image')) / 'way-test.qcow2'
-    run = Path(os.environ.get('WL_IMAGE_SCRATCH', ROOT / 'local/tmp/way-image')) / ('walk-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
+    suffix = '' if BASE == 'ubuntu' else '-' + BASE
+    medium = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(os.environ.get('WL_IMAGE_OUT', ROOT / f'local/build/way-image{suffix}')) / 'way-test.qcow2'
+    run = Path(os.environ.get('WL_IMAGE_SCRATCH', ROOT / f'local/tmp/way-image{suffix}')) / ('walk-' + time.strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3))
     run.mkdir()
     print(f'way-image walk evidence: {run}', flush=True)
     start = time.monotonic()

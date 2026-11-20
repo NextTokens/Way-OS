@@ -285,8 +285,11 @@ plane withdraws what was waiting for it.
 
 ## 5. The action gate protocol
 
-`services/gate/wayagent.h`. Requests and replies start with the old 16-byte header (version 1,
-type, request id, flags, reserved). The low four bits of a request's flags are the risk budget
+`services/gate/wayagent.h`. Requests and replies start with the old 16-byte header (version,
+type, request id, flags, reserved). The version is 2 as shipped (`services/kernel.mk`): DISPATCH
+carries the requester's consent ticket in `_pad[0]` (0 when it has none) and CONSENT_POLL adds the
+kernel's 16-byte token. The host stand-in build (`WAY_STANDIN_WIRE`) speaks version 1, without
+either; a frame of the other version is refused as a version mismatch (`docs/interfaces/way-w1.md`). The low four bits of a request's flags are the risk budget
 its caller allows (0 observe only ... 3 destructive). **Every reply is one 240-byte frame**;
 output longer than its 79 inline bytes follows the frame in the same message.
 
@@ -294,8 +297,8 @@ output longer than its 79 inline bytes follows the frame in the same message.
 |---|---|---|---|
 | `PING` | 0x10 | header | header |
 | `LIST_VERBS` | 0x11 | header; `reserved` = start index | six names and risk classes per page |
-| `DISPATCH` | 0x12 | 240 bytes: verb[32], arg[160], arg_len | `wayagent_dispatch_resp_t` |
-| `CONSENT_POLL` | 0x1A | header, task id, correlation | `wayagent_dispatch_resp_t` |
+| `DISPATCH` | 0x12 | 240 bytes: verb[32], arg[160], arg_len; version 2: ticket in `_pad[0]` | `wayagent_dispatch_resp_t` |
+| `CONSENT_POLL` | 0x1A | header, task id, correlation; version 2: the 16-byte token | `wayagent_dispatch_resp_t` |
 | 0x13 to 0x19, 0x1F | | runbooks, tools, natural language, reload, shutdown | `BAD_REQUEST`: not carried |
 
 Reply flags: `CONSENT_ASKED` (bit 24: a card was raised; `consent.task_id` and `audit_seq`

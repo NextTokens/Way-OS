@@ -61,7 +61,7 @@ Every commit ends with a line
 by which you certify the Developer Certificate of Origin, version 1.1
 (<https://developercertificate.org>): that you wrote the change or have the right to submit it
 under the terms above. Use an identity you can be reached at. This line is your own statement.
-The publish check admits a name and an address in it, and only there: on a `Signed-off-by:`
+The publish check admits the address in it (it has no rule for names at all), and only there: on a `Signed-off-by:`
 line of the trailer block that ends a commit message. The same address anywhere else (the body
 of a message, another trailer, a file, a tag, a note, the author and committer lines) is still
 a finding, and the line is still checked for paths, host names and secrets.

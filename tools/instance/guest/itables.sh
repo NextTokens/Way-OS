@@ -13,10 +13,11 @@
 # disk is kept.
 
 # group_lines <device>: its file system's group descriptor lines, as dumpe2fs gives them, read
-# once; fails when there is none (dumpe2fs failed, or gave something else): no answer is never
-# taken for "no group left to zero".
+# once; fails when dumpe2fs fails (also after some lines: what it did not read may be a group
+# still to zero; it exits 0 on every mounted file system of both bases) or gives no group line:
+# no whole answer is never taken for "no group left to zero".
 group_lines() {
-    _table=$(dumpe2fs "$1" 2>/dev/null) || true
+    _table=$(dumpe2fs "$1" 2>/dev/null) || return 1
     printf '%s\n' "$_table" | grep '^Group [0-9]'
 }
 

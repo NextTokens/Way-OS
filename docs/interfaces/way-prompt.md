@@ -161,15 +161,17 @@ configuration instead of by the class, and checked when provisioning and live:
   probe fails); `provision-layer.sh control` shows the layer's build failing with the mask
   removed.
 
-What class `user` changes for the compositor's session, as observed on logind 257 against
-`user-light` on 259: `pam_systemd` moves the session's processes (cage, its client, the PAM
-holder) into a session scope `user-61200.slice/session-<id>.scope` instead of leaving them in the
-unit's control group (the unit's sandbox is applied at exec and stays; stopping the unit still
-ends every process of the account); `XDG_SESSION_CLASS=user` in the environment; the empty
-runtime directory `/run/user/61200` exists in both (the unit sets its own `XDG_RUNTIME_DIR`); device
-access through logind as before. The kill-on-stop, idle handling (logind's `IdleAction`) and a
-later class change of the session (`SetClass`, by the account or root) were checked; the
-results are in the unit's report. **The limit:** on such a base the property rests on
+What class `user` changes for the compositor's session, observed on logind 257 (class `user`,
+manager masked) against 259 (`user-light`): only `XDG_SESSION_CLASS` in its environment and how
+the manager stays off (a mask instead of a class that never asks for one). The same on both:
+`pam_systemd` puts the session's processes (cage, its client, the PAM holder) in the session scope
+`user-61200.slice/session-<id>.scope` (the unit's sandbox is applied at exec and stays; stopping
+the unit ends every process of the account at once); `user-runtime-dir@61200` makes an empty,
+0700 tmpfs `/run/user/61200` (the unit sets its own `XDG_RUNTIME_DIR`); devices through logind;
+logind's `IdleAction=ignore` and `KillUserProcesses=no`; no lingering. A later class change by
+the account or root (`SetClass`): 257 accepts only `user`, the class the session has (no
+manager follows); 259 refuses every change of a `user-light` session. The mask provokes no
+journal line. **The limit:** on such a base the property rests on
 configuration (one mask and two drop-ins) that root can change, guarded by the checks above;
 with `user-light` it rests on logind itself.
 

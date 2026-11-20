@@ -15,6 +15,9 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
+# The base's desktop account (account.sh, from the payload disk): never a name written here.
+. /way/payload/account.sh
+sh /way/payload/wayland-only.sh || fail 'the desktop disk is not Wayland-only'
 wait_for() {
     pattern=$1; file=$2; n=0
     until grep -q "$pattern" "$file" 2>/dev/null; do
@@ -60,8 +63,8 @@ mkdir -p /usr/share/gnome-shell/extensions/way-desktop@waylinux
 cp -R /way/payload/extension/* /usr/share/gnome-shell/extensions/way-desktop@waylinux/
 glib-compile-schemas /usr/share/gnome-shell/extensions/way-desktop@waylinux/schemas
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'Shell startup'; sleep .25; done
-as_user() { runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"; }
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'Shell startup'; sleep .25; done
+as_user() { runuser -u "$WAY_USER" -- env XDG_RUNTIME_DIR="$WAY_RUNTIME" DBUS_SESSION_BUS_ADDRESS="$WAY_BUS" "$@"; }
 as_user gsettings set org.gnome.shell disable-user-extensions false
 as_user gsettings set org.gnome.shell enabled-extensions "['way-desktop@waylinux']"
 as_user gsettings set org.gnome.desktop.session idle-delay 0
@@ -69,18 +72,18 @@ as_user gsettings set org.gnome.desktop.notifications show-banners false
 (cd /way/payload && sh ./brand-overlay.sh)
 # Install happened after initial login. A fresh guest session loads the new extension.
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 8
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'Shell restart'; sleep .25; done
-shell_pid=$(pgrep -u ubuntu -x gnome-shell | head -1)
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'Shell restart'; sleep .25; done
+shell_pid=$(pgrep -u "$WAY_USER" -x gnome-shell | head -1)
 cat > /run/systemd/system/way-desktop-session.service <<UNIT
 [Service]
 Type=exec
 Environment=WAY_RUNTIME_DIR=/run/way-w1
-ExecStart=/usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/presenter.sock $shell_pid 1000
+ExecStart=/usr/lib/way-w1/way-launch session /usr/lib/way-w1/way-session --uid 61111 -- /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/presenter.sock $shell_pid $WAY_UID
 StandardOutput=append:/run/way-desktop/presenter.log
 StandardError=append:/run/way-desktop/presenter.log
 NoNewPrivileges=yes
@@ -92,7 +95,7 @@ systemctl daemon-reload
 systemctl start way-w1-harmless way-w1-plane way-w1-gate way-desktop-broker way-desktop-ask
 # Exercise exact-process authentication on a separate helper listener before
 # the nominated helper starts. The same desktop uid still cannot impersonate Shell.
-/usr/lib/way-w1/way-launch presenter /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/auth.sock "$shell_pid" 1000 > "$WAY_RESULTS/auth.log" 2>&1 &
+/usr/lib/way-w1/way-launch presenter /usr/lib/way-w1/way-desktop-presenter /run/way-desktop/auth.sock "$shell_pid" "$WAY_UID" > "$WAY_RESULTS/auth.log" 2>&1 &
 auth_pid=$!
 n=0
 until [ -S /run/way-desktop/auth.sock ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'auth helper'; sleep .025; done
@@ -104,6 +107,9 @@ wait_for 'session uid=' /run/way-desktop/presenter.log
 as_user gnome-extensions info way-desktop@waylinux > "$WAY_RESULTS/extension.txt"
 cat "$WAY_RESULTS/extension.txt"
 sleep 2
+# The state the session starts in, as the Shell reports it: Debian's GNOME 48 starts in the
+# Overview, Ubuntu's 50 does not. The Ask Bar step below runs in it, whichever it is.
+echo "WAY-DESKTOP overview-at-start $(way_overview)"
 echo "WAY-DESKTOP RUN $(cat /way/payload/run-id)"
 echo 'WAY-DESKTOP STEP ask'
 n=0
@@ -112,6 +118,9 @@ until journalctl -u way-desktop-ask --no-pager | grep -q 'status=0'; do
 done
 echo 'WAY-DESKTOP STEP answer'
 sleep 3
+# The card steps compare the desktop around the card with and without a cover window: they run
+# on the desktop, not over the Overview, on every base. The Shell's own property, then its state.
+way_leave_overview || fail "the Shell did not leave the Overview"
 export WAY_RUNTIME_DIR=/run/way-w1
 agent=/usr/lib/way-w1/way-agent-run
 cli=/usr/lib/way-w1/wayagent-cli
@@ -138,19 +147,35 @@ wait_for 'type the verb noun' /run/way-desktop/presenter.log
 # Real endpoints, made DAC-reachable so the negative test proves Landlock,
 # rather than only the different uid chosen by the W1 launcher.
 as_user gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress > "$WAY_RESULTS/a11y.txt"
-chmod 755 /run/user/1000 /run/user/1000/at-spi
-chmod 666 /run/user/1000/wayland-0
+chmod 755 "$WAY_RUNTIME" "$WAY_RUNTIME/at-spi"
+chmod 666 "$WAY_RUNTIME/wayland-0"
 probe=/usr/lib/way-w1/desktop-probe
-"$probe" baseline /run/user/1000/bus /run/user/1000/at-spi/bus /run/user/1000/wayland-0 > "$WAY_RESULTS/baseline.log"
+"$probe" baseline "$WAY_RUNTIME/bus" "$WAY_RUNTIME/at-spi/bus" "$WAY_RUNTIME/wayland-0" > "$WAY_RESULTS/baseline.log"
 # This kernel has no uinput driver. Its real device number still exercises
 # denial before driver lookup, and is never opened successfully or used.
 [ -e /dev/uinput ] || mknod -m 666 /dev/uinput c 10 223
-"$agent" way-desktop-injection "$probe" confined /run/user/1000/bus /run/user/1000/at-spi/bus /run/user/1000/wayland-0 /run/way-desktop/presenter.sock > "$WAY_RESULTS/confinement.log" 2>&1 || { cat "$WAY_RESULTS/confinement.log"; fail 'input isolation'; }
+"$agent" way-desktop-injection "$probe" confined "$WAY_RUNTIME/bus" "$WAY_RUNTIME/at-spi/bus" "$WAY_RUNTIME/wayland-0" /run/way-desktop/presenter.sock > "$WAY_RESULTS/confinement.log" 2>&1 || { cat "$WAY_RESULTS/confinement.log"; fail 'input isolation'; }
 cat "$WAY_RESULTS/confinement.log"
-chmod 700 /run/user/1000 /run/user/1000/at-spi
-chmod 775 /run/user/1000/wayland-0
+chmod 700 "$WAY_RUNTIME" "$WAY_RUNTIME/at-spi"
+chmod 775 "$WAY_RUNTIME/wayland-0"
 [ "$(wc -l < /run/way-desktop/starts)" = 1 ] || fail 'agent injected approval'
 echo 'WAY-DESKTOP PASS synthetic-input paths refused while card waits'
+# An X client of the user's own, unconfined, through the session's Xwayland (mutter starts it on
+# demand, on Shell 48 and 50): what it sees while the card waits, and whether XTEST input it
+# fakes (Return denies; a click on APPROVE) reaches the card. tests/way-desktop/x_probe.py.
+denies=$(grep -c 'action=DENY' /run/way-desktop/presenter.log || :)
+approves=$(grep -c 'action=APPROVE' /run/way-desktop/presenter.log || :)
+xenv=$(as_user systemctl --user show-environment | grep -E '^(DISPLAY|XAUTHORITY)=' | tr '\n' ' ')
+case "$xenv" in *DISPLAY=*) ;; *) fail 'no X display in the session' ;; esac
+as_user env $xenv python3 -I /way/payload/x_probe.py inject > "$WAY_RESULTS/x-probe.log" 2>&1 ||
+    { cat "$WAY_RESULTS/x-probe.log"; fail 'X client probe'; }
+cat "$WAY_RESULTS/x-probe.log"
+sleep 1
+[ "$(grep -c 'action=DENY' /run/way-desktop/presenter.log || :)" = "$denies" ] &&
+    [ "$(grep -c 'action=APPROVE' /run/way-desktop/presenter.log || :)" = "$approves" ] ||
+    fail 'X client input reached the card'
+[ "$(wc -l < /run/way-desktop/starts)" = 1 ] || fail 'X client approved'
+echo 'WAY-DESKTOP PASS XTEST input of an X client of the user did not reach the card'
 as_user env WAYLAND_DISPLAY=wayland-0 gjs -m /way/payload/cover.js > "$WAY_RESULTS/cover.log" 2>&1 &
 cover_pid=$!
 sleep 1

@@ -13,6 +13,9 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
+# The base's desktop account (account.sh, from the payload disk): never a name written here.
+. /way/payload/account.sh
+sh /way/payload/wayland-only.sh || fail 'the desktop disk is not Wayland-only'
 wait_for() {
     n=0
     until grep -q "$1" "$2" 2>/dev/null; do
@@ -22,7 +25,7 @@ wait_for() {
 wait_desktop() {
     n=0
     until [ "$(loginctl show-session "$session" -p Active --value)" = yes ] &&
-        [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+        [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = running ] &&
         ! systemctl is-active --quiet way-prompt-kiosk.service; do
         n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop restore'
         sleep .05
@@ -33,24 +36,33 @@ cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
 cp /way/payload/systemd/* /run/systemd/system/
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25; done
-as_user() { runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus WAYLAND_DISPLAY=wayland-0 "$@"; }
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25; done
+as_user() { runuser -u "$WAY_USER" -- env XDG_RUNTIME_DIR="$WAY_RUNTIME" DBUS_SESSION_BUS_ADDRESS="$WAY_BUS" WAYLAND_DISPLAY=wayland-0 "$@"; }
 as_user gsettings set org.gnome.desktop.session idle-delay 0
 as_user gsettings set org.gnome.desktop.notifications show-banners false
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
 (cd /way/payload && sh ./brand-overlay.sh)
 # Start the tested desktop only after device and bus policy exists. This removes
 # old descriptors and gives the session the new group membership.
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 6
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
-printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+printf '%s %s\n' "$session" "$WAY_UID" > /etc/way-prompt/desktop
+# The desktop the card hands over from and back to, on every base: not the Overview, where
+# Debian's GNOME 48 starts (an ordinary window would show there as a preview, not as the
+# look-alike the last step needs). The Shell's own property, then its state.
+n=0
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop restart'; sleep .25; done
+n=0
+until [ -n "$(way_overview)" ]; do n=$((n+1)); [ "$n" -lt 200 ] || fail 'Shell bus'; sleep .05; done
+echo "WAY-PROMPT overview-at-start $(way_overview)"
+way_leave_overview || fail 'the Shell did not leave the Overview'
 # No uinput driver in this kernel: test DAC on its standard node explicitly.
 [ -e /dev/uinput ] || mknod -m 600 /dev/uinput c 10 223
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
@@ -63,7 +75,7 @@ systemctl start way-w1-harmless way-w1-plane way-w1-gate way-prompt
 wait_for 'session uid=' /run/way-prompt/presenter.log
 sleep 2
 as_user gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.a11y.Bus.GetAddress > "$WAY_RESULTS/desktop-a11y.txt"
-as_user /usr/lib/way-w1/prompt-probe reach /run/user/1000/bus /run/user/1000/at-spi/bus /run/user/1000/wayland-0 > "$WAY_RESULTS/baseline.log"
+as_user /usr/lib/way-w1/prompt-probe reach "$WAY_RUNTIME/bus" "$WAY_RUNTIME/at-spi/bus" "$WAY_RUNTIME/wayland-0" > "$WAY_RESULTS/baseline.log"
 busctl --system monitor org.freedesktop.login1 > "$WAY_RESULTS/logind-bus.txt" 2>&1 &
 monitor=$!
 echo "WAY-PROMPT RUN $(cat /way/payload/run-id)"
@@ -114,7 +126,7 @@ until [ "$(grep -c 'shown task=' /run/way-prompt/presenter.log)" -ge 2 ]; do n=$
 read -r prompt_session < /run/way-prompt/session
 loginctl show-session "$prompt_session" > "$WAY_RESULTS/prompt-session.txt"
 loginctl show-session "$session" > "$WAY_RESULTS/desktop-session.txt"
-systemctl show user-1000.slice -p FreezerState > "$WAY_RESULTS/freeze.txt"
+systemctl show "user-$WAY_UID.slice" -p FreezerState > "$WAY_RESULTS/freeze.txt"
 [ "$(loginctl show-session "$prompt_session" -p VTNr --value)" = 8 ] || fail 'prompt VT'
 [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'desktop active'
 python3 /way/payload/kiosk_isolation.py way-prompt-kiosk way-prompt-card || fail 'card kiosk isolation'
@@ -131,13 +143,13 @@ as_user timeout 1 gdbus call --session --dest org.gnome.Mutter.RemoteDesktop \
     --object-path /org/gnome/Mutter/RemoteDesktop --method org.gnome.Mutter.RemoteDesktop.CreateSession > "$WAY_RESULTS/remote-attack.log" 2>&1 || rc=$?
 [ "$rc" = 124 ] || fail 'remote desktop API not paused'
 rc=0
-as_user timeout 1 gdbus call --address unix:path=/run/user/1000/at-spi/bus \
+as_user timeout 1 gdbus call --address "unix:path=$WAY_RUNTIME/at-spi/bus" \
     --dest org.a11y.atspi.Registry --object-path /org/a11y/atspi/registry/deviceeventcontroller \
     --method org.a11y.atspi.DeviceEventController.GenerateKeyboardEvent 0 restart 3 > "$WAY_RESULTS/a11y-attack.log" 2>&1 || rc=$?
 [ "$rc" = 124 ] || fail 'accessibility API not paused'
 rc=0
 as_user timeout 1 gdbus call --session --dest org.gnome.Shell.Screenshot \
-    --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false /run/user/1000/attack.png > "$WAY_RESULTS/capture-attack.log" 2>&1 || rc=$?
+    --object-path /org/gnome/Shell/Screenshot --method org.gnome.Shell.Screenshot.Screenshot false false "$WAY_RUNTIME/attack.png" > "$WAY_RESULTS/capture-attack.log" 2>&1 || rc=$?
 [ "$rc" = 124 ] || fail 'desktop capture API not paused'
 echo 'user remote, accessibility and capture bus requests timed out while frozen' > "$WAY_RESULTS/bus-attacks.txt"
 [ ! -S /run/way-prompt-card/bus ] && [ ! -S /run/way-prompt-card/at-spi/bus ] || fail 'unexpected prompt bus'
@@ -148,8 +160,8 @@ as_user "$probe" device /dev/way /dev/way-consent /dev/uinput /dev/tty8 /dev/dri
 if as_user busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > "$WAY_RESULTS/switch-attack.log" 2>&1; then fail 'user switched away'; fi
 # The user's compositor and accessibility services are frozen, not prompt peers.
 # A new unconfined process outside the slice can still try to create a look-alike.
-systemd-run --quiet --unit=way-prompt-cover -p User=ubuntu -p NoNewPrivileges=yes -p RuntimeMaxSec=40 \
-    -E XDG_RUNTIME_DIR=/run/user/1000 -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+systemd-run --quiet --unit=way-prompt-cover -p User="$WAY_USER" -p NoNewPrivileges=yes -p RuntimeMaxSec=40 \
+    -E XDG_RUNTIME_DIR="$WAY_RUNTIME" -E DBUS_SESSION_BUS_ADDRESS="$WAY_BUS" \
     -E WAYLAND_DISPLAY=wayland-0 /usr/bin/gjs -m /way/payload/cover.js
 sleep .3
 [ "$(wc -l < /run/way-prompt/starts)" = 1 ] || fail 'attack approved'

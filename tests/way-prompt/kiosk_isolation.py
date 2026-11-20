@@ -51,6 +51,19 @@ def owned_sockets(pids, table):
             if len(fields := line.split(maxsplit=7)) == 8 and fields[6] in inodes]
 
 
+def desktop_uid():
+    # The ordinary account the kiosk must keep out: the desktop the card hands over from
+    # (session-control's record), else the local desktop group's member (installed image).
+    record = Path('/etc/way-prompt/desktop')
+    if record.is_file():
+        return int(record.read_text().split()[1])
+    members = subprocess.check_output(['getent', 'group', 'way-prompt-desktop'],
+                                      text=True).strip().split(':')[3].split(',')
+    uids = sorted(int(subprocess.check_output(['id', '-u', name], text=True)) for name in members if name)
+    assert uids and uids[0] >= 1000, members
+    return uids[0]
+
+
 def connect_as(uid, address):
     code = ('import socket,sys; s=socket.socket(socket.AF_UNIX); '
             'a=sys.argv[1]; s.connect("\\0"+a[1:] if a.startswith("@") else a); s.close()')
@@ -144,9 +157,18 @@ def check(unit, runtime_name):
     x_processes = [str(Path(f'/proc/{child}/exe').resolve()) for child in pids
                    if Path(f'/proc/{child}/exe').exists() and
                    Path(f'/proc/{child}/exe').resolve().name == 'Xwayland']
+    # Cage hands its client the X display wlroots made (DISPLAY in the client's environment).
+    x_displays = set()
+    for child in pids:
+        try:
+            x_displays.update(entry.decode(errors='replace') for entry in
+                              Path(f'/proc/{child}/environ').read_bytes().split(b'\0')
+                              if entry.startswith(b'DISPLAY='))
+        except OSError:
+            pass
     print(f'WAY-KIOSK {unit} pids={sorted(pids)} sockets={sockets} X={x_sockets} '
-          f'X-processes={x_processes}', flush=True)
-    assert not x_sockets and not x_processes, 'kiosk exposed an X server'
+          f'X-processes={x_processes} X-displays={sorted(x_displays)}', flush=True)
+    assert not x_sockets and not x_processes and not x_displays, 'kiosk exposed an X server'
 
     expected = Path('/run') / runtime_name
     assert property_of(unit, 'RuntimeDirectory') == runtime_name
@@ -172,15 +194,16 @@ def check(unit, runtime_name):
     else:
         raise AssertionError('live Cage process missing')
 
+    user = desktop_uid()
     owner = connect_as(61200, str(wayland[0]))
-    outsider = connect_as(1000, str(wayland[0]))
+    outsider = connect_as(user, str(wayland[0]))
     assert owner.returncode == 0, owner.stderr
     assert outsider.returncode != 0 and 'Permission denied' in outsider.stderr, outsider
     control_name = f'@way-kiosk-control-{pid}'
     with socket.socket(socket.AF_UNIX) as control:
         control.bind('\0' + control_name[1:])
         control.listen(2)
-        good = connect_as(1000, control_name)
+        good = connect_as(user, control_name)
         assert good.returncode == 0, good.stderr
         inside = subprocess.run(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
                                  'import socket,sys; s=socket.socket(socket.AF_UNIX); '
@@ -198,7 +221,7 @@ def check(unit, runtime_name):
                               stderr=subprocess.PIPE, text=True)
     try:
         assert server.stdout.readline().strip() == 'ready', server.stderr.read()
-        outside = connect_as(1000, private_name)
+        outside = connect_as(user, private_name)
         assert outside.returncode != 0 and 'Connection refused' in outside.stderr, outside
         inside = subprocess.run(['nsenter', '-t', str(pid), '-n', 'python3', '-c',
                                  'import socket,sys; s=socket.socket(socket.AF_UNIX); '

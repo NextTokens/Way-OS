@@ -20,7 +20,12 @@ export default class WayDesktop extends Extension {
         this._alive = true;
         this._cancel = new Gio.Cancellable();
         this._settings = this.getSettings();
-        Main.wm.addKeybinding('toggle-ask', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT, Shell.ActionMode.NORMAL,
+        // NORMAL and OVERVIEW, as the Shell's own toggle-application-view on 48 and 50: a session
+        // may start in the Overview (upstream's default, Debian's 48; Ubuntu's 50 does not), and
+        // a binding outside the current action mode is filtered before it fires. Never a modal
+        // mode: the consent card's grab keeps its SYSTEM_MODAL mode and the bar stays closed.
+        Main.wm.addKeybinding('toggle-ask', this._settings, Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+            Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
             () => this._bar ? this._closeAsk() : this._openAsk());
         this._capture = global.stage.connect('captured-event', (_a, event) => {
             if (event.type() !== Clutter.EventType.KEY_PRESS)

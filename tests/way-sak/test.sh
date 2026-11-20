@@ -19,6 +19,8 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
+# The base's desktop account (account.sh, from the payload disk): never a name written here.
+. /way/payload/account.sh
 wait_for() {
     n=0
     until grep -q "$1" "$2" 2>/dev/null; do
@@ -30,12 +32,12 @@ cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
 cp /way/payload/systemd/* /run/systemd/system/
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25; done
-runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25; done
+runuser -u "$WAY_USER" -- env XDG_RUNTIME_DIR="$WAY_RUNTIME" DBUS_SESSION_BUS_ADDRESS="$WAY_BUS" \
     gsettings set org.gnome.desktop.session idle-delay 0
-runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+runuser -u "$WAY_USER" -- env XDG_RUNTIME_DIR="$WAY_RUNTIME" DBUS_SESSION_BUS_ADDRESS="$WAY_BUS" \
     gsettings set org.gnome.desktop.notifications show-banners false
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
 # Each run uses a fresh, readable-by-root-only phrase. Both glyphs must be
@@ -44,13 +46,21 @@ glyphs=MO$(od -An -tx1 -N9 /dev/urandom | tr -d ' \n' | tr '0123456789abcdef' 'M
 printf 'SAK-%s\n' "$glyphs" > /etc/way-prompt/indicator
 cp /etc/way-prompt/indicator "$WAY_RESULTS/expected-phrase"
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 5
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
-printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+printf '%s %s\n' "$session" "$WAY_UID" > /etc/way-prompt/desktop
+# The desktop the attention screen hands over from and back to, on every base: not the Overview,
+# where Debian's GNOME 48 starts. The Shell's own property, then its state.
+n=0
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop restart'; sleep .25; done
+n=0
+until [ -n "$(way_overview)" ]; do n=$((n+1)); [ "$n" -lt 200 ] || fail 'Shell bus'; sleep .05; done
+echo "WAY-SAK overview-at-start $(way_overview)"
+way_leave_overview || fail 'the Shell did not leave the Overview'
 # A readable, loadable library without the interposed symbol must fail both
 # fixed units before Cage starts. Restore the real interposer for the walk.
 cp /usr/lib/way-prompt/no-xwayland.so /run/way-prompt/no-xwayland.good
@@ -122,10 +132,10 @@ before=$(sequence)
 # Ordinary desktop shortcuts may change VT; restore the test desktop as root.
 busctl --system call org.freedesktop.login1 /org/freedesktop/login1 \
     org.freedesktop.login1.Manager ActivateSession s "$session" >/dev/null
-if runuser -u ubuntu -- /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/unconfined.log" 2>&1; then fail 'user opened uinput'; fi
-if runuser -u ubuntu -- test -r /dev/way-sak; then fail 'user opened attention device'; fi
+if runuser -u "$WAY_USER" -- /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/unconfined.log" 2>&1; then fail 'user opened uinput'; fi
+if runuser -u "$WAY_USER" -- test -r /dev/way-sak; then fail 'user opened attention device'; fi
 if /usr/lib/way-w1/way-agent-run way-sak-agent /usr/lib/way-w1/sak-inject uinput > "$WAY_RESULTS/confined.log" 2>&1; then fail 'agent opened uinput'; fi
-if runuser -u ubuntu -- cat /etc/way-prompt/indicator > "$WAY_RESULTS/phrase-user.log" 2>&1; then fail 'user read private phrase'; fi
+if runuser -u "$WAY_USER" -- cat /etc/way-prompt/indicator > "$WAY_RESULTS/phrase-user.log" 2>&1; then fail 'user read private phrase'; fi
 if /usr/lib/way-w1/way-agent-run way-sak-phrase /bin/cat /etc/way-prompt/indicator > "$WAY_RESULTS/phrase-agent.log" 2>&1; then fail 'agent read private phrase'; fi
 systemd-run --quiet --unit=way-sak-grab -p NoNewPrivileges=yes \
     /usr/lib/way-w1/sak-inject grab
@@ -136,7 +146,7 @@ done
 echo 'WAY-SAK STEP trigger-no-card'
 wait_kiosk
 n=0
-until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+until [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'desktop not frozen'; sleep .03
 done
 echo 'WAY-SAK STEP no-card-visible'
@@ -166,7 +176,7 @@ echo 'WAY-SAK STEP trigger-stale'
 wait_kiosk
 [ -f /run/way-prompt/attention-error ] || fail 'stale state did not select trusted error'
 n=0
-until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+until [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 100 ] || fail 'stale screen did not freeze desktop'; sleep .03
 done
 # Force the listener cgroup below its live task count after the freeze. Its
@@ -185,12 +195,12 @@ until [ ! -e /run/way-prompt/session ] && [ ! -e /run/way-prompt/attention-error
     n=$((n+1)); [ "$n" -lt 60 ] || fail 'stale state was not cleared'; sleep .05
 done
 [ "$(loginctl show-session "$session" -p Active --value)" = yes ] || fail 'desktop not restored after stale state'
-[ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] || fail 'limit left desktop frozen'
+[ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = running ] || fail 'limit left desktop frozen'
 systemctl set-property --runtime way-sak.service TasksMax=16
 echo 'WAY-SAK LIMIT listener restored desktop after fork refusal'
 echo 'WAY-SAK STEP stale-restored'
 cp /etc/way-prompt/desktop /run/way-prompt/desktop.saved
-printf 'inactive-desktop 1000\n' > /etc/way-prompt/desktop
+printf 'inactive-desktop %s\n' "$WAY_UID" > /etc/way-prompt/desktop
 echo 'WAY-SAK STEP trigger-inactive'
 wait_kiosk
 echo 'WAY-SAK STEP inactive-visible'
@@ -222,7 +232,7 @@ shown_before=$(grep -c 'shown task=' /run/way-prompt/presenter.log)
 request=$!
 n=0
 until [ "$(grep -c 'shown task=' /run/way-prompt/presenter.log)" -gt "$shown_before" ] &&
-    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'limit test card did not become active'; sleep .05
 done
 presenter_refusals=$(pids_refusals way-prompt.service)
@@ -237,7 +247,7 @@ if wait "$request"; then fail 'task-limited presenter approved card'; fi
 grep -q 'outcome status=-11' "$WAY_RESULTS/task-limit.log" || fail 'task-limited card was not denied'
 systemctl stop way-prompt-kiosk.service
 n=0
-until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+until [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = running ] &&
     [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do
     n=$((n+1)); [ "$n" -lt 800 ] || fail 'kiosk stop hook did not restore desktop'; sleep .05
 done

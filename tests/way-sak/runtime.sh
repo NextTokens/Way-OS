@@ -18,9 +18,11 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
+# The base's desktop account (account.sh, from the payload disk): never a name written here.
+. /way/payload/account.sh
 wait_restored() {
     n=0
-    until [ "$(systemctl show user-1000.slice -p FreezerState --value)" = running ] &&
+    until [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = running ] &&
         [ "$(loginctl show-session "$session" -p Active --value)" = yes ]; do
         n=$((n+1)); [ "$n" -lt 800 ] || fail "$1 did not restore desktop"; sleep .05
     done
@@ -30,20 +32,28 @@ cp /way/payload/bin/* /usr/lib/way-w1/
 chmod 755 /usr/lib/way-w1/*
 cp /way/payload/systemd/* /run/systemd/system/
 n=0
-until pgrep -u ubuntu -x gnome-shell >/dev/null; do
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do
     n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop startup'; sleep .25
 done
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
 sh /way/payload/prompt/install-guest.sh "$session"
 systemctl stop gdm3
-loginctl terminate-user ubuntu || :
+loginctl terminate-user "$WAY_USER" || :
 sleep 2
 systemctl start gdm3
 sleep 5
-session=$(loginctl list-sessions --no-legend | awk '$2 == 1000 && $4 == "seat0" { print $1; exit }')
+session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'new desktop session'
-printf '%s 1000\n' "$session" > /etc/way-prompt/desktop
+printf '%s %s\n' "$session" "$WAY_UID" > /etc/way-prompt/desktop
+# The desktop the attention screen hands over from and back to, on every base: not the Overview,
+# where Debian's GNOME 48 starts. The Shell's own property, then its state.
+n=0
+until pgrep -u "$WAY_USER" -x gnome-shell >/dev/null; do n=$((n+1)); [ "$n" -lt 120 ] || fail 'desktop restart'; sleep .25; done
+n=0
+until [ -n "$(way_overview)" ]; do n=$((n+1)); [ "$n" -lt 200 ] || fail 'Shell bus'; sleep .05; done
+echo "WAY-SAK overview-at-start $(way_overview)"
+way_leave_overview || fail 'the Shell did not leave the Overview'
 cat > /run/systemd/system/way-w1-harmless.service <<'UNIT'
 [Service]
 ExecStart=/usr/lib/way-w1/way-launch ordinary /bin/sh -c 'echo start >> /run/way-prompt/starts; exec /usr/bin/sleep infinity'
@@ -66,7 +76,7 @@ export WAY_RUNTIME_DIR=/run/way-w1
 request=$!
 n=0
 until grep -q 'shown task=' /run/way-prompt/presenter.log &&
-    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime card did not become active'; sleep .05
 done
 # Suspend the listener before the deadline. Its ordinary leave and the service
@@ -77,7 +87,7 @@ kill -0 "$presenter_pid" || fail 'presenter stopped before deadline'
 kill -STOP "$presenter_pid"
 systemctl is-active --quiet way-prompt-kiosk.service || fail 'card kiosk stopped before deadline'
 [ -f /run/way-prompt/return ] &&
-    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ] &&
+    [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ] &&
     [ "$(loginctl show-session "$session" -p Active --value)" = no ] || fail 'card was not stranded'
 n=0
 until [ "$(systemctl show way-prompt-kiosk.service -p ActiveState --value)" != active ]; do
@@ -99,14 +109,14 @@ systemctl daemon-reload
 attention_pid=$!
 n=0
 until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" = active ] &&
-    [ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ]; do
+    [ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ]; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime attention did not become active'; sleep .05
 done
 [ -f /run/way-prompt/attention-return ] || fail 'attention return state missing'
 kill -KILL "$attention_pid"
 wait "$attention_pid" || :
 systemctl is-active --quiet way-sak-kiosk.service || fail 'attention kiosk stopped before deadline'
-[ "$(systemctl show user-1000.slice -p FreezerState --value)" = frozen ] || fail 'attention was not stranded'
+[ "$(systemctl show "user-$WAY_UID.slice" -p FreezerState --value)" = frozen ] || fail 'attention was not stranded'
 n=0
 until [ "$(systemctl show way-sak-kiosk.service -p ActiveState --value)" != active ]; do
     n=$((n+1)); [ "$n" -lt 200 ] || fail 'runtime attention kiosk stayed active'; sleep .05

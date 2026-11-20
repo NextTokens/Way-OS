@@ -1,0 +1,4 @@
+# The default base: Ubuntu's minimal GNOME desktop (GNOME 50, Wayland only), without recommends.
+ubuntu-desktop-minimal
+network-manager
+polkitd

@@ -24,6 +24,10 @@ cc -static -std=gnu11 -O2 -Wall -Wextra -Werror -I "$OUT/include" "$WL/tests/way
 cp "$WL/tests/way-desktop/cover.js" "$PAYLOAD/"
 cp "$WL/tests/way-prompt/kiosk_isolation.py" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-prompt/"*.sh "$PAYLOAD/"
+# The bases it runs on, the base's desktop account in the guest (no name in a payload) and the
+# check that the disk under test is Wayland-only.
+cp "$WL/tools/instance/payloads/way-prompt/bases" "$WL/tools/instance/payloads/desktop/account.sh" \
+    "$WL/tools/instance/payloads/desktop/wayland-only.sh" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
 python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

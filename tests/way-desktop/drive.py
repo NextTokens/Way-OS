@@ -16,11 +16,24 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 
+def instance_scratch():
+    """The run folders of the chosen base (WL_INSTANCE_DIST), as tools/instance/base.sh names them."""
+    return Path(subprocess.check_output(
+        ['sh', '-c', 'WL=$1; . "$WL/tools/instance/base.sh"; printf %s "$INSTANCE_SCRATCH"', 'sh', str(ROOT)],
+        text=True))
+
+
 class QMP:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(4)
-        self.sock.connect(str(path))
+        # Through the folder's descriptor: a run folder in a deep worktree can be longer than
+        # a socket address may be (108 bytes).
+        folder = os.open(Path(path).parent, os.O_PATH | os.O_DIRECTORY)
+        try:
+            self.sock.connect(f'/proc/self/fd/{folder}/{Path(path).name}')
+        finally:
+            os.close(folder)
         self.file = self.sock.makefile('rwb', buffering=0)
         self.file.readline()
         self.call('qmp_capabilities')
@@ -120,7 +133,7 @@ def main():
     for line in process.stdout:
         print(line, end='', flush=True)
         if f'WAY-DESKTOP RUN {token}' in line:
-            for path in (ROOT / 'local/tmp/way-instance').glob('run-*/serial.log'):
+            for path in instance_scratch().glob('run-*/serial.log'):
                 if token in path.read_text(errors='replace'):
                     run = path.parent
                     break

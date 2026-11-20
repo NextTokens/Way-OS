@@ -29,7 +29,7 @@ complete = False
 for line in process.stdout:
     print(line, end='', flush=True)
     if f'WAY-PROMPT RUN {token}' in line:
-        for path in (ROOT / 'local/tmp/way-instance').glob('run-*/serial.log'):
+        for path in desktop.instance_scratch().glob('run-*/serial.log'):
             if token in path.read_text(errors='replace'):
                 run = path.parent
                 break

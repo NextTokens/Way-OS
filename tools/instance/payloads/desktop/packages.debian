@@ -1,0 +1,5 @@
+# The Debian base: Debian's minimal GNOME (gnome-core, GNOME 48) from main, without recommends.
+# Never gnome-session-xsession (it adds "GNOME on Xorg" to GDM) nor an X server: wayland-only.sh
+# fails the layer if one is here or comes in as a dependency.
+gnome-core
+network-manager

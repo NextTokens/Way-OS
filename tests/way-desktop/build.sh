@@ -20,8 +20,12 @@ for name in wayllm-broker way-askd ai; do
         $1 ~ /^\/.*ld-linux/ {print $1}' | while read -r lib; do cp -L "$lib" "$PAYLOAD/lib/"; done
 done
 cp -R "$WL/desktop/extension" "$PAYLOAD/"
-cp "$WL/tests/way-desktop/cover.js" "$PAYLOAD/"
+cp "$WL/tests/way-desktop/cover.js" "$WL/tests/way-desktop/x_probe.py" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/way-desktop/"*.sh "$PAYLOAD/"
+# The bases it runs on, the base's desktop account in the guest (no name in a payload) and the
+# check that the disk under test is Wayland-only.
+cp "$WL/tools/instance/payloads/way-desktop/bases" "$WL/tools/instance/payloads/desktop/account.sh" \
+    "$WL/tools/instance/payloads/desktop/wayland-only.sh" "$PAYLOAD/"
 cp "$WL/tools/instance/payloads/brand-overlay.sh" "$PAYLOAD/"
 python3 "$WL/brand/brand.py" overlay "$PAYLOAD/brand"
 printf '%s\n' "$PAYLOAD"

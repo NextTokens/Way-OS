@@ -9,6 +9,7 @@ S=$TMPDIR/guest-build
 PAYLOAD=$TMPDIR/payload
 rm -rf "${S:?}" "${PAYLOAD:?}"
 mkdir -p "$S" "$PAYLOAD/bin" "$PAYLOAD/ship" "$PAYLOAD/old" "$PAYLOAD/systemd" "$PAYLOAD/swtpm/lib"
+S=$(cd "$S" && pwd) PAYLOAD=$(cd "$PAYLOAD" && pwd)
 . "$WL/tests/way-interface/common.sh"
 make -C "$WL/services" BACKEND=kernel OUT="$S/w1" KERNEL_SRC="$SRC" >&2
 cp "$S"/w1/bin/* "$PAYLOAD/bin/"

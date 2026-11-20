@@ -56,4 +56,8 @@ int way_ask_valid(const way_ask_request *q, unsigned len);
 int way_ask_response_valid(const way_ask_request *q, const way_ask_response *r, int len);
 int way_ask_call(const char *endpoint, const way_ask_request *q,
                  way_ask_response *r, int attached);
+/* The endpoints that speak this protocol (way-services.md): the broker itself, and the answer
+ * route in front of it. */
+#define WAY_ASK_BROKER_ENDPOINT "wayllm-broker"
+#define WAY_ASK_ROUTE_ENDPOINT "way-ask"
 #endif

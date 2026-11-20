@@ -118,4 +118,10 @@ int way_handle_owner(int handle, way_peer_t *out);
 
 void way_peer_close(way_peer_t *peer);
 
+/* The kernel build speaks the shipping wire and the host stand-in build the old one
+ * (gate/wayagent.h, consent/agentd_consent.h); a build that asks for both is wrong. */
+#if defined(WAY_KERNEL) && defined(WAY_STANDIN_WIRE)
+#error "build with WAY_KERNEL or WAY_STANDIN_WIRE, never both"
+#endif
+
 #endif

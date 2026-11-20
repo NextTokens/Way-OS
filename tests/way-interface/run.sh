@@ -23,6 +23,7 @@ WL=$(cd "$(dirname "$0")/../.." && pwd)
 S=${WL_IFACE_SCRATCH:-$WL/local/tmp/way-interface}/run-$$
 . "$WL/tests/way-interface/common.sh"
 mkdir -p "$S/sock" "$S/config" "$S/keys"
+S=$(cd "$S" && pwd)  # absolute, whatever WL_IFACE_SCRATCH was
 chmod 700 "$S/keys"
 export TMPDIR="$S" WAY_RUNTIME_DIR="$S/sock"
 cases=0 wrong=0 pids=
@@ -58,6 +59,16 @@ expect "no client defines a symbol of the project's libraries or of protocol.o" 
     iface_no_project_symbols "$S/ship" "$S"/svc/plain/lib/*.a "$S/ask/plain/obj/broker/protocol.o"
 expect "the stand-in-wire clients neither" \
     iface_no_project_symbols "$S/standin" "$S"/svc/plain/lib/*.a "$S/ask/plain/obj/broker/protocol.o"
+
+# A service built with both the kernel flag and the stand-in wire flag is refused at compile time.
+both_refused() {
+    for f in gate/gate.c consent/consent_plane.c; do
+        cc -std=gnu11 -fsyntax-only -DWAY_KERNEL -DWAY_STANDIN_WIRE "$WL/services/$f" > "$S/both.log" 2>&1 &&
+            return 1
+        grep -q 'WAY_KERNEL or WAY_STANDIN_WIRE, never both' "$S/both.log" || return 1
+    done
+}
+expect "the gate and the plane refuse to build with both wire flags" both_refused
 
 # --- 2. the broker as shipped ----------------------------------------------------------------
 "$S/ask/plain/bin/wayllm-broker" --config "$S/config" --keys "$S/keys" > "$S/broker.log" 2>&1 &

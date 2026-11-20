@@ -37,7 +37,7 @@ int main(int argc, char **argv)
     q.prompt_len = (uint32_t)strlen(argv[2]);
     memcpy(q.provider, argv[1], strlen(argv[1]));
     memcpy(q.prompt, argv[2], q.prompt_len);
-    ssize_t n = wl_call("wayllm-broker", &q, WAY_ASK_REQUEST_HEAD + q.prompt_len,
+    ssize_t n = wl_call(WAY_ASK_BROKER_ENDPOINT, &q, WAY_ASK_REQUEST_HEAD + q.prompt_len,
                         &r, sizeof r, -1, 10000);
     if (n < (ssize_t)WAY_ASK_RESPONSE_HEAD) {
         printf("answer transport=%zd\n", n);

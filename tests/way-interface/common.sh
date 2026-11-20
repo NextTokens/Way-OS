@@ -30,7 +30,9 @@ iface_build() {
         cc -std=gnu11 -MM -I "$S/include" "$@" "$WL/tests/way-interface/client/$c.c" \
             "$WL/tests/way-interface/client/transport.c" > "$_out/$c.deps" || return 1
         # Every path made canonical first, so that ../ cannot pass for the client's folder.
-        tr ' \\' '\n\n' < "$_out/$c.deps" | grep '^/' | xargs realpath -e | sort -u > "$_out/$c.files"
+        # The target before the colon is dropped; every prerequisite counts, relative or not.
+        sed 's/^[^:]*://' "$_out/$c.deps" | tr ' \\' '\n\n' | grep . | xargs realpath -e |
+            sort -u > "$_out/$c.files"
         _root=$(realpath -e "$WL") _inc=$(realpath -e "$S/include")
         _own=$(realpath -e "$WL/tests/way-interface/client")
         if grep -v -e "^$_inc/" -e "^$_own/" "$_out/$c.files" |

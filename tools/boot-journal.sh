@@ -28,7 +28,8 @@
 # bounds, or nothing (a partition that is not ext4, or has no /var/log/journal,
 # is passed over; any other refusal fails the read with the reader's line). The
 # two journal queries run within bounds of memory, output and time; a query that
-# hits one fails the read, and the line names the bound.
+# hits one fails the read, and the line names the bound. The whole read is held to
+# 1800 seconds; nothing it runs can hand a core to the host's crash handler.
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
 PATH="$PATH:/usr/sbin:/sbin"
@@ -36,68 +37,101 @@ PATH="$PATH:/usr/sbin:/sbin"
     echo "usage: boot-journal.sh <disk.qcow2> <output file> [priority output]" >&2
     exit 2
 }
+# Before anything reads the disk: a core limit of exactly 1 byte, soft and hard, for this shell
+# and all it runs. It is the one value at which the kernel hands no core to a crash handler that
+# cores are piped to (fs/coredump.c, coredump_pipe()); any other, 0 among them, does not keep
+# the handler out. Nothing is read when it cannot be set.
+{ prlimit --pid $$ --core=1:1 &&
+    [ "$(prlimit --pid $$ --core --noheadings --output SOFT,HARD | tr -s ' ')" = "1 1" ]; } 2>/dev/null ||
+    { echo "boot-journal: the core limit of 1 byte could not be set: nothing is read" >&2; exit 1; }
+# The whole read within a time bound of its own (WL_BOOT_JOURNAL_WHOLE_SECONDS: a smaller one for
+# host cases): the script runs again under it, and everything it starts is ended with it. On the
+# walked images of record a read takes 0.7 to 2.3 seconds.
+WHOLE_SECONDS=${WL_BOOT_JOURNAL_WHOLE_SECONDS:-1800}
+if [ -z "${WL_BOOT_JOURNAL_BOUNDED:-}" ]; then
+    whole=0
+    WL_BOOT_JOURNAL_BOUNDED=1 timeout --kill-after=10 "$WHOLE_SECONDS" sh "$0" "$@" || whole=$?
+    if [ "$whole" -eq 124 ] || [ "$whole" -eq 137 ]; then
+        echo "boot-journal: the read of $1 passed its time bound of $WHOLE_SECONDS seconds" >&2
+        exit 1
+    fi
+    exit "$whole"
+fi
 disk=$1 out=$2
 severe=${3:-}
 work=$(mktemp -d "$(dirname "$out")/boot-journal.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 143' TERM
 fail() { echo "boot-journal: $*" >&2; exit 1; }
 qemu-img convert -O raw "$disk" "$work/disk.raw" || fail "cannot read $disk"
-# The file system that holds /var/log/journal, by trying each partition. The
-# bounds: journald keeps at most 4 GiB by default, in files of an eighth of that;
-# a walked image's journal of record holds 2 files of 8 MiB in one folder.
+# The file system that holds /var/log/journal, by trying each partition in the table's order:
+# each offset once, at most 16, and the first that holds the folder is the one (the images and
+# both bases have it on their first partition). The bounds: journald keeps at most 4 GiB by
+# default, in files of an eighth of that; a walked image's journal of record holds 2 files of
+# 8 MiB in one folder.
 found=""
 offsets=$(python3 -I "$(dirname "$0")/readback.py" --partitions "$work/disk.raw" 2> "$work/partitions") ||
     fail "the partitions of $disk were not read: $(tail -n 1 "$work/partitions" | sed 's/^readback: //')"
+tried=" " tries=0
 for offset in $offsets; do
+    case $tried in *" $offset "*) continue ;; esac
+    tried="$tried$offset "
+    tries=$((tries + 1))
+    [ "$tries" -le 16 ] || break
     rm -rf "$work/journal"
     status=0
     refusal=$(python3 -I "$(dirname "$0")/readback.py" --strict --offset "$offset" \
         --entries 10000 --depth 8 --file-bytes 536870912 --bytes 4294967296 \
         "$work/disk.raw" "$work/journal" /var/log/journal journal 2>&1 >/dev/null) || status=$?
     case $status in
-    0) ;;
+    0) found=$offset; break ;;
     3) continue ;;
     *) fail "the journal of $disk was not read back: $(printf '%s\n' "${refusal#readback: }" | tail -n 1)" ;;
     esac
-    if [ -n "$(find "$work/journal" -type f -name '*.journal' 2>/dev/null | head -n 1)" ]; then
-        found=$offset
-        break
-    fi
 done
 rm -f "$work/disk.raw"
-[ -n "$found" ] || fail "no journal on $disk (/var/log/journal on none of its partitions)"
+[ -n "$found" ] || fail "no journal on $disk (/var/log/journal on none of its first 16 partitions)"
+[ -n "$(find "$work/journal" -type f -name '*.journal' | head -n 1)" ] ||
+    fail "no journal on $disk (its /var/log/journal holds no journal file)"
 # The journal directory is the one named after the machine.
 dir=$(dirname "$(find "$work/journal" -type f -name '*.journal' | head -n 1)")
-# The two queries, each within the shell's own bounds: 1 GiB of memory, 64 MiB written to each
-# of its output and its errors (a write past it fails: the signal is ignored, and no core is
-# kept), 300 seconds. On the walked image of record they take 311 KB (the kernel's records)
+# The two queries (in the whole read's process group, so that its bound ends them too), each
+# within the shell's own bounds: 1 GiB of memory, 64 MiB written to each
+# of its output and its errors (a write past it fails: the signal is ignored), 300 seconds; the
+# core limit of 1 byte above holds for them. On the walked image of record they take 311 KB (the kernel's records)
 # and 456 bytes (the journal's own), 12 MB of memory, under a second.
 # (WL_BOOT_JOURNAL_MEMORY_KIB, _OUTPUT_BLOCKS of 512 bytes, _SECONDS: smaller ones for host cases.)
 QUERY_MEMORY_KIB=${WL_BOOT_JOURNAL_MEMORY_KIB:-1048576}
 QUERY_OUTPUT_BLOCKS=${WL_BOOT_JOURNAL_OUTPUT_BLOCKS:-131072}
 QUERY_SECONDS=${WL_BOOT_JOURNAL_SECONDS:-300}
-query() { # <output> <errors> <journalctl arguments...>: the query's status
+OUTPUT_BYTES=$((QUERY_OUTPUT_BLOCKS * 512))
+query() { # <output> <errors> <journalctl arguments...>: the query's status; its start in $began
     output=$1 errors=$2
     shift 2
-    ( trap '' XFSZ && ulimit -c 0 && ulimit -v "$QUERY_MEMORY_KIB" && ulimit -f "$QUERY_OUTPUT_BLOCKS" &&
-        exec timeout --kill-after=5 "$QUERY_SECONDS" journalctl -D "$dir" "$@" ) > "$output" 2> "$errors"
+    began=$(date +%s)
+    ( trap '' XFSZ && ulimit -v "$QUERY_MEMORY_KIB" && ulimit -f "$QUERY_OUTPUT_BLOCKS" &&
+        exec timeout --foreground --kill-after=5 "$QUERY_SECONDS" journalctl -D "$dir" "$@" ) > "$output" 2> "$errors"
 }
-why() { # <status> <output> <errors>: what ended a query that failed
-    if [ "$1" -eq 124 ] || [ "$1" -eq 137 ]; then
-        echo "it passed its time bound of $QUERY_SECONDS seconds"
-    elif [ "$(wc -c < "$2")" -ge $((QUERY_OUTPUT_BLOCKS * 512)) ] || [ "$(wc -c < "$3")" -ge $((QUERY_OUTPUT_BLOCKS * 512)) ]; then
-        echo "it passed its output bound of $((QUERY_OUTPUT_BLOCKS * 512)) bytes"
-    else
-        echo "it ended with status $1: $(tail -n 2 "$3" | cut -c 1-200 | tr '\n' ' ')"
+checked() { # <what> <status> <output> <errors>: fail when a bound was reached, whatever the status, or the query failed
+    if [ "$(wc -c < "$3")" -ge "$OUTPUT_BYTES" ] || [ "$(wc -c < "$4")" -ge "$OUTPUT_BYTES" ]; then
+        fail "$1 of $disk were not read: it passed its output bound of $OUTPUT_BYTES bytes"
     fi
+    [ "$2" -ne 0 ] || return 0
+    took=$(( $(date +%s) - began ))
+    if [ "$2" -eq 124 ] || { [ "$2" -eq 137 ] && [ "$took" -ge "$QUERY_SECONDS" ]; }; then
+        fail "$1 of $disk were not read: it passed its time bound of $QUERY_SECONDS seconds"
+    elif grep -q -e 'Cannot allocate memory' -e 'Out of memory' -e 'MemoryError' "$4"; then
+        fail "$1 of $disk were not read: it ran out of memory within its bound of $QUERY_MEMORY_KIB KiB"
+    fi
+    fail "$1 of $disk were not read: it ended with status $2: $(tail -n 2 "$4" | cut -c 1-200 | tr '\n' ' ')"
 }
 status=0
 query "$work/kernel" "$work/errors" -b -q --no-pager -o json --output-fields=PRIORITY,MESSAGE,_SOURCE_MONOTONIC_TIMESTAMP \
     _TRANSPORT=kernel SYSLOG_FACILITY=0 || status=$?
-[ "$status" -eq 0 ] || fail "the kernel's records of $disk were not read: $(why "$status" "$work/kernel" "$work/errors")"
+checked "the kernel's records" "$status" "$work/kernel" "$work/errors"
 own=0
 query "$work/driver" "$work/driver-errors" -b --no-pager -o cat _TRANSPORT=driver || own=$?
-[ "$own" -eq 0 ] || fail "the journal's own records of $disk were not read: $(why "$own" "$work/driver" "$work/driver-errors")"
+checked "the journal's own records" "$own" "$work/driver" "$work/driver-errors"
 missed=$(grep -c 'Missed [0-9]* kernel messages' "$work/driver" || true)
 stopped=$(grep -c '^Journal stopped' "$work/driver" || true)
 {

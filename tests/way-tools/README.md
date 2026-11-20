@@ -340,7 +340,11 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   signal during a clean-up or once the final move has begun; an unfinished journal said in the
   summary line; and `tools/boot-journal.sh` with stand-ins for its journal tool: partitions from
   the GUID partition table only, and each journal query held to its time, output and memory
-  bounds. `run.sh` adds the instance runner's: no repair tool runs on a results disk, and a
+  bounds, a bound reached with a status of 0 failing the read too, the queries' core limit of
+  exactly 1 byte (and no read when it cannot be set), the whole read's own time bound, at most 16
+  partitions tried and the first with the folder taken; a save stopped at any point of its
+  staging file's making, and a stop at the disarm calls, leave nothing. `run.sh` adds the
+  instance runner's: no repair tool runs on a results disk, the reader runs with that core limit, and a
   results disk whose journal was not finished fails the run with its line. `run.sh` adds the instance
   runner's use of it: a results disk read back file by file, and one refused failing the run.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test

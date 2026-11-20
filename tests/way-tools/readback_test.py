@@ -758,6 +758,53 @@ def notes():
     expect('a save never removes a file it did not make', 'File exists' in result.stdout and
            taken.read_bytes() == b'not the reader\'s' and not (SCRATCH / 'taken-save').exists(), result.stdout + result.stderr)
     taken.unlink()
+    # A save: a signal at any point of the staging file's making leaves no staging file (each
+    # window as a stop raised where the handler would run).
+    for window, patch in (
+            ('as the staging file is opened', 'real = os.open\n'
+             'def opened(*a, **k):\n    fd = real(*a, **k)\n'
+             '    if str(a[0]).startswith(".readback-"): raise readback.Refused("stopped by signal 15")\n    return fd\n'
+             'os.open = opened\n'),
+            ('as the whole staging file is closed', 'real = os.close\nstate = []\n'
+             'real_utime = os.utime\n'
+             'def utime(*a, **k):\n    state.append(1)\n    return real_utime(*a, **k)\n'
+             'def closed(fd):\n    real(fd)\n    if state and len(state) == 1:\n'
+             '        state.append(2)\n        raise readback.Refused("stopped by signal 15")\n'
+             'os.utime = utime\nos.close = closed\n'),
+            ('during the clean-up of another refusal of the save', 'readback.write_all = lambda *a: '
+             '(_ for _ in ()).throw(readback.Refused("a refusal of its own"))\nreal = os.unlink\nstate = []\n'
+             'def unlinked(*a, **k):\n    if not state:\n        state.append(1)\n'
+             '        raise readback.Refused("stopped by signal 15")\n    return real(*a, **k)\n'
+             'os.unlink = unlinked\n')):
+        target = SCRATCH / f'save-window-{len(window)}'
+        code = ('import os, sys\nsys.path.insert(0, sys.argv[1])\nimport readback\n' + patch +
+                'with readback.Reader(sys.argv[2]) as image:\n    try:\n        image.save("/big", sys.argv[3])\n'
+                '    except readback.Refused as error:\n        print(error)\n')
+        result = subprocess.run([sys.executable, '-I', '-c', code, str(ROOT / 'tools'), str(path), str(target)],
+                                capture_output=True, text=True)
+        expect(f'a save stopped {window}: no staging file left', not [x for x in left(target) if x.startswith('.readback-')]
+               and result.returncode == 0, result.stdout + result.stderr + str(left(target)))
+    # The disarm calls themselves: a stop handled as the clean-up's disarm starts.
+    patch = ('real = readback.Stop.disarm\n'
+             'def disarm(self):\n    if self.armed:\n        self.signalled(15, None)\n    real(self)\n'
+             'readback.Stop.disarm = disarm\n')
+    out = SCRATCH / 'disarm.out'
+    code = ('import signal, sys\nsys.path.insert(0, sys.argv[1])\nimport readback\n' + patch +
+            'status = readback.main(sys.argv[2:])\n'
+            'print("handlers", signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)\nsys.exit(status)\n')
+    result = subprocess.run([sys.executable, '-I', '-c', code, str(ROOT / 'tools'), '--strict', '--bytes', str(MIB),
+                             str(path), str(out), '/', '.'], capture_output=True, text=True)
+    expect('a stop handled as the clean-up\'s disarm starts: the refusal\'s own line, no staging',
+           result.returncode == 1 and result.stderr == f'readback: refused: the files pass the bound of {MIB} bytes in all\n'
+           and left(out) == [], result.stdout + result.stderr + str(left(out)))
+    result = subprocess.run([sys.executable, '-I', '-c', code, str(ROOT / 'tools'), '--strict', str(path), '/', '/', '.'],
+                            capture_output=True, text=True)
+    expect('a stop handled as the handlers are put back: they are put back',
+           result.returncode == 1 and 'handlers True' in result.stdout, result.stdout + result.stderr)
+    torn = image('torn', {'f': b'x', 'pointer': ('link', '/nowhere')})
+    put(torn, 1024 + 0x60, struct.pack('<I', struct.unpack_from('<I', torn.read_bytes(), 1024 + 0x60)[0] | 0x4))
+    refused('a refusal of a disk whose journal was not finished says so', torn, '--strict',
+            reason='is a link, not a regular file or a folder; the journal was not finished')
     replay = image('unfinished', {'f': b'x'})
     put(replay, 1024 + 0x60, struct.pack('<I', struct.unpack_from('<I', replay.read_bytes(), 1024 + 0x60)[0] | 0x4))
     result = run('--strict', replay, SCRATCH / 'unfinished.out', '/', '.')
@@ -785,6 +832,19 @@ if how == 'flood' and '_TRANSPORT=kernel' in args:
         sys.stdout.write('x' * 65536)
 if how == 'memory':
     hold = bytearray(1024 ** 3)
+if how == 'flood-then-0' and '_TRANSPORT=kernel' in args:
+    # Writes whole lines until a write fails, then ends with status 0.
+    try:
+        while True:
+            sys.stdout.write('{"PRIORITY":"6","MESSAGE":"x","_SOURCE_MONOTONIC_TIMESTAMP":"0"}\\n' * 512)
+            sys.stdout.flush()
+    except OSError:
+        os._exit(0)
+if how == 'killed':
+    os.kill(os.getpid(), 9)
+if os.environ.get('WL_TEST_LIMITS'):
+    with open('/proc/self/limits') as limits, open(os.environ['WL_TEST_LIMITS'], 'a') as out:
+        out.write(''.join(line for line in limits if line.startswith('Max core file size')))
 if '_TRANSPORT=driver' in args:
     print('Journal started')
     print('Journal stopped')
@@ -828,9 +888,54 @@ def journal_tools():
                f'boot-journal: the kernel\'s records of {disk} were not read: it passed its output bound of 32768 bytes']
            and len(result.stderr.splitlines()) == 1, result.stderr)
     result = read('memory', disk, WL_BOOT_JOURNAL_MEMORY_KIB='262144')
-    expect('boot-journal: a query past its memory bound fails the read in one line',
+    expect('boot-journal: a query past its memory bound fails the read in one line that names the bound',
            result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
-           'were not read: it ended with status 1: ' in result.stderr and 'MemoryError' in result.stderr, result.stderr)
+           'were not read: it ran out of memory within its bound of 262144 KiB' in result.stderr, result.stderr)
+    result = read('flood-then-0', disk, WL_BOOT_JOURNAL_OUTPUT_BLOCKS='64')
+    expect('boot-journal: a query that reaches its output bound and ends with status 0 still fails the read',
+           result.returncode == 1 and result.stderr.splitlines() == [
+               f'boot-journal: the kernel\'s records of {disk} were not read: it passed its output bound of 32768 bytes'],
+           result.stderr)
+    result = read('killed', disk)
+    expect('boot-journal: a query killed before its time bound is not said to have passed it',
+           result.returncode == 1 and 'were not read: it ended with status 137' in result.stderr and
+           'time bound' not in result.stderr, result.stderr)
+    limits = SCRATCH / 'jt-limits'
+    result = read('plain', disk, WL_TEST_LIMITS=str(limits))
+    found = limits.read_text().split() if limits.exists() else []
+    expect('boot-journal: its journal queries run with a core limit of exactly 1 byte, soft and hard',
+           result.returncode == 0 and found[:2] == ['Max', 'core'] and found[4:7] == ['1', '1', 'bytes']
+           and len(limits.read_text().splitlines()) == 2, limits.read_text() if limits.exists() else result.stderr)
+    (bin_dir / 'prlimit').write_text('#!/bin/sh\nexit 1\n')
+    (bin_dir / 'prlimit').chmod(0o755)
+    result = read('plain', disk)
+    expect('boot-journal: when the core limit cannot be set, nothing is read',
+           result.returncode == 1 and result.stderr.splitlines() == [
+               'boot-journal: the core limit of 1 byte could not be set: nothing is read'], result.stderr)
+    (bin_dir / 'prlimit').unlink()
+    started = time.monotonic()
+    result = read('slow', disk, WL_BOOT_JOURNAL_SECONDS='60', WL_BOOT_JOURNAL_WHOLE_SECONDS='3')
+    expect('boot-journal: the whole read is held to its own time bound, in one line, its folder removed',
+           result.returncode == 1 and time.monotonic() - started < 30 and result.stderr.splitlines() == [
+               f'boot-journal: the read of {disk} passed its time bound of 3 seconds'] and
+           not list(SCRATCH.glob('boot-journal.*')), result.stderr)
+    # Partitions: at most 16 tried; the first that holds /var/log/journal is the one.
+    empty = image('jt-empty', {'var/log/journal': 'dir', 'etc/x': b'x'})
+    first = fixtures.disk(SCRATCH / 'jt-first.qcow2', [('root', empty), ('root', partition)])
+    result = read('plain', first)
+    expect('boot-journal: the first partition that holds /var/log/journal is the one',
+           result.returncode == 1 and result.stderr.splitlines() == [
+               f'boot-journal: no journal on {first} (its /var/log/journal holds no journal file)'], result.stderr)
+    fillers = []
+    for n in range(17):
+        filler = SCRATCH / f'jt-filler-{n}'
+        filler.write_bytes(bytes(fixtures.MIB))
+        fillers.append(('other', filler))
+    many = fixtures.disk(SCRATCH / 'jt-many.qcow2', fillers + [('root', partition)])
+    result = read('plain', many)
+    expect('boot-journal: at most 16 partitions are tried',
+           result.returncode == 1 and result.stderr.splitlines() == [
+               f'boot-journal: no journal on {many} (/var/log/journal on none of its first 16 partitions)'], result.stderr)
     plain = SCRATCH / 'no-table.raw'
     shutil.copyfile(partition, plain)
     subprocess.run(['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2', str(plain), str(SCRATCH / 'no-table.qcow2')], check=True)

@@ -183,6 +183,10 @@ def save_home(broken, directory):
     left = f'; {done["skipped"]} links and special files of /home not copied' if done['skipped'] else ''
     if done['unfinished']:
         left += '; the disk\'s journal was not finished: it was read as it stands, without replay'
+    if done['late']:
+        # A stop signal that came once the copy was being put in place: it is there, and the tool
+        # stops now, as asked.
+        left += f'; signal {done["late"]} came when the copy was being put in place'
     print(f'preview-recover: {done["files"] - 1} files of /home and the setup record copied to {directory}{left}')
 
 

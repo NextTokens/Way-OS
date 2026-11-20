@@ -192,7 +192,8 @@ nothing it makes is group- or world-writable. No tool repairs or replays the dis
 that can pass ends through the hand-over's freeze or a normal shutdown, which write its journal
 out; a disk whose journal was not finished (a run cut off by the time limit, a guest that
 crashed) is read as it stands and fails the run: `run-instance: the results disk's journal was
-not finished: its results were read as they stand, without replay`. Files are streamed into folders the host makes
+not finished: its results were read as they stand, without replay`. The reader runs with a core
+limit of exactly 1 byte (soft and hard): no core of it reaches the host's crash handler. Files are streamed into folders the host makes
 new, beside `results/`, and moved into it only when the whole disk was read. Otherwise nothing
 is kept in `results/` and the run fails: `run-instance: the results disk was not read back:
 refused: <why>`. The largest results folder on record holds 39 entries and 1.38 GB (an image

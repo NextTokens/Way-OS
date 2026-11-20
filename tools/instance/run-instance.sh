@@ -202,9 +202,11 @@ elapsed=$(( $(date +%s) - started ))
 # run that can pass ends through the hand-over, which freezes every file system
 # (its journal written out), or through a normal shutdown; a disk whose journal
 # was not finished (a run cut off, a guest that crashed) is read as it stands,
-# and that fails the run (below).
+# and that fails the run (below). The reader runs with a core limit of exactly 1 byte, soft and
+# hard (tools/boot-journal.sh says why): no core of it reaches the host's crash handler; when the
+# limit cannot be set, the reader does not run and the run fails.
 readback=0
-summary=$(python3 -I "$WL/tools/readback.py" --strict --into-empty --entries 10000 --depth 16 \
+summary=$(prlimit --core=1:1 python3 -I "$WL/tools/readback.py" --strict --into-empty --entries 10000 --depth 16 \
     "$DISKS/results.img" "$RUN/results" / . 2> "$DISKS/readback.err") || readback=$?
 refusal=$(tail -n 1 "$DISKS/readback.err")
 rmdir "$RUN/results/lost+found" 2>/dev/null || true

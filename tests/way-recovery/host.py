@@ -192,6 +192,24 @@ def main():
               f'record copied to {saved}; the disk\'s journal was not finished: it was read as it stands, without replay'
               and (saved / 'home/wayuser/notes.txt').read_bytes() == b'crashed', result.stdout + result.stderr)
 
+        # A stop signal once the copy is being put in place: the copy is there, and its line says so.
+        late = work / 'saved-late'
+        marker = work / 'late.marker'
+        code = ('import os, runpy, sys, time\nreal = os.rename\nmarker = sys.argv[1]\n'
+                'def renamed(*a, **k):\n    real(*a, **k)\n    open(marker, "a").close()\n    time.sleep(1)\n'
+                'os.rename = renamed\nsys.argv = sys.argv[2:]\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+        child = subprocess.Popen([sys.executable, '-c', code, str(marker), str(TOOL), 'save-home', str(output), str(late)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(1200):
+            if marker.exists() or child.poll() is not None:
+                break
+            time.sleep(0.05)
+        child.send_signal(15)
+        said, errors = child.communicate(timeout=120)
+        check('save-home says a stop signal that came once the copy was being put in place, and the copy stays',
+              child.returncode == 0 and said.strip().endswith('; signal 15 came when the copy was being put in place')
+              and (late / 'home/wayuser/notes.txt').read_bytes() == b'pristine', said + errors)
+
         # A partition table whose table lies past the end of the disk: one line, nothing copied.
         far = raw_of(pristine, work / 'far.raw')
         with far.open('r+b') as image:

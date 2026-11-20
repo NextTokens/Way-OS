@@ -1283,10 +1283,16 @@ printf '#!/bin/sh\necho "$*" >> "%s"\nexit 0\n' "$SCRATCH/repair-calls" > "$SCRA
 chmod 755 "$SCRATCH/bin/e2fsck"
 rm -f "$SCRATCH/repair-calls"
 results_disk "$SCRATCH/results-source"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexec /usr/bin/prlimit "$@"\n' "$SCRATCH/limit-calls" > "$SCRATCH/bin/prlimit"
+chmod 755 "$SCRATCH/bin/prlimit"
+rm -f "$SCRATCH/limit-calls"
 results_run
 got="status $status"
 [ -e "$SCRATCH/repair-calls" ] && got="$got, a repair tool ran"
 expect "status 0" "$got" "run-instance runs no repair tool on a results disk"
+got=$(grep -c -e '^--core=1:1 python3 -I .*/tools/readback.py ' "$SCRATCH/limit-calls" 2>/dev/null || true)
+expect 1 "$got" "run-instance runs the reader with a core limit of exactly 1 byte"
+rm -f "$SCRATCH/bin/prlimit" "$SCRATCH/limit-calls"
 results_clean
 results_disk "$SCRATCH/results-source"
 python3 -I - "$SCRATCH/case/results-disk" <<'MARK'
@@ -1443,7 +1449,7 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a payload for the Debian base on it" WL_INSTANCE_DIST=debian
 grep -q '^run-instance: base debian (trixie, ' "$SCRATCH/run.out" && got=named || got="not named"
 expect named "$got" "run-instance names the base it ran on"
-got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
+got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" || true)
 expect 4 "$got" "run-instance puts the base's name and its two-archive step on a Debian payload disk"
 cmp -s "$SCRATCH/case/payload-way-step" "$HERE/tools/instance/debian/apt-snapshot.sh" && got=its || got=another
 expect its "$got" "run-instance puts the Debian base's own package-source step on its payload disk"
@@ -1452,7 +1458,7 @@ instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a payload for both bases on the default one"
 grep -q '^run-instance: base ubuntu (26.04, ' "$SCRATCH/run.out" && got=named || got="not named"
 expect named "$got" "run-instance names the default base"
-got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files")
+got=$(grep -c -x -e '.way-base' -e '.way-archive' -e '.way-apt-snapshot.sh' -e '.way-apt-keyring.py' "$SCRATCH/case/payload-files" || true)
 expect 2 "$got" "run-instance puts the default base's package-source step and its record, and no base name, on its payload disk"
 # Byte for byte what the runner put there before bases existed (the preview stack's 05d6a5e:
 # these four values from tools/instance/image.env in this form, and tools/instance/guest/apt-snapshot.sh).

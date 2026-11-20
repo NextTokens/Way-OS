@@ -35,7 +35,9 @@ mounted and no file-system tool is run on it), and what is copied is held to thi
 - A termination, hang-up, quit or interrupt signal ends the read as a refusal, and the staging
   folder is removed; a signal that comes during that clean-up, or once the final move has begun,
   is noted and the clean-up finishes: a copy that was put in place is reported as done, with the
-  signal named. A stop that no handler sees (SIGKILL, a power loss) can leave the staging folder
+  signal named. On the command line the program then ends; a caller that runs the reader
+  in-process gets the signal only as extract()'s `late` (Reader.save() returns it) and must stop
+  on it itself. A stop that no handler sees (SIGKILL, a power loss) can leave the staging folder
   behind, beside the destination and named .readback-<hex>, never in the destination.
 - A journal that was not written out is not replayed: the file system is read as it stands, and
   the summary line says so.
@@ -126,7 +128,12 @@ def stoppable():
     try:
         yield stop
     finally:
-        stop.disarm()
+        # A signal handled at the very start of the call raises once; it is caught here, inline (a
+        # helper function would let it out at its own start), and Stop is disarmed by then.
+        try:
+            stop.disarm()
+        except Refused:
+            pass
         for number, handler in before.items():
             signal.signal(number, handler)
 
@@ -453,12 +460,23 @@ def plain_target(target):
 
 def extract(image_path, destination, takes, strict, bounds=None, offset=0, into_empty=False):
     """Copy each (source, target) of `takes` into the new folder `destination`; a summary dict.
-    Raises Refused (or Absent) with nothing left in `destination`."""
-    with guarded(), stoppable() as stop:
-        return extracted(image_path, destination, takes, strict, bounds or Bounds(), offset, into_empty, stop)
+    Raises Refused (or Absent) with nothing left in `destination` (its line ends with "; the
+    journal was not finished" when the file system's journal was not written out). In the
+    summary, `unfinished` says the same of a read that succeeded, and `late` is the number of a
+    stop signal that came once the final move had begun (the copy is then in place): a caller
+    that runs in-process gets the signal only there and must act on it (stop)."""
+    notes = {}
+    try:
+        with guarded(), stoppable() as stop:
+            return extracted(image_path, destination, takes, strict, bounds or Bounds(), offset, into_empty,
+                             stop, notes)
+    except Refused as error:
+        if notes.get('unfinished'):
+            raise type(error)(f'{error}; the journal was not finished') from None
+        raise
 
 
-def extracted(image_path, destination, takes, strict, bounds, offset, into_empty, stop):
+def extracted(image_path, destination, takes, strict, bounds, offset, into_empty, stop, notes):
     image_path = os.path.abspath(image_path)
     if not stat.S_ISREG(os.stat(image_path, follow_symlinks=False).st_mode):
         raise Refused('the image is not a regular file')
@@ -470,6 +488,7 @@ def extracted(image_path, destination, takes, strict, bounds, offset, into_empty
     if not takes or ([] in targets and len(takes) > 1):
         raise Refused('`.` as a target stands alone')
     image = Image(image_path, offset, bounds)
+    notes['unfinished'] = image.unfinished
     try:
         parent = os.open(parent_path, FOLDER)
     except BaseException:
@@ -516,7 +535,10 @@ def extracted(image_path, destination, takes, strict, bounds, offset, into_empty
         finally:
             os.close(place)
     finally:
-        stop.disarm()
+        try:
+            stop.disarm()
+        except Refused:
+            pass
         try:
             if made:
                 remove(parent, staging)
@@ -604,9 +626,12 @@ class Reader:
 
     def save(self, path, target):
         """Stream one regular file into the new host file `target`: written under a staging name
-        beside it and linked into place only when whole; nothing is left on a refusal."""
+        beside it and linked into place only when whole; nothing is left on a refusal. Returns the
+        number of a stop signal that came once the link had begun (the file is then in place), or
+        None: a caller that runs in-process must act on it (stop), as on extract()'s `late`."""
         with guarded(), stoppable() as stop:
             self.saved(path, target, stop)
+        return stop.late
 
     def saved(self, path, target, stop):
         node = self.image.lookup(path)
@@ -618,24 +643,34 @@ class Reader:
             raise Refused('the destination is the root of the host')
         parent = os.open(os.path.dirname(target), FOLDER)
         staging = '.readback-' + secrets.token_hex(6)
+        # Marked before the staging file is made, so that a signal at any point of its making
+        # still removes it; never when the name was already taken (it is then not this call's).
+        made = False
         try:
             try:
                 os.stat(name, dir_fd=parent, follow_symlinks=False)
                 raise Refused('the destination exists')
             except FileNotFoundError:
                 pass
-            # Copy.file() makes the staging file exclusively and removes it on its own failure, so
-            # only a staging file it made is ever removed here.
-            Copy(self.image, True).file(node, parent, staging)
+            made = True
+            try:
+                Copy(self.image, True).file(node, parent, staging)
+            except FileExistsError:
+                made = False
+                raise
+            stop.disarm()
+            # A link, not a rename: it never replaces what appeared at the name meanwhile.
+            os.link(staging, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        finally:
             try:
                 stop.disarm()
-                # A link, not a rename: it never replaces what appeared at the name meanwhile.
-                os.link(staging, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            except Refused:
+                pass
+            try:
+                if made:
+                    remove(parent, staging)
             finally:
-                stop.disarm()
-                remove(parent, staging)
-        finally:
-            os.close(parent)
+                os.close(parent)
 
 
 def search(path, pattern, longest, piece=PIECE):

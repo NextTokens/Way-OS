@@ -12,6 +12,28 @@ make -C "$WL/services" -f broker/Makefile way-ask TEST_MOCK=1 \
 	OUT_ROOT="$WL/local/build/way-redteam3-ask" EXTRA_CFLAGS=-Werror
 cp "$WL/tools/instance/payloads/way-ask/"* "$TMPDIR/payload/"
 cp "$WL/tests/way-redteam3/answer-restart-test.sh" "$TMPDIR/payload/test.sh"
+# The shared way-ask payload's run.sh also installs the AI setup service (helper, client,
+# launcher, polkit action and rule, socket units) and gives the broker a test CA: staged here as
+# tests/way-ask/instance.sh stages them. The CA's key never leaves this folder.
+kernel_src=${WL_KERNEL_SRC:-$WL/linux}
+trap 'rm -f "${TMPDIR:?}/payload/ca.key"' EXIT
+cp "$WL/image/49-way-ai-setup.rules" "$WL/image/org.waylinux.ai-setup.policy" \
+	"$WL/image/guest/way-ai-setup.socket" "$WL/image/guest/way-ai-setup@.service" "$TMPDIR/payload/"
+make -C "$WL/services" BACKEND=kernel OUT="$TMPDIR/w1" KERNEL_SRC="$kernel_src" > "$TMPDIR/w1-build.log" 2>&1 ||
+	{ cat "$TMPDIR/w1-build.log"; exit 1; }
+cp "$TMPDIR/w1/bin/way-launch" "$TMPDIR/payload/bin/"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=way-ai-test-ca \
+	-keyout "$TMPDIR/payload/ca.key" -out "$TMPDIR/payload/ca.pem" > "$TMPDIR/certificate.log" 2>&1
+rm -f "$TMPDIR/payload/ca.key"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
+	-c "$WL/services/compat/way_audit_kernel.c" -o "$TMPDIR/ai_setup_audit.o"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-cpp -I "$kernel_src/include/uapi" \
+	-c "$WL/image/ai_setup_peer.c" -o "$TMPDIR/ai_setup_peer.o"
+rustc --edition=2024 -D warnings -C opt-level=2 -C target-feature=+crt-static \
+	-C link-arg="$TMPDIR/ai_setup_audit.o" -C link-arg="$TMPDIR/ai_setup_peer.o" "$WL/image/ai_setup.rs" \
+	-o "$TMPDIR/payload/bin/way-ai-setup"
+cc -static -std=gnu11 -O2 -Wall -Wextra -Werror "$WL/image/ai_setup_client.c" \
+	-o "$TMPDIR/payload/bin/way-ai-setup-client"
 for name in wayllm-broker way-askd ai; do
 	binary="$WL/local/build/way-redteam3-ask/plain/bin/$name"
 	cp "$binary" "$TMPDIR/payload/bin/"

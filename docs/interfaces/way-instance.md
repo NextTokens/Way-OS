@@ -341,7 +341,9 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   but letters, digits, spaces and `. _ + : , / -`) that every later reading takes, and an entry
   whose file name is not the pinned time's is not opened; nothing of it is split into words or
   globbed on the host, no value of the guest's reaches `awk` as program text or as a variable
-  with escapes, and a console whose index lines differ from the record never passes. A guest that says its indexes matched while it
+  with escapes, and a console whose index lines differ from the record never passes. The bounds
+  are this check's own: they apply to the files as the runner read them back; the reading
+  back itself is the runner's. A guest that says its indexes matched while it
   used others is caught by the digests it brought back. `--unpinned` leaves its mark on the
   step's output, as a record of the kernel log (passed on whole by the hand-over) and as
   `.way-archive-unpinned` on the results disk whatever `WAY_RESULTS` says, so a run that used it

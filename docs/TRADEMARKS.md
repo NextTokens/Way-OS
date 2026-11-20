@@ -7,9 +7,10 @@ name search and any registration are separate decisions. It is not legal advice.
 ## What the marks are
 
 "WayLinux" (the name) and the WayLinux logo (two gate posts and a waypoint, in `brand/src/`) are
-the marks of the WayLinux project. The artwork *files* are licensed separately (CC BY-SA 4.0,
-proposed; `brand/README.md`); that licence covers the files, not the right to present something
-as WayLinux.
+the marks of the WayLinux project. The terms of the artwork *files* are not settled (`LicenseRef-waylinux-brand-proposed`,
+`brand/README.md`: proposed, CC BY-SA 4.0 for the wallpaper and decorative artwork, the logo and
+wordmark reserved; until the owner confirms, all rights are reserved); whatever licence the files
+get covers the files, not the right to present something as WayLinux.
 
 ## What you may do without asking
 

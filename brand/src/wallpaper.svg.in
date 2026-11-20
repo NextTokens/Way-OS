@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3840 2160" width="3840" height="2160">
-  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 (proposed; see brand/README.md)
+  <!-- SPDX-License-Identifier: LicenseRef-waylinux-brand-proposed
+       Terms not settled; see brand/README.md.
        WayLinux wallpaper: a diagonal gradient from the ground colour to Cobalt and a faint route
        rising from the lower left to a waypoint. No logo. @STOP0@..@STOP2@ are the variant's stops
        (brand/brand.conf WALLPAPER_DARK, WALLPAPER_LIGHT). The walk detectors compare the screen

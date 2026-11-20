@@ -291,11 +291,14 @@ def copyright_text(values, kind):
             f"Upstream-Name: {values['NAME']}\nSource: {values['HOME_URL']}\n\n")
     if kind == 'brand':
         return head + (
-            'Files: *\nCopyright: The WayLinux project\nLicense: CC-BY-SA-4.0\n'
-            ' The artwork files are offered under the Creative Commons Attribution-ShareAlike 4.0\n'
-            ' International licence (PROPOSED terms, awaiting the owner). The WayLinux name and\n'
-            ' logo are marks of the project: see docs/TRADEMARKS.md in the source (PROPOSED).\n'
-            ' The full licence text is at https://creativecommons.org/licenses/by-sa/4.0/legalcode.\n')
+            'Files: *\nCopyright: The WayLinux project\nLicense: LicenseRef-waylinux-brand-proposed\n'
+            " The terms of the brand's own artwork are not settled. Proposed, not yet confirmed\n"
+            ' by the owner: CC BY-SA 4.0 for the wallpaper and decorative artwork, and the logo\n'
+            " and wordmark reserved, usable under the project's trademark policy. Until the\n"
+            ' owner confirms, all rights are reserved.\n\n'
+            'Files: usr/share/plymouth/themes/waylinux/waylinux.script\n'
+            'Copyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
+            ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
     return head + ('Files: *\nCopyright: The WayLinux project\nLicense: GPL-3.0-or-later\n'
                    ' On WayLinux systems the full text is in /usr/share/common-licenses/GPL-3.\n')
 

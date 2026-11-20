@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 64" width="260" height="64">
-  <!-- SPDX-License-Identifier: CC-BY-SA-4.0 (proposed; see brand/README.md)
+  <!-- SPDX-License-Identifier: LicenseRef-waylinux-brand-proposed
+       Terms not settled; see brand/README.md.
        WayLinux lock-up: the mark and the name drawn as monoline strokes of our own (no font is
        used or shipped). @WAY@ and @LINUX@ are the two inks of the name: Lumen and Paper on dark
        grounds, Cobalt and Night on light ones (brand/brand.py). -->

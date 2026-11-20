@@ -4,14 +4,18 @@ The WayLinux name, mark and artwork, and the files they put into an image. **Eve
 PROPOSED** (the release plan's brand investigation, section 4): the owner accepts or corrects
 them, and a correction is a change to `brand.conf` or to one drawing, then a rebuild.
 
-## Terms (PROPOSED, investigation 4.6 option 2; not in force until the owner confirms)
+## Terms (NOT SETTLED; the proposal is investigation 4.6 option 2, awaiting the owner)
 
-- The artwork files in this directory (`src/*.svg.in` and everything rendered from them) are
-  offered under **CC BY-SA 4.0**.
-- The **WayLinux name and logo** are the project's marks, under the short trademark policy drafted
-  in `../docs/TRADEMARKS.md` (also proposed).
-- The scripts (`brand.py`, `svg.py`, `marker.py`) are code: GPL-3.0-or-later like the rest of the
-  project's code outside the kernel.
+- The brand's own artwork and marks (`src/*.svg.in` and everything rendered from them: logo,
+  wordmark, wallpaper, the splash's picture), the choices in `brand.conf`, and the packages'
+  statement of their terms carry one placeholder identifier, `LicenseRef-waylinux-brand-proposed`. Its text
+  (`../LICENSES/other/LicenseRef-waylinux-brand-proposed`): the terms are not settled; proposed, not yet confirmed by the owner,
+  are CC BY-SA 4.0 for the wallpaper and decorative artwork, and the logo and wordmark reserved,
+  usable under the project's trademark policy (`../docs/TRADEMARKS.md`, a draft); until the owner
+  confirms, all rights are reserved.
+- The scripts (`brand.py`, `svg.py`, `marker.py`, and the splash script
+  `plymouth/waylinux.script.in`) are code: GPL-3.0-or-later like the rest of the project's code
+  outside the kernel.
 
 ## What is here
 

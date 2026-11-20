@@ -15,11 +15,13 @@ finish() {
     exit "$rc"
 }
 trap finish EXIT
-mkdir -p /usr/lib/way-w1 /usr/lib/way-iface /run/way-w1 /run/way-w1-tpm
+# Under /usr/lib/way-w1: the only place a confined agent may execute from
+# (services/tools/way_agent_confine.h).
+mkdir -p /usr/lib/way-w1/iface /run/way-w1 /run/way-w1-tpm
 chmod 755 /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
-cp -r /way/payload/ship /way/payload/old /usr/lib/way-iface/
-chmod -R 755 /usr/lib/way-w1 /usr/lib/way-iface
+cp -r /way/payload/ship /way/payload/old /usr/lib/way-w1/iface/
+chmod -R 755 /usr/lib/way-w1
 cp /way/payload/systemd/* /run/systemd/system/
 export WAY_RUNTIME_DIR=/run/way-w1
 agent=/usr/lib/way-w1/way-agent-run
@@ -45,7 +47,7 @@ done
 i=0
 client() { # client ship|old ARGS...: one run of the gate client as an agent, its lines shown
     i=$((i + 1))
-    "$agent" "way-iface-$i" "/usr/lib/way-iface/$1/gate_client" "$2" ${3:+"$3"} ${4:+"$4"} \
+    "$agent" "way-iface-$i" "/usr/lib/way-w1/iface/$1/gate_client" "$2" ${3:+"$3"} ${4:+"$4"} \
         > "$WAY_RESULTS/client-$i.out" 2>&1 || :
     sed "s/^/WAY-IFACE $1: /" "$WAY_RESULTS/client-$i.out"
     out=$WAY_RESULTS/client-$i.out
@@ -56,7 +58,7 @@ grep -q '^ping status=0 version=2 ' "$out" && echo 'WAY-IFACE ok the shipping ga
 client ship list
 grep -q '^list status=0 version=2 total=[1-9]' "$out" && echo 'WAY-IFACE ok the shipping gate lists its verbs' ||
     fail 'list as shipped'
-client ship observe fs.list /usr/lib/way-iface
+client ship observe fs.list /usr/lib/way-w1/iface
 if grep -q '^observe status=[-0-9]* version=2 ' "$out" && ! grep -q 'version mismatch' "$out"; then
     echo "WAY-IFACE ok the shipping gate answers an observe verb ($(grep -o 'status=[-0-9]*' "$out"))"
 else
@@ -68,7 +70,7 @@ for what in ping list; do
         echo "WAY-IFACE ok the client built the old way is refused ($what: version mismatch)" ||
         fail "the old way was not refused ($what)"
 done
-client old observe fs.list /usr/lib/way-iface
+client old observe fs.list /usr/lib/way-w1/iface
 grep -q 'status=-1 .*error="version mismatch"' "$out" &&
     echo 'WAY-IFACE ok the client built the old way is refused (observe: version mismatch)' ||
     fail 'the old way was not refused (observe)'

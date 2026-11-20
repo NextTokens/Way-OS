@@ -313,9 +313,10 @@ the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line
   host check on made-up run folders, the runner's call of it and its absence on the default base).
 
 **Moving the pin.** Only by `tools/instance/debian/pin-update.sh <time> [package...]` (under the
-heavy lane). In an instance it checks the current pins as every run does, takes the candidate
-version of every package of an installed set (what the base disk has installed, and the named
-packages with what they would pull in), fetches the new time with the step's `--unpinned` mode
+heavy lane). In an instance it checks the current pins as every run does, takes for every
+package of an installed set (what the base disk has installed, and the named packages with what
+they would pull in) the highest version the snapshot's sources offer (not APT's candidate, which
+stays the installed version when that is newer), fetches the new time with the step's `--unpinned` mode
 (steps as above, no pin compared, its record under `new/`), and takes the same set's versions
 there. The host's check fails that run by design; the command reads its results all the same
 (after checking that QEMU, the kernel log's judge and the current pins were content), prints

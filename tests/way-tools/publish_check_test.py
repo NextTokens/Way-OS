@@ -18,7 +18,9 @@ give fails the check. Real PBES1-encrypted and traditional DSA keys, keys in bas
 in hex are found too. A crafted file of over a megabyte of one-letter tokens, and one of
 plausible key headers, are searched within a time bound (the second fails closed); a key
 whose wrapped lines cross character 1 << 20 of their run is found (the window overlap), and a
-hex run longer than the hex decode limit, in an allowed large file, fails closed. An address in
+hex run longer than the hex decode limit, in an allowed large file, fails closed. Exactly as
+many candidates as the cap fail closed with a text that says so; a chain of 15 nested tags is
+followed to its innermost message, one of 17 and a tag record above the scan limit fail closed. An address in
 an annotated tag's message or in a note is found. Only findings no entry allows count toward the
 per-object cap: one real finding after 200 allowed ones fails as itself. An entry of the history
 allow-list allows its finding only in the blobs or commit messages it names, under --history,
@@ -55,6 +57,7 @@ HOME_BUILD = SLASH + "ho" + "me" + SLASH + "build"
 KEY_ID = "AK" + "IA" + "ABCDEFGHIJKLMNOP"
 KEY_ID2 = "AK" + "IA" + "QRSTUVWXYZ234567"
 HEX_DECODE = 1 << 20  # tools/publish-check.py: hex characters of one run decoded
+CANDIDATES = 4096     # tools/publish-check.py: keys decoded in full per window, at most
 
 
 def expect(what, good):
@@ -291,6 +294,43 @@ def tag_and_note_cases():
     expect(f"an address in a tag on the checked commit is found by the tip check (exit {status})",
            status == 1 and any(l.startswith("email tag:v1:") for l in lines)
            and not any(l.startswith("email tag:v0:") for l in lines))
+
+
+def cap_text_and_tag_chain_cases():
+    """The candidate cap says what happened; a tag chain or tag record the check does not follow
+    fails closed."""
+    repo = new_repo("cap-exact")
+    header = base64.b64encode(bytes.fromhex("30823ff0020100")).decode()[:8]
+    (repo / "exact.txt").write_bytes((" ".join(header) + " ").encode() * CANDIDATES + b"\n")
+    commit(repo)
+    status, out, err = check(repo)
+    stopped = [l for l in out.splitlines() if l.startswith("unscanned exact.txt:1: key search stopped")]
+    expect(f"exactly {CANDIDATES} candidates still fail closed, and the text does not say 'more than' ({stopped})",
+           status == 1 and stopped and "more than" not in stopped[0] and f"cap of {CANDIDATES}" in stopped[0])
+
+    for depth, label in ((15, "followed"), (17, "too deep")):
+        chain = new_repo(f"chain-{depth}")
+        (chain / "a.txt").write_text("plain\n")
+        commit(chain)
+        git(chain, "tag", "-a", "t1", "-m", f"innermost {ADDRESS}")
+        for n in range(2, depth + 1):
+            git(chain, "tag", "-a", f"t{n}", "-m", "outer", f"t{n - 1}")
+        for n in range(1, depth):
+            git(chain, "tag", "-d", f"t{n}")
+        status, out, err = check(chain)
+        if depth == 15:
+            expect(f"a chain of {depth} nested tags is followed to its innermost record (exit {status}: {out})",
+                   status == 1 and "email tag:t15:" in out)
+        else:
+            expect(f"a chain of {depth} nested tags, past the limit, fails closed (exit {status}: {out})",
+                   status == 1 and any(l.startswith(f"unscanned tag:t{depth}:0: ") for l in out.splitlines()))
+    big = new_repo("tag-big")
+    (big / "a.txt").write_text("plain\n")
+    commit(big)
+    git(big, "tag", "-a", "large", "-m", "x" * 5000)
+    status, out, err = check(big, "--scan-limit", "2000")
+    expect(f"a tag record above the scan limit is not read and fails closed (exit {status}: {out})",
+           status == 1 and any(l.startswith("unscanned tag:large:0: ") for l in out.splitlines()))
 
 
 def allowed_cap_case():
@@ -545,6 +585,7 @@ def all_cases():
     bound_cases()
     tag_and_note_cases()
     allowed_cap_case()
+    cap_text_and_tag_chain_cases()
     signoff_cases()
     if wrong:
         print(f"publish-check-test: FAIL ({wrong} of {cases} cases)", file=sys.stderr)

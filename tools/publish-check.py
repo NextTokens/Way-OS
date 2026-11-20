@@ -41,7 +41,8 @@ Classes:
                 an assigned password, secret or API key)
   large-file    a blob above 1,000,000 bytes (above the scan limit: not scanned, and said so)
   unscanned     an object git does not give (missing), a commit, tag or note record above the
-                scan limit, a base64 run with more candidate keys than the search takes, or a
+                scan limit, a tag chain not followed to its end (a tag record above the scan
+                limit, or more than 16 nested tags: where it points is unknown), a base64 run with more candidate keys than the search takes, or a
                 hex run longer than the hex decode limit (bounds on work); never allowed
   finding-cap   an object had more findings that no entry allows than the cap keeps, or the
                 whole run had more than the total cap; never allowed
@@ -362,8 +363,8 @@ def key_findings(data):
                 seen.add(window.offsets[k])
                 yield window.offsets[k], f"{kind} material in base64 at byte {window.offsets[k]} (parsed)"
             if decoded >= CANDIDATES:
-                yield window.offsets[k], (f"key search stopped: more than {CANDIDATES} candidate keys in one "
-                                          "base64 run window (unscanned)")
+                yield window.offsets[k], (f"key search stopped at the cap of {CANDIDATES} candidate keys "
+                                          "decoded in one base64 run window (unscanned)")
                 break
         if first:  # a key inside a larger encoded file
             whole = b64(bytes(chars[:RUN_DECODE]))
@@ -629,22 +630,37 @@ def pairs_of_history(repo, rev):
         yield path, oid, commit
 
 
-def tags_and_notes(repo, commits):
+TAG_CHAIN = 16  # nested tags followed from one tag ref, at most
+
+
+def tags_and_notes(repo, commits, limit):
     """(label, oid) of the annotated tags whose target is one of `commits` (each tag object of a
     chain of tags), the note blobs of those commits, and the commits of each notes ref that
-    holds one of them."""
-    out = []
+    holds one of them; and (label, text) of the tags that were not followed to their end: a
+    record above the scan limit (not read) or a chain longer than TAG_CHAIN. Where those point
+    is unknown, so each one is a failing finding."""
+    out, unfollowed = [], []
     listing = git(repo, "for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", "refs/tags")
     for line in listing.decode().splitlines():
         oid, kind, ref = line.split(" ", 2)
+        label = f"tag:{ref[len('refs/tags/'):]}"
         chain = []
-        while kind == "tag" and len(chain) < 16:
+        while kind == "tag" and len(chain) < TAG_CHAIN:
+            size = int(git(repo, "cat-file", "-s", oid))
+            if size > limit:
+                unfollowed.append((label, f"tag record {oid[:12]} of {size} bytes above the scan limit: "
+                                          "not read, so not followed"))
+                break
             chain.append(oid)
             record = git(repo, "cat-file", "tag", oid).split(b"\n\n", 1)[0].split(b"\n")
             fields = dict(l.split(b" ", 1) for l in record if b" " in l)
             oid, kind = fields[b"object"].decode(), fields[b"type"].decode()
+        else:
+            if kind == "tag":
+                unfollowed.append((label, f"a chain of more than {TAG_CHAIN} nested tags: not followed "
+                                          "to its end"))
         if kind == "commit" and oid in commits:
-            out += [(f"tag:{ref[len('refs/tags/'):]}", tag) for tag in chain]
+            out += [(label, tag) for tag in chain]
     listing = git(repo, "for-each-ref", "--format=%(refname)", "refs/notes")
     for ref in listing.decode().split():
         held = False
@@ -656,7 +672,7 @@ def tags_and_notes(repo, commits):
         if held:
             out += [(f"notes-commit:{ref[len('refs/notes/'):]}:{c[:12]}", c)
                     for c in git(repo, "rev-list", ref).decode().split()]
-    return out
+    return out, unfollowed
 
 
 def objects(repo, oids, limit):
@@ -810,7 +826,9 @@ def main(argv=None):
     places = None
     ids = git(repo, "rev-list", rev).decode().split() if args.history else [git(repo, "rev-parse", rev + "^{commit}").decode().strip()]
     records = [(f"commit:{oid[:12]}", oid) for oid in ids] if args.history else []
-    extra = tags_and_notes(repo, set(ids))
+    extra, unfollowed = tags_and_notes(repo, set(ids), args.scan_limit)
+    for label, text in unfollowed:
+        report.add("unscanned", label.split(":", 1)[0], label, 0, text)
     records += extra
     labels = {}
     for label, oid in records:

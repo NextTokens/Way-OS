@@ -160,7 +160,7 @@ def main():
             time.sleep(1)
         else:
             raise AssertionError('first graphical account did not log in')
-        boot.wait_desktop('02-user-a-desktop')
+        boot.wait_desktop('02-user-a-desktop', from_login=True)
         boot.set_phrase(password_a, boot.phrase)
         boot.shot('02-user-a-desktop')
         uid_a = re.search(r'^\d+$', boot.command('id -u wayuser'), re.M)[0]
@@ -197,7 +197,7 @@ def main():
             time.sleep(1)
         else:
             raise AssertionError('second graphical account did not log in')
-        boot.wait_desktop('06-user-b-desktop')
+        boot.wait_desktop('06-user-b-desktop', from_login=True)
         boot.set_phrase(password_b_new, phrase_b)
         boot.shot('06-user-b-desktop')
         boot.wait_journal('way-image-session', lambda data: f'session uid={uid_b}' in data,

@@ -41,7 +41,7 @@ if [ "${WL_RT2_VARIANT:-}" = instance ]; then
     fi
 fi
 if [ "${WL_RT2_VARIANT:-}" != instance ] && [ "${WL_RT2_NAME:-}" = way-redteam2-instance ]; then
-    echo "run-rt2: the name way-redteam2-instance is the instance profile's boot; WL_RT2_NAME=$WL_RT2_NAME is refused for the $1 profile" >&2
+    echo "run-rt2: the name way-redteam2-instance is the instance profile's boot; WL_RT2_NAME=$WL_RT2_NAME is refused for the $MODE profile" >&2
     exit 2
 fi
 NAME="${WL_RT2_NAME:-$NAME}"

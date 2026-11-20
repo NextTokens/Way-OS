@@ -261,18 +261,24 @@ gcc -Wall -Wextra -Werror -I "$HERE/guest" -o "$SCRATCH/retry-loop" "$SCRATCH/re
 # Each case names a kernel tree that does not exist: a run.sh without the refusal stops at its
 # build, never at a guest.
 st=0
-WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_RT2_VARIANT=instance WL_RT2_NAME=way-redteam2-other \
+WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_KERNEL_OUT= WL_RT2_VARIANT=instance WL_RT2_NAME=way-redteam2-other \
     sh "$HERE/run.sh" normal > "$SCRATCH/name.out" 2>&1 || st=$?
 [ "$st" = 2 ] && grep -q 'WL_RT2_NAME=way-redteam2-other is refused' "$SCRATCH/name.out" ||
     fail "run.sh let WL_RT2_NAME rename the instance profile's boot ($st): $(cat "$SCRATCH/name.out")"
 # ... nor may another profile's boot take the instance profile's name (and its allow-list scope).
 for mode in normal debug; do
     st=0
-    WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_RT2_NAME=way-redteam2-instance \
+    WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_KERNEL_OUT= WL_RT2_NAME=way-redteam2-instance \
         sh "$HERE/run.sh" "$mode" > "$SCRATCH/name.out" 2>&1 || st=$?
     [ "$st" = 2 ] && grep -q "WL_RT2_NAME=way-redteam2-instance is refused for the $mode profile" "$SCRATCH/name.out" ||
         fail "run.sh let the $mode profile's boot take the instance profile's name ($st): $(cat "$SCRATCH/name.out")"
 done
+# ... with the profile left to its default (no argument): the same refusal, not a shell error.
+st=0
+WL_KERNEL_SRC="$SCRATCH/no-kernel" WL_KERNEL_OUT= WL_RT2_NAME=way-redteam2-instance \
+    sh "$HERE/run.sh" > "$SCRATCH/name.out" 2>&1 || st=$?
+[ "$st" = 2 ] && grep -q 'WL_RT2_NAME=way-redteam2-instance is refused for the normal profile' "$SCRATCH/name.out" ||
+    fail "run.sh without a profile did not refuse the instance profile's name ($st): $(cat "$SCRATCH/name.out")"
 ok "the io_uring retry never replaces a completed request (rt2_retry.h)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the

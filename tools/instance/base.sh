@@ -26,6 +26,13 @@
 #   INSTANCE_ARCHIVE_TOOL       a helper it needs beside it (.way-apt-keyring.py), or empty
 #   INSTANCE_ARCHIVE_VARIABLES  the environment file's values the step reads, in the order its
 #                               record (.way-archive) carries them
+#   INSTANCE_ARCHIVE_PINS       the base's tracked pin file of the indexes it serves, or empty:
+#                               on Debian tools/instance/debian/archive-pins, from which this
+#                               file sets WL_ARCHIVE_SNAPSHOT (its snapshot line) and
+#                               WL_ARCHIVE_INDEX_PINS (every line but comments and empty ones)
+#   INSTANCE_ARCHIVE_CHECK      the host's check of a run's record of the indexes against those
+#                               pins (run-instance.sh calls it for every run whose console or
+#                               results show the step), or empty
 # Disks of kernel modules (tools/instance/mk-modules.sh) belong to a kernel build, not to a
 # base: both bases use the ones in local/build/instance.
 # instance_image_verified <file>
@@ -54,6 +61,8 @@ ubuntu)
     INSTANCE_ARCHIVE_STEP="$WL/tools/instance/guest/apt-snapshot.sh"
     INSTANCE_ARCHIVE_TOOL=""
     INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS"
+    INSTANCE_ARCHIVE_PINS=""
+    INSTANCE_ARCHIVE_CHECK=""
     ;;
 debian)
     INSTANCE_DIST=debian
@@ -68,6 +77,9 @@ debian)
     INSTANCE_ARCHIVE_VARIABLES="WL_ARCHIVE_URL WL_ARCHIVE_SNAPSHOT WL_ARCHIVE_SUITES WL_ARCHIVE_COMPONENTS
     WL_ARCHIVE_KEY WL_ARCHIVE_SECURITY_URL WL_ARCHIVE_SECURITY_SUITES WL_ARCHIVE_SECURITY_KEY
     WL_ARCHIVE_INDEX_PINS"
+    # The indexes it serves, pinned (each run compares them in the guest and again here).
+    INSTANCE_ARCHIVE_PINS="$WL/tools/instance/debian/archive-pins"
+    INSTANCE_ARCHIVE_CHECK="$WL/tools/instance/debian/check-run.sh"
     ;;
 *)
     echo "base: WL_INSTANCE_DIST is ubuntu or debian, not ${WL_INSTANCE_DIST:-}" >&2
@@ -81,6 +93,13 @@ unset WL_INSTANCE_RELEASE WL_INSTANCE_SERIAL WL_INSTANCE_IMAGE WL_INSTANCE_FOLDE
     WL_INSTANCE_SHA512 WL_INSTANCE_SHA256 WL_INSTANCE_SIGNER WL_INSTANCE_ROOT_TYPE \
     WL_INSTANCE_ROOT_PARTUUID WL_INSTANCE_USER WL_INSTANCE_MASKED $INSTANCE_ARCHIVE_ALL
 . "$INSTANCE_ENV"
+# The snapshot time and the index pins come from the pin file alone (a missing file leaves both
+# empty, and the step and the host's check then refuse the run).
+if [ -n "$INSTANCE_ARCHIVE_PINS" ]; then
+    WL_ARCHIVE_INDEX_PINS=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$INSTANCE_ARCHIVE_PINS" 2>/dev/null) ||
+        WL_ARCHIVE_INDEX_PINS=""
+    WL_ARCHIVE_SNAPSHOT=$(printf '%s\n' "$WL_ARCHIVE_INDEX_PINS" | sed -n 's/^snapshot //p' | head -n 1)
+fi
 # The Ubuntu file predates bases and names its download folder by the serial alone.
 INSTANCE_IMAGE_DIR="${WL_INSTANCE_FOLDER:-instance-$WL_INSTANCE_SERIAL}"
 INSTANCE_IMAGE="$WL/local/downloads/$INSTANCE_IMAGE_DIR/$WL_INSTANCE_IMAGE"

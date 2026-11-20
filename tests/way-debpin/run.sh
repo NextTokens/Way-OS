@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian base's pinned package indexes, proved in instances (docs/interfaces/way-instance.md,
+# "The Debian base"). Every case but compare boots one instance: run each under the heavy lane,
+# outermost (this script takes no lock itself):
+#     flock local/locks/lane-heavy.lock sh tests/way-debpin/run.sh <case>
+# Cases:
+#   install <n>       the gate, then hello, jq and tree installed from the pinned snapshot
+#                     (payloads/install), the disk kept as the layer debpin-<n>; the record
+#                     (versions, .deb digests, index digests) is kept under <scratch>/install-<n>
+#   compare <a> <b>   the records of two install runs: the same packages, versions and .deb
+#                     digests, and the same indexes (digest, import, signed date, signer)
+#   layer <n>         the gate payload on the layer debpin-<n>
+#   gate              the gate payload on the base WL_INSTANCE_DIST names (default: the default
+#                     base), as it is
+#   control <name>    one negative control (payloads/control: other-snapshot, other-key,
+#                     security-missing, no-match, malformed, duplicate): the run must fail, with
+#                     the step's line that names the index
+# Each case prints "way-debpin: <case>: PASS|FAIL ..." and adds it to <scratch>/summary.txt.
+#   WL_DEBPIN_SCRATCH  scratch (default local/tmp/way-debpin-test); its folder name is the
+#                      runs' suite word
+set -eu
+WL=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$WL/tests/way-debpin
+S=${WL_DEBPIN_SCRATCH:-$WL/local/tmp/way-debpin-test}
+mkdir -p "$S"
+[ $# -ge 1 ] || { sed -n '3,22p' "$0" >&2; exit 2; }
+case=$*
+verdict() {
+    echo "way-debpin: $case: $*"
+    printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$case" "$*" >> "$S/summary.txt"
+    case "$1" in PASS) exit 0 ;; *) exit 1 ;; esac
+}
+# instance <payload folder> <out file> [VAR=value...]: run it; sets status and run (its folder).
+instance() {
+    payload=$1 output=$2
+    shift 2
+    status=0
+    env "$@" sh "$WL/tools/instance/run-instance.sh" "$payload" > "$output" 2>&1 || status=$?
+    run=$(sed -n 's/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)\/serial\.log$/\1/p; s/^run-instance: PASS in [0-9]*s (\(.*\)\/serial\.log, results in .*)$/\1/p' "$output" | tail -n 1)
+    echo "way-debpin: run $run, exit $status"
+}
+# fresh <name>: an empty folder <scratch>/<name>, made anew.
+fresh() {
+    case "$1" in ""|*/*|.*) echo "way-debpin: bad folder name $1" >&2; exit 2 ;; esac
+    rm -rf "${S:?}/${1:?}"
+    mkdir -p "$S/$1"
+}
+
+case "$1" in
+install)
+    n=${2:?install <n>}
+    fresh install
+    cp "$HERE/payloads/install/run.sh" "$HERE/payloads/install/bases" "$HERE/payloads/install/packages" "$S/install/"
+    cp "$WL/tools/instance/payloads/gate/run.sh" "$S/install/gate.sh"
+    fresh "install-$n"
+    instance "$S/install" "$S/install-$n/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1 WL_INSTANCE_COMMIT="debpin-$n"
+    [ "$status" -eq 0 ] || verdict FAIL "the run failed (see $S/install-$n/run.out)"
+    for file in packages.txt archive-indexes.txt output.log; do
+        cp "$run/results/$file" "$S/install-$n/"
+    done
+    cp "$run/archive-pin" "$S/install-$n/"
+    printf '%s\n' "$run" > "$S/install-$n/run"
+    grep -q '^WAY-DEBPIN installed ' "$run/results/output.log" || verdict FAIL "no install line"
+    verdict PASS "$(grep '^WAY-DEBPIN installed ' "$run/results/output.log"), $(cat "$run/archive-pin")"
+    ;;
+compare)
+    a=$S/install-${2:?compare <a> <b>} b=$S/install-${3:?compare <a> <b>}
+    for file in packages.txt archive-indexes.txt; do
+        [ -s "$a/$file" ] && [ -s "$b/$file" ] || verdict FAIL "no $file in both runs"
+    done
+    cmp -s "$a/packages.txt" "$b/packages.txt" ||
+        verdict FAIL "the packages differ: $(diff "$a/packages.txt" "$b/packages.txt" | grep '^[<>]' | tr '\n' ' ')"
+    cut -d' ' -f1-5 "$a/archive-indexes.txt" > "$S/compare-a"
+    cut -d' ' -f1-5 "$b/archive-indexes.txt" > "$S/compare-b"
+    cmp -s "$S/compare-a" "$S/compare-b" ||
+        verdict FAIL "the indexes differ: $(diff "$S/compare-a" "$S/compare-b" | grep '^[<>]' | tr '\n' ' ')"
+    verdict PASS "$(wc -l < "$a/packages.txt") packages with the same versions and .deb digests, $(wc -l < "$a/archive-indexes.txt") indexes alike"
+    ;;
+layer)
+    n=${2:?layer <n>}
+    fresh "layer-$n"
+    instance "$WL/tools/instance/payloads/gate" "$S/layer-$n/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_BASE="debpin-$n"
+    [ "$status" -eq 0 ] || verdict FAIL "the gate failed on the layer (see $S/layer-$n/run.out)"
+    verdict PASS "the gate on the layer debpin-$n ($run)"
+    ;;
+gate)
+    fresh "gate-${WL_INSTANCE_DIST:-ubuntu}"
+    instance "$WL/tools/instance/payloads/gate" "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out"
+    [ "$status" -eq 0 ] || verdict FAIL "the gate failed (see $S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out)"
+    verdict PASS "$(grep -h -e '^judge-log:' -e '^run-instance: PASS' "$S/gate-${WL_INSTANCE_DIST:-ubuntu}/run.out" | tr '\n' ' ')"
+    ;;
+control)
+    name=${2:?control <name>}
+    case "$name" in
+    other-snapshot) want='^WAY-ARCHIVE FAILED index debian-security/trixie-security: fetched sha256 [0-9a-f]*, which matches no pin' ;;
+    other-key) want='^WAY-ARCHIVE FAILED index debian/trixie-updates (under the key 5E04A1E3223A19A20706E20F9904613D4CCE68C6): APT refused it' ;;
+    security-missing) want='^WAY-ARCHIVE FAILED index debian-security/trixie-security: pinned and not fetched' ;;
+    no-match) want='^WAY-ARCHIVE FAILED index debian/trixie: fetched sha256 0584fba3[0-9a-f]*, which matches no pin (pinned f584fba3' ;;
+    malformed) want="^WAY-ARCHIVE FAILED pin line 'index debian/trixie-updates [0-9a-f]*' is not 'index <archive>/<suite> <import time> <sha256>'" ;;
+    duplicate) want='^WAY-ARCHIVE FAILED index debian/trixie is pinned twice' ;;
+    *) echo "way-debpin: no control named $name" >&2; exit 2 ;;
+    esac
+    fresh control
+    cp "$HERE/payloads/control/run.sh" "$HERE/payloads/control/bases" "$S/control/"
+    printf '%s\n' "$name" > "$S/control/control"
+    fresh "control-$name"
+    instance "$S/control" "$S/control-$name/run.out" WL_INSTANCE_DIST=debian WL_INSTANCE_NET=1
+    [ -n "$run" ] && [ -f "$run/results/output.log" ] || verdict FAIL "no run folder or output (see $S/control-$name/run.out)"
+    cp "$run/results/output.log" "$S/control-$name/"
+    printf '%s\n' "$run" > "$S/control-$name/run"
+    [ "$status" -ne 0 ] || verdict FAIL "the run passed"
+    line=$(grep -m 1 -e "$want" "$run/results/output.log") || verdict FAIL "the run failed without the line it must fail with ($want)"
+    # Nothing but the control's own fault failed it: QEMU and the kernel log's judge were content.
+    ! grep -q -e 'QEMU ended with status' -e 'did not pass tools/judge-boot.sh' "$S/control-$name/run.out" ||
+        verdict FAIL "the run failed for another reason as well (see $S/control-$name/run.out)"
+    verdict PASS "failed with: $line"
+    ;;
+*)
+    echo "way-debpin: no case named $1" >&2
+    exit 2
+    ;;
+esac

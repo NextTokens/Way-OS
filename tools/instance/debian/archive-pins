@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The package indexes of the Debian base, pinned by what the snapshot service serves
+# (docs/interfaces/way-instance.md, "The Debian base"). tools/instance/base.sh reads this file:
+# its snapshot line is WL_ARCHIVE_SNAPSHOT, and every line that is not a comment or empty goes
+# to the guest as WL_ARCHIVE_INDEX_PINS. tools/instance/debian/apt-snapshot.sh compares what it
+# fetched with these lines on every run and fails on any difference; the host compares the
+# run's record with them again (tools/instance/debian/check-run.sh, called by
+# tools/instance/run-instance.sh). Nothing a build runs writes this file: it changes only by
+# tools/instance/debian/pin-update.sh, whose output is reviewed and committed by hand.
+#
+#   snapshot <time>                          the time asked of the service, once
+#   index <archive>/<suite> <import> <sha256>
+#       one signed index (InRelease): its archive (the last part of its address), its suite,
+#       the import the service resolved the time to for that archive, and the SHA-256 of the
+#       file APT accepted. Every index the step fetches must be here, and every one here must
+#       be fetched.
+snapshot 20261118T000000Z
+index debian/trixie 20261117T203056Z 0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675
+index debian/trixie-updates 20261117T203056Z 871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294
+index debian-security/trixie-security 20261117T223407Z 619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab

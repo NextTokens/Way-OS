@@ -74,6 +74,7 @@ for tool in qemu-img mkfs.ext4 debugfs sha256sum; do
     command -v "$tool" > /dev/null || die "$tool is needed to play a run"
 done
 
+rm -rf "${SCRATCH:?}/case/results-files"
 mkdir -p "$SCRATCH/bin" "$SCRATCH/tmp" "$SCRATCH/case" "$SCRATCH/payload" \
     "$KERNEL/arch/x86/boot" "$WL/local/build/instance" "$WL/local/tmp"
 export TMPDIR="$SCRATCH/tmp"
@@ -84,8 +85,8 @@ mkdir -p "$WL/tools/instance/debian"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
-    instance/debian/keyring.py instance/screenshot.sh instance/guest/apt-snapshot.sh instance/prepare.sh \
-    instance/fetch-image.sh guest/handover.c; do
+    instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/screenshot.sh \
+    instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 : > "$KERNEL/arch/x86/boot/bzImage"
@@ -137,6 +138,22 @@ if [ -n "$payload" ]; then
     debugfs -R 'cat /.way-base' "$payload" > "$WL_TOOLS_CASE/payload-way-base" 2>/dev/null || true
     debugfs -R 'cat /.way-archive' "$payload" > "$WL_TOOLS_CASE/payload-way-archive" 2>/dev/null || true
     debugfs -R 'cat /.way-apt-snapshot.sh' "$payload" > "$WL_TOOLS_CASE/payload-way-step" 2>/dev/null || true
+fi
+# What the payload wrote to the results disk, when the case has any: results-files/ (a file
+# archive-indexes.txt and a folder archive-indexes/, as the Debian base's step writes them).
+if [ -n "$results" ] && [ -d "$WL_TOOLS_CASE/results-files" ]; then
+    files=$WL_TOOLS_CASE/results-files
+    {
+        [ ! -f "$files/archive-indexes.txt" ] || echo "write $files/archive-indexes.txt archive-indexes.txt"
+        if [ -d "$files/archive-indexes" ]; then
+            echo "mkdir archive-indexes"
+            echo "cd archive-indexes"
+            for file in "$files"/archive-indexes/*; do
+                [ ! -f "$file" ] || echo "write $file ${file##*/}"
+            done
+        fi
+    } > "$WL_TOOLS_CASE/debugfs-commands"
+    debugfs -w -f "$WL_TOOLS_CASE/debugfs-commands" "$results" > /dev/null 2>&1
 fi
 if [ -z "$log" ]; then
     # tools/run-vm.sh: the serial console is this program's output.
@@ -1154,7 +1171,9 @@ instance() {
     else
         cmp -s "$log" "$SCRATCH/case/serial" || got="$got on another log than the prepared one"
         run=$(dirname "$log")
-        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base"
+        rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base" "$run/archive-pin" \
+            "$run/results/archive-indexes.txt"
+        [ ! -d "$run/results/archive-indexes" ] || rm -r "${run:?}/results/archive-indexes"
         rmdir "$run/results" "$run" 2>/dev/null || got="$got, and files left in the run folder"
     fi
     expect "$want" "$got" "run-instance $what"
@@ -1408,7 +1427,9 @@ expect 2 "$got" "run-instance puts the default base's step and record and no bas
 cmp -s "$SCRATCH/case/payload-way-archive" "$SCRATCH/archive-before" && got=same || got=changed
 expect same "$got" "the default base's package-source record is byte for byte the one before bases, whatever the caller's environment says"
 CASE_PAYLOAD=$SCRATCH/payload-debian
-printf '%s\n' "WL_ARCHIVE_INDEX_PINS=\"a_InRelease=$(printf '%064d' 1)" "b_InRelease=it's\"" >> "$WL/tools/instance/debian/image.env"
+# A pin file with lines the record must carry whole: a quote, a double quote, a dollar sign, a
+# backquote and a backslash (the step refuses such lines; here only their transport is tested).
+printf '%s\n' "a_InRelease=$(printf '%064d' 1)" "b_InRelease=it's \"\$HOME\" \`x\` \\" >> "$WL/tools/instance/debian/archive-pins"
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 rm -f "$SCRATCH/case/payload-files" "$SCRATCH/case/payload-way-base" "$SCRATCH/case/payload-way-archive" "$SCRATCH/case/payload-way-step"
 # shellcheck disable=SC2086
@@ -1417,12 +1438,14 @@ got=$(tr '\n' '|' < "$SCRATCH/case/payload-way-base" 2>/dev/null) || got="no pay
 expect "WL_INSTANCE_DIST=debian|WL_INSTANCE_USER=debian|" "$got" \
     "run-instance names the Debian base and its own account on its payload disk, whatever the caller's environment says"
 cp "$HERE/tools/instance/debian/image.env" "$WL/tools/instance/debian/image.env"
+pins_text=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$WL/tools/instance/debian/archive-pins" | tr '\n' '/')
+cp "$HERE/tools/instance/debian/archive-pins" "$WL/tools/instance/debian/archive-pins"
 want=$(env WL="$WL" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh"; for name in $INSTANCE_ARCHIVE_VARIABLES; do echo "$name"; done' | sort | tr '\n' ' ')
 got=$(sed -n 's/^\(WL_[A-Z_]*\)=.*/\1/p' "$SCRATCH/case/payload-way-archive" 2>/dev/null | sort | tr '\n' ' ')
 expect "$want" "$got" "run-instance records the Debian base's named package-source values on its payload disk and no others"
-got=$(env -i sh -c '. "$1"; printf "%s|%s|%s" "$WL_ARCHIVE_URL" "$WL_ARCHIVE_KEY" "$WL_ARCHIVE_INDEX_PINS"' sh "$SCRATCH/case/payload-way-archive" 2>&1 | tr '\n' '/')
-expect "https://snapshot.debian.org/archive/debian|04B54C3CDCA79751B16BC6B5225629DF75B188BD|a_InRelease=$(printf '%064d' 1)/b_InRelease=it's" "$got" \
-    "the package-source record reads back the environment file's values whole, a value of two lines with a quote included"
+got=$(env -i sh -c '. "$1"; printf "%s|%s|%s|%s" "$WL_ARCHIVE_URL" "$WL_ARCHIVE_KEY" "$WL_ARCHIVE_SNAPSHOT" "$WL_ARCHIVE_INDEX_PINS"' sh "$SCRATCH/case/payload-way-archive" 2>&1 | tr '\n' '/')
+expect "https://snapshot.debian.org/archive/debian|04B54C3CDCA79751B16BC6B5225629DF75B188BD|20261118T000000Z|${pins_text%/}" "$got" \
+    "the package-source record reads back the base's values whole: the snapshot time and every pin line from the pin file, lines with quotes, a dollar sign, a backquote and a backslash included"
 CASE_PAYLOAD=
 
 # A disk is never made on an image that only has the pinned image's name (review F1): prepare.sh
@@ -1567,32 +1590,232 @@ for builder in image/build.sh image/secureboot/build.sh services/agentic/image.s
     expect refused "$got" "$builder refuses the Debian base before it does anything"
 done
 
-# The index pins of the Debian base's package-source step (review F3): each a <file>=<sha256>,
-# no index twice, and the accepted indexes exactly the pinned pairs, compared as text.
-I1=snapshot.debian.org_archive_debian_20261118T000000Z_dists_trixie_InRelease
-I2=snapshot.debian.org_archive_debian_20261118T000000Z_dists_trixie-updates_InRelease
-S1=$(printf '%064d' 1)
-S2=$(printf '%064d' 2)
-printf '%s %s Date1 KEY\n%s %s Date2 KEY\n' "$I1" "$S1" "$I2" "$S2" > "$SCRATCH/accepted"
-# pins <want> <name> <pins> [accepted file]
+# The index pins of the Debian base (tools/instance/debian/archive-pins): the step's reading of
+# a pin file and its comparison with a record of fetched indexes, as the guest runs them and the
+# host's check reuses them (apt-snapshot.sh --check-pins); every fault names its index or line.
+P1=debian/trixie P2=debian/trixie-updates P3=debian-security/trixie-security
+T0=20261118T000000Z TA=20261117T203056Z TS=20261117T223407Z TX=20261101T020304Z
+S1=$(printf '%064d' 1) S2=$(printf '%064d' 2) S3=$(printf '%064d' 3) S9=$(printf '%064d' 9)
+AK=04B54C3CDCA79751B16BC6B5225629DF75B188BD SK=5E04A1E3223A19A20706E20F9904613D4CCE68C6
+F1=snapshot.debian.org_archive_debian_${T0}_dists_trixie_InRelease
+F2=snapshot.debian.org_archive_debian_${T0}_dists_trixie-updates_InRelease
+F3=snapshot.debian.org_archive_debian-security_${T0}_dists_trixie-security_InRelease
+printf '# a comment\n\nsnapshot %s\nindex %s %s %s\nindex %s %s %s\nindex %s %s %s\n' \
+    "$T0" "$P1" "$TA" "$S1" "$P2" "$TA" "$S2" "$P3" "$TS" "$S3" > "$SCRATCH/pins"
+printf '%s %s %s Date %s %s\n' "$P1" "$TA" "$S1" "$AK" "$F1" "$P2" "$TA" "$S2" "$AK" "$F2" \
+    "$P3" "$TS" "$S3" "$SK" "$F3" > "$SCRATCH/record"
+# pins <want> <name> <pin file> <record> [<text the output must hold>]
 pins() {
     status=0
-    env WL_ARCHIVE_INDEX_PINS="$3" sh "$HERE/tools/instance/debian/apt-snapshot.sh" --check-pins \
-        "${4:-$SCRATCH/accepted}" "$SCRATCH/tmp" > "$SCRATCH/run.out" 2>&1 || status=$?
+    sh "$HERE/tools/instance/debian/apt-snapshot.sh" --check-pins "$3" "$4" "$SCRATCH/tmp" > "$SCRATCH/run.out" 2>&1 || status=$?
     case "$status" in 0) got=match ;; 1) got=refused ;; *) got="exit status $status" ;; esac
+    if [ -n "${5:-}" ] && ! grep -q -F -e "$5" "$SCRATCH/run.out"; then
+        got="$got, without '$5': $(head -n 1 "$SCRATCH/run.out")"
+    fi
     expect "$1" "$got" "the Debian base's index pins: $2"
 }
-pins match "the accepted indexes, exactly" "$I1=$S1 $I2=$S2"
-pins match "the same in another order, and over two lines" "$I2=$S2
-$I1=$S1"
-pins refused "an index pinned twice and another not at all" "$I1=$S1 $I1=$S1"
-sed "s/^snapshot\./snapshotX/" "$SCRATCH/accepted" > "$SCRATCH/accepted-other"
-pins refused "an accepted index whose name a pin matches only as a pattern" "$I1=$S1 $I2=$S2" "$SCRATCH/accepted-other"
-pins refused "a pin that is not a SHA-256" "$I1=${S1%1} $I2=$S2"
-pins refused "a pin with a pattern for a name" "snapshot.*_trixie_InRelease=$S1 $I2=$S2"
-pins refused "an accepted index that is not pinned" "$I1=$S1"
-pins refused "a pinned index that was not accepted" "$I1=$S1 $I2=$S2 extra_InRelease=$S2"
-pins refused "an accepted index with another hash than its pin" "$I1=$S2 $I2=$S2"
+# changed <file> <sed script>: a copy of the file, changed, in $SCRATCH/changed.
+changed() { sed "$2" "$1" > "$SCRATCH/changed"; }
+pins match "the record of the three indexes, exactly, comments and empty lines in the pin file" \
+    "$SCRATCH/pins" "$SCRATCH/record" "WAY-ARCHIVE pins match"
+changed "$SCRATCH/pins" '1!G;h;$!d'
+pins match "the same with the pin file's lines in another order" "$SCRATCH/changed" "$SCRATCH/record"
+cp "$SCRATCH/changed" "$SCRATCH/pins-reversed"
+changed "$SCRATCH/record" '1!G;h;$!d'
+pins match "the same with the record's lines in another order" "$SCRATCH/pins" "$SCRATCH/changed"
+# What the guest fetched is not what is pinned.
+changed "$SCRATCH/record" "/^debian-security/d"
+pins refused "the security index missing from the record" "$SCRATCH/pins" "$SCRATCH/changed" \
+    "WAY-ARCHIVE FAILED index $P3: pinned and not fetched"
+changed "$SCRATCH/record" "s/^$P3 $TS $S3/$P3 $TX $S9/;s/^$P2 $TA $S2/$P2 $TX $S9/;s/^$P1 $TA/$P1 $TX/"
+pins refused "the indexes of another snapshot time: other digests, another import" "$SCRATCH/pins" "$SCRATCH/changed" \
+    "WAY-ARCHIVE FAILED index $P3: fetched sha256 $S9, which matches no pin (pinned $S3)"
+grep -q -F "WAY-ARCHIVE FAILED index $P1: the service resolved the time to the import $TX, not the pinned $TA" "$SCRATCH/run.out" &&
+    grep -q -F "WAY-ARCHIVE FAILED index $P2: fetched sha256 $S9" "$SCRATCH/run.out" && got="each named" || got="not each named"
+expect "each named" "$got" "the Debian base's index pins: another snapshot time names each index that differs, by digest or import"
+changed "$SCRATCH/record" "s/^$P1 $TA $S1/$P1 $TA $S9/"
+pins refused "a fetched index that matches no pin" "$SCRATCH/pins" "$SCRATCH/changed" \
+    "WAY-ARCHIVE FAILED index $P1: fetched sha256 $S9, which matches no pin (pinned $S1)"
+changed "$SCRATCH/record" "s/^$P2 $TA $S2/$P2 $TA $S3/"
+pins refused "a fetched index with the digest pinned for the other archive's index" "$SCRATCH/pins" "$SCRATCH/changed" \
+    "WAY-ARCHIVE FAILED index $P2: fetched sha256 $S3, the pin of $P3, not its own $S2"
+changed "$SCRATCH/record" "\$a debian/trixie-backports $TA $S9 Date $AK x_InRelease"
+pins refused "an index fetched and not pinned" "$SCRATCH/pins" "$SCRATCH/changed" \
+    "WAY-ARCHIVE FAILED index debian/trixie-backports: fetched and not pinned (sha256 $S9, import $TA)"
+changed "$SCRATCH/record" "1p"
+pins refused "an index recorded twice" "$SCRATCH/pins" "$SCRATCH/changed" "WAY-ARCHIVE FAILED index $P1: recorded 2 times"
+# The pin file itself is not read as pins.
+changed "$SCRATCH/pins" "\$a index $P1 $TA $S1"
+pins refused "a pin line twice" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED index $P1 is pinned twice"
+changed "$SCRATCH/pins" "\$a index $P1 $TA $S9"
+pins refused "an index pinned twice with two digests" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED index $P1 is pinned twice"
+for bad in "index $P2 $S2" "index $P2 $TA $S2 extra" "$F2=$S2" "index debian/trixie* $TA $S1" "index ${P1}/x $TA $S1" \
+    "index $P2 $TA $(printf '%064d' 2 | sed 's/0/A/')" "index $P2 $TA ${S2%2}" "index  $P2 $TA $S2" "index $P2 $TA $S2 " \
+    "index $P2 2026-11-17 $S2" "Index $P2 $TA $S2" "snapshot $T0 again" "snapshot 20261118"; do
+    printf '%s\n' "$bad" > "$SCRATCH/bad-line"
+    awk -v bad="$bad" '/^index debian\/trixie-updates / { print bad; next } { print }' "$SCRATCH/pins" > "$SCRATCH/changed"
+    pins refused "a malformed pin line, '$bad'" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED pin line '$bad'"
+done
+changed "$SCRATCH/pins" "\$a snapshot $T0"
+pins refused "the snapshot pinned twice" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED pin line 'snapshot $T0': the snapshot is pinned more than once"
+changed "$SCRATCH/pins" "/^snapshot /d"
+pins refused "no snapshot line" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED the pins name no snapshot time"
+printf '# nothing but a comment\n' > "$SCRATCH/changed"
+pins refused "a pin file of no pins" "$SCRATCH/changed" "$SCRATCH/record" "WAY-ARCHIVE FAILED no index pins"
+pins refused "no pin file" "$SCRATCH/no-such-pins" "$SCRATCH/record" "WAY-ARCHIVE FAILED no index pins"
+pins refused "no record" "$SCRATCH/pins" "$SCRATCH/no-such-record" "WAY-ARCHIVE FAILED no record of the indexes"
+# The tracked pin file reads as pins, of the three indexes the base's sources ask for.
+awk '$1 == "index" { print $2, $3, $4, "Date", "KEY", "file" }' "$HERE/tools/instance/debian/archive-pins" > "$SCRATCH/changed"
+pins match "the tracked pin file, against a record of its own lines" "$HERE/tools/instance/debian/archive-pins" "$SCRATCH/changed"
+got=$(awk '$1 == "index" { print $2 }' "$HERE/tools/instance/debian/archive-pins" | sort | tr '\n' ' ')
+expect "$P1 $P2 $P3 " "$got" "the tracked pin file pins exactly the base's three indexes"
+got=$(env WL="$HERE" WL_INSTANCE_DIST=debian sh -c '. "$WL/tools/instance/base.sh"; printf "%s" "$WL_ARCHIVE_SNAPSHOT"')
+expect "$(sed -n 's/^snapshot //p' "$HERE/tools/instance/debian/archive-pins")" "$got" \
+    "base.sh takes the Debian base's snapshot time from the pin file"
+grep -q '^WL_ARCHIVE_SNAPSHOT=' "$HERE/tools/instance/debian/image.env" && got="set there too" || got="the pin file alone"
+expect "the pin file alone" "$got" "the Debian base's snapshot time is set in the pin file alone"
+
+# The host's check of a run (tools/instance/debian/check-run.sh), on run folders made here: the
+# three indexes as a guest brings them back (a copy of each, the record, the console's lines).
+# arun: such a folder in $SCRATCH/arun, and pins of those indexes in $SCRATCH/arun-pins.
+arun() {
+    rm -rf "${SCRATCH:?}/arun"
+    mkdir -p "$SCRATCH/arun/results/archive-indexes"
+    printf 'signed text of trixie\n' > "$SCRATCH/arun/results/archive-indexes/$F1"
+    printf 'signed text of trixie-updates\n' > "$SCRATCH/arun/results/archive-indexes/$F2"
+    printf 'signed text of trixie-security\n' > "$SCRATCH/arun/results/archive-indexes/$F3"
+    A1=$(sha256sum < "$SCRATCH/arun/results/archive-indexes/$F1" | cut -d' ' -f1)
+    A2=$(sha256sum < "$SCRATCH/arun/results/archive-indexes/$F2" | cut -d' ' -f1)
+    A3=$(sha256sum < "$SCRATCH/arun/results/archive-indexes/$F3" | cut -d' ' -f1)
+    printf 'snapshot %s\nindex %s %s %s\nindex %s %s %s\nindex %s %s %s\n' \
+        "$T0" "$P1" "$TA" "$A1" "$P2" "$TA" "$A2" "$P3" "$TS" "$A3" > "$SCRATCH/arun-pins"
+    printf '%s %s %s Sat,_12_Sep_2026 %s %s\n' "$P1" "$TA" "$A1" "$AK" "$F1" "$P2" "$TA" "$A2" "$AK" "$F2" \
+        "$P3" "$TS" "$A3" "$SK" "$F3" > "$SCRATCH/arun/results/archive-indexes.txt"
+    {
+        echo "WAY-ARCHIVE update seconds=1"
+        awk '{ printf "WAY-ARCHIVE index %s import=%s sha256=%s date=%s signer=%s\n", $1, $2, $3, $4, $5 }' \
+            "$SCRATCH/arun/results/archive-indexes.txt"
+        echo "WAY-ARCHIVE snapshot=$T0"
+    } > "$SCRATCH/arun/serial.txt"
+}
+# checked <want: pass|fail> <name> [<text the output must hold>]
+checked() {
+    status=0
+    sh "$HERE/tools/instance/debian/check-run.sh" "$SCRATCH/arun" "$SCRATCH/arun-pins" > "$SCRATCH/run.out" 2>&1 || status=$?
+    case "$status" in 0) got=pass ;; 1) got=fail ;; *) got="exit status $status" ;; esac
+    if [ -n "${3:-}" ] && ! grep -q -F -e "$3" "$SCRATCH/run.out"; then
+        got="$got, without '$3': $(grep -v 'pinned snapshot' "$SCRATCH/run.out" | head -n 1)"
+    fi
+    expect "$1" "$got" "the host's check of a Debian run: $2"
+}
+arun
+checked pass "the record, the copies and the console agree with the pins" "archive-pins: 3 indexes as pinned"
+age=$(( ($(date -u +%s) - $(date -u -d '2026-11-18 00:00:00 UTC' +%s)) / 86400 ))
+got=$(cat "$SCRATCH/arun/archive-pin" 2>&1 | cut -d' ' -f1,2)
+expect "snapshot=$T0 age-days=$age" "$got" "the host's check writes the pin's snapshot time and age in days to the run folder"
+grep -q -F "archive-pins: pinned snapshot $T0, $age days old" "$SCRATCH/run.out" && got=printed || got="not printed"
+expect printed "$got" "the host's check prints the pin's age"
+[ ! -e "$SCRATCH/arun/archive-check" ] && got=none || got=left
+expect none "$got" "the host's check leaves no scratch of its own in the run folder"
+arun
+printf 'other bytes\n' > "$SCRATCH/arun/results/archive-indexes/$F3"
+checked fail "a guest that names the pinned digest and brought back other bytes" \
+    "archive-pins: index $P3: the copy the run brought back has sha256 "
+arun
+sed -i "s/sha256=$A2/sha256=$A1/" "$SCRATCH/arun/serial.txt"
+checked fail "a console that names another digest than the record" "archive-pins: index $P2: the console says "
+arun
+sed -i "/index $P2 /d" "$SCRATCH/arun/serial.txt"
+checked fail "a console that leaves out an index of the record" "archive-pins: index $P2: the console says 'nothing'"
+arun
+printf 'signed text of another trixie-updates\n' > "$SCRATCH/arun/results/archive-indexes/$F2"
+A9=$(sha256sum < "$SCRATCH/arun/results/archive-indexes/$F2" | cut -d' ' -f1)
+sed -i "s/$A2/$A9/" "$SCRATCH/arun/results/archive-indexes.txt" "$SCRATCH/arun/serial.txt"
+checked fail "a run whose record, copy and console agree on an index the pins do not have" \
+    "archive-pins: index $P2: fetched sha256 $A9, which matches no pin (pinned $A2)"
+arun
+rm "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "a run that brought back no record" "archive-pins: the run brought back no record of its indexes"
+grep -q -F "archive-pins: index $P1: pinned and not fetched" "$SCRATCH/run.out" && got=named || got="not named"
+expect named "$got" "the host's check of a run without a record names each pinned index"
+arun
+rm "$SCRATCH/arun/results/archive-indexes/$F1"
+checked fail "a run without the copy of an index" "archive-pins: index $P1: the run brought back no copy of it"
+arun
+O3=snapshot.debian.org_archive_debian-security_${TX}_dists_trixie-security_InRelease
+mv "$SCRATCH/arun/results/archive-indexes/$F3" "$SCRATCH/arun/results/archive-indexes/$O3"
+sed -i "s/$F3/$O3/" "$SCRATCH/arun/results/archive-indexes.txt"
+checked fail "an index fetched for another time than the pins'" "archive-pins: index $P3: fetched as $O3, not as $F3"
+arun
+sed -i '/^debian-security/d' "$SCRATCH/arun/results/archive-indexes.txt"
+sed -i '/debian-security/d' "$SCRATCH/arun/serial.txt"
+checked fail "the security index missing from all the run brought back" "archive-pins: index $P3: pinned and not fetched"
+arun
+printf 'WAY-ARCHIVE unpinned snapshot=%s: compared with no pin, so this run does not pass\n' "$TX" >> "$SCRATCH/arun/serial.txt"
+checked fail "a run that used an unpinned snapshot as well" "archive-pins: the run used an unpinned snapshot (snapshot=$TX)"
+arun
+printf 'index %s %s %s\n' "$P1" "$TA" "$A1" >> "$SCRATCH/arun-pins"
+checked fail "a pin file with a duplicate line" "archive-pins: index $P1 is pinned twice"
+arun
+sed -i "s/^index $P2 $TA /index $P2 /" "$SCRATCH/arun-pins"
+checked fail "a pin file with a malformed line" "archive-pins: pin line 'index $P2 $A2' is not"
+arun
+sed -i "/^index $P3 /d" "$SCRATCH/arun-pins"
+checked fail "an index the run fetched that no pin names" "archive-pins: index $P3: fetched and not pinned"
+
+# The runner calls that check for a Debian run that used the step, and its fault fails the run;
+# on the default base (no pins) nothing is checked. The prepared runs carry the console lines and
+# the results disk's files of the folders above (the stand-in writes them to the results disk).
+cp "$WL/tools/instance/debian/archive-pins" "$SCRATCH/archive-pins-copy"
+# archive_case: the run folder above as the prepared run, its pins as the runners' pin file.
+archive_case() {
+    rm -rf "${SCRATCH:?}/case/results-files"
+    mkdir -p "$SCRATCH/case/results-files"
+    cp -R "$SCRATCH/arun/results/." "$SCRATCH/case/results-files/"
+    cp "$SCRATCH/arun-pins" "$WL/tools/instance/debian/archive-pins"
+    instance_case "$SCRATCH/arun/serial.txt" "$SCRATCH/none"
+}
+CASE_PAYLOAD=$SCRATCH/payload-debian
+arun
+archive_case
+instance pass "a Debian run whose indexes are the pinned ones" WL_INSTANCE_DIST=debian
+grep -q -F "archive-pins: 3 indexes as pinned" "$SCRATCH/run.out" && got=checked || got="not checked: $(tail -n 2 "$SCRATCH/run.out" | tr '\n' ' ')"
+expect checked "$got" "run-instance has the host check a Debian run's indexes"
+arun
+printf 'other bytes\n' > "$SCRATCH/arun/results/archive-indexes/$F2"
+archive_case
+instance fail "a Debian run whose guest names the pinned digests and brought back other bytes" WL_INSTANCE_DIST=debian
+grep -q -F "run-instance: the package indexes of this run are not the pinned ones (check-run.sh)" "$SCRATCH/run.out" &&
+    grep -q -F "archive-pins: index $P2: the copy the run brought back" "$SCRATCH/run.out" && got=said || got="not said"
+expect said "$got" "run-instance says why the indexes failed it, naming the index"
+arun
+printf 'WAY-ARCHIVE unpinned snapshot=%s: compared with no pin, so this run does not pass\n' "$TX" >> "$SCRATCH/arun/serial.txt"
+archive_case
+instance fail "a Debian run that used an unpinned snapshot" WL_INSTANCE_DIST=debian
+arun
+rm "$SCRATCH/arun/results/archive-indexes.txt"
+archive_case
+instance fail "a Debian run that printed the step's lines and brought back no record" WL_INSTANCE_DIST=debian
+arun
+rm -r "${SCRATCH:?}/arun/results"
+mkdir -p "$SCRATCH/arun/results"
+: > "$SCRATCH/arun/serial.txt"
+archive_case
+instance pass "a Debian run that did not use the step: nothing to check" WL_INSTANCE_DIST=debian
+grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
+expect "not checked" "$got" "run-instance checks no indexes for a run that did not use the step"
+CASE_PAYLOAD=$SCRATCH/payload-both
+arun
+sed -i "s/sha256=$A2/sha256=$A1/" "$SCRATCH/arun/serial.txt"
+archive_case
+instance pass "the same lines on the default base, which has no pins"
+grep -q '^archive-pins' "$SCRATCH/run.out" && got=checked || got="not checked"
+expect "not checked" "$got" "run-instance checks no pinned indexes on the default base"
+CASE_PAYLOAD=
+cp "$SCRATCH/archive-pins-copy" "$WL/tools/instance/debian/archive-pins"
+rm -rf "${SCRATCH:?}/case/results-files" "${SCRATCH:?}/arun"
+rm -f "$SCRATCH/arun-pins" "$SCRATCH/archive-pins-copy" "$SCRATCH/pins" "$SCRATCH/pins-reversed" "$SCRATCH/record" \
+    "$SCRATCH/changed" "$SCRATCH/bad-line"
 
 # The keyring tool of that step (review F6): two armoured blocks are both read, and a key packet
 # with no body, or one cut short, is refused with a reason, not a crash.
@@ -1616,7 +1839,7 @@ for kind in empty short cut; do
     grep -q -e 'no body' -e 'truncated' "$SCRATCH/run.out" && ! grep -q Traceback "$SCRATCH/run.out" || got="$got: $(tail -n 1 "$SCRATCH/run.out")"
     expect "status 0" "$got" "keyring.py names the fault of a $kind key packet and goes on"
 done
-rm -f "$SCRATCH/two.asc" "$SCRATCH/empty.gpg" "$SCRATCH/short.gpg" "$SCRATCH/cut.gpg" "$SCRATCH/two.fpr" "$SCRATCH/accepted" "$SCRATCH/accepted-other"
+rm -f "$SCRATCH/two.asc" "$SCRATCH/empty.gpg" "$SCRATCH/short.gpg" "$SCRATCH/cut.gpg" "$SCRATCH/two.fpr"
 
 # The other way to end: the normal shutdown, judged. Asked for, or implied by keeping the disk.
 shutdown_case "$SCRATCH/none" "$SCRATCH/none" "$SCRATCH/none"

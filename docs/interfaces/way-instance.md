@@ -26,7 +26,7 @@ sh tools/instance/console.sh            # look around by hand on the serial cons
 |---|---|
 | `base.sh` | The base selector (`WL_INSTANCE_DIST`): sourced by `fetch-image.sh`, `prepare.sh`, `mk-seed.sh`, `boot.sh`, `console.sh` and `run-instance.sh`; see "Bases" |
 | `image.env` | The default base's pinned image: release, build serial, SHA-256, signing key, root partition id |
-| `debian/` | The Debian base: `image.env` (pin, root partition, account, archives), `seed/`, the two-archive step `apt-snapshot.sh` and its `keyring.py` |
+| `debian/` | The Debian base: `image.env` (pin, root partition, account, archives), `seed/`, the two-archive step `apt-snapshot.sh` and its `keyring.py`, the index pins `archive-pins`, the host's check of a run against them `check-run.sh`, and `pin-update.sh` (with its payload `pin-update/`), the one way the pins change |
 | `fetch-image.sh` | Downloads the image and checks, on the default base, the signature on the published hash list; on both, the download against the list and the pins, before it is moved into place, and the root partition id |
 | `mk-seed.sh` | Builds the cloud-init seed disk (FAT, label `CIDATA`) from `seed/` and `guest/` with `mkfs.vfat` and `mcopy` |
 | `mk-modules.sh` | Packs the built kernel's modules into an ext4 image |
@@ -198,7 +198,7 @@ chooses, `WL_INSTANCE_DIST` (`tools/instance/base.sh`), read by `fetch-image.sh`
 | Scratch, run folders | `local/tmp/way-instance/` | `local/tmp/way-instance-debian/` |
 | Root partition | named `cloudimg-rootfs` | partition 1, type Linux root (x86-64), no name |
 | Account (`WL_INSTANCE_USER`) | `ubuntu` | `debian` |
-| Package sources for payloads | as the image has them | Debian's archive and security archive on the snapshot service, each under its own key |
+| Package sources for payloads | as the image has them | Debian's archive and security archive on the snapshot service, each under its own key, each index pinned (`debian/archive-pins`) |
 
 With the variable unset every path, file and command line is what it was before bases
 existed. Disks of kernel modules belong to a kernel build and are shared
@@ -257,23 +257,126 @@ site from 20250806 (41 builds on 2026-11-19); the fetched copy is kept under
 
 **Package sources.** `debian/apt-snapshot.sh` removes every source the image has, writes
 Debian's archive (`trixie trixie-updates`) and security archive (`trixie-security`), `main`
-only, both at the snapshot `WL_ARCHIVE_SNAPSHOT` of `snapshot.debian.org`, each with a
+only, both at the snapshot time of the pin file on `snapshot.debian.org`, each with a
 `Signed-By` keyring that holds exactly one certificate, cut out of the image's keyrings by
 fingerprint (`keyring.py`): `WL_ARCHIVE_KEY` for the archive, `WL_ARCHIVE_SECURITY_KEY` for
-the security archive. After `apt-get update` it checks once more with `sqv` that each accepted
-`InRelease` is signed by its own archive's key, and prints file, SHA-256, `Date` and signer of
-each (`WAY-ARCHIVE index ...`, and `archive-indexes.txt` in the results). A missing suite fails.
-`Check-Valid-Until: no` is needed for a snapshot; the freshness it gave up is the project's to
-watch. The fingerprints were read from the image's `debian-archive-keyring` 2025.1 and are not
-yet authenticated independently of it. **The seam for the full pin**: `WL_ARCHIVE_INDEX_PINS`
-(`<file>=<sha256>` words, empty today); when set, each word must have that form, no index may be
-pinned twice, and the accepted indexes must be exactly the pinned pairs, compared as text. Accepted on 2026-11-19 for snapshot `20261118T000000Z`:
+the security archive. After `apt-get update` it checks once more with `sqv` that each
+`InRelease` is signed by its own archive's key, and then that each is the pinned one (below).
+`Check-Valid-Until: no` is needed for a snapshot; the freshness it gave up is this project's to
+watch (below).
 
-| Index | SHA-256 | Date |
+**Index pins.** A snapshot time and a key do not pin the package set: a changed or compromised
+snapshot host could serve another validly signed index for the same time, resolve the time to
+another import, or withhold the security index. So the indexes themselves are pinned, in the
+tracked file `tools/instance/debian/archive-pins`:
+
+```
+snapshot 20261118T000000Z
+index debian/trixie 20261117T203056Z 0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675
+index debian/trixie-updates 20261117T203056Z 871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294
+index debian-security/trixie-security 20261117T223407Z 619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab
+```
+
+One `snapshot` line (the time asked of the service); per signed index the archive (the last part
+of its address), the suite, the import the service resolved the time to for that archive, and
+the SHA-256 of the `InRelease` file. `base.sh` reads the file: its snapshot line is
+`WL_ARCHIVE_SNAPSHOT` (set nowhere else) and its lines but comments and empty ones are
+`WL_ARCHIVE_INDEX_PINS`, which the payload disk's record carries whole. Where it is compared:
+
+- **In the guest, on every run** (`apt-snapshot.sh`): before any network use, every pin line
+  must be one of the two forms exactly (one space between fields, lowercase digest, a time of the
+  service's form), the snapshot pinned once and for the time asked, no index twice. After the
+  update and `sqv`: every index the sources ask for is there and no other; the service is asked
+  which import the time resolves to (it answers a dated folder, `<archive>/<time>/dists/`, with a
+  redirect to `<archive>/<import>/dists/`) and, for that import, which `InRelease` it serves
+  (its redirect names the file by SHA-1), which must be the bytes APT accepted; then every pinned
+  index fetched with its digest and import, and every fetched index pinned. Each fault is a line
+  `WAY-ARCHIVE FAILED index <archive>/<suite>: ...` (or `... pin line '<line>' ...`); on any
+  fault the sources and indexes it wrote are removed again, so nothing can be installed from
+  them, and the step exits 1. It prints `WAY-ARCHIVE index <archive>/<suite> import=<import>
+  sha256=<digest> date=<Date of the signed text> signer=<key>` per index, `WAY-ARCHIVE pin
+  snapshot=<time> age-days=<days>` and `WAY-ARCHIVE snapshot=<time>`, and keeps the record
+  (`archive-indexes.txt`) and a copy of each index (`archive-indexes/`) in the results.
+- **On the host, from the run's record** (`tools/instance/debian/check-run.sh`, which
+  `run-instance.sh` calls for every run of this base whose console shows a `WAY-ARCHIVE` line or
+  whose results hold the record; `INSTANCE_ARCHIVE_CHECK` in `base.sh`, empty on the default
+  base): the record is there; the console's index lines are exactly its lines; each index was
+  fetched for the pinned time (APT's file name holds it); each copy brought back has the recorded
+  SHA-256; and the record against the tracked pin file by the step's own comparison
+  (`apt-snapshot.sh --check-pins`). Any fault fails the run (`run-instance: the package indexes
+  of this run are not the pinned ones`), with lines `archive-pins: index <archive>/<suite>:
+  ...`. A guest that says its indexes matched while it used others is caught by the digests it
+  brought back; a run that used `--unpinned` (below) never passes. Not claimed: a payload with
+  root that sets out to forge the record and the copies as well as the console (as for the
+  instance's other judgements, "How a run works").
+- Host cases: `tests/way-tools/run.sh`, section 3 (the pin file's reading, the comparison, the
+  host check on made-up run folders, the runner's call of it and its absence on the default base).
+
+**Moving the pin.** Only by `tools/instance/debian/pin-update.sh <time> [package...]` (under the
+heavy lane). In an instance it checks the current pins as every run does, takes the candidate
+version of every package of an installed set (what the base disk has installed, and the named
+packages with what they would pull in), fetches the new time with the step's `--unpinned` mode
+(steps as above, no pin compared, its record under `new/`), and takes the same set's versions
+there. The host's check fails that run by design; the command reads its results all the same
+(after checking that QEMU, the kernel log's judge and the current pins were content), prints
+the old and new import and digest of each index and every version that changes, and writes the
+new pin file (the tracked file by default, `WL_PIN_OUT` for another path) for review with `git
+diff`. It commits nothing; no build calls it and nothing else writes the pin file, so a pin never
+changes silently.
+
+**Freshness.** With the expiry check off, nothing in APT warns that the pinned security index is
+old. Every run of this base that uses the step prints the pin's age: in the guest (`WAY-ARCHIVE
+pin snapshot=<time> age-days=<days>`) and on the host (`archive-pins: pinned snapshot <time>, <n>
+days old`, and `archive-pin` in the run folder: `snapshot=<time> age-days=<days>
+pins-sha256=<digest of the pin file>`), the age counted from the snapshot time. A published
+image needs a pin no older than a bound; the release work sets that bound, and no bound is set
+here.
+
+**The two keys.** `WL_ARCHIVE_KEY` (`04B54C3CDCA79751B16BC6B5225629DF75B188BD`, Debian Archive
+Automatic Signing Key (13/trixie)) and `WL_ARCHIVE_SECURITY_KEY`
+(`5E04A1E3223A19A20706E20F9904613D4CCE68C6`, Debian Security Archive Automatic Signing Key
+(13/trixie)) were first read from the image's `debian-archive-keyring` 2025.1, whose bytes rest
+on `cloud.debian.org`'s TLS alone. On 2026-11-19, from the host, over HTTPS from Debian's own
+sites only (every fetch with its SHA-256 in the unit's report), four sources that do not pass
+through the image agreed, each key's primary key packet byte for byte (SHA-256 of the packet
+body `0a5adec3207421e86bdf451a5733ef862a645d6758b2b50a7457a49f96d3a69f` for the archive key, `a7457ac0425e1763a997a5f235184f4e458ba4980e237fa2d080566085c74c61` for the security key):
+
+| Source | Host | What agreed |
 |---|---|---|
-| `trixie` | `0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675` | Sat, 12 Sep 2026 07:55:41 UTC |
-| `trixie-updates` | `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294` | Tue, 17 Nov 2026 20:11:06 UTC |
-| `trixie-security` | `619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab` | Tue, 17 Nov 2026 22:33:40 UTC |
+| Debian's archive key page, `keys.html`, and the key files `keys/archive-key-13.asc`, `keys/archive-key-13-security.asc` | `ftp-master.debian.org` | The page's two fingerprints; the files' fingerprints and primary key packets |
+| The announcement of the keys, debian-devel-announce, April 2025 (`2025/04/msg00001`) | `lists.debian.org` | Both fingerprints and both subkeys; the SHA-256 it gives for each key file (`6f1d277429dd7ffedcc6f8688a7ad9a458859b1139ffa026d1eeaadcbffb0da7`, `844c07d242db37f283afab9d5531270a0550841e90f9f1a9c3bd599722b808b7`) is the digest of the files fetched from ftp-master; its inline key blocks' packets |
+| The keyring's source repository, `release-team/debian-archive-keyring`, `active-keys/add-trixie-automatic` and `add-trixie-security-automatic` (added in commit `a7cb838d3839`, April 2025) | `salsa.debian.org` | Fingerprints and primary key packets |
+| The keyring package as the pinned snapshot serves it, `debian-archive-keyring_2025.1_all.deb`, reached from the pinned trixie `InRelease` (fetched again on the host: the pinned digest), whose signature by the archive key's signing subkey `B8E5F13176D2A7A75220028078DBA3BC47EF2265` (the one the announcement names) `gpgv` verified with the ftp-master key file, to `main/binary-all/Packages.xz` and the package by their SHA-256 there | `snapshot.debian.org` | Both keys in `debian-archive-keyring.pgp`; its `trixie-automatic.asc` and `trixie-security-automatic.asc` are the ftp-master files byte for byte |
+
+The host's fetches of the three pinned `InRelease` files have the pinned digests, and each
+verifies (`gpgv`) under its own archive's ftp-master key and not under the other's. The
+image's own `debian-archive-keyring.pgp` was compared in an instance with the package's
+(SHA-256 `506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017`): the unit's report says the result.
+
+So the pinned fingerprints rest on four Debian hosts, each over its own TLS certificate, having
+served the same keys to this host on one day, with a signed announcement and a signed index
+among them, and they no longer rest on the cloud image. **Not established:** the announcement's
+own signature (it needs the FTP master's key from Debian's developer keyring; not checked); the
+keys' certifications by the FTP masters and by the bookworm keys (not checked); anything beyond
+what the WebPKI and Debian's hosts served on that day (all four are reached over the same
+network from the same host, under the same certificate authorities); and the builder image's
+own bytes, which still rest on `cloud.debian.org`'s TLS alone (a later unit).
+
+**Negative controls.** In instances (`tests/way-debpin/run.sh control <name>`, each run once,
+each must fail with the line that names the index; the step itself unchanged, its record changed
+as the control says): `other-snapshot` (another time served under these pins), `other-key` (the
+security archive's source answered with the main archive's `trixie-updates`, validly signed by
+the main archive's key), `security-missing` (the security index not fetched), `no-match`,
+`malformed`, `duplicate`; and on the host the same and more as host cases (above).
+
+The step accepted the same three indexes, with the dates below, in every networked run of the
+unit that made this base and of this one:
+
+| Index | SHA-256 | Date | Import |
+|---|---|---|---|
+| `trixie` | `0584fba32e13e0ab8285fb16c27adea1ec03a73669c18702821094fd6ca86675` | Sat, 12 Sep 2026 07:55:41 UTC | 20261117T203056Z |
+| `trixie-updates` | `871ca324ca5e0d5e848fafbd9be0b6ff245563ef2362f685d15ccefc55a0a294` | Tue, 17 Nov 2026 20:11:06 UTC | 20261117T203056Z |
+| `trixie-security` | `619dd69e766c1f8ea8dd5bb1741154960804a8b9849b021e14c8fd1c6af269ab` | Tue, 17 Nov 2026 22:33:40 UTC | 20261117T223407Z |
 
 **What differs from the default base, and what does not.** cloud-init 25.1 reads the same
 NoCloud seed; the network is rendered by netplan for systemd-networkd as on Ubuntu; the root

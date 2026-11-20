@@ -58,7 +58,9 @@ a target with its default host triple: the one `settings.toml` names
 else the host it detects. That detection is read without running anything
 only where it is known, Linux on x86_64 (`x86_64-unknown-linux-gnu`, for the
 distribution's rustup this project uses); elsewhere, with no triple in the
-settings, the build is refused. Installed means as rustup and its installer
+settings, the build is refused. An empty `default_host_triple` in quotes (`""`
+or `''`) is not a triple: it is refused before `rustc` is asked, never taken as
+no triple named. Installed means as rustup and its installer
 leave a release toolchain: `bin/rustc`, the installer's records under
 `lib/rustlib` (`rust-installer-version`, the `components` list naming
 `rustc-<host>`, and that component's `manifest-rustc-<host>`) and rustup's own

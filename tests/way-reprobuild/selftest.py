@@ -1477,13 +1477,14 @@ def refusal_test(work):
         ('a components list naming only a look-alike of rustc-<host>',
          {'RUSTUP_HOME': f'{fixtures}/rustup-lookalike-component'}, ()),
         ('settings that name no host on a machine that is not x86_64', {'uname': 'aarch64'}, ()),
+        ('settings that name no host on x86_64 that is not Linux', {'system': 'Darwin'}, ()),
     ]
     for record in TOOLCHAIN_RECORDS + ('components without rustc',):
         leave = record.format(host='x86_64-unknown-linux-gnu').replace(' ', '-')
         cases.append((f'a toolchain without {leave}', {'RUSTUP_HOME': f'{fixtures}/rustup-no-{leave}'}, ()))
     # Cases where asking rustc could write or download: the proxy must never be asked.
     never_ask = {what for what, change, _ in cases
-                 if {'RUSTUP_HOME', 'CARGO_HOME', 'uname', 'root'} & set(change)}
+                 if {'RUSTUP_HOME', 'CARGO_HOME', 'uname', 'system', 'root'} & set(change)}
     def tree(directory):
         return sorted(str(path.relative_to(directory)) for path in directory.rglob('*'))
     calls = binary / 'proxy-calls'
@@ -1495,11 +1496,12 @@ def refusal_test(work):
         if 'sysroot' in change:
             answer.write_text(change['sysroot'] + '\n')
         uname = binary / 'uname'
-        if 'uname' in change:
-            uname.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {change["uname"]} ;; *) echo Linux ;; esac\n')
+        if 'uname' in change or 'system' in change:
+            machine, system = change.get('uname', 'x86_64'), change.get('system', 'Linux')
+            uname.write_text(f'#!/bin/sh\ncase "$1" in -m) echo {machine} ;; *) echo {system} ;; esac\n')
             uname.chmod(0o755)
         for key, value in change.items():
-            if key in ('sysroot', 'uname', 'root'):
+            if key in ('sysroot', 'uname', 'system', 'root'):
                 continue
             if value is None:
                 env.pop(key, None)

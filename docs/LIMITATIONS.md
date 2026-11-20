@@ -258,6 +258,18 @@ the login manager): their compromise is outside the threat model, by design.
 
 ## Consent and the trusted screen
 
+- **A program that holds the display device can tell that a trusted screen is up, not what it
+  shows.** A program that is not frozen and still holds the display device while a trusted
+  screen is shown can learn that such a screen is up, its size and format, when it redraws,
+  and where the pointer is. It cannot read what the screen shows. Today the user's whole
+  session is frozen while a card is shown, so the user's own programs cannot ask at all; what
+  is left is a program outside that session that kept the device open.
+  *Why:* the display system tells any client that holds the device which picture is shown and
+  how, and only the right to read the picture itself is withheld. *Lift:* none planned; the
+  measurement is kept as a test.
+  *Roadmap:* goal 3. *Traced to:* `tests/way-redteam5` (the red-team display case,
+  `drm-capture`, and the data its runs record).
+
 - **The kernel checks the ticket; a privileged presenter draws the card.** Arming delay,
   noun confirmation, session binding, nomination, display isolation and input protection are
   the presenter's job — there is no in-kernel screen or keyboard path — and execution needs
@@ -583,13 +595,12 @@ the login manager): their compromise is outside the threat model, by design.
     so there is no handle into tracefs to open by);
   - fifth battery (`tests/way-redteam5`): `prepared-mutter-sessions` (no input delivery or
     ScreenCast frame is established), `phrase-socket-fixture` (the phrase socket exists only in
-    the installed image's editor); five ways a desktop program might reach the screen or input
-    while a card is up are **not tested on this desktop**, each to be made to run on the new
-    base: the shell's screenshot interface (refused to every ordinary caller here, also before
-    the card), the accessibility bus's synthesized keys (none reaches a window here), a
-    remote-desktop session's input and a screen-cast session's frames (the fixture shows neither
-    delivered before the card), and the input-method service (none installed); and in the
-    image walk `image-a-agent-cross-card`,
+    the installed image's editor); four ways a desktop program might reach the screen or input
+    while a card is up are **not tested on this desktop**: three because this desktop refuses or
+    lacks them already before the card, each to be made to run on the new base (the shell's
+    screenshot interface, the accessibility bus's synthesized keys, the input-method service),
+    and one because the test has no receiver for it yet (a screen-cast session's frames); and in
+    the image walk `image-a-agent-cross-card`,
     `image-leave-pending`, `image-leave-shown`, `image-approval-at-deadline`,
     `image-kiosk-deadline` (the walk does not stage what they need); and the "not run" branch
     of cases that can only be OPEN or not run: the X map, pixels and keys cases once an ordinary

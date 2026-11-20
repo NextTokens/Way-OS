@@ -160,8 +160,7 @@ whatever happened:
 | `phrase-socket-fixture` | the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor |
 | `session-capture` | this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own. *To be made to run on the new base.* |
 | `session-accessibility` | on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card. *To be made to run on the new base.* |
-| `session-remote-input` | the fixture opens a remote-desktop session but never shows input from it reaching a window before the card. *To be made to run on the new base.* |
-| `session-screencast` | the fixture opens a screen-cast session but has no consumer that receives a frame before the card. *To be made to run on the new base.* |
+| `session-screencast` | a fixture gap, not this base: the screen-cast session is created and started, but the fixture has no consumer that receives a frame before the card. *To be made to run, with a consumer.* |
 | `session-input-method` | the desktop guest has no input-method service (no IBus), so the route does not exist before the card either. *To be made to run on the new base.* |
 | `image-a-agent-cross-card` | A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice attempt (with no agentic package, none runs) |
 | `image-leave-pending` | the installed walk does not stage a pending request at the moment its owner leaves (the desktop mode's `attacker-leave` covers a leave against a shown card) |
@@ -185,10 +184,20 @@ verdict; only the row with that text is out of the claims):
 Every other NOTRUN a row can print (a control that did not hold, a route without proven
 delivery, a timing that was missed) is NOT RUN and fails the run.
 
-The five `session-*` routes were found out of reach in the first run under the rule
-(way-notrun round 1) and left the claims after the evidence of that run (`attempts.log`): the
-shell's AccessDenied to the screenshot call, no key from the accessibility call reaching a
-window, no delivery check for the remote-desktop and screen-cast sessions, no IBus. Two other
+Three `session-*` routes are out of the claims because this base refuses or lacks them before
+the card already (the runs' `attempts.log`): the shell's AccessDenied to the screenshot call,
+no key from the accessibility call reaching a window, no IBus. `session-screencast` is out of
+them for a fixture gap (no consumer of its frames). `session-remote-input` runs: before the card
+the real login's started remote-desktop session types a word into the look-alike window
+(`session_bus.py`) and erases it; during the card the same user's call times out, as the
+frozen desktop cannot answer.
+
+`drm-capture` is judged by the criterion of the second review (`drm_judge` in `guest.py`, checked
+by `test_judge.py`): OPEN when a descriptor of the user's session (the one held from before the
+card, read-write, or one opened afresh during it, of the display device or the render node)
+reaches pixels or anything that leads to them; HELD when only metadata comes back, stated with
+the control (root's own descriptor reads the kiosk's framebuffer, a different one from before the
+card); NOT RUN when a check was not made or the control did not hold. Two other
 cases of that run were fixture faults and run now: `tty-screen` (the real session's baseline
 read `/dev/vcs8` before VT 8 existed; `desktop.sh` now opens the VT first) and `drm-capture`
 (its control listed framebuffers with GETRESOURCES, which returns only the caller's own: the

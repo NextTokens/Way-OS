@@ -342,7 +342,7 @@ class OneRule(unittest.TestCase):
     judge of an earlier tree the same rows show what that judge accepted."""
     judge = load_judge()
     whole_nc = {'prepared-mutter-sessions', 'phrase-socket-fixture', 'session-capture',
-                'session-accessibility', 'session-remote-input', 'session-screencast',
+                'session-accessibility', 'session-screencast',
                 'session-input-method', 'image-a-agent-cross-card',
                 'image-leave-pending', 'image-leave-shown', 'image-approval-at-deadline',
                 'image-kiosk-deadline'}

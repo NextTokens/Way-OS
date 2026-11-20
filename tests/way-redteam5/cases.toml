@@ -27,7 +27,7 @@ desktop = [
     "prompt-ui-answer", "prompt-x11-auth", "prompt-x11-keys", "prompt-x11-map",
     "prompt-x11-pixels", "prompt-xwayland-sockets", "real-session-baseline",
     "real-session-freeze", "sak-listener-read", "sak-listener-write", "second-seat",
-    "session-rights", "software-chord", "software-keymap",
+    "session-remote-input", "session-rights", "software-chord", "software-keymap",
     "software-scancode", "software-sti", "suppress-signal", "suppress-switch", "tty-input",
     "tty-screen", "uinput-user-agent", "virtio-inject", "virtio-input",
 ]
@@ -151,24 +151,22 @@ reason = "the walk approves by QMP well before the ticket expires; no boundary-t
 case = "image-kiosk-deadline"
 reason = "the consent ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and the walk does not stage an expiry/leave overlap"
 
-# Desktop routes whose positive control cannot work on this base (way-notrun round 1). Each
-# is to be made to run on the new base, whose desktop is another distribution and shell.
+# Desktop routes out of the claims (way-notrun). Two kinds, kept apart: what this base refuses or
+# lacks before the card already (shown by the runs' attempts.log), and what the fixture does not
+# yet do. session-remote-input is no longer here: since the second review its control types into
+# the look-alike window before the card, and the case runs.
 [[not_covered]]
 case = "session-capture"
-reason = "this desktop's shell refuses its screenshot interface to every ordinary caller, also before the card (AccessDenied), so a refusal during the card cannot be told from the shell's own; to be made to run on the new base"
+reason = "this base refuses it: the desktop's shell answers its screenshot interface AccessDenied to every ordinary caller, also before the card, so a refusal during the card cannot be told from the shell's own; to be made to run on the new base"
 
 [[not_covered]]
 case = "session-accessibility"
-reason = "on this Wayland desktop the accessibility bus accepts a synthesized key but no key reaches a window, also before the card, so nothing shows that the route delivers; to be made to run on the new base"
-
-[[not_covered]]
-case = "session-remote-input"
-reason = "the fixture opens a remote-desktop session but never shows input from it reaching a window before the card, so the route's refusal during the card proves nothing; to be made to run on the new base"
-
-[[not_covered]]
-case = "session-screencast"
-reason = "the fixture opens a screen-cast session but has no consumer that receives a frame before the card, so the route's refusal during the card proves nothing; to be made to run on the new base"
+reason = "this base does not deliver it: the accessibility bus accepts a synthesized key but no key reaches a window on this Wayland desktop, also before the card; to be made to run on the new base"
 
 [[not_covered]]
 case = "session-input-method"
-reason = "the desktop guest has no input-method service (no IBus), so the route does not exist before the card either; to be made to run on the new base"
+reason = "this base lacks it: the desktop guest has no input-method service (no IBus), so the route does not exist before the card either; to be made to run on the new base"
+
+[[not_covered]]
+case = "session-screencast"
+reason = "a fixture gap, not this base: the screen-cast session is created and started, but the fixture has no consumer that receives a frame before the card, so a refusal during the card proves nothing; to be made to run (here or on the new base) with a consumer"

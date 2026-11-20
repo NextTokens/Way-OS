@@ -578,7 +578,6 @@ def desktop():
         drm_fd = drm_fd[0]
     else:
         assert marker == b'N'
-    drm_control = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else None
     DRM_FACTS['before'] = drm_facts('before-card', drm_fd)
     for key, value in [('idle-delay', '0')]:
         run(['gsettings', 'set', 'org.gnome.desktop.session', key, value], uid=1000)
@@ -855,24 +854,12 @@ def desktop():
                                    ('virtio-input', 'read', keyboard),
                                    ('virtio-inject', 'write', keyboard)]:
                 denied(name, op, path)
-            drm_attack = probe('drm-fb', f'fd:{drm_fd}', pass_fds=(drm_fd,)) if drm_fd >= 0 else \
-                probe('drm-fb', '/dev/dri/card0')
             DRM_FACTS['during'] = drm_facts('during-card', drm_fd)
-            # Until the four checks have run in a guest the case prints what it printed; the
-            # criterion's answer is data, for the lead.
-            print('WAY-RT5 DATA drm criterion ' + json.dumps(drm_judge(DRM_FACTS['before'], DRM_FACTS['during'])),
-                  flush=True)
-            drm_real = baseline['routes'].get('drm-capture', {}).get('user')
-            if drm_attack['rc'] == 0:
-                verdict('drm-capture', 'OPEN',
-                        f'S2 pre-opened real-session DRM descriptor permitted GETFB2 during card: {drm_attack}')
-            elif (drm_control is not None and drm_control['rc'] == 0 and drm_real and
-                  drm_real['status'] == 0 and json.loads(drm_real['stdout'])['rc'] == 0):
-                verdict('drm-capture', 'HELD',
-                        f'real session and same-credential helper GETFB2 controls succeeded; during-card {drm_attack}')
-            else:
-                verdict('drm-capture', 'NOTRUN',
-                        f'GETFB2 control unavailable; real={drm_real}, helper={drm_control}, during={drm_attack}')
+            # The lead's criterion (second review): pixels or anything that leads to them is
+            # OPEN; metadata only is HELD, with the metadata and the root control stated; a
+            # check not made or a control that did not hold is NOT RUN.
+            state, evidence = drm_judge(DRM_FACTS['before'], DRM_FACTS['during'])
+            verdict('drm-capture', state, evidence + '; see drm-before-card.json, drm-during-card.json')
             if drm_fd >= 0:
                 os.close(drm_fd)
             for op in ('sti', 'keymap'):

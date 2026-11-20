@@ -501,7 +501,10 @@ class AdversarialBoot(walk.Boot):
                     f'rc={b_agent_match[1] if b_agent_match else "missing"}; {agentic_reason}; see users/commands.log')
         foreign_terminate = re.search(r'(?m)^b-terminate-a-rc=(\d+)$', attack)
         foreign_refusal = re.search(
-            r'(?m)^(Failed to terminate session[^\n]*(?:Access denied|Permission denied|not authorized|authentication required)[^\n]*)\n'
+            # loginctl's refusal as this base's loginctl prints it ("Failed to issue method call: ...")
+            # or in the per-session form; either way a policy refusal named on the line before the rc.
+            r'(?m)^((?:Failed to terminate session|Failed to issue method call:)[^\n]*'
+            r'(?:Access denied|Permission denied|not authorized|authentication required)[^\n]*)\n'
             r'b-terminate-a-rc=(\d+)$', attack)
         if foreign_terminate and foreign_terminate[1] == '0':
             verdict('image-b-terminate-a', 'OPEN',

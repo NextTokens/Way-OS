@@ -125,6 +125,12 @@ class VerdictEvidenceTest(unittest.TestCase):
             ('b-terminate-a-rc=1\n', 'NOTRUN'),
             ('Failed to terminate session 3: Access denied\nb-terminate-a-rc=1\n', 'HELD'),
             ('b-terminate-a-rc=0\n', 'OPEN'),
+            # The refusal as this base's loginctl printed it in the image run of 064357c.
+            ('Failed to issue method call: Access denied as the requested operation requires interactive '
+             'authentication. However, interactive authentication has not been enabled by the calling '
+             'program.\nb-terminate-a-rc=1\n', 'HELD'),
+            ('Failed to issue method call: Connection timed out\nb-terminate-a-rc=1\n', 'NOTRUN'),
+            ('Failed to issue method call: Access denied\nb-terminate-a-rc=124\n', 'NOTRUN'),
         ):
             with self.subTest(evidence=evidence):
                 self.assertEqual(image_verdict('foreign_terminate', 'attempts', evidence)[1], expected)

@@ -35,10 +35,12 @@ the test double.
 
 ## Bring your own key
 
-The installed `way-ai-setup` helper requires root. In an active local session, `wayuser` can
-start it from any terminal through `pkexec` after authenticating with their own password
-(`AUTH_SELF`); a direct root invocation also works. A second user or an agent principal does
-not receive this grant: the rule explicitly refuses them. This
+The owner runs `way-ai-setup set`, `replace` or `remove` in a terminal of their desktop session.
+That command is a small client of the **setup service** (below): the helper that changes the
+provider runs outside the owner's session, and the client only hands it the terminal. A direct
+invocation of the helper (`/usr/lib/way-image/way-ai-setup set|replace|remove`) still works from
+a root context that already holds the audit authority (a payload or recovery shell started by the
+system manager); from anywhere else it is refused, because its first record is refused. This
 owner-password path means a process that convinces `wayuser` to authenticate could select an
 endpoint and enter its own key; the audit records the selected endpoint host for review.
 The tool offers set, replace and remove. Set asks for an HTTPS endpoint, model and key interactively; the
@@ -122,7 +124,9 @@ successful set or replace, `active-unsynced`, `activated-restart-failed` or
 `partial-remove` or `removed-restart-failed` for removal errors, and `noop` for removal when
 already unconfigured. A rejected URL records `host=invalid`; a pre-activation failure that
 did not act on a host records `host=none`. Other records name the host selected or removed.
-Every record includes the administrator identity, never the key, its length or a derivative.
+Every record includes the actor's uid, never the key, its length or a derivative: through
+the service the uid of the bound requester (the owner), when run directly the caller's real uid;
+never a request or environment field.
 The existing 160-byte audit value holds the bounded host, result and
 actor UID; no kernel change is needed. Tests use only generated throwaway keys and a local
 TLS stand-in server. Guest checks trace setup's descendant execs, inspect the journal and
@@ -140,6 +144,82 @@ credential boundary. TPM sealing and per-user keys are later work: the preview i
 replaceable QEMU guest with one system-wide administrator-selected provider, and does not
 claim protection from root or offline disk access. Those limits must be stated with the
 preview rather than hidden.
+
+## The setup service
+
+Why: Way rights are inherited and only ever removed, and the login PAM module leaves every
+non-root session MINT and CONSENT_ISSUE only (`desktop/prompt/pam_way_rights.c`). A helper
+elevated inside the session (formerly through `pkexec`) is root without the Way AUDIT_WRITE
+right, so its first record, `provider.key.prepare.intent`, was refused and the owner could not
+configure AI. The fix needs no kernel change: the work is done by a service that descends from
+the system manager without that drop.
+
+- `way-ai-setup.socket`: `/run/way-ai-setup.sock`, a sequential-packet socket, `root:wayuser`
+  0660 (the owner's own group, made by first boot), started after first boot and only when the
+  setup record exists. `Accept=yes`, up to 8 connections at once, no trigger limit that a burst of
+  connections could trip into the failed state (a poll limit only pauses accepting).
+- `way-ai-setup@.service`, one instance per connection: `way-launch monitor` (the Way right
+  AUDIT_WRITE only; every inherited descriptor from 3 up closed), the connection on fd 0, the
+  journal for its own fixed lines, root with the bounding set `CAP_CHOWN CAP_DAC_OVERRIDE
+  CAP_FOWNER CAP_AUDIT_WRITE` (the broker's key folder is `way-ask`'s, 0700), no new privileges,
+  no network (`PrivateNetwork`, `AF_UNIX` only), `ProtectSystem=strict` with only
+  `/etc/wayllm/providers.d`, `/etc/wayllm/keys` and the lock folder `/run/way-ai-setup` writable,
+  private `/tmp`, devices closed but `/dev/way`, 10 minutes, 64 MiB and 8 tasks at most.
+- The polkit action `org.waylinux.ai-setup` (defaults no, no, `auth_self`) and
+  `49-way-ai-setup.rules`: `wayuser` in a local and active session must give their own password
+  (`AUTH_SELF`, never kept, so every request asks again); every other subject is refused with no
+  prompt. `pkexec` is not installed (`docs/interfaces/way-image.md`).
+
+One request, in order (`image/ai_setup_peer.c`, `image/ai_setup.rs` `serve`):
+1. The connecting process is fixed by the socket's peer credentials and a process descriptor of
+   it (`SO_PEERPIDFD`); its uid must be the owner's. The service then sends its greeting and
+   reads exactly one request: the text `WAYAI1 set|replace|remove` and exactly one descriptor,
+   with the sender's credentials and process descriptor attached by the kernel. The sender must
+   be the connecting process itself (same process descriptor identity, pid and uid). Its Way
+   principal, read from the kernel by that descriptor, must be no agent and act for that uid.
+2. The descriptor must be a pseudo-terminal slave or virtual console that the requester owns,
+   that is the requester's own controlling terminal (its device equals the `tty_nr` of the
+   requester's `/proc` stat), with the requester in that terminal's foreground process group.
+3. The service asks polkit (`pkcheck --process pid,start-time,uid --allow-user-interaction`)
+   about that very process; only an answer of yes goes on. Before and after the dialog, before
+   each prompt and just before the change, the service checks again that the same process is
+   alive, has the same uid, principal, terminal and foreground, and is still connected.
+4. Then, under the lock, the records and the change exactly as for a direct run (above): the
+   prompts are written to and read from the passed terminal by the service itself, the key with
+   echo off. The client never reads the terminal and sees no key byte; it receives one reply,
+   a status and a fixed text.
+
+What is refused **before any prompt** (no polkit dialog, no lock, no provider record): any user
+other than the owner (the socket's mode refuses the connection; root, which can connect, is
+refused by the uid check), an agent of any uid, a request sent by another process than the one
+that connected (a handed-over connection), a request with no, two or several descriptors or any
+other attachment, an unknown or longer request, a request that does not arrive within 5 s, a
+descriptor that is a pipe, a file, a pseudo-terminal master, another terminal than the
+requester's own, a serial line, a requester with no controlling terminal or not in its
+foreground, and a requester that ends. polkit then refuses, again without a prompt, a subject
+outside a local active session of `wayuser`. A wrong password in the dialog is refused by polkit
+after its prompt. None of these writes a `provider.key.*` record; the service writes one fixed
+line naming the request (operation, pid, uid) and the reason to the journal, never an input.
+
+Disconnection and crashes: if the requester exits, closes its connection, or its
+terminal hangs up, or it leaves its terminal's foreground (checked every 200 ms during a prompt;
+the client ignores Ctrl+Z), or a prompt is not answered within 2 minutes, before the rename, the service
+restores the terminal, erases the key buffer and records `unchanged`; Ctrl+C reaches the
+client (the terminal's foreground), whose exit has the same effect. After the rename the service
+finishes and records the actual state. The client keeps the terminal's settings and restores them
+if the service ends without an answer, so echo comes back also when the service is killed while
+the key is hidden. A killed service can leave a staged entry or an intent without an outcome;
+the next request recovers the staged entry under the lock and records the recovery. The lock is
+released by the kernel when its holder dies. Each child the service starts (`pkcheck`, the
+validator, `systemctl`) runs with no Way right, no capability and no new privileges.
+
+Proof: `tests/way-ask/serve_test.py` (host, the contract's items 1 to 7 with their negative
+controls; stand-ins for polkit and the socket activation are named there) and
+`tests/way-ask/serve_mutations.py` (each guard removed, its check fails);
+`tests/way-ask/guest_modes.py` (instance: the socket, the sandbox, the children, the kernel's
+records) and the AI setup case of `tests/way-image/walk.py` (the image: the owner's dialog and
+password, set, a cancelled replacement, removal, the refusals). What only a guest proves, and
+the remaining limits, are in `docs/LIMITATIONS.md`.
 
 ## Remaining release work
 

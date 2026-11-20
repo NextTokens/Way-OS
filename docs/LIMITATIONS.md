@@ -481,6 +481,59 @@ the login manager): their compromise is outside the threat model, by design.
   with their own tests as the installable system grows.
   *Roadmap:* goals 1 and 3. *Traced to:* `docs/STATUS.md` (the agentic work-package note).
 
+## Configuring AI (the setup service)
+
+- **The terminal the key is typed on is not a trusted path.** The owner types the endpoint, the
+  model and the key into a terminal of their desktop session. The setup service reads them from
+  that terminal itself and the honest client never reads or forwards them; but a program that
+  already runs as the owner in the owner's session can watch that terminal (for example by
+  holding the other end of a pseudo-terminal it created) and see the key and when it is typed,
+  and it can start a setup itself and make the password dialog appear.
+  *Why:* the terminal belongs to the session. *Lift:* key entry on the secure attention prompt.
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **The owner's password is the whole gate.** Whoever gets the owner to type their password into
+  the dialog for a request they started can choose any valid endpoint and key; the records name
+  the chosen endpoint host, so a review can see it.
+  *Why:* the owner may configure any provider. *Lift:* none planned; a stated bound.
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **A process of the owner's user manager can raise the dialog.** A process of the owner's
+  account outside any login session is counted by polkit to the owner's display session, so its
+  request shows the desktop's password dialog instead of being refused; it still needs the
+  owner's password. Neither polkit's "active session" nor the terminal checks prove that the
+  requester is the person at the desk.
+  *Why:* polkit's session rules. *Lift:* a tested session-binding rule, if one is written.
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **The same account can delay its own setup.** The owner's own programs can hold connections
+  and dialogs open; each is bounded (5 s for a request, 2 minutes for the dialog and for each
+  prompt, 10 minutes for a request, 8 connections at once), but they can keep using those
+  bounds. Other accounts cannot connect at all.
+  *Why:* the same uid is the same person to the service. *Lift:* none planned; a stated bound.
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **Client and service killed at the same moment** while the key prompt hides the input can leave
+  the terminal without echo (`stty sane` or a new terminal restores it); either one alone puts it
+  back. A killed service can leave a staged provider file, an intent record without its outcome,
+  or an unreferenced private key file; the next successful request recovers or removes them under
+  its lock and records the recovery.
+  *Why:* a killed process cannot clean up. *Lift:* none planned. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **What the records prove.** Each provider record is written by the setup service and stamped by
+  the kernel with that process; its actor uid is the uid of the process the request was bound to.
+  A request refused before the password (another user, an agent, a wrong terminal, a handed-over
+  connection, a malformed request) writes no provider record, only a fixed journal line.
+  *Why:* there is no trusted writer before the authorisation. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
+- **What a host test cannot prove.** The host tests (`tests/way-ask/serve_test.py`) prove the
+  service's own decisions with stand-ins for polkit, the socket activation and the kernel's
+  principal; the socket's mode, the sandbox and capability set, the children's empty rights, the
+  kernel's record stamps and polkit's behaviour are proved by the guest cases
+  (`tests/way-ask/guest_modes.py`, the AI setup case of the image walks), and must be proved again
+  on the Debian 13 base (systemd 257, polkit 126).
+  *Roadmap:* goal 4. *Traced to:* `docs/interfaces/way-ai-modes.md` ("The setup service").
+
 ## The test evidence, and what it does not cover
 
 - **The batteries are finite samples.** No claim of general memory safety, real-time
@@ -529,3 +582,6 @@ the login manager): their compromise is outside the threat model, by design.
 
 The public record of the security reviews, and what it omits, is indexed in
 `docs/review/README.md`. To report a weakness, see `SECURITY.md`.
+7d28b02 Limitations: what a user's own bpf-first lsm= list still loses for Linux audit
+c39e923 Security documents: round 3 - the gate's display decision read from the code
+207258f Security documents: the follow-up-list audit points (round 2, part 2)

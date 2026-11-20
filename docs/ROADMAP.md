@@ -17,10 +17,16 @@ The same items, with their current state, are on the project board:
 
 The governance work is mature inside virtual machines: the security module, consent, the audit
 chain, the decision core, the engine and the model store are merged, hardened and attacked by
-five red-team batteries before every kernel change is merged. The installable-system side has barely started: the
-product kernel is configured for virtual machines, nothing has run on real hardware, there is no
-update mechanism, the images are signed with test keys, and the answers of the `ai` path come
-from a mock.
+five red-team batteries before every kernel change is merged. The installable-system side is
+young: a preview for virtual machines exists, nothing has run on real hardware, there is no
+update mechanism, and the images are signed with test keys.
+
+The base distribution is in transition. The tree still builds and tests on the earlier base,
+and the preview on the main line is built on it; a Debian 13 base for the test instance is
+merged beside it, and only the runner's gate runs on it so far. The published system will be built from
+Debian 13 (decided 2026-11-19, see `DECISIONS.md`): the units of that move are items of stage 1
+below, the earlier-base preview is the baseline they are compared against, and no image is
+offered for download before the Debian-based build has been proved.
 
 ## Stages
 
@@ -73,7 +79,7 @@ Exit condition for the first release:
 - Every test guest's kernel log is clean under the log judge (any unexplained kernel warning fails the run).
 - The published patch series rebuilds the kernel tree exactly from the upstream tarball.
 
-Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use. A stricter test runner that fails any run with an unexplained kernel warning is merged. The final integration run of the current wave is next.
+Where it stands: Built and merged: principals and rights, consent tickets and tokens, the audit chain, the decision core, the integer engine and the model store. Five red-team batteries are in routine use, run by hand. The stricter test runner is merged: an unexplained kernel warning fails a run. Known gap in the tests: in the batteries a case that did not run could still count as a pass; the rule that ends this is built and in its last review round.
 
 ### Goal 2: a hardened kernel whose contents can be verified
 
@@ -86,7 +92,7 @@ Exit condition for the first release:
 - The refusal tests pass (unsigned kernel, unsigned module, altered image).
 - Audit records keep their subject and object context under the shipped module order.
 
-Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in all three modes, with whole audit serials and clean kernel logs under the stricter runner. A fix for audit context under the shipped module order is reviewed and waits for the final integration run of the current wave.
+Where it stands: The hardening configuration and the artifact checks are merged. The Secure Boot walks on the hardened kernel pass in secure, UEFI and BIOS modes in guests, with whole audit serials and clean kernel logs. The module order and the audit patches that keep the context of Linux audit records are merged, with a suite that asserts them. The boot chain is shown again on the Debian base.
 
 ### Goal 3: an installable system that people can use
 
@@ -98,7 +104,7 @@ Exit condition for the first release:
 - Nothing that exists only for testing ships in the image.
 - The open product decisions are closed (which kernels the image carries, the audit daemon, console and log settings).
 
-Where it stands: The test image builds reproducibly and passes its outside walk in guests: three boots, the consent prompt, kiosk isolation and the power-off confirmation. It has not yet been tried on real hardware. Decided 2026-11-18: the preview carries the WayLinux brand and this project's kernels only; a root built from a pinned package list, the brand and the boot path are being built.
+Where it stands: The base distribution is in transition. A preview built on the earlier base is on the main line and is the baseline: this project's kernels only with a recovery tool, a root built from a pinned package list, the brand and its build-time check. Decided 2026-11-19: the published system is built from Debian 13; the units of that move are the items below, and no Debian-based image exists yet. There is no way onto a real machine yet, and first-boot setup is on the serial console only.
 
 ### Goal 4: AI that ships
 
@@ -110,7 +116,7 @@ Exit condition for the first release:
 - Signed packs install and verify on an installed system.
 - The `ai` path works against a real provider with a key the person supplies, and degrades cleanly with no network.
 
-Where it stands: The model store, the engine and the broker exist and are tested with test models; answers in today's images come from a mock. Decided 2026-11-18: with no provider or key the system is explicitly in an 'AI not configured' mode, with a secure bring-your-own-key setup; this is a mode and cuts no AI work. That mode and setup are being built. The model set and the reference encoder for intent routing are still to come.
+Where it stands: Decided: with no provider or key the system is explicitly in an 'AI not configured' mode, with a bring-your-own-key setup; this is a mode and cuts no AI work. Merged: that mode, and a setup service through which the owner of the machine configures a provider from the desktop session. Product builds contain no mock provider. No real provider is contacted in the tests; the owner's acceptance with a real provider is still to come, and the model set is open.
 
 ### Goal 5: release engineering that lets anyone verify a download
 
@@ -123,7 +129,7 @@ Exit condition for the first release:
 - Rotation and revocation are exercised on a release candidate.
 - Checksums, signatures and a bill of materials are published with the image.
 
-Where it stands: The reproducibility comparison and the path scans exist and pass for both image kinds. Signing, re-signing, rotation and revocation tooling exists and is tested with test keys.
+Where it stands: Byte-identical builds of both image kinds; signing, rotation and revocation tooling tested with test keys; the tools to package, sign and verify a download; kernel builds that do not depend on where the folders are. For the Debian base the package source is being pinned by the digest of each signed index. No release keys, versioning or hosting yet.
 
 ### Goal 6: updates after installation
 
@@ -155,12 +161,12 @@ Exit condition for the first release:
 
 - A publish-safety audit of the files and the whole history is clean: no personal data, secrets or machine details.
 - Licence texts and third-party notices are in place.
-- The base distribution's terms for a derived image are settled.
+- The terms of the base distribution (Debian 13) for a derived image are met and documented.
 - A security contact and a disclosure policy are published.
 - An installation guide, a user guide, the security model with its stated limits and a contribution guide exist.
 - Checks run automatically on every change.
 
-Where it stands: The publish-safety audit is done: no secrets or personal data, a machine-specific detail to remove. Decided 2026-11-18: a sanitized history is published with a private map to the original, the reviews and known limitations are published, the licence split is drawn by component, and the project does the provenance and distribution-policy work itself. The README states the licence split; licence files and policies are not yet added.
+Where it stands: The publish-safety audit is done. In the tree: the licence texts and notices, the component table, the provenance inventory with the owner's answers, a licence line on every source file with its check, the publish check, the history export tools, the security policy text and the known limitations, the contribution terms, and Apache-2.0 interface headers for client programs. Decided 2026-11-19: source first, not urgent; the earlier desktop screenshots leave the tip and the exported history first; the README says what still refers to the earlier base. Nothing is pushed yet. Open: the role address for security reports, the public name (target: Way-OS, after a name search), and the terms of the brand's artwork.
 
 ### Goal 9: independent assurance, and keeping up with upstream
 
@@ -173,7 +179,7 @@ Exit condition for the first release:
 - Stable updates of the base kernel are applied by a documented routine.
 - Fixes that are not specific to this project are sent upstream.
 
-Where it stands: Independent review and five red-team batteries are in routine use. Two general audit fixes are candidates for upstream. There has been no outside review yet.
+Where it stands: Independent review of every change and the batteries are routine. A workflow for the host checks on every push is in the tree; nothing is pushed, so it has not run. No outside review and no rebase onto a newer kernel base yet.
 
 ## The work, stage by stage
 
@@ -184,18 +190,19 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Item | Goal | State | Waits for |
 |---|---|---|---|
 | Publish-safety audit of the files and the whole history | 8 | Done |  |
-| Machine details out of the tip, with a repeatable check | 8 | In Progress |  |
+| Machine details out of the tip, with a repeatable check | 8 | Done |  |
+| Publish the security reviews and the known limitations | 8 | Done |  |
+| Provenance inventory of everything carried over from the earlier projects | 8 | Done |  |
+| A licence line on every source file | 8 | Done |  |
+| Licence texts, the component boundary and third-party notices | 8 | Done |  |
+| README for readers outside the project | 8 | Done |  |
+| Contribution guide | 8 | Done |  |
+| Interface headers under Apache-2.0 | 8 | Done |  |
 | Publish a sanitized history, with a private map to the original | 8 | In Progress |  |
-| Publish the security reviews and the known limitations | 8 | In Progress |  |
-| Provenance inventory of everything carried over from the earlier projects | 8 | In Progress |  |
-| A licence line on every source file | 8 | In Progress |  |
-| Attribution for the test-guest screenshots | 8 | In Progress |  |
-| Licence texts, the component boundary and third-party notices | 8 | In Progress |  |
+| The earlier desktop screenshots: attributed, then out before publication | 8 | In Progress |  |
 | Security policy and private vulnerability reporting | 8 | In Progress | Owner input |
-| First push of the source to the repository | 8 | Todo |  |
-| README for readers outside the project | 8 | Todo |  |
-| Contribution guide | 8 | Todo |  |
-| Checks that run on every push | 9 | Todo |  |
+| Checks that run on every push | 9 | In Progress |  |
+| First push of the source to the repository | 8 | Todo | Owner decision |
 
 ### 1 Alpha: VM preview
 
@@ -205,35 +212,50 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Five red-team batteries in routine use | 1 | Done |  |
 | Stricter test runner: an unexplained kernel warning fails the run | 1 | Done |  |
 | Final integration run of the current wave | 1 | Done |  |
+| Closing review of the current wave | 9 | Done |  |
 | Hardened product configuration with a build guard and an artifact check | 2 | Done |  |
 | Secure Boot walks pass in secure, UEFI and BIOS modes on the hardened kernel, in guests | 2 | Done |  |
 | Audit records keep their context under the shipped module order | 2 | Done |  |
 | Test image installs and passes its outside walk in guests | 3 | Done |  |
 | Consent prompt on a trusted screen, with kiosk isolation checked live | 3 | Done |  |
+| Kernel builds that do not depend on where the folders are | 5 | Done |  |
 | Measure the packaged preview image against the hosting limit | 5 | Done |  |
 | Byte-identical builds of both image kinds | 5 | Done |  |
 | Release key hierarchy, signing gate, rotation and revocation tooling | 5 | Done |  |
-| Closing review of the current wave | 9 | In Progress |  |
+| Decided: the system is built from Debian 13 | 8 | Done |  |
+| A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
 | Evidence pictures that match the current build | 9 | In Progress |  |
-| Kernel builds that do not depend on where the folders are | 5 | In Progress |  |
-| The WayLinux brand, and compliance with the base distribution's policy | 3 | In Progress |  |
-| WayLinux presentation in the image, with a build-time check | 3 | In Progress |  |
-| WayLinux-only kernels in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
+| A test that did not run is not a pass | 9 | In Progress |  |
+| After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
+| Build the preview image from the signed kernel line | 3 | In Progress |  |
+| Nothing test-only in a shipped image | 3 | In Progress |  |
+| The brand, and compliance with the base distribution's policy | 3 | In Progress |  |
+| The brand's presentation in the image, with a build-time check | 3 | In Progress |  |
+| This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
+| The Debian package source pinned by what it serves | 5 | In Progress |  |
+| Desktop, consent card and the trusted screens on the Debian desktop | 3 | In Progress |  |
+| The public name, and a trademarks document | 8 | In Progress | Owner input |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | The consent card says clearly who asks and what state it is in | 3 | Todo |  |
 | Remove the superseded approval dialog from the image | 3 | Todo |  |
-| A test that did not run is not a pass | 9 | Todo |  |
-| After a change to the test runner, run every suite that boots another suite's test | 9 | Todo |  |
-| Build the preview image from the signed kernel line | 3 | Todo |  |
-| Nothing test-only in a shipped image | 3 | Todo |  |
 | First-boot setup on the screen | 3 | Todo |  |
 | Recipe for testers' virtual machines | 5 | Todo |  |
 | Install-and-use guide for the preview | 8 | Todo |  |
 | The security model and its stated limits | 8 | Todo |  |
 | State the preview's update story plainly | 6 | Todo |  |
 | Alpha exit: an outside tester completes the walk from the guide alone | 9 | Todo |  |
+| A record of what held on the earlier base, case by case | 9 | Todo |  |
+| The image pipeline on the Debian base | 3 | Todo |  |
+| The published root installed fresh from the pinned list | 3 | Todo |  |
+| Every program of ours in the image is compiled in the builder guest | 5 | Todo |  |
+| The brand on the Debian base | 3 | Todo |  |
+| The boot chain on the Debian base | 2 | Todo |  |
+| Source bundle and notices for the Debian-based image | 5 | Todo |  |
+| The earlier base leaves the tree | 9 | Todo |  |
+| Everything proved again on the Debian-based build | 9 | Todo |  |
+| Who watches the security advisories of the base and the kernel | 9 | Todo | Owner input |
 
 ### 2 Beta: on hardware
 
@@ -293,9 +315,12 @@ What is left is of two kinds.
 - Security policy and private vulnerability reporting (0 Public source).
 - Preview download-signing key and signed downloads (1 Alpha: VM preview).
 - Sign-offs on the kernel patch series (3 Release candidate).
+- Who watches the security advisories of the base and the kernel (1 Alpha: VM preview).
+- The public name, and a trademarks document (1 Alpha: VM preview).
 
 **Decisions and outside dependencies still ahead:**
 
+- First push of the source to the repository (0 Public source; owner decision).
 - Choose and obtain the reference machines (2 Beta: on hardware; hardware).
 - A way onto a real machine (2 Beta: on hardware; owner decision).
 - Disk encryption (2 Beta: on hardware; owner decision).

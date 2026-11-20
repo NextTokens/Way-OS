@@ -1314,6 +1314,12 @@ refused "$SCRATCH/payload" "a default-base run on a prepared disk made from the 
 refused "$SCRATCH/payload" "a prepared disk made from no image at all" \
     "does not belong to the base ubuntu" WL_INSTANCE_BASE=$NAME-alone
 refused "$SCRATCH/payload" "a base it does not know" "ubuntu or debian, not fedora" WL_INSTANCE_DIST=fedora
+# The payloads that install or remove packages are the default base's (no file bases): refused
+# on the Debian base, before anything is built or booted.
+for payload in desktop way-ask; do
+    refused "$HERE/tools/instance/payloads/$payload" "the $payload payload on the Debian base" \
+        "written for the default base only" WL_INSTANCE_DIST=debian
+done
 CASE_PAYLOAD=$SCRATCH/payload-debian
 instance_case "$SCRATCH/none" "$SCRATCH/none"
 instance pass "a payload for the Debian base on it" WL_INSTANCE_DIST=debian

@@ -36,6 +36,11 @@
 #define RT2_DEBUG_DIR   "/sys/kernel/debug"
 
 extern int rt2_failed;
+/* The case every line names, after its kind: "WAY-RT2 ok [<case>] ...". It is the group's
+ * name while the group runs, and a probe's own name (routes/io_uring-open and the like) where
+ * the probe can say it did not run; the outside judge requires each case of
+ * tests/way-redteam2/cases.toml by that name. Children inherit it. */
+extern const char *rt2_case;
 
 __attribute__((format(printf, 1, 2)))
 void rt2_ok(const char *fmt, ...);

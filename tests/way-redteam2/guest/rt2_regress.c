@@ -315,7 +315,20 @@ static int plain_user_probes(void *arg)
  * The image is read and then turned down as no kernel (ENOEXEC), so for a
  * caller that is no agent the call gets as far as the image. Returns 1 when
  * the call is built and behaves so, 0 when it is not built. */
+static int kexec_control_probe(void);
+
 static int kexec_control(void)
+{
+	const char *was = rt2_case;
+	int r;
+
+	rt2_case = "regress/kexec";
+	r = kexec_control_probe();
+	rt2_case = was;
+	return r;
+}
+
+static int kexec_control_probe(void)
 {
 	int fd = open(RT2_NOT_A_KERNEL, O_RDONLY);
 	long r;

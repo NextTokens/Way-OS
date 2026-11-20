@@ -67,4 +67,7 @@ TMPDIR="$SCRATCH" WL_VM_SECONDS=1200 \
 cat "$LOG"
 [ "$status" -eq 0 ] || exit "$status"
 
-sh "$WL/tests/way-redteam2/judge.sh" "$LOG" "$GROUPS_ASKED"
+# The profile of cases.toml: the mode, or the variant asked for by name.
+PROFILE=$MODE
+[ -z "${WL_RT2_VARIANT:-}" ] || PROFILE=$WL_RT2_VARIANT
+sh "$WL/tests/way-redteam2/judge.sh" "$LOG" "$GROUPS_ASKED" "$PROFILE"

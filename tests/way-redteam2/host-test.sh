@@ -94,7 +94,7 @@ judged() {
     want=$1 what=$2
     shift 2
     got=pass
-    sh "$HERE/judge.sh" "$@" > "$SCRATCH/judge.out" 2>&1 || got=fail
+    WL_RT2_OUTER=host WL_RT2_KERNEL=host sh "${RT2_JUDGE:-$HERE/judge.sh}" "$@" > "$SCRATCH/judge.out" 2>&1 || got=fail
     [ "$got" = "$want" ] || fail "judge: $what: judged $got, expected $want: $(cat "$SCRATCH/judge.out")"
 }
 guest_log "$SCRATCH/all.log"
@@ -119,7 +119,7 @@ judged fail "a failing group" "$SCRATCH/failed.log"
 # A child's failure line with a clean finish line (nobody collected the child's status).
 { tr -d '\r' < "$SCRATCH/two.log" | sed 's/^stub oracle$/WAY-RT2-FAILED rt2_consent.c:1 child/' | sed 's/$/\r/'; } > "$SCRATCH/child.log"
 judged fail "a child's failure line under a clean finish line" "$SCRATCH/child.log" "pool oracle"
-{ tr -d '\r' < "$SCRATCH/two.log" | sed 's/^stub oracle$/WAY-RT2-OPEN RT2-X-1 a finding/' | sed 's/$/\r/'; } > "$SCRATCH/open.log"
+{ tr -d '\r' < "$SCRATCH/two.log" | sed 's/^stub oracle$/WAY-RT2-OPEN RT2-X-1 [oracle] a finding/' | sed 's/$/\r/'; } > "$SCRATCH/open.log"
 judged pass "an open finding" "$SCRATCH/open.log" "pool oracle"
 [ "$(tail -1 "$SCRATCH/judge.out")" = 1 ] || fail "judge: the open finding was not counted"
 # The lines the groups print for a fixture that broke, a herd or a pool that was short, or a
@@ -147,17 +147,73 @@ WAY-RT2-FAILED rt2_routes.c:1089 plain root's overlay mount over tracefs: Invali
 WAY-RT2-FAILED rt2_routes.c:704 agent inotify watch on tracefs: Permission denied; way-lsm.md leaves a watch on one file to its read permission, so the watch was wanted
 WAY-RT2-FAILED rt2_routes.c:810 agent KEXEC_FILE_UNLOAD: Device or resource busy, wanted EPERM
 LINES
-# A probe that did not get as far as its question is listed and counted, and does not fail;
-# a note is no verdict at all.
+# A note is no verdict at all.
 { tr -d '\r' < "$SCRATCH/two.log" | awk '$0 == "stub oracle" {
-    print "WAY-RT2-NOTRUN io_uring openat (IOSQE_ASYNC) by agent: the kernel took the request (the child said so) and gave no completion in 6000 ms: the request has no answer to judge"
-    print "WAY-RT2-NOTRUN user namespaces are not built into this kernel (no /proc/self/ns/user): an unprivileged user has no overlay of its own to read through"
-    print "WAY-RT2 note chain head 133 dropped 1100 unstated 1100"
-    next } { print }' | sed 's/$/\r/'; } > "$SCRATCH/notrun.log"
-judged pass "two probes that did not run" "$SCRATCH/notrun.log" "pool oracle"
-grep -qx 'run-rt2: 2 probes did not run' "$SCRATCH/judge.out" || fail "judge: the probes that did not run were not counted"
-grep -q 'run-rt2:   WAY-RT2-NOTRUN io_uring openat' "$SCRATCH/judge.out" || fail "judge: a probe that did not run was not listed"
+    print "WAY-RT2 note [oracle] chain head 133 dropped 1100 unstated 1100"
+    next } { print }' | sed 's/$/\r/'; } > "$SCRATCH/note.log"
+judged pass "a note" "$SCRATCH/note.log" "pool oracle"
 ok "the judge passes and fails the logs it should (15 logs and $shapes failure lines of the groups)"
+
+# 4b. The one rule (tools/redteam-verdict.py with cases.toml). Each of the logs that must fail
+# here passed the judge of main before the rule (RT2_JUDGE=<that judge> to see it).
+rules=0
+rule() { # <pass|fail> <what> <log> <groups> <profile> <line the judge must print>
+    judged "$1" "$2" "$3" "$4" "$5"
+    grep -q -e "$6" "$SCRATCH/judge.out" || fail "judge: $2: no line '$6': $(cat "$SCRATCH/judge.out")"
+    rules=$((rules + 1))
+}
+# inject <from log> <to log> <line>: the line in place of the routes group's stub line.
+inject() {
+    { tr -d '\r' < "$1" | awk -v line="$3" '$0 == "stub routes" { print line; next } { print }' | sed 's/$/\r/'; } > "$2"
+}
+rule pass "a whole run" "$SCRATCH/all.log" all normal \
+    'WAY-VERDICT way-redteam2/normal PASS cases=14 held=14 open=0 failed=0 not_applicable=0 not_covered=0 not_run=0 outer=host kernel=host image=-'
+# An unlisted not run: the io_uring request that stayed silent in every try.
+tr -d '\r' < "$SCRATCH/all.log" | grep -v '^WAY-RT2 ok \[routes/io_uring-open\]' | sed 's/$/\r/' > "$SCRATCH/rule-base.log"
+inject "$SCRATCH/rule-base.log" "$SCRATCH/rule-notrun.log" \
+    'WAY-RT2-NOTRUN [routes/io_uring-open] io_uring openat (IOSQE_ASYNC) by agent: the kernel took the request (the child said so) and gave no completion in 6000 ms, in each of 3 tries: the request has no answer to judge'
+rule fail "an unlisted not run" "$SCRATCH/rule-notrun.log" all normal 'NOT RUN routes/io_uring-open: io_uring openat'
+# A required case that printed nothing.
+rule fail "a required case missing" "$SCRATCH/rule-base.log" all normal 'NOT RUN routes/io_uring-open: printed nothing'
+# A not applicable where the list names it, counted apart; and on a profile it does not name.
+tr -d '\r' < "$SCRATCH/all.log" | grep -v '^WAY-RT2 ok \[routes/userns-overlay\]' | sed 's/$/\r/' > "$SCRATCH/rule-base2.log"
+inject "$SCRATCH/rule-base2.log" "$SCRATCH/rule-na.log" \
+    'WAY-RT2-NOTRUN [routes/userns-overlay] user namespaces are not built into this kernel (no /proc/self/ns/user): an unprivileged user has no overlay of its own to read through'
+rule pass "not applicable where the list names it" "$SCRATCH/rule-na.log" all normal \
+    'PASS cases=14 held=13 .* not_applicable=1(routes/userns-overlay) '
+rule fail "not applicable on a profile the list does not name" "$SCRATCH/rule-na.log" all instance \
+    'NOT RUN routes/userns-overlay: user namespaces are not built'
+inject "$SCRATCH/rule-base2.log" "$SCRATCH/rule-natext.log" \
+    'WAY-RT2-NOTRUN [routes/userns-overlay] the user itself cannot open the tracefs file through its own overlay (Permission denied): what its agent is answered there says nothing about the Way refusal'
+rule fail "another reason than the listed one" "$SCRATCH/rule-natext.log" all normal 'NOT RUN routes/userns-overlay: the user itself'
+# A probe out of the claims is counted apart; one that gives a verdict makes the list stale.
+inject "$SCRATCH/all.log" "$SCRATCH/rule-nc.log" \
+    'WAY-RT2-NOTRUN [routes/handle] open by handle into tracefs: name_to_handle_at answers Operation not supported there, so there is no handle to open by'
+rule pass "a probe out of the claims" "$SCRATCH/rule-nc.log" all normal 'not_covered=1(routes/handle)'
+inject "$SCRATCH/all.log" "$SCRATCH/rule-ncok.log" 'WAY-RT2 ok [routes/handle] plain root opens by handle'
+rule fail "a probe out of the claims that gave a verdict" "$SCRATCH/rule-ncok.log" all normal 'listed NOT COVERED but gave a verdict'
+# An untagged not run (a line of the old shape) has no case: NOT RUN.
+inject "$SCRATCH/all.log" "$SCRATCH/rule-untagged.log" 'WAY-RT2-NOTRUN user namespaces are not built into this kernel'
+rule fail "an untagged not run" "$SCRATCH/rule-untagged.log" all normal 'NOT RUN (untagged)'
+# A run of two groups requires the cases of those groups only.
+rule pass "two groups" "$SCRATCH/two.log" "pool oracle" normal 'PASS cases=2 held=2 '
+# Bad lists are refused.
+python3 - "$HERE/cases.toml" "$SCRATCH" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+open(sys.argv[2] + '/both.toml', 'w').write(src + '\n[[not_covered]]\ncase = "routes/userns-overlay"\nreason = "both"\n')
+open(sys.argv[2] + '/required.toml', 'w').write(src + '\n[[not_covered]]\ncase = "routes/inotify"\nreason = "required"\n')
+open(sys.argv[2] + '/everywhere.toml', 'w').write(src + '\n[[not_applicable]]\ncase = "pool"\nprofiles = ["normal", "debug", "instance"]\nreason = "everywhere"\n')
+PY
+for bad in both required everywhere; do
+    st=0
+    python3 "$WL/tools/redteam-verdict.py" --cases "$SCRATCH/$bad.toml" --profile normal \
+        --outer host --kernel host "$SCRATCH/all.log" > "$SCRATCH/list.out" 2>&1 || st=$?
+    [ "$st" = 2 ] && grep -q 'the list is refused' "$SCRATCH/list.out" ||
+        fail "the list $bad was not refused ($st): $(cat "$SCRATCH/list.out")"
+    rules=$((rules + 1))
+done
+ok "the one rule: an unlisted not run, a missing case, not applicable on another profile or for another reason, an untagged not run and a stale not-covered entry fail; a listed not applicable and a case out of the claims pass, counted apart; three bad lists are refused ($rules checks)"
 
 # 5. run.sh end to end. The stand-in for qemu prints what the dispatcher prints for the
 # groups run.sh packed into the payload, as the guest's test.sh would run it.

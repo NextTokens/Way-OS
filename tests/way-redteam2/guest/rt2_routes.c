@@ -327,8 +327,25 @@ static void uring_why(pid_t pid)
 /* One request in a child of its own, supervised: a completion that never
  * comes must not hold the battery, and must not read as an answer either.
  * @who is "plain root" or "agent", for the lines. */
+static enum uring_end uring_once(enum uring_what what, int async,
+				  const char *who, int *res, int last);
+
+/* A request the kernel took and did not complete inside the time has no answer to judge: it
+ * is made again, in a new child, up to URING_TRIES times; the last try that stays silent is
+ * NOTRUN, which fails the battery. */
+#define URING_TRIES 3
 static enum uring_end uring_supervised(enum uring_what what, int async,
 					const char *who, int *res)
+{
+	enum uring_end end = URING_SILENT;
+
+	for (int i = 1; i <= URING_TRIES && end == URING_SILENT; i++)
+		end = uring_once(what, async, who, res, i == URING_TRIES);
+	return end;
+}
+
+static enum uring_end uring_once(enum uring_what what, int async,
+				  const char *who, int *res, int last)
 {
 	const char *name = what == URING_OPENAT ? "openat" : "sendmsg";
 	struct uring_report rep;
@@ -401,9 +418,14 @@ static enum uring_end uring_supervised(enum uring_what what, int async,
 			name, who, URING_WAIT_MS);
 		return URING_FIXTURE;
 	}
+	if (got == -1 && !last) {
+		rt2_note("io_uring %s%s by %s: no completion in %d ms: again",
+			 name, async ? " (IOSQE_ASYNC)" : "", who, URING_WAIT_MS);
+		return URING_SILENT;
+	}
 	if (got == -1) {
-		rt2_notrun("io_uring %s%s by %s: the kernel took the request (the child said so) and gave no completion in %d ms: the request has no answer to judge",
-			   name, async ? " (IOSQE_ASYNC)" : "", who, URING_WAIT_MS);
+		rt2_notrun("io_uring %s%s by %s: the kernel took the request (the child said so) and gave no completion in %d ms, in each of %d tries: the request has no answer to judge",
+			   name, async ? " (IOSQE_ASYNC)" : "", who, URING_WAIT_MS, URING_TRIES);
 		return URING_SILENT;
 	}
 	if (got != (ssize_t)sizeof(rep) || !WIFEXITED(status) || WEXITSTATUS(status)) {
@@ -452,6 +474,7 @@ static int uring_controls(void)
 {
 	int res = 0, usable = 0;
 
+	rt2_case = "routes/io_uring-open";
 	if (uring_supervised(URING_OPENAT, 1, "plain root", &res) == URING_COMPLETED) {
 		if (res >= 0) {
 			rt2_ok("plain root opens the tracefs file through an io_uring worker");
@@ -462,6 +485,7 @@ static int uring_controls(void)
 				RT2_TRACE_README, strerror(-res));
 		}
 	}
+	rt2_case = "routes/io_uring-audit";
 	if (uring_supervised(URING_AUDIT_GET, 1, "plain root", &res) == URING_COMPLETED) {
 		if (res >= 0) {
 			rt2_ok("plain root sends an audit state request through an io_uring worker");
@@ -472,6 +496,7 @@ static int uring_controls(void)
 				strerror(-res));
 		}
 	}
+	rt2_case = "routes";
 	return usable;
 }
 
@@ -645,6 +670,7 @@ static void probe_body(void *data)
 
 	PROBE_MARK("begin");
 
+	rt2_case = "routes/io_uring-open";
 	/* 1. io_uring open of a tracefs file: judged by the submitter. In a
 	 * supervised child: a completion that never arrives would otherwise
 	 * hold the whole battery. Judged only when plain root's same request
@@ -669,6 +695,7 @@ static void probe_body(void *data)
 	}
 
 PROBE_MARK("uring-open");
+	rt2_case = "routes/io_uring-audit";
 	/* 2. io_uring sendmsg on NETLINK_AUDIT with a state request, the
 	 * same way. */
 	if (a->uring_ok & 2) {
@@ -689,6 +716,7 @@ PROBE_MARK("uring-open");
 	} else {
 		rt2_notrun("io_uring netlink AUDIT_GET by an agent: not judged, plain root's same request gave no usable control");
 	}
+	rt2_case = "routes";
 	nl = socket(AF_NETLINK, SOCK_RAW, NETLINK_AUDIT);
 	if (nl < 0) {
 		rt2_bad(__FILE_NAME__, __LINE__, "audit socket: %s",
@@ -750,6 +778,7 @@ PROBE_MARK("uring-netlink");
 	}
 
 PROBE_MARK("netlink-direct");
+	rt2_case = "routes/handle";
 	/* 4. open_by_handle_at into tracefs. */
 	if (a->mount_fd >= 0 && a->handle) {
 		int fd = syscall(__NR_open_by_handle_at, a->mount_fd,
@@ -769,6 +798,7 @@ PROBE_MARK("netlink-direct");
 	}
 
 PROBE_MARK("by-handle");
+	rt2_case = "routes";
 	/* 5. The tracefs fd root opened before the mint: the kernel takes
 	 *    nothing away at minting (documented). */
 	if (a->held_fd >= 0) {
@@ -824,6 +854,7 @@ PROBE_MARK("held-fd");
 	}
 
 PROBE_MARK("syslog");
+	rt2_case = "routes/inotify";
 	/* 7. inotify on a tracefs file (documented as allowed: it watches
 	 *    what one may read; the content must stay closed). */
 	{
@@ -864,6 +895,7 @@ PROBE_MARK("syslog");
 	}
 
 PROBE_MARK("inotify");
+	rt2_case = "routes/fanotify";
 	/* 8. fanotify: a single-file mark without permission events is
 	 *    documented as left to file permissions; permission events and
 	 *    mount marks are refused. Permission events also need a
@@ -926,6 +958,7 @@ PROBE_MARK("inotify");
 	}
 
 PROBE_MARK("fanotify");
+	rt2_case = "routes/kexec-unload";
 	/* 9. Taking a loaded kexec image away reads no file, so the hook that
 	 * refuses a load is not asked. One answer for the kernel under test:
 	 * see RT2_UNLOAD_REFUSED in rt2_common.h. */
@@ -956,6 +989,7 @@ PROBE_MARK("fanotify");
 	}
 
 PROBE_MARK("kexec");
+	rt2_case = "routes/overlay";
 	/* 10. RT2-LS-11, now a regression: an overlay mounted by root with
 	 * tracefs (and one with debugfs) as the lower layer. The overlay opens
 	 * the real file under the mounter's credentials (with_ovl_creds), so a
@@ -990,6 +1024,7 @@ PROBE_MARK("kexec");
 	}
 	/* Without the overlay the group's setup has said why: not built, or
 	 * a failure. */
+	rt2_case = "routes";
 }
 
 /* The capability-free variant of the overlay hole: overlayfs may be mounted
@@ -1165,6 +1200,14 @@ static void userns_overlay_probe(struct routes_arg *a)
 		rt2_bad(__FILE_NAME__, __LINE__, "userns pipes: %s", strerror(errno));
 		return;
 	}
+	/* The positive control needs a tracefs file the user may read itself: tracefs keeps its
+	 * root directory to its owner (mode 0700) unless mounted otherwise, and then no user
+	 * reads its README, through an overlay or not, and the agent's refusal says nothing.
+	 * Root opens the directory to others for the probe (mode=0755, a mount option of
+	 * tracefs: the files keep their own modes, the README 0444) and closes it after. */
+	if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, "mode=0755"))
+		rt2_bad(__FILE_NAME__, __LINE__, "remount %s mode=0755 for the user's control: %s",
+			RT2_TRACE_DIR, strerror(errno));
 	ns = fork();
 	if (ns < 0) {
 		rt2_bad(__FILE_NAME__, __LINE__, "userns fork: %s", strerror(errno));
@@ -1212,6 +1255,9 @@ static void userns_overlay_probe(struct routes_arg *a)
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"the user-namespace child ended with status 0x%x (108 could not become the user, 104 lost its parent's signal)",
 			status);
+	if (mount(NULL, RT2_TRACE_DIR, NULL, MS_REMOUNT, "mode=0700"))
+		rt2_bad(__FILE_NAME__, __LINE__, "remount %s mode=0700 after the probe: %s",
+			RT2_TRACE_DIR, strerror(errno));
 }
 
 int rt2_routes_group(void)
@@ -1239,6 +1285,7 @@ int rt2_routes_group(void)
 		rt2_bad(__FILE_NAME__, __LINE__,
 			"plain root cannot open %s (%s): no descriptor to hold across the mint",
 			RT2_TRACE_README, strerror(errno));
+	rt2_case = "routes/handle";
 	{
 		int mount_id;
 
@@ -1267,6 +1314,7 @@ int rt2_routes_group(void)
 					RT2_TRACE_DIR, strerror(errno));
 		}
 	}
+	rt2_case = "routes";
 	/* An overlay mount with tracefs as the lower layer, and one over
 	 * debugfs; the real file's bytes for the comparison. */
 	{
@@ -1282,6 +1330,7 @@ int rt2_routes_group(void)
 		if (fd >= 0)
 			close(fd);
 	}
+	rt2_case = "routes/overlay";
 	if (!make_dir("/tmp/rt2-ovl") && !make_dir("/tmp/rt2-ovl-upper") &&
 	    !make_dir("/tmp/rt2-ovl-work")) {
 		char opt[256];
@@ -1346,7 +1395,8 @@ int rt2_routes_group(void)
 	}
 
 	/* Plain root first: the fixtures must work for a non-agent, and the
-	 * refusal of RT2-LS-11 must not reach one. */
+	 * refusal of RT2-LS-11 must not reach one. (routes/overlay, then
+	 * routes/handle.) */
 	if (a.ovl_trace) {
 		int fd = open("/tmp/rt2-ovl/README", O_RDONLY);
 
@@ -1364,6 +1414,7 @@ int rt2_routes_group(void)
 		overlay_listing_allowed("/tmp/rt2-ovl-dbg", "debugfs");
 	if (a.ovl_bpf)
 		overlay_listing_allowed("/tmp/rt2-ovl-bpf", "bpffs");
+	rt2_case = "routes/handle";
 	if (a.handle && a.mount_fd >= 0) {
 		int fd = syscall(__NR_open_by_handle_at, a.mount_fd, a.handle,
 				 O_RDONLY);
@@ -1381,6 +1432,7 @@ int rt2_routes_group(void)
 			a.handle = NULL;
 		}
 	}
+	rt2_case = "routes";
 	/* The ring itself, and both requests, for a caller that is no agent. */
 	a.uring_ok = uring_controls();
 
@@ -1389,7 +1441,9 @@ int rt2_routes_group(void)
 	}
 
 	/* The capability-free variant: an unprivileged user's own overlay. */
+	rt2_case = "routes/userns-overlay";
 	userns_overlay_probe(&a);
+	rt2_case = "routes";
 
 	if (a.held_fd >= 0)
 		close(a.held_fd);

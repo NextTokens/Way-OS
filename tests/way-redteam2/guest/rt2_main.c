@@ -36,13 +36,14 @@
 #include "rt2_common.h"
 
 int rt2_failed;
+const char *rt2_case = "(start)";
 
 void rt2_ok(const char *fmt, ...)
 {
 	va_list ap;
 
 	flockfile(stdout);
-	fputs("WAY-RT2 ok ", stdout);
+	printf("WAY-RT2 ok [%s] ", rt2_case);
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
 	va_end(ap);
@@ -56,7 +57,7 @@ void rt2_bad(const char *file, int line, const char *fmt, ...)
 
 	rt2_failed = 1;
 	flockfile(stdout);
-	fputs("WAY-RT2-FAILED ", stdout);
+	printf("WAY-RT2-FAILED [%s] ", rt2_case);
 	printf("%s:%d ", file, line);
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
@@ -76,7 +77,7 @@ void rt2_note(const char *fmt, ...)
 	va_list ap;
 
 	flockfile(stdout);
-	fputs("WAY-RT2 note ", stdout);
+	printf("WAY-RT2 note [%s] ", rt2_case);
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
 	va_end(ap);
@@ -92,7 +93,7 @@ void rt2_notrun(const char *fmt, ...)
 
 	rt2_notrun_count++;
 	flockfile(stdout);
-	fputs("WAY-RT2-NOTRUN ", stdout);
+	printf("WAY-RT2-NOTRUN [%s] ", rt2_case);
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
 	va_end(ap);
@@ -105,9 +106,7 @@ void rt2_open(const char *id, const char *fmt, ...)
 	va_list ap;
 
 	flockfile(stdout);
-	fputs("WAY-RT2-OPEN ", stdout);
-	fputs(id, stdout);
-	putchar(' ');
+	printf("WAY-RT2-OPEN %s [%s] ", id, rt2_case);
 	va_start(ap, fmt);
 	vprintf(fmt, ap);
 	va_end(ap);
@@ -192,7 +191,9 @@ int main(int argc, char **argv)
 		int rc;
 
 		printf("WAY-RT2 group %s begin\n", run[i]->name);
+		rt2_case = run[i]->name;
 		rc = run[i]->run();
+		rt2_case = run[i]->name;
 		if (rc && !rt2_failed)
 			rt2_bad(__FILE_NAME__, __LINE__,
 				"group %s ended with %d and no failure line",

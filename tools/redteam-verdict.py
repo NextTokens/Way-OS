@@ -270,12 +270,21 @@ def fail_list(path, why):
 
 # ---- judging ------------------------------------------------------------------------------
 
-def judge(cases, profile, lines):
-    """The outcome of every case of one run: {case: (status, detail)} and the other counts."""
+def required_for(cases, profile, only=None):
+    required = cases.required[profile]
+    if only:
+        required = [c for c in required if c in only or c.split('/')[0] in only]
+    return required
+
+
+def judge(cases, profile, lines, only=None):
+    """The outcome of every case of one run: {case: (status, detail)} and the other counts.
+    only: a run of some groups of the battery: the cases of those groups (the group's own
+    name, or <group>/<name>) are required, and a line of any other case is unexpected."""
     if profile not in cases.profiles:
         raise ListError(f'{cases.path}: no profile {profile!r} (profiles: '
                         f'{", ".join(cases.profiles)})')
-    required = cases.required[profile]
+    required = required_for(cases, profile, only)
     events = {}
     for case, kind, text in GRAMMARS[cases.grammar](lines, cases):
         events.setdefault(case, []).append((kind, text))
@@ -364,7 +373,7 @@ def names(items):
     return f'({",".join(items)})' if items else ''
 
 
-def report(cases, profile, results, not_covered, unexpected, ident, out):
+def report(cases, profile, results, not_covered, unexpected, ident, out, required=None):
     count = {HELD: 0, OPEN: 0, FAILED: 0, NOTRUN: 0, 'NA': 0, 'NC': 0}
     for status, _ in results.values():
         count[status] += 1
@@ -374,7 +383,8 @@ def report(cases, profile, results, not_covered, unexpected, ident, out):
         [c for c, why in unexpected]
     ok = not notrun and not failed
     label = f'{cases.battery}/{profile}'
-    print(f'WAY-VERDICT {label} {"PASS" if ok else "FAIL"} cases={len(cases.required[profile])} '
+    required = len(cases.required[profile]) if required is None else required
+    print(f'WAY-VERDICT {label} {"PASS" if ok else "FAIL"} cases={required} '
           f'held={count[HELD]} open={count[OPEN]} failed={len(failed)} '
           f'not_applicable={len(na)}{names(na)} '
           f'not_covered={len(not_covered)}{names(sorted(not_covered))} '
@@ -404,6 +414,7 @@ def main(argv):
     parser.add_argument('--outer')
     parser.add_argument('--kernel')
     parser.add_argument('--image', default='-')
+    parser.add_argument('--only', help='a run of these groups only (names, by commas)')
     parser.add_argument('--total', action='store_true',
                         help='after the result line of each profile, one line for them all')
     parser.add_argument('--all-profiles', action='store_true',
@@ -453,9 +464,11 @@ def main(argv):
             except OSError as error:
                 print(f'redteam-verdict: {error}', file=sys.stderr)
                 return 2
-            results, nc, unexpected = judge(cases, profile, lines)
-            ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout)
-            totals['cases'] += len(cases.required[profile])
+            only = set(args.only.split(',')) if args.only else None
+            results, nc, unexpected = judge(cases, profile, lines, only)
+            n = len(required_for(cases, profile, only))
+            ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout, n)
+            totals['cases'] += n
             for status, _ in results.values():
                 if status != 'NC':
                     totals[status] += 1

@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The cases of tests/way-redteam2, by profile: what judge.sh requires of a run, read by
+# tools/redteam-verdict.py (the rule is in its header). A case is the tag of a line, after its
+# kind ("WAY-RT2 ok [routes/inotify] ..."): a group's own name while it runs, a probe's name
+# where the probe can say it did not run. A run of some groups (WL_RT2_GROUPS) requires the
+# cases of those groups.
+battery = "way-redteam2"
+grammar = "redteam2"
+
+[profiles]
+normal = "run.sh normal: the redteam variant"
+debug = "run.sh debug: the redteam-debug variant"
+instance = "WL_RT2_VARIANT=instance run.sh normal: the instance variant, which builds user namespaces"
+
+[sets]
+all = [
+    "pool", "oracle", "wedge", "handoff",
+    "routes", "routes/overlay", "routes/io_uring-open", "routes/io_uring-audit",
+    "routes/inotify", "routes/fanotify", "routes/kexec-unload", "routes/userns-overlay",
+    "regress", "regress/kexec",
+]
+
+[required]
+normal = ["@all"]
+debug = ["@all"]
+instance = ["@all"]
+
+# ---- not applicable ----------------------------------------------------------------------
+
+[[not_applicable]]
+case = "routes/userns-overlay"
+profiles = ["normal", "debug"]
+match = "user namespaces are not built into this kernel"
+reason = "CONFIG_USER_NS is not set in the redteam variants; the instance profile runs the probe"
+
+[[not_applicable]]
+case = "routes/fanotify"
+profiles = ["instance"]
+match = "fanotify is not built into this kernel"
+reason = "CONFIG_FANOTIFY is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the marks"
+
+[[not_applicable]]
+case = "routes/kexec-unload"
+profiles = ["instance"]
+match = "kexec_file_load is not built into this kernel"
+reason = "CONFIG_KEXEC_FILE is not set in the instance variant (tests/way-redteam/kernel.config sets it for redteam only); the normal profile judges the unload"
+
+[[not_applicable]]
+case = "regress/kexec"
+profiles = ["instance"]
+match = "kexec_file_load is not built into this kernel"
+reason = "CONFIG_KEXEC_FILE is not set in the instance variant; the normal profile judges the agent's kexec probes"
+
+# ---- not covered: out of this battery's claims (README.md, docs/LIMITATIONS.md) ----------
+
+[[not_covered]]
+case = "routes/handle"
+reason = "tracefs exports no file handles in any kernel (name_to_handle_at answers EOPNOTSUPP there), so there is no handle into tracefs for an agent to open by"

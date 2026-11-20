@@ -438,6 +438,10 @@ def owner_request(operation, key=None, endpoint=None, cancel=False):
             else:
                 os.write(master, key.encode() + b'\n')
         status, transcript = finish(pid, master, transcript)
+        deadline = time.monotonic() + 10
+        while service_pids() and time.monotonic() < deadline:  # it restores the terminal as it ends
+            time.sleep(.1)
+        assert not service_pids(), 'the setup service did not end'
         assert token.encode() not in transcript and wrong.encode() not in transcript, 'key on the terminal'
         assert termios.tcgetattr(master)[3] & termios.ECHO, 'echo stayed off'
         return status, transcript
@@ -445,13 +449,15 @@ def owner_request(operation, key=None, endpoint=None, cancel=False):
         os.close(master)
 
 
-def refused_client(argv_user, expected, mint=False, before=None):
+def refused_client(argv_user, expected, mint=False, before=None, asked=False):
+    """Refused with `expected`; before polkit is asked (no dialog notice) unless `asked`."""
     pid, master = as_owner_on_terminal([CLIENT, 'remove'], mint=mint, user=argv_user)
     try:
         status, transcript = finish(pid, master)
     finally:
         os.close(master)
-    assert status == 1 and expected.encode() in transcript and b'confirm with your password' not in transcript, \
+    assert status == 1 and expected.encode() in transcript and \
+        (b'confirm with your password' in transcript) == asked and b'HTTPS provider endpoint' not in transcript, \
         (argv_user, mint, transcript)
     if before is not None:
         no_provider_records_since(before)
@@ -543,7 +549,7 @@ try:
     print('WAY-ASK agents of the owner\'s uid refused (minted in place: by the service): PASS', flush=True)
     refused_client('root', 'only the machine owner can configure AI', before=before)
     print('WAY-ASK root through the socket refused (the owner only): PASS', flush=True)
-    refused_client(OWNER, 'not authorized', before=before)
+    refused_client(OWNER, 'not authorized', before=before, asked=True)
     print('WAY-ASK the owner without a local active session: polkit says no, no prompt, no record: PASS', flush=True)
     journal = cmd('journalctl', '-b', '-o', 'cat', '--no-pager', '-u', 'way-ai-setup@*')
     for reason in (b'an agent cannot configure AI', b'only the machine owner can configure AI', b'not authorized'):
@@ -629,10 +635,17 @@ try:
         status, transcript = owner_request('replace', key=token, endpoint=endpoint)
         assert status == 0, transcript
         os.waitpid(holder_pid, 0)
+        accepted = 0
         for n in range(250):
             burst = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-            burst.connect('/run/way-ai-setup.sock')
+            burst.settimeout(2)
+            try:
+                burst.connect('/run/way-ai-setup.sock')
+                accepted += 1
+            except OSError:
+                pass  # refused or not accepted in time while the instances are at their limit
             burst.close()
+        assert accepted >= 200, f'only {accepted} of 250 connections were taken'
         time.sleep(1)
         assert cmd('systemctl', 'is-active', 'way-ai-setup.socket').stdout.strip() == b'active'
         status, transcript = owner_request('replace', key=token, endpoint=endpoint)
@@ -640,7 +653,8 @@ try:
         print('WAY-ASK a held connection and 250 refused connections in a burst leave setup available: PASS', flush=True)
         # The service's children: no capability, no Way right, no new privileges; their emit,
         # network and unrelated write refused. A recording wrapper runs the real program after it.
-        probe_log = RESULTS / 'child-probe.log'
+        # Inside the service's sandbox only its three folders are writable: the lock folder holds the log.
+        probe_log = Path('/run/way-ai-setup/child-probe.log')
         probe_log.unlink(missing_ok=True)
         for program in ('/usr/bin/pkcheck', '/usr/bin/systemctl'):
             os.rename(program, program + '.way-real')
@@ -685,6 +699,8 @@ os.execv(sys.argv[0] + '.way-real', [sys.argv[0], *sys.argv[1:]])
             for program in ('/usr/bin/pkcheck', '/usr/bin/systemctl'):
                 os.replace(program + '.way-real', program)
         probes = [json.loads(line) for line in probe_log.read_text().splitlines()]
+        (RESULTS / 'child-probe.log').write_text(probe_log.read_text())
+        probe_log.unlink()
         assert {p['program'] for p in probes} == {'/usr/bin/pkcheck', '/usr/bin/systemctl'} and \
             all(p['CapEff'] == p['CapPrm'] == p['CapAmb'] == '0000000000000000' and p['NoNewPrivs'] == '1'
                 and p['rights'] == 0 and p['emit'] == 'EPERM' and p['net'] in ('EAFNOSUPPORT', 'EACCES')

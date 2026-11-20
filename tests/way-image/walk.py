@@ -1369,7 +1369,8 @@ def ai_setup_refusals(boot):
     limit, docs/LIMITATIONS.md.)"""
     start = audit_last_seq(boot.command('way-audit-check', expected=None, timeout=120))
     # The owner on the serial console: its terminal is a serial line, refused by the service.
-    out = boot.command('timeout 20 way-ai-setup set < /dev/null', expected=None, timeout=60)
+    # --foreground: timeout would otherwise move the client out of the terminal's foreground.
+    out = boot.command('timeout --foreground 20 way-ai-setup set < /dev/null', expected=None, timeout=60)
     assert "the descriptor is not the requester's own controlling terminal" in out and \
         'confirm with your password' not in out and 'HTTPS provider endpoint' not in out, \
         f'the setup client from the serial login: {out}'

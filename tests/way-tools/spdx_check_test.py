@@ -12,6 +12,11 @@ form, #[path] with a comment, a computed path (fails closed), a form inside a st
 parentheses, and five malformed expressions. GPL-3.0: a GPL-2.0-only file including a GPL-3.0
 header fails, directly and through others; a dual GPL-2.0-only OR GPL-3.0 header passes. The
 include exception table: an exact entry covers its include, a stale one fails.
+Review r2, each shown failing before its fix: a header under Apache-2.0 OR GPL-3.0-or-later; a
+quoted #include_next beside the includer (it is not that file) and one found nowhere (fails
+closed); a Rust path through cfg_attr; a raw C string before an include; an absolute angle name;
+an angle name that ends in a tracked path; a digraph %:include; a backslash with blanks before
+the newline; a second computed Rust include in a file whose first is excused.
 
 Each case is a scratch repository holding this repository's LICENSES/ and a few files; the
 check must fail or pass it as said. APACHE: a GPL-2.0-only file that includes an Apache-2.0
@@ -165,7 +170,7 @@ def main():
            "GPL-2.0-only kernel/series/0001-r.patch:rust/way/x.rs includes Apache-2.0 svc/iface.h")
     expect("a header under X AND Apache-2.0 still carries Apache's terms", "and-header",
            {"svc/iface.h": c_file("GPL-3.0-or-later AND Apache-2.0", body=""), "k/a.c": c_file("GPL-2.0-only", '"../svc/iface.h"')},
-           1, "includes Apache-2.0 svc/iface.h")
+           1, "includes Apache-2.0 AND GPL-3.0 svc/iface.h")
     expect("a header under (A OR B) AND Apache-2.0 carries them in every choice", "and-or-header",
            {"svc/iface.h": c_file("(GPL-2.0-only OR GPL-3.0-or-later) AND Apache-2.0", body=""),
             "k/a.c": c_file("GPL-2.0-only", '"../svc/iface.h"')}, 1, "includes Apache-2.0 svc/iface.h")
@@ -186,6 +191,34 @@ def main():
            {"svc/g.h": c_file("GPL-2.0-only OR GPL-3.0-or-later", body=""), "k/a.c": c_file("GPL-2.0-only", '"../svc/g.h"')}, 0)
     expect("a GPL-3.0-or-later file including a GPL-3.0-or-later header passes", "gpl3-gpl3",
            {"svc/g3.h": c_file("GPL-3.0-or-later", body=""), "svc/a.c": c_file("GPL-3.0-or-later", '"g3.h"')}, 0)
+    # Review r2 (each failed before its fix)
+    expect("a header under Apache-2.0 OR GPL-3.0-or-later, forbidden in every choice, fails", "r2-or-forbidden",
+           {"svc/x.h": c_file("Apache-2.0 OR GPL-3.0-or-later", body=""), "k/a.c": c_file("GPL-2.0-only", '"../svc/x.h"')},
+           1, "GPL-2.0-only k/a.c includes Apache-2.0 OR GPL-3.0 svc/x.h")
+    expect("#include_next of a quoted name skips the file beside the includer", "r2-next",
+           {"svc/iface.h": APACHE_H, "k/iface.h": f"/* {MARK}GPL-2.0-only */\n#include_next \"iface.h\"\n"},
+           1, "GPL-2.0-only k/iface.h includes Apache-2.0 svc/iface.h")
+    expect("#include_next of a quoted name found nowhere else fails closed", "r2-next-alone",
+           {"k/only.h": f"/* {MARK}GPL-2.0-only */\n#include_next \"only.h\"\n"},
+           1, "cannot be resolved: k/only.h: only.h")
+    expect("a Rust path given through cfg_attr fails", "r2-cfg-attr",
+           {"svc/iface.h": APACHE_H, "h/src/lib.rs": f"// {MARK}GPL-2.0-only\n#[cfg_attr(all(), path = \"../../svc/iface.h\")]\nmod m;\n"},
+           1, "includes Apache-2.0 svc/iface.h")
+    expect("a raw C string does not hide a later include", "r2-craw",
+           {"svc/iface.h": APACHE_H, "h/src/lib.rs": f"// {MARK}GPL-2.0-only\nconst C: &core::ffi::CStr = cr\"\\\";\n"
+                                                    "const H: &str = include_str!(\"../../svc/iface.h\");\n"},
+           1, "includes Apache-2.0 svc/iface.h")
+    expect("an angle include of an absolute path fails closed", "r2-abs",
+           {"k/a.c": c_file("GPL-2.0-only", "</abs/x/iface.h>")}, 1, "cannot be resolved: k/a.c: /abs/x/iface.h")
+    expect("an angle include that ends in a tracked path of this tree is that file", "r2-prefix",
+           {"svc/gate/iface.h": APACHE_H, "k/a.c": c_file("GPL-2.0-only", "<waylinux/svc/gate/iface.h>")},
+           1, "includes Apache-2.0 svc/gate/iface.h")
+    expect("a digraph %:include fails", "r2-digraph",
+           {"svc/iface.h": APACHE_H, "k/a.c": f"/* {MARK}GPL-2.0-only */\n%:include \"../svc/iface.h\"\n"},
+           1, "includes Apache-2.0 svc/iface.h")
+    expect("a backslash with trailing blanks before the newline still splices", "r2-splice-blank",
+           {"svc/iface.h": APACHE_H, "k/a.c": f"/* {MARK}GPL-2.0-only */\n#include \\  \n \"../svc/iface.h\"\n"},
+           1, "includes Apache-2.0 svc/iface.h")
     # TEXTS
     expect("an identifier without a text under LICENSES/ fails", "notext",
            {"a.c": c_file("MIT")}, 1, "licence MIT used in a.c has no text")
@@ -206,6 +239,20 @@ def main():
     run("exc", {"k/a.c": c_file("GPL-2.0-only", '"gen.skel.h"')})
     repo = SCRATCH / "exc"
     names = subprocess.check_output(["git", "ls-files"], cwd=repo, text=True).split("\n")
+    run("exc-rs", {"h/src/lib.rs": f"// {MARK}GPL-2.0-only\n"
+                                    "include!(concat!(env!(\"OUT_DIR\"), \"/a.rs\"));\n"
+                                    "include!(concat!(env!(\"OUT_DIR\"), \"/b.rs\"));\n"})
+    rs_repo = SCRATCH / "exc-rs"
+    rs_names = subprocess.check_output(["git", "ls-files"], cwd=rs_repo, text=True).split("\n")
+    one = {("h/src/lib.rs", 'include!(concat!(env!("OUT_DIR"),"/a.rs"))'): "the first generated file"}
+    cases += 1
+    got = spdx_check.licence_rules(rs_repo, rs_names, one)
+    ok = got == ['GPL-2.0-only h/src/lib.rs reaches an include that cannot be resolved: '
+                 'h/src/lib.rs: include!(concat!(env!("OUT_DIR"),"/b.rs"))']
+    print(f"spdx-check-test: {'ok' if ok else 'WRONG'} a computed Rust include is excused only by its exact call")
+    if not ok:
+        wrong += 1
+        print(got, file=sys.stderr)
     for what, table, good in (
             ("an exact include exception covers its include", {("k/a.c", "gen.skel.h"): "generated at build time"},
              lambda f: not f),

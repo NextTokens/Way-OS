@@ -30,19 +30,27 @@ through other files. Licences are read as SPDX expressions (AND, OR, WITH, paren
 is GPL-2.0-only when every way of meeting its expression includes GPL-2.0-only (or the kernel's
 GPL-2.0), and a header carries Apache-2.0 (or GPL-3.0) when every way includes it; so
 "X AND Apache-2.0" carries Apache's terms and "GPL-2.0-only OR Apache-2.0" does not. A file
-takes in another by C #include (read as the preprocessor reads it: comments removed,
-backslash-newlines joined, an include in a comment not counted) and by Rust include!,
-include_str!, include_bytes! (any delimiter, raw strings) and #[path] (comments and strings
-skipped). Every file a kernel patch adds is kernel code, GPL-2.0-only unless its own added
+takes in another by C #include and #include_next (read as the preprocessor reads it: comments
+removed, a backslash with blanks before the newline joined, the digraph %: for #, an include in
+a comment not counted) and by Rust include!, include_str!, include_bytes! (any delimiter) and
+path = in #[path] or #[cfg_attr(...)] (comments and plain, raw, byte and C strings skipped). Every file a kernel patch adds is kernel code, GPL-2.0-only unless its own added
 licence line says otherwise, and is read the same way. Resolution as the compiler would find a
 file, as far as this tree tells: a quoted name beside the includer first, then (like an -I
-option) every tracked file whose path ends in it; an angle name only the second way. What is
+option) every tracked file whose path ends in it, and the tracked file the name itself ends in
+(an -I above this tree); an angle name only those two ways; #include_next never the includer's
+own folder. An absolute name fails. What is
 found nowhere: an angle name is a system or kernel header (outside this tree, allowed); an
 include of a kernel file that no patch adds is an upstream kernel file (allowed); a quoted
 name, a macro include or a computed Rust path of any other file FAILS, unless it is named,
-exactly and with a reason, in INCLUDE_EXCEPTIONS (a stale entry fails). Not followed: the
-implicit module files of Rust's `mod name;` (they are the crate's own files, labelled each on
-its own).
+exactly and with a reason, in INCLUDE_EXCEPTIONS (a computed Rust include by the exact text of
+its call; a stale entry fails).
+Limits, stated rather than checked: the implicit module files of Rust's `mod name;` are not
+followed (they are the crate's own files, labelled each on its own); only .c, .h and .rs files
+are read for includes, so what a tracked .inc, .def or .S file includes is not walked; an angle
+name found nowhere in this tree is taken for a system or kernel header, so an -I option that
+reaches a tracked file under another name (a symbolic link, a generated copy) is not seen; a
+tracked symbolic link to a folder, or one that points at nothing, is skipped (none is tracked
+today).
 """
 
 import argparse
@@ -93,17 +101,19 @@ EXCEPTIONS = {name: _STAMPED for name in (
 # (file or patch:file, include as written) -> reason: includes of GPL-2.0-only files that name
 # no file of this tree and are not system or kernel headers. Each is exact and must still be
 # met (a stale one fails), like EXCEPTIONS.
+# A computed Rust include is keyed by the exact text of its call, blanks dropped, so another or a
+# changed one is not excused.
 _KERNEL_SOURCES = ("the include!(concat!(env!(\"OUT_DIR\"), ...)) file is written by the package's own "
                    "GPL-2.0-only build.rs, and holds only #[path] modules naming files of the kernel "
                    "tree (GPL-2.0-only, outside this repository); see docs/LICENSING.md")
 _SKELETON = ("a BPF skeleton that bpftool generates at build time from the GPL-2.0-only .bpf.c "
              "beside it (kernel/bpf/sched/Makefile); it is never tracked")
 INCLUDE_EXCEPTIONS = {
-    ("hosttests/way-consent/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
-    ("hosttests/way-decide/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
-    ("hosttests/way-engine/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
-    ("hosttests/way-store/src/lib.rs", "include!(...)"): _KERNEL_SOURCES,
-    ("tests/way-redteam/host/long_model.rs", "include!(...)"):
+    ("hosttests/way-consent/src/lib.rs", 'include!(concat!(env!("OUT_DIR"),"/consent_src.rs"))'): _KERNEL_SOURCES,
+    ("hosttests/way-decide/src/lib.rs", 'include!(concat!(env!("OUT_DIR"),"/sources.rs"))'): _KERNEL_SOURCES,
+    ("hosttests/way-engine/src/lib.rs", 'include!(concat!(env!("OUT_DIR"),"/engine_src.rs"))'): _KERNEL_SOURCES,
+    ("hosttests/way-store/src/lib.rs", 'include!(concat!(env!("OUT_DIR"),"/logic.rs"))'): _KERNEL_SOURCES,
+    ("tests/way-redteam/host/long_model.rs", 'include!(env!("RT_ENGINE_SRC"))'):
         "include!(env!(\"RT_ENGINE_SRC\")): tests/way-redteam/host-test.sh points it at a file it "
         "assembles from the kernel tree's engine sources (GPL-2.0-only, outside this repository)",
     ("kernel/bpf/sched/scx_way.c", "scx_way.bpf.skel.h"): _SKELETON,
@@ -250,8 +260,9 @@ def patch_files(text: str):
 def c_includes(text: str):
     """[(form, name)] of the #include directives of C text as the preprocessor sees them:
     backslash-newlines joined, comments replaced by a space, string and character literals
-    kept whole. form: "q" for "name", "a" for <name>, "m" for anything else (a macro)."""
-    text = text.replace("\\\r\n", "").replace("\\\n", "")
+    kept whole. form: "q" for "name", "a" for <name>, "nq" and "na" for the same with
+    #include_next, "m" for anything else (a macro). The digraph %: counts as #."""
+    text = re.sub(r"\\[ \t]*\r?\n", "", text)  # GCC splices a backslash, blanks, newline
     out, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
@@ -273,13 +284,13 @@ def c_includes(text: str):
             i += 1
     found = []
     for line in "".join(out).split("\n"):
-        m = re.match(r"\s*#\s*include(?:_next)?\b\s*(.*?)\s*$", line)
+        m = re.match(r"\s*(?:#|%:)\s*include(_next)?\b\s*(.*?)\s*$", line)
         if not m:
             continue
-        rest = m.group(1)
+        rest, nxt = m.group(2), "n" if m.group(1) else ""
         q = re.match(r"\"([^\"]+)\"", rest)
         a = re.match(r"<([^>]+)>", rest)
-        found.append(("q", q.group(1)) if q else ("a", a.group(1)) if a else ("m", rest))
+        found.append((nxt + "q", q.group(1)) if q else (nxt + "a", a.group(1)) if a else ("m", rest))
     return found
 
 
@@ -303,15 +314,15 @@ def rust_tokens(text: str):
                     depth, i = depth - 1, i + 2
                 else:
                     i += 1
-        elif (m := re.match(r"b?r(#*)\"", text[i:i + 300])):
+        elif (m := re.match(r"[bc]?r(#*)\"", text[i:i + 300])):
             close = "\"" + m.group(1)
             start = i + m.end()
             j = text.find(close, start)
             j = n if j < 0 else j
             out.append(("str", text[start:j]))
             i = j + len(close)
-        elif c == "\"" or text.startswith("b\"", i):
-            j = i + (2 if c == "b" else 1)
+        elif c == "\"" or text.startswith(("b\"", "c\""), i):
+            j = i + (1 if c == "\"" else 2)
             value = []
             while j < n and text[j] != "\"":
                 if text[j] == "\\" and j + 1 < n:
@@ -339,13 +350,43 @@ def rust_tokens(text: str):
     return out
 
 
+def _call_text(toks, k):
+    """The tokens from toks[k] through the bracket that closes the first one opened after it,
+    joined without blanks (strings in double quotes): the normalised text of a macro call or
+    attribute value."""
+    out, depth, j = [], 0, k
+    while j < len(toks):
+        kind, value = toks[j]
+        out.append(f'"{value}"' if kind == "str" else value)
+        if (kind, value) in (("punct", "("), ("punct", "["), ("punct", "{")):
+            depth += 1
+        elif (kind, value) in (("punct", ")"), ("punct", "]"), ("punct", "}")):
+            depth -= 1
+            if depth <= 0:
+                break
+        j += 1
+    return "".join(out)
+
+
 def rust_includes(text: str):
     """[(form, name)] of what Rust text takes in by path: include!, include_str! and
-    include_bytes! with any delimiters, and #[path = ...]. form "q" for a literal path
-    (relative to the file's folder), "m" for a computed one."""
+    include_bytes! with any delimiters, and path = ... in #[path = ...] or inside
+    #[cfg_attr(..., path = ...)]. form "q" for a literal path (relative to the file's folder),
+    "m" for a computed one, named by the exact normalised text of the call."""
     toks = rust_tokens(text)
     found = []
+    attr = []  # (attribute name, bracket depth) of the attributes open at this token
+    depth = 0
     for k, (kind, value) in enumerate(toks):
+        if kind == "punct" and value in "([{":
+            depth += 1
+            if value == "[" and k >= 1 and toks[k - 1] in (("punct", "#"), ("punct", "!")):
+                name = toks[k + 1][1] if k + 1 < len(toks) and toks[k + 1][0] == "ident" else ""
+                attr.append((name, depth))
+        elif kind == "punct" and value in ")]}":
+            if attr and attr[-1][1] == depth and value == "]":
+                attr.pop()
+            depth -= 1
         if kind == "ident" and value in ("include", "include_str", "include_bytes") \
                 and toks[k + 1:k + 2] == [("punct", "!")] and k + 2 < len(toks) \
                 and toks[k + 2] in (("punct", "("), ("punct", "["), ("punct", "{")):
@@ -354,14 +395,18 @@ def rust_includes(text: str):
             if len(arg) == 2 and arg[0][0] == "str" and arg[1] == ("punct", close):
                 found.append(("q", arg[0][1]))
             else:
-                found.append(("m", f"{value}!(...)"))
-        elif kind == "ident" and value == "path" and k >= 1 and toks[k - 1] == ("punct", "[") \
-                and toks[k + 1:k + 2] == [("punct", "=")]:
+                found.append(("m", _call_text(toks, k)))
+        elif kind == "ident" and value == "path" and attr \
+                and toks[k + 1:k + 2] == [("punct", "=")] \
+                and (toks[k - 1] == ("punct", "[") or
+                     (toks[k - 1] == ("punct", ",") and attr[-1][0] == "cfg_attr")):
             arg = toks[k + 2:k + 4]
-            if len(arg) == 2 and arg[0][0] == "str" and arg[1] == ("punct", "]"):
+            if len(arg) == 2 and arg[0][0] == "str" and arg[1] in (("punct", "]"), ("punct", ")"),
+                                                                    ("punct", ",")):
                 found.append(("q", arg[0][1]))
             else:
-                found.append(("m", "#[path = ...]"))
+                found.append(("m", "path=" + (f'"{arg[0][1]}"' if arg and arg[0][0] == "str"
+                                              else arg[0][1] if arg else "")))
     return found
 
 
@@ -428,16 +473,17 @@ def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDD
         for i in range(len(parts)):
             kernel_tail.setdefault("/".join(parts[i:]), []).append(node)
 
-    def resolve(folder, form, inc, kernel):
+    def resolve(node, folder, form, inc, kernel):
         """(targets, resolved?) of one include, as the compiler would find it as far as this
         tree tells: a quoted name beside the includer first, then everywhere an -I option
         could point (every tracked file whose path ends in it); an angle name only the
         second way. A kernel file's includes are also looked for among the files the patches
         add; one found nowhere is an upstream kernel file, outside this tree."""
-        if form == "m":
-            return [], False
+        if form == "m" or inc.startswith("/"):
+            return [], False  # a macro, or an absolute path: nothing here says what it is
+        nxt, form = form.startswith("n"), form[-1]
         here = os.path.normpath(os.path.join(folder, inc))
-        if form == "q":
+        if form == "q" and not nxt:
             if kernel and here in kernel_nodes:
                 return [kernel_nodes[here]], True
             if not kernel and here in tracked_set:
@@ -446,6 +492,11 @@ def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDD
         while tail.startswith("../"):
             tail = tail[3:]
         found = by_tail.get(tail, []) + (kernel_tail.get(tail, []) if kernel else [])
+        # A name that ends in a path of this tree (an -I above it) is that file.
+        parts = tail.split("/")
+        found += [s for s in ("/".join(parts[i:]) for i in range(1, len(parts))) if s in tracked_set]
+        if nxt:  # #include_next searches past the includer's own folder
+            found = [f for f in found if f != node and os.path.dirname(f.split(":")[-1]) != folder]
         if found:
             return found, True
         # Not in this tree: an angle name is a system or kernel header; so is anything a kernel
@@ -455,7 +506,7 @@ def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDD
     edges, unresolved = {}, {}
     for node, (folder, incs, kernel) in includes.items():
         for form, inc in incs:
-            targets, ok = resolve(folder, form, inc, kernel)
+            targets, ok = resolve(node, folder, form, inc, kernel)
             edges.setdefault(node, []).extend(targets)
             if not ok:
                 unresolved.setdefault(node, []).append(inc)
@@ -476,9 +527,16 @@ def licence_rules(root: Path, paths, include_exceptions: dict, forbidden=FORBIDD
                 if nxt in seen:
                     continue
                 seen.add(nxt)
-                hit = [name for name, ids in forbidden.items() if requires(labels.get(nxt), ids)]
+                # Forbidden when every way of meeting the header's expression meets a forbidden
+                # licence, one set or another ("Apache-2.0 OR GPL-3.0-or-later" is).
+                label = labels.get(nxt)
+                hit = ""
+                if requires(label, set().union(*forbidden.values())):
+                    alone = [name for name, ids in forbidden.items() if requires(label, ids)]
+                    hit = " AND ".join(alone) or " OR ".join(
+                        name for name, ids in forbidden.items() if any(alt & ids for alt in label[2]))
                 if hit:
-                    failures.append(f"GPL-2.0-only {root_node} includes {hit[0]} {nxt}"
+                    failures.append(f"GPL-2.0-only {root_node} includes {hit} {nxt}"
                                     + (f" through {' -> '.join(chain[1:])}" if len(chain) > 1 else ""))
                     continue
                 stack.append((nxt, chain + [nxt]))

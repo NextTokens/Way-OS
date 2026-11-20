@@ -95,12 +95,13 @@ if [ "$(cat packages/kind)" = standard ]; then
     # The standard test image's in-guest TPM is the distribution's swtpm (preview.list);
     # its AppArmor profile admits the service's state folder and the proxy device's
     # creation (vtpmx_ioc_new_dev requires CAP_SYS_ADMIN, drivers/char/tpm/tpm_vtpm_proxy.c),
-    # and the profile cache is compiled again with that rule. Debian's swtpm ships the same
-    # profile and local include.
-    [ -f /etc/apparmor.d/usr.bin.swtpm ] || fail 'swtpm ships no AppArmor profile on this base' 
-    printf '# The Way test image keeps its software TPM state here (way-image-tpm.service).\nowner /run/way-image-tpm/ rw,\nowner /run/way-image-tpm/** rwk,\n# --vtpm-proxy opens /dev/vtpmx and creates the device, which needs CAP_SYS_ADMIN.\n/dev/vtpmx rw,\ncapability sys_admin,\n' \
-        > /etc/apparmor.d/local/usr.bin.swtpm
-    apparmor_parser -r -W /etc/apparmor.d/usr.bin.swtpm
+    # and the profile cache is compiled again with that rule. Debian's swtpm (0.7) ships no
+    # AppArmor profile: the software TPM runs without one there, as Debian ships it, and the
+    # image adds none.
+    if [ -f /etc/apparmor.d/usr.bin.swtpm ]; then
+        fail 'swtpm ships an AppArmor profile on this base: give it the local rule of the default base'
+    fi
+    echo 'WAY-IMAGE swtpm: no AppArmor profile on the Debian base (as Debian ships it)'
 fi
 cp guest/50-way-image.rules /etc/polkit-1/rules.d/
 # Kernel exposure settings of our own, not a distribution package's (the drop-in says why).
@@ -148,6 +149,15 @@ welcome-dialog-last-shown-version='50'
 idle-delay=uint32 0
 [org/gnome/desktop/notifications]
 show-banners=false
+DCONF
+# No wallpaper picture until the brand (unit B6): GNOME's own default colour, not Debian's
+# artwork (desktop-base, which gnome-control-center needs, is installed and not shown). The
+# walk's desktop detector keys on that colour (tests/way-image/screens.py).
+cat > /etc/dconf/db/local.d/02-way-background <<'DCONF'
+[org/gnome/desktop/background]
+picture-uri=''
+picture-uri-dark=''
+color-shading-type='solid'
 DCONF
 dconf update
 # The host name only, from the brand's configuration (the brand itself is unit B6's).
@@ -209,6 +219,11 @@ mkdir -p /etc/initramfs-tools/conf.d
 printf 'MODULES=most\nRESUME=none\n' > /etc/initramfs-tools/conf.d/way-image.conf
 SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" update-initramfs -c -k "$release" > "$WAY_RESULTS/initramfs.log" 2>&1
 # The distribution's kernels and loaders went before the package step (guest/boot-purge.sh above).
+# The cloud image's GRUB settings (root=PARTUUID=, which the build replaces, and its timeout)
+# are not a package's once grub-cloud-amd64 is purged: they go; this image's own follow.
+rm -f /etc/default/grub.d/10_cloud.cfg /etc/default/grub.d/15_timeout.cfg
+[ -z "$(find /etc/default/grub.d -mindepth 1 ! -name 99-way-image.cfg -print -quit 2>/dev/null)" ] ||
+    fail "GRUB settings of no owner: $(ls /etc/default/grub.d)"
 mkdir -p /etc/default/grub.d
 cat > /etc/default/grub.d/99-way-image.cfg <<'GRUB'
 GRUB_DEFAULT=0
@@ -229,6 +244,9 @@ old_root_uuid=$(blkid -s UUID -o value /dev/vda1)
 [ "$(grub-probe --target=fs_uuid /boot/grub)" = "$old_root_uuid" ] || fail '/boot is not on the root file system'
 sed -i "s/$old_root_uuid/$root_uuid/g" /boot/grub/grub.cfg
 grep -q "vmlinuz-$release" /boot/grub/grub.cfg || fail 'Way boot entry absent'
+# The root by its file system's identity, which the build rewrites with the boot entries.
+grep -q "vmlinuz-$release root=UUID=$root_uuid " /boot/grub/grub.cfg && ! grep -q 'PARTUUID' /boot/grub/grub.cfg ||
+    fail 'Way boot entry does not name the root file system by its UUID'
 first_kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]].*\/vmlinuz-\([^[:space:]]*\).*/\1/p' /boot/grub/grub.cfg | head -1)
 [ "$first_kernel" = "$release" ] || fail "default kernel is $first_kernel"
 ! ls /boot/vmlinuz-* | grep -qv "vmlinuz-$release$" || fail 'a kernel other than ours is installed'

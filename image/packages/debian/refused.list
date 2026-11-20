@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Packages of Debian 13 that the Debian image does not ship, by category. One entry per line:
+#
+#   <package name or glob>  <category>  <state>
+#
+# state "refused": never in debian/preview.list; the image builder purges it, the image carries
+# an APT preference (Pin-Priority -1) that refuses it, and image/packages/check.py --base debian
+# fails a built image that has it installed. Debian's kernels and Secure Boot loaders are not
+# listed here: image/debian/boot-purge.sh purges them before the package step and
+# image/debian/way-boot.pref refuses them.
+
+# Cloud provisioning, and the cloud image's own GRUB configuration (riding on the loaders).
+cloud-init                      cloud-provisioning  refused
+cloud-guest-utils               cloud-provisioning  refused
+cloud-initramfs-growroot        cloud-provisioning  refused
+cloud-image-utils               cloud-provisioning  refused
+cloud-utils                     cloud-provisioning  refused
+grub-cloud-amd64                cloud-provisioning  refused
+
+# The automatic updater, and the bug reporter that sends reports to Debian.
+unattended-upgrades             updater             refused
+reportbug                       bug-reporting       refused
+python3-reportbug               bug-reporting       refused
+popularity-contest              usage-statistics    refused
+
+# The package store (the archive entries are disabled).
+gnome-software                  store               refused
+gnome-software-common           store               refused
+gnome-software-plugin-deb       store               refused
+gnome-software-plugin-flatpak   store               refused
+flatpak                         store               refused
+
+# The cloud image's network layer (NetworkManager manages the network).
+netplan.io                      network-layer       refused
+netplan-generator               network-layer       refused
+python3-netplan                 network-layer       refused
+ifupdown                        network-layer       refused
+
+# The metapackages: their members are named in debian/preview.list instead.
+gnome-core                      metapackage         refused
+gnome                           metapackage         refused
+task-*                          metapackage         refused
+
+# Remote login (a hardened preview ships no server by default).
+openssh-server                  remote-login        refused
+openssh-sftp-server             remote-login        refused
+ssh-import-id                   remote-login        refused
+
+# Tracing and BPF tools.
+bpftool                         tracing-bpf         refused
+bpfcc-tools                     tracing-bpf         refused
+python3-bpfcc                   tracing-bpf         refused
+bpftrace                        tracing-bpf         refused
+strace                          tracing-bpf         refused
+
+# Binary tools.
+binutils                        binary-tools        refused
+binutils-common                 binary-tools        refused
+binutils-x86-64-linux-gnu       binary-tools        refused
+
+# A setuid-root elevation program nothing needs (the AI setup service asks polkit itself).
+pkexec                          setuid-elevation    refused
+
+# An X session or X server (the desktop is Wayland only: tools/instance/payloads/desktop/
+# wayland-only.sh, run on the image as built).
+gnome-session-xsession          x-session           refused
+xserver-xorg                    x-session           refused
+xserver-xorg-core               x-session           refused
+xorg                            x-session           refused
+xvfb                            x-session           refused

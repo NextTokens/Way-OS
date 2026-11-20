@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# This project's own packages in the Debian image: none yet. The WayLinux brand packages
+# (image/packages/own.list on the default base) are re-aimed at Debian by unit B6 way-debbrand.

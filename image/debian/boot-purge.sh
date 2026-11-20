@@ -20,7 +20,9 @@ export DEBIAN_FRONTEND=noninteractive
 install -m 644 guest/way-boot.pref /etc/apt/preferences.d/way-boot.pref
 # Installed (or half-installed, or remembered) packages of the two kinds, by the pin's patterns.
 kernel_re='^linux-(image|headers|kbuild|signed)-'
-loader_re='^(shim|shim-signed|shim-signed-common|shim-unsigned|shim-helpers-amd64-signed|grub-efi-amd64-signed|grub-efi-amd64|fwupd-amd64-signed)$'
+# grub-cloud-amd64 (the cloud image's GRUB configuration) depends on the signed loaders: it goes
+# with them, named, so that the plan check sees no removal it was not told of.
+loader_re='^(shim|shim-signed|shim-signed-common|shim-unsigned|shim-helpers-amd64-signed|grub-efi-amd64-signed|grub-efi-amd64|fwupd-amd64-signed|grub-cloud-amd64)$'
 dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' |
     awk -v k="$kernel_re" -v l="$loader_re" '$1 !~ /^u?n/ && ($2 ~ k || $2 ~ l) {print $2}' |
     LC_ALL=C sort > /var/tmp/way-boot-purge.list

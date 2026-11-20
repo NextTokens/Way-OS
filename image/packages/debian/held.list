@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Packages the Debian image builder keeps at the builder disk's version instead of the snapshot's:
+# none. Every installed package, the BIOS boot chain (grub-pc-bin, grub2-common, grub-common)
+# too, is at the version of the pinned snapshot; the builder installs GRUB onto the disk itself
+# after the package step. One glob per line, matched against installed package names.

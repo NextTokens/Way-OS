@@ -13,7 +13,8 @@ no record of priority 0 to 4 (this suite has no entry in `tools/kernel-log.allow
 
 | Case | What it shows |
 |---|---|
-| large permission table without a contiguous block | A profile whose file rules carry a 30000-entry permission table (1.56 MB in the kernel, an order-9 request if it must be contiguous) loads, is replaced by one with 30001 entries, and is removed, while every page request of order 4 or more of the loading task fails (`fail_page_alloc`: `task-filter`, `min-order=4`, `probability=100`, `ignore-gfp-wait=N`; `guest/aa_perms.c` marks itself through `/proc/self/make-it-fail` for the one write). A control first loads the same profile without injection. Each load must have met the injection (`aa_perms injected=N`, N > 0, read from the injection's own counter); the kernel's records of the profile must be a load, a replacement and a removal with no `error=` |
+| large permission table without a contiguous block | A profile whose file rules carry a 30000-entry permission table (1.56 MB in the kernel, an order-9 request if it must be contiguous) loads, is replaced by one with 30001 entries, and is removed, while every page request of order 4 or more of the loading task fails (`fail_page_alloc`: `task-filter`, `min-order=4`, `probability=100`, `ignore-gfp-wait=N`; `guest/aa_perms.c` marks itself through `/proc/self/make-it-fail` for the one write). A control first loads the same profile without injection. Each load must have met the injection (`aa_perms injected=N`, N > 0, read from the injection's own counter); the kernel's records of the profile must be a load, a replacement and a removal with no `error=`. A refusal is named for what it is: `..._refused_by_the_missing_fallback` when the kernel gave errno 12 and the record `"failed to unpack - perms" error=-12`, `..._refused_otherwise` for anything else |
+| broken profile with the same table | Under the same injection, a profile of 30000 entries that ends in the middle of its table: the kernel allocates the table from the fallback, finds the profile broken and frees the table on its error path (the changed `kvfree`, on vmalloc memory), and refuses it as broken: errno 71 and the record `"failed to unpack - perms" error=-71`; it is not listed. A kernel without the fallback refuses it with errno 12 before it reads an entry |
 
 Why it is deterministic: the injection fails every request at or above the order for that task,
 whatever memory holds, so the load meets "no free contiguous block" on every run; what memory
@@ -40,9 +41,26 @@ guard of the desktop layer's package install
 refused a profile during the install, naming it). Around a load the kernel accepts, the guard
 passes and counts it (`accepted=1 refused=0`); around a profile that ends in the middle of its
 permission table, which the kernel refuses with `-EPROTO`, the guard fails with
-`FAILED apparmor refused "way-aaguard-broken": ...` and counts it. The guard's lines are shown
+`FAILED apparmor refused "way-aaguard-broken": ...` and counts it. A source profile with a
+syntax error makes the real `apparmor_parser` fail before the kernel sees anything: given that
+output as the install log, the guard fails with `FAILED apparmor parser: AppArmor parser error
+...` (`refused=0 parser-failures=1`), and passes an empty log. The guard's lines are shown
 with the prefix `WAY-AAGUARD guard said:`, so the refusal it reports is not taken for this
 payload's failure.
+
+## The layer guard's host cases
+
+    sh tests/way-apparmor/guard_test.sh [guard]
+
+Run by `sh tests/way-tools/run.sh` (its section 13). A stand-in `journalctl` gives the guard
+made-up kernel records: accepted loads pass and are counted; a removal of a profile that is not
+loaded is no refusal; a refused load fails and is named; a rate-limit suppression line fails,
+whichever function it names (kauditd's, another caller of the shared limit, printk's), and so
+does a full audit hold queue; an unreadable journal and a missing mark fail; the loader's own
+lines in the install log fail (the refused evince load's `apparmor_parser: Unable to replace
+"/usr/bin/evince".  Out of memory`, and `AppArmor parser error ...`); a clean install log passes
+and an unreadable one fails. Given an older copy of the guard as `guard`, it shows which cases
+that copy did not hold.
 
 ## Files
 
@@ -51,6 +69,7 @@ payload's failure.
 | `run.sh` | Host: payload, initramfs, small guest |
 | `build.sh` | Host: builds `guest/aa_perms.c` as a static program and gathers the payload |
 | `test.sh` | Guest: the case above |
-| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), a broken one (`broken`), removes one (`remove`), or prints one (`dump`) |
+| `guest/aa_perms.c` | Writes a profile in the kernel's binary policy format with a permission table of a chosen size (`load`), the same cut short in its table (`broken`), either under the injection (`inject`), removes one (`remove`), or prints one (`dump`) |
 | `kernel.config` | The test-only fragment of the `apparmor-test` variant |
 | `guard.sh`, `guard/` | The layer guard's control, an instance payload for both bases |
+| `guard_test.sh` | The layer guard's host cases |

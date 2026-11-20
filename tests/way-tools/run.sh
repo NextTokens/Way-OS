@@ -49,6 +49,9 @@
 #     of every tool run, with throwaway keys made in scratch and deleted after.
 #  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
 #      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
+#  13. The AppArmor guard of the desktop layer's package install
+#      (tools/instance/payloads/desktop/apparmor-loads.sh) on made-up kernel records and install
+#      logs, with a stand-in journalctl (tests/way-apparmor/guard_test.sh).
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -2809,5 +2812,11 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/readback_test.py" > "$SCRATCH/readback-test.out" 2>&1 || status=$?
 grep -v '^readback-test: ok ' "$SCRATCH/readback-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the read-back of guest-written disks: names, kinds, bounds, refusals (readback_test.py, exit status)"
+
+# --- 13. the guard of a layer's package install -----------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-apparmor/guard_test.sh" > "$SCRATCH/apparmor-guard-test.out" 2>&1 || status=$?
+grep -v '^guard-test: ok ' "$SCRATCH/apparmor-guard-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the AppArmor guard of the desktop layer's install: refusals, dropped records, the loader's lines (tests/way-apparmor/guard_test.sh, exit status)"
 
 verdict_end || exit 1

@@ -35,7 +35,7 @@ apt-get install -y --no-install-recommends $packages > "$WAY_RESULTS/apt-install
 status=$?
 echo "WAY-DESKTOP install exit=$status seconds=$(( $(date +%s) - start ))"
 grep -E '^Need to get|^After this operation|newly installed' "$WAY_RESULTS/apt-install.log" | sed 's/^/WAY-DESKTOP apt: /'
-sh /way/payload/apparmor-loads.sh check "$mark" WAY-DESKTOP || status=1
+sh /way/payload/apparmor-loads.sh check "$mark" WAY-DESKTOP "$WAY_RESULTS/apt-install.log" || status=1
 rm -f "$mark"
 if [ $status -ne 0 ]; then
     tail -25 "$WAY_RESULTS/apt-install.log"

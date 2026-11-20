@@ -7,7 +7,9 @@
 # must load the profile anyway, replace it and remove it, and say nothing about it but the
 # usual profile records. Before the fix it refused the load with -ENOMEM ("failed to unpack -
 # perms"), as it did by luck of fragmentation in a 2 GiB guest installing a desktop.
-# One "WAY-APPARMOR ok|FAILED <name>" line per check.
+# A broken profile with the same table under the same injection is then refused as broken, not
+# for memory: the table's error-path free runs on memory from the fallback. One
+# "WAY-APPARMOR ok|FAILED <name>" line per check.
 set -u
 A=/sys/kernel/security/apparmor
 F=/sys/kernel/debug/fail_page_alloc
@@ -68,6 +70,13 @@ for step in load replace; do
 	else
 		bad "${step}_without_a_contiguous_block: $(echo $out)"
 		rec=$(records way-aaperms-table error=); [ -n "$rec" ] && echo "$rec" | sed 's/^/WAY-APPARMOR record /'
+		# Why it was refused: a kernel without the fallback gives exactly this error and record.
+		case "$out" in
+		*"errno=12 "*) echo "$rec" | grep -q 'info="failed to unpack - perms" error=-12' &&
+			bad "${step}_refused_by_the_missing_fallback: errno 12 and the record \"failed to unpack - perms\" error=-12" ||
+			bad "${step}_refused_otherwise: errno 12 without the unpack record" ;;
+		*) bad "${step}_refused_otherwise: $(echo $out)" ;;
+		esac
 	fi
 	case "$out" in
 	*"injected=0"*) bad "${step}_met_the_injection: no request was failed" ;;
@@ -75,6 +84,30 @@ for step in load replace; do
 	esac
 	listed way-aaperms-table && ok "${step}_is_listed" || bad "${step}_is_listed"
 done
+# A broken profile with the same large table, under the same injection: the kernel allocates
+# the table from the fallback, finds the profile ends in its middle, frees the table on the error
+# path (the changed kvfree, on memory that is not from the slab) and refuses it as broken
+# (-EPROTO). A kernel without the fallback refuses it with -ENOMEM before it reads an entry.
+if out=$(/way/aa_perms broken "$ENTRIES" way-aaperms-broken inject); then
+	bad "broken_is_refused: accepted: $(echo $out)"
+else
+	case "$out" in
+	*"errno=71 "*) ok "broken_is_refused_as_broken: $(echo $out)" ;;
+	*) bad "broken_is_refused_as_broken: $(echo $out)" ;;
+	esac
+fi
+case "$out" in
+*"injected=0"*) bad "broken_met_the_injection: no request was failed" ;;
+*injected=*) ok "broken_met_the_injection" ;;
+esac
+if rec=$(records way-aaperms-broken error=); then
+	echo "$rec" | sed 's/^/WAY-APPARMOR record /'
+	echo "$rec" | grep -q 'info="failed to unpack - perms" error=-71' &&
+		ok "broken_record_says_protocol_error" || bad "broken_record_says_protocol_error"
+else
+	bad "broken_record: none for way-aaperms-broken"
+fi
+listed way-aaperms-broken && bad "broken_is_not_listed" || ok "broken_is_not_listed"
 echo 0 > "$F/probability"
 if listed way-aaperms-table; then
 	if out=$(/way/aa_perms remove way-aaperms-table); then

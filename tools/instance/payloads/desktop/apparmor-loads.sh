@@ -12,20 +12,27 @@
 #
 #   sh apparmor-loads.sh mark <file>             before the install: the journal's position,
 #                                                into <file> (a scratch file of the payload's)
-#   sh apparmor-loads.sh check <file> <PREFIX>   after it: one "<PREFIX> FAILED apparmor
-#                                                refused <name>: <record>" line per refused
-#                                                load and exit 1, or one line with the counts
-#                                                and exit 0
+#   sh apparmor-loads.sh check <file> <PREFIX> [<install log>]
+#       after it: one "<PREFIX> FAILED apparmor refused <name>: <record>" line per refused load,
+#       one "<PREFIX> FAILED apparmor parser: <line>" line per failure line of the loader in the
+#       install log, and exit 1; or one line with the counts and exit 0
+#
+# The loader's own lines ("apparmor_parser: Unable to replace ..." as the refused evince load
+# printed it, and "AppArmor parser error ..." for a profile it rejects itself) are read too: they
+# also show a profile the kernel never saw, and a refusal whose record went to an audit daemon
+# instead of the kernel's log.
 #
 # Only refusals of a load or a replacement count (a removal of a profile that is not loaded is
 # not a refusal: the runner itself makes one after the payload). The guard fails closed: when
-# the journal cannot be read, or the kernel says it dropped audit records in that window (the
-# printk rate limit on kauditd, a full hold queue), a refusal could be missing, and the payload
-# fails with a line saying which.
+# the journal or the install log it was given cannot be read, or the kernel says it dropped
+# records in that window (a printk rate-limit suppression line, which names whichever function
+# reset the shared limit, not necessarily kauditd's; a full audit hold queue), a refusal could be
+# missing, and the payload fails with a line saying which.
 set -u
 mode=${1:-}
 file=${2:-}
-[ -n "$file" ] || { echo "usage: apparmor-loads.sh mark|check <file> [PREFIX]" >&2; exit 2; }
+usage="usage: apparmor-loads.sh mark <file> | check <file> <PREFIX> [<install log>]"
+[ -n "$file" ] || { echo "$usage" >&2; exit 2; }
 
 case "$mode" in
 mark)
@@ -34,8 +41,8 @@ mark)
     journalctl -k -b -q -n 1 -o cat --cursor-file="$file" > /dev/null 2>&1 && [ -s "$file" ]
     exit $?
     ;;
-check) prefix=${3:?prefix} ;;
-*) echo "usage: apparmor-loads.sh mark|check <file> [PREFIX]" >&2; exit 2 ;;
+check) prefix=${3:?prefix}; install_log=${4:-} ;;
+*) echo "$usage" >&2; exit 2 ;;
 esac
 
 [ -s "$file" ] || { echo "$prefix FAILED apparmor guard: no mark from before the install"; exit 1; }
@@ -51,7 +58,15 @@ refused=$(printf '%s\n' "$status" | grep ' error=' | grep -v 'operation="profile
 accepted=$(printf '%s\n' "$status" | grep -v ' error=' |
     grep -c -E 'operation="profile_(load|replace)"')
 lost=$(printf '%s\n' "$log" |
-    grep -E 'kauditd_printk_skb: [0-9]+ callbacks suppressed|audit: kauditd hold queue overflow|audit_lost=')
+    grep -E '[A-Za-z0-9_.]+: [0-9]+ callbacks suppressed|audit: kauditd hold queue overflow|audit_lost=')
+parser=
+if [ -n "$install_log" ]; then
+    if [ ! -r "$install_log" ]; then
+        echo "$prefix FAILED apparmor guard: the install log $install_log cannot be read"
+        exit 1
+    fi
+    parser=$(grep -E 'apparmor_parser: Unable to (replace|add|load)|AppArmor parser error' "$install_log")
+fi
 bad=0
 if [ -n "$refused" ]; then
     printf '%s\n' "$refused" | while IFS= read -r rec; do
@@ -60,9 +75,15 @@ if [ -n "$refused" ]; then
     done
     bad=1
 fi
+if [ -n "$parser" ]; then
+    printf '%s\n' "$parser" | while IFS= read -r line; do
+        echo "$prefix FAILED apparmor parser: $line"
+    done
+    bad=1
+fi
 if [ -n "$lost" ]; then
     echo "$prefix FAILED apparmor guard: the kernel dropped audit records during the install, a refusal may be missing: $(printf '%s\n' "$lost" | head -n 1)"
     bad=1
 fi
-echo "$prefix apparmor profile loads during the install: accepted=$accepted refused=$(printf '%s' "$refused" | grep -c .)"
+echo "$prefix apparmor profile loads during the install: accepted=$accepted refused=$(printf '%s' "$refused" | grep -c .) parser-failures=$(printf '%s' "$parser" | grep -c .)"
 exit "$bad"

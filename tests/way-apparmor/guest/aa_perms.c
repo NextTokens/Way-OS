@@ -11,10 +11,13 @@
  *       fail_page_alloc to fail every request of the marked task from the
  *       order it names. Prints the write's result and how many requests the
  *       injection failed during it.
- *   aa_perms broken <name>
- *       writes a profile that ends in the middle of its permission table, which
- *       the kernel refuses (-EPROTO) with an audit record naming it: the
- *       refused load of the layer guard's control.
+ *   aa_perms broken <entries> <name> [inject]
+ *       the same profile, ended in the middle of its permission table: the
+ *       kernel allocates the whole table, refuses the profile (-EPROTO) with an
+ *       audit record naming it and frees the table on its error path. With a
+ *       large table under the injection, that free runs on memory from the
+ *       fallback; with 64 entries it is the refused load of the layer guard's
+ *       control.
  *   aa_perms remove <name>
  *       removes the profile (.remove).
  *   aa_perms dump <entries> <name>
@@ -276,20 +279,14 @@ int main(int argc, char **argv)
 	int rc;
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc >= 4 && !strcmp(argv[1], "load")) {
+	if (argc >= 4 && (!strcmp(argv[1], "load") || !strcmp(argv[1], "broken"))) {
 		unsigned long entries = strtoul(argv[2], NULL, 10);
 
 		if (entries < 1 || entries > 65535)
 			return fprintf(stderr, "aa_perms: entries 1 to 65535\n"), 2;
-		b = profile(entries, argv[3], 0);
+		b = profile(entries, argv[3], !strcmp(argv[1], "broken"));
 		rc = send(AA_DIR "/.replace", b.p, b.len,
 			  argc >= 5 && !strcmp(argv[4], "inject"));
-		free(b.p);
-		return rc;
-	}
-	if (argc == 3 && !strcmp(argv[1], "broken")) {
-		b = profile(64, argv[2], 1);
-		rc = send(AA_DIR "/.replace", b.p, b.len, 0);
 		free(b.p);
 		return rc;
 	}
@@ -301,6 +298,6 @@ int main(int argc, char **argv)
 	}
 	if (argc == 3 && !strcmp(argv[1], "remove"))
 		return send(AA_DIR "/.remove", argv[2], strlen(argv[2]) + 1, 0);
-	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <name> | remove <name> | dump <entries> <name>\n");
+	fprintf(stderr, "usage: aa_perms load <entries> <name> [inject] | broken <entries> <name> [inject] | remove <name> | dump <entries> <name>\n");
 	return 2;
 }

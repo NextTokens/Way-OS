@@ -61,6 +61,8 @@ peer-edges WAY-RT3-HELD B2 distinct zombie identity held until reap, then ESRCH
 peer-edges WAY-RT3-HELD B2 distinct dead leader id=2 kept identity while worker lived
 peer-edges WAY-RT3-HELD B2 pidfd_open(TID, PIDFD_THREAD) and both PIDFD_SELF values refused EINVAL
 userns-overlay WAY-RT3-HELD userns overlay read by agent refused EPERM
+userns-overlay WAY-RT ok [lsm/agent-userns] kill(v->pid, SIGUSR1) refused as expected
+userns-overlay WAY-RT ok [lsm-userns] lsm-userns group done
 answer-restarts WAY-RT3-HELD way-ask.service restarted twice and then stopped at its three-start limit
 answer-restarts WAY-RT3-HELD wayllm-broker.service restarted twice and then stopped at its three-start limit
 audit-lag-cap WAY-RT3-HELD live quoted lag capped at 61s with exit 3

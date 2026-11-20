@@ -20,7 +20,7 @@ decide-legacy = "run-decide-legacy.sh: the rt battery's decide group against a b
 fanotify-passed = "run-fanotify-passed.sh (redteam variant)"
 many-uids = "run-audit-many-uids.sh (redteam variant)"
 peer-edges = "run-peer-edges.sh (redteam variant)"
-userns-overlay = "run-userns-overlay.sh: small guest on the instance variant"
+userns-overlay = "run-userns-overlay.sh: small guest on the instance variant (also the rt battery's lsm/agent-userns)"
 answer-restarts = "run-answer-restarts.sh: instance"
 audit-lag-cap = "run-audit-lag-cap.sh: instance"
 audit-lag-pending = "run-audit-lag-pending.sh: instance"
@@ -44,7 +44,7 @@ many-uids = ["many-uids/1-agent", "many-uids/16-agents", "many-uids/gain"]
 peer-edges = ["peer-edges/clone3-reap", "peer-edges/worker", "peer-edges/zombie",
               "peer-edges/passed", "peer-edges/thread", "peer-edges/distinct-peer",
               "peer-edges/distinct-zombie", "peer-edges/dead-leader", "peer-edges/pidfd-thread"]
-userns-overlay = ["userns-overlay/agent-read"]
+userns-overlay = ["userns-overlay/agent-read", "lsm-userns", "lsm/agent-userns"]
 answer-restarts = ["answer-restarts/way-ask", "answer-restarts/broker"]
 audit-lag-cap = ["audit-lag-cap/cap"]
 audit-lag-pending = ["audit-lag-pending/RT3-4"]

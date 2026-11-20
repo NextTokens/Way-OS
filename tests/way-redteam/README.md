@@ -127,7 +127,7 @@ Not applicable (the variant lacks what the case needs; another profile runs it):
 |---|---|
 | first battery `agent_binfmt_request_refused` | an exec of an unknown format fails `ENOEXEC` whether or not the agent's module request was refused: the case can never see the refusal. The module-request hook is judged by `tests/way-redteam3/run-binfmt.sh` and `run-alg.sh`, not this exec route |
 | `lsm/agent-alg` | `CONFIG_CRYPTO_USER_API` is set in no variant this battery runs on; `tests/way-redteam3/run-alg.sh` judges the agent's AF_ALG module request |
-| `lsm/agent-userns` | `CONFIG_USER_NS` is set in no variant this battery runs on: the agent's `kill` and `perf_event_open` from its own user namespace are **judged nowhere** |
+| `lsm/agent-userns` | `CONFIG_USER_NS` is set in no variant this battery runs on; `tests/way-redteam3/run-userns-overlay.sh` runs the same case (`rt lsm-userns`) on the instance variant and requires its verdict |
 | `consent/table` | one user's waiting limit stops one requester before the retained table of eight fills; `tests/way-redteam3/run-consent-table.sh` fills it with eight users |
 | `decide/queue`, and the extreme-state calls of `decide/hostile` | no model is bound in this battery's guests; `tests/way-redteam3/run-decide-legacy.sh` runs both against a bound model |
 

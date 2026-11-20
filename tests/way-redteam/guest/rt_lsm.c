@@ -1315,6 +1315,33 @@ out:
 
 /* ---- body --------------------------------------------------------------- */
 
+/* The user-namespace case alone, for a kernel that builds user namespaces (the third
+ * battery's user-namespace leg runs it on the instance variant; the redteam variants do not
+ * build them). The same victim and the same case as in the lsm group. */
+void rt_run_lsm_userns(int fd)
+{
+	struct victim plain;
+
+	way_fd = fd;
+	rt_test = "lsm-userns";
+	victim_start(&plain, 0, 0);
+	RT(plain.pid > 0 && plain.principal.id == 0 &&
+	   !(plain.principal.flags & WAY_PRINCIPAL_AGENT));
+	if (plain.pid <= 0) {
+		rt_bad(__FILE_NAME__, __LINE__, "no victim: the user-namespace case did not run");
+		victim_stop(&plain);
+		return;
+	}
+	rt_test = "lsm/agent-userns";
+	rt_as_agent(agent_in_userns, &plain, ~0ULL);
+	victim_stop(&plain);
+	rt_test = "lsm-userns";
+	if (rt_failed)
+		rt_bad(__FILE_NAME__, __LINE__, "the user-namespace case failed");
+	else
+		rt_ok("lsm-userns group done");
+}
+
 void rt_run_lsm(int fd)
 {
 	struct victim plain, other_agent;

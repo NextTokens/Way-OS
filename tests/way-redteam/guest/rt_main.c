@@ -10,6 +10,7 @@
 #include "rt_common.h"
 
 void rt_run_lsm(int way_fd);
+void rt_run_lsm_userns(int way_fd);
 void rt_run_consent(int way_fd);
 void rt_run_audit(int way_fd);
 void rt_run_engine(void);
@@ -20,7 +21,7 @@ int rt_exec_poll_main(const char *pid_s, const char *ticket_s);
 
 static int usage(void)
 {
-	dprintf(1, "usage: rt [lsm|consent|audit|engine|decide|store|fuzz|all]\n"
+	dprintf(1, "usage: rt [lsm|consent|audit|engine|decide|store|fuzz|all|lsm-userns]\n"
 		   "       rt --exec-poll PID TICKET\n");
 	return 2;
 }
@@ -42,6 +43,7 @@ int main(int argc, char **argv)
 		 * failed=0. */
 		static const char *const known[] = {
 			"lsm", "consent", "audit", "engine", "decide", "store", "fuzz", "all",
+			"lsm-userns",
 		};
 		int found = 0;
 
@@ -86,6 +88,12 @@ int main(int argc, char **argv)
 	RT_GROUP("decide", rt_run_decide());
 	RT_GROUP("store", rt_run_store());
 	RT_GROUP("fuzz", rt_run_fuzz());
+	/* Not part of "all": only for a kernel with user namespaces (rt_lsm.c). */
+	if (!strcmp(which, "lsm-userns")) {
+		rt_failed = 0;
+		rt_run_lsm_userns(fd);
+		failed |= rt_failed;
+	}
 	rt_failed = failed;
 
 	close(fd);

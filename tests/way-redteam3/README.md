@@ -38,6 +38,11 @@ tracefs's root directory to others and gives tracefs the user's group, `mode=075
 so the user reads the README, mode 0440, through its own overlay before its agent tries); the second retries the call for ten seconds
 (`tests/way-redteam/guest/rt_decide.c`). Both now judge, or fail.
 
+The `userns-overlay` leg also runs the rt battery's `lsm/agent-userns` (`rt lsm-userns`: an
+agent in a user namespace of its own is refused a signal and a perf event on another
+principal's task), which no variant of `tests/way-redteam` can run: they build no user
+namespaces, the instance variant does. The leg's list requires its verdict.
+
 `sh tests/way-redteam3/judge-test.sh` puts every leg through the rule on the host (a run that
 did its work passes; each case left out, a NOTRUN, a NOTHELD and an unnamed verdict fail);
 `sh tests/way-redteam3/lag-fixture-test.sh` tests the lag fixtures and `lag-verdict.sh`.

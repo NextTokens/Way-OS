@@ -180,7 +180,7 @@ reason = "CONFIG_CRYPTO_USER_API is set in no variant this battery runs on (AF_A
 
 [[not_covered]]
 case = "lsm/agent-userns"
-reason = "CONFIG_USER_NS is set in no variant this battery runs on: the agent's kill and perf_event_open from its own user namespace are not judged anywhere"
+reason = "CONFIG_USER_NS is set in no variant this battery runs on; tests/way-redteam3/run-userns-overlay.sh runs this case (rt lsm-userns) on the instance variant, which builds user namespaces, and requires its verdict"
 
 [[not_covered]]
 case = "consent/table"

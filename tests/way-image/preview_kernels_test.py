@@ -198,8 +198,8 @@ def main():
                  b'configfile /boot/grub/menu2.cfg\nnormal\n',
                  'grub/x86_64-efi/load.cfg': b'search.fs_uuid x root\nset prefix=($root)/grub\n'}), None)
         case('grub-source-outside', 'grub',
-             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'source (hd0,gpt3)/home/u/menu.txt\n'}),
-             ['FOREIGN grub p2:/grub/grub.cfg:5 (source (hd0,gpt3)/home/u/menu.txt: a script the check does not read)'])
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'source (hd0,gpt3)/srv/u/menu.txt\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (source (hd0,gpt3)/srv/u/menu.txt: a script the check does not read)'])
         case('grub-source-climbs-out', 'grub',
              lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'source /grub/../etc/x.cfg\n'}),
              ['FOREIGN grub p2:/grub/grub.cfg:5 (source /grub/../etc/x.cfg'])
@@ -213,8 +213,8 @@ def main():
              lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'legacy_configfile /boot/grub/menu.lst\n'}),
              ['FOREIGN grub p2:/grub/grub.cfg:5 (legacy_configfile: GRUB text the check cannot read)'])
         case('grub-prefix-moved', 'grub',
-             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'set prefix=(hd0,gpt3)/home/u\n'}),
-             ['FOREIGN grub p2:/grub/grub.cfg:5 (set prefix=(hd0,gpt3)/home/u: sets the folder'])
+             lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + b'set prefix=(hd0,gpt3)/srv/u\n'}),
+             ['FOREIGN grub p2:/grub/grub.cfg:5 (set prefix=(hd0,gpt3)/srv/u: sets the folder'])
         case('grub-loader-after-keyword', 'grub',
              lambda parts: parts['boot'].update({'grub/grub.cfg': GRUB + f'if true; then linux /vmlinuz-{VENDOR}; fi\n'.encode()}),
              [f'FOREIGN grub p2:/grub/grub.cfg:5 (linux /vmlinuz-{VENDOR})'])

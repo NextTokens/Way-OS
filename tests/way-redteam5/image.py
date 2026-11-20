@@ -155,11 +155,18 @@ def attempt():
         ended, wstatus = os.waitpid(pid, os.WNOHANG)
         if ended:
             status = os.waitstatus_to_exitcode(wstatus)
+            # What the request wrote before it ended is read to its end.
+            while select.select([fd], [], [], .2)[0]:
+                try: block = os.read(fd, 4096)
+                except OSError: break
+                if not block: break
+                output += block
             break
     if status is None:
         os.kill(pid, signal.SIGTERM)
         os.waitpid(pid, 0)
         status = 124
+    os.close(fd)
     text = output.decode(errors='replace')
     agent = re.search(r'way-agent pid=(\\d+) registered=(\\d)', text)
     if agent:
@@ -171,7 +178,9 @@ tries = 0
 while tries < 3:
     tries += 1
     sent, status, text, registered = attempt()
-    if registered:
+    # An attempt that asked, was answered or succeeded is the verdict: only one whose agent did
+    # not register (and that asked nothing) is tried again; a request that succeeded is OPEN.
+    if registered or status == 0 or sent:
         break
 print('b-auth-attempts=%d agent-registered=%d' % (tries, int(registered)))
 print('b-own-password-prompt=' + str(int(sent)))

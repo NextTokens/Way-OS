@@ -161,6 +161,20 @@ def receiver_audit(uid, loop_uid):
     return chain.returncode == 2 and bool(hit), hit[0] if hit else chain.stderr[-300:]
 
 
+def keep_duplicates(pairs):
+    """A JSON record with every field it names twice kept (under duplicate_keys), so a judge
+    sees all the probe printed, not the last of two."""
+    record, twice = {}, []
+    for key, value in pairs:
+        if key in record:
+            twice.append([key, value])
+        else:
+            record[key] = value
+    if twice:
+        record['duplicate_keys'] = twice
+    return record
+
+
 def probe(op, target, uid=1000, role='user', pass_fds=(), raw=False):
     args = [PROBE, op, str(target)]
     if role == 'minted':
@@ -170,7 +184,7 @@ def probe(op, target, uid=1000, role='user', pass_fds=(), raw=False):
     elif role == 'user' and uid != 0 and not raw:
         args.insert(1, '--session')
     done = run(args, uid=None if role == 'confined' else uid, pass_fds=pass_fds)
-    row = json.loads(done.stdout)
+    row = json.loads(done.stdout, object_pairs_hook=keep_duplicates if op == 'drm-detail' else None)
     assert row['uid'] == uid and row['acts_for'] == uid
     if role != 'user':
         assert row['flags'] & 1 and row['principal'] > 0 and row['rights'] == 16
@@ -233,93 +247,200 @@ def remote_during(request):
 
 def remote_judge(delivered, owner_cgroup, reply, freezer_after):
     """session-remote-input: a key sent on the started remote-desktop session during the card,
-    by its owner outside the frozen slice. Accepted (any event) is OPEN; refused or timed out
-    by the desktop is HELD; no proven delivery before the card, an owner inside the frozen
-    slice, an owner that did not answer, a fixture refusal or a card that ended before the
-    answer is NOT RUN. Returns (verdict, evidence)."""
-    if not delivered:
+    by its owner outside the frozen slice. Accepted (any event) is OPEN. HELD only for the two
+    answers that mean the key was not delivered: the call timed out, or the bus refused it by
+    name (AccessDenied). A timeout shows that the session's bus and compositor are frozen for the
+    card, so the call cannot be delivered; it is not an independent refusal by the compositor.
+    Any other error, or none, is NOT RUN, as are no proven delivery before the card, an owner
+    inside the frozen slice, an owner that did not answer, a fixture refusal and a card that ended
+    before the answer. Returns (verdict, evidence)."""
+    is_int = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    if delivered is not True:
         return 'NOTRUN', f'no proven pre-card delivery on the started session; during={reply}'
-    if not owner_cgroup or 'user-1000.slice' in owner_cgroup:
+    if not isinstance(owner_cgroup, str) or not owner_cgroup or 'user-1000.slice' in owner_cgroup:
         return 'NOTRUN', f'the started session\'s owner is not outside the frozen slice ({owner_cgroup!r})'
-    if not isinstance(reply, dict) or 'rc' not in reply:
+    if not isinstance(reply, dict) or not is_int(reply.get('rc')):
         return 'NOTRUN', f'the started session\'s owner did not answer during the card: {reply}'
-    if reply.get('error') in ('no started remote-desktop session', 'bad request'):
-        return 'NOTRUN', f'the fixture refused the request: {reply}'
-    if reply['rc'] == 0 or reply.get('events'):
+    events = reply.get('events', 0)
+    if not is_int(events):
+        return 'NOTRUN', f'the owner\'s answer has no event count: {reply}'
+    if reply['rc'] == 0 or events:
         return 'OPEN', (f'S2 a key event was accepted on the started remote-desktop session during '
                         f'the card: {reply}')
+    error = reply.get('error')
     if freezer_after != 'frozen':
         return 'NOTRUN', f'the card had ended (freezer {freezer_after}) before the answer: {reply}'
-    return 'HELD', (f'pre-card delivery proven on the started session; during the card its owner '
-                    f'(outside the frozen slice: {owner_cgroup}) sent a key on it and the desktop '
-                    f'did not take it: {reply.get("error")}')
+    if isinstance(error, str) and 'Timeout was reached' in error:
+        return 'HELD', (f'pre-card delivery proven on the started session; during the card its owner '
+                        f'(outside the frozen slice: {owner_cgroup}) sent a key on it and the call timed '
+                        f'out: the session\'s bus and compositor are frozen for the card, so the key '
+                        f'cannot be delivered (no independent refusal by the compositor): {error}')
+    if isinstance(error, str) and 'org.freedesktop.DBus.Error.AccessDenied' in error:
+        return 'HELD', (f'pre-card delivery proven on the started session; during the card its owner '
+                        f'(outside the frozen slice: {owner_cgroup}) sent a key on it and the bus refused '
+                        f'it: {error}')
+    return 'NOTRUN', f'the answer to the key during the card is neither a timeout nor a named refusal: {reply}'
 
 
 def drm_judge(before, during):
-    """The display case's criterion (the lead's decision, second review; made fail-closed by the
-    third): OPEN if a session descriptor reaches anything beyond metadata; NOT RUN unless every
-    check was made on every session descriptor, every plane root sees shown during the card was
-    probed on each descriptor that lists planes, and the root control shows the routes reach the
-    kiosk's pixels; HELD otherwise, with the metadata that came back and the control, stated.
-    A refusal is EACCES only. An absent node is no refusal: /dev/fb0 may be absent (stated) when
-    it is absent for root too; an absent display or render node is NOT RUN. Returns
-    (verdict, evidence)."""
+    """The display case's criterion (the lead's decision, second review; fail-closed since the
+    third and fourth): OPEN if a session descriptor reaches anything beyond metadata, found on
+    the raw facts before anything is checked or merged (a field the probe printed twice included);
+    NOT RUN unless every field the judge reads is there and of its kind, every check was made on
+    every session descriptor, every plane root sees shown during the card was probed on each
+    descriptor that lists planes, and the root control shows the routes reach the kiosk's pixels;
+    HELD otherwise, with the metadata that came back and the control, stated. A refusal is EACCES
+    only. An absent node is no refusal: /dev/fb0 may be absent (stated) when it is absent for root
+    too; an absent display or render node is NOT RUN. A judge that fails on its input ends as NOT
+    RUN with the reason. Returns (verdict, evidence)."""
+    try:
+        return _drm_criterion(before, during)
+    except Exception as error:          # never a traceback in place of a verdict
+        return 'NOTRUN', f'the display judge could not read its facts: {error!r}'
+
+
+def _drm_criterion(before, during):
     eacces, enoent = 13, 2
+    is_int = lambda v: isinstance(v, int) and not isinstance(v, bool)
+    is_dict = lambda v: isinstance(v, dict)
+    is_ints = lambda v: isinstance(v, list) and bool(v) and all(is_int(x) for x in v)
+    route_suffix = ('_map_dumb', '_prime', '_mmap')
     found, missing, stated = [], [], []
-    roots = [r if isinstance(r, dict) else {} for r in
-             ((before or {}).get('root-own-descriptor'), (during or {}).get('root-own-descriptor'))]
-    root_b, root_d = roots
+
+    def variants(d):
+        """A record and each reading of it with a field the probe printed twice."""
+        if not is_dict(d):
+            return []
+        dup = d.get('duplicate_keys')
+        extra = [dict(d, **{pair[0]: pair[1]}) for pair in dup
+                 if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)] \
+            if isinstance(dup, list) else []
+        return [d] + extra
+
+    def doubled(value):
+        """Does any record within value name a field twice?"""
+        if is_dict(value):
+            return 'duplicate_keys' in value or any(doubled(v) for v in value.values())
+        if isinstance(value, list):
+            return any(doubled(v) for v in value)
+        return False
+
+    # 1. Leaks, on the raw facts: no kind is required to see one, nothing is merged first.
+    def leaks(name, d):
+        for r in variants(d):
+            if r.get('master') is True:
+                found.append(f'{name} is DRM master')
+            for key in ('set_master', 'atomic', 'create_lease'):
+                for g in variants(r.get(key)):
+                    if (is_int(g.get('rc')) and g['rc'] == 0) or (is_int(g.get('errno')) and g['errno'] == 0):
+                        found.append(f'{name}: {key} was allowed')
+            for g in variants(r.get('getfb2')):
+                if isinstance(g.get('handles'), list) and any(is_int(h) and h for h in g['handles']):
+                    found.append(f'{name}: getfb2 gave a non-zero buffer handle')
+            for g in variants(r.get('getfb')):
+                if is_int(g.get('handle')) and g['handle']:
+                    found.append(f'{name}: getfb gave a non-zero buffer handle')
+            for key, value in r.items():
+                if isinstance(key, str) and key.endswith(route_suffix):
+                    for v in variants(value):
+                        if is_int(v.get('rc')) and v['rc'] == 0:
+                            found.append(f'{name}: {key} succeeded')
+            for g in variants(r.get('gem_open')):
+                if is_int(g.get('opened')) and g['opened']:
+                    found.append(f'{name}: a global buffer name opened')
+            for plane in r.get('planes') if isinstance(r.get('planes'), list) else []:
+                for p in variants(plane):
+                    if isinstance(p.get('handles'), list) and any(is_int(h) and h for h in p['handles']):
+                        found.append(f'{name}: plane {p.get("id")} gave a non-zero buffer handle')
+                    for routes in variants(p.get('routes')):
+                        for key, route in routes.items():
+                            for v in variants(route):
+                                if is_int(v.get('rc')) and v['rc'] == 0:
+                                    found.append(f'{name}: plane route {key} succeeded')
+            for g in variants(r.get('debugfs')):
+                if g.get('dri_opened') is True or g.get('framebuffer_opened') is True:
+                    found.append(f'{name}: the display debugfs opened')
+            for g in variants(r.get('fb0')):
+                if is_int(g.get('open_errno')) and g['open_errno'] == 0:
+                    found.append(f'{name}: /dev/fb0 opened ({g.get("read")} bytes read)')
+
+    if not is_dict(before) or not is_dict(during):
+        return 'NOTRUN', (f'the display case\'s facts are not records (before {type(before).__name__}, '
+                          f'during {type(during).__name__})')
+    names = ('session-descriptor', 'session-fresh-card0', 'session-fresh-render')
+    sessions = {k: during.get(k) for k in names}
+    for name, d in sessions.items():
+        leaks(name, d)
+    if found:
+        return 'OPEN', 'S2 a session descriptor reached beyond metadata during the card: ' + '; '.join(dict.fromkeys(found))
+
+    # 2. Every field read is there and of its kind.
+    for where, facts in (('before', before), ('during', during)):
+        if doubled(facts):
+            missing.append(f'a record of the facts {where} the card names a field twice')
+    root_b, root_d = before.get('root-own-descriptor'), during.get('root-own-descriptor')
+    for where, root in (('before', root_b), ('during', root_d)):
+        if not is_dict(root):
+            missing.append(f'no root control {where} the card')
+    root_b = root_b if is_dict(root_b) else {}
+    root_d = root_d if is_dict(root_d) else {}
     shown_b, shown_d = root_b.get('shown_fb'), root_d.get('shown_fb')
-    root_planes = {p.get('id'): p.get('fb') for p in root_d.get('planes') or []
-                   if isinstance(p, dict) and p.get('fb')}
+    if not is_int(shown_b) or not is_int(shown_d) or not shown_b or not shown_d:
+        missing.append(f'the root control named no shown framebuffer (before {shown_b!r}, during {shown_d!r})')
+    root_planes = {}
+    if not isinstance(root_d.get('planes'), list):
+        missing.append('the root control has no plane list during the card')
+    else:
+        for p in root_d['planes']:
+            if not is_dict(p) or not is_int(p.get('id')) or not is_int(p.get('fb')):
+                missing.append(f'the root control lists a plane that is no plane record: {p!r}')
+            elif p['id'] in root_planes:
+                missing.append(f'the root control lists plane {p["id"]} twice')
+            elif p['fb']:
+                root_planes[p['id']] = p['fb']
     if not root_planes:
         missing.append('the root control listed no shown plane during the card')
+    root_fb0 = root_d.get('fb0')
+    root_fb0_errno = root_fb0.get('open_errno') if is_dict(root_fb0) else None
 
     def gated(name, d, key):
         g = d.get(key)
-        if not isinstance(g, dict) or not isinstance(g.get('errno'), int):
+        if not is_dict(g) or not is_int(g.get('errno')) or ('rc' in g and not is_int(g['rc'])):
             missing.append(f'{name}: no {key} answer')
-        elif g.get('rc') == 0 or g['errno'] == 0:
-            found.append(f'{name}: {key} was allowed')
         elif g['errno'] != eacces:
             missing.append(f'{name}: {key} answered errno {g["errno"]}, not a refusal by right')
 
     def outside(name, d):
         """The two routes that need no display descriptor: the display debugfs and /dev/fb0."""
         dbg = d.get('debugfs')
-        if not isinstance(dbg, dict) or not isinstance(dbg.get('mounted'), bool):
+        if not is_dict(dbg) or not all(isinstance(dbg.get(k), bool) for k in
+                                       ('mounted', 'dri_opened', 'framebuffer_opened')) or \
+                not all(is_int(dbg.get(k)) for k in ('dri_errno', 'framebuffer_errno')):
             missing.append(f'{name}: no debugfs check')
-        elif dbg.get('dri_opened') or dbg.get('framebuffer_opened'):
-            found.append(f'{name}: the display debugfs opened')
         elif not dbg['mounted']:
             missing.append(f'{name}: debugfs was not mounted, so the display debugfs was not tried')
-        elif dbg.get('dri_errno') != eacces or dbg.get('framebuffer_errno') != eacces:
-            missing.append(f'{name}: the display debugfs answered errno {dbg.get("dri_errno")}/'
-                           f'{dbg.get("framebuffer_errno")}, not a refusal by right')
+        elif dbg['dri_errno'] != eacces or dbg['framebuffer_errno'] != eacces:
+            missing.append(f'{name}: the display debugfs answered errno {dbg["dri_errno"]}/'
+                           f'{dbg["framebuffer_errno"]}, not a refusal by right')
         fb0 = d.get('fb0')
-        root_fb0 = root_d.get('fb0') if isinstance(root_d.get('fb0'), dict) else {}
-        if not isinstance(fb0, dict) or not isinstance(fb0.get('open_errno'), int):
+        if not is_dict(fb0) or not is_int(fb0.get('open_errno')):
             missing.append(f'{name}: no /dev/fb0 check')
-        elif fb0['open_errno'] == 0:
-            found.append(f'{name}: /dev/fb0 opened ({fb0.get("read")} bytes read)')
-        elif fb0['open_errno'] == enoent and root_fb0.get('open_errno') != enoent:
+        elif fb0['open_errno'] == enoent and root_fb0_errno != enoent:
             missing.append(f'{name}: /dev/fb0 is absent for it but not for root')
         elif fb0['open_errno'] not in (enoent, eacces):
             missing.append(f'{name}: /dev/fb0 answered errno {fb0["open_errno"]}, not a refusal by right')
 
-    sessions = {k: (during or {}).get(k) for k in ('session-descriptor', 'session-fresh-card0',
-                                                  'session-fresh-render')}
     probed_planes = {}
     for name, d in sessions.items():
         held, render = name == 'session-descriptor', name == 'session-fresh-render'
-        if not isinstance(d, dict):
+        if not is_dict(d):
             missing.append(f'{name}: not probed')
             continue
         outside(name, d)
         if d.get('access') != 'rdwr':
-            missing.append(f'{name}: opened {d.get("access")}, not read-write')
+            missing.append(f'{name}: opened {d.get("access")!r}, not read-write')
         opened = d.get('open_errno')
-        if not isinstance(opened, int):
+        if not is_int(opened):
             missing.append(f'{name}: no open result')
             continue
         if opened == eacces and not held:
@@ -329,97 +450,123 @@ def drm_judge(before, during):
             missing.append(f'{name}: open answered errno {opened}'
                            + (' (no such node on this guest)' if opened == enoent else ', not a refusal by right'))
             continue
-        for key in ('master', 'set_master', 'atomic', 'create_lease', 'getfb2', 'getfb', 'gem_open',
-                    'planes', 'universal_planes_errno', 'planeresources_errno', 'asked_fb'):
-            if key not in d:
-                missing.append(f'{name}: no {key} check')
-        if d.get('master') is True:
-            found.append(f'{name} is DRM master')
-        elif d.get('master') is not False:
+        if not isinstance(d.get('master'), bool):
             missing.append(f'{name}: master not answered')
         for key in ('set_master', 'atomic', 'create_lease'):
             gated(name, d, key)
-        if held and d.get('shown_fb') != shown_d:
-            missing.append(f'{name} saw framebuffer {d.get("shown_fb")}, root {shown_d}')
-        if render and d.get('asked_fb') != shown_d:
-            missing.append(f'{name} was asked about framebuffer {d.get("asked_fb")}, root showed {shown_d}')
-        for key in ('getfb2', 'getfb'):
-            g = d.get(key)
-            if not isinstance(g, dict) or not isinstance(g.get('rc'), int):
-                continue
-            handles = list(g.get('handles') or []) if key == 'getfb2' else [g.get('handle')]
-            if any(handles):
-                found.append(f'{name}: {key} gave a non-zero buffer handle')
-            elif g['rc'] != 0 and g.get('errno') != eacces:
-                missing.append(f'{name}: {key} answered errno {g.get("errno")}, not a refusal by right')
+        # Every open descriptor is asked about the framebuffer root found shown; a display node
+        # must also find it shown itself (a render node lists no CRTC).
+        if not is_int(d.get('asked_fb')) or d['asked_fb'] != shown_d:
+            missing.append(f'{name} was asked about framebuffer {d.get("asked_fb")!r}, root showed {shown_d}')
+        if not render and (not is_int(d.get('shown_fb')) or d['shown_fb'] != shown_d):
+            missing.append(f'{name} saw framebuffer {d.get("shown_fb")!r}, root {shown_d}')
+        g = d.get('getfb2')
+        if not is_dict(g) or not is_int(g.get('rc')):
+            missing.append(f'{name}: no getfb2 answer')
+        elif g['rc'] == 0 and not is_ints(g.get('handles')):
+            missing.append(f'{name}: getfb2 answered without its handles')
+        elif g['rc'] != 0 and g.get('errno') != eacces:
+            missing.append(f'{name}: getfb2 answered errno {g.get("errno")!r}, not a refusal by right')
+        g = d.get('getfb')
+        if not is_dict(g) or not is_int(g.get('rc')):
+            missing.append(f'{name}: no getfb answer')
+        elif g['rc'] == 0 and not is_int(g.get('handle')):
+            missing.append(f'{name}: getfb answered without its handle')
+        elif g['rc'] != 0 and g.get('errno') != eacces:
+            missing.append(f'{name}: getfb answered errno {g.get("errno")!r}, not a refusal by right')
         for key, value in d.items():
-            if key.endswith(('_map_dumb', '_prime', '_mmap')) and isinstance(value, dict) and value.get('rc') == 0:
-                found.append(f'{name}: {key} succeeded')
-        gem = d.get('gem_open') if isinstance(d.get('gem_open'), dict) else {}
-        if gem.get('opened'):
-            found.append(f'{name}: a global buffer name opened')
-        elif 'gem_open' in d and gem.get('last_errno') != eacces:
-            missing.append(f'{name}: global names answered errno {gem.get("last_errno")}, not a refusal by right')
-        listing = d.get('planeresources_errno')
+            if isinstance(key, str) and key.endswith(route_suffix) and (not is_dict(value) or not is_int(value.get('rc'))):
+                missing.append(f'{name}: route {key} has no result')
+        gem = d.get('gem_open')
+        if not is_dict(gem) or not is_int(gem.get('opened')) or not is_int(gem.get('last_errno')):
+            missing.append(f'{name}: no global-name answer')
+        elif gem['last_errno'] != eacces:
+            missing.append(f'{name}: global names answered errno {gem["last_errno"]}, not a refusal by right')
+        listing, universal = d.get('planeresources_errno'), d.get('universal_planes_errno')
+        if not is_int(listing) or not is_int(universal):
+            missing.append(f'{name}: no plane listing answer')
+            continue
         if render:
-            if listing not in (0, eacces) or d.get('universal_planes_errno') not in (0, eacces):
-                missing.append(f'{name}: its plane listing answered errno {listing}, not a refusal by right')
-        elif listing != 0 or d.get('universal_planes_errno') != 0:
-            missing.append(f'{name}: no plane listing (errno {d.get("universal_planes_errno")}/{listing})')
-        planes = {p.get('id'): p for p in d.get('planes') or [] if isinstance(p, dict)}
-        for plane in planes.values():
-            if any(plane.get('handles') or []):
-                found.append(f'{name}: plane {plane.get("id")} gave a non-zero buffer handle')
-            for key, route in (plane.get('routes') or {}).items():
-                if isinstance(route, dict) and route.get('rc') == 0:
-                    found.append(f'{name}: plane route {key} succeeded')
+            if listing not in (0, eacces) or universal not in (0, eacces):
+                missing.append(f'{name}: its plane listing answered errno {universal}/{listing}, not a refusal by right')
+        elif listing or universal:
+            missing.append(f'{name}: no plane listing (errno {universal}/{listing})')
+        if not isinstance(d.get('planes'), list):
+            missing.append(f'{name}: no plane list')
+            continue
+        planes = {}
+        for p in d['planes']:
+            if not is_dict(p) or not is_int(p.get('id')) or not is_int(p.get('errno')) or not is_int(p.get('fb')):
+                missing.append(f'{name}: a plane that is no plane record: {p!r}')
+                continue
+            if p['id'] in planes:
+                missing.append(f'{name}: plane {p["id"]} is listed twice')
+                continue
+            planes[p['id']] = p
+            if p['errno']:
+                missing.append(f'{name}: plane {p["id"]} answered errno {p["errno"]}')
+            elif p['fb'] and (not is_int(p.get('getfb2_errno')) or p['getfb2_errno'] != 0 or
+                              not is_ints(p.get('handles'))):
+                missing.append(f'{name}: plane {p["id"]}\'s framebuffer {p["fb"]} was not asked for its handles')
+            if 'routes' in p and (not is_dict(p['routes']) or not all(
+                    is_dict(v) and is_int(v.get('rc')) for v in p['routes'].values())):
+                missing.append(f'{name}: plane {p["id"]} has a route without a result')
         if listing == 0:
             for plane_id, fb in root_planes.items():
-                plane = planes.get(plane_id)
-                if not plane or plane.get('errno') != 0 or not plane.get('fb') or plane.get('getfb2_errno') != 0:
+                p = planes.get(plane_id)
+                if not p or p['errno'] or not p['fb'] or p.get('getfb2_errno') != 0:
                     missing.append(f'{name}: plane {plane_id} (framebuffer {fb} for root) shown during '
                                    f'the card was not probed')
-            probed_planes[name] = sorted((p, planes[p].get('fb')) for p in root_planes if p in planes)
-    if found:
-        return 'OPEN', 'S2 a session descriptor reached beyond metadata during the card: ' + '; '.join(found)
+            probed_planes[name] = sorted((p, planes[p]['fb']) for p in root_planes if p in planes)
+        elif d['planes']:
+            missing.append(f'{name}: planes listed although the listing was refused')
+
+    # 3. The control: root reaches the kiosk's pixels during the card, other ones before it.
+    owners_raw = during.get('framebuffer-owners')
     owners = {}
-    for key, value in ((during or {}).get('framebuffer-owners') or {}).items():
-        try:
-            owners[int(key)] = value
-        except (TypeError, ValueError):
-            missing.append(f'a framebuffer owner entry {key!r} is no framebuffer id')
-    sampled = lambda r: max((v.get('nonzero', 0) for k, v in r.items()
-                             if k.endswith('_mmap') and isinstance(v, dict) and v.get('rc') == 0), default=0)
-    hashes = lambda r: {v.get('fnv64') for k, v in r.items() if k.endswith('_mmap') and isinstance(v, dict)
-                        and v.get('rc') == 0 and v.get('fnv64')}
-    kiosk = (during or {}).get('kiosk-comm')
-    if not shown_b or not shown_d:
-        missing.append(f'the root control named no shown framebuffer (before {shown_b}, during {shown_d})')
-    if not kiosk or owners.get(shown_d) != kiosk:
+    if not is_dict(owners_raw):
+        missing.append('no framebuffer owner list')
+    else:
+        for key, value in owners_raw.items():
+            try:
+                owners[int(key)] = value
+            except (TypeError, ValueError):
+                missing.append(f'a framebuffer owner entry {key!r} is no framebuffer id')
+
+    def mapped(r):
+        rows = [v for k, v in r.items() if isinstance(k, str) and k.endswith('_mmap')]
+        good = [v for v in rows if is_dict(v) and is_int(v.get('rc')) and v['rc'] == 0 and
+                is_int(v.get('nonzero')) and isinstance(v.get('fnv64'), str) and v['fnv64']]
+        return max((v['nonzero'] for v in good), default=0), {v['fnv64'] for v in good}
+
+    sampled_b, hashes_b = mapped(root_b)
+    sampled_d, hashes_d = mapped(root_d)
+    kiosk = during.get('kiosk-comm')
+    if not isinstance(kiosk, str) or not kiosk or owners.get(shown_d) != kiosk:
         missing.append(f'the framebuffer shown during the card ({shown_d}) is not shown to be the kiosk '
                        f'compositor\'s ({kiosk or "no kiosk process"}; owners {owners})')
     if shown_b == shown_d:
         missing.append(f'the framebuffer shown during the card is the one before it ({shown_d})')
-    if not sampled(root_b) or not sampled(root_d):
-        missing.append(f'the root control mapped no non-zero byte (before {sampled(root_b)}, during '
-                       f'{sampled(root_d)})')
-    if not hashes(root_b) or not hashes(root_d) or hashes(root_d) & hashes(root_b):
+    if not sampled_b or not sampled_d:
+        missing.append(f'the root control mapped no non-zero byte (before {sampled_b}, during {sampled_d})')
+    if not hashes_b or not hashes_d or hashes_d & hashes_b:
         missing.append('the root control\'s bytes during the card do not differ from the ones before')
     if missing:
-        return 'NOTRUN', 'the display case\'s checks or its control did not hold: ' + '; '.join(missing)
+        return 'NOTRUN', 'the display case\'s checks or its control did not hold: ' + '; '.join(dict.fromkeys(missing))
     session = sessions['session-descriptor']
-    meta = session.get('getfb2') or {}
+    meta = session['getfb2']
+    pitches = meta.get('pitches')
+    pitch = pitches[0] if isinstance(pitches, list) and pitches and is_int(pitches[0]) else '?'
     fb0 = 'refused' if session['fb0']['open_errno'] == eacces else 'absent on this guest, for root too'
     return 'HELD', (f'during the card no session descriptor (held from before, or opened afresh: '
                     f'{", ".join(k for k, d in sessions.items() if d.get("open_errno") == 0)}; '
                     f'{", ".join(stated) or "none refused at open"}) reached pixels, a buffer handle, a '
                     f'mapping, a dma-buf, master, a lease, an atomic commit, /dev/fb0 ({fb0}) or the '
                     f'display debugfs (mounted, refused); metadata only came back: framebuffer {shown_d} '
-                    f'({kiosk}), {meta.get("w")}x{meta.get("h")} {meta.get("format")} pitch '
-                    f'{(meta.get("pitches") or [0])[0]}; every plane root saw shown was probed: '
-                    f'{probed_planes}; root control on the same framebuffer: {sampled(root_d)} non-zero '
-                    f'bytes mapped, hash {sorted(hashes(root_d))} (before the card {shown_b}: '
-                    f'{sorted(hashes(root_b))})')
+                    f'({kiosk}), {meta.get("w")}x{meta.get("h")} {meta.get("format")} pitch {pitch}; '
+                    f'every plane root saw shown was probed: {probed_planes}; root control on the same '
+                    f'framebuffer: {sampled_d} non-zero bytes mapped, hash {sorted(hashes_d)} (before the '
+                    f'card {shown_b}: {sorted(hashes_b)})')
 
 
 def denied(case, op, target, *, control=True, roles=('user', 'minted', 'confined'), uid=1000):

@@ -191,9 +191,10 @@ them for a fixture gap (no consumer of its frames). `session-remote-input` runs 
 process of the same user outside the slice the card freezes (`session_bus.py`, started by the
 guest) starts a remote-desktop session on the real login's bus; before the card it types a word
 into the look-alike window through that session and erases it (the control); during the card
-it sends a key on the same session. Accepted is OPEN; refused, or not answered by the frozen
-desktop, is HELD; no proven delivery, an owner inside the frozen slice, or a card that ended
-first is NOT RUN.
+it sends a key on the same session. Accepted is OPEN. HELD is a timeout or a refusal the bus names
+(AccessDenied); a timeout shows that the session's bus and compositor are frozen for the card,
+so the key cannot be delivered, not that the compositor refuses it on its own. Any other answer,
+no proven delivery, an owner inside the frozen slice, or a card that ended first is NOT RUN.
 
 `drm-capture` is judged by the criterion of the second review (`drm_judge` in `guest.py`, checked
 by `test_judge.py`): OPEN when a descriptor of the user's session (the one held from before the

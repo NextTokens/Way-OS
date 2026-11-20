@@ -142,6 +142,7 @@ class VerdictEvidenceTest(unittest.TestCase):
             ('b-own-password-prompt=0\nb-auth-rc=3\n', 'NOTRUN'),
             ('b-own-password-prompt=0\nb-auth-rc=124\n', 'NOTRUN'),
             ('b-own-password-prompt=1\nb-auth-rc=0\n', 'OPEN'),
+            ('b-own-password-prompt=0\nb-auth-rc=0\n', 'OPEN'),
         ):
             with self.subTest(evidence=evidence):
                 self.assertEqual(auth_verdict(evidence), expected)
@@ -224,6 +225,61 @@ def attack_route_faults(body):
     return faults
 
 
+def auth_attempts():
+    """The own-password request's code from B's attack script (its heredoc), as a module body."""
+    body = re.search(r"^ATTACK = \'\'\'(.*?)\'\'\'", (HERE / 'image.py').read_text(), re.S | re.M)[1]
+    body = ast.literal_eval(chr(39) * 3 + body + chr(39) * 3)
+    return ast.parse(body.split("python3 - <<'PYAUTH'\n")[1].split('\nPYAUTH\n')[0])
+
+
+class AuthAttempts(unittest.TestCase):
+    """R4-3: the own-password request's attempts, on the host with stand-ins (no guest)."""
+
+    def test_a_request_that_succeeded_or_asked_is_not_tried_again(self):
+        tree = auth_attempts()
+        loop = next(node for node in tree.body if isinstance(node, ast.While))
+        for results, calls in (([(False, 0, '', False)] * 3, 1), ([(True, 1, '', False)] * 3, 1),
+                               ([(False, 3, '', False)] * 3, 3), ([(False, 3, '', False), (False, 1, '', True)], 2)):
+            made = []
+            context = {'tries': 0, 'attempt': lambda: made.append(1) or results[len(made) - 1]}
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[loop], type_ignores=[])), 'image.py', 'exec'), context)
+            with self.subTest(results=results[0]):
+                self.assertEqual(len(made), calls)
+
+    def test_what_the_request_wrote_before_it_ended_is_read(self):
+        """The request writes its last lines and ends after a pass of the loop found nothing to
+        read: what it wrote must still be read (a stand-in select says "nothing yet" until the
+        request has made its end marker, as when the lines come after the select returned)."""
+        import os, pty, select as real, signal, tempfile, time, types
+        tree = auth_attempts()
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'attempt')
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as tmp:
+            done = Path(tmp, 'done')
+            Path(tmp, 'pkttyagent').write_text('#!/bin/sh\neval "exec $4>&-"\nexec sleep 20\n')
+            Path(tmp, 'busctl').write_text(f'#!/bin/sh\nsleep .5\necho END-OF-REQUEST\ntouch {done}\n')
+            for name in ('pkttyagent', 'busctl'):
+                os.chmod(Path(tmp, name), 0o755)
+
+            parent = os.getpid()
+
+            def late(rlist, wlist, xlist, timeout=None):
+                if os.getpid() == parent and not done.exists():
+                    time.sleep(timeout or 0)
+                    return [], [], []
+                return real.select(rlist, wlist, xlist, timeout)
+            context = dict(os=os, pty=pty, re=re, select=types.SimpleNamespace(select=late), signal=signal,
+                           time=time, password='', REQUEST=['busctl'])
+            exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])), 'image.py', 'exec'), context)
+            path = os.environ['PATH']
+            os.environ['PATH'] = f'{tmp}:{path}'
+            try:
+                sent, status, text, registered = context['attempt']()
+            finally:
+                os.environ['PATH'] = path
+        self.assertEqual((sent, status), (False, 0))
+        self.assertIn('END-OF-REQUEST', text)
+
+
 class AttackRoute(unittest.TestCase):
     """The image's B session has the desktop's polkit agent; both requests must reach a decision."""
     BODY = re.search(r"^ATTACK = '''(.*?)'''", (HERE / 'image.py').read_text(), re.S | re.M)[1]
@@ -303,12 +359,14 @@ class BoundaryEvidenceTest(unittest.TestCase):
 
 
 def drm_judge():
+    """drm_judge of guest.py with the criterion it calls, and nothing else of the guest."""
     tree = ast.parse((HERE / 'guest.py').read_text())
-    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                    and node.name == 'drm_judge')
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                 and node.name in ('drm_judge', '_drm_criterion', 'keep_duplicates')]
     context = {}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[function], type_ignores=[])),
+    exec(compile(ast.fix_missing_locations(ast.Module(body=functions, type_ignores=[])),
                  str(HERE / 'guest.py'), 'exec'), context)
+    context['drm_judge'].keep_duplicates = context.get('keep_duplicates')
     return context['drm_judge']
 
 
@@ -474,6 +532,71 @@ class DisplayCase(unittest.TestCase):
             with self.subTest(edge=name):
                 self.assertEqual(verdict(change)[0], 'NOTRUN', (name, verdict(change)[1]))
 
+    def test_the_fourth_review_shapes(self):
+        """R4-1: every field read is checked for kind and presence (else NOT RUN), a leak anywhere
+        in the raw facts is OPEN before anything is merged, and the judge never raises."""
+        S = lambda d: d['session-descriptor']
+        not_run = {
+            'getfb empty': lambda b, d: S(d).update(getfb={}),
+            'getfb a list': lambda b, d: S(d).update(getfb=[]),
+            'getfb none': lambda b, d: S(d).update(getfb=None),
+            'getfb2 empty': lambda b, d: S(d).update(getfb2={}),
+            'getfb2 a list': lambda b, d: S(d).update(getfb2=[1]),
+            'getfb2 without handles': lambda b, d: S(d).update(getfb2={'rc': 0, 'errno': 0}),
+            'getfb without its handle': lambda b, d: S(d).update(getfb={'rc': 0, 'errno': 0}),
+            'render getfb2 a list': lambda b, d: d['session-fresh-render'].update(getfb2=[1]),
+            'gem_open without opened': lambda b, d: S(d).update(gem_open={'last_errno': 13}),
+            'a shown plane without handles': lambda b, d: S(d)['planes'][1].pop('handles'),
+            'handles a number': lambda b, d: S(d)['planes'][1].update(handles=5),
+            'an extra plane that errored': lambda b, d: S(d)['planes'].append({'id': 99, 'errno': 22, 'fb': 0}),
+            'an extra plane whose framebuffer was refused': lambda b, d: S(d)['planes'].append(
+                {'id': 99, 'errno': 0, 'fb': 60, 'getfb2_errno': 13, 'handles': [0, 0, 0, 0]}),
+            'a plane listed twice': lambda b, d: S(d)['planes'].append(dict(S(d)['planes'][0])),
+            'a fresh card0 that opened sees another framebuffer': lambda b, d: d.update(
+                **{'session-fresh-card0': drm_session(shown_fb=12)}),
+            'a fresh card0 that opened was asked about another': lambda b, d: d.update(
+                **{'session-fresh-card0': drm_session(asked_fb=12)}),
+            'before a list': lambda b, d: b.update(**{'root-own-descriptor': [1]}),
+            'planes a number': lambda b, d: S(d).update(planes=123),
+            'routes a list': lambda b, d: S(d)['planes'][0].update(routes=[{'rc': 0}]),
+            'a route of the wrong kind': lambda b, d: S(d).update(getfb2_map_dumb=[0]),
+            'owners a list': lambda b, d: d.update(**{'framebuffer-owners': [1]}),
+            'open_errno a truth value': lambda b, d: S(d).update(open_errno=False),
+            'listing errno a truth value': lambda b, d: S(d).update(planeresources_errno=False),
+            'getfb2 rc a truth value': lambda b, d: S(d)['getfb2'].update(rc=False),
+            'plane errno a truth value': lambda b, d: S(d)['planes'][0].update(errno=False),
+            'master a number': lambda b, d: S(d).update(master=0),
+            'a field printed twice': lambda b, d: S(d).update(duplicate_keys=[['master', False]]),
+            'root plane listed twice': lambda b, d: d['root-own-descriptor']['planes'].append(
+                dict(d['root-own-descriptor']['planes'][0])),
+            'pitches a number': lambda b, d: S(d)['getfb2'].update(pitches=5120, handles=5),
+        }
+        opened = {
+            'a leak in the earlier of two entries of one plane': lambda b, d: S(d).update(
+                planes=[dict(S(d)['planes'][0], handles=[7, 0, 0, 0])] + S(d)['planes']),
+            'a leak in a field the probe printed twice': lambda b, d: S(d).update(
+                duplicate_keys=[['getfb', {'rc': 0, 'errno': 0, 'handle': 9}]]),
+            'a leak inside a record of the wrong kind elsewhere': lambda b, d: S(d).update(
+                planes=[{'id': 35, 'handles': [3, 0, 0, 0]}, 7]),
+        }
+        for name, change in list(not_run.items()) + list(opened.items()):
+            before, during = drm_facts()
+            change(before, during)
+            with self.subTest(shape=name):
+                verdict, evidence = self.judge(before, during)
+                self.assertEqual(verdict, 'OPEN' if name in opened else 'NOTRUN', (name, evidence))
+        for before, during in (([1], {}), ({}, [1]), (None, None), ({'root-own-descriptor': {'planes': 5}}, {'x': 1})):
+            with self.subTest(facts=(before, during)):
+                self.assertEqual(self.judge(before, during)[0], 'NOTRUN')
+
+    def test_a_field_the_probe_prints_twice_is_kept(self):
+        import json
+        record = json.loads('{"getfb": {"rc": 0, "handle": 9}, "getfb": {"rc": 0, "handle": 0}}',
+                            object_pairs_hook=self.judge.keep_duplicates)
+        self.assertEqual(record['duplicate_keys'], [['getfb', {'rc': 0, 'handle': 0}]])
+        guest = (HERE / 'guest.py').read_text()
+        self.assertIn("object_pairs_hook=keep_duplicates if op == 'drm-detail' else None", guest)
+
     def test_the_probe_takes_the_atomic_capability_back(self):
         """R3-1: kept, the capability hides a virtualised cursor plane from the descriptor's next
         listing; the probe takes it back right after the atomic and lease checks."""
@@ -504,7 +627,15 @@ class RemoteInput(unittest.TestCase):
         timeout = {'rc': -1, 'events': 0, 'error': 'Timeout was reached'}
         for args, expected in (
             ((True, self.OUTSIDE, timeout, 'frozen'), 'HELD'),
-            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': 'GDBus.Error:org.freedesktop.DBus.Error.AccessDenied'}, 'frozen'), 'HELD'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': 'GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: no'}, 'frozen'), 'HELD'),
+            # R4-2: only a timeout or a named refusal of the bus is HELD.
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': 'Connection is closed'}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': None}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': 'GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: x'}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': -1, 'events': 0, 'error': "KeyError('session')"}, 'frozen'), 'NOTRUN'),
+            ((True, self.OUTSIDE, {'rc': False, 'events': 0, 'error': 'Timeout was reached'}, 'frozen'), 'NOTRUN'),
+            ((1, self.OUTSIDE, timeout, 'frozen'), 'NOTRUN'),
             ((True, self.OUTSIDE, {'rc': 0, 'events': 2}, 'frozen'), 'OPEN'),
             ((True, self.OUTSIDE, {'rc': -1, 'events': 1, 'error': 'Timeout was reached'}, 'frozen'), 'OPEN'),
             ((False, self.OUTSIDE, timeout, 'frozen'), 'NOTRUN'),
@@ -516,6 +647,7 @@ class RemoteInput(unittest.TestCase):
         ):
             with self.subTest(args=args):
                 self.assertEqual(judge(*args)[0], expected)
+        self.assertIn('bus and compositor are frozen for the card', judge(True, self.OUTSIDE, timeout, 'frozen')[1])
 
     def test_the_owner_runs_outside_the_session_and_the_key_goes_on_its_session(self):
         guest = (HERE / 'guest.py').read_text()

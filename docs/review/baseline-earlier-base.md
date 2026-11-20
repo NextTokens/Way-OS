@@ -262,9 +262,10 @@ log names, or a kept log that names one of its runs. Each boot is counted once.
 
 Every entry is named by at least one judged boot of the record (each row names the suites):
 
-- `power-down`: 158 judged boots. Every boot whose kernel log is judged must end with it. The
-  base disk's preparing boot judges only its console markers, and its judge says that no record
-  met the entry.
+- `power-down`: 162 judged boots (counted in every log a row names: its own and the others its
+  index line names, such as the seats row's three runs). Every boot whose kernel log is judged
+  must end with it. The base disk's preparing boot judges only its console markers, and its
+  judge says that no record met the entry.
 - `engine-test-switch`: the first battery's four non-engine modes. `redteam-kexec-image`: the
   first battery's rt normal and rt debug modes, and the second battery's normal and debug
   modes. Both are in scope for every red-team small guest; for each, 28 more judged boots had

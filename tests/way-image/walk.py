@@ -1342,10 +1342,18 @@ def ai_setup_active(boot, password):
     boot.wait_command("pgrep -f '^/usr/lib/way-image/way-ai-setup serve$' || echo service-gone",
                       lambda data: 'service-gone' in data, 'the setup service to end', timeout=10)
     assert 'base_url = https://example.invalid/v1' in boot.command('cat /etc/wayllm/providers.d/primary.conf')
-    boot.type('echo way-ai-echo-back\n')
+    # Echo is back: the shell restores, before a command, the terminal state it found at its prompt,
+    # so stty run from there reports what the cancelled setup left.
+    boot.type('stty -a > /home/wayuser/way-ai-echo-state\n')
+    state = boot.wait_command("test -s /home/wayuser/way-ai-echo-state && "
+                              "tr -s ' ;' '\\n' < /home/wayuser/way-ai-echo-state | grep -x -e echo -e -echo",
+                              lambda data: re.search(r'^-?echo$', data, re.M), 'the terminal state', timeout=10)
+    assert re.search(r'^echo$', state, re.M) and not re.search(r'^-echo$', state, re.M), \
+        f'echo stayed off after Ctrl+C: {state}'
+    boot.command('rm -f /home/wayuser/way-ai-echo-state')
     time.sleep(1)
-    boot.shot('10-ai-replace-cancelled')  # the typed line is visible again: echo is back
-    print('AI setup: Ctrl+C at a replacement\'s key prompt: unchanged, the active pair kept: PASS', flush=True)
+    boot.shot('10-ai-replace-cancelled')
+    print('AI setup: Ctrl+C at a replacement\'s key prompt: unchanged, the active pair kept, echo back: PASS', flush=True)
     # Removal, back to "AI not configured".
     start = audit_last_seq(dump)
     boot.type('way-ai-setup remove\n')

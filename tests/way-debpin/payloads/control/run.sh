@@ -23,7 +23,10 @@
 #   full-output      the step's standard output a full device (/dev/full): every write it makes
 #                    fails, its exit handler's too
 #   hangup           a SIGHUP to the step once its sources are written
-#   pipe             the step's output into a pipe whose reader has gone (head -n 1): SIGPIPE
+#   pipe             the step's output into a pipe whose reader has gone (head -n 1): its writes
+#                    fail (the payload service runs with SIGPIPE ignored, systemd's default, and a
+#                    shell cannot trap a signal it was started with ignored; SIGPIPE itself is a
+#                    host case of tests/way-tools/run.sh)
 #   unpinned-exec    --unpinned with a shell builtin as its command (exec true)
 #   insecure-config  an APT setting that loosens signatures (AllowInsecureRepositories "enable",
 #                    a spelling of true that a check for 1, yes, true and on alone would miss)

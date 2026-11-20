@@ -433,7 +433,9 @@ the pin and host check catching the missing index, not APT's handling of a refus
 `other-key` shows), `no-match`, `malformed`, `duplicate`, `abort` (the step stopped under
 `set -e` by a copy that does not fit its results), `full-output` (the step's output on
 `/dev/full`, so every write it makes fails, its handler's too), `hangup` (a `SIGHUP` once its
-sources are written), `pipe` (its output into a pipe whose reader has gone: `SIGPIPE`),
+sources are written), `pipe` (its output into a pipe whose reader has gone: in an instance its
+writes fail, as the payload service runs with `SIGPIPE` ignored, systemd's default; `SIGPIPE`
+itself, with `HUP` and `QUIT`, is shown on the host),
 `unpinned-exec` (`--unpinned` given the builtin `exec true` as its command), `insecure-config`
 (`Acquire::AllowInsecureRepositories "enable";` in APT's configuration), `stray-release` and
 `stray-component` (a `Release` file, and a list of `non-free` under a pinned suite, put among

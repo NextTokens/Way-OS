@@ -120,7 +120,7 @@ control)
     abort) want='^WAY-ARCHIVE FAILED the step stopped before its end (exit status [1-9][0-9]*)' ;;
     full-output) want='^WAY-DEBPIN control full-output: the step ended with status [1-9][0-9]*, its output on /dev/full' ;;
     hangup) want='^WAY-ARCHIVE FAILED the step stopped before its end (exit status 129)' ;;
-    pipe) want='^WAY-DEBPIN control pipe: the step ended with status 141,' ;;
+    pipe) want='^WAY-DEBPIN control pipe: the step ended with status [1-9][0-9]*, its output into a pipe closed after one line' ;;
     unpinned-exec) want='^WAY-DEBPIN control unpinned-exec: the step ended with status [1-9][0-9]*$' ;;
     insecure-config) want='^WAY-ARCHIVE FAILED an APT setting accepts unsigned or weakly signed archives (only a plainly false value passes): Acquire::AllowInsecureRepositories enable' ;;
     stray-release) want='^WAY-ARCHIVE FAILED list snapshot.debian.org_archive_debian_[0-9TZ]*_dists_trixie_Release: a Release file, not a signed index, was fetched' ;;

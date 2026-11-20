@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian image's wait for the kernel log limiter's first window (way-ratelimit-window.service,
+# before AppArmor loads its profiles; docs/interfaces/way-image.md, "The Debian base").
+# The image's command line raises the limiter to 400 copies in a one-second window, but a window
+# keeps the burst it opened with (lib/ratelimit.c), and the first one opens with the audit start
+# record, before the command line's sysctl values apply: ten copies. On the Debian image AppArmor
+# loads its profiles about a second into the boot, inside that window, and the kernel dropped the
+# copies of their audit records. That window opened before user space began, so before PID 1 was
+# started; this waits until PID 1's start plus the limiter's interval has passed, after which the
+# next record opens a window with the raised burst.
+set -eu
+tick=$(getconf CLK_TCK)
+# Field 22 of /proc/1/stat: PID 1's start, in clock ticks since boot (its name, systemd, has no space).
+start=$(cut -d' ' -f22 /proc/1/stat)
+interval=$(cat /proc/sys/kernel/printk_ratelimit)
+case "$tick$start$interval" in ''|*[!0-9]*) echo 'ratelimit-window: cannot read the limiter or the boot' >&2; exit 1 ;; esac
+deadline=$((start * 1000 / tick + interval * 1000 + 20))
+while [ "$(awk '{ printf "%d", $1 * 1000 }' /proc/uptime)" -lt "$deadline" ]; do
+    sleep 0.02
+done

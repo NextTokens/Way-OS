@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The Debian image: AppArmor loads its profiles only after the kernel log limiter's first window
+# has closed (/usr/lib/way-image/ratelimit-window says why).
+[Unit]
+Description=Wait for the kernel log limiter's first window before AppArmor loads its profiles
+DefaultDependencies=no
+Before=apparmor.service sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/way-image/ratelimit-window
+
+[Install]
+WantedBy=sysinit.target

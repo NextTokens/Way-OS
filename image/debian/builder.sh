@@ -290,6 +290,10 @@ systemctl enable way-firstboot.service way-w1-plane.service way-w1-gate.service 
     way-ask.service way-image-tpm.service way-image-session.service way-w1-harmless.service way-auditlog.service way-sak.service \
     way-ai-setup.socket
 systemctl set-default graphical.target
+# AppArmor's profile loads come after the kernel log limiter's first window (guest/ratelimit-window).
+install -m 755 guest/ratelimit-window /usr/lib/way-image/ratelimit-window
+[ "$(systemctl show -P Id apparmor.service)" = apparmor.service ] || fail 'no apparmor.service to order the wait before'
+systemctl enable way-ratelimit-window.service
 printf '1\n' > /etc/way/image-version
 cp manifest /etc/way/image-manifest
 dpkg-query -W -f='${Package}\t${Version}\n' > /etc/way/distribution-packages

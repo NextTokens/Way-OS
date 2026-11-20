@@ -179,7 +179,8 @@ fi
 cp -R desktop/extension "$PAYLOAD/"
 cp -R image/guest "$PAYLOAD/"
 # The Debian base's own boot purge and APT pin (Debian's kernel and loader package names).
-[ "$DIST" = ubuntu ] || cp image/debian/boot-purge.sh image/debian/way-boot.pref "$PAYLOAD/guest/"
+[ "$DIST" = ubuntu ] || cp image/debian/boot-purge.sh image/debian/way-boot.pref \
+    image/debian/ratelimit-window image/debian/way-ratelimit-window.service "$PAYLOAD/guest/"
 cp image/49-way-ai-setup.rules image/org.waylinux.ai-setup.policy "$PAYLOAD/guest/"
 cp services/auditlog/way-auditlog.service services/auditlog/way-auditlog.sysusers \
     services/auditlog/70-way-auditlog.rules "$PAYLOAD/guest/"

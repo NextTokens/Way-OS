@@ -790,12 +790,23 @@ class Boot:
         'sleep "$w.3"\n'
         'who /tmp/way-flush-{token} > /dev/null 2>&1\n'
         'echo "WAY-FLUSH window=$w"\n')
+    # The Debian image's AppArmor has no profile for `who`; Debian's tcpdump profile (enforced,
+    # tcpdump is in the image's list) denies, and audits, every file whose name begins with a dot
+    # in the user's home (`audit deny @{HOME}/.* mrwkl`): tcpdump is asked to read one named by the
+    # token, and the file goes again.
+    FLUSH_SCRIPT_DEBIAN = (
+        'w=$(cat /proc/sys/kernel/printk_ratelimit)\n'
+        'touch "$HOME/.way-flush-{token}"\n'
+        'sleep "$w.3"\n'
+        'tcpdump -r "$HOME/.way-flush-{token}" > /dev/null 2>&1\n'
+        'unlink "$HOME/.way-flush-{token}"\n'
+        'echo "WAY-FLUSH window=$w"\n')
 
     def prepare_flush(self):
         """Write the flush script for this boot's ending into the guest, through the serial
         login, with a token of its own; flushed() looks for that token in the export."""
         self.flush_token = secrets.token_hex(8)
-        script = self.FLUSH_SCRIPT.format(token=self.flush_token)
+        script = (self.FLUSH_SCRIPT if BASE == 'ubuntu' else self.FLUSH_SCRIPT_DEBIAN).format(token=self.flush_token)
         encoded = base64.b64encode(script.encode()).decode()
         self.command(f'printf %s {encoded} | base64 -d > /tmp/way-flush.sh')
         return '/tmp/way-flush.sh'
@@ -831,9 +842,12 @@ class Boot:
         if getattr(self, 'flush_at_stop', False):
             mark = re.compile(r'apparmor="STATUS" operation="profile_remove" .*name="way-walk-flush-' + token + '"')
             what = f'the shutdown unit, token {token}'
-        else:
+        elif BASE == 'ubuntu':
             mark = re.compile(r'apparmor="DENIED" .*profile="who" .*name="/tmp/way-flush-' + token + '"')
             what = f'who, token {token}'
+        else:
+            mark = re.compile(r'apparmor="DENIED" .*profile="tcpdump" .*name="/home/[^"/]+/\.way-flush-' + token + '"')
+            what = f'tcpdump, token {token}'
         said = ''
         if getattr(self, 'flush_at_stop', False):
             said = flush_unit_detail(self.log.read_bytes().decode(errors='replace'))

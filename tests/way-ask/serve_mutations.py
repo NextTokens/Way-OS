@@ -95,7 +95,9 @@ def serve(folder):
 
 
 def prepare(name):
-    folder = WORK / name
+    # Short folder names: the test's socket path must stay under the 108-byte AF_UNIX limit.
+    folder = WORK / ('m00' if name == 'unmutated' else
+                     f'm{1 + [entry[0] for entry in MUTATIONS].index(name):02d}')
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     for source in (RS, PEER, CLIENT):
@@ -132,7 +134,7 @@ for name, source, old, new, expected in MUTATIONS:
         failures.append(name)
         print(f'serve-mutations: FAIL without {name}, rc={result.returncode}, last: {seen[:300]}', flush=True)
     shutil.rmtree(folder, ignore_errors=True)
-shutil.rmtree(WORK / 'unmutated', ignore_errors=True)
+shutil.rmtree(WORK / 'm00', ignore_errors=True)
 if failures:
     sys.exit(f'serve-mutations: FAILED {failures}')
 print(f'serve-mutations: PASS ({len(MUTATIONS) if not ONLY else len(ONLY)} guards, each seen by its check)')

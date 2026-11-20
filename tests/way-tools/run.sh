@@ -1695,16 +1695,25 @@ itables failed "no group descriptors before the zeroing" "WAY-PREPARE FAILED no 
 planted_groups ITABLE_ZEROED INODE_UNINIT > "$IT/answer.last"
 itables failed "a group still not zeroed at the bound" "WAY-PREPARE FAILED the inode tables of / are not all zeroed after 3 s"
 
-# The image builders are the default base's alone: under the Debian selector each refuses before
-# it does anything (round 2, after the preview stack's builders came in).
-for builder in image/build.sh image/secureboot/build.sh services/agentic/image.sh; do
+# The Secure Boot and agentic image builders are the default base's alone: under the Debian
+# selector each refuses before it does anything and says which later unit moves it (round 2, after
+# the preview stack's builders came in; way-debimage). The standard image builds on both bases
+# (image/build.sh) and refuses any other before it does anything.
+for builder in image/secureboot/build.sh services/agentic/image.sh; do
     status=0
     (cd "$SCRATCH" && env WL_INSTANCE_DIST=debian sh "$HERE/$builder") > "$SCRATCH/run.out" 2>&1 || status=$?
     got=refused
     [ "$status" -eq 2 ] || got="exit status $status"
     grep -q -F "builds on the default base only" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+    grep -q -F "a later unit's" "$SCRATCH/run.out" || got="$got, without naming the later unit: $(tail -n 1 "$SCRATCH/run.out")"
     expect refused "$got" "$builder refuses the Debian base before it does anything"
 done
+status=0
+(cd "$SCRATCH" && env WL_INSTANCE_DIST=fedora sh "$HERE/image/build.sh") > "$SCRATCH/run.out" 2>&1 || status=$?
+got=refused
+[ "$status" -eq 2 ] || got="exit status $status"
+grep -q -F "WL_INSTANCE_DIST is ubuntu or debian, not fedora" "$SCRATCH/run.out" || got="$got, without saying so: $(tail -n 1 "$SCRATCH/run.out")"
+expect refused "$got" "image/build.sh refuses a base it does not know before it does anything"
 
 # The index pins of the Debian base (tools/instance/debian/archive-pins): the step's reading of
 # a pin file and its comparison with a record of fetched indexes, as the guest runs them and the

@@ -24,7 +24,11 @@ from pathlib import Path
 import re
 import sys
 
-_SPEC = importlib.util.spec_from_file_location('way_packages_guest', Path(__file__).with_name('guest.py'))
+# Beside this file in the payload (packages/); one folder up in the repository (the host tests).
+_GUEST = Path(__file__).with_name('guest.py')
+if not _GUEST.is_file():
+    _GUEST = Path(__file__).resolve().parent.parent / 'guest.py'
+_SPEC = importlib.util.spec_from_file_location('way_packages_guest', _GUEST)
 guest = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(guest)
 

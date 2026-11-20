@@ -24,6 +24,7 @@
 #                        vnc.sock for a viewer and qmp.sock for screenshots
 #                        and input events
 #   WL_INSTANCE_UNMASK=1 let the units listed in MASKED below start
+#   WL_INSTANCE_NO_SCHEDULER=1 also mask the timers' target, cron, anacron and atd (image builders)
 #   WL_INSTANCE_CONSOLE=1  serial console on this terminal (Ctrl-a x ends it)
 #   WL_INSTANCE_DISK_BOOT=1 boot the disk's installed bootloader/kernel; no
 #                        external kernel, modules disk or command line
@@ -59,6 +60,12 @@ MASKED="snapd.service snapd.socket snapd.seeded.service
     apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service
     motd-news.timer update-notifier-download.timer fwupd-refresh.timer
     ${WL_INSTANCE_MASKED:-}"
+# An image builder's guest (image/build.sh and the other image builders set
+# WL_INSTANCE_NO_SCHEDULER=1): no timer, cron, anacron or at job starts, so no daily job writes
+# into the root being built (image/guest/scheduler.sh keeps it so and shows it).
+if [ "${WL_INSTANCE_NO_SCHEDULER:-0}" = 1 ]; then
+    MASKED="$MASKED timers.target cron.service anacron.service atd.service"
+fi
 # No audit daemon runs in the guest, so the kernel log is the only place Linux-audit records
 # go, copied under printk's rate limiter (by default ten in five seconds). A boot makes about
 # 185 of them within a second; the limiter stays on, with room for 400 a second

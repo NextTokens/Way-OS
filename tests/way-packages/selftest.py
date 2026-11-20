@@ -166,14 +166,16 @@ SFDISK_TYPES = {'root': reproducible.ROOT_TYPE, 'boot': reproducible.BOOT_TYPE,
 
 
 def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-root'):
-    """A raw GPT disk laid out like the image (root 1, boot 13, BIOS 14, ESP 15) as qcow2."""
+    """A raw GPT disk laid out like the image (root 1, boot 13, BIOS 14, ESP 15) as qcow2; with
+    boot_files None, like the Debian image (root 1, BIOS 14, ESP 15, no boot partition)."""
     names = names or {kind: reproducible.PARTITION_NAMES[guid] for kind, guid in SFDISK_TYPES.items()}
     folder = work / f'{name}-tree'
     shutil.rmtree(folder, ignore_errors=True)
     root = work / f'{name}.root'
     boot = work / f'{name}.boot'
     ext4_image(root_files, folder / 'root', root_label, root, 48)
-    ext4_image(boot_files, folder / 'boot', 'BOOT', boot, 16)
+    if boot_files is not None:
+        ext4_image(boot_files, folder / 'boot', 'BOOT', boot, 16)
     raw = work / f'{name}.raw'
     raw.unlink(missing_ok=True)
     with raw.open('wb') as stream:
@@ -184,13 +186,15 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
         ('14', 2048 + 32768, 2048, 'bios'),
         ('15', 2048 + 32768 + 2048, 16384, 'esp'),
     ]
+    if boot_files is None:
+        layout = [row for row in layout if row[3] != 'boot']
     script = 'label: gpt\n' + ''.join(
         f'{raw}{number} : start={start}, size={size}, type={SFDISK_TYPES[kind]}, name="{names[kind]}"\n'
         for number, start, size, kind in layout)
     subprocess.run(['sfdisk', '-q', str(raw)], input=script.encode(), check=True,
                    stdout=subprocess.DEVNULL)
     with raw.open('r+b') as target:
-        for path, start in ((root, layout[0][1]), (boot, layout[1][1])):
+        for path, start in ((root, layout[0][1]), (boot, layout[1][1]))[:2 if boot_files is not None else 1]:
             target.seek(start * 512)
             with path.open('rb') as source:
                 shutil.copyfileobj(source, target)
@@ -198,15 +202,89 @@ def disk(work, name, root_files, boot_files, names=None, root_label='waylinux-ro
     image.unlink(missing_ok=True)
     subprocess.run(['qemu-img', 'convert', '-O', 'qcow2', str(raw), str(image)], check=True)
     for path in (root, boot, raw):
-        path.unlink()
+        path.unlink(missing_ok=True)
     shutil.rmtree(folder)
     return image
 
 
-def run_check(image, kind, manifest_path):
-    done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'), str(image),
+def run_check(image, kind, manifest_path, base=None):
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'image/packages/check.py'),
+                           *(['--base', base] if base else []), str(image),
                            kind, str(manifest_path)], capture_output=True, text=True)
     return done.returncode, done.stdout + done.stderr
+
+
+def debian_tree():
+    """The good tree of a Debian image (image/packages/check.py --base debian): its lists, its
+    two archives' entry as packages/debian.py seals it, its pin."""
+    files, _, manifest = good_tree()
+    spec = importlib.util.spec_from_file_location('debian_packages', ROOT / 'image/packages/debian/debian.py')
+    debian = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(debian)
+    debian.keyring = lambda: Path('/usr/share/keyrings/debian-archive-keyring.pgp')
+    saved = image_check.BASE, image_check.PACKAGES
+    image_check.BASE, image_check.PACKAGES = 'debian', ROOT / 'image/packages/debian'
+    try:
+        values = image_check.archive()
+        names = sorted(image_check.listed('standard') | image_check.own())
+        refused_names = image_check.refused('refused')
+    finally:
+        image_check.BASE, image_check.PACKAGES = saved
+    url = values['WL_ARCHIVE_URL'].rstrip('/') + '/' + values['WL_ARCHIVE_SNAPSHOT'] + '/'
+    files['var/lib/dpkg/status'] = ''.join(
+        f'Package: {name}\nStatus: install ok installed\nVersion: 1.0-{index}\n'
+        f'Description: fixture\n line\n\n' for index, name in enumerate(names)).encode()
+    files['etc/way/distribution-packages'] = ''.join(
+        f'{name}\t1.0-{index}\n' for index, name in enumerate(names)).encode()
+    files['etc/way/image-manifest'] = (
+        f'format=1\nkernel_release={RELEASE}\narchive_snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\n').encode()
+    files['etc/way/archive-snapshot'] = (
+        f'snapshot={values["WL_ARCHIVE_SNAPSHOT"]}\nurl={url}\nkind=standard\n').encode()
+    del files[image_check.SOURCES]
+    files['etc/apt/sources.list.d/debian.sources'] = debian.sources_text(values).encode()
+    files[image_check.PREFERENCES] = (
+        f'Package: {" ".join(refused_names)}\nPin: version *\nPin-Priority: -1\n').encode()
+    files[image_check.BOOT_PIN] = (ROOT / 'image/debian/way-boot.pref').read_bytes()
+    # GRUB's BIOS modules are in the root's /boot (no boot partition).
+    files['boot/grub/i386-pc/normal.mod'] = files['usr/lib/grub/i386-pc/normal.mod']
+    return files, manifest
+
+
+def debian_cases(work, ubuntu_good):
+    """The Debian base's judge (check.py --base debian): a good image passes; each wrong one fails
+    for its own reason, and an image of the default base is not taken for one."""
+    files, manifest = debian_tree()
+    manifest_path = work / 'manifest-debian'
+    manifest_path.write_text(manifest)
+    code, text = run_check(disk(work, 'debian-good', files, None), 'standard', manifest_path, 'debian')
+    result('Debian: good image passes', code == 0 and 'base=debian' in text and 'built=1' in text, text[-400:])
+    sources = 'etc/apt/sources.list.d/debian.sources'
+    text_of = files[sources].decode()
+    security = text_of[text_of.index('\nTypes: deb\nURIs: https://snapshot.debian.org/archive/debian-security'):]
+    cases = [
+        ('Debian: the security archive\'s entry missing', sources, text_of.replace(security, '\n'),
+         'does not name the snapshot'),
+        ('Debian: an archive entry enabled', sources, text_of.replace('Enabled: no\n', '', 1), 'entry is enabled'),
+        ('Debian: the default base\'s kernel pin', image_check.BOOT_PIN,
+         (ROOT / 'image/guest/way-boot.pref').read_text(), 'image/debian/way-boot.pref'),
+        ('Debian: a refused package installed', 'var/lib/dpkg/status',
+         files['var/lib/dpkg/status'].decode() + 'Package: cloud-init\nStatus: install ok installed\nVersion: 1\n\n',
+         'refused packages installed'),
+    ]
+    for name, path, text_new, expected in cases:
+        root = dict(files)
+        root[path] = text_new.encode()
+        image = disk(work, 'debian-case', root, None)
+        code, text = run_check(image, 'standard', manifest_path, 'debian')
+        result(name, code == 1 and expected in text, text[-400:])
+        image.unlink()
+    image = disk(work, 'debian-with-boot', files, {'grub/grub.cfg': b'# fixture\n'})
+    code, text = run_check(image, 'standard', manifest_path, 'debian')
+    result('Debian: a disk with a boot partition is not this base\'s layout',
+           code == 1 and "not this base's layout" in text, text[-400:])
+    image.unlink()
+    code, text = run_check(ubuntu_good, 'standard', manifest_path, 'debian')
+    result('Debian: an image of the default base fails the Debian judge', code == 1, text[-400:])
 
 
 def check_cases(work):
@@ -603,6 +681,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='selftest-', dir=SCRATCH) as name:
         work = Path(name)
         good, uefi = check_cases(work)
+        debian_cases(work, good)
         naming_case(work)
         compare_case(work, good, uefi)
     print('way-packages selftest: ' + ('PASS' if not FAILED else f'FAIL ({len(FAILED)}: {", ".join(FAILED)})'))

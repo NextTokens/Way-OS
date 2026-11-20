@@ -26,6 +26,8 @@ mkdir -p /var/log/journal
 if [ -d /var/lib/logrotate ]; then
     touch -m -d "@$epoch" /var/lib/logrotate
 fi
+# No timer, cron or anacron job ran in this boot, up to the archive (guest/scheduler.sh).
+sh guest/scheduler.sh check "$WAY_RESULTS"
 archive_mount=$(mktemp -d /run/way-archive.XXXXXX)
 mkdir "$archive_mount/root" "$archive_mount/boot"
 mount --bind / "$archive_mount/root"

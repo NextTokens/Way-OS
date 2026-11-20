@@ -11,6 +11,8 @@ fail() { echo "WAY-IMAGE FAILED $*"; exit 1; }
 started=$(date +%s)
 release=$(cat kernel/kernel.release)
 [ "$(uname -r)" = "$release" ] || fail 'builder kernel differs from package'
+# No timer, cron or anacron job writes into the root while it is built (guest/scheduler.sh).
+sh guest/scheduler.sh stop "$WAY_RESULTS"
 # The root's packages: exactly image/packages/preview.list, every one at the version of
 # the archive snapshot (tools/instance/image.env), the only source the guest is given.
 # The Ask programs are compiled and linked here against the image's own libraries with

@@ -223,7 +223,8 @@ name=way-image-builder-$(date +%Y%m%d-%H%M%S)-$$
 builder_dir=$WL/local/build/instance
 [ "$DIST" = ubuntu ] || builder_dir=$WL/local/build/instance-debian
 printf '%s\n' "$builder_dir/$name.qcow2" > "$TMPDIR/active-builder-disk"
-WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+# No timer or daily job runs in the builder guest (image/guest/scheduler.sh says why).
+WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
     sh tools/instance/run-instance.sh "$PAYLOAD" | tee "$TMPDIR/build-instance.log"
 # run-instance is the authority; a pipeline alone must not hide its failure.
 grep -q '^run-instance: PASS ' "$TMPDIR/build-instance.log"

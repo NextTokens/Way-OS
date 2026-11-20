@@ -6,8 +6,10 @@ set -eu
 WL=$(cd "$(dirname "$0")/../.." && pwd)
 # The default base only (tools/instance/base.sh, "Bases" in docs/interfaces/way-instance.md):
 # its builder disk, package lists (image/packages/), sources file and keyring are that base's.
+# The standard image builds on Debian too (image/build.sh); the agentic image's agent set on
+# Debian is a later unit's.
 [ "${WL_INSTANCE_DIST:-ubuntu}" = ubuntu ] || {
-    echo "services/agentic/image.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST" >&2
+    echo "services/agentic/image.sh: builds on the default base only, not WL_INSTANCE_DIST=$WL_INSTANCE_DIST: the agent set on Debian is a later unit's; image/build.sh builds the standard image on Debian" >&2
     exit 2
 }
 cd "$WL"
@@ -64,7 +66,9 @@ sed -i '/  test.sh$/d' "$payload/manifest"
 (cd "$payload" && sha256sum test.sh agentic.manifest) >>"$payload/manifest"
 name=way-agentic-image-$(date +%Y%m%d-%H%M%S)-$$
 printf '%s\n' "$WL/local/build/instance/$name.qcow2" > "$TMPDIR/active-builder-disk"
-WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
+# No timer or daily job runs in the builder guest (image/guest/scheduler.sh, which image/builder.sh
+# runs, requires it).
+WL_INSTANCE_NO_SCHEDULER=1 WL_INSTANCE_BASE=desktop WL_INSTANCE_COMMIT="$name" WL_INSTANCE_RESULTS_SIZE=4096M WL_INSTANCE_NET=1 WL_VM_MEMORY=3072 WL_VM_SECONDS=900 \
  sh tools/instance/run-instance.sh "$payload" >"$TMPDIR/build-instance.log" 2>&1 || { cat "$TMPDIR/build-instance.log"; exit 1; }
 grep '^WAY-\|^run-instance:' "$TMPDIR/build-instance.log"
 results_dir=$(sed -n 's@^run-instance: PASS .*results in \(.*\))$@\1@p' "$TMPDIR/build-instance.log" | tail -1)

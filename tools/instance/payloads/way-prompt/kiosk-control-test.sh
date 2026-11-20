@@ -119,6 +119,27 @@ variant 'a later privileged start step' 'ExecStartPre=+/bin/true'
 variant 'another PAM service' 'PAMName=login'
 variant 'another user' 'User=nobody'
 variant 'a dynamic user' 'DynamicUser=yes'
+# Review r3, note 1: a newline inside an argument (systemd reads \n in a quoted argument as one),
+# which splits the step where systemctl show prints it: a later privileged step whose flags are
+# pushed onto a line posing as another property, and (without user-light) the first step's
+# ignored failure hidden the same way. The check reads the steps from the bus, one line.
+variant 'a later privileged step behind a newline' 'ExecStartPre=+/bin/sh -c "true\nId="'
+if [ "$class" = user ]; then
+    variant 'the first step with its failure ignored behind a newline' "ExecStartPre=
+ExecStartPre=-+$kiosk check \"; flags=privileged ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\\nId=\""
+fi
+# Review r3, note 2: a drop-in whose name holds a backslash (an echo of the list would stop at
+# \c) is refused, as is one with a space.
+mkdir -p /run/systemd/system/way-sak-kiosk.service.d
+printf '[Service]\n' > '/run/systemd/system/way-sak-kiosk.service.d/zz-control\c.conf'
+systemctl daemon-reload
+refused 'a drop-in name with a backslash'
+rm '/run/systemd/system/way-sak-kiosk.service.d/zz-control\c.conf'
+printf '[Service]\n' > '/run/systemd/system/way-sak-kiosk.service.d/zz control.conf'
+systemctl daemon-reload
+refused 'a drop-in name with a space'
+rm '/run/systemd/system/way-sak-kiosk.service.d/zz control.conf'
+systemctl daemon-reload
 # (A new drop-in of an inactive unit: systemd 257 loads it at once, without a reload, so the check
 # judges it as in effect; the variants above are that case. A running unit's below.)
 "$kiosk" check > /dev/null || fail 'the provisioning check did not pass after the drop-in controls'

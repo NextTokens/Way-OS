@@ -152,9 +152,13 @@ configuration instead of by the class, and checked when provisioning and live:
   closed (denied, nothing runs), before any session of the account exists. It also refuses,
   on both kiosk units: a unit not loaded as itself, one waiting for a reload, or whose drop-ins
   on disk are not the ones systemd loaded (either way); another user or PAM service, or a
-  dynamic user; a first start step that is not exactly `+kiosk-session check`, matched as the
-  whole line systemd prints (no ignored failure, no other argument, no argument carrying a
-  separator of its own, privileged), and any later privileged start step; a condition step
+  dynamic user; a first start step that is not exactly `+kiosk-session check` (no ignored
+  failure, no other argument, privileged) and any later privileged start step, read from the
+  system manager's bus (`busctl get-property … ExecStartPreEx`, one line in which every string
+  is quoted and escaped, the same on systemd 257 and 259: `systemctl show` prints a step as
+  unescaped text, which a newline in an argument splits into lines that can pose as other
+  properties); a property that occurs twice in the unit's properties, or a start-step line there
+  that is not one whole step; a drop-in path with whitespace or a backslash; a condition step
   (`ExecCondition` runs before every start step); an environment file, an unset or a
   passed-through variable (each could change the class `pam_systemd` sees); and an environment
   entry it cannot read exactly. It runs with a fixed locale and search path, without globbing
@@ -162,12 +166,14 @@ configuration instead of by the class, and checked when provisioning and live:
   (accounts, groups, the desktop record, which must be well formed) is taken whole and fails on
   failure. On a logind that has `user-light`, `install` removes a class drop-in an earlier
   installation left. On systemd 257 a new drop-in of an inactive unit is loaded at once, without
-  a reload, so the check judges it as in effect; for a running kiosk systemd waits for a reload
-  and the check refuses the difference.
+  a reload, so the check judges it as in effect; for a running kiosk any change of its drop-ins
+  on disk (a new, a removed, a masked one, a new prefix folder) sets the reload flag on 257 and
+  259 alike, which the check refuses; the comparison of the drop-ins on disk with the loaded
+  ones stays as a second guard that no systemd state seen here reaches first.
 - **The check's cost.** It runs in the presenter's unit before every trusted screen, so it reads
   each unit with one query, parses in the shell and starts one program at a time: one check
-  starts 16 (default base) to 19 (Debian) processes, at most 3 at once (before fix round 2: 114
-  and 143, at most 9). Measured peaks with it in the path: `way-sak.service` 6 tasks of 16 on
+  starts about twenty processes, at most 3 at once (before fix round 2: 114 and 143, at most 9;
+  the figures of this tip are in the unit's report). Measured peaks with it in the path: `way-sak.service` 6 tasks of 16 on
   both bases, `way-prompt.service` 8 of 32, the image's `way-image-session.service` 11 of 16.
 - **The display device groups.** The desktop account reaches the display and input devices
   only through logind's seat ACL, which follows the active session (the kiosk's while a card

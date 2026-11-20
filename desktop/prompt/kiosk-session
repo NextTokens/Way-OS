@@ -44,8 +44,9 @@
 # way-prompt-desktop and the account of /etc/way-prompt/desktop) in a static device group
 # (video, input, render), which would keep the display or input devices open to it under the
 # kiosk. session-control runs this check before it shows a card or the attention screen, on
-# every base, inside the presenter's unit and its task limit: the check reads each unit with one
-# query, parses in the shell, and starts one program at a time (about a dozen in all).
+# every base, inside the presenter's unit and its task limit: the check reads each unit with two
+# queries (its properties; its start steps from the bus, where no argument can pose as a step,
+# field or property), parses in the shell, and starts one program at a time (about twenty in all).
 set -euf
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
@@ -57,7 +58,7 @@ LOGIND=/usr/lib/systemd/systemd-logind
 SELF=/usr/lib/way-prompt/kiosk-session
 NL='
 '
-fail() { echo "kiosk-session: FAIL $*" >&2; exit 1; }
+fail() { printf 'kiosk-session: FAIL %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail "run as root"
 
 class() {
@@ -74,8 +75,8 @@ class() {
         [ "$status" = 1 ] || fail "cannot read $LOGIND (grep status $status)"
         known=no
     fi
-    if [ "$version" -ge 258 ] && [ "$known" = yes ]; then echo user-light
-    elif [ "$version" -lt 258 ] && [ "$known" = no ]; then echo user
+    if [ "$version" -ge 258 ] && [ "$known" = yes ]; then printf '%s\n' user-light
+    elif [ "$version" -lt 258 ] && [ "$known" = no ]; then printf '%s\n' user
     else fail "systemd $version and its logind (user-light listed: $known) disagree"
     fi
 }
@@ -86,7 +87,7 @@ account_uid() {
     rest=${entry#*:*:}
     uid=${rest%%:*}
     case "$uid" in ''|*[!0-9]*) fail "a malformed account entry for $ACCOUNT" ;; esac
-    echo "$uid"
+    printf '%s\n' "$uid"
 }
 
 # Counts the occurrences of " ; " in $1 (the separators of one exec command systemd prints).
@@ -98,12 +99,13 @@ separators() {
         *) break ;;
         esac
     done
-    echo "$count"
+    printf '%s\n' "$count"
 }
 
 # Every drop-in file of a unit on disk, wherever systemd would look for one: the unit's own folder,
 # the folders of each dash prefix of its name and service.d, in every folder of the system search
-# path (set-property's and transient ones included). Globbing is on for this alone.
+# path (set-property's and transient ones included). Globbing is on for this alone. A path with
+# whitespace or a backslash is refused: the list is split on whitespace and compared as text.
 DROPIN_BASES="/etc/systemd/system.control /run/systemd/system.control /run/systemd/transient
 /run/systemd/generator.early /etc/systemd/system /etc/systemd/system.attached /run/systemd/system
 /run/systemd/system.attached /run/systemd/generator /usr/local/lib/systemd/system
@@ -121,22 +123,129 @@ dropins_on_disk() {
         for name in $names; do
             set +f
             for file in "$base/$name"/*.conf; do
-                [ ! -e "$file" ] || found="$found $file"
+                set -f
+                [ -e "$file" ] || [ -L "$file" ] || continue
+                case "$file" in
+                *[[:space:]]*|*\\*) fail "a drop-in path with whitespace or a backslash for $1.service" ;;
+                esac
+                found="$found $file"
             done
             set -f
         done
     done
-    echo "$found"
+    printf '%s\n' "$found"
 }
 
-# One unit, read with one query and judged in the shell. $1: unit name; $2: this logind's class.
+# The bus object of a unit: its name with every byte but letters and digits as _<hex> (the kiosk
+# units' names hold only "-" and "."). Sets $object.
+unit_object() {
+    rest=$1 object=/org/freedesktop/systemd1/unit/
+    while [ -n "$rest" ]; do
+        char=${rest%"${rest#?}"}
+        rest=${rest#?}
+        case "$char" in
+        [A-Za-z0-9]) object=$object$char ;;
+        -) object=${object}_2d ;;
+        .) object=${object}_2e ;;
+        *) fail "a unit name this check does not encode: $1" ;;
+        esac
+    done
+}
+
+# One token of the bus's text form of a property (busctl get-property): a quoted string, whose
+# escapes (\n, \", \\ ...) are kept as they are, or a word up to the next space. Takes it from
+# $text, sets $token; a string's quotes are part of the token.
+next_token() {
+    text=${text# }
+    case "$text" in
+    '') fail "the start steps of $unit.service end early" ;;
+    '"'*)
+        body=${text#?} token='"'
+        while :; do
+            chunk=${body%%[\\\"]*}
+            token=$token$chunk
+            body=${body#"$chunk"}
+            case "$body" in
+            '') fail "an unterminated string in the start steps of $unit.service" ;;
+            \\?*) token=$token${body%"${body#??}"}; body=${body#??} ;;
+            '"'*) token=$token'"'; body=${body#?}; break ;;
+            *) fail "an unreadable string in the start steps of $unit.service" ;;
+            esac
+        done
+        text=$body
+        ;;
+    *)
+        token=${text%% *}
+        text=${text#"$token"}
+        ;;
+    esac
+}
+number() {
+    case "$token" in ''|-|*[!0-9-]*|?*-*) fail "$unit.service: '$token' where its start steps have a number" ;; esac
+}
+string() {
+    case "$token" in '"'*'"') ;; *) fail "$unit.service: '$token' where its start steps have a string" ;; esac
+}
+
+# The start steps as the bus gives them: one line in which every string is quoted and escaped, so
+# no argument can pose as another step, field or property (systemctl show prints each step as a
+# line of unescaped text, which a newline in an argument splits). Without user-light the first
+# step is exactly the check, privileged, its failure not ignored; no other step is privileged.
+start_steps() {
+    unit=$1 chosen=$2
+    unit_object "$unit.service"
+    text=$(busctl --system get-property org.freedesktop.systemd1 "$object" \
+        org.freedesktop.systemd1.Service ExecStartPreEx) || fail "cannot read the start steps of $unit.service"
+    case "$text" in *"$NL"*) fail "the start steps of $unit.service span lines" ;; esac
+    next_token
+    [ "$token" = 'a(sasasttttuii)' ] || fail "$unit.service: start steps of the type '$token'"
+    next_token; number; count=$token
+    step=0
+    while [ "$step" -lt "$count" ]; do
+        step=$((step + 1))
+        next_token; string; path=$token
+        next_token; number; argc=$token args= i=0
+        while [ "$i" -lt "$argc" ]; do next_token; string; args="$args $token"; i=$((i + 1)); done
+        next_token; number; flagc=$token flags= i=0
+        while [ "$i" -lt "$flagc" ]; do next_token; string; flags="$flags $token"; i=$((i + 1)); done
+        i=0
+        while [ "$i" -lt 7 ]; do next_token; number; i=$((i + 1)); done
+        if [ "$step" = 1 ] && [ "$chosen" = user ]; then
+            [ "$path" = "\"$SELF\"" ] && [ "$args" = " \"$SELF\" \"check\"" ] && [ "$flags" = ' "privileged"' ] ||
+                fail "$unit.service's first start step is not exactly '+$SELF check'"
+        else
+            case "$flags " in
+            *' "privileged" '*|*' "no-setuid" '*) fail "$unit.service has a privileged start step besides the check" ;;
+            esac
+        fi
+    done
+    [ -z "${text# }" ] || fail "$unit.service: more in its start steps than they count"
+    if [ "$chosen" = user ]; then
+        [ "$count" -ge 1 ] || fail "$unit.service has no start step; the check must be its first"
+    fi
+}
+
+# One unit, read with one query and judged in the shell, its start steps with a second (above).
+# $1: unit name; $2: this logind's class. Every property occurs once; every line is one of them.
 check_unit() {
     unit=$1 chosen=$2
     out=$(systemctl show "$unit.service" -p Id -p LoadState -p NeedDaemonReload -p User -p PAMName \
         -p DynamicUser -p Environment -p EnvironmentFiles -p UnsetEnvironment -p PassEnvironment \
         -p ExecCondition -p ExecConditionEx -p ExecStartPreEx -p DropInPaths) || fail "cannot read $unit.service"
-    id= load= reload= user= pam= dynamic= environment= dropins= steps=0
+    id= load= reload= user= pam= dynamic= environment= dropins= seen=' '
     while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        key=${line%%=*}
+        case "$line" in
+        *=*) ;;
+        *) fail "$unit.service: an unexpected property line: $line" ;;
+        esac
+        # Each property once; the start steps are judged from the bus (start_steps), here only each
+        # line's whole form.
+        if [ "$key" != ExecStartPreEx ]; then
+            case "$seen" in *" $key "*) fail "$unit.service: the property $key occurs twice" ;; esac
+            seen="$seen$key "
+        fi
         case "$line" in
         Id=*) id=${line#Id=} ;;
         LoadState=*) load=${line#LoadState=} ;;
@@ -147,38 +256,30 @@ check_unit() {
         Environment=*) environment=${line#Environment=} ;;
         DropInPaths=*) dropins=${line#DropInPaths=} ;;
         EnvironmentFiles=?*|UnsetEnvironment=?*|PassEnvironment=?*|ExecCondition=?*|ExecConditionEx=?*)
-            fail "$unit.service has ${line%%=*}: ${line#*=}" ;;
+            fail "$unit.service has ${line%%=*}" ;;
         EnvironmentFiles=|UnsetEnvironment=|PassEnvironment=|ExecCondition=|ExecConditionEx=) ;;
         ExecStartPreEx=*)
-            steps=$((steps + 1))
             step=${line#ExecStartPreEx=}
-            if [ "$steps" = 1 ] && [ "$chosen" = user ]; then
-                # The whole line: exactly the fields systemd prints for one command, no argument
-                # that could carry a separator of its own.
-                [ "$(separators "$step")" = 7 ] ||
-                    fail "$unit.service's first start step is not exactly '+$SELF check': $step"
-                case "$step" in
-                "{ path=$SELF ; argv[]=$SELF check ; flags=privileged ; start_time="*" ; stop_time="*" ; pid="*" ; code="*" ; status="*" }") ;;
-                *) fail "$unit.service's first start step is not exactly '+$SELF check': $step" ;;
-                esac
-            else
-                case "$step" in
-                *" ; flags="*privileged*|*" ; flags="*no-setuid*)
-                    fail "$unit.service has a privileged start step besides the check: $step" ;;
-                esac
-            fi
+            [ "$(separators "$step")" = 7 ] ||
+                fail "$unit.service: a start step line that is not one whole step"
+            case "$step" in
+            "{ path="*" ; argv[]="*" ; flags="*" ; start_time="*" ; stop_time="*" ; pid="*" ; code="*" ; status="*" }") ;;
+            *) fail "$unit.service: a start step line that is not one whole step" ;;
+            esac
             ;;
-        '') ;;
-        *) fail "$unit.service: an unexpected property line: $line" ;;
+        *) fail "$unit.service: an unexpected property line" ;;
         esac
     done <<EOF
 $out
 EOF
-    [ "$id" = "$unit.service" ] || fail "$unit.service is loaded as '$id'"
-    [ "$load" = loaded ] || fail "$unit.service is $load, not loaded"
+    [ "$id" = "$unit.service" ] || fail "$unit.service is not loaded as itself"
+    [ "$load" = loaded ] || fail "$unit.service is not loaded"
     [ "$reload" = no ] || fail "$unit.service waits for a reload of its configuration"
-    # systemd 257 flags an edited drop-in (above), not a new one: the files on disk must be the ones
-    # it loaded, both ways.
+    start_steps "$unit" "$chosen"
+    # The drop-ins on disk must be the ones systemd loaded, both ways (systemd 257 and 259 load a
+    # new drop-in of an inactive unit at once, and flag a running unit's change for a reload;
+    # this holds where neither covers it, as a drop-in masked by a link to /dev/null).
+    case "$dropins" in *\\*|*"	"*) fail "$unit.service has a drop-in path with whitespace or a backslash" ;; esac
     on_disk=$(dropins_on_disk "$unit")
     for file in $on_disk; do
         case " $dropins " in *" $file "*) ;; *) fail "$unit.service has a drop-in systemd has not loaded: $file" ;; esac
@@ -186,23 +287,20 @@ EOF
     for file in $dropins; do
         case " $on_disk " in *" $file "*) ;; *) fail "$unit.service runs with a drop-in no longer on disk: $file" ;; esac
     done
-    [ "$user" = "$ACCOUNT" ] || fail "$unit.service runs as '$user', not $ACCOUNT"
-    [ "$pam" = "$ACCOUNT" ] || fail "$unit.service uses the PAM service '$pam', not $ACCOUNT"
-    [ "$dynamic" = no ] || fail "$unit.service has DynamicUser=$dynamic"
-    if [ "$chosen" = user ]; then
-        [ "$steps" -ge 1 ] || fail "$unit.service has no start step; the check must be its first"
-    fi
+    [ "$user" = "$ACCOUNT" ] || fail "$unit.service does not run as $ACCOUNT"
+    [ "$pam" = "$ACCOUNT" ] || fail "$unit.service does not use the PAM service $ACCOUNT"
+    [ "$dynamic" = no ] || fail "$unit.service has a dynamic user"
     # The class pam_systemd gets: the last XDG_SESSION_CLASS (drop-ins come after the unit). Every
     # entry NAME=value with nothing systemd would quote or escape, so the list splits on spaces.
     class=
     for entry in $environment; do
         name=${entry%%=*}
-        case "$entry" in *=*) ;; *) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
-        case "$name" in ''|[0-9]*|*[!A-Za-z0-9_]*) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
-        case "${entry#*=}" in *[!A-Za-z0-9_./:,=+@%-]*) fail "$unit.service has an environment entry this check cannot read exactly: $entry" ;; esac
+        case "$entry" in *=*) ;; *) fail "$unit.service has an environment entry this check cannot read exactly" ;; esac
+        case "$name" in ''|[0-9]*|*[!A-Za-z0-9_]*) fail "$unit.service has an environment entry this check cannot read exactly" ;; esac
+        case "${entry#*=}" in *[!A-Za-z0-9_./:,=+@%-]*) fail "$unit.service has an environment entry this check cannot read exactly" ;; esac
         [ "$name" != XDG_SESSION_CLASS ] || class=${entry#*=}
     done
-    [ "$class" = "$chosen" ] || fail "$unit.service has the class '$class', not $chosen"
+    [ "$class" = "$chosen" ] || fail "$unit.service has another session class than $chosen"
 }
 
 # No account the prompt serves is in a static device group. Every lookup must succeed.
@@ -252,12 +350,12 @@ install)
         for unit in $UNITS; do
             mkdir -p "$dir/$unit.service.d"
             {
-                echo "# kiosk-session: this logind has no session class user-light (systemd < 258)."
-                echo "# Class user, whose user service manager is masked; the check runs first."
-                echo "[Service]"
-                echo "Environment=XDG_SESSION_CLASS=user"
-                echo "ExecStartPre="
-                echo "ExecStartPre=+$SELF check"
+                printf '%s\n' "# kiosk-session: this logind has no session class user-light (systemd < 258)."
+                printf '%s\n' "# Class user, whose user service manager is masked; the check runs first."
+                printf '%s\n' "[Service]"
+                printf '%s\n' "Environment=XDG_SESSION_CLASS=user"
+                printf '%s\n' "ExecStartPre="
+                printf '%s\n' "ExecStartPre=+$SELF check"
                 sed -n 's/^ExecStartPre=./&/p' "$dir/$unit.service"
             } > "$dir/$unit.service.d/session-class.conf"
         done
@@ -272,18 +370,19 @@ install)
         done
     fi
     systemctl daemon-reload
-    echo "kiosk-session: installed class=$chosen ($(systemctl --version | head -n 1))"
+    printf 'kiosk-session: installed class=%s (%s)\n' "$chosen" "$(systemctl --version | head -n 1)"
     ;;
 origin)
     chosen=$(class)
-    [ "$chosen" = user ] || { echo "kiosk-session: origin class=$chosen: no mask on this base"; exit 0; }
+    [ "$chosen" = user ] || { printf 'kiosk-session: origin class=%s: no mask on this base\n' "$chosen"; exit 0; }
     uid=$(account_uid)
     mask=/etc/systemd/system/user@$uid.service
     [ "$(readlink "$mask" || :)" = /dev/null ] || fail "no mask $mask"
     laid=$(stat -c %Z "$mask")
     boot=$(sed -n 's/^btime //p' /proc/stat)
     [ "$laid" -lt "$boot" ] || fail "the mask $mask was laid down in this boot ($laid >= $boot)"
-    echo "kiosk-session: origin class=user: $mask laid down $(date -u -d "@$laid" '+%F %T') UTC, before this boot ($(date -u -d "@$boot" '+%F %T') UTC)"
+    printf 'kiosk-session: origin class=user: %s laid down %s UTC, before this boot (%s UTC)\n' "$mask" \
+        "$(date -u -d "@$laid" '+%F %T')" "$(date -u -d "@$boot" '+%F %T')"
     ;;
 check)
     chosen=$(class)
@@ -310,10 +409,11 @@ EOF
     fi
     [ "$active" = inactive ] || [ "$active" = failed ] || fail "$manager is $active"
     device_groups
-    echo "kiosk-session: PASS class=$chosen, $manager $state and $active, lingering off, no desktop account in $DEVICE_GROUPS"
+    printf 'kiosk-session: PASS class=%s, %s %s and %s, lingering off, no desktop account in %s\n' \
+        "$chosen" "$manager" "$state" "$active" "$DEVICE_GROUPS"
     ;;
 *)
-    echo "usage: kiosk-session class | install <unit directory> | origin | check" >&2
+    printf '%s\n' 'usage: kiosk-session class | install <unit directory> | origin | check' >&2
     exit 2
     ;;
 esac

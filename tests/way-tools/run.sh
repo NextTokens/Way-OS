@@ -1272,7 +1272,7 @@ results_clean
 ln -s /nowhere "$SCRATCH/results-source/screens/pointer"
 results_disk "$SCRATCH/results-source"
 results_run
-got="status $status, $(grep -c '^run-instance: the results disk was not read back: refused: inode [0-9]* is a link, not a regular file or a folder$' "$SCRATCH/run.out") reader line"
+got="status $status, $(grep -c '^run-instance: the results disk was not read back: refused: inode [0-9]* is a link, not a regular file or a folder$' "$SCRATCH/run.out" || true) reader line"
 [ -z "$(ls -A "$run/results")" ] && got="$got, results/ empty"
 expect "status 1, 1 reader line, results/ empty" "$got" "run-instance fails a results disk the reader refuses, and keeps nothing of it"
 results_clean
@@ -1298,7 +1298,7 @@ with open(sys.argv[1], 'r+b') as disk:
     disk.write(struct.pack('<I', flags | 0x4))
 MARK
 results_run
-got="status $status, $(grep -c "^run-instance: the results disk's journal was not finished: its results were read as they stand, without replay$" "$SCRATCH/run.out") journal line"
+got="status $status, $(grep -c "^run-instance: the results disk's journal was not finished: its results were read as they stand, without replay$" "$SCRATCH/run.out" || true) journal line"
 cmp -s "$SCRATCH/results-source/output.log" "$run/results/output.log" && got="$got, the files as they stand"
 [ -e "$SCRATCH/repair-calls" ] && got="$got, a repair tool ran"
 expect "status 1, 1 journal line, the files as they stand" "$got" "run-instance fails a run whose results disk's journal was not finished, and says so"

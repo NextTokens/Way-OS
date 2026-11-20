@@ -45,6 +45,8 @@
 #     on a synthetic image in both forms, determinism, every tampering and malformed
 #     manifest that must fail, sign's key refusal, and one verdict line as the last line
 #     of every tool run, with throwaway keys made in scratch and deleted after.
+#  12. The host's read-back of guest-written disks (tools/readback.py): its rules, each on a
+#      made-up image (readback_test.py); run-instance.sh's use of it is among the cases of 3.
 #
 # Every case runs; the last line says how many did not give the expected verdict. The verdict is
 # read from the verdict lines themselves (tests/way-tools/verdict.sh): a case that ran outside
@@ -82,12 +84,13 @@ rm -rf "$WL/tools"
 mkdir -p "$WL/tools/instance/guest"
 mkdir -p "$WL/tools/guest"
 mkdir -p "$WL/tools/instance/debian"
+mkdir -p "$WL/tools/release"
 # instance/guest/apt-snapshot.sh: run-instance.sh puts it on every payload disk of the default base.
 for file in run-vm.sh judge-log.sh judge-boot.sh kernel-log.allow kernel-out.sh instance/run-instance.sh instance/boot.sh \
     instance/image.env instance/base.sh instance/debian/image.env instance/debian/apt-snapshot.sh \
     instance/debian/keyring.py instance/debian/archive-pins instance/debian/check-run.sh instance/debian/pin-update.sh \
     instance/screenshot.sh \
-    instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c; do
+    instance/guest/apt-snapshot.sh instance/prepare.sh instance/fetch-image.sh guest/handover.c readback.py release/ext4.py; do
     [ ! -f "$HERE/tools/$file" ] || cp "$HERE/tools/$file" "$WL/tools/$file"
 done
 [ ! -d "$HERE/tools/instance/debian/pin-update" ] || cp -R "$HERE/tools/instance/debian/pin-update" "$WL/tools/instance/debian/"
@@ -175,8 +178,10 @@ if [ -z "$log" ]; then
     cat "$WL_TOOLS_CASE/serial"
     exit "$status"
 fi
-# tools/instance/boot.sh: QEMU writes the console to a file.
+# tools/instance/boot.sh: QEMU writes the console to a file. A prepared results disk stands
+# for what the guest wrote there.
 cat "$WL_TOOLS_CASE/serial" > "$log"
+[ ! -f "$WL_TOOLS_CASE/results-disk" ] || cp "$WL_TOOLS_CASE/results-disk" "$results"
 exit "$status"
 STANDIN
 chmod 755 "$SCRATCH/bin/qemu-system-x86_64"
@@ -1229,6 +1234,51 @@ done < "$SCRATCH/splats"
 texts "$SCRATCH/healthy" > "$SCRATCH/lines"
 instance_case "$SCRATCH/none" "$SCRATCH/lines"
 instance pass "what the kernel prints in a healthy run"
+
+# The results disk is read back by tools/readback.py (its own cases: readback_test.py): what the
+# guest wrote comes back file by file; a disk it refuses fails the run, with the reader's one
+# line, and leaves results/ empty.
+results_disk() { # <folder>: a results disk holding that folder, for the stand-in to put in place
+    rm -f "$SCRATCH/case/results-disk"
+    truncate -s 8M "$SCRATCH/case/results-disk"
+    mkfs.ext4 -q -F -d "$1" "$SCRATCH/case/results-disk"
+}
+results_run() { # what the next run prints, and its run folder in $run
+    status=0
+    env PATH="$SCRATCH/bin:$PATH" WL_TOOLS_CASE="$SCRATCH/case" WL_KERNEL_OUT="$KERNEL" WL_VM_SECONDS=20 \
+        WL_INSTANCE_BASE=$NAME-base WL_INSTANCE_RESULTS_SIZE=8M \
+        sh "$WL/tools/instance/run-instance.sh" "$SCRATCH/payload" > "$SCRATCH/run.out" 2>&1 || status=$?
+    log=$(sed -n 's/^run-instance: PASS in [0-9]*s (\(.*\), results in .*)$/\1/p; s/^run-instance: FAIL (QEMU status [0-9]*), see \(.*\)$/\1/p' "$SCRATCH/run.out")
+    run=$(dirname "${log:-$SCRATCH/no-run/serial.log}")
+}
+results_clean() { # the run folder's known files, then its folders, which must then be empty
+    rm -f "$run/serial.log" "$run/serial.txt" "$run/qemu.status" "$run/base" \
+        "$run/results/output.log" "$run/results/screens/one shot.png"
+    rmdir "$run/results/screens" 2>/dev/null || true
+    rmdir "$run/results" "$run" 2>/dev/null || expect "an empty run folder" "files left in $run" "run-instance: the results case leaves only its known files"
+}
+mkdir -p "$SCRATCH/results-source/screens"
+printf 'what run.sh printed\n' > "$SCRATCH/results-source/output.log"
+printf 'a picture\n' > "$SCRATCH/results-source/screens/one shot.png"
+results_disk "$SCRATCH/results-source"
+instance_case "$SCRATCH/none" "$SCRATCH/none"
+results_run
+got="status $status"
+cmp -s "$SCRATCH/results-source/output.log" "$run/results/output.log" &&
+    cmp -s "$SCRATCH/results-source/screens/one shot.png" "$run/results/screens/one shot.png" &&
+    [ ! -e "$run/results/lost+found" ] && got="$got, the files as written"
+expect "status 0, the files as written" "$got" "run-instance reads the results disk back file by file"
+results_clean
+ln -s /nowhere "$SCRATCH/results-source/screens/pointer"
+results_disk "$SCRATCH/results-source"
+results_run
+got="status $status, $(grep -c '^run-instance: the results disk was not read back: refused: inode [0-9]* is a link, not a regular file or a folder$' "$SCRATCH/run.out") reader line"
+[ -z "$(ls -A "$run/results")" ] && got="$got, results/ empty"
+expect "status 1, 1 reader line, results/ empty" "$got" "run-instance fails a results disk the reader refuses, and keeps nothing of it"
+results_clean
+rm -f "$SCRATCH/case/results-disk" "$SCRATCH/results-source/output.log" "$SCRATCH/results-source/screens/one shot.png" \
+    "$SCRATCH/results-source/screens/pointer"
+rmdir "$SCRATCH/results-source/screens" "$SCRATCH/results-source"
 texts "$SCRATCH/program" > "$SCRATCH/lines"
 instance_case "$SCRATCH/lines" "$SCRATCH/none"
 instance pass "alarming text that a payload printed, lines shaped like the kernel's among it"
@@ -2707,5 +2757,11 @@ status=0
 WL_TOOLS_TEST_SCRATCH="$SCRATCH" sh "$HERE/tests/way-tools/preview.sh" > "$SCRATCH/preview-test.out" 2>&1 || status=$?
 grep '^preview-test: ' "$SCRATCH/preview-test.out" | sed 's/^/way-tools:   /'
 expect 0 "$status" "the preview download tools: package, sign, verify (preview.sh, exit status)"
+
+# --- 12. the read-back of guest-written disks -----------------------------------------------
+status=0
+WL_TOOLS_TEST_SCRATCH="$SCRATCH" python3 -B "$HERE/tests/way-tools/readback_test.py" > "$SCRATCH/readback-test.out" 2>&1 || status=$?
+grep -v '^readback-test: ok ' "$SCRATCH/readback-test.out" | sed 's/^/way-tools:   /'
+expect 0 "$status" "the read-back of guest-written disks: names, kinds, bounds, refusals (readback_test.py, exit status)"
 
 verdict_end || exit 1

@@ -30,10 +30,11 @@ the image before the update; today it means a second copy of the same build.
   (12 GiB each for today's image, sparse where the file system allows) in a temporary folder
   next to the output, plus the output qcow2 itself; `save-home` makes one raw copy next to
   its folder, plus the copied files.
-- `qemu-img`, and for level 3 `debugfs` (e2fsprogs). Both run as an ordinary user. Nothing is
-  mounted, no device is opened and nothing inside the broken VM is run or needed.
-- This repository's `tools/preview-recover.py` (Python 3, no other module), or the plain
-  commands it stands for, given under each level.
+- `qemu-img`, run as an ordinary user. Nothing is mounted, no device is opened and nothing
+  inside the broken VM is run or needed.
+- This repository's `tools/preview-recover.py` and the reader it uses for level 3,
+  `tools/readback.py` with `tools/release/ext4.py` (Python 3, no other module), or the plain
+  commands they stand for, given under each level.
 
 ## The three levels
 
@@ -84,7 +85,7 @@ image's layout, so the plain commands below still apply with the sector numbers 
 pristine copy (`sgdisk -p pristine.raw`), and copying sectors 0 to 33 from it as well
 (`dd if=pristine.raw of=broken.raw bs=512 count=34 conv=notrunc`) restores the primary table;
 the root filesystem's identity is then yours to check. If that filesystem is damaged too,
-level 3 applies; its plain `debugfs` command needs only the root partition's byte offset, read
+level 3 applies; its plain command needs only the root partition's byte offset, read
 from the pristine copy in the same way. For the Secure Boot preview, also copy the published firmware variable
 file over the VM's if the firmware's settings may have changed (the boot entries and the keys
 live there, not on the disk).
@@ -112,10 +113,19 @@ qemu-img create -f qcow2 fresh.qcow2 12G
 python3 image/install.py way-preview.qcow2 fresh.qcow2
 ```
 
-`saved-home/home` holds the home folders and `saved-home/etc-way/setup` the setup record; owners
-and modes are not kept. The fresh disk asks for the account and the two consent questions again
-at first boot. Plain equivalent: `debugfs -R 'rdump /home saved-home' 'broken.raw?offset=<root
-partition byte offset>'` on the raw copy made as in level 2.
+`saved-home/home` holds the home folders and `saved-home/etc-way/setup` the setup record. Only
+regular files and folders are copied, within fixed bounds (the byte bounds are the root
+filesystem's size); links, pipes, sockets and devices are not, and the last line says how many
+there were. If the filesystem is refused, nothing is copied and one line says why. Owners and
+set-id bits are not kept. The fresh disk asks for the account and the two consent questions
+again at first boot. Plain equivalent, on the raw copy made as in level 2, with the tool's own
+reader and bounds:
+
+```sh
+python3 tools/readback.py --skip-special --offset <root partition byte offset> \
+    --entries 1000000 --depth 64 --directory 16777216 --metadata 2147483648 --seconds 3600 \
+    --path 3072 broken.raw saved-home /home home /etc/way/setup etc-way/setup
+```
 
 ## Chosen, and not chosen
 

@@ -195,9 +195,15 @@ read -r status < "$RUN/qemu.status"
 elapsed=$(( $(date +%s) - started ))
 
 # Read the results disk back without mounting it. A guest that was cut off
-# leaves a journal to replay first.
-e2fsck -p "$DISKS/results.img" >/dev/null 2>&1 || true
-debugfs -R "rdump / $RUN/results" "$DISKS/results.img" >/dev/null 2>&1 || true
+# leaves a journal to replay first. tools/readback.py then copies regular files
+# and folders only, within bounds, and nothing at all if it refuses the disk
+# (docs/interfaces/way-instance.md, "Reading results"). The largest results
+# folder on record holds 39 entries and 1.38 GB, two folders deep; the byte
+# bounds are the disk's size.
+timeout 300 e2fsck -p "$DISKS/results.img" >/dev/null 2>&1 || true
+readback=0
+refusal=$(python3 -I "$WL/tools/readback.py" --strict --into-empty --entries 10000 --depth 16 \
+    "$DISKS/results.img" "$RUN/results" / . 2>&1 >/dev/null) || readback=$?
 rmdir "$RUN/results/lost+found" 2>/dev/null || true
 
 # The verdict. The instance keeps kernel messages off the console once the
@@ -211,6 +217,9 @@ rmdir "$RUN/results/lost+found" 2>/dev/null || true
 tr -d '\r' < "$LOG" > "$RUN/serial.txt"
 faults=0
 fault() { echo "run-instance: $*" >&2; faults=$((faults + 1)); }
+# The reader's line is its own words and numbers, never a name from the disk.
+[ "$readback" -eq 0 ] ||
+    fault "the results disk was not read back: $(printf '%s\n' "${refusal#readback: }" | tail -n 1)"
 [ "$status" -eq 0 ] || fault "QEMU ended with status $status"
 # A kernel record of priority 0 to 4 fails the run too, unless the allow-list
 # (tools/kernel-log.allow) names it for what this boot is: an instance, with

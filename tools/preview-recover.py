@@ -3,8 +3,9 @@
 """Recover a preview VM's disk from outside the VM (docs/preview-recovery.md).
 
 Needs nothing from inside the broken VM: only its disk file, the pristine preview image of the
-same build, qemu-img and (for save-home) debugfs. Runs as an ordinary user; mounts nothing;
-never opens a device; writes only the new paths it is given. A disk that a running VM (or any
+same build, and qemu-img; save-home reads the root filesystem with this repository's own reader
+(tools/readback.py, Python only). Runs as an ordinary user; mounts nothing; never opens a device;
+writes only the new paths it is given. A disk that a running VM (or any
 other program) has open is refused before anything is read: qemu-img reports the image lock
 QEMU holds on it, and that lock stays honoured while the tool reads (no --force-share).
 
@@ -16,7 +17,9 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
       root filesystem identity, i.e. PRISTINE is the image BROKEN was installed from.
   save-home BROKEN DIRECTORY
       Copies /home and /etc/way/setup out of BROKEN's root filesystem into a new DIRECTORY,
-      before the disk is replaced by a fresh installation. Owners and modes are not kept.
+      before the disk is replaced by a fresh installation: regular files and folders only (links,
+      pipes, sockets and devices are counted, not copied), within the bounds of SAVE_BOUNDS, and
+      nothing at all if the filesystem is refused. Owners are not kept, nor set-id bits.
 """
 import json
 from pathlib import Path
@@ -29,12 +32,20 @@ import tempfile
 import uuid
 import zlib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import readback  # noqa: E402  pylint: disable=wrong-import-position
+
 ESP = uuid.UUID('c12a7328-f81f-11d2-ba4b-00a0c93ec93b')
 XBOOTLDR = uuid.UUID('bc13c2ff-59e6-4262-a352-b275fd6f7172')
 BIOS_BOOT = uuid.UUID('21686148-6449-6e6f-744e-656564454649')
 ROOT_X86_64 = uuid.UUID('4f68bce3-e8cd-4db1-96e7-fbcaf984b709')
 BOOT_CODE = 440
 CHUNK = 4 * 1024 * 1024
+# What save-home copies at most; the byte bounds are the root filesystem's size. An installed
+# disk of record holds 1037 files and 310 folders in /home, /etc and /var/log together, 6 deep;
+# these leave room for a tester's long use of the preview.
+SAVE_BOUNDS = readback.Bounds(entries=1_000_000, depth=64, directory=16 * 1024 ** 2,
+                              metadata=2 * 1024 ** 3, seconds=3600, path=3072)
 
 
 class Refused(Exception):
@@ -173,21 +184,20 @@ def boot_chain(broken, pristine, output):
 def save_home(broken, directory):
     broken, directory = regular(broken), regular(directory, new=True)
     not_in_use(broken)
-    directory.mkdir()
     with tempfile.TemporaryDirectory(prefix='.preview-recover-', dir=directory.parent) as work:
         raw = Path(work) / 'broken.raw'
         to_raw(broken, raw)
         roots = [part for part in gpt(raw) if part[0] == ROOT_X86_64]
         if len(roots) != 1:
             raise Refused('no single root partition')
-        volume = f'{raw}?offset={roots[0][2]}'
-        (directory / 'etc-way').mkdir()
-        for request in (f'rdump /home {directory}', f'dump /etc/way/setup {directory / "etc-way/setup"}'):
-            result = subprocess.run(['debugfs', '-R', request, volume], capture_output=True, text=True)
-            if result.returncode or 'not found' in result.stderr:
-                raise Refused(f'debugfs {request.split()[0]}: {result.stderr.strip()[-300:]}')
-    count = sum(1 for path in (directory / 'home').rglob('*') if path.is_file())
-    print(f'preview-recover: {count} files of /home and the setup record copied to {directory}')
+        try:
+            done = readback.extract(raw, directory, [('/home', 'home'), ('/etc/way/setup', 'etc-way/setup')],
+                                    strict=False, bounds=SAVE_BOUNDS, offset=roots[0][2])
+        except readback.Refused as error:
+            raise Refused(f'the root filesystem was not read, nothing was copied: {error}') from None
+    # The setup record is one of the files.
+    left = f'; {done["skipped"]} links and special files of /home not copied' if done['skipped'] else ''
+    print(f'preview-recover: {done["files"] - 1} files of /home and the setup record copied to {directory}{left}')
 
 
 def main():

@@ -13,7 +13,10 @@ checks through a stand-in guest shell. No guest is started.
 """
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -147,8 +150,6 @@ SET_RECORDS = '\n'.join([
     '42 12.100000 drop subject=0/1000 pid=77 tid=77 uid=1000 euid=1000 result=0 rights=0x3ff->0x11',
     dump_line(43, 'provider.key.set.intent', 'example.invalid', 'pending'),
     dump_line(44, 'provider.key.set.outcome', 'example.invalid', 'activated')])
-LISTING = ('/2/040755/0/0/./4096/\n/1/040755/0/0/../4096/\n'
-           '/1835/100600/995/995/k-1a2b/40/\n')
 EXPECTED_SET = ['prepare.intent none pending', 'prepare.outcome none ready',
                 'set.intent example.invalid pending', 'set.outcome example.invalid activated']
 
@@ -212,8 +213,24 @@ def ai_setup_cases():
     check('AI setup: the wrong password line', bool(walk.POLKIT_AUTH_FAILED.search(wrong)))
     check('AI setup: another user\'s failure is not it',
           not walk.POLKIT_AUTH_FAILED.search(wrong.replace('user=wayuser', 'user=waysecond')))
-    check('AI setup: an empty folder lists no name', walk.debugfs_names(LISTING.split('/1835/')[0]) == [])
-    check('AI setup: a key file is listed', walk.debugfs_names(LISTING) == ['k-1a2b'])
+    # The key folders are listed by tools/readback.py, here on a made-up root filesystem.
+    folder = Path(tempfile.mkdtemp(prefix='walk-checks-', dir=ROOT / 'local/tmp'))
+    try:
+        (folder / 'root/etc/wayllm/keys').mkdir(parents=True)
+        (folder / 'root/etc/wayllm/providers.d').mkdir(parents=True)
+        (folder / 'root/etc/wayllm/keys/k-1a2b').write_bytes(b'key')
+        with open(folder / 'root.img', 'wb') as stream:
+            stream.truncate(8 * 1024 * 1024)
+        subprocess.run(['mkfs.ext4', '-q', '-F', '-d', str(folder / 'root'), str(folder / 'root.img')],
+                       check=True, capture_output=True)
+        with walk.readback.Reader(folder / 'root.img', 0, walk.IMAGE_READ) as image:
+            check('AI setup: an empty folder lists no name', image.listing('/etc/wayllm/providers.d') == [])
+            check('AI setup: a key file is listed', image.listing('/etc/wayllm/keys') == ['k-1a2b'])
+            check('AI setup: a folder is told from a file and from nothing',
+                  (image.kind('/etc/wayllm/keys'), image.kind('/etc/wayllm/keys/k-1a2b'), image.kind('/etc/no'))
+                  == ('folder', 'file', None))
+    finally:
+        shutil.rmtree(folder)
     # The walk's structure: the case runs in the first boot before its power-off, and the key
     # folder is read from the disk after that boot and before the returning one.
     import ast  # pylint: disable=import-outside-toplevel

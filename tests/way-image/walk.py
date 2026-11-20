@@ -31,6 +31,8 @@ sys.path.insert(0, str(ROOT / 'image'))
 from phrase_image import assert_text, assert_text_in_band, text_score
 import phrase_image
 from reproducible import partitions
+sys.path.insert(0, str(ROOT / 'tools'))
+import readback
 spec = importlib.util.spec_from_file_location('screens', ROOT / 'tests/way-image/screens.py')
 screens = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(screens)
@@ -917,38 +919,48 @@ class Boot:
         self.output.close()
 
 UI_FONTS = {}
+# The image's own files the walk reads (tools/readback.py): a schema, the font packages' lists and
+# one font (on the images of record: 0.9 MiB the font, under 10 KB each list, at most 5025
+# entries in /var/lib/dpkg/info).
+IMAGE_READ = readback.Bounds(entries=100_000, depth=32, file_bytes=64 * 1024 ** 2, total_bytes=256 * 1024 ** 2,
+                             directory=16 * 1024 ** 2, metadata=256 * 1024 ** 2, seconds=300, path=1024)
+FILE_READ = 16 * 1024 ** 2
+# What the key scan copies of /var/log, /home and /etc (--skip-special); the byte bounds are the
+# root filesystem's size, the journal included. An installed disk of record: 1037 files and 310
+# folders, 2.0 MB, 653 links (not copied), 6 folders deep.
+DISK_COPY = readback.Bounds(entries=200_000, depth=32, directory=16 * 1024 ** 2, metadata=1024 ** 3,
+                            seconds=1800, path=2048)
 UI_FONT_DEFAULT = re.compile(r'<key name="font-name" type="s">\s*<default>\'([A-Za-z ]+) [0-9.]+\'</default>')
 
 
 def guest_ui_font(medium, run):
     """The walked image's own UI font, for the glyph comparisons (tests/way-sak/phrase_image.py,
     use_font): the family of GNOME's default font-name in the image's schema, and its Regular
-    file from the image's font packages, dumped from a raw copy of the image. None when the image
-    names no such font file (the comparisons then use DejaVu Sans alone, as before)."""
+    file from the image's font packages, read from a raw copy of the image (tools/readback.py,
+    within IMAGE_READ). None when the image names no such font file (the comparisons then use
+    DejaVu Sans alone, as before)."""
     raw = run / 'ui-font.raw'
-    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-U', '-O', 'raw', '-S', '4k', str(medium), str(raw)], check=True)
         root_offset, _ = partitions(raw)['root']
-        volume = f'{raw}?offset={root_offset}'
+        with readback.Reader(raw, root_offset, IMAGE_READ) as image:
 
-        def read(path):
-            return subprocess.run([str(debugfs), '-R', f'cat {path}', volume], capture_output=True,
-                                  check=True).stdout.decode('utf-8', 'replace')
-        match = UI_FONT_DEFAULT.search(read('/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml'))
-        if not match:
-            return None
-        family, wanted = match[1], match[1].replace(' ', '') + '-Regular.ttf'
-        listing = subprocess.run([str(debugfs), '-R', 'ls -p /var/lib/dpkg/info', volume],
-                                 capture_output=True, text=True, check=True).stdout
-        for name in sorted(n for n in debugfs_names(listing) if n.startswith('fonts-') and n.endswith('.list')):
-            for line in read(f'/var/lib/dpkg/info/{name}').splitlines():
-                if line.endswith('/' + wanted):
-                    target = run / wanted
-                    subprocess.run([str(debugfs), '-R', f'dump {line} {target}', volume],
-                                   check=True, capture_output=True)
-                    print(f'walk glyphs: also in the image\'s UI font {family} ({line})', flush=True)
-                    return target
+            def read(path):
+                try:
+                    return image.read(path, FILE_READ).decode('utf-8', 'replace')
+                except readback.Absent:
+                    return ''
+            match = UI_FONT_DEFAULT.search(read('/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml'))
+            if not match:
+                return None
+            family, wanted = match[1], match[1].replace(' ', '') + '-Regular.ttf'
+            for name in sorted(n for n in image.listing('/var/lib/dpkg/info') if n.startswith('fonts-') and n.endswith('.list')):
+                for line in read(f'/var/lib/dpkg/info/{name}').splitlines():
+                    if line.endswith('/' + wanted):
+                        target = run / wanted
+                        image.save(line, target)
+                        print(f'walk glyphs: also in the image\'s UI font {family} ({line})', flush=True)
+                        return target
         return None
     finally:
         raw.unlink(missing_ok=True)
@@ -1169,39 +1181,26 @@ def setup_transaction(output, after, expected, owner):
     assert not any(' refuse-device ' in line for line in span), f'a refused device request: {span}'
 
 
-def debugfs_names(listing):
-    """The entry names of a `debugfs -R 'ls -p DIR'` listing, without . and .."""
-    names = []
-    for line in listing.splitlines():
-        parts = line.split('/')
-        if len(parts) >= 8 and parts[0] == '' and parts[5] not in ('.', '..'):
-            names.append(parts[5])
-    return names
-
-
 def ai_configuration_on_disk(disk, run, key=None):
     """(keys, provider files) the powered-off disk holds: the key folder is the broker's 0700
     folder, which no login can list, so it is read from the disk itself. With a key: also that
-    no file under the journal, /home, /var/log or /etc holds it (freed blocks are not read)."""
+    no file under the journal, /home, /var/log or /etc holds it (freed blocks are not read). Both
+    read the disk with tools/readback.py: the folders' names, and a copy of the regular files of
+    /var/log, /home and /etc (links and special files are not copied) within DISK_COPY."""
     raw = run / 'ai-configuration.raw'
     copy = run / 'ai-configuration-files'
-    debugfs = ROOT / 'local/toolroot/usr/sbin/debugfs'
     try:
         subprocess.run(['qemu-img', 'convert', '-O', 'raw', '-S', '4k', str(disk), str(raw)], check=True)
         root_offset, _ = partitions(raw)['root']
-        volume = f'{raw}?offset={root_offset}'
         found = []
-        for folder in ('/etc/wayllm/keys', '/etc/wayllm/providers.d'):
-            stat = subprocess.run([str(debugfs), '-R', f'stat {folder}', volume],
-                                  capture_output=True, text=True, check=True)
-            assert 'Type: directory' in stat.stdout, f'{folder} is missing on the disk: {stat.stdout}{stat.stderr}'
-            listing = subprocess.run([str(debugfs), '-R', f'ls -p {folder}', volume],
-                                     capture_output=True, text=True, check=True)
-            found.append(debugfs_names(listing.stdout))
+        with readback.Reader(raw, root_offset, IMAGE_READ) as image:
+            for folder in ('/etc/wayllm/keys', '/etc/wayllm/providers.d'):
+                kind = image.kind(folder)
+                assert kind == 'folder', f'{folder} is missing on the disk: {kind or "not there"}'
+                found.append(image.listing(folder))
         if key:
-            copy.mkdir()
-            subprocess.run([str(debugfs), '-R', f'rdump /var/log /home /etc {copy}', volume],
-                           capture_output=True, check=True)
+            readback.extract(raw, copy, [('/var/log', 'log'), ('/home', 'home'), ('/etc', 'etc')],
+                             strict=False, bounds=DISK_COPY, offset=root_offset)
             files = [path for path in copy.rglob('*') if path.is_file() and not path.is_symlink()]
             assert any(path.parent.name == 'journal' or 'journal' in path.parts for path in files), \
                 'the journal was not read from the disk'

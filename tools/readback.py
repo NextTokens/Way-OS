@@ -115,13 +115,17 @@ class Image(ext4.Ext4):
         if time.monotonic() > self.deadline:
             raise Refused(f'the read passes its bound of {self.bounds.seconds} seconds')
 
-    def children(self, node):
-        """(name bytes, inode) of each entry of a folder, checked; . and .. are left out."""
+    def folder_entries(self, node):
+        """ext4.py's entries of a folder, once its size is held to the folder bound."""
         if not stat.S_ISDIR(node.mode):
             raise Refused(f'inode {node.number} is not a folder')
         if node.size > self.bounds.directory:
             raise Refused(f'folder inode {node.number} passes the folder bound of {self.bounds.directory} bytes')
-        for number, kind, name in self.entries(node):
+        return self.entries(node)
+
+    def children(self, node):
+        """(name bytes, inode) of each entry of a folder, checked; . and .. are left out."""
+        for number, kind, name in self.folder_entries(node):
             self.tick()
             self.entries_met += 1
             if self.entries_met > self.bounds.entries:
@@ -140,7 +144,7 @@ class Image(ext4.Ext4):
             yield raw, child
 
     def lookup(self, path):
-        """The inode at an absolute path; no link is followed."""
+        """The inode at an absolute path; no link is followed. Only the entry named is read."""
         parts = path.split('/')
         if parts[0] or any(part in ('.', '..') for part in parts):
             raise Refused('a source is not an absolute path of plain components')
@@ -148,10 +152,12 @@ class Image(ext4.Ext4):
         for part in filter(None, parts):
             if not stat.S_ISDIR(node.mode):
                 raise Absent('a source is not in the file system')
-            wanted = part.encode('utf-8', 'surrogateescape')
-            for raw, child in self.children(node):
-                if raw == wanted:
-                    node = child
+            for number, kind, name in self.folder_entries(node):
+                self.tick()
+                if name == part:
+                    node = self.inode(number)
+                    if stat.S_IFMT(node.mode) != kind:
+                        raise Refused(f'the entry type of inode {number} disagrees with the inode')
                     break
             else:
                 raise Absent('a source is not in the file system')

@@ -22,7 +22,10 @@
 # s being the query's exit status, missed how often the journal of that boot
 # says it missed kernel messages, total how many records the export holds,
 # stopped how often the journal recorded its own stop. No mount, no root: the
-# disk is copied to a raw file beside the output and read with debugfs.
+# disk is copied to a raw file beside the output and its journal folder read
+# with tools/readback.py --strict, regular files and folders only, within
+# bounds, or nothing (a partition that is not ext4, or has no /var/log/journal,
+# is passed over; any other refusal fails the read with the reader's line).
 # Exit status: 0 when the journal was found and read, 1 otherwise.
 set -eu
 PATH="$PATH:/usr/sbin:/sbin"
@@ -36,12 +39,20 @@ work=$(mktemp -d "$(dirname "$out")/boot-journal.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fail() { echo "boot-journal: $*" >&2; exit 1; }
 qemu-img convert -O raw "$disk" "$work/disk.raw" || fail "cannot read $disk"
-# The file system that holds /var/log/journal, by trying each partition.
+# The file system that holds /var/log/journal, by trying each partition. The
+# bounds: journald keeps at most 4 GiB by default, in files of an eighth of that.
 found=""
 for start in $(sfdisk -d "$work/disk.raw" 2>/dev/null | sed -n 's/.*start= *\([0-9]*\),.*/\1/p'); do
     rm -rf "$work/journal"
-    mkdir "$work/journal"
-    debugfs -R "rdump /var/log/journal $work/journal" "$work/disk.raw?offset=$((start * 512))" > /dev/null 2>&1 || true
+    status=0
+    refusal=$(python3 -I "$(dirname "$0")/readback.py" --strict --offset "$((start * 512))" \
+        --entries 10000 --depth 8 --file-bytes 1073741824 --bytes 4294967296 \
+        "$work/disk.raw" "$work/journal" /var/log/journal journal 2>&1 >/dev/null) || status=$?
+    case $status in
+    0) ;;
+    3) continue ;;
+    *) fail "the journal of $disk was not read back: $(printf '%s\n' "${refusal#readback: }" | tail -n 1)" ;;
+    esac
     if [ -n "$(find "$work/journal" -name '*.journal' 2>/dev/null | head -n 1)" ]; then
         found=$start
         break

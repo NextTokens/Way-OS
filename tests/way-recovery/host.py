@@ -4,8 +4,12 @@
 
 boot-chain must copy the boot code, the BIOS boot, EFI and boot partitions from the pristine
 disk and leave every byte of the root partition as the broken disk has it; it must refuse a
-disk of another build and an existing output. save-home must copy /home and the setup record.
+disk of another build and an existing output. save-home must copy /home and the setup record,
+regular files and folders only (a link and a pipe are counted, not made), and copy nothing at all
+from a root filesystem the reader refuses (tools/readback.py; its own cases:
+tests/way-tools/readback_test.py).
 """
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -56,14 +60,15 @@ def main():
             print(detail[-1500:])
 
     try:
-        def disk(name, marker):
+        def disk(name, marker, extra=None):
             files = {'esp': fixtures.fat_image(work / f'{name}.esp', {'EFI/Linux/way.efi': b'uki ' + marker})}
             for kind, content in (('boot', {'grub/grub.cfg': b'linux /vmlinuz-x\n'}),
                                   ('root', {'etc/way/setup': b'recorded=1\nai=enabled\nagents=enabled\n',
                                             'home/wayuser/notes.txt': marker})):
-                files[kind] = fixtures.ext4_image(work / f'{name}.{kind}',
-                                                  fixtures.tree(work / name / kind, content, EPOCH),
-                                                  16 * fixtures.MIB, EPOCH)
+                folder = fixtures.tree(work / name / kind, content, EPOCH)
+                if kind == 'root' and extra:
+                    extra(folder / 'home/wayuser')
+                files[kind] = fixtures.ext4_image(work / f'{name}.{kind}', folder, 16 * fixtures.MIB, EPOCH)
             files['bios'] = work / f'{name}.bios'
             files['bios'].write_bytes(b'\x90' * fixtures.MIB)
             return fixtures.disk(work / f'{name}.qcow2', [(kind, files[kind]) for kind in ('esp', 'boot', 'root', 'bios')])
@@ -131,7 +136,30 @@ def main():
         result = tool('save-home', output, saved)
         check('save-home copies /home and the setup record', result.returncode == 0 and
               (saved / 'home/wayuser/notes.txt').read_bytes() == b'pristine' and
-              b'recorded=1' in (saved / 'etc-way/setup').read_bytes(), result.stdout + result.stderr)
+              b'recorded=1' in (saved / 'etc-way/setup').read_bytes() and
+              result.stdout.strip() == f'preview-recover: 1 files of /home and the setup record copied to {saved}',
+              result.stdout + result.stderr)
+
+        def special(home):
+            (home / 'pointer').symlink_to('/etc/hostname')
+            os.mkfifo(home / 'pipe')
+        mixed = disk('mixed', b'mixed', special)
+        saved = work / 'saved-mixed'
+        result = tool('save-home', mixed, saved)
+        check('save-home copies regular files only: a link and a pipe are counted, not made',
+              result.returncode == 0 and '2 links and special files of /home not copied' in result.stdout and
+              sorted(os.listdir(saved / 'home/wayuser')) == ['notes.txt'], result.stdout + result.stderr)
+
+        def unreadable(home):
+            (home / 'a\x07name').write_bytes(b'x')
+        refused = disk('refused', b'refused', unreadable)
+        saved = work / 'saved-refused'
+        result = tool('save-home', refused, saved)
+        check('save-home copies nothing from a root filesystem the reader refuses',
+              result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+              'nothing was copied' in result.stderr and not saved.exists() and
+              not list(work.glob('.preview-recover-*')) and not list(work.glob('.readback-*')),
+              result.stdout + result.stderr)
     finally:
         shutil.rmtree(work)
     print('preview-recover test: ' + ('PASS' if not failures else f'FAIL ({len(failures)})'))

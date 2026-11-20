@@ -327,6 +327,13 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   time, deleted however the test ends, and a scan asserts that no private key material
   stayed behind. They lie in the repository's untracked `local/tmp/`, so the test names
   their folder to `sign` through the test-only switch `WL_PREVIEW_TEST_KEYDIR`.
+- `readback_test.py` (run by `run.sh`) holds the cases of `tools/readback.py`, the host's
+  read-back of disks a guest wrote, each on a made-up image: names that are not a single plain
+  component, kinds that disagree with their inode, `--strict` and `--skip-special`, every bound
+  one past and at its limit, holes kept, block maps and extent trees that repeat a block, a folder
+  under two names, one file under many names, the one-line refusal, an honest tree byte for
+  byte, exit statuses; and that nothing of a refused read is left. `run.sh` adds the instance
+  runner's use of it: a results disk read back file by file, and one refused failing the run.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
   fragment `warn.config`):
   - `real-warning.sh`: a test makes the kernel run a real `WARN_ON()` and exits 0: the run

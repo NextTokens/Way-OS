@@ -175,13 +175,23 @@ judge prints:
 | File | Content |
 |---|---|
 | `serial.log`, `serial.txt` | The serial console, raw and without carriage returns |
-| `results/` | The results disk, read back with `debugfs rdump` (no mount, no root) |
+| `results/` | The results disk, read back by `tools/readback.py` (no mount, no root; below) |
 | `results/output.log` | What `run.sh` printed |
 | `results/journal.log`, `dmesg.log`, `failed-units.log`, `boot-blame.log` | The record of that boot as the instance's own service writes it when the shutdown is the normal one (`WL_INSTANCE_SHUTDOWN=judged`); not written otherwise, and never part of the verdict, which is made from the kernel log on the serial console (`tools/judge-boot.sh`) |
 | `screenshots/<name>.png` | Pictures taken on `WAY-SCREENSHOT` |
 
 A run ended by the outer time limit has its serial log, but the results disk then holds only
 what had reached the disk.
+
+The guest writes the results disk, so the host reads it back within fixed bounds
+(`tools/readback.py --strict`): it parses the file system itself, with no tool run on it, and
+copies only regular files and folders, at most 10000 entries, 16 folders deep, no file and no
+sum of files larger than the disk (64 MiB by default, `WL_INSTANCE_RESULTS_SIZE`), every name a
+single component without control characters. Files are streamed into folders the host makes
+new, beside `results/`, and moved into it only when the whole disk was read. Otherwise nothing
+is kept in `results/` and the run fails: `run-instance: the results disk was not read back:
+refused: <why>`. The largest results folder on record holds 39 entries and 1.38 GB (an image
+build's root archive, on its 4 GiB results disk), two folders deep.
 
 ## Bases
 

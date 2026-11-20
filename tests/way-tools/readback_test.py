@@ -26,6 +26,8 @@ folder beside it.
   7. exit statuses (usage 2, nothing to read 3), digits-only bounds, a relative image path, an
      image that is a link; a journal not replayed is read as it stands, and ext4.py's default
      still refuses it.
+  8. tools/boot-journal.sh on a made-up disk: a journal folder the reader refuses fails the read
+     with the reader's line; a disk without one says so.
 
 Usage: python3 tests/way-tools/readback_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
 """
@@ -414,10 +416,29 @@ def usage():
         expect('  and tools/release/ext4.py still refuses it by default', 'needs recovery' in str(error))
 
 
+def journal():
+    machine = '0123456789abcdef0123456789abcdef'
+    for name, spec, want in (
+            ('journal-link', {f'var/log/journal/{machine}/system.journal': b'LPKSHHRH',
+                              f'var/log/journal/{machine}/pointer': ('link', '/nowhere')},
+             'boot-journal: the journal of {disk} was not read back: refused: inode '),
+            ('journal-none', {'etc/hostname': b'none\n'}, 'boot-journal: no journal on {disk} ')):
+        partition = image(name, spec)
+        disk = fixtures.disk(SCRATCH / f'{name}.qcow2', [('esp', fixtures.fat_image(SCRATCH / f'{name}.esp', {
+            'EFI/BOOT/BOOTX64.EFI': b'x'})), ('root', partition)])
+        result = subprocess.run(['sh', str(ROOT / 'tools/boot-journal.sh'), str(disk), str(SCRATCH / f'{name}.export')],
+                                capture_output=True, text=True)
+        lines = result.stderr.splitlines()
+        expect(f'boot-journal: {"a journal folder holding a link" if "link" in name else "a disk without a journal"}'
+               ' fails the read, in one line', result.returncode == 1 and len(lines) == 1 and
+               lines[0].startswith(want.format(disk=disk)) and not (SCRATCH / f'{name}.export').exists() and
+               not list(SCRATCH.glob('boot-journal.*')), result.stderr)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     SCRATCH.mkdir(parents=True)
-    for part in (names, kinds, bounds, crafted, line, honest, usage):
+    for part in (names, kinds, bounds, crafted, line, honest, usage, journal):
         try:
             part()
         except Exception as error:  # pylint: disable=broad-except

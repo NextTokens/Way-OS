@@ -13,10 +13,13 @@ chmod 755 /opt/way-ask/bin/* /opt/way-ask/lib/*
 printf 'u way-ask - "Way provider broker" /nonexistent\nu way-ask-route - "Way answer route" /nonexistent\nu way-agent - "Way agent" /nonexistent\nu way-system-agent - "Way system agent" /nonexistent\nu way-second - "Second test user" /nonexistent\n' > /etc/sysusers.d/way-ask.conf
 systemd-sysusers /etc/sysusers.d/way-ask.conf
 # The image has no pkexec (refused.list; its builder purges it); the instance's base, the cloud
-# image under the desktop layer, carries it. Purged here, offline, so the suite runs as the image.
+# image under the desktop layer, carries it, and its update notifier and manager depend on it
+# (both refused in the image too). Purged here with what depends on it, offline (a removal
+# fetches nothing), so the suite runs as on the image; the removed packages are in the results.
 if dpkg-query -W -f='${Status}' pkexec 2>/dev/null | grep -q 'install ok installed'; then
-    dpkg --purge pkexec > /way/results/pkexec-purge.log 2>&1 || { cat /way/results/pkexec-purge.log; exit 1; }
-    echo 'WAY-ASK pkexec of the instance base purged (the image has none)'
+    DEBIAN_FRONTEND=noninteractive apt-get -y purge pkexec > /way/results/pkexec-purge.log 2>&1 ||
+        { cat /way/results/pkexec-purge.log; exit 1; }
+    echo "WAY-ASK pkexec of the instance base purged with: $(sed -n 's/^Purg \([^ ]*\).*/\1/p; s/^Removing \([^ ]*\) .*/\1/p' /way/results/pkexec-purge.log | sort -u | tr '\n' ' ')"
 fi
 # The setup service as image/builder.sh installs it: helper, client, launcher, units, polkit
 # action and rule, the broker's key folder and the root-only lock folder. The owner account

@@ -11,7 +11,8 @@ The record is the table `baseline-earlier-base.tsv` beside this file: one row pe
 check, 745 rows. This document explains the table. It was made in two rounds. The first read
 the logs and reports that earlier work left and listed what had no run on the earlier base.
 The second ran each of those once, on the earlier base, at this record's own commit, and wrote
-down what it gave. No verdict is guessed and no failure was tuned away.
+down what it gave. A fix unit then fixed four of the second round's failures and ran those rows
+again. No verdict is guessed and no failure was tuned away.
 
 ## Start here: what failed, and what had no record
 
@@ -19,8 +20,11 @@ No suite or mode is left without a run: every row has one. The first round found
 modes with no run of the preview on the earlier base. The second round ran each of them once
 (`note` begins "run of round 2"). Three of them, the prompt's regressions, its desktop
 regression and the image guard, ran unchanged inside the sak suite's regressions. 51 passed and
-6 rows read FAIL. None was run again or tuned. Each is placed in the tree, not in how it was run,
-as far as one run can show; three depend on timing:
+6 read FAIL; none was run again or tuned. A fix unit then fixed four of the six, faults of the
+tree (three in a test, one in the product), and ran those four again at its commits: `379e4d0`
+for three, and `85da04b` for the seats row (it changes only that test's teardown, which now keeps
+the final verifier's status). They pass now. Their `note` begins "fix unit" and keeps round 2's verdict and why.
+2 rows read FAIL, the two image comparisons, which another unit has; both depend on timing:
 
 - **`image build`, standard and Secure Boot, each built twice and compared:** not byte-identical,
   and the packages and versions are the same. Per the unit's account (the comparison's output
@@ -28,23 +32,28 @@ as far as one run can show; three depend on timing:
   (`/var/spool/anacron/cron.daily`), present in the longer build of each pair. The kept block
   list and superblocks of the standard pair fit that; for the Secure Boot pair only the account
   says it. Timing-dependent, one pair each: another pair could come out equal or not.
-- **`way-image` services:** a fault of the test on this tree. Its W1 part passed. Its copy of the
-  AI suite's script moves the build by a line that script no longer has, so the broker is built
-  where the copied scenarios do not look.
-- **`way-seats` system:** the guest test passed. The boot failed its kernel-log judge on one
-  warning the allow-list does not name: the audit chain could not read the emulated TPM's
-  register. One run; whether it repeats is not known.
-- **`way-desktop` regressions:** its AI host part got a connection reset where one case of the AI
-  setup service's host contract expects the refusal. The same case passed earlier in the round.
-  Timing-dependent, one run.
-- **`way-store` regressions:** its decide leg stopped before a guest. The harness names a cargo
-  home under its scratch that nothing creates, and the kernel build refuses one that does not
-  exist. The lsm, audit and consent legs passed.
 
-**Legs that never ran.** Every row has a run, but behind three FAIL rows some legs did not run,
-and these have no baseline:
-- the decide and engine legs of `tests/way-store/regressions.sh` (its loop stops at the first
-  failure);
+The four that failed in round 2 and pass now:
+
+- **`way-image` services** (a fault of the test): its copy of the AI suite's script moved the
+  build by a line that script no longer had, so the broker was built where the copied scenarios
+  did not look. The harness now runs the AI suite as it is; a rewrite of another suite's script
+  that matches nothing fails its harness, and a host case checks every such rewrite.
+- **`way-seats` system** (a fault of the test): the boot failed its kernel-log judge on one
+  warning, the audit chain could not read the emulated TPM's register. The test stopped the TPM
+  emulator while records still waited to be anchored. It now stops it last, once every record is
+  anchored. Three runs, three clean boots.
+- **`way-desktop` regressions** (a fault of the product): its AI host part got a connection
+  reset where the AI setup service's host contract expects the refusal of an extra message. The
+  service ended with the extra message unread, and the kernel resets such a connection in place
+  of the reply. It now reads and drops what is queued before it ends.
+- **`way-store` regressions** (a fault of the test): its decide leg stopped before a guest. The
+  harness named a cargo home that nothing created; it now creates it.
+
+**Legs that ran first in the fix unit.** Behind three of round 2's FAIL rows some legs did not
+run. At `379e4d0` they ran for the first time and passed; this is their baseline:
+- the decide leg (17 cases) and the engine leg (three slice settings, each 21 golden models,
+  2108 cases, 0 mismatches) of `tests/way-store/regressions.sh`;
 - the copied AI scenarios and the sanitizer half of `tests/way-image/services.sh`;
 - the rest of the AI host part of `tests/way-desktop/regressions.sh`, and its three small guests
   (lsm normal, audit notpm, consent normal).
@@ -59,7 +68,8 @@ the move can show them unchanged.
 Rows differ in strength. Two columns tell them apart without this document:
 
 - `main` says whether the run's commit is on `main` (`yes`), is this record's own branch
-  (`branch`, the second round's runs at `80e8b2a`), or is a commit of a branch that reached
+  (`branch`: the second round's runs at `80e8b2a`, and the fix unit's at `379e4d0` and
+  `85da04b` on its own branch), or is a commit of a branch that reached
   `main` later by a rebase, with the commit it became there (`as <commit>`). The first, third
   and fourth red-team batteries, the second battery's normal, debug and groups runs, the fifth
   battery's automation mode and regressions, the engine-fail check, and `tests/way-lsm`
@@ -97,8 +107,8 @@ row are not always in that log:
 - The AI setup unit's step logs print the commit (`tip=`) but not the kernel.
 - The lead's gates and the Debian base unit's runs print neither: their commit is from the gate's
   own note or the unit's step table, and the kernel from the unit's report.
-- The second round's step logs print the commit (`tip=`); the kernel is the one this round built
-  from `0d3c4405f`.
+- The second round's and the fix unit's step logs print the commit (`tip=`); the kernel is the
+  one each built from `0d3c4405f`.
 - No walk prints its image's digest: that rests on the kept folder's note (see "The images").
 
 ### Verdict words
@@ -126,7 +136,7 @@ row are not always in that log:
 | Kind | Rows | Verdicts | Source |
 |---|---|---|---|
 | redteam | 621 | 561 HELD, 2 OPEN, 23 NOT APPLICABLE, 35 NOT COVERED, 0 NOT RUN, 0 FAILED | 621 log |
-| suite | 93 | 87 PASS, 6 FAIL, 0 NO RECORD | 93 log |
+| suite | 93 | 91 PASS, 2 FAIL, 0 NO RECORD | 93 log |
 | allow | 17 | 17 USED, 0 NOT USED | 17 log |
 | limit | 11 | 11 KNOWN LIMIT | 11 doc |
 | image | 3 | 3 KEPT | 3 report |
@@ -252,7 +262,7 @@ log names, or a kept log that names one of its runs. Each boot is counted once.
 
 Every entry is named by at least one judged boot of the record (each row names the suites):
 
-- `power-down`: 153 judged boots. Every boot whose kernel log is judged must end with it. The
+- `power-down`: 158 judged boots. Every boot whose kernel log is judged must end with it. The
   base disk's preparing boot judges only its console markers, and its judge says that no record
   met the entry.
 - `engine-test-switch`: the first battery's four non-engine modes. `redteam-kexec-image`: the
@@ -266,7 +276,8 @@ Every entry is named by at least one judged boot of the record (each row names t
 - The second round's runs named the other eleven: `kunit-rust-workqueue` (`tests/way-lsm`
   `kunit`); `hook-oom-kill`, `hook-oom-kill-unreported` and `hook-needs-decide`
   (`tests/way-hook`); `tools-test-module` (the guest controls); `decide-test-module`
-  (`tests/way-decide`); `store-tampered-fixtures` (`tests/way-store` and the Secure Boot
+  (`tests/way-decide`, and in the fix unit the store regressions' decide leg, which its scope
+  names); `store-tampered-fixtures` (`tests/way-store` and the Secure Boot
   refusals); `audit-foreign-extension` (`tests/way-audit` `normal` and `tamper`, the quoted
   audit); `auditquote-hierarchy-disabled` (the quoted audit); `sched-broken-error` and
   `sched-broken-stall` (`tests/way-sched`).
@@ -275,8 +286,9 @@ Every entry is named by at least one judged boot of the record (each row names t
   setup unit reports `power-down` as the only allowed record.
 - In the logs the rows rest on, the boots that failed their kernel-log judge are those of the
   runner's controls and of the flush modes, which make a boot fail on purpose and pass when it
-  does, and one more: the seats system suite's boot in the second round, on a kernel record the
-  allow-list does not name (see "Start here"). No entry was added for it.
+  does, and one more, in the round-2 log the seats row keeps as its earlier verdict: the seats
+  system suite's boot, on a kernel record the allow-list does not name (see "Start here"; the
+  fix unit fixed the test). No entry was added for it.
 
 ## Known limits that show in the record
 
@@ -344,7 +356,8 @@ check added `tests/way-ask/regressions.sh`. These boot guests but are no rows of
 ## What is not in this record
 
 - **More than one run of a suite.** A row takes one run. The second round ran each gap once and
-  did not run again what passed or failed.
+  did not run again what passed or failed. The fix unit ran its four rows again after their
+  fixes, the seats system mode three times (its row rests on all three).
 - **Host checks.** Host-only suites and self-tests boot no guest and are not rows. The checks
   the image builds ran on the built disks (brand, packages, kernels) are in the image build rows.
 - **Runs on Debian 13.** The Debian base's own runs are the move's, not the baseline's. The

@@ -28,8 +28,8 @@ check in the card's path, on an old-base image; no Debian image exists yet, so i
 shown on one. The old-base preview is the baseline the
 Debian-based build will be compared against (decision 15); what held on it, case by case, is in
 [`review/baseline-earlier-base.md`](review/baseline-earlier-base.md): every suite and mode has a
-run on it, the six that fail are named there, and so are the legs behind three of them that
-did not run. `waylinux`, and "WayLinux" in the brand, are the working name; the public
+run on it; of the six that failed there, four were fixed and pass, and the legs behind three of
+them have run; the two that fail, the image comparisons, are named first. `waylinux`, and "WayLinux" in the brand, are the working name; the public
 name is not chosen (decision 13).
 
 | Goal | State 2026-11-20 |

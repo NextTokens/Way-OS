@@ -14,8 +14,10 @@ hardware, there is no update mechanism, and the images are test builds: do not r
 in several places: the instance and image tooling (`tools/instance/`, `image/`) and the host tool
 root (`tools/fetch-toolroot.sh`), the image's package lists (`image/packages/`), the brand's
 packaging (`brand/`), the tests that boot those guests and the results they record, and the
-screenshots under `tests/*/evidence/`. The published system will be built from Debian 13; no
-Debian-based image exists yet, and the old-base preview is kept as the baseline the Debian-based
+screenshots under `tests/*/evidence/`. The published system will be built from Debian 13. The
+test instance can already boot Debian 13 beside the old base (`tools/instance/debian/`; only the
+gate payload runs on it so far, `docs/interfaces/way-instance.md`, "Bases"); no Debian-based image
+exists yet, and the old-base preview is kept as the baseline the Debian-based
 build is compared against. This is a state of transition, not the intended base. The decisions are
 in `docs/DECISIONS.md` (decisions 10, 14 and 15): the screenshots taken on the old base leave the tip and its
 exported history before the source is published, and downloadable images wait for the verified

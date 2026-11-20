@@ -30,8 +30,10 @@ rw.check()
 PY
 payload=$(sh "$TMPDIR/w1-build.sh")
 sh "$WL/tools/instance/run-instance.sh" "$payload" > "$TMPDIR/w1.log" 2>&1 || { cat "$TMPDIR/w1.log"; exit 1; }
-# The AI suite runs as it is, with this run's scratch and build folders (no copy to rewrite).
-WAY_ASK_SCRATCH=$WAY_IMAGE_WORK/ask WAY_ASK_OUT_ROOT=$WAY_IMAGE_WORK/ask-build \
+# The AI suite runs as it is (no copy to rewrite), with this run's build folder. Its scratch is
+# its own (local/tmp/way-ask/run-<pid>, private to the run): its test socket lies in it, and a
+# Unix socket's path is at most 107 bytes, which a scratch inside this run's folder can exceed.
+WAY_ASK_OUT_ROOT=$WAY_IMAGE_WORK/ask-build \
     sh "$WL/tests/way-ask/run.sh" > "$TMPDIR/ask.log" 2>&1 || { cat "$TMPDIR/ask.log"; exit 1; }
 grep -E 'PASS|VERIFIED' "$TMPDIR/w1.log" "$TMPDIR/ask.log"
 echo "way-image services: PASS ($TMPDIR)"

@@ -4,6 +4,26 @@
 set -eu
 [ "$(id -u)" = 0 ] && [ -c /dev/way-consent ] && [ -d /way/payload ] || exit 2
 fail() { echo "WAY-SEATS FAILED $*"; exit 1; }
+tpm_pid=
+finish() {
+    rc=$?
+    trap - EXIT
+    # The TPM emulator goes last, once nothing more needs it: first the units that write audit
+    # records stop, then the verifier waits until the module has anchored every record in the
+    # TPM, and only then does the emulator end, and is waited for. Ended while records still
+    # waited, the module's next anchoring met a gone chip ("TPM register 13 could not be
+    # read"); left to the runner's hand-over, which stops every process left, the kernel's own
+    # TPM shutdown waited out its 120 s on the stopped emulator ("Operation Timed out").
+    systemctl stop way-loop way-w1-session way-w1-gate way-w1-plane way-w1-harmless >/dev/null 2>&1 || :
+    if [ -n "$tpm_pid" ]; then
+        /usr/lib/way-w1/way-launch reader /usr/lib/way-w1/way-audit-verify --quiet --wait 5000 \
+            >"$WAY_RESULTS/system-final-chain.log" 2>&1 || :
+        kill "$tpm_pid" 2>/dev/null || :
+        wait "$tpm_pid" 2>/dev/null || :
+    fi
+    exit "$rc"
+}
+trap finish EXIT
 mkdir -p /usr/lib/way-w1 /run/way-w1 /run/way-seats-tpm
 chmod 755 /run/way-w1
 cp /way/payload/bin/* /usr/lib/way-w1/
@@ -33,10 +53,7 @@ sed -i 's/--uid 61111/--uid 1001/' /run/systemd/system/way-w1-session.service
 /way/payload/swtpm/lib/ld-linux-x86-64.so.2 --library-path /way/payload/swtpm/lib \
     /way/payload/swtpm/swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=/run/way-seats-tpm \
     --seccomp action=none >"$WAY_RESULTS/tpm.log" 2>&1 &
-# The TPM emulator lives until the machine is off, as a chip does. Stopping it when this test
-# ends would take the TPM away while the test's units still write audit records, and the
-# module's next anchoring of the chain fails on the gone chip ("TPM register 13 could not be
-# read"): a TPM that goes away under a running system, which the test is not about.
+tpm_pid=$!
 n=0; while [ ! -c /dev/tpmrm0 ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail TPM; sleep .1; done
 systemctl daemon-reload
 mkfifo -m 600 /run/way-w1/prompt-input

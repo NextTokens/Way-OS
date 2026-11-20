@@ -1276,8 +1276,35 @@ got="status $status, $(grep -c '^run-instance: the results disk was not read bac
 [ -z "$(ls -A "$run/results")" ] && got="$got, results/ empty"
 expect "status 1, 1 reader line, results/ empty" "$got" "run-instance fails a results disk the reader refuses, and keeps nothing of it"
 results_clean
-rm -f "$SCRATCH/case/results-disk" "$SCRATCH/results-source/output.log" "$SCRATCH/results-source/screens/one shot.png" \
-    "$SCRATCH/results-source/screens/pointer"
+# The disk's journal is never replayed and no repair tool runs on it (a stand-in records any
+# call): a disk whose journal was not finished is read as it stands and fails the run.
+rm -f "$SCRATCH/results-source/screens/pointer"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexit 0\n' "$SCRATCH/repair-calls" > "$SCRATCH/bin/e2fsck"
+chmod 755 "$SCRATCH/bin/e2fsck"
+rm -f "$SCRATCH/repair-calls"
+results_disk "$SCRATCH/results-source"
+results_run
+got="status $status"
+[ -e "$SCRATCH/repair-calls" ] && got="$got, a repair tool ran"
+expect "status 0" "$got" "run-instance runs no repair tool on a results disk"
+results_clean
+results_disk "$SCRATCH/results-source"
+python3 -I - "$SCRATCH/case/results-disk" <<'MARK'
+import struct, sys
+with open(sys.argv[1], 'r+b') as disk:
+    disk.seek(1024 + 0x60)
+    flags, = struct.unpack('<I', disk.read(4))
+    disk.seek(1024 + 0x60)
+    disk.write(struct.pack('<I', flags | 0x4))
+MARK
+results_run
+got="status $status, $(grep -c "^run-instance: the results disk's journal was not finished: its results were read as they stand, without replay$" "$SCRATCH/run.out") journal line"
+cmp -s "$SCRATCH/results-source/output.log" "$run/results/output.log" && got="$got, the files as they stand"
+[ -e "$SCRATCH/repair-calls" ] && got="$got, a repair tool ran"
+expect "status 1, 1 journal line, the files as they stand" "$got" "run-instance fails a run whose results disk's journal was not finished, and says so"
+results_clean
+rm -f "$SCRATCH/bin/e2fsck" "$SCRATCH/repair-calls"
+rm -f "$SCRATCH/case/results-disk" "$SCRATCH/results-source/output.log" "$SCRATCH/results-source/screens/one shot.png"
 rmdir "$SCRATCH/results-source/screens" "$SCRATCH/results-source"
 texts "$SCRATCH/program" > "$SCRATCH/lines"
 instance_case "$SCRATCH/lines" "$SCRATCH/none"

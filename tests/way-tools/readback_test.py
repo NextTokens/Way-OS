@@ -40,6 +40,15 @@ folder beside it.
      a save of one file, leaves no staging folder or file and no destination, in one refusal
      line; a saved file is never written in place; nothing is made group- or world-writable,
      whatever the image's modes and the process's umask; the root of the host is no destination.
+ 12. the lookups' read of a folder is refused, and a folder past the folder bound is never read
+     whole; a first signal during the clean-up of another refusal leaves that refusal's line and
+     no staging; a signal once the final move has begun leaves the copy in place and says so;
+     search() and small() do not wait on a pipe; a save never removes a file it did not make; an
+     unfinished journal is said in the summary line; the walk passes the key's length in bytes;
+     the recovery page says what a tester sees of an unfinished journal and of holes.
+ 13. tools/boot-journal.sh: partitions from the GUID partition table only (a disk without one
+     fails in one line; no other partition tool runs); its two journal queries within bounds of
+     time, output and memory, a bound that is hit failing the read with a line that names it.
 
 Usage: python3 tests/way-tools/readback_test.py   (WL_TOOLS_TEST_SCRATCH for the scratch)
 """
@@ -653,10 +662,193 @@ def modes():
            result.stderr == 'readback: refused: the destination is the root of the host\n', result.stderr)
 
 
+LATE = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import readback
+marker, mode = sys.argv[2], sys.argv[3]
+def slow(real):
+    def call(*args, **kwargs):
+        if mode == 'clean-up':
+            open(marker, 'a').close()
+            time.sleep(1)
+            return real(*args, **kwargs)
+        done = real(*args, **kwargs)
+        open(marker, 'a').close()
+        time.sleep(1)
+        return done
+    return call
+if mode == 'clean-up':
+    readback.remove = slow(readback.remove)
+elif mode == 'move':
+    os.rename = slow(os.rename)
+else:
+    os.link = slow(os.link)
+if mode == 'save':
+    with readback.Reader(sys.argv[4]) as image:
+        image.save('/big', sys.argv[5])
+    print('saved')
+else:
+    sys.exit(readback.main(sys.argv[4:]))
+"""
+
+
+def notes():
+    path = image('notes', {'folder/f': b'x', 'big': os.urandom(2 * MIB), 'small': b's',
+                           **{f'wide/{"n" * 60}{i}': b'' for i in range(200)}})
+    with readback.Reader(path) as reader:
+        try:
+            reader.read('/folder', None)
+            expect('the lookups\' read of a folder is refused', False)
+        except readback.Refused as error:
+            expect('the lookups\' read of a folder is refused', 'not a regular file' in str(error), str(error))
+    with readback.Reader(path, 0, readback.Bounds(directory=4096)) as reader:
+        node = reader.image.lookup('/wide')
+        try:
+            reader.image.read(node)
+            expect('a folder past the folder bound is never read whole', False)
+        except readback.Refused as error:
+            expect('a folder past the folder bound is never read whole', 'folder bound' in str(error), str(error))
+
+    def signalled(mode, *args):
+        marker = SCRATCH / f'late-{mode}.marker'
+        child = subprocess.Popen([sys.executable, '-I', '-c', LATE, str(ROOT / 'tools'), str(marker), mode, *map(str, args)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(600):
+            if marker.exists() or child.poll() is not None:
+                break
+            time.sleep(0.05)
+        child.send_signal(signal.SIGTERM)
+        out, errors = child.communicate(timeout=120)
+        return child.returncode, out, errors
+    out = SCRATCH / 'late-clean-up.out'
+    status, _, errors = signalled('clean-up', '--strict', '--bytes', str(MIB), path, out, '/', '.')
+    expect('a first signal during the clean-up of another refusal: that refusal\'s line, no staging',
+           status == 1 and errors.splitlines() == [f'readback: refused: the files pass the bound of {MIB} bytes in all']
+           and left(out) == [], f'status {status}, {errors!r}, left {left(out)}')
+    out = SCRATCH / 'late-move.out'
+    status, said, errors = signalled('move', '--strict', path, out, '/', '.')
+    expect('a signal once the final move has begun: the copy in place, said so, no staging',
+           status == 0 and 'signal 15 came when the copy was being put in place' in said and not errors and
+           (out / 'big').stat().st_size == 2 * MIB and left(out) == [out.name], f'status {status}, {said!r}, {errors!r}')
+    target = SCRATCH / 'late-save.file'
+    status, said, errors = signalled('save', path, target)
+    expect('a signal once a save\'s link has begun: the file in place, no staging',
+           status == 0 and said.strip() == 'saved' and target.stat().st_size == 2 * MIB and left(target) == [target.name],
+           f'status {status}, {said!r}, {errors!r}, left {left(target)}')
+    pipe = SCRATCH / 'a-pipe'
+    os.mkfifo(pipe)
+    for name, call in (('search', 'readback.search(sys.argv[2], rb"x", 1)'), ('small', 'readback.small(sys.argv[2], 10)')):
+        try:
+            result = subprocess.run([sys.executable, '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import readback\n'
+                                     f'try:\n    {call}\nexcept readback.Refused as error:\n    print(error)',
+                                     str(ROOT / 'tools'), str(pipe)], capture_output=True, text=True, timeout=20)
+            expect(f'{name}() does not wait on a pipe', 'not a regular file' in result.stdout, result.stdout + result.stderr)
+        except subprocess.TimeoutExpired:
+            expect(f'{name}() does not wait on a pipe', False, 'it waited')
+    # A save never removes a file it did not make: the staging name taken beforehand.
+    taken = SCRATCH / '.readback-000000000000'
+    taken.write_bytes(b'not the reader\'s')
+    result = subprocess.run([sys.executable, '-I', '-c', 'import secrets, sys; sys.path.insert(0, sys.argv[1]); import readback\n'
+                             'secrets.token_hex = lambda n: "0" * (2 * n)\n'
+                             'with readback.Reader(sys.argv[2]) as image:\n'
+                             '    try:\n        image.save("/small", sys.argv[3])\n'
+                             '    except readback.Refused as error:\n        print(error)',
+                             str(ROOT / 'tools'), str(path), str(SCRATCH / 'taken-save')], capture_output=True, text=True)
+    expect('a save never removes a file it did not make', 'File exists' in result.stdout and
+           taken.read_bytes() == b'not the reader\'s' and not (SCRATCH / 'taken-save').exists(), result.stdout + result.stderr)
+    taken.unlink()
+    replay = image('unfinished', {'f': b'x'})
+    put(replay, 1024 + 0x60, struct.pack('<I', struct.unpack_from('<I', replay.read_bytes(), 1024 + 0x60)[0] | 0x4))
+    result = run('--strict', replay, SCRATCH / 'unfinished.out', '/', '.')
+    expect('an unfinished journal is said in the summary line', result.returncode == 0 and
+           'the journal was not finished: read as it stands, without replay' in result.stdout, result.stdout + result.stderr)
+    clean = run('--strict', path, SCRATCH / 'finished.out', '/', '.')
+    expect('  and a finished one is not', clean.returncode == 0 and 'journal' not in clean.stdout, clean.stdout)
+    expect('the walk passes the key\'s length in bytes',
+           'readback.search(path, needle, len(key.encode()))' in (ROOT / 'tests/way-image/walk.py').read_text())
+    page = ' '.join((ROOT / 'docs/preview-recovery.md').read_text().split())
+    for words, what in (('an entry names the freed inode', 'what a tester sees when an unfinished journal refuses the copy'),
+                        ('keeps them: it takes on the host only what was written', 'that holes are kept'),
+                        ('Owners, set-id and sticky bits are not kept', 'that sticky bits are not kept')):
+        expect(f'the recovery page says {what}', words in page)
+
+
+STAND_IN = """#!/usr/bin/env python3
+import os, sys, time
+how = os.environ['WL_TEST_JOURNAL']
+args = sys.argv[1:]
+if how == 'slow':
+    time.sleep(600)
+if how == 'flood' and '_TRANSPORT=kernel' in args:
+    while True:
+        sys.stdout.write('x' * 65536)
+if how == 'memory':
+    hold = bytearray(1024 ** 3)
+if '_TRANSPORT=driver' in args:
+    print('Journal started')
+    print('Journal stopped')
+else:
+    print('{"PRIORITY":"6","MESSAGE":"Linux version 7.3.4-way+","_SOURCE_MONOTONIC_TIMESTAMP":"0"}')
+"""
+
+
+def journal_tools():
+    machine = '0123456789abcdef0123456789abcdef'
+    partition = image('journal-tools', {f'var/log/journal/{machine}/system.journal': b'LPKSHHRH'})
+    disk = fixtures.disk(SCRATCH / 'journal-tools.qcow2', [('esp', fixtures.fat_image(SCRATCH / 'journal-tools.esp', {
+        'EFI/BOOT/BOOTX64.EFI': b'x'})), ('root', partition)])
+    bin_dir = SCRATCH / 'stand-ins'
+    bin_dir.mkdir()
+    (bin_dir / 'journalctl').write_text(STAND_IN)
+    (bin_dir / 'sfdisk').write_text('#!/bin/sh\necho called >> "$WL_TEST_CALLS"\nexit 1\n')
+    for name in ('journalctl', 'sfdisk'):
+        (bin_dir / name).chmod(0o755)
+    calls = SCRATCH / 'partition-tool-calls'
+
+    def read(how, target, **bounds):
+        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'WL_TEST_JOURNAL': how,
+               'WL_TEST_CALLS': str(calls), **bounds}
+        return subprocess.run(['sh', str(ROOT / 'tools/boot-journal.sh'), str(target), str(SCRATCH / f'jt-{how}.export')],
+                              capture_output=True, text=True, env=env, timeout=120)
+    result = read('plain', disk)
+    export = SCRATCH / 'jt-plain.export'
+    expect('boot-journal: the records of a journal within its bounds are read', result.returncode == 0 and
+           export.read_text().splitlines()[-1] == 'WAY-JOURNAL-END status=0 missed=0 total=1 stopped=1' and
+           not calls.exists(), result.stderr)
+    started = time.monotonic()
+    result = read('slow', disk, WL_BOOT_JOURNAL_SECONDS='3')
+    expect('boot-journal: a query past its time bound fails the read in one line',
+           result.returncode == 1 and time.monotonic() - started < 60 and result.stderr.splitlines() == [
+               f'boot-journal: the kernel\'s records of {disk} were not read: it passed its time bound of 3 seconds'],
+           result.stderr)
+    result = read('flood', disk, WL_BOOT_JOURNAL_OUTPUT_BLOCKS='64')
+    expect('boot-journal: a query past its output bound fails the read in one line, nothing past the bound kept',
+           result.returncode == 1 and result.stderr.splitlines()[-1:] == [
+               f'boot-journal: the kernel\'s records of {disk} were not read: it passed its output bound of 32768 bytes']
+           and len(result.stderr.splitlines()) == 1, result.stderr)
+    result = read('memory', disk, WL_BOOT_JOURNAL_MEMORY_KIB='262144')
+    expect('boot-journal: a query past its memory bound fails the read in one line',
+           result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
+           'were not read: it ended with status 1: ' in result.stderr and 'MemoryError' in result.stderr, result.stderr)
+    plain = SCRATCH / 'no-table.raw'
+    shutil.copyfile(partition, plain)
+    subprocess.run(['qemu-img', 'convert', '-f', 'raw', '-O', 'qcow2', str(plain), str(SCRATCH / 'no-table.qcow2')], check=True)
+    result = read('plain', SCRATCH / 'no-table.qcow2')
+    expect('boot-journal: a disk without a GUID partition table fails in one line, no other partition tool runs',
+           result.returncode == 1 and result.stderr.splitlines() == [
+               f'boot-journal: the partitions of {SCRATCH / "no-table.qcow2"} were not read: refused: disk.raw: no GPT']
+           and not calls.exists(), result.stderr)
+    listed = subprocess.run([sys.executable, '-I', str(TOOL), '--partitions', str(plain)], capture_output=True, text=True)
+    expect('readback.py --partitions refuses a disk without a GUID partition table, in one line',
+           listed.returncode == 1 and listed.stderr == 'readback: refused: no-table.raw: no GPT\n', listed.stderr)
+
+
 def main():
     shutil.rmtree(SCRATCH, ignore_errors=True)
     SCRATCH.mkdir(parents=True)
-    for part in (names, kinds, bounds, crafted, line, honest, usage, journal, inodes, memory, stops, modes):
+    for part in (names, kinds, bounds, crafted, line, honest, usage, journal, inodes, memory, stops, modes, notes,
+                 journal_tools):
         try:
             part()
         except Exception as error:  # pylint: disable=broad-except

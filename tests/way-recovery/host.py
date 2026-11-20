@@ -62,7 +62,7 @@ def main():
             print(detail[-1500:])
 
     try:
-        def disk(name, marker, extra=None):
+        def disk(name, marker, extra=None, root=None):
             files = {'esp': fixtures.fat_image(work / f'{name}.esp', {'EFI/Linux/way.efi': b'uki ' + marker})}
             for kind, content in (('boot', {'grub/grub.cfg': b'linux /vmlinuz-x\n'}),
                                   ('root', {'etc/way/setup': b'recorded=1\nai=enabled\nagents=enabled\n',
@@ -71,6 +71,8 @@ def main():
                 if kind == 'root' and extra:
                     extra(folder / 'home/wayuser')
                 files[kind] = fixtures.ext4_image(work / f'{name}.{kind}', folder, 16 * fixtures.MIB, EPOCH)
+                if kind == 'root' and root:
+                    root(files[kind])
             files['bios'] = work / f'{name}.bios'
             files['bios'].write_bytes(b'\x90' * fixtures.MIB)
             return fixtures.disk(work / f'{name}.qcow2', [(kind, files[kind]) for kind in ('esp', 'boot', 'root', 'bios')])
@@ -174,6 +176,21 @@ def main():
         check('save-home refuses a setup record that is not a regular file, and copies nothing',
               result.returncode == 1 and len(result.stderr.splitlines()) == 1 and
               'not a regular file' in result.stderr and not saved.exists(), result.stdout + result.stderr)
+
+        def unfinished(partition):
+            # The superblock's mark of a journal that was not written out.
+            with partition.open('r+b') as image:
+                image.seek(1024 + 0x60)
+                flags, = struct.unpack('<I', image.read(4))
+                image.seek(1024 + 0x60)
+                image.write(struct.pack('<I', flags | 0x4))
+        crashed = disk('crashed', b'crashed', None, unfinished)
+        saved = work / 'saved-crashed'
+        result = tool('save-home', crashed, saved)
+        check('save-home says when the disk\'s journal was not finished, and copies what stands',
+              result.returncode == 0 and result.stdout.strip() == f'preview-recover: 1 files of /home and the setup '
+              f'record copied to {saved}; the disk\'s journal was not finished: it was read as it stands, without replay'
+              and (saved / 'home/wayuser/notes.txt').read_bytes() == b'crashed', result.stdout + result.stderr)
 
         # A partition table whose table lies past the end of the disk: one line, nothing copied.
         far = raw_of(pristine, work / 'far.raw')

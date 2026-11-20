@@ -20,19 +20,18 @@ QEMU holds on it, and that lock stays honoured while the tool reads (no --force-
       before the disk is replaced by a fresh installation: regular files and folders only (links,
       pipes, sockets and devices are counted, not copied), within the bounds of SAVE_BOUNDS, and
       nothing at all if the filesystem is refused. It is read as it stands: a journal the broken
-      VM did not finish is not replayed. Owners are not kept, nor set-id bits; the owner's read
-      and write are added to every mode and group and world write removed.
+      VM did not finish is not replayed (the last line says so). Owners are not kept, nor set-id
+      and sticky bits; the owner's read and write are added to every mode and group and world
+      write removed.
 """
 import json
 from pathlib import Path
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
 import uuid
-import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import readback  # noqa: E402  pylint: disable=wrong-import-position
@@ -96,34 +95,11 @@ def to_raw(image, raw):
 
 
 def gpt(raw):
-    """[(type, unique id, first byte, length)] of a raw disk, checked."""
-    with raw.open('rb') as disk:
-        disk.seek(512)
-        header = disk.read(512)
-        if header[:8] != b'EFI PART':
-            raise Refused(f'{raw.name}: no GPT')
-        size, crc = struct.unpack_from('<II', header, 12)
-        copy = bytearray(header[:size])
-        copy[16:20] = bytes(4)
-        if not 92 <= size <= 512 or zlib.crc32(copy) != crc:
-            raise Refused(f'{raw.name}: damaged GPT header')
-        table, count, entry, table_crc = struct.unpack_from('<QIII', header, 72)
-        if not 1 <= count <= 1024 or not 128 <= entry <= 4096 or \
-                not 2 <= table or table * 512 + count * entry > raw.stat().st_size:
-            raise Refused(f'{raw.name}: invalid GPT table')
-        disk.seek(table * 512)
-        data = disk.read(count * entry)
-        if zlib.crc32(data) != table_crc:
-            raise Refused(f'{raw.name}: damaged GPT table')
-    found = []
-    for index in range(count):
-        part = data[index * entry:(index + 1) * entry]
-        if part[:16] == bytes(16):
-            continue
-        first, last = struct.unpack_from('<QQ', part, 32)
-        found.append((uuid.UUID(bytes_le=part[:16]), uuid.UUID(bytes_le=part[16:32]),
-                      first * 512, (last + 1 - first) * 512))
-    return found
+    """[(type, unique id, first byte, length)] of a raw disk, checked (tools/readback.py gpt())."""
+    try:
+        return readback.gpt(raw)
+    except readback.Refused as error:
+        raise Refused(str(error)) from None
 
 
 def read_at(raw, offset, size):
@@ -205,6 +181,8 @@ def save_home(broken, directory):
             raise Refused(f'the root filesystem was not read, nothing was copied: {error}') from None
     # The setup record is one of the files.
     left = f'; {done["skipped"]} links and special files of /home not copied' if done['skipped'] else ''
+    if done['unfinished']:
+        left += '; the disk\'s journal was not finished: it was read as it stands, without replay'
     print(f'preview-recover: {done["files"] - 1} files of /home and the setup record copied to {directory}{left}')
 
 

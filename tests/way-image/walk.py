@@ -1206,7 +1206,7 @@ def ai_configuration_on_disk(disk, run, key=None):
             assert any(path.parent.name == 'journal' or 'journal' in path.parts for path in files), \
                 'the journal was not read from the disk'
             needle = re.escape(key.encode())
-            holders = [str(path.relative_to(copy)) for path in files if readback.search(path, needle, len(key))]
+            holders = [str(path.relative_to(copy)) for path in files if readback.search(path, needle, len(key.encode()))]
             assert not holders, f'the throwaway key is in {holders}'
             print(f'AI setup: the throwaway key is in none of {len(files)} files of the journal, /var/log, '
                   '/home and /etc on the disk: PASS', flush=True)

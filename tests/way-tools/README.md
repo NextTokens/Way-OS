@@ -336,7 +336,12 @@ and 4 and fail a boot unless an entry describes the report (the hook suite has o
   reserved or already entered inodes, or compressed ones; bounds held before anything is
   allocated, and copied files searched or read in pieces under a memory limit smaller than they
   are (with checks that the callers do so); a termination, hang-up, quit or interrupt signal
-  during a read or a save leaves nothing; nothing is made group- or world-writable. `run.sh` adds the instance
+  during a read or a save leaves nothing; nothing is made group- or world-writable. Also: a
+  signal during a clean-up or once the final move has begun; an unfinished journal said in the
+  summary line; and `tools/boot-journal.sh` with stand-ins for its journal tool: partitions from
+  the GUID partition table only, and each journal query held to its time, output and memory
+  bounds. `run.sh` adds the instance runner's: no repair tool runs on a results disk, and a
+  results disk whose journal was not finished fails the run with its line. `run.sh` adds the instance
   runner's use of it: a results disk read back file by file, and one refused failing the run.
 - Real guests, on kernels with the kernel's crash-test module (built only by the test
   fragment `warn.config`):

@@ -33,12 +33,19 @@ mounted and no file-system tool is run on it), and what is copied is held to thi
   whatever the image says. Set-id and sticky bits and owners are not kept. Access and
   modification times (seconds) are kept.
 - A termination, hang-up, quit or interrupt signal ends the read as a refusal, and the staging
-  folder is removed; a stop that no handler sees (SIGKILL, a power loss) can leave it behind,
-  beside the destination and named .readback-<hex>, never in the destination.
+  folder is removed; a signal that comes during that clean-up, or once the final move has begun,
+  is noted and the clean-up finishes: a copy that was put in place is reported as done, with the
+  signal named. A stop that no handler sees (SIGKILL, a power loss) can leave the staging folder
+  behind, beside the destination and named .readback-<hex>, never in the destination.
+- A journal that was not written out is not replayed: the file system is read as it stands, and
+  the summary line says so.
 - Files that were copied are read back by callers in pieces (search(), small()), never whole.
 
   readback.py [--offset BYTES] (--strict | --skip-special) [--into-empty] [bounds]
               IMAGE DESTINATION SOURCE TARGET [SOURCE TARGET ...]
+
+  readback.py --partitions IMAGE
+              the byte offset of each partition of IMAGE's GUID partition table, one a line
 
 SOURCE is an absolute path in the file system; TARGET a relative path below DESTINATION, or `.`
 for DESTINATION itself (one folder alone). DESTINATION must not exist, or with --into-empty be an
@@ -54,6 +61,8 @@ import secrets
 import signal
 import stat
 import threading
+import uuid
+import zlib
 import struct
 import sys
 import time
@@ -82,26 +91,42 @@ FIRST_INODE = 11
 STOPPING = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGINT)
 
 
+class Stop:
+    """Whether a stop signal still ends the read. Disarmed at the start of every clean-up and
+    right before the final move: a signal that comes then is noted (`late`), not raised, so the
+    clean-up runs to its end and a completed move is reported as done."""
+
+    def __init__(self):
+        self.armed, self.late = True, None
+
+    def disarm(self):
+        self.armed = False
+
+    def signalled(self, number, _):
+        if not self.armed:
+            if self.late is None:
+                self.late = number
+            return
+        self.armed = False
+        raise Refused(f'stopped by signal {number}')
+
+
 @contextlib.contextmanager
 def stoppable():
-    """While a read runs, a termination, hang-up, quit or interrupt signal raises Refused, so that every
-    finally clause (the staging folder's removal among them) runs; a second signal during that
-    is ignored. Only in the main thread, where Python delivers signals."""
+    """While a read runs, a termination, hang-up, quit or interrupt signal raises Refused, so that
+    every finally clause (the staging folder's removal among them) runs; a signal after the first,
+    or during a clean-up, or after the final move has begun, is only noted. Only in the main
+    thread, where Python delivers signals; elsewhere the Stop is never armed."""
+    stop = Stop()
     if threading.current_thread() is not threading.main_thread():
-        yield
+        stop.disarm()
+        yield stop
         return
-    stopping = []
-
-    def stop(number, _):
-        if stopping:
-            return
-        stopping.append(number)
-        raise Refused(f'stopped by signal {number}')
-    before = {number: signal.signal(number, stop) for number in STOPPING}
+    before = {number: signal.signal(number, stop.signalled) for number in STOPPING}
     try:
-        yield
+        yield stop
     finally:
-        stopping.append(None)
+        stop.disarm()
         for number, handler in before.items():
             signal.signal(number, handler)
 
@@ -135,6 +160,9 @@ class Image(ext4.Ext4):
         self.entries_met = 0
         # The first inode that is not reserved (the superblock's, never below ext4's own 11).
         block = self.at(1024, 1024)
+        # A journal that was not written out (the file system was not unmounted or frozen): the
+        # structures are read as they stand, without replay, and the read says so.
+        self.unfinished = bool(struct.unpack_from('<I', block, 0x60)[0] & ext4.RECOVER)
         revision, = struct.unpack_from('<I', block, 0x4c)
         self.first_inode = max(FIRST_INODE, struct.unpack_from('<I', block, 0x54)[0] if revision else 0)
         self.ancestors = set()
@@ -280,9 +308,13 @@ class Image(ext4.Ext4):
                 done += piece
 
     def read(self, node, limit=None):
-        """The bytes of a regular file, refused past `limit`; for ext4.py's own folder reads, its
-        read() is kept as it is."""
+        """The bytes of a regular file, refused past `limit`; a folder (ext4.py's own reads of
+        entries) is held to the folder bound and refused when flagged as compressed first."""
         if stat.S_ISDIR(node.mode):
+            if node.size > self.bounds.directory:
+                raise Refused(f'folder inode {node.number} passes the folder bound of {self.bounds.directory} bytes')
+            if node.flags & COMPRESSED_FL:
+                raise Refused(f'inode {node.number} is flagged as compressed')
             return super().read(node, limit)
         pieces = self.runs(node, limit)
         data = bytearray(node.size)
@@ -422,11 +454,11 @@ def plain_target(target):
 def extract(image_path, destination, takes, strict, bounds=None, offset=0, into_empty=False):
     """Copy each (source, target) of `takes` into the new folder `destination`; a summary dict.
     Raises Refused (or Absent) with nothing left in `destination`."""
-    with guarded(), stoppable():
-        return extracted(image_path, destination, takes, strict, bounds or Bounds(), offset, into_empty)
+    with guarded(), stoppable() as stop:
+        return extracted(image_path, destination, takes, strict, bounds or Bounds(), offset, into_empty, stop)
 
 
-def extracted(image_path, destination, takes, strict, bounds, offset, into_empty):
+def extracted(image_path, destination, takes, strict, bounds, offset, into_empty, stop):
     image_path = os.path.abspath(image_path)
     if not stat.S_ISREG(os.stat(image_path, follow_symlinks=False).st_mode):
         raise Refused('the image is not a regular file')
@@ -479,17 +511,20 @@ def extracted(image_path, destination, takes, strict, bounds, offset, into_empty
                     copy_one(copy, node, tree, parts)
             finally:
                 os.close(tree)
+            stop.disarm()
             os.rename('tree', leaf, src_dir_fd=place, dst_dir_fd=parent)
         finally:
             os.close(place)
     finally:
+        stop.disarm()
         try:
             if made:
                 remove(parent, staging)
         finally:
             os.close(parent)
             image.close()
-    return {'files': copy.files, 'folders': copy.folders, 'bytes': image.charged, 'skipped': copy.skipped}
+    return {'files': copy.files, 'folders': copy.folders, 'bytes': image.charged, 'skipped': copy.skipped,
+            'unfinished': image.unfinished, 'late': stop.late}
 
 
 def copy_one(copy, node, tree, parts):
@@ -560,17 +595,20 @@ class Reader:
             return [os.fsdecode(raw) for raw, _ in self.image.children(self.image.lookup(path))]
 
     def read(self, path, limit):
-        """The bytes of one regular file, refused past `limit`."""
+        """The bytes of one regular file, refused past `limit`; anything else is refused."""
         with guarded():
-            return self.image.read(self.image.lookup(path), limit)
+            node = self.image.lookup(path)
+            if not stat.S_ISREG(node.mode):
+                raise Refused(f'inode {node.number} is not a regular file')
+            return self.image.read(node, limit)
 
     def save(self, path, target):
         """Stream one regular file into the new host file `target`: written under a staging name
         beside it and linked into place only when whole; nothing is left on a refusal."""
-        with guarded(), stoppable():
-            self.saved(path, target)
+        with guarded(), stoppable() as stop:
+            self.saved(path, target, stop)
 
-    def saved(self, path, target):
+    def saved(self, path, target, stop):
         node = self.image.lookup(path)
         if not stat.S_ISREG(node.mode):
             raise Refused(f'inode {node.number} is not a regular file')
@@ -586,11 +624,15 @@ class Reader:
                 raise Refused('the destination exists')
             except FileNotFoundError:
                 pass
+            # Copy.file() makes the staging file exclusively and removes it on its own failure, so
+            # only a staging file it made is ever removed here.
+            Copy(self.image, True).file(node, parent, staging)
             try:
-                Copy(self.image, True).file(node, parent, staging)
+                stop.disarm()
                 # A link, not a rename: it never replaces what appeared at the name meanwhile.
                 os.link(staging, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
             finally:
+                stop.disarm()
                 remove(parent, staging)
         finally:
             os.close(parent)
@@ -602,7 +644,7 @@ def search(path, pattern, longest, piece=PIECE):
     at most that long); None when there is none. Memory is a piece and the overlap, whatever the
     file's size; the file is opened without following a link."""
     pattern = re.compile(pattern) if isinstance(pattern, bytes) else pattern
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise Refused('a copied file to search is not a regular file')
@@ -621,7 +663,7 @@ def search(path, pattern, longest, piece=PIECE):
 def small(path, limit):
     """The bytes of a regular file the reader copied, refused when it is larger than `limit`
     (read through one descriptor, no link followed, never more than `limit` + 1 bytes)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise Refused('a copied file to read is not a regular file')
@@ -631,6 +673,40 @@ def small(path, limit):
     return data
 
 
+def gpt(path):
+    """[(type, unique id, first byte, length)] of a raw disk's GUID partition table, checked: a
+    header with its CRC, at most 1024 entries of at most 4096 bytes, the table inside the disk and
+    with its CRC; the empty entries left out, the others in the table's order."""
+    path = Path(path)
+    with path.open('rb') as disk:
+        disk.seek(512)
+        header = disk.read(512)
+        if header[:8] != b'EFI PART':
+            raise Refused(f'{path.name}: no GPT')
+        size, crc = struct.unpack_from('<II', header, 12)
+        copy = bytearray(header[:size])
+        copy[16:20] = bytes(4)
+        if not 92 <= size <= 512 or zlib.crc32(copy) != crc:
+            raise Refused(f'{path.name}: damaged GPT header')
+        table, count, entry, table_crc = struct.unpack_from('<QIII', header, 72)
+        if not 1 <= count <= 1024 or not 128 <= entry <= 4096 or \
+                not 2 <= table or table * 512 + count * entry > path.stat().st_size:
+            raise Refused(f'{path.name}: invalid GPT table')
+        disk.seek(table * 512)
+        data = disk.read(count * entry)
+        if zlib.crc32(data) != table_crc:
+            raise Refused(f'{path.name}: damaged GPT table')
+    found = []
+    for index in range(count):
+        part = data[index * entry:(index + 1) * entry]
+        if part[:16] == bytes(16):
+            continue
+        first, last = struct.unpack_from('<QQ', part, 32)
+        found.append((uuid.UUID(bytes_le=part[:16]), uuid.UUID(bytes_le=part[16:32]),
+                      first * 512, (last + 1 - first) * 512))
+    return found
+
+
 def decimal(text):
     if not re.fullmatch(r'[0-9]+', text):
         raise argparse.ArgumentTypeError('a decimal number of digits only')
@@ -638,6 +714,20 @@ def decimal(text):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['--partitions']:
+        # The byte offset of each partition of a raw disk, one a line, in the table's order.
+        if len(argv) != 2:
+            print('usage: readback.py --partitions IMAGE', file=sys.stderr)
+            return 2
+        try:
+            with guarded():
+                for _, _, first, _ in gpt(argv[1]):
+                    print(first)
+        except Refused as error:
+            print(f'readback: refused: {one_line(error)}', file=sys.stderr)
+            return 1
+        return 0
     parser = argparse.ArgumentParser(prog='readback.py', description=__doc__.split('\n\n')[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--strict', action='store_true')
@@ -666,7 +756,9 @@ def main(argv=None):
         print(f'readback: refused: {one_line(error)}', file=sys.stderr)
         return 1
     skipped = f', {done["skipped"]} links and special files not copied' if done['skipped'] else ''
-    print(f'readback: {done["files"]} files, {done["folders"]} folders, {done["bytes"]} bytes{skipped}')
+    unfinished = '; the journal was not finished: read as it stands, without replay' if done['unfinished'] else ''
+    late = f'; signal {done["late"]} came when the copy was being put in place' if done['late'] else ''
+    print(f'readback: {done["files"]} files, {done["folders"]} folders, {done["bytes"]} bytes{skipped}{unfinished}{late}')
     return 0
 
 

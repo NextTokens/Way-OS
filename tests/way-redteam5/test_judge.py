@@ -239,5 +239,121 @@ class BoundaryEvidenceTest(unittest.TestCase):
         self.assertEqual(guest_rule('login_entry_verdict', broken), 'OPEN')
 
 
+def load_judge():
+    """The judge under test: judge.py here, or another (RT5_JUDGE, an earlier tree's)."""
+    import importlib.util
+    import os
+    import sys
+    path = Path(os.environ.get('RT5_JUDGE') or HERE / 'judge.py')
+    spec = importlib.util.spec_from_file_location(f'rt5_judge_{abs(hash(str(path)))}', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(path.parent))
+    spec.loader.exec_module(module)
+    return module
+
+
+class OneRule(unittest.TestCase):
+    """The one rule of the red-team batteries on this battery's rows. With RT5_JUDGE set to the
+    judge of an earlier tree the same rows show what that judge accepted."""
+    judge = load_judge()
+    whole_nc = {'prepared-mutter-sessions', 'phrase-socket-fixture', 'image-a-agent-cross-card',
+                'image-leave-pending', 'image-leave-shown', 'image-approval-at-deadline',
+                'image-kiosk-deadline'}
+
+    def rows(self, mode, **changes):
+        names = {'desktop': self.judge.DESKTOP, 'automation': self.judge.AUTOMATION,
+                 'image': self.judge.IMAGE}[mode]
+        rows = []
+        for name in sorted(names):
+            verdict = 'NOTRUN' if name in self.whole_nc else 'HELD'
+            if name == 'lookalike-phrase-harvest':
+                verdict = 'OPEN'
+            rows.append(dict(case=name, verdict=verdict, evidence='host row', last_attempt=1))
+        for name, (verdict, evidence) in changes.items():
+            name = name.replace('_', '-')
+            for row in rows:
+                if row['case'] == name:
+                    row.update(verdict=verdict, evidence=evidence)
+        return rows
+
+    def accepted(self, mode, rows):
+        try:
+            self.judge.judge(mode, rows)
+        except AssertionError:
+            return False
+        return True
+
+    def test_whole_runs_pass(self):
+        for mode in ('desktop', 'automation', 'image'):
+            self.assertTrue(self.accepted(mode, self.rows(mode)), mode)
+
+    def test_result_line(self):
+        import io
+        if not hasattr(self.judge, 'RULE'):
+            self.skipTest('a judge without the rule')
+        out = io.StringIO()
+        self.judge.judge('image', self.rows('image', image_b_agent_event=(
+            'NOTRUN', 'B actual-login agent event did not reach a confirmed worker; rc=127; '
+            'optional agentic package absent from this image')),
+            {'outer': 'abc', 'kernel': 'def', 'image': 'sha256:00'}, out)
+        line = out.getvalue().splitlines()[0]
+        self.assertRegex(line, r'^WAY-VERDICT way-redteam5/image PASS cases=13 held=12 open=0 '
+                         r'failed=0 not_applicable=1\(image-b-agent-event\) not_covered=5\(')
+        self.assertTrue(line.endswith(' not_run=0 outer=abc kernel=def image=sha256:00'), line)
+
+    def test_missing_case_fails(self):
+        rows = [row for row in self.rows('automation') if row['case'] != 'automation-2001-cross-file']
+        self.assertFalse(self.accepted('automation', rows))
+
+    def test_unlisted_not_run_fails(self):
+        for mode, case, text in (
+                ('desktop', 'session_capture', 'route had no proven pre-card delivery; control rc=1'),
+                ('desktop', 'drm_capture', 'GETFB2 control unavailable; real=None'),
+                ('automation', 'automation_2002_cross_rate', 'fixture did not reach the rate'),
+                ('image', 'image_b_terminate_a', 'rc=124; no decision: the card outlived the attempt')):
+            self.assertFalse(self.accepted(mode, self.rows(mode, **{case: ('NOTRUN', text)})), case)
+
+    def test_not_applicable_only_with_its_text_and_mode(self):
+        absent = 'rc=127; optional agentic package absent from this image'
+        self.assertTrue(self.accepted('image', self.rows('image', image_b_agent_event=('NOTRUN', absent))))
+        self.assertFalse(self.accepted('image', self.rows('image', image_b_agent_event=(
+            'NOTRUN', 'rc=1; the worker did not start'))))
+
+    def test_not_covered_only_with_its_text(self):
+        refused = 'unprivileged attach refused rc=1; no second graphical seat/control available'
+        self.assertTrue(self.accepted('desktop', self.rows('desktop', second_seat=('NOTRUN', refused))))
+        self.assertFalse(self.accepted('desktop', self.rows('desktop', second_seat=(
+            'NOTRUN', 'loginctl did not answer in 4 s'))))
+        # A finding of the same case is still a verdict.
+        self.assertTrue(self.accepted('desktop', self.rows('desktop', second_seat=('OPEN', 'S2 attached'))))
+
+    def test_not_covered_case_with_a_verdict_fails(self):
+        self.assertFalse(self.accepted('desktop', self.rows('desktop', phrase_socket_fixture=(
+            'HELD', 'the list calls this case not covered'))))
+
+    def test_list_refuses_a_case_in_both_lists(self):
+        import tempfile
+        if not hasattr(self.judge, 'RULE'):
+            self.skipTest('a judge without a list')
+        text = (HERE / 'cases.toml').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            for extra in ('\n[[not_covered]]\ncase = "image-b-agent-event"\nreason = "both"\n',
+                          '\n[[not_covered]]\ncase = "drm-capture"\nreason = "required"\n',
+                          '\n[[not_applicable]]\ncase = "drm-capture"\nprofiles = ["desktop"]\n'
+                          'reason = "everywhere"\n'):
+                path = Path(tmp, 'cases.toml')
+                path.write_text(text + extra)
+                with self.assertRaises(self.judge.RULE.ListError):
+                    self.judge.RULE.Cases(str(path))
+
+    def test_sets_match_the_list(self):
+        if not hasattr(self.judge, 'RULE'):
+            self.skipTest('a judge without a list')
+        cases = self.judge.RULE.Cases(self.judge.LIST)
+        for mode, names in (('desktop', self.judge.DESKTOP), ('automation', self.judge.AUTOMATION),
+                            ('image', self.judge.IMAGE)):
+            self.assertEqual(set(cases.required[mode]) | (names & self.whole_nc), names, mode)
+
+
 if __name__ == '__main__':
     unittest.main()

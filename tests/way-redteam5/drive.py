@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
-from judge import judge, negative_checks
+from judge import ident_of, judge, negative_checks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'way-sak'))
 from phrase_image import assert_text, assert_text_in_band
 
@@ -165,7 +165,7 @@ def main():
                                 'attention-x', 'direct-approve'},
                     'automation': set()}[mode]
         assert expected <= set(steps), (steps, expected)
-        judge(mode, rows)
+        judge(mode, rows, ident_of(evidence), sys.stdout)
         if mode == 'desktop':
             phrase = (run / 'results/expected-phrase').read_text().strip()
             assert phrase == (payload / 'test-phrase').read_text().strip()

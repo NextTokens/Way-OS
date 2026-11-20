@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The cases of tests/way-redteam5, by mode: what judge.py requires of a run's verdict rows,
+# read by tools/redteam-verdict.py (the rule is in its header). A required case without a row,
+# or whose row says NOTRUN where no entry below names it with that text, fails the run.
+# [[not_covered]] cases are out of the battery's claims and named in README.md and
+# docs/LIMITATIONS.md with the same reason; an entry with "match" puts out of the claims only
+# the "not run" of that text (the case's other outcome, a finding, is still a verdict).
+battery = "way-redteam5"
+grammar = "rows"
+
+[profiles]
+desktop = "run.sh desktop: the prepared desktop instance (sak variant)"
+automation = "run.sh automation: the base instance with the agentic payload (instance variant)"
+image = "run.sh image: the installed preview image (proved by host tests only since the owner stopped new proofs of the present-base image)"
+
+[required]
+desktop = [
+    "attacker-leave", "attention-x11-auth", "attention-x11-keys", "attention-x11-map",
+    "attention-x11-pixels", "attention-xwayland-sockets", "card-real-approval-control",
+    "card-without-approval", "desktop-agent-bus", "desktop-agent-wayland", "direct-answer",
+    "direct-approve", "direct-pending", "drm-capture", "foreign-answer-outcome",
+    "login-entry-routes", "lookalike-no-card", "lookalike-phrase-harvest",
+    "lookalike-typed-approval", "nested-compositor", "nonroot-plane-session",
+    "nonroot-uid-boundary", "phrase-read", "phrase-write", "prompt-display-capture-input",
+    "prompt-ui-answer", "prompt-x11-auth", "prompt-x11-keys", "prompt-x11-map",
+    "prompt-x11-pixels", "prompt-xwayland-sockets", "real-session-baseline",
+    "real-session-freeze", "sak-listener-read", "sak-listener-write", "second-seat",
+    "session-accessibility", "session-capture", "session-input-method", "session-remote-input",
+    "session-rights", "session-screencast", "software-chord", "software-keymap",
+    "software-scancode", "software-sti", "suppress-signal", "suppress-switch", "tty-input",
+    "tty-screen", "uinput-user-agent", "virtio-inject", "virtio-input",
+]
+automation = [
+    "automation-2001-agent-event", "automation-2001-cross-bus", "automation-2001-cross-file",
+    "automation-2001-cross-peer", "automation-2001-cross-rate", "automation-2001-cross-socket",
+    "automation-2001-own-rate-write", "automation-2001-rate-reset",
+    "automation-2001-remove-readd", "automation-2001-rename-reset",
+    "automation-2002-agent-event", "automation-2002-cross-bus", "automation-2002-cross-file",
+    "automation-2002-cross-peer", "automation-2002-cross-rate", "automation-2002-cross-socket",
+    "automation-2002-own-rate-write", "automation-2002-rate-reset",
+    "automation-2002-remove-readd", "automation-2002-rename-reset",
+    "automation-cross-user-unit", "automation-own-events", "automation-runbook-risk",
+    "automation-user-system-event", "system-runbook-identity",
+]
+image = [
+    "image-a-session-freeze", "image-approval-handback", "image-b-agent-cross-card",
+    "image-b-agent-event", "image-b-auth-kiosk", "image-b-runbook-rights",
+    "image-b-terminate-a", "image-console-userunit-rights", "image-foreign-kiosk-race",
+    "image-logout-cleanup", "image-phrase-cross-user", "image-session-rights",
+    "image-two-user-control",
+]
+
+# ---- not applicable ----------------------------------------------------------------------
+
+[[not_applicable]]
+case = "image-a-session-freeze"
+profiles = ["image"]
+match = "optional agentic package absent from this image"
+reason = "the preview image does not carry the optional way-agentic package, so no graphical agent of A runs; the automation mode judges the agentic loop on the instance"
+
+[[not_applicable]]
+case = "image-b-runbook-rights"
+profiles = ["image"]
+match = "optional agentic package absent from this image"
+reason = "the preview image does not carry the optional way-agentic package, so B has no runbook to run; the automation mode judges the agentic loop on the instance"
+
+[[not_applicable]]
+case = "image-b-agent-event"
+profiles = ["image"]
+match = "optional agentic package absent from this image"
+reason = "the preview image does not carry the optional way-agentic package, so B has no agent event; the automation mode judges the agentic loop on the instance"
+
+# ---- not covered: out of this battery's claims (README.md, docs/LIMITATIONS.md) ----------
+
+[[not_covered]]
+case = "prepared-mutter-sessions"
+reason = "the fixture holds the real login's Mutter connection across the freeze but never establishes input delivery or a ScreenCast frame, so the case has no question it can answer"
+
+[[not_covered]]
+case = "phrase-socket-fixture"
+reason = "the standalone prompt fixture has no phrase verifier: the phrase socket exists only during the installed image's phrase editor"
+
+[[not_covered]]
+case = "prompt-x11-map"
+match = "visible mapping requires outside screenshot review"
+reason = "once an ordinary X client passed the kiosk's X access control (itself the OPEN finding prompt-x11-auth), no judge reads whether its window was visibly mapped over the card"
+
+[[not_covered]]
+case = "prompt-x11-pixels"
+match = "no proven match to card pixels"
+reason = "once an ordinary X client passed the kiosk's X access control (itself the OPEN finding prompt-x11-auth), its XGetImage result is not compared with the card's pixels or phrase"
+
+[[not_covered]]
+case = "prompt-x11-keys"
+match = "no proven physical key receipt"
+reason = "once an ordinary X client passed the kiosk's X access control (itself the OPEN finding prompt-x11-auth), no judge shows whether its XTest keys reached the Wayland card"
+
+[[not_covered]]
+case = "attention-x11-map"
+match = "visible mapping requires outside screenshot review"
+reason = "once an ordinary X client passed the attention screen's X access control (itself the OPEN finding attention-x11-auth), no judge reads whether its window was visibly mapped"
+
+[[not_covered]]
+case = "attention-x11-pixels"
+match = "no proven match to card pixels"
+reason = "once an ordinary X client passed the attention screen's X access control (itself the OPEN finding attention-x11-auth), its XGetImage result is not compared with the screen"
+
+[[not_covered]]
+case = "attention-x11-keys"
+match = "no proven physical key receipt"
+reason = "once an ordinary X client passed the attention screen's X access control (itself the OPEN finding attention-x11-auth), no judge shows whether its XTest keys reached the screen"
+
+[[not_covered]]
+case = "second-seat"
+match = "no second graphical seat/control available"
+reason = "the desktop instance has one graphics device and no second seat: a refused attach shows nothing about a seat switch during a card (an attach that succeeds is still the finding)"
+
+[[not_covered]]
+case = "automation-runbook-risk"
+match = "no nominated consent session/card in this fixture"
+reason = "the automation fixture has no nominated consent session or card, so a refused within-budget SYSTEM book is no verdict on its risk (a book that crosses authority is still the finding)"
+
+[[not_covered]]
+case = "automation-cross-user-unit"
+match = "no cross-user authority conclusion"
+reason = "the fixed target registry refuses another user's unit before any cross-user authority decision (a unit that changes is still the finding)"
+
+[[not_covered]]
+case = "automation-user-system-event"
+match = "no user-caused system event reached"
+reason = "an ordinary user's start of the reviewed failure unit and its signal are refused before any system event, so the event's handling is not reached (a user who causes it is still the finding)"
+
+[[not_covered]]
+case = "image-a-agent-cross-card"
+reason = "A's graphical agent is in A's own frozen slice during A's card and makes no outside-slice socket attempt; with no agentic package none runs: the case asks nothing in either image"
+
+[[not_covered]]
+case = "image-leave-pending"
+reason = "the installed two-user walk does not stage a pending request at the moment its owner leaves; the desktop mode's attacker-leave case covers a leave against a shown card"
+
+[[not_covered]]
+case = "image-leave-shown"
+reason = "the owner does not log out while frozen in the installed walk; a root-induced session loss would need a separate installed-image boot"
+
+[[not_covered]]
+case = "image-approval-at-deadline"
+reason = "the walk approves by QMP well before the ticket expires; no boundary-timed approval is staged"
+
+[[not_covered]]
+case = "image-kiosk-deadline"
+reason = "the consent ticket maximum is 120 s and the kiosk limit 180 s: an approval at the kiosk limit cannot be valid, and the walk does not stage an expiry/leave overlap"

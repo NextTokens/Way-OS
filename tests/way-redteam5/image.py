@@ -7,6 +7,7 @@ judging. These hooks add attempts from the still-running *other* login slice.
 No root shell, payload disk, guest product patch or test service is installed.
 """
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -14,7 +15,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from judge import judge, negative_checks
+from judge import ident_of, judge, negative_checks
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('rt5_seats', ROOT / 'tests/way-seats/walk.py')
@@ -583,6 +584,11 @@ if __name__ == '__main__':
     walk.Boot = AdversarialBoot
     sys.argv = [str(ROOT / 'tests/way-seats/walk.py'), str(MEDIUM)]
     seats.main()
-    judge('image', ROWS)
+    # The result line names the image the walk booted, by the digest of its disk.
+    digest = hashlib.sha256()
+    with open(MEDIUM, 'rb') as medium:
+        for block in iter(lambda: medium.read(1 << 20), b''):
+            digest.update(block)
+    judge('image', ROWS, ident_of(EVIDENCE, 'sha256:' + digest.hexdigest()), sys.stdout)
     print(f'outside judge rejected {negative_checks("image", ROWS)} altered evidence lists', flush=True)
     print('WAY-RT5 COMPLETE image', flush=True)

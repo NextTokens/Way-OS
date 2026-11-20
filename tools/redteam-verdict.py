@@ -336,8 +336,13 @@ def outcome(cases, profile, case, seen, not_covered):
         return HELD, f'partly not applicable: {na[0]}' if na else ''
     if na:
         return 'NA', na[0]
-    if seen:
-        return NOTRUN, 'only parts that are not covered: no verdict'
+    part = f'{case} (part)'
+    if part in not_covered:
+        # Every line of the case was a "not run" the list puts out of the claims: in this run
+        # the case is not covered, counted apart, never as a verdict.
+        reason = not_covered.pop(part)
+        not_covered[case] = reason
+        return 'NC', reason
     return NOTRUN, 'printed nothing'
 
 
@@ -360,7 +365,7 @@ def names(items):
 
 
 def report(cases, profile, results, not_covered, unexpected, ident, out):
-    count = {HELD: 0, OPEN: 0, FAILED: 0, NOTRUN: 0, 'NA': 0}
+    count = {HELD: 0, OPEN: 0, FAILED: 0, NOTRUN: 0, 'NA': 0, 'NC': 0}
     for status, _ in results.values():
         count[status] += 1
     na = [c for c, (s, _) in results.items() if s == 'NA']
@@ -452,7 +457,8 @@ def main(argv):
             ok &= report(cases, profile, results, nc, unexpected, ident, sys.stdout)
             totals['cases'] += len(cases.required[profile])
             for status, _ in results.values():
-                totals[status] += 1
+                if status != 'NC':
+                    totals[status] += 1
             totals[FAILED] += len(unexpected)
             totals['NC'] += len(nc)
         if args.total:

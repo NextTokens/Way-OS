@@ -21,6 +21,9 @@
 #                                  user@<uid>.service of the kiosk account masked in
 #                                  /etc/systemd/system, lingering off. With user-light: nothing
 #                                  but lingering off; the units stay as shipped.
+#   kiosk-session origin           prints whether the mask was laid down before this boot (a
+#                                  layer or image provisioned in an earlier boot); without
+#                                  user-light it fails if the mask is missing or new
 #   kiosk-session check            fails unless the kiosk account cannot get a user manager:
 #                                  the units' effective class is this logind's, and without
 #                                  user-light the manager unit is masked, both units run this
@@ -79,11 +82,24 @@ install)
                 sed -n 's/^ExecStartPre=./&/p' "$dir/$unit.service"
             } > "$dir/$unit.service.d/session-class.conf"
         done
+        # Persistent (/etc, never --runtime); a mask already in place is left as it is.
         mkdir -p /etc/systemd/system
-        ln -sfn /dev/null "/etc/systemd/system/user@$uid.service"
+        [ "$(readlink "/etc/systemd/system/user@$uid.service")" = /dev/null ] ||
+            ln -sfn /dev/null "/etc/systemd/system/user@$uid.service"
     fi
     systemctl daemon-reload
     echo "kiosk-session: installed class=$chosen ($(systemctl --version | head -n 1))"
+    ;;
+origin)
+    chosen=$(class) || exit 1
+    [ "$chosen" = user ] || { echo "kiosk-session: origin class=$chosen: no mask on this base"; exit 0; }
+    uid=$(id -u "$ACCOUNT") || fail "no account $ACCOUNT"
+    mask=/etc/systemd/system/user@$uid.service
+    [ "$(readlink "$mask")" = /dev/null ] || fail "no mask $mask"
+    laid=$(stat -c %Z "$mask")
+    boot=$(sed -n 's/^btime //p' /proc/stat)
+    [ "$laid" -lt "$boot" ] || fail "the mask $mask was laid down in this boot ($laid >= $boot)"
+    echo "kiosk-session: origin class=user: $mask laid down $(date -u -d "@$laid" '+%F %T') UTC, before this boot ($(date -u -d "@$boot" '+%F %T') UTC)"
     ;;
 check)
     chosen=$(class) || exit 1
@@ -109,7 +125,7 @@ check)
     echo "kiosk-session: PASS class=$chosen, $manager $(systemctl show -p LoadState --value "$manager") and $active, lingering off"
     ;;
 *)
-    echo "usage: kiosk-session class | install <unit directory> | check" >&2
+    echo "usage: kiosk-session class | install <unit directory> | origin | check" >&2
     exit 2
     ;;
 esac

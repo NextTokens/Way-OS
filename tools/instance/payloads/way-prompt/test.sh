@@ -42,6 +42,10 @@ as_user gsettings set org.gnome.desktop.session idle-delay 0
 as_user gsettings set org.gnome.desktop.notifications show-banners false
 session=$(loginctl list-sessions --no-legend | awk -v uid="$WAY_UID" '$2 == uid && $4 == "seat0" { print $1; exit }')
 [ -n "$session" ] || fail 'desktop session'
+# On a logind without user-light the kiosk account's user manager is masked at provisioning,
+# persistently: this walk boots a layer provisioned in an earlier boot
+# (tests/way-prompt/provision-layer.sh) and shows the mask predates this boot.
+sh /way/payload/prompt/kiosk-session origin || fail 'kiosk mask not laid down before this boot'
 sh /way/payload/prompt/install-guest.sh "$session"
 (cd /way/payload && sh ./brand-overlay.sh)
 # Start the tested desktop only after device and bus policy exists. This removes

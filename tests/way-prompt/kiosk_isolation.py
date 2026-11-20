@@ -136,9 +136,12 @@ def real_uid(pid):
 
 def kiosk_account(unit):
     """The kiosk account has no user service manager, session bus, accessibility bus or portal:
-    every process of it is the unit's own and one of KIOSK_PROCESSES; its manager unit is not
-    running; its runtime directory under /run/user holds nothing; it does not linger."""
+    every process of it is in the unit's control group or in a logind session scope of the
+    account (where pam_systemd moves a session that gets a scope, as class user does on
+    logind 257) and is one of KIOSK_PROCESSES; its manager unit is not running; its runtime
+    directory under /run/user holds nothing; it does not linger."""
     group = property_of(unit, 'ControlGroup')
+    scope = re.compile(r'/user\.slice/user-%d\.slice/session-[^/]+\.scope' % KIOSK_UID)
     processes = {}
     for entry in Path('/proc').iterdir():
         if not entry.name.isdigit():
@@ -151,16 +154,18 @@ def kiosk_account(unit):
         except OSError:
             pass
     names = sorted(name for name, _ in processes.values())
-    outside = {pid: value for pid, value in processes.items() if not value[1].startswith(group)}
+    outside = {pid: value for pid, value in processes.items()
+               if not (value[1] == group or value[1].startswith(group + '/') or scope.fullmatch(value[1]))}
+    groups = sorted({value[1] for value in processes.values()})
     manager = 'user@%d.service' % KIOSK_UID
     manager_state = (property_of(manager, 'LoadState'), property_of(manager, 'ActiveState'))
     runtime = Path('/run/user/%d' % KIOSK_UID)
     runtime_entries = sorted(path.name for path in runtime.iterdir()) if runtime.is_dir() else None
     linger = Path('/var/lib/systemd/linger/way-prompt').exists()
-    print(f'WAY-KIOSK account {unit}: uid={KIOSK_UID} processes={names} outside-unit={outside} '
+    print(f'WAY-KIOSK account {unit}: uid={KIOSK_UID} processes={names} cgroups={groups} outside={outside} '
           f'{manager}={manager_state[0]}/{manager_state[1]} /run/user/{KIOSK_UID}={runtime_entries} '
           f'linger={linger}', flush=True)
-    assert not outside, f'kiosk account process outside the unit: {outside}'
+    assert not outside, f'kiosk account process outside the unit and its session scope: {outside}'
     assert set(names) <= KIOSK_PROCESSES and {'cage', 'gjs'} <= set(names), \
         f'kiosk account processes {names}, not {sorted(KIOSK_PROCESSES)}'
     assert manager_state[1] in ('inactive', 'failed'), f'kiosk account user manager {manager_state}'

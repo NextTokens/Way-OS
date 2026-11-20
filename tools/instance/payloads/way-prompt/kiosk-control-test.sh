@@ -75,6 +75,12 @@ command=$(sed -n 's/^ExecStart=//p' "$unit")
 bare=$(printf '%s\n' "$command" | sed 's| LD_PRELOAD=/usr/lib/way-prompt/no-xwayland.so | |')
 [ "$bare" != "$command" ] || fail 'the unit has no interposer word to leave out'
 dropin=/run/systemd/system/way-sak-kiosk.service.d
+# Processes of the kiosk account, except a user manager's (which only the last control allows).
+kiosk_left() {
+    for p in $(pgrep -u 61200); do
+        grep -q "user@$kuid.service" "/proc/$p/cgroup" 2>/dev/null || echo "$p"
+    done
+}
 probe() {
     systemctl start way-sak-kiosk.service
     n=0
@@ -94,6 +100,13 @@ probe() {
     python3 /way/payload/kiosk_isolation.py way-sak-kiosk way-prompt-attention > "$WAY_RESULTS/kiosk-$1.log" 2>&1 || rc=$?
     sed "s/^/WAY-KIOSK-CONTROL $1: /" "$WAY_RESULTS/kiosk-$1.log" | grep -E 'X=|AssertionError|WAY-KIOSK PASS|WAY-KIOSK account|WAY-KIOSK session|WAY-KIOSK environment' || :
     systemctl stop way-sak-kiosk.service
+    # Stopping the unit ends every process of the kiosk account, in its session scope too.
+    n=0
+    while [ -n "$(kiosk_left)" ]; do
+        n=$((n+1)); [ "$n" -lt 100 ] || { ps -o pid,comm,cgroup -u 61200; fail "$1: kiosk account processes outlived the stop"; }
+        sleep .05
+    done
+    echo "WAY-KIOSK-CONTROL $1: no process of the kiosk account $(( n * 50 )) ms after the stop"
     busctl --system call org.freedesktop.login1 /org/freedesktop/login1 \
         org.freedesktop.login1.Manager ActivateSession s "$session" > /dev/null
     n=0
@@ -115,6 +128,44 @@ systemctl daemon-reload
 systemctl reset-failed way-sak-kiosk.service || :
 probe with-interposer || fail 'the probe failed the kiosk as installed'
 echo 'WAY-KIOSK-CONTROL PASS with the interposer: no X display, socket or process'
+# What else the session class brings, with the kiosk up as installed: its runtime directory,
+# idle handling, and a later change of the session's class by the kiosk account itself (the
+# session's owner; logind's SetClass) or by root. Without user-light the user manager must stay
+# off through all of it; with user-light it is reported (the present base is not changed here).
+systemctl start way-sak-kiosk.service
+n=0
+until ks=$(loginctl list-sessions --no-legend | awk '$2 == 61200 && $4 == "seat0" { print $1; exit }') && [ -n "$ks" ]; do
+    n=$((n+1)); [ "$n" -lt 100 ] || fail 'class: no kiosk session'; sleep .05
+done
+busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$ks" > /dev/null
+n=0
+until pgrep -u 61200 -x gjs > /dev/null; do n=$((n+1)); [ "$n" -lt 200 ] || fail 'class: kiosk did not come up'; sleep .05; done
+path=$(busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager GetSession s "$ks" | sed 's/^o "\(.*\)"$/\1/')
+echo "WAY-KIOSK-CONTROL class: session $ks $(loginctl show-session "$ks" -p Class -p IdleHint -p LockedHint --value | tr '\n' ' ')logind IdleAction=$(busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager IdleAction) KillUserProcesses=$(busctl --system get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses)"
+echo "WAY-KIOSK-CONTROL class: /run/user/$kuid $(stat -c '%U:%G %a' "/run/user/$kuid" 2>&1) $(findmnt -n -o FSTYPE "/run/user/$kuid" 2>&1) entries=[$(ls -A "/run/user/$kuid" 2>&1 | tr '\n' ' ')] user-runtime-dir@$kuid=$(systemctl is-active "user-runtime-dir@$kuid.service")"
+kgid=$(id -g way-prompt)
+for c in user user-light user-early user-incomplete greeter lock-screen background; do
+    out=$(setpriv --reuid=61200 --regid="$kgid" --clear-groups busctl --system call org.freedesktop.login1 "$path" \
+        org.freedesktop.login1.Session SetClass s "$c" 2>&1) && rc=0 || rc=$?
+    sleep .3
+    echo "WAY-KIOSK-CONTROL class: SetClass $c as the kiosk account: rc=$rc $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120); class $(loginctl show-session "$ks" -p Class --value); user@$kuid $(systemctl is-active "user@$kuid.service")"
+done
+out=$(busctl --system call org.freedesktop.login1 "$path" org.freedesktop.login1.Session SetClass s user-early 2>&1) && rc=0 || rc=$?
+sleep .3
+echo "WAY-KIOSK-CONTROL class: SetClass user-early as root: rc=$rc $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-120); class $(loginctl show-session "$ks" -p Class --value); user@$kuid $(systemctl is-active "user@$kuid.service")"
+manager=$(systemctl is-active "user@$kuid.service" || :)
+if [ "$manager" = active ] || [ "$manager" = activating ]; then
+    if [ "$class" = user ]; then fail "a class change gave the kiosk account a user manager"; fi
+    echo "WAY-KIOSK-CONTROL FINDING (base with user-light): a class change gave the kiosk account a user manager"
+else
+    echo "WAY-KIOSK-CONTROL PASS no class change gave the kiosk account a user manager"
+fi
+systemctl stop way-sak-kiosk.service
+systemctl stop "user@$kuid.service" 2>/dev/null || :
+n=0
+while [ -n "$(kiosk_left)" ]; do n=$((n+1)); [ "$n" -lt 100 ] || fail 'class: kiosk account processes outlived the stop'; sleep .05; done
+busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ActivateSession s "$session" > /dev/null
+systemctl reset-failed way-sak-kiosk.service 2>/dev/null || :
 # The kiosk account with a user service manager allowed: class user, the mask gone, the check
 # and the symbol test dropped from ExecStartPre. The live probe must fail on the account.
 [ ! -e "$mask" ] || rm "$mask"

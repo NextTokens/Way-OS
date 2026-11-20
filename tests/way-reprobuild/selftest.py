@@ -1415,6 +1415,9 @@ def refusal_test(work):
                      settings='version="12"\ndefault_host_triple="aarch64-unknown-linux-gnu"\n')
     stub_rustup_home(fixtures / 'rustup-unquoted-host',
                      settings='default_host_triple = x86_64-unknown-linux-gnu\n')
+    # An empty quoted host is not a triple: refused, not taken as no host named.
+    stub_rustup_home(fixtures / 'rustup-empty-host-double', settings='default_host_triple = ""\n')
+    stub_rustup_home(fixtures / 'rustup-empty-host-single', settings="default_host_triple = ''\n")
     chars = ["'", '"', '\\', '$', '`', '*', '?', '[', ']', ';', '&', '|', '<', '>', '(', ')',
              '{', '}', '#', '~', '!', '%', ':', '=', ' ', '\t', '\n', 'é']
     cases = []
@@ -1460,6 +1463,10 @@ def refusal_test(work):
         ("settings that name another host, spelled without blanks",
          {'RUSTUP_HOME': f'{fixtures}/rustup-other-host'}, ()),
         ("settings whose host is not quoted", {'RUSTUP_HOME': f'{fixtures}/rustup-unquoted-host'}, ()),
+        ('settings whose host is empty in double quotes',
+         {'RUSTUP_HOME': f'{fixtures}/rustup-empty-host-double'}, ()),
+        ('settings whose host is empty in single quotes',
+         {'RUSTUP_HOME': f'{fixtures}/rustup-empty-host-single'}, ()),
         ('settings that name no host on a machine that is not x86_64', {'uname': 'aarch64'}, ()),
     ]
     for record in TOOLCHAIN_RECORDS + ('components without rustc',):

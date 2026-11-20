@@ -203,11 +203,12 @@ fi
 # blanks around '=' and either quote), else the host it detects. That detection is read here
 # without running anything only where it is known: Linux on x86_64, whose triple is
 # x86_64-unknown-linux-gnu for the distribution's rustup this project uses. Elsewhere, with no
-# triple in the settings, the build is refused.
+# triple in the settings, the build is refused. An empty triple in quotes is not a triple: it is
+# refused, never taken as no triple named.
 host=$(awk '/^[[:space:]]*\[/ { exit }
     /^[[:space:]]*default_host_triple[[:space:]]*=/ {
         v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*(#.*)?$/, "", v)
-        if (v ~ /^"[^"]*"$/ || v ~ /^\047[^\047]*\047$/) print substr(v, 2, length(v) - 2); else print "?"
+        if (v ~ /^"[^"]+"$/ || v ~ /^\047[^\047]+\047$/) print substr(v, 2, length(v) - 2); else print "?"
         exit
     }' "$rustup_home/settings.toml") || fail "rustup's settings $rustup_home/settings.toml: cannot be read"
 case "$host" in

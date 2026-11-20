@@ -52,8 +52,9 @@ or noted): it is stated in `docs/LIMITATIONS.md`, traceable statement by stateme
   not publish; the alternative — not naming it — would hide where the open items are kept.
   The follow-up list was read item by item on 2026-11-18, through wave 13: none of its open
   items is a security weakness at the tip, and every open item that is a limit of the
-  system appears in `docs/LIMITATIONS.md`, except one whose tracked source arrives with
-  another branch and which is added when that branch merges.
+  system appears in `docs/LIMITATIONS.md`. The last of them, what a user's own `lsm=` list
+  with bpf before apparmor loses for Linux audit, was added on 2026-11-19, once its tracked
+  source was on `main`.
 - **The per-change reviews.** Every merged change is reviewed independently of its author
   before it lands; those review discussions are internal and are not published. The change
   itself, its tests and its results are.

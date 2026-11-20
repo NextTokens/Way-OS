@@ -79,6 +79,11 @@ const REQUEST_MS: i32 = 5000;
 const AUTH_SECONDS: u64 = 120;
 const PROMPT_SECONDS: u64 = 120;
 const LOCK_SECONDS: u64 = 300;
+/// The broker's own launcher, the program its unit runs, wherever the broker is installed: the
+/// image's (image/builder.sh: way-launch ordinary over the broker linked in the image) and the
+/// instance payload's (its private loader). tests/way-ask/units-test.sh holds the three together.
+#[cfg(not(way_ai_setup_test))]
+const BROKER: &str = "/usr/local/bin/wayllm-broker";
 #[cfg(way_ai_setup_test)]
 extern "C" fn test_interruption(_number: i32) {
     INTERRUPTED.store(true, Ordering::SeqCst);
@@ -341,8 +346,8 @@ fn served_line(bound: &Bound, prompt: &str, secret: bool) -> io::Result<String> 
             .map_err(|_| io::Error::other("invalid input encoding"))?;
         Ok(value.to_owned())
     })();
-    bytes.fill(0);
-    byte.fill(0);
+    wipe(&mut bytes);
+    wipe(&mut byte);
     drop(guard);
     if secret { let _ = tty_write(bound.tty, b"\n"); }
     if secret && INTERRUPTED.load(Ordering::SeqCst) {
@@ -413,8 +418,8 @@ fn line(context: &Context, prompt: &str, secret: bool) -> io::Result<String> {
             .map_err(|_| io::Error::other("invalid input encoding"))?;
         Ok(value.to_owned())
     })();
-    bytes.fill(0);
-    byte.fill(0);
+    wipe(&mut bytes);
+    wipe(&mut byte);
     #[cfg(way_ai_setup_test)]
     if let Some(marker) = &post_string_marker {
         if result.is_ok() {
@@ -479,11 +484,7 @@ fn validate_staged(path: &Path) -> io::Result<()> {
     let mut command = Command::new(std::env::var_os("WAY_AI_SETUP_TEST_BROKER")
         .ok_or_else(|| io::Error::other("test broker is required"))?);
     #[cfg(not(way_ai_setup_test))]
-    let mut command = {
-        let mut command = Command::new("/opt/way-ask/lib/ld-linux-x86-64.so.2");
-        command.args(["--library-path", "/opt/way-ask/lib", "/opt/way-ask/bin/wayllm-broker"]);
-        command
-    };
+    let mut command = Command::new(BROKER);
     let status = confined(command.arg("--check-config-file").arg(path)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).status()
         .map_err(|_| io::Error::other("provider configuration refused"))?;
@@ -497,9 +498,14 @@ fn model_valid(model: &str) -> bool {
 fn key_valid(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
+/// Zero bytes with writes the compiler may not drop as dead stores.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() { unsafe { std::ptr::write_volatile(byte, 0); } }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
 fn erase(secret: &mut String) {
     // The String remains allocated until drop; clear its bytes before that.
-    unsafe { secret.as_mut_vec().fill(0); }
+    unsafe { wipe(secret.as_mut_vec()); }
     secret.clear();
 }
 fn audit(base: &Path, context: &Context, operation: &str, phase: &str, host: &str, result: &str) -> io::Result<()> {
@@ -696,6 +702,8 @@ fn transaction(base: &Path, context: &Context, requested: &str) -> io::Result<&'
     // The provider file is read by the broker's account: its mode never follows a caller's umask.
     unsafe { umask(0o022); }
     let _lock = setup_lock(base, context)?;
+    // A wait for the lock can be long: the requester must still be the same before any record.
+    if let Some(bound) = &context.served { peer_check(bound)?; }
     audit(base, context, "prepare", "intent", "none", "pending")?;
     let config_dir = location(base, "/etc/wayllm/providers.d");
     let key_dir = location(base, "/etc/wayllm/keys");

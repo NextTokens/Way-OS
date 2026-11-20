@@ -152,6 +152,26 @@ else:
             failures.append(f'way-ai-setup@.service: no {key} bound')
     if words(serv, 'Service', 'DeviceAllow') != ['/dev/way', 'rw']:
         failures.append('way-ai-setup@.service: devices beyond /dev/way')
+# The setup helper validates a staged provider file with the broker's own launcher, the
+# program the broker unit runs, in the image and in the instance payload alike: on the image
+# the broker is linked against the image's libraries and runs directly; only the instance
+# payload has a private loader (and image/packages/check.py forbids it on an image).
+helper = root / 'image/ai_setup.rs'
+if helper.exists():
+    found = re.search(r'^const BROKER: &str = "([^"]+)";', helper.read_text(), re.M)
+    launcher = found.group(1) if found else None
+    starts = []
+    broker_unit = root / 'tools/instance/payloads/way-ask/wayllm-broker.service'
+    if broker_unit.exists():
+        starts += [v.split()[0] for v in parse(broker_unit).get(('Service', 'ExecStart'), []) if v]
+    for script in ('image/builder.sh', 'tools/instance/payloads/way-ask/run.sh'):
+        text = (root / script).read_text() if (root / script).exists() else ''
+        starts += re.findall(r'^ExecStart=(/\S+)', text, re.M)
+        if not re.search(r'for name in wayllm-broker [^;]*; do\n\s+cat > "/usr/local/bin/\$name"', text):
+            failures.append(f'{script}: does not install the broker launcher /usr/local/bin/wayllm-broker')
+    broker_starts = [start for start in starts if start.endswith('wayllm-broker')]
+    if not launcher or not broker_starts or any(start != launcher for start in broker_starts):
+        failures.append(f'image/ai_setup.rs: the validator runs {launcher}, the broker unit runs {sorted(set(broker_starts))}')
 builder = root / 'image/builder.sh'
 if builder.exists():
     text = builder.read_text()

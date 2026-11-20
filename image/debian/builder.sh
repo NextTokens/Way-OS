@@ -160,15 +160,21 @@ idle-delay=uint32 0
 [org/gnome/desktop/notifications]
 show-banners=false
 DCONF
-# No wallpaper picture until the brand (unit B6): GNOME's own default colour, not Debian's
+# No wallpaper picture until the brand (unit B6): the background's own colour, not Debian's
 # artwork (desktop-base, which gnome-control-center needs, is installed and not shown). The
 # walk's desktop detector keys on that colour (tests/way-image/screens.py).
 cat > /etc/dconf/db/local.d/02-way-background <<'DCONF'
 [org/gnome/desktop/background]
-picture-uri=''
-picture-uri-dark=''
+picture-options='none'
 color-shading-type='solid'
 DCONF
+# The desktop shortcut for the terminal (the walk's row D3), which GNOME 48 binds through
+# xdg-terminal-exec: Ctrl+Alt+T, and GNOME Terminal's own entry (not its Preferences action).
+cat > /etc/dconf/db/local.d/03-way-terminal-key <<'DCONF'
+[org/gnome/settings-daemon/plugins/media-keys]
+terminal=['<Primary><Alt>t']
+DCONF
+printf 'org.gnome.Terminal.desktop\n' > /etc/xdg/xdg-terminals.list
 dconf update
 # The host name only, from the brand's configuration (the brand itself is unit B6's).
 . ./brand/brand.conf

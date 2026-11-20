@@ -18,7 +18,10 @@
 #   D. the desktop layer's network-manager and fonts-dejavu-core (the trusted screens' face);
 #   E. the product's own needs: gnome-terminal, cage, wayland-utils, swtpm, polkitd,
 #      grub-pc-bin, grub2-common, dconf-cli, openssh-client, libcurl4t64, initramfs-tools, gjs,
-#      gir1.2-gtk-4.0, python3.
+#      gir1.2-gtk-4.0, python3;
+#   F. found in the image walk on Debian: xdg-terminal-exec (GNOME 48 starts the terminal of the
+#      desktop shortcut through it) and gnome-keyring with libpam-gnome-keyring (Debian's GDM
+#      PAM stack names pam_gnome_keyring).
 # Refused packages are in debian/refused.list; Debian's kernels and Secure Boot loaders are
 # refused by image/debian/way-boot.pref.
 accountsservice
@@ -90,6 +93,8 @@ fonts-dejavu-mono
 fonts-quicksand
 fuse3
 gcc-14-base
+gcr
+gcr4
 gdm3
 geocode-glib-common
 gettext-base
@@ -132,6 +137,7 @@ gnome-bluetooth-3-common
 gnome-control-center
 gnome-control-center-data
 gnome-desktop3-data
+gnome-keyring
 gnome-menus
 gnome-online-accounts
 gnome-session
@@ -314,8 +320,11 @@ libfuse3-4
 libgav1-1
 libgbm1
 libgcc-s1
+libgck-1-0
 libgck-2-2
 libgcr-4-4
+libgcr-base-3-1
+libgcr-ui-3-1
 libgcrypt20
 libgd3
 libgdata-common
@@ -500,6 +509,7 @@ libosinfo-1.0-0
 libosinfo-l10n
 libp11-kit0
 libpackagekit-glib2-18
+libpam-gnome-keyring
 libpam-modules
 libpam-modules-bin
 libpam-runtime
@@ -741,6 +751,8 @@ openssh-client
 openssl
 openssl-provider-legacy
 osinfo-db
+p11-kit
+p11-kit-modules
 packagekit
 parted
 passwd
@@ -748,7 +760,7 @@ pci.ids
 pciutils
 perl-base
 perl-modules-5.40
-pinentry-curses
+pinentry-gnome3
 pipewire
 pipewire-alsa
 pipewire-audio
@@ -811,6 +823,7 @@ xdg-dbus-proxy
 xdg-desktop-portal
 xdg-desktop-portal-gnome
 xdg-desktop-portal-gtk
+xdg-terminal-exec
 xdg-user-dirs
 xdg-user-dirs-gtk
 xkb-data

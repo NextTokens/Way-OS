@@ -23,8 +23,8 @@ update mechanism, and the images are signed with test keys.
 
 The base distribution is in transition. The tree still builds and tests on the earlier base,
 and the preview on the main line is built on it; a Debian 13 base for the test instance is
-merged beside it, with its package source pinned by the digest of each signed index; only the
-runner's gate and the pin's own tests run on it so far. The published system will be built from
+merged beside it, with its package source pinned by the digest of each signed index; the
+runner's gate, the pin's own tests and the desktop suites run on it. The published system will be built from
 Debian 13 (decided 2026-11-19, see `DECISIONS.md`): the units of that move are items of stage 1
 below, the earlier-base preview is the baseline they are compared against, and no image is
 offered for download before the Debian-based build has been proved.
@@ -227,6 +227,7 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | Decided: the system is built from Debian 13 | 8 | Done |  |
 | A Debian 13 test instance beside the present one, behind one selector | 3 | Done |  |
 | The Debian package source pinned by what it serves | 5 | Done |  |
+| Desktop, consent card and the trusted screens on the Debian desktop | 3 | Done |  |
 | Evidence pictures that match the current build | 9 | In Progress |  |
 | After a change to the test runner, run every suite that boots another suite's test | 9 | In Progress |  |
 | Build the preview image from the signed kernel line | 3 | In Progress |  |
@@ -236,7 +237,6 @@ State is Done, In Progress or Todo. "Waits for" names what an item needs besides
 | This project's kernels only in the preview, with a tested recovery from outside the VM | 3 | In Progress |  |
 | 'AI not configured' as an operating mode, and bring-your-own-key setup | 4 | In Progress |  |
 | Preview download-signing key and signed downloads | 5 | In Progress | Owner input |
-| Desktop, consent card and the trusted screens on the Debian desktop | 3 | In Progress |  |
 | The public name, and a trademarks document | 8 | In Progress | Owner input |
 | Run the red-team coverage cases still listed as not run | 1 | Todo |  |
 | The consent card says clearly who asks and what state it is in | 3 | Todo |  |

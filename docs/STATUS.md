@@ -14,12 +14,18 @@ on the old base, Ubuntu 26.04 LTS user space, and the preview on `main` is built
 published system will be built from Debian 13 (decision 10); no Debian-based image exists yet. The
 first part of the migration is on `main`: a base selector and a Debian 13 base for the test
 instance beside the Ubuntu one (`tools/instance/base.sh`, `tools/instance/debian/`;
-`docs/interfaces/way-instance.md`, "Bases"). Only the gate payload and the package pin's own test payloads run on it so far, and the image
-builders refuse it. Its packages come from Debian's archive and security archive at one dated
+`docs/interfaces/way-instance.md`, "Bases"). The gate, the package pin's own tests and, since
+2026-11-20, the desktop suites run on it; the image builders still refuse it. Its packages come from Debian's archive and security archive at one dated
 snapshot, each under its own key, and each signed index is pinned in the tree by its digest
 (`tools/instance/debian/archive-pins`): a run whose indexes are not the pinned ones fails in the
-guest and again on the host, and after a failure nothing stays installable. The
-desktop and the images on Debian are not on `main`. The old-base preview is the baseline the
+guest and again on the host, and after a failure nothing stays installable. The desktop,
+the consent card and the two trusted screens run on the Debian desktop in the test instance
+(`docs/interfaces/way-desktop.md`, `docs/interfaces/way-prompt.md`): Debian 13's system manager
+lacks the session class the trusted screens use on the old base, so there the screens' account
+runs in the ordinary class with its service manager masked, checked at provisioning, before
+every trusted screen and live. This is shown on instance guests on both bases and, for the
+check in the card's path, on an old-base image; no Debian image exists yet, so it is not
+shown on one. The old-base preview is the baseline the
 Debian-based build will be compared against (decision 15). `waylinux`, and "WayLinux" in the brand, are the working name; the public
 name is not chosen (decision 13).
 
@@ -223,8 +229,8 @@ Done 2026-11-14: the rest of the old project's agent side (`services/agentic`, `
   the units' reports and the lead's runs, which are not tracked; each evidence folder's README in the
   tree says where its screenshots come from. Then the first part of the migration to Debian 13:
   the base selector and the Debian 13 base of the test instance, and the pin of its package
-  indexes; only the gate payload and the pin's own test payloads run on that base so far (see
-  "Toward the first release"). And the one rule of the red-team batteries: a case that did
+  indexes; then the desktop, the consent card and the trusted screens on the Debian desktop of
+  the test instance (see "Toward the first release"). And the one rule of the red-team batteries: a case that did
   not run fails its battery.
 
 ## Waiting on the owner

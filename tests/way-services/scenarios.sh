@@ -99,8 +99,11 @@ wait_exit() {
     rc=$?
 }
 
+# Every process started in the background here closes the descriptors the scenario writes its
+# FIFOs through (3, 4, 5): one that kept a write end would keep the reader's input from closing
+# (a plane started after the session held the prompt's input open until the plane was stopped).
 start_plane() {
-    "$BIN/agentd" > "$RUN/agentd.log" 2>&1 &
+    "$BIN/agentd" > "$RUN/agentd.log" 2>&1 3>&- 4>&- 5>&- &
     PLANE=$!
     DAEMONS="$DAEMONS $PLANE"
     _n=100
@@ -117,7 +120,7 @@ start_gate() {
     WAY_STUB_POLICY_DENY="${POLICY_DENY-}" \
     WAY_STUB_POLICY_APPROVE="${POLICY_APPROVE-}" \
     WAY_RESTART_RECORD="$RUN/restarts" \
-        "$TBIN/wayagent-rec" --setup-file "$RUN/setup" "$@" >> "$RUN/wayagent.log" 2>&1 &
+        "$TBIN/wayagent-rec" --setup-file "$RUN/setup" "$@" >> "$RUN/wayagent.log" 2>&1 3>&- 4>&- 5>&- &
     GATE=$!
     DAEMONS="$DAEMONS $GATE"
     _n=100
@@ -140,7 +143,7 @@ stop_gate() {
 start_session() {
     mkfifo "$RUN/prompt.in"
     WAY_STUB_RIGHTS=session,nominate "$BIN/way-session" --uid "$UIDN" -- \
-        "$BIN/wayconsent" < "$RUN/prompt.in" > "$RUN/prompt.out" 2>&1 &
+        "$BIN/wayconsent" < "$RUN/prompt.in" > "$RUN/prompt.out" 2>&1 3>&- 4>&- 5>&- &
     SESSION=$!
     DAEMONS="$DAEMONS $SESSION"
     exec 3> "$RUN/prompt.in"
@@ -152,7 +155,7 @@ say() { printf '%s\n' "$1" >&3; }
 
 # ask ARGS...: a requester in the background; its output in cli.out
 ask() {
-    "$CLI" ask "$@" > "$RUN/cli.out" 2>&1 &
+    "$CLI" ask "$@" > "$RUN/cli.out" 2>&1 3>&- 4>&- 5>&- &
     ASK=$!
     PIDS="$PIDS $ASK"
 }
@@ -160,7 +163,7 @@ ask() {
 # ask_held ARGS...: the same, but it collects nothing until "release"
 ask_held() {
     mkfifo "$RUN/ask.in"
-    "$CLI" ask --hold "$@" < "$RUN/ask.in" > "$RUN/cli.out" 2>&1 &
+    "$CLI" ask --hold "$@" < "$RUN/ask.in" > "$RUN/cli.out" 2>&1 3>&- 4>&- 5>&- &
     ASK=$!
     PIDS="$PIDS $ASK"
     exec 4> "$RUN/ask.in"
@@ -177,6 +180,15 @@ card_shown() {
 
 finish() {
     exec 3>&- 4>&- 5>&-
+    # Its input closed, the prompt leaves, and its session ends after it. Let both end first:
+    # killing the session at once has it kill the prompt while the prompt is still leaving, under
+    # the sanitizer in its leak check at exit, which then fails ("ptrace appears to be blocked")
+    # whenever the check takes longer than the session's 100 ms poll (a loaded host).
+    case " $DAEMONS " in
+    *" $SESSION "*)
+        wait_for "$RUN/prompt.out" "session ended" ||
+            fail "the session did not end when its prompt's input closed" ;;
+    esac
     for _p in $PIDS; do kill "$_p" 2>/dev/null; done
     for _p in $PIDS; do wait "$_p" 2>/dev/null; done
     # the plane last: the others say goodbye to it
@@ -330,7 +342,7 @@ s03() {
 
 s04() {
     start_plane; start_session
-    WAY_STUB_RIGHTS=agent "$TBIN/t_raiser" claim > "$RUN/raiser.out" 2>&1 &
+    WAY_STUB_RIGHTS=agent "$TBIN/t_raiser" claim > "$RUN/raiser.out" 2>&1 3>&- 4>&- 5>&- &
     RAISER=$!
     PIDS="$PIDS $RAISER"
     card_shown || return
@@ -438,7 +450,7 @@ s08() {
     card_shown || return
     # a second prompt program that nobody nominated
     mkfifo "$RUN/rogue.in"
-    "$BIN/wayconsent" < "$RUN/rogue.in" > "$RUN/rogue.out" 2>&1 &
+    "$BIN/wayconsent" < "$RUN/rogue.in" > "$RUN/rogue.out" 2>&1 3>&- 4>&- 5>&- &
     ROGUE=$!
     DAEMONS="$DAEMONS $ROGUE"
     exec 5> "$RUN/rogue.in"
@@ -643,7 +655,7 @@ s14() {
     kill -STOP "$PLANE"
     mkfifo "$RUN/prompt.in"
     WAY_STUB_RIGHTS=session,nominate "$BIN/way-session" --uid "$UIDN" -- \
-        "$BIN/wayconsent" < "$RUN/prompt.in" > "$RUN/prompt.out" 2>&1 &
+        "$BIN/wayconsent" < "$RUN/prompt.in" > "$RUN/prompt.out" 2>&1 3>&- 4>&- 5>&- &
     SESSION=$!
     DAEMONS="$DAEMONS $SESSION"
     exec 3> "$RUN/prompt.in"
